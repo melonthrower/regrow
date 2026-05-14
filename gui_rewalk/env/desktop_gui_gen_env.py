@@ -166,9 +166,50 @@ class DesktopGUIGenEnv(gym.Env):
             self.manager.occupy_vm(path_to_vm, os.getpid(), self.region)
             self.path_to_vm = path_to_vm
 
+    def _wait_for_ready(self, timeout: int = 90):
+        """Ensure VM is running and PythonController is responsive after revert.
+
+        After revertToSnapshot the VM may be suspended/stopped.
+        We start it if needed and poll until the controller responds.
+        """
+        import time as _time
+
+        # Ensure VM is powered on (revert may leave it suspended)
+        try:
+            self.provider.start_emulator(self.path_to_vm, self.headless, "Ubuntu")
+        except Exception:
+            pass  # already running is fine
+
+        # Re-fetch IP (usually unchanged for local VMware)
+        try:
+            vm_ip_ports = self.provider.get_ip_address(self.path_to_vm).split(':')
+            self.vm_ip = vm_ip_ports[0]
+        except Exception:
+            pass
+
+        # Rebuild controller connection (use the same class as __init__)
+        from gui_rewalk.env.osworld_reload import PythonController
+        self.controller = PythonController(
+            vm_ip=self.vm_ip, server_port=self.server_port)
+
+        # Poll until controller responds
+        deadline = _time.time() + timeout
+        while _time.time() < deadline:
+            try:
+                self.controller.get_screenshot()
+                logger.info("VM controller is ready")
+                return
+            except Exception:
+                _time.sleep(3)
+        logger.warning("VM controller not ready after %ds", timeout)
+
     def _save_state(self, snapshot_name=None):
         # Save the current virtual machine state to a certain snapshot name
         self.provider.save_state(self.path_to_vm, snapshot_name)
+
+    def _delete_snapshot(self, snapshot_name):
+        # Delete a snapshot to free disk space
+        self.provider.delete_snapshot(self.path_to_vm, snapshot_name)
 
     def close(self):
         # Close (release) the virtual machine
@@ -241,9 +282,21 @@ class DesktopGUIGenEnv(gym.Env):
     def _get_obs(self):
         # We provide screenshot, accessibility_tree (optional), terminal (optional), and instruction.
         # can be customized and scaled
+        a11y_tree = None
+        if self.require_a11y_tree:
+            try:
+                a11y_tree = self.controller.get_accessibility_tree()
+            except Exception as e:
+                logger.warning("Failed to fetch accessibility tree: %s", e)
+                a11y_tree = None
+        screenshot = None
+        try:
+            screenshot = self.controller.get_screenshot()
+        except Exception as e:
+            logger.warning("Failed to fetch screenshot: %s", e)
         return {
-            "screenshot": self.controller.get_screenshot(),
-            # "accessibility_tree": self.controller.get_accessibility_tree(),
+            "screenshot": screenshot,
+            "accessibility_tree": a11y_tree,
             "terminal": self.controller.get_terminal_output() if self.require_terminal else None,
         }
 

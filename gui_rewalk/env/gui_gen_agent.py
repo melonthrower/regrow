@@ -302,12 +302,13 @@ class GUIGenAgent:
             self.model_client = Ark(
                 api_key=os.environ.get("API_KEY"),
                 base_url=os.environ.get("API_BASE_URL"),
-                http_client=httpx.Client(trust_env=False),
+                # http_client=httpx.Client(trust_env=False),
             )
         else:
             self.model_client = openai.OpenAI(
-                api_key=os.environ.get("API_KEY"),
-                base_url=os.environ.get("API_BASE_URL"),
+                # api_key=os.environ.get("API_KEY"),
+                api_key="sk-fb8d374819dd4a8b91d0446d7390f9d0",
+                base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
             )
         
 
@@ -317,7 +318,7 @@ class GUIGenAgent:
             elif action_space == "pyautogui":
                 self.system_message = SYS_PROMPT_IN_SCREENSHOT_OUT_CODE
             elif action_space == 'gen_data' and self.enable_ocr:
-                self.system_message = SYS_PROMPT_IN_SCREENSHOT_OUT_OCR_GUIAGENTACTION.format(max_trajectory_length=self.max_trajectory_length)
+                self.system_message = SYS_PROMPT_IN_SCREENSHOT_OUT_OCR_GUIAGENTACTION.format(max_trajectory_length=self.max_trajectory_length) ## 这里的length指的是先前的互动历史
             elif action_space == 'gen_data' and not self.enable_ocr:
                 self.system_message = SYS_PROMPT_IN_SCREENSHOT_OUT_GUIAGENTACTION
             else:

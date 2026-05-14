@@ -12,6 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .graph_prompts import (
+    BROWSER_APPS,
+    ELEMENT_ACTION_PROMPT,
+    STATE_UNSEEN_CANDIDATES_PROMPT,
+    STATE_UNSEEN_CANDIDATES_PROMPT_BROWSER,
+    TRANSITION_ANALYSIS_PROMPT,
+    TRANSITION_ANALYSIS_PROMPT_NO_NEXT,
+    VLM_BACK_BUTTON_PROMPT,
+)
+
 
 ############## exc init prompt ##############
 

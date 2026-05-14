@@ -408,7 +408,7 @@ def detect_gui_from_img(image_source: Union[str, Image.Image], model=None, BOX_T
     image_source = image_source.convert("RGB") # for CLIP
     w, h = image_source.size
     if not imgsz:
-        imgsz = (h, w)
+        imgsz = (h, w) # 没输入宽高就赋值为h,w
     # print('image size:', w, h)
     
     xyxy, logits, phrases = predict_yolo(model=model, image=image_source, box_threshold=BOX_TRESHOLD, imgsz=imgsz, 

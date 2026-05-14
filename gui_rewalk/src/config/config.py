@@ -32,7 +32,8 @@
 
 import os
 from absl import flags
-from typing import Dict
+from typing import Dict, List
+
 
 # 全局变量，存储flags的引用
 _OPENAI_API_KEY = None
@@ -63,16 +64,167 @@ DEFAULT_RANDOM_WALK_CROSS_APP = 1              # 默认随机游走跨app数
 DEFAULT_MAX_GUIDED_ACTIONS_AFTER_OPENAPP=5          # 默认引导动作最大值（打开app后）
 EVALUATE_TRAJECTORY = False
 
+# ── Graph exploration constants (Design Decisions D1, D5, D9) ────────────
+DEFAULT_MAX_GRAPH_STATES = 50
+DEFAULT_MAX_GRAPH_ACTIONS = 200
+
+# D1: Tags whose text contributes to the skeleton hash (anchor nodes)
+ANCHOR_TAGS = {"frame", "heading", "tabelement"}
+
+# D5: Mapping from EXC_INIT_APP names to launch commands for action replay
+APP_BINARY_MAP: Dict[str, str] = {
+    "Chrome": "google-chrome",
+    "LibreOffice writer": "libreoffice --writer",
+    "LibreOffice calc": "libreoffice --calc",
+    "GNU image": "gimp",
+    "setting": "gnome-control-center",
+    "calendar": "gnome-calendar",
+    "calculator": "gnome-calculator",
+    "terminal": "gnome-terminal",
+    "mines": "gnome-mines",
+    # ── Batch 1: GNOME utilities ──
+    "text editor": "gnome-text-editor",
+    "system monitor": "gnome-system-monitor",
+    "tweaks": "gnome-tweaks",
+    "clocks": "gnome-clocks",
+    "characters": "gnome-characters",
+    "font viewer": "gnome-font-viewer",
+    "disk usage": "baobab",
+    "document viewer": "evince",
+    "image viewer": "eog",
+    "logs": "gnome-logs",
+    # ── Batch 2: common desktop apps ──
+    "firefox": "firefox",
+    "thunderbird": "thunderbird",
+    "vlc": "vlc",
+    "shotwell": "shotwell",
+    "rhythmbox": "rhythmbox",
+    "inkscape": "inkscape",
+    "transmission": "transmission-gtk",
+    "cheese": "cheese",
+    "scanner": "simple-scan",
+}
+
+# Known accessibility / window-title aliases used in the a11y tree.
+APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
+    "setting": ["gnome-control-center", "Settings"],
+    "Chrome": ["google-chrome", "Google Chrome", "Chrome"],
+    "terminal": ["gnome-terminal", "Terminal"],
+    "calculator": ["gnome-calculator", "Calculator"],
+    "calendar": ["gnome-calendar", "Calendar"],
+    "mines": ["gnome-mines", "Mines"],
+    "LibreOffice calc": ["soffice", "libreoffice", "LibreOffice Calc", "LibreOffice"],
+    "LibreOffice writer": ["soffice", "libreoffice", "LibreOffice Writer", "LibreOffice"],
+    "GNU image": ["gimp", "GNU Image", "GIMP"],
+    # ── Batch 1: GNOME utilities ──
+    "text editor": ["gnome-text-editor", "Text Editor"],
+    "system monitor": ["gnome-system-monitor", "System Monitor"],
+    "tweaks": ["gnome-tweaks", "Tweaks"],
+    "clocks": ["gnome-clocks", "Clocks"],
+    "characters": ["gnome-characters", "Characters"],
+    "font viewer": ["gnome-font-viewer", "Font Viewer", "Fonts"],
+    "disk usage": ["baobab", "Disk Usage Analyzer", "Baobab"],
+    "document viewer": ["evince", "Document Viewer", "Evince"],
+    "image viewer": ["eog", "Image Viewer", "Eye of GNOME"],
+    "logs": ["gnome-logs", "Logs"],
+    # ── Batch 2: common desktop apps ──
+    "firefox": ["firefox", "Firefox", "Mozilla Firefox"],
+    "thunderbird": ["thunderbird", "Thunderbird", "Mozilla Thunderbird"],
+    "vlc": ["vlc", "VLC", "VLC media player"],
+    "shotwell": ["shotwell", "Shotwell", "Shotwell Photo Manager"],
+    "rhythmbox": ["rhythmbox", "Rhythmbox"],
+    "inkscape": ["inkscape", "Inkscape"],
+    "transmission": ["transmission-gtk", "Transmission"],
+    "cheese": ["cheese", "Cheese"],
+    "scanner": ["simple-scan", "Simple Scan", "Document Scanner"],
+}
+
+# D11: Per-app commands to clear cached UI state before relaunch.
+# Solves the "Settings remembers last sub-page" problem.
+APP_CACHE_CLEAR_CMDS: Dict[str, List[str]] = {
+    "setting": [
+        "dconf reset -f /org/gnome/control-center/",
+    ],
+    "files": [
+        "dconf reset -f /org/gnome/nautilus/",
+    ],
+    "calendar": [
+        "dconf reset -f /org/gnome/calendar/",
+    ],
+    "LibreOffice calc": [
+        "rm -rf ~/.config/libreoffice/4/user/backup/*",
+        "rm -f ~/.config/libreoffice/4/.lock",
+        "find /tmp -maxdepth 1 -name 'lu*' -delete 2>/dev/null",
+        "sed -i '/Recovery\\/RecoveryList/d' ~/.config/libreoffice/4/user/registrymodifications.xcu 2>/dev/null",
+    ],
+    "LibreOffice writer": [
+        "rm -rf ~/.config/libreoffice/4/user/backup/*",
+        "rm -f ~/.config/libreoffice/4/.lock",
+        "find /tmp -maxdepth 1 -name 'lu*' -delete 2>/dev/null",
+        "sed -i '/Recovery\\/RecoveryList/d' ~/.config/libreoffice/4/user/registrymodifications.xcu 2>/dev/null",
+    ],
+    "firefox": [
+        "rm -rf ~/.mozilla/firefox/*.default-release/sessionstore*",
+    ],
+    "thunderbird": [
+        "rm -rf ~/.thunderbird/*.default-release/session.json",
+    ],
+    "shotwell": [
+        "dconf reset -f /org/gnome/shotwell/",
+    ],
+    "inkscape": [
+        "rm -rf ~/.config/inkscape/preferences.xml",
+    ],
+    "document viewer": [
+        "dconf reset -f /org/gnome/evince/",
+    ],
+    "clocks": [
+        "dconf reset -f /org/gnome/clocks/",
+    ],
+}
+
+# D9: Static fallback dictionary for text-input fields
+INPUT_DEFAULTS: Dict[str, str] = {
+    "search": "test",
+    "username": "user1",
+    "password": "pass123",
+    "email": "test@test.com",
+    "url": "https://example.com",
+    "filename": "test.txt",
+    "default": "hello world",
+}
+
 EXC_INIT_APP = [
-    "Chrome", 
-    "LibreOffice writer", 
-    "LibreOffice calc", 
-    "GNU image", 
+    "Chrome",
+    "LibreOffice writer",
+    "LibreOffice calc",
+    "GNU image",
     "setting",
     "calendar",
     "calculator",
     "terminal",
     "mines",
+    # ── Batch 1: GNOME utilities ──
+    "text editor",
+    "system monitor",
+    "tweaks",
+    "clocks",
+    "characters",
+    "font viewer",
+    "disk usage",
+    "document viewer",
+    "image viewer",
+    "logs",
+    # ── Batch 2: common desktop apps ──
+    "firefox",
+    "thunderbird",
+    "vlc",
+    "shotwell",
+    "rhythmbox",
+    "inkscape",
+    "transmission",
+    "cheese",
+    "scanner",
 ]
 
 LOGIN_WEBSITE = [

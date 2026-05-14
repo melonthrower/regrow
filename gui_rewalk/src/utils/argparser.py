@@ -45,7 +45,7 @@ def get_config() -> argparse.Namespace:
     )
     parser.add_argument("--custom_vm_ip", type=str, default="127.0.0.1")
     parser.add_argument("--custom_vm_port", type=int, default=5000)
-    parser.add_argument("--use_ark", type=bool, default=False)
+    parser.add_argument("--use_ark", action="store_true", help="Use Ark client (set to enable)")
     parser.add_argument("--parallel", type=int, default=1)
 
     # agent config
@@ -63,8 +63,8 @@ def get_config() -> argparse.Namespace:
     parser.add_argument("--max_tokens", type=int, default=1500)
     parser.add_argument("--stop_token", type=str, default=None)
     parser.add_argument("--ocr_model_path", type=str, default=None)
-    parser.add_argument("--random_walker", type=bool, default=False)
-    parser.add_argument("--enable_thinking", type=bool, default=False)
+    parser.add_argument("--random_walker", action="store_true", help="Run random walker")
+    parser.add_argument("--enable_thinking", action="store_true", help="Enable thinking in chat template")
 
     # example config
     parser.add_argument("--domain", type=str, default="all")
@@ -73,13 +73,69 @@ def get_config() -> argparse.Namespace:
     )
 
     # random walker config
-    parser.add_argument("--exce_task_completion", type=bool, default=False)
-    parser.add_argument("--reverse_inference", type=bool, default=False)
-    parser.add_argument("--summary_inference", type=bool, default=False)
+    parser.add_argument("--exce_task_completion", action="store_true", help="Enable exception task completion inference")
+    parser.add_argument("--reverse_inference", action="store_true", help="Enable reverse inference")
+    parser.add_argument("--summary_inference", action="store_true", help="Enable summary inference")
     parser.add_argument("--max_random_actions", type=int, default=3)
     parser.add_argument("--max_guided_actions", type=int, default=10)
     parser.add_argument("--random_walk_cross_app", type=int, default=1)
     parser.add_argument("--max_guided_actions_after_openapp", type=int, default=5)
+
+    # graph exploration config
+    parser.add_argument(
+        "--exploration_mode",
+        choices=["random", "graph", "scenario", "full_pipeline"],
+        default="graph",
+        help="Exploration strategy: 'random' (random walk), 'graph' (graph exploration), 'scenario' (scenario collection from existing graph), 'full_pipeline' (graph exploration + scenario generation + execution)",
+    )
+    parser.add_argument("--max_graph_states", type=int, default=50, help="Max states in graph exploration")
+    parser.add_argument("--max_graph_actions", type=int, default=200, help="Max actions in graph exploration")
+    parser.add_argument(
+        "--resume_graph",
+        action="store_true",
+        help="Resume graph-level DFS from existing graph JSON and continue exploration",
+    )
+    parser.add_argument(
+        "--save_node_artifacts",
+        action="store_true",
+        help="Save per-state debug artifacts (a11y XML, elements, metadata, screenshot)",
+    )
+    parser.add_argument(
+        "--dfs_only_debug",
+        action="store_true",
+        help="DFS-only validation mode: skip trajectory composition, evaluation, and semantic edge inference",
+    )
+    parser.add_argument(
+        "--online_transition_analysis",
+        action="store_true",
+        help="Run VLM transition analysis during graph exploration. By default it is deferred until after graph collection.",
+    )
+    parser.add_argument(
+        "--compose_trajectories_after_graph",
+        action="store_true",
+        help="Compose legacy graph trajectories immediately after graph traversal. Disabled by default; scenario generation should normally run as a separate stage.",
+    )
+    parser.add_argument(
+        "--app_name", type=str, default=None,
+        help="App to explore (e.g. 'calculator', 'Chrome'). Auto-launches on the VM. Must match a key in APP_BINARY_MAP.",
+    )
+    parser.add_argument(
+        "--force_rerun",
+        action="store_true",
+        help="Force rerun tasks even if random_actions already exist in example.json",
+    )
+
+    # scenario mode config
+    parser.add_argument(
+        "--scenario_graphs", type=str, default=None,
+        help="Comma-separated graph JSON paths for scenario mode",
+    )
+    parser.add_argument("--num_scenarios", type=int, default=20, help="Number of scenarios to generate")
+    parser.add_argument("--min_conditional", type=int, default=6, help="Min scenarios with conditional branches")
+    parser.add_argument("--min_cross_app", type=int, default=6, help="Min cross-app scenarios")
+    parser.add_argument("--max_steps_per_scenario", type=int, default=30, help="Max steps per scenario execution")
+    parser.add_argument("--max_explore_steps", type=int, default=10, help="Max steps for online exploration")
+    parser.add_argument("--skip_frontier_prediction", action="store_true", help="Skip LLM frontier prediction")
 
     # logging related
     parser.add_argument("--result_dir", type=str, default="./results")

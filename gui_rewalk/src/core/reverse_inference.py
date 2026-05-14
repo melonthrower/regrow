@@ -287,12 +287,25 @@ def call_llm_api(
         expanded_region = np.array(Image.open(expanded_region_path))
         image_list.append(expanded_region)
 
-    # 使用Agent进行推理
-    # print(f'随机游走反向推理...调用doubao api')
-
+    # 使用 Agent 进行推理
+    # print(f'随机游走反向推理...调用 doubao api')
+    
     reverse_response, prompt_token, completion_token, retry_counter = agent.predict_mm(prompt, image_list)
     reverse_json = agent.parse_json(reverse_response)
-    # print(f'随机游走反向推理...返回api结果')
+        
+    # 检查 JSON 解析是否成功
+    if reverse_json is None:
+        print(f"反向推理 JSON 解析失败，response: {reverse_response}")
+        # 返回一个包含错误信息的默认结果
+        return {
+            "error": "Failed to parse JSON from LLM response",
+            "raw_response": reverse_response,
+            "reverse_prompt_token": prompt_token,
+            "reverse_completion_token": completion_token,
+            "reverse_retry_counter": retry_counter
+        }
+        
+    # print(f'随机游走反向推理...返回 api 结果')
     reverse_json["reverse_prompt_token"] = prompt_token
     reverse_json["reverse_completion_token"] = completion_token
     reverse_json["reverse_retry_counter"] = retry_counter

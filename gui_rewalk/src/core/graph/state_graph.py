@@ -124,6 +124,33 @@ def _identity_name_for_state(e: UIElement) -> str:
     return ""
 
 
+def _bbox_bucket(value: Any) -> str:
+    try:
+        n = int(value or 0)
+    except (TypeError, ValueError):
+        return "0"
+    if n <= 0:
+        return "0"
+    return str((n // 50) * 50)
+
+
+def _top_layer_identity_for_state(e: UIElement) -> Tuple:
+    extra = getattr(e, "extra", {}) or {}
+    tag = str(extra.get("top_layer_tag") or "").lower()
+    name = str(extra.get("top_layer_name") or "").strip()
+    if not tag and not name:
+        return ()
+    bbox = extra.get("top_layer_bbox") or {}
+    return (
+        "top-layer",
+        tag,
+        name,
+        bool(extra.get("top_layer_modal", False)),
+        _bbox_bucket(bbox.get("w")),
+        _bbox_bucket(bbox.get("h")),
+    )
+
+
 class StateGraph:
     """Directed graph recording (state, action, next_state) transitions."""
 
@@ -165,14 +192,18 @@ class StateGraph:
         # contributes tag-only identity, while real controls keep their names.
         pair_counts: Counter = Counter()
         anchors = []
+        top_layers = set()
         for e in elements:
             if e.is_anchor:
                 anchors.append((e.tag, e.name, e.text))
+            top_layer_identity = _top_layer_identity_for_state(e)
+            if top_layer_identity:
+                top_layers.add(top_layer_identity)
             pair_counts[(e.tag, _identity_name_for_state(e))] += 1
 
         # Build canonical list: anchors verbatim, content pairs with
         # capped counts to absorb fluctuations
-        canonical = sorted(anchors)
+        canonical = sorted(anchors) + sorted(top_layers)
         for (tag, name), count in sorted(pair_counts.items()):
             if count <= cap:
                 # Low-cardinality: include each occurrence
@@ -197,11 +228,30 @@ class StateGraph:
         """
         from collections import Counter
         tag_counts: Counter = Counter()
+        top_layers = set()
         for e in elements:
             tag = e.get("tag", "") if isinstance(e, dict) else getattr(e, "tag", "")
             tag_counts[tag] += 1
+            extra = e.get("extra", {}) if isinstance(e, dict) else getattr(e, "extra", {})
+            if not isinstance(extra, dict):
+                extra = {}
+            top_tag = str(extra.get("top_layer_tag") or "").lower()
+            top_name = str(extra.get("top_layer_name") or "").strip()
+            if top_tag or top_name:
+                bbox = extra.get("top_layer_bbox") or {}
+                top_layers.add(
+                    (
+                        top_tag,
+                        top_name,
+                        bool(extra.get("top_layer_modal", False)),
+                        _bbox_bucket(bbox.get("w") if isinstance(bbox, dict) else 0),
+                        _bbox_bucket(bbox.get("h") if isinstance(bbox, dict) else 0),
+                    )
+                )
         # Bucket counts so minor fluctuations don't matter
         parts = []
+        for top_layer in sorted(top_layers):
+            parts.append("top-layer:" + ":".join(str(v) for v in top_layer))
         for tag, cnt in sorted(tag_counts.items()):
             parts.append(f"{tag}:{_count_bucket(cnt)}")
         raw = "|".join(parts)

@@ -69,9 +69,10 @@ CRITICAL classification rules:
   Power Off, Restart, Reboot, Log Out, Suspend, Hibernate, Quit/Close app, or
   actions that spawn extra app windows/external flows and make traversal
   ambiguous. Also classify destructive or hard-to-recover system-level changes
-  as "dangerous": delete/remove/reset/forget controls, Save/Apply/Add controls
-  that commit system configuration, network/account changes, and
-  permission/privacy/security switches. These elements must not be clicked.
+  as "dangerous": install/update/uninstall controls,
+  delete/remove/reset/forget controls, Save/Apply/Add controls that commit
+  system configuration, network/account changes, and permission/privacy/security
+  switches. These elements must not be clicked.
   Do NOT mark ordinary app-local, reversible value choices as dangerous merely
   because the selected value may persist inside the app. Calculator number
   formats, units, bases, currencies, themes, sort orders, font choices, and

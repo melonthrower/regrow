@@ -43,6 +43,7 @@ from PIL import Image, ImageDraw
 from .app_filter import (
     UIElement,
     check_app_focused,
+    extract_all_visible_elements,
     filter_elements_yolo_with_window_rect,
     filter_nodes_for_app,
     get_window_rect_from_a11y,
@@ -699,6 +700,8 @@ def execute_graph_exploration(
                     )
                 current_state_id, obs = _resync_current_state(
                     graph, env, obs, app_name, screenshot_dir, ocr,
+                    node_artifact_dir=node_artifact_dir,
+                    save_node_artifacts=save_node_artifacts,
                 )
                 if current_state_id is None:
                     logger.error("Resync failed after BFS backtrack 鈥?aborting")
@@ -771,6 +774,8 @@ def execute_graph_exploration(
                     consecutive_arrival_mismatches = 0
                     current_state_id, obs = _resync_current_state(
                         graph, env, obs, app_name, screenshot_dir, ocr,
+                        node_artifact_dir=node_artifact_dir,
+                        save_node_artifacts=save_node_artifacts,
                     )
                     if current_state_id is None:
                         logger.error("Resync failed after hard reset 鈥?aborting")
@@ -781,6 +786,8 @@ def execute_graph_exploration(
                 bfs_queue.append(next_state)
                 current_state_id, obs = _resync_current_state(
                     graph, env, obs, app_name, screenshot_dir, ocr,
+                    node_artifact_dir=node_artifact_dir,
+                    save_node_artifacts=save_node_artifacts,
                 )
                 if current_state_id is None:
                     logger.error("Resync failed after arrival mismatch 鈥?aborting")
@@ -1009,6 +1016,34 @@ def execute_graph_exploration(
                     # this element has NEVER been truly clicked (no transition
                     # record).  If it has a recorded transition, it was already
                     # explored on another page and should stay explored.
+                    failed_offscreen_uids = set(
+                        graph.graph.nodes[current_state_id].get(
+                            "offscreen_scroll_failed_uids", []
+                        )
+                        or []
+                    )
+                    if guid and guid in failed_offscreen_uids:
+                        logger.info(
+                            "VLM-discovered element skipped: %s previously "
+                            "failed offscreen scroll on state %s",
+                            semantic_name or vd.get("vlm_element_name", "?"),
+                            current_state_id[:8],
+                        )
+                        continue
+                    failed_coord_uids = set(
+                        graph.graph.nodes[current_state_id].get(
+                            "coord_refresh_failed_uids", []
+                        )
+                        or []
+                    )
+                    if guid and guid in failed_coord_uids:
+                        logger.info(
+                            "VLM-discovered element skipped: %s previously "
+                            "failed live coordinate refresh on state %s",
+                            semantic_name or vd.get("vlm_element_name", "?"),
+                            current_state_id[:8],
+                        )
+                        continue
                     if memory.is_explored(guid) and not memory.get_transition(guid):
                         memory.unmark_explored(guid)
                     elem_dict = {
@@ -1030,6 +1065,9 @@ def execute_graph_exploration(
                         "vlm_category": vd.get("vlm_category", ""),
                         "vlm_element_name": vd.get("vlm_element_name", ""),
                         "vlm_score": vd.get("vlm_score", 0.5),
+                        "vlm_entry_kind": vd.get("vlm_entry_kind", ""),
+                        "vlm_exploration_policy": vd.get("vlm_exploration_policy", ""),
+                        "vlm_group_id": vd.get("vlm_group_id", ""),
                         "execution_bbox_source": vd.get("execution_bbox_source", "a11y"),
                         "preserve_execution_bbox": bool(vd.get("preserve_execution_bbox", False)),
                         "a11y_bbox": vd.get("a11y_bbox", {}),
@@ -1052,6 +1090,9 @@ def execute_graph_exploration(
                         elem_dict["vlm_semantic_name"] = semantic_name
                         elem_dict["vlm_category"] = vd.get("vlm_category", "")
                         elem_dict["vlm_score"] = vd.get("vlm_score", 0.5)
+                        elem_dict["vlm_entry_kind"] = vd.get("vlm_entry_kind", "")
+                        elem_dict["vlm_exploration_policy"] = vd.get("vlm_exploration_policy", "")
+                        elem_dict["vlm_group_id"] = vd.get("vlm_group_id", "")
                         if vd.get("preserve_execution_bbox"):
                             elem_dict["screen_x"] = vd["screen_x"]
                             elem_dict["screen_y"] = vd["screen_y"]
@@ -1088,6 +1129,9 @@ def execute_graph_exploration(
                                 elem_dict["vlm_semantic_name"] = semantic_name
                                 elem_dict["vlm_category"] = vd.get("vlm_category", "")
                                 elem_dict["vlm_score"] = vd.get("vlm_score", 0.5)
+                                elem_dict["vlm_entry_kind"] = vd.get("vlm_entry_kind", "")
+                                elem_dict["vlm_exploration_policy"] = vd.get("vlm_exploration_policy", "")
+                                elem_dict["vlm_group_id"] = vd.get("vlm_group_id", "")
                                 elem_dict["execution_bbox_source"] = vd.get("execution_bbox_source", "a11y")
                                 elem_dict["preserve_execution_bbox"] = bool(vd.get("preserve_execution_bbox", False))
                                 elem_dict["a11y_bbox"] = vd.get("a11y_bbox", {})
@@ -1202,6 +1246,12 @@ def execute_graph_exploration(
                 )
                 if element.get("id"):
                     graph.mark_element_visited(current_state_id, element["id"])
+                _mark_state_failed_uid(
+                    graph,
+                    current_state_id,
+                    element.get("global_uid", ""),
+                    "coord_refresh_failed_uids",
+                )
                 total_elements_explored += 1
                 dashboard.update_progress(
                     actions_taken,
@@ -1247,6 +1297,12 @@ def execute_graph_exploration(
                         )
                         if element.get("id"):
                             graph.mark_element_visited(current_state_id, element["id"])
+                        _mark_state_failed_uid(
+                            graph,
+                            current_state_id,
+                            element.get("global_uid", ""),
+                            "coord_refresh_failed_uids",
+                        )
                         total_elements_explored += 1
                         dashboard.update_progress(
                             actions_taken,
@@ -1261,11 +1317,46 @@ def execute_graph_exploration(
                 )
                 current_state_id, obs = _resync_current_state(
                     graph, env, obs, app_name, screenshot_dir, ocr,
+                    node_artifact_dir=node_artifact_dir,
+                    save_node_artifacts=save_node_artifacts,
                 )
                 if current_state_id is None:
                     logger.error("Resync failed after coord-refresh hard reset; aborting")
                     break
                 continue
+
+        visible_ok, obs, pre_scroll_actions = _ensure_element_visible_for_click(
+            env=env,
+            obs=obs,
+            element=element,
+            app_name=app_name,
+        )
+        if not visible_ok:
+            logger.warning(
+                "Element '%s' remains offscreen on state %s; marking it "
+                "explored to avoid an offscreen no-op click",
+                element.get("vlm_semantic_name")
+                or element.get("name")
+                or element.get("text")
+                or element.get("tag", "?"),
+                current_state_id[:8],
+            )
+            graph.mark_element_visited(current_state_id, element["id"])
+            memory.mark_explored(element.get("global_uid", ""))
+            _mark_state_failed_uid(
+                graph,
+                current_state_id,
+                element.get("global_uid", ""),
+                "offscreen_scroll_failed_uids",
+            )
+            element["offscreen_scroll_failed"] = True
+            total_elements_explored += 1
+            dashboard.update_progress(
+                actions_taken,
+                total_elements_explored,
+                total_elements_discovered,
+            )
+            continue
 
         all_page_elements = graph.graph.nodes[current_state_id].get("elements", [])
         action, element_label = _build_action(
@@ -1292,6 +1383,8 @@ def execute_graph_exploration(
         dashboard.update_next_action(element_label)
         dashboard.update_phase("Executing")
         _execute_action_sequence(env, action)
+        if pre_scroll_actions:
+            action = _prepend_action_sequence(pre_scroll_actions, action)
         actions_taken += 1
         tracker.start_phase("ui_wait")
         dashboard.update_phase("Waiting for UI")
@@ -1349,6 +1442,7 @@ def execute_graph_exploration(
             transition_should_explore = False
             visual_unusable_reason = ""
             visible_content_summary = ""
+            transition_semantic_repair: Dict[str, Any] = {}
             sem_pt = sem_ct = 0
             if agent is not None and not dfs_only_debug:
                 (
@@ -1365,6 +1459,7 @@ def execute_graph_exploration(
                     transition_should_explore,
                     visual_unusable_reason,
                     visible_content_summary,
+                    transition_semantic_repair,
                 ) = _get_transition_analysis(
                     agent,
                     before_screenshot_bytes,
@@ -1389,6 +1484,16 @@ def execute_graph_exploration(
                         },
                     )
             if foreign_state_id:
+                if transition_semantic_repair:
+                    element_label = _apply_transition_semantic_repair(
+                        graph=graph,
+                        state_id=current_state_id,
+                        element=element,
+                        original_label=element_label,
+                        semantic_repair=transition_semantic_repair,
+                        node_artifact_dir=node_artifact_dir,
+                        save_node_artifacts=save_node_artifacts,
+                    )
                 node_data = graph.graph.nodes.get(foreign_state_id, {})
                 node_data["no_explore"] = True
                 node_data["foreign_app_leaf"] = True
@@ -1426,6 +1531,7 @@ def execute_graph_exploration(
                     edge_data["should_explore"] = transition_should_explore
                     edge_data["visual_unusable_reason"] = visual_unusable_reason
                     edge_data["visible_content_summary"] = visible_content_summary
+                    edge_data["semantic_repair"] = transition_semantic_repair
                 if save_node_artifacts and transition_log_path:
                     _append_transition_record(
                         transition_log_path=transition_log_path,
@@ -1450,6 +1556,7 @@ def execute_graph_exploration(
                         should_explore=transition_should_explore,
                         visual_unusable_reason=visual_unusable_reason,
                         visible_content_summary=visible_content_summary,
+                        semantic_repair=transition_semantic_repair,
                     )
                 bfs_enqueued.add(foreign_state_id)
                 rtracker.record_new_state()
@@ -1546,6 +1653,8 @@ def execute_graph_exploration(
             )
             current_state_id, obs = _resync_current_state(
                 graph, env, obs, app_name, screenshot_dir, ocr,
+                node_artifact_dir=node_artifact_dir,
+                save_node_artifacts=save_node_artifacts,
             )
             if current_state_id is None:
                 logger.error("Resync failed after registration failure 鈥?aborting")
@@ -1577,6 +1686,7 @@ def execute_graph_exploration(
         visual_should_explore = True
         visual_unusable_reason = ""
         visual_visible_content_summary = ""
+        visual_semantic_repair: Dict[str, Any] = {}
         if is_self_loop:
             after_screenshot_bytes = obs.get("screenshot")
             visual_change = _compute_self_loop_visual_change(
@@ -1650,6 +1760,7 @@ def execute_graph_exploration(
                     visual_should_explore,
                     visual_unusable_reason,
                     visual_visible_content_summary,
+                    visual_semantic_repair,
                 ) = _get_transition_analysis(
                     agent,
                     before_screenshot_bytes,
@@ -1783,6 +1894,7 @@ def execute_graph_exploration(
                         _should_explore,
                         _visual_unusable_reason,
                         _visible_content_summary,
+                        _semantic_repair,
                     ) = _get_transition_analysis(
                         agent,
                         before_screenshot_bytes,
@@ -1791,6 +1903,8 @@ def execute_graph_exploration(
                         app_name,
                         next_element=None,
                     )
+                    if _semantic_repair:
+                        visual_semantic_repair = _semantic_repair
                     if sem_pt or sem_ct:
                         tracker.record_llm_call(
                             "transition_analysis",
@@ -1805,6 +1919,16 @@ def execute_graph_exploration(
                     if page_description and current_state_id in graph.graph:
                         graph.graph.nodes[current_state_id]["page_description"] = page_description
 
+            if visual_semantic_repair:
+                element_label = _apply_transition_semantic_repair(
+                    graph=graph,
+                    state_id=current_state_id,
+                    element=element,
+                    original_label=element_label,
+                    semantic_repair=visual_semantic_repair,
+                    node_artifact_dir=node_artifact_dir,
+                    save_node_artifacts=save_node_artifacts,
+                )
             graph.add_transition(
                 src=current_state_id,
                 dst=current_state_id,
@@ -1827,6 +1951,7 @@ def execute_graph_exploration(
                     edge_data["should_explore"] = visual_should_explore
                     edge_data["visual_unusable_reason"] = visual_unusable_reason
                     edge_data["visible_content_summary"] = visual_visible_content_summary
+                    edge_data["semantic_repair"] = visual_semantic_repair
             # Record self-loop in transition map too
             elem_uid = element.get("global_uid", "")
             if elem_uid:
@@ -1855,6 +1980,7 @@ def execute_graph_exploration(
                     should_explore=visual_should_explore,
                     visual_unusable_reason=visual_unusable_reason,
                     visible_content_summary=visual_visible_content_summary,
+                    semantic_repair=visual_semantic_repair,
                 )
             elog.log_action(
                 actions_taken, current_state_id, current_state_id,
@@ -1945,6 +2071,7 @@ def execute_graph_exploration(
         transition_should_explore = True
         transition_unusable_reason = ""
         transition_visible_content_summary = ""
+        transition_semantic_repair: Dict[str, Any] = {}
         after_screenshot_bytes = obs.get("screenshot")
         after_screenshot_path = graph.graph.nodes.get(new_state_id, {}).get(
             "screenshot_path", ""
@@ -2001,6 +2128,7 @@ def execute_graph_exploration(
                     transition_should_explore,
                     transition_unusable_reason,
                     transition_visible_content_summary,
+                    transition_semantic_repair,
                 ) = (
                     _get_transition_analysis(
                         agent,
@@ -2049,6 +2177,18 @@ def execute_graph_exploration(
                     graph.graph.nodes[new_state_id]["screenshot_unreliable"] = True
 
         # 鈹€鈹€ Mismatch rollback: click hit the wrong element 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+        edge_semantic_repair = transition_semantic_repair or visual_semantic_repair
+        if edge_semantic_repair:
+            element_label = _apply_transition_semantic_repair(
+                graph=graph,
+                state_id=current_state_id,
+                element=element,
+                original_label=element_label,
+                semantic_repair=edge_semantic_repair,
+                node_artifact_dir=node_artifact_dir,
+                save_node_artifacts=save_node_artifacts,
+            )
+
         if not action_matched:
             logger.warning(
                 "Mismatch rollback: '%s' did not produce expected result. "
@@ -2117,6 +2257,7 @@ def execute_graph_exploration(
             edge_data["should_explore"] = transition_should_explore
             edge_data["visual_unusable_reason"] = transition_unusable_reason
             edge_data["visible_content_summary"] = transition_visible_content_summary
+            edge_data["semantic_repair"] = edge_semantic_repair
         if semantic_deferred and graph.graph.has_edge(current_state_id, new_state_id):
             edge_data = graph.graph.edges[current_state_id, new_state_id]
             edge_data["semantic_deferred"] = True
@@ -2142,6 +2283,7 @@ def execute_graph_exploration(
                 edge_data["should_explore"] = visual_should_explore
                 edge_data["visual_unusable_reason"] = visual_unusable_reason
                 edge_data["visible_content_summary"] = visual_visible_content_summary
+                edge_data["semantic_repair"] = edge_semantic_repair
         # Record in transition map for cross-state edge inference
         elem_uid = element.get("global_uid", "")
         if elem_uid:
@@ -2192,6 +2334,7 @@ def execute_graph_exploration(
                     if visual_self_change
                     else transition_visible_content_summary
                 ),
+                semantic_repair=edge_semantic_repair,
             )
 
         action_type = "compound" if isinstance(action, list) else (
@@ -2294,6 +2437,8 @@ def execute_graph_exploration(
                 if not returned_from_no_explore_leaf:
                     current_state_id, obs = _resync_current_state(
                         graph, env, obs, app_name, screenshot_dir, ocr,
+                        node_artifact_dir=node_artifact_dir,
+                        save_node_artifacts=save_node_artifacts,
                     )
                     if current_state_id is None:
                         logger.error(
@@ -2331,6 +2476,8 @@ def execute_graph_exploration(
                 )
                 current_state_id, obs = _resync_current_state(
                     graph, env, obs, app_name, screenshot_dir, ocr,
+                    node_artifact_dir=node_artifact_dir,
+                    save_node_artifacts=save_node_artifacts,
                 )
                 if current_state_id is None:
                     logger.error("Resync failed after BFS return 鈥?aborting")
@@ -2349,6 +2496,8 @@ def execute_graph_exploration(
                     )
                     current_state_id, obs = _resync_current_state(
                         graph, env, obs, app_name, screenshot_dir, ocr,
+                        node_artifact_dir=node_artifact_dir,
+                        save_node_artifacts=save_node_artifacts,
                     )
                     if current_state_id is None:
                         logger.error("Resync failed after BFS return mismatch 鈥?aborting")
@@ -2581,6 +2730,8 @@ def _resync_current_state(
     app_name: str,
     screenshot_dir: str,
     ocr=None,
+    node_artifact_dir: str = "",
+    save_node_artifacts: bool = False,
 ) -> tuple[Optional[str], dict]:
     """Re-identify current state from live observation after a failure.
 
@@ -2601,6 +2752,8 @@ def _resync_current_state(
             action_path=[],
             ocr=ocr,
             env=env,
+            node_artifact_dir=node_artifact_dir,
+            save_node_artifacts=save_node_artifacts,
         )
         if state_id:
             logger.info("State resync: now at %s", state_id[:8])
@@ -3673,6 +3826,11 @@ def _maybe_generate_llm_unseen_candidates_report(
                     llm_result["llm_unseen_candidates_mapped"],
                     llm_result["unmatched_visual_candidates"],
                 )
+            sampled_groups = _apply_sample_by_group_navigation_policy(
+                llm_result["llm_unseen_candidates_mapped"],
+            )
+            if sampled_groups:
+                llm_result["sampled_data_item_groups"] = sampled_groups
             if supplemental_raw:
                 llm_result["supplemental_raw_response"] = supplemental_raw
             llm_pt += supp_pt
@@ -3736,6 +3894,7 @@ def _maybe_generate_llm_unseen_candidates_report(
         "setting_controls": setting_controls,
         "value_controls": setting_controls,
         "static_visible_setting_controls": llm_result.get("static_visible_setting_controls", []),
+        "sampled_data_item_groups": llm_result.get("sampled_data_item_groups", []),
         "coverage_fallback_candidates": llm_result.get("coverage_fallback_candidates", []),
         "supplemental_raw_response": llm_result.get("supplemental_raw_response", ""),
         "raw_response": llm_result.get("raw_response", ""),
@@ -3759,6 +3918,8 @@ def _maybe_generate_llm_unseen_candidates_report(
         _skip_counts["compressed_data"] = compressed_skip_count
     for mapped in llm_result.get("llm_unseen_candidates_mapped", []):
         category = (mapped.get("category") or "navigation").lower()
+        policy = str(mapped.get("exploration_policy") or "").strip().lower()
+        entry_kind = str(mapped.get("entry_kind") or "").strip().lower()
         fw_id = mapped.get("mapped_framework_id", "")
         if not fw_id or fw_id not in fw_by_id:
             continue
@@ -3772,14 +3933,26 @@ def _maybe_generate_llm_unseen_candidates_report(
                 "vlm_category": category,
                 "vlm_reason": mapped.get("reason", ""),
                 "vlm_score": mapped.get("likely_new_page_score", 0.5),
+                "vlm_entry_kind": mapped.get("entry_kind", ""),
+                "vlm_exploration_policy": mapped.get("exploration_policy", ""),
+                "vlm_group_id": mapped.get("group_id", ""),
+                "vlm_list_group_type": mapped.get("list_group_type", ""),
+                "vlm_option_value": mapped.get("option_value", ""),
                 "mapped_framework_id": fw_id,
                 "global_uid": uid,
             }
             semantic_overrides[uid] = override
             semantic_overrides[fw_id] = override
-        if category in ("dangerous", "display", "shallow"):
+        if (
+            category in ("dangerous", "display", "shallow")
+            or policy in {"record_only", "recovery_only"}
+            or entry_kind in {"destructive_action", "recovery_control"}
+        ):
             skip_uids.add(uid)
-            _skip_counts[category] = _skip_counts.get(category, 0) + 1
+            skip_label = category
+            if category == "navigation" and policy:
+                skip_label = policy
+            _skip_counts[skip_label] = _skip_counts.get(skip_label, 0) + 1
         elif category == "navigation":
             score = mapped.get("likely_new_page_score", 0.5)
             nav_scores[uid] = float(score) if score else 0.5
@@ -3804,6 +3977,8 @@ def _maybe_generate_llm_unseen_candidates_report(
 
     for mapped in llm_result.get("llm_unseen_candidates_mapped", []):
         category = (mapped.get("category") or "").lower()
+        policy = str(mapped.get("exploration_policy") or "").strip().lower()
+        entry_kind = str(mapped.get("entry_kind") or "").strip().lower()
         fw_id = mapped.get("mapped_framework_id", "")
         match_mode = mapped.get("match_mode", "")
         mapped_fw = fw_by_id.get(str(fw_id), {})
@@ -3813,6 +3988,10 @@ def _maybe_generate_llm_unseen_candidates_report(
         # shallow candidates limited to common UI revealers such as search,
         # filter, menu, sort, and export/save controls.
         if category != "navigation":
+            continue
+        if policy in {"record_only", "recovery_only"} or entry_kind in {
+            "destructive_action", "recovery_control",
+        }:
             continue
         if _is_recovery_only_navigation_candidate(mapped):
             continue
@@ -3988,6 +4167,9 @@ def _maybe_generate_llm_unseen_candidates_report(
                 "height": exec_bbox["h"],
                 "vlm_element_name": mapped.get("element_name", ""),
                 "vlm_category": category,
+                "vlm_entry_kind": mapped.get("entry_kind", ""),
+                "vlm_exploration_policy": mapped.get("exploration_policy", ""),
+                "vlm_group_id": mapped.get("group_id", ""),
                 "vlm_score": (
                     max(float(mapped.get("likely_new_page_score", 0.5) or 0.5), 0.88)
                     if bbox_source == "a11y_ancestor_row"
@@ -4084,6 +4266,8 @@ def _cached_unseen_candidate_semantics(
         if not isinstance(mapped, dict):
             continue
         category = str(mapped.get("category") or "navigation").lower()
+        policy = str(mapped.get("exploration_policy") or "").strip().lower()
+        entry_kind = str(mapped.get("entry_kind") or "").strip().lower()
         fw_id = str(
             mapped.get("mapped_framework_id", "")
             or mapped.get("element_id", "")
@@ -4100,14 +4284,26 @@ def _cached_unseen_candidate_semantics(
                 "vlm_category": category,
                 "vlm_reason": mapped.get("reason", ""),
                 "vlm_score": mapped.get("likely_new_page_score", 0.5),
+                "vlm_entry_kind": mapped.get("entry_kind", ""),
+                "vlm_exploration_policy": mapped.get("exploration_policy", ""),
+                "vlm_group_id": mapped.get("group_id", ""),
+                "vlm_list_group_type": mapped.get("list_group_type", ""),
+                "vlm_option_value": mapped.get("option_value", ""),
                 "mapped_framework_id": fw_id,
                 "global_uid": uid,
             }
             semantic_overrides[uid] = override
             semantic_overrides[fw_id] = override
-        if category in ("dangerous", "display", "shallow"):
+        if (
+            category in ("dangerous", "display", "shallow")
+            or policy in {"record_only", "recovery_only"}
+            or entry_kind in {"destructive_action", "recovery_control"}
+        ):
             skip_uids.add(uid)
-            skip_counts[category] = skip_counts.get(category, 0) + 1
+            skip_label = category
+            if category == "navigation" and policy:
+                skip_label = policy
+            skip_counts[skip_label] = skip_counts.get(skip_label, 0) + 1
         elif category == "navigation":
             try:
                 nav_scores[uid] = float(mapped.get("likely_new_page_score", 0.5) or 0.5)
@@ -4208,6 +4404,11 @@ def _apply_vlm_semantic_overrides(
             "vlm_category": override.get("vlm_category", ""),
             "vlm_reason": override.get("vlm_reason", ""),
             "vlm_score": override.get("vlm_score", 0.5),
+            "vlm_entry_kind": override.get("vlm_entry_kind", ""),
+            "vlm_exploration_policy": override.get("vlm_exploration_policy", ""),
+            "vlm_group_id": override.get("vlm_group_id", ""),
+            "vlm_list_group_type": override.get("vlm_list_group_type", ""),
+            "vlm_option_value": override.get("vlm_option_value", ""),
         })
         if override.get("mapped_framework_id"):
             elem["mapped_framework_id"] = override.get("mapped_framework_id")
@@ -4216,6 +4417,142 @@ def _apply_vlm_semantic_overrides(
             updated += 1
             seen_objects.add(obj_id)
     return updated
+
+
+def _build_repaired_element_label(original_label: str, element: Dict[str, Any], corrected_name: str) -> str:
+    """Preserve the action/role prefix while replacing only the semantic name."""
+    corrected_name = str(corrected_name or "").strip()
+    if not corrected_name:
+        return original_label
+    tag = str(element.get("tag") or element.get("role") or "").strip()
+    if original_label.startswith("Type into "):
+        return f"Type into {tag}: {corrected_name}" if tag else f"Type into {corrected_name}"
+    if original_label.startswith("Click "):
+        return f"Click {tag}: {corrected_name}" if tag else f"Click {corrected_name}"
+    prefix = original_label.split(":", 1)[0].strip()
+    return f"{prefix}: {corrected_name}" if prefix else corrected_name
+
+
+def _apply_transition_semantic_repair(
+    graph,
+    state_id: str,
+    element: Dict[str, Any],
+    original_label: str,
+    semantic_repair: Optional[Dict[str, Any]],
+    node_artifact_dir: Optional[str] = None,
+    save_node_artifacts: bool = False,
+) -> str:
+    """Write transition-time semantic corrections back to node-local data."""
+    if not isinstance(semantic_repair, dict) or not semantic_repair:
+        return original_label
+
+    corrected_name = str(semantic_repair.get("corrected_element_name") or "").strip()
+    if not corrected_name:
+        return original_label
+
+    corrected_category = str(
+        semantic_repair.get("corrected_element_category") or "unknown"
+    ).strip().lower()
+    corrected_reason = str(semantic_repair.get("corrected_element_reason") or "").strip()
+    actual_function = str(semantic_repair.get("actual_element_function") or "").strip()
+    no_op_reason = str(semantic_repair.get("no_op_or_mismatch_reason") or "").strip()
+    repaired_label = _build_repaired_element_label(
+        original_label, element, corrected_name,
+    )
+
+    update = {
+        "vlm_semantic_name": corrected_name,
+        "vlm_category": corrected_category,
+        "vlm_reason": corrected_reason,
+        "vlm_actual_function": actual_function,
+        "vlm_no_op_or_mismatch_reason": no_op_reason,
+        "semantic_repair_source": "transition_analysis",
+        "semantic_repair_original_label": original_label,
+        "semantic_repair_label": repaired_label,
+    }
+    element.update(update)
+
+    node = graph.graph.nodes.get(state_id, {}) if state_id in graph.graph else {}
+    keys = {
+        str(element.get("id") or ""),
+        str(element.get("global_uid") or ""),
+        str(element.get("mapped_framework_id") or ""),
+    }
+    keys.discard("")
+    for elem in node.get("elements", []) or []:
+        if not isinstance(elem, dict):
+            continue
+        elem_keys = {
+            str(elem.get("id") or ""),
+            str(elem.get("global_uid") or ""),
+            str(elem.get("mapped_framework_id") or ""),
+        }
+        if keys.intersection(elem_keys):
+            elem.update(update)
+
+    if save_node_artifacts and node_artifact_dir:
+        report_path = os.path.join(
+            node_artifact_dir, state_id, "llm_unseen_candidates.json"
+        )
+        if os.path.exists(report_path):
+            try:
+                with open(report_path, "r", encoding="utf-8") as f:
+                    report = json.load(f)
+                for list_key in (
+                    "llm_unseen_candidates",
+                    "llm_unseen_candidates_mapped",
+                    "vlm_discovered_elements",
+                ):
+                    for cand in report.get(list_key, []) or []:
+                        if not isinstance(cand, dict):
+                            continue
+                        cand_keys = {
+                            str(cand.get("element_id") or ""),
+                            str(cand.get("mapped_framework_id") or ""),
+                            str(cand.get("id") or ""),
+                            str(cand.get("global_uid") or ""),
+                        }
+                        if keys.intersection(cand_keys):
+                            cand["element_name"] = corrected_name
+                            cand["vlm_element_name"] = corrected_name
+                            if corrected_category and corrected_category != "unknown":
+                                cand["category"] = corrected_category
+                                cand["vlm_category"] = corrected_category
+                            cand["semantic_repair"] = {
+                                "source": "transition_analysis",
+                                "original_label": original_label,
+                                "repaired_label": repaired_label,
+                                "reason": corrected_reason,
+                                "actual_function": actual_function,
+                                "no_op_or_mismatch_reason": no_op_reason,
+                                "mismatch_reason": semantic_repair.get(
+                                    "mismatch_reason", ""
+                                ),
+                            }
+                report.setdefault("transition_semantic_repairs", []).append({
+                    "element_id": element.get("id", ""),
+                    "global_uid": element.get("global_uid", ""),
+                    "original_label": original_label,
+                    "repaired_label": repaired_label,
+                    "corrected_element_name": corrected_name,
+                    "corrected_element_category": corrected_category,
+                    "reason": corrected_reason,
+                    "actual_function": actual_function,
+                    "no_op_or_mismatch_reason": no_op_reason,
+                    "mismatch_reason": semantic_repair.get("mismatch_reason", ""),
+                })
+                with open(report_path, "w", encoding="utf-8") as f:
+                    json.dump(report, f, ensure_ascii=False, indent=2)
+            except Exception as exc:
+                logger.debug("Failed to persist transition semantic repair: %s", exc)
+
+    logger.info(
+        "Applied transition semantic repair at %s: '%s' -> '%s'",
+        state_id[:8],
+        original_label,
+        repaired_label,
+    )
+    return repaired_label
 
 
 def _complete_unseen_candidate_coverage(
@@ -4324,6 +4661,17 @@ def _missing_candidate_supplemental_prompt(
         "extra-window/external-flow action, or system-level/hard-to-recover "
         "configuration change (save/apply/remove/reset, network/account/"
         "privacy/security setting).\n\n"
+        "Also include `entry_kind`, `exploration_policy`, and `group_id` for "
+        "each candidate. Use `app_function` + `explore_all` for finite app "
+        "features such as menus, tabs, sidebars, categories, search, help, "
+        "about, and settings pages. Use `data_item` + `sample_by_group` for "
+        "repeated content records such as content cards, files, messages, "
+        "record rows, or search results; set a shared `group_id`. "
+        "Use `destructive_action` + `record_only` for install/update/"
+        "uninstall/delete/remove/reset/apply/save system-level changes. "
+        "Do not confuse structural category/filter/navigation entries with "
+        "repeated content records: finite app-defined areas are app functions, "
+        "while repeated records of the same content type are data items.\n\n"
         "Important: classify each candidate by its actual visible purpose, not "
         "just because it appears in the same menu/list as other items. Menus can "
         "mix actions like New File, Preferences, and Quit. Also do not mark a "
@@ -4349,6 +4697,8 @@ def _missing_candidate_supplemental_prompt(
         "\"bbox\":{\"x\":0,\"y\":0,\"w\":0,\"h\":0},\"action\":\"CLICK\","
         "\"text\":\"\",\"category\":\"shallow\",\"list_group_type\":\"value_option\","
         "\"option_value\":\"...\",\"control_label\":\"...\",\"setting_effect\":\"none\","
+        "\"entry_kind\":\"value_option\",\"exploration_policy\":\"record_only\","
+        "\"group_id\":\"...\","
         "\"likely_new_page_score\":0.0,"
         "\"reason\":\"short reason\"}]}"
     )
@@ -4442,6 +4792,89 @@ def _remove_inferred_edges_for_uids(
     return len(to_remove)
 
 
+DATA_ITEM_SAMPLE_LIMIT = 2
+
+
+def _normalize_vlm_group_id(candidate: Dict[str, Any]) -> str:
+    raw = str(candidate.get("group_id") or "").strip().lower()
+    if raw:
+        return re.sub(r"[^a-z0-9_-]+", "_", raw).strip("_")
+    for key in ("list_group_type", "control_label"):
+        value = str(candidate.get(key) or "").strip().lower()
+        if value:
+            return re.sub(r"[^a-z0-9_-]+", "_", value).strip("_")
+    return "data_item"
+
+
+def _apply_sample_by_group_navigation_policy(
+    mapped_candidates: List[Dict[str, Any]],
+    sample_limit: int = DATA_ITEM_SAMPLE_LIMIT,
+) -> List[Dict[str, Any]]:
+    """Keep only representative repeated content rows in the BFS frontier."""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for cand in mapped_candidates:
+        if not isinstance(cand, dict):
+            continue
+        category = str(cand.get("category") or "").strip().lower()
+        policy = str(cand.get("exploration_policy") or "").strip().lower()
+        entry_kind = str(cand.get("entry_kind") or "").strip().lower()
+        list_group_type = str(cand.get("list_group_type") or "").strip().lower()
+        if category != "navigation":
+            continue
+        if policy != "sample_by_group" and not (
+            entry_kind == "data_item" and list_group_type in {
+                "data_item", "repeated_detail_item",
+            }
+        ):
+            continue
+        group_id = _normalize_vlm_group_id(cand)
+        cand["group_id"] = group_id
+        cand.setdefault("entry_kind", "data_item")
+        cand.setdefault("exploration_policy", "sample_by_group")
+        groups.setdefault(group_id, []).append(cand)
+
+    summaries: List[Dict[str, Any]] = []
+    for group_id, items in groups.items():
+        if len(items) <= sample_limit:
+            summaries.append({
+                "group_id": group_id,
+                "policy": "sample_by_group",
+                "kept": len(items),
+                "skipped": 0,
+            })
+            continue
+        for item in items[sample_limit:]:
+            item["category"] = "display"
+            item["action"] = ""
+            item["likely_new_page_score"] = 0.0
+            item.setdefault("list_group_type", "data_item")
+            item.setdefault("entry_kind", "data_item")
+            item["exploration_policy"] = "record_only"
+            option_value = str(item.get("option_value") or item.get("element_name") or "").strip()
+            if option_value:
+                item["option_value"] = option_value
+            item["reason"] = (
+                f"{item.get('reason', '')}; "
+                f"sample_by_group: group '{group_id}' already keeps "
+                f"{sample_limit} representative data/content items"
+            ).strip("; ")
+        summaries.append({
+            "group_id": group_id,
+            "policy": "sample_by_group",
+            "kept": min(sample_limit, len(items)),
+            "skipped": max(0, len(items) - sample_limit),
+            "kept_element_ids": [
+                str(item.get("mapped_framework_id") or item.get("element_id") or "")
+                for item in items[:sample_limit]
+            ],
+            "skipped_element_ids": [
+                str(item.get("mapped_framework_id") or item.get("element_id") or "")
+                for item in items[sample_limit:]
+            ],
+        })
+    return summaries
+
+
 def _extract_shallow_node_local_functions(
     mapped_candidates: List[Dict[str, Any]],
     framework_candidates: List[Dict[str, Any]],
@@ -4500,6 +4933,9 @@ def _extract_shallow_node_local_functions(
             "function_scope": function_scope,
             "vlm_category": category,
             "setting_effect": setting_effect,
+            "entry_kind": str(mapped.get("entry_kind") or "").strip(),
+            "exploration_policy": str(mapped.get("exploration_policy") or "").strip(),
+            "group_id": str(mapped.get("group_id") or "").strip(),
             "element_id": fw_id,
             "global_uid": fw.get("global_uid", ""),
             "name": name,
@@ -4973,6 +5409,7 @@ def _append_transition_record(
     should_explore: Optional[bool] = None,
     visual_unusable_reason: str = "",
     visible_content_summary: str = "",
+    semantic_repair: Optional[Dict[str, Any]] = None,
 ) -> None:
     row = {
         "src": src,
@@ -4996,6 +5433,7 @@ def _append_transition_record(
         "should_explore": should_explore,
         "visual_unusable_reason": visual_unusable_reason,
         "visible_content_summary": visible_content_summary,
+        "semantic_repair": semantic_repair or {},
     }
     with open(transition_log_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -6022,6 +6460,21 @@ def _mark_items_state_visited(
     for item in items:
         if item.get("id"):
             graph.mark_element_visited(current_state_id, item["id"])
+
+
+def _mark_state_failed_uid(
+    graph: StateGraph,
+    state_id: str,
+    uid: Any,
+    field: str,
+) -> None:
+    """Record a state-local element failure without poisoning other states."""
+    uid = str(uid or "")
+    if not uid or state_id not in graph.graph:
+        return
+    failed = set(graph.graph.nodes[state_id].get(field, []) or [])
+    failed.add(uid)
+    graph.graph.nodes[state_id][field] = sorted(failed)
 
 
 _VALUE_ENTRY_LABELS = {
@@ -7398,6 +7851,389 @@ def _element_exploration_priority(
     return base
 
 
+def _visible_rect_for_click(
+    obs: Dict[str, Any],
+    app_name: str,
+) -> Optional[tuple[int, int, int, int]]:
+    window_rect = _current_window_rect(obs, app_name)
+    screen_rect: Optional[tuple[int, int, int, int]] = None
+    screenshot = obs.get("screenshot")
+    if screenshot:
+        try:
+            img = Image.open(BytesIO(screenshot))
+            screen_rect = (0, 0, int(img.width), int(img.height))
+        except Exception:
+            screen_rect = None
+
+    if window_rect and screen_rect:
+        wx, wy, ww, wh = window_rect
+        sx, sy, sw, sh = screen_rect
+        x1 = max(wx, sx)
+        y1 = max(wy, sy)
+        x2 = min(wx + ww, sx + sw)
+        y2 = min(wy + wh, sy + sh)
+        if x2 > x1 and y2 > y1:
+            return (x1, y1, x2 - x1, y2 - y1)
+    return window_rect or screen_rect
+
+
+def _coord_attr(node: ET.Element, suffix: str) -> tuple[int, int]:
+    raw = ""
+    for key, value in node.attrib.items():
+        if key.endswith(suffix):
+            raw = value
+            break
+    if not raw:
+        return (-1, -1)
+    match = re.match(r"\(?\s*(-?\d+)\s*,\s*(-?\d+)\s*\)?", raw)
+    if not match:
+        return (-1, -1)
+    return int(match.group(1)), int(match.group(2))
+
+
+def _state_attr_true(node: ET.Element, suffix: str) -> bool:
+    for key, value in node.attrib.items():
+        if key.endswith(suffix):
+            return str(value).lower() == "true"
+    return False
+
+
+def _scroll_container_rect_for_click(
+    obs: Dict[str, Any],
+    app_name: str,
+    fallback_rect: Optional[tuple[int, int, int, int]],
+) -> Optional[tuple[int, int, int, int]]:
+    """Return the visible scrollable content rect for wheel/PageDown actions."""
+    a11y_xml = obs.get("accessibility_tree")
+    if not a11y_xml:
+        return fallback_rect
+    try:
+        root = ET.fromstring(a11y_xml)
+    except ET.ParseError:
+        return fallback_rect
+
+    candidates = _build_app_name_candidates(app_name)
+    app_node = None
+    for node in root.iter("application"):
+        name = _normalize_app_name(node.get("name", "") or "")
+        if _matches_candidate(name, candidates):
+            app_node = node
+            break
+    if app_node is None:
+        return fallback_rect
+
+    best_rect: Optional[tuple[int, int, int, int]] = None
+    best_score = float("-inf")
+    for node in app_node.iter():
+        tag = str(node.tag or "").lower()
+        if tag not in {"scroll-pane", "viewport"}:
+            continue
+        if not _state_attr_true(node, "}visible") and not _state_attr_true(node, "visible"):
+            continue
+        if not _state_attr_true(node, "}showing") and not _state_attr_true(node, "showing"):
+            continue
+        x, y = _coord_attr(node, "}screencoord")
+        w, h = _coord_attr(node, "}size")
+        bbox = {"x": x, "y": y, "w": w, "h": h}
+        clipped = _clip_bbox_to_rect(bbox, fallback_rect) if fallback_rect else bbox
+        if not _valid_bbox_dict(clipped):
+            continue
+        area = clipped["w"] * clipped["h"]
+        score = float(area)
+        if tag == "scroll-pane":
+            score += 100000.0
+        if _state_attr_true(node, "}focused") or _state_attr_true(node, "focused"):
+            score += 50000.0
+        if score > best_score:
+            best_score = score
+            best_rect = (clipped["x"], clipped["y"], clipped["w"], clipped["h"])
+
+    return best_rect or fallback_rect
+
+
+def _element_bbox_dict(element: Dict[str, Any]) -> Dict[str, int]:
+    return {
+        "x": int(element.get("screen_x", 0) or 0),
+        "y": int(element.get("screen_y", 0) or 0),
+        "w": int(element.get("width", 0) or 0),
+        "h": int(element.get("height", 0) or 0),
+    }
+
+
+def _bbox_center_in_rect(
+    bbox: Dict[str, int],
+    rect: Optional[tuple[int, int, int, int]],
+    margin: int = 4,
+) -> bool:
+    if not rect or not _valid_bbox_dict(bbox):
+        return True
+    rx, ry, rw, rh = rect
+    cx = bbox["x"] + bbox["w"] // 2
+    cy = bbox["y"] + bbox["h"] // 2
+    return (
+        rx + margin <= cx <= rx + rw - margin
+        and ry + margin <= cy <= ry + rh - margin
+    )
+
+
+def _clip_bbox_to_rect(
+    bbox: Dict[str, int],
+    rect: Optional[tuple[int, int, int, int]],
+    margin: int = 4,
+) -> Dict[str, int]:
+    if not rect or not _valid_bbox_dict(bbox):
+        return {}
+    rx, ry, rw, rh = rect
+    x1 = max(bbox["x"], rx + margin)
+    y1 = max(bbox["y"], ry + margin)
+    x2 = min(bbox["x"] + bbox["w"], rx + rw - margin)
+    y2 = min(bbox["y"] + bbox["h"], ry + rh - margin)
+    if x2 <= x1 or y2 <= y1:
+        return {}
+    return {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1}
+
+
+def _visible_click_bbox(
+    bbox: Dict[str, int],
+    rect: Optional[tuple[int, int, int, int]],
+) -> Dict[str, int]:
+    clipped = _clip_bbox_to_rect(bbox, rect)
+    if not clipped:
+        return {}
+    if clipped["w"] < 12 or clipped["h"] < 12:
+        return {}
+    bbox_area = max(1, bbox["w"] * bbox["h"])
+    clipped_area = clipped["w"] * clipped["h"]
+    if clipped_area / bbox_area < 0.20 and clipped["h"] < 24:
+        return {}
+    return clipped
+
+
+def _scroll_action_toward_bbox(
+    bbox: Dict[str, int],
+    rect: tuple[int, int, int, int],
+    direction_override: str = "",
+) -> Dict[str, Any]:
+    rx, ry, rw, rh = rect
+    target_cx = bbox["x"] + bbox["w"] // 2
+    target_cy = bbox["y"] + bbox["h"] // 2
+    if target_cy < ry:
+        direction = "up"
+        distance = ry - target_cy
+        cy = ry + min(80, max(20, rh // 5))
+    elif target_cy > ry + rh:
+        direction = "down"
+        distance = target_cy - (ry + rh)
+        cy = ry + rh - min(80, max(20, rh // 5))
+    elif target_cx < rx:
+        direction = "left"
+        distance = rx - target_cx
+        cy = min(max(target_cy, ry + 20), ry + rh - 20)
+    else:
+        direction = "right"
+        distance = target_cx - (rx + rw)
+        cy = min(max(target_cy, ry + 20), ry + rh - 20)
+    if direction_override:
+        direction = direction_override
+    cx = min(max(target_cx, rx + 20), rx + rw - 20)
+    amount = max(8, min(20, int(distance / 80) + 8))
+    return {
+        "action_type": "SCROLL",
+        "parameters": {
+            "x": cx,
+            "y": cy,
+            "direction": direction,
+            "amount": amount,
+        },
+    }
+
+
+def _scroll_gap_to_rect(
+    bbox: Dict[str, int],
+    rect: Optional[tuple[int, int, int, int]],
+) -> int:
+    if not rect or not _valid_bbox_dict(bbox):
+        return 0
+    rx, ry, rw, rh = rect
+    cx = bbox["x"] + bbox["w"] // 2
+    cy = bbox["y"] + bbox["h"] // 2
+    if cy < ry:
+        return cy - ry
+    if cy > ry + rh:
+        return cy - (ry + rh)
+    if cx < rx:
+        return cx - rx
+    if cx > rx + rw:
+        return cx - (rx + rw)
+    return 0
+
+
+def _opposite_scroll_direction(direction: str) -> str:
+    return {
+        "up": "down",
+        "down": "up",
+        "left": "right",
+        "right": "left",
+    }.get(direction, "")
+
+
+def _ensure_element_visible_for_click(
+    env,
+    obs: Dict[str, Any],
+    element: Dict[str, Any],
+    app_name: str,
+    max_scrolls: int = 5,
+) -> tuple[bool, Dict[str, Any], List[Dict[str, Any]]]:
+    """Scroll an offscreen a11y target into view before clicking it."""
+    rect = _visible_rect_for_click(obs, app_name)
+    bbox = _element_bbox_dict(element)
+    if _bbox_center_in_rect(bbox, rect):
+        element.pop("visible_click_bbox", None)
+        return True, obs, []
+    clipped_click = _visible_click_bbox(bbox, rect)
+    if clipped_click:
+        element["visible_click_bbox"] = clipped_click
+        logger.info(
+            "Offscreen target '%s' has clickable visible intersection %s",
+            element.get("vlm_semantic_name")
+            or element.get("name")
+            or element.get("text")
+            or element.get("tag", "?"),
+            clipped_click,
+        )
+        return True, obs, []
+    if not rect:
+        return False, obs, []
+
+    scroll_rect = _scroll_container_rect_for_click(obs, app_name, rect)
+    if scroll_rect != rect:
+        logger.info(
+            "Offscreen scroll using scroll container rect %s instead of window rect %s",
+            scroll_rect,
+            rect,
+        )
+
+    scroll_actions: List[Dict[str, Any]] = []
+    direction_override = ""
+    keyboard_scroll_key = ""
+    for attempt in range(max_scrolls):
+        gap_before = _scroll_gap_to_rect(bbox, scroll_rect or rect)
+        if keyboard_scroll_key:
+            action = {
+                "action_type": "PRESS",
+                "parameters": {"key": keyboard_scroll_key},
+            }
+            logger.info(
+                "Offscreen target '%s' at %s; pressing %s (%d/%d)",
+                element.get("vlm_semantic_name")
+                or element.get("name")
+                or element.get("text")
+                or element.get("tag", "?"),
+                bbox,
+                keyboard_scroll_key,
+                attempt + 1,
+                max_scrolls,
+            )
+            keyboard_scroll_key = ""
+        else:
+            action = _scroll_action_toward_bbox(
+                bbox,
+                scroll_rect or rect,
+                direction_override=direction_override,
+            )
+            direction_override = ""
+            logger.info(
+                "Offscreen target '%s' at %s; scrolling %s (%d/%d)",
+                element.get("vlm_semantic_name")
+                or element.get("name")
+                or element.get("text")
+                or element.get("tag", "?"),
+                bbox,
+                action.get("parameters", {}).get("direction", "?"),
+                attempt + 1,
+                max_scrolls,
+            )
+        try:
+            _execute_action_sequence(env, action)
+        except Exception as exc:
+            logger.warning("Offscreen scroll failed: %s", exc)
+            return False, obs, scroll_actions
+        scroll_actions.append(action)
+        time.sleep(0.5)
+        obs = _get_obs_resilient(
+            env,
+            previous_obs=obs,
+            require_a11y=bool(getattr(env, "require_a11y_tree", True)),
+            attempts=1,
+        )
+        _refresh_element_coords(env, element, app_name)
+        rect = _visible_rect_for_click(obs, app_name)
+        scroll_rect = _scroll_container_rect_for_click(obs, app_name, rect)
+        bbox = _element_bbox_dict(element)
+        if _bbox_center_in_rect(bbox, rect):
+            element.pop("visible_click_bbox", None)
+            return True, obs, scroll_actions
+        clipped_click = _visible_click_bbox(bbox, rect)
+        if clipped_click:
+            element["visible_click_bbox"] = clipped_click
+            logger.info(
+                "Offscreen target '%s' became partially clickable at %s",
+                element.get("vlm_semantic_name")
+                or element.get("name")
+                or element.get("text")
+                or element.get("tag", "?"),
+                clipped_click,
+            )
+            return True, obs, scroll_actions
+        gap_after = _scroll_gap_to_rect(bbox, scroll_rect or rect)
+        direction = str(action.get("parameters", {}).get("direction", "") or "")
+        if (
+            attempt == 0
+            and gap_before
+            and gap_after
+            and abs(gap_after) >= abs(gap_before)
+        ):
+            direction_override = _opposite_scroll_direction(direction)
+            if direction_override:
+                logger.info(
+                    "Offscreen scroll made target no closer (%s -> %s); "
+                    "trying opposite direction '%s'",
+                    gap_before,
+                    gap_after,
+                    direction_override,
+                )
+        elif (
+            gap_before
+            and gap_after
+            and abs(gap_after) >= abs(gap_before) - 2
+            and not keyboard_scroll_key
+        ):
+            if gap_after > 0:
+                keyboard_scroll_key = "pagedown"
+            elif gap_after < 0:
+                keyboard_scroll_key = "pageup"
+            if keyboard_scroll_key:
+                logger.info(
+                    "Offscreen scroll still made no progress (%s -> %s); "
+                    "trying keyboard %s",
+                    gap_before,
+                    gap_after,
+                    keyboard_scroll_key,
+                )
+    return False, obs, scroll_actions
+
+
+def _prepend_action_sequence(
+    prefix: List[Dict[str, Any]],
+    action: Any,
+) -> Any:
+    if not prefix:
+        return action
+    if isinstance(action, list):
+        return list(prefix) + action
+    return list(prefix) + [action]
+
+
 def _refresh_element_coords(
     env,
     element: Dict[str, Any],
@@ -7410,14 +8246,14 @@ def _refresh_element_coords(
 
     Returns True if coordinates were successfully refreshed.
     """
-    if element.get("preserve_execution_bbox"):
+    preserve_execution_bbox = bool(element.get("preserve_execution_bbox"))
+    if preserve_execution_bbox:
         logger.info(
-            "Coord refresh: preserving a11y-derived execution bbox for %s '%s' (%s)",
+            "Coord refresh: refreshing preserved execution bbox for %s '%s' (%s)",
             element.get("tag", ""),
             element.get("name") or element.get("text") or element.get("vlm_element_name", ""),
             element.get("execution_bbox_source", "vlm"),
         )
-        return True
 
     try:
         a11y_xml = env.controller.get_accessibility_tree()
@@ -7428,7 +8264,22 @@ def _refresh_element_coords(
     if not a11y_xml:
         return False
 
-    fresh = filter_nodes_for_app(a11y_xml, app_name)
+    fused_or_deferred_identity = bool(
+        element.get("vlm_discovered")
+        or element.get("preserve_execution_bbox")
+        or element.get("execution_bbox_source")
+        or element.get("mapped_framework_id")
+        or element.get("mapped_framework_name")
+        or element.get("mapped_framework_text")
+        or element.get("vlm_semantic_name")
+        or element.get("a11y_bbox")
+        or element.get("vlm_bbox")
+    )
+    fresh = filter_nodes_for_app(
+        a11y_xml,
+        app_name,
+        include_offscreen=fused_or_deferred_identity,
+    )
     if not fresh:
         return False
 
@@ -7437,7 +8288,7 @@ def _refresh_element_coords(
     text = element.get("text", "")
     old_cx = element["screen_x"] + element["width"] // 2
     old_cy = element["screen_y"] + element["height"] // 2
-    strong_native_identity = bool((name or text).strip()) and not element.get("vlm_discovered")
+    strong_native_identity = bool((name or text).strip()) and not fused_or_deferred_identity
 
     # Primary match: same tag + name (or text for unnamed)
     best = None
@@ -7480,6 +8331,97 @@ def _refresh_element_coords(
             if dist < best_dist:
                 best = fe
                 best_dist = dist
+
+    # Semantic fallback for VLM-labeled controls whose executable a11y node is
+    # nameless or changes role after scrolling.  We exact-match the visible
+    # label text, then click its actionable ancestor when a11y exposes one.
+    if best is None and fused_or_deferred_identity:
+        semantic_labels = {
+            _normalize_identity(str(value or ""))
+            for value in (
+                element.get("vlm_semantic_name"),
+                element.get("vlm_element_name"),
+                element.get("mapped_framework_name"),
+                element.get("mapped_framework_text"),
+                name,
+                text,
+            )
+            if str(value or "").strip()
+        }
+        if semantic_labels:
+            best_visible: Optional[Dict[str, Any]] = None
+            best_visible_bbox: Dict[str, int] = {}
+            best_visible_dist = float("inf")
+            for item in extract_all_visible_elements(a11y_xml, app_name):
+                item_label = _normalize_identity(
+                    str(item.get("name") or item.get("text") or "")
+                )
+                if not item_label or item_label not in semantic_labels:
+                    continue
+                item_bbox = {
+                    "x": int(item.get("x", 0) or 0),
+                    "y": int(item.get("y", 0) or 0),
+                    "w": int(item.get("w", 0) or 0),
+                    "h": int(item.get("h", 0) or 0),
+                }
+                ancestor_bbox = item.get("actionable_ancestor_bbox")
+                candidate_bbox = (
+                    ancestor_bbox
+                    if _valid_bbox_dict(ancestor_bbox)
+                    else item_bbox
+                )
+                if not _valid_bbox_dict(candidate_bbox):
+                    continue
+                fcx = candidate_bbox["x"] + candidate_bbox["w"] // 2
+                fcy = candidate_bbox["y"] + candidate_bbox["h"] // 2
+                dist = abs(fcx - old_cx) + abs(fcy - old_cy)
+                if dist < best_visible_dist:
+                    best_visible = item
+                    best_visible_bbox = dict(candidate_bbox)
+                    best_visible_dist = dist
+
+            if best_visible is not None and _valid_bbox_dict(best_visible_bbox):
+                logger.info(
+                    "Coord refresh: recovered semantic label '%s' via "
+                    "visible a11y label/ancestor (tag=%s, dist=%s)",
+                    element.get("vlm_semantic_name") or name or text,
+                    best_visible.get("tag", ""),
+                    int(best_visible_dist),
+                )
+                element["screen_x"] = int(best_visible_bbox["x"])
+                element["screen_y"] = int(best_visible_bbox["y"])
+                element["width"] = int(best_visible_bbox["w"])
+                element["height"] = int(best_visible_bbox["h"])
+                ancestor_bbox = best_visible.get("actionable_ancestor_bbox")
+                if _valid_bbox_dict(ancestor_bbox):
+                    element["actionable_ancestor_bbox"] = ancestor_bbox
+                    element["actionable_ancestor_tag"] = best_visible.get(
+                        "actionable_ancestor_tag", ""
+                    )
+                    element["actionable_ancestor_name"] = best_visible.get(
+                        "actionable_ancestor_name", ""
+                    )
+                    element["actionable_ancestor_selected"] = bool(
+                        best_visible.get("actionable_ancestor_selected", False)
+                    )
+                    element["actionable_ancestor_checked"] = bool(
+                        best_visible.get("actionable_ancestor_checked", False)
+                    )
+                    element["actionable_ancestor_has_child_control"] = bool(
+                        best_visible.get(
+                            "actionable_ancestor_has_child_control", False
+                        )
+                    )
+                    element["actionable_ancestor_child_control_tags"] = (
+                        best_visible.get(
+                            "actionable_ancestor_child_control_tags", []
+                        )
+                    )
+                    element["execution_bbox_source"] = (
+                        element.get("execution_bbox_source")
+                        or "a11y_label_ancestor"
+                    )
+                return True
 
     # Contextual fallback for VLM/a11y fused controls.  Their visible semantic
     # label may differ from the executable a11y control name; e.g. a VLM
@@ -7559,10 +8501,27 @@ def _refresh_element_coords(
         )
         return False
 
+    best_extra = getattr(best, "extra", {}) or {}
     new_x = getattr(best, "screen_x", 0)
     new_y = getattr(best, "screen_y", 0)
     new_w = getattr(best, "width", 0)
     new_h = getattr(best, "height", 0)
+    if preserve_execution_bbox:
+        element["a11y_bbox"] = {
+            "x": int(new_x or 0),
+            "y": int(new_y or 0),
+            "w": int(new_w or 0),
+            "h": int(new_h or 0),
+        }
+        live_ancestor = best_extra.get("actionable_ancestor_bbox")
+        if _valid_bbox_dict(live_ancestor):
+            new_x = int(live_ancestor.get("x", 0) or 0)
+            new_y = int(live_ancestor.get("y", 0) or 0)
+            new_w = int(live_ancestor.get("w", 0) or 0)
+            new_h = int(live_ancestor.get("h", 0) or 0)
+            element["execution_bbox_source"] = (
+                element.get("execution_bbox_source") or "a11y_ancestor_row"
+            )
 
     dx = abs(element["screen_x"] - new_x)
     dy = abs(element["screen_y"] - new_y)
@@ -7577,7 +8536,6 @@ def _refresh_element_coords(
     element["screen_y"] = new_y
     element["width"] = new_w
     element["height"] = new_h
-    best_extra = getattr(best, "extra", {}) or {}
     if best_extra.get("actionable_ancestor_bbox"):
         element["actionable_ancestor_bbox"] = best_extra.get("actionable_ancestor_bbox")
         element["actionable_ancestor_tag"] = best_extra.get("actionable_ancestor_tag", "")
@@ -7629,15 +8587,24 @@ def _build_action(
     name = element.get("name", "")
     text = element.get("text", "")
     window_rect = _current_window_rect(obs, app_name)
+    visible_exec_bbox = element.get("visible_click_bbox")
     exec_bbox = (
+        visible_exec_bbox
+        if _valid_bbox_dict(visible_exec_bbox)
+        else (
         _a11y_ancestor_bbox_for_candidate(element)
         if _should_use_a11y_ancestor_bbox_for_direct_action(element, window_rect)
         else {}
+        )
     )
     if exec_bbox:
         cx = exec_bbox["x"] + exec_bbox["w"] // 2
         cy = exec_bbox["y"] + exec_bbox["h"] // 2
-        element["last_execution_bbox_source"] = "actionable_ancestor_bbox"
+        element["last_execution_bbox_source"] = (
+            "visible_click_bbox"
+            if _valid_bbox_dict(visible_exec_bbox)
+            else "actionable_ancestor_bbox"
+        )
         element["last_execution_bbox"] = exec_bbox
     else:
         cx = element["screen_x"] + element["width"] // 2
@@ -7874,7 +8841,7 @@ def _get_transition_analysis(
     element_label: str,
     app_name: str,
     next_element: Optional[Dict[str, Any]] = None,
-) -> tuple[str, bool, str, int, int, bool, Optional[bool], str, str, bool, bool, str, str]:
+) -> tuple[str, bool, str, int, int, bool, Optional[bool], str, str, bool, bool, str, str, Dict[str, Any]]:
     """Analyse a UI transition via pixel-diff + single LLM call.
 
     Combines transition semantics, direct-continue judgment, graph-node
@@ -7890,10 +8857,11 @@ def _get_transition_analysis(
     Returns ``(semantic_desc, can_continue, page_description,
     prompt_tokens, completion_tokens, action_matched, should_create_node,
     node_decision_reason, state_change_type, screenshot_usable,
-    should_explore, visual_unusable_reason, visible_content_summary)``.
+    should_explore, visual_unusable_reason, visible_content_summary,
+    semantic_repair)``.
     """
     if not before_screenshot_bytes or not after_screenshot_bytes:
-        return element_label, False, "", 0, 0, True, False, "", "no_op", False, False, "missing screenshot", ""
+        return element_label, False, "", 0, 0, True, False, "", "no_op", False, False, "missing screenshot", "", {}
 
     # Compute pixel diff
     annotated, bbox = _compute_pixel_diff_region(
@@ -7901,7 +8869,7 @@ def _get_transition_analysis(
     )
     if annotated is None or bbox is None:
         # No visual change 鈥?self-loop, no LLM needed
-        return element_label, True, "", 0, 0, True, False, "no visual change", "no_op", True, False, "", ""
+        return element_label, True, "", 0, 0, True, False, "no visual change", "no_op", True, False, "", "", {}
 
     x1, y1, x2, y2 = bbox
 
@@ -7938,7 +8906,7 @@ def _get_transition_analysis(
         response, pt, ct, _ = agent.predict_mm(prompt, image_list)
         parsed = agent.parse_json(response)
         if parsed is None:
-            return element_label, False, "", pt, ct, True, None, "parse failed", "unknown", True, True, "", ""
+            return element_label, False, "", pt, ct, True, None, "parse failed", "unknown", True, True, "", "", {}
 
         def _json_bool(value, default=False):
             if isinstance(value, bool):
@@ -7955,6 +8923,36 @@ def _get_transition_analysis(
         can_cont = _json_bool(parsed.get("can_continue", False), False)
         page_desc = parsed.get("page_description", "")
         matched = _json_bool(parsed.get("action_matched", True), True)
+        mismatch_reason = str(parsed.get("mismatch_reason", "") or "")
+        corrected_name = str(
+            parsed.get("actual_element_name")
+            or parsed.get("corrected_element_name")
+            or ""
+        ).strip()
+        corrected_category = str(
+            parsed.get("actual_element_category")
+            or parsed.get("corrected_element_category")
+            or ""
+        ).strip().lower()
+        if corrected_category not in {"navigation", "shallow", "display", "dangerous", "unknown"}:
+            corrected_category = "unknown" if corrected_name else ""
+        corrected_reason = str(
+            parsed.get("actual_element_reason")
+            or parsed.get("corrected_element_reason")
+            or ""
+        ).strip()
+        actual_function = str(parsed.get("actual_element_function", "") or "").strip()
+        no_op_reason = str(parsed.get("no_op_or_mismatch_reason", "") or "").strip()
+        semantic_repair: Dict[str, Any] = {}
+        if corrected_name:
+            semantic_repair = {
+                "corrected_element_name": corrected_name,
+                "corrected_element_category": corrected_category or "unknown",
+                "corrected_element_reason": corrected_reason or mismatch_reason,
+                "actual_element_function": actual_function,
+                "no_op_or_mismatch_reason": no_op_reason,
+                "mismatch_reason": mismatch_reason,
+            }
         raw_should_create = parsed.get("should_create_node", None)
         should_create_node = (
             None
@@ -7975,7 +8973,14 @@ def _get_transition_analysis(
         if not matched:
             logger.warning(
                 "Action mismatch detected: intended '%s', reason: %s",
-                element_label, parsed.get("mismatch_reason", "unknown"),
+                element_label, mismatch_reason or "unknown",
+            )
+        if semantic_repair:
+            logger.info(
+                "Transition semantic override: '%s' -> '%s' (%s)",
+                element_label,
+                corrected_name,
+                semantic_repair.get("corrected_element_category", "unknown"),
             )
 
         return (
@@ -7992,11 +8997,12 @@ def _get_transition_analysis(
             should_explore,
             visual_unusable_reason,
             visible_content_summary,
+            semantic_repair,
         )
 
     except Exception as e:
         logger.debug("Transition analysis failed: %s", e)
-        return element_label, False, "", 0, 0, True, None, "transition analysis failed", "unknown", True, True, "", ""
+        return element_label, False, "", 0, 0, True, None, "transition analysis failed", "unknown", True, True, "", "", {}
 
 
 # 鈹€鈹€ Hierarchical backtracking (D5 + D11) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€

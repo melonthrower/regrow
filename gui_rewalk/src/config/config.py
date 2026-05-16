@@ -80,6 +80,7 @@ APP_BINARY_MAP: Dict[str, str] = {
     "setting": "gnome-control-center",
     "calendar": "gnome-calendar",
     "calculator": "gnome-calculator",
+    "Ubuntu Software": "gnome-software",
     "terminal": "gnome-terminal",
     "mines": "gnome-mines",
     # ── Batch 1: GNOME utilities ──
@@ -111,6 +112,12 @@ APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
     "Chrome": ["google-chrome", "Google Chrome", "Chrome"],
     "terminal": ["gnome-terminal", "Terminal"],
     "calculator": ["gnome-calculator", "Calculator"],
+    "Ubuntu Software": [
+        "gnome-software",
+        "Ubuntu Software",
+        "Software",
+        "org.gnome.Software",
+    ],
     "calendar": ["gnome-calendar", "Calendar"],
     "mines": ["gnome-mines", "Mines"],
     "LibreOffice calc": ["soffice", "libreoffice", "LibreOffice Calc", "LibreOffice"],

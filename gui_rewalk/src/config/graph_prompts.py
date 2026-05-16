@@ -116,6 +116,38 @@ CRITICAL classification rules:
   visible UI surface. They are not shallow merely because their content is
   predictable.
 
+Entry-kind and exploration-policy rules:
+- In addition to `category`, assign every candidate an `entry_kind` and
+  `exploration_policy`.
+- `entry_kind="app_function"`: finite application functions or structural
+  areas such as tabs, app menus, sidebars, categories, settings pages, search,
+  help/about/preferences, mode selectors, and category pages. If it is
+  navigational, use `exploration_policy="explore_all"`.
+- `entry_kind="data_item"`: repeated content records such as content cards,
+  result rows, list records, documents, products, messages, files, or other
+  user/content data. If clicking them opens the same kind of detail page,
+  classify representative items as navigation with
+  `exploration_policy="sample_by_group"` and put the shared group name in
+  `group_id`; record the rest as non-navigation metadata.
+- `entry_kind="value_option"`: dropdown/listbox/menu options that choose one
+  value for an existing control. Usually shallow with
+  `exploration_policy="record_only"` unless the option changes the app mode or
+  reveals new controls.
+- `entry_kind="recovery_control"`: back/home/close/dismiss controls used to
+  recover from dialogs or pages. Usually `exploration_policy="recovery_only"`,
+  not BFS exploration.
+- `entry_kind="destructive_action"`: install, update, uninstall, remove,
+  delete, reset, save/apply/add system configuration, account/network/privacy/
+  security changes, or actions that can modify the OS or make exploration hard
+  to recover. Use category `"dangerous"` and
+  `exploration_policy="record_only"`.
+- Do not confuse structural category/filter/navigation entries with repeated
+  content records. Structural entries that switch to finite app-defined areas
+  are `app_function`/`explore_all`; repeated records of the same content type
+  are `data_item`/`sample_by_group`.
+- System-level install/update/uninstall or equivalent OS-modifying buttons are
+  `destructive_action`, category `"dangerous"`, `record_only`.
+
 Respond in strict JSON:
 ```json
 {{
@@ -131,6 +163,9 @@ Respond in strict JSON:
          "option_value": "",
          "control_label": "",
          "setting_effect": "none",
+         "entry_kind": "app_function",
+         "exploration_policy": "explore_all",
+         "group_id": "",
          "likely_new_page_score": 0.92,
          "reason": "why this likely leads to a new page"
       }}
@@ -168,6 +203,9 @@ Important:
   `element_id` empty in this list.
 - You MUST classify ALL framework candidates, not just the navigation ones. Include dangerous and shallow candidates in your response with the appropriate category so they can be filtered out.
 - For candidates that are part of a visible list, chooser, menu, table, or repeated row group, include `list_group_type`: one of `"value_option"`, `"detail_navigation"`, `"repeated_detail_item"`, `"data_item"`, or `""`; and include `option_value`: the exact visible value/name in that row or option, if any.
+- Always include `entry_kind`: one of `"app_function"`, `"data_item"`, `"value_option"`, `"recovery_control"`, `"destructive_action"`, or `""`.
+- Always include `exploration_policy`: one of `"explore_all"`, `"sample_by_group"`, `"record_only"`, `"recovery_only"`, or `""`.
+- Use `group_id` for repeated data/content groups that should be sampled together, for example `"content_card"`, `"record_row"`, `"result_item"`, `"file_row"`, `"message_row"`, or a short group name visible from the page.
 - Include `setting_effect`: one of `"none"`, `"persistent_setting"`,
   `"session_only"`, or `"unknown"`. `persistent_setting` only means the value
   may be saved beyond the current screen. Classify it as `"dangerous"` only
@@ -193,11 +231,15 @@ Important:
   set `list_group_type` to `"detail_navigation"`, and explain that it should be
   opened once to reveal recordable values. Do not classify the closed chooser
   itself as `"shallow"` merely because changing its final value is predictable.
-- **DETAIL LIST ROWS**: If a list row opens a concrete detail/configuration page
-  for that item, classify it as `"navigation"` and set `list_group_type` to
-  `"detail_navigation"`. If many rows open the same type of detail page, explore
-  one representative and mark the skipped rows as `"display"` with
-  `list_group_type` `"repeated_detail_item"` and their exact `option_value`.
+- **DETAIL LIST ROWS**: If a row opens a concrete app function/configuration
+  page, classify it as `"navigation"`, set `entry_kind` to `"app_function"`,
+  `exploration_policy` to `"explore_all"`, and set `list_group_type` to
+  `"detail_navigation"`. If many rows open the same type of repeated content
+  detail page (for example content cards, files, messages, result rows), classify
+  representative rows as `"navigation"` with `entry_kind="data_item"`,
+  `exploration_policy="sample_by_group"`, and the same `group_id`; mark
+  non-representative rows as `"display"` or `"shallow"` with their exact
+  `option_value` so they remain available as parameters.
 - **SIMILAR ITEM GROUPING**: Look for groups of similar/repetitive items on the page — for example, a list of log entries, multiple alarm cards, calendar events, email rows, chat messages, file list items, etc. These are items that share the same structure and clicking any one of them would lead to the same type of detail view. For such groups, mark ONLY ONE representative item with its normal category (e.g. "navigation"), and mark ALL OTHER items in the group as `"category": "display"` with `"reason": "similar_group: only one representative needed"`. The representative should be the first or most prominent item in the group. This is critical to avoid wasting exploration budget on repetitive items that all lead to structurally identical pages.
 
 Framework unseen candidates JSON:
@@ -411,8 +453,11 @@ Next element to explore: "{next_element_label}" at position ({next_x}, {next_y})
 Answer seven questions:
 
 Q1 Action matched intent: Did the action achieve what was intended by "{element_label}"? For example, if the action was "Click push-button: Save" but a dropdown menu unrelated to saving appeared instead, the answer is false. If the visual change is consistent with what clicking that element should do, the answer is true.
+Always identify the actual clicked control from the screenshots. If the click location appears correct but the provided element name/meaning is wrong, still report the actual visible control identity in the actual_element_* fields.
 
-Q2 Semantic description: What did this action actually accomplish? Give one concise sentence describing the real effect, not the intended effect.
+Q2 Semantic description: What did this action actually accomplish? Give one concise sentence describing the real effect, not the intended effect. If it produced no visible response, say that explicitly.
+
+Q2b Possible no-op or mismatch reason: If the action produced no visible response or did not achieve the expected result, give the most likely visible/contextual reason. For example, a printer search button may show no visible result because no printer is available or no search UI is opened on an empty printers page. Do not invent hidden state; phrase uncertain reasons as "possibly".
 
 Q3 Can continue directly: Can we click "{next_element_label}" directly from the current screen without going back to the original page?
 Consider whether the change is a temporary overlay or persistent state change, whether it covers the next element, and whether clicking the next element from this screen would produce the same result as from the original screen.
@@ -445,6 +490,11 @@ Respond in JSON:
 {{{{
   "action_matched": true or false,
   "mismatch_reason": "if action_matched is false, explain what went wrong",
+  "actual_element_name": "actual concise name of the clicked visible control; use the screenshot/control appearance, not only the provided label",
+  "actual_element_category": "navigation | shallow | display | dangerous | unknown",
+  "actual_element_function": "what this control is normally for, inferred from visible context",
+  "actual_element_reason": "brief visual evidence for the actual control identity",
+  "no_op_or_mismatch_reason": "if no visible response or mismatch occurred, give the likely reason, using 'possibly' when uncertain; otherwise empty",
   "semantic_description": "one sentence describing what the action ACTUALLY did",
   "can_continue": true or false,
   "continue_reason": "brief explanation of the judgment",
@@ -474,8 +524,11 @@ Changed region bounding box: ({x1}, {y1}) to ({x2}, {y2})
 Answer six questions:
 
 Q1 Action matched intent: Did the action achieve what was intended by "{element_label}"? For example, if the action was "Click push-button: Save" but a dropdown menu unrelated to saving appeared instead, the answer is false. If the visual change is consistent with what clicking that element should do, the answer is true.
+Always identify the actual clicked control from the screenshots. If the click location appears correct but the provided element name/meaning is wrong, still report the actual visible control identity in the actual_element_* fields.
 
-Q2 Semantic description: What did this action actually accomplish? Give one concise sentence describing the real effect, not the intended effect.
+Q2 Semantic description: What did this action actually accomplish? Give one concise sentence describing the real effect, not the intended effect. If it produced no visible response, say that explicitly.
+
+Q2b Possible no-op or mismatch reason: If the action produced no visible response or did not achieve the expected result, give the most likely visible/contextual reason. For example, a printer search button may show no visible result because no printer is available or no search UI is opened on an empty printers page. Do not invent hidden state; phrase uncertain reasons as "possibly".
 
 Q3 New page/state description: Based on the changed region, describe what this new UI state is about. Focus on the functional purpose: what can the user do here?
 
@@ -505,6 +558,11 @@ Respond in JSON:
 {{{{
   "action_matched": true or false,
   "mismatch_reason": "if action_matched is false, explain what went wrong",
+  "actual_element_name": "actual concise name of the clicked visible control; use the screenshot/control appearance, not only the provided label",
+  "actual_element_category": "navigation | shallow | display | dangerous | unknown",
+  "actual_element_function": "what this control is normally for, inferred from visible context",
+  "actual_element_reason": "brief visual evidence for the actual control identity",
+  "no_op_or_mismatch_reason": "if no visible response or mismatch occurred, give the likely reason, using 'possibly' when uncertain; otherwise empty",
   "semantic_description": "one sentence describing what the action ACTUALLY did",
   "page_description": "functional description of the new page/state based on the changed region",
   "screenshot_usable": true or false,

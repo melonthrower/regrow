@@ -1687,6 +1687,7 @@ def execute_graph_exploration(
         visual_unusable_reason = ""
         visual_visible_content_summary = ""
         visual_semantic_repair: Dict[str, Any] = {}
+        visual_state_type = ""
         if is_self_loop:
             after_screenshot_bytes = obs.get("screenshot")
             visual_change = _compute_self_loop_visual_change(
@@ -1804,6 +1805,11 @@ def execute_graph_exploration(
                     )
                 )
             ):
+                visual_state_type = _visual_state_type_for_transition(
+                    visual_state_change_type,
+                    element,
+                    visual_screenshot_usable,
+                )
                 visual_state_id = _register_visual_self_loop_state(
                     graph=graph,
                     obs=obs,
@@ -1815,6 +1821,18 @@ def execute_graph_exploration(
                     parent_state_id=current_state_id,
                     element_label=element_label,
                     visual_change=visual_change,
+                    opening_action=action,
+                    before_screenshot_path=before_screenshot_path,
+                    state_type=visual_state_type,
+                    state_change_type=visual_state_change_type,
+                    page_description=(
+                        visual_page_description or visual_semantic_desc or element_label
+                    ),
+                    node_decision_reason=visual_node_decision_reason,
+                    screenshot_usable=visual_screenshot_usable,
+                    should_explore=visual_should_explore,
+                    visual_unusable_reason=visual_unusable_reason,
+                    visible_content_summary=visual_visible_content_summary,
                 )
                 if visual_state_id and visual_state_id != current_state_id:
                     logger.info(
@@ -1846,6 +1864,8 @@ def execute_graph_exploration(
                     graph.graph.nodes[new_state_id]["visible_content_summary"] = (
                         visual_visible_content_summary
                     )
+                    graph.graph.nodes[new_state_id]["state_type"] = visual_state_type
+                    graph.graph.nodes[new_state_id]["visual_state_type"] = visual_state_type
                     if not visual_screenshot_usable:
                         graph.graph.nodes[new_state_id]["screenshot_unreliable"] = True
                         graph.graph.nodes[new_state_id]["state_type"] = "visual_unreliable"
@@ -1952,6 +1972,14 @@ def execute_graph_exploration(
                     edge_data["visual_unusable_reason"] = visual_unusable_reason
                     edge_data["visible_content_summary"] = visual_visible_content_summary
                     edge_data["semantic_repair"] = visual_semantic_repair
+                    edge_data["visual_state_type"] = _visual_state_type_for_transition(
+                        visual_state_change_type,
+                        element,
+                        visual_screenshot_usable,
+                    )
+                    edge_data["visual_parent_state_id"] = current_state_id
+                    edge_data["opening_action"] = _action_as_sequence(action)
+                    edge_data["recovery_action"] = _default_visual_recovery_action()
             # Record self-loop in transition map too
             elem_uid = element.get("global_uid", "")
             if elem_uid:
@@ -1981,6 +2009,18 @@ def execute_graph_exploration(
                     visual_unusable_reason=visual_unusable_reason,
                     visible_content_summary=visual_visible_content_summary,
                     semantic_repair=visual_semantic_repair,
+                    visual_state_type=(
+                        _visual_state_type_for_transition(
+                            visual_state_change_type,
+                            element,
+                            visual_screenshot_usable,
+                        )
+                        if visual_self_change
+                        else ""
+                    ),
+                    visual_parent_state_id=current_state_id if visual_self_change else "",
+                    opening_action=action if visual_self_change else None,
+                    recovery_action=_default_visual_recovery_action() if visual_self_change else None,
                 )
             elog.log_action(
                 actions_taken, current_state_id, current_state_id,
@@ -2240,6 +2280,13 @@ def execute_graph_exploration(
                 current_state_id = resynced_id
             continue
 
+        if visual_self_change and not visual_state_type:
+            visual_state_type = _visual_state_type_for_transition(
+                visual_state_change_type or state_change_type,
+                element,
+                visual_screenshot_usable if visual_self_change else screenshot_usable,
+            )
+
         graph.add_transition(
             src=current_state_id,
             dst=new_state_id,
@@ -2258,6 +2305,16 @@ def execute_graph_exploration(
             edge_data["visual_unusable_reason"] = transition_unusable_reason
             edge_data["visible_content_summary"] = transition_visible_content_summary
             edge_data["semantic_repair"] = edge_semantic_repair
+            if visual_self_change:
+                edge_data["visual_self_change"] = True
+                edge_data["visual_self_change_promoted"] = promoted_visual_self_loop
+                edge_data["visual_change"] = visual_change or {}
+                edge_data["visual_state_type"] = visual_state_type
+                edge_data["visual_parent_state_id"] = current_state_id
+                edge_data["opening_action"] = _action_as_sequence(action)
+                edge_data["recovery_action"] = _default_visual_recovery_action()
+                edge_data["before_screenshot_path"] = before_screenshot_path
+                edge_data["after_screenshot_path"] = after_screenshot_path
         if semantic_deferred and graph.graph.has_edge(current_state_id, new_state_id):
             edge_data = graph.graph.edges[current_state_id, new_state_id]
             edge_data["semantic_deferred"] = True
@@ -2335,6 +2392,10 @@ def execute_graph_exploration(
                     else transition_visible_content_summary
                 ),
                 semantic_repair=edge_semantic_repair,
+                visual_state_type=visual_state_type if visual_self_change else "",
+                visual_parent_state_id=current_state_id if visual_self_change else "",
+                opening_action=action if visual_self_change else None,
+                recovery_action=_default_visual_recovery_action() if visual_self_change else None,
             )
 
         action_type = "compound" if isinstance(action, list) else (
@@ -3415,6 +3476,58 @@ def _compute_visual_snapshot_id(screenshot_bytes: Optional[bytes]) -> Optional[s
     return "vsc_" + hashlib.sha256(screenshot_bytes).hexdigest()[:12]
 
 
+def _visual_state_type_for_transition(
+    state_change_type: str,
+    element: Optional[Dict[str, Any]] = None,
+    screenshot_usable: bool = True,
+) -> str:
+    if not screenshot_usable:
+        return "visual_unreliable"
+    change_type = str(state_change_type or "").strip().lower()
+    element = element or {}
+    role = str(element.get("role") or element.get("tag") or "").strip().lower()
+    label_text = " ".join(
+        str(element.get(key, "") or "").strip().lower()
+        for key in (
+            "name", "text", "vlm_element_name", "tag", "role",
+        )
+        if element.get(key)
+    )
+    if change_type in {"no_op", "visual_noise"}:
+        return "visual_noise"
+    if change_type == "loading_or_blank":
+        return "visual_unreliable"
+    if change_type == "new_dialog":
+        return "visual_dialog"
+    if change_type == "new_page":
+        return "visual_page"
+    if change_type == "mode_or_tab_change":
+        return "visual_mode_or_tab"
+    if role in {"combo-box", "combobox"} or any(
+        token in label_text for token in ("combo", "dropdown", "drop-down")
+    ):
+        return "visual_value_list"
+    if change_type == "new_overlay":
+        return "visual_overlay"
+    if change_type == "local_state_change":
+        return "visual_local_state"
+    if change_type == "collapse_or_dismiss":
+        return "visual_dismissed"
+    return "visual_deferred"
+
+
+def _action_as_sequence(action: Any) -> List[Dict[str, Any]]:
+    if isinstance(action, list):
+        return [a for a in action if isinstance(a, dict)]
+    if isinstance(action, dict):
+        return [action]
+    return []
+
+
+def _default_visual_recovery_action() -> Dict[str, Any]:
+    return {"action_type": "PRESS", "parameters": {"key": "escape"}}
+
+
 def _register_visual_self_loop_state(
     graph: StateGraph,
     obs: Dict[str, Any],
@@ -3426,6 +3539,18 @@ def _register_visual_self_loop_state(
     parent_state_id: str = "",
     element_label: str = "",
     visual_change: Optional[Dict[str, Any]] = None,
+    opening_action: Any = None,
+    before_screenshot_path: str = "",
+    after_screenshot_path: str = "",
+    state_type: str = "",
+    state_change_type: str = "",
+    page_description: str = "",
+    node_decision_reason: str = "",
+    screenshot_usable: bool = True,
+    should_explore: bool = True,
+    visual_unusable_reason: str = "",
+    visible_content_summary: str = "",
+    recovery_action: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Register a deferred visual node for a meaningful self-loop surface."""
     screenshot_bytes = obs.get("screenshot")
@@ -3434,6 +3559,11 @@ def _register_visual_self_loop_state(
     state_id = _compute_visual_snapshot_id(screenshot_bytes)
     if not state_id:
         return None
+    try:
+        visual_phash = StateGraph.compute_visual_state_id(screenshot_bytes)
+    except Exception:
+        visual_phash = ""
+    resolved_state_type = state_type or "visual_self_loop"
 
     a11y_xml = obs.get("accessibility_tree", "") or ""
     elem_dicts: List[Dict[str, Any]] = []
@@ -3469,21 +3599,38 @@ def _register_visual_self_loop_state(
         screenshot_path=ss_path,
         app_name=app_name,
         action_path_from_root=action_path,
-        state_type="visual_self_loop",
+        state_type=resolved_state_type,
     )
     if state_id in graph.graph:
         if elem_dicts and not graph.graph.nodes[state_id].get("elements"):
             graph.graph.nodes[state_id]["elements"] = elem_dicts
-        graph.graph.nodes[state_id]["visual_parent_state"] = parent_state_id
-        graph.graph.nodes[state_id]["visual_trigger"] = element_label
-        graph.graph.nodes[state_id]["visual_change"] = visual_change or {}
-        graph.graph.nodes[state_id]["semantic_deferred"] = True
+        node_data = graph.graph.nodes[state_id]
+        node_data["state_type"] = resolved_state_type
+        node_data["visual_phash"] = visual_phash
+        node_data["visual_exact_hash"] = state_id
+        node_data["visual_parent_state"] = parent_state_id
+        node_data["visual_parent_state_id"] = parent_state_id
+        node_data["visual_trigger"] = element_label
+        node_data["opening_action"] = _action_as_sequence(opening_action)
+        node_data["visual_opening_action"] = _action_as_sequence(opening_action)
+        node_data["recovery_action"] = recovery_action or _default_visual_recovery_action()
+        node_data["visual_change"] = visual_change or {}
+        node_data["semantic_deferred"] = True
+        node_data["before_screenshot_path"] = before_screenshot_path
+        node_data["after_screenshot_path"] = after_screenshot_path or ss_path
+        node_data["state_change_type"] = state_change_type
+        node_data["page_description"] = page_description
+        node_data["node_decision_reason"] = node_decision_reason
+        node_data["screenshot_usable"] = screenshot_usable
+        node_data["should_explore"] = should_explore
+        node_data["visual_unusable_reason"] = visual_unusable_reason
+        node_data["visible_content_summary"] = visible_content_summary
 
     if save_node_artifacts and node_artifact_dir:
         _save_state_artifacts(
             node_artifact_dir=node_artifact_dir,
             state_id=state_id,
-            state_type="visual_self_loop",
+            state_type=resolved_state_type,
             screenshot_bytes=screenshot_bytes,
             screenshot_path=ss_path,
             a11y_xml=a11y_xml,
@@ -3864,6 +4011,13 @@ def _maybe_generate_llm_unseen_candidates_report(
     if static_chooser_functions:
         node_local_functions.extend(static_chooser_functions)
         llm_result["static_visible_setting_controls"] = static_chooser_functions
+    a11y_combo_functions = _extract_a11y_combo_value_control_functions(
+        a11y_xml=obs.get("accessibility_tree", ""),
+        app_name=app_name,
+    )
+    if a11y_combo_functions:
+        node_local_functions.extend(a11y_combo_functions)
+        llm_result["a11y_combo_value_controls"] = a11y_combo_functions
     setting_controls = _normalize_setting_controls_from_node_local_functions(
         node_local_functions
     )
@@ -3894,6 +4048,7 @@ def _maybe_generate_llm_unseen_candidates_report(
         "setting_controls": setting_controls,
         "value_controls": setting_controls,
         "static_visible_setting_controls": llm_result.get("static_visible_setting_controls", []),
+        "a11y_combo_value_controls": llm_result.get("a11y_combo_value_controls", []),
         "sampled_data_item_groups": llm_result.get("sampled_data_item_groups", []),
         "coverage_fallback_candidates": llm_result.get("coverage_fallback_candidates", []),
         "supplemental_raw_response": llm_result.get("supplemental_raw_response", ""),
@@ -5410,6 +5565,10 @@ def _append_transition_record(
     visual_unusable_reason: str = "",
     visible_content_summary: str = "",
     semantic_repair: Optional[Dict[str, Any]] = None,
+    visual_state_type: str = "",
+    visual_parent_state_id: str = "",
+    opening_action: Any = None,
+    recovery_action: Optional[Dict[str, Any]] = None,
 ) -> None:
     row = {
         "src": src,
@@ -5434,6 +5593,10 @@ def _append_transition_record(
         "visual_unusable_reason": visual_unusable_reason,
         "visible_content_summary": visible_content_summary,
         "semantic_repair": semantic_repair or {},
+        "visual_state_type": visual_state_type,
+        "visual_parent_state_id": visual_parent_state_id,
+        "opening_action": _action_as_sequence(opening_action),
+        "recovery_action": recovery_action or {},
     }
     with open(transition_log_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -5886,6 +6049,171 @@ def _extract_static_unmatched_chooser_node_local_functions(
     return functions
 
 
+def _extract_a11y_combo_value_control_functions(
+    a11y_xml: str,
+    app_name: str,
+) -> List[Dict[str, Any]]:
+    """Record closed combo-box values when A11y already exposes menu items."""
+    if not a11y_xml:
+        return []
+    try:
+        root = ET.fromstring(a11y_xml)
+    except ET.ParseError:
+        return []
+    subtree = _find_active_a11y_surface(root, app_name)
+    if subtree is None:
+        return []
+
+    parent_map = {
+        child: parent
+        for parent in subtree.iter()
+        for child in list(parent)
+    }
+    rows: List[Dict[str, Any]] = []
+    for combo in subtree.iter("combo-box"):
+        if not _a11y_state_true(combo, "visible") or not _a11y_state_true(combo, "showing"):
+            continue
+        values = _dedupe_text_keep_order(
+            _first_descendant_text_value(item)
+            for item in combo.iter("menu-item")
+        )
+        current_value = str(combo.get("name") or combo.text or "").strip()
+        if not values and not current_value:
+            continue
+        label, section = _a11y_combo_label_and_section(combo, parent_map)
+        if not label:
+            label = current_value or f"combo_box_{len(rows) + 1}"
+        rows.append({
+            "combo": combo,
+            "label": label,
+            "section": section,
+            "current_value": current_value,
+            "values": values,
+        })
+
+    label_counts: Dict[str, int] = {}
+    for row in rows:
+        key = _normalize_identity(str(row.get("label") or ""))
+        label_counts[key] = label_counts.get(key, 0) + 1
+
+    functions: List[Dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        label = str(row.get("label") or "").strip()
+        section = str(row.get("section") or "").strip()
+        label_key = _normalize_identity(label)
+        if section and (
+            label_counts.get(label_key, 0) > 1
+            or label_key in {"image", "adjustment", "style", "mode", "type", "format"}
+        ):
+            label = f"{section} {label}"
+        values = row.get("values", []) or []
+        current_value = str(row.get("current_value") or "").strip()
+        combo = row["combo"]
+        functions.append({
+            "id": f"a11y_combo_{index}",
+            "name": label,
+            "text": current_value,
+            "role": "combo-box",
+            "tag": "combo-box",
+            "bbox": _a11y_node_bbox(combo),
+            "category": "display",
+            "function_scope": "node-local-visible-setting",
+            "list_group_type": "value_option_group",
+            "option_value": current_value,
+            "options": values,
+            "option_values": values,
+            "option_count": len(values),
+            "control_label": label,
+            "current_value": current_value,
+            "control_type": "combo-box",
+            "executable": False,
+            "source": "a11y_combo_children",
+            "reason": (
+                "A visible combo-box exposes its selectable menu-item values "
+                "in the current a11y tree, so the values are preserved as "
+                "node-local metadata without BFS expansion."
+            ),
+        })
+    return functions
+
+
+def _a11y_combo_label_and_section(
+    combo: ET.Element,
+    parent_map: Dict[ET.Element, ET.Element],
+) -> tuple[str, str]:
+    label = _a11y_preceding_sibling_label(combo, parent_map)
+    row = _a11y_ancestor(combo, parent_map, "list-item")
+    if not label and row is not None:
+        label = _a11y_first_label_outside(row, excluded=combo)
+
+    section = ""
+    if row is not None:
+        listbox = _a11y_ancestor(row, parent_map, "list-box")
+        if listbox is not None:
+            for child in list(listbox):
+                if child is row:
+                    break
+                if _a11y_local_tag(child) != "list-item":
+                    continue
+                if any(_a11y_local_tag(desc) == "combo-box" for desc in child.iter()):
+                    continue
+                section_label = _a11y_first_label_outside(child, excluded=None)
+                if section_label:
+                    section = section_label
+    return label, section
+
+
+def _a11y_preceding_sibling_label(
+    node: ET.Element,
+    parent_map: Dict[ET.Element, ET.Element],
+) -> str:
+    parent = parent_map.get(node)
+    if parent is None:
+        return ""
+    label = ""
+    for child in list(parent):
+        if child is node:
+            break
+        if _a11y_local_tag(child) == "label":
+            child_label = _first_descendant_text_value(child)
+            if child_label:
+                label = child_label
+    return label
+
+
+def _a11y_ancestor(
+    node: ET.Element,
+    parent_map: Dict[ET.Element, ET.Element],
+    tag: str,
+) -> Optional[ET.Element]:
+    cur = parent_map.get(node)
+    while cur is not None:
+        if _a11y_local_tag(cur) == tag:
+            return cur
+        cur = parent_map.get(cur)
+    return None
+
+
+def _a11y_first_label_outside(
+    node: ET.Element,
+    excluded: Optional[ET.Element],
+) -> str:
+    excluded_nodes = set(excluded.iter()) if excluded is not None else set()
+    for child in node.iter():
+        if child in excluded_nodes:
+            continue
+        if _a11y_local_tag(child) != "label":
+            continue
+        label = _first_descendant_text_value(child)
+        if label:
+            return label
+    return ""
+
+
+def _a11y_local_tag(node: ET.Element) -> str:
+    return str(node.tag).rsplit("}", 1)[-1]
+
+
 def _match_listbox_options_to_control(
     control_bbox: Dict[str, int],
     listboxes: List[Dict[str, Any]],
@@ -6081,14 +6409,33 @@ def _normalize_setting_controls_from_node_local_functions(
             "executable": bool(fn.get("executable", False)),
             "node_local_function_id": str(fn.get("id") or fn.get("element_id") or ""),
         })
-    for index, group in enumerate(value_option_groups.values()):
+    rich_value_controls: Dict[str, set[str]] = {}
+    for control in controls:
+        label_key = _normalize_identity(str(control.get("label") or ""))
+        if not label_key:
+            continue
+        values = {
+            str(v).strip().lower()
+            for v in control.get("values", []) or []
+            if str(v).strip()
+        }
+        if values:
+            rich_value_controls.setdefault(label_key, set()).update(values)
+
+    emitted_group_index = 0
+    for group in value_option_groups.values():
         values = _dedupe_text_keep_order(group.get("values", []))
         if not values or _looks_like_sidebar_value_pollution(values):
             continue
+        label_key = _normalize_identity(str(group.get("label") or ""))
+        value_keys = {str(v).strip().lower() for v in values if str(v).strip()}
+        if value_keys and value_keys.issubset(rich_value_controls.get(label_key, set())):
+            continue
+        emitted_group_index += 1
         effects = sorted(str(v) for v in group.get("setting_effects", set()) if str(v))
         persistent = "persistent_setting" in {v.lower() for v in effects}
         controls.append({
-            "control_id": f"value_option_group_{index + 1}",
+            "control_id": f"value_option_group_{emitted_group_index}",
             "label": group.get("label") or "visible value options",
             "control_type": "value-option-group",
             "current_value": "",

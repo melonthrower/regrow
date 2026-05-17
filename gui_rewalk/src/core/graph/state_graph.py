@@ -270,6 +270,13 @@ class StateGraph:
 
     def visual_state_matches(self, id_a: str, id_b: str) -> bool:
         """Check if two pHash state IDs are within the similarity threshold."""
+        def _resolve_visual_hash(state_id: str) -> str:
+            data = self.graph.nodes.get(state_id, {}) if state_id in self.graph else {}
+            visual_hash = str(data.get("visual_phash") or "").strip()
+            return visual_hash or state_id
+
+        id_a = _resolve_visual_hash(id_a)
+        id_b = _resolve_visual_hash(id_b)
         try:
             ha = imagehash.hex_to_hash(id_a)
             hb = imagehash.hex_to_hash(id_b)

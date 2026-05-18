@@ -277,6 +277,7 @@ def execute_graph_exploration(
     bfs_enqueued: set = set()      # BFS: states already enqueued
     consecutive_arrival_mismatches = 0  # Fix 1: track repeated failures
     coord_refresh_fail_counts: Dict[str, int] = {}
+    mismatch_fail_counts: Dict[str, int] = {}
     transition_log_path = ""
     dashboard = elog.ExplorationDashboard(app_name, max_actions)
     cost_dir = os.path.join(
@@ -2230,10 +2231,22 @@ def execute_graph_exploration(
             )
 
         if not action_matched:
+            elem_uid = element.get("global_uid", "")
+            mismatch_key = f"{current_state_id}:{elem_uid or element.get('id', '')}"
+            mismatch_fail_counts[mismatch_key] = (
+                mismatch_fail_counts.get(mismatch_key, 0) + 1
+            )
+            repaired_category = str(
+                (edge_semantic_repair or {}).get("corrected_element_category") or ""
+            ).strip().lower()
+            terminal_repair = repaired_category in {
+                "shallow", "display", "dangerous",
+            }
             logger.warning(
                 "Mismatch rollback: '%s' did not produce expected result. "
-                "Pressing Escape and retrying later.",
+                "Pressing Escape%s.",
                 element_label,
+                " and marking handled" if terminal_repair else " and retrying later",
             )
             # Dismiss unintended UI (menu/dropdown/popup)
             try:
@@ -2243,6 +2256,55 @@ def execute_graph_exploration(
                 time.sleep(0.5)
             except Exception:
                 pass
+
+            if terminal_repair or mismatch_fail_counts[mismatch_key] >= 2:
+                if elem_uid:
+                    memory.mark_explored(elem_uid)
+                    _mark_state_failed_uid(
+                        graph,
+                        current_state_id,
+                        elem_uid,
+                        (
+                            "semantic_terminal_mismatch_uids"
+                            if terminal_repair
+                            else "action_mismatch_failed_uids"
+                        ),
+                    )
+                graph.mark_element_visited(current_state_id, element["id"])
+                if terminal_repair:
+                    logger.info(
+                        "Mismatch repair marked '%s' (uid=%s) handled as %s",
+                        element_label,
+                        elem_uid[:8] if elem_uid else "?",
+                        repaired_category,
+                    )
+                else:
+                    logger.warning(
+                        "Mismatch rollback: '%s' (uid=%s) failed %d times on "
+                        "state %s; marking handled to avoid retry loop",
+                        element_label,
+                        elem_uid[:8] if elem_uid else "?",
+                        mismatch_fail_counts[mismatch_key],
+                        current_state_id[:8],
+                    )
+
+                obs = env._get_obs()
+                resynced_id, obs = _register_state(
+                    graph, obs, app_name, screenshot_dir,
+                    action_path=graph.get_action_path(current_state_id),
+                    ocr=ocr,
+                    node_artifact_dir=node_artifact_dir,
+                    save_node_artifacts=save_node_artifacts,
+                    env=env,
+                )
+                if resynced_id and resynced_id != current_state_id:
+                    logger.info(
+                        "Mismatch resync: state changed %s -> %s",
+                        current_state_id[:8], resynced_id[:8],
+                    )
+                    bfs_queue.appendleft(current_state_id)
+                    current_state_id = resynced_id
+                continue
 
             # 鈹€鈹€ Fix 2b: Undo the premature visited/explored marks so the
             #    element gets another chance on a future visit.  Mismatch
@@ -4492,6 +4554,23 @@ def _cached_unseen_candidate_semantics(
             if isinstance(item, dict)
             and not _is_recovery_only_navigation_candidate(item)
             and _is_bound_vlm_discovered_item(item)
+            and str(
+                item.get("vlm_category")
+                or item.get("category")
+                or ""
+            ).strip().lower() == "navigation"
+            and str(
+                item.get("vlm_exploration_policy")
+                or item.get("exploration_policy")
+                or "explore_all"
+            ).strip().lower() not in {"record_only", "recovery_only"}
+            and str(
+                item.get("vlm_entry_kind")
+                or item.get("entry_kind")
+                or ""
+            ).strip().lower() not in {
+                "destructive_action", "recovery_control", "value_option",
+            }
         ]
     return (
         0,

@@ -7952,6 +7952,48 @@ def _top_layer_signature(element: Dict[str, Any]) -> tuple:
     )
 
 
+def _ui_element_top_layer_signature(element: UIElement) -> tuple:
+    extra = getattr(element, "extra", {}) or {}
+    if not isinstance(extra, dict):
+        return ()
+    return _top_layer_signature({
+        "top_layer_tag": extra.get("top_layer_tag", ""),
+        "top_layer_name": extra.get("top_layer_name", ""),
+        "top_layer_modal": bool(extra.get("top_layer_modal", False)),
+        "top_layer_bbox": extra.get("top_layer_bbox", {}),
+    })
+
+
+def _filter_fresh_elements_for_target_scope(
+    fresh: List[UIElement],
+    element: Dict[str, Any],
+) -> Optional[List[UIElement]]:
+    """Limit live-coordinate matching to the target's current top layer.
+
+    If the cached graph element belongs to a menu/dialog/popover, matching it
+    against the background app is unsafe: GTK keeps lower controls visible in
+    the a11y tree, and the same screen point can mean a different widget after
+    the overlay disappears.  Returning None means the expected top layer is not
+    present in the live tree and the caller should recover/replay instead.
+    """
+    target_sig = _top_layer_signature(element)
+    if not target_sig:
+        return fresh
+
+    scoped = [fe for fe in fresh if _ui_element_top_layer_signature(fe) == target_sig]
+    if not scoped:
+        logger.warning(
+            "Coord refresh: expected top-layer %s for %s '%s' is not present "
+            "in live a11y tree",
+            target_sig,
+            element.get("tag", ""),
+            element.get("name") or element.get("text")
+            or element.get("vlm_semantic_name") or "",
+        )
+        return None
+    return scoped
+
+
 def _elements_scoped_to_active_top_layer(
     elements: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -8708,12 +8750,25 @@ def _refresh_element_coords(
     )
     if not fresh:
         return False
+    scoped_fresh = _filter_fresh_elements_for_target_scope(fresh, element)
+    if scoped_fresh is None:
+        return False
+    fresh = scoped_fresh
 
     tag = element.get("tag", "")
     name = element.get("name", "")
     text = element.get("text", "")
     old_cx = element["screen_x"] + element["width"] // 2
     old_cy = element["screen_y"] + element["height"] // 2
+    strong_label_value = (
+        name
+        or text
+        or element.get("vlm_semantic_name")
+        or element.get("mapped_framework_name")
+        or element.get("mapped_framework_text")
+        or ""
+    )
+    has_strong_label = bool(str(strong_label_value).strip())
     strong_native_identity = bool((name or text).strip()) and not fused_or_deferred_identity
 
     # Primary match: same tag + name (or text for unnamed)
@@ -8778,7 +8833,14 @@ def _refresh_element_coords(
             best_visible: Optional[Dict[str, Any]] = None
             best_visible_bbox: Dict[str, int] = {}
             best_visible_dist = float("inf")
-            for item in extract_all_visible_elements(a11y_xml, app_name):
+            visible_items = extract_all_visible_elements(a11y_xml, app_name)
+            target_layer = _top_layer_signature(element)
+            if target_layer:
+                visible_items = [
+                    item for item in visible_items
+                    if _top_layer_signature(item) == target_layer
+                ]
+            for item in visible_items:
                 item_label = _normalize_identity(
                     str(item.get("name") or item.get("text") or "")
                 )
@@ -8855,7 +8917,7 @@ def _refresh_element_coords(
     # toggle-button while nearby text says "Wired".  In that case, prefer the
     # same mapped role/tag near the old execution bbox instead of failing the
     # whole traversal on a label mismatch.
-    allow_role_bbox_fallback = not strong_native_identity
+    allow_role_bbox_fallback = not has_strong_label
     if best is None and allow_role_bbox_fallback and (
         element.get("vlm_discovered")
         or element.get("mapped_framework_id")

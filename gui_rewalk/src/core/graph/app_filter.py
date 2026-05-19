@@ -50,7 +50,7 @@ INTERACTIVE_TAGS_ENDSWITH = (
 INTERACTIVE_TAGS_EXACT = {
     "alert", "canvas", "check-box", "combo-box", "entry", "icon",
     "image", "paragraph", "scroll-bar", "section", "slider", "static",
-    "table-cell", "terminal", "text",
+    "tab", "page-tab", "table-cell", "terminal", "text",
 }
 
 # Tags that are often passive (non-clickable) display elements.

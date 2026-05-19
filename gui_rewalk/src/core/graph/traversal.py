@@ -4083,6 +4083,28 @@ def _maybe_generate_llm_unseen_candidates_report(
     setting_controls = _normalize_setting_controls_from_node_local_functions(
         node_local_functions
     )
+    unmatched_raw_a11y_match_hints = _build_unmatched_raw_a11y_match_hints(
+        llm_result.get("unmatched_visual_candidates", []),
+        obs.get("accessibility_tree", ""),
+        app_name,
+    )
+    strong_unmatched_hints = [
+        hint for hint in unmatched_raw_a11y_match_hints
+        if hint.get("confidence") == "strong"
+    ]
+    if strong_unmatched_hints:
+        samples = []
+        for hint in strong_unmatched_hints[:5]:
+            raw = hint.get("raw_a11y", {})
+            samples.append(
+                f"{hint.get('unmatched_name', '')} -> "
+                f"{raw.get('tag', '')} {raw.get('name') or raw.get('text') or ''}"
+            )
+        logger.warning(
+            "VLM unmatched candidates have raw A11y hints on %s: %s",
+            state_id[:8],
+            "; ".join(samples),
+        )
 
     payload = {
         "state_id": state_id,
@@ -4102,6 +4124,7 @@ def _maybe_generate_llm_unseen_candidates_report(
         "has_modal_dialog": llm_result.get("has_modal_dialog", False),
         "navigation_controls": llm_result.get("navigation_controls", {}),
         "unmatched_visual_candidates": llm_result.get("unmatched_visual_candidates", []),
+        "unmatched_raw_a11y_match_hints": unmatched_raw_a11y_match_hints,
         "llm_match_stats": _summarize_llm_match_stats(
             llm_result.get("llm_unseen_candidates_mapped", []),
         ),
@@ -6042,6 +6065,313 @@ def _extract_bbox_dict(obj: Dict[str, Any]) -> Dict[str, int]:
         "w": int(w or 0),
         "h": int(h or 0),
     }
+
+
+_A11Y_RAW_HINT_CONTAINER_TAGS = {
+    "application", "frame", "panel", "filler", "viewport", "scroll-pane",
+    "split-pane", "layered-pane", "title-bar",
+}
+_A11Y_RAW_HINT_ROLE_SUFFIXES = {
+    "button", "tab", "menu item", "menu", "toggle", "switch", "checkbox",
+    "check box", "radio", "radio button", "link", "entry", "field",
+    "text field", "combo box", "combobox", "dropdown", "drop down",
+    "selector", "row", "item", "option",
+}
+_A11Y_RAW_HINT_WINDOW_CHROME_NAMES = {
+    "close", "minimize", "maximize", "restore", "window menu",
+}
+
+
+def _strip_visual_role_suffix(value: str) -> str:
+    normalized = _normalize_identity(value)
+    if not normalized:
+        return ""
+    for suffix in sorted(_A11Y_RAW_HINT_ROLE_SUFFIXES, key=len, reverse=True):
+        suffix_norm = _normalize_identity(suffix)
+        if normalized == suffix_norm:
+            return ""
+        marker = f" {suffix_norm}"
+        if normalized.endswith(marker):
+            return normalized[: -len(marker)].strip()
+    return normalized
+
+
+def _a11y_node_text_for_hint(node: ET.Element) -> str:
+    name = str(node.get("name") or "").strip()
+    if name:
+        return name
+    text = str(node.text or "").strip()
+    if text:
+        return text
+    return _first_descendant_text_value(node)
+
+
+def _a11y_node_interactive_for_hint(node: ET.Element) -> bool:
+    if not _a11y_state_true(node, "visible") or not _a11y_state_true(node, "showing"):
+        return False
+    if not _valid_bbox_dict(_a11y_node_bbox(node)):
+        return False
+    tag = _a11y_local_tag(node)
+    if tag in _A11Y_RAW_HINT_CONTAINER_TAGS:
+        return False
+    if any(
+        _a11y_state_true(node, key)
+        for key in (
+            "enabled", "focusable", "selectable", "selected", "expandable",
+            "checkable", "checked", "editable", "sensitive",
+        )
+    ):
+        return True
+    return tag in {
+        "push-button", "toggle-button", "check-box", "radio-button",
+        "page-tab", "tab", "menu-item", "combo-box", "entry", "searchbox",
+        "textbox", "link", "list-item", "row", "table-cell",
+    }
+
+
+def _find_app_a11y_node_for_hint(
+    root: ET.Element,
+    app_name: str,
+) -> Optional[ET.Element]:
+    app_names = _build_app_name_candidates(app_name)
+    for node in root.iter():
+        if _a11y_local_tag(node) != "application":
+            continue
+        name = _normalize_app_name(node.get("name", ""))
+        if _matches_candidate(name, app_names):
+            return node
+    return None
+
+
+def _raw_a11y_hint_surfaces(
+    root: ET.Element,
+    app_name: str,
+) -> List[ET.Element]:
+    surfaces: List[ET.Element] = []
+    seen: set[int] = set()
+
+    def _add(node: Optional[ET.Element]) -> None:
+        if node is None or id(node) in seen:
+            return
+        seen.add(id(node))
+        surfaces.append(node)
+
+    active = _find_active_a11y_surface(root, app_name)
+    _add(active)
+
+    app_node = _find_app_a11y_node_for_hint(root, app_name)
+    if app_node is None:
+        return surfaces
+    for node in app_node.iter():
+        tag = _a11y_local_tag(node)
+        if tag not in {"frame", "dialog", "alert", "menu", "popover", "popup-menu"}:
+            continue
+        if not _a11y_state_true(node, "visible") or not _a11y_state_true(node, "showing"):
+            continue
+        if _a11y_state_true(node, "modal") or tag in {"dialog", "alert", "menu", "popover", "popup-menu"}:
+            _add(node)
+
+    if not surfaces:
+        _add(app_node)
+    return surfaces
+
+
+def _raw_hint_role_matches(unmatched_name: str, raw_tag: str) -> bool:
+    name_norm = _normalize_identity(unmatched_name)
+    tag_norm = _normalize_identity(raw_tag)
+    if not name_norm or not tag_norm:
+        return False
+    if "tab" in name_norm.split() and tag_norm in {"tab", "page tab"}:
+        return True
+    if "button" in name_norm.split() and "button" in tag_norm:
+        return True
+    if "menu" in name_norm.split() and "menu" in tag_norm:
+        return True
+    if any(tok in name_norm.split() for tok in ("dropdown", "selector")) and (
+        "combo" in tag_norm or "list" in tag_norm
+    ):
+        return True
+    return False
+
+
+def _score_raw_a11y_hint(
+    unmatched_name: str,
+    unmatched_bbox: Dict[str, int],
+    raw_name: str,
+    raw_tag: str,
+    raw_bbox: Dict[str, int],
+) -> tuple[float, List[str]]:
+    reasons: List[str] = []
+    score = 0.0
+
+    unmatched_norm = _normalize_identity(unmatched_name)
+    unmatched_core = _strip_visual_role_suffix(unmatched_name)
+    raw_norm = _normalize_identity(raw_name)
+    raw_core = _strip_visual_role_suffix(raw_name)
+
+    if unmatched_norm and raw_norm and unmatched_norm == raw_norm:
+        score += 5.0
+        reasons.append("name_exact")
+    elif unmatched_core and raw_core and unmatched_core == raw_core:
+        score += 4.5
+        reasons.append("name_exact_without_role_suffix")
+    elif unmatched_core and raw_core and (
+        unmatched_core in raw_core or raw_core in unmatched_core
+    ):
+        score += 2.0
+        reasons.append("name_partial")
+
+    if _raw_hint_role_matches(unmatched_name, raw_tag):
+        score += 1.0
+        reasons.append("role_suffix_matches_tag")
+
+    if _valid_bbox_dict(unmatched_bbox) and _valid_bbox_dict(raw_bbox):
+        iou = _bbox_iou(unmatched_bbox, raw_bbox)
+        dist = _bbox_center_distance(unmatched_bbox, raw_bbox)
+        if iou >= 0.35:
+            score += 2.0
+            reasons.append(f"bbox_iou={iou:.2f}")
+        elif dist <= 40.0:
+            score += 1.2
+            reasons.append(f"bbox_center_distance={dist:.1f}")
+        elif dist <= 120.0:
+            score += 0.4
+            reasons.append(f"bbox_center_distance={dist:.1f}")
+
+    return score, reasons
+
+
+def _build_unmatched_raw_a11y_match_hints(
+    unmatched_visual_candidates: List[Dict[str, Any]],
+    a11y_xml: str,
+    app_name: str,
+) -> List[Dict[str, Any]]:
+    """Diagnose VLM-only visual candidates that likely exist in raw A11y.
+
+    These hints are deliberately non-executable.  They help catch cases where
+    framework filtering dropped an element that A11y did expose, without
+    trusting VLM-generated names or boxes as BFS click targets.
+    """
+    if not unmatched_visual_candidates or not a11y_xml:
+        return []
+    try:
+        root = ET.fromstring(a11y_xml)
+    except ET.ParseError:
+        return []
+    surfaces = _raw_a11y_hint_surfaces(root, app_name)
+    if not surfaces:
+        return []
+
+    raw_nodes: List[Dict[str, Any]] = []
+    seen_raw_nodes: set[int] = set()
+    for surface in surfaces:
+        for node in surface.iter():
+            if id(node) in seen_raw_nodes:
+                continue
+            seen_raw_nodes.add(id(node))
+            if not _a11y_node_interactive_for_hint(node):
+                continue
+            tag = _a11y_local_tag(node)
+            text = _a11y_node_text_for_hint(node)
+            if not text:
+                continue
+            bbox = _a11y_node_bbox(node)
+            raw_nodes.append({
+                "tag": tag,
+                "name": str(node.get("name") or "").strip(),
+                "text": str(node.text or "").strip(),
+                "label": text,
+                "bbox": bbox,
+                "selected": _a11y_state_true(node, "selected"),
+                "checked": _a11y_state_true(node, "checked"),
+                "enabled": _a11y_state_true(node, "enabled"),
+                "focusable": _a11y_state_true(node, "focusable"),
+                "selectable": _a11y_state_true(node, "selectable"),
+            })
+
+    hints: List[Dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for item in unmatched_visual_candidates:
+        if not isinstance(item, dict):
+            continue
+        unmatched_name = str(
+            item.get("element_name")
+            or item.get("name")
+            or item.get("label")
+            or ""
+        ).strip()
+        if not unmatched_name:
+            continue
+        unmatched_bbox = _extract_bbox_dict(item)
+        scored: List[Dict[str, Any]] = []
+        for raw in raw_nodes:
+            raw_name = str(raw.get("label") or raw.get("name") or raw.get("text") or "")
+            raw_bbox = raw.get("bbox", {})
+            score, reasons = _score_raw_a11y_hint(
+                unmatched_name,
+                unmatched_bbox,
+                raw_name,
+                str(raw.get("tag") or ""),
+                raw_bbox,
+            )
+            if score < 4.0:
+                continue
+            raw_name_norm = _normalize_identity(raw_name)
+            raw_tag = str(raw.get("tag") or "")
+            risk_flags: List[str] = []
+            if raw_name_norm in _A11Y_RAW_HINT_WINDOW_CHROME_NAMES:
+                risk_flags.append("window_chrome_name")
+            if _valid_bbox_dict(unmatched_bbox) and _valid_bbox_dict(raw_bbox):
+                dist = _bbox_center_distance(unmatched_bbox, raw_bbox)
+                if dist > 180.0 and "name_exact" not in reasons:
+                    risk_flags.append("large_bbox_distance")
+            confidence = (
+                "strong"
+                if score >= 5.0 and "window_chrome_name" not in risk_flags
+                else "weak"
+            )
+            scored.append({
+                "score": round(score, 3),
+                "confidence": confidence,
+                "reason": ",".join(reasons),
+                "risk_flags": risk_flags,
+                "raw_a11y": {
+                    "tag": raw_tag,
+                    "name": raw.get("name", ""),
+                    "text": raw.get("text", ""),
+                    "bbox": raw_bbox,
+                    "selected": raw.get("selected", False),
+                    "checked": raw.get("checked", False),
+                    "enabled": raw.get("enabled", False),
+                    "focusable": raw.get("focusable", False),
+                    "selectable": raw.get("selectable", False),
+                },
+            })
+        scored.sort(key=lambda row: row.get("score", 0), reverse=True)
+        for match in scored[:3]:
+            raw = match.get("raw_a11y", {})
+            key = (
+                _normalize_identity(unmatched_name),
+                str(raw.get("tag") or ""),
+                _normalize_identity(str(raw.get("name") or raw.get("text") or "")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            hints.append({
+                "unmatched_name": unmatched_name,
+                "unmatched_bbox": unmatched_bbox if _valid_bbox_dict(unmatched_bbox) else {},
+                "unmatched_category": item.get("category", ""),
+                "unmatched_reason": item.get("reason", ""),
+                "score": match.get("score", 0),
+                "confidence": match.get("confidence", "weak"),
+                "match_reason": match.get("reason", ""),
+                "risk_flags": match.get("risk_flags", []),
+                "raw_a11y": raw,
+                "would_inject": False,
+                "diagnostic_only": True,
+            })
+    return hints
 
 
 def _extract_static_unmatched_chooser_node_local_functions(

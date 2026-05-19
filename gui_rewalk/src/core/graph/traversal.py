@@ -9386,6 +9386,36 @@ def _refresh_element_coords(
     return True
 
 
+_LEFT_BIASED_ROW_CLICK_TAGS = {
+    "toggle-button", "radio-button", "check-box", "list-item", "tree-item",
+    "row", "menu-item",
+}
+
+
+def _left_biased_row_click_point(
+    element: Dict[str, Any],
+    bbox: Dict[str, Any],
+) -> Optional[tuple[int, int]]:
+    """Click the leading glyph/text area for wide, short row-like controls."""
+    tag = str(element.get("tag") or element.get("role") or "").strip().lower()
+    if tag not in _LEFT_BIASED_ROW_CLICK_TAGS:
+        return None
+    if not _valid_bbox_dict(bbox):
+        return None
+
+    x = int(bbox.get("x", 0) or 0)
+    y = int(bbox.get("y", 0) or 0)
+    w = int(bbox.get("w", 0) or 0)
+    h = int(bbox.get("h", 0) or 0)
+    if h <= 0 or w < 120 or h > 32 or (w / max(1, h)) < 5.0:
+        return None
+
+    # GTK tree/radio/check rows often expose the whole row as the bbox while
+    # the actionable disclosure/radio/check glyph is close to the left edge.
+    left_pad = max(8, min(18, h // 2 + 3))
+    return x + left_pad, y + max(1, h // 2)
+
+
 def _build_action(
     agent,
     env,
@@ -9428,8 +9458,19 @@ def _build_action(
         cx = element["screen_x"] + element["width"] // 2
         cy = element["screen_y"] + element["height"] // 2
 
+    click_bbox = exec_bbox or {
+        "x": int(element.get("screen_x", 0) or 0),
+        "y": int(element.get("screen_y", 0) or 0),
+        "w": int(element.get("width", 0) or 0),
+        "h": int(element.get("height", 0) or 0),
+    }
+    row_point = _left_biased_row_click_point(element, click_bbox)
+    if row_point:
+        cx, cy = row_point
+        element["last_execution_click_point_source"] = "row_left_glyph"
+
     # Resolve overlapping bounding boxes (e.g. menu-bar vs toolbar)
-    if all_elements and not exec_bbox:
+    if all_elements and not exec_bbox and not row_point:
         cx, cy = _resolve_bbox_overlap(element, cx, cy, all_elements)
 
     display_name = element.get("vlm_semantic_name") or name or text
@@ -11099,6 +11140,20 @@ def _semantic_replay_click_point(
     edge_action: Any,
 ) -> tuple[int, int]:
     """Preserve the original click offset when possible."""
+    replay_element = {
+        "tag": getattr(match, "tag", "") or source_elem.get("tag", ""),
+        "role": getattr(match, "role", "") or source_elem.get("role", ""),
+    }
+    replay_bbox = {
+        "x": int(getattr(match, "screen_x", 0) or 0),
+        "y": int(getattr(match, "screen_y", 0) or 0),
+        "w": int(getattr(match, "width", 0) or 0),
+        "h": int(getattr(match, "height", 0) or 0),
+    }
+    row_point = _left_biased_row_click_point(replay_element, replay_bbox)
+    if row_point:
+        return row_point
+
     ax, ay = _edge_action_point(edge_action)
     try:
         sx = float(source_elem.get("screen_x", 0))

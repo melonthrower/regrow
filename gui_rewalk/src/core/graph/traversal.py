@@ -38,7 +38,7 @@ from typing import Any, Dict, Iterable, List, Optional
 import numpy as np
 import requests
 from io import BytesIO
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from .app_filter import (
     UIElement,
@@ -1204,6 +1204,27 @@ def execute_graph_exploration(
         # Re-check actionable after VLM filtering
         if not actionable:
             continue
+
+        if save_node_artifacts and node_artifact_dir and agent is not None:
+            tracker.start_phase("vlm_click_region")
+            graph_elements = graph.graph.nodes.get(current_state_id, {}).get("elements", [])
+            cr_pt, cr_ct, click_regions = _maybe_generate_vlm_click_region_report(
+                agent=agent,
+                obs=obs,
+                state_id=current_state_id,
+                actionable=actionable,
+                graph_elements=graph_elements,
+                node_artifact_dir=node_artifact_dir,
+            )
+            if cr_pt or cr_ct:
+                tracker.record_llm_call(
+                    "click_region_selection",
+                    cr_pt,
+                    cr_ct,
+                    action_index=actions_taken,
+                )
+            if click_regions:
+                graph.save(graph_save_path)
 
         # 2. Pick the next element to interact with.
         #    Sort by exploration value.  VLM-injected sidebar rows are true
@@ -3841,6 +3862,305 @@ def _save_state_artifacts(
     }
     with open(index_path, "w", encoding="utf-8") as f:
         json.dump(index_data, f, ensure_ascii=False, indent=2)
+
+
+def _element_bbox_for_click_region(element: Dict[str, Any]) -> Dict[str, int]:
+    bbox = {
+        "x": int(element.get("screen_x", 0) or 0),
+        "y": int(element.get("screen_y", 0) or 0),
+        "w": int(element.get("width", 0) or 0),
+        "h": int(element.get("height", 0) or 0),
+    }
+    visible = element.get("visible_click_bbox")
+    if _valid_bbox_dict(visible):
+        bbox = {
+            "x": int(visible.get("x", 0) or 0),
+            "y": int(visible.get("y", 0) or 0),
+            "w": int(visible.get("w", 0) or 0),
+            "h": int(visible.get("h", 0) or 0),
+        }
+    return bbox
+
+
+def _click_region_element_key(element: Dict[str, Any]) -> str:
+    return (
+        str(element.get("id") or "")
+        or str(element.get("global_uid") or "")
+        or (
+            f"{element.get('tag','')}:{element.get('name') or element.get('text')}:"
+            f"{element.get('screen_x',0)}:{element.get('screen_y',0)}:"
+            f"{element.get('width',0)}:{element.get('height',0)}"
+        )
+    )
+
+
+def _apply_cached_click_regions_to_elements(
+    click_regions: Dict[str, Dict[str, Any]],
+    elements: List[Dict[str, Any]],
+) -> int:
+    applied = 0
+    for elem in elements:
+        keys = [
+            str(elem.get("id") or ""),
+            str(elem.get("global_uid") or ""),
+            _click_region_element_key(elem),
+        ]
+        rec = next((click_regions.get(k) for k in keys if k and click_regions.get(k)), None)
+        if not rec:
+            continue
+        region = str(rec.get("choice") or rec.get("region") or "").strip().lower()
+        if region not in _VLM_CLICK_REGION_CHOICES:
+            continue
+        elem["vlm_click_region"] = region
+        elem["vlm_click_region_confidence"] = rec.get("confidence", 0.0)
+        elem["vlm_click_region_reason"] = rec.get("reason", "")
+        elem["vlm_click_region_source"] = rec.get("source", "vlm_click_region")
+        applied += 1
+    return applied
+
+
+def _persist_node_elements_artifact(
+    node_artifact_dir: str,
+    state_id: str,
+    elements: List[Dict[str, Any]],
+) -> None:
+    if not node_artifact_dir or not state_id:
+        return
+    state_dir = os.path.join(node_artifact_dir, state_id)
+    if not os.path.isdir(state_dir):
+        return
+    try:
+        with open(os.path.join(state_dir, "elements.json"), "w", encoding="utf-8") as f:
+            json.dump(elements, f, ensure_ascii=False, indent=2)
+    except Exception as exc:
+        logger.debug("Failed to persist node elements artifact: %s", exc)
+
+
+def _draw_click_region_chunk(
+    screenshot: bytes,
+    rows: List[Dict[str, Any]],
+    out_path: str,
+) -> Optional[np.ndarray]:
+    try:
+        img = Image.open(BytesIO(screenshot)).convert("RGB")
+    except Exception:
+        return None
+    if not rows:
+        return None
+
+    min_x = max(0, min(r["bbox"]["x"] for r in rows) - 40)
+    min_y = max(0, min(r["bbox"]["y"] for r in rows) - 40)
+    max_x = min(img.width, max(r["bbox"]["x"] + r["bbox"]["w"] for r in rows) + 40)
+    max_y = min(img.height, max(r["bbox"]["y"] + r["bbox"]["h"] for r in rows) + 40)
+    crop = img.crop((min_x, min_y, max_x, max_y))
+
+    scale = 2 if crop.height < 700 else 1
+    if scale > 1:
+        crop = crop.resize(
+            (max(1, crop.width * scale), max(1, crop.height * scale)),
+            Image.Resampling.NEAREST,
+        )
+
+    draw = ImageDraw.Draw(crop)
+    try:
+        font = ImageFont.truetype("arial.ttf", 16)
+        small_font = ImageFont.truetype("arial.ttf", 12)
+    except Exception:
+        font = ImageFont.load_default()
+        small_font = ImageFont.load_default()
+    palette = [
+        (230, 40, 40), (40, 120, 230), (30, 160, 80), (180, 80, 220),
+        (210, 120, 20), (20, 150, 150), (170, 50, 80), (70, 70, 220),
+    ]
+
+    for idx, row in enumerate(rows):
+        bbox = row["bbox"]
+        label = row["label"]
+        name = row.get("name", "")
+        x = (bbox["x"] - min_x) * scale
+        y = (bbox["y"] - min_y) * scale
+        w = bbox["w"] * scale
+        h = max(8, bbox["h"] * scale)
+        color = palette[idx % len(palette)]
+        draw.rectangle([x, y, x + w, y + h], outline=color, width=4)
+        draw.line([x + w / 3, y, x + w / 3, y + h], fill=(255, 180, 0), width=2)
+        draw.line([x + 2 * w / 3, y, x + 2 * w / 3, y + h], fill=(255, 180, 0), width=2)
+        draw.text((x + 4, max(0, y - 18)), f"{label}: {name}", fill=color, font=font)
+        draw.text((x + 6, y + 2), "LEFT", fill=(220, 0, 0), font=small_font)
+        draw.text((x + w / 3 + 6, y + 2), "CENTER", fill=(210, 100, 0), font=small_font)
+        draw.text((x + 2 * w / 3 + 6, y + 2), "RIGHT", fill=(210, 100, 0), font=small_font)
+
+    try:
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        crop.save(out_path)
+    except Exception as exc:
+        logger.debug("Failed to save click-region annotation: %s", exc)
+    return np.array(crop)
+
+
+def _maybe_generate_vlm_click_region_report(
+    agent,
+    obs: Dict[str, Any],
+    state_id: str,
+    actionable: List[Dict[str, Any]],
+    graph_elements: List[Dict[str, Any]],
+    node_artifact_dir: str,
+) -> tuple[int, int, Dict[str, Dict[str, Any]]]:
+    """Ask VLM which part of wide row-like controls should be clicked.
+
+    The model chooses only ``left``/``center``/``right`` inside trusted A11y
+    boxes.  It never supplies coordinates; traversal computes final points
+    from the live A11y bbox.
+    """
+    empty: tuple[int, int, Dict[str, Dict[str, Any]]] = (0, 0, {})
+    if not agent or not node_artifact_dir or not actionable:
+        return empty
+    screenshot = obs.get("screenshot")
+    if not screenshot:
+        return empty
+
+    state_dir = os.path.join(node_artifact_dir, state_id)
+    os.makedirs(state_dir, exist_ok=True)
+    report_path = os.path.join(state_dir, "vlm_click_regions.json")
+    cached_regions: Dict[str, Dict[str, Any]] = {}
+    if os.path.exists(report_path):
+        try:
+            with open(report_path, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            cached_regions = cached.get("click_regions", {}) or {}
+            _apply_cached_click_regions_to_elements(cached_regions, actionable)
+            _apply_cached_click_regions_to_elements(cached_regions, graph_elements)
+            return 0, 0, cached_regions
+        except Exception:
+            cached_regions = {}
+
+    rows: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for elem in actionable:
+        bbox = _element_bbox_for_click_region(elem)
+        if not _row_like_click_region_candidate(elem, bbox):
+            continue
+        key = _click_region_element_key(elem)
+        if not key or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        rows.append({
+            "key": key,
+            "element_id": elem.get("id", ""),
+            "global_uid": elem.get("global_uid", ""),
+            "name": elem.get("vlm_semantic_name") or elem.get("name") or elem.get("text") or elem.get("tag", ""),
+            "tag": elem.get("tag") or elem.get("role") or "",
+            "bbox": bbox,
+        })
+    if not rows:
+        return empty
+
+    rows.sort(key=lambda r: (r["bbox"]["y"], r["bbox"]["x"], r.get("name", "")))
+    prompt_tokens = 0
+    completion_tokens = 0
+    raw_responses: List[Dict[str, Any]] = []
+    click_regions: Dict[str, Dict[str, Any]] = {}
+
+    for chunk_index in range(0, len(rows), _VLM_CLICK_REGION_MAX_ROWS_PER_CALL):
+        chunk = rows[chunk_index:chunk_index + _VLM_CLICK_REGION_MAX_ROWS_PER_CALL]
+        for i, row in enumerate(chunk):
+            row["label"] = _VLM_CLICK_REGION_LABELS[i]
+
+        annotated_path = os.path.join(
+            state_dir,
+            f"vlm_click_regions_{chunk_index // _VLM_CLICK_REGION_MAX_ROWS_PER_CALL + 1:02d}.png",
+        )
+        img_array = _draw_click_region_chunk(screenshot, chunk, annotated_path)
+        if img_array is None:
+            continue
+
+        label_payload = [
+            {
+                "label": row["label"],
+                "element_id": row["element_id"],
+                "name": row["name"],
+                "tag": row["tag"],
+            }
+            for row in chunk
+        ]
+        prompt = (
+            "You are deciding where to click inside wide desktop UI rows.\n"
+            "The screenshot crop shows trusted A11y candidate row bounding boxes. "
+            "Each row is divided into LEFT, CENTER, RIGHT regions by orange vertical lines.\n"
+            "For each labeled row, choose the region most likely to activate, expand, "
+            "select, or open that specific row. Do not output pixel coordinates.\n"
+            "If a row has a disclosure arrow, checkbox, radio button, switch, or other "
+            "activation glyph, choose the region containing that glyph. If the whole row "
+            "is equally clickable, choose center. If the right side has the only visible "
+            "activation control, choose right.\n\n"
+            f"Rows:\n{json.dumps(label_payload, ensure_ascii=False, indent=2)}\n\n"
+            "Return strict JSON only in this shape:\n"
+            "{\"choices\":{\"A\":{\"choice\":\"left|center|right\",\"confidence\":0.0,"
+            "\"reason\":\"brief visible evidence\"}}}"
+        )
+        try:
+            response, pt, ct, _retry = agent.predict_mm(prompt, [img_array])
+            prompt_tokens += int(pt or 0)
+            completion_tokens += int(ct or 0)
+            raw_responses.append({
+                "chunk": chunk_index // _VLM_CLICK_REGION_MAX_ROWS_PER_CALL + 1,
+                "annotated_path": os.path.basename(annotated_path),
+                "response": response if isinstance(response, str) else "",
+            })
+            parsed = _safe_parse_json_response(response)
+            choices = parsed.get("choices", parsed) if isinstance(parsed, dict) else {}
+            if not isinstance(choices, dict):
+                continue
+            by_label = {row["label"]: row for row in chunk}
+            for label, choice_obj in choices.items():
+                row = by_label.get(str(label).strip().upper())
+                if not row or not isinstance(choice_obj, dict):
+                    continue
+                region = str(choice_obj.get("choice", "")).strip().lower()
+                if region not in _VLM_CLICK_REGION_CHOICES:
+                    continue
+                rec = {
+                    "choice": region,
+                    "confidence": choice_obj.get("confidence", 0.0),
+                    "reason": choice_obj.get("reason", ""),
+                    "source": "vlm_click_region",
+                    "element_id": row["element_id"],
+                    "global_uid": row["global_uid"],
+                    "name": row["name"],
+                    "tag": row["tag"],
+                    "bbox": row["bbox"],
+                }
+                click_regions[row["key"]] = rec
+                if row["element_id"]:
+                    click_regions[str(row["element_id"])] = rec
+                if row["global_uid"]:
+                    click_regions[str(row["global_uid"])] = rec
+        except Exception as exc:
+            logger.warning("VLM click-region call failed: %s", exc)
+
+    if click_regions:
+        _apply_cached_click_regions_to_elements(click_regions, actionable)
+        _apply_cached_click_regions_to_elements(click_regions, graph_elements)
+        _persist_node_elements_artifact(node_artifact_dir, state_id, graph_elements)
+        logger.info(
+            "VLM click-region: classified %d row-like click targets at state %s",
+            len({rec.get("element_id") or rec.get("global_uid") or rec.get("name")
+                 for rec in click_regions.values()}),
+            state_id[:8],
+        )
+
+    payload = {
+        "state_id": state_id,
+        "click_regions": click_regions,
+        "row_count": len(rows),
+        "raw_responses": raw_responses,
+    }
+    try:
+        with open(report_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except Exception as exc:
+        logger.debug("Failed to save VLM click-region report: %s", exc)
+    return prompt_tokens, completion_tokens, click_regions
 
 
 def _maybe_generate_llm_unseen_candidates_report(
@@ -9391,29 +9711,71 @@ _LEFT_BIASED_ROW_CLICK_TAGS = {
     "row", "menu-item",
 }
 
+_VLM_CLICK_REGION_CHOICES = {"left", "center", "right"}
+_VLM_CLICK_REGION_LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_VLM_CLICK_REGION_MAX_ROWS_PER_CALL = 16
+
+
+def _row_like_click_region_candidate(
+    element: Dict[str, Any],
+    bbox: Dict[str, Any],
+) -> bool:
+    tag = str(element.get("tag") or element.get("role") or "").strip().lower()
+    if tag not in _LEFT_BIASED_ROW_CLICK_TAGS:
+        return False
+    if not _valid_bbox_dict(bbox):
+        return False
+    w = int(bbox.get("w", 0) or 0)
+    h = int(bbox.get("h", 0) or 0)
+    return h > 0 and w >= 120 and h <= 32 and (w / max(1, h)) >= 5.0
+
+
+def _row_click_region_point(
+    bbox: Dict[str, Any],
+    region: str,
+) -> Optional[tuple[int, int]]:
+    if not _valid_bbox_dict(bbox):
+        return None
+    region = str(region or "").strip().lower()
+    if region not in _VLM_CLICK_REGION_CHOICES:
+        return None
+    x = int(bbox.get("x", 0) or 0)
+    y = int(bbox.get("y", 0) or 0)
+    w = int(bbox.get("w", 0) or 0)
+    h = int(bbox.get("h", 0) or 0)
+    pad = max(8, min(18, h // 2 + 3))
+    if region == "left":
+        cx = x + pad
+    elif region == "right":
+        cx = x + max(1, w - pad)
+    else:
+        cx = x + max(1, w // 2)
+    return cx, y + max(1, h // 2)
+
 
 def _left_biased_row_click_point(
     element: Dict[str, Any],
     bbox: Dict[str, Any],
 ) -> Optional[tuple[int, int]]:
     """Click the leading glyph/text area for wide, short row-like controls."""
-    tag = str(element.get("tag") or element.get("role") or "").strip().lower()
-    if tag not in _LEFT_BIASED_ROW_CLICK_TAGS:
-        return None
-    if not _valid_bbox_dict(bbox):
-        return None
-
-    x = int(bbox.get("x", 0) or 0)
-    y = int(bbox.get("y", 0) or 0)
-    w = int(bbox.get("w", 0) or 0)
-    h = int(bbox.get("h", 0) or 0)
-    if h <= 0 or w < 120 or h > 32 or (w / max(1, h)) < 5.0:
+    if not _row_like_click_region_candidate(element, bbox):
         return None
 
     # GTK tree/radio/check rows often expose the whole row as the bbox while
     # the actionable disclosure/radio/check glyph is close to the left edge.
-    left_pad = max(8, min(18, h // 2 + 3))
-    return x + left_pad, y + max(1, h // 2)
+    return _row_click_region_point(bbox, "left")
+
+
+def _vlm_row_click_region_point(
+    element: Dict[str, Any],
+    bbox: Dict[str, Any],
+) -> Optional[tuple[int, int]]:
+    if not _row_like_click_region_candidate(element, bbox):
+        return None
+    region = str(element.get("vlm_click_region", "") or "").strip().lower()
+    if region not in _VLM_CLICK_REGION_CHOICES:
+        return None
+    return _row_click_region_point(bbox, region)
 
 
 def _build_action(
@@ -9464,10 +9826,17 @@ def _build_action(
         "w": int(element.get("width", 0) or 0),
         "h": int(element.get("height", 0) or 0),
     }
-    row_point = _left_biased_row_click_point(element, click_bbox)
+    row_point = _vlm_row_click_region_point(element, click_bbox)
     if row_point:
         cx, cy = row_point
-        element["last_execution_click_point_source"] = "row_left_glyph"
+        element["last_execution_click_point_source"] = (
+            f"vlm_row_region:{element.get('vlm_click_region')}"
+        )
+    else:
+        row_point = _left_biased_row_click_point(element, click_bbox)
+        if row_point:
+            cx, cy = row_point
+            element["last_execution_click_point_source"] = "row_left_glyph_fallback"
 
     # Resolve overlapping bounding boxes (e.g. menu-bar vs toolbar)
     if all_elements and not exec_bbox and not row_point:
@@ -11143,6 +11512,7 @@ def _semantic_replay_click_point(
     replay_element = {
         "tag": getattr(match, "tag", "") or source_elem.get("tag", ""),
         "role": getattr(match, "role", "") or source_elem.get("role", ""),
+        "vlm_click_region": source_elem.get("vlm_click_region", ""),
     }
     replay_bbox = {
         "x": int(getattr(match, "screen_x", 0) or 0),
@@ -11150,6 +11520,9 @@ def _semantic_replay_click_point(
         "w": int(getattr(match, "width", 0) or 0),
         "h": int(getattr(match, "height", 0) or 0),
     }
+    row_point = _vlm_row_click_region_point(replay_element, replay_bbox)
+    if row_point:
+        return row_point
     row_point = _left_biased_row_click_point(replay_element, replay_bbox)
     if row_point:
         return row_point

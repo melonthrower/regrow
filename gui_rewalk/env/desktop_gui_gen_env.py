@@ -153,6 +153,50 @@ class DesktopGUIGenEnv(gym.Env):
             self.vlc_port = int(vm_ip_ports[4])
         self.controller = PythonController(vm_ip=self.vm_ip, server_port=self.server_port)
         self.setup_controller = SetupController(vm_ip=self.vm_ip, server_port=self.server_port, chromium_port=self.chromium_port, vlc_port=self.vlc_port, cache_dir=self.cache_dir_base)
+        self._patch_guest_server_in_place()
+
+    def _patch_guest_server_in_place(self):
+        """Apply small robustness patches to the in-VM OSWorld server.
+
+        The upstream AT-SPI serializer assumes every node has a string role.
+        Some apps expose transient nodes whose role is None, which makes
+        /accessibility fail with AttributeError.  The VM image normally runs
+        Flask with a reloader, so changing the file is enough for it to reload.
+        If the guest server tree is not writable we leave it alone and rely on
+        observation recovery to surface the failure.
+        """
+        if self.os_type != "Ubuntu":
+            return
+        script = r'''
+from pathlib import Path
+
+main = Path("/home/user/server/main.py")
+if not main.exists():
+    print("missing_guest_server")
+    raise SystemExit(0)
+text = main.read_text()
+patched = text.replace(
+    "raw_role_name: str = node.getRoleName().strip()",
+    'raw_role_name: str = (node.getRoleName() or "").strip()',
+)
+if patched == text:
+    print("guest_server_already_patched")
+else:
+    main.write_text(patched)
+    print("guest_server_patched")
+'''
+        try:
+            result = self.controller.execute_python_command("exec(%r)" % script)
+            output = (result or {}).get("output", "") if isinstance(result, dict) else ""
+            error = (result or {}).get("error", "") if isinstance(result, dict) else ""
+            if output.strip():
+                logger.info("Guest server patch: %s", output.strip())
+            if error.strip():
+                logger.warning("Guest server patch stderr: %s", error.strip()[:1000])
+            if "guest_server_patched" in output:
+                time.sleep(5)
+        except Exception as exc:
+            logger.warning("Guest server patch failed: %s", exc)
 
     def _revert_to_snapshot(self):
         # Revert to certain snapshot of the virtual machine, and refresh the path to vm and ip of vm

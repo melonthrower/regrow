@@ -153,6 +153,122 @@ class DesktopGUIGenEnv(gym.Env):
             self.vlc_port = int(vm_ip_ports[4])
         self.controller = PythonController(vm_ip=self.vm_ip, server_port=self.server_port)
         self.setup_controller = SetupController(vm_ip=self.vm_ip, server_port=self.server_port, chromium_port=self.chromium_port, vlc_port=self.vlc_port, cache_dir=self.cache_dir_base)
+        self._patch_guest_screenshot_server()
+
+    def _patch_guest_screenshot_server(self):
+        """Install a resilient Linux screenshot handler into the in-VM OSWorld server.
+
+        The VMware Ubuntu image runs its own Flask server from /home/user/server.
+        Host-side changes under OSWorld/ are not picked up by an already-built VM,
+        so we patch the guest copy once and restart the server when needed.
+        """
+        if self.os_type != "Ubuntu":
+            return
+        patch_script = r'''
+from pathlib import Path
+
+path = Path("/home/user/server/main.py")
+if not path.exists():
+    print("missing:/home/user/server/main.py")
+    raise SystemExit(0)
+
+text = path.read_text()
+marker = "Linux screenshot capture failed:"
+if marker in text:
+    print("already_patched")
+    raise SystemExit(0)
+
+old = ''' + repr('''    elif user_platform == "Linux":
+        cursor_obj = Xcursor()
+        imgarray = cursor_obj.getCursorImageArrayFast()
+        cursor_img = Image.fromarray(imgarray)
+        screenshot = pyautogui.screenshot()
+        cursor_x, cursor_y = pyautogui.position()
+        screenshot.paste(cursor_img, (cursor_x, cursor_y), cursor_img)
+        screenshot.save(file_path)
+''') + r'''
+
+new = ''' + repr('''    elif user_platform == "Linux":
+        errors = []
+        screenshot = None
+        try:
+            screenshot = pyautogui.screenshot()
+        except Exception as e:
+            errors.append(f"pyautogui.screenshot: {e}")
+            logger.warning("pyautogui screenshot failed; trying ImageGrab. Error: %s", e)
+
+        if screenshot is None:
+            try:
+                screenshot = ImageGrab.grab(bbox=None)
+            except Exception as e:
+                errors.append(f"ImageGrab.grab: {e}")
+                logger.warning("ImageGrab screenshot failed; trying command-line tools. Error: %s", e)
+
+        if screenshot is not None:
+            try:
+                cursor_obj = Xcursor()
+                imgarray = cursor_obj.getCursorImageArrayFast()
+                cursor_img = Image.fromarray(imgarray)
+                cursor_x, cursor_y = pyautogui.position()
+                screenshot.paste(cursor_img, (cursor_x, cursor_y), cursor_img)
+            except Exception as e:
+                logger.warning("Failed to capture cursor on Linux, screenshot will not have a cursor. Error: %s", e)
+            screenshot.save(file_path)
+        else:
+            captured = False
+            for command in (["gnome-screenshot", "-f", file_path], ["scrot", file_path]):
+                try:
+                    result = subprocess.run(
+                        command,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=15,
+                    )
+                    if result.returncode == 0 and os.path.exists(file_path) and os.path.getsize(file_path) > 0:
+                        captured = True
+                        break
+                    stderr = result.stderr.decode("utf-8", errors="replace")[:500]
+                    errors.append(f"{' '.join(command)}: rc={result.returncode} stderr={stderr}")
+                except Exception as e:
+                    errors.append(f"{' '.join(command)}: {e}")
+            if not captured:
+                message = "Linux screenshot capture failed: " + " | ".join(errors)
+                logger.error(message)
+                return jsonify({"status": "error", "message": message}), 500
+''') + r'''
+
+if old not in text:
+    print("pattern_not_found")
+    raise SystemExit(0)
+
+path.write_text(text.replace(old, new))
+print("patched")
+'''
+        try:
+            result = self.controller.execute_python_command("exec(%r)" % patch_script)
+        except Exception as exc:
+            logger.warning("Guest screenshot server patch failed: %s", exc)
+            return
+        output = (result or {}).get("output", "") if isinstance(result, dict) else ""
+        patch_status = {line.strip() for line in output.splitlines() if line.strip()}
+        if "patched" not in patch_status:
+            if patch_status and "already_patched" not in patch_status:
+                logger.info("Guest screenshot server patch status: %s", output.strip())
+            return
+        logger.info("Guest screenshot server patched; restarting in-VM server")
+        restart_script = (
+            "import subprocess; "
+            "subprocess.Popen(['bash','-lc',"
+            "'sleep 1; pkill -f \"^/usr/bin/python /home/user/server/main.py\"; "
+            "cd /home/user/server; nohup /usr/bin/python /home/user/server/main.py "
+            ">/tmp/osworld_server.log 2>&1 &'"
+            "])"
+        )
+        try:
+            self.controller.execute_python_command(restart_script)
+            time.sleep(5)
+        except Exception as exc:
+            logger.warning("Guest screenshot server restart request failed: %s", exc)
 
     def _revert_to_snapshot(self):
         # Revert to certain snapshot of the virtual machine, and refresh the path to vm and ip of vm

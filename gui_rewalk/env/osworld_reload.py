@@ -19,6 +19,7 @@ class PythonController:
         self.pkgs_prefix = pkgs_prefix  # fixme: this is a hacky way to execute python commands. fix it and combine it with installation of packages
         self.retry_times = 3
         self.retry_interval = 5
+        self.request_timeout = 20
 
     def get_screenshot(self) -> Optional[bytes]:
         """
@@ -27,12 +28,20 @@ class PythonController:
 
         for _ in range(self.retry_times):
             try:
-                response = requests.get(self.http_server + "/screenshot")
+                response = requests.get(
+                    self.http_server + "/screenshot",
+                    timeout=self.request_timeout,
+                )
                 if response.status_code == 200:
                     logger.info("Got screenshot successfully")
                     return response.content
                 else:
-                    logger.error("Failed to get screenshot. Status code: %d", response.status_code)
+                    detail = response.text[:500] if response.text else ""
+                    logger.error(
+                        "Failed to get screenshot. Status code: %d. Body: %s",
+                        response.status_code,
+                        detail,
+                    )
                     logger.info("Retrying to get screenshot.")
             except Exception as e:
                 logger.error("An error occurred while trying to get the screenshot: %s", e)
@@ -49,12 +58,20 @@ class PythonController:
 
         for _ in range(self.retry_times):
             try:
-                response: requests.Response = requests.get(self.http_server + "/accessibility")
+                response: requests.Response = requests.get(
+                    self.http_server + "/accessibility",
+                    timeout=self.request_timeout,
+                )
                 if response.status_code == 200:
                     logger.info("Got accessibility tree successfully")
                     return response.json()["AT"]
                 else:
-                    logger.error("Failed to get accessibility tree. Status code: %d", response.status_code)
+                    detail = response.text[:500] if response.text else ""
+                    logger.error(
+                        "Failed to get accessibility tree. Status code: %d. Body: %s",
+                        response.status_code,
+                        detail,
+                    )
                     logger.info("Retrying to get accessibility tree.")
             except Exception as e:
                 logger.error("An error occurred while trying to get the accessibility tree: %s", e)

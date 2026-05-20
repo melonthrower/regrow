@@ -196,11 +196,13 @@ class DesktopGUIGenEnv(gym.Env):
         deadline = _time.time() + timeout
         while _time.time() < deadline:
             try:
-                self.controller.get_screenshot()
-                logger.info("VM controller is ready")
-                return
+                screenshot = self.controller.get_screenshot()
+                if screenshot:
+                    logger.info("VM controller is ready")
+                    return
             except Exception:
-                _time.sleep(3)
+                pass
+            _time.sleep(3)
         logger.warning("VM controller not ready after %ds", timeout)
 
     def _save_state(self, snapshot_name=None):

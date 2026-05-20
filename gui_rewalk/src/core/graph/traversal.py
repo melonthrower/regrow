@@ -81,6 +81,10 @@ logger = logging.getLogger("desktopenv.graph.traversal")
 # 鈹€鈹€ Constants 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 ACTION_WAIT_S = 3.0         # seconds to wait after executing an action
 REPLAY_WAIT_S = 1.0         # reduced wait during action replay
+SEARCH_PROBE_WAIT_S = 2.5   # wait after each controlled search query
+SEARCH_PROBE_MAX_CANDIDATES = 3
+TRANSITION_EXTRA_WAIT_DEFAULT_S = 4.0
+TRANSITION_EXTRA_WAIT_MAX_S = 12.0
 MAX_BACKTRACK_RETRIES = 3   # attempts before marking a state unreachable
 FOCUS_RECOVERY_ATTEMPTS = 2
 APP_LAUNCH_TIMEOUT_S = 30.0
@@ -1066,6 +1070,10 @@ def execute_graph_exploration(
                         "vlm_category": vd.get("vlm_category", ""),
                         "vlm_element_name": vd.get("vlm_element_name", ""),
                         "vlm_score": vd.get("vlm_score", 0.5),
+                        "vlm_exploration_priority": _normalize_exploration_priority(
+                            vd.get("vlm_exploration_priority", None),
+                            vd.get("vlm_score", 0.5),
+                        ),
                         "vlm_entry_kind": vd.get("vlm_entry_kind", ""),
                         "vlm_exploration_policy": vd.get("vlm_exploration_policy", ""),
                         "vlm_group_id": vd.get("vlm_group_id", ""),
@@ -1091,6 +1099,10 @@ def execute_graph_exploration(
                         elem_dict["vlm_semantic_name"] = semantic_name
                         elem_dict["vlm_category"] = vd.get("vlm_category", "")
                         elem_dict["vlm_score"] = vd.get("vlm_score", 0.5)
+                        elem_dict["vlm_exploration_priority"] = _normalize_exploration_priority(
+                            vd.get("vlm_exploration_priority", None),
+                            vd.get("vlm_score", 0.5),
+                        )
                         elem_dict["vlm_entry_kind"] = vd.get("vlm_entry_kind", "")
                         elem_dict["vlm_exploration_policy"] = vd.get("vlm_exploration_policy", "")
                         elem_dict["vlm_group_id"] = vd.get("vlm_group_id", "")
@@ -1130,6 +1142,10 @@ def execute_graph_exploration(
                                 elem_dict["vlm_semantic_name"] = semantic_name
                                 elem_dict["vlm_category"] = vd.get("vlm_category", "")
                                 elem_dict["vlm_score"] = vd.get("vlm_score", 0.5)
+                                elem_dict["vlm_exploration_priority"] = _normalize_exploration_priority(
+                                    vd.get("vlm_exploration_priority", None),
+                                    vd.get("vlm_score", 0.5),
+                                )
                                 elem_dict["vlm_entry_kind"] = vd.get("vlm_entry_kind", "")
                                 elem_dict["vlm_exploration_policy"] = vd.get("vlm_exploration_policy", "")
                                 elem_dict["vlm_group_id"] = vd.get("vlm_group_id", "")
@@ -1404,13 +1420,24 @@ def execute_graph_exploration(
 
         dashboard.update_next_action(element_label)
         dashboard.update_phase("Executing")
-        _execute_action_sequence(env, action)
+        search_probe_meta: Dict[str, Any] = {}
+        post_action_obs: Optional[Dict[str, Any]] = None
+        if _is_search_probe_element(element):
+            action, post_action_obs, search_probe_meta = _execute_search_probe_action(
+                env,
+                obs,
+                element,
+                action,
+            )
+        else:
+            _execute_action_sequence(env, action)
         if pre_scroll_actions:
             action = _prepend_action_sequence(pre_scroll_actions, action)
         actions_taken += 1
         tracker.start_phase("ui_wait")
         dashboard.update_phase("Waiting for UI")
-        time.sleep(ACTION_WAIT_S)
+        if post_action_obs is None:
+            time.sleep(ACTION_WAIT_S)
 
         # Mark element globally visited immediately after clicking
         graph.mark_element_visited(current_state_id, element["id"])
@@ -1419,7 +1446,7 @@ def execute_graph_exploration(
 
         # 4. Capture new observation
         tracker.start_phase("post_action_registration")
-        obs = _get_obs_resilient(
+        obs = post_action_obs or _get_obs_resilient(
             env,
             previous_obs=obs,
             require_a11y=bool(getattr(env, "require_a11y_tree", True)),
@@ -1482,6 +1509,9 @@ def execute_graph_exploration(
                     visual_unusable_reason,
                     visible_content_summary,
                     transition_semantic_repair,
+                    _needs_wait,
+                    _wait_seconds,
+                    _wait_reason,
                 ) = _get_transition_analysis(
                     agent,
                     before_screenshot_bytes,
@@ -1554,6 +1584,7 @@ def execute_graph_exploration(
                     edge_data["visual_unusable_reason"] = visual_unusable_reason
                     edge_data["visible_content_summary"] = visible_content_summary
                     edge_data["semantic_repair"] = transition_semantic_repair
+                    edge_data["search_probe"] = search_probe_meta
                 if save_node_artifacts and transition_log_path:
                     _append_transition_record(
                         transition_log_path=transition_log_path,
@@ -1579,6 +1610,7 @@ def execute_graph_exploration(
                         visual_unusable_reason=visual_unusable_reason,
                         visible_content_summary=visible_content_summary,
                         semantic_repair=transition_semantic_repair,
+                        search_probe=search_probe_meta,
                     )
                 bfs_enqueued.add(foreign_state_id)
                 rtracker.record_new_state()
@@ -1784,6 +1816,9 @@ def execute_graph_exploration(
                     visual_unusable_reason,
                     visual_visible_content_summary,
                     visual_semantic_repair,
+                    visual_needs_wait,
+                    visual_wait_seconds,
+                    visual_wait_reason,
                 ) = _get_transition_analysis(
                     agent,
                     before_screenshot_bytes,
@@ -1937,6 +1972,9 @@ def execute_graph_exploration(
                         _visual_unusable_reason,
                         _visible_content_summary,
                         _semantic_repair,
+                        _needs_wait,
+                        _wait_seconds,
+                        _wait_reason,
                     ) = _get_transition_analysis(
                         agent,
                         before_screenshot_bytes,
@@ -1994,6 +2032,7 @@ def execute_graph_exploration(
                     edge_data["visual_unusable_reason"] = visual_unusable_reason
                     edge_data["visible_content_summary"] = visual_visible_content_summary
                     edge_data["semantic_repair"] = visual_semantic_repair
+                    edge_data["search_probe"] = search_probe_meta
                     edge_data["visual_state_type"] = _visual_state_type_for_transition(
                         visual_state_change_type,
                         element,
@@ -2031,6 +2070,7 @@ def execute_graph_exploration(
                     visual_unusable_reason=visual_unusable_reason,
                     visible_content_summary=visual_visible_content_summary,
                     semantic_repair=visual_semantic_repair,
+                    search_probe=search_probe_meta,
                     visual_state_type=(
                         _visual_state_type_for_transition(
                             visual_state_change_type,
@@ -2134,6 +2174,9 @@ def execute_graph_exploration(
         transition_unusable_reason = ""
         transition_visible_content_summary = ""
         transition_semantic_repair: Dict[str, Any] = {}
+        needs_additional_wait = False
+        additional_wait_seconds = 0.0
+        additional_wait_reason = ""
         after_screenshot_bytes = obs.get("screenshot")
         after_screenshot_path = graph.graph.nodes.get(new_state_id, {}).get(
             "screenshot_path", ""
@@ -2191,6 +2234,9 @@ def execute_graph_exploration(
                     transition_unusable_reason,
                     transition_visible_content_summary,
                     transition_semantic_repair,
+                    needs_additional_wait,
+                    additional_wait_seconds,
+                    additional_wait_reason,
                 ) = (
                     _get_transition_analysis(
                         agent,
@@ -2215,6 +2261,93 @@ def execute_graph_exploration(
                             "should_explore": transition_should_explore,
                         },
                     )
+                if needs_additional_wait:
+                    wait_action = {
+                        "action_type": "WAIT",
+                        "parameters": {
+                            "seconds": additional_wait_seconds,
+                            "reason": additional_wait_reason or "transition_loading",
+                        },
+                    }
+                    logger.info(
+                        "Transition analysis requested wait %.1fs after '%s': %s",
+                        additional_wait_seconds,
+                        element_label,
+                        additional_wait_reason or "loading/partial render",
+                    )
+                    _execute_action_sequence(env, wait_action)
+                    action = _append_action_sequence(action, wait_action)
+                    new_action_entry = action if isinstance(action, list) else [action]
+                    child_path = parent_path + new_action_entry
+                    obs = _get_obs_resilient(
+                        env,
+                        previous_obs=obs,
+                        require_a11y=bool(getattr(env, "require_a11y_tree", True)),
+                        attempts=1,
+                    )
+                    waited_state_id, obs = _register_state(
+                        graph,
+                        obs,
+                        app_name,
+                        screenshot_dir,
+                        action_path=child_path,
+                        ocr=ocr,
+                        node_artifact_dir=node_artifact_dir,
+                        save_node_artifacts=save_node_artifacts,
+                        env=env,
+                    )
+                    if waited_state_id:
+                        new_state_id = waited_state_id
+                        new_state_elems = graph.graph.nodes.get(
+                            new_state_id, {}
+                        ).get("elements", [])
+                        after_screenshot_bytes = obs.get("screenshot")
+                        after_screenshot_path = graph.graph.nodes.get(
+                            new_state_id, {}
+                        ).get("screenshot_path", after_screenshot_path)
+                        (
+                            semantic_desc,
+                            can_continue_directly,
+                            page_description,
+                            wait_sem_pt,
+                            wait_sem_ct,
+                            action_matched,
+                            should_create_node,
+                            node_decision_reason,
+                            state_change_type,
+                            screenshot_usable,
+                            transition_should_explore,
+                            transition_unusable_reason,
+                            transition_visible_content_summary,
+                            transition_semantic_repair,
+                            _still_needs_wait,
+                            _ignored_wait_seconds,
+                            _ignored_wait_reason,
+                        ) = _get_transition_analysis(
+                            agent,
+                            before_screenshot_bytes,
+                            after_screenshot_bytes,
+                            element_label,
+                            app_name,
+                            next_element=_next_elem,
+                        )
+                        if wait_sem_pt or wait_sem_ct:
+                            tracker.record_llm_call(
+                                "transition_analysis_after_wait",
+                                wait_sem_pt,
+                                wait_sem_ct,
+                                action_index=actions_taken,
+                                meta={
+                                    "element_label": element_label,
+                                    "can_continue": can_continue_directly,
+                                    "action_matched": action_matched,
+                                    "should_create_node": should_create_node,
+                                    "state_change_type": state_change_type,
+                                    "screenshot_usable": screenshot_usable,
+                                    "should_explore": transition_should_explore,
+                                    "initial_wait_seconds": additional_wait_seconds,
+                                },
+                            )
             # Store page description in the new state node
             if page_description and new_state_id in graph.graph:
                 graph.graph.nodes[new_state_id]["page_description"] = page_description
@@ -2405,6 +2538,12 @@ def execute_graph_exploration(
             edge_data["visual_unusable_reason"] = transition_unusable_reason
             edge_data["visible_content_summary"] = transition_visible_content_summary
             edge_data["semantic_repair"] = edge_semantic_repair
+            edge_data["search_probe"] = search_probe_meta
+            if needs_additional_wait:
+                edge_data["additional_wait"] = {
+                    "seconds": additional_wait_seconds,
+                    "reason": additional_wait_reason,
+                }
             if visual_self_change:
                 edge_data["visual_self_change"] = True
                 edge_data["visual_self_change_promoted"] = promoted_visual_self_loop
@@ -2492,6 +2631,15 @@ def execute_graph_exploration(
                     else transition_visible_content_summary
                 ),
                 semantic_repair=edge_semantic_repair,
+                search_probe=search_probe_meta,
+                additional_wait=(
+                    {
+                        "seconds": additional_wait_seconds,
+                        "reason": additional_wait_reason,
+                    }
+                    if needs_additional_wait
+                    else {}
+                ),
                 visual_state_type=visual_state_type if visual_self_change else "",
                 visual_parent_state_id=current_state_id if visual_self_change else "",
                 opening_action=action if visual_self_change else None,
@@ -2559,11 +2707,19 @@ def execute_graph_exploration(
                 )
             bfs_enqueued.add(new_state_id)
             rtracker.record_new_state()
-            if should_explore:
+            immediate_descend = should_explore and _should_prioritize_child_state(
+                state_change_type,
+            )
+            if should_explore and not immediate_descend:
                 bfs_queue.append(new_state_id)
                 logger.info(
                     "BFS enqueued %s (queue size: %d)",
                     new_state_id[:8], len(bfs_queue),
+                )
+            elif immediate_descend:
+                logger.info(
+                    "BFS immediate descend into %s after %s transition",
+                    new_state_id[:8], state_change_type or "unknown",
                 )
             elif not visual_leaf_state:
                 graph.graph.nodes[new_state_id]["no_explore"] = True
@@ -2580,6 +2736,12 @@ def execute_graph_exploration(
                 )
             # Save immediately on new state discovery to prevent data loss
             graph.save(graph_save_path)
+
+            if immediate_descend:
+                if graph.get_unvisited_elements(current_state_id):
+                    bfs_queue.appendleft(current_state_id)
+                current_state_id = new_state_id
+                continue
 
             if visual_leaf_state:
                 returned_from_no_explore_leaf = True
@@ -3534,6 +3696,12 @@ def _register_state(
 
     # Serialize elements for graph storage
     elem_dicts = [_elem_to_dict(e) for e in elements] if elements else []
+    visual_fingerprint: Dict[str, Any] = {}
+    if screenshot_bytes:
+        try:
+            visual_fingerprint = StateGraph.compute_visual_fingerprint(screenshot_bytes)
+        except Exception as exc:
+            logger.debug("Visual fingerprint computation failed for %s: %s", state_id, exc)
 
     is_new_state = graph.add_state(
         state_id=state_id,
@@ -3542,7 +3710,16 @@ def _register_state(
         app_name=app_name,
         action_path_from_root=action_path,
         state_type=state_type,
+        visual_fingerprint=visual_fingerprint,
     )
+    visual_similarity_candidates = graph.find_visual_fingerprint_candidates(
+        visual_fingerprint,
+        state_id=state_id,
+    )
+    if state_id in graph.graph:
+        node_data = graph.graph.nodes[state_id]
+        node_data["visual_fingerprint"] = visual_fingerprint
+        node_data["visual_similarity_candidates"] = visual_similarity_candidates
     if save_node_artifacts and node_artifact_dir:
         _save_state_artifacts(
             node_artifact_dir=node_artifact_dir,
@@ -3554,6 +3731,8 @@ def _register_state(
             elements=elem_dicts,
             action_path=action_path,
             is_new_state=is_new_state,
+            visual_fingerprint=visual_fingerprint,
+            visual_similarity_candidates=visual_similarity_candidates,
         )
     return state_id, obs
 
@@ -3663,6 +3842,11 @@ def _register_visual_self_loop_state(
         visual_phash = StateGraph.compute_visual_state_id(screenshot_bytes)
     except Exception:
         visual_phash = ""
+    try:
+        visual_fingerprint = StateGraph.compute_visual_fingerprint(screenshot_bytes)
+    except Exception as exc:
+        logger.debug("Visual fingerprint computation failed for %s: %s", state_id, exc)
+        visual_fingerprint = {}
     resolved_state_type = state_type or "visual_self_loop"
 
     a11y_xml = obs.get("accessibility_tree", "") or ""
@@ -3700,6 +3884,11 @@ def _register_visual_self_loop_state(
         app_name=app_name,
         action_path_from_root=action_path,
         state_type=resolved_state_type,
+        visual_fingerprint=visual_fingerprint,
+    )
+    visual_similarity_candidates = graph.find_visual_fingerprint_candidates(
+        visual_fingerprint,
+        state_id=state_id,
     )
     if state_id in graph.graph:
         if elem_dicts and not graph.graph.nodes[state_id].get("elements"):
@@ -3707,6 +3896,8 @@ def _register_visual_self_loop_state(
         node_data = graph.graph.nodes[state_id]
         node_data["state_type"] = resolved_state_type
         node_data["visual_phash"] = visual_phash
+        node_data["visual_fingerprint"] = visual_fingerprint
+        node_data["visual_similarity_candidates"] = visual_similarity_candidates
         node_data["visual_exact_hash"] = state_id
         node_data["visual_parent_state"] = parent_state_id
         node_data["visual_parent_state_id"] = parent_state_id
@@ -3737,6 +3928,8 @@ def _register_visual_self_loop_state(
             elements=elem_dicts,
             action_path=action_path,
             is_new_state=is_new_state,
+            visual_fingerprint=visual_fingerprint,
+            visual_similarity_candidates=visual_similarity_candidates,
         )
     return state_id
 
@@ -3828,6 +4021,8 @@ def _save_state_artifacts(
     elements: List[Dict[str, Any]],
     action_path: List[Dict],
     is_new_state: bool,
+    visual_fingerprint: Optional[Dict[str, Any]] = None,
+    visual_similarity_candidates: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     os.makedirs(node_artifact_dir, exist_ok=True)
     state_dir = os.path.join(node_artifact_dir, state_id)
@@ -3851,6 +4046,8 @@ def _save_state_artifacts(
         "elements_count": len(elements),
         "is_new_state": is_new_state,
         "action_path": action_path,
+        "visual_fingerprint": visual_fingerprint or {},
+        "visual_similarity_candidates": visual_similarity_candidates or [],
     }
     with open(os.path.join(state_dir, "state_meta.json"), "w", encoding="utf-8") as f:
         json.dump(state_meta, f, ensure_ascii=False, indent=2)
@@ -3876,6 +4073,7 @@ def _save_state_artifacts(
         "state_type": state_type,
         "elements_count": len(elements),
         "is_new_state": is_new_state,
+        "visual_similarity_candidate_count": len(visual_similarity_candidates or []),
     }
     with open(index_path, "w", encoding="utf-8") as f:
         json.dump(index_data, f, ensure_ascii=False, indent=2)
@@ -4510,6 +4708,10 @@ def _maybe_generate_llm_unseen_candidates_report(
                 "vlm_category": category,
                 "vlm_reason": mapped.get("reason", ""),
                 "vlm_score": mapped.get("likely_new_page_score", 0.5),
+                "vlm_exploration_priority": _normalize_exploration_priority(
+                    mapped.get("exploration_priority", None),
+                    mapped.get("likely_new_page_score", 0.5),
+                ),
                 "vlm_entry_kind": mapped.get("entry_kind", ""),
                 "vlm_exploration_policy": mapped.get("exploration_policy", ""),
                 "vlm_group_id": mapped.get("group_id", ""),
@@ -4517,6 +4719,15 @@ def _maybe_generate_llm_unseen_candidates_report(
                 "vlm_option_value": mapped.get("option_value", ""),
                 "mapped_framework_id": fw_id,
                 "global_uid": uid,
+                "vlm_action": mapped.get("action", ""),
+                "vlm_input_text": mapped.get("text", ""),
+                "is_search_probe_candidate": bool(
+                    mapped.get("is_search_probe_candidate", False)
+                ),
+                "query_candidates": _normalize_query_candidates(
+                    mapped.get("query_candidates", [])
+                ),
+                "search_success_criteria": mapped.get("search_success_criteria", ""),
             }
             semantic_overrides[uid] = override
             semantic_overrides[fw_id] = override
@@ -4531,7 +4742,10 @@ def _maybe_generate_llm_unseen_candidates_report(
                 skip_label = policy
             _skip_counts[skip_label] = _skip_counts.get(skip_label, 0) + 1
         elif category == "navigation":
-            score = mapped.get("likely_new_page_score", 0.5)
+            score = _normalize_exploration_priority(
+                mapped.get("exploration_priority", None),
+                mapped.get("likely_new_page_score", 0.5),
+            )
             nav_scores[uid] = float(score) if score else 0.5
 
     if skip_uids:
@@ -4747,10 +4961,23 @@ def _maybe_generate_llm_unseen_candidates_report(
                 "vlm_entry_kind": mapped.get("entry_kind", ""),
                 "vlm_exploration_policy": mapped.get("exploration_policy", ""),
                 "vlm_group_id": mapped.get("group_id", ""),
+                "vlm_action": mapped.get("action", ""),
+                "vlm_input_text": mapped.get("text", ""),
+                "is_search_probe_candidate": bool(
+                    mapped.get("is_search_probe_candidate", False)
+                ),
+                "query_candidates": _normalize_query_candidates(
+                    mapped.get("query_candidates", [])
+                ),
+                "search_success_criteria": mapped.get("search_success_criteria", ""),
                 "vlm_score": (
                     max(float(mapped.get("likely_new_page_score", 0.5) or 0.5), 0.88)
                     if bbox_source == "a11y_ancestor_row"
                     else mapped.get("likely_new_page_score", 0.5)
+                ),
+                "vlm_exploration_priority": _normalize_exploration_priority(
+                    mapped.get("exploration_priority", None),
+                    mapped.get("likely_new_page_score", 0.5),
                 ),
                 "match_iou": round(best_iou, 4),
                 "execution_bbox_source": bbox_source,
@@ -4861,6 +5088,10 @@ def _cached_unseen_candidate_semantics(
                 "vlm_category": category,
                 "vlm_reason": mapped.get("reason", ""),
                 "vlm_score": mapped.get("likely_new_page_score", 0.5),
+                "vlm_exploration_priority": _normalize_exploration_priority(
+                    mapped.get("exploration_priority", None),
+                    mapped.get("likely_new_page_score", 0.5),
+                ),
                 "vlm_entry_kind": mapped.get("entry_kind", ""),
                 "vlm_exploration_policy": mapped.get("exploration_policy", ""),
                 "vlm_group_id": mapped.get("group_id", ""),
@@ -4868,6 +5099,15 @@ def _cached_unseen_candidate_semantics(
                 "vlm_option_value": mapped.get("option_value", ""),
                 "mapped_framework_id": fw_id,
                 "global_uid": uid,
+                "vlm_action": mapped.get("action", ""),
+                "vlm_input_text": mapped.get("text", ""),
+                "is_search_probe_candidate": bool(
+                    mapped.get("is_search_probe_candidate", False)
+                ),
+                "query_candidates": _normalize_query_candidates(
+                    mapped.get("query_candidates", [])
+                ),
+                "search_success_criteria": mapped.get("search_success_criteria", ""),
             }
             semantic_overrides[uid] = override
             semantic_overrides[fw_id] = override
@@ -4883,7 +5123,10 @@ def _cached_unseen_candidate_semantics(
             skip_counts[skip_label] = skip_counts.get(skip_label, 0) + 1
         elif category == "navigation":
             try:
-                nav_scores[uid] = float(mapped.get("likely_new_page_score", 0.5) or 0.5)
+                nav_scores[uid] = _normalize_exploration_priority(
+                    mapped.get("exploration_priority", None),
+                    mapped.get("likely_new_page_score", 0.5),
+                )
             except (TypeError, ValueError):
                 nav_scores[uid] = 0.5
 
@@ -4998,11 +5241,24 @@ def _apply_vlm_semantic_overrides(
             "vlm_category": override.get("vlm_category", ""),
             "vlm_reason": override.get("vlm_reason", ""),
             "vlm_score": override.get("vlm_score", 0.5),
+            "vlm_exploration_priority": _normalize_exploration_priority(
+                override.get("vlm_exploration_priority", None),
+                override.get("vlm_score", 0.5),
+            ),
             "vlm_entry_kind": override.get("vlm_entry_kind", ""),
             "vlm_exploration_policy": override.get("vlm_exploration_policy", ""),
             "vlm_group_id": override.get("vlm_group_id", ""),
             "vlm_list_group_type": override.get("vlm_list_group_type", ""),
             "vlm_option_value": override.get("vlm_option_value", ""),
+            "vlm_action": override.get("vlm_action", ""),
+            "vlm_input_text": override.get("vlm_input_text", ""),
+            "is_search_probe_candidate": bool(
+                override.get("is_search_probe_candidate", False)
+            ),
+            "query_candidates": _normalize_query_candidates(
+                override.get("query_candidates", [])
+            ),
+            "search_success_criteria": override.get("search_success_criteria", ""),
         })
         if override.get("mapped_framework_id"):
             elem["mapped_framework_id"] = override.get("mapped_framework_id")
@@ -5255,8 +5511,9 @@ def _missing_candidate_supplemental_prompt(
         "extra-window/external-flow action, or system-level/hard-to-recover "
         "configuration change (save/apply/remove/reset, network/account/"
         "privacy/security setting).\n\n"
-        "Also include `entry_kind`, `exploration_policy`, and `group_id` for "
-        "each candidate. Use `app_function` + `explore_all` for finite app "
+        "Also include `entry_kind`, `exploration_policy`, `group_id`, and "
+        "`exploration_priority` for each candidate. Use `app_function` + "
+        "`explore_all` for finite app "
         "features such as menus, tabs, sidebars, categories, search, help, "
         "about, and settings pages. Use `data_item` + `sample_by_group` for "
         "repeated content records such as content cards, files, messages, "
@@ -5279,6 +5536,10 @@ def _missing_candidate_supplemental_prompt(
         "Help, About, Keyboard Shortcuts, Documentation, and similar "
         "informational commands are navigation when they open a dialog, page, "
         "help viewer, or other visible UI surface.\n\n"
+        "`exploration_priority` is a 0.0-1.0 action-order score for the "
+        "current screenshot. Assign it from the visible workflow dependency: "
+        "inputs or selectors that unlock the next meaningful state should be "
+        "higher than disabled or dependent confirmation buttons.\n\n"
         "For visible dropdown/listbox/menu options that select one value within "
         "a control, include `list_group_type: \"value_option\"`, `option_value`, "
         "`control_label` when inferable, and `setting_effect` (`session_only`, "
@@ -5293,6 +5554,7 @@ def _missing_candidate_supplemental_prompt(
         "\"option_value\":\"...\",\"control_label\":\"...\",\"setting_effect\":\"none\","
         "\"entry_kind\":\"value_option\",\"exploration_policy\":\"record_only\","
         "\"group_id\":\"...\","
+        "\"exploration_priority\":0.2,"
         "\"likely_new_page_score\":0.0,"
         "\"reason\":\"short reason\"}]}"
     )
@@ -5627,6 +5889,14 @@ def _is_collapse_or_dismiss_transition(
     )
     has_surface = any(token in text for token in ("menu", "dropdown", "submenu", "panel", "overlay"))
     return has_dismiss and has_surface
+
+
+def _should_prioritize_child_state(state_change_type: str) -> bool:
+    """Prefer exploring newly opened transient task surfaces immediately."""
+    return str(state_change_type or "").strip().lower() in {
+        "new_dialog",
+        "new_overlay",
+    }
 
 
 def _looks_like_a11y_modal_close_control(item: Dict[str, Any]) -> bool:
@@ -6008,6 +6278,8 @@ def _append_transition_record(
     visual_parent_state_id: str = "",
     opening_action: Any = None,
     recovery_action: Optional[Dict[str, Any]] = None,
+    search_probe: Optional[Dict[str, Any]] = None,
+    additional_wait: Optional[Dict[str, Any]] = None,
 ) -> None:
     row = {
         "src": src,
@@ -6036,6 +6308,8 @@ def _append_transition_record(
         "visual_parent_state_id": visual_parent_state_id,
         "opening_action": _action_as_sequence(opening_action),
         "recovery_action": recovery_action or {},
+        "search_probe": search_probe or {},
+        "additional_wait": additional_wait or {},
     }
     with open(transition_log_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -6045,6 +6319,49 @@ def _normalize_identity(value: str) -> str:
     if not value:
         return ""
     return " ".join([t for t in re.split(r"[^a-zA-Z0-9]+", value.lower()) if t])
+
+
+def _normalize_query_candidates(value: Any) -> List[str]:
+    if isinstance(value, str):
+        raw_items = [value]
+    elif isinstance(value, list):
+        raw_items = value
+    else:
+        raw_items = []
+    queries: List[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        # Keep probes short and single-line; they are UI inputs, not prompts.
+        text = re.sub(r"[\r\n\t]+", " ", text).strip()
+        if len(text) > 80:
+            text = text[:80].strip()
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        queries.append(text)
+        if len(queries) >= SEARCH_PROBE_MAX_CANDIDATES:
+            break
+    return queries
+
+
+def _normalize_exploration_priority(value: Any, fallback: Any = 0.5) -> float:
+    """Normalize a VLM-provided action-order priority to [0.0, 1.0]."""
+    raw = value if value is not None and value != "" else fallback
+    try:
+        score = float(raw)
+    except (TypeError, ValueError):
+        score = 0.5
+    if score > 1.0:
+        score = score / 100.0 if score <= 100.0 else 1.0
+    if score < 0.0:
+        return 0.0
+    if score > 1.0:
+        return 1.0
+    return score
 
 
 def _summarize_llm_match_stats(candidates: Any) -> Dict[str, Any]:
@@ -7446,6 +7763,8 @@ def _a11y_ancestor_bbox_for_candidate(candidate: Dict[str, Any]) -> Dict[str, in
 
 
 def _passive_label_role(candidate: Dict[str, Any]) -> bool:
+    if candidate.get("is_input_field"):
+        return False
     role = str(
         candidate.get("mapped_framework_role")
         or candidate.get("mapped_framework_tag")
@@ -8971,10 +9290,10 @@ def _element_exploration_priority(
 
     base = vlm_nav_scores.get(uid)
     if base is None:
-        try:
-            base = float(element.get("vlm_score", 0.5) or 0.5)
-        except (TypeError, ValueError):
-            base = 0.5
+        base = _normalize_exploration_priority(
+            element.get("vlm_exploration_priority", None),
+            element.get("vlm_score", 0.5),
+        )
 
     # Shallow toolbar actions are useful later, but in Logs they often open
     # transient dialogs and interrupt navigation coverage.
@@ -9367,6 +9686,15 @@ def _prepend_action_sequence(
     if isinstance(action, list):
         return list(prefix) + action
     return list(prefix) + [action]
+
+
+def _append_action_sequence(
+    action: Any,
+    suffix: Dict[str, Any],
+) -> Any:
+    if isinstance(action, list):
+        return action + [suffix]
+    return [action, suffix]
 
 
 def _refresh_element_coords(
@@ -9877,14 +10205,7 @@ def _build_compound_input_action(
     element: Dict[str, Any], cx: int, cy: int
 ) -> List[Dict]:
     """Build a compound ``[CLICK, TYPE, 鈥`` for a text-input field (D9)."""
-    name_lower = (element.get("name", "") or "").lower()
-
-    # Match field name against INPUT_DEFAULTS keys
-    input_text = INPUT_DEFAULTS.get("default", "hello world")
-    for key, value in INPUT_DEFAULTS.items():
-        if key != "default" and key in name_lower:
-            input_text = value
-            break
+    input_text = _input_text_for_element(element)
 
     actions = [
         {"action_type": "CLICK", "parameters": {"button": "left", "x": cx, "y": cy}},
@@ -9900,14 +10221,175 @@ def _build_compound_input_action(
 
 # 鈹€鈹€ Action execution 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
+def _input_text_for_element(element: Dict[str, Any]) -> str:
+    candidates = _normalize_query_candidates(element.get("query_candidates", []))
+    if bool(element.get("is_search_probe_candidate", False)) and candidates:
+        return candidates[0]
+    vlm_text = str(element.get("vlm_input_text", "") or "").strip()
+    if vlm_text:
+        return vlm_text
+
+    name_lower = " ".join(
+        str(element.get(key, "") or "").lower()
+        for key in ("name", "text", "vlm_semantic_name", "tag", "role")
+    )
+    input_text = INPUT_DEFAULTS.get("default", "hello world")
+    for key, value in INPUT_DEFAULTS.items():
+        if key != "default" and key in name_lower:
+            input_text = value
+            break
+    return input_text
+
+
+def _is_search_probe_element(element: Dict[str, Any]) -> bool:
+    return bool(
+        element.get("is_input_field")
+        and element.get("is_search_probe_candidate")
+        and _normalize_query_candidates(element.get("query_candidates", []))
+    )
+
+
+def _click_point_from_action(action: Any, element: Dict[str, Any]) -> tuple[int, int]:
+    if isinstance(action, list):
+        for item in action:
+            if isinstance(item, dict) and item.get("action_type") == "CLICK":
+                params = item.get("parameters", {})
+                return int(params.get("x", 0) or 0), int(params.get("y", 0) or 0)
+    if isinstance(action, dict) and action.get("action_type") == "CLICK":
+        params = action.get("parameters", {})
+        return int(params.get("x", 0) or 0), int(params.get("y", 0) or 0)
+    return (
+        int(element.get("screen_x", 0) or 0) + int(element.get("width", 0) or 0) // 2,
+        int(element.get("screen_y", 0) or 0) + int(element.get("height", 0) or 0) // 2,
+    )
+
+
+def _build_search_probe_action(cx: int, cy: int, query: str) -> List[Dict[str, Any]]:
+    return [
+        {"action_type": "CLICK", "parameters": {"button": "left", "x": cx, "y": cy}},
+        {"action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "a"]}},
+        {"action_type": "PRESS", "parameters": {"key": "backspace"}},
+        {"action_type": "TYPE", "parameters": {"text": query}},
+        {
+            "action_type": "WAIT",
+            "parameters": {"seconds": SEARCH_PROBE_WAIT_S, "reason": "search_probe_results"},
+        },
+    ]
+
+
+def _a11y_text_blob(obs: Dict[str, Any]) -> str:
+    return re.sub(r"\s+", " ", str(obs.get("accessibility_tree", "") or "")).lower()
+
+
+def _search_probe_has_result(
+    before_obs: Dict[str, Any],
+    after_obs: Dict[str, Any],
+    query: str,
+) -> bool:
+    blob = _a11y_text_blob(after_obs)
+    if not blob:
+        return False
+    if any(
+        marker in blob
+        for marker in (
+            "no results", "no matches", "not found", "nothing found",
+            "no clocks", "no alarms", "empty",
+        )
+    ):
+        return False
+    tokens = [t for t in re.split(r"[^a-zA-Z0-9]+", query.lower()) if len(t) >= 3]
+    if tokens and any(token in blob for token in tokens):
+        return True
+    before_id = (
+        StateGraph.compute_visual_state_id(before_obs.get("screenshot"))
+        if before_obs.get("screenshot")
+        else ""
+    )
+    after_id = (
+        StateGraph.compute_visual_state_id(after_obs.get("screenshot"))
+        if after_obs.get("screenshot")
+        else ""
+    )
+    return bool(before_id and after_id and before_id != after_id)
+
+
+def _execute_search_probe_action(
+    env,
+    previous_obs: Dict[str, Any],
+    element: Dict[str, Any],
+    base_action: Any,
+) -> tuple[Any, Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Try VLM-suggested search queries and keep only the first successful one."""
+    queries = _normalize_query_candidates(element.get("query_candidates", []))
+    if not queries:
+        return base_action, None, {}
+
+    cx, cy = _click_point_from_action(base_action, element)
+    last_action: Any = base_action
+    last_obs: Optional[Dict[str, Any]] = None
+    attempted: List[str] = []
+    for query in queries:
+        attempted.append(query)
+        action = _build_search_probe_action(cx, cy, query)
+        logger.info("Search probe: trying query '%s'", query)
+        _execute_action_sequence(env, action)
+        obs = _get_obs_resilient(
+            env,
+            previous_obs=previous_obs,
+            require_a11y=bool(getattr(env, "require_a11y_tree", True)),
+            attempts=1,
+        )
+        last_action = action
+        last_obs = obs
+        if _search_probe_has_result(previous_obs, obs, query):
+            element["search_probe_selected_query"] = query
+            element["search_probe_attempted_queries"] = attempted
+            logger.info("Search probe: query '%s' produced visible results", query)
+            return action, obs, {
+                "enabled": True,
+                "selected_query": query,
+                "attempted_queries": attempted,
+                "success": True,
+                "success_criteria": element.get("search_success_criteria", ""),
+            }
+        logger.info("Search probe: query '%s' produced no visible result", query)
+
+    element["search_probe_attempted_queries"] = attempted
+    return last_action, last_obs, {
+        "enabled": True,
+        "selected_query": "",
+        "attempted_queries": attempted,
+        "success": False,
+        "success_criteria": element.get("search_success_criteria", ""),
+    }
+
+
 def _execute_action_sequence(env, action) -> None:
     """Execute a single action dict or a list of action dicts."""
     if isinstance(action, list):
         for a in action:
-            env.controller.execute_gui_action(a)
-            time.sleep(0.5)
+            _execute_one_action(env, a)
     else:
-        env.controller.execute_gui_action(action)
+        _execute_one_action(env, action)
+
+
+def _execute_one_action(env, action: Dict[str, Any]) -> None:
+    if isinstance(action, dict) and action.get("action_type") == "WAIT":
+        params = action.get("parameters", {})
+        time.sleep(_bounded_wait_seconds(params.get("seconds", 0), default=0.5))
+        return
+    env.controller.execute_gui_action(action)
+    time.sleep(0.5)
+
+
+def _bounded_wait_seconds(value: Any, default: float = TRANSITION_EXTRA_WAIT_DEFAULT_S) -> float:
+    try:
+        seconds = float(value)
+    except Exception:
+        seconds = default
+    if seconds <= 0:
+        seconds = default
+    return min(seconds, TRANSITION_EXTRA_WAIT_MAX_S)
 
 
 # 鈹€鈹€ Reverse-inference edge semantics (Phase 5) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -10086,7 +10568,7 @@ def _get_transition_analysis(
     element_label: str,
     app_name: str,
     next_element: Optional[Dict[str, Any]] = None,
-) -> tuple[str, bool, str, int, int, bool, Optional[bool], str, str, bool, bool, str, str, Dict[str, Any]]:
+) -> tuple[str, bool, str, int, int, bool, Optional[bool], str, str, bool, bool, str, str, Dict[str, Any], bool, float, str]:
     """Analyse a UI transition via pixel-diff + single LLM call.
 
     Combines transition semantics, direct-continue judgment, graph-node
@@ -10103,10 +10585,10 @@ def _get_transition_analysis(
     prompt_tokens, completion_tokens, action_matched, should_create_node,
     node_decision_reason, state_change_type, screenshot_usable,
     should_explore, visual_unusable_reason, visible_content_summary,
-    semantic_repair)``.
+    semantic_repair, needs_additional_wait, wait_seconds, wait_reason)``.
     """
     if not before_screenshot_bytes or not after_screenshot_bytes:
-        return element_label, False, "", 0, 0, True, False, "", "no_op", False, False, "missing screenshot", "", {}
+        return element_label, False, "", 0, 0, True, False, "", "no_op", False, False, "missing screenshot", "", {}, False, 0.0, ""
 
     # Compute pixel diff
     annotated, bbox = _compute_pixel_diff_region(
@@ -10114,7 +10596,7 @@ def _get_transition_analysis(
     )
     if annotated is None or bbox is None:
         # No visual change 鈥?self-loop, no LLM needed
-        return element_label, True, "", 0, 0, True, False, "no visual change", "no_op", True, False, "", "", {}
+        return element_label, True, "", 0, 0, True, False, "no visual change", "no_op", True, False, "", "", {}, False, 0.0, ""
 
     x1, y1, x2, y2 = bbox
 
@@ -10151,7 +10633,7 @@ def _get_transition_analysis(
         response, pt, ct, _ = agent.predict_mm(prompt, image_list)
         parsed = agent.parse_json(response)
         if parsed is None:
-            return element_label, False, "", pt, ct, True, None, "parse failed", "unknown", True, True, "", "", {}
+            return element_label, False, "", pt, ct, True, None, "parse failed", "unknown", True, True, "", "", {}, False, 0.0, ""
 
         def _json_bool(value, default=False):
             if isinstance(value, bool):
@@ -10213,6 +10695,13 @@ def _get_transition_analysis(
         )
         visual_unusable_reason = str(parsed.get("visual_unusable_reason", "") or "")
         visible_content_summary = str(parsed.get("visible_content_summary", "") or "")
+        needs_wait = _json_bool(parsed.get("needs_additional_wait", False), False)
+        wait_seconds = (
+            _bounded_wait_seconds(parsed.get("wait_seconds", 0))
+            if needs_wait
+            else 0.0
+        )
+        wait_reason = str(parsed.get("wait_reason", "") or "")
         if not screenshot_usable and state_change_type in {"", "unknown"}:
             state_change_type = "loading_or_blank"
         if not matched:
@@ -10243,11 +10732,14 @@ def _get_transition_analysis(
             visual_unusable_reason,
             visible_content_summary,
             semantic_repair,
+            needs_wait,
+            wait_seconds,
+            wait_reason,
         )
 
     except Exception as e:
         logger.debug("Transition analysis failed: %s", e)
-        return element_label, False, "", 0, 0, True, None, "transition analysis failed", "unknown", True, True, "", "", {}
+        return element_label, False, "", 0, 0, True, None, "transition analysis failed", "unknown", True, True, "", "", {}, False, 0.0, ""
 
 
 # 鈹€鈹€ Hierarchical backtracking (D5 + D11) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€

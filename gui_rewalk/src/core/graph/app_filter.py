@@ -332,7 +332,15 @@ def _classify_node(node: ET.Element) -> Tuple[bool, bool]:
     tag = node.tag.lower()
     name = (node.get("name", "") or "").lower()
 
-    is_input = tag in INPUT_FIELD_TAGS or any(tag.endswith(t) for t in ("textfield", "textarea", "searchbox", "textbox"))
+    editable = any(
+        key.endswith("editable") and str(value).lower() == "true"
+        for key, value in node.attrib.items()
+    )
+    is_input = (
+        tag in INPUT_FIELD_TAGS
+        or any(tag.endswith(t) for t in ("textfield", "textarea", "searchbox", "textbox"))
+        or (tag == "text" and editable)
+    )
 
     is_anchor = False
     for anchor_tag in ANCHOR_TAGS:
@@ -443,7 +451,8 @@ def filter_nodes_for_app(
         # A label/icon/text whose ancestors are ALL inert layout tags
         # (filler, panel) has no interactive container to handle clicks.
         # Examples: keyboard-shortcut keycaps "Ctrl", "+", "Escape".
-        if node.tag in PASSIVE_CONTENT_TAGS:
+        _, is_input = _classify_node(node)
+        if node.tag in PASSIVE_CONTENT_TAGS and not is_input:
             cur = node
             all_inert = True
             for _ in range(_ANCESTOR_CHECK_DEPTH):

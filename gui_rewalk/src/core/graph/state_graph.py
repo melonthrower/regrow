@@ -45,6 +45,13 @@ PHASH_DISTANCE_THRESHOLD = 5
 # Bottom-bar height to crop when computing pHash (taskbar).
 TASKBAR_CROP_PX = 48
 
+# Candidate retrieval is intentionally wider than the hard pHash equality
+# threshold.  These candidates are evidence for a later VLM equivalence check,
+# not automatic merges.
+VISUAL_FINGERPRINT_MIN_SCORE = 0.78
+VISUAL_FINGERPRINT_RECALL_MIN_SCORE = 0.72
+VISUAL_FINGERPRINT_TOP_K = 4
+
 # Element tags whose accessible name identifies a user-facing control.  Passive
 # content tags intentionally fall back to tag-only identity so dynamic copy
 # (ads, timestamps, recommendations) does not split one functional page into
@@ -268,6 +275,131 @@ class StateGraph:
         cropped = img.crop((0, 0, w, max(1, h - TASKBAR_CROP_PX)))
         return str(imagehash.phash(cropped))
 
+    @staticmethod
+    def compute_visual_fingerprint(screenshot_bytes: bytes) -> Dict[str, Any]:
+        """Return a compact visual fingerprint for nearest-neighbor lookup.
+
+        The fingerprint deliberately combines complementary perceptual hashes:
+        pHash is robust to small visual noise, dHash tracks gradients/layout,
+        and aHash adds a coarse brightness/layout signal.  It is used to rank
+        likely duplicate UI states before asking a VLM for the final decision.
+        """
+        img = Image.open(BytesIO(screenshot_bytes)).convert("RGB")
+        w, h = img.size
+        cropped = img.crop((0, 0, w, max(1, h - TASKBAR_CROP_PX)))
+        return {
+            "version": "visual_fingerprint_v1",
+            "phash": str(imagehash.phash(cropped)),
+            "dhash": str(imagehash.dhash(cropped)),
+            "ahash": str(imagehash.average_hash(cropped)),
+            "width": w,
+            "height": h,
+            "crop_bottom_px": TASKBAR_CROP_PX,
+        }
+
+    @staticmethod
+    def compare_visual_fingerprints(
+        fingerprint_a: Dict[str, Any],
+        fingerprint_b: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Compare two visual fingerprints and return a normalized score."""
+        weights = {"phash": 0.5, "dhash": 0.3, "ahash": 0.2}
+        weighted_score = 0.0
+        used_weight = 0.0
+        distances: Dict[str, int] = {}
+        similarities: Dict[str, float] = {}
+
+        for key, weight in weights.items():
+            raw_a = str(fingerprint_a.get(key) or "").strip()
+            raw_b = str(fingerprint_b.get(key) or "").strip()
+            if not raw_a or not raw_b:
+                continue
+            try:
+                hash_a = imagehash.hex_to_hash(raw_a)
+                hash_b = imagehash.hex_to_hash(raw_b)
+                distance = hash_a - hash_b
+                bit_count = max(1, hash_a.hash.size)
+            except Exception:
+                continue
+            similarity = max(0.0, 1.0 - (float(distance) / float(bit_count)))
+            distances[key] = int(distance)
+            similarities[key] = round(similarity, 4)
+            weighted_score += similarity * weight
+            used_weight += weight
+
+        score = weighted_score / used_weight if used_weight else 0.0
+        return {
+            "score": round(score, 4),
+            "distances": distances,
+            "similarities": similarities,
+        }
+
+    @staticmethod
+    def _state_type_family(state_type: Any) -> str:
+        value = str(state_type or "").strip().lower()
+        if not value:
+            return "unknown"
+        if "dialog" in value or "modal" in value:
+            return "dialog"
+        if "overlay" in value or "popover" in value or "menu" in value:
+            return "overlay"
+        if value.startswith("visual"):
+            return "visual"
+        if value.startswith("a11y"):
+            return "a11y"
+        return value
+
+    @staticmethod
+    def _top_layer_signature_from_elements(elements: Any) -> str:
+        if not isinstance(elements, list):
+            return ""
+        signatures = set()
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            extra = element.get("extra") or {}
+            if not isinstance(extra, dict):
+                continue
+            tag = str(extra.get("top_layer_tag") or "").strip().lower()
+            name = str(extra.get("top_layer_name") or "").strip().lower()
+            if not tag and not name:
+                continue
+            bbox = extra.get("top_layer_bbox") or {}
+            if not isinstance(bbox, dict):
+                bbox = {}
+            signatures.add(
+                "|".join(
+                    [
+                        tag,
+                        name,
+                        str(bool(extra.get("top_layer_modal", False))),
+                        _bbox_bucket(bbox.get("w")),
+                        _bbox_bucket(bbox.get("h")),
+                    ]
+                )
+            )
+        return "||".join(sorted(signatures))
+
+    @staticmethod
+    def _parent_state_hint(data: Dict[str, Any]) -> str:
+        for key in ("visual_parent_state_id", "visual_parent_state", "parent_state_id"):
+            value = str(data.get(key) or "").strip()
+            if value:
+                return value
+        return ""
+
+    @staticmethod
+    def _visual_candidate_cluster_key(data: Dict[str, Any]) -> str:
+        """Bucket visually similar nodes so one repeated cluster cannot dominate."""
+        return "|".join(
+            [
+                StateGraph._state_type_family(data.get("state_type")),
+                str(data.get("coarse_sig") or ""),
+                StateGraph._top_layer_signature_from_elements(data.get("elements")),
+                StateGraph._parent_state_hint(data)[:16],
+            ]
+        )
+
     def visual_state_matches(self, id_a: str, id_b: str) -> bool:
         """Check if two pHash state IDs are within the similarity threshold."""
         def _resolve_visual_hash(state_id: str) -> str:
@@ -314,6 +446,128 @@ class StateGraph:
                 candidates.append(nid)
         return candidates
 
+    def find_visual_fingerprint_candidates(
+        self,
+        fingerprint: Dict[str, Any],
+        state_id: str = "",
+        top_k: int = VISUAL_FINGERPRINT_TOP_K,
+        min_score: float = VISUAL_FINGERPRINT_MIN_SCORE,
+        recall_min_score: float = VISUAL_FINGERPRINT_RECALL_MIN_SCORE,
+    ) -> List[Dict[str, Any]]:
+        """Return diverse visual-neighbor candidates for a possible VLM check.
+
+        Candidate retrieval intentionally has two thresholds: a wider recall
+        threshold that keeps lower-scoring but structurally useful neighbors,
+        and a preferred threshold recorded in metadata.  The final list is
+        cluster-diverse so repeated screenshots of one modal/search state do
+        not crowd out an underlying page candidate.
+        """
+        if not fingerprint:
+            return []
+
+        candidate_pool: List[Dict[str, Any]] = []
+        current_data = self.graph.nodes.get(state_id, {}) if state_id in self.graph else {}
+        current_coarse = current_data.get("coarse_sig")
+        current_type = str(current_data.get("state_type") or "")
+        current_top_layer = StateGraph._top_layer_signature_from_elements(
+            current_data.get("elements")
+        )
+        current_parent = StateGraph._parent_state_hint(current_data)
+        preferred_score = float(min_score)
+        recall_score = min(float(min_score), float(recall_min_score))
+
+        for node_id, data in self.graph.nodes(data=True):
+            if node_id == state_id:
+                continue
+            if data.get("app_name") and data.get("app_name") != self.app_name:
+                continue
+            other_fp = data.get("visual_fingerprint")
+            if not isinstance(other_fp, dict) or not other_fp:
+                continue
+            comparison = StateGraph.compare_visual_fingerprints(fingerprint, other_fp)
+            score = float(comparison.get("score") or 0.0)
+            if score < recall_score:
+                continue
+            candidate_top_layer = StateGraph._top_layer_signature_from_elements(
+                data.get("elements")
+            )
+            candidate_parent = StateGraph._parent_state_hint(data)
+            candidate_pool.append(
+                {
+                    "state_id": node_id,
+                    "score": round(score, 4),
+                    "above_preferred_threshold": bool(score >= preferred_score),
+                    "state_type": data.get("state_type", ""),
+                    "state_family": StateGraph._state_type_family(data.get("state_type")),
+                    "same_coarse_sig": bool(
+                        current_coarse and current_coarse == data.get("coarse_sig")
+                    ),
+                    "same_state_type": bool(
+                        current_type and current_type == str(data.get("state_type") or "")
+                    ),
+                    "same_top_layer": bool(
+                        current_top_layer and current_top_layer == candidate_top_layer
+                    ),
+                    "same_parent_state": bool(
+                        current_parent and current_parent == candidate_parent
+                    ),
+                    "cluster_key": StateGraph._visual_candidate_cluster_key(data),
+                    "screenshot_path": data.get("screenshot_path", ""),
+                    "phash": other_fp.get("phash", ""),
+                    "distances": comparison.get("distances", {}),
+                    "similarities": comparison.get("similarities", {}),
+                }
+            )
+
+        candidate_pool.sort(
+            key=lambda item: (
+                float(item.get("score") or 0.0),
+                bool(item.get("same_coarse_sig")),
+                bool(item.get("same_top_layer")),
+                bool(item.get("same_parent_state")),
+                bool(item.get("same_state_type")),
+            ),
+            reverse=True,
+        )
+
+        limit = max(0, int(top_k))
+        selected: List[Dict[str, Any]] = []
+        selected_ids = set()
+        selected_clusters = set()
+
+        def _add_candidate(item: Dict[str, Any], reason: str) -> None:
+            if len(selected) >= limit:
+                return
+            node_id = item.get("state_id")
+            cluster_key = item.get("cluster_key")
+            if node_id in selected_ids or cluster_key in selected_clusters:
+                return
+            enriched = dict(item)
+            enriched["selection_reason"] = reason
+            selected.append(enriched)
+            selected_ids.add(node_id)
+            selected_clusters.add(cluster_key)
+
+        if candidate_pool:
+            _add_candidate(candidate_pool[0], "best_visual_score")
+
+        lanes = [
+            ("same_coarse_signature", lambda item: bool(item.get("same_coarse_sig"))),
+            ("same_top_layer", lambda item: bool(item.get("same_top_layer"))),
+            ("same_parent_state", lambda item: bool(item.get("same_parent_state"))),
+            ("preferred_score_diverse_cluster", lambda item: bool(item.get("above_preferred_threshold"))),
+        ]
+        for reason, predicate in lanes:
+            for candidate in candidate_pool:
+                if predicate(candidate):
+                    _add_candidate(candidate, reason)
+                    break
+
+        for candidate in candidate_pool:
+            _add_candidate(candidate, "diverse_visual_cluster")
+
+        return selected
+
     # 鈹€鈹€ Node management 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
     def add_state(
@@ -324,10 +578,13 @@ class StateGraph:
         app_name: str,
         action_path_from_root: Optional[List[Dict]] = None,
         state_type: str = "a11y",
+        visual_fingerprint: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Add a state node. Returns True if the node was new."""
         if state_id in self.graph:
             self.graph.nodes[state_id]["visit_count"] += 1
+            if visual_fingerprint and not self.graph.nodes[state_id].get("visual_fingerprint"):
+                self.graph.nodes[state_id]["visual_fingerprint"] = visual_fingerprint
             return False
 
         coarse_sig = StateGraph.compute_coarse_signature(elements)
@@ -342,6 +599,7 @@ class StateGraph:
             action_path_from_root=action_path_from_root or [],
             unreachable=False,
             coarse_sig=coarse_sig,
+            visual_fingerprint=visual_fingerprint or {},
         )
         logger.info(
             "New state %s (type=%s, elements=%d, graph: %d nodes / %d edges)",

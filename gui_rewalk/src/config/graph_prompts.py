@@ -56,7 +56,7 @@ You are given:
 Your goals:
 1) Classify EVERY candidate into one of four categories: "navigation", "dangerous", "shallow", or "display".
 2) For each candidate, provide the interaction method: CLICK / TYPE / SCROLL.
-3) If action is TYPE, provide suggested input text.
+3) If action is TYPE, provide suggested input text. For search fields that can reveal meaningful result pages, provide 3-5 concrete query candidates likely to produce visible results in this app.
 4) Provide a short page summary and possible tasks achievable from this page.
 5) If interactive unseen candidates are few (<=3), provide more detailed summary/task suggestions.
 6) Judge whether the current page has content cut off below (or to the right of) the visible area that would require scrolling to reveal. Look for truncated lists, partial UI elements at the edge, or scroll indicators.
@@ -167,6 +167,10 @@ Respond in strict JSON:
          "entry_kind": "app_function",
          "exploration_policy": "explore_all",
          "group_id": "",
+         "is_search_probe_candidate": false,
+         "query_candidates": [],
+         "search_success_criteria": "",
+         "exploration_priority": 0.80,
          "likely_new_page_score": 0.92,
          "reason": "why this likely leads to a new page"
       }}
@@ -206,6 +210,16 @@ Important:
 - For candidates that are part of a visible list, chooser, menu, table, or repeated row group, include `list_group_type`: one of `"value_option"`, `"detail_navigation"`, `"repeated_detail_item"`, `"data_item"`, or `""`; and include `option_value`: the exact visible value/name in that row or option, if any.
 - Always include `entry_kind`: one of `"app_function"`, `"data_item"`, `"value_option"`, `"recovery_control"`, `"destructive_action"`, or `""`.
 - Always include `exploration_policy`: one of `"explore_all"`, `"sample_by_group"`, `"record_only"`, `"recovery_only"`, or `""`.
+- Always include `exploration_priority`: a number from 0.0 to 1.0 that controls
+  which candidate should be explored first on the current page. Assign priority
+  by the screenshot-visible workflow dependency, not only by novelty. Controls
+  that unlock the next meaningful state, such as search/filter text fields,
+  city/file/result selectors, or required setup fields, should be higher than
+  dependent confirmation buttons. Disabled or not-yet-actionable confirmations
+  such as Add/OK/Apply/Done should be low until the prerequisite input or
+  selection is visible. Menus and optional shallow controls should be lower
+  than the primary workflow controls on the page.
+- For text/search fields whose purpose is to search or filter app-local content, set `is_search_probe_candidate=true`, put 3-5 likely-successful values in `query_candidates`, and describe the visible success condition in `search_success_criteria`. Examples: Clocks city search can use "Wuhan", "New York", "London"; Settings search can use "display", "keyboard"; Files search can use a known/common visible filename or folder. Do not generate credentials, personal data, external web queries, or destructive commands. If the field is not a result-producing search/filter field, keep `is_search_probe_candidate=false` and `query_candidates=[]`.
 - Use `group_id` for repeated data/content groups that should be sampled together, for example `"content_card"`, `"record_row"`, `"result_item"`, `"file_row"`, `"message_row"`, or a short group name visible from the page.
 - Include `setting_effect`: one of `"none"`, `"persistent_setting"`,
   `"session_only"`, or `"unknown"`. `persistent_setting` only means the value
@@ -316,6 +330,7 @@ Respond in strict JSON:
          "action": "CLICK",
          "text": "",
          "category": "navigation",
+         "exploration_priority": 0.80,
          "likely_new_page_score": 0.92,
          "reason": "why this likely leads to a new page"
       }}
@@ -353,6 +368,12 @@ Important:
   `element_id` empty in this list.
 - You MUST classify ALL framework candidates, not just the navigation ones.
 - Remember: web page content elements (including new-tab shortcut tiles, search bars that go to external sites) are ALWAYS "display".
+- Always include `exploration_priority`: a number from 0.0 to 1.0 that controls
+  which browser/app UI candidate should be explored first on the current page.
+  Assign priority by screenshot-visible workflow dependency. Inputs or controls
+  that unlock the next browser-internal state should outrank dependent
+  confirmation buttons; disabled or not-yet-actionable confirmations should be
+  low until their prerequisite input or selection is visible.
 - For `navigation_controls`, choose only browser/app UI controls, not links or buttons inside web page content. `close_modal` may dismiss a browser dialog but must not close the whole browser window.
 - **EXTRA DISCOVERY**: After classifying all framework candidates, carefully examine the screenshot for any ADDITIONAL interactive browser UI elements that are NOT in the framework candidate list (sidebar items, tab labels, toolbar buttons the framework missed). Put those findings ONLY in `unmatched_visual_candidates`; do not put them in `llm_unseen_candidates`, because executable exploration must use framework/a11y candidate ids and coordinates. For visible setting rows/dropdowns, fill `control_label`, `current_value`, and `control_type` so the system can preserve the missing control as semantic metadata. Do not assume unmatched visual boxes are executable.
 - **SIMILAR ITEM GROUPING**: Look for groups of similar/repetitive items on the page — for example, a list of bookmarks, history entries, download items, open tabs, etc. These are items that share the same structure and clicking any one of them would lead to the same type of detail view. For such groups, mark ONLY ONE representative item with its normal category (e.g. "navigation"), and mark ALL OTHER items in the group as `"category": "display"` with `"reason": "similar_group: only one representative needed"`. This avoids wasting exploration budget on repetitive items.
@@ -486,6 +507,9 @@ Return false only when the action is a no-op, purely transient feedback with no 
 Q7 Explore this state: Should this AFTER state be explored further by a screenshot-based GUI-agent traversal?
 Return true only when the screenshot visibly exposes meaningful content or actionable controls beyond generic window chrome. Return false for blank/loading/unrendered windows, external or unsupported windows, or states whose only visible controls are generic toolbar/window controls.
 
+Q8 Additional wait: Does the AFTER screenshot appear to still be loading or partially rendered such that waiting a few more seconds is likely to produce the intended stable page?
+Return `needs_additional_wait=true` only when there is visible evidence of loading, blank content, disabled/loading placeholders, spinners/progress indicators, or delayed search/results content. Do not request waiting for normal stable pages or for no-op actions.
+
 Respond in JSON:
 ```json
 {{{{
@@ -506,7 +530,10 @@ Respond in JSON:
   "should_explore": true or false,
   "should_create_node": true or false,
   "node_decision_reason": "brief reason for whether this after-state should become a graph node",
-  "state_change_type": "no_op | visual_noise | loading_or_blank | local_state_change | collapse_or_dismiss | new_overlay | new_dialog | new_page | mode_or_tab_change"
+  "state_change_type": "no_op | visual_noise | loading_or_blank | local_state_change | collapse_or_dismiss | new_overlay | new_dialog | new_page | mode_or_tab_change",
+  "needs_additional_wait": false,
+  "wait_seconds": 0,
+  "wait_reason": ""
 }}}}
 ```
 """
@@ -554,6 +581,9 @@ Return false only when the action is a no-op, purely transient feedback with no 
 Q6 Explore this state: Should this AFTER state be explored further by a screenshot-based GUI-agent traversal?
 Return true only when the screenshot visibly exposes meaningful content or actionable controls beyond generic window chrome. Return false for blank/loading/unrendered windows, external or unsupported windows, or states whose only visible controls are generic toolbar/window controls.
 
+Q7 Additional wait: Does the AFTER screenshot appear to still be loading or partially rendered such that waiting a few more seconds is likely to produce the intended stable page?
+Return `needs_additional_wait=true` only when there is visible evidence of loading, blank content, disabled/loading placeholders, spinners/progress indicators, or delayed search/results content. Do not request waiting for normal stable pages or for no-op actions.
+
 Respond in JSON:
 ```json
 {{{{
@@ -572,7 +602,10 @@ Respond in JSON:
   "should_explore": true or false,
   "should_create_node": true or false,
   "node_decision_reason": "brief reason for whether this after-state should become a graph node",
-  "state_change_type": "no_op | visual_noise | loading_or_blank | local_state_change | collapse_or_dismiss | new_overlay | new_dialog | new_page | mode_or_tab_change"
+  "state_change_type": "no_op | visual_noise | loading_or_blank | local_state_change | collapse_or_dismiss | new_overlay | new_dialog | new_page | mode_or_tab_change",
+  "needs_additional_wait": false,
+  "wait_seconds": 0,
+  "wait_reason": ""
 }}}}
 ```
 """

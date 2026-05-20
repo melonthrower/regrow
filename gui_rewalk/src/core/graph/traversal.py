@@ -2250,6 +2250,23 @@ def execute_graph_exploration(
                 node_artifact_dir=node_artifact_dir,
                 save_node_artifacts=save_node_artifacts,
             )
+            repaired_category_for_match = str(
+                edge_semantic_repair.get("corrected_element_category") or ""
+            ).strip().lower()
+            if (
+                not action_matched
+                and repaired_category_for_match == "navigation"
+                and new_state_id
+                and new_state_id != current_state_id
+            ):
+                action_matched = True
+                logger.info(
+                    "Mismatch accepted after semantic repair: '%s' navigated "
+                    "%s -> %s",
+                    element_label,
+                    current_state_id[:8],
+                    new_state_id[:8],
+                )
 
         if not action_matched:
             elem_uid = element.get("global_uid", "")

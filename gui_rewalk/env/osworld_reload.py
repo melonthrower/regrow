@@ -20,6 +20,7 @@ class PythonController:
         self.retry_times = 3
         self.retry_interval = 5
         self.request_timeout = 20
+        self._last_screenshot_diagnosis_at = 0.0
 
     def get_screenshot(self) -> Optional[bytes]:
         """
@@ -49,7 +50,53 @@ class PythonController:
             time.sleep(self.retry_interval)
 
         logger.error("Failed to get screenshot.")
+        self._diagnose_screenshot_failure()
         return None
+
+    def _diagnose_screenshot_failure(self) -> None:
+        """Log guest-side health hints after repeated screenshot failures.
+
+        The /screenshot endpoint can fail even while /execute and /accessibility
+        still work.  A common cause in long VMware runs is the guest filesystem
+        being remounted read-only, which prevents the OSWorld Flask server from
+        saving its screenshot file.  This diagnostic is rate-limited because it
+        runs through the same in-VM HTTP server.
+        """
+        now = time.time()
+        if now - self._last_screenshot_diagnosis_at < 60:
+            return
+        self._last_screenshot_diagnosis_at = now
+        command = (
+            "set -u; "
+            "echo '[mount]'; mount | grep ' on / '; "
+            "echo '[writable]'; "
+            "for p in / /tmp /home/user/server /home/user/server/screenshots; do "
+            "  if [ -e \"$p\" ]; then [ -w \"$p\" ] && echo \"$p writable\" || echo \"$p read-only\"; "
+            "  else echo \"$p missing\"; fi; "
+            "done; "
+            "echo '[space]'; df -h / /tmp /home/user/server 2>&1"
+        )
+        payload = {"command": ["bash", "-lc", command], "shell": False}
+        try:
+            response = requests.post(
+                self.http_server + "/execute",
+                headers={"Content-Type": "application/json"},
+                data=json.dumps(payload),
+                timeout=self.request_timeout,
+            )
+            if response.status_code != 200:
+                logger.warning(
+                    "Screenshot failure diagnosis request failed: status=%s body=%s",
+                    response.status_code,
+                    response.text[:500],
+                )
+                return
+            result = response.json()
+            output = (result.get("output") or "")[:2000]
+            error = (result.get("error") or "")[:2000]
+            logger.warning("Screenshot failure diagnosis output:\n%s\n%s", output, error)
+        except Exception as exc:
+            logger.warning("Screenshot failure diagnosis failed: %s", exc)
 
     def get_accessibility_tree(self) -> Optional[str]:
         """

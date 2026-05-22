@@ -31,18 +31,10 @@
 """
 
 import os
-from absl import flags
 from typing import Dict, List
 
 
 # 全局变量，存储flags的引用
-_OPENAI_API_KEY = None
-_ADB_PATH = None
-_EMULATOR_SETUP = None
-_DEVICE_CONSOLE_PORT = None
-_TASK = None
-_RANDOM_WALK_STEPS = None
-
 # 屏幕截图保存目录
 SCREEN_GPT_DIR = "./screenshots_gpt_v2"
 # 指令文件路径
@@ -277,85 +269,3 @@ def setup_environment():
     os.environ["GRPC_TRACE"] = "none"  # 禁用追踪
 
 
-
-
-def _find_adb_directory() -> str:
-    """
-    查找ADB可执行文件的路径
-
-    返回:
-        str: ADB可执行文件的路径
-
-    异常:
-        EnvironmentError: 如果找不到ADB
-    """
-    potential_paths = [
-        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
-        os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
-    ]
-    for path in potential_paths:
-        if os.path.isfile(path):
-            return path
-    raise EnvironmentError(
-        "adb not found in the common Android SDK paths. Please install Android"
-        " SDK and ensure adb is in one of the expected directories. If it's"
-        " already installed, point to the installed location."
-    )
-
-
-def define_flags():
-    """定义命令行参数"""
-    global _ADB_PATH, _EMULATOR_SETUP, _DEVICE_CONSOLE_PORT, _TASK,_RANDOM_WALK_STEPS
-
-    _ADB_PATH = flags.DEFINE_string(
-        "adb_path",
-        _find_adb_directory(),
-        "Path to adb. Set if not installed through SDK.",
-    )
-
-    _EMULATOR_SETUP = flags.DEFINE_boolean(
-        "perform_emulator_setup",
-        False,
-        "Whether to perform emulator setup. This must be done once and only once"
-        " before running Android World. After an emulator is setup, this flag"
-        " should always be False.",
-    )
-
-    _DEVICE_CONSOLE_PORT = flags.DEFINE_integer(
-        "console_port",
-        5554,
-        "The console port of the running Android device. This can usually be"
-        " retrieved by looking at the output of `adb devices`. In general, the"
-        " first connected device is port 5554, the second is 5556, and"
-        " so on.",
-    )
-
-    _TASK = flags.DEFINE_string(
-        "task",
-        None,
-        "A specific task to run.",
-    )
-
-
-    # 新增flag
-    _RANDOM_WALK_STEPS = flags.DEFINE_integer(
-        "random_walk_steps", 100, "Number of steps for random walk exploration."
-    )
-
-
-
-
-def get_flags():
-    """
-    获取所有命令行参数的值
-
-    返回:
-        dict: 包含所有命令行参数值的字典
-    """
-    return {
-        "adb_path": _ADB_PATH.value,
-        "emulator_setup": _EMULATOR_SETUP.value,
-        "console_port": _DEVICE_CONSOLE_PORT.value,
-        "task": _TASK.value,
-        "RANDOM_WALK_STEPS":_RANDOM_WALK_STEPS.value,
-    }

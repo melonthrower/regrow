@@ -52,61 +52,6 @@ def save_image(image, directory, i=0, stats="before"):
     image.save(image_path)
     return image_path
 
-def get_state(env_state, logical_screen_size, ui_elements):
-    """
-    获取当前环境状态
-    
-    参数:
-        env_state: 环境状态对象
-        logical_screen_size: 逻辑屏幕尺寸
-        ui_elements: UI元素列表
-        
-    返回:
-        tuple: (screen, element_list_text) - 屏幕图像和UI元素描述文本
-    """
-    element_list_text = _generate_ui_elements_description_list_full(
-        ui_elements,
-        logical_screen_size,
-    )
-    screen = env_state.pixels.copy()
-    screen = Image.fromarray(screen.astype('uint8'))
-    return screen, element_list_text
-
-def element_to_identifier(element):
-    """
-    将UI元素转换为可JSON序列化的标识符
-    
-    参数:
-        element: UI元素对象
-        
-    返回:
-        dict: 包含元素属性的字典
-    """
-    bbox = getattr(element, 'bbox_pixels', None)
-    bbox_dict = {'x_min': bbox.x_min, 'x_max': bbox.x_max, 'y_min': bbox.y_min, 'y_max': bbox.y_max} if bbox else None
-    identifier = {
-        'resource_id': getattr(element, 'resource_id', None),
-        'text': getattr(element, 'text', None),
-        'content_description': getattr(element, 'content_description', None),
-        'class_name': getattr(element, 'class_name', None),
-        'bbox_pixels': bbox_dict,
-        'hint_text': getattr(element, 'hint_text', None),
-        'is_checkable': getattr(element, 'is_checkable', None),
-        'is_enabled': getattr(element, 'is_enabled', None),
-        'is_visible': getattr(element, 'is_visible', None),
-        'is_clickable': getattr(element, 'is_clickable', None),
-        'is_editable': getattr(element, 'is_editable', None),
-        'is_focused': getattr(element, 'is_focused', None),
-        'is_focusable': getattr(element, 'is_focusable', None),
-        'is_long_clickable': getattr(element, 'is_long_clickable', None),
-        'is_scrollable': getattr(element, 'is_scrollable', None),
-        'is_selected': getattr(element, 'is_selected', None),
-        'package_name': getattr(element, 'package_name', None),
-        'resource_name': getattr(element, 'resource_name', None),
-    }
-    return identifier
-
-
 def extract_action_from_json(action_json: str) -> Dict[str, Any]:
     """
     从JSON字符串中提取动作信息

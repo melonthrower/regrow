@@ -145,59 +145,6 @@ def check_task_status(
         return 'error', status_info
 
 
-def format_action_history(trajectory: list) -> str:
-    """
-    格式化动作历史为可读的字符串
-    
-    参数:
-        trajectory: 轨迹数据列表
-        
-    返回:
-        str: 格式化的动作历史
-    """
-    if not trajectory:
-        return "No previous actions."
-    
-    history_lines = []
-    for i, step in enumerate(trajectory, 1):
-        action_type = step.get('action_type', 'unknown')
-        action_json = step.get('action_json', '{}')
-        
-        try:
-            action_data = json.loads(action_json) if isinstance(action_json, str) else action_json
-            if action_type == 'CLICK':
-                index = action_data.get('index', 'unknown')
-                history_lines.append(f"Step {i}: Clicked on element {index}")
-            elif action_type == 'TYPE':
-                text = action_data.get('text', 'unknown')
-                index = action_data.get('index', 'unknown')
-                history_lines.append(f"Step {i}: Typed '{text}' into element {index}")
-            else:
-                history_lines.append(f"Step {i}: {action_type} action")
-        except:
-            history_lines.append(f"Step {i}: {action_type} action")
-    
-    return '\n'.join(history_lines) 
-
-def format_history_instruction(trajectory: list) -> str:
-    """
-    格式化历史指令为可读的字符串
-    """
-    if not trajectory:
-        return "No previous actions."
-    
-    history_lines = []
-    for i, step in enumerate(trajectory, 1):
-        instruction = step.get('high_level_instruction', 'unknown')
-        
-        try:
-            history_lines.append(f"Step {i}: {instruction}")
-        except:
-            history_lines.append(f"Step {i}: {instruction}")
-    
-    return '\n'.join(history_lines) 
-
-
 import os
 import json
 import numpy as np

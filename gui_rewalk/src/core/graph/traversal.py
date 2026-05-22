@@ -7676,19 +7676,6 @@ def _looks_like_unmatched_value_chooser(item: Dict[str, Any]) -> bool:
     ))
 
 
-def _bbox_intersects_window(
-    bbox: Dict[str, int],
-    window_rect: tuple[int, int, int, int],
-) -> bool:
-    wx, wy, ww, wh = window_rect
-    return not (
-        bbox["x"] + bbox["w"] <= wx
-        or bbox["x"] >= wx + ww
-        or bbox["y"] + bbox["h"] <= wy
-        or bbox["y"] >= wy + wh
-    )
-
-
 def _looks_like_sidebar_filter_candidate(candidate: Dict[str, Any]) -> bool:
     text = " ".join(
         str(candidate.get(k, "") or "").lower()
@@ -7728,17 +7715,6 @@ def _looks_like_tab_candidate(candidate: Dict[str, Any]) -> bool:
         for k in ("element_name", "name", "reason")
     )
     return " tab" in f" {semantic_text}" or semantic_text.endswith("tab")
-
-
-def _should_snap_shallow_vlm_candidate(candidate: Dict[str, Any]) -> bool:
-    text = " ".join(
-        str(candidate.get(k, "") or "").lower()
-        for k in ("element_name", "name", "reason")
-    )
-    return any(token in text for token in (
-        "search", "find", "filter", "sort", "menu", "export", "save",
-        "dropdown", "toggle", "toolbar",
-    ))
 
 
 def _valid_bbox_dict(bbox: Any) -> bool:
@@ -11703,130 +11679,6 @@ def _hard_reset_and_replay(
         backtrack_before_screenshot_path=_ensure_backtrack_before_ss(),
     )
 
-    return False, obs
-
-
-def _semantic_replay_to_target_legacy_unused(
-    graph: StateGraph,
-    env,
-    app_name: str,
-    target_state: str,
-) -> tuple[bool, Dict[str, Any]]:
-    """Navigate to *target_state* using semantic element matching.
-
-    Instead of replaying stale absolute coordinates, this function:
-    1. Computes the graph shortest path from root to target.
-    2. At each hop, reads the live a11y tree, finds the element by label,
-       and clicks its current screen position.
-
-    Returns ``(success, obs)``.
-    """
-    # Find root state (empty action_path_from_root)
-    root_state = None
-    for nid, ndata in graph.graph.nodes(data=True):
-        if not ndata.get("action_path_from_root"):
-            root_state = nid
-            break
-    if root_state is None:
-        logger.debug("Semantic replay: no root state found")
-        return False, env._get_obs()
-
-    if target_state == root_state:
-        obs = env._get_obs()
-        return True, obs
-
-    # Compute shortest path (allow inferred edges 鈥?we navigate by label)
-    path = graph.shortest_path(root_state, target_state)
-    if not path or len(path) < 2:
-        logger.debug("Semantic replay: no path from root to %s", target_state[:8])
-        return False, env._get_obs()
-
-    # Collect (element_label, element_name, element_role) for each hop
-    hops = []
-    for i in range(len(path) - 1):
-        edata = graph.graph.edges.get((path[i], path[i + 1]), {})
-        label = edata.get("element_label", "")
-        # Parse "Click label: Bluetooth" 鈫?role="label", name="Bluetooth"
-        elem_name = ""
-        elem_role = ""
-        if ": " in label:
-            prefix, elem_name = label.split(": ", 1)
-            parts = prefix.split(" ", 1)
-            if len(parts) == 2:
-                elem_role = parts[1].strip()
-        hops.append((path[i + 1], label, elem_name, elem_role))
-
-    logger.info(
-        "Semantic replay: root=%s 鈫?target=%s (%d hops): %s",
-        root_state[:8], target_state[:8], len(hops),
-        " 鈫?".join(h[1] for h in hops),
-    )
-
-    # Execute each hop with live a11y matching
-    for hop_idx, (expected_next, label, elem_name, elem_role) in enumerate(hops):
-        obs = env._get_obs()
-        a11y_xml = obs.get("accessibility_tree")
-        if not a11y_xml:
-            logger.debug("Semantic replay: no a11y tree at hop %d", hop_idx)
-            return False, obs
-
-        try:
-            elements = filter_nodes_for_app(a11y_xml, app_name)
-        except Exception:
-            logger.debug("Semantic replay: filter failed at hop %d", hop_idx)
-            return False, obs
-
-        # Find matching element by name (exact match preferred, then substring)
-        match = None
-        for e in elements:
-            e_name = (e.name or "").strip()
-            if elem_name and e_name == elem_name:
-                if not elem_role or e.role == elem_role:
-                    match = e
-                    break
-        # Fallback: name substring match
-        if match is None and elem_name:
-            for e in elements:
-                e_name = (e.name or "").strip()
-                if elem_name and elem_name in e_name:
-                    match = e
-                    break
-
-        if match is None:
-            logger.debug(
-                "Semantic replay: element '%s' not found at hop %d (%d candidates)",
-                elem_name, hop_idx, len(elements),
-            )
-            return False, obs
-
-        cx = match.screen_x + match.width // 2
-        cy = match.screen_y + match.height // 2
-        logger.debug(
-            "Semantic replay hop %d: clicking '%s' at (%d, %d)",
-            hop_idx, elem_name, cx, cy,
-        )
-        _execute_action_sequence(env, {
-            "action_type": "CLICK",
-            "parameters": {"button": "left", "x": cx, "y": cy},
-        })
-        time.sleep(REPLAY_WAIT_S)
-
-    # Verify arrival
-    obs = _get_obs_resilient(
-        env,
-        require_a11y=bool(getattr(env, "require_a11y_tree", True)),
-    )
-    arrived = _compute_current_state_id(obs, app_name, env=env)
-    if arrived == target_state or (
-        arrived and graph.visual_state_matches(arrived, target_state)
-    ):
-        logger.info("Semantic replay succeeded: arrived at %s", target_state[:8])
-        return True, obs
-
-    logger.debug(
-        "Semantic replay: arrived at %s instead of %s",
-        (arrived or "None")[:8], target_state[:8],
-    )
     return False, obs
 
 

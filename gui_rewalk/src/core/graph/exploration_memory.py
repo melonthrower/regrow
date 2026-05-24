@@ -301,6 +301,11 @@ class ExplorationMemory:
         # dialogs, OAuth windows).  These are permanently skipped.
         self.foreign_app_uids: Set[str] = set()
 
+        # Elements that triggered a system-level dialog (file picker, color
+        # chooser, etc.) which had to be dismissed with Escape.  Permanently
+        # skipped so VLM re-discovery cannot resurrect them via unmark_explored.
+        self.system_dialog_uids: Set[str] = set()
+
         # Runtime-learned a11y <application> names for the target app.
         # Populated at startup from the initial a11y tree so that
         # foreign-app detection works even when the a11y application
@@ -334,7 +339,13 @@ class ExplorationMemory:
             self.global_seen_uids.add(global_uid)
 
     def unmark_explored(self, global_uid: str) -> None:
-        """Revoke explored status (e.g. element was blocked by popup, not truly explored)."""
+        """Revoke explored status (e.g. element was blocked by popup, not truly explored).
+
+        Permanent skips (foreign app, system dialog) are never revoked, otherwise
+        VLM rediscovery would resurrect dead-end elements every loop iteration.
+        """
+        if global_uid in self.foreign_app_uids or global_uid in self.system_dialog_uids:
+            return
         self.global_explored_uids.discard(global_uid)
 
     def is_explored(self, global_uid: str) -> bool:
@@ -357,6 +368,17 @@ class ExplorationMemory:
 
     def is_foreign_app(self, global_uid: str) -> bool:
         return global_uid in self.foreign_app_uids
+
+    # ── System-dialog blacklist ──────────────────────────────────────────
+
+    def mark_system_dialog(self, global_uid: str) -> None:
+        """Mark an element that triggered a dismissible system dialog."""
+        if global_uid:
+            self.system_dialog_uids.add(global_uid)
+            self.mark_explored(global_uid)
+
+    def is_system_dialog(self, global_uid: str) -> bool:
+        return global_uid in self.system_dialog_uids
 
     # ── Runtime app-name learning ─────────────────────────────────────
 

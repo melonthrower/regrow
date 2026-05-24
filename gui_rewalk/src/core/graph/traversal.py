@@ -1016,6 +1016,25 @@ def execute_graph_exploration(
                             guid[:8],
                         )
                         continue
+                    # Permanent skips: system-dialog and foreign-app uids must
+                    # never resurface via VLM rediscovery, otherwise we burn
+                    # the action budget re-clicking dead-end elements.
+                    if guid and memory.is_system_dialog(guid):
+                        logger.info(
+                            "VLM-discovered element skipped: %s triggers "
+                            "system dialog (uid %s)",
+                            semantic_name or vd.get("vlm_element_name", "?"),
+                            guid[:8],
+                        )
+                        continue
+                    if guid and memory.is_foreign_app(guid):
+                        logger.info(
+                            "VLM-discovered element skipped: %s leads to "
+                            "foreign app (uid %s)",
+                            semantic_name or vd.get("vlm_element_name", "?"),
+                            guid[:8],
+                        )
+                        continue
                     # VLM explicitly identified this as navigation 鈥?override
                     # list-reflection's mark_explored if needed.  But only if
                     # this element has NEVER been truly clicked (no transition
@@ -1633,7 +1652,7 @@ def execute_graph_exploration(
         # Not worth exploring 鈥?dismiss and mark element as explored.
         if _detect_system_dialog(obs, app_name):
             elem_uid = element.get("global_uid", "")
-            memory.mark_explored(elem_uid)
+            memory.mark_system_dialog(elem_uid)
             logger.info(
                 "System dialog detected after clicking '%s' (uid=%s) 鈥?"
                 "dismissing with Escape",

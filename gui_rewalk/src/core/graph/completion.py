@@ -14,10 +14,12 @@ Completion is a 5-bucket partition over the graph nodes:
     no_explore (explained)    - no_explore_reason in whitelist
     no_explore (unexplained)  - no_explore set but reason missing / unknown
 
-Plus a sanity-check bucket ``orphan`` for nodes reachable via no path at
-all (graph-integrity bug).  The five exclusive buckets plus orphan must
-sum to ``graph_nodes``; this is asserted at the end of
-``evaluate_completion``.
+Plus a sanity bucket ``orphan`` for nodes not accounted for by the five
+primary buckets above.  The five exclusive buckets plus orphan must sum
+to ``graph_nodes``; this is asserted at the end of
+``evaluate_completion``.  Membership in ``orphan`` is not by itself a
+bug - it can mean either a hard-reset side effect, a blocked path, or a
+true integrity warning.  The sub-categories below distinguish the three.
 
 The orphan bucket is further subdivided to make the report actionable:
 

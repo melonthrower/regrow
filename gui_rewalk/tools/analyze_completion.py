@@ -213,7 +213,10 @@ def main(argv: list) -> int:
         default=None,
         help=(
             "Override the auto-detected root state_id.  Auto-detection "
-            "falls back to action_path_from_root==[] then the first node."
+            "prefers (1) zero-in-degree empty-path nodes with the "
+            "highest visit_count, then (2) any empty-path node "
+            "(relaxed), then (3) the first iterated node.  See the "
+            "report's root_candidates table for the spread."
         ),
     )
     parser.add_argument(

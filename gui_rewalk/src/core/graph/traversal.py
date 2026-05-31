@@ -65,7 +65,12 @@ from .exploration_memory import (
 )
 from . import exploration_logger as elog
 from .cost_tracker import CostTracker
-from ...config.config import APP_BINARY_MAP, APP_CACHE_CLEAR_CMDS, INPUT_DEFAULTS
+from ...config.config import (
+    APP_A11Y_NAME_MAP,
+    APP_BINARY_MAP,
+    APP_CACHE_CLEAR_CMDS,
+    INPUT_DEFAULTS,
+)
 from ...config.graph_prompts import (
     BROWSER_APPS,
     ELEMENT_ACTION_PROMPT,
@@ -479,34 +484,11 @@ def execute_graph_exploration(
             graph.mark_element_visited(current_state_id, be["id"])
 
         # 鈹€鈹€ Infer cross-state edges from memory-filtered elements 鈹€鈹€鈹€鈹€鈹€鈹€
-        # If an element was already explored from another state, we know
-        # where it leads.  Add an inferred edge without re-clicking.
-        for mf in mem_filtered:
-            uid = mf.get("global_uid", "")
-            if not uid:
-                continue
-            if _is_node_local_or_non_navigation_uid(
-                graph.graph.nodes.get(current_state_id, {}),
-                uid,
-                mf.get("id", ""),
-            ):
-                continue
-            known = memory.get_transition(uid)
-            if known is None:
-                continue
-            dst_state, label = known
-            # Only add if dst state exists in graph and edge is new
-            if dst_state in graph.graph and not graph.graph.has_edge(
-                current_state_id, dst_state
-            ):
-                graph.add_transition(
-                    src=current_state_id,
-                    dst=dst_state,
-                    action={"type": "inferred", "element": mf.get("id", "")},
-                    element_id=mf.get("id", ""),
-                    element_label=label,
-                    semantic_description=f"inferred (shared uid {uid[:8]})",
-                )
+        # State-machine model (refactor stage 1): inferred cross-state edges
+        # have been removed.  Every graph edge must originate from a real
+        # executed click that produced an observed state transition; we no
+        # longer synthesise edges from memory.get_transition().  mem_filtered
+        # elements are still marked visited at the state level below.
 
         # 1b. List isomorphism probing (Edge Case 5)
         #     When a large homogeneous group is detected, ask the LLM to
@@ -892,18 +874,8 @@ def execute_graph_exploration(
                     e for e in actionable
                     if e.get("global_uid", "") not in vlm_skip_uids
                 ]
-                removed_inferred = _remove_inferred_edges_for_uids(
-                    graph,
-                    current_state_id,
-                    vlm_skip_uids,
-                )
-                if removed_inferred:
-                    logger.info(
-                        "VLM skip cleanup: removed %d inferred non-navigation edges at %s",
-                        removed_inferred,
-                        current_state_id[:8],
-                    )
-                    graph.save(graph_save_path)
+                # State-machine model (stage 1): no inferred edges are created,
+                # so there is nothing to clean up here anymore.
 
             # 鈹€鈹€ VLM-discovered elements: inject into actionable 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
             # Elements that VLM identified as navigation but couldn't map to
@@ -2405,19 +2377,26 @@ def execute_graph_exploration(
             repaired_category_for_match = str(
                 edge_semantic_repair.get("corrected_element_category") or ""
             ).strip().lower()
+            normalized_state_change_type = str(state_change_type or "").strip().lower()
             if (
                 not action_matched
-                and repaired_category_for_match == "navigation"
                 and new_state_id
                 and new_state_id != current_state_id
+                and screenshot_usable
+                and normalized_state_change_type not in {
+                    "collapse_or_dismiss", "visual_noise", "loading_or_blank",
+                    "no_op", "unknown", "",
+                }
             ):
                 action_matched = True
                 logger.info(
-                    "Mismatch accepted after semantic repair: '%s' navigated "
-                    "%s -> %s",
+                    "Mismatch accepted by fact: '%s' produced state change "
+                    "%s -> %s (state_change_type=%s); category=%s kept as provenance",
                     element_label,
                     current_state_id[:8],
                     new_state_id[:8],
+                    normalized_state_change_type,
+                    repaired_category_for_match,
                 )
 
         if not action_matched:
@@ -2429,9 +2408,13 @@ def execute_graph_exploration(
             repaired_category = str(
                 (edge_semantic_repair or {}).get("corrected_element_category") or ""
             ).strip().lower()
-            terminal_repair = repaired_category in {
-                "shallow", "display", "dangerous",
-            }
+            state_actually_changed = bool(
+                new_state_id and new_state_id != current_state_id
+            )
+            terminal_repair = (
+                repaired_category in {"shallow", "display", "dangerous"}
+                and not state_actually_changed
+            )
             logger.warning(
                 "Mismatch rollback: '%s' did not produce expected result. "
                 "Pressing Escape%s.",
@@ -2906,13 +2889,10 @@ def _restore_memory_from_graph(graph: StateGraph, memory: ExplorationMemory) -> 
                 memory.mark_explored(uid)
 
     # 2. Rebuild uid_transition_map from graph edges
-    # For each non-inferred edge, find the source element's global_uid
-    # and record its transition destination.
+    # State-machine model (stage 1): every edge is now a real executed
+    # transition (no inferred edges exist), so no inferred-skip is needed.
     transitions_restored = 0
     for src, dst, edata in graph.graph.edges(data=True):
-        action = edata.get("action", {})
-        if isinstance(action, dict) and action.get("type") == "inferred":
-            continue
         if src == dst:
             continue
         eid = edata.get("element_id", "")
@@ -4564,6 +4544,10 @@ def _maybe_generate_llm_unseen_candidates_report(
                 framework_unseen_vlm,
                 _current_window_rect(obs, app_name),
             )
+            _coerce_active_navigation_options_record_only(
+                llm_result["llm_unseen_candidates_mapped"],
+                framework_unseen_vlm,
+            )
             coverage_extra, supp_pt, supp_ct, supplemental_raw = (
                 _complete_unseen_candidate_coverage(
                     agent=agent,
@@ -4588,6 +4572,10 @@ def _maybe_generate_llm_unseen_candidates_report(
                 _move_unbound_vlm_candidates_to_unmatched(
                     llm_result["llm_unseen_candidates_mapped"],
                     llm_result["unmatched_visual_candidates"],
+                )
+                _coerce_active_navigation_options_record_only(
+                    llm_result["llm_unseen_candidates_mapped"],
+                    framework_unseen_vlm,
                 )
             sampled_groups = _apply_sample_by_group_navigation_policy(
                 llm_result["llm_unseen_candidates_mapped"],
@@ -4702,6 +4690,18 @@ def _maybe_generate_llm_unseen_candidates_report(
     _skip_counts: dict[str, int] = {}  # category 鈫?count for logging
     semantic_overrides: Dict[str, Dict[str, Any]] = {}
     fw_by_id = {fc["id"]: fc for fc in framework_unseen_dedup}
+    # Geometry-invariant signature index (stage 2): unique signatures only.
+    _sig_counts: Dict[str, int] = {}
+    for fc in framework_unseen_dedup:
+        if not isinstance(fc, dict):
+            continue
+        _s = _element_signature(
+            fc.get("role") or fc.get("tag", ""),
+            fc.get("name") or fc.get("text", ""),
+        )
+        if _s:
+            _sig_counts[_s] = _sig_counts.get(_s, 0) + 1
+    _unique_sigs = {s for s, c in _sig_counts.items() if c == 1}
     compressed_skip_count = 0
     for group in compressed_groups:
         for uid in group.get("suppressed_uids", []) or []:
@@ -4736,9 +4736,24 @@ def _maybe_generate_llm_unseen_candidates_report(
                 "vlm_group_id": mapped.get("group_id", ""),
                 "vlm_list_group_type": mapped.get("list_group_type", ""),
                 "vlm_option_value": mapped.get("option_value", ""),
+                "vlm_navigation_kind": mapped.get("navigation_kind", ""),
+                "vlm_target_view": mapped.get("target_view", ""),
+                "vlm_current_click_effect": mapped.get(
+                    "current_click_effect",
+                    mapped.get("current_state_effect", ""),
+                ),
+                "vlm_current_state_effect": mapped.get(
+                    "current_state_effect",
+                    mapped.get("current_click_effect", ""),
+                ),
+                "visited_scope": mapped.get("visited_scope", ""),
+                "skip_scope": mapped.get("skip_scope", ""),
                 "mapped_framework_id": fw_id,
                 "global_uid": uid,
                 "vlm_action": mapped.get("action", ""),
+                "vlm_interaction_kind": _normalize_interaction_kind(
+                    mapped.get("interaction_kind", "")
+                ),
                 "vlm_input_text": mapped.get("text", ""),
                 "is_search_probe_candidate": bool(
                     mapped.get("is_search_probe_candidate", False)
@@ -4750,6 +4765,17 @@ def _maybe_generate_llm_unseen_candidates_report(
             }
             semantic_overrides[uid] = override
             semantic_overrides[fw_id] = override
+            _sig = _element_signature(
+                fw_by_id[fw_id].get("role") or fw_by_id[fw_id].get("tag", ""),
+                fw_by_id[fw_id].get("name") or fw_by_id[fw_id].get("text", ""),
+            )
+            if _sig and _sig in _unique_sigs:
+                semantic_overrides[f"sig::{_sig}"] = override
+        if _is_state_local_no_op_navigation(mapped):
+            _skip_counts["state_local_no_op"] = (
+                _skip_counts.get("state_local_no_op", 0) + 1
+            )
+            continue
         if (
             category in ("dangerous", "display", "shallow")
             or policy in {"record_only", "recovery_only"}
@@ -4981,6 +5007,9 @@ def _maybe_generate_llm_unseen_candidates_report(
                 "vlm_exploration_policy": mapped.get("exploration_policy", ""),
                 "vlm_group_id": mapped.get("group_id", ""),
                 "vlm_action": mapped.get("action", ""),
+                "vlm_interaction_kind": _normalize_interaction_kind(
+                    mapped.get("interaction_kind", "")
+                ),
                 "vlm_input_text": mapped.get("text", ""),
                 "is_search_probe_candidate": bool(
                     mapped.get("is_search_probe_candidate", False)
@@ -5070,6 +5099,22 @@ def _cached_unseen_candidate_semantics(
         for fc in framework_candidates
         if isinstance(fc, dict)
     }
+    # State-machine model (stage 2): build a geometry-invariant role+name
+    # signature index so cached semantics can rebind to live elements even
+    # when window geometry changed the coordinate-derived global_uid.  Only
+    # signatures that are UNIQUE among the cached candidates are eligible,
+    # to avoid mis-binding two same-named controls.
+    _sig_counts: Dict[str, int] = {}
+    for fc in framework_candidates:
+        if not isinstance(fc, dict):
+            continue
+        sig = _element_signature(
+            fc.get("role") or fc.get("tag", ""),
+            fc.get("name") or fc.get("text", ""),
+        )
+        if sig:
+            _sig_counts[sig] = _sig_counts.get(sig, 0) + 1
+    _unique_sigs = {s for s, c in _sig_counts.items() if c == 1}
     skip_uids: set = set()
     nav_scores: Dict[str, float] = {}
     semantic_overrides: Dict[str, Dict[str, Any]] = {}
@@ -5116,9 +5161,24 @@ def _cached_unseen_candidate_semantics(
                 "vlm_group_id": mapped.get("group_id", ""),
                 "vlm_list_group_type": mapped.get("list_group_type", ""),
                 "vlm_option_value": mapped.get("option_value", ""),
+                "vlm_navigation_kind": mapped.get("navigation_kind", ""),
+                "vlm_target_view": mapped.get("target_view", ""),
+                "vlm_current_click_effect": mapped.get(
+                    "current_click_effect",
+                    mapped.get("current_state_effect", ""),
+                ),
+                "vlm_current_state_effect": mapped.get(
+                    "current_state_effect",
+                    mapped.get("current_click_effect", ""),
+                ),
+                "visited_scope": mapped.get("visited_scope", ""),
+                "skip_scope": mapped.get("skip_scope", ""),
                 "mapped_framework_id": fw_id,
                 "global_uid": uid,
                 "vlm_action": mapped.get("action", ""),
+                "vlm_interaction_kind": _normalize_interaction_kind(
+                    mapped.get("interaction_kind", "")
+                ),
                 "vlm_input_text": mapped.get("text", ""),
                 "is_search_probe_candidate": bool(
                     mapped.get("is_search_probe_candidate", False)
@@ -5130,6 +5190,17 @@ def _cached_unseen_candidate_semantics(
             }
             semantic_overrides[uid] = override
             semantic_overrides[fw_id] = override
+            _sig = _element_signature(
+                fw.get("role") or fw.get("tag", ""),
+                fw.get("name") or fw.get("text", ""),
+            )
+            if _sig and _sig in _unique_sigs:
+                semantic_overrides[f"sig::{_sig}"] = override
+        if _is_state_local_no_op_navigation(mapped):
+            skip_counts["state_local_no_op"] = (
+                skip_counts.get("state_local_no_op", 0) + 1
+            )
+            continue
         if (
             category in ("dangerous", "display", "shallow")
             or policy in {"record_only", "recovery_only"}
@@ -5249,6 +5320,15 @@ def _apply_vlm_semantic_overrides(
             str(elem.get("id", "") or ""),
             str(elem.get("mapped_framework_id", "") or ""),
         ]
+        # Geometry-invariant fallback (stage 2): if none of the coordinate-
+        # sensitive keys matched (e.g. window was resized since caching), try
+        # the unique role+name signature.  Appended last so exact matches win.
+        _sig = _element_signature(
+            elem.get("role") or elem.get("tag", ""),
+            elem.get("name") or elem.get("text", ""),
+        )
+        if _sig:
+            keys.append(f"sig::{_sig}")
         override = next(
             (semantic_overrides[k] for k in keys if k and k in semantic_overrides),
             None,
@@ -5270,6 +5350,7 @@ def _apply_vlm_semantic_overrides(
             "vlm_list_group_type": override.get("vlm_list_group_type", ""),
             "vlm_option_value": override.get("vlm_option_value", ""),
             "vlm_action": override.get("vlm_action", ""),
+            "vlm_interaction_kind": override.get("vlm_interaction_kind", ""),
             "vlm_input_text": override.get("vlm_input_text", ""),
             "is_search_probe_candidate": bool(
                 override.get("is_search_probe_candidate", False)
@@ -5325,6 +5406,11 @@ def _apply_transition_semantic_repair(
     corrected_reason = str(semantic_repair.get("corrected_element_reason") or "").strip()
     actual_function = str(semantic_repair.get("actual_element_function") or "").strip()
     no_op_reason = str(semantic_repair.get("no_op_or_mismatch_reason") or "").strip()
+    current_click_effect = str(
+        semantic_repair.get("current_click_effect")
+        or semantic_repair.get("current_state_effect")
+        or ""
+    ).strip()
     repaired_label = _build_repaired_element_label(
         original_label, element, corrected_name,
     )
@@ -5335,10 +5421,15 @@ def _apply_transition_semantic_repair(
         "vlm_reason": corrected_reason,
         "vlm_actual_function": actual_function,
         "vlm_no_op_or_mismatch_reason": no_op_reason,
+        "vlm_current_click_effect": current_click_effect,
+        "vlm_current_state_effect": current_click_effect,
         "semantic_repair_source": "transition_analysis",
         "semantic_repair_original_label": original_label,
         "semantic_repair_label": repaired_label,
     }
+    if current_click_effect == "already_active_no_op":
+        update["visited_scope"] = "state_local"
+        update["skip_scope"] = "state_local"
     element.update(update)
 
     node = graph.graph.nodes.get(state_id, {}) if state_id in graph.graph else {}
@@ -5394,10 +5485,17 @@ def _apply_transition_semantic_repair(
                                 "reason": corrected_reason,
                                 "actual_function": actual_function,
                                 "no_op_or_mismatch_reason": no_op_reason,
+                                "current_click_effect": current_click_effect,
                                 "mismatch_reason": semantic_repair.get(
                                     "mismatch_reason", ""
                                 ),
                             }
+                            if current_click_effect:
+                                cand["current_click_effect"] = current_click_effect
+                                cand["current_state_effect"] = current_click_effect
+                            if current_click_effect == "already_active_no_op":
+                                cand["visited_scope"] = "state_local"
+                                cand["skip_scope"] = "state_local"
                 report.setdefault("transition_semantic_repairs", []).append({
                     "element_id": element.get("id", ""),
                     "global_uid": element.get("global_uid", ""),
@@ -5408,6 +5506,7 @@ def _apply_transition_semantic_repair(
                     "reason": corrected_reason,
                     "actual_function": actual_function,
                     "no_op_or_mismatch_reason": no_op_reason,
+                    "current_click_effect": current_click_effect,
                     "mismatch_reason": semantic_repair.get("mismatch_reason", ""),
                 })
                 with open(report_path, "w", encoding="utf-8") as f:
@@ -6340,6 +6439,28 @@ def _normalize_identity(value: str) -> str:
     return " ".join([t for t in re.split(r"[^a-zA-Z0-9]+", value.lower()) if t])
 
 
+def _element_signature(role: str, name: str) -> str:
+    """Geometry-invariant element signature: role + normalized name.
+
+    Unlike ``global_uid`` (which folds in a coordinate-derived zone), this
+    signature is stable across window moves/resizes/maximize.  Used for
+    same-page revisit matching and for rebinding cached VLM semantics to
+    live elements when geometry changed.  Returns "" if there is no usable
+    name (callers must skip empty signatures rather than collapse them).
+
+    NOTE: we deliberately do NOT use ``_normalize_identity`` here.  That helper
+    strips every non-alphanumeric character, which collapses symbol-only names
+    (calculator keys like ``)`` ``(`` ``=`` ``x虏`` ``鈭哷` ``蟺``) to an empty
+    string 鈥?precisely the elements this fix must cover.  Instead we only
+    lowercase and collapse whitespace, preserving symbols as distinct.
+    """
+    role_n = " ".join(str(role or "").lower().split())
+    name_n = " ".join(str(name or "").lower().split())
+    if not name_n:
+        return ""
+    return f"{role_n}|{name_n}"
+
+
 def _normalize_query_candidates(value: Any) -> List[str]:
     if isinstance(value, str):
         raw_items = [value]
@@ -6365,6 +6486,23 @@ def _normalize_query_candidates(value: Any) -> List[str]:
         if len(queries) >= SEARCH_PROBE_MAX_CANDIDATES:
             break
     return queries
+
+
+_VALID_INTERACTION_KINDS = {
+    "click", "right_click", "double_click", "hover", "both",
+}
+
+
+def _normalize_interaction_kind(value: Any) -> str:
+    """Normalize the VLM-provided interaction_kind to a known value.
+
+    Defaults to "click" for empty/unknown values so behavior is unchanged
+    unless the VLM explicitly flagged a non-click affordance.
+    """
+    kind = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if kind in _VALID_INTERACTION_KINDS:
+        return kind
+    return "click"
 
 
 def _normalize_exploration_priority(value: Any, fallback: Any = 0.5) -> float:
@@ -7786,6 +7924,75 @@ def _a11y_ancestor_selected(candidate: Dict[str, Any]) -> bool:
     )
 
 
+def _candidate_self_selected(candidate: Dict[str, Any]) -> bool:
+    return bool(
+        candidate.get("selected")
+        or candidate.get("checked")
+        or candidate.get("is_selected")
+        or candidate.get("is_checked")
+    )
+
+
+def _is_active_tab_or_mode_candidate(candidate: Dict[str, Any]) -> bool:
+    """Return true for the currently selected tab/mode option.
+
+    These controls are semantically navigation controls, but clicking the
+    already-selected option in the current state is a no-op. They must be
+    skipped state-locally without poisoning the global UID memory, because the
+    same UID can be meaningful from another tab/page.
+    """
+    role_text = " ".join(
+        str(candidate.get(k, "") or "").lower()
+        for k in (
+            "tag", "role", "mapped_framework_tag", "mapped_framework_role",
+            "a11y_ancestor_tag", "actionable_ancestor_tag",
+        )
+    )
+    role_tokens = {tok for tok in re.split(r"[^a-z0-9-]+", role_text) if tok}
+    if not role_tokens.intersection(
+        {"page-tab", "tab", "radio-button", "toggle-button"}
+    ) and not _looks_like_tab_candidate(candidate):
+        return False
+    return _candidate_self_selected(candidate) or _a11y_ancestor_selected(candidate)
+
+
+def _mark_current_state_no_op_navigation(
+    graph: StateGraph,
+    current_state_id: str,
+    item: Dict[str, Any],
+) -> None:
+    """Persist state-local metadata for an already-active navigation option."""
+    update = {
+        "semantic_category": "navigation",
+        "current_state_effect": "already_active_no_op",
+        "vlm_current_state_effect": "already_active_no_op",
+        "vlm_current_click_effect": "already_active_no_op",
+        "vlm_exploration_policy": "record_only",
+        "vlm_entry_kind": item.get("vlm_entry_kind") or "app_function",
+        "visited_scope": "state_local",
+        "skip_scope": "state_local",
+        "skip_reason": "already_active_navigation_no_op",
+    }
+    item.update(update)
+    node = graph.graph.nodes.get(current_state_id, {}) if current_state_id in graph.graph else {}
+    keys = {
+        str(item.get("id") or ""),
+        str(item.get("global_uid") or ""),
+        str(item.get("mapped_framework_id") or ""),
+    }
+    keys.discard("")
+    for elem in node.get("elements", []) or []:
+        if not isinstance(elem, dict):
+            continue
+        elem_keys = {
+            str(elem.get("id") or ""),
+            str(elem.get("global_uid") or ""),
+            str(elem.get("mapped_framework_id") or ""),
+        }
+        if keys.intersection(elem_keys):
+            elem.update(update)
+
+
 def _filter_selected_ancestor_rows(
     actionable: List[Dict[str, Any]],
     graph: StateGraph,
@@ -7793,9 +8000,13 @@ def _filter_selected_ancestor_rows(
     current_state_id: str,
     window_rect: Optional[tuple[int, int, int, int]],
 ) -> int:
-    skipped: List[Dict[str, Any]] = []
+    skipped_global: List[Dict[str, Any]] = []
+    skipped_state_local: List[Dict[str, Any]] = []
     keep: List[Dict[str, Any]] = []
     for item in actionable:
+        if _is_state_local_no_op_navigation(item):
+            skipped_state_local.append(item)
+            continue
         ancestor_bbox = _a11y_ancestor_bbox_for_candidate(item)
         item_bbox = {
             "x": int(item.get("screen_x", 0) or 0),
@@ -7810,12 +8021,15 @@ def _filter_selected_ancestor_rows(
             or item.get("is_selected")
             or item.get("is_checked")
         )
+        if _is_active_tab_or_mode_candidate(item):
+            skipped_state_local.append(item)
+            continue
         if (
             item_selected
             and item_role in {"list-item", "row", "listitem"}
             and _candidate_in_left_navigation_band(item, item_bbox, window_rect)
         ):
-            skipped.append(item)
+            skipped_global.append(item)
             continue
         if (
             ancestor_bbox
@@ -7823,21 +8037,25 @@ def _filter_selected_ancestor_rows(
             and _passive_label_role(item)
             and _candidate_in_left_navigation_band(item, ancestor_bbox, window_rect)
         ):
-            skipped.append(item)
+            skipped_global.append(item)
             continue
         keep.append(item)
 
-    if not skipped:
+    if not skipped_global and not skipped_state_local:
         return 0
 
     actionable[:] = keep
-    for item in skipped:
+    for item in skipped_global:
         uid = item.get("global_uid", "")
         if uid:
             memory.mark_explored(uid)
         if item.get("id"):
             graph.mark_element_visited(current_state_id, item["id"])
-    return len(skipped)
+    for item in skipped_state_local:
+        _mark_current_state_no_op_navigation(graph, current_state_id, item)
+        if item.get("id"):
+            graph.mark_element_visited(current_state_id, item["id"])
+    return len(skipped_global) + len(skipped_state_local)
 
 
 def _mark_items_explored(
@@ -8553,6 +8771,74 @@ def _coerce_sidebar_similar_group_navigation(
             f"{cand.get('reason', '')}; "
             "coerced_sidebar_filter: similar visual rows can be distinct navigation filters"
         )
+
+
+def _current_click_effect(candidate: Dict[str, Any]) -> str:
+    return str(
+        candidate.get("current_click_effect")
+        or candidate.get("current_state_effect")
+        or candidate.get("vlm_current_click_effect")
+        or candidate.get("vlm_current_state_effect")
+        or ""
+    ).strip().lower()
+
+
+def _is_state_local_no_op_navigation(candidate: Dict[str, Any]) -> bool:
+    effect = _current_click_effect(candidate)
+    if effect not in {"already_active_no_op", "no_op"}:
+        return False
+    category = str(
+        candidate.get("semantic_category")
+        or candidate.get("category")
+        or candidate.get("vlm_category")
+        or ""
+    ).strip().lower()
+    return category == "navigation" or _looks_like_tab_candidate(candidate)
+
+
+def _coerce_active_navigation_options_record_only(
+    mapped_candidates: List[Dict[str, Any]],
+    framework_candidates: List[Dict[str, Any]],
+) -> None:
+    """Keep active tab/mode semantics, but skip the current-state no-op click."""
+    fw_by_id = {str(fc.get("id", "")): fc for fc in framework_candidates}
+    for cand in mapped_candidates:
+        if not isinstance(cand, dict):
+            continue
+        fw = fw_by_id.get(str(cand.get("mapped_framework_id", "")), {})
+        merged = dict(fw)
+        merged.update(cand)
+        vlm_says_noop = _current_click_effect(cand) in {
+            "already_active_no_op",
+            "no_op",
+        }
+        if not vlm_says_noop and not _is_active_tab_or_mode_candidate(merged):
+            continue
+        cand["category"] = "navigation"
+        cand["semantic_category"] = "navigation"
+        cand["entry_kind"] = cand.get("entry_kind") or "app_function"
+        cand["exploration_policy"] = "record_only"
+        cand["visited_scope"] = "state_local"
+        cand["skip_scope"] = "state_local"
+        cand["navigation_kind"] = cand.get("navigation_kind") or "tab_switch"
+        cand["target_view"] = (
+            cand.get("target_view")
+            or cand.get("option_value")
+            or cand.get("element_name")
+            or cand.get("name")
+            or fw.get("name")
+            or fw.get("text")
+            or ""
+        )
+        cand["current_click_effect"] = "already_active_no_op"
+        cand["current_state_effect"] = "already_active_no_op"
+        reason = str(cand.get("reason") or "").strip()
+        suffix = (
+            "already_active_navigation: this control is still semantic "
+            "navigation, but clicking it in the current state is a no-op; "
+            "skip only in this state"
+        )
+        cand["reason"] = f"{reason}; {suffix}" if reason else suffix
 
 
 def _bbox_center_distance(a: Dict[str, Any], b: Dict[str, Any]) -> float:
@@ -9305,14 +9591,7 @@ def _visible_rect_for_click(
     app_name: str,
 ) -> Optional[tuple[int, int, int, int]]:
     window_rect = _current_window_rect(obs, app_name)
-    screen_rect: Optional[tuple[int, int, int, int]] = None
-    screenshot = obs.get("screenshot")
-    if screenshot:
-        try:
-            img = Image.open(BytesIO(screenshot))
-            screen_rect = (0, 0, int(img.width), int(img.height))
-        except Exception:
-            screen_rect = None
+    screen_rect = _screen_rect_from_obs(obs)
 
     if window_rect and screen_rect:
         wx, wy, ww, wh = window_rect
@@ -9324,6 +9603,19 @@ def _visible_rect_for_click(
         if x2 > x1 and y2 > y1:
             return (x1, y1, x2 - x1, y2 - y1)
     return window_rect or screen_rect
+
+
+def _screen_rect_from_obs(
+    obs: Dict[str, Any],
+) -> Optional[tuple[int, int, int, int]]:
+    screenshot = obs.get("screenshot")
+    if not screenshot:
+        return None
+    try:
+        img = Image.open(BytesIO(screenshot))
+        return (0, 0, int(img.width), int(img.height))
+    except Exception:
+        return None
 
 
 def _coord_attr(node: ET.Element, suffix: str) -> tuple[int, int]:
@@ -9526,6 +9818,22 @@ def _opposite_scroll_direction(direction: str) -> str:
     }.get(direction, "")
 
 
+def _transient_popup_element_visible(
+    obs: Dict[str, Any],
+    element: Dict[str, Any],
+) -> bool:
+    """Return true when a popup/menu item is visible on the screen."""
+    tag = str(
+        element.get("top_layer_tag")
+        or (element.get("extra") or {}).get("top_layer_tag", "")
+        or ""
+    ).lower()
+    if tag not in {"menu", "popup-menu", "popover"}:
+        return False
+    bbox = _element_bbox_dict(element)
+    return _bbox_center_in_rect(bbox, _screen_rect_from_obs(obs), margin=2)
+
+
 def _ensure_element_visible_for_click(
     env,
     obs: Dict[str, Any],
@@ -9536,6 +9844,9 @@ def _ensure_element_visible_for_click(
     """Scroll an offscreen a11y target into view before clicking it."""
     rect = _visible_rect_for_click(obs, app_name)
     bbox = _element_bbox_dict(element)
+    if _transient_popup_element_visible(obs, element):
+        element.pop("visible_click_bbox", None)
+        return True, obs, []
     if _bbox_center_in_rect(bbox, rect):
         element.pop("visible_click_bbox", None)
         return True, obs, []
@@ -9615,10 +9926,22 @@ def _ensure_element_visible_for_click(
             require_a11y=bool(getattr(env, "require_a11y_tree", True)),
             attempts=1,
         )
-        _refresh_element_coords(env, element, app_name)
+        if not _refresh_element_coords(env, element, app_name):
+            logger.info(
+                "Offscreen scroll aborted for '%s': live coordinate refresh "
+                "failed after scroll attempt; target surface is likely gone",
+                element.get("vlm_semantic_name")
+                or element.get("name")
+                or element.get("text")
+                or element.get("tag", "?"),
+            )
+            return False, obs, scroll_actions
         rect = _visible_rect_for_click(obs, app_name)
         scroll_rect = _scroll_container_rect_for_click(obs, app_name, rect)
         bbox = _element_bbox_dict(element)
+        if _transient_popup_element_visible(obs, element):
+            element.pop("visible_click_bbox", None)
+            return True, obs, scroll_actions
         if _bbox_center_in_rect(bbox, rect):
             element.pop("visible_click_bbox", None)
             return True, obs, scroll_actions
@@ -10188,6 +10511,39 @@ def _build_action(
     if element.get("is_input_field"):
         return _build_compound_input_action(element, cx, cy), f"Type into {label}"
 
+    # Non-click interactions predicted by the VLM (right-click context menus,
+    # double-click open, hover-driven submenus). Defaults to "click".
+    interaction_kind = _normalize_interaction_kind(
+        element.get("vlm_interaction_kind", "")
+    )
+    if interaction_kind == "right_click":
+        return (
+            {"action_type": "RIGHT_SINGLE", "parameters": {"x": cx, "y": cy}},
+            f"Right-click {label}",
+        )
+    if interaction_kind == "double_click":
+        return (
+            {"action_type": "LEFT_DOUBLE", "parameters": {"x": cx, "y": cy}},
+            f"Double-click {label}",
+        )
+    if interaction_kind == "hover":
+        return (
+            {"action_type": "HOVER",
+             "parameters": {"x": cx, "y": cy, "dwell_ms": 700}},
+            f"Hover {label}",
+        )
+    if interaction_kind == "both":
+        # Hover reveals a submenu AND click performs an action: record both.
+        return (
+            [
+                {"action_type": "HOVER",
+                 "parameters": {"x": cx, "y": cy, "dwell_ms": 700}},
+                {"action_type": "CLICK",
+                 "parameters": {"button": "left", "x": cx, "y": cy}},
+            ],
+            f"Hover+click {label}",
+        )
+
     # Regular click action 鈥?use centre of the element
     click_action = {
         "action_type": "CLICK",
@@ -10683,6 +11039,25 @@ def _get_transition_analysis(
         )
         node_decision_reason = str(parsed.get("node_decision_reason", "") or "")
         state_change_type = str(parsed.get("state_change_type", "") or "unknown")
+        if semantic_repair:
+            effect_by_change = {
+                "new_dialog": "opens_dialog",
+                "new_overlay": "opens_overlay",
+                "new_page": "opens_page",
+                "mode_or_tab_change": "switches_view",
+                "no_op": "already_active_no_op",
+            }
+            click_effect = effect_by_change.get(state_change_type, "")
+            if click_effect:
+                semantic_repair["current_click_effect"] = click_effect
+                semantic_repair["current_state_effect"] = click_effect
+            if state_change_type in {
+                "new_dialog",
+                "new_overlay",
+                "new_page",
+                "mode_or_tab_change",
+            }:
+                semantic_repair["corrected_element_category"] = "navigation"
         screenshot_usable = _json_bool(parsed.get("screenshot_usable", True), True)
         should_explore = _json_bool(
             parsed.get("should_explore", screenshot_usable),
@@ -10783,16 +11158,13 @@ def _backtrack_to_state(
     # 鈹€鈹€ Tier 0: Lazy path (existing graph edges) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
     path = graph.shortest_path(current_state, target_state)
     if path and len(path) <= 5:
-        # Check which edges are directly executable vs inferred
-        has_inferred = False
-        all_have_labels = True
-        for i in range(len(path) - 1):
-            edata = graph.graph.edges[path[i], path[i + 1]]
-            edge_action = edata.get("action")
-            if isinstance(edge_action, dict) and edge_action.get("type") == "inferred":
-                has_inferred = True
-            if not edata.get("element_label"):
-                all_have_labels = False
+        # Per-hop trust annotation (executed/inferred/other) for the path.
+        hops = graph.annotate_path(path)
+        has_inferred = any(h["kind"] != "executed" for h in hops)
+        all_have_labels = all(
+            graph.graph.edges[path[i], path[i + 1]].get("element_label")
+            for i in range(len(path) - 1)
+        )
 
         if not has_inferred:
             # All edges have real actions 鈥?replay coordinates directly
@@ -10819,9 +11191,9 @@ def _backtrack_to_state(
             for i in range(len(path) - 1):
                 edata = graph.graph.edges[path[i], path[i + 1]]
                 edge_action = edata.get("action")
-                is_inferred = isinstance(edge_action, dict) and edge_action.get("type") == "inferred"
+                is_executed = hops[i]["kind"] == "executed"
 
-                if not is_inferred and edge_action:
+                if is_executed and edge_action:
                     _execute_action_sequence(env, edge_action)
                     time.sleep(REPLAY_WAIT_S)
                 else:
@@ -11233,6 +11605,11 @@ def _try_direct_continue(
 
     # Build global_uid 鈫?live UIElement map
     live_by_uid: Dict[str, UIElement] = {}
+    # Geometry-invariant fallback (stage 2): role+name signature 鈫?live element.
+    # Only unique signatures are kept so a window resize (which changes the
+    # coordinate-derived global_uid) can still match by stable identity without
+    # mis-binding two same-named controls.
+    _sig_to_elems: Dict[str, List[UIElement]] = {}
     for le in live_elems:
         uid = compute_global_uid(
             app_name=app_name,
@@ -11246,19 +11623,38 @@ def _try_direct_continue(
             window_rect=live_window_rect,
         )
         live_by_uid[uid] = le
+        _sig = _element_signature(le.role, le.name)
+        if _sig:
+            _sig_to_elems.setdefault(_sig, []).append(le)
+    live_by_sig: Dict[str, UIElement] = {
+        s: els[0] for s, els in _sig_to_elems.items() if len(els) == 1
+    }
 
-    # The next element must be in the live tree
-    next_uid = remaining_act[0].get("global_uid", "")
-    if not next_uid or next_uid not in live_by_uid:
+    def _live_match(stored: Dict[str, Any]) -> Optional[UIElement]:
+        uid = stored.get("global_uid", "")
+        if uid and uid in live_by_uid:
+            return live_by_uid[uid]
+        sig = _element_signature(
+            stored.get("role") or stored.get("tag", ""),
+            stored.get("name") or stored.get("text", ""),
+        )
+        if sig and sig in live_by_sig:
+            return live_by_sig[sig]
+        return None
+
+    # The next element must be in the live tree (by uid or stable signature)
+    if _live_match(remaining_act[0]) is None:
         return False
+    next_uid = remaining_act[0].get("global_uid", "")
 
     # Refresh stored coordinates for all accessible unvisited elements
     stored_elements = graph.graph.nodes.get(current_state_id, {}).get("elements", [])
     refreshed = 0
     for se in stored_elements:
-        uid = se.get("global_uid", "")
-        if uid and uid in live_by_uid and not se.get("visited", False):
-            le = live_by_uid[uid]
+        if se.get("visited", False):
+            continue
+        le = _live_match(se)
+        if le is not None:
             se["screen_x"] = le.screen_x
             se["screen_y"] = le.screen_y
             se["width"] = le.width
@@ -11629,6 +12025,7 @@ def _hard_reset_and_replay(
             backtrack_before_screenshot_path=_ensure_backtrack_before_ss(),
         )
         return False, obs
+    _maximize_app_window(env, app_name)
 
     # 4a. Try semantic replay first (match elements by label in live a11y tree)
     success, obs = _semantic_replay_to_target(graph, env, app_name, target_state)
@@ -11645,6 +12042,7 @@ def _hard_reset_and_replay(
     if not wait_for_app(env, app_name):
         obs = env._get_obs()
         return False, obs
+    _maximize_app_window(env, app_name)
 
     for attempt in range(2):
         # 4c. Fallback: replay raw coordinates from action_path_from_root
@@ -12160,6 +12558,83 @@ def _get_process_name(app_name: str) -> str:
     return binary.split()[0].split("/")[-1]
 
 
+def _window_focus_candidates(app_name: str) -> List[str]:
+    """Return likely wmctrl title/class candidates for an app."""
+    candidates: List[str] = []
+
+    def add(value: Any) -> None:
+        text = str(value or "").strip()
+        if text and text not in candidates:
+            candidates.append(text)
+
+    binary = APP_BINARY_MAP.get(app_name, "")
+    if binary:
+        binary_name = binary.split()[0].split("/")[-1]
+        add(binary_name)
+        add(binary_name.replace("-", " "))
+    for alias in APP_A11Y_NAME_MAP.get(app_name, []):
+        add(alias)
+    add(_APP_SEARCH_NAME.get(app_name, ""))
+    add(app_name)
+    return candidates
+
+
+def _run_vm_command(env, command: List[str], timeout: float = 10) -> str:
+    payload = json.dumps({
+        "command": command,
+        "shell": False,
+    })
+    resp = requests.post(
+        env.controller.http_server + "/execute",
+        headers={"Content-Type": "application/json"},
+        data=payload,
+        timeout=timeout,
+    )
+    try:
+        body = resp.json()
+    except Exception:
+        return ""
+    return str(body.get("output", "") or "")
+
+
+def _focus_app_window(env, app_name: str) -> bool:
+    """Raise the target app window using title/class aliases."""
+    for candidate in _window_focus_candidates(app_name):
+        try:
+            _run_vm_command(env, ["wmctrl", "-a", candidate], timeout=10)
+            time.sleep(0.5)
+            obs = env._get_obs()
+            a11y = obs.get("accessibility_tree")
+            if a11y and check_app_focused(a11y, app_name):
+                logger.info("Focus recovered via wmctrl candidate '%s'", candidate)
+                return True
+        except Exception as exc:
+            logger.debug(
+                "wmctrl focus candidate '%s' failed for '%s': %s",
+                candidate,
+                app_name,
+                exc,
+            )
+    return False
+
+
+def _maximize_app_window(env, app_name: str) -> None:
+    """Best-effort maximize of the target window after launch/focus."""
+    try:
+        if not _focus_app_window(env, app_name):
+            logger.debug("Maximize skipped: could not focus '%s'", app_name)
+            return
+        _run_vm_command(
+            env,
+            ["wmctrl", "-r", ":ACTIVE:", "-b", "add,maximized_vert,maximized_horz"],
+            timeout=10,
+        )
+        time.sleep(0.5)
+        logger.info("Maximized app window for '%s'", app_name)
+    except Exception as exc:
+        logger.debug("Maximize failed for '%s': %s", app_name, exc)
+
+
 def _close_all_windows(env) -> None:
     """Close every visible window except desktop/panel/dock.
 
@@ -12366,6 +12841,7 @@ def startup_reset_app(env, app_name: str) -> bool:
 
     ready = wait_for_app(env, app_name)
     if ready:
+        _maximize_app_window(env, app_name)
         logger.info("Startup reset: '%s' is ready", app_name)
     else:
         logger.warning("Startup reset: '%s' did not appear within timeout", app_name)
@@ -12737,30 +13213,10 @@ def _dismiss_foreign_window(env, app_name: str) -> None:
     """
     try:
         # Alt+F4 to close the active (foreign) window
-        payload = json.dumps({
-            "command": ["xdotool", "key", "alt+F4"],
-            "shell": False,
-        })
-        requests.post(
-            env.controller.http_server + "/execute",
-            headers={"Content-Type": "application/json"},
-            data=payload,
-            timeout=10,
-        )
+        _run_vm_command(env, ["xdotool", "key", "alt+F4"], timeout=10)
         time.sleep(1.5)
 
-        # Refocus the target app
-        binary = APP_BINARY_MAP.get(app_name, app_name)
-        payload = json.dumps({
-            "command": ["wmctrl", "-a", binary.split()[0].split("/")[-1]],
-            "shell": False,
-        })
-        requests.post(
-            env.controller.http_server + "/execute",
-            headers={"Content-Type": "application/json"},
-            data=payload,
-            timeout=10,
-        )
+        _focus_app_window(env, app_name)
         time.sleep(0.5)
         logger.debug("Dismissed foreign window, refocused '%s'", app_name)
     except Exception as e:
@@ -12780,19 +13236,8 @@ def _recover_focus(
     if check_app_focused(a11y_xml, app_name):
         return obs
 
-    # Attempt recovery via wmctrl
     for attempt in range(FOCUS_RECOVERY_ATTEMPTS):
-        try:
-            payload = json.dumps({
-                "command": ["wmctrl", "-a", app_name],
-                "shell": False,
-            })
-            requests.post(
-                env.controller.http_server + "/execute",
-                headers={"Content-Type": "application/json"},
-                data=payload,
-                timeout=10,
-            )
+        if _focus_app_window(env, app_name):
             time.sleep(1.0)
             obs = env._get_obs()
             new_a11y = obs.get("accessibility_tree")
@@ -12801,8 +13246,6 @@ def _recover_focus(
                     "Focus recovered (wmctrl, attempt %d)", attempt + 1
                 )
                 return obs
-        except Exception as e:
-            logger.warning("wmctrl focus recovery failed: %s", e)
 
     logger.warning(
         "Focus recovery failed after %d attempts for '%s'",

@@ -56,6 +56,10 @@ You are given:
 Your goals:
 1) Classify EVERY candidate into one of four categories: "navigation", "dangerous", "shallow", or "display".
 2) For each candidate, provide the interaction method: CLICK / TYPE / SCROLL.
+2b) For each candidate, also provide `interaction_kind` — the SINGLE mouse
+   interaction that would actually produce a meaningful state change on this
+   element: one of "click", "right_click", "double_click", "hover", "both".
+   Most elements are "click". See the interaction_kind rules below.
 3) If action is TYPE, provide suggested input text. For search fields that can reveal meaningful result pages, provide 3-5 concrete query candidates likely to produce visible results in this app.
 4) Provide a short page summary and possible tasks achievable from this page.
 5) If interactive unseen candidates are few (<=3), provide more detailed summary/task suggestions.
@@ -116,6 +120,17 @@ CRITICAL classification rules:
   commands are navigation when they open a dialog, page, help viewer, or other
   visible UI surface. They are not shallow merely because their content is
   predictable.
+- For tabs, radio-button mode selectors, segmented controls, and sidebar
+  navigation options, separate the control's normal function from its current
+  effect. If the option is already selected/current on this page, keep
+  `category="navigation"` because its normal function is still to switch to
+  that view, but set `current_click_effect="already_active_no_op"` and
+  the legacy alias `current_state_effect="already_active_no_op"`, and
+  `exploration_policy="record_only"` so the traversal does not click it in
+  this state. If the same option appears on another page where it is not
+  selected, set `current_click_effect="switches_view"` and
+  `current_state_effect="switches_view"` and
+  `exploration_policy="explore_all"`.
 
 Entry-kind and exploration-policy rules:
 - In addition to `category`, assign every candidate an `entry_kind` and
@@ -149,6 +164,28 @@ Entry-kind and exploration-policy rules:
 - System-level install/update/uninstall or equivalent OS-modifying buttons are
   `destructive_action`, category `"dangerous"`, `record_only`.
 
+interaction_kind rules (which mouse interaction reveals this element's effect):
+- "click" (DEFAULT): ordinary left-click targets — buttons, tabs, links,
+  menu entries that open on click, checkboxes, most controls. Use this unless
+  one of the cases below clearly applies.
+- "right_click": the element exposes a CONTEXT MENU reachable only by
+  right-clicking — e.g. list rows, file/folder icons, items in a canvas or
+  document area, table cells. Pick this only when a right-click context menu
+  is the meaningful action, not a normal left-click.
+- "double_click": the element opens/enters only on double-click — e.g. a
+  file or folder in a file manager, a list item with no single-click open
+  affordance.
+- "hover": the element is a menu / menu-item / popup parent whose SUBMENU or
+  popover auto-expands when the cursor rests on it WITHOUT clicking (e.g. GTK
+  unit-conversion menus: Angle / Length / Speed expand on hover). Its children
+  only enter the a11y tree after hovering. Use this for hover-driven
+  submenus/popovers.
+- "both": rare split-button-like controls where hovering reveals a submenu AND
+  clicking performs a separate action; both interactions are meaningful.
+Prefer "click" when uncertain, EXCEPT do not miss a clear hover-driven submenu
+parent or a clear right-click-only context menu, since those expose features
+not otherwise reachable.
+
 Respond in strict JSON:
 ```json
 {{
@@ -158,6 +195,8 @@ Respond in strict JSON:
          "element_name": "human readable name",
          "bbox": {{"x": 0, "y": 0, "w": 0, "h": 0}},
          "action": "CLICK",
+         "interaction_kind": "click",
+         "interaction_reason": "",
          "text": "",
          "category": "navigation",
          "list_group_type": "",
@@ -166,6 +205,10 @@ Respond in strict JSON:
          "setting_effect": "none",
          "entry_kind": "app_function",
          "exploration_policy": "explore_all",
+         "navigation_kind": "tab_switch",
+         "target_view": "",
+         "current_click_effect": "switches_view",
+         "current_state_effect": "switches_view",
          "group_id": "",
          "is_search_probe_candidate": false,
          "query_candidates": [],
@@ -210,6 +253,14 @@ Important:
 - For candidates that are part of a visible list, chooser, menu, table, or repeated row group, include `list_group_type`: one of `"value_option"`, `"detail_navigation"`, `"repeated_detail_item"`, `"data_item"`, or `""`; and include `option_value`: the exact visible value/name in that row or option, if any.
 - Always include `entry_kind`: one of `"app_function"`, `"data_item"`, `"value_option"`, `"recovery_control"`, `"destructive_action"`, or `""`.
 - Always include `exploration_policy`: one of `"explore_all"`, `"sample_by_group"`, `"record_only"`, `"recovery_only"`, or `""`.
+- For navigation-like controls, include `navigation_kind` when inferable
+  (`"tab_switch"`, `"sidebar_navigation"`, `"menu_open"`, `"dialog_open"`,
+  `"page_open"`, or `""`), `target_view` when the target tab/page/view is
+  visible from the label, and `current_click_effect` as one of
+  `"switches_view"`, `"already_active_no_op"`, `"opens_dialog"`,
+  `"opens_overlay"`, `"opens_page"`, `"local_value_change"`, `"no_op"`,
+  `"unknown"`, or `""`. You may also include `current_state_effect` with
+  the same value for backward compatibility.
 - Always include `exploration_priority`: a number from 0.0 to 1.0 that controls
   which candidate should be explored first on the current page. Assign priority
   by the screenshot-visible workflow dependency, not only by novelty. Controls
@@ -319,6 +370,28 @@ CRITICAL classification rules:
   within the browser itself: menu items, toolbar buttons, settings categories,
   internal links (about:*), developer tools tabs.
 
+interaction_kind rules (which mouse interaction reveals this element's effect):
+- "click" (DEFAULT): ordinary left-click targets — buttons, tabs, links,
+  menu entries that open on click, checkboxes, most controls. Use this unless
+  one of the cases below clearly applies.
+- "right_click": the element exposes a CONTEXT MENU reachable only by
+  right-clicking — e.g. list rows, file/folder icons, items in a canvas or
+  document area, table cells. Pick this only when a right-click context menu
+  is the meaningful action, not a normal left-click.
+- "double_click": the element opens/enters only on double-click — e.g. a
+  file or folder in a file manager, a list item with no single-click open
+  affordance.
+- "hover": the element is a menu / menu-item / popup parent whose SUBMENU or
+  popover auto-expands when the cursor rests on it WITHOUT clicking (e.g. GTK
+  unit-conversion menus: Angle / Length / Speed expand on hover). Its children
+  only enter the a11y tree after hovering. Use this for hover-driven
+  submenus/popovers.
+- "both": rare split-button-like controls where hovering reveals a submenu AND
+  clicking performs a separate action; both interactions are meaningful.
+Prefer "click" when uncertain, EXCEPT do not miss a clear hover-driven submenu
+parent or a clear right-click-only context menu, since those expose features
+not otherwise reachable.
+
 Respond in strict JSON:
 ```json
 {{
@@ -328,6 +401,8 @@ Respond in strict JSON:
          "element_name": "human readable name",
          "bbox": {{"x": 0, "y": 0, "w": 0, "h": 0}},
          "action": "CLICK",
+         "interaction_kind": "click",
+         "interaction_reason": "",
          "text": "",
          "category": "navigation",
          "exploration_priority": 0.80,

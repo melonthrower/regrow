@@ -100,8 +100,15 @@ You are a desktop GUI automation agent. You see a screenshot and a numbered
 list of interactive UI elements detected by the OS accessibility layer.
 Pick elements by index — coordinates are computed automatically.
 
-Task: {instruction}
+Overall user request:
+{overall_instruction}
+
+Current sub-goal:
+{instruction}
 {history_block}
+Known graph context for the current page:
+{graph_context}
+{value_hint}
 Interactive elements:
 {element_list}
 
@@ -109,14 +116,21 @@ Choose ONE action. Respond in JSON only (no markdown fences):
   Click:       {{"thought": "...", "action": "CLICK", "element_id": 5}}
   Double-click:{{"thought": "...", "action": "LEFT_DOUBLE", "element_id": 3}}
   Right-click: {{"thought": "...", "action": "RIGHT_SINGLE", "element_id": 7}}
+  Hover:       {{"thought": "...", "action": "HOVER", "element_id": 4}}
   Type text:   {{"thought": "...", "action": "TYPE", "text": "query"}}
   Scroll:      {{"thought": "...", "action": "SCROLL", "element_id": 3, "direction": "down", "amount": 3}}
   Keyboard:    {{"thought": "...", "action": "HOTKEY", "keys": ["ctrl", "c"]}}
   Drag:        {{"thought": "...", "action": "DRAG", "start_element_id": 5, "end_element_id": 8}}
-  Task done:   {{"thought": "...", "action": "FINISHED"}}
+  Sub-goal already satisfied: {{"thought": "...", "action": "STEP_DONE"}}
+  Whole task done: {{"thought": "...", "action": "FINISHED"}}
+  Whole task impossible: {{"thought": "...", "action": "IMPOSSIBLE", "reason": "requested item or option is not available"}}
 
-If the task is already accomplished (e.g. you are already on the target page),
-output FINISHED immediately instead of performing another action.
+Use STEP_DONE when the current sub-goal is already satisfied but the overall
+user request still has later sub-goals.
+Use FINISHED only when the entire overall user request is complete.
+Use IMPOSSIBLE only when the entire overall user request has been proven
+impossible after checking the relevant UI evidence. Do not use IMPOSSIBLE just
+because one optional path failed if another reasonable path remains.
 """
 
 
@@ -158,6 +172,7 @@ class ScenarioExecutor:
         max_steps_per_scenario: int = 30,
         max_explore_steps: int = 10,
         default_app: str = "setting",
+        graph_grounded_actions: bool = False,
     ):
         self.agent = agent
         self.env = env
@@ -167,6 +182,7 @@ class ScenarioExecutor:
         self.max_steps_per_scenario = max_steps_per_scenario
         self.max_explore_steps = max_explore_steps
         self.default_app = default_app
+        self.graph_grounded_actions = graph_grounded_actions
         self.enricher: Optional[GraphEnricher] = None
         self._results: List[Dict] = []
         self._global_step_id: int = 0
@@ -232,6 +248,8 @@ class ScenarioExecutor:
                 scenario, obs, current_app, nodes_visited)
 
         elapsed = time.time() - start_time
+        impossible_detected = any(
+            t.get("action") == "IMPOSSIBLE" for t in trajectory)
         return {
             "scenario_id": scenario.scenario_id,
             "task_structure": scenario.task_structure,
@@ -243,6 +261,7 @@ class ScenarioExecutor:
             ],
             "trajectory": trajectory,
             "scenario_success": scenario_success,
+            "final_status": "impossible" if impossible_detected else "complete",
             "new_nodes_discovered": new_nodes_discovered,
             "nodes_visited": nodes_visited,
             "covers_pages": scenario.covers_pages,
@@ -260,6 +279,7 @@ class ScenarioExecutor:
     ) -> List[Dict]:
         """Execute steps sequentially (for non-conditional scenarios)."""
         trajectory: List[Dict] = []
+        prev_state_id = ""  # last known graph state, for edge registration
 
         for step in scenario.steps:
             if len(trajectory) >= self.max_steps_per_scenario:
@@ -272,17 +292,30 @@ class ScenarioExecutor:
                     and step.app_name in self.supplement.graphs):
                 obs = self._switch_app(step.app_name)
                 current_app = step.app_name
+                prev_state_id = ""  # crossing apps: no edge across the switch
 
-            step_traj, obs, done = self._execute_step(step, obs, current_app)
+            step_traj, obs, done = self._execute_step(
+                step,
+                obs,
+                current_app,
+                overall_instruction=scenario.instruction,
+                is_final_step=(step == scenario.steps[-1]),
+            )
             trajectory.extend(step_traj)
 
             if obs is not None:
                 last_ss = step_traj[-1].get("screen_after", "") if step_traj else ""
-                matched = self._try_match_state(current_app, obs, last_ss)
+                matched = self._try_match_state(
+                    current_app, obs, last_ss,
+                    prev_state_id=prev_state_id, step_traj=step_traj)
                 if matched:
                     nodes_visited.append(matched)
+                    prev_state_id = matched
 
-            if done and step == scenario.steps[-1]:
+            terminal_action = (
+                step_traj[-1].get("action", "") if step_traj else "")
+            if done and (step == scenario.steps[-1]
+                         or terminal_action == "IMPOSSIBLE"):
                 break
 
         return trajectory
@@ -550,8 +583,31 @@ class ScenarioExecutor:
     # ── A11y helpers ────────────────────────────────────────────────────
 
     @staticmethod
-    def _build_element_list(elements: List[UIElement]) -> str:
+    def _build_element_list(
+        elements: List[UIElement],
+        graph_node: Optional[Dict] = None,
+    ) -> str:
         """Format UIElements as a numbered list for the LLM prompt."""
+        graph_elements = (graph_node or {}).get("elements", [])
+        sem_by_uid = {
+            ge.get("global_uid"): ge for ge in graph_elements
+            if ge.get("global_uid")
+        }
+        sem_by_id = {
+            ge.get("id"): ge for ge in graph_elements
+            if ge.get("id")
+        }
+        sem_by_label = {}
+        for ge in graph_elements:
+            label = (
+                ge.get("name")
+                or ge.get("text")
+                or ge.get("vlm_semantic_name")
+                or ""
+            ).strip().lower()
+            if label:
+                sem_by_label.setdefault(label, ge)
+
         lines = []
         for i, e in enumerate(elements):
             label = e.name or e.text or ""
@@ -561,8 +617,152 @@ class ScenarioExecutor:
             extra = ""
             if e.is_input_field:
                 extra = " [input]"
+            graph_elem = (
+                sem_by_uid.get(getattr(e, "global_uid", ""))
+                or sem_by_id.get(getattr(e, "id", ""))
+                or sem_by_label.get((e.name or e.text or "").strip().lower())
+            )
+            if graph_elem:
+                category = graph_elem.get("vlm_category", "")
+                semantic = graph_elem.get("vlm_semantic_name", "")
+                reason = graph_elem.get("vlm_reason", "")
+                bits = []
+                if semantic and semantic != label:
+                    bits.append(f"semantic={semantic}")
+                if category:
+                    bits.append(f"category={category}")
+                if reason:
+                    bits.append(f"meaning={reason[:140]}")
+                if bits:
+                    extra += " [" + "; ".join(bits) + "]"
             lines.append(f"[{i}] {role}: \"{label}\"{extra}")
         return "\n".join(lines) if lines else "(no interactive elements found)"
+
+    @staticmethod
+    def _build_graph_context(
+        graph_node_id: str,
+        graph_node: Optional[Dict],
+    ) -> str:
+        """Summarize graph-derived page/function semantics for the prompt."""
+        if not graph_node:
+            return "(no matching explored graph node)"
+
+        lines = [f"node_id: {graph_node_id}"]
+        summary = (
+            graph_node.get("visible_content_summary")
+            or graph_node.get("page_description")
+            or ""
+        )
+        if summary:
+            lines.append(f"page_summary: {summary[:500]}")
+
+        functions = (
+            graph_node.get("node_local_functions")
+            or graph_node.get("shallow_node_local_functions")
+            or []
+        )
+        if isinstance(functions, dict):
+            functions = list(functions.values())
+        elif not isinstance(functions, list):
+            functions = list(functions) if functions else []
+        if functions:
+            lines.append("known_node_local_functions:")
+            seen = set()
+            for fn in functions[:24]:
+                name = (
+                    fn.get("name")
+                    or fn.get("element_name")
+                    or fn.get("vlm_semantic_name")
+                    or fn.get("element_id")
+                    or ""
+                )
+                if not name:
+                    continue
+                category = fn.get("vlm_category") or fn.get("category") or ""
+                reason = fn.get("reason") or fn.get("vlm_reason") or ""
+                key = (name, category, reason)
+                if key in seen:
+                    continue
+                seen.add(key)
+                line = f"- {name}"
+                if category:
+                    line += f" ({category})"
+                if reason:
+                    line += f": {reason[:180]}"
+                lines.append(line)
+
+        nav = graph_node.get("navigation_controls") or []
+        if isinstance(nav, dict):
+            nav = list(nav.values())
+        elif not isinstance(nav, list):
+            nav = list(nav) if nav else []
+        if nav:
+            lines.append("known_navigation_controls:")
+            for ctrl in nav[:12]:
+                if isinstance(ctrl, dict):
+                    label = (
+                        ctrl.get("name")
+                        or ctrl.get("label")
+                        or ctrl.get("element_name")
+                        or ctrl.get("element_id")
+                        or ""
+                    )
+                    category = ctrl.get("vlm_category") or ctrl.get("category") or ""
+                    if label:
+                        lines.append(f"- {label}" + (f" ({category})" if category else ""))
+                else:
+                    lines.append(f"- {ctrl}")
+
+        recovery = graph_node.get("recovery_actions") or []
+        if isinstance(recovery, dict):
+            recovery = list(recovery.values())
+        if recovery:
+            lines.append("known_recovery_actions:")
+            for action in recovery[:8]:
+                if not isinstance(action, dict):
+                    continue
+                label = action.get("label") or action.get("action_type") or ""
+                source = action.get("source") or ""
+                target = action.get("target_node") or ""
+                if label:
+                    suffix = f" via {source}" if source else ""
+                    if target:
+                        suffix += f" -> {str(target)[:8]}"
+                    lines.append(f"- {label}{suffix}")
+
+        offscreen = graph_node.get("offscreen_targets") or []
+        if isinstance(offscreen, dict):
+            offscreen = list(offscreen.values())
+        if offscreen:
+            lines.append("known_offscreen_targets:")
+            for target in offscreen[:8]:
+                if not isinstance(target, dict):
+                    continue
+                label = target.get("label") or target.get("element_id") or ""
+                direction = target.get("scroll_direction") or "down"
+                distance = target.get("distance_px", "")
+                if label:
+                    lines.append(
+                        f"- {label}: scroll {direction}"
+                        + (f" about {distance}px" if distance != "" else "")
+                    )
+
+        backtracks = graph_node.get("backtrack_candidates") or []
+        if isinstance(backtracks, dict):
+            backtracks = list(backtracks.values())
+        if backtracks:
+            lines.append("known_backtrack_cases:")
+            for case in backtracks[:6]:
+                if not isinstance(case, dict):
+                    continue
+                wrong = case.get("wrong_label") or ""
+                target = case.get("target_label") or ""
+                if wrong and target:
+                    lines.append(
+                        f"- if {wrong} is wrong, recover and choose {target}"
+                    )
+
+        return "\n".join(lines)
 
     @staticmethod
     def _parse_a11y_response(response: str) -> Optional[Dict]:
@@ -587,8 +787,37 @@ class ScenarioExecutor:
         return None
 
     @staticmethod
+    def _build_value_hint(step: "Optional[ScenarioStep]") -> str:
+        """Per-step value/candidate hint injected into the action prompt.
+
+        - candidate_values: tell the LLM the allowed set for a discrete
+          control so it picks the right option (and uses IMPOSSIBLE when the
+          required value is absent).
+        - current_value: state the target value decided at generation time.
+        Returns "" (no extra line) when the step carries neither.
+        """
+        if step is None:
+            return ""
+        lines: List[str] = []
+        candidates = getattr(step, "candidate_values", None) or []
+        if candidates:
+            shown = ", ".join(str(c) for c in candidates[:30])
+            lines.append(
+                "Allowed values for the target control: [" + shown + "]. "
+                "Choose only among these; if the required value is absent, "
+                "respond with IMPOSSIBLE."
+            )
+        current = getattr(step, "current_value", "") or ""
+        if current:
+            lines.append(f'Target value for this step: "{current}".')
+        if not lines:
+            return ""
+        return "Value guidance:\n" + "\n".join(lines) + "\n"
+
+    @staticmethod
     def _action_from_a11y_response(
         resp: Dict, elements: List[UIElement],
+        step: "Optional[ScenarioStep]" = None,
     ) -> Tuple[Dict, Optional[UIElement]]:
         """Convert parsed LLM response to env action_json dict.
 
@@ -596,8 +825,8 @@ class ScenarioExecutor:
         """
         action = resp.get("action", "").upper()
 
-        if action == "FINISHED":
-            return {"action_type": "FINISHED", "parameters": {}}, None
+        if action in ("FINISHED", "IMPOSSIBLE"):
+            return {"action_type": action, "parameters": {}}, None
 
         if action in ("CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE"):
             eid = resp.get("element_id", 0)
@@ -612,8 +841,23 @@ class ScenarioExecutor:
                 "parameters": {"x": x, "y": y, "button": button},
             }, elem
 
+        if action == "HOVER":
+            eid = resp.get("element_id", 0)
+            if not isinstance(eid, int) or eid < 0 or eid >= len(elements):
+                eid = 0
+            elem = elements[eid]
+            x = elem.screen_x + elem.width // 2
+            y = elem.screen_y + elem.height // 2
+            return {
+                "action_type": "HOVER",
+                "parameters": {"x": x, "y": y, "dwell_ms": 700},
+            }, elem
+
         if action == "TYPE":
-            text = resp.get("text", "")
+            # Prefer the value decided at generation time (reproducible);
+            # fall back to the LLM-improvised text only when none was pinned.
+            pinned = getattr(step, "current_value", "") if step else ""
+            text = pinned or resp.get("text", "")
             return {
                 "action_type": "TYPE",
                 "parameters": {"text": text},
@@ -687,6 +931,9 @@ class ScenarioExecutor:
         obs: Any,
         app_name: str,
         history: List[str],
+        overall_instruction: str = "",
+        is_final_step: bool = False,
+        step: "Optional[ScenarioStep]" = None,
     ) -> Tuple[Dict, Any, bool]:
         """Execute one a11y-tree-driven action.
 
@@ -719,7 +966,20 @@ class ScenarioExecutor:
             except Exception as e:
                 logger.warning("a11y parse failed: %s", e)
 
-        element_list_str = self._build_element_list(elements)
+        graph_node_id = ""
+        graph_node = None
+        if elements:
+            try:
+                from ..graph.state_graph import StateGraph
+                graph_node_id = StateGraph.compute_a11y_state_id(elements)
+                sg = self.supplement.graphs.get(app_name)
+                if sg is not None and graph_node_id in sg.graph:
+                    graph_node = sg.graph.nodes[graph_node_id]
+            except Exception as e:
+                logger.info("Graph context unavailable: %s", e)
+
+        element_list_str = self._build_element_list(elements, graph_node)
+        graph_context = self._build_graph_context(graph_node_id, graph_node)
 
         # 3. Build prompt with action history
         history_block = ""
@@ -731,8 +991,11 @@ class ScenarioExecutor:
                              + "\n")
 
         prompt = SYS_A11Y_ACTION.format(
+            overall_instruction=overall_instruction or instruction,
             instruction=instruction,
             history_block=history_block,
+            graph_context=graph_context,
+            value_hint=self._build_value_hint(step),
             element_list=element_list_str,
         )
 
@@ -758,29 +1021,44 @@ class ScenarioExecutor:
                 "screen_before": screen_before,
                 "screen_after": screen_after,
                 "sub_instruction": "",
+                "thinking": "",
                 "goal": instruction,
+                "graph_context_node_id": graph_node_id,
                 "error": "parse_failed",
             }, obs_new, False
 
         action_type = parsed.get("action", "").upper()
         thought = parsed.get("thought", "")
+        if action_type == "FINISHED" and not is_final_step:
+            action_type = "STEP_DONE"
+        if action_type not in {
+            "CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE", "TYPE", "SCROLL",
+            "HOTKEY", "DRAG", "STEP_DONE", "FINISHED", "IMPOSSIBLE",
+        }:
+            action_type = "WAIT"
 
-        # 6. FINISHED — no env step
-        if action_type == "FINISHED":
+        # 6. Terminal actions: no env step
+        if action_type in ("STEP_DONE", "FINISHED", "IMPOSSIBLE"):
+            reason = parsed.get("reason", "") if isinstance(parsed, dict) else ""
+            action_payload = {"action_type": action_type, "parameters": {}}
+            if reason:
+                action_payload["parameters"]["reason"] = reason
             return {
                 "step": step_id,
-                "action": "FINISHED",
-                "action_json": json.dumps(
-                    {"action_type": "FINISHED", "parameters": {}}),
+                "action": action_type,
+                "action_json": json.dumps(action_payload),
                 "screen_before": screen_before,
                 "screen_after": screen_before,
                 "sub_instruction": thought,
+                "thinking": thought,
                 "goal": instruction,
+                "graph_context_node_id": graph_node_id,
+                "impossible_reason": reason,
             }, obs, True
 
         # 7. Convert to env action using element coordinates
         action_json, chosen_elem = self._action_from_a11y_response(
-            parsed, elements)
+            parsed, elements, step=step)
 
         # 8. Execute in VM (with safety net for invalid actions)
         try:
@@ -806,7 +1084,9 @@ class ScenarioExecutor:
             "screen_before": screen_before,
             "screen_after": screen_after,
             "sub_instruction": thought,
+            "thinking": thought,
             "goal": instruction,
+            "graph_context_node_id": graph_node_id,
         }
         if chosen_elem:
             step_data["element_name"] = chosen_elem.name
@@ -829,6 +1109,8 @@ class ScenarioExecutor:
         step: ScenarioStep,
         obs: Any,
         current_app: str,
+        overall_instruction: str = "",
+        is_final_step: bool = False,
     ) -> Tuple[List[Dict], Any, bool]:
         """Execute a scenario step using a11y-tree-driven actions."""
         instruction = step.low_level_instruction
@@ -837,6 +1119,34 @@ class ScenarioExecutor:
 
         if step.action_type == "COMPLETE":
             return [], obs, True
+
+        if (step.action_type == "IMPOSSIBLE"
+                and step.function_scope == "graph-known-impossible"):
+            terminal = self._build_impossible_terminal_step(
+                step=step,
+                obs=obs,
+                instruction=instruction,
+                reason=(
+                    f"Target '{step.control_label or step.exploration_hint or instruction}' "
+                    "is absent from the explored Settings graph at this page."
+                ),
+            )
+            terminal["scenario_step"] = step.step_number
+            terminal["node_id"] = step.node_id
+            terminal["action_type_hint"] = step.action_type
+            terminal["scenario_instruction"] = instruction
+            return [terminal], obs, True
+
+        if self.graph_grounded_actions:
+            grounded = self._execute_graph_grounded_step(
+                step, obs, current_app, instruction)
+            if grounded is not None:
+                step_data, obs_new = grounded
+                step_data["scenario_step"] = step.step_number
+                step_data["node_id"] = step.node_id
+                step_data["action_type_hint"] = step.action_type
+                step_data["scenario_instruction"] = instruction
+                return [step_data], obs_new, False
 
         # Strip branch prefix for cleaner VLM instruction
         clean_instruction = instruction
@@ -850,7 +1160,14 @@ class ScenarioExecutor:
 
         for _ in range(8):  # max 8 sub-actions per step
             step_data, obs, finished = self._a11y_step(
-                clean_instruction, obs, current_app, history)
+                clean_instruction,
+                obs,
+                current_app,
+                history,
+                overall_instruction=overall_instruction,
+                is_final_step=is_final_step,
+                step=step,
+            )
 
             # Annotate with scenario metadata
             step_data["scenario_step"] = step.step_number
@@ -872,7 +1189,7 @@ class ScenarioExecutor:
                 break
 
             # Pixel diff check: action had no visible effect?
-            if (act not in ("FINISHED", "WAIT", "HOTKEY")
+            if (act not in ("STEP_DONE", "FINISHED", "WAIT", "HOTKEY")
                     and step_data.get("screen_before")
                     and step_data.get("screen_after")):
                 has_change, changed_px = self._has_visual_change(
@@ -906,7 +1223,196 @@ class ScenarioExecutor:
                             logger.info("Step goal achieved, moving to next step")
                             break
 
+        if (
+            step.action_type == "IMPOSSIBLE"
+            and trajectory
+            and not any(t.get("action") == "IMPOSSIBLE" for t in trajectory)
+        ):
+            terminal = self._build_impossible_terminal_step(
+                step=step,
+                obs=obs,
+                instruction=clean_instruction,
+                reason=(
+                    f"Target '{step.control_label or step.exploration_hint or instruction}' "
+                    "was not found after searching the relevant UI."
+                ),
+            )
+            terminal["scenario_step"] = step.step_number
+            terminal["node_id"] = step.node_id
+            terminal["action_type_hint"] = step.action_type
+            terminal["scenario_instruction"] = instruction
+            trajectory.append(terminal)
+            is_done = True
+
         return trajectory, obs, is_done
+
+    def _build_impossible_terminal_step(
+        self,
+        step: ScenarioStep,
+        obs: Any,
+        instruction: str,
+        reason: str,
+    ) -> Dict:
+        """Create an IMPOSSIBLE terminal record without taking an env action."""
+        step_id = self._global_step_id
+        self._global_step_id += 1
+        screen_bytes = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
+        screen_path = ""
+        if screen_bytes:
+            try:
+                screen = Image.open(BytesIO(screen_bytes))
+                screen_path = save_image(
+                    screen, self.screenshot_dir, step_id, "before")
+            except Exception:
+                screen_path = ""
+        action_payload = {
+            "action_type": "IMPOSSIBLE",
+            "parameters": {"reason": reason},
+        }
+        return {
+            "step": step_id,
+            "action": "IMPOSSIBLE",
+            "action_json": json.dumps(action_payload),
+            "screen_before": screen_path,
+            "screen_after": screen_path,
+            "sub_instruction": reason,
+            "thinking": reason,
+            "goal": instruction,
+            "impossible_reason": reason,
+            "impossible_fallback": True,
+        }
+
+    def _execute_graph_grounded_step(
+        self,
+        step: ScenarioStep,
+        obs: Any,
+        current_app: str,
+        instruction: str,
+    ) -> Optional[Tuple[Dict, Any]]:
+        """Execute a graph-grounded click using live a11y coordinates."""
+        if step.action_type not in {"CLICK"}:
+            return None
+        if not step.graph_node_id or not step.element_id:
+            return None
+
+        sg = self.supplement.graphs.get(current_app)
+        if sg is None or step.graph_node_id not in sg.graph:
+            return None
+
+        screen_bytes = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
+        a11y_xml = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+        if not screen_bytes or not a11y_xml:
+            return None
+
+        try:
+            live_elements = filter_nodes_for_app(a11y_xml, current_app)
+            from ..graph.state_graph import StateGraph
+            live_state_id = StateGraph.compute_a11y_state_id(live_elements)
+        except Exception as e:
+            logger.info("Graph-grounded step skipped: live parse failed: %s", e)
+            return None
+
+        if live_state_id != step.graph_node_id:
+            logger.info(
+                "Graph-grounded step skipped: live state %s != graph step %s",
+                live_state_id[:8], step.graph_node_id[:8])
+            return None
+
+        node_data = sg.graph.nodes[step.graph_node_id]
+        graph_elem = None
+        for elem in node_data.get("elements", []):
+            if elem.get("id") == step.element_id:
+                graph_elem = elem
+                break
+        if not graph_elem:
+            return None
+
+        chosen = self._match_live_element_from_graph(graph_elem, live_elements)
+        if chosen is None:
+            logger.info(
+                "Graph-grounded step skipped: could not match element %s",
+                step.element_id)
+            return None
+
+        step_id = self._global_step_id
+        self._global_step_id += 1
+
+        screen = Image.open(BytesIO(screen_bytes))
+        screen_before = save_image(screen, self.screenshot_dir, step_id, "before")
+
+        x = chosen.screen_x + chosen.width // 2
+        y = chosen.screen_y + chosen.height // 2
+        action_json = {
+            "action_type": "CLICK",
+            "parameters": {"x": x, "y": y, "button": "left"},
+        }
+
+        obs_new = self.env.step(action_json, pause=6)
+        screen_after_bytes = (
+            obs_new.get("screenshot", b"") if isinstance(obs_new, dict) else b"")
+        screen_after = save_image(
+            screen_after_bytes, self.screenshot_dir, step_id, "after")
+
+        label = (
+            graph_elem.get("vlm_semantic_name")
+            or graph_elem.get("name")
+            or graph_elem.get("text")
+            or step.element_name
+            or step.element_id
+        )
+        step_data: Dict[str, Any] = {
+            "step": step_id,
+            "action": "CLICK",
+            "action_json": json.dumps(action_json),
+            "screen_before": screen_before,
+            "screen_after": screen_after,
+            "sub_instruction": f'Click "{label}"',
+            "thinking": "",
+            "goal": instruction,
+            "graph_grounded": True,
+            "graph_node_id": step.graph_node_id,
+            "graph_element_id": step.element_id,
+            "graph_element_label": label,
+            "element_name": chosen.name or chosen.text or label,
+            "element_role": chosen.role,
+            "element_bbox": {
+                "x": chosen.screen_x, "y": chosen.screen_y,
+                "w": chosen.width, "h": chosen.height,
+            },
+            "element_center": {"x": x, "y": y},
+        }
+        return step_data, obs_new
+
+    @staticmethod
+    def _match_live_element_from_graph(
+        graph_elem: Dict,
+        live_elements: List[UIElement],
+    ) -> Optional[UIElement]:
+        graph_uid = graph_elem.get("global_uid", "")
+        if graph_uid:
+            for elem in live_elements:
+                if elem.global_uid == graph_uid:
+                    return elem
+
+        graph_id = graph_elem.get("id", "")
+        if graph_id:
+            for elem in live_elements:
+                if elem.id == graph_id:
+                    return elem
+
+        graph_role = graph_elem.get("role") or graph_elem.get("tag") or ""
+        labels = {
+            str(graph_elem.get("name", "")).strip().lower(),
+            str(graph_elem.get("text", "")).strip().lower(),
+            str(graph_elem.get("vlm_semantic_name", "")).strip().lower(),
+        }
+        labels.discard("")
+        for elem in live_elements:
+            live_label = (elem.name or elem.text or "").strip().lower()
+            live_role = elem.role or elem.tag or ""
+            if live_label in labels and (not graph_role or live_role == graph_role):
+                return elem
+        return None
 
     # ── Condition evaluation ────────────────────────────────────────────
 
@@ -996,11 +1502,19 @@ class ScenarioExecutor:
     def _try_match_state(
         self, app_name: str, obs: Any,
         screenshot_path: str = "",
+        prev_state_id: str = "",
+        step_traj: Optional[List[Dict]] = None,
     ) -> Optional[str]:
-        """Try to match current observation to a known graph state.
+        """Match current observation to a known graph state, or register it.
 
         If matched and enricher is attached, compares screenshots to
         detect dynamic content and enrich the graph node.
+
+        If the state is NOT in the graph, it is registered as a live instance
+        page (A): a runtime page reached by a concrete injected value, kept
+        for path-finding but flagged ``instance_node`` / ``no_explore``.  When
+        ``prev_state_id`` is known, the executed transition into this state is
+        also registered, which heals a matching inferred edge to executed (D).
         """
         a11y_tree = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
         if not a11y_tree:
@@ -1012,16 +1526,82 @@ class ScenarioExecutor:
             elements = filter_nodes_for_app(a11y_tree, app_name)
             state_id = StateGraph.compute_a11y_state_id(elements)
             sg = self.supplement.graphs.get(app_name)
-            if sg and state_id in sg.graph:
+            is_known = bool(sg and state_id in sg.graph)
+            if not is_known:
+                state_id = self._register_live_state(
+                    app_name, elements, screenshot_path, step_traj)
+                if not state_id:
+                    return None
+            else:
                 self.supplement.inventory.mark_page_covered(state_id)
                 # Enrich graph node with real execution data
                 if self.enricher and screenshot_path:
                     self.enricher.on_visit(
                         app_name, state_id, screenshot_path, elements)
-                return state_id
+            # Register the executed transition into this state (heals an
+            # inferred edge if one exists; never clobbers an executed one).
+            if prev_state_id and prev_state_id != state_id:
+                action, label = self._executed_action_from_traj(step_traj)
+                if action is not None:
+                    self.supplement.register_transition(
+                        app_name, prev_state_id, state_id,
+                        action=action, element_label=label)
+            return state_id
         except Exception:
-            pass
+            logger.debug("state match/register failed", exc_info=True)
         return None
+
+    def _register_live_state(
+        self, app_name: str, elements: List[UIElement],
+        screenshot_path: str, step_traj: Optional[List[Dict]],
+    ) -> str:
+        """Register a live-discovered page as an instance node (A).
+
+        Converts UIElements to the canonical graph dict form and back-derives
+        the concrete typed value (e.g. a search query) from the step's
+        executed actions, since runtime parameter injection is not wired.
+        """
+        from ..graph.traversal import _elem_to_dict
+        elem_dicts = [_elem_to_dict(e) for e in elements]
+        _, _, typed = self._executed_action_from_traj(step_traj, want_typed=True)
+        return self.supplement.register_new_state(
+            app_name, elem_dicts, screenshot_path,
+            instance_node=True, instance_value=typed,
+            instance_reason="live_instance_page",
+        )
+
+    @staticmethod
+    def _executed_action_from_traj(
+        step_traj: Optional[List[Dict]], want_typed: bool = False,
+    ):
+        """Extract the real executed action(s) and label from a step's traj.
+
+        Returns ``(action, label)`` -- or ``(action, label, typed_text)`` when
+        ``want_typed`` -- where ``action`` is the compound list of executed
+        action dicts (so ``classify_edge`` reads it as executed) and
+        ``typed_text`` is the text of the last TYPE action, if any.
+        """
+        actions: List[Dict] = []
+        label = ""
+        typed = ""
+        for sd in (step_traj or []):
+            raw = sd.get("action_json", "")
+            if raw:
+                try:
+                    aj = json.loads(raw)
+                except (ValueError, TypeError):
+                    aj = None
+                if isinstance(aj, dict):
+                    actions.append(aj)
+                    if str(aj.get("action_type", "")).upper() == "TYPE":
+                        params = aj.get("parameters", {})
+                        if isinstance(params, dict) and params.get("text"):
+                            typed = str(params["text"])
+            label = sd.get("element_name", "") or sd.get("graph_element_label", "") or label
+        action = actions if actions else None
+        if want_typed:
+            return action, label, typed
+        return action, label
 
     # ── Helpers ─────────────────────────────────────────────────────────
 

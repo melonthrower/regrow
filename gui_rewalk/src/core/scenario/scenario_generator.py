@@ -9,7 +9,7 @@ Follows DAC-Bench task taxonomy:
 - Hierarchical: nested conditional branches (fallback/adaptive)
 
 Action types (desktop adaptation of DAC-Bench):
-  {CLICK, TYPE, SCROLL, HOTKEY, DRAG, NAVIGATE_BACK, COMPLETE}
+  {CLICK, TYPE, SCROLL, HOTKEY, DRAG, NAVIGATE_BACK, COMPLETE, IMPOSSIBLE}
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ ACTION_TYPES = [
     "DRAG",            # Drag a slider or element
     "NAVIGATE_BACK",   # Navigate to previous page (back button / Alt+Left)
     "COMPLETE",        # Task finished
+    "IMPOSSIBLE",      # Task cannot be completed because target is absent
 ]
 
 # ── Task structure types (from DAC-Bench) ───────────────────────────────
@@ -102,7 +103,8 @@ low-level steps.
 ## Design Rules
 
 1. **Action types**: Use from {{CLICK, TYPE, SCROLL, HOTKEY, DRAG,
-   NAVIGATE_BACK, COMPLETE}}. Each task must use >= 2 distinct types.
+   NAVIGATE_BACK, COMPLETE, IMPOSSIBLE}}. Each normal task must use >= 2
+   distinct executable action types.
 
 2. **Two-level instructions**: Each task has:
    - `instruction`: high-level natural language goal (what the user wants)
@@ -117,10 +119,19 @@ low-level steps.
    - {min_conditional} conditional or hierarchical tasks
    - {min_cross_app} cross-application tasks
 
-5. **Grounded**: Referenced features must exist in the inventory. Mark
-   unknown features with `"exploration_needed": true`.
+5. **Grounded**: Referenced navigation pages and app areas must exist in the
+   inventory. For normal tasks, referenced target features must also exist.
+   For impossible tasks only, the final requested object or option may be
+   absent, but the task must still point to a real page where a user would
+   naturally search for it.
 
 6. **Feasibility**: 3-15 low-level actions per task. No login required.
+
+7. **Conditional vs impossible**: Conditional tasks must branch on GUI or
+   world state that could realistically be true or false in different runs.
+   Do not encode missing-feature detection as an if/else condition. Impossible
+   tasks should be phrased as normal user requests; do not tell the user-facing
+   instruction to report impossible.
 
 ## Output Format (JSON array, no markdown fences)
 [
@@ -206,8 +217,8 @@ low-level steps.
 
 SYS_TARGETED_SCENARIO = """\
 Design {count} DAC-Bench-style tasks that naturally visit these uncovered pages.
-Each task must use >= 2 action types from {{CLICK, TYPE, SCROLL, HOTKEY, DRAG,
-NAVIGATE_BACK, COMPLETE}}.
+Each normal task must use >= 2 action types from {{CLICK, TYPE, SCROLL,
+HOTKEY, DRAG, NAVIGATE_BACK, COMPLETE}}.
 
 Uncovered pages:
 {page_descriptions}
@@ -283,6 +294,7 @@ class ScenarioStep:
     affordance_type: str = ""
     control_label: str = ""
     current_value: str = ""
+    candidate_values: List[str] = field(default_factory=list)
     function_scope: str = ""
 
 
@@ -298,6 +310,7 @@ class Scenario:
     apps_involved: List[str] = field(default_factory=list)
     estimated_actions: int = 0
     covers_pages: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 # ── Main class ──────────────────────────────────────────────────────────
@@ -519,7 +532,8 @@ class ScenarioGenerator:
             # Normalize non-standard action types
             action_type = action_type.upper()
             if action_type not in ("CLICK", "TYPE", "SCROLL", "HOTKEY",
-                                   "DRAG", "NAVIGATE_BACK", "COMPLETE"):
+                                   "DRAG", "NAVIGATE_BACK", "COMPLETE",
+                                   "IMPOSSIBLE"):
                 action_type = "CLICK"
 
             steps.append(ScenarioStep(
@@ -554,6 +568,7 @@ class ScenarioGenerator:
             apps_involved=data.get("apps_involved", []),
             estimated_actions=data.get("estimated_actions", 0),
             covers_pages=data.get("covers_pages", []),
+            metadata=data.get("metadata", {}) if isinstance(data.get("metadata", {}), dict) else {},
         )
 
     @staticmethod
@@ -715,5 +730,6 @@ class ScenarioGenerator:
                 "apps_involved": sc.apps_involved,
                 "estimated_actions": sc.estimated_actions,
                 "covers_pages": sc.covers_pages,
+                "metadata": sc.metadata,
             })
         return result

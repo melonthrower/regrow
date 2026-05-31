@@ -462,6 +462,20 @@ class PythonController:
             else:
                 raise Exception(f"Unknown parameters: {parameters}")
 
+        elif action_type == "HOVER":
+            # Move the cursor onto the element and dwell, so hover-driven
+            # submenus / popovers pop open (e.g. GTK unit menus) and enter the
+            # a11y tree. Instant move (no easing/duration) so the cursor does
+            # not sweep across intermediate menu items and trigger false hovers.
+            if "x" in parameters and "y" in parameters:
+                x = parameters["x"]
+                y = parameters["y"]
+                dwell = float(parameters.get("dwell_ms", 700)) / 1000.0
+                self.execute_python_command(f"pyautogui.moveTo({x}, {y})")
+                self.execute_python_command(f"import time; time.sleep({dwell})")
+            else:
+                raise Exception(f"Unknown parameters: {parameters}")
+
         elif action_type == "DRAG":
             if "x1" in parameters and "y1" in parameters:
                 x1 = parameters["x1"]

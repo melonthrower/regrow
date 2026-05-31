@@ -130,6 +130,13 @@ class FeatureInventory:
         node_dir = self._node_dirs.get(app_name, "")
 
         for node_id, ndata in G.nodes(data=True):
+            # Skip runtime instance pages (e.g. a "search umbrella" results
+            # page registered during live rollout).  They are concrete
+            # instances of an already-recorded capability, not new functions,
+            # so listing them would inflate the feature view with data
+            # instances.  They remain in the graph for path-finding.
+            if ndata.get("instance_node"):
+                continue
             elements = ndata.get("elements", [])
 
             # Load page_summary from artifacts if available

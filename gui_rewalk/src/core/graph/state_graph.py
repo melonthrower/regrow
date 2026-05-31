@@ -35,6 +35,7 @@ import networkx as nx
 from PIL import Image
 
 from .app_filter import UIElement, filter_nodes_for_app
+from .completion import classify_edge
 from ...config.config import ANCHOR_TAGS
 
 logger = logging.getLogger("desktopenv.graph.state")
@@ -684,6 +685,28 @@ class StateGraph:
             return nx.shortest_path(self.graph, src, dst)
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             return None
+
+    def annotate_path(self, path: Optional[List[str]]) -> List[Dict[str, Any]]:
+        """Annotate each hop of a node *path* with its edge trust kind.
+
+        Returns one entry per hop: ``{"from", "to", "kind"}`` where ``kind``
+        is ``"executed"`` / ``"inferred"`` / ``"other"`` (see
+        ``completion.classify_edge``).  Lets a path consumer (e.g. live
+        rollout) see which hops were actually executed during traversal vs
+        merely inferred and therefore unverified.  The path itself is still
+        the shortest over the full graph - this does NOT drop inferred edges.
+        Missing edges (path not from this graph) are reported as ``"other"``.
+        """
+        if not path or len(path) < 2:
+            return []
+        hops: List[Dict[str, Any]] = []
+        for src, dst in zip(path, path[1:]):
+            if self.graph.has_edge(src, dst):
+                kind = classify_edge(self.graph.edges[src, dst].get("action"))
+            else:
+                kind = "other"
+            hops.append({"from": src, "to": dst, "kind": kind})
+        return hops
 
     def find_state_with_unvisited(self) -> Optional[str]:
         """Find any reachable state that still has unvisited elements."""

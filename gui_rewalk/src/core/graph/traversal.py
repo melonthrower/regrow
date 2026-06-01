@@ -4776,6 +4776,15 @@ def _maybe_generate_llm_unseen_candidates_report(
                 _skip_counts.get("state_local_no_op", 0) + 1
             )
             continue
+        # VLM flagged this element as non-interactive (e.g. a static label such
+        # as an IP/MAC address that the coarse "navigation" category wrongly
+        # swept in).  Skip it regardless of category so we don't waste a click.
+        if _normalize_interaction_kind(
+            mapped.get("interaction_kind", "")
+        ) == _NO_OP_INTERACTION_KIND:
+            skip_uids.add(uid)
+            _skip_counts["no_op"] = _skip_counts.get("no_op", 0) + 1
+            continue
         if (
             category in ("dangerous", "display", "shallow")
             or policy in {"record_only", "recovery_only"}
@@ -6492,15 +6501,22 @@ _VALID_INTERACTION_KINDS = {
     "click", "right_click", "double_click", "hover", "both",
 }
 
+# "no_op" is a distinct VLM signal meaning "this element is not interactive"
+# (e.g. a static label such as an IP/MAC address that a coarse category like
+# "navigation" wrongly swept in).  It is recognized but NOT a real action: the
+# caller must route it to skip, never build a click from it.
+_NO_OP_INTERACTION_KIND = "no_op"
+
 
 def _normalize_interaction_kind(value: Any) -> str:
     """Normalize the VLM-provided interaction_kind to a known value.
 
-    Defaults to "click" for empty/unknown values so behavior is unchanged
-    unless the VLM explicitly flagged a non-click affordance.
+    Recognizes the five real interaction kinds plus the "no_op" skip signal.
+    Empty/unknown values default to "click" so behavior is unchanged unless the
+    VLM explicitly flagged a non-click affordance or non-interactivity.
     """
     kind = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
-    if kind in _VALID_INTERACTION_KINDS:
+    if kind in _VALID_INTERACTION_KINDS or kind == _NO_OP_INTERACTION_KIND:
         return kind
     return "click"
 
@@ -10516,6 +10532,15 @@ def _build_action(
     interaction_kind = _normalize_interaction_kind(
         element.get("vlm_interaction_kind", "")
     )
+    if interaction_kind == _NO_OP_INTERACTION_KIND:
+        # A no_op element should have been filtered out before reaching here
+        # (see the VLM-skip loop).  If one slips through, fall back to a click
+        # rather than emitting an invalid action, but flag it for diagnosis.
+        logger.warning(
+            "no_op element reached _build_action (should have been skipped): %s",
+            label,
+        )
+        interaction_kind = "click"
     if interaction_kind == "right_click":
         return (
             {"action_type": "RIGHT_SINGLE", "parameters": {"x": cx, "y": cy}},
@@ -13098,16 +13123,41 @@ _SYSTEM_DIALOG_TITLES = {
     "add a printer", "select device",
 }
 
-# Sidebar labels that strongly indicate a file-browser dialog
-_FILE_BROWSER_SIDEBAR = {"recent", "desktop", "documents", "downloads", "music", "pictures", "videos"}
+
+def _node_is_showing(node: "ET.Element", state_ns: str) -> bool:
+    """True when an a11y node is actually on-screen (showing/visible)."""
+    for attr in ("showing", "visible"):
+        v = node.get(attr) or node.get(f"{{{state_ns}}}{attr}")
+        if str(v).strip().lower() in ("true", "1", "yes"):
+            return True
+    return False
+
+
+def _node_is_modal_or_active(node: "ET.Element", state_ns: str) -> bool:
+    for attr in ("modal", "active"):
+        v = node.get(attr) or node.get(f"{{{state_ns}}}{attr}")
+        if str(v).strip().lower() in ("true", "1", "yes"):
+            return True
+    return False
 
 
 def _detect_system_dialog(obs: Dict[str, Any], app_name: str) -> bool:
     """Return True if the current screen shows a system dialog (file picker, etc.).
 
-    Detection strategy:
-    1. Check if any active frame/dialog title matches known system dialog patterns.
-    2. Check if the a11y tree contains a file-browser sidebar signature.
+    Structural, content-agnostic detection (no per-app keyword lists):
+    a genuine system dialog is a dedicated ``<dialog>`` / ``<file-chooser>`` /
+    ``<color-chooser>`` window that has actually POPPED UP — i.e. it is
+    ``showing``/``visible`` and is modal or the active surface.
+
+    This deliberately does NOT key on sidebar labels (Recent/Documents/...):
+    a file manager such as nautilus carries that sidebar on *every* page, so a
+    keyword rule mistook normal folder navigation for a dialog and suppressed
+    the real state transition (0-edge bug). Out-of-process pickers (modern GTK
+    ``xdg-desktop-portal``) are already caught earlier by ``_detect_foreign_app``;
+    this only needs to catch same-process modal dialogs.
+
+    A background ``gnome-shell`` ``<dialog>`` placeholder (not showing) must NOT
+    count — hence the showing/visible gate.
     """
     a11y_xml = obs.get("accessibility_tree")
     if not a11y_xml:
@@ -13119,27 +13169,33 @@ def _detect_system_dialog(obs: Dict[str, Any], app_name: str) -> bool:
         return False
 
     state_ns = "https://accessibility.ubuntu.example.org/ns/state"
+    dialog_tags = {
+        "dialog", "file-chooser", "filechooser",
+        "colorchooser", "color-chooser", "color-selection",
+    }
 
-    # Check frame/dialog titles
     for node in root.iter():
-        if node.tag in ("frame", "window", "dialog", "file-chooser"):
+        tag = node.tag.split("}")[-1].lower()
+        if tag not in dialog_tags:
+            continue
+        if not _node_is_showing(node, state_ns):
+            continue
+        # showing + (modal or active or it's a chooser tag) => a real popup.
+        if tag != "dialog" or _node_is_modal_or_active(node, state_ns):
+            logger.debug(
+                "System dialog detected structurally: <%s name=%r>",
+                tag, (node.get("name") or "")[:40],
+            )
+            return True
+
+    # Secondary: an explicitly-titled picker frame that is showing.
+    for node in root.iter():
+        tag = node.tag.split("}")[-1].lower()
+        if tag in ("frame", "window", "dialog", "file-chooser"):
             title = (node.get("name") or "").strip().lower()
-            if title in _SYSTEM_DIALOG_TITLES:
+            if title in _SYSTEM_DIALOG_TITLES and _node_is_showing(node, state_ns):
                 logger.debug("System dialog detected by title: '%s'", title)
                 return True
-
-    # Check for file-browser sidebar signature: 鈮? of the known labels present
-    label_names = set()
-    for node in root.iter():
-        if node.tag in ("label", "toggle-button"):
-            name = (node.get("name") or "").strip().lower()
-            if name in _FILE_BROWSER_SIDEBAR:
-                label_names.add(name)
-    if len(label_names) >= 4:
-        logger.debug(
-            "System dialog detected by sidebar signature: %s", label_names,
-        )
-        return True
 
     return False
 

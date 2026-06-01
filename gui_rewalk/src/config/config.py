@@ -34,7 +34,6 @@ import os
 from typing import Dict, List
 
 
-# 全局变量，存储flags的引用
 # 屏幕截图保存目录
 SCREEN_GPT_DIR = "./screenshots_gpt_v2"
 # 指令文件路径
@@ -96,6 +95,7 @@ APP_BINARY_MAP: Dict[str, str] = {
     "transmission": "transmission-gtk",
     "cheese": "cheese",
     "scanner": "simple-scan",
+    "files": "nautilus",
 }
 
 # Known accessibility / window-title aliases used in the a11y tree.
@@ -136,6 +136,7 @@ APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
     "transmission": ["transmission-gtk", "Transmission"],
     "cheese": ["cheese", "Cheese"],
     "scanner": ["simple-scan", "Simple Scan", "Document Scanner"],
+    "files": ["nautilus", "org.gnome.Nautilus", "Files", "Nautilus"],
 }
 
 # D11: Per-app commands to clear cached UI state before relaunch.

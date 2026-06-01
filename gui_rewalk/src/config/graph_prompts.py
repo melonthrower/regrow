@@ -59,6 +59,7 @@ Your goals:
 2b) For each candidate, also provide `interaction_kind` — the SINGLE mouse
    interaction that would actually produce a meaningful state change on this
    element: one of "click", "right_click", "double_click", "hover", "both".
+   Use "no_op" if the element is a static, non-interactive label/value.
    Most elements are "click". See the interaction_kind rules below.
 3) If action is TYPE, provide suggested input text. For search fields that can reveal meaningful result pages, provide 3-5 concrete query candidates likely to produce visible results in this app.
 4) Provide a short page summary and possible tasks achievable from this page.
@@ -182,6 +183,10 @@ interaction_kind rules (which mouse interaction reveals this element's effect):
   submenus/popovers.
 - "both": rare split-button-like controls where hovering reveals a submenu AND
   clicking performs a separate action; both interactions are meaningful.
+- "no_op": the element is NOT interactive — a static label or read-only value
+  (e.g. an IP address, MAC address, hostname, version string, a section
+  header) that a coarse category may have wrongly included. Use this when
+  clicking would do nothing, so exploration can skip it.
 Prefer "click" when uncertain, EXCEPT do not miss a clear hover-driven submenu
 parent or a clear right-click-only context menu, since those expose features
 not otherwise reachable.
@@ -388,6 +393,10 @@ interaction_kind rules (which mouse interaction reveals this element's effect):
   submenus/popovers.
 - "both": rare split-button-like controls where hovering reveals a submenu AND
   clicking performs a separate action; both interactions are meaningful.
+- "no_op": the element is NOT interactive — a static label or read-only value
+  (e.g. an IP address, MAC address, hostname, version string, a section
+  header) that a coarse category may have wrongly included. Use this when
+  clicking would do nothing, so exploration can skip it.
 Prefer "click" when uncertain, EXCEPT do not miss a clear hover-driven submenu
 parent or a clear right-click-only context menu, since those expose features
 not otherwise reachable.

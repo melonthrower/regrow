@@ -5210,6 +5210,15 @@ def _cached_unseen_candidate_semantics(
                 skip_counts.get("state_local_no_op", 0) + 1
             )
             continue
+        # Mirror the fresh-prediction loop: a VLM-tagged no_op element is not
+        # interactive (static label / read-only value) and must be skipped, or
+        # it leaks into _build_action and gets clicked anyway.
+        if _normalize_interaction_kind(
+            mapped.get("interaction_kind", "")
+        ) == _NO_OP_INTERACTION_KIND:
+            skip_uids.add(uid)
+            skip_counts["no_op"] = skip_counts.get("no_op", 0) + 1
+            continue
         if (
             category in ("dangerous", "display", "shallow")
             or policy in {"record_only", "recovery_only"}

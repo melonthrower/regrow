@@ -287,9 +287,12 @@ class GUIGenAgent:
             )
         else:
             self.model_client = openai.OpenAI(
-                # api_key=os.environ.get("API_KEY"),
-                api_key="sk-fb8d374819dd4a8b91d0446d7390f9d0",
+                # DashScope (Qwen) compatible-mode. Prefer env var, fall back to legacy key.
+                api_key=os.environ.get("DASHSCOPE_API_KEY", "sk-fb8d374819dd4a8b91d0446d7390f9d0"),
                 base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                # Pass an explicit http_client: openai 1.3.5 forwards a `proxies` kwarg
+                # that httpx>=0.28 removed, so its default client construction crashes.
+                http_client=httpx.Client(),
             )
         
 
@@ -684,11 +687,18 @@ class GUIGenAgent:
     
 
     def get_api_info(self, messages, model):
+        # Thinking-mode parameter shape differs by backend:
+        #   Ark / Doubao (vLLM-style): extra_body={"chat_template_kwargs": {"enable_thinking": ...}}
+        #   DashScope compatible-mode (Qwen): extra_body={"enable_thinking": ...}  (top-level)
+        if self.use_ark:
+            extra_body = {"chat_template_kwargs": {"enable_thinking": self.enable_thinking}}
+        else:
+            extra_body = {"enable_thinking": self.enable_thinking}
         completion = self.model_client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=self.temperature,
-            extra_body={"chat_template_kwargs": {"enable_thinking": self.enable_thinking}},
+            extra_body=extra_body,
         )
 
         if isinstance(completion.usage, dict):

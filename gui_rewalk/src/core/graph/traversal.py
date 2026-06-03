@@ -1740,6 +1740,21 @@ def execute_graph_exploration(
                 after_screenshot_bytes,
             )
             visual_self_change = bool(visual_change)
+            # NOTE: visual self-loop promotion is DISABLED. Once the a11y
+            # skeleton says we are still on the same state, treat the action
+            # as a no-op self-loop unconditionally. Data (setting, 2026-06-03)
+            # showed the VLM "promote self-loop to node" path was 30:3 net
+            # noise: it minted 31 spurious vsc_ sink nodes (e.g. re-clicking
+            # the already-selected sidebar item / a static header label), with
+            # ZERO cases where a11y-recapture or the VLM correctly rescued a
+            # real transition that a11y had missed. The misleading driver was
+            # _compute_pixel_diff_region drawing a half-screen bounding box
+            # around ~212px of scattered hover/cursor noise, which fooled the
+            # VLM into "new_page". Forcing visual_self_change=False short-
+            # circuits the recapture (1743), the VLM call (1789), and the node
+            # promotion (1845); the action is still recorded as a no-op
+            # self-loop edge below (1924+).
+            visual_self_change = False
             if (
                 visual_self_change
                 and env is not None
@@ -10875,12 +10890,15 @@ def _compute_pixel_diff_region(
     x1 = max(0, int(cols[0]) - padding)
     x2 = min(img_after.width, int(cols[-1]) + padding)
 
-    # Draw red rectangle on after image
-    annotated = img_after.copy()
-    draw = ImageDraw.Draw(annotated)
-    draw.rectangle([x1, y1, x2, y2], outline="red", width=3)
-
-    return np.array(annotated), (x1, y1, x2, y2)
+    # NOTE: the red diff-rectangle is intentionally NOT drawn anymore.
+    # Visualization (setting, 2026-06-03) showed the min-bounding-box over
+    # changed pixels covered 49-59% of the screen on real page transitions
+    # (framing the whole window = zero focus value) and sprawled over
+    # scattered hover/cursor noise on no-ops (actively misleading the VLM
+    # into "new_page"). The VLM judges the transition by comparing the clean
+    # BEFORE/AFTER pair directly. The bbox is still returned for callers that
+    # only need to know a change occurred / where it roughly is.
+    return np.array(img_after), (x1, y1, x2, y2)
 
 
 def _compute_self_loop_visual_change(

@@ -551,10 +551,12 @@ Action performed: "{element_label}"
 
 You are given:
 1. Screenshot BEFORE the action
-2. Screenshot AFTER the action (red rectangle highlights the changed region)
+2. Screenshot AFTER the action
 
-Changed region bounding box: ({x1}, {y1}) to ({x2}, {y2})
+A pixel diff detected changes roughly within the region ({x1}, {y1}) to ({x2}, {y2}), but this is only a hint — judge the transition by directly comparing the two screenshots.
 Next element to explore: "{next_element_label}" at position ({next_x}, {next_y})
+
+IMPORTANT — a pixel difference does NOT prove a meaningful state change. The diff can be pure noise: mouse-hover highlight, cursor/focus ring, a clock or progress indicator ticking, or re-clicking an already-selected item so its highlight merely redraws. Compare the two screenshots by their actual page identity and content. If the BEFORE and AFTER show the same page (same title, same selected navigation item, same controls), treat it as a no-op.
 
 Answer seven questions:
 
@@ -568,12 +570,13 @@ Q2b Possible no-op or mismatch reason: If the action produced no visible respons
 Q3 Can continue directly: Can we click "{next_element_label}" directly from the current screen without going back to the original page?
 Consider whether the change is a temporary overlay or persistent state change, whether it covers the next element, and whether clicking the next element from this screen would produce the same result as from the original screen.
 
-Q4 New page/state description: Based on the changed region, describe what this new UI state is about. Focus on the functional purpose: what can the user do here?
+Q4 New page/state description: Based on what changed between the two screenshots, describe what this new UI state is about. Focus on the functional purpose: what can the user do here?
 
 Q5 Screenshot usability for GUI-agent trajectory collection: A downstream GUI agent will only see screenshots. Is the AFTER screenshot visually usable for exploring or generating tasks from this new state?
 Return false if the main content area is blank, still loading, visually missing, mostly empty due to rendering failure, or if only window chrome/toolbar controls are visible. Do not infer usable page content from accessibility or expected app behavior; judge the screenshot itself.
 
 Q6 Create graph node: Should this AFTER state be represented as a distinct graph node?
+First decide whether anything user-meaningful actually changed. If BEFORE and AFTER are the same page (same title, same selected/highlighted navigation item, same set of controls) and the only difference is hover/cursor/selection-highlight redraw or other transient noise, this is a no-op: return should_create_node=false with `state_change_type` = "no_op". In particular, re-clicking a sidebar/navigation entry that is ALREADY the active/selected one does not change state — judge it a no-op even if a few pixels differ in the title or sidebar.
 Return true when the app state visibly changed in a user-meaningful way, even if it is a local setting/value change rather than a new page. Examples: a radio option becomes selected, a toggle changes state, a menu/panel opens, a dialog appears, a tab/page/mode changes, or a persistent setting changes.
 Return false with `state_change_type` = "collapse_or_dismiss" when the action
 only closes/collapses/dismisses a transient dropdown, menu, submenu, popover,
@@ -607,7 +610,7 @@ Respond in JSON:
   "semantic_description": "one sentence describing what the action ACTUALLY did",
   "can_continue": true or false,
   "continue_reason": "brief explanation of the judgment",
-  "page_description": "functional description of the new page/state based on the changed region",
+  "page_description": "functional description of the new page/state based on what changed between the two screenshots",
   "screenshot_usable": true or false,
   "visual_unusable_reason": "if screenshot_usable is false, explain what visible evidence is missing",
   "visible_content_summary": "brief summary of what is actually visible in the AFTER screenshot",
@@ -629,9 +632,11 @@ Action performed: "{element_label}"
 
 You are given:
 1. Screenshot BEFORE the action
-2. Screenshot AFTER the action (red rectangle highlights the changed region)
+2. Screenshot AFTER the action
 
-Changed region bounding box: ({x1}, {y1}) to ({x2}, {y2})
+A pixel diff detected changes roughly within the region ({x1}, {y1}) to ({x2}, {y2}), but this is only a hint — judge the transition by directly comparing the two screenshots.
+
+IMPORTANT — a pixel difference does NOT prove a meaningful state change. The diff can be pure noise: mouse-hover highlight, cursor/focus ring, a clock or progress indicator ticking, or re-clicking an already-selected item so its highlight merely redraws. Compare the two screenshots by their actual page identity and content. If the BEFORE and AFTER show the same page (same title, same selected navigation item, same controls), treat it as a no-op.
 
 Answer six questions:
 
@@ -642,12 +647,13 @@ Q2 Semantic description: What did this action actually accomplish? Give one conc
 
 Q2b Possible no-op or mismatch reason: If the action produced no visible response or did not achieve the expected result, give the most likely visible/contextual reason. For example, a printer search button may show no visible result because no printer is available or no search UI is opened on an empty printers page. Do not invent hidden state; phrase uncertain reasons as "possibly".
 
-Q3 New page/state description: Based on the changed region, describe what this new UI state is about. Focus on the functional purpose: what can the user do here?
+Q3 New page/state description: Based on what changed between the two screenshots, describe what this new UI state is about. Focus on the functional purpose: what can the user do here?
 
 Q4 Screenshot usability for GUI-agent trajectory collection: A downstream GUI agent will only see screenshots. Is the AFTER screenshot visually usable for exploring or generating tasks from this new state?
 Return false if the main content area is blank, still loading, visually missing, mostly empty due to rendering failure, or if only window chrome/toolbar controls are visible. Do not infer usable page content from accessibility or expected app behavior; judge the screenshot itself.
 
 Q5 Create graph node: Should this AFTER state be represented as a distinct graph node?
+First decide whether anything user-meaningful actually changed. If BEFORE and AFTER are the same page (same title, same selected/highlighted navigation item, same set of controls) and the only difference is hover/cursor/selection-highlight redraw or other transient noise, this is a no-op: return should_create_node=false with `state_change_type` = "no_op". In particular, re-clicking a sidebar/navigation entry that is ALREADY the active/selected one does not change state — judge it a no-op even if a few pixels differ in the title or sidebar.
 Return true when the app state visibly changed in a user-meaningful way, even if it is a local setting/value change rather than a new page. Examples: a radio option becomes selected, a toggle changes state, a menu/panel opens, a dialog appears, a tab/page/mode changes, or a persistent setting changes.
 Return false with `state_change_type` = "collapse_or_dismiss" when the action
 only closes/collapses/dismisses a transient dropdown, menu, submenu, popover,
@@ -679,7 +685,7 @@ Respond in JSON:
   "actual_element_reason": "brief visual evidence for the actual control identity",
   "no_op_or_mismatch_reason": "if no visible response or mismatch occurred, give the likely reason, using 'possibly' when uncertain; otherwise empty",
   "semantic_description": "one sentence describing what the action ACTUALLY did",
-  "page_description": "functional description of the new page/state based on the changed region",
+  "page_description": "functional description of the new page/state based on what changed between the two screenshots",
   "screenshot_usable": true or false,
   "visual_unusable_reason": "if screenshot_usable is false, explain what visible evidence is missing",
   "visible_content_summary": "brief summary of what is actually visible in the AFTER screenshot",

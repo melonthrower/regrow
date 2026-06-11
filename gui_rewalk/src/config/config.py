@@ -65,8 +65,8 @@ ANCHOR_TAGS = {"frame", "heading", "tabelement"}
 # D5: Mapping from EXC_INIT_APP names to launch commands for action replay
 APP_BINARY_MAP: Dict[str, str] = {
     "Chrome": "google-chrome",
-    "LibreOffice writer": "libreoffice --writer",
-    "LibreOffice calc": "libreoffice --calc",
+    "LibreOffice writer": "libreoffice --writer --norestore",
+    "LibreOffice calc": "libreoffice --calc --norestore",
     "GNU image": "gimp",
     "setting": "gnome-control-center",
     "calendar": "gnome-calendar",
@@ -96,6 +96,7 @@ APP_BINARY_MAP: Dict[str, str] = {
     "cheese": "cheese",
     "scanner": "simple-scan",
     "files": "nautilus",
+    "vs_code": "code",
 }
 
 # Known accessibility / window-title aliases used in the a11y tree.
@@ -137,6 +138,7 @@ APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
     "cheese": ["cheese", "Cheese"],
     "scanner": ["simple-scan", "Simple Scan", "Document Scanner"],
     "files": ["nautilus", "org.gnome.Nautilus", "Files", "Nautilus"],
+    "vs_code": ["code", "Code", "Visual Studio Code", "Vscode"],
 }
 
 # D11: Per-app commands to clear cached UI state before relaunch.
@@ -268,5 +270,76 @@ def setup_environment():
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     os.environ["GRPC_VERBOSITY"] = "ERROR"  # 只显示错误
     os.environ["GRPC_TRACE"] = "none"  # 禁用追踪
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Android (mobile) platform configuration
+# ══════════════════════════════════════════════════════════════════════════
+
+# app_name → (package, launch activity).  Activity 为空时用 monkey 拉起默认
+# LAUNCHER activity。
+APP_PACKAGE_MAP: Dict[str, tuple] = {
+    # ── AOSP / Google built-ins (烟囱测试用) ──
+    "android_settings": ("com.android.settings", ".Settings"),
+    "android_clock": ("com.google.android.deskclock", ""),
+    "android_calculator": ("com.google.android.calculator", ""),
+    "android_files": ("com.google.android.documentsui", ""),
+    "android_contacts": ("com.google.android.contacts", ""),
+    # ── 国内主流 App ──
+    "taobao": ("com.taobao.taobao", ""),
+    "douyin": ("com.ss.android.ugc.aweme", ""),
+    "wechat": ("com.tencent.mm", ""),
+    "jd": ("com.jingdong.app.mall", ""),
+    "meituan": ("com.sankuai.meituan", ""),
+    "bilibili": ("tv.danmaku.bili", ""),
+    "xiaohongshu": ("com.xingin.xhs", ""),
+    "amap": ("com.autonavi.minimap", ""),
+    "alipay": ("com.eg.android.AlipayGphone", ""),
+}
+
+# a11y 树中 <application name=...> 的别名（converter 输出 package 名，
+# _find_app_subtree 据此匹配）。
+ANDROID_APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
+    app: [pkg, app] for app, (pkg, _act) in APP_PACKAGE_MAP.items()
+}
+APP_A11Y_NAME_MAP.update(ANDROID_APP_A11Y_NAME_MAP)
+
+# 回溯时允许 `pm clear`（清数据）的应用白名单。
+# 国内 App（淘宝/微信等）清数据会丢登录态，绝不能加入这里；
+# 它们的 hard-reset 只做 am force-stop + 重启。
+ANDROID_CLEAR_DATA_APPS = {
+    "android_settings",
+    "android_clock",
+    "android_calculator",
+    "android_files",
+    "android_contacts",
+}
+
+# 视觉状态哈希的裁剪（像素）：顶部状态栏含时钟/电量等动态内容，
+# 底部为手势导航条。
+ANDROID_STATUS_BAR_CROP_PX = 80
+ANDROID_NAV_BAR_CROP_PX = 48
+
+# 默认 AVD 配置
+ANDROID_DEFAULT_AVD = "Small_Phone"
+ANDROID_DEFAULT_CONSOLE_PORT = 5554
+ANDROID_DEFAULT_GRPC_PORT = 8554
+
+
+def get_android_package(app_name: str) -> str:
+    """Return the Android package for *app_name* ('' if unknown)."""
+    entry = APP_PACKAGE_MAP.get(app_name)
+    return entry[0] if entry else ""
+
+
+def get_android_activity(app_name: str) -> str:
+    """Return the launch activity for *app_name* ('' → default launcher)."""
+    entry = APP_PACKAGE_MAP.get(app_name)
+    return entry[1] if entry else ""
+
+
+def android_package_aliases() -> Dict[str, str]:
+    """package → app_name map handed to the a11y converter."""
+    return {pkg: app for app, (pkg, _act) in APP_PACKAGE_MAP.items()}
 
 

@@ -1,0 +1,340 @@
+# Copyright (c) 2026
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""AndroidController — drop-in replacement for ``PythonController`` backed by
+android_world's AndroidWorldController (AndroidEnv + a11y gRPC forwarder).
+
+Implements the same observation/action surface the traversal engine relies
+on:
+
+* ``get_screenshot()``        → PNG bytes
+* ``get_accessibility_tree()``→ AT-SPI-style XML string
+* ``execute_gui_action(dict)``→ executes a desktop-format action dict
+* ``execute_python_command``  → maps to ``adb shell`` (best effort)
+* ``start_recording``/``end_recording`` → no-ops
+
+plus Android-specific app lifecycle helpers used by the traversal platform
+branches (``launch_app_android``, ``force_stop``, ``clear_app_data``,
+``press_back``, ``press_home``, ``current_activity``).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Dict, Optional, Tuple
+
+from gui_rewalk.env.android_a11y_converter import forest_to_atspi_xml
+
+logger = logging.getLogger("desktopenv.android.controller")
+
+ANDROID_KEYCODES: Dict[str, str] = {
+    "enter": "KEYCODE_ENTER",
+    "back": "KEYCODE_BACK",
+    "home": "KEYCODE_HOME",
+    "tab": "KEYCODE_TAB",
+    "delete": "KEYCODE_DEL",
+    "backspace": "KEYCODE_DEL",
+    "escape": "KEYCODE_BACK",
+    "esc": "KEYCODE_BACK",
+    "space": "KEYCODE_SPACE",
+    "up": "KEYCODE_DPAD_UP",
+    "down": "KEYCODE_DPAD_DOWN",
+    "left": "KEYCODE_DPAD_LEFT",
+    "right": "KEYCODE_DPAD_RIGHT",
+    "pageup": "KEYCODE_PAGE_UP",
+    "pagedown": "KEYCODE_PAGE_DOWN",
+    "menu": "KEYCODE_MENU",
+    "power": "KEYCODE_POWER",
+    "volumeup": "KEYCODE_VOLUME_UP",
+    "volumedown": "KEYCODE_VOLUME_DOWN",
+}
+
+
+class AndroidController:
+    """Controller exposing the PythonController interface over android_world."""
+
+    def __init__(
+        self,
+        aw_controller,
+        package_aliases: Optional[Dict[str, str]] = None,
+    ):
+        """
+        Args:
+            aw_controller: android_world AndroidWorldController instance.
+            package_aliases: package → logical app-name map used when
+                rendering the AT-SPI XML (e.g. {"com.android.settings": "setting"}).
+        """
+        self._ctrl = aw_controller
+        self.package_aliases = dict(package_aliases or {})
+        # Desktop code occasionally checks this attribute; keep a marker so
+        # any accidental desktop-only HTTP path fails loudly and clearly.
+        self.http_server = "android://no-http-server"
+        try:
+            self.screen_size: Tuple[int, int] = tuple(
+                self._ctrl.logical_screen_size
+            )
+        except Exception:
+            self.screen_size = (1080, 2400)
+
+    # ── Observation ─────────────────────────────────────────────────────
+
+    def get_screenshot(self) -> Optional[bytes]:
+        """Return the current screen as PNG bytes (adb screencap)."""
+        from android_world.env import adb_utils
+
+        for attempt in range(3):
+            try:
+                # exec-out 而非 shell：Windows adb shell 会做 CRLF 换行
+                # 转换，破坏 PNG 二进制流。
+                response = adb_utils.issue_generic_request(
+                    ["exec-out", "screencap", "-p"], self._ctrl.env
+                )
+                raw = response.generic.output
+                if raw and raw[:8] == b"\x89PNG\r\n\x1a\n":
+                    return bytes(raw)
+                logger.warning(
+                    "screencap attempt %d returned non-PNG (%d bytes)",
+                    attempt + 1, len(raw or b""),
+                )
+            except Exception as exc:
+                logger.warning("screencap attempt %d failed: %s", attempt + 1, exc)
+            time.sleep(1.0)
+        logger.error("Failed to get Android screenshot")
+        return None
+
+    def get_accessibility_tree(self) -> Optional[str]:
+        """Fetch the a11y forest and convert it to AT-SPI-style XML."""
+        for attempt in range(3):
+            try:
+                forest = self._ctrl.get_a11y_forest()
+                if forest is not None:
+                    return forest_to_atspi_xml(
+                        forest,
+                        app_name="",
+                        package_aliases=self.package_aliases,
+                        screen_size=self.screen_size,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "a11y forest attempt %d failed: %s", attempt + 1, exc
+                )
+            time.sleep(1.0)
+        logger.error("Failed to get Android accessibility tree")
+        return None
+
+    def get_terminal_output(self) -> Optional[str]:
+        return None
+
+    # ── Action execution ────────────────────────────────────────────────
+
+    def execute_gui_action(self, action_json_dict: dict):
+        """Execute a desktop-format action dict on the Android device."""
+        from android_world.env import adb_utils
+
+        action_type = action_json_dict.get("action_type")
+        if action_type in ("WAIT", "FAIL", "FINISHED", "DONE"):
+            return
+        params = action_json_dict.get("parameters") or {
+            k: v for k, v in action_json_dict.items() if k != "action_type"
+        }
+
+        env = self._ctrl.env
+
+        if action_type in ("CLICK", "MOVE_TO"):
+            # MOVE_TO has no Android equivalent; treat a bare MOVE_TO as no-op
+            if action_type == "MOVE_TO":
+                return
+            x, y = int(params["x"]), int(params["y"])
+            num_clicks = int(params.get("num_clicks", 1))
+            if num_clicks >= 2:
+                adb_utils.double_tap(x, y, env)
+            else:
+                adb_utils.tap_screen(x, y, env)
+
+        elif action_type == "DOUBLE_CLICK":
+            adb_utils.double_tap(int(params["x"]), int(params["y"]), env)
+
+        elif action_type in ("RIGHT_CLICK", "RIGHT_SINGLE", "LONG_PRESS"):
+            # Mobile long-press is the analogue of a desktop right-click
+            adb_utils.long_press(int(params["x"]), int(params["y"]), env)
+
+        elif action_type == "TYPE":
+            text = params.get("text", "")
+            if text:
+                adb_utils.type_text(text, env)
+
+        elif action_type == "PRESS":
+            key = str(params.get("key", "")).lower()
+            keycode = ANDROID_KEYCODES.get(key)
+            if keycode:
+                adb_utils.press_keyboard_generic(keycode, env)
+            elif len(key) == 1:
+                adb_utils.type_text(key, env)
+            else:
+                logger.warning("PRESS key '%s' has no Android keycode", key)
+
+        elif action_type == "HOTKEY":
+            keys = [str(k).lower() for k in params.get("keys", [])]
+            # No modifier-combo support over adb input; map common combos
+            if keys in (["alt", "f4"], ["ctrl", "w"]):
+                adb_utils.press_back_button(env)
+            else:
+                for key in keys:
+                    keycode = ANDROID_KEYCODES.get(key)
+                    if keycode:
+                        adb_utils.press_keyboard_generic(keycode, env)
+
+        elif action_type == "SCROLL":
+            self._scroll(params)
+
+        elif action_type == "DRAG_TO":
+            x, y = int(params["x"]), int(params["y"])
+            sx = int(params.get("start_x", self.screen_size[0] // 2))
+            sy = int(params.get("start_y", self.screen_size[1] // 2))
+            cmd = adb_utils.generate_swipe_command(sx, sy, x, y, duration_ms=800)
+            adb_utils.issue_generic_request(cmd, env)
+
+        elif action_type == "BACK":
+            adb_utils.press_back_button(env)
+
+        elif action_type == "HOME":
+            adb_utils.press_home_button(env)
+
+        elif action_type in ("MOUSE_DOWN", "MOUSE_UP", "KEY_DOWN", "KEY_UP"):
+            logger.debug("Ignoring desktop-only action on Android: %s", action_type)
+
+        else:
+            raise Exception(f"Unknown action type: {action_type}")
+
+    # Desktop code paths call execute_action in a few places; same semantics.
+    execute_action = execute_gui_action
+
+    def _scroll(self, params: Dict[str, Any]):
+        """Map desktop wheel-scroll deltas to a touch swipe.
+
+        Desktop convention: positive dy scrolls content UP (wheel up).  On a
+        touchscreen that's a downward swipe.
+        """
+        from android_world.env import adb_utils
+
+        w, h = self.screen_size
+        cx = int(params.get("x", w // 2))
+        cy = int(params.get("y", h // 2))
+        dy = int(params.get("dy", 0))
+        dx = int(params.get("dx", 0))
+        span_y = h // 3
+        span_x = w // 3
+
+        if dy:
+            sign = 1 if dy > 0 else -1
+            start = (cx, cy - sign * span_y // 2)
+            end = (cx, cy + sign * span_y // 2)
+        elif dx:
+            sign = 1 if dx > 0 else -1
+            start = (cx - sign * span_x // 2, cy)
+            end = (cx + sign * span_x // 2, cy)
+        else:
+            return
+        cmd = adb_utils.generate_swipe_command(
+            start[0], start[1], end[0], end[1], duration_ms=400
+        )
+        adb_utils.issue_generic_request(cmd, self._ctrl.env)
+
+    # ── Shell-ish escape hatch ──────────────────────────────────────────
+
+    def adb_shell(self, command: str, timeout: float = 20) -> str:
+        """Run an ``adb shell`` command and return stdout."""
+        from android_world.env import adb_utils
+
+        try:
+            response = adb_utils.issue_generic_request(
+                ["shell"] + command.split(), self._ctrl.env, timeout_sec=timeout
+            )
+            return (response.generic.output or b"").decode("utf-8", "replace")
+        except Exception as exc:
+            logger.warning("adb shell '%s' failed: %s", command, exc)
+            return ""
+
+    def execute_python_command(self, command: str):
+        """Desktop API compatibility. Python execution inside the device is
+        not supported; callers must use platform branches instead."""
+        logger.warning(
+            "execute_python_command is a no-op on Android (command=%r)",
+            command[:120],
+        )
+        return {"status": "unsupported", "output": "", "error": ""}
+
+    # ── App lifecycle (used by traversal platform branches) ─────────────
+
+    def launch_app_android(self, package: str, activity: str = "") -> bool:
+        from android_world.env import adb_utils
+
+        try:
+            if activity:
+                full = activity if "/" in activity else f"{package}/{activity}"
+                adb_utils.start_activity(full, [], self._ctrl.env)
+            else:
+                # monkey trick launches the default launcher activity
+                self.adb_shell(
+                    f"monkey -p {package} -c android.intent.category.LAUNCHER 1"
+                )
+            return True
+        except Exception as exc:
+            logger.warning("Failed to launch %s: %s", package, exc)
+            return False
+
+    def force_stop(self, package: str) -> None:
+        self.adb_shell(f"am force-stop {package}")
+
+    def clear_app_data(self, package: str) -> None:
+        from android_world.env import adb_utils
+
+        try:
+            adb_utils.clear_app_data(package, self._ctrl.env)
+        except Exception as exc:
+            logger.warning("clear_app_data(%s) failed: %s", package, exc)
+
+    def press_back(self) -> None:
+        from android_world.env import adb_utils
+
+        adb_utils.press_back_button(self._ctrl.env)
+
+    def press_home(self) -> None:
+        from android_world.env import adb_utils
+
+        adb_utils.press_home_button(self._ctrl.env)
+
+    def current_activity(self) -> str:
+        from android_world.env import adb_utils
+
+        try:
+            activity, _ = adb_utils.get_current_activity(self._ctrl.env)
+            return activity or ""
+        except Exception:
+            return ""
+
+    # ── Recording & misc PythonController API compatibility ─────────────
+
+    def start_recording(self):
+        logger.debug("start_recording: no-op on Android")
+
+    def end_recording(self, dest: str):
+        logger.debug("end_recording: no-op on Android")
+
+    def get_vm_platform(self):
+        return "Android"
+
+    def get_vm_screen_size(self):
+        return {"width": self.screen_size[0], "height": self.screen_size[1]}

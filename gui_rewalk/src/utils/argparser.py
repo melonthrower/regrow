@@ -41,10 +41,15 @@ def get_config() -> argparse.Namespace:
     
     # emulator config
     parser.add_argument(
-        "--vm_provider", choices=["custom", "vmware"], default="vmware", help="VM Provider"
+        "--vm_provider", choices=["custom", "vmware", "docker", "aliyun", "android"], default="vmware", help="VM Provider"
     )
     parser.add_argument("--custom_vm_ip", type=str, default="127.0.0.1")
     parser.add_argument("--custom_vm_port", type=int, default=5000)
+
+    # android (mobile) config — used when --vm_provider android
+    parser.add_argument("--avd_name", type=str, default="", help="Android AVD name")
+    parser.add_argument("--android_console_port", type=int, default=5554)
+    parser.add_argument("--android_grpc_port", type=int, default=8554)
     parser.add_argument("--use_ark", action="store_true", help="Use Ark client (set to enable)")
     parser.add_argument("--parallel", type=int, default=1)
 

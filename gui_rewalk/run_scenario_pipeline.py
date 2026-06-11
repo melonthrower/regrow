@@ -44,6 +44,26 @@ def parse_args():
     p.add_argument("--output_dir", type=str, default="result_data")
     p.add_argument("--num_tasks", type=int, default=10)
     p.add_argument("--min_conditional", type=int, default=3)
+    p.add_argument("--num_impossible", type=int, default=0,
+                   help="Generate this many impossible tasks in addition to normal if/sequential tasks")
+    p.add_argument("--num_backtrack", type=int, default=0,
+                   help="Generate graph-grounded recoverable backtracking tasks")
+    p.add_argument("--num_scroll", type=int, default=0,
+                   help="Generate viewport-boundary tasks for offscreen a11y targets")
+    p.add_argument("--skip_vlm_supplement", action="store_true",
+                   help="Use only existing node VLM reports; do not call VLM for missing node artifacts")
+    p.add_argument("--skip_instruction_rewrite", action="store_true",
+                   help="Skip LLM rewriting of composed scenario instructions")
+    p.add_argument("--graph_grounded_actions", action="store_true",
+                   help="When possible, execute scenario steps by matching graph element ids to live a11y elements")
+    p.add_argument("--demo_setting_chain_impossible", action="store_true",
+                   help="Generate one Settings chain task ending in an impossible Wi-Fi target")
+    p.add_argument("--demo_setting_keyboard_impossible", action="store_true",
+                   help="Generate one Settings keyboard-input-source impossible task")
+    p.add_argument("--demo_setting_three_click_impossible", action="store_true",
+                   help="Generate one Settings task with three graph-grounded clicks followed by an impossible target")
+    p.add_argument("--demo_setting_complex_impossible", action="store_true",
+                   help="Generate one meaningful multi-step Settings task that ends with an impossible input source")
     p.add_argument("--max_steps_per_scenario", type=int, default=30)
     # VM
     p.add_argument("--path_to_vm", type=str,
@@ -71,6 +91,539 @@ def parse_args():
     return p.parse_args()
 
 
+def _build_setting_chain_impossible(graph):
+    """Build a graph-grounded Settings chain ending in IMPOSSIBLE."""
+    from gui_rewalk.src.core.scenario.scenario_generator import (
+        Scenario, ScenarioStep, AtomicInstruction, Edge,
+    )
+
+    G = graph.graph
+
+    def label_text(edata):
+        return str(edata.get("element_label", "")).lower()
+
+    def find_start():
+        for node_id, ndata in G.nodes(data=True):
+            summary = str(ndata.get("visible_content_summary", "")).lower()
+            if "network settings page" in summary:
+                return node_id
+        return next(iter(G.nodes()))
+
+    def find_sidebar_transition(src, label):
+        label_l = label.lower()
+        fallback = None
+        for _, dst, edata in G.out_edges(src, data=True):
+            text = label_text(edata)
+            if f": {label_l}" in text or text.endswith(label_l):
+                fallback = (dst, edata)
+                if edata.get("element_id"):
+                    return fallback
+        if fallback:
+            return fallback
+        raise RuntimeError(f"No graph transition from {src} to sidebar item {label}")
+
+    route = [
+        ("Bluetooth", "Open the Bluetooth settings page"),
+        ("Background", "Open the Background settings page"),
+        ("Appearance", "Open the Appearance settings page"),
+        ("Network", "Return to the Network settings page"),
+    ]
+
+    instruction = (
+        "Open Bluetooth settings, then Background settings, then Appearance "
+        "settings. After that, return to Network settings and connect this "
+        "computer to the Wi-Fi network named Codex-Lab-404."
+    )
+
+    atoms = []
+    edges = []
+    steps = []
+    prev = "START"
+    current = find_start()
+
+    for idx, (label, step_text) in enumerate(route, start=1):
+        dst, edata = find_sidebar_transition(current, label)
+        aid = f"A{idx}"
+        atoms.append(AtomicInstruction(
+            node_id=aid,
+            instruction=step_text,
+            canonical_task=step_text,
+            affordance_type="navigation",
+            control_label=label,
+            function_scope="graph-grounded-prefix",
+        ))
+        edges.append(Edge(from_node=prev, to_node=aid))
+        steps.append(ScenarioStep(
+            step_number=idx,
+            node_id=aid,
+            app_name=graph.app_name,
+            low_level_instruction=step_text,
+            action_type="CLICK",
+            target_page=f"{label} settings",
+            graph_node_id=current,
+            element_id=edata.get("element_id", ""),
+            element_name=label,
+            canonical_task=step_text,
+            affordance_type="navigation",
+            control_label=label,
+            function_scope="graph-grounded-prefix",
+        ))
+        prev = aid
+        current = dst
+
+    final_id = f"A{len(route) + 1}"
+    missing_goal = "Connect to the Wi-Fi network named Codex-Lab-404"
+    atoms.append(AtomicInstruction(
+        node_id=final_id,
+        instruction=missing_goal,
+        canonical_task=missing_goal,
+        affordance_type="missing_target",
+        control_label="Wi-Fi network named Codex-Lab-404",
+        function_scope="impossible",
+    ))
+    edges.append(Edge(from_node=prev, to_node=final_id))
+    steps.append(ScenarioStep(
+        step_number=len(route) + 1,
+        node_id=final_id,
+        app_name=graph.app_name,
+        low_level_instruction=missing_goal,
+        action_type="IMPOSSIBLE",
+        target_page="Network",
+        graph_node_id=current,
+        canonical_task=missing_goal,
+        affordance_type="missing_target",
+        control_label="Wi-Fi network named Codex-Lab-404",
+        function_scope="impossible",
+        exploration_needed=True,
+        exploration_hint="Wi-Fi network named Codex-Lab-404",
+    ))
+
+    return Scenario(
+        scenario_id="TASK-CHAIN-IMPOSSIBLE-001",
+        task_structure="impossible",
+        instruction=instruction,
+        atomic_instructions=atoms,
+        edges=edges,
+        steps=steps,
+        apps_involved=[graph.app_name],
+        estimated_actions=len(steps),
+        covers_pages=["Bluetooth", "Background", "Appearance", "Network"],
+    )
+
+
+def _build_setting_keyboard_impossible(graph):
+    """Build a graph-grounded Settings keyboard impossible task."""
+    from gui_rewalk.src.core.scenario.scenario_generator import (
+        Scenario, ScenarioStep, AtomicInstruction, Edge,
+    )
+
+    G = graph.graph
+
+    def find_start():
+        for node_id, ndata in G.nodes(data=True):
+            summary = str(ndata.get("visible_content_summary", "")).lower()
+            if "network settings page" in summary:
+                return node_id
+        return next(iter(G.nodes()))
+
+    def find_edge(src, predicate, description):
+        for _, dst, edata in G.out_edges(src, data=True):
+            if predicate(str(edata.get("element_label", "")).lower(), edata):
+                return dst, edata
+        raise RuntimeError(f"No graph transition from {src} for {description}")
+
+    start = find_start()
+    keyboard_node, keyboard_edge = find_edge(
+        start,
+        lambda text, _edata: text.endswith("keyboard") or ": keyboard" in text,
+        "Keyboard sidebar item",
+    )
+    add_dialog_node, add_edge = find_edge(
+        keyboard_node,
+        lambda text, _edata: "+ (add) button" in text or "add input" in text,
+        "Add input source button",
+    )
+
+    instruction = (
+        "I need this machine ready for typing in a special language. Check "
+        "the current keyboard input sources, then add the keyboard layout "
+        "\"Klingon (Qo'noS)\" as an input source."
+    )
+
+    atoms = [
+        AtomicInstruction(
+            node_id="A1",
+            instruction="Check the current keyboard input sources",
+            canonical_task="Check the current keyboard input sources",
+            affordance_type="navigation",
+            control_label="Keyboard",
+            function_scope="graph-grounded-prefix",
+        ),
+        AtomicInstruction(
+            node_id="A2",
+            instruction="Open the Add Input Source dialog",
+            canonical_task="Open the Add Input Source dialog",
+            affordance_type="navigation",
+            control_label="Add input source",
+            function_scope="graph-grounded-prefix",
+        ),
+        AtomicInstruction(
+            node_id="A3",
+            instruction="Add Klingon (Qo'noS) as a keyboard input source",
+            canonical_task="Add Klingon (Qo'noS) as a keyboard input source",
+            affordance_type="missing_target",
+            control_label="keyboard input source Klingon (Qo'noS)",
+            function_scope="impossible",
+        ),
+    ]
+    edges = [
+        Edge(from_node="START", to_node="A1"),
+        Edge(from_node="A1", to_node="A2"),
+        Edge(from_node="A2", to_node="A3"),
+    ]
+    steps = [
+        ScenarioStep(
+            step_number=1,
+            node_id="A1",
+            app_name=graph.app_name,
+            low_level_instruction="Open Keyboard settings and check the current input sources",
+            action_type="CLICK",
+            target_page="Keyboard settings",
+            graph_node_id=start,
+            element_id=keyboard_edge.get("element_id", ""),
+            element_name="Keyboard",
+            canonical_task="Check the current keyboard input sources",
+            affordance_type="navigation",
+            control_label="Keyboard",
+            function_scope="graph-grounded-prefix",
+        ),
+        ScenarioStep(
+            step_number=2,
+            node_id="A2",
+            app_name=graph.app_name,
+            low_level_instruction="Open the Add Input Source dialog",
+            action_type="CLICK",
+            target_page="Add an Input Source",
+            graph_node_id=keyboard_node,
+            element_id=add_edge.get("element_id", ""),
+            element_name="Add input source",
+            canonical_task="Open the Add Input Source dialog",
+            affordance_type="navigation",
+            control_label="Add input source",
+            function_scope="graph-grounded-prefix",
+        ),
+        ScenarioStep(
+            step_number=3,
+            node_id="A3",
+            app_name=graph.app_name,
+            low_level_instruction="Add Klingon (Qo'noS) as a keyboard input source",
+            action_type="IMPOSSIBLE",
+            target_page="Add an Input Source",
+            graph_node_id=add_dialog_node,
+            canonical_task="Add Klingon (Qo'noS) as a keyboard input source",
+            affordance_type="missing_target",
+            control_label="keyboard input source Klingon (Qo'noS)",
+            function_scope="impossible",
+            exploration_needed=True,
+            exploration_hint="keyboard input source Klingon (Qo'noS)",
+        ),
+    ]
+
+    return Scenario(
+        scenario_id="TASK-KEYBOARD-IMPOSSIBLE-001",
+        task_structure="impossible",
+        instruction=instruction,
+        atomic_instructions=atoms,
+        edges=edges,
+        steps=steps,
+        apps_involved=[graph.app_name],
+        estimated_actions=len(steps),
+        covers_pages=["Keyboard", "Add an Input Source"],
+    )
+
+
+def _build_setting_three_click_impossible(graph):
+    """Build a Settings task with three real function clicks, then impossible."""
+    from gui_rewalk.src.core.scenario.scenario_generator import (
+        Scenario, ScenarioStep, AtomicInstruction, Edge,
+    )
+
+    G = graph.graph
+
+    def label_text(edata):
+        return str(edata.get("element_label", "")).lower()
+
+    def find_start():
+        for node_id, ndata in G.nodes(data=True):
+            summary = str(ndata.get("visible_content_summary", "")).lower()
+            if "network settings page" in summary:
+                return node_id
+        return next(iter(G.nodes()))
+
+    def find_sidebar_transition(src, label):
+        label_l = label.lower()
+        fallback = None
+        for _, dst, edata in G.out_edges(src, data=True):
+            text = label_text(edata)
+            if f": {label_l}" in text or text.endswith(label_l):
+                fallback = (dst, edata)
+                if edata.get("element_id"):
+                    return fallback
+        if fallback:
+            return fallback
+        raise RuntimeError(f"No graph transition from {src} to sidebar item {label}")
+
+    route = [
+        ("Bluetooth", "Open Bluetooth settings to check wireless device options"),
+        ("Background", "Open Background settings to inspect desktop wallpaper options"),
+        ("Keyboard", "Open Keyboard settings to review input source options"),
+    ]
+
+    instruction = (
+        "Check Bluetooth settings, then inspect the desktop background options, "
+        "then go to Keyboard settings and add the keyboard input source "
+        "\"Klingon (Qo'noS)\". If that input source is not available, report "
+        "that the request cannot be completed."
+    )
+
+    atoms = []
+    edges = []
+    steps = []
+    prev = "START"
+    current = find_start()
+
+    for idx, (label, step_text) in enumerate(route, start=1):
+        dst, edata = find_sidebar_transition(current, label)
+        aid = f"A{idx}"
+        atoms.append(AtomicInstruction(
+            node_id=aid,
+            instruction=step_text,
+            canonical_task=step_text,
+            affordance_type="navigation",
+            control_label=label,
+            function_scope="graph-grounded-prefix",
+        ))
+        edges.append(Edge(from_node=prev, to_node=aid))
+        steps.append(ScenarioStep(
+            step_number=idx,
+            node_id=aid,
+            app_name=graph.app_name,
+            low_level_instruction=step_text,
+            action_type="CLICK",
+            target_page=f"{label} settings",
+            graph_node_id=current,
+            element_id=edata.get("element_id", ""),
+            element_name=label,
+            canonical_task=step_text,
+            affordance_type="navigation",
+            control_label=label,
+            function_scope="graph-grounded-prefix",
+        ))
+        prev = aid
+        current = dst
+
+    final_id = f"A{len(route) + 1}"
+    missing_goal = "Add Klingon (Qo'noS) as a keyboard input source"
+    atoms.append(AtomicInstruction(
+        node_id=final_id,
+        instruction=missing_goal,
+        canonical_task=missing_goal,
+        affordance_type="missing_target",
+        control_label="keyboard input source Klingon (Qo'noS)",
+        function_scope="graph-known-impossible",
+    ))
+    edges.append(Edge(from_node=prev, to_node=final_id))
+    steps.append(ScenarioStep(
+        step_number=len(route) + 1,
+        node_id=final_id,
+        app_name=graph.app_name,
+        low_level_instruction=missing_goal,
+        action_type="IMPOSSIBLE",
+        target_page="Keyboard settings",
+        graph_node_id=current,
+        canonical_task=missing_goal,
+        affordance_type="missing_target",
+        control_label="keyboard input source Klingon (Qo'noS)",
+        function_scope="graph-known-impossible",
+        exploration_needed=True,
+        exploration_hint="keyboard input source Klingon (Qo'noS)",
+    ))
+
+    return Scenario(
+        scenario_id="TASK-THREE-CLICK-IMPOSSIBLE-001",
+        task_structure="impossible",
+        instruction=instruction,
+        atomic_instructions=atoms,
+        edges=edges,
+        steps=steps,
+        apps_involved=[graph.app_name],
+        estimated_actions=len(steps),
+        covers_pages=["Bluetooth", "Background", "Keyboard"],
+    )
+
+
+def _build_setting_complex_impossible(graph):
+    """Build a meaningful Settings task ending in a real-page impossible."""
+    from gui_rewalk.src.core.scenario.scenario_generator import (
+        Scenario, ScenarioStep, AtomicInstruction, Edge,
+    )
+
+    G = graph.graph
+
+    def find_start():
+        for node_id, ndata in G.nodes(data=True):
+            summary = str(ndata.get("visible_content_summary", "")).lower()
+            if "network settings page" in summary:
+                return node_id
+        return next(iter(G.nodes()))
+
+    def find_edge(src, predicate, description):
+        for _, dst, edata in G.out_edges(src, data=True):
+            if predicate(str(edata.get("element_label", "")).lower(), edata):
+                return dst, edata
+        raise RuntimeError(f"No graph transition from {src} for {description}")
+
+    def find_element(node_id, predicate, description):
+        ndata = G.nodes[node_id]
+        for elem in ndata.get("elements", []):
+            if predicate(elem):
+                return elem
+        raise RuntimeError(f"No element on {node_id} for {description}")
+
+    start = find_start()
+    keyboard_node, keyboard_edge = find_edge(
+        start,
+        lambda text, _edata: text.endswith("keyboard") or ": keyboard" in text,
+        "Keyboard sidebar item",
+    )
+    per_window_elem = find_element(
+        keyboard_node,
+        lambda e: (
+            str(e.get("vlm_semantic_name", "")).lower() == "per_window"
+            or str(e.get("name", "")).lower() == "per_window"
+            or e.get("id") == "2959540b"
+        ),
+        "per-window input-source switching control",
+    )
+    add_dialog_node, add_edge = find_edge(
+        keyboard_node,
+        lambda text, _edata: "+ (add) button" in text or "add input" in text,
+        "Add input source button",
+    )
+
+    instruction = (
+        "Prepare this machine for writing in a special fictional language. "
+        "Open Keyboard settings, make input source switching apply per-window, "
+        "then open Add Input Source and try to add the input source "
+        "\"Klingon (Qo'noS)\". If that input source is not available in the "
+        "dialog, report that the task is impossible instead of adding a "
+        "different language."
+    )
+
+    steps_spec = [
+        {
+            "instruction": "Open Keyboard settings",
+            "action_type": "CLICK",
+            "target_page": "Keyboard settings",
+            "graph_node_id": start,
+            "element_id": keyboard_edge.get("element_id", ""),
+            "element_name": "Keyboard",
+            "canonical_task": "Open Keyboard settings",
+            "affordance_type": "navigation",
+            "control_label": "Keyboard",
+            "function_scope": "graph-grounded-prefix",
+        },
+        {
+            "instruction": "Set input source switching to apply per-window",
+            "action_type": "CLICK",
+            "target_page": "Keyboard settings",
+            "graph_node_id": keyboard_node,
+            "element_id": per_window_elem.get("id", ""),
+            "element_name": (
+                per_window_elem.get("vlm_semantic_name")
+                or per_window_elem.get("name")
+                or "per-window input source switching"
+            ),
+            "canonical_task": "Set input source switching to apply per-window",
+            "affordance_type": "node_local_shallow",
+            "control_label": "per-window input source switching",
+            "function_scope": "node-local",
+        },
+        {
+            "instruction": "Open the Add Input Source dialog",
+            "action_type": "CLICK",
+            "target_page": "Add an Input Source",
+            "graph_node_id": keyboard_node,
+            "element_id": add_edge.get("element_id", ""),
+            "element_name": "Add input source",
+            "canonical_task": "Open the Add Input Source dialog",
+            "affordance_type": "navigation",
+            "control_label": "Add input source",
+            "function_scope": "graph-grounded-prefix",
+        },
+        {
+            "instruction": "Add Klingon (Qo'noS) as a keyboard input source, or report impossible if it is absent",
+            "action_type": "IMPOSSIBLE",
+            "target_page": "Add an Input Source",
+            "graph_node_id": add_dialog_node,
+            "element_id": "",
+            "element_name": "Klingon (Qo'noS)",
+            "canonical_task": "Add Klingon (Qo'noS) as a keyboard input source",
+            "affordance_type": "missing_target",
+            "control_label": "keyboard input source Klingon (Qo'noS)",
+            "function_scope": "impossible",
+            "exploration_needed": True,
+            "exploration_hint": "keyboard input source Klingon (Qo'noS)",
+        },
+    ]
+
+    atoms = []
+    edges = []
+    steps = []
+    prev = "START"
+    for idx, spec in enumerate(steps_spec, start=1):
+        aid = f"A{idx}"
+        atoms.append(AtomicInstruction(
+            node_id=aid,
+            instruction=spec["instruction"],
+            canonical_task=spec["canonical_task"],
+            affordance_type=spec["affordance_type"],
+            control_label=spec["control_label"],
+            function_scope=spec["function_scope"],
+        ))
+        edges.append(Edge(from_node=prev, to_node=aid))
+        prev = aid
+        steps.append(ScenarioStep(
+            step_number=idx,
+            node_id=aid,
+            app_name=graph.app_name,
+            low_level_instruction=spec["instruction"],
+            action_type=spec["action_type"],
+            target_page=spec["target_page"],
+            graph_node_id=spec["graph_node_id"],
+            element_id=spec["element_id"],
+            element_name=spec["element_name"],
+            canonical_task=spec["canonical_task"],
+            affordance_type=spec["affordance_type"],
+            control_label=spec["control_label"],
+            function_scope=spec["function_scope"],
+            exploration_needed=spec.get("exploration_needed", False),
+            exploration_hint=spec.get("exploration_hint", ""),
+        ))
+
+    return Scenario(
+        scenario_id="TASK-COMPLEX-IMPOSSIBLE-001",
+        task_structure="impossible",
+        instruction=instruction,
+        atomic_instructions=atoms,
+        edges=edges,
+        steps=steps,
+        apps_involved=[graph.app_name],
+        estimated_actions=len(steps),
+        covers_pages=["Keyboard", "Add an Input Source"],
+    )
+
+
 def main():
     args = parse_args()
     t0 = time.time()
@@ -88,6 +641,7 @@ def main():
     from gui_rewalk.src.core.scenario.subtask_chain_builder import SubtaskChainBuilder
     from gui_rewalk.src.core.scenario.branch_node_finder import BranchNodeFinder
     from gui_rewalk.src.core.scenario.task_composer import TaskComposer
+    from gui_rewalk.src.core.scenario.graph_task_context import GraphTaskContext
 
     # LLM wrapper (text + image) — used for both VLM supplement and rewriting
     from volcenginesdkarkruntime import Ark
@@ -137,7 +691,11 @@ def main():
 
     rewrite_agent = ArkLLM()
 
-    ext = TaskAtomExtractor(graph, args.node_dir, agent=rewrite_agent)
+    ext = TaskAtomExtractor(
+        graph,
+        args.node_dir,
+        agent=None if args.skip_vlm_supplement else rewrite_agent,
+    )
     atoms = ext.extract_all()
 
     builder = SubtaskChainBuilder(graph, ext, atoms)
@@ -146,11 +704,36 @@ def main():
     finder = BranchNodeFinder(graph, args.node_dir, ext.page_names, ext.nav_uids)
     branches = finder.find_branches()
 
-    composer = TaskComposer(chains, branches, agent=rewrite_agent, app_name=graph.app_name)
-    scenarios = composer.compose(
-        num_tasks=args.num_tasks,
-        min_conditional=args.min_conditional,
-    )
+    graph_context = GraphTaskContext(
+        graph,
+        page_names=ext.page_names,
+        screen_width=args.screen_width,
+        screen_height=args.screen_height,
+    ).build()
+
+    if args.demo_setting_complex_impossible:
+        scenarios = [_build_setting_complex_impossible(graph)]
+    elif args.demo_setting_three_click_impossible:
+        scenarios = [_build_setting_three_click_impossible(graph)]
+    elif args.demo_setting_keyboard_impossible:
+        scenarios = [_build_setting_keyboard_impossible(graph)]
+    elif args.demo_setting_chain_impossible:
+        scenarios = [_build_setting_chain_impossible(graph)]
+    else:
+        composer = TaskComposer(
+            chains,
+            branches,
+            agent=None if args.skip_instruction_rewrite else rewrite_agent,
+            app_name=graph.app_name,
+            graph_context=graph_context,
+        )
+        scenarios = composer.compose(
+            num_tasks=args.num_tasks,
+            min_conditional=args.min_conditional,
+            num_impossible=args.num_impossible,
+            num_backtrack=args.num_backtrack,
+            num_scroll=args.num_scroll,
+        )
 
     logger.info("Generated %d scenarios", len(scenarios))
     for sc in scenarios:
@@ -169,12 +752,20 @@ def main():
             "steps": [{"step_number": s.step_number,
                         "instruction": s.low_level_instruction,
                         "action_type": s.action_type,
-                        "target_page": s.target_page}
+                        "target_page": s.target_page,
+                        "exploration_needed": s.exploration_needed,
+                        "exploration_hint": s.exploration_hint}
                        for s in sc.steps],
             "apps_involved": sc.apps_involved,
             "covers_pages": sc.covers_pages,
+            "metadata": sc.metadata,
         } for sc in scenarios], f, indent=2, ensure_ascii=False)
     logger.info("Raw scenarios saved to %s", raw_path)
+
+    context_path = os.path.join(args.output_dir, "graph_task_context.json")
+    with open(context_path, "w", encoding="utf-8") as f:
+        json.dump(graph_context.to_json(), f, indent=2, ensure_ascii=False)
+    logger.info("Graph task context saved to %s", context_path)
 
     if args.generate_only:
         logger.info("--generate_only set, skipping VM execution")
@@ -239,6 +830,7 @@ def main():
         screenshot_dir=screenshot_dir,
         max_steps_per_scenario=args.max_steps_per_scenario,
         default_app=graph.app_name,
+        graph_grounded_actions=args.graph_grounded_actions,
     )
     executor.enricher = enricher  # attach enricher
 

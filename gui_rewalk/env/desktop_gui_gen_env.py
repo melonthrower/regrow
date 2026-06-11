@@ -90,7 +90,7 @@ class DesktopGUIGenEnv(gym.Env):
         # Track whether environment has been used (step/setup) to optimize snapshot revert
         # docker, aws, gcp, azure are always unused as the emulator starts from a clean state
         # vmware, virtualbox are always used as the emulator starts from a dirty state
-        if self.provider_name in {"docker", "aws", "gcp", "azure"}:
+        if self.provider_name in {"custom", "docker", "aws", "gcp", "azure"}:
             self.is_environment_used = False
         elif self.provider_name in {"vmware", "virtualbox"}:
             self.is_environment_used = True
@@ -114,9 +114,10 @@ class DesktopGUIGenEnv(gym.Env):
             self.require_terminal = require_terminal
 
             # Initialize emulator and controller
-            if provider_name != "docker": # Check if this is applicable to other VM providers
-                logger.info("Initializing...")
-                self._start_emulator()
+            # Docker also needs an initial container start so controller endpoints
+            # exist before the first reset/observation.
+            logger.info("Initializing...")
+            self._start_emulator()
 
             # mode: human or machine
             self.instruction = None

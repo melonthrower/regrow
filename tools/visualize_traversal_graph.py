@@ -134,6 +134,69 @@ def _graph_nodes_from_json(nodes_dir: Path) -> Dict[str, Dict[str, Any]]:
     }
 
 
+def _graph_links_from_json(nodes_dir: Path) -> List[Dict[str, Any]]:
+    graph_path = nodes_dir.parent.parent / "graphs" / "0_graph.json"
+    if not graph_path.exists():
+        return []
+    data = _load_json(graph_path)
+    links: List[Dict[str, Any]] = []
+    for link in data.get("links", []) or []:
+        if not isinstance(link, dict):
+            continue
+        src = link.get("source")
+        dst = link.get("target")
+        if not src or not dst:
+            continue
+        row = dict(link)
+        row["src"] = src
+        row["dst"] = dst
+        row.setdefault("from_graph_json", True)
+        links.append(row)
+    return links
+
+
+def _merge_transition_rows(
+    transitions: List[Dict[str, Any]],
+    graph_links: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    merged = list(transitions)
+    seen = {
+        (
+            str(row.get("src") or ""),
+            str(row.get("dst") or ""),
+            str(row.get("element_id") or ""),
+            str(row.get("element_label") or ""),
+        )
+        for row in merged
+    }
+    for link in graph_links:
+        key = (
+            str(link.get("src") or ""),
+            str(link.get("dst") or ""),
+            str(link.get("element_id") or ""),
+            str(link.get("element_label") or ""),
+        )
+        if key in seen:
+            for row in merged:
+                row_key = (
+                    str(row.get("src") or ""),
+                    str(row.get("dst") or ""),
+                    str(row.get("element_id") or ""),
+                    str(row.get("element_label") or ""),
+                )
+                if row_key == key:
+                    row["semantic_deferred"] = bool(
+                        row.get("semantic_deferred")
+                        or link.get("semantic_deferred", False)
+                    )
+                    row.setdefault("from_graph_json", False)
+                    break
+            continue
+        seen.add(key)
+        merged.append(link)
+    return merged
+
+
 def _compute_levels(node_ids: List[str], transitions: List[Dict[str, Any]]) -> Dict[str, int]:
     outgoing: Dict[str, List[str]] = defaultdict(list)
     incoming_count = {node_id: 0 for node_id in node_ids}
@@ -179,10 +242,44 @@ def _draw_arrow(draw: ImageDraw.ImageDraw, start: Tuple[int, int], end: Tuple[in
     draw.polygon([end, left, right], fill=color)
 
 
+def _draw_dashed_arrow(
+    draw: ImageDraw.ImageDraw,
+    start: Tuple[int, int],
+    end: Tuple[int, int],
+    color: Tuple[int, int, int],
+) -> None:
+    x1, y1 = start
+    x2, y2 = end
+    length = max(1.0, math.hypot(x2 - x1, y2 - y1))
+    dash = 16.0
+    gap = 10.0
+    t = 0.0
+    while t < length:
+        t2 = min(length, t + dash)
+        sx = x1 + (x2 - x1) * (t / length)
+        sy = y1 + (y2 - y1) * (t / length)
+        ex = x1 + (x2 - x1) * (t2 / length)
+        ey = y1 + (y2 - y1) * (t2 / length)
+        draw.line([(sx, sy), (ex, ey)], fill=color, width=3)
+        t += dash + gap
+    angle = math.atan2(y2 - y1, x2 - x1)
+    size = 12
+    left = (
+        end[0] - size * math.cos(angle - math.pi / 6),
+        end[1] - size * math.sin(angle - math.pi / 6),
+    )
+    right = (
+        end[0] - size * math.cos(angle + math.pi / 6),
+        end[1] - size * math.sin(angle + math.pi / 6),
+    )
+    draw.polygon([end, left, right], fill=color)
+
+
 def render(nodes_dir: Path, output: Path) -> Path:
     nodes_dir = _find_nodes_dir(nodes_dir)
     node_index = _load_json(nodes_dir / "node_index.json")
     transitions = _read_ndjson(nodes_dir / "transitions.ndjson")
+    transitions = _merge_transition_rows(transitions, _graph_links_from_json(nodes_dir))
     graph_nodes = _graph_nodes_from_json(nodes_dir)
 
     node_ids = list(node_index.keys())
@@ -232,6 +329,8 @@ def render(nodes_dir: Path, output: Path) -> Path:
             y += CARD_H + Y_GAP
 
     edge_color = (64, 111, 210)
+    inferred_color = (126, 87, 194)
+    deferred_color = (230, 126, 34)
     for tr in transitions:
         src = tr.get("src")
         dst = tr.get("dst")
@@ -243,18 +342,30 @@ def render(nodes_dir: Path, output: Path) -> Path:
         end = (dx, dy + CARD_H // 2)
         if src == dst:
             continue
-        _draw_arrow(draw, start, end, edge_color)
+        action = tr.get("action") or {}
+        is_inferred = isinstance(action, dict) and action.get("type") == "inferred"
+        is_deferred = bool(tr.get("semantic_deferred"))
+        color = deferred_color if is_deferred else inferred_color if is_inferred else edge_color
+        if is_deferred:
+            _draw_dashed_arrow(draw, start, end, color)
+        else:
+            _draw_arrow(draw, start, end, color)
         label = tr.get("element_label") or tr.get("action", {}).get("action_type") or "action"
         label = str(label).replace("Click ", "")
+        prefix = ""
+        if is_inferred:
+            prefix += "[inferred] "
+        if is_deferred:
+            prefix += "[deferred] "
         desc = tr.get("semantic_description", "")
-        lines = _wrap(f"{tr.get('action_index', '')}: {label}", width=28, max_lines=2)
+        lines = _wrap(f"{prefix}{tr.get('action_index', '')}: {label}", width=28, max_lines=2)
         lines += _wrap(desc, width=42, max_lines=2)
         lx = (start[0] + end[0]) // 2 - 130
         ly = (start[1] + end[1]) // 2 - 28
         box_h = max(24, 14 * len(lines) + 8)
-        draw.rounded_rectangle([lx - 6, ly - 4, lx + 270, ly + box_h], radius=6, fill=(255, 255, 255), outline=edge_color, width=1)
+        draw.rounded_rectangle([lx - 6, ly - 4, lx + 270, ly + box_h], radius=6, fill=(255, 255, 255), outline=color, width=1)
         for i, line in enumerate(lines):
-            draw.text((lx, ly + i * 14), line, fill=(25, 45, 95), font=font)
+            draw.text((lx, ly + i * 14), line, fill=color, font=font)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     img.save(output)

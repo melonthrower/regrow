@@ -46,6 +46,18 @@ PHASH_DISTANCE_THRESHOLD = 5
 # Bottom-bar height to crop when computing pHash (taskbar).
 TASKBAR_CROP_PX = 48
 
+# Top crop for pHash. 0 on desktop; Android sets the status-bar height here
+# (clock/battery icons change between screenshots) via set_visual_crop().
+TOP_CROP_PX = 0
+
+
+def set_visual_crop(top_px: int, bottom_px: int) -> None:
+    """Configure platform-specific pHash crop margins (e.g. Android status
+    bar on top + gesture nav bar on bottom)."""
+    global TOP_CROP_PX, TASKBAR_CROP_PX
+    TOP_CROP_PX = max(0, int(top_px))
+    TASKBAR_CROP_PX = max(0, int(bottom_px))
+
 # Candidate retrieval is intentionally wider than the hard pHash equality
 # threshold.  These candidates are evidence for a later VLM equivalence check,
 # not automatic merges.
@@ -273,7 +285,8 @@ class StateGraph:
         """
         img = Image.open(BytesIO(screenshot_bytes))
         w, h = img.size
-        cropped = img.crop((0, 0, w, max(1, h - TASKBAR_CROP_PX)))
+        top = min(TOP_CROP_PX, h - 1)
+        cropped = img.crop((0, top, w, max(top + 1, h - TASKBAR_CROP_PX)))
         return str(imagehash.phash(cropped))
 
     @staticmethod
@@ -287,7 +300,8 @@ class StateGraph:
         """
         img = Image.open(BytesIO(screenshot_bytes)).convert("RGB")
         w, h = img.size
-        cropped = img.crop((0, 0, w, max(1, h - TASKBAR_CROP_PX)))
+        top = min(TOP_CROP_PX, h - 1)
+        cropped = img.crop((0, top, w, max(top + 1, h - TASKBAR_CROP_PX)))
         return {
             "version": "visual_fingerprint_v1",
             "phash": str(imagehash.phash(cropped)),
@@ -295,6 +309,7 @@ class StateGraph:
             "ahash": str(imagehash.average_hash(cropped)),
             "width": w,
             "height": h,
+            "crop_top_px": TOP_CROP_PX,
             "crop_bottom_px": TASKBAR_CROP_PX,
         }
 
@@ -721,7 +736,10 @@ class StateGraph:
 
     def save(self, path: str) -> None:
         """Atomically persist the graph as JSON."""
-        data = nx.node_link_data(self.graph)
+        # Pin the edges key explicitly. NetworkX < 3.something defaulted the
+        # edge array key to "links"; 3.6+ defaults to "edges" and warns/changes
+        # behavior otherwise. Pinning keeps save/load symmetric across versions.
+        data = nx.node_link_data(self.graph, edges="edges")
         data["app_name"] = self.app_name
         data["action_counter"] = self._action_counter
 
@@ -749,7 +767,11 @@ class StateGraph:
         action_counter = data.pop("action_counter", 0)
 
         sg = cls(app_name)
-        sg.graph = nx.node_link_graph(data, edges="links")
+        # Detect which edge key the JSON actually uses. Graphs saved by older
+        # code (or older NetworkX) store edges under "links"; newer ones under
+        # "edges". Pick whichever is present so we can load both formats.
+        edges_key = "edges" if "edges" in data else "links"
+        sg.graph = nx.node_link_graph(data, edges=edges_key)
         sg._action_counter = action_counter
         return sg
 

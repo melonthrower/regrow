@@ -71,6 +71,7 @@ from ...config.config import (
     APP_CACHE_CLEAR_CMDS,
     INPUT_DEFAULTS,
 )
+from . import mobile_ops
 from ...config.graph_prompts import (
     BROWSER_APPS,
     ELEMENT_ACTION_PROMPT,
@@ -86,6 +87,13 @@ logger = logging.getLogger("desktopenv.graph.traversal")
 # 鈹€鈹€ Constants 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 ACTION_WAIT_S = 3.0         # seconds to wait after executing an action
 REPLAY_WAIT_S = 1.0         # reduced wait during action replay
+# Popup/menu settle during replay: after a click that opens a menu/popup,
+# poll the a11y tree for the next hop's target element instead of a fixed
+# REPLAY_WAIT_S sleep.  Fixes click-driven overlays (VS Code Manage gear
+# menu, Command Palette, profile sub-menus) whose items only enter the a11y
+# tree after the parent opens — and which can lag past REPLAY_WAIT_S.
+REPLAY_POPUP_SETTLE_MAX_S = 5.0   # max time to wait for next hop element
+REPLAY_POPUP_POLL_INTERVAL_S = 0.4
 SEARCH_PROBE_WAIT_S = 2.5   # wait after each controlled search query
 SEARCH_PROBE_MAX_CANDIDATES = 3
 TRANSITION_EXTRA_WAIT_DEFAULT_S = 4.0
@@ -3653,6 +3661,16 @@ def _register_state(
 
     # 鈹€鈹€ Determine state ID 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
     if len(elements) > 2:
+        # Elements used for STATE IDENTITY: the on-screen (showing) set only.
+        # Offscreen scroll-discovery below augments *elements* with rows that
+        # are visible-but-not-showing so they can be explored, but those rows
+        # are non-deterministic across visits (they depend on scrollbar
+        # detection and the current scroll offset).  Including them in the
+        # state hash splits one logical page into several nodes on repeat
+        # visits (e.g. the Settings home page hashing to two different ids),
+        # which breaks back-edge closure and backtrack replay.  Hash the
+        # stable on-screen skeleton; keep offscreen rows only for exploration.
+        id_elements = list(elements)
         if a11y_xml:
             # Scroll-discovery (D8)
             if _has_scrollbar(elements):
@@ -3678,7 +3696,7 @@ def _register_state(
                     window_rect=window_rect,
                 )
 
-        state_id = StateGraph.compute_a11y_state_id(elements)
+        state_id = StateGraph.compute_a11y_state_id(id_elements)
         state_type = "a11y"
     elif sparse_a11y_visual_fallback:
         if a11y_xml:
@@ -4477,6 +4495,11 @@ def _maybe_generate_llm_unseen_candidates_report(
     framework_unseen_vlm, compressed_groups = _compress_framework_candidates_for_vlm(
         framework_unseen_dedup,
     )
+    framework_unseen_vlm, capped_groups = _cap_framework_candidates_for_vlm(
+        framework_unseen_vlm,
+    )
+    if capped_groups:
+        compressed_groups.extend(capped_groups)
 
     os.makedirs(state_dir, exist_ok=True)
     annotated_saved = _save_unseen_annotated_screenshot(
@@ -6603,7 +6626,7 @@ def _candidate_quality_score(cand: Dict[str, Any]) -> float:
     name = _normalize_identity(str(cand.get("name", "")))
     role = _normalize_identity(str(cand.get("role", "")))
     tag = _normalize_identity(str(cand.get("tag", "")))
-    box = cand.get("bbox", {}) if isinstance(cand.get("bbox", {}), dict) else {}
+    box = _candidate_execution_bbox_for_dedupe(cand)
     w = max(0, int(box.get("w", 0)))
     h = max(0, int(box.get("h", 0)))
     area = w * h
@@ -6613,6 +6636,15 @@ def _candidate_quality_score(cand: Dict[str, Any]) -> float:
     has_tag = 1.0 if tag else 0.0
     area_bonus = min(area / 50000.0, 1.0)
     return informative_name * 3.0 + has_role * 1.0 + has_tag * 0.5 + area_bonus
+
+
+def _candidate_execution_bbox_for_dedupe(cand: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the actual click target bbox when a11y exposes child labels/icons."""
+    ancestor = cand.get("actionable_ancestor_bbox", {})
+    if _valid_bbox_dict(ancestor):
+        return ancestor
+    box = cand.get("bbox", {})
+    return box if isinstance(box, dict) else {}
 
 
 def _bbox_iou(a: Dict[str, Any], b: Dict[str, Any]) -> float:
@@ -6647,7 +6679,7 @@ def _dedupe_framework_unseen_candidates(
         cand_name = _normalize_identity(cand.get("name", ""))
         cand_tag = _normalize_identity(cand.get("tag", ""))
         cand_key = f"{cand_name}|{cand_tag}"
-        cand_bbox = cand.get("bbox", {})
+        cand_bbox = _candidate_execution_bbox_for_dedupe(cand)
 
         duplicate_idx = -1
         duplicate_reason = ""
@@ -6662,15 +6694,15 @@ def _dedupe_framework_unseen_candidates(
                 duplicate_reason = "global_uid"
                 break
 
-            iou = _bbox_iou(cand_bbox, keep.get("bbox", {}))
+            iou = _bbox_iou(cand_bbox, _candidate_execution_bbox_for_dedupe(keep))
             if iou >= 0.7:
                 duplicate_idx = idx
-                duplicate_reason = "bbox_iou"
+                duplicate_reason = "execution_bbox_iou"
                 break
 
             if cand_key and cand_key == keep_key and iou >= 0.5:
                 duplicate_idx = idx
-                duplicate_reason = "name_tag_bbox"
+                duplicate_reason = "name_tag_execution_bbox"
                 break
 
         if duplicate_idx >= 0:
@@ -6707,6 +6739,10 @@ def _dedupe_framework_unseen_candidates(
 _DATA_GRID_ROLES = {
     "table-cell", "table cell", "cell", "grid-cell", "grid cell",
     "spreadsheet-cell", "spreadsheet cell",
+}
+
+_PASSIVE_DISPLAY_ROLES = {
+    "static", "heading", "paragraph", "label", "document-web", "document-frame",
 }
 
 
@@ -6748,6 +6784,37 @@ def _compress_framework_candidates_for_vlm(
             _candidate_group_summary(role, items, keep, suppressed)
         )
 
+    if len(candidates) >= 60:
+        for role, items in groups.items():
+            if role not in _PASSIVE_DISPLAY_ROLES and role != "section":
+                continue
+            passive_items = [
+                item for item in items
+                if not item.get("is_input_field")
+                and not _valid_bbox_dict(item.get("actionable_ancestor_bbox", {}))
+            ]
+            if len(passive_items) <= 4:
+                continue
+            keep = _representative_candidates_for_group(passive_items, keep_n=4)
+            keep_ids = {str(item.get("id", "") or "") for item in keep}
+            suppressed = [
+                item for item in passive_items
+                if str(item.get("id", "") or "") not in keep_ids
+            ]
+            if not suppressed:
+                continue
+            suppressed_ids.update(
+                str(item.get("id", "") or "") for item in suppressed if item.get("id")
+            )
+            summary = _candidate_group_summary(role, passive_items, keep, suppressed)
+            summary["group_type"] = "compressed_passive_display"
+            summary["reason"] = (
+                "passive display-only candidates without an actionable ancestor "
+                "were compressed before VLM classification; representatives are "
+                "classified, suppressed items are preserved as node-local display data"
+            )
+            compressed_groups.append(summary)
+
     if not suppressed_ids:
         return candidates, []
 
@@ -6762,6 +6829,63 @@ def _compress_framework_candidates_for_vlm(
         len(compressed_groups),
     )
     return compact, compressed_groups
+
+
+_VLM_CANDIDATE_LIMIT = 30
+
+
+def _cap_framework_candidates_for_vlm(
+    candidates: List[Dict[str, Any]],
+    limit: int = _VLM_CANDIDATE_LIMIT,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Bound report-style VLM inputs without globally skipping omitted controls."""
+    if len(candidates) <= limit:
+        return candidates, []
+
+    ranked = sorted(
+        enumerate(candidates),
+        key=lambda pair: (-_candidate_vlm_priority(pair[1]), pair[0]),
+    )
+    keep_indices = {idx for idx, _cand in ranked[:limit]}
+    kept = [cand for idx, cand in enumerate(candidates) if idx in keep_indices]
+    omitted = [cand for idx, cand in enumerate(candidates) if idx not in keep_indices]
+    summary = _candidate_group_summary("vlm-capped", candidates, kept, omitted)
+    summary["group_type"] = "capped_vlm_candidates"
+    summary["suppressed_uids"] = []
+    summary["reason"] = (
+        "low-priority candidates were omitted from the report-style VLM prompt "
+        "to avoid truncated JSON; they remain eligible for normal traversal and "
+        "are not globally marked skipped"
+    )
+    logger.info(
+        "VLM candidate cap: %d -> %d candidates (%d omitted without skip)",
+        len(candidates),
+        len(kept),
+        len(omitted),
+    )
+    return kept, [summary]
+
+
+def _candidate_vlm_priority(candidate: Dict[str, Any]) -> float:
+    role = _candidate_role_for_grouping(candidate)
+    tag = _normalize_identity(str(candidate.get("tag", "")))
+    name = _normalize_identity(str(candidate.get("name", "")))
+    priority = 0.0
+    if candidate.get("is_input_field"):
+        priority += 10.0
+    if _valid_bbox_dict(candidate.get("actionable_ancestor_bbox", {})):
+        priority += 6.0
+    if role in {"push-button", "button", "page-tab", "tab", "check-box", "checkbox"}:
+        priority += 5.0
+    if role in {"combo-box", "menu-item", "menuitem", "radio-button", "switch"}:
+        priority += 4.0
+    if tag in {"push-button", "page-tab", "check-box"}:
+        priority += 3.0
+    if name:
+        priority += 1.0
+    if role in _PASSIVE_DISPLAY_ROLES or role == "section":
+        priority -= 3.0
+    return priority
 
 
 def _candidate_role_for_grouping(candidate: Dict[str, Any]) -> str:
@@ -11207,76 +11331,49 @@ def _backtrack_to_state(
     backtrack_before_screenshot = obs.get("screenshot")
     backtrack_before_state = _compute_current_state_id(obs, app_name, env=env) or current_state
 
-    # 鈹€鈹€ Tier 0: Lazy path (existing graph edges) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+    # ── Tier 0: Lazy path (existing graph edges) ──────────────────────
     path = graph.shortest_path(current_state, target_state)
     if path and len(path) <= 5:
-        # Per-hop trust annotation (executed/inferred/other) for the path.
-        hops = graph.annotate_path(path)
-        has_inferred = any(h["kind"] != "executed" for h in hops)
         all_have_labels = all(
             graph.graph.edges[path[i], path[i + 1]].get("element_label")
             for i in range(len(path) - 1)
         )
 
-        if not has_inferred:
-            # All edges have real actions 鈥?replay coordinates directly
+        # Unified live-first replay: for every hop, click the element located
+        # in the *current* a11y tree (re-locating by name/role, polling for
+        # popups to open), and fall back to recorded coordinates only when no
+        # live match exists.  This replaces the old pure-coordinate blind
+        # replay that broke on VS Code's click-driven menus.  We still require
+        # labels so live matching has something to match on.
+        if all_have_labels:
             logger.info(
-                "Backtrack (lazy_path): %s 鈫?%s (%d hops)",
-                current_state[:8], target_state[:8], len(path) - 1,
-            )
-            for i in range(len(path) - 1):
-                edge_data = graph.graph.edges[path[i], path[i + 1]]
-                action = edge_data.get("action")
-                if action:
-                    _execute_action_sequence(env, action)
-                    time.sleep(REPLAY_WAIT_S)
-            obs = env._get_obs()
-            return True, obs
-
-        if has_inferred and all_have_labels:
-            # Path contains inferred edges 鈥?use semantic navigation
-            logger.info(
-                "Backtrack (lazy_path_semantic): %s 鈫?%s (%d hops, has inferred)",
+                "Backtrack (lazy_path_live): %s → %s (%d hops)",
                 current_state[:8], target_state[:8], len(path) - 1,
             )
             success = True
             for i in range(len(path) - 1):
-                edata = graph.graph.edges[path[i], path[i + 1]]
-                edge_action = edata.get("action")
-                is_executed = hops[i]["kind"] == "executed"
-
-                if is_executed and edge_action:
-                    _execute_action_sequence(env, edge_action)
-                    time.sleep(REPLAY_WAIT_S)
-                else:
-                    # Semantic match: find element by label in live a11y tree
-                    hop_obs = env._get_obs()
-                    a11y_xml = hop_obs.get("accessibility_tree", "")
-                    label = edata.get("element_label", "")
-                    elem_name = ""
-                    if ": " in label:
-                        elem_name = label.split(": ", 1)[1]
-
-                    matched = False
-                    if a11y_xml and elem_name:
-                        try:
-                            elems = filter_nodes_for_app(a11y_xml, app_name)
-                            for e in elems:
-                                if (e.name or "").strip() == elem_name:
-                                    cx = e.screen_x + e.width // 2
-                                    cy = e.screen_y + e.height // 2
-                                    _execute_action_sequence(env, {
-                                        "action_type": "CLICK",
-                                        "parameters": {"button": "left", "x": cx, "y": cy},
-                                    })
-                                    time.sleep(REPLAY_WAIT_S)
-                                    matched = True
-                                    break
-                        except Exception:
-                            pass
-                    if not matched:
-                        success = False
-                        break
+                hop = _build_replay_hop(graph, path[i], path[i + 1])
+                if not _replay_hop_live_first(env, app_name, hop):
+                    success = False
+                    break
+                # Direction 2: verify we actually reached this hop's expected
+                # intermediate state before issuing the next click.  If we
+                # drifted, abort the lazy path and let the higher tiers (escape
+                # / VLM back / hard reset) take over rather than blindly
+                # clicking the next coordinate into the wrong screen.
+                expected_next = path[i + 1]
+                hop_obs = env._get_obs()
+                arrived = _compute_current_state_id(hop_obs, app_name, env=env)
+                if arrived and arrived != expected_next and not (
+                    graph.visual_state_matches(arrived, expected_next)
+                ):
+                    logger.info(
+                        "Backtrack (lazy_path_live) hop %d drifted: expected %s, "
+                        "got %s — abandoning lazy path",
+                        i, expected_next[:8], arrived[:8],
+                    )
+                    success = False
+                    break
             if success:
                 obs = env._get_obs()
                 return True, obs
@@ -12027,6 +12124,20 @@ def _hard_reset_and_replay(
         target_state[:8], len(action_path),
     )
 
+    # Android: try the cheap BACK-stack tier before kill+relaunch+replay.
+    if mobile_ops.is_android_env(env):
+        back_ok, back_obs = mobile_ops.try_back_navigation(
+            env,
+            app_name,
+            target_state,
+            compute_state_id=lambda o: _compute_current_state_id(
+                o, app_name, env=env
+            ),
+            visual_match=graph.visual_state_matches,
+        )
+        if back_ok and back_obs is not None:
+            return True, back_obs
+
     process_name = _get_process_name(app_name)
 
     # 1. Kill the app (SIGTERM first, then SIGKILL after grace period)
@@ -12315,12 +12426,25 @@ def _find_semantic_replay_element(
             ):
                 return cand
 
+    # Positional fallback: only for elements WITHOUT a concrete name. When the
+    # target has a real name (e.g. an "All apps" row "Chrome"/"Clock") and
+    # neither exact nor substring name match found it above, the target is
+    # genuinely absent from the current screen — almost always an off-screen
+    # row in a scrollable list. Returning a nearest-by-coordinate same-role
+    # candidate here would click the WRONG row (the bug behind phone backtrack
+    # failures); instead return None so the caller's scroll-search can hunt for
+    # it. Positional matching stays enabled only for unnamed / generic-label
+    # elements where coordinate proximity is the only signal available.
+    has_concrete_name = bool(source_name) or (
+        bool(parsed_name) and parsed_name.lower() not in _GENERIC_REPLAY_LABELS
+    )
     positional: List[UIElement] = []
-    for cand in live_elements:
-        if not _role_matches_replay(cand.role, source_role):
-            continue
-        if source_name or parsed_name.lower() in _GENERIC_REPLAY_LABELS or semantic_name:
-            positional.append(cand)
+    if not has_concrete_name:
+        for cand in live_elements:
+            if not _role_matches_replay(cand.role, source_role):
+                continue
+            if parsed_name.lower() in _GENERIC_REPLAY_LABELS or semantic_name:
+                positional.append(cand)
 
     if positional:
         positional.sort(
@@ -12376,6 +12500,259 @@ def _semantic_replay_click_point(
         int(match.screen_x + match.width // 2),
         int(match.screen_y + match.height // 2),
     )
+
+
+def _wait_for_replay_hop_element(
+    env,
+    app_name: str,
+    hop: Dict[str, Any],
+    max_wait_s: float = REPLAY_POPUP_SETTLE_MAX_S,
+) -> tuple[Optional[UIElement], Dict[str, Any]]:
+    """Poll the live a11y tree until *hop*'s target element appears.
+
+    Used between replay hops: after clicking a trigger that opens a
+    click-driven menu/popup (VS Code Manage gear, Command Palette, profile
+    sub-menus), the menu-item only enters the a11y tree once the parent is
+    open — which can lag past the fixed REPLAY_WAIT_S sleep.  Instead of a
+    blind sleep + click, poll up to *max_wait_s* for the element.
+
+    Returns ``(matched_element_or_None, last_obs)``.  Falls back gracefully:
+    callers should keep their existing coordinate replay when None is
+    returned.
+    """
+    deadline_polls = max(1, int(max_wait_s / max(0.1, REPLAY_POPUP_POLL_INTERVAL_S)))
+    last_obs: Dict[str, Any] = {}
+    for _ in range(deadline_polls):
+        last_obs = env._get_obs()
+        a11y_xml = last_obs.get("accessibility_tree")
+        if a11y_xml:
+            try:
+                elements = filter_nodes_for_app(a11y_xml, app_name)
+            except Exception:
+                elements = []
+            if elements:
+                match = _find_semantic_replay_element(
+                    live_elements=elements,
+                    app_name=app_name,
+                    window_rect=get_window_rect_from_a11y(a11y_xml, app_name),
+                    source_elem=hop.get("source_elem") or {},
+                    elem_name=hop.get("elem_name", ""),
+                    elem_role=hop.get("elem_role", ""),
+                    edge_action=hop.get("edge_action"),
+                )
+                if match is not None:
+                    return match, last_obs
+        time.sleep(REPLAY_POPUP_POLL_INTERVAL_S)
+    return None, last_obs
+
+
+def _scroll_search_replay_element(
+    env,
+    app_name: str,
+    hop: Dict[str, Any],
+    max_scrolls: int = 6,
+) -> tuple[Optional[UIElement], Dict[str, Any]]:
+    """Scroll the current page hunting for *hop*'s target element.
+
+    Used when neither the live a11y tree nor the popup-settle poll finds the
+    hop's target.  On a phone, the most common cause is a long scrollable list
+    (e.g. Settings "All apps") where the target row (Chrome, Clock, ...) is
+    simply off-screen and therefore absent from the current a11y tree, so a
+    name-based match returns None and coordinate fallback clicks the wrong row.
+
+    Strategy: use the *recorded* source element bbox to guess the scroll
+    direction (recorded y below the visible area -> scroll down, above ->
+    scroll up), scroll one step, re-parse the live tree, and retry the
+    name-based match.  Sweep the guessed direction first; if that is exhausted
+    without a hit, sweep the opposite direction (the recorded position can be
+    stale).  Returns ``(matched_element_or_None, last_obs)`` like
+    :func:`_wait_for_replay_hop_element`; callers keep their coordinate
+    fallback when None is returned.
+    """
+    source_elem = hop.get("source_elem") or {}
+    obs = env._get_obs()
+    rect = _visible_rect_for_click(obs, app_name)
+    if not rect:
+        return None, obs
+
+    scroll_rect = _scroll_container_rect_for_click(obs, app_name, rect) or rect
+    bbox = _element_bbox_dict(source_elem)
+    # Decide the initial sweep direction from the recorded bbox. When the
+    # recorded position is missing/zero, default to scrolling down (lists grow
+    # downward), then the opposite sweep covers the up case.
+    rx, ry, rw, rh = scroll_rect
+    if _valid_bbox_dict(bbox):
+        target_cy = bbox["y"] + bbox["h"] // 2
+        first_dir = "up" if target_cy < ry else "down"
+    else:
+        first_dir = "down"
+    opposite = "up" if first_dir == "down" else "down"
+
+    display_name = (
+        _replay_source_display_name(source_elem)
+        or hop.get("elem_name", "")
+        or "?"
+    )
+
+    for direction in (first_dir, opposite):
+        for attempt in range(max_scrolls):
+            action = _scroll_action_toward_bbox(
+                {"x": rx + rw // 2,
+                 "y": (ry - 1) if direction == "up" else (ry + rh + 1),
+                 "w": 1, "h": 1},
+                scroll_rect,
+                direction_override=direction,
+            )
+            try:
+                _execute_action_sequence(env, action)
+            except Exception as exc:
+                logger.warning(
+                    "Replay scroll-search failed for '%s': %s", display_name, exc
+                )
+                return None, obs
+            time.sleep(0.5)
+            obs = _get_obs_resilient(
+                env,
+                previous_obs=obs,
+                require_a11y=bool(getattr(env, "require_a11y_tree", True)),
+                attempts=1,
+            )
+            a11y_xml = obs.get("accessibility_tree")
+            if not a11y_xml:
+                continue
+            try:
+                elements = filter_nodes_for_app(a11y_xml, app_name)
+            except Exception:
+                elements = []
+            if not elements:
+                continue
+            match = _find_semantic_replay_element(
+                live_elements=elements,
+                app_name=app_name,
+                window_rect=get_window_rect_from_a11y(a11y_xml, app_name),
+                source_elem=source_elem,
+                elem_name=hop.get("elem_name", ""),
+                elem_role=hop.get("elem_role", ""),
+                edge_action=hop.get("edge_action"),
+            )
+            if match is not None:
+                logger.info(
+                    "Replay scroll-search found '%s' after scrolling %s "
+                    "(%d step(s))",
+                    display_name, direction, attempt + 1,
+                )
+                return match, obs
+        logger.debug(
+            "Replay scroll-search: '%s' not found scrolling %s within %d steps",
+            display_name, direction, max_scrolls,
+        )
+    return None, obs
+
+
+def _build_replay_hop(
+    graph: StateGraph,
+    source_state: str,
+    target_state: str,
+) -> Dict[str, Any]:
+    """Build a single-hop descriptor (same shape used by semantic replay)
+    from the edge ``source_state -> target_state``."""
+    edata = graph.graph.edges.get((source_state, target_state), {})
+    label = edata.get("element_label", "")
+    elem_name = ""
+    elem_role = ""
+    if ": " in label:
+        prefix, elem_name = label.split(": ", 1)
+        parts = prefix.split(" ", 1)
+        if len(parts) == 2:
+            elem_role = parts[1].strip()
+    return {
+        "source_state": source_state,
+        "expected_next": target_state,
+        "label": label,
+        "elem_name": elem_name,
+        "elem_role": elem_role,
+        "source_elem": _find_replay_source_element(
+            graph, source_state, edata.get("element_id", "")
+        ),
+        "edge_action": edata.get("action"),
+    }
+
+
+def _replay_hop_live_first(env, app_name: str, hop: Dict[str, Any]) -> bool:
+    """Replay one hop by clicking the element located *live* in the current
+    a11y tree, falling back to the recorded raw coordinates only when no
+    live match is found.
+
+    This is the core of "click the current button, not the old pixel": for
+    click-driven popups (VS Code Manage gear, Command Palette, profile
+    sub-menus) the recorded coordinate is fragile because the popup's
+    position/timing drifts on replay.  Re-locating the element by name/role
+    in the live tree — and polling for it to appear if a parent menu is
+    still opening — is far more robust.
+
+    Returns True if a click (live or coordinate) was issued.
+    """
+    edge_action = hop.get("edge_action")
+
+    # Non-click actions (TYPE/PRESS/scroll/...) don't need a live element.
+    if _semantic_replay_can_use_raw_action(edge_action):
+        _execute_action_sequence(env, edge_action)
+        time.sleep(REPLAY_WAIT_S)
+        return True
+
+    obs = env._get_obs()
+    a11y_xml = obs.get("accessibility_tree")
+    match = None
+    if a11y_xml:
+        try:
+            elements = filter_nodes_for_app(a11y_xml, app_name)
+        except Exception:
+            elements = []
+        if elements:
+            match = _find_semantic_replay_element(
+                live_elements=elements,
+                app_name=app_name,
+                window_rect=get_window_rect_from_a11y(a11y_xml, app_name),
+                source_elem=hop.get("source_elem") or {},
+                elem_name=hop.get("elem_name", ""),
+                elem_role=hop.get("elem_role", ""),
+                edge_action=edge_action,
+            )
+    # Element not visible yet — it may live in a popup the previous hop is
+    # still opening.  Poll for it before falling back to coordinates.
+    if match is None:
+        match, _ = _wait_for_replay_hop_element(env, app_name, hop)
+
+    # Still not found — on a phone the target may be an off-screen row in a
+    # long scrollable list.  Scroll to hunt for it before the (fragile)
+    # coordinate fallback, which would click whatever row sits at the old
+    # pixel position.
+    if match is None:
+        match, scroll_obs = _scroll_search_replay_element(env, app_name, hop)
+        if match is not None:
+            obs = scroll_obs or obs
+
+    if match is not None:
+        cx, cy = _semantic_replay_click_point(
+            match, hop.get("source_elem") or {}, edge_action
+        )
+        _execute_action_sequence(env, {
+            "action_type": "CLICK",
+            "parameters": {"button": "left", "x": cx, "y": cy},
+        })
+        time.sleep(REPLAY_WAIT_S)
+        return True
+
+    # Fallback: recorded raw coordinates (legacy behaviour).
+    if isinstance(edge_action, (dict, list)) and edge_action:
+        logger.debug(
+            "Replay hop: live match for '%s' failed, using recorded coordinates",
+            hop.get("elem_name", "") or hop.get("label", ""),
+        )
+        _execute_action_sequence(env, edge_action)
+        time.sleep(REPLAY_WAIT_S)
+        return True
+    return False
 
 
 def _semantic_replay_to_target(
@@ -12460,11 +12837,37 @@ def _semantic_replay_to_target(
                 _replay_source_display_name(hop.get("source_elem") or {})
                 or hop.get("elem_name", "")
             )
-            logger.debug(
-                "Semantic replay: element '%s' not found at hop %d (%d candidates)",
-                display_name, hop_idx, len(elements),
-            )
-            return False, obs
+            # Direction 1: the element may belong to a click-driven menu/popup
+            # opened by the previous hop that has not rendered into the a11y
+            # tree yet (VS Code Manage gear, Command Palette, profile menus).
+            # Poll for it before giving up instead of failing immediately.
+            match, poll_obs = _wait_for_replay_hop_element(env, app_name, hop)
+            if match is not None:
+                obs = poll_obs or obs
+                logger.info(
+                    "Semantic replay: element '%s' appeared after popup settle "
+                    "at hop %d", display_name, hop_idx,
+                )
+            else:
+                # Direction 2: on a phone the element may be an off-screen row
+                # in a long scrollable list (Settings "All apps").  Scroll to
+                # hunt for it before declaring the hop a failure.
+                match, scroll_obs = _scroll_search_replay_element(
+                    env, app_name, hop
+                )
+                if match is not None:
+                    obs = scroll_obs or obs
+                    logger.info(
+                        "Semantic replay: element '%s' found by scroll-search "
+                        "at hop %d", display_name, hop_idx,
+                    )
+                else:
+                    logger.debug(
+                        "Semantic replay: element '%s' not found at hop %d "
+                        "(%d candidates, popup settle + scroll exhausted)",
+                        display_name, hop_idx, len(elements),
+                    )
+                    return False, obs
 
         cx, cy = _semantic_replay_click_point(
             match, hop.get("source_elem") or {}, edge_action
@@ -12632,6 +13035,8 @@ def _window_focus_candidates(app_name: str) -> List[str]:
 
 
 def _run_vm_command(env, command: List[str], timeout: float = 10) -> str:
+    if mobile_ops.is_android_env(env):
+        return mobile_ops.run_vm_command(env, command, timeout=timeout)
     payload = json.dumps({
         "command": command,
         "shell": False,
@@ -12651,6 +13056,8 @@ def _run_vm_command(env, command: List[str], timeout: float = 10) -> str:
 
 def _focus_app_window(env, app_name: str) -> bool:
     """Raise the target app window using title/class aliases."""
+    if mobile_ops.is_android_env(env):
+        return mobile_ops.focus_app_window(env, app_name)
     for candidate in _window_focus_candidates(app_name):
         try:
             _run_vm_command(env, ["wmctrl", "-a", candidate], timeout=10)
@@ -12672,6 +13079,9 @@ def _focus_app_window(env, app_name: str) -> bool:
 
 def _maximize_app_window(env, app_name: str) -> None:
     """Best-effort maximize of the target window after launch/focus."""
+    if mobile_ops.is_android_env(env):
+        mobile_ops.maximize_app_window(env, app_name)
+        return
     try:
         if not _focus_app_window(env, app_name):
             logger.debug("Maximize skipped: could not focus '%s'", app_name)
@@ -12695,6 +13105,9 @@ def _close_all_windows(env) -> None:
     startup-reset to wipe extraneous popups (PolicyKit dialogs, file
     pickers, etc.) that survive killing the target app process.
     """
+    if mobile_ops.is_android_env(env):
+        mobile_ops.close_all_windows(env)
+        return
     try:
         list_payload = json.dumps({
             "command": ["wmctrl", "-l"],
@@ -12736,6 +13149,9 @@ def _close_all_windows(env) -> None:
 
 def _kill_app(env, process_name: str) -> None:
     """Kill application via the /execute endpoint."""
+    if mobile_ops.is_android_env(env):
+        mobile_ops.kill_app(env, process_name)
+        return
     try:
         payload = json.dumps({
             "command": ["pkill", "-f", process_name],
@@ -12758,6 +13174,9 @@ def _clear_app_cache(env, app_name: str) -> None:
     These commands remove session-restore data (e.g. dconf last-panel)
     so the app opens fresh on next launch.
     """
+    if mobile_ops.is_android_env(env):
+        mobile_ops.clear_app_cache(env, app_name)
+        return
     cmds = APP_CACHE_CLEAR_CMDS.get(app_name, [])
     for cmd in cmds:
         try:
@@ -12805,6 +13224,7 @@ _APP_SEARCH_NAME: Dict[str, str] = {
     "transmission": "Transmission",
     "cheese": "Cheese",
     "scanner": "Document Scanner",
+    "vs_code": "Visual Studio Code",
 }
 
 
@@ -12816,7 +13236,26 @@ def launch_app(env, app_name: str) -> None:
     This ensures the launched process inherits the full desktop session
     environment, avoiding crashes caused by missing env vars.
     """
+    if mobile_ops.is_android_env(env):
+        mobile_ops.launch_app(env, app_name)
+        return
     search_name = _APP_SEARCH_NAME.get(app_name, app_name)
+    binary = APP_BINARY_MAP.get(app_name, "")
+    if binary:
+        script = (
+            "import shlex, subprocess, time\n"
+            f"subprocess.Popen(shlex.split({binary!r}))\n"
+            "time.sleep(0.5)\n"
+        )
+        try:
+            result = env.controller.execute_python_command("exec(%r)" % script)
+            if isinstance(result, dict) and result.get("status") == "success":
+                logger.debug("Launched app directly: %s (%s)", app_name, binary)
+                return
+            logger.warning("Direct launch failed for %s: %s", app_name, result)
+        except Exception as e:
+            logger.warning("Failed to launch %s directly: %s", app_name, e)
+
     try:
         ctrl = env.controller
 

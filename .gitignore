@@ -2,7 +2,76 @@
 *__pycache__/
 logs/
 result/
+result*/
+llm_cost/
 OSWorld/
 OmniParser/
 .vmware*
+.claude/
+.vscode/
+*.log
+*.tar.gz
+*.zip
+*.rar
+*.pdf
 
+
+# 环境变量/密钥(含阿里云 AccessKey),禁止提交
+.env
+.env.local
+*.env
+!*.env.example
+
+# ── 凭据 / SSH ──────────────────────────────────────────────
+.ssh/
+
+# ── 调试 / 探针 / 临时脚本 ──────────────────────────────────
+_*.py
+_*.txt
+_*.png
+_*.jpg
+_*.xml
+.tmp_*.py
+test_click_sound*.py
+test_sound_no_revert.py
+test_stage2_signature_rebind.py
+test_android_smoke.py
+test_scenario_*.py
+recover_graph.py
+reset_terminal_mismatch.py
+annotate_mismatch_*.py
+visualize.py
+
+# ── 遍历产物 / 截图 / 可视化输出 ────────────────────────────
+*.png
+*.jpg
+*.jpeg
+nodes/
+graphs/
+*_graph_*.png
+*_visualization*.png
+*_overlay.png
+*_diff.png
+
+# ── 监控 / 会话笔记 (本地记录,不入库) ──────────────────────
+TRAVERSAL_MONITOR_*.md
+CLOCK_TRAVERSAL_WATCH_*.md
+VSCODE_TRAVERSAL_DEBUG_*.md
+CHANGELOG_session_*.md
+NEXT_SESSION_PROMPT_*.md
+
+# ── 第三方仓库副本 / 大产物目录 ─────────────────────────────
+android_world_repo/
+graph-traverse-upload/
+aliyun_collection_upload/
+aliyun_upload_min/
+autoweb/
+clock_issue_visualization_*/
+
+# ── 数据 / 中间结果 ─────────────────────────────────────────
+*.json
+!aliyun.env.example
+*_results.json
+*_capabilities.json
+*_capabilities_prompt.txt
+*.html

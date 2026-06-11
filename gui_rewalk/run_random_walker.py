@@ -76,7 +76,7 @@ logger = logging.getLogger("desktopenv.experiment")
 
 
 def get_desktop_env(cfg_args, agent):
-    if cfg_args.vm_provider == "vmware":
+    if cfg_args.vm_provider in {"vmware", "docker"}:
         return DesktopGUIGenEnv(
         provider_name=cfg_args.vm_provider,
         path_to_vm=cfg_args.path_to_vm,
@@ -86,6 +86,30 @@ def get_desktop_env(cfg_args, agent):
         require_a11y_tree=True,
         os_type = "Ubuntu",
     )
+    elif cfg_args.vm_provider == "android":
+        from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
+        from gui_rewalk.src.config.config import (
+            ANDROID_DEFAULT_AVD,
+            ANDROID_DEFAULT_CONSOLE_PORT,
+            ANDROID_DEFAULT_GRPC_PORT,
+            ANDROID_STATUS_BAR_CROP_PX,
+            ANDROID_NAV_BAR_CROP_PX,
+            android_package_aliases,
+        )
+        from gui_rewalk.src.core.graph import state_graph as _sg
+        # Android 截图顶部状态栏（时钟/电量）是动态内容，参与 pHash 会把
+        # 同一页面拆成多个节点；底部手势条同理。
+        _sg.set_visual_crop(ANDROID_STATUS_BAR_CROP_PX, ANDROID_NAV_BAR_CROP_PX)
+        avd_name = getattr(cfg_args, "avd_name", "") or ANDROID_DEFAULT_AVD
+        return AndroidGUIGenEnv(
+            avd_name=avd_name,
+            console_port=getattr(cfg_args, "android_console_port", ANDROID_DEFAULT_CONSOLE_PORT),
+            grpc_port=getattr(cfg_args, "android_grpc_port", ANDROID_DEFAULT_GRPC_PORT),
+            action_space=agent.action_space,
+            headless=cfg_args.headless,
+            require_a11y_tree=True,
+            package_aliases=android_package_aliases(),
+        )
     else:
         raise ValueError(f"Unsupported vm_provider: {cfg_args.vm_provider}")
 
@@ -118,11 +142,13 @@ def test(args: argparse.Namespace,) -> None:
     )
     os.makedirs(result_dir, exist_ok=True)
 
-    # Validate --app_name against APP_BINARY_MAP
-    if args.app_name and args.app_name not in APP_BINARY_MAP:
+    # Validate --app_name against APP_BINARY_MAP (desktop) / APP_PACKAGE_MAP (android)
+    from gui_rewalk.src.config.config import APP_PACKAGE_MAP
+    if args.app_name and args.app_name not in APP_BINARY_MAP and args.app_name not in APP_PACKAGE_MAP:
         logger.warning(
-            "--app_name '%s' not in APP_BINARY_MAP. Known apps: %s",
-            args.app_name, ", ".join(APP_BINARY_MAP.keys()),
+            "--app_name '%s' not in APP_BINARY_MAP/APP_PACKAGE_MAP. Known apps: %s",
+            args.app_name,
+            ", ".join(list(APP_BINARY_MAP.keys()) + list(APP_PACKAGE_MAP.keys())),
         )
 
     example_json_path = os.path.join(result_dir, "example.json")
@@ -176,7 +202,8 @@ def test(args: argparse.Namespace,) -> None:
             runtime_logger = setup_logger(result_dir)
             agent.reset(runtime_logger)
             env.reset()
-            time.sleep(60) # Wait for the environment to be ready
+            if args.vm_provider != "android":
+                time.sleep(60) # Wait for the environment to be ready
             env.controller.start_recording()
             
             # logger.info("初始化..点击取消系统软件更新")

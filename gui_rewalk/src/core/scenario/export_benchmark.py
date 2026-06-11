@@ -39,6 +39,16 @@ def _convert_action(traj_step: Dict) -> List[Dict]:
     if action == "FINISHED":
         return [{"action_type": "complete"}]
 
+    if action == "STEP_DONE":
+        return [{"action_type": "step_done"}]
+
+    if action == "IMPOSSIBLE":
+        reason = params.get("reason") or traj_step.get("impossible_reason", "")
+        out = {"action_type": "impossible"}
+        if reason:
+            out["reason"] = reason
+        return [out]
+
     if action in ("CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE"):
         if bbox:
             loc = [bbox["x"], bbox["y"],
@@ -120,6 +130,12 @@ def _build_step_instruction(traj_step: Dict) -> str:
 
     if action == "FINISHED":
         return "Task completed"
+    if action == "STEP_DONE":
+        thought = traj_step.get("sub_instruction", "")
+        return thought or "Current sub-goal already satisfied"
+    if action == "IMPOSSIBLE":
+        reason = traj_step.get("impossible_reason", "")
+        return f"Task impossible: {reason}" if reason else "Task impossible"
     if action == "CLICK" and elem_name:
         return f"Click '{elem_name}'"
     if action == "TYPE":
@@ -149,6 +165,7 @@ def export_from_trajectories(
     """
     ann_dir = os.path.join(output_dir, "annotations")
     ss_dir = os.path.join(output_dir, "screenshots")
+    output_name = os.path.basename(os.path.normpath(output_dir)) or "result_data"
     os.makedirs(ann_dir, exist_ok=True)
 
     for result in exec_results:
@@ -167,6 +184,7 @@ def export_from_trajectories(
         action_steps = [t for t in trajectory
                         if t.get("type") != "condition_evaluation"
                         and t.get("action") != "WAIT"
+                        and t.get("action") != "STEP_DONE"
                         and not t.get("no_effect")]  # remove no-effect steps
 
         steps_out = []
@@ -176,7 +194,7 @@ def export_from_trajectories(
             ss_name = f"{eid}_{i}.png"
             ss_dst = os.path.join(data_dir, ss_name)
             _copy_screenshot(ss_src, ss_dst)
-            ss_rel = f"./result_data/screenshots/data_{eid}/{ss_name}"
+            ss_rel = f"./{output_name}/screenshots/data_{eid}/{ss_name}"
 
             # Build step
             step_instruction = _build_step_instruction(traj_step)
@@ -185,16 +203,20 @@ def export_from_trajectories(
             steps_out.append({
                 "screenshot": ss_rel,
                 "step_instruction": step_instruction,
+                "thinking": traj_step.get("thinking", ""),
                 "actions": actions,
                 "step_instruction_cn": "",
             })
 
-        # Ensure a "complete" step at the end
-        if steps_out and steps_out[-1]["actions"][0].get("action_type") != "complete":
+        # Ensure a "complete" step at the end, except when the trajectory
+        # intentionally ended with an impossible action.
+        terminal_action = steps_out[-1]["actions"][0].get("action_type") if steps_out else ""
+        if steps_out and terminal_action not in ("complete", "impossible"):
             last_ss = steps_out[-1]["screenshot"] if steps_out else ""
             steps_out.append({
                 "screenshot": last_ss,
                 "step_instruction": "Task completed",
+                "thinking": "",
                 "actions": [{"action_type": "complete"}],
                 "step_instruction_cn": "",
             })

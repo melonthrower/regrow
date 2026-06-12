@@ -35,7 +35,12 @@ import logging
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from gui_rewalk.env.android_a11y_converter import forest_to_atspi_xml
+import os
+
+from gui_rewalk.env.android_a11y_converter import (
+    forest_to_atspi_xml,
+    uiautomator_xml_to_atspi_xml,
+)
 
 logger = logging.getLogger("desktopenv.android.controller")
 
@@ -78,6 +83,15 @@ class AndroidController:
         """
         self._ctrl = aw_controller
         self.package_aliases = dict(package_aliases or {})
+        # a11y capture method. The forwarder-gRPC path ("forest") needs the
+        # emulator's data network to reach a host-side gRPC server; on hosts
+        # where emulator netsim networking won't bring up a radio/wifi carrier
+        # the forest never arrives. "uiautomator" reads the same node data over
+        # adb (no device network) and is the safe default. Override with
+        # GUIWALK_ANDROID_A11Y=forest to force the gRPC path.
+        self.a11y_mode = (
+            os.environ.get("GUIWALK_ANDROID_A11Y", "uiautomator").strip().lower()
+        )
         # Desktop code occasionally checks this attribute; keep a marker so
         # any accidental desktop-only HTTP path fails loudly and clearly.
         self.http_server = "android://no-http-server"
@@ -115,6 +129,42 @@ class AndroidController:
         return None
 
     def get_accessibility_tree(self) -> Optional[str]:
+        """Return the current screen's a11y tree as AT-SPI-style XML.
+
+        Default path is ``uiautomator dump`` (over adb, no device network).
+        Set ``GUIWALK_ANDROID_A11Y=forest`` to use the a11y-forwarder gRPC
+        path instead (requires working emulator data networking).
+        """
+        if self.a11y_mode == "forest":
+            return self._get_accessibility_tree_forest()
+        return self._get_accessibility_tree_uiautomator()
+
+    def _get_accessibility_tree_uiautomator(self) -> Optional[str]:
+        from android_world.env import adb_utils
+
+        for attempt in range(3):
+            try:
+                dump = adb_utils.uiautomator_dump(self._ctrl.env)
+                if dump and "<hierarchy" in dump:
+                    return uiautomator_xml_to_atspi_xml(
+                        dump,
+                        app_name="",
+                        package_aliases=self.package_aliases,
+                        screen_size=self.screen_size,
+                    )
+                logger.warning(
+                    "uiautomator dump attempt %d returned no hierarchy",
+                    attempt + 1,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "uiautomator dump attempt %d failed: %s", attempt + 1, exc
+                )
+            time.sleep(1.0)
+        logger.error("Failed to get Android accessibility tree (uiautomator)")
+        return None
+
+    def _get_accessibility_tree_forest(self) -> Optional[str]:
         """Fetch the a11y forest and convert it to AT-SPI-style XML."""
         for attempt in range(3):
             try:
@@ -131,7 +181,7 @@ class AndroidController:
                     "a11y forest attempt %d failed: %s", attempt + 1, exc
                 )
             time.sleep(1.0)
-        logger.error("Failed to get Android accessibility tree")
+        logger.error("Failed to get Android accessibility tree (forest)")
         return None
 
     def get_terminal_output(self) -> Optional[str]:

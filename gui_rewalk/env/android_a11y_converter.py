@@ -289,3 +289,194 @@ def forest_to_atspi_xml(
                 frame.append(converted)
 
     return ET.tostring(root, encoding="unicode")
+
+
+# ── uiautomator dump path ───────────────────────────────────────────────
+#
+# The a11y-forwarder gRPC path needs the emulator's data network to reach a
+# host-side gRPC server (forwarder reverse-connects via 10.0.2.2). On hosts
+# where the emulator's netsim networking fails to come up (no radio/wifi
+# carrier), the forest never arrives. ``uiautomator dump`` reads the same
+# AccessibilityNodeInfo data over adb (no device network), so we convert its
+# XML into the identical AT-SPI shape and the graph pipeline is unaffected.
+
+_BOOL_ATTRS = {
+    "clickable": "is_clickable",
+    "long-clickable": "is_long_clickable",
+    "enabled": "is_enabled",
+    "checkable": "is_checkable",
+    "checked": "is_checked",
+    "focusable": "is_focusable",
+    "selected": "is_selected",
+    "scrollable": "is_scrollable",
+}
+
+
+def _uia_bool(node: ET.Element, attr: str) -> bool:
+    return (node.get(attr, "false") or "false").strip().lower() == "true"
+
+
+_BOUNDS_RE = None
+
+
+def _parse_bounds(value: str) -> Optional[Tuple[int, int, int, int]]:
+    """Parse uiautomator ``bounds="[x1,y1][x2,y2]"`` → (left, top, right, bottom)."""
+    global _BOUNDS_RE
+    if _BOUNDS_RE is None:
+        import re
+
+        _BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+    if not value:
+        return None
+    m = _BOUNDS_RE.search(value)
+    if not m:
+        return None
+    return tuple(int(g) for g in m.groups())  # type: ignore[return-value]
+
+
+def _convert_uia_node(
+    node: ET.Element,
+    screen_size: Optional[Tuple[int, int]],
+) -> Optional[ET.Element]:
+    """Convert one uiautomator ``<node>`` into an AT-SPI-style element."""
+    bounds = _parse_bounds(node.get("bounds", ""))
+    if bounds is not None:
+        left, top, right, bottom = bounds
+        x, y, w, h = left, top, right - left, bottom - top
+    else:
+        x = y = -1
+        w = h = 0
+
+    if screen_size and bounds is not None:
+        sw, sh = screen_size
+        if x < 0:
+            w += x
+            x = 0
+        if y < 0:
+            h += y
+            y = 0
+        w = min(w, sw - x)
+        h = min(h, sh - y)
+
+    class_name = (node.get("class", "") or "").split(".")[-1]
+    clickable = _uia_bool(node, "clickable")
+    long_clickable = _uia_bool(node, "long-clickable")
+
+    # Mirror _tag_for_node using the uiautomator class attribute.
+    tag = "list-item" if clickable else "panel"
+    for suffix, mapped in _CLASS_TAG_MAP:
+        if class_name.endswith(suffix):
+            tag = "list-item" if (mapped == "filler" and clickable) else mapped
+            break
+
+    text = (node.get("text", "") or "").strip()
+    desc = (node.get("content-desc", "") or "").strip()
+    resource = (node.get("resource-id", "") or "").strip()
+    name = desc or text
+    if not name and resource:
+        name = resource.split("/")[-1].replace("_", " ").strip()
+
+    elem = ET.Element(tag)
+    if name:
+        elem.set("name", name)
+    if text and text != name:
+        elem.text = text
+    elem.set(f"{{{COMP_NS}}}screencoord", f"({x}, {y})")
+    elem.set(f"{{{COMP_NS}}}size", f"({w}, {h})")
+
+    # uiautomator exposes "visible-to-user" only on API 34+; fall back to
+    # geometry (a node with a real box is showing).
+    visible_attr = node.get("visible-to-user")
+    if visible_attr is not None:
+        visible = visible_attr.strip().lower() == "true"
+    else:
+        visible = w > 0 and h > 0
+    editable = class_name.endswith(("EditText", "AutoCompleteTextView"))
+    scrollable = _uia_bool(node, "scrollable")
+
+    _set_state(elem, "visible", visible)
+    _set_state(elem, "showing", visible)
+    _set_state(elem, "enabled", _uia_bool(node, "enabled"))
+    _set_state(elem, "editable", editable)
+    _set_state(elem, "checkable", _uia_bool(node, "checkable"))
+    _set_state(elem, "checked", _uia_bool(node, "checked"))
+    _set_state(elem, "focusable", _uia_bool(node, "focusable"))
+    _set_state(elem, "selected", _uia_bool(node, "selected"))
+    _set_state(elem, "sensitive", clickable or long_clickable)
+    _set_state(elem, "expandable", scrollable)
+
+    if scrollable:
+        elem.set("scrollable", "true")
+    if resource:
+        elem.set("resource-id", resource)
+
+    for child in list(node):
+        if child.tag != "node":
+            continue
+        child_elem = _convert_uia_node(child, screen_size)
+        if child_elem is not None:
+            elem.append(child_elem)
+
+    if not name and (clickable or long_clickable):
+        inherited = _first_descendant_name(elem)
+        if inherited:
+            elem.set("name", inherited)
+    return elem
+
+
+def uiautomator_xml_to_atspi_xml(
+    dump_xml: str,
+    app_name: str = "",
+    package_aliases: Optional[Dict[str, str]] = None,
+    screen_size: Optional[Tuple[int, int]] = None,
+) -> str:
+    """Convert a ``uiautomator dump`` hierarchy into AT-SPI-style XML.
+
+    Produces the exact same ``<desktop-frame>/<application>/<frame>`` shape as
+    :func:`forest_to_atspi_xml` so the desktop graph pipeline is unchanged.
+    uiautomator only dumps the foreground window, so the result has a single
+    application/frame; the package is taken from the topmost node that carries
+    one.
+    """
+    package_aliases = package_aliases or {}
+    root = ET.Element("desktop-frame")
+
+    try:
+        hierarchy = ET.fromstring(dump_xml)
+    except ET.ParseError as exc:
+        logger.warning("uiautomator dump parse failed: %s", exc)
+        return ET.tostring(root, encoding="unicode")
+
+    top_nodes = [c for c in list(hierarchy) if c.tag == "node"]
+    if not top_nodes:
+        return ET.tostring(root, encoding="unicode")
+
+    # Package: first node carrying a non-empty package attribute.
+    package = ""
+    for n in hierarchy.iter("node"):
+        package = (n.get("package", "") or "").strip()
+        if package:
+            break
+    display_name = package_aliases.get(package, package or "unknown")
+
+    app_elem = ET.SubElement(root, "application")
+    app_elem.set("name", display_name)
+    if package:
+        app_elem.set("package", package)
+
+    frame = ET.SubElement(app_elem, "frame")
+    frame.set("name", display_name)
+    _set_state(frame, "active", True)
+    _set_state(frame, "visible", True)
+    _set_state(frame, "showing", True)
+    _set_state(frame, "enabled", True)
+    if screen_size:
+        frame.set(f"{{{COMP_NS}}}screencoord", "(0, 0)")
+        frame.set(f"{{{COMP_NS}}}size", f"({screen_size[0]}, {screen_size[1]})")
+
+    for n in top_nodes:
+        converted = _convert_uia_node(n, screen_size)
+        if converted is not None:
+            frame.append(converted)
+
+    return ET.tostring(root, encoding="unicode")

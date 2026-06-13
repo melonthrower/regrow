@@ -102,6 +102,21 @@ class AndroidController:
         except Exception:
             self.screen_size = (1080, 2400)
 
+        # Strip developer debug overlays that pollute every captured frame.
+        # `pointer_location` paints the touch-coordinate banner across the top
+        # of the screen ("P:0/1 dX:0.0 ... Size:1.0"); `show_touches` draws a
+        # ring at each tap. Both end up baked into the training screenshots.
+        # Disable them once at startup (best-effort; ignore if adb refuses).
+        self._disable_debug_overlays()
+
+    def _disable_debug_overlays(self) -> None:
+        """Turn off pointer-location / show-touches debug overlays."""
+        for key in ("pointer_location", "show_touches"):
+            try:
+                self.adb_shell(f"settings put system {key} 0")
+            except Exception as exc:  # pragma: no cover - best effort
+                logger.warning("failed to disable %s overlay: %s", key, exc)
+
     # ── Observation ─────────────────────────────────────────────────────
 
     def get_screenshot(self) -> Optional[bytes]:

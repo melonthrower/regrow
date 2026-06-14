@@ -10673,7 +10673,21 @@ def _build_action(
     label = f"{tag}: {display_name}" if display_name else f"{tag}: {text}"
 
     if element.get("is_input_field"):
-        return _build_compound_input_action(element, cx, cy), f"Type into {label}"
+        # Discovery-phase guard: an input field is a *modifying* affordance
+        # (rename, form entry, ...). Typing into it changes app state, which
+        # violates the "discover pages, don't operate features" principle.
+        # Only type when the VLM has explicitly authorised input for this
+        # element:
+        #   • search probes — controlled queries used to *discover* more pages
+        #     (handled by the dedicated _execute_search_probe_action path), or
+        #   • an explicit vlm_input_text the VLM decided to enter.
+        # Otherwise return None so the caller marks the field as discovered and
+        # skips it WITHOUT clicking or typing (per design: "完全不碰").
+        if _is_search_probe_element(element) or str(
+            element.get("vlm_input_text", "") or ""
+        ).strip():
+            return _build_compound_input_action(element, cx, cy), f"Type into {label}"
+        return None, f"input field (discover-only, not operated): {label}"
 
     # Non-click interactions predicted by the VLM (right-click context menus,
     # double-click open, hover-driven submenus). Defaults to "click".

@@ -1,0 +1,411 @@
+# 设计决策记录
+
+> 记录用户的设计指令和关键判断，以后修改时参考。
+
+---
+
+### D1: 不要用启发式修复，要找根因 (2026-04-23)
+
+**背景**: 小克提出用 `_is_hash_name()` 和 `_is_non_interactive_name()` 过滤坏名称。
+
+**用户指令**: "你这个改动太启发式了，不一定有泛化性，我们应该知道为什么这个问题会出现，然后去修改"
+
+**结论**: 不加启发式 filter，而是追溯到根因——`TaskAtomExtractor` 没有使用遍历阶段已有的 VLM 结果。
+
+---
+
+### D2: 页内理解应复用遍历阶段 VLM 结果 (2026-04-23)
+
+**背景**: 小克提出在场景生成阶段为每个节点重新调用 VLM 做页内理解。
+
+**用户指令**: "这个页内理解不应该在图遍历就做好了吗"
+
+**结论**:
+- 遍历阶段的 `llm_unseen_candidates.json` 已经包含了完整的页内理解（element_name, category, page_summary）
+- 场景生成直接复用，不重复调用
+- 只对缺失的节点补生成
+
+---
+
+### D3: VLM 负责页内理解，图边负责跨页组合 (2026-04-23)
+
+**背景**: 讨论如何让各个节点的信息形成完整轨迹。
+
+**结论**: 两层架构
+- **VLM 层**: 每个页面内的元素命名、交互类型、是否可操作 → 原子任务
+- **图边层**: 页面之间的导航关系 → 子任务链组合
+- 不需要把整个图输入 VLM
+
+---
+
+### D4: Conditional 场景两个分支都要采集 (2026-04-23)
+
+**背景**: 小克误记为"应根据条件只走一个分支"。
+
+**用户纠正**: "哪里说只走一个分支了？我之前不是说要两个吗"
+
+**结论**: Conditional 场景用 VM snapshot 实现双分支采集:
+1. Save snapshot at decision point
+2. Execute branch A → collect trajectory
+3. Revert to snapshot
+4. Execute branch B → collect trajectory
+5. Delete snapshot
+
+---
+
+### D5: 加 label 质量门槛没用 (2026-04-23)
+
+**背景**: 小克提出在 `_infer_name()` 中加入字母数字检查过滤 "∶" 等无意义 label。
+
+**用户指令**: "加label质量门槛没什么用吧，为什么不直接把信息输入给VLM，让VLM来设计任务？"
+
+**结论**: 用 VLM 的 element_name 和 category 替代所有启发式名称推断。
+
+---
+
+### D6: 图遍历是跨页优先的，这是设计意图 (2026-04-23)
+
+**背景**: 小克分析场景多样性不足时，误以为是图遍历没有探索 Timer 预设按钮、Stopwatch Start 等元素。
+
+**用户指令**: "我的图遍历就是按照优先查找跨页关系的不是吗？你可以先整体看看我的项目代码，然后总结一下各个部分，我感觉你对项目了解不够"
+
+**结论**:
+- 图遍历的 VLM 将元素分为 navigation / shallow / display / dangerous
+- shallow 元素（toggle, spin-button, 预设按钮）**故意不点击**，因为不产生新页面
+- 但 shallow 元素的信息完整记录在 `llm_unseen_candidates.json` 中
+- **多样性问题在场景生成（Phase 2），不在图遍历（Phase 1）**
+- Phase 2 应该利用 VLM 报告中的 shallow 元素作为原子任务来源
+
+---
+
+### D7: 模块文档必须留痕 (2026-04-23)
+
+**用户指令**: "你给我拆成每个模块吧...记住以后改什么就往文件里面写，要留痕"
+
+**结论**:
+- `design/modules/` 下每个模块独立 md 文件
+- 每次改代码必须更新对应模块文档的「修改历史」
+- 查看历史也从这里查
+
+---
+
+### D8: action space 需要新增 Hover，click 保持不变 (2026-05-28)
+
+**背景**: 跑完 calculator/clocks 完整遍历后，复盘 3 条 `Mismatch accepted by fact` 边时，用户指出 GTK 单位转换菜单（Angle / Length / Speed / ... / Currency / Digital Storage 等）是 **hover-driven**：光标移上去就自动展开子菜单 + 触发主菜单 auto-scroll，**不需要点击**。当前 BFS 把这些条目当成 menu-item 去 click，结果：
+
+- state_change 确实发生（fa530e10 → 0e909752 等），fact-gating 接受了 edge
+- 但因果错位：状态变化是**光标移动**触发的 hover-leave + auto-scroll，**click 只是顺带发生**
+- 写入图的 edge label `Click menu: menu item: Area` 在因果上是伪 edge —— 用图组装轨迹时会误导下游
+
+另外两条 mismatch（用户复核后修正）：
+- Case 1（Memory vs x）：**'Memory' 和 'x' 是同一个按钮**，不是两个元素。GTK accessible-name 属性写的是 `Memory`（hover tooltip 的内容），屏幕渲染的字符是 `x`。a11y 始终能拿到 name=Memory（不需要 hover）。VLM 看截图认 'x'。这是 **label 来源选择问题**，不是覆盖率问题，更不是 phantom 元素。
+- Case 3（Degrees → Angle category）：点 Degrees 弹出的层级菜单第一栏视觉重叠到 Angle，VLM 把对的标签"纠正"成错的，写入图的 label 被污染
+
+**用户指令**: "写进项目note吧，我们该如何引入hover呢？click倒不需要修改，是gui agent benchmark中常见的动作"
+
+**结论**:
+
+1. **保留 click**: click 是 OSWorld / VAB / ScreenSpot 等 GUI-agent benchmark 的核心 primitive，不动。
+2. **新增 hover 作为独立 action 类型**:
+   - action_type: `HOVER`，payload: `{x, y, dwell_ms}`，默认 dwell 600-800ms（覆盖 GTK menu pop-open 延迟）
+   - 不带 button down/up；用 `pyautogui.moveTo` 或 OSWorld `mouseMove`
+3. **元素侧需要新增 trigger 标记**:
+   - a11y 层：menu / menu-item / popup-menu 这类容器子项，默认 `interaction_kind="hover"`，普通 button / toggle-button 保持 `"click"`
+   - VLM 层：在 unseen_candidates 输出里新增字段 `interaction_kind ∈ {click, hover, both}`，作为 LLM 对元素的判断（已经在分类 navigation/shallow 等，多一个维度成本低）
+   - 优先取 VLM 判断；fallback 用 a11y tag 推断
+4. **BFS 调度调整**:
+   - 一个元素如果 `interaction_kind=hover`，对应的 action 就是 `HOVER(x,y)` 而不是 `CLICK(x,y)`
+   - hover-then-state-change → edge label 改成 `Hover menu: Area`（更接近因果真相）
+   - 如果元素 `interaction_kind=both`（罕见，如 split-button），先 hover 再 click，分别记录两条 transition
+5. **edge 因果检查**（防止 case 2 类污染）:
+   - 在 action 执行前后记录鼠标坐标的"移动路径"（多个中转坐标）
+   - 如果 BEFORE 帧光标位置 ≠ click 坐标，且事件序列里有 cursor move → 这是 hover-driven，应当用 HOVER 重写动作
+6. **回放**: trajectory_composer 在生成轨迹时，hover 动作输出为单独的 step 类型，下游训练数据按 click/hover 分桶
+
+**不在本次改动里**:
+- drag、scroll、type 等其它动作类型保持现状
+- 不引入 mouse-move-only（无 dwell）变种，避免冲淡 hover 的语义
+
+**触及的模块**:
+- `traversal.py`: 动作分派、edge label、fact-gating 边写入
+- `state_graph.py`: edge schema 增加 `action_type` 区分
+- `app_filter.py` / VLM prompt: 元素的 `interaction_kind` 字段
+- `trajectory_composer.py`: 输出格式扩展 hover step
+- design/modules/traversal.md + state_graph.md 同步留痕
+
+**A11y 可见性补充**（澄清 hover 真正解决的是哪类问题）:
+
+| 类型 | 例子 | a11y 是否始终可见 | hover 的作用 |
+|---|---|---|---|
+| A. accessible-name 覆盖 | 'x' 按钮的 Memory tooltip | ✅ 始终可见 | 只是给人看；a11y 不需要 hover |
+| B. realized-on-hover 子项 | submenu items（Hectares/Acres）、popover 内容 | ❌ 不 hover 看不到 | **必须 hover 才能让子项进入 a11y 树 + 才能交互** |
+
+引入 hover primitive 真正解决的是 **B 类**：让 BFS 能主动 hover 父项 → 子项出现在下一帧 a11y 树 → 可枚举可交互。A 类不依赖 hover，是 D9 要解决的 label 来源策略问题。
+
+**Hover 实现细节**:
+- **瞬移**: `pyautogui.moveTo(x, y, duration=0)` 一步到位，避免动画移动经过中间菜单项触发误 hover。OSWorld `mouseMove` 同理，要确认是瞬移而非动画化。
+- **Dwell**: 移动后 `time.sleep(600~800ms)` 等 GTK menu pop-open；之后才抓 a11y/screenshot
+- **失败退化**: hover 后 a11y 树无新增子项且截图无显著变化 → 退化成 click，edge 直接记 `Click`，**不要**写成 `Hover→Click` 复合（避免噪声）
+- **复合保留**: 真正的 hover→submenu→click subitem 路径（B 类），两段都要保留为独立 transition
+
+---
+
+### D9: edge label 优先用 VLM 已有的 `vlm_actual_function` (2026-05-28)
+
+**背景**: 复盘 case 1 发现，'x' 按钮的 VLM 字段其实判断接近正确：
+```
+vlm_actual_function: 'Select variable or memory-related options for calculations'
+vlm_semantic_name:   'combo-box: x'
+semantic_repair_label: 'Click toggle-button: combo-box: x'   <-- 这个被写进 edge
+```
+真正问题：**VLM 判断里最有价值的 `vlm_actual_function` 字段在 edge 写入时被丢弃了**，edge 用的是更浅的名字字段，导致图里 edge label 是 `combo-box: x` 而不是 "Select variable or memory-related options for calculations"。
+
+**回填方案被砍**: 一开始想用 dst 节点的 `page_description` / `visible_content_summary` 反向回填 src 的功能描述（`tools/refine_element_semantics.py` Lite 版已实现），跑 calculator 47 / clocks 11 个元素验证后发现：
+- 回填出的 v2 文本均值 347 字符 vs 原 `vlm_actual_function` 62 字符，6× 体量
+- dst 描述里裹了大量背景元素（"Degrees/Radians 仍可见"之类），稀释功能信号
+- 而 VLM 初见时给的 `vlm_actual_function` 已经够用，差的只是写 edge 时没用上
+
+**用户指令**: "要不就不要回填功能了，反正记录下来之前VLM的那个详细一些的功能语义就好" / "语义回填脚本可以试试"（先验证）→ 验证后撤回
+
+**结论**:
+
+**1. 不做语义回填（Lite 和 Pro 都砍）**:
+- `tools/refine_element_semantics.py` 保留为一次性验证脚本（已 archive 用途），不进 pipeline
+- 不做 Pro 回填（不需要额外 LLM 调用）
+
+**2. edge label 来源策略**（D9 唯一保留项，独立小修，影响所有 edge）:
+- 当前 edge label 来源：`semantic_repair_label` / `element_label`（壳名，如 `Click toggle-button: combo-box: x`）
+- 改为：优先 `vlm_actual_function`（真功能）→ fallback `semantic_repair_label` → fallback a11y name
+- 影响范围：所有写入 edge 的位置（`traversal.py` 中 fact-gating 接受 transition 时）
+- 一行级修改，能把图 edge 的 label 质量整体提一档
+
+**3. VLM prompt 不改**:
+- 原计划加 `is_entrypoint` / `provisional_semantic` 字段是为支撑回填脚本的优先级筛选
+- 既然砍了回填，这两个字段也不需要了
+- VLM 初见 prompt 维持现状
+
+**触及的模块**:
+- `traversal.py`：edge 写入时的 label 来源策略改为优先 `vlm_actual_function`
+- `state_graph.py`：edge schema 不需要新增字段（`vlm_actual_function` 已经是元素现有字段，edge 直接引用）
+- `tools/refine_element_semantics.py`：保留作为历史验证脚本，不再迭代
+- design/modules/traversal.md 同步留痕
+
+---
+
+### D10: scroll 显式入图 (2026-05-28)
+
+**背景**: 用户问"scroll 动作为什么不在我们的遍历图里"。复查发现 scroll **被引入了，但只在两个辅助路径里使用，从不写 edge**:
+1. `scroll_discovery.py`：元素发现预处理（a11y `include_offscreen=True` 优先；fallback 物理滚动逐页发现，**完成后滚回顶部**）—— 不留 edge
+2. `_ensure_element_visible_for_click`（traversal.py）：点击前把目标 scroll 到可见 —— 作为导航辅助，不算独立 transition，不写 edge
+
+calculator graph 118 条边里：49 个显式 CLICK，68 个未标 action_type，1 个是 list-of-actions（SCROLL+SCROLL+PRESS+CLICK 复合 —— 唯一一条 scroll 进入 edge action 序列的）。
+
+**用户指令**: "scroll 动作为什么不在我们的遍历图里，有没有必要引入一下？"
+
+**结论**: **有限引入，分两步走**:
+
+| 场景 | 当前怎么处理 | 该不该建 scroll edge |
+|---|---|---|
+| a11y 已能 include_offscreen 拿全 | scroll_discovery 已覆盖 | 不需要（scroll 只是"看见"，不改 app state） |
+| 滚动后 viewport 内容变化但应用语义不变（长列表翻页） | 不建 edge | 不需要（viewport 操作 ≠ state transition；建了图会爆炸） |
+| 滚动触发 lazy-load / 数据更新（无限滚动、地图缩放、Web IntersectionObserver） | 不建 edge，会漏 | **需要**（真正的 state-change action） |
+| 滚动后才能点中目标元素 | `_ensure_element_visible_for_click` 已处理，scroll 作为前置步骤被记到 click edge 的 action 序列 | 半需要（已被记下，但应显式拆出来）|
+
+**Step 1（轻量，立做）—— scroll 显式入 edge.action 序列**:
+- 把 `_ensure_element_visible_for_click` 里的 scroll 步骤显式 append 到 edge.action 列表
+- edge.action 从单 dict 升级为 list-of-dicts（已经有 1 条这样的边，schema 兼容）
+- 下游解析时能把 `Scroll → Click` 拆成双步，训练数据完整性提高
+- 不改 BFS 调度逻辑
+
+**Step 2（延后，需 Web 类应用样本）—— SCROLL 作为独立 edge 类型**:
+- 判据：物理滚动 N 次后 a11y 树元素总数**持续增长**（不是简单平移），判定为 lazy-load
+- 这种情况下注册 SCROLL 为独立 edge，dst 是滚动后聚合的 macro-state
+- 触发时机：扩展到 Web 应用 / 长列表 lazy-load 应用时再做
+
+**当前阶段先做 Step 1**：因为 traversal 主要跑 GTK 桌面应用，长列表都是 a11y 完整可见的（scroll_discovery 已 cover），lazy-load 集中在 Web。
+
+**触及的模块**:
+- `traversal.py`：`_ensure_element_visible_for_click` 把 scroll 步骤 append 到 action list
+- `state_graph.py`：edge schema 文档化 `action: list-of-dicts` 形态
+- `trajectory_composer.py`：已经支持复合 action？需要确认
+- design/modules/traversal.md 同步留痕
+
+---
+
+### D11: SCROLL 作为发现型 action，创建新 macro-state (2026-05-28)
+
+**背景**: 用户设想"scroll 应该作为一个动作创建出新的状态，然后在这个状态里再去探索之前没见过的按钮"。这是把 scroll 从"viewport 调整辅助"提升成"状态发现的一等公民"，与 D10（辅助型 scroll 记入 edge.action）**并存但独立**：
+
+- **D10 辅助型 scroll**：点击前置步骤，记到 edge.action 序列，不建新 state
+- **D11 发现型 scroll**：作为独立 edge，dst 是新 macro-state，BFS 继续在 dst 上探索
+
+**陷阱**：朴素实现（每次 scroll → 新 state）会让长列表变成线性深度的链，下游能力图读不动。
+
+**用户指令**: "我设想里scroll应该作为一个动作创建出新的状态，然后在这个状态里再去探索之前没见过的按钮" / "单开D11吧"
+
+**结论**:
+
+**1. 三档判据**（滚动后什么时候建新 state）:
+
+| 滚动后变化 | 例子 | 建新 state? | 处理 |
+|---|---|---|---|
+| A. 仅 viewport 平移（元素集合不变） | a11y `include_offscreen=True` 已覆盖的列表 | ❌ | scroll_discovery 现有行为 |
+| B. 出现新元素（元素集真增加） | 货币列表向下滚出新单位、Web 无限滚动 | ✅ macro-state | SCROLL_DISCOVERY edge |
+| C. 整个 layout 切换（不是滚动是状态跳变） | 滚到底触发 footer 折叠、parallax | ✅ 普通 state | 现有 fact-gating 处理 |
+
+**2. State hash 策略**:
+- **不能**用截图像素或 a11y 全树（viewport 一动 hash 就变）
+- **要**用元素签名集：`state_sig = hash(frozenset(elem.global_uid for elem in interactive_elements_visible_or_offscreen))`
+- A 类：元素集相同 → hash 相同 → 不建 state
+- B 类：元素集 ⊋ 之前 → hash 变 → 建新 state
+- 滚到底再滚回来：元素集是 union 之后稳定 → 收敛到一个 macro-state（不来回反复建）
+
+**3. 元素归属（选项 1：归到 dst）**:
+- `src --SCROLL_DISCOVERY--> dst {has new elements}`
+- dst 节点 elements 列表反映滚动后真实视口
+- 同一个按钮在多个 macro-state 出现时用 global_uid 去重
+- 替代方案"归到 src 但标 requires_scroll: true" 被否决，因为 edge 复杂、不符合"scroll 是真 transition"的语义
+
+**4. BFS 调度**:
+1. 从 src 执行 SCROLL_DISCOVERY → dst（含新元素）
+2. dst 入 BFS 队列，作为普通节点参与探索
+3. 在 dst 上探索某按钮 → 引出 dst' （常规链）
+4. 在 dst 上继续 SCROLL 仍出新元素 → 又一个 macro-state dst''
+5. 在 dst 上继续 SCROLL 不出新元素 → 收敛，停止滚动分支
+
+**SCROLL 链最长** = "凑齐这条列表所有 unique 元素"的步数，不是物理滚动次数。
+
+**5. VLM prompt 配套**:
+- 在 `page_summary` 输出加字段 `has_scrollable_content_remaining: bool`
+- 几何判断（元素集是否还在增长）易误判（底部已到但元素总数仍变化是别的原因）→ 用 VLM 信号兜底
+
+**6. 落地步骤**:
+
+**Step 1（探针，先不写 edge）**:
+- 在 calculator currency 列表 / Files 应用长列表上采样
+- 滚 N 次，记录每次 a11y 元素集大小，画曲线
+- 确认 macro-state 收敛阈值（典型值：连续 2 次滚动元素集不增长 = 收敛）
+
+**Step 2（最小实现）**:
+- 新增 action_type `SCROLL_DISCOVERY`，参数 `{x, y, direction, amount}`
+- BFS 选元素阶段加分支：当前 state 如果有 scrollable container（VLM 或 a11y 标记），且元素集未收敛 → SCROLL 入候选 action 池
+- 执行 SCROLL → 抓 a11y → diff 元素集 → 满足 B 类则建新 macro-state
+- edge label: `Scroll down in <container_name> (revealed N new items)`
+
+**Step 3（VLM 标记 + 收敛信号）**:
+- VLM page-level 输出 `has_scrollable_content_remaining`
+- 元素集收敛 AND VLM 说无更多内容 → 停止 SCROLL 分支
+
+**与 D10 的关系**:
+- **D10 辅助型**: click 前置 scroll，记到 edge.action 列表（数据完整性，~100 行修改）
+- **D11 发现型**: 独立 edge + 新 macro-state（BFS 调度策略，涉及 state hash / 队列 / 收敛判据）
+- 二者并存，互不冲突
+
+**触及的模块**:
+- `traversal.py`: SCROLL_DISCOVERY action 分派、BFS 候选注入、收敛判据
+- `state_graph.py`: macro-state hash 算法、edge schema 加 `SCROLL_DISCOVERY` 类型
+- `scroll_discovery.py`: 从"预处理工具"升级为"发现型动作执行器"（保留现有 a11y 短路）
+- VLM prompt: `has_scrollable_content_remaining` 字段
+- `trajectory_composer.py`: 输出 scroll step 类型
+- design/modules/traversal.md + state_graph.md + scroll_discovery.md（新建？）同步留痕
+
+**优先级**: 在 D9（语义回填）和 D10（scroll 入 edge.action）之后做。D11 工程量最大，涉及 BFS 调度逻辑改动，需要先把更轻的修复落地观察一轮。
+
+---
+
+### D12: 页面功能合成（Capability Synthesis）作为独立 Phase 2 步骤 (2026-06-14)
+
+**背景**: 用户对现有 `task_atom_extractor` 的产出不满意。复盘最新可信图（`result_setting_qwen_0603_noopfix`）的 Sound 节点，抽出的 26 条原子有约一半是脏的：
+
+- `Toggle "toggle-button"` / `Adjust "slider" slider` —— shallow 控件丢弃了已有的 control_label（"System Volume"），description 退化成 tag 名，candidate_values 甚至是 `['slider']`
+- 同一个 Input Device 下拉被抽成两条互相矛盾的原子（一条 executable=True navigation，一条 executable=False setting_option）
+- 纯 label（Sound/Balance/Volume 分区小标题）被当成可点击原子
+- 长 combo 值（`Analog Output - ES1371/...`）原样塞进描述，臃肿
+
+**用户核心诉求**: 产出要"模拟人类探索的思路"——看到一个功能块，提炼出有名字的功能（"调节系统音量""打开音量超限增益"），标注参数（滑块=连续、开关=布尔、下拉=枚举），参数可以"采集到具体页面再确认"（不必采集前定死所有枚举值）。而且用户用 VLM 直接看截图能得到很好的、带详尽副作用解释的模块化拆解。
+
+**验证过程**（离线探针，不碰 VM、复用遍历产物）:
+- 方案2（页面级 VLM 功能合成）在 Sound/Accessibility/Search/Notifications 四种形态上验证：26→13、28→17、24→17、41→21，块分组准、参数类型全对、element_id 映射完整
+- v2 加入「参数化归并 + rich explain」后：Notifications 21→4（"切换应用通知权限"一个参数化功能 slot=app_name 囊括18个app，element_map完整；免打扰/锁屏/恢复默认三个语义不同的没被错误并入）；Sound 仍13条（没过度归并），散文解释丰富度对标用户手写版
+
+**用户指令**: "先做方向2吧，多拿几个形态跑" / "A吧"（选参数化归并）/ 担心"这部分修改影响图遍历吗" → 确认不影响后 "行，动手吧"
+
+**结论**:
+
+**1. 采用方案 X：capability 合成完全独立于遍历，作为 Phase 2 的独立步骤**
+- 遍历阶段（`traversal.py` 的 `_maybe_generate_llm_unseen_candidates_report`）**一字不改**。该函数返回的 11 个值（vlm_skip_uids/nav_scores/discovered/has_modal…）深度参与 BFS 决策，碰它有遍历回归风险，明确不动。
+- capability 合成读遍历已存好的产物（screenshot.png + elements + llm_unseen_candidates.json），遍历结束后独立调一次 VLM，产出 `page_capabilities.json`。
+- 对遍历零影响（代码/行为/token 都不变）。代价是每节点多一次 VLM 调用，但发生在遍历之后、不阻塞遍历。
+- 等成熟后若要省调用，再考虑合进遍历那次调用（方案 Y，需回归测试），当前不做。
+
+**2. 正式 schema（PageCapabilities）**:
+```
+node_id, page_name
+page_breakdown: str            # 给人看的模块化散文（rich，可写副作用/使用场景）
+capabilities: [
+  name: str                    # 动词短语
+  param: {type, current?, values?, source?, slot?}
+                               # type: continuous/boolean/enum/none
+                               # enum 选项需点开才知 → source="discover_at_runtime"
+                               # 参数化归并 → slot 填对象语义名
+  elements: [id] | element_map: {对象名: [id...]}   # 接地层；参数化时用 element_map
+  explain: str                 # 详细说明
+]
+```
+
+**3. 参数化归并规则（方案 A）**:
+- 结构完全相同、仅对象不同的重复功能 → 合并成一个带 slot 的参数化功能 + values + element_map
+- 语义不同的功能绝不合并（防止 Sound 页"系统音量"和"系统提示音量"被并掉）
+- 由 VLM 在 prompt 内直接完成（符合 D5：让 VLM 设计，不靠后处理启发式）
+
+**4. 两层架构（呼应 D3）**:
+- **功能层**（capability）：人类视角的"能做什么"，VLM 合成
+- **接地层**（grounding）：element_id → 坐标/tag，回答"怎么执行"
+- 功能通过 element_id/element_map 引用接地层，既语义清晰又可执行
+
+**触及的模块**:
+- 新建 `gui_rewalk/src/core/scenario/capability_synthesizer.py`（合成器）
+- `task_atom_extractor.py`：优先消费 `page_capabilities.json`，无则 fallback 现逻辑
+- `run_scenario_pipeline.py`：抽取前调用合成器
+- design/modules 下新建 capability_synthesizer.md + 更新 task_atom_extractor.md 留痕
+
+**不在本次**:
+- 不动遍历（方案 Y 延后）
+- 不做自然语言指令的"用户口吻"改写（那是再下一层，功能层只提供原材料）
+- success_state / observables 暂不强加（PROJECT_GOAL 提到但本轮用户未强调，schema 预留扩展位）
+
+---
+
+## D14：发现阶段不操作输入框（安全护栏）
+
+日期：2026-06-14
+
+**用户指令**：遍历的目标是"只发现功能页面，不实现功能"。碰到非搜索的
+输入框（重命名、表单等），**完全不碰**——既不输入也不点击，只标记"已发现"。
+
+**背景（真实事故）**：Android Settings 遍历进入"设备名称"页后，遍历**真的
+往重命名输入框里输入了文本**（`sdk_gphone64_x86_64` → `...xhello86_64`），
+执行了修改性操作，违反上述原则。
+
+**根因**：`_build_action`（traversal.py）里 `if element.get("is_input_field"):`
+是一条**短路**——只要 a11y 提取阶段按 `editable` 属性标了 `is_input_field`，
+就**无条件**生成 `[CLICK, TYPE]` 复合动作，**绕过了**下方的 VLM
+`interaction_kind` 判断和 skip gate。普通元素都听 VLM（click/hover/right_click/
+no_op），唯独输入框走短路、VLM 全程没参与。
+
+**决策（用户拍板"听 VLM 判断" + "完全不碰"）**：输入框纳入授权制。只有
+VLM 明确授权才输入，否则返回 `None`（调用方标记已发现并跳过，连点击都不做）：
+- **搜索探针**（`_is_search_probe_element`：input + is_search_probe_candidate +
+  query_candidates）→ 保留 Type（受控查询，用于*发现*更多页面，由
+  `_execute_search_probe_action` 专门路径执行）
+- **VLM 显式给了 `vlm_input_text`** → 听 VLM，输入
+- **其余**（重命名/表单，VLM 未授权）→ 返回 `None`，完全不碰
+
+**验证（离线，用 `result_android_probe_20260614` 存档）**：4 个真实输入框
+（含被改名的设备名框）的 VLM 授权字段全空 → 新逻辑全部判定 `None（不碰）`；
+旧逻辑则全部会 Type（执行改名）。Settings 搜索栏是 `list-item` 而非 `entry`
+（`is_input_field=False`），不受影响，照常导航进搜索页。
+
+**触及的模块**：`gui_rewalk/src/core/graph/traversal.py` 的 `_build_action`。
+调用方（~1402）本就处理 `action is None`（标记 visited + mark_explored +
+continue），无需改动。

@@ -287,10 +287,17 @@ class AndroidController:
     execute_action = execute_gui_action
 
     def _scroll(self, params: Dict[str, Any]):
-        """Map desktop wheel-scroll deltas to a touch swipe.
+        """Map a scroll request to a touch swipe.
 
-        Desktop convention: positive dy scrolls content UP (wheel up).  On a
-        touchscreen that's a downward swipe.
+        Two parameter conventions are accepted:
+
+        * Desktop wheel deltas ``dy`` / ``dx`` (positive dy = wheel up =
+          content moves up = a downward finger swipe).
+        * Semantic ``direction`` ("up"/"down"/"left"/"right") + ``amount``
+          (number of swipe pages, default 1), used by ``scroll_discovery``.
+          A swipe in the named direction moves the *content* that way, i.e.
+          ``direction="down"`` reveals content further down the page (finger
+          swipes upward).
         """
         from android_world.env import adb_utils
 
@@ -301,6 +308,30 @@ class AndroidController:
         dx = int(params.get("dx", 0))
         span_y = h // 3
         span_x = w // 3
+
+        direction = str(params.get("direction", "") or "").strip().lower()
+        amount = int(params.get("amount", 1) or 1)
+        if not dy and not dx and direction:
+            # Translate semantic direction → finger swipe endpoints.
+            # To reveal lower content ("down"), the finger swipes UP.
+            span = (h * 2) // 3
+            if direction in ("down", "up"):
+                sign = -1 if direction == "down" else 1
+                start = (cx, cy - sign * span // 2)
+                end = (cx, cy + sign * span // 2)
+            elif direction in ("left", "right"):
+                spanx = (w * 2) // 3
+                sign = -1 if direction == "right" else 1
+                start = (cx - sign * spanx // 2, cy)
+                end = (cx + sign * spanx // 2, cy)
+            else:
+                return
+            for _ in range(max(1, amount)):
+                cmd = adb_utils.generate_swipe_command(
+                    start[0], start[1], end[0], end[1], duration_ms=400
+                )
+                adb_utils.issue_generic_request(cmd, self._ctrl.env)
+            return
 
         if dy:
             sign = 1 if dy > 0 else -1

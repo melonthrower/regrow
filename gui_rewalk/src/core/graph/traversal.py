@@ -3556,6 +3556,74 @@ def _vlm_scroll_expand(
     )
 
 
+def _android_scroll_aggregate_elements(
+    env,
+    app_name: str,
+    initial_elements: list,
+    debug_ss: str = "",
+    max_scrolls: int = 8,
+):
+    """Reveal off-screen rows on Android by physically swiping.
+
+    uiautomator only dumps the current viewport, so off-screen list rows are
+    absent from the a11y tree. Swipe the content up one page at a time, re-dump
+    after each swipe, and merge newly-seen elements (deduped by tag/name/text)
+    until a swipe reveals nothing new or ``max_scrolls`` is hit. Finally swipe
+    back to the top so downstream click coordinates match the initial frame.
+    """
+    from .scroll_discovery import _element_key
+
+    merged = list(initial_elements)
+    seen = {_element_key(e) for e in merged}
+    scrolls_done = 0
+    for _ in range(max_scrolls):
+        try:
+            env.controller.execute_gui_action({
+                "action_type": "SCROLL",
+                "parameters": {"direction": "down", "amount": 1},
+            })
+        except Exception as exc:
+            logger.warning("Android scroll-discovery swipe failed: %s", exc)
+            break
+        time.sleep(1.0)
+        scrolls_done += 1
+
+        obs = _get_obs_resilient(env, require_a11y=True)
+        new_xml = obs.get("accessibility_tree") if obs else None
+        if not new_xml:
+            break
+        new_elems = filter_nodes_for_app(
+            new_xml, app_name, debug_screenshot_path=debug_ss,
+        )
+        added = 0
+        for e in new_elems:
+            k = _element_key(e)
+            if k not in seen:
+                seen.add(k)
+                merged.append(e)
+                added += 1
+        if added == 0:
+            break
+
+    # Swipe back to the top so the registered frame matches initial coords.
+    for _ in range(scrolls_done):
+        try:
+            env.controller.execute_gui_action({
+                "action_type": "SCROLL",
+                "parameters": {"direction": "up", "amount": 1},
+            })
+            time.sleep(0.4)
+        except Exception:
+            break
+
+    if len(merged) > len(initial_elements):
+        logger.info(
+            "Android scroll-discovery: %d -> %d elements (%d swipes)",
+            len(initial_elements), len(merged), scrolls_done,
+        )
+    return merged
+
+
 def _register_state(
     graph: StateGraph,
     obs: Dict[str, Any],
@@ -3673,13 +3741,27 @@ def _register_state(
         id_elements = list(elements)
         if a11y_xml:
             # Scroll-discovery (D8)
-            if _has_scrollbar(elements):
-                elements = filter_nodes_for_app(
-                    a11y_xml,
-                    app_name,
-                    include_offscreen=True,
-                    debug_screenshot_path=no_subtree_ss,
-                )
+            _is_android = env is not None and mobile_ops.is_android_env(env)
+            # On Android the scrollable containers (ScrollView / RecyclerView)
+            # are non-interactive and get filtered out of `elements`, so
+            # _has_scrollbar(elements) is always False. Detect scrollability
+            # directly from the raw a11y XML instead.
+            _android_scrollable = _is_android and 'scrollable="true"' in a11y_xml
+            if (_has_scrollbar(elements) or _android_scrollable):
+                if _is_android:
+                    # uiautomator dumps only the current viewport, so the
+                    # include_offscreen a11y shortcut finds nothing off-screen
+                    # on Android. Physically swipe to reveal & aggregate rows.
+                    elements = _android_scroll_aggregate_elements(
+                        env, app_name, elements, no_subtree_ss,
+                    )
+                else:
+                    elements = filter_nodes_for_app(
+                        a11y_xml,
+                        app_name,
+                        include_offscreen=True,
+                        debug_screenshot_path=no_subtree_ss,
+                    )
 
             # Compute global_uid for each element
             window_rect = get_window_rect_from_a11y(a11y_xml, app_name)

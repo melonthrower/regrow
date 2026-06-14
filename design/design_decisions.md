@@ -376,6 +376,69 @@ capabilities: [
 
 ---
 
+### D13: 最短链指令生成 + 规模化采集落盘规范 (2026-06-14)
+
+**背景**: capability 合成跑通后，用户要求"直接合成指令后执行，不需要先前的 TaskComposer/ScenarioGenerator 两条管道"，并问指令是否支持"空缺参数、实机采集时再填"。随后明确大规模采集的目录/标注规范。
+
+**用户指令**: "我们不需要先前的路径了，直接合成指令后执行就好" / "我们现在的指令有没有空缺参数，等实机采集的时候再填的这种" / "叫 collections 吧，后面跟平台名/采集日期" / "图片一步保存一张就好" / "a11y树/按钮含义保存在遍历图中就好" / "通过图距离计算操作的合理性"
+
+**结论**:
+
+**1. 最短链指令生成器** `capability_instruction_gen.py`:
+- 直接读 page_capabilities.json → LLM 组合指令，绕过旧两条管道（旧管道保留不动）
+- 参数两类：编译期已知（enum 有 values）直接填值；运行时（`source=discover_at_runtime`）留 `<runtime>` 占位 + 记入 `runtime_slots`，实机打开页面看到真实选项再填（PROJECT_GOAL §3）
+- 指令携带 capability_refs + element_map/elements 接地，可转 Scenario 执行
+- `long_chain=True` 生成 4-6 个跨页功能串联的复杂指令（实测 19-21 步）
+- `to_scenarios()` 转成 executor 认的 Scenario：runtime ref 标 exploration_needed=True
+
+**2. 采集落盘规范** `collection_writer.py`，目录 `collections/<platform>/<date>/<app>/`:
+- 一步一张决策帧（before），step_i 的 after = step_{i+1} 的 before，存 N 张决策帧 + 1 张 final（无损减半）
+- a11y 树/按钮含义/capability 是**状态属性**存图里，轨迹每步只记 `arrived_node_id` 引用；仅当 off-graph（实机新页面，图里没有）才存当前帧 a11y 快照
+- 批次级存 capability 快照（capabilities/）做溯源 + instructions.json + manifest.json（step_type 分布统计）
+
+**3. 图距离判操作合理性**（PROJECT_GOAL §4）:
+- 目标节点 = capability_ref 的 node_id（最后一个 ref = 最终子目标）
+- 当前节点 = executor `_try_match_state` 匹配回的图节点
+- `nx.shortest_path_length(G, curr, target)` 有向距离，每步算 d_before/d_after
+- step_type 判据：delta<0=progress，>0=wrong_branch，revisit=backtrack，不可达=recovery，无节点变化=page_local（靠 reverse_step_completed 判），off_graph=未映射
+- **图距离负责跨页导航合理性，页内参数操作靠 reverse_step_completed，二者互补**
+
+**验证**: CAP001(鼠标主按钮→右键)实机采集跑通，step0=progress(dist 1→0)、step1=page_local(dist 0→0,completed)，落盘结构 + 标注全部正确。
+
+**触及的模块**:
+- 新建 `capability_instruction_gen.py`、`collection_writer.py`、`run_capability_collection.py`
+- design/modules 下对应留痕
+
+**不在本次**: step_type 的 exploration/evidence_check/impossible_stop 细分先留基础判据，复杂 recovery 轨迹的精细标注后续按真实采集数据迭代。
+
+---
+
+### D13.1: 图感知指令生成 + 关键图结构事实 (2026-06-14)
+
+**背景**: 长链实机采集 CAP002 判 impossible。用户质疑"功能都来自图里真实页面，自由组合为何会 impossible"。排查发现：
+
+**关键图结构事实（重要，后续都要用）**:
+- 真正的根是 **`d4bfd9a817093f91`**（Settings 主页，out=24, in=1），从它出发 49 节点中 45-46 个可达。
+- **`b4546bc95bc084c0` 不是主菜单**，是叶子（out=0, in=1），但 capability 合成给它起了 "切换系统设置分类" 这种误导名。早期误把它当主菜单 → "从主菜单 0/49 可达"的假象。
+- 仅 3 个节点从根不可达（`80017c7c`/`76a72251`/`2f9bc0bd`，疑似搜索/动态实例页）。
+
+**CAP002 impossible 三层原因**:
+1. 不是图不连通——夜灯页在图里、可达，组合合法。
+2. 真卡点在**实机执行层**：到显示页要切 Night Light 标签页，那帧 a11y/OCR 没捕获标签控件 → 判 impossible（GUI agent 执行层常见：标签/自定义 widget a11y 不可见）。
+3. pipeline 缺口：生成器没用图可达性约束，capability 自由组合不保证连通。
+
+**轨迹质量验证调研**（GUI-ReWalk 2509.15738 / OS-Genesis ACL2025 / NaturalGAIA）: LLM 过滤+打分、Trajectory Reward Model、稀疏成功奖励（到达目标状态）、终端 benchmark+人工评估。我们独有优势：可信状态图 → 图距离做客观每步 progress 验证。
+
+**结论 — 图感知指令生成**（`capability_instruction_gen.py`）:
+1. 生成器接 `graph` 参数，`_init_graph()` 自动识别根（max out-degree）+ 算可达集
+2. `load_capabilities()` 过滤不可达节点功能（226→203）
+3. 验证：图感知生成 4 条长链，62 个功能引用 0 不可达，相邻跳转通过 root 全连通
+4. 待改进：`b4546bc9` 类语义错误叶子（可达，过滤不掉）需"噪声节点"识别；实机标签控件 a11y 不可见需 OCR fallback / hover 触发
+
+**触及模块**: `capability_instruction_gen.py`、`run_capability_collection.py`
+
+---
+
 ## D14：发现阶段不操作输入框（安全护栏）
 
 日期：2026-06-14
@@ -409,3 +472,42 @@ VLM 明确授权才输入，否则返回 `None`（调用方标记已发现并跳
 **触及的模块**：`gui_rewalk/src/core/graph/traversal.py` 的 `_build_action`。
 调用方（~1402）本就处理 `action is None`（标记 visited + mark_explored +
 continue），无需改动。
+
+---
+
+## D15：移动端物理滚动发现（屏外元素覆盖）
+
+日期：2026-06-14
+
+**背景**：完整遍历（result_android_full2）80 个动作里 SCROLL=0，从不滚动。
+Settings 主页只发现 7 个元素（第一屏），屏外的"系统/安全/位置/存储/关于手机"
+等永远进不了 a11y 树，导致大量功能页未被探索（66 状态里 12 个 a11y 叶子页
+0 children、209 元素只探了 72 个）。
+
+**根因（四处叠加，真机 dump 逐一确证）**：
+1. **总开关失效**：`_has_scrollbar(elements)` 在已过滤的*可交互*元素里找 tag
+   含 "scroll"。但 Android 的 ScrollView/RecyclerView 是**非交互容器**，被
+   `filter_nodes_for_app` 过滤掉，不在 elements 里 → 永远 False，物理滚动逻辑
+   从不触发。（转换后 XML 里确有 2 个 `scroll-pane scrollable="true"`，只是
+   没进 elements 列表。）
+2. **a11y 捷径无效**：`include_offscreen=True` 假设 a11y 树含屏外元素，但
+   uiautomator dump **只导出当前视口**，屏外行根本不在树里。
+3. **物理滚动是 no-op**：`_scroll` 只认 `dy/dx`，scroll_discovery 发的
+   `direction/amount` 进来后 dy=dx=0 → 直接 return，swipe 不执行。
+4. （`_scroll_to_top` 用桌面 Ctrl+Home，Android 无映射——本次用反向 swipe 回顶。）
+
+**修复（三处代码）**：
+- `android_controller._scroll`：新增 `direction`("up/down/left/right") +
+  `amount` 解析，翻译成 finger swipe（露出下方内容 = 手指上滑）；保留原
+  `dy/dx` 路径。
+- `traversal._register_state`：滚动总开关对 Android 改为直接查
+  `a11y_xml` 是否含 `scrollable="true"`（绕过被过滤的容器问题）。
+- `traversal._android_scroll_aggregate_elements`（新增）：Android 走物理滚动
+  聚合——下滑→重新 dump→按 tag/name/text 去重合并→连续无新增或达 8 次上限
+  停止→反向 swipe 回顶（保证注册帧坐标与初始一致）。桌面端仍走 a11y 捷径。
+
+**真机验证**：Settings 主页 **7 → 21 元素（4 次 swipe）**，屏外功能项被滚出
+并发现。SCROLL 动作正式进入遍历。
+
+**与既有修复正交**：不影响 D14 输入框护栏（滚动是发现，不操作）、不影响
+命名修复。回顶用反向 swipe 而非 hard reset，避免打断 backtrack。

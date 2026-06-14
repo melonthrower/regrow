@@ -209,8 +209,68 @@ def _convert_node(
     return elem
 
 
+# Resource-id suffixes of pure layout containers whose own ``name`` (derived
+# from the resource-id, e.g. "icon frame") must never be promoted to the
+# clickable row's title.  The real title lives in an ``:id/title`` label.
+_STRUCTURAL_RESID_SUFFIXES = (
+    "icon_frame", "text_frame", "icon", "widget_frame", "image_frame",
+)
+# Display names those structural containers end up carrying once their
+# resource-id is humanised (see ``_convert_uia_node``: "icon_frame" -> "icon
+# frame").  Secondary guard for when resource-id is absent.
+_STRUCTURAL_NAMES = {
+    "icon frame", "text frame", "icon", "widget frame", "image frame",
+}
+
+
+def _resid_suffix(node: ET.Element) -> str:
+    """Last path segment of a node's resource-id (``a:id/title`` -> ``title``)."""
+    resid = (node.get("resource-id", "") or "").strip()
+    return resid.split("/")[-1] if resid else ""
+
+
 def _first_descendant_name(elem: ET.Element) -> str:
-    """Return the first non-empty name/text among descendants."""
+    """Pick the best human title among *elem*'s descendants.
+
+    Settings rows (and most androidx ``Preference`` / RecyclerView items) nest
+    an ``icon_frame`` *before* the ``text_frame`` that holds the real title.
+    The naive "first non-empty name" therefore promotes the container label
+    ("icon frame") to the whole row, collapsing every distinct row to the same
+    name -- which collapses their ``global_uid``s and makes the traversal skip
+    them as duplicates.
+
+    Priority:
+      1. An ``:id/title`` label (AOSP-exact, e.g. "Connected devices").
+      2. The first label/text that is *not* a structural container
+         (generalises to third-party apps that don't use ``:id/title``).
+      3. Fallback: the original first-non-empty behaviour.
+
+    The title alone is used, never the summary -- summaries are volatile
+    ("100%", an SSID, a pairing state) and would make ``global_uid`` drift.
+    """
+    # Pass 1 — exact title label.
+    for child in elem.iter():
+        if child is elem:
+            continue
+        if _resid_suffix(child) == "title":
+            value = (child.get("name", "") or child.text or "").strip()
+            if value:
+                return value
+
+    # Pass 2 — first non-structural label/text.
+    for child in elem.iter():
+        if child is elem:
+            continue
+        value = (child.get("name", "") or child.text or "").strip()
+        if not value:
+            continue
+        if _resid_suffix(child) in _STRUCTURAL_RESID_SUFFIXES:
+            continue
+        if value.lower() in _STRUCTURAL_NAMES:
+            continue
+        return value
+
+    # Pass 3 — original behaviour (nothing better was found).
     for child in elem.iter():
         if child is elem:
             continue

@@ -3593,13 +3593,12 @@ def _android_scroll_aggregate_elements(
     # D18 fix: absorb single-dump jitter. A swipe that reveals nothing new is
     # NOT proof we reached the bottom — uiautomator occasionally dumps a
     # partial viewport, so one empty pass can drop a row that the next pass
-    # finds (root cause of the 26-vs-25 split). We only stop when EITHER:
-    #   (a) the viewport stops physically moving (two consecutive identical
-    #       viewport fingerprints = list truly bottomed out), or
-    #   (b) we see ``_SCROLL_NO_NEW_PATIENCE`` consecutive no-new-element
-    #       passes (guards against an unscrollable surface reporting movement).
+    # finds (root cause of the 26-vs-25 split). Only stop after
+    # ``_SCROLL_NO_NEW_PATIENCE`` *consecutive* no-new passes; a productive
+    # swipe in between resets the streak. (An identical-viewport check was
+    # tried as a bottom signal but collides with jitter — see
+    # tools/test_d18_aggregation.py — so termination is streak-only.)
     no_new_streak = 0
-    prev_viewport_fp = None
     for _ in range(max_scrolls):
         try:
             env.controller.execute_gui_action({
@@ -3627,15 +3626,14 @@ def _android_scroll_aggregate_elements(
                 merged.append(e)
                 added += 1
 
-        # Viewport fingerprint = set of element keys currently on screen.
-        # When two consecutive swipes show the IDENTICAL viewport the list has
-        # physically bottomed out (the swipe no longer moves content), which is
-        # a reliable stop signal independent of dump jitter.
-        viewport_fp = frozenset(_element_key(e) for e in new_elems)
-        if prev_viewport_fp is not None and viewport_fp == prev_viewport_fp:
-            break
-        prev_viewport_fp = viewport_fp
-
+        # Termination is driven SOLELY by the consecutive-no-new streak.
+        # An identical viewport is NOT a reliable bottom signal on its own:
+        # a single jittered dump can repeat the previous viewport while more
+        # rows still lie below (verified by tools/test_d18_aggregation.py —
+        # an instant break here drops the tail). At a true bottom every swipe
+        # yields added==0, so the streak reaches _SCROLL_NO_NEW_PATIENCE and
+        # we stop; a transient empty pass is absorbed because the next
+        # productive swipe resets the streak.
         if added == 0:
             no_new_streak += 1
             if no_new_streak >= _SCROLL_NO_NEW_PATIENCE:

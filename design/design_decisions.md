@@ -691,3 +691,29 @@ explored 记录全失配。分流到"仅移动端 + 仅可滚动容器内"把影
 - 不是搜索框（D17 已关；各分支子树大小相当，搜索非元凶）
 
 **触及模块（下次）**：`traversal.py`（`_register_state` 的 state_id 计算 / `_android_scroll_aggregate_elements` / `_resync_current_state`）、`state_graph.py`（`compute_a11y_state_id`）。属高风险区（动 state 签名 + backtrack/resync），**必须先复现再改、小步验证**。
+
+---
+
+### D18 复现阶段结论（2026-06-16，小克）
+
+**已复现**（脚本 `tools/repro_d18_state_id.py`，read-only）：
+- `compute_a11y_state_id` 复算存档节点 c2ad6d49 = 存储值，逐字节匹配 → 算法可复现。
+- 同页 10 元素 vs 模拟 6 元素子集 → 两个不同 state_id（不合并）。骨架子集 → 相同 id。
+
+**诊断修正（重要，与原 D18 方向1不同）**：
+1. **"滚动发现元素不进哈希"早已实现**：`_register_state` traversal.py:3751 `id_elements = list(elements)` 在滚动聚合**之前**快照，3792 行 state_id 用的就是滚动前首屏集。D16 落地时已加此防线。
+2. **真病根 = 首屏 a11y dump 本身就抖动**：不是滚动聚合步骤。uiautomator 每次 dump 只给当前 viewport，BACK 返回/dump 时机让同一页首屏停在不同滚动位 → 首屏元素集本身 6 vs 10。现有防线挡不住。
+
+**真实样本（脚本 `tools/probe_d18_scroll_split.py`）**：本地 12 个 android 存档扫出 **23 对**"同页不同元素数"（global_uid 高重合、state_id 不同）。最强样本 App 列表页 `038fee21`(26els) vs `94c6caffad68`(25els)，23 共享，差异落在滚动容器 `main_content>apps_list` + `pinned_header`。
+
+**方案探索（脚本 `tools/validate_d18_fix.py`，三个候选全部在真实样本上验证）**：
+- 候选A「滚动容器内容计数桶模糊化」→ **0/5 合并失败**。
+- 候选B「容器存在性集合（不计数）」→ **0/5 合并失败**。
+- 失败根因：**容器层级的"出现与否"本身也随滚动抖动**（A 没 dump 到 `pinned_header` 容器，B 有）。**没有"从单视图可算 + 滚动稳定"的元素级骨架特征**——因为签名的输入（单次 dump 元素集）本身不确定。
+- 子集分析：15 对里 **9 对是纯子集关系，6 对非子集**（各有独占项，如 filter spinner）。"取并集做规范页"对子集可行、对非子集不行。
+
+**结论**：原 D18 修法方向1后半句"state_id 只取稳定骨架"**被数据证伪**——无稳定骨架可取。可行方向收窄为：
+- **方向1前半句「滚到底再算 state_id」**（治本，让首屏元素集完整且稳定后再哈希；但要解决"滚到底"的判定与回滚定位）。
+- **方向2「resync 补 recovery 边」**（治标低风险，消除孤儿，不解决合并）。
+- **新方向：跨访问 uid 并集合并**（在 add_state 时，若新节点 uid 集与已有节点高 jaccard 则 merge 到已有 id；对 9/15 子集情形有效，对非子集需阈值合并）。
+属高风险区，下一步应由用户在「滚到底」vs「resync补边」vs「uid并集合并」间拍板再实现。

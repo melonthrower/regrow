@@ -121,6 +121,10 @@ OBS_RECOVERY_INTERVAL_S = 5.0     # seconds between observation recovery retries
 OBS_CONTROLLER_READY_TIMEOUT_S = 60.0
 TRANSIENT_STATE_RETRY_LIMIT = 2   # retries before a transient observation miss becomes unreachable
 SELF_LOOP_A11Y_RECAPTURE_DELAY_S = 0.8
+# D18: how many consecutive no-new-element swipes to tolerate before treating
+# the scroll as exhausted. >1 absorbs single-dump jitter where one swipe
+# misses a row the next swipe finds (cause of same-page state_id splits).
+_SCROLL_NO_NEW_PATIENCE = 2
 NO_SUBTREE_DEBUG_DIR = os.path.join("logs", "no_subtree")
 RESET_FAILURE_DEBUG_DIR = os.path.join("logs", "reset_failure")
 RESET_FAILURE_JSON_PATH = os.path.join("logs", "reset_failure.json")
@@ -3586,6 +3590,16 @@ def _android_scroll_aggregate_elements(
     merged = list(initial_elements)
     seen = {_element_key(e) for e in merged}
     scrolls_done = 0
+    # D18 fix: absorb single-dump jitter. A swipe that reveals nothing new is
+    # NOT proof we reached the bottom — uiautomator occasionally dumps a
+    # partial viewport, so one empty pass can drop a row that the next pass
+    # finds (root cause of the 26-vs-25 split). We only stop when EITHER:
+    #   (a) the viewport stops physically moving (two consecutive identical
+    #       viewport fingerprints = list truly bottomed out), or
+    #   (b) we see ``_SCROLL_NO_NEW_PATIENCE`` consecutive no-new-element
+    #       passes (guards against an unscrollable surface reporting movement).
+    no_new_streak = 0
+    prev_viewport_fp = None
     for _ in range(max_scrolls):
         try:
             env.controller.execute_gui_action({
@@ -3612,8 +3626,22 @@ def _android_scroll_aggregate_elements(
                 seen.add(k)
                 merged.append(e)
                 added += 1
-        if added == 0:
+
+        # Viewport fingerprint = set of element keys currently on screen.
+        # When two consecutive swipes show the IDENTICAL viewport the list has
+        # physically bottomed out (the swipe no longer moves content), which is
+        # a reliable stop signal independent of dump jitter.
+        viewport_fp = frozenset(_element_key(e) for e in new_elems)
+        if prev_viewport_fp is not None and viewport_fp == prev_viewport_fp:
             break
+        prev_viewport_fp = viewport_fp
+
+        if added == 0:
+            no_new_streak += 1
+            if no_new_streak >= _SCROLL_NO_NEW_PATIENCE:
+                break
+        else:
+            no_new_streak = 0
 
     # Swipe back to the top so the registered frame matches initial coords.
     for _ in range(scrolls_done):
@@ -3749,6 +3777,15 @@ def _register_state(
         # which breaks back-edge closure and backtrack replay.  Hash the
         # stable on-screen skeleton; keep offscreen rows only for exploration.
         id_elements = list(elements)
+        # D18: when the Android physical-scroll aggregator runs to a
+        # deterministic bottom (see _android_scroll_aggregate_elements), the
+        # AGGREGATED full set is the scroll-stable identity — more stable than
+        # the first-viewport snapshot, because the first viewport itself
+        # jitters across visits (BACK lands at different scroll offsets). In
+        # that case we hash the aggregated set so repeat visits to the same
+        # page converge to one state_id. Desktop include_offscreen path keeps
+        # the original first-viewport snapshot (D16) — unchanged.
+        used_android_aggregate = False
         if a11y_xml:
             # Scroll-discovery (D8)
             _is_android = env is not None and mobile_ops.is_android_env(env)
@@ -3765,6 +3802,7 @@ def _register_state(
                     elements = _android_scroll_aggregate_elements(
                         env, app_name, elements, no_subtree_ss,
                     )
+                    used_android_aggregate = True
                 else:
                     elements = filter_nodes_for_app(
                         a11y_xml,
@@ -3789,7 +3827,11 @@ def _register_state(
                     container_chain=getattr(e, "container_chain", ""),
                 )
 
-        state_id = StateGraph.compute_a11y_state_id(id_elements)
+        # D18: hash the aggregated full set on Android scroll pages (stable
+        # across visits now that aggregation converges deterministically);
+        # otherwise hash the first-viewport snapshot (D16, desktop/no-scroll).
+        id_source = elements if used_android_aggregate else id_elements
+        state_id = StateGraph.compute_a11y_state_id(id_source)
         state_type = "a11y"
     elif sparse_a11y_visual_fallback:
         if a11y_xml:

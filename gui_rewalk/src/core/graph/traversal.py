@@ -96,6 +96,14 @@ REPLAY_POPUP_SETTLE_MAX_S = 5.0   # max time to wait for next hop element
 REPLAY_POPUP_POLL_INTERVAL_S = 0.4
 SEARCH_PROBE_WAIT_S = 2.5   # wait after each controlled search query
 SEARCH_PROBE_MAX_CANDIDATES = 3
+# Master switch for the search-probe mechanism (typing controlled queries into
+# a search box to *discover* more pages). Disabled per user decision (D14
+# extension): the discovery phase should not type text into search boxes —
+# search-result pages are query-generated, not the app's intrinsic feature
+# pages, and they inject query-dependent noise. With this off, a search box is
+# still discovered + marked visited but never typed into (it falls through the
+# D14 input-field guard to the "discover-only, not operated" path).
+SEARCH_PROBE_ENABLED = False
 TRANSITION_EXTRA_WAIT_DEFAULT_S = 4.0
 TRANSITION_EXTRA_WAIT_MAX_S = 12.0
 MAX_BACKTRACK_RETRIES = 3   # attempts before marking a state unreachable
@@ -10771,9 +10779,13 @@ def _build_action(
         #   • an explicit vlm_input_text the VLM decided to enter.
         # Otherwise return None so the caller marks the field as discovered and
         # skips it WITHOUT clicking or typing (per design: "完全不碰").
-        if _is_search_probe_element(element) or str(
-            element.get("vlm_input_text", "") or ""
-        ).strip():
+        # When search probing is disabled, a search-box candidate must NOT type
+        # even if the VLM supplied vlm_input_text — searching is off entirely.
+        _is_search_box = bool(element.get("is_search_probe_candidate"))
+        _vlm_text = str(element.get("vlm_input_text", "") or "").strip()
+        if _is_search_probe_element(element) or (
+            _vlm_text and not (_is_search_box and not SEARCH_PROBE_ENABLED)
+        ):
             return _build_compound_input_action(element, cx, cy), f"Type into {label}"
         return None, f"input field (discover-only, not operated): {label}"
 
@@ -10868,6 +10880,12 @@ def _input_text_for_element(element: Dict[str, Any]) -> str:
 
 
 def _is_search_probe_element(element: Dict[str, Any]) -> bool:
+    if not SEARCH_PROBE_ENABLED:
+        # Search probing disabled (D14 extension): never treat a search box as
+        # a probe target, so it falls through the input-field guard to the
+        # "discover-only, not operated" path (discovered + marked visited, but
+        # never typed into).
+        return False
     return bool(
         element.get("is_input_field")
         and element.get("is_search_probe_candidate")

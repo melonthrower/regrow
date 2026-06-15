@@ -600,3 +600,50 @@ explored 记录全失配。分流到"仅移动端 + 仅可滚动容器内"把影
 
 **不在本次**：桌面端结构身份（命名容器锚）、D11 发现型 SCROLL 建 macro-state
 （需先有稳定 uid 才能做收敛，是 D16 的下游）。
+
+---
+
+## D17：发现阶段关闭搜索框文字探索（D14 延伸）
+
+日期：2026-06-15
+分支：`feat/aliyun-provider`
+
+**背景**：D16 服务器验证遍历（result_android_d16_server，50 states/51 edges）
+跑通后，用图数据复盘主页 `b11052d6`：18 个导航元素全部 `visited=T`，但**只有
+5 条出边**（Search/Network/Connected devices/Apps/Notifications），其余 13 个
+分支（Battery/Storage/Security/Privacy/Location/...）没探到。
+
+**用数据排除了"搜索框吃光预算"的猜测**：各分支子树大小相当
+（Search=9、Network=11、Connected=11、Apps=11、Notifications=7），搜索子树
+甚至不是最大的。**主页只探 5/18 的真因是深度优先吃光 50 states 预算**——5 条
+分支各自深探到底就撑满上限，剩 13 个分支没轮到（被收尾逻辑标 visited）。
+
+**两件独立的事，分别处理**：
+
+**1. 主页广度未覆盖（调度问题，本次不改代码）**：
+- 真因 = `_try_direct_continue` 就近深探使 BFS 退化偏 DFS + 50 states 太小
+  （Settings 17 分支 × 每分支 ~10 节点 ≈ 需 150-170 states）
+- 解法是调大 `max_graph_states` 或给"根的直接子项"更高 BFS 优先级
+- **不是 bug，是预算/调度策略**，按原框架继续遍历，下一轮调大上限验证
+
+**2. 搜索框不再输入文字（本次改动，用户拍板）**：
+- **用户指令**："搜索框我还是原先的意见：不要输入文字试探索了"
+- 理由：搜索结果页是 query 动态生成的，不是 app 固有功能页面；采集进图既
+  偏离"发现固有功能页"目标，又引入 query 相关噪声（那 9 个搜索子树节点是
+  "display" 搜出来的）。这是 D14"只发现功能页面，不实现功能"原则的延伸——
+  把"不碰非搜索输入框"扩展到"也不往搜索框打字"。
+- **改动（traversal.py，最小可逆）**：
+  - 新增模块级开关 `SEARCH_PROBE_ENABLED = False`
+  - `_is_search_probe_element`：开关关时恒返回 False → 搜索框落入 D14 输入框
+    护栏的"discover-only, not operated"分支（发现+标 visited，不点不输入）
+  - `_build_action` 护栏：搜索框候选（is_search_probe_candidate）即使 VLM 给了
+    `vlm_input_text` 也不输入；**非搜索输入框的 VLM 授权输入路径（D14 合法）
+    保持不变**
+- **离线验证**：搜索框（探针候选 / 带 vlm_input_text）→ 均判 None（不碰）；
+  非搜索授权输入框 → 仍 TYPE（D14 未破坏）；普通无授权输入 → None。四种全对。
+
+**触及模块**：`gui_rewalk/src/core/graph/traversal.py`
+（`SEARCH_PROBE_ENABLED`、`_is_search_probe_element`、`_build_action` 护栏）。
+
+**遗留（独立待办）**：主页广度覆盖（调大 states 上限 / BFS 根子项优先级），
+以及 50-states 上限时残留未探元素被标 visited 是否污染 visited 语义（待查）。

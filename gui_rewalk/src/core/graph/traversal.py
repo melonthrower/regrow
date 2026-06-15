@@ -987,6 +987,7 @@ def execute_graph_exploration(
                         width=vd["width"],
                         height=vd["height"],
                         window_rect=window_rect,
+                        container_chain=vd.get("container_chain", ""),
                     )
                     if guid and memory.get_transition(guid):
                         logger.info(
@@ -3546,6 +3547,7 @@ def _vlm_scroll_expand(
                 width=e.width,
                 height=e.height,
                 window_rect=window_rect,
+                container_chain=getattr(e, "container_chain", ""),
             )
 
     new_dicts = [_elem_to_dict(e) for e in expanded]
@@ -3776,6 +3778,7 @@ def _register_state(
                     width=e.width,
                     height=e.height,
                     window_rect=window_rect,
+                    container_chain=getattr(e, "container_chain", ""),
                 )
 
         state_id = StateGraph.compute_a11y_state_id(id_elements)
@@ -3794,6 +3797,7 @@ def _register_state(
                     width=e.width,
                     height=e.height,
                     window_rect=window_rect,
+                    container_chain=getattr(e, "container_chain", ""),
                 )
         state_id = _compute_visual_id(graph, screenshot_bytes)
         state_type = "visual_sparse_a11y"
@@ -3981,6 +3985,7 @@ def _register_visual_self_loop_state(
                         width=e.width,
                         height=e.height,
                         window_rect=window_rect,
+                        container_chain=getattr(e, "container_chain", ""),
                     )
                 elem_dicts = [_elem_to_dict(e) for e in elements]
         except Exception as exc:
@@ -4064,6 +4069,7 @@ def _elem_to_dict(e: UIElement) -> Dict[str, Any]:
         "is_input_field": e.is_input_field,
         "visited": e.visited,
         "global_uid": e.global_uid,
+        "container_chain": getattr(e, "container_chain", ""),
     }
     if getattr(e, "extra", None):
         elem["extra"] = dict(e.extra)
@@ -11590,6 +11596,7 @@ def _try_known_transition_nav(
             width=e.width,
             height=e.height,
             window_rect=window_rect,
+            container_chain=getattr(e, "container_chain", ""),
         )
         transition = memory.get_transition(uid)
         if transition is not None:
@@ -11700,6 +11707,7 @@ def _frontier_equivalent_options_accessible(
             width=elem.width,
             height=elem.height,
             window_rect=live_window_rect,
+            container_chain=getattr(elem, "container_chain", ""),
         )
         live_by_uid[uid] = elem
 
@@ -11866,6 +11874,7 @@ def _try_direct_continue(
             width=le.width,
             height=le.height,
             window_rect=live_window_rect,
+            container_chain=getattr(le, "container_chain", ""),
         )
         live_by_uid[uid] = le
         _sig = _element_signature(le.role, le.name)
@@ -12430,6 +12439,7 @@ def _live_global_uid(
             width=elem.width,
             height=elem.height,
             window_rect=window_rect,
+            container_chain=getattr(elem, "container_chain", ""),
         )
     except Exception:
         return ""

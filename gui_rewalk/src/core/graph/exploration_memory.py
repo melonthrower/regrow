@@ -60,6 +60,7 @@ def compute_global_uid(
     width: int,
     height: int,
     window_rect: Optional[Tuple[int, int, int, int]] = None,
+    container_chain: str = "",
 ) -> str:
     """Compute a coordinate-independent semantic UID for an element.
 
@@ -72,13 +73,27 @@ def compute_global_uid(
 
     Unnamed elements fall back to a fine window-relative quadrant for
     basic disambiguation.
+
+    **Structural identity (D16)**: when *container_chain* is non-empty (the
+    element lives inside one or more resource-id'd containers, as exposed by
+    Android uiautomator), a named element's identity is anchored to its
+    container chain + name instead of the screen *zone*.  This makes the UID
+    immune to scrolling (vertical, horizontal, zoom) — a list row keeps the
+    same UID no matter where it is scrolled on screen, fixing the same-page
+    split documented in D16.  Platforms without resource-id (GTK desktop)
+    always pass an empty chain and therefore keep the legacy zone behaviour
+    unchanged — so this branch is a pure addition with zero desktop impact.
     """
     cx = screen_x + width // 2
     cy = screen_y + height // 2
 
     identity = name if name else text
 
-    if identity:
+    if identity and container_chain:
+        # Structural, scroll-stable identity: anchor to the container the
+        # element lives in, not its on-screen position. See D16.
+        raw = f"{app_name}|{role}|{container_chain}|{identity}"
+    elif identity:
         zone = _compute_coarse_zone(cx, cy, window_rect)
         raw = f"{app_name}|{role}|{identity}|z{zone}"
     else:

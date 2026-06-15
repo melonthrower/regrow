@@ -114,6 +114,11 @@ class UIElement:
     is_input_field: bool
     visited: bool = False
     global_uid: str = ""
+    # Structural container chain (ancestor resource-ids, nearest-first) used
+    # for scroll-stable element identity on platforms that expose resource-id
+    # (e.g. Android uiautomator). Empty on platforms without resource-id
+    # (GTK desktop), where global_uid falls back to coordinate zone. See D16.
+    container_chain: str = ""
     # Extra metadata carried for debugging / logging
     extra: Dict = field(default_factory=dict)
 
@@ -166,6 +171,40 @@ def _first_descendant_text(node: ET.Element) -> str:
         if text:
             return text
     return ""
+
+
+def _extract_container_chain(
+    node: ET.Element,
+    parent_map: Dict[int, ET.Element],
+    max_ids: int = 2,
+) -> str:
+    """Return a scroll-stable container signature for *node*.
+
+    Walks ancestors collecting their ``resource-id`` (short form, after the
+    last ``/``) and returns the nearest ``max_ids`` joined nearest-last, e.g.
+    ``"list_container>recycler_view"``.  This identifies *which container* an
+    element lives in without referencing screen coordinates, so it survives
+    scrolling (vertical, horizontal, or zoom).
+
+    Returns ``""`` when no ancestor exposes a resource-id (e.g. GTK desktop),
+    in which case callers fall back to the legacy coordinate-zone identity.
+    See design_decisions.md D16.
+    """
+    chain: list = []
+    cur = parent_map.get(id(node))
+    depth = 0
+    while cur is not None and depth < 40:
+        rid = cur.get("resource-id", "") or ""
+        if rid:
+            short = rid.split("/")[-1] if "/" in rid else rid
+            chain.append(short)
+        cur = parent_map.get(id(cur))
+        depth += 1
+    if not chain:
+        return ""
+    # chain is nearest-first; keep nearest `max_ids`, render nearest-last
+    nearest = chain[:max_ids]
+    return ">".join(reversed(nearest))
 
 
 def _nearest_actionable_ancestor_info(
@@ -534,6 +573,7 @@ def filter_nodes_for_app(
             height=sizes[1],
             is_anchor=is_anchor,
             is_input_field=is_input,
+            container_chain=_extract_container_chain(node, parent_map),
             extra=extra,
         )
         elements.append(elem)

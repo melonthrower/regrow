@@ -511,3 +511,92 @@ Settings 主页只发现 7 个元素（第一屏），屏外的"系统/安全/�
 
 **与既有修复正交**：不影响 D14 输入框护栏（滚动是发现，不操作）、不影响
 命名修复。回顶用反向 swipe 而非 hard reset，避免打断 backtrack。
+
+---
+
+## D16：结构化元素身份（global_uid 去坐标化）—— 滚动导致同页分裂的根因
+
+日期：2026-06-15
+分支：`feat/aliyun-provider`
+状态：**根因已用真实数据证实，方案已验证，代码改动待落地（先移动端）**
+
+**背景**：整夜那轮（`result_android_overnight_20260615`）Android Settings 主页
+出现"只探一个"。复盘图发现主页被注册成 **3 个互不相连的根节点**
+（in 度全为 0）：`4ea30233`(8元素,out=1)、`a8a82dd7`(21元素,out=7)、
+`aa5854c6`(网络偏好子页被误当根)。`a8a82dd7` 才是滚动聚合后被充分探索的
+主页（D15 的 7→21 生效），`4ea30233` 是滚动前的孤立快照，点了 1 个就转移、
+再没回来 —— 这就是"主页只探一个"的来源。**不是漏探（内部入口在 21 元素版
+全覆盖），是同一个主页分裂成了多个 state。**
+
+**根因（代码 + 数据双重证实）**：
+`compute_global_uid`（exploration_memory.py:53）把**身份**和**屏幕坐标**焊死：
+- 有 name 的元素：`raw = app_name|role|identity|z{zone}`，zone 是 `_compute_coarse_zone`
+  算的 **3×3 屏幕网格行列**。
+- `_register_state`（traversal.py:3731-3781）虽然用滚动前的 `id_elements`
+  冻结骨架算签名（注释明说是为了"防止主页 hash 成两个 id"），但 zone 含
+  纵向行分量 → 当顶部插入 search bar / Google 把整列表下推时，**同一行跨过
+  网格行边界 → uid 漂移 → 骨架 hash 变 → 分裂**。
+
+**真实数据（4ea30233 vs a8a82dd7 同名行 uid 对比）**：
+
+| 行 | 坐标 uid(8元素) | 坐标 uid(21元素) | 结构 sig(两态) |
+|---|---|---|---|
+| 网络和互联网 | a70b0d9d | 47ebe079 ❌变 | 1ff40721 = 1ff40721 ✅ |
+| 应用 | c8ab84b6 | cf84e421 ❌变 | e049d8c2 = e049d8c2 ✅ |
+| 已连接的设备 | bc21f505 | bc21f505 | 0fa44f26 ✅ |
+| 通知 | 870c56ee | 870c56ee | 760d7830 ✅ |
+
+**关键纠正：这不是移动端专属问题，桌面端同样中招。**
+最初以为桌面端没事（GNOME Settings 存档 1427 元素 0 撞 uid）——那是因为
+GNOME Settings 用分页/侧边栏导航、**几乎不滚动**。换成真正会滚动的桌面应用
+（VS Code：Extensions / Keybindings / 编辑器都是长滚动列表），
+`tools/probe_desktop_split.py` 实测 **27 节点里 34 对疑似同页分裂**，
+其中 `258f89a0` vs `cc03107a` 元素名集合 **jaccard=0.99**（几乎完全相同却是
+两个 state id）。**坐标身份 + 滚动 = 同页分裂，是桌面/移动通病。**
+
+**验证脚本（全部 read-only，存 `tools/`）**：
+- `probe_structural_identity.py`：证实"容器链 + name"结构 sig 对滚动免疫
+- `probe_structural_identity_v2.py`：同名同容器撞 sig 实测 7 组（T-Mobile×2、
+  Google Play 商店×2、settingslib main switch×2 等）→ 纯 `容器+name` 会撞
+- `probe_desktop_split.py`：桌面端 VS Code 34 对分裂、jaccard 0.99
+- index 方案**被证伪**：给 sig 加"容器内序号"后，滚动顶部插入元素使全体序号
+  整体 +1（网络 i0→i1、应用 i2→i3）→ indexed-sig 全变，index 引入了和坐标
+  一样的滚动漂移。**不能用绝对 index。**
+
+**两端结构锚不同（实测）**：
+
+| | Android(uiautomator) | 桌面(GTK / VS Code) |
+|---|---|---|
+| resource-id | **有**（com.android.settings:id/...） | **无（全 0）** |
+| 可用锚 | resource-id 容器链 | **命名容器 tag+name**（list=Extensions、tool-bar、page-tab-list） |
+| 实测分裂 | 主页 8/21 三根 | 34 对，jaccard≤0.99 |
+
+**方案（先不动手，已与用户确认"先改移动端，桌面之后再说"）**：
+1. **桌面端维持现状不动**（GNOME Settings 零问题；VS Code 虽有分裂但锚不同、
+   需单独验证 fallback 锚的滚动稳定性）—— 列为待解决，见
+   `design/modules/open_issue_desktop_scroll_identity.md`。
+2. **移动端**：`compute_global_uid` 对**可滚动容器内**的命名元素改用
+   **结构身份**：`app_name|role|容器resource-id链[-2:]|name`，去掉 zone 纵向
+   分量 → 对任意方向滚动免疫（不只竖滑，横滑/缩放同样无关，因为根本不引用坐标）。
+3. **同名兜底**：仅当结构 sig 在**同一帧内**撞车（实测那 7 组同名控件，且都不在
+   主滚动列表）时，才回退坐标 zone 做二次区分 —— 滚动稳定的行永不碰坐标，
+   真同名靠坐标分开。**分层：先结构身份，撞车才加坐标。**
+
+**数据管线缺口（落地前必处理）**：序列化后的元素（elements.json）**不带
+resource-id、不带容器链** —— `filter_nodes_for_app` 算了 `actionable_ancestor_*`
+但没存容器 resource-id 链，UIElement 也无此字段。需在 `filter_nodes_for_app`
+新增"容器 resource-id 链"提取并挂到 UIElement，`compute_global_uid` 才拿得到。
+
+**触及模块（落地时）**：
+- `app_filter.py`：UIElement 加 `container_chain` 字段；`filter_nodes_for_app`
+  提取祖先 resource-id 链（Android）/ 命名容器 tag+name（桌面，延后）
+- `exploration_memory.py`：`compute_global_uid` 加结构身份分支 + 同名坐标兜底
+- `traversal.py`：`_register_state` 确认 id_elements 用新 uid
+- design/modules/exploration_memory.md（或新建）同步留痕
+
+**blast radius 警告（沿用 fix_20260614 顾虑）**：改 uid 会让历史 run 的
+explored 记录全失配。分流到"仅移动端 + 仅可滚动容器内"把影响面压到最小，
+且移动端遍历尚在早期（整夜那轮即验证轮），历史包袱小。
+
+**不在本次**：桌面端结构身份（命名容器锚）、D11 发现型 SCROLL 建 macro-state
+（需先有稳定 uid 才能做收敛，是 D16 的下游）。

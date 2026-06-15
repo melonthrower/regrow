@@ -647,3 +647,47 @@ explored 记录全失配。分流到"仅移动端 + 仅可滚动容器内"把影
 
 **遗留（独立待办）**：主页广度覆盖（调大 states 上限 / BFS 根子项优先级），
 以及 50-states 上限时残留未探元素被标 visited 是否污染 visited 语义（待查）。
+
+---
+
+## D18：滚动发现不确定性 = 覆盖不全 + state_id 不稳 + 孤儿节点的共同根因（待修，新开对话解决）
+
+日期：2026-06-15
+状态：**根因已用真实数据完整定位，方案未实现，下个对话专门解决**
+
+**怎么查到的**：D16/D17 落地后，在 js1 服务器跑大预算遍历验证（result_android_d17_bigbudget，先 150 states→resume 到 1000/3000）。从"主页只探一个"一路复盘到最深根因。
+
+**实验结论（逐条数据支撑）**：
+
+1. **大预算无效**：上限给到 3000 actions，实际只跑 184 actions 就 `Exploration finished`（BFS 队列空了，非预算耗尽）。**排除了"预算不足"假说**——主页广度差不是预算造成的。
+
+2. **主页广度仍差**：最终 117 节点的大图里，主页 `b11052d6` 还是只有 8 条出边（Search/Network/Connected/Apps/Notifications/Battery/Storage/Sound），**System/About/Tips/Wallpaper/Accessibility/Security/Privacy/Location/Passwords/Digital Wellbeing/Google 这 13 个分支从主页一个都没探出**。它们被标 visited 却从未产生 Step（"假性探完"，进不了 BFS 队列）。
+
+3. **孤儿节点**：最终图 6 个根（in=0），13 个节点不可达。5 个孤儿全是 resume 后产生、且都带 "Navigate up"（子页）。
+
+4. **孤儿根因（代码+日志双重定位）**：
+   - 日志链：点到外部应用入口（Google→nexuslauncher 等）→ BACK 退出 app → `Hard reset mismatch: expected=c2ad6d49, got=93273a2c` → backtrack 判失败 → `_resync_current_state` → `New state 93273a2c (孤儿)`
+   - 代码：`_resync_current_state`（traversal.py:3080）调 `_register_state` 时传 **`action_path=[]`** 且**不写任何边**——resync 是"迷路后重新定位"，无源状态概念，故注册的节点天然零入边 = 孤儿。孤儿还会成为 current 继续探出子树 → 整片不可达。
+
+5. **最深根因——滚动发现不确定性（核心病灶）**：
+   - Wi-Fi 页在图里有**两个节点**：`c2ad6d49`（10 元素，正常入边）和 `93273a2c`（6 元素，孤儿）。
+   - 两者的 Wi-Fi/Network preferences/Saved networks/Non-carrier 4 个元素 **global_uid 逐字节相同**（D16 元素身份判断正确，确属同一页）。
+   - 但 **state_id 不同**（`compute_a11y_state_id` 基于全元素集合，10≠6）→ 没合并。
+   - 元素数为何 10 vs 6？**滚动聚合不确定**（`_android_scroll_aggregate_elements` 每次滑动距离/dump 时机有差异，停在不同元素数）——D15/D16 已知此不确定性。
+   - **因果闭环**：滚动不确定 → 同页两次元素集不同 → state_id 不稳 → ①同页未合并 ②resync 时算不出"已存在的页"故抢注成孤儿 ③主页 18 vs 21 元素两次跑覆盖不同（漏 System/About 真功能页）。
+
+**核心洞察**：**滚动发现不确定性是一个比 D16 更底层的病灶**。D16 解决了"坐标导致 uid 漂移"，并用"主页签名只取首屏骨架"绕过了它对主页 id 的影响；但**子页 state_id 用全元素集，仍受滚动不确定性之害** → 覆盖不全 + state_id 不稳 + 孤儿，三个表象同源。
+
+**修法方向（下个对话设计，均未实现）**：
+1. **滚动发现确定化**（治本）：要么"滚到底再算 state_id"（保证元素集完整稳定），要么 **state_id 也只取稳定骨架/元素 uid 集合的稳定子集**而非全集 + 当前 viewport。后者风险低，能让同页两次算出相同 state_id。
+2. **resync 补边**（治标，低风险）：`_resync_current_state` 注册节点后，从"resync 前的 current_state"补一条 `edge_type=recovery` 边，避免纯孤儿。需把前状态传进函数。
+3. **主页广度 / visited 误标**（独立）：13 个主页元素标 visited 却无 Step，需查 visited 标记路径（是不是上限/收尾时误标），以及 BFS 根子项优先级。
+4. **上游减少外部应用入口**（触发源）：更严格 foreign-app 预过滤，点击前跳过会跳出 app 的入口——但碰 backtrack/foreign 敏感区，慎改。
+
+**已确认无关 / 已排除**：
+- 不是预算问题（184/3000 就停）
+- 不是 D16 的问题（D16 元素身份判断正确，两个 Wi-Fi 页元素 uid 相同证明这点）
+- 不是 resume 重建丢边（孤儿是 resume 后正常探索时 resync 产生的，时间戳证实）
+- 不是搜索框（D17 已关；各分支子树大小相当，搜索非元凶）
+
+**触及模块（下次）**：`traversal.py`（`_register_state` 的 state_id 计算 / `_android_scroll_aggregate_elements` / `_resync_current_state`）、`state_graph.py`（`compute_a11y_state_id`）。属高风险区（动 state 签名 + backtrack/resync），**必须先复现再改、小步验证**。

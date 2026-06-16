@@ -175,13 +175,40 @@ class CapabilityInstructionGenerator:
             self._init_graph()
 
     def _init_graph(self) -> None:
-        """Identify the real root (max out-degree among low in-degree nodes)
-        and the set of nodes reachable from it. The traversal root is the
-        Settings home page, NOT a leaf like 'setting — Settings'."""
+        """Identify the real root and the set of nodes reachable from it.
+
+        The root is the traversal home page (e.g. the Settings home), from
+        which the rest of the app is reachable — NOT a leaf or a mid-tree hub.
+
+        Earlier this used max out-degree, but that is wrong on apps where a
+        mid-tree hub (e.g. the app-list page) links to more nodes than the
+        home page: it picked a deep node and only 12/113 nodes were reachable,
+        dropping 342/368 capabilities. We now pick the node whose reachable
+        set is LARGEST — the true entry point by construction — preferring
+        in-degree-0 nodes (genuine roots) as a cheap tie-break/shortlist.
+        """
         import networkx as nx
-        # root = node with highest out-degree (home page links to all sections)
-        self._root = max(self.G.nodes(), key=lambda n: self.G.out_degree(n))
-        self._reach = nx.descendants(self.G, self._root) | {self._root}
+        nodes = list(self.G.nodes())
+        if not nodes:
+            self._root = ""
+            self._reach = set()
+            return
+        # Candidate shortlist: in-degree-0 nodes (real entry points). Fall back
+        # to all nodes if the graph has none (fully cyclic).
+        candidates = [n for n in nodes if self.G.in_degree(n) == 0] or nodes
+
+        def _reach_of(n):
+            return nx.descendants(self.G, n) | {n}
+
+        best = max(candidates, key=lambda n: len(_reach_of(n)))
+        best_reach = _reach_of(best)
+        # Safety net: if some other node reaches strictly more (e.g. the only
+        # in-degree-0 node is itself a stranded orphan), prefer that.
+        global_best = max(nodes, key=lambda n: len(_reach_of(n)))
+        if len(_reach_of(global_best)) > len(best_reach):
+            best, best_reach = global_best, _reach_of(global_best)
+        self._root = best
+        self._reach = best_reach
         logger.info("Graph root=%s, reachable=%d/%d",
                     self._root[:8], len(self._reach), self.G.number_of_nodes())
 

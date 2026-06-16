@@ -513,7 +513,7 @@ class StateGraph:
             nav_chrome = self._nav_chrome_pairs()
             live_content = live_pairs - nav_chrome
             if len(live_content) >= 3:
-                best_id, best_j = None, 0.0
+                best_id, best_metric = None, 0.0
                 for node_id, data in self.graph.nodes(data=True):
                     node_pairs = set()
                     for e in data.get("elements", []) or []:
@@ -522,11 +522,21 @@ class StateGraph:
                     node_content = node_pairs - nav_chrome
                     if not node_content:
                         continue
+                    inter = len(live_content & node_content)
                     union = len(live_content | node_content)
-                    j = len(live_content & node_content) / union if union else 0.0
-                    if j > best_j:
-                        best_id, best_j = node_id, j
-                if best_id and best_j >= jaccard_min:
+                    jac = inter / union if union else 0.0
+                    # Coverage: how much of the LIVE page is explained by this
+                    # node. Handles the common case where the live a11y tree is
+                    # a subset of the explored node (window not maximized / not
+                    # scrolled to bottom → fewer elements), e.g. Notifications
+                    # live=8 ⊂ graph=17: jaccard=0.47 (misses) but coverage=1.0.
+                    cov = inter / len(live_content) if live_content else 0.0
+                    # combined score favours either a balanced overlap (jaccard)
+                    # or a clean subset (high coverage with enough absolute hits)
+                    metric = max(jac, cov if inter >= 3 else 0.0)
+                    if metric > best_metric:
+                        best_id, best_metric = node_id, metric
+                if best_id and best_metric >= jaccard_min:
                     return best_id, "jaccard"
 
         # Layer 3: visual fingerprint nearest neighbour

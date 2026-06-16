@@ -998,6 +998,35 @@ class ScenarioExecutor:
             except Exception as e:
                 logger.warning("a11y parse failed: %s", e)
 
+        # Window self-heal (D19 follow-up): if the a11y tree is suspiciously
+        # empty/tiny, the app window was likely closed/minimized/unfocused
+        # (e.g. agent mis-clicked the close button — the CAP002 failure mode).
+        # GTK only reports the content area when the window is focused &
+        # maximized, so re-focus+maximize and re-grab once before deciding.
+        if len(elements) < 5:
+            try:
+                from ..graph.traversal import _maximize_app_window
+                _maximize_app_window(self.env, app_name)
+                obs = self.env.step(
+                    {"action_type": "WAIT", "parameters": {}}, pause=2)
+                a11y_xml = (obs.get("accessibility_tree", "")
+                            if isinstance(obs, dict) else "")
+                if a11y_xml:
+                    healed = filter_nodes_for_app(a11y_xml, app_name)
+                    if len(healed) > len(elements):
+                        logger.info("Window self-heal: a11y elements %d -> %d "
+                                    "after re-focus/maximize",
+                                    len(elements), len(healed))
+                        elements = healed
+                        new_ss = (obs.get("screenshot", b"")
+                                  if isinstance(obs, dict) else b"")
+                        if new_ss:
+                            screen_bytes = new_ss
+                            screen = Image.open(BytesIO(screen_bytes))
+                            screen_array = np.array(screen)
+            except Exception as e:
+                logger.debug("Window self-heal failed: %s", e)
+
         graph_node_id = ""
         graph_node = None
         match_conf = "none"

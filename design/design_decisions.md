@@ -815,3 +815,18 @@ Coord refresh failure limit reached ... marking stale element explored
 **验证**：`tools/test_d18_aggregation.py` 新增 mid-start case：A..H 从 index 3 / index 5 进都得完整集且 **start-offset 不变**；clean/jitter/true-bottom 无回归。真机待这轮遍历后看日志 `%d up + %d down swipes`。
 
 **与 D18/D19 的关系**：D18 让向下到底确定收敛；D20 补全"向上到顶"，使聚合集与进入位置无关（彻底消除滚动位置引起的 state_id 不稳）；D19（离屏点击需先滚）仍待修。三者合起来才让滚动页的身份与覆盖都稳。
+
+### D19 补充（2026-06-16，实机验证后）
+
+实机手动测试发现两个真问题并修复：
+
+**1. 子集覆盖判据**：实机窗口未最大化/未滚到底时，a11y 元素是图节点的子集（如 Notifications 实机8元素 ⊂ 图17元素，Jaccard=0.47 漏匹配但覆盖率=1.0）。Layer 2 改为 `max(jaccard, coverage)`，coverage=交集/实机内容数（要求交集≥3）。子集召回测试 18/22。
+
+**2. 窗口最大化是右侧内容进 a11y 的前提（关键根因）**：
+- 实机复现确认：GTK 设置页**右侧内容区（Hot Corner/Active Screen/Workspace 等）只在窗口最大化时才上报进 a11y**。小窗口下原始 a11y XML 里完全没有这些词（24万字符全文搜不到），与等待时长无关（0s 和 8s 一样）。
+- 对照：遍历时 `startup_reset_app` 最大化 → a11y 有右侧内容；手动小窗 → 没有；脚本 reset 最大化 → 0秒就有。
+- 影响：小窗口下排除导航 chrome 后内容元素=0，Jaccard/coverage 层无米下锅，所有设置页 a11y 看起来都只剩左栏导航、无法区分。
+- 正式采集走 `startup_reset_app`（已最大化）本身没问题（CAP001 精确命中主页为证）；问题出在 agent 执行中途误关/最小化窗口（CAP002 接地序列 [1,0,0,0,0,0]）。
+- **修复**：`_a11y_step` 加窗口自愈——元素数 <5 时调 `_maximize_app_window` 重新聚焦最大化并重抓一次，恢复后用新 a11y+截图。针对 CAP002 类窗口崩溃自愈。
+
+**接地抖动 vs 窗口崩溃区分**（260614d 数据）：CAP001/003/004 接地序列含孤立 0 但会恢复（a11y 单步偶发抖动，非窗口问题）；只有 CAP002 全程 0 不恢复（窗口性崩溃，自愈针对此类）。

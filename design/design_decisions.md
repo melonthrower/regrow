@@ -794,3 +794,24 @@ Coord refresh failure limit reached ... marking stale element explored
 - 风险点：不能让"滚动找元素"和 backtrack/hard-reset/resync 互相打架；需保证滚动后回得到原状态。
 
 **与 D18 的关系**：独立问题，但被 D18 解锁。D18 让离屏分支可入队（state_id 稳定），D19 让离屏分支可点击（滚到可见再点）。两者都解决，主页 13 个真功能分支才能真正被探索。
+
+---
+
+### D20：滚动聚合改双向（先上到顶再下到底）——D18 的另一半（已落地，2026-06-16，小克）
+
+**用户提问**：「我们滚动是只向下滚动发现元素还是也会向上滚动？假如说初状态在中间，可能滚动采集到的不全」
+
+**确认是真 bug**（代码 + 测试双重）：
+- `_android_scroll_aggregate_elements` 原本**只向下滚**（循环里只有 `direction:"down"`）；结束后的向上滚仅为**复位**（不采集）。
+- `mobile_ops.py` 里**没有任何"进页面复位滚动位置到顶部"的机制**——BACK 返回某页时停在上次离开的位置。
+- 因果：若初始 viewport 停在列表中间 → 向下只采到中间到底部 → **初始位置以上的行永久漏采**，且聚合集**依赖进入位置**（从 index 3 进 vs index 5 进 → 采集集不同）→ 又一个 state_id 不稳定源。**这是 D18 没堵死的另一半**（D18 解决了向下到底的确定性，没管"顶部在哪"）。
+- 单元测试复现：A..H 从 index 3 进只得 D-H、从 index 5 进只得 F-H，两次不一致。
+
+**修法（同一函数内，已落地 commit f4afac0）**：
+1. **向上 sweep 先行**：进函数先向上滚到顶（边滚边采，jitter 容忍同样用 `_SCROLL_NO_NEW_PATIENCE`），再走原向下 sweep。无论初始在哪都覆盖整列。
+2. **向下终止信号改为"viewport 连续不变"**：双向后，向下 sweep 初期会重走向上时已采的行（`added==0` 但远未到底），旧的 added-based 终止会**提前退出**。改用"viewport 连续 `patience` 次不变"= 真到底；单次 jitter 重复被 patience 吸收。（注：这推翻了 D18 当时"identity 检测与 jitter 撞车故弃用"的结论——区别在于现在用 patience 包裹 viewport-unchanged，单次抖动不再误判，连续不变才停。）
+3. **复位到顶部**（确定帧），不是进入位置。离屏行点击时由 `_ensure_element_visible_for_click` 滚动重定位（与 D19 衔接）。
+
+**验证**：`tools/test_d18_aggregation.py` 新增 mid-start case：A..H 从 index 3 / index 5 进都得完整集且 **start-offset 不变**；clean/jitter/true-bottom 无回归。真机待这轮遍历后看日志 `%d up + %d down swipes`。
+
+**与 D18/D19 的关系**：D18 让向下到底确定收敛；D20 补全"向上到顶"，使聚合集与进入位置无关（彻底消除滚动位置引起的 state_id 不稳）；D19（离屏点击需先滚）仍待修。三者合起来才让滚动页的身份与覆盖都稳。

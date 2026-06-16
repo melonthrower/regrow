@@ -159,3 +159,9 @@ element = actionable[0]
 - **关键改动**: 常量区新增 `_SCROLL_NO_NEW_PATIENCE=2`；聚合函数循环终止逻辑；`_register_state` 的 `id_source` 选择。
 - **验证**: `tools/test_d18_aggregation.py`（无需 key，clean/jitter/true-bottom 三 case PASS，jitter==clean 证确定性）；真机遍历 result_android_d18_verify 主页一进来 `9->21 elements` 直接收敛完整集（含 System/About/Tips）。分裂对清零待跑完用 `tools/probe_d18_scroll_split.py` 确认。
 - **已知限制**: 连续两次抖动空 dump 与真到底在 patience=2 下不可区分；如仍漏尾行可调大该常量。
+
+### Fix: D20 滚动聚合改双向 (2026-06-16)
+- **问题（用户提问触发）**: `_android_scroll_aggregate_elements` 原本只向下滚采集，结束后向上滚仅复位（不采集）。而 mobile_ops 无"进页面复位到顶"机制，BACK 返回停在上次位置。初始 viewport 在列表中间时，向下只采中间到底部，**初始以上的行永久漏采**，且聚合集依赖进入位置 → state_id 不稳（D18 没堵死的另一半）。
+- **方案（commit f4afac0）**: ①进函数先向上 sweep 到顶（边滚边采，patience 容忍 jitter），再走向下 sweep；②向下终止信号从 `added==0` 改为"viewport 连续 `_SCROLL_NO_NEW_PATIENCE` 次不变"（双向后向下初期重走已采区，added-based 会提前退；viewport-unchanged 才是真到底，patience 吸收单次 jitter 重复）；③复位到顶部（确定帧）。
+- **验证**: `tools/test_d18_aggregation.py` 新增 mid-start case（A..H 从 index 3/5 进都得完整集且 start-offset 不变），clean/jitter/true-bottom 无回归。
+- **关系**: D18 向下到底确定收敛；D20 补全向上到顶（聚合集与进入位置无关）；D19（离屏点击需先滚）待修。

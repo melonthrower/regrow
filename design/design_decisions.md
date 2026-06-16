@@ -830,3 +830,20 @@ Coord refresh failure limit reached ... marking stale element explored
 - **修复**：`_a11y_step` 加窗口自愈——元素数 <5 时调 `_maximize_app_window` 重新聚焦最大化并重抓一次，恢复后用新 a11y+截图。针对 CAP002 类窗口崩溃自愈。
 
 **接地抖动 vs 窗口崩溃区分**（260614d 数据）：CAP001/003/004 接地序列含孤立 0 但会恢复（a11y 单步偶发抖动，非窗口问题）；只有 CAP002 全程 0 不恢复（窗口性崩溃，自愈针对此类）。
+
+---
+
+### D18 真机验证结果 + D20 重跑（2026-06-16，小克）
+
+**D18 单向遍历结果**（result_android_d18_verify，113 节点 / 124 边，189 actions 自然结束，代码 6d8e663 不含 D20）：
+- probe 脚本原默认全扫 `result_android*/` → 把服务器旧 d16/d17 存档混入，误报 34 对分裂。**已修**：`probe_d18_scroll_split.py` 接受单图/run 路径参数（commit 1f9df8d6），只扫指定图。
+- **只扫本轮**：8 对 jaccard≥0.5，逐对人工判断后：
+  - **3 对真分裂**：App info 长页（707d67 9els vs c4bd79 14els shared=8；78308b 16els vs c4bd79 shared=10，差异 = Force stop / Open / Disable / Alarms & reminders 等滚动才出现的权限项）；DND 页（ebe1ba 8els vs ce2eea 7els，差异 Priority conversations / Allow repeat callers）。
+  - **5 对误报**：2-3 元素过场页，共享通用 chrome（switch bar / Navigate up），jaccard 0.5 是小页假阳性。
+- **判定**：D18 单向**有效**——真分裂从历史 ~23 对量级降到 3 对；主页稳定收敛 21 元素（含 System/About/Tips）。**但未清零**，剩余 3 对正是**非子集 / 长页型**——与本地预测一致（D18 解决子集型，非子集需 D20）。
+
+**D20 双向重跑**（result_android_d20_verify，代码含 D20 f4afac0，进行中）：
+- 日志确认双向生效：`9 -> 21 elements (2 up + 4 down swipes)`、`8 -> 23 (2 up + 8 down)`——向上 sweep 先到顶再向下到底。
+- **待验证**：D20 双向能否消除上述 3 对真分裂。跑完用 `probe_d18_scroll_split.py result_android_d20_verify/gen_data/Qwen/graphs/0_graph.json` 看。
+
+**附带发现**：foreign-app 防护工作正常——遍历探到 deskclock/nexuslauncher 等出口时，BACK 回溯检测到离开 app 即放弃（mobile_ops.py:161），前向点击则标 foreign 叶节点（traversal.py:1563）+ foreign 边，不从外部页继续探。用户在 viewer 看到的 Nexus/deskclock 节点 = 正确标记的叶节点，非失控越界。

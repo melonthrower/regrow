@@ -232,13 +232,25 @@ class CollectionWriter:
             step_target = self._nearest_subgoal(curr_node or ctx_node,
                                                 subgoals, visited)
 
+            # had_effect: trust pixel evidence over a possibly-missing or
+            # over-optimistic VLM judgment. Default False when unknown, and
+            # force False when the screen barely changed (<=200px == the
+            # _has_visual_change "no effect" threshold). Non-visual actions
+            # (WAIT/HOTKEY/STEP_DONE) carry no pixel diff, so only down-grade
+            # when changed_pixels was actually measured.
+            _changed_px = int(t.get("changed_pixels", 0) or 0)
+            _has_pixel_diff = "changed_pixels" in t
+            _had_effect = bool(t.get("reverse_had_effect", False))
+            if _has_pixel_diff and _changed_px <= 200:
+                _had_effect = False
+
             ann = classify_step(
                 prev_node=ctx_node,
                 curr_node=curr_node,
                 target_node=step_target,
                 visited_nodes=visited,
                 dist_cache=self.dist_cache or _DistanceCache(nx.DiGraph()),
-                had_effect=bool(t.get("reverse_had_effect", True)),
+                had_effect=_had_effect,
                 step_completed=bool(t.get("reverse_step_completed", False)),
                 action=t.get("action", ""),
             )

@@ -187,6 +187,12 @@ class ScenarioExecutor:
         self._results: List[Dict] = []
         self._global_step_id: int = 0
         self._pending_snapshots: List[str] = []  # track snapshots for cleanup
+        # Crash recovery: relaunch + retry a step at most this many times when
+        # the target app appears to have crashed mid-step.
+        self.max_crash_retries: int = 2
+        # A single action changing >= this fraction of the screen AND leaving
+        # the agent ungrounded is treated as a likely crash / window loss.
+        self.crash_change_ratio: float = 0.6
 
     def execute_all(
         self, scenarios: List[Scenario],
@@ -301,6 +307,40 @@ class ScenarioExecutor:
                 overall_instruction=scenario.instruction,
                 is_final_step=(step == scenario.steps[-1]),
             )
+
+            # Crash detection + retry: a CLICK that wipes most of the screen and
+            # leaves the agent ungrounded usually means the target app crashed /
+            # the window vanished (back to desktop). Continuing would just emit
+            # blind actions into the void. Relaunch the app and retry the step.
+            crash_retries = 0
+            while (self._looks_like_crash(step_traj, current_app, obs)
+                   and crash_retries < self.max_crash_retries):
+                crash_retries += 1
+                logger.warning("Scenario %s: suspected app crash after step "
+                               "%s (retry %d/%d) — relaunching %s",
+                               scenario.scenario_id, step.step_number,
+                               crash_retries, self.max_crash_retries,
+                               current_app)
+                obs = self._switch_app(current_app)
+                prev_state_id = ""
+                step_traj, obs, done = self._execute_step(
+                    step,
+                    obs,
+                    current_app,
+                    overall_instruction=scenario.instruction,
+                    is_final_step=(step == scenario.steps[-1]),
+                )
+            if (self._looks_like_crash(step_traj, current_app, obs)
+                    and crash_retries >= self.max_crash_retries):
+                logger.error("Scenario %s: app %s kept crashing after %d "
+                             "retries — aborting scenario cleanly",
+                             scenario.scenario_id, current_app,
+                             self.max_crash_retries)
+                for t in step_traj:
+                    t["crash_aborted"] = True
+                trajectory.extend(step_traj)
+                break
+
             trajectory.extend(step_traj)
 
             # Loss-of-grounding detection: if the recent steps have NO grounded
@@ -556,6 +596,74 @@ class ScenarioExecutor:
         except Exception:
             return False, 0
 
+    @staticmethod
+    def _change_ratio(
+        before_path: str, after_path: str,
+        exclude_top: int = 30,
+        intensity_threshold: int = 30,
+    ) -> float:
+        """Fraction (0..1) of the compared area whose pixels changed.
+
+        Used to flag catastrophic full-screen changes (app crash / window
+        disappearing / return-to-desktop), which a raw pixel count cannot
+        distinguish from a large-but-normal page transition.
+        """
+        try:
+            img_b = Image.open(before_path).convert("RGB")
+            img_a = Image.open(after_path).convert("RGB")
+            if img_b.size != img_a.size:
+                img_b = img_b.resize(img_a.size)
+            arr_b = np.array(img_b, dtype=np.int16)[exclude_top:, :, :]
+            arr_a = np.array(img_a, dtype=np.int16)[exclude_top:, :, :]
+            diff = np.abs(arr_a - arr_b)
+            changed = int(np.sum(np.max(diff, axis=2) > intensity_threshold))
+            total = arr_a.shape[0] * arr_a.shape[1]
+            return (changed / total) if total else 0.0
+        except Exception:
+            return 0.0
+
+    def _looks_like_crash(
+        self, step_traj: List[Dict], app_name: str, obs: Any,
+    ) -> bool:
+        """Heuristic: did the target app crash / window vanish during this step?
+
+        Two independent signals must agree to avoid false positives on normal
+        large page transitions:
+          1. The step's last action changed a catastrophic fraction of the
+             screen (>= crash_change_ratio), e.g. window closed → desktop.
+          2. The live a11y tree no longer yields the app's UI (almost no
+             groundable elements), i.e. the window is gone after the action.
+
+        Note we probe the POST-step observation, not within-step grounding:
+        the crashing click in CAP002 was itself grounded (clicked "Sound"),
+        so the crash only shows up as an empty UI afterwards.
+        """
+        if not step_traj:
+            return False
+        last = step_traj[-1]
+        if last.get("action", "") in ("IMPOSSIBLE", "FINISHED", "STEP_DONE"):
+            return False
+        before = last.get("screen_before", "")
+        after = last.get("screen_after", "")
+        if not before or not after or before == after:
+            return False
+        ratio = self._change_ratio(before, after)
+        if ratio < self.crash_change_ratio:
+            return False
+        # Probe the live observation: can we still ground the app's UI?
+        a11y_xml = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+        live_count = 0
+        if a11y_xml:
+            try:
+                live_count = len(filter_nodes_for_app(a11y_xml, app_name))
+            except Exception:
+                live_count = 0
+        if live_count >= 5:
+            return False  # app UI still present → normal big transition
+        logger.warning("Crash signal: change_ratio=%.2f and only %d live "
+                       "a11y elements for %s", ratio, live_count, app_name)
+        return True
+
     # ── Reverse inference ────────────────────────────────────────────────
 
     def _reverse_inference(
@@ -672,7 +780,9 @@ class ScenarioExecutor:
     ) -> str:
         """Summarize graph-derived page/function semantics for the prompt."""
         if not graph_node:
-            return "(no matching explored graph node)"
+            return ("(no matching explored graph node — rely on the screenshot "
+                    "and the live interactive elements below; use your own "
+                    "judgment freely)")
 
         lines = [f"node_id: {graph_node_id}"]
         summary = (
@@ -842,6 +952,121 @@ class ScenarioExecutor:
         return "Value guidance:\n" + "\n".join(lines) + "\n"
 
     @staticmethod
+    def _offscreen_scroll_hint(
+        step: "Optional[ScenarioStep]",
+        elements: List[UIElement],
+        graph_node: Optional[Dict],
+    ) -> str:
+        """Proactive hint: if the step's target is NOT in the visible elements
+        but the matched graph node knows it is off-screen, tell the agent
+        up-front to scroll the right direction instead of waiting for it to
+        fail and infer scrolling on its own.
+
+        Returns a one-line hint (to prepend to the sub-goal) or "".
+        """
+        if step is None or not graph_node:
+            return ""
+        target = (getattr(step, "control_label", "")
+                  or getattr(step, "exploration_hint", "")).strip().lower()
+        if not target:
+            return ""
+        # Already visible? Then no scroll hint needed.
+        for e in elements:
+            name = (getattr(e, "name", "") or getattr(e, "text", "")).strip().lower()
+            if name and (target in name or name in target):
+                return ""
+        offscreen = graph_node.get("offscreen_targets") or []
+        if isinstance(offscreen, dict):
+            offscreen = list(offscreen.values())
+        for t in offscreen:
+            if not isinstance(t, dict):
+                continue
+            label = (t.get("label") or "").strip().lower()
+            if not label or not (target in label or label in target):
+                continue
+            direction = t.get("scroll_direction") or "down"
+            distance = t.get("distance_px", "")
+            dist_str = f" about {distance}px" if distance not in ("", None) else ""
+            return (f"NOTE: the target '{t.get('label')}' is currently OFF-SCREEN. "
+                    f"Scroll {direction}{dist_str} over the content area to reveal "
+                    f"it before trying anything else.")
+        return ""
+
+    def _target_visible(
+        self, step: "ScenarioStep", obs: Any, app_name: str,
+    ) -> bool:
+        """Is the step's target control currently present in the live UI?
+
+        Used to distinguish "scrolled to the bottom and found the target" from
+        "scrolled to the bottom and the target is simply not here". Matches the
+        step's control_label / exploration_hint against visible a11y element
+        names (case-insensitive substring, both directions). If the step has no
+        explicit target, we cannot verify and conservatively return True (don't
+        block normal flow).
+        """
+        target = (getattr(step, "control_label", "")
+                  or getattr(step, "exploration_hint", "")
+                  or getattr(step, "element_name", "")).strip().lower()
+        if not target:
+            return True  # no explicit target → nothing to verify against
+        a11y_xml = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+        if not a11y_xml:
+            return False
+        try:
+            elements = filter_nodes_for_app(a11y_xml, app_name)
+        except Exception:
+            return False
+        for e in elements:
+            name = (getattr(e, "name", "") or getattr(e, "text", "")).strip().lower()
+            if not name:
+                continue
+            if target in name or name in target:
+                return True
+        return False
+
+    @staticmethod
+    def _content_scroll_point(
+        elements: List[UIElement],
+        screen_w: int = 1920,
+        screen_h: int = 1080,
+        title_bar_h: int = 60,
+    ) -> Tuple[int, int]:
+        """Pick a safe (x, y) to place the cursor over before scrolling.
+
+        Settings-style apps have a narrow nav sidebar on the left and the
+        scrollable content pane on the right. Scrolling must happen over the
+        content pane, not the title bar or sidebar. Strategy:
+          - Drop elements in the title-bar band (y < title_bar_h).
+          - Take the right-hand cluster (x beyond the median x) as the content
+            pane and return its bounding-box center.
+          - Fall back to screen center if we cannot infer a pane.
+        """
+        fallback = (screen_w // 2, screen_h // 2)
+        usable = [
+            e for e in elements
+            if getattr(e, "screen_y", -1) >= title_bar_h
+            and getattr(e, "width", 0) > 0 and getattr(e, "height", 0) > 0
+        ]
+        if not usable:
+            return fallback
+        xs = sorted((e.screen_x + e.width // 2) for e in usable)
+        median_x = xs[len(xs) // 2]
+        # Content pane = elements whose center is at or right of the median.
+        content = [e for e in usable if (e.screen_x + e.width // 2) >= median_x]
+        if not content:
+            content = usable
+        x0 = min(e.screen_x for e in content)
+        x1 = max(e.screen_x + e.width for e in content)
+        y0 = min(e.screen_y for e in content)
+        y1 = max(e.screen_y + e.height for e in content)
+        cx = (x0 + x1) // 2
+        cy = (y0 + y1) // 2
+        # Clamp inside screen and below the title bar.
+        cx = max(0, min(cx, screen_w - 1))
+        cy = max(title_bar_h, min(cy, screen_h - 1))
+        return cx, cy
+
+    @staticmethod
     def _action_from_a11y_response(
         resp: Dict, elements: List[UIElement],
         step: "Optional[ScenarioStep]" = None,
@@ -896,19 +1121,29 @@ class ScenarioExecutor:
             }, None
 
         if action == "SCROLL":
-            eid = resp.get("element_id")
             direction = resp.get("direction", "down")
             amount = resp.get("amount", 3)
+            eid = resp.get("element_id")
             elem = None
             if isinstance(eid, int) and 0 <= eid < len(elements):
                 elem = elements[eid]
-                x = elem.screen_x + elem.width // 2
-                y = elem.screen_y + elem.height // 2
-            else:
-                x, y = 960, 540  # screen center fallback
+            # Scroll point: do NOT use the picked element's center — the VLM
+            # often points at a title/header label (e.g. "Multitasking" at the
+            # very top), which lands the cursor outside the scrollable content
+            # and scrolls the wrong pane (e.g. the left sidebar). Always scroll
+            # over the center of the content region instead.
+            x, y = ScenarioExecutor._content_scroll_point(elements)
+            # NOTE: both controllers (osworld_reload.execute_gui_action for
+            # desktop, android_controller._scroll for mobile) read FLAT
+            # parameters["x"]/["y"] to position the cursor/swipe before
+            # scrolling. A nested {"point": {...}} is silently ignored, so the
+            # desktop moveTo is skipped (scrolls at the last cursor position —
+            # the CAP003 "wrong pane" bug) and mobile falls back to screen
+            # center. Emit flat x/y; keep "point" for any other consumer.
             return {
                 "action_type": "SCROLL",
-                "parameters": {"point": {"x": x, "y": y},
+                "parameters": {"x": x, "y": y,
+                               "point": {"x": x, "y": y},
                                "direction": direction,
                                "amount": int(amount)},
             }, elem
@@ -1049,6 +1284,14 @@ class ScenarioExecutor:
         element_list_str = self._build_element_list(elements, graph_node)
         graph_context = self._build_graph_context(graph_node_id, graph_node)
 
+        # Proactive off-screen scroll hint: if the target isn't visible yet but
+        # the graph knows it's off-screen, tell the agent which way to scroll
+        # up-front instead of waiting for it to fail and guess.
+        scroll_hint = self._offscreen_scroll_hint(step, elements, graph_node)
+        instruction_for_prompt = (
+            f"{scroll_hint}\n{instruction}" if scroll_hint else instruction
+        )
+
         # 3. Build prompt with action history
         history_block = ""
         if history:
@@ -1060,7 +1303,7 @@ class ScenarioExecutor:
 
         prompt = SYS_A11Y_ACTION.format(
             overall_instruction=overall_instruction or instruction,
-            instruction=instruction,
+            instruction=instruction_for_prompt,
             history_block=history_block,
             graph_context=graph_context,
             value_hint=self._build_value_hint(step),
@@ -1277,6 +1520,25 @@ class ScenarioExecutor:
                 if not has_change:
                     no_effect_count += 1
                     step_data["no_effect"] = True
+                    # No visual change == the action did not take effect. Record
+                    # this as fact from pixel evidence; do NOT let had_effect
+                    # default to True downstream (collection_writer) or hinge on
+                    # a VLM call we are about to skip.
+                    step_data["reverse_had_effect"] = False
+                    step_data["reverse_step_completed"] = False
+                    # Scroll-to-bottom is NOT task completion. If this no-effect
+                    # action was a SCROLL (can't scroll further) and the step's
+                    # target is still not visible, mark the step as unmet so it
+                    # is not silently recorded as done.
+                    if act == "SCROLL":
+                        found = self._target_visible(step, obs, current_app)
+                        step_data["target_found"] = found
+                        if not found:
+                            step_data["target_not_found"] = True
+                            logger.info("Scroll exhausted but target '%s' not "
+                                        "found — step unmet, not complete",
+                                        step.control_label
+                                        or step.exploration_hint or "?")
                     if no_effect_count >= 2:
                         logger.info("No visual change (%d px), %d consecutive "
                                     "no-effect actions, giving up this step",

@@ -440,6 +440,116 @@ class StateGraph:
                     return node_id
         return None
 
+    def _nav_chrome_pairs(self, threshold: float = 0.3) -> set:
+        """(tag,name) pairs that appear in >= threshold fraction of nodes.
+
+        These are shared navigation chrome (e.g. the settings sidebar) — they
+        are identical across pages and must be excluded when comparing element
+        sets, or functionally-different pages look identical. Cached per graph.
+        """
+        cached = getattr(self, "_nav_chrome_cache", None)
+        if cached is not None:
+            return cached
+        from collections import Counter
+        df: Counter = Counter()
+        n_nodes = 0
+        for _, data in self.graph.nodes(data=True):
+            n_nodes += 1
+            seen = set()
+            for e in data.get("elements", []) or []:
+                if isinstance(e, dict) and e.get("name"):
+                    seen.add((e.get("tag", ""), e.get("name")))
+            for p in seen:
+                df[p] += 1
+        cutoff = max(3, n_nodes * threshold)
+        chrome = {p for p, c in df.items() if c >= cutoff}
+        self._nav_chrome_cache = chrome
+        return chrome
+
+    def match_live_state(
+        self,
+        elements: Optional[List] = None,
+        screenshot_bytes: Optional[bytes] = None,
+        visual_min_score: float = 0.82,
+        jaccard_min: float = 0.5,
+    ) -> Tuple[Optional[str], str]:
+        """Match a live execution observation to a known graph node.
+
+        Layered fallback (D15): exact a11y hash → a11y element-set Jaccard →
+        visual fingerprint nearest neighbour. The exact hash is strict (one
+        differing element changes the hash); the Jaccard layer tolerates a11y
+        drift between exploration and rollout using element *semantics*
+        (tag,name), which is far more stable than pixels and distinguishes
+        visually-similar-but-functionally-different pages; the visual layer is
+        a last resort when the a11y tree is empty/unreliable.
+
+        Returns ``(node_id, confidence)`` where confidence is one of
+        ``"exact"`` / ``"jaccard"`` / ``"visual"`` / ``"none"``.
+        """
+        # Layer 1: exact a11y skeleton hash
+        live_pairs = set()
+        if elements:
+            try:
+                sid = StateGraph.compute_a11y_state_id(elements)
+                if sid in self.graph:
+                    return sid, "exact"
+            except Exception:
+                pass
+            # build live (tag,name) set for Jaccard
+            for e in elements:
+                name = getattr(e, "name", None)
+                tag = getattr(e, "tag", None)
+                if name is None and isinstance(e, dict):
+                    name, tag = e.get("name"), e.get("tag")
+                if name:
+                    live_pairs.add((tag or "", name))
+
+        # Layer 2: a11y element-set Jaccard (semantic, drift-tolerant).
+        # Exclude shared navigation chrome (elements appearing in >=30% of
+        # nodes, e.g. the GNOME settings left sidebar) — those are identical
+        # across pages and would make functionally-different pages look alike
+        # (raw Jaccard had 398/861 confusable pairs; excluding chrome → 13).
+        if live_pairs:
+            nav_chrome = self._nav_chrome_pairs()
+            live_content = live_pairs - nav_chrome
+            if len(live_content) >= 3:
+                best_id, best_j = None, 0.0
+                for node_id, data in self.graph.nodes(data=True):
+                    node_pairs = set()
+                    for e in data.get("elements", []) or []:
+                        if isinstance(e, dict) and e.get("name"):
+                            node_pairs.add((e.get("tag", ""), e.get("name")))
+                    node_content = node_pairs - nav_chrome
+                    if not node_content:
+                        continue
+                    union = len(live_content | node_content)
+                    j = len(live_content & node_content) / union if union else 0.0
+                    if j > best_j:
+                        best_id, best_j = node_id, j
+                if best_id and best_j >= jaccard_min:
+                    return best_id, "jaccard"
+
+        # Layer 3: visual fingerprint nearest neighbour
+        if screenshot_bytes:
+            try:
+                fp = StateGraph.compute_visual_fingerprint(screenshot_bytes)
+            except Exception:
+                fp = None
+            if fp:
+                best_id, best_score = None, 0.0
+                for node_id, data in self.graph.nodes(data=True):
+                    node_fp = data.get("visual_fingerprint")
+                    if not node_fp:
+                        continue
+                    cmp = StateGraph.compare_visual_fingerprints(fp, node_fp)
+                    score = cmp.get("score", 0.0)
+                    if score > best_score:
+                        best_id, best_score = node_id, score
+                if best_id and best_score >= visual_min_score:
+                    return best_id, "visual"
+
+        return None, "none"
+
     def find_coarse_candidates(self, state_id: str) -> List[str]:
         """Find all existing nodes with the same coarse signature as *state_id*.
 

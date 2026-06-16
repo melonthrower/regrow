@@ -303,6 +303,33 @@ class ScenarioExecutor:
             )
             trajectory.extend(step_traj)
 
+            # Loss-of-grounding detection: if the recent steps have NO grounded
+            # element (a11y tree came back empty), the agent has fallen out of
+            # the target app's UI (e.g. focus lost → win key → Activities, then
+            # blind TYPE/WAIT). Abort instead of letting it thrash outside the app.
+            if len(trajectory) >= 4:
+                tail = trajectory[-4:]
+                grounded = sum(1 for t in tail
+                               if t.get("element_name") or t.get("element_center"))
+                if grounded == 0:
+                    logger.warning("Scenario %s: 4 consecutive steps with no "
+                                   "grounded element (likely lost app focus), "
+                                   "aborting", scenario.scenario_id)
+                    break
+
+            # Global loop detection across steps: if the recent action window is
+            # dominated by repeats (agent thrashing between steps, e.g. repeated
+            # win+i / TYPE with no progress), abort the whole scenario early
+            # instead of burning all max_steps on a dead loop.
+            if len(trajectory) >= 6:
+                recent = [f"{t.get('action','')}|{t.get('action_json','')}"
+                          for t in trajectory[-6:]]
+                if len(set(recent)) <= 2:
+                    logger.warning("Scenario %s: global loop detected (recent "
+                                   "actions highly repetitive), aborting",
+                                   scenario.scenario_id)
+                    break
+
             if obs is not None:
                 last_ss = step_traj[-1].get("screen_after", "") if step_traj else ""
                 matched = self._try_match_state(
@@ -828,6 +855,11 @@ class ScenarioExecutor:
         if action in ("FINISHED", "IMPOSSIBLE"):
             return {"action_type": action, "parameters": {}}, None
 
+        # No grounded elements this frame: any element_id would be out of range.
+        # Return a safe no-op (WAIT) instead of indexing into an empty list.
+        if not elements and action not in ("WAIT", "HOTKEY", "TYPE"):
+            return {"action_type": "WAIT", "parameters": {}}, None
+
         if action in ("CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE"):
             eid = resp.get("element_id", 0)
             if not isinstance(eid, int) or eid < 0 or eid >= len(elements):
@@ -968,13 +1000,20 @@ class ScenarioExecutor:
 
         graph_node_id = ""
         graph_node = None
-        if elements:
+        match_conf = "none"
+        if elements or screen_bytes:
             try:
                 from ..graph.state_graph import StateGraph
-                graph_node_id = StateGraph.compute_a11y_state_id(elements)
                 sg = self.supplement.graphs.get(app_name)
-                if sg is not None and graph_node_id in sg.graph:
-                    graph_node = sg.graph.nodes[graph_node_id]
+                if sg is not None:
+                    # Layered match (D15): exact a11y hash → visual fingerprint.
+                    graph_node_id, match_conf = sg.match_live_state(
+                        elements=elements, screenshot_bytes=screen_bytes)
+                    if graph_node_id and graph_node_id in sg.graph:
+                        graph_node = sg.graph.nodes[graph_node_id]
+                    if match_conf == "visual":
+                        logger.info("Graph node matched via VISUAL fallback: %s",
+                                    graph_node_id[:8] if graph_node_id else "-")
             except Exception as e:
                 logger.info("Graph context unavailable: %s", e)
 
@@ -1157,6 +1196,7 @@ class ScenarioExecutor:
         history: List[str] = []
         is_done = False
         no_effect_count = 0  # consecutive no-effect actions
+        action_sigs: List[str] = []  # action signatures for loop detection
 
         for _ in range(8):  # max 8 sub-actions per step
             step_data, obs, finished = self._a11y_step(
@@ -1183,6 +1223,16 @@ class ScenarioExecutor:
                 history.append(f'{act} on "{elem_name}"')
             else:
                 history.append(act)
+
+            # Loop detection: same action signature repeated => spinning in place
+            # (catches repeated win+i / repeated TYPE that DO change pixels but
+            # make no goal progress — the no_effect check misses these).
+            sig = f"{act}|{step_data.get('action_json','')}"
+            action_sigs.append(sig)
+            if len(action_sigs) >= 3 and len(set(action_sigs[-3:])) == 1:
+                logger.info("Loop detected: action %r repeated 3x, aborting step", act[:30])
+                step_data["loop_aborted"] = True
+                break
 
             if finished:
                 is_done = True
@@ -1524,10 +1574,24 @@ class ScenarioExecutor:
             from ..graph.app_filter import filter_nodes_for_app
             from ..graph.state_graph import StateGraph
             elements = filter_nodes_for_app(a11y_tree, app_name)
-            state_id = StateGraph.compute_a11y_state_id(elements)
             sg = self.supplement.graphs.get(app_name)
-            is_known = bool(sg and state_id in sg.graph)
+            # Layered match (D15): exact a11y hash → visual fingerprint, so a
+            # slightly drifted a11y tree still resolves to the known node
+            # instead of being mis-registered as a new instance page.
+            ss_bytes = b""
+            if screenshot_path and os.path.exists(screenshot_path):
+                try:
+                    with open(screenshot_path, "rb") as f:
+                        ss_bytes = f.read()
+                except Exception:
+                    ss_bytes = b""
+            state_id, match_conf = (None, "none")
+            if sg is not None:
+                state_id, match_conf = sg.match_live_state(
+                    elements=elements, screenshot_bytes=ss_bytes)
+            is_known = bool(state_id and sg and state_id in sg.graph)
             if not is_known:
+                state_id = StateGraph.compute_a11y_state_id(elements)
                 state_id = self._register_live_state(
                     app_name, elements, screenshot_path, step_traj)
                 if not state_id:

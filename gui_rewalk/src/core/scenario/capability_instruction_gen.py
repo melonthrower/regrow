@@ -1,0 +1,455 @@
+"""Capability-driven instruction generator (shortest chain).
+
+Reads synthesized page_capabilities.json (D12) and composes user-facing
+instructions directly, bypassing the older TaskComposer / ScenarioGenerator
+pipelines. Key feature: runtime-slot parameters.
+
+A capability's param can be:
+  - compile-time known (enum with explicit `values`)  -> instruction fills a value
+  - runtime-only (`source: discover_at_runtime`)       -> left as a <runtime>
+    placeholder and recorded in `runtime_slots`, to be filled during live
+    rollout when the real page/options are observed (PROJECT_GOAL section 3).
+
+Design: see design/design_decisions.md D12 (and the capability synthesizer).
+Output instructions carry capability_refs + element grounding so the executor
+can ground them to live a11y element_ids.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import logging
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("desktopenv.scenario.cap_instruction_gen")
+
+RUNTIME_PLACEHOLDER = "<runtime>"
+
+
+@dataclass
+class CapabilityRef:
+    """A capability referenced by an instruction, with grounding."""
+    node_id: str
+    page_name: str
+    name: str                       # capability name (verb phrase)
+    param_type: str                 # continuous / boolean / enum / none
+    slot: str = ""                  # parameter slot name (if parameterized)
+    value: str = ""                 # filled value, or RUNTIME_PLACEHOLDER
+    runtime: bool = False           # True if value must be discovered at runtime
+    elements: List[str] = field(default_factory=list)
+    element_map: Dict[str, List[str]] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "page_name": self.page_name,
+            "name": self.name,
+            "param_type": self.param_type,
+            "slot": self.slot,
+            "value": self.value,
+            "runtime": self.runtime,
+            "elements": self.elements,
+            "element_map": self.element_map,
+        }
+
+
+@dataclass
+class Instruction:
+    """A generated user-facing instruction backed by capabilities."""
+    instruction_id: str
+    type: str                       # single / cross_page / conditional
+    instruction: str                # natural-language, user voice
+    capability_refs: List[CapabilityRef] = field(default_factory=list)
+    runtime_slots: List[str] = field(default_factory=list)
+    params: Dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "instruction_id": self.instruction_id,
+            "type": self.type,
+            "instruction": self.instruction,
+            "capability_refs": [r.to_dict() for r in self.capability_refs],
+            "runtime_slots": self.runtime_slots,
+            "params": self.params,
+        }
+
+
+@dataclass
+class _Cap:
+    """Internal: a capability loaded from page_capabilities.json."""
+    node_id: str
+    page_name: str
+    name: str
+    param_type: str
+    current: str
+    values: List[str]
+    source: str
+    slot: str
+    elements: List[str]
+    element_map: Dict[str, List[str]]
+    explain: str
+
+    @property
+    def is_runtime(self) -> bool:
+        """Whether this capability's parameter must be resolved at runtime."""
+        if self.source == "discover_at_runtime":
+            return True
+        # enum/parameterized with no concrete values listed → runtime
+        if self.param_type == "enum" and not self.values and not self.element_map:
+            return True
+        return False
+
+
+_PROMPT = """你是 GUI 任务设计专家。下面是从一个应用状态图里提取的【功能清单】，
+每条功能含：所属页面、功能名、参数类型，以及参数是"编译期已知"还是"运行时才能确定"。
+
+请基于这些功能设计 {n} 条贴近真实用户口吻的指令，要求：
+1. 指令像真人说话（"帮我…""我想…""能不能…"），不要罗列功能名。
+2. 三种类型尽量都覆盖：
+   - single：完成单个功能
+   - cross_page：串 2-3 个不同页面的功能成一个合理目标
+   - conditional：带"如果…就…否则…"，条件基于某功能当前状态
+3. 参数处理（重要）：
+   - 功能标记 runtime=yes 的：参数值留空写 "{placeholder}"，并把槽名列进该指令的 runtime_slots。
+     （这类参数要等实机打开页面看到真实选项才能定，比如具体的输出设备型号、列表里的某一项）
+   - 功能 runtime=no 且有可选值的：你直接填一个合理的具体值。
+4. 每条指令标注用到的功能名（capability_refs，原样抄"页面::功能名"）。
+
+只输出 JSON：
+{{"instructions":[
+  {{"type":"single|cross_page|conditional","instruction":"...",
+    "capability_refs":["页面::功能名"],
+    "params":{{"槽名":"值或{placeholder}"}},
+    "runtime_slots":["需运行时确定的槽名"]}}
+]}}
+
+功能清单：
+{inventory}
+"""
+
+
+_PROMPT_LONG = """你是 GUI 任务设计专家。下面是从一个应用状态图里提取的【功能清单】，
+每条功能含：所属页面、功能名、参数类型，以及参数是"编译期已知"还是"运行时才能确定"。
+
+请基于这些功能设计 {n} 条**中等复杂度**用户指令，要求：
+1. 指令像真人说话（"帮我…""顺便…""然后…"），把相关设置整理成一个合理的生活场景目标。
+2. **每条指令串联 3-4 个功能**（cross_page 为主），形成约 6-12 步的操作链。
+   不要贪心地串太多功能——宁可短而连贯，也不要长而散乱。
+3. **优先选同一设置区域、彼此相邻的功能**（如都在声音页、或声音→通知这种相近页面），
+   减少在多个不相关页面间反复跳转（跨页跳转越多，agent 越容易迷路）。
+4. 参数处理：
+   - 功能标记 runtime=yes 的：参数值留空写 "{placeholder}"，并把槽名列进 runtime_slots。
+   - 功能 runtime=no 且有可选值的：直接填一个合理的具体值。
+5. 每条指令标注用到的功能名（capability_refs，原样抄"页面::功能名"，按操作顺序排列）。
+
+只输出 JSON：
+{{"instructions":[
+  {{"type":"cross_page","instruction":"...",
+    "capability_refs":["页面::功能名1","页面::功能名2","..."],
+    "params":{{"槽名":"值或{placeholder}"}},
+    "runtime_slots":["需运行时确定的槽名"]}}
+]}}
+
+功能清单：
+{inventory}
+"""
+
+
+class CapabilityInstructionGenerator:
+    """Generate user-facing instructions directly from page capabilities."""
+
+    def __init__(self, node_dir: str, agent: Any, graph: Any = None):
+        self.node_dir = node_dir
+        self.agent = agent
+        self._caps: List[_Cap] = []
+        self._by_key: Dict[str, _Cap] = {}
+        # graph-awareness (D13.1): reachability + root for ordering refs
+        self.G = graph.graph if (graph is not None and hasattr(graph, "graph")) else graph
+        self._root: str = ""
+        self._reach: set = set()
+        if self.G is not None:
+            self._init_graph()
+
+    def _init_graph(self) -> None:
+        """Identify the real root (max out-degree among low in-degree nodes)
+        and the set of nodes reachable from it. The traversal root is the
+        Settings home page, NOT a leaf like 'setting — Settings'."""
+        import networkx as nx
+        # root = node with highest out-degree (home page links to all sections)
+        self._root = max(self.G.nodes(), key=lambda n: self.G.out_degree(n))
+        self._reach = nx.descendants(self.G, self._root) | {self._root}
+        logger.info("Graph root=%s, reachable=%d/%d",
+                    self._root[:8], len(self._reach), self.G.number_of_nodes())
+
+    def _node_dist(self, src: str, dst: str):
+        import networkx as nx
+        if self.G is None or not src or not dst:
+            return None
+        try:
+            return nx.shortest_path_length(self.G, src, dst)
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            return None
+
+    # ── loading ───────────────────────────────────────────────────────
+
+    def load_capabilities(self) -> int:
+        """Load every page_capabilities.json under node_dir."""
+        self._caps = []
+        for p in sorted(glob.glob(os.path.join(self.node_dir, "*", "page_capabilities.json"))):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+            except Exception:
+                continue
+            node_id = os.path.basename(os.path.dirname(p))
+            page_name = self._short_page_name(d.get("page_name", ""), node_id)
+            for c in d.get("capabilities", []) or []:
+                name = str(c.get("name", "") or "").strip()
+                if not name:
+                    continue
+                pm = c.get("param", {}) or {}
+                cap = _Cap(
+                    node_id=node_id,
+                    page_name=page_name,
+                    name=name,
+                    param_type=str(pm.get("type", "none") or "none").strip().lower(),
+                    current=str(pm.get("current", "") or "").strip(),
+                    values=[str(v).strip() for v in (pm.get("values") or []) if str(v).strip()],
+                    source=str(pm.get("source", "") or "").strip(),
+                    slot=str(pm.get("slot", "") or "").strip(),
+                    elements=[str(e) for e in (c.get("elements") or [])],
+                    element_map={str(k): [str(v) for v in (vs or [])]
+                                 for k, vs in (pm.get("element_map") or c.get("element_map") or {}).items()},
+                    explain=str(c.get("explain", "") or "").strip(),
+                )
+                self._caps.append(cap)
+                self._by_key[f"{cap.page_name}::{cap.name}"] = cap
+                self._by_key[cap.name] = cap  # also key by bare name
+        # graph-aware filter: drop caps on nodes unreachable from the root,
+        # so generated instructions can't reference dead-end pages (D13.1).
+        if self.G is not None and self._reach:
+            before = len(self._caps)
+            self._caps = [c for c in self._caps
+                          if not c.node_id or c.node_id in self._reach]
+            dropped = before - len(self._caps)
+            if dropped:
+                logger.info("Graph filter: dropped %d caps on unreachable nodes",
+                            dropped)
+            self._by_key = {}
+            for c in self._caps:
+                self._by_key[f"{c.page_name}::{c.name}"] = c
+                self._by_key[c.name] = c
+        logger.info("Loaded %d capabilities from %s", len(self._caps), self.node_dir)
+        return len(self._caps)
+
+    @staticmethod
+    def _short_page_name(raw: str, fallback: str) -> str:
+        """Extract a short page label from a (possibly long) page_name/summary."""
+        if not raw:
+            return fallback[:8]
+        # prefer a quoted section name, e.g. "...the 'Sound' settings..."
+        m = re.search(r"'([^']{2,40})'", raw)
+        if m:
+            return m.group(1)
+        first = raw.split(".")[0].split(",")[0].strip()
+        return first[:40] if first else fallback[:8]
+
+    # ── inventory text ────────────────────────────────────────────────
+
+    def _inventory_text(self) -> str:
+        lines: List[str] = []
+        for c in self._caps:
+            runtime = "yes" if c.is_runtime else "no"
+            extra = ""
+            if c.slot:
+                opts = list(c.element_map.keys()) or c.values
+                extra = f" 槽={c.slot} 可选={opts[:8]}" if opts else f" 槽={c.slot}"
+            elif c.values:
+                extra = f" 可选值={[v[:20] for v in c.values[:6]]}"
+            elif c.current:
+                extra = f" 当前={c.current}"
+            lines.append(
+                f"[{c.page_name}::{c.name}] 参数类型={c.param_type} runtime={runtime}{extra}")
+        return "\n".join(lines)
+
+    # ── generation ────────────────────────────────────────────────────
+
+    def generate(self, n: int = 6, long_chain: bool = False) -> List[Instruction]:
+        """Generate n instructions from loaded capabilities.
+
+        long_chain=True asks for complex multi-page chains (4-6 capabilities
+        each, ~10+ steps) instead of the default mixed single/cross/conditional.
+        """
+        if not self._caps:
+            self.load_capabilities()
+        if not self._caps:
+            logger.warning("No capabilities loaded; nothing to generate")
+            return []
+
+        template = _PROMPT_LONG if long_chain else _PROMPT
+        prompt = template.format(
+            n=n, placeholder=RUNTIME_PLACEHOLDER, inventory=self._inventory_text())
+        try:
+            resp, *_ = self.agent.predict_mm(prompt, [])
+        except Exception as e:
+            logger.warning("Instruction generation LLM call failed: %s", e)
+            return []
+
+        raw = resp.strip()
+        m = re.search(r"\{.*\}", raw, re.S)
+        if m:
+            raw = m.group(0)
+        try:
+            data = json.loads(raw)
+        except Exception as e:
+            logger.warning("Instruction JSON parse failed: %s", e)
+            return []
+
+        out: List[Instruction] = []
+        for i, ins in enumerate(data.get("instructions", []), 1):
+            instr_text = str(ins.get("instruction", "") or "").strip()
+            if not instr_text:
+                continue
+            refs = self._resolve_refs(ins.get("capability_refs", []) or [],
+                                      ins.get("params", {}) or {})
+            runtime_slots = [str(s) for s in (ins.get("runtime_slots") or [])]
+            # auto-augment runtime_slots from resolved refs (don't rely on LLM only)
+            for r in refs:
+                if r.runtime and r.slot and r.slot not in runtime_slots:
+                    runtime_slots.append(r.slot)
+            out.append(Instruction(
+                instruction_id=f"CAP{i:03d}",
+                type=str(ins.get("type", "single") or "single").strip(),
+                instruction=instr_text,
+                capability_refs=refs,
+                runtime_slots=runtime_slots,
+                params={str(k): str(v) for k, v in (ins.get("params", {}) or {}).items()},
+            ))
+        logger.info("Generated %d instructions (%d with runtime slots)",
+                    len(out), sum(1 for o in out if o.runtime_slots))
+        return out
+
+    def _resolve_refs(self, ref_names: List[str],
+                      params: Dict[str, Any]) -> List[CapabilityRef]:
+        """Map LLM-cited capability names back to loaded caps + grounding."""
+        refs: List[CapabilityRef] = []
+        for rn in ref_names:
+            key = str(rn).strip()
+            cap = self._by_key.get(key)
+            if cap is None and "::" in key:
+                cap = self._by_key.get(key.split("::", 1)[1])
+            if cap is None:
+                # fuzzy: match by bare name contained
+                for k, c in self._by_key.items():
+                    if key and (key in k or k in key):
+                        cap = c
+                        break
+            if cap is None:
+                continue
+            # determine the value for this ref
+            value = ""
+            runtime = cap.is_runtime
+            if cap.slot and cap.slot in params:
+                value = str(params[cap.slot])
+            if runtime:
+                value = RUNTIME_PLACEHOLDER
+            refs.append(CapabilityRef(
+                node_id=cap.node_id,
+                page_name=cap.page_name,
+                name=cap.name,
+                param_type=cap.param_type,
+                slot=cap.slot,
+                value=value,
+                runtime=runtime,
+                elements=cap.elements,
+                element_map=cap.element_map,
+            ))
+        return refs
+
+    # ── persistence ───────────────────────────────────────────────────
+
+    def save(self, instructions: List[Instruction], path: str) -> None:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([i.to_dict() for i in instructions], f,
+                      ensure_ascii=False, indent=2)
+        logger.info("Saved %d instructions to %s", len(instructions), path)
+
+    # ── conversion to executor Scenario ───────────────────────────────
+
+    def to_scenarios(self, instructions: List[Instruction],
+                     app_name: str = "setting") -> List[Any]:
+        """Convert Instructions into ScenarioExecutor-compatible Scenario objects.
+
+        Each capability_ref becomes one ScenarioStep. Runtime-slot refs are
+        marked exploration_needed=True so the executor knows the concrete
+        value must be discovered live (the VLM reads real options on the page).
+        Conditional instructions map to task_structure='conditional'.
+        """
+        from gui_rewalk.src.core.scenario.scenario_generator import (
+            Scenario, ScenarioStep, AtomicInstruction,
+        )
+        scenarios: List[Any] = []
+        for ins in instructions:
+            steps: List[ScenarioStep] = []
+            atomics: List[AtomicInstruction] = []
+            pages: List[str] = []
+            for i, r in enumerate(ins.capability_refs, 1):
+                # build a clear low-level instruction from the capability
+                lli = r.name
+                if r.runtime:
+                    lli = f"{r.name}（打开后查看实际选项再决定具体值）"
+                elif r.value and r.value != RUNTIME_PLACEHOLDER:
+                    lli = f"{r.name} → {r.value}"
+                # pick a grounding element_id if available
+                eid = ""
+                if r.element_map:
+                    if r.value and r.value in r.element_map and r.element_map[r.value]:
+                        eid = r.element_map[r.value][0]
+                    else:
+                        first = next(iter(r.element_map.values()), [])
+                        eid = first[0] if first else ""
+                elif r.elements:
+                    eid = r.elements[0]
+                steps.append(ScenarioStep(
+                    step_number=i,
+                    node_id=r.node_id,
+                    app_name=app_name,
+                    low_level_instruction=lli,
+                    action_type="CLICK",
+                    target_page=r.page_name,
+                    graph_node_id=r.node_id,
+                    element_id=eid,
+                    control_label=r.name,
+                    current_value=r.value,
+                    candidate_values=list(r.element_map.keys()) if r.element_map else [],
+                    exploration_needed=r.runtime,
+                    exploration_hint=(r.slot if r.runtime else ""),
+                    function_scope="capability",
+                ))
+                atomics.append(AtomicInstruction(
+                    node_id=r.node_id, instruction=r.name,
+                    canonical_task=r.name, control_label=r.name,
+                    current_value=r.value,
+                ))
+                if r.page_name and r.page_name not in pages:
+                    pages.append(r.page_name)
+            task_structure = ("conditional" if ins.type == "conditional"
+                              else "sequential")
+            scenarios.append(Scenario(
+                scenario_id=ins.instruction_id,
+                task_structure=task_structure,
+                instruction=ins.instruction,
+                atomic_instructions=atomics,
+                steps=steps,
+                apps_involved=[app_name],
+                estimated_actions=len(steps),
+                covers_pages=pages,
+                metadata={"runtime_slots": ins.runtime_slots,
+                          "params": ins.params,
+                          "source": "capability_instruction_gen"},
+            ))
+        return scenarios

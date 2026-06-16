@@ -1,0 +1,152 @@
+"""正式实机采集入口：capability → 长链指令 → VM 执行 → collection_writer 落盘。
+
+替代临时探针。支持：
+- 多 capability 串联的长链指令（目标 10-20 步）
+- runtime 留空参数
+- 自动按 collections/<platform>/<date>/<app>/ 落盘 + 图距离标注
+"""
+import sys, os, json, argparse, uuid, logging
+sys.path.insert(0, ".")
+sys.path.insert(0, "gui_rewalk")
+
+# Configure logging so executor / startup_reset_app INFO logs are visible.
+# Without this, reset + a11y-fetch diagnostics are silently swallowed.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(name)s %(levelname)s %(message)s",
+    datefmt="%H:%M:%S",
+)
+
+os.environ.setdefault("API_KEY", "91dceba0-68b7-4575-b78f-25a52b823171")
+os.environ.setdefault("API_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3")
+
+from gui_rewalk.src.core.graph.state_graph import StateGraph
+from gui_rewalk.src.core.scenario.capability_instruction_gen import (
+    CapabilityInstructionGenerator)
+from gui_rewalk.src.core.scenario.collection_writer import CollectionWriter
+from gui_rewalk.src.core.scenario.scenario_executor import ScenarioExecutor
+from gui_rewalk.src.core.scenario.feature_inventory import FeatureInventory
+from gui_rewalk.src.core.scenario.graph_supplement import GraphSupplement
+from gui_rewalk.env.gui_gen_agent import GUIGenAgent
+from gui_rewalk.env.gui_detector import GUIDecorator
+from gui_rewalk.env.desktop_gui_gen_env import DesktopGUIGenEnv
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--graph_path", required=True)
+    ap.add_argument("--node_dir", required=True)
+    ap.add_argument("--path_to_vm", required=True)
+    ap.add_argument("--platform", default="OS")
+    ap.add_argument("--date", default="260614")
+    ap.add_argument("--collections_root", default="collections")
+    ap.add_argument("--num_instructions", type=int, default=3)
+    ap.add_argument("--max_steps_per_scenario", type=int, default=20)
+    ap.add_argument("--instructions_file", default="",
+                    help="reuse a previously generated instructions json")
+    ap.add_argument("--generate_only", action="store_true")
+    ap.add_argument("--long_chain", action="store_true",
+                    help="generate complex multi-page chains (~10+ steps each)")
+    ap.add_argument("--screen_width", type=int, default=1920)
+    ap.add_argument("--screen_height", type=int, default=1080)
+    args = ap.parse_args()
+
+    graph = StateGraph.load(args.graph_path)
+    app = graph.app_name or "setting"
+
+    # ── 1. instructions (generate or reuse) ──────────────────────────
+    gen = CapabilityInstructionGenerator(args.node_dir, agent=None, graph=graph)
+    gen.load_capabilities()
+    if args.instructions_file and os.path.exists(args.instructions_file):
+        from gui_rewalk.src.core.scenario.capability_instruction_gen import (
+            Instruction, CapabilityRef)
+        raw = json.load(open(args.instructions_file, encoding="utf-8"))
+        instrs = [Instruction(
+            instruction_id=x["instruction_id"], type=x["type"],
+            instruction=x["instruction"],
+            capability_refs=[CapabilityRef(**r) for r in x["capability_refs"]],
+            runtime_slots=x["runtime_slots"], params=x["params"]) for x in raw]
+    else:
+        gen_agent = GUIGenAgent(
+            model="Doubao", model_version="doubao-seed-1-8-251228",
+            max_tokens=8000, top_p=0.9, temperature=0.6,
+            action_space="gen_data", observation_type="screenshot",
+            enable_ocr=False, max_trajectory_length=0, max_retry=2,
+            enable_thinking=False, use_ark=True)
+        gen.agent = gen_agent
+        instrs = gen.generate(n=args.num_instructions, long_chain=args.long_chain)
+        gen.save(instrs, f"_instructions_{args.date}.json")
+
+    scenarios = gen.to_scenarios(instrs, app_name=app)
+    # map scenario_id -> instruction meta (for provenance)
+    instr_meta = {ins.instruction_id: {
+        "capability_refs": [r.to_dict() for r in ins.capability_refs],
+        "runtime_slots": ins.runtime_slots, "params": ins.params,
+    } for ins in instrs}
+    # target node = last capability_ref's node (final sub-goal)
+    targets = {ins.instruction_id: (ins.capability_refs[-1].node_id
+               if ins.capability_refs else "") for ins in instrs}
+    # full sub-goal sequence (each ref's node) for segmented graph distance
+    target_seqs = {ins.instruction_id: [r.node_id for r in ins.capability_refs
+                   if r.node_id] for ins in instrs}
+
+    print(f"[instructions] {len(scenarios)} scenarios; "
+          f"steps={[len(s.steps) for s in scenarios]}")
+    for s in scenarios:
+        print(f"  {s.scenario_id} [{s.task_structure}] {len(s.steps)}步: {s.instruction[:50]}")
+
+    if args.generate_only:
+        print("[generate_only] skip VM execution")
+        return
+
+    # ── 2. VM execution ──────────────────────────────────────────────
+    agent = GUIGenAgent(
+        model="Doubao", model_version="doubao-seed-1-8-251228",
+        max_tokens=1500, top_p=0.9, temperature=0.7,
+        action_space="gen_data", observation_type="screenshot",
+        enable_ocr=True, max_trajectory_length=0, max_retry=3,
+        enable_thinking=False, use_ark=True)
+    print("[VM] starting ...", flush=True)
+    env = DesktopGUIGenEnv(
+        provider_name="vmware", path_to_vm=args.path_to_vm,
+        action_space=agent.action_space,
+        screen_size=(args.screen_width, args.screen_height),
+        headless=False, require_a11y_tree=True, os_type="Ubuntu")
+    ocr = GUIDecorator("OmniParser/weights/icon_detect/model.pt",
+                       BOX_TRESHOLD=0.05, device="cpu", yolo_print=False)
+    inv = FeatureInventory(); inv.load_graph(args.graph_path, app); inv.build_inventory()
+    supp = GraphSupplement({app: graph}, inv)
+
+    ss_tmp = os.path.join(args.collections_root, "_tmp_screens")
+    os.makedirs(ss_tmp, exist_ok=True)
+    executor = ScenarioExecutor(
+        agent=agent, env=env, ocr=ocr, supplement=supp,
+        screenshot_dir=ss_tmp, max_steps_per_scenario=args.max_steps_per_scenario,
+        default_app=app, graph_grounded_actions=False)
+
+    writer = CollectionWriter(args.collections_root, args.platform, args.date,
+                              app, graph=graph, node_dir=args.node_dir)
+    writer.write_instructions([i.to_dict() for i in instrs])
+
+    all_nodes = set()
+    for s in scenarios:
+        print(f"[exec] {s.scenario_id} ...", flush=True)
+        result = executor.execute_scenario(s)
+        uid = uuid.uuid4().hex[:8]
+        writer.write_episode(result, uid=uid,
+                             target_node=targets.get(s.scenario_id, ""),
+                             target_nodes=target_seqs.get(s.scenario_id, []),
+                             instruction_meta=instr_meta.get(s.scenario_id))
+        all_nodes.update(result.get("nodes_visited", []))
+        print(f"   -> {result.get('final_status')}, "
+              f"{len(result.get('trajectory',[]))} steps", flush=True)
+
+    writer.snapshot_capabilities(list(all_nodes))
+    mp = writer.finalize()
+    print(f"[done] manifest: {mp}")
+    try: env.close()
+    except Exception: pass
+
+
+if __name__ == "__main__":
+    main()

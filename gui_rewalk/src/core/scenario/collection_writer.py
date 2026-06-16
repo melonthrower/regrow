@@ -1,0 +1,358 @@
+"""Collection Writer: persist live-rollout trajectories into a structured,
+scalable dataset layout with graph-aware step annotations.
+
+Design (agreed 2026-06-14):
+- Layout: collections/<platform>/<date>/<app>/episodes/<instr_id>_<uid>/
+- One screenshot per step (the "before"/decision frame), not before+after.
+  step_i's after == step_{i+1}'s before, so storing decision frames + one
+  final frame is lossless and halves image count.
+- Graph is the source of truth for a11y trees / capabilities / element meaning.
+  Trajectory steps only reference arrived_node_id; a per-step a11y snapshot is
+  stored ONLY when the live page maps to no graph node (off-graph / runtime
+  discovery), where the graph can't supply it.
+- Each step gets graph-distance-based annotation:
+    d_before = dist(prev_node -> target),  d_after = dist(curr_node -> target)
+    delta<0 progress, delta>0 wrong_branch, revisit backtrack, inf recovery-needed.
+  Page-local param actions (no new node) are judged by reverse_step_completed,
+  not graph distance (the two are complementary; see PROJECT_GOAL §4).
+
+See design/design_decisions.md D13.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+import networkx as nx
+
+logger = logging.getLogger("desktopenv.scenario.collection_writer")
+
+# step_type categories (PROJECT_GOAL §4)
+PROGRESS = "progress"
+EXPLORATION = "exploration"
+WRONG_BRANCH = "wrong_branch"
+BACKTRACK = "backtrack"
+RECOVERY = "recovery"
+EVIDENCE_CHECK = "evidence_check"
+IMPOSSIBLE_STOP = "impossible_stop"
+PAGE_LOCAL = "page_local"        # in-page param action, no node change
+OFF_GRAPH = "off_graph"          # live page maps to no known graph node
+
+
+@dataclass
+class StepAnnotation:
+    step_type: str
+    had_effect: bool
+    step_completed: bool
+    changed_pixels: int = 0
+    graph_distance_before: Optional[int] = None
+    graph_distance_after: Optional[int] = None
+    analysis: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "step_type": self.step_type,
+            "had_effect": self.had_effect,
+            "step_completed": self.step_completed,
+            "changed_pixels": self.changed_pixels,
+            "graph_distance_before": self.graph_distance_before,
+            "graph_distance_after": self.graph_distance_after,
+            "analysis": self.analysis,
+        }
+
+
+class _DistanceCache:
+    """Directed shortest-path length on the state graph, memoized."""
+
+    def __init__(self, graph: Any):
+        self.G = graph.graph if hasattr(graph, "graph") else graph
+        self._cache: Dict[tuple, Optional[int]] = {}
+
+    def dist(self, src: str, dst: str) -> Optional[int]:
+        if not src or not dst:
+            return None
+        if src == dst:
+            return 0
+        key = (src, dst)
+        if key in self._cache:
+            return self._cache[key]
+        try:
+            d = nx.shortest_path_length(self.G, src, dst)
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            d = None  # unreachable in the directed graph
+        self._cache[key] = d
+        return d
+
+
+def classify_step(
+    prev_node: Optional[str],
+    curr_node: Optional[str],
+    target_node: Optional[str],
+    visited_nodes: List[str],
+    dist_cache: _DistanceCache,
+    had_effect: bool,
+    step_completed: bool,
+    action: str = "",
+) -> StepAnnotation:
+    """Assign a step_type from graph distance + reverse-inference signals."""
+    if action == "IMPOSSIBLE":
+        return StepAnnotation(IMPOSSIBLE_STOP, had_effect, step_completed)
+
+    # live page didn't map to any graph node
+    if not curr_node:
+        return StepAnnotation(OFF_GRAPH, had_effect, step_completed)
+
+    d_before = dist_cache.dist(prev_node, target_node) if prev_node else None
+    d_after = dist_cache.dist(curr_node, target_node)
+
+    # no node change → page-local param action; judge by completion
+    if prev_node and curr_node == prev_node:
+        st = PAGE_LOCAL if had_effect else EXPLORATION
+        return StepAnnotation(st, had_effect, step_completed,
+                              graph_distance_before=d_before,
+                              graph_distance_after=d_after)
+
+    # revisiting an earlier node → backtrack
+    if curr_node in visited_nodes[:-1]:
+        return StepAnnotation(BACKTRACK, had_effect, step_completed,
+                              graph_distance_before=d_before,
+                              graph_distance_after=d_after)
+
+    # distance-based progress / wrong-branch
+    if d_before is not None and d_after is not None:
+        if d_after < d_before:
+            st = PROGRESS
+        elif d_after > d_before:
+            st = WRONG_BRANCH
+        else:
+            st = EXPLORATION
+    elif d_after is None and d_before is not None:
+        st = RECOVERY  # moved into an area with no path to target
+    else:
+        st = EXPLORATION
+    return StepAnnotation(st, had_effect, step_completed,
+                          graph_distance_before=d_before,
+                          graph_distance_after=d_after)
+
+
+class CollectionWriter:
+    """Write executor results into the scalable collection layout.
+
+    Layout::
+
+        <root>/<platform>/<date>/<app>/
+          manifest.json
+          capabilities/<node_id>_page_capabilities.json
+          instructions.json
+          episodes/<instr_id>_<uid>/
+            meta.json
+            trajectory.json
+            screenshots/step00.png ... stepNN.png  (decision frames + final)
+            a11y/step03.json   (only for off-graph steps)
+    """
+
+    def __init__(self, root: str, platform: str, date: str, app: str,
+                 graph: Any = None, node_dir: str = ""):
+        self.base = os.path.join(root, platform, date, app)
+        self.app = app
+        self.node_dir = node_dir
+        self.dist_cache = _DistanceCache(graph) if graph is not None else None
+        os.makedirs(os.path.join(self.base, "episodes"), exist_ok=True)
+        os.makedirs(os.path.join(self.base, "capabilities"), exist_ok=True)
+        self._manifest: List[Dict[str, Any]] = []
+
+    # ── per-episode ───────────────────────────────────────────────────
+
+    def _nearest_subgoal(self, node: str, subgoals: List[str],
+                         visited: List[str]) -> str:
+        """Pick the closest sub-goal not yet reached, by directed graph distance.
+
+        For long cross-page chains the final ref is often unreachable from an
+        intermediate page; targeting the nearest pending sub-goal gives
+        meaningful per-segment progress/wrong_branch signals.
+        """
+        if not subgoals:
+            return ""
+        pending = [g for g in subgoals if g not in visited]
+        if not pending:
+            pending = [subgoals[-1]]  # all reached → keep final as target
+        if not node or self.dist_cache is None:
+            return pending[0]
+        best, best_d = pending[0], None
+        for g in pending:
+            d = self.dist_cache.dist(node, g)
+            if d is None:
+                continue
+            if best_d is None or d < best_d:
+                best, best_d = g, d
+        return best
+
+    def write_episode(self, result: Dict[str, Any], uid: str,
+                      target_node: str = "",
+                      target_nodes: Optional[List[str]] = None,
+                      instruction_meta: Optional[Dict[str, Any]] = None) -> str:
+        instr_id = result.get("scenario_id", "EP")
+        ep_name = f"{instr_id}_{uid}"
+        ep_dir = os.path.join(self.base, "episodes", ep_name)
+        ss_dir = os.path.join(ep_dir, "screenshots")
+        a11y_dir = os.path.join(ep_dir, "a11y")
+        os.makedirs(ss_dir, exist_ok=True)
+
+        # sub-goal sequence for segmented distance (long cross-page chains).
+        # Fall back to a single target if no sequence supplied.
+        subgoals = [n for n in (target_nodes or []) if n]
+        if not subgoals and target_node:
+            subgoals = [target_node]
+
+        traj = result.get("trajectory", [])
+        visited: List[str] = []
+        out_steps: List[Dict[str, Any]] = []
+        prev_node: Optional[str] = None
+
+        for i, t in enumerate(traj):
+            curr_node = t.get("arrived_node_id") or t.get("node_id") or ""
+            ctx_node = t.get("graph_context_node_id") or prev_node or ""
+            if curr_node:
+                visited.append(curr_node)
+
+            # one decision frame per step (the "before")
+            src_before = t.get("screen_before", "")
+            frame_name = f"step{i:02d}.png"
+            if src_before and os.path.exists(src_before):
+                shutil.copy(src_before, os.path.join(ss_dir, frame_name))
+            else:
+                frame_name = ""
+
+            # pick the nearest not-yet-reached sub-goal as this step's target
+            step_target = self._nearest_subgoal(curr_node or ctx_node,
+                                                subgoals, visited)
+
+            ann = classify_step(
+                prev_node=ctx_node,
+                curr_node=curr_node,
+                target_node=step_target,
+                visited_nodes=visited,
+                dist_cache=self.dist_cache or _DistanceCache(nx.DiGraph()),
+                had_effect=bool(t.get("reverse_had_effect", True)),
+                step_completed=bool(t.get("reverse_step_completed", False)),
+                action=t.get("action", ""),
+            )
+            ann.changed_pixels = int(t.get("changed_pixels", 0) or 0)
+            ann.analysis = t.get("reverse_analysis", "") or ""
+
+            step_obj = {
+                "step": i,
+                "action": t.get("action", ""),
+                "action_json": t.get("action_json", ""),
+                "frame": frame_name,
+                "instruction": t.get("scenario_instruction", "") or t.get("goal", ""),
+                "thinking": t.get("thinking", "") or t.get("sub_instruction", ""),
+                "grounding": {
+                    "element_name": t.get("element_name", ""),
+                    "element_role": t.get("element_role", ""),
+                    "element_bbox": t.get("element_bbox", {}),
+                    "element_center": t.get("element_center", {}),
+                },
+                "graph": {
+                    "context_node_id": ctx_node,
+                    "arrived_node_id": curr_node,
+                    "edge_known": bool(curr_node),
+                },
+                "annotation": ann.to_dict(),
+            }
+
+            # store a11y snapshot ONLY when off-graph (graph can't supply it)
+            if ann.step_type == OFF_GRAPH:
+                a11y = t.get("a11y_tree") or t.get("accessibility_tree")
+                if a11y:
+                    os.makedirs(a11y_dir, exist_ok=True)
+                    ap = os.path.join(a11y_dir, f"step{i:02d}.json")
+                    with open(ap, "w", encoding="utf-8") as f:
+                        json.dump(a11y, f, ensure_ascii=False)
+                    step_obj["a11y_snapshot"] = f"a11y/step{i:02d}.json"
+
+            out_steps.append(step_obj)
+            if curr_node:
+                prev_node = curr_node
+
+        # final frame (last step's after)
+        if traj:
+            last_after = traj[-1].get("screen_after", "")
+            if last_after and os.path.exists(last_after):
+                shutil.copy(last_after, os.path.join(ss_dir, "final.png"))
+
+        meta = {
+            "instruction_id": instr_id,
+            "instruction": result.get("instruction", ""),
+            "task_structure": result.get("task_structure", ""),
+            "app": self.app,
+            "final_status": result.get("final_status", ""),
+            "scenario_success": result.get("scenario_success", False),
+            "target_node": target_node,
+            "graph_path": result.get("nodes_visited", []),
+            "covers_pages": result.get("covers_pages", []),
+            "elapsed_seconds": result.get("elapsed_seconds", 0),
+            "num_steps": len(out_steps),
+        }
+        if instruction_meta:
+            meta.update({k: instruction_meta[k] for k in
+                         ("capability_refs", "runtime_slots", "params")
+                         if k in instruction_meta})
+
+        with open(os.path.join(ep_dir, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+        with open(os.path.join(ep_dir, "trajectory.json"), "w", encoding="utf-8") as f:
+            json.dump({"meta": meta, "steps": out_steps}, f,
+                      ensure_ascii=False, indent=2)
+
+        self._manifest.append({
+            "episode": ep_name,
+            "instruction_id": instr_id,
+            "instruction": result.get("instruction", ""),
+            "final_status": result.get("final_status", ""),
+            "num_steps": len(out_steps),
+            "step_types": [s["annotation"]["step_type"] for s in out_steps],
+        })
+        logger.info("Wrote episode %s (%d steps)", ep_name, len(out_steps))
+        return ep_dir
+
+    # ── batch-level ───────────────────────────────────────────────────
+
+    def snapshot_capabilities(self, node_ids: List[str]) -> int:
+        """Copy each node's page_capabilities.json into the batch for provenance."""
+        if not self.node_dir:
+            return 0
+        n = 0
+        for nid in node_ids:
+            src = os.path.join(self.node_dir, nid, "page_capabilities.json")
+            if os.path.exists(src):
+                shutil.copy(src, os.path.join(
+                    self.base, "capabilities", f"{nid}_page_capabilities.json"))
+                n += 1
+        return n
+
+    def write_instructions(self, instructions: List[Dict[str, Any]]) -> None:
+        with open(os.path.join(self.base, "instructions.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(instructions, f, ensure_ascii=False, indent=2)
+
+    def finalize(self) -> str:
+        from collections import Counter
+        manifest_path = os.path.join(self.base, "manifest.json")
+        type_dist: Counter = Counter()
+        for ep in self._manifest:
+            type_dist.update(ep["step_types"])
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "app": self.app,
+                "num_episodes": len(self._manifest),
+                "step_type_distribution": dict(type_dist),
+                "episodes": self._manifest,
+            }, f, ensure_ascii=False, indent=2)
+        logger.info("Finalized manifest: %d episodes", len(self._manifest))
+        return manifest_path

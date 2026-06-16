@@ -54,6 +54,8 @@ def parse_args():
                    help="Use only existing node VLM reports; do not call VLM for missing node artifacts")
     p.add_argument("--skip_instruction_rewrite", action="store_true",
                    help="Skip LLM rewriting of composed scenario instructions")
+    p.add_argument("--skip_capability_synthesis", action="store_true",
+                   help="Skip Phase 2b page-capability synthesis (D12)")
     p.add_argument("--graph_grounded_actions", action="store_true",
                    help="When possible, execute scenario steps by matching graph element ids to live a11y elements")
     p.add_argument("--demo_setting_chain_impossible", action="store_true",
@@ -681,7 +683,7 @@ def main():
             resp = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": content}],
-                max_tokens=4000, temperature=0.3,
+                max_tokens=8000, temperature=0.3,
                 timeout=120,
             )
             text = resp.choices[0].message.content
@@ -697,6 +699,22 @@ def main():
         agent=None if args.skip_vlm_supplement else rewrite_agent,
     )
     atoms = ext.extract_all()
+
+    # ── 2b. Capability synthesis (D12, Plan X — independent of traversal) ──
+    # Reads traversal artifacts + extractor grounding, synthesizes human-oriented
+    # page capabilities (prose + parameterized structured functions). Produces
+    # page_capabilities.json per node. Does NOT alter atoms / downstream pipeline.
+    if not getattr(args, "skip_capability_synthesis", False):
+        from gui_rewalk.src.core.scenario.capability_synthesizer import (
+            CapabilitySynthesizer,
+        )
+        logger.info("=== Phase: Capability Synthesis ===")
+        synth = CapabilitySynthesizer(
+            args.node_dir, agent=rewrite_agent, atom_extractor=ext,
+        )
+        page_caps = synth.synthesize_all(list(graph.graph.nodes()))
+        logger.info("Capability synthesis: %d nodes with capabilities",
+                    len(page_caps))
 
     builder = SubtaskChainBuilder(graph, ext, atoms)
     chains = builder.build_chains()

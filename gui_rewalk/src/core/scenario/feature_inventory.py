@@ -147,6 +147,20 @@ class FeatureInventory:
             # Derive page name from summary or heading element
             page_name = self._extract_page_name(page_summary, elements, node_id)
 
+            # D12: prefer synthesized capabilities when available — they give
+            # clean human-oriented function names + parameter specs + a short
+            # page name, replacing the noisier element-derived view.
+            caps = self._load_capabilities(node_dir, node_id)
+            if caps:
+                if caps["possible_tasks"]:
+                    possible_tasks = caps["possible_tasks"]
+                if caps["task_affordances"]:
+                    task_affordances = caps["task_affordances"]
+                cap_page_name = self._extract_page_name(
+                    caps["page_name"], elements, node_id)
+                if cap_page_name:
+                    page_name = cap_page_name
+
             # Identify element capabilities
             elem_names = [e.get("name", "") for e in elements if e.get("name")]
             input_fields = [
@@ -247,6 +261,58 @@ class FeatureInventory:
             except Exception:
                 pass
         return "", []
+
+    def _load_capabilities(
+        self, node_dir: str, state_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Load synthesized page capabilities (D12) if present.
+
+        Returns a dict with keys: page_name, page_breakdown, possible_tasks
+        (capability names), task_affordances (param-annotated descriptions).
+        None when no page_capabilities.json exists, so callers fall back to
+        the older llm_unseen_candidates-derived view.
+        """
+        cap_path = os.path.join(node_dir, state_id, "page_capabilities.json")
+        if not os.path.exists(cap_path):
+            return None
+        try:
+            with open(cap_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return None
+
+        caps = data.get("capabilities", []) or []
+        possible_tasks: List[str] = []
+        affordances: List[str] = []
+        for c in caps:
+            name = str(c.get("name", "") or "").strip()
+            if not name:
+                continue
+            possible_tasks.append(name)
+            p = c.get("param", {}) or {}
+            ptype = str(p.get("type", "none") or "none")
+            slot = str(p.get("slot", "") or "")
+            current = str(p.get("current", "") or "")
+            values = [str(v) for v in (p.get("values") or [])]
+            if slot:
+                opts = list((p.get("element_map") or {}).keys()) or values
+                opt_text = ", ".join(opts[:6]) + ("..." if len(opts) > 6 else "")
+                affordances.append(f"{name} [{slot}: {opt_text}]")
+            elif ptype == "enum" and values:
+                opt_text = ", ".join(values[:6]) + ("..." if len(values) > 6 else "")
+                affordances.append(f"{name} (options: {opt_text})")
+            elif ptype == "boolean":
+                affordances.append(f"{name} (current: {current or 'unknown'})")
+            elif ptype == "continuous":
+                affordances.append(f"{name} (adjustable)")
+            else:
+                affordances.append(name)
+        return {
+            "page_name": str(data.get("page_name", "") or ""),
+            "page_breakdown": str(data.get("page_breakdown", "") or ""),
+            "possible_tasks": possible_tasks,
+            "task_affordances": affordances,
+        }
 
     @staticmethod
     def _summarize_node_local_functions(ndata: Dict[str, Any]) -> List[str]:

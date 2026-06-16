@@ -1280,6 +1280,20 @@ def execute_graph_exploration(
         coord_fail_key = f"{current_state_id}:{element_identity}:{element_bbox}"
         coord_ok = _refresh_element_coords(env, element, app_name)
 
+        # D19: an offscreen-but-registered element is absent from the
+        # first-viewport a11y tree, so the refresh above fails even though the
+        # element is real and reachable by scrolling. Before treating this as a
+        # lost element (hard reset), try to scroll it into view — which also
+        # refreshes its live coords. Only the genuinely unrecoverable cases
+        # fall through to the hard-reset path below.
+        recovery_scroll_actions: List[Dict[str, Any]] = []
+        if not coord_ok:
+            recovered, obs, recovery_scroll_actions = _recover_coords_via_scroll(
+                env, element, app_name, obs,
+            )
+            if recovered:
+                coord_ok = True
+
         if not coord_ok:
             coord_refresh_fail_counts[coord_fail_key] = (
                 coord_refresh_fail_counts.get(coord_fail_key, 0) + 1
@@ -1445,6 +1459,12 @@ def execute_graph_exploration(
             _execute_action_sequence(env, action)
         if pre_scroll_actions:
             action = _prepend_action_sequence(pre_scroll_actions, action)
+        elif recovery_scroll_actions:
+            # D19: the element was scrolled into view during coord recovery
+            # (not by the visibility check above, which then found it already
+            # visible and returned no actions). Prepend the recovery scrolls so
+            # replay reproduces the scroll-then-click sequence.
+            action = _prepend_action_sequence(recovery_scroll_actions, action)
         actions_taken += 1
         tracker.start_phase("ui_wait")
         dashboard.update_phase("Waiting for UI")
@@ -10176,6 +10196,58 @@ def _transient_popup_element_visible(
         return False
     bbox = _element_bbox_dict(element)
     return _bbox_center_in_rect(bbox, _screen_rect_from_obs(obs), margin=2)
+
+
+def _recover_coords_via_scroll(
+    env,
+    element: Dict[str, Any],
+    app_name: str,
+    obs: Dict[str, Any],
+) -> tuple[bool, Dict[str, Any], List[Dict[str, Any]]]:
+    """D19: recover a registered-but-offscreen element's live coords by
+    scrolling it into view, instead of failing coord-refresh -> hard reset.
+
+    Root cause (design_decisions.md D19): the main loop refreshes element
+    coords from the first-viewport a11y tree BEFORE scrolling the target into
+    view. An element that is registered (carries a bbox from scroll-aggregated
+    discovery) but currently below the fold is absent from that first tree, so
+    the refresh fails and the element is abandoned via hard reset — the
+    scroll-to-visible step never runs.
+
+    This helper is called when the initial coord refresh fails. If the element
+    carries a usable registered position, it invokes
+    ``_ensure_element_visible_for_click`` (which scrolls toward the bbox and
+    refreshes coords as each swipe lands). On success the element's live coords
+    are populated and we can skip the hard reset entirely.
+
+    Returns ``(recovered, obs, pre_scroll_actions)``. ``recovered`` is False
+    when the element has no usable bbox or scrolling could not surface it, in
+    which case the caller falls back to the existing hard-reset path.
+    """
+    bbox = _element_bbox_dict(element)
+    # Need a real registered position to know where to scroll. A zero/empty
+    # bbox means we have nothing to aim at -> let the caller hard reset.
+    if not (bbox.get("w", 0) > 0 and bbox.get("h", 0) > 0):
+        return False, obs, []
+    try:
+        visible_ok, obs, pre_scroll_actions = _ensure_element_visible_for_click(
+            env=env,
+            obs=obs,
+            element=element,
+            app_name=app_name,
+        )
+    except Exception as exc:  # defensive: scrolling must never crash the loop
+        logger.debug("D19 coord recovery scroll raised: %s", exc)
+        return False, obs, []
+    if visible_ok:
+        logger.info(
+            "D19 coord recovery: scrolled offscreen '%s' into view; "
+            "skipping hard reset",
+            element.get("vlm_semantic_name")
+            or element.get("name")
+            or element.get("tag", "?"),
+        )
+    return bool(visible_ok), obs, pre_scroll_actions
 
 
 def _ensure_element_visible_for_click(

@@ -3590,15 +3590,63 @@ def _android_scroll_aggregate_elements(
     merged = list(initial_elements)
     seen = {_element_key(e) for e in merged}
     scrolls_done = 0
-    # D18 fix: absorb single-dump jitter. A swipe that reveals nothing new is
-    # NOT proof we reached the bottom — uiautomator occasionally dumps a
-    # partial viewport, so one empty pass can drop a row that the next pass
-    # finds (root cause of the 26-vs-25 split). Only stop after
-    # ``_SCROLL_NO_NEW_PATIENCE`` *consecutive* no-new passes; a productive
-    # swipe in between resets the streak. (An identical-viewport check was
-    # tried as a bottom signal but collides with jitter — see
-    # tools/test_d18_aggregation.py — so termination is streak-only.)
-    no_new_streak = 0
+
+    # D20: the initial viewport is NOT guaranteed to be at the top — BACK can
+    # return to a page at the scroll offset it was left at. Scrolling only
+    # down would then permanently miss every row ABOVE the entry point, and
+    # make the aggregate depend on where we happened to enter (another
+    # state_id instability). So first scroll UP to the top, collecting rows
+    # along the way, then fall through to the downward sweep. Track net upward
+    # swipes so the final "return to top" reset stays correct.
+    up_scrolls = 0
+    up_no_new_streak = 0
+    for _ in range(max_scrolls):
+        try:
+            env.controller.execute_gui_action({
+                "action_type": "SCROLL",
+                "parameters": {"direction": "up", "amount": 1},
+            })
+        except Exception as exc:
+            logger.warning("Android scroll-discovery up-swipe failed: %s", exc)
+            break
+        time.sleep(1.0)
+        up_scrolls += 1
+
+        obs = _get_obs_resilient(env, require_a11y=True)
+        up_xml = obs.get("accessibility_tree") if obs else None
+        if not up_xml:
+            break
+        up_elems = filter_nodes_for_app(
+            up_xml, app_name, debug_screenshot_path=debug_ss,
+        )
+        added_up = 0
+        for e in up_elems:
+            k = _element_key(e)
+            if k not in seen:
+                seen.add(k)
+                merged.append(e)
+                added_up += 1
+        # Same jitter-tolerant termination as the downward sweep: stop only
+        # after _SCROLL_NO_NEW_PATIENCE consecutive empty passes (top reached).
+        if added_up == 0:
+            up_no_new_streak += 1
+            if up_no_new_streak >= _SCROLL_NO_NEW_PATIENCE:
+                break
+        else:
+            up_no_new_streak = 0
+
+    # D18/D20 downward sweep. Termination must mean "the list bottomed out",
+    # NOT "this swipe added nothing": after the upward sweep the first few
+    # downward swipes re-traverse already-collected rows (added==0) yet we are
+    # far from the bottom, so an added-based stop would quit early (verified by
+    # the mid-start cases in tools/test_d18_aggregation.py). The reliable
+    # bottom signal is the VIEWPORT no longer moving — i.e. the current dump is
+    # identical to the previous one. We wrap that in _SCROLL_NO_NEW_PATIENCE to
+    # absorb a single jittered repeat mid-list (one transient identical dump
+    # while more rows lie below); a true bottom holds the viewport identical
+    # for `patience` consecutive swipes and terminates.
+    unchanged_streak = 0
+    prev_fp = None
     for _ in range(max_scrolls):
         try:
             env.controller.execute_gui_action({
@@ -3618,30 +3666,26 @@ def _android_scroll_aggregate_elements(
         new_elems = filter_nodes_for_app(
             new_xml, app_name, debug_screenshot_path=debug_ss,
         )
-        added = 0
         for e in new_elems:
             k = _element_key(e)
             if k not in seen:
                 seen.add(k)
                 merged.append(e)
-                added += 1
 
-        # Termination is driven SOLELY by the consecutive-no-new streak.
-        # An identical viewport is NOT a reliable bottom signal on its own:
-        # a single jittered dump can repeat the previous viewport while more
-        # rows still lie below (verified by tools/test_d18_aggregation.py —
-        # an instant break here drops the tail). At a true bottom every swipe
-        # yields added==0, so the streak reaches _SCROLL_NO_NEW_PATIENCE and
-        # we stop; a transient empty pass is absorbed because the next
-        # productive swipe resets the streak.
-        if added == 0:
-            no_new_streak += 1
-            if no_new_streak >= _SCROLL_NO_NEW_PATIENCE:
+        fp = frozenset(_element_key(e) for e in new_elems)
+        if prev_fp is not None and fp == prev_fp:
+            unchanged_streak += 1
+            if unchanged_streak >= _SCROLL_NO_NEW_PATIENCE:
                 break
         else:
-            no_new_streak = 0
+            unchanged_streak = 0
+        prev_fp = fp
 
-    # Swipe back to the top so the registered frame matches initial coords.
+    # Return to the TOP of the list. After the up-sweep reached the top and
+    # the down-sweep moved `scrolls_done` swipes to the bottom, scrolling up
+    # `scrolls_done` times lands back at the top — a deterministic frame
+    # independent of where we entered (D20). Offscreen rows are re-located by
+    # scroll at click time (see _ensure_element_visible_for_click).
     for _ in range(scrolls_done):
         try:
             env.controller.execute_gui_action({
@@ -3654,8 +3698,8 @@ def _android_scroll_aggregate_elements(
 
     if len(merged) > len(initial_elements):
         logger.info(
-            "Android scroll-discovery: %d -> %d elements (%d swipes)",
-            len(initial_elements), len(merged), scrolls_done,
+            "Android scroll-discovery: %d -> %d elements (%d up + %d down swipes)",
+            len(initial_elements), len(merged), up_scrolls, scrolls_done,
         )
     return merged
 

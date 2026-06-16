@@ -48,8 +48,21 @@ def scan_graph(path):
 
 
 def main():
-    graphs = list(ROOT.glob("result_android*/gen_data/*/graphs/*_graph.json"))
-    print(f"scanning {len(graphs)} android graphs...\n")
+    import sys
+    # If a graph path (or run dir) is given, scan ONLY that — avoids mixing in
+    # unrelated old archives under result_android*/ (which inflated counts when
+    # the default glob ran). No arg => scan all android graphs (legacy mode).
+    if len(sys.argv) > 1:
+        arg = Path(sys.argv[1])
+        if arg.is_file():
+            graphs = [arg]
+        else:
+            graphs = list(arg.glob("**/graphs/*_graph.json")) or list(
+                arg.glob("**/*_graph.json"))
+        print(f"scanning {len(graphs)} graph(s) under {arg}\n")
+    else:
+        graphs = list(ROOT.glob("result_android*/gen_data/*/graphs/*_graph.json"))
+        print(f"scanning {len(graphs)} android graphs (all archives)...\n")
     found = []
     for gp in graphs:
         found.extend(scan_graph(gp))

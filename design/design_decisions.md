@@ -739,3 +739,58 @@ explored 记录全失配。分流到"仅移动端 + 仅可滚动容器内"把影
 **已知限制**：连续两次抖动空 dump 与真到底在 patience=2 下不可区分（固有权衡）。单次抖动（最常见）已吸收；如发现仍漏尾行可调大 `_SCROLL_NO_NEW_PATIENCE`。
 
 **未做（留给后续）**：方向2「resync 补 recovery 边」消除孤儿（治标，本次未碰 backtrack/resync）；非子集分裂（filter spinner 这类 pinned_header 抖动）若聚合到底后仍存在，需再看真机数据。
+
+---
+
+## D19：执行回路分层状态匹配（实机画面 ↔ 图节点）(2026-06-16)
+
+**背景**：capability→指令→采集链路打通后，采集质量受限于一个地基问题——**实机当前画面匹配不上遍历图节点**。读代码确认：执行时图匹配只用 a11y skeleton 精确 hash（`compute_a11y_state_id`），要求当前页面元素 `(tag,name,text)` 排序后 hash 与图节点完全相等。两处都用它：`_a11y_step`（取图上下文做决策）和 `_try_match_state`（采集后记路径）。精确 hash 极脆弱，实机与遍历差一个元素 hash 就变，匹配失败 → 图语义（page_summary/已知功能/导航控件）全丢，agent 盲看截图决策。
+
+**用户指令**："首先要进行图匹配，如何让实机的图片和遍历图中的图片对应起来，从而利用本地图的语义信息" / "先只做匹配，不做导航" / "试着实现，实机采集截图看能否和虚拟机中的对上"。
+
+**方案 — `StateGraph.match_live_state(elements, screenshot_bytes)` 三层回退**：
+1. **精确 a11y hash**：`compute_a11y_state_id` 命中图节点 → 返回（置信度 exact）。
+2. **内容元素 Jaccard**：排除导航 chrome 后，按 `(tag,name)` 集合重合度匹配（置信度 jaccard）。
+3. **视觉指纹近邻**：`compare_visual_fingerprints` pHash/dHash/aHash 加权，超阈值返回（置信度 visual）。
+返回 `(node_id, confidence)`，全失败才是 none（真 off-graph）。
+
+**关键修正 — 排除导航 chrome**：GNOME 设置页共享整个左侧导航栏，原始 Jaccard 让 861 对节点里 398 对（46%）可混淆（最极端一对 J=1.00）。`_nav_chrome_pairs()` 识别出现在 ≥30% 节点的元素（27 个，即左栏导航），算 Jaccard 时排除 → 混淆对降到 13（−97%）。复用了 task_atom_extractor 的 >30% 导航识别思路。
+
+**实测验证**：
+- 离线自匹配：内容元素能唯一区分 31/36 节点（86%）；剩余 5 个是结构等价页（任何方法难分）。
+- 模拟漂移（删25%元素+噪声）：精确 hash 0/42 全失效（印证实机情况），内容 Jaccard 救回多数。
+- **实机主页**（startup_reset_app 重置后）：精确 hash 直接命中 d4bfd9a8（exact），内容 Jaccard=0.75（远超阈值 0.5）。
+- 重要发现：**应用重置（startup_reset_app）工作正常**，干净重置后实机 a11y 与遍历一致、精确可命中。之前"实机 0/5 匹配"是验证脚本用固定坐标点歪导航、停在过渡页所致，非匹配算法问题。CAP002/003 接地丢失是执行中途误关窗口/点歪导致状态漂移——而 Jaccard+视觉兜底正是为这种漂移设计的恢复手段。
+
+**接入**：`scenario_executor.py` 的 `_a11y_step`（决策取图上下文）和 `_try_match_state`（记录路径）都改用 `match_live_state`；visual 置信度匹配会 log。`compute_a11y_state_id` 需 UIElement（有 `.is_anchor`），图节点存的是 dict——精确层只对实机 live elements（UIElement）算 hash 查图，不对图节点 dict 重算，规避形态不一致。
+
+**触及模块**：`gui_rewalk/src/core/graph/state_graph.py`（`match_live_state` + `_nav_chrome_pairs`）、`gui_rewalk/src/core/scenario/scenario_executor.py`（两处匹配接入）。
+
+**阈值**：visual_min_score=0.82，jaccard_min=0.5，nav chrome 阈值 30%。
+
+**未做（留给后续）**：图引导导航（用 shortest_path 把下一跳导航元素注入 prompt）——用户明确本次只做匹配地基，导航等匹配验证可靠后单独开。agent 误关应用窗口的修复、VM snapshot 回滚另议。
+
+---
+
+### D19：D18 解锁离屏分支后暴露的连带问题——离屏元素点击前未先滚动（待修，2026-06-16，小克）
+
+**怎么发现的**：D18 修复后跑 result_android_d18_verify 真机遍历，主页 `12a60ce3` 稳定收敛 21 元素完整集，**MEMORY 记录的"以前从主页一个都没探出的 13 个真功能分支"（Passwords & accounts / Digital Wellbeing / Google / About emulated device / Tips & support 等）终于进入 BFS 队列**——这证明 D18 state_id 修复奏效（主页不再分裂、离屏分支可入队）。
+
+**但这些分支探索失败**，日志：
+```
+Coord refresh: no match for list-item 'Passwords & accounts' in fresh a11y tree
+Coord refresh still failed after hard reset ... (2/2)
+Coord refresh failure limit reached ... marking stale element explored
+```
+此刻主页只 dump 出 6 元素（`Total elements: 6`），注册时是 21——这些项**在当前首屏 viewport 不可见**（在列表下方，要滚动才出现）。
+
+**根因（代码定位）**：`traversal.py` 主循环里 `_refresh_element_coords`（line 1281）在 `_ensure_element_visible_for_click`（line 1378）**之前**执行。对靠滚动才可见的下方元素：进页面首屏 a11y 树没有它们 → 坐标刷新找不到 → 触发 hard reset → 仍找不到 → 标记 explored 放弃。**那个本来会滚动到可见的 visibility 函数根本没机会跑**。
+
+`_ensure_element_visible_for_click`（line 10137）本身有完整能力：用 element 注册时的 bbox（滚到底时记录的坐标）算滚动方向、滚到目标进 viewport、滚后再刷新坐标。问题纯粹是**调用顺序反了**。
+
+**修法方向（未实现，属 coord-refresh/hard-reset 敏感区，先复现再改）**：
+- 对"首屏坐标刷新失败"的元素，在判失败、hard reset 之前，先尝试 `_ensure_element_visible_for_click`（用注册 bbox 滚动到可见），滚到后再刷新坐标。
+- 或：坐标刷新失败时，若 element 有有效注册 bbox 且页面可滚动，优先走 visibility-scroll 路径而非直接 hard reset。
+- 风险点：不能让"滚动找元素"和 backtrack/hard-reset/resync 互相打架；需保证滚动后回得到原状态。
+
+**与 D18 的关系**：独立问题，但被 D18 解锁。D18 让离屏分支可入队（state_id 稳定），D19 让离屏分支可点击（滚到可见再点）。两者都解决，主页 13 个真功能分支才能真正被探索。

@@ -717,3 +717,25 @@ explored 记录全失配。分流到"仅移动端 + 仅可滚动容器内"把影
 - **方向2「resync 补 recovery 边」**（治标低风险，消除孤儿，不解决合并）。
 - **新方向：跨访问 uid 并集合并**（在 add_state 时，若新节点 uid 集与已有节点高 jaccard 则 merge 到已有 id；对 9/15 子集情形有效，对非子集需阈值合并）。
 属高风险区，下一步应由用户在「滚到底」vs「resync补边」vs「uid并集合并」间拍板再实现。
+
+---
+
+### D18 落地（2026-06-16，小克）——用户选定「滚到底再算 state_id」（治本）
+
+**核心思路**：原方向1后半句"取稳定骨架"已被证伪（无稳定骨架可取）。改走前半句——既然首屏 dump 抖动是病根，就让滚动聚合**确定性地滚到底**，再用**聚合后的完整集**算 state_id。完整集稳定 → 同页每次访问算出相同 id。D16 当初用首屏快照正是因为聚合不稳，现在聚合稳了，完整集反而成了稳定的那个。
+
+**改动（commit `92e4b82` + `6d8e663`，均在 `traversal.py`）**：
+1. **聚合确定性收敛** `_android_scroll_aggregate_elements`：终止条件从"第一次 added==0 就停"改为"连续 `_SCROLL_NO_NEW_PATIENCE`(=2) 次无新增才停"，吸收单次 dump 抖动（某次 swipe 漏行、下次又出现 → 不再提前停丢尾行，正是 26-vs-25 分裂的根因）。
+2. **id 用聚合集** `_register_state`：新增 `used_android_aggregate` 标志，Android 物理滚动路径用聚合后的完整 `elements` 算 id；桌面 `include_offscreen` 路径**不变**（仍用 D16 首屏快照 `id_elements`）。改动面仅限 Android 滚动页，可回退。
+
+**中途修掉一个自己引入的 bug**：第一版（92e4b82）加了"两次相同 viewport=到底"的提前停，**单元测试当场抓到**它与抖动撞车——抖动导致 viewport 重复时被误判到底、反而漏尾行（jitter case 只聚合到 ABCD，漏 EF）。6d8e663 改为**纯 patience 终止**（去掉 viewport-identity 判断）。
+
+**验证**：
+- `tools/test_d18_aggregation.py`（无需 key/模拟器，本地+服务器均 PASS）：clean / jitter / true-bottom 三 case，jitter==clean 证明确定性收敛，true-bottom 证明正常终止。
+- `tools/repro_d18_state_id.py`：c2ad6d49 逐字节复算成功。
+- 离线逻辑：8/8 子集分裂对在"聚合到底"假设下收敛到同一 id。
+- **真机遍历**（1000 states/2000 actions，result_android_d18_verify）：主页一进来 `9 -> 21 elements (4 swipes)` 直接收敛到 **21 元素完整集**（含 System/About/Tips，即 MEMORY 记的"21 那次多出的真功能页"），主页 state `12a60ce3` 一次到位。**结果待跑完用 probe 脚本确认分裂对清零**。
+
+**已知限制**：连续两次抖动空 dump 与真到底在 patience=2 下不可区分（固有权衡）。单次抖动（最常见）已吸收；如发现仍漏尾行可调大 `_SCROLL_NO_NEW_PATIENCE`。
+
+**未做（留给后续）**：方向2「resync 补 recovery 边」消除孤儿（治标，本次未碰 backtrack/resync）；非子集分裂（filter spinner 这类 pinned_header 抖动）若聚合到底后仍存在，需再看真机数据。

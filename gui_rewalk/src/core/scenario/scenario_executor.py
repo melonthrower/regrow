@@ -133,8 +133,13 @@ that targets an element you may use EITHER "element_id" (from the list) OR
   Whole task done: {{"thought": "...", "action": "FINISHED"}}
   Whole task impossible: {{"thought": "...", "action": "IMPOSSIBLE", "reason": "requested item or option is not available"}}
 
-Use STEP_DONE when the current sub-goal is already satisfied but the overall
-user request still has later sub-goals.
+Use STEP_DONE when the current sub-goal is ALREADY satisfied on arrival (the
+page already shows the target state, no action needed). STEP_DONE is a sub-goal
+boundary MARKER, not an action — it does not click anything and should not be
+emitted just to "confirm" an action you took on a previous turn. If your action
+this turn completes the sub-goal, simply take that action; the system records
+sub-goal completion automatically. Do not waste a turn emitting STEP_DONE after
+an action already did the work.
 Use FINISHED only when the entire overall user request is complete.
 Use IMPOSSIBLE only when the entire overall user request has been proven
 impossible after checking the relevant UI evidence. Do not use IMPOSSIBLE just
@@ -1635,6 +1640,25 @@ class ScenarioExecutor:
             step_data["node_id"] = step.node_id
             step_data["action_type_hint"] = step.action_type
             step_data["scenario_instruction"] = instruction  # keep original for export
+
+            # STEP_DONE is a SUB-GOAL boundary marker, NOT a real action — do not
+            # let it consume a trajectory slot / a step. Instead flag the last
+            # real action as the point where this sub-goal completed (used later
+            # to segment the trajectory by sub-goal), then end the step loop.
+            # Only FINISHED is allowed to be a standalone terminal record.
+            if step_data.get("action", "") == "STEP_DONE":
+                if trajectory:
+                    trajectory[-1]["sub_goal_complete"] = True
+                    trajectory[-1]["sub_goal_thought"] = step_data.get("thinking", "")
+                else:
+                    # sub-goal already satisfied on arrival with no action taken:
+                    # record the marker without a wasted action entry
+                    step_data["sub_goal_complete"] = True
+                    step_data["marker_only"] = True
+                    trajectory.append(step_data)
+                is_done = True
+                break
+
             trajectory.append(step_data)
 
             # Track history for LLM context

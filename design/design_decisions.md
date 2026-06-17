@@ -872,3 +872,5 @@ Coord refresh failure limit reached ... marking stale element explored
 - 与 D18 关系：D18 解决"元素集大小不稳"(滚动)，D22 解决"元素 name 不稳"(动态文本)，正交的两类 state_id 不稳。
 
 **阶段进展（项目目标流水线）**：阶段1(可信图)——卡死+主页分裂已解决，Wi-Fi类动态文本分裂(D22)待修；阶段2(能力合成)+阶段3(参数化指令生成)移动端首次打通；阶段4-5(实机采集+数据导出)待做。
+
+**D22 状态更新 (2026-06-16)**: 用户判断动态文本分裂影响面小(仅Wi-Fi类状态页,不阻塞主线)+归一化基于现有样本太脆(name段数都在变,Saved by <pkg>少一段),**主动搁置D22,优先推进阶段4指令采集**。Wi-Fi项无resource_id(resid空),container_chain都是 list_container>recycler_view(同容器区分不了同列表内多项),故结构身份也救不了——需更多真机多网络数据才能设计稳健归一化。留待后续。

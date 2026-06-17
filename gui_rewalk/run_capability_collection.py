@@ -36,7 +36,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--graph_path", required=True)
     ap.add_argument("--node_dir", required=True)
-    ap.add_argument("--path_to_vm", required=True)
+    ap.add_argument("--path_to_vm", default="",
+                    help="desktop vmware/docker only; not needed for android")
+    ap.add_argument("--vm_provider", default="vmware",
+                    choices=["vmware", "docker", "android"])
+    ap.add_argument("--avd_name", default="")
+    ap.add_argument("--android_console_port", type=int, default=5554)
+    ap.add_argument("--android_grpc_port", type=int, default=8554)
+    ap.add_argument("--model", default="",
+                    help="LLM for the executor agent; default Doubao on "
+                         "desktop, Qwen on android")
     ap.add_argument("--platform", default="OS")
     ap.add_argument("--date", default="260614")
     ap.add_argument("--collections_root", default="collections")
@@ -45,6 +54,8 @@ def main():
     ap.add_argument("--instructions_file", default="",
                     help="reuse a previously generated instructions json")
     ap.add_argument("--generate_only", action="store_true")
+    ap.add_argument("--skip_vlm_score", action="store_true",
+                    help="只跑规则质量分,跳过 VLM 整条轨迹评分(省调用)")
     ap.add_argument("--long_chain", action="store_true",
                     help="generate complex multi-page chains (~10+ steps each)")
     ap.add_argument("--screen_width", type=int, default=1920)
@@ -67,12 +78,16 @@ def main():
             capability_refs=[CapabilityRef(**r) for r in x["capability_refs"]],
             runtime_slots=x["runtime_slots"], params=x["params"]) for x in raw]
     else:
+        _is_android = args.vm_provider == "android"
+        _gen_model = args.model or ("Qwen" if _is_android else "Doubao")
+        _gen_ver = ("qwen3.7-plus" if _gen_model == "Qwen"
+                    else "doubao-seed-1-8-251228")
         gen_agent = GUIGenAgent(
-            model="Doubao", model_version="doubao-seed-1-8-251228",
+            model=_gen_model, model_version=_gen_ver,
             max_tokens=8000, top_p=0.9, temperature=0.6,
             action_space="gen_data", observation_type="screenshot",
             enable_ocr=False, max_trajectory_length=0, max_retry=2,
-            enable_thinking=False, use_ark=True)
+            enable_thinking=False, use_ark=not _is_android)
         gen.agent = gen_agent
         instrs = gen.generate(n=args.num_instructions, long_chain=args.long_chain)
         gen.save(instrs, f"_instructions_{args.date}.json")
@@ -100,18 +115,47 @@ def main():
         return
 
     # ── 2. VM execution ──────────────────────────────────────────────
+    is_android = args.vm_provider == "android"
+    # Agent: Qwen on android (server only has DashScope key), Doubao on desktop.
+    if args.model:
+        exec_model = args.model
+    else:
+        exec_model = "Qwen" if is_android else "Doubao"
+    exec_use_ark = not is_android
+    exec_model_version = ("qwen3.7-plus" if exec_model == "Qwen"
+                          else "doubao-seed-1-8-251228")
     agent = GUIGenAgent(
-        model="Doubao", model_version="doubao-seed-1-8-251228",
+        model=exec_model, model_version=exec_model_version,
         max_tokens=1500, top_p=0.9, temperature=0.7,
         action_space="gen_data", observation_type="screenshot",
         enable_ocr=True, max_trajectory_length=0, max_retry=3,
-        enable_thinking=False, use_ark=True)
-    print("[VM] starting ...", flush=True)
-    env = DesktopGUIGenEnv(
-        provider_name="vmware", path_to_vm=args.path_to_vm,
-        action_space=agent.action_space,
-        screen_size=(args.screen_width, args.screen_height),
-        headless=False, require_a11y_tree=True, os_type="Ubuntu")
+        enable_thinking=False, use_ark=exec_use_ark)
+    print(f"[VM] starting ({args.vm_provider}, model={exec_model}) ...",
+          flush=True)
+    if is_android:
+        from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
+        from gui_rewalk.src.config.config import (
+            ANDROID_DEFAULT_AVD, ANDROID_STATUS_BAR_CROP_PX,
+            ANDROID_NAV_BAR_CROP_PX, android_package_aliases,
+        )
+        from gui_rewalk.src.core.graph import state_graph as _sg
+        # crop dynamic status/nav bars out of the visual hash (same as traversal)
+        _sg.set_visual_crop(ANDROID_STATUS_BAR_CROP_PX, ANDROID_NAV_BAR_CROP_PX)
+        env = AndroidGUIGenEnv(
+            avd_name=args.avd_name or ANDROID_DEFAULT_AVD,
+            console_port=args.android_console_port,
+            grpc_port=args.android_grpc_port,
+            action_space=agent.action_space,
+            headless=True,
+            require_a11y_tree=True,
+            package_aliases=android_package_aliases(),
+        )
+    else:
+        env = DesktopGUIGenEnv(
+            provider_name=args.vm_provider, path_to_vm=args.path_to_vm,
+            action_space=agent.action_space,
+            screen_size=(args.screen_width, args.screen_height),
+            headless=False, require_a11y_tree=True, os_type="Ubuntu")
     ocr = GUIDecorator("OmniParser/weights/icon_detect/model.pt",
                        BOX_TRESHOLD=0.05, device="cpu", yolo_print=False)
     inv = FeatureInventory(); inv.load_graph(args.graph_path, app); inv.build_inventory()
@@ -144,6 +188,25 @@ def main():
     writer.snapshot_capabilities(list(all_nodes))
     mp = writer.finalize()
     print(f"[done] manifest: {mp}")
+
+    # ── 3. Quality scoring (rule-based + optional VLM trajectory reward) ──
+    # GUI-ReWalk-style quality gate: score each episode and write a report.
+    import glob as _glob
+    from gui_rewalk.src.core.scenario.trajectory_verifier import TrajectoryVerifier
+    ver = TrajectoryVerifier(agent=agent if not args.skip_vlm_score else None)
+    quality = []
+    base = os.path.join(args.collections_root, args.platform, args.date, app)
+    for tj in sorted(_glob.glob(os.path.join(base, "episodes", "*", "trajectory.json"))):
+        try:
+            rep = ver.verify_file(tj)
+            quality.append(rep.to_dict())
+            print(f"[score] {rep.instruction_id}: rule={rep.overall:.2f} "
+                  f"vlm={rep.vlm_score} flags={rep.flags}", flush=True)
+        except Exception as e:
+            print(f"[score] {tj}: failed {e}", flush=True)
+    with open(os.path.join(base, "quality_report.json"), "w", encoding="utf-8") as f:
+        json.dump(quality, f, ensure_ascii=False, indent=2)
+    print(f"[done] quality_report: {os.path.join(base, 'quality_report.json')}")
     try: env.close()
     except Exception: pass
 

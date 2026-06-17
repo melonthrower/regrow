@@ -874,3 +874,61 @@ Coord refresh failure limit reached ... marking stale element explored
 **阶段进展（项目目标流水线）**：阶段1(可信图)——卡死+主页分裂已解决，Wi-Fi类动态文本分裂(D22)待修；阶段2(能力合成)+阶段3(参数化指令生成)移动端首次打通；阶段4-5(实机采集+数据导出)待做。
 
 **D22 状态更新 (2026-06-16)**: 用户判断动态文本分裂影响面小(仅Wi-Fi类状态页,不阻塞主线)+归一化基于现有样本太脆(name段数都在变,Saved by <pkg>少一段),**主动搁置D22,优先推进阶段4指令采集**。Wi-Fi项无resource_id(resid空),container_chain都是 list_container>recycler_view(同容器区分不了同列表内多项),故结构身份也救不了——需更多真机多网络数据才能设计稳健归一化。留待后续。
+
+---
+
+## D23 交互式采集调试台 + 命令规划 + prompt 精简 (2026-06-17, 小克)
+
+桌面调试台 (`_debug_server.py`) 实测驱动的一组改进。用户看不到实机画面时用网页逐步调试。
+
+**① 实机截图直接操控**：调试台 ① 区块的截图现可直接交互——点击=CLICK、滚轮=SCROLL、
+输入框=TYPE，前端按 `naturalSize/displaySize` 把网页坐标换算回 VM 真实屏幕坐标
+（analyze 返回 `screen_w/h`）。`/act` 新增 `tap`/`scroll`/`type` 三种 type。桌面/移动端
+动作格式统一（CLICK/SCROLL/TYPE 的 action_type+参数名两端一致，已查 osworld_reload +
+android_controller 确认）。
+
+**② 导航建议改纯动作链**：图导航建议从截断 hex（`d4bfd9a8→f6240536`）改成
+`点击【Sound】→点击【Input Device】(共2步)`，用每条边的 `_edge_target_name` 抽语义名。
+体现用户核心理念"导航就是一串点击"，无需节点名/hex。
+
+**③ 命令规划（新模块 command_planner.py）**：用户自由命令 → VLM 拆功能（带 priority +
+depends_on）→ 功能名解析回节点 → 拓扑+优先级+最短路径调度 → 有序子目标链。用户决策：
+"VLM 确定多个目标节点 + 判断拓扑顺序，同优先级按总最短路径，不同优先级先做高优先级"。
+- 调度：优先级分层(high先) → 层内拓扑(depends_on先行) → 层内贪心最近未访问节点。
+- **导航功能过滤（关键）**：合成清单约 10% 是泛化导航功能（"切换系统设置页面"等）。
+  不过滤时 VLM 把"打开蓝牙"（无对应具体功能）错套到它们上（实测落到 Keyboard
+  Shortcuts）。`_filtered_inventory_text` 剔除导航功能 + prompt 叮嘱"找不到就忽略不要
+  勉强套" → 错配消失。`_resolve_cap` 同时收紧（精确优先，模糊需≥0.6 重叠，否则 None）。
+- 实测：「调音量再静音」→ 正确两步 + 依赖；「换音频+打开蓝牙」→ 仅音频，蓝牙正确忽略。
+- 详见 `design/modules/command_planner.md`。
+
+**④ prompt 元素列表精简 + 坐标区域 grounding**：见 `scenario_executor.md` Fix 12。
+去 category + 模板 meaning（遍历阶段批量分类，对执行是噪声）、去
+known_node_local_functions、加 `@(x,y,region)` 坐标区域（解决重名/无名元素 grounding）、
+加坐标动作出路 + 收紧 IMPOSSIBLE。
+
+**⑤ AT-SPI 全 unknown 环境故障**：VM a11y 树退化成 2468 个 `<unknown>`（应用 role 全解析
+失败），重开应用无效，`vmrun revertToSnapshot init_state` + 重启 VM 恢复。诊断脚本与调试台
+**同连一个 VM 会互相干扰**，排查时只走调试台单一连接。
+
+---
+
+## D24 capability 合成：视觉优先 + 活跃表面约束 (2026-06-17, 小克)
+
+调试台实测合成节点暴露：①`23ba9e54`(Sound+下拉框展开死胡同, 仅4个下拉项)却合成12个功能
+——VLM 把背景被盖住的音量/静音控件也提了，还编造清单外 id；②`4f8360a21f`(Displays页)6个
+功能里5个是导航/chrome(侧栏24项+汉堡菜单+搜索+Restore+页签)，而 Displays 核心控件(分辨率/
+方向/缩放下拉框)因 GTK combo a11y 不暴露**根本没进 elements.json**。
+
+**用户洞察**：功能提取要尊重"活跃表面"(同遍历 `_pick_active_surface` 原则)——展开下拉框的
+节点只应提"选输入设备"(背景音量等不算)；且"设置输入设备"的目标节点该选下拉框展开的
+`23ba9e54`(列表活跃)而非上层 `f6240536`。导航栏是每页都有的通用边缘元素，不是本页功能。
+
+**用户定方案：纯视觉判断**（不靠不稳定 a11y 做硬规则）。重写 `_PROMPT_TEMPLATE` 三步：①判活跃
+表面(有弹层锁弹层)②区分"通用边缘元素"(导航/chrome/页签,排除) vs "本页特有功能"③只从特有提取。
+a11y 元素表降为**可选接地底料**：匹配到真实 id 就填，匹配不上留空 + explain 记视觉位置，绝不编造。
+`_filter_hallucinated` 改为只剥离编造 id、保留无 id 的视觉功能。
+
+**实测**：23ba9e54 12→1(切换音频输入设备,真实id+map)；4f8360a21f "5导航+1内容"→4个纯 Displays
+内容功能(其中3个 a11y 缺失的下拉框靠视觉保留)。详见 `design/modules/capability_synthesizer.md`。
+**存量 page_capabilities.json 需 force=True 全图重跑才生效。**

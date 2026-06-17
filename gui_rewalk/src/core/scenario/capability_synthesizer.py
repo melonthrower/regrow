@@ -102,33 +102,62 @@ class PageCapabilities:
         )
 
 
-_PROMPT_TEMPLATE = """你是 GUI 功能分析专家。下面是一个应用设置页面的截图和它的可交互元素清单。
-请模拟人类理解界面的方式，输出这个页面的功能(capability)拆解。
+_PROMPT_TEMPLATE = """你是 GUI 功能分析专家。下面是一个应用页面的截图，以及一份**仅供参考**的
+可交互元素清单（来自不稳定的无障碍树，可能不全或有缺漏，**以截图为准**）。
+
+请**以截图为主要依据**，模拟人类理解界面的方式，分三步分析：
+
+【第一步：判断当前活跃表面】
+看截图，判断当前真正活跃、可操作的是哪部分：
+- 如果有弹层/下拉框/对话框打开，活跃表面就是那个弹层（背景被盖住的控件**不活跃**，忽略）。
+- 否则活跃表面是当前主内容面板。
+
+【第二步：区分"本页特有功能"和"通用边缘元素"】
+在活跃表面里，区分两类元素：
+- **通用边缘元素**（每个页面都有、不是本页特色）：左侧设置分类导航栏
+  （Network/Bluetooth/Sound/Displays/Users 等一长串跳到别的页的项）、窗口标题栏
+  （主菜单/汉堡菜单、搜索按钮、最小化/最大化/还原/关闭、应用标题）、纯页面切换标签。
+  这些**一律不提取**。
+- **本页特有功能**：只在这个页面出现、用来在本页实际操作设置的控件——开关、滑块、
+  下拉选项、单选、输入框、本页的操作按钮、（若活跃表面是下拉框）下拉里的选项项 等。
+
+【第三步：只从"本页特有功能"提取 capability】
+- 如果整页几乎全是导航/边缘元素、只有极少数本页特有控件，那就**只提取那极少数**。
+- 一个本页特有控件都没有也没关系，capabilities 就给空列表。
+
+接地（element_id）：尽量为每个功能从"元素清单"里找到对应的真实 id 填进 elements。
+**清单不一定有**——找不到就把 elements 留空、并在 explain 里描述它在截图中的视觉位置
+（如"右侧内容区第3行的下拉框"），**不要为了凑 id 而编造清单里没有的 id**。
+
+**屏幕下方元素（重要）**：元素清单里标了 `[屏幕下方-需滚动才可见]` 的元素，截图里看不到
+（在当前视口下方，要滚动才显示），但它们**确实是本页的真实控件**。如果它们是本页特有的
+内容功能（不是导航），**也要提取**，用清单里的 id 接地，并在 explain 注明"需向下滚动可见"。
+不要因为截图里看不到就漏掉它们。
 
 输出两部分：
 
-【第一部分 page_breakdown】：一段给人阅读的模块化散文拆解（像帮助文档/说明书）。
-按页面视觉模块组织，逐条说明每个功能是干什么、当前状态、开启/关闭的后果、典型使用场景。
-要信息丰富、好读，可以写副作用和注意事项。
+【page_breakdown】：一段给人阅读的散文，只描述**本页特有功能**，逐条说明干什么、
+当前状态、后果、使用场景。不要写导航栏/窗口控件。
 
-【第二部分 capabilities】：结构化功能列表，供程序消费。规则：
-1. 每个功能命名用动词短语（"调节系统音量""打开音量超限增益"）。
-2. 同一模块内不同元素是不同功能（滑块=调音量，喇叭=设静音，分开）。
-3. **参数化归并（重要）**：如果多个功能**结构完全相同、只是作用对象不同**（如"切换Files通知/切换Clocks通知/..."、"启用Files搜索/启用Clocks搜索/..."），
-   必须合并成**一个**参数化功能：name用通用动词（"切换应用通知权限"），param.type=enum，param.slot填对象的语义名（如"app_name"），
-   param.values列出所有对象名，param.element_map给出{{对象名: [element_id...]}}的映射。
-   **但语义不同的功能绝不能合并**（"调节系统音量"和"调节系统提示音量"是两个不同功能，不准并）。
-4. 非重复的普通功能：param 填 type(continuous/boolean/enum/none)；boolean填current(on/off)；
-   enum若选项要点开下拉才知道填source="discover_at_runtime"，否则填values。elements填[element_id...]。
-5. 每个功能的 explain 要详细（可包含当前状态、后果、使用场景），不要压成一句话。
+【capabilities】：结构化功能列表，规则：
+1. 命名用动词短语（"调节屏幕分辨率""开启夜间模式"）。
+2. 同模块内不同控件是不同功能（滑块=调值，开关=切状态，分开）。
+3. **参数化归并**：多个功能**结构相同、只是作用对象不同**（"切换Files通知/切换Clocks通知/..."）
+   必须合并成一个参数化功能：name用通用动词，param.type=enum，param.slot填对象语义名，
+   param.values列对象名，param.element_map给{{对象名:[element_id...]}}。
+   **语义不同的功能绝不能合并**。
+4. 普通功能：param 填 type(continuous/boolean/enum/none)；boolean填current(on/off)；
+   enum选项要点开才知道填source="discover_at_runtime"，否则填values。
+5. explain 要详细（当前状态、后果、场景）。
 
 只输出 JSON：
-{{"page_breakdown":"模块化散文...",
+{{"active_surface":"一句话说明当前活跃表面是什么",
+  "page_breakdown":"只讲本页特有功能的散文...",
   "capabilities":[
-    {{"name":"...","elements":["id"],"param":{{"type":"...","current":"...","values":[...],"source":"...","slot":"...","element_map":{{}}}},"explain":"..."}}
+    {{"name":"...","elements":["真实id或留空"],"param":{{"type":"...","current":"...","values":[...],"source":"...","slot":"...","element_map":{{}}}},"explain":"...（含视觉位置）"}}
   ]}}
 
-元素清单：
+参考元素清单（可能不全，以截图为准；id 用于接地，找不到可留空）：
 {elem_table}
 """
 
@@ -158,10 +187,11 @@ class CapabilitySynthesizer:
 
     # ── public API ────────────────────────────────────────────────────
 
-    def synthesize_all(self, node_ids: List[str]) -> Dict[str, PageCapabilities]:
+    def synthesize_all(self, node_ids: List[str],
+                       force: bool = False) -> Dict[str, PageCapabilities]:
         result: Dict[str, PageCapabilities] = {}
         for nid in node_ids:
-            pc = self.synthesize_node(nid)
+            pc = self.synthesize_node(nid, force=force)
             if pc:
                 result[nid] = pc
         logger.info("Synthesized capabilities for %d/%d nodes",
@@ -181,7 +211,7 @@ class CapabilitySynthesizer:
             except Exception:
                 pass
 
-        elem_table = self._build_element_table(node_id)
+        elem_table, valid_ids = self._build_element_table(node_id)
         if not elem_table:
             logger.warning("Node %s: no grounding elements, skip", node_id[:8])
             return None
@@ -209,6 +239,18 @@ class CapabilitySynthesizer:
         if pc is None:
             return None
 
+        # ── 丢弃幻觉功能（active-surface 约束）────────────────────────────
+        # VLM 可能无视元素清单、看截图把背景控件(被弹层盖住的)也提成功能，并
+        # 编造清单外的 element_id。只保留 elements 全部落在 valid_ids 里的功能
+        # （参数化功能则检查 element_map 的值）。这样"下拉框展开"节点只会保留
+        # 它活跃表面对应的功能(选输入设备)，背景的调音量等被剔除——后者会在它们
+        # 真正活跃的干净页节点上被正确提取。见 design_decisions D24。
+        pc.capabilities = self._filter_hallucinated(
+            pc.capabilities, valid_ids, node_id)
+        if not pc.capabilities:
+            logger.info("Node %s: all capabilities filtered as hallucinated",
+                        node_id[:8])
+
         try:
             os.makedirs(state_dir, exist_ok=True)
             with open(cache_path, "w", encoding="utf-8") as f:
@@ -219,14 +261,21 @@ class CapabilitySynthesizer:
 
     # ── internals ─────────────────────────────────────────────────────
 
-    def _build_element_table(self, node_id: str) -> str:
+    def _build_element_table(self, node_id: str):
         """Build the grounding element list fed to the VLM.
+
+        Returns ``(table_text, valid_ids)`` where *valid_ids* is the set of
+        real a11y element ids on this node's active surface. Capabilities whose
+        elements reference ids outside this set are VLM hallucinations (e.g.
+        background controls visible behind an open dropdown) and are dropped in
+        ``synthesize_node``.
 
         Uses TaskAtomExtractor atoms when available (preferred: clean
         control_label + element_id). Filters out synthetic placeholder ids
         (e.g. ``<node>:setting:16:0``) so the VLM only sees real a11y ids.
         """
         lines: List[str] = []
+        valid_ids: set = set()
         if self.ext is not None:
             atoms = self.ext.extract_all().get(node_id, [])
             seen = set()
@@ -238,6 +287,7 @@ class CapabilitySynthesizer:
                 if eid in seen:
                     continue
                 seen.add(eid)
+                valid_ids.add(eid)
                 cv = ""
                 if a.candidate_values and a.candidate_values not in _BAD_VALUE_SETS:
                     cv = f" values={a.candidate_values[:6]}"
@@ -253,12 +303,67 @@ class CapabilitySynthesizer:
                 with open(ep, "r", encoding="utf-8") as f:
                     elements = json.load(f)
             except Exception:
-                return ""
+                return "", set()
+            # screenshot height → flag off-screen (below-fold) elements that the
+            # single screenshot can't show but DO exist on the page (the a11y
+            # tree exposes them with real coords). The visual-first prompt would
+            # otherwise miss real below-fold content controls (e.g. 8 radios at
+            # y=1295..1491 on the Multitasking page). We annotate them so the VLM
+            # knows they exist beyond the visible fold. See design_decisions D24.
+            screen_h = 0
+            try:
+                from PIL import Image
+                sp = os.path.join(self.node_dir, node_id, "screenshot.png")
+                if os.path.exists(sp):
+                    screen_h = Image.open(sp).size[1]
+            except Exception:
+                screen_h = 0
             for e in elements:
                 eid = e.get("id", "")
+                valid_ids.add(eid)
                 name = e.get("name") or e.get("text") or ""
-                lines.append(f"- id={eid} tag={e.get('tag','')} label={name!r}")
-        return "\n".join(lines)
+                sy = e.get("screen_y")
+                off = ""
+                if screen_h and isinstance(sy, (int, float)) and sy >= screen_h:
+                    off = " [屏幕下方-需滚动才可见]"
+                ypos = f" y={sy}" if isinstance(sy, (int, float)) else ""
+                lines.append(
+                    f"- id={eid} tag={e.get('tag','')} label={name!r}{ypos}{off}")
+        return "\n".join(lines), valid_ids
+
+    @staticmethod
+    def _filter_hallucinated(capabilities, valid_ids, node_id):
+        """Clean grounding ids: strip ids not on the active surface (VLM-invented
+        e.g. ``system_volume_slider``), but **keep** capabilities that have no
+        real id — under the visual-first design a capability may be extracted
+        purely from the screenshot with its location described in ``explain``,
+        and the a11y list is only an optional grounding aid (it is unreliable /
+        incomplete). So we no longer drop a capability just because it lacks a
+        real id; we only remove fabricated ids so nothing points at a non-existent
+        element. See design_decisions D24.
+        """
+        if not valid_ids:
+            return capabilities
+        kept = []
+        for c in capabilities:
+            real_elems = [e for e in c.elements if e in valid_ids]
+            real_map = {
+                k: [v for v in vs if v in valid_ids]
+                for k, vs in c.element_map.items()
+            }
+            real_map = {k: vs for k, vs in real_map.items() if vs}
+            fabricated = [e for e in c.elements if e not in valid_ids]
+            if fabricated:
+                logger.info(
+                    "Node %s: capability %r — stripped fabricated ids %s "
+                    "(keeping it; grounding via screenshot)",
+                    node_id[:8], c.name, fabricated)
+            # keep only the real ids; capability survives even with none
+            c.elements = real_elems
+            if c.element_map:
+                c.element_map = real_map
+            kept.append(c)
+        return kept
 
     def _load_screenshot(self, node_id: str) -> Optional[np.ndarray]:
         from PIL import Image

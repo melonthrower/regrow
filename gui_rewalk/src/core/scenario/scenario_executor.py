@@ -98,7 +98,12 @@ the FINISHED action.
 SYS_A11Y_ACTION = """\
 You are a desktop GUI automation agent. You see a screenshot and a numbered
 list of interactive UI elements detected by the OS accessibility layer.
-Pick elements by index — coordinates are computed automatically.
+Prefer picking elements by index — coordinates are computed automatically.
+If the element you want is NOT in the list (the accessibility layer misses
+some controls), you may act directly by pixel coordinates read from the
+screenshot instead: add "x" and "y" to the action. Do not give up or call
+IMPOSSIBLE merely because a target is absent from the list — look at the
+screenshot and click its coordinates.
 
 Overall user request:
 {overall_instruction}
@@ -112,8 +117,11 @@ Known graph context for the current page:
 Interactive elements:
 {element_list}
 
-Choose ONE action. Respond in JSON only (no markdown fences):
+Choose ONE action. Respond in JSON only (no markdown fences). For any action
+that targets an element you may use EITHER "element_id" (from the list) OR
+"x"/"y" pixel coordinates (when the target is not listed):
   Click:       {{"thought": "...", "action": "CLICK", "element_id": 5}}
+  Click (coord):{{"thought": "...", "action": "CLICK", "x": 640, "y": 320}}
   Double-click:{{"thought": "...", "action": "LEFT_DOUBLE", "element_id": 3}}
   Right-click: {{"thought": "...", "action": "RIGHT_SINGLE", "element_id": 7}}
   Hover:       {{"thought": "...", "action": "HOVER", "element_id": 4}}
@@ -131,6 +139,17 @@ Use FINISHED only when the entire overall user request is complete.
 Use IMPOSSIBLE only when the entire overall user request has been proven
 impossible after checking the relevant UI evidence. Do not use IMPOSSIBLE just
 because one optional path failed if another reasonable path remains.
+
+IMPORTANT — stay inside the target app:
+- You are ALREADY inside the target application. Do NOT try to "reopen" or
+  "relaunch" it.
+- NEVER press the Super/Win key (alone or as a hotkey). It opens the system
+  Activities overview and takes you OUT of the app — you will get stuck.
+- Do NOT close the application window.
+- If you cannot find the target in the element list, FIRST look at the
+  screenshot and click its pixel coordinates directly; or SCROLL to reveal
+  more elements; or pick a navigation element. Only if it is genuinely absent
+  after looking, use IMPOSSIBLE. Never wander out of the app.
 """
 
 
@@ -300,6 +319,23 @@ class ScenarioExecutor:
                 current_app = step.app_name
                 prev_state_id = ""  # crossing apps: no edge across the switch
 
+            # Graph-guided deterministic replay (D21): if this step's target
+            # page is a known graph node and reachable from where we are now,
+            # navigate there by replaying the shortest path's edges (click by
+            # element name in the live a11y tree) — NO VLM calls. The VLM is
+            # only needed once we're ON the target page for the in-page action.
+            target_node = getattr(step, "graph_node_id", "") or getattr(step, "node_id", "")
+            if target_node:
+                nav_traj, obs = self._graph_navigate(
+                    target_node, obs, current_app)
+                if nav_traj:
+                    trajectory.extend(nav_traj)
+                    last = nav_traj[-1]
+                    m = last.get("arrived_node_id", "")
+                    if m:
+                        nodes_visited.append(m)
+                        prev_state_id = m
+
             step_traj, obs, done = self._execute_step(
                 step,
                 obs,
@@ -386,6 +422,100 @@ class ScenarioExecutor:
                 break
 
         return trajectory
+
+    # ── Graph-guided deterministic replay (D21) ──────────────────────────
+
+    def _graph_navigate(self, target_node: str, obs: Any,
+                        app_name: str, max_hops: int = 6):
+        """Navigate to target_node by replaying the graph's shortest path.
+
+        Deterministic, NO VLM: match current live state to a graph node, take
+        the shortest path to target, and for each hop click the edge's element
+        (located in the LIVE a11y tree by its semantic name — graph element_ids
+        are stale across runs). Returns (nav_trajectory, new_obs). Empty traj
+        if already there / no path / unmatched (caller falls back to VLM).
+        """
+        import networkx as nx
+        sg = self.supplement.graphs.get(app_name)
+        if sg is None or target_node not in sg.graph:
+            return [], obs
+        G = sg.graph
+        nav: List[Dict] = []
+        for _ in range(max_hops):
+            a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+            ss = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
+            elements = filter_nodes_for_app(a11y, app_name) if a11y else []
+            cur, conf = sg.match_live_state(elements=elements, screenshot_bytes=ss)
+            if not cur:
+                break                      # off-graph → let VLM take over
+            if cur == target_node:
+                break                      # arrived
+            try:
+                path = nx.shortest_path(G, cur, target_node)
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                break                      # unreachable → VLM
+            if len(path) < 2:
+                break
+            edge = G.edges[path[0], path[1]]
+            want = self._edge_target_name(edge)
+            if not want:
+                break
+            # locate the element in the LIVE a11y tree by semantic name
+            hit = None
+            for e in elements:
+                en = (e.name or e.text or "").strip().lower()
+                if en and (en == want.lower() or want.lower() in en):
+                    hit = e
+                    break
+            if hit is None:
+                break                      # name not found live → VLM fallback
+            x = hit.screen_x + hit.width // 2
+            y = hit.screen_y + hit.height // 2
+            obs = self.env.step(
+                {"action_type": "CLICK",
+                 "parameters": {"x": x, "y": y, "button": "left"}}, pause=2)
+            step_id = self._global_step_id
+            self._global_step_id += 1
+            new_a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+            new_elems = filter_nodes_for_app(new_a11y, app_name) if new_a11y else []
+            arrived, _ = sg.match_live_state(
+                elements=new_elems,
+                screenshot_bytes=obs.get("screenshot", b"") if isinstance(obs, dict) else b"")
+            nav.append({
+                "step": step_id,
+                "action": "CLICK",
+                "action_json": json.dumps(
+                    {"action_type": "CLICK",
+                     "parameters": {"x": x, "y": y, "button": "left"}}),
+                "element_name": hit.name or hit.text or want,
+                "element_role": hit.role or hit.tag or "",
+                "source": "graph_replay",
+                "graph_context_node_id": cur,
+                "arrived_node_id": arrived or "",
+                "scenario_instruction": f"导航: 点击 {want}",
+                "reverse_had_effect": True,
+            })
+            logger.info("Graph replay: clicked '%s' (%s -> %s)",
+                        want, cur[:8], (arrived or "?")[:8])
+        return nav, obs
+
+    @staticmethod
+    def _edge_target_name(edge: Dict) -> str:
+        """Extract the clickable element's human name from a graph edge label.
+
+        edge.element_label looks like 'Click label: Sound' / 'Click combo-box:
+        Input Device combo' → return 'Sound' / 'Input Device combo'.
+        """
+        label = str(edge.get("element_label", "") or "")
+        if ":" in label:
+            return label.split(":", 1)[1].strip()
+        # fallback: semantic_repair corrected name
+        sr = edge.get("semantic_repair") or {}
+        if isinstance(sr, dict):
+            n = sr.get("corrected_element_name", "")
+            if n:
+                return str(n).strip()
+        return label.replace("Click", "").strip()
 
     # ── Conditional (dual-branch) scenario execution ─────────────────────
 
@@ -721,8 +851,27 @@ class ScenarioExecutor:
     def _build_element_list(
         elements: List[UIElement],
         graph_node: Optional[Dict] = None,
+        screen_size: Optional[Tuple[int, int]] = None,
     ) -> str:
-        """Format UIElements as a numbered list for the LLM prompt."""
+        """Format UIElements as a numbered list for the LLM prompt.
+
+        Each element shows its center coordinate ``@(x,y)`` so the agent can
+        disambiguate same-named / nameless controls that the a11y layer cannot
+        distinguish by label alone (e.g. a "Network" page title in the top bar
+        vs a "Network" sidebar nav item — identical names, very different
+        positions). When *screen_size* is given, a coarse region tag
+        (titlebar / sidebar / content) is added as an extra cue.
+        """
+        sw, sh = (screen_size or (0, 0))
+
+        def _region(cx: int, cy: int) -> str:
+            if not (sw and sh):
+                return ""
+            if cy <= sh * 0.07:
+                return "titlebar"
+            if cx <= sw * 0.18:
+                return "sidebar"
+            return "content"
         graph_elements = (graph_node or {}).get("elements", [])
         sem_by_uid = {
             ge.get("global_uid"): ge for ge in graph_elements
@@ -758,19 +907,23 @@ class ScenarioExecutor:
                 or sem_by_label.get((e.name or e.text or "").strip().lower())
             )
             if graph_elem:
-                category = graph_elem.get("vlm_category", "")
+                # Only surface a semantic name when it adds information beyond
+                # the visible label. The traversal-time vlm_category /
+                # vlm_reason are intentionally NOT injected: category is an
+                # internal exploration tag (redundant for execution), and the
+                # reasons are batch templates ("Navigates to a distinct
+                # settings page.") repeated across every nav item — noise that
+                # does not help the agent pick the right element.
                 semantic = graph_elem.get("vlm_semantic_name", "")
-                reason = graph_elem.get("vlm_reason", "")
-                bits = []
                 if semantic and semantic != label:
-                    bits.append(f"semantic={semantic}")
-                if category:
-                    bits.append(f"category={category}")
-                if reason:
-                    bits.append(f"meaning={reason[:140]}")
-                if bits:
-                    extra += " [" + "; ".join(bits) + "]"
-            lines.append(f"[{i}] {role}: \"{label}\"{extra}")
+                    extra += f" [semantic={semantic}]"
+            cx = e.screen_x + e.width // 2
+            cy = e.screen_y + e.height // 2
+            region = _region(cx, cy)
+            pos = f" @({cx},{cy})"
+            if region:
+                pos = f" @({cx},{cy},{region})"
+            lines.append(f"[{i}] {role}: \"{label}\"{pos}{extra}")
         return "\n".join(lines) if lines else "(no interactive elements found)"
 
     @staticmethod
@@ -784,49 +937,17 @@ class ScenarioExecutor:
                     "and the live interactive elements below; use your own "
                     "judgment freely)")
 
-        lines = [f"node_id: {graph_node_id}"]
+        # Human-readable page label only — the 16-hex node_id is a machine ID
+        # that means nothing to the VLM (verified: agents ignore it / it's pure
+        # noise). Lead with the page summary instead.
+        lines = []
         summary = (
             graph_node.get("visible_content_summary")
             or graph_node.get("page_description")
             or ""
         )
         if summary:
-            lines.append(f"page_summary: {summary[:500]}")
-
-        functions = (
-            graph_node.get("node_local_functions")
-            or graph_node.get("shallow_node_local_functions")
-            or []
-        )
-        if isinstance(functions, dict):
-            functions = list(functions.values())
-        elif not isinstance(functions, list):
-            functions = list(functions) if functions else []
-        if functions:
-            lines.append("known_node_local_functions:")
-            seen = set()
-            for fn in functions[:24]:
-                name = (
-                    fn.get("name")
-                    or fn.get("element_name")
-                    or fn.get("vlm_semantic_name")
-                    or fn.get("element_id")
-                    or ""
-                )
-                if not name:
-                    continue
-                category = fn.get("vlm_category") or fn.get("category") or ""
-                reason = fn.get("reason") or fn.get("vlm_reason") or ""
-                key = (name, category, reason)
-                if key in seen:
-                    continue
-                seen.add(key)
-                line = f"- {name}"
-                if category:
-                    line += f" ({category})"
-                if reason:
-                    line += f": {reason[:180]}"
-                lines.append(line)
+            lines.append(f"current_page: {summary[:500]}")
 
         nav = graph_node.get("navigation_controls") or []
         if isinstance(nav, dict):
@@ -923,15 +1044,17 @@ class ScenarioExecutor:
                 pass
         return None
 
-    @staticmethod
-    def _build_value_hint(step: "Optional[ScenarioStep]") -> str:
+    def _build_value_hint(self, step: "Optional[ScenarioStep]") -> str:
         """Per-step value/candidate hint injected into the action prompt.
 
         - candidate_values: tell the LLM the allowed set for a discrete
           control so it picks the right option (and uses IMPOSSIBLE when the
           required value is absent).
         - current_value: state the target value decided at generation time.
-        Returns "" (no extra line) when the step carries neither.
+        - reachability: if the step's target page is a KNOWN graph node, the
+          feature provably exists — tell the agent not to give up easily (D21:
+          tighten IMPOSSIBLE when reachable).
+        Returns "" (no extra line) when the step carries nothing.
         """
         if step is None:
             return ""
@@ -947,6 +1070,17 @@ class ScenarioExecutor:
         current = getattr(step, "current_value", "") or ""
         if current:
             lines.append(f'Target value for this step: "{current}".')
+        # reachability-based anti-give-up hint
+        target_node = getattr(step, "graph_node_id", "") or getattr(step, "node_id", "")
+        app = getattr(step, "app_name", "") or self.default_app
+        sg = self.supplement.graphs.get(app)
+        if target_node and sg is not None and target_node in sg.graph:
+            lines.append(
+                "This feature EXISTS on the current page (confirmed by the "
+                "explored app graph). Find and operate it. Do NOT use IMPOSSIBLE "
+                "unless you have scrolled and inspected the whole page and the "
+                "control is genuinely absent."
+            )
         if not lines:
             return ""
         return "Value guidance:\n" + "\n".join(lines) + "\n"
@@ -1163,6 +1297,16 @@ class ScenarioExecutor:
             if not normalized:
                 logger.warning("All HOTKEY keys invalid, falling back to WAIT")
                 return {"action_type": "WAIT", "parameters": {}}, None
+            # Reject window-leaving hotkeys: 'win'/'super' opens the GNOME
+            # Activities overview (leaves the target app). Agents mis-use this
+            # as a "reopen the app" self-rescue when they misjudge the state,
+            # which is exactly how trajectories derail into blind off-app
+            # actions (CAP001/CAP002). The agent's capability should come from
+            # in-app exploration + graph knowledge, NOT from reopening the app.
+            if any(k in ("win", "winright") for k in normalized):
+                logger.warning("Blocked window-leaving HOTKEY %s (super/win "
+                                "opens Activities); forcing WAIT", normalized)
+                return {"action_type": "WAIT", "parameters": {}}, None
             return {
                 "action_type": "HOTKEY",
                 "parameters": {"keys": normalized},
@@ -1281,7 +1425,12 @@ class ScenarioExecutor:
             except Exception as e:
                 logger.info("Graph context unavailable: %s", e)
 
-        element_list_str = self._build_element_list(elements, graph_node)
+        try:
+            _scr_size = screen.size  # actual screenshot resolution
+        except Exception:
+            _scr_size = getattr(self.env, "screen_size", None)
+        element_list_str = self._build_element_list(
+            elements, graph_node, screen_size=_scr_size)
         graph_context = self._build_graph_context(graph_node_id, graph_node)
 
         # Proactive off-screen scroll hint: if the target isn't visible yet but

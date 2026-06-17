@@ -847,3 +847,28 @@ Coord refresh failure limit reached ... marking stale element explored
 - **待验证**：D20 双向能否消除上述 3 对真分裂。跑完用 `probe_d18_scroll_split.py result_android_d20_verify/gen_data/Qwen/graphs/0_graph.json` 看。
 
 **附带发现**：foreign-app 防护工作正常——遍历探到 deskclock/nexuslauncher 等出口时，BACK 回溯检测到离开 app 即放弃（mobile_ops.py:161），前向点击则标 foreign 叶节点（traversal.py:1563）+ foreign 边，不从外部页继续探。用户在 viewer 看到的 Nexus/deskclock 节点 = 正确标记的叶节点，非失控越界。
+
+---
+
+### D21 重跑结果 + D22 新问题：动态状态文本（2026-06-16，小克）
+
+**D21 遍历（result_android_d21_verify，D18+D19+D20 全部修复）跑完，116 节点 / 139 边，自然结束。**
+
+**确定的硬进步（用最初问题主角直接对照）**：
+- **卡死解决（D19）**：D20 那轮卡死 36 节点；D21 跑到 116 节点自然结束。`D19 coord recovery` 生效 45 次。mismatch 119 次但都靠 D19 恢复/正常退路走通，不再卡死。
+- **主页分裂解决（D18 核心病灶）**：D21 图里**主页只有 1 个变体**（12a60ce3）。这是 D18 最初"主页分裂成多个"病灶的彻底修复。
+- **双向滚动生效（D20）**：日志全程 `N up + M down swipes`。
+
+**未解决 + 根因升级（D22）**：
+- **Wi-Fi 页仍分裂成 4 个变体**（443076ab/c2ad6d49/9603e939/fa178410，元素数 10/10/11/10）。
+- 关键观察：4 个里 3 个都是 **10 元素**——所以**不是元素数量差异（D18/滚动的锅）**，而是那 10 个元素里有 **name 在变**：`AndroidWifi,Connected` vs `,Saved` vs `,Checking for internet access...` vs `,Limited connection`——**同一个 Wi-Fi 在不同连接状态下文案变化** → name 变 → state_id 变。
+- **这是动态内容问题，不是滚动问题**。D18/D19/D20 全是滚动相关，碰不到这个。
+
+**probe 判据的局限（教训）**：`probe_d18_scroll_split.py` 用 jaccard 判"同页"，**区分不了三类**：①真滚动分裂 ②同模板不同实例页（不同 app 的 App info 页，菜单项相同 uid 也相同→误判同页）③动态文本分裂。D21 报"22 对"含大量②类误报。**不能用单一 jaccard 数字判 D18 是否清零**；用"最初问题主角（主页/Wi-Fi）的变体数"对照更可信。
+
+**D22（新问题，待修）：动态状态文本导致 state_id 不稳**
+- 现象：列表项 name 内嵌易变状态（Wi-Fi 的 Connected/Saved/Checking/Limited；可能还有电量百分比、时间等）→ 进入 state_id 哈希 → 同页多变体。
+- 方向（未实现，需先复现确认）：state_id 计算时对已知易变状态文本做归一化/剥离（如 Wi-Fi 项只取 SSID 部分，剥离连接状态后缀），或识别"同 uid 不同 name"时按 uid 而非 name 入哈希。属 state 签名敏感区，先复现再改。
+- 与 D18 关系：D18 解决"元素集大小不稳"(滚动)，D22 解决"元素 name 不稳"(动态文本)，正交的两类 state_id 不稳。
+
+**阶段进展（项目目标流水线）**：阶段1(可信图)——卡死+主页分裂已解决，Wi-Fi类动态文本分裂(D22)待修；阶段2(能力合成)+阶段3(参数化指令生成)移动端首次打通；阶段4-5(实机采集+数据导出)待做。

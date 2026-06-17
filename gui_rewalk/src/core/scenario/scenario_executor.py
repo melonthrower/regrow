@@ -129,18 +129,13 @@ that targets an element you may use EITHER "element_id" (from the list) OR
   Scroll:      {{"thought": "...", "action": "SCROLL", "element_id": 3, "direction": "down", "amount": 3}}
   Keyboard:    {{"thought": "...", "action": "HOTKEY", "keys": ["ctrl", "c"]}}
   Drag:        {{"thought": "...", "action": "DRAG", "start_element_id": 5, "end_element_id": 8}}
-  Sub-goal already satisfied: {{"thought": "...", "action": "STEP_DONE"}}
   Whole task done: {{"thought": "...", "action": "FINISHED"}}
   Whole task impossible: {{"thought": "...", "action": "IMPOSSIBLE", "reason": "requested item or option is not available"}}
 
-Use STEP_DONE when the current sub-goal is ALREADY satisfied on arrival (the
-page already shows the target state, no action needed). STEP_DONE is a sub-goal
-boundary MARKER, not an action — it does not click anything and should not be
-emitted just to "confirm" an action you took on a previous turn. If your action
-this turn completes the sub-goal, simply take that action; the system records
-sub-goal completion automatically. Do not waste a turn emitting STEP_DONE after
-an action already did the work.
-Use FINISHED only when the entire overall user request is complete.
+Use FINISHED when the current goal is achieved (the page already shows the
+target state, or your action this turn completes it). Sub-goal boundaries within
+a multi-step task are recorded automatically — you do NOT emit any special
+"step done" action; just keep acting until the goal is met, then FINISHED.
 Use IMPOSSIBLE only when the entire overall user request has been proven
 impossible after checking the relevant UI evidence. Do not use IMPOSSIBLE just
 because one optional path failed if another reasonable path remains.
@@ -197,6 +192,7 @@ class ScenarioExecutor:
         max_explore_steps: int = 10,
         default_app: str = "setting",
         graph_grounded_actions: bool = False,
+        enable_graph_nav: bool = True,
     ):
         self.agent = agent
         self.env = env
@@ -207,6 +203,7 @@ class ScenarioExecutor:
         self.max_explore_steps = max_explore_steps
         self.default_app = default_app
         self.graph_grounded_actions = graph_grounded_actions
+        self.enable_graph_nav = enable_graph_nav
         self.enricher: Optional[GraphEnricher] = None
         self._results: List[Dict] = []
         self._global_step_id: int = 0
@@ -330,7 +327,7 @@ class ScenarioExecutor:
             # element name in the live a11y tree) — NO VLM calls. The VLM is
             # only needed once we're ON the target page for the in-page action.
             target_node = getattr(step, "graph_node_id", "") or getattr(step, "node_id", "")
-            if target_node:
+            if target_node and getattr(self, "enable_graph_nav", True):
                 nav_traj, obs = self._graph_navigate(
                     target_node, obs, current_app)
                 if nav_traj:
@@ -449,7 +446,7 @@ class ScenarioExecutor:
         for _ in range(max_hops):
             a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
             ss = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
-            elements = filter_nodes_for_app(a11y, app_name) if a11y else []
+            elements = filter_nodes_for_app(a11y, app_name, full_window=True) if a11y else []
             cur, conf = sg.match_live_state(elements=elements, screenshot_bytes=ss)
             if not cur:
                 break                      # off-graph → let VLM take over
@@ -476,16 +473,17 @@ class ScenarioExecutor:
                 break                      # name not found live → VLM fallback
             x = hit.screen_x + hit.width // 2
             y = hit.screen_y + hit.height // 2
+            ss_before = ss
             obs = self.env.step(
                 {"action_type": "CLICK",
                  "parameters": {"x": x, "y": y, "button": "left"}}, pause=2)
             step_id = self._global_step_id
             self._global_step_id += 1
             new_a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
-            new_elems = filter_nodes_for_app(new_a11y, app_name) if new_a11y else []
+            new_elems = filter_nodes_for_app(new_a11y, app_name, full_window=True) if new_a11y else []
+            ss_after = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
             arrived, _ = sg.match_live_state(
-                elements=new_elems,
-                screenshot_bytes=obs.get("screenshot", b"") if isinstance(obs, dict) else b"")
+                elements=new_elems, screenshot_bytes=ss_after)
             nav.append({
                 "step": step_id,
                 "action": "CLICK",
@@ -502,6 +500,14 @@ class ScenarioExecutor:
             })
             logger.info("Graph replay: clicked '%s' (%s -> %s)",
                         want, cur[:8], (arrived or "?")[:8])
+            # Abort graph replay if the hop produced no state change AND we still
+            # can't match a node — the stored coordinate likely missed (window
+            # not maximized / shifted). Let the VLM take over from here rather
+            # than blindly replaying more stale coordinates.
+            if not arrived:
+                logger.info("Graph replay: hop didn't land on a known node — "
+                            "handing off to VLM from current screen")
+                break
         return nav, obs
 
     @staticmethod
@@ -776,7 +782,9 @@ class ScenarioExecutor:
         if not step_traj:
             return False
         last = step_traj[-1]
-        if last.get("action", "") in ("IMPOSSIBLE", "FINISHED", "STEP_DONE"):
+        if last.get("action", "") in ("IMPOSSIBLE", "FINISHED", "WAIT"):
+            return False
+        if last.get("sub_task_complete") or last.get("marker_only"):
             return False
         before = last.get("screen_before", "")
         after = last.get("screen_after", "")
@@ -1389,25 +1397,40 @@ class ScenarioExecutor:
         # maximized, so re-focus+maximize and re-grab once before deciding.
         if len(elements) < 5:
             try:
-                from ..graph.traversal import _maximize_app_window
+                from ..graph.traversal import _maximize_app_window, launch_app, wait_for_app
+                import time as _t
                 _maximize_app_window(self.env, app_name)
                 obs = self.env.step(
                     {"action_type": "WAIT", "parameters": {}}, pause=2)
                 a11y_xml = (obs.get("accessibility_tree", "")
                             if isinstance(obs, dict) else "")
-                if a11y_xml:
-                    healed = filter_nodes_for_app(a11y_xml, app_name)
-                    if len(healed) > len(elements):
-                        logger.info("Window self-heal: a11y elements %d -> %d "
-                                    "after re-focus/maximize",
-                                    len(elements), len(healed))
-                        elements = healed
-                        new_ss = (obs.get("screenshot", b"")
-                                  if isinstance(obs, dict) else b"")
-                        if new_ss:
-                            screen_bytes = new_ss
-                            screen = Image.open(BytesIO(screen_bytes))
-                            screen_array = np.array(screen)
+                healed = filter_nodes_for_app(a11y_xml, app_name, full_window=True) if a11y_xml else []
+                # Still empty after maximize → window is likely GONE (agent
+                # closed it / launch never really took). Relaunch the app and
+                # wait, then re-grab. Without this the VLM keeps seeing an empty
+                # desktop and goes rogue (clicks top-bar tray icons).
+                if len(healed) < 5:
+                    logger.info("Window self-heal: still %d elements after "
+                                "maximize — relaunching %s", len(healed), app_name)
+                    launch_app(self.env, app_name)
+                    wait_for_app(self.env, app_name)
+                    _t.sleep(2)
+                    _maximize_app_window(self.env, app_name)
+                    obs = self.env.step(
+                        {"action_type": "WAIT", "parameters": {}}, pause=2)
+                    a11y_xml = (obs.get("accessibility_tree", "")
+                                if isinstance(obs, dict) else "")
+                    healed = filter_nodes_for_app(a11y_xml, app_name, full_window=True) if a11y_xml else []
+                if len(healed) > len(elements):
+                    logger.info("Window self-heal: a11y elements %d -> %d",
+                                len(elements), len(healed))
+                    elements = healed
+                    new_ss = (obs.get("screenshot", b"")
+                              if isinstance(obs, dict) else b"")
+                    if new_ss:
+                        screen_bytes = new_ss
+                        screen = Image.open(BytesIO(screen_bytes))
+                        screen_array = np.array(screen)
             except Exception as e:
                 logger.debug("Window self-heal failed: %s", e)
 
@@ -1494,16 +1517,37 @@ class ScenarioExecutor:
 
         action_type = parsed.get("action", "").upper()
         thought = parsed.get("thought", "")
-        if action_type == "FINISHED" and not is_final_step:
-            action_type = "STEP_DONE"
+        # Sub-task boundary: when the VLM declares FINISHED on a non-final step,
+        # it means THIS sub-task (capability_ref / scenario step) is done — not
+        # the whole task. We do NOT emit a STEP_DONE action (no wasted step):
+        # signal completion via reverse_step_completed=True so the step loop
+        # ends and the outer loop advances to the next sub-task. Trajectory is
+        # segmented by the existing per-step `scenario_step` tag. Only a final-
+        # step FINISHED is a real terminal record.
+        sub_task_done = (action_type == "FINISHED" and not is_final_step)
+        if sub_task_done:
+            return {
+                "step": step_id,
+                "action": "WAIT",
+                "action_json": json.dumps({"action_type": "WAIT", "parameters": {}}),
+                "screen_before": screen_before,
+                "screen_after": screen_before,
+                "sub_instruction": thought,
+                "thinking": thought,
+                "goal": instruction,
+                "graph_context_node_id": graph_node_id,
+                "reverse_step_completed": True,
+                "sub_task_complete": True,
+                "marker_only": True,
+            }, obs, False
         if action_type not in {
             "CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE", "TYPE", "SCROLL",
-            "HOTKEY", "DRAG", "STEP_DONE", "FINISHED", "IMPOSSIBLE",
+            "HOTKEY", "DRAG", "FINISHED", "IMPOSSIBLE",
         }:
             action_type = "WAIT"
 
-        # 6. Terminal actions: no env step
-        if action_type in ("STEP_DONE", "FINISHED", "IMPOSSIBLE"):
+        # 6. Terminal actions: no env step (whole task done / impossible)
+        if action_type in ("FINISHED", "IMPOSSIBLE"):
             reason = parsed.get("reason", "") if isinstance(parsed, dict) else ""
             action_payload = {"action_type": action_type, "parameters": {}}
             if reason:
@@ -1641,33 +1685,33 @@ class ScenarioExecutor:
             step_data["action_type_hint"] = step.action_type
             step_data["scenario_instruction"] = instruction  # keep original for export
 
-            # STEP_DONE is a SUB-GOAL boundary marker, NOT a real action — do not
-            # let it consume a trajectory slot / a step. Instead flag the last
-            # real action as the point where this sub-goal completed (used later
-            # to segment the trajectory by sub-goal), then end the step loop.
-            # Only FINISHED is allowed to be a standalone terminal record.
-            if step_data.get("action", "") == "STEP_DONE":
-                if trajectory:
-                    trajectory[-1]["sub_goal_complete"] = True
-                    trajectory[-1]["sub_goal_thought"] = step_data.get("thinking", "")
-                else:
-                    # sub-goal already satisfied on arrival with no action taken:
-                    # record the marker without a wasted action entry
-                    step_data["sub_goal_complete"] = True
-                    step_data["marker_only"] = True
-                    trajectory.append(step_data)
+            # Sub-task completion: the VLM said FINISHED on a non-final step
+            # (sub_task_complete) → this capability_ref is done. Do NOT add a
+            # standalone marker step. Flag the LAST real action of this sub-task
+            # (so the trajectory segments by sub-task), then end the step loop;
+            # the outer loop advances to the next sub-task. If the sub-task was
+            # already satisfied on arrival (no action taken yet), there is
+            # nothing to flag — just end, the per-step `scenario_step` tag on
+            # the next sub-task's actions still segments cleanly.
+            if step_data.get("sub_task_complete"):
+                if trajectory and trajectory[-1].get("scenario_step") == step.step_number:
+                    trajectory[-1]["sub_task_complete"] = True
                 is_done = True
                 break
 
             trajectory.append(step_data)
 
-            # Track history for LLM context
+            # Track history for LLM context (include the thought behind each
+            # action so the VLM sees its own prior reasoning, not just the act).
             act = step_data.get("action", "")
             elem_name = step_data.get("element_name", "")
-            if elem_name:
-                history.append(f'{act} on "{elem_name}"')
+            thought = (step_data.get("thinking", "")
+                       or step_data.get("sub_instruction", "")).strip()
+            act_desc = f'{act} on "{elem_name}"' if elem_name else act
+            if thought:
+                history.append(f'{act_desc}  (思路: {thought})')
             else:
-                history.append(act)
+                history.append(act_desc)
 
             # Loop detection: same action signature repeated => spinning in place
             # (catches repeated win+i / repeated TYPE that DO change pixels but
@@ -1684,7 +1728,7 @@ class ScenarioExecutor:
                 break
 
             # Pixel diff check: action had no visible effect?
-            if (act not in ("STEP_DONE", "FINISHED", "WAIT", "HOTKEY")
+            if (act not in ("FINISHED", "WAIT", "HOTKEY")
                     and step_data.get("screen_before")
                     and step_data.get("screen_after")):
                 has_change, changed_px = self._has_visual_change(
@@ -1987,10 +2031,13 @@ class ScenarioExecutor:
 
             act = step_data.get("action", "")
             elem_name = step_data.get("element_name", "")
-            if elem_name:
-                history.append(f'{act} on "{elem_name}"')
+            thought = (step_data.get("thinking", "")
+                       or step_data.get("sub_instruction", "")).strip()
+            act_desc = f'{act} on "{elem_name}"' if elem_name else act
+            if thought:
+                history.append(f'{act_desc}  (思路: {thought})')
             else:
-                history.append(act)
+                history.append(act_desc)
 
             if finished:
                 break
@@ -2000,16 +2047,45 @@ class ScenarioExecutor:
     # ── App switching ───────────────────────────────────────────────────
 
     def _switch_app(self, app_name: str) -> Any:
-        """Switch to a different application."""
+        """Switch to a different application.
+
+        Robust against the "launch failed but reported ready" failure mode seen
+        after a fresh snapshot revert (empty desktop → VLM sees no app → goes
+        rogue clicking the top bar). We verify the app window actually rendered
+        (its a11y subtree has real interactive elements) and retry the launch up
+        to 3 times before giving up. See 20250618 collection notes.
+        """
+        from ..graph.traversal import startup_reset_app, launch_app, _maximize_app_window
+        from ..graph.app_filter import filter_nodes_for_app
         logger.info("Switching to app: %s", app_name)
         self.agent.reset()
-        try:
-            startup_reset_app(self.env, app_name)
-        except Exception as e:
-            logger.warning("startup_reset_app failed for %s: %s", app_name, e)
-        # Get fresh observation
-        obs = self.env.step({"action_type": "WAIT", "parameters": {}}, pause=3)
-        return obs
+        obs = None
+        for attempt in range(1, 4):
+            try:
+                startup_reset_app(self.env, app_name)
+            except Exception as e:
+                logger.warning("startup_reset_app failed for %s (attempt %d): %s",
+                               app_name, attempt, e)
+            obs = self.env.step({"action_type": "WAIT", "parameters": {}}, pause=3)
+            a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+            els = filter_nodes_for_app(a11y, app_name, full_window=True) if a11y else []
+            if len(els) >= 5:
+                logger.info("App %s ready: %d interactive elements (attempt %d)",
+                            app_name, len(els), attempt)
+                return obs
+            logger.warning("App %s NOT ready after attempt %d (only %d elements) "
+                           "— relaunching", app_name, attempt, len(els))
+            # explicit relaunch + maximize before next verification
+            try:
+                launch_app(self.env, app_name)
+                import time as _t; _t.sleep(3)
+                _maximize_app_window(self.env, app_name)
+            except Exception as e:
+                logger.warning("Relaunch %s failed: %s", app_name, e)
+        logger.error("App %s failed to render after 3 attempts — proceeding anyway",
+                     app_name)
+        return obs if obs is not None else self.env.step(
+            {"action_type": "WAIT", "parameters": {}}, pause=3)
 
     # ── State matching ──────────────────────────────────────────────────
 

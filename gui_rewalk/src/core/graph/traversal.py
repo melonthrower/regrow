@@ -13528,11 +13528,18 @@ def launch_app(env, app_name: str) -> None:
             "time.sleep(0.5)\n"
         )
         try:
-            result = env.controller.execute_python_command("exec(%r)" % script)
-            if isinstance(result, dict) and result.get("status") == "success":
+            env.controller.execute_python_command("exec(%r)" % script)
+            # The Popen status is unreliable (returns None even on success), so
+            # don't trust it — poll for the window to actually appear. If it
+            # shows up, we're done and must NOT fall through to the Super-key
+            # Activities search (that fallback often strands us in an empty
+            # Activities overview when its typing/Enter misfires under
+            # automation — the "empty desktop" collection bug, 20250618).
+            if wait_for_app(env, app_name, timeout=12):
                 logger.debug("Launched app directly: %s (%s)", app_name, binary)
                 return
-            logger.warning("Direct launch failed for %s: %s", app_name, result)
+            logger.warning("Direct launch of %s did not surface a window in 12s; "
+                           "falling back to Activities search", app_name)
         except Exception as e:
             logger.warning("Failed to launch %s directly: %s", app_name, e)
 

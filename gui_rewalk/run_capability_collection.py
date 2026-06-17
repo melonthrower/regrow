@@ -54,6 +54,8 @@ def main():
     ap.add_argument("--instructions_file", default="",
                     help="reuse a previously generated instructions json")
     ap.add_argument("--generate_only", action="store_true")
+    ap.add_argument("--no_graph_nav", action="store_true",
+                    help="关闭图导航回放(stale坐标点击会破坏窗口),纯VLM从当前页导航")
     ap.add_argument("--skip_vlm_score", action="store_true",
                     help="只跑规则质量分,跳过 VLM 整条轨迹评分(省调用)")
     ap.add_argument("--long_chain", action="store_true",
@@ -126,9 +128,9 @@ def main():
                           else "doubao-seed-1-8-251228")
     agent = GUIGenAgent(
         model=exec_model, model_version=exec_model_version,
-        max_tokens=1500, top_p=0.9, temperature=0.7,
+        max_tokens=1500, top_p=0.9, temperature=0.3,
         action_space="gen_data", observation_type="screenshot",
-        enable_ocr=True, max_trajectory_length=0, max_retry=3,
+        enable_ocr=False, max_trajectory_length=0, max_retry=3,
         enable_thinking=False, use_ark=exec_use_ark)
     print(f"[VM] starting ({args.vm_provider}, model={exec_model}) ...",
           flush=True)
@@ -166,7 +168,8 @@ def main():
     executor = ScenarioExecutor(
         agent=agent, env=env, ocr=ocr, supplement=supp,
         screenshot_dir=ss_tmp, max_steps_per_scenario=args.max_steps_per_scenario,
-        default_app=app, graph_grounded_actions=False)
+        default_app=app, graph_grounded_actions=False,
+        enable_graph_nav=not args.no_graph_nav)
 
     writer = CollectionWriter(args.collections_root, args.platform, args.date,
                               app, graph=graph, node_dir=args.node_dir)

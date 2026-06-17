@@ -932,3 +932,26 @@ a11y 元素表降为**可选接地底料**：匹配到真实 id 就填，匹配�
 **实测**：23ba9e54 12→1(切换音频输入设备,真实id+map)；4f8360a21f "5导航+1内容"→4个纯 Displays
 内容功能(其中3个 a11y 缺失的下拉框靠视觉保留)。详见 `design/modules/capability_synthesizer.md`。
 **存量 page_capabilities.json 需 force=True 全图重跑才生效。**
+
+---
+
+## D25 工程铁律：同一时刻只允许一个 env 连接同一个 VM (2026-06-17, 小克)
+
+**铁律**：任何时刻，**一个 VM/模拟器只能被一个 env 连接**。调试台(`_debug_server.py`)、
+采集(`run_capability_collection.py`)、临时诊断脚本——这些各自会 `DesktopGUIGenEnv(...)`/
+`AndroidGUIGenEnv(...)` 建立到同一 VM 的 controller 连接。**两个同时连会互相抢连接**，
+表现为：抓帧/a11y 请求排队、超时、`/state` 从正常 9s 飙到 100s+ 甚至卡死。
+
+**已两次踩坑**：
+1. 排查 a11y 全 unknown 时，开诊断脚本和调试台同连 → 抓帧异常，误判为 VM 故障(实为干扰)。
+2. 桌面调试台 `/state?vlm=0` 跳过了 VLM 却仍 100s 超时 → 真因是我并行跑了个"直接连 VM 测
+   抓帧"的诊断脚本抢连接；脚本一退，`/state` 立刻回到 9s。**vlm=0 已排除 VLM，慢就一定是
+   抓帧层被抢。**
+
+**操作规范**：
+- 要查 VM 相关状态(画面/元素/a11y/匹配)，**只走当前在跑的那个 env 的接口**(调试台的
+  `/state`、采集的日志)，**不要另开 python 直接 `env.step` 诊断**。
+- 跑采集前先停调试台(反之亦然)，确保同一 VM 只有一个 env。
+- 排查"服务变慢/卡死"先查：是不是有第二个进程连了同一 VM(`Get-Process python` 看有几个)。
+- 桌面 VLM hang 已用线程超时(40s)隔离(见 `_debug_server.py` analyze with_vlm)，
+  但抓帧层的抢连接超时无法靠超时救——只能靠"单 env"纪律避免。

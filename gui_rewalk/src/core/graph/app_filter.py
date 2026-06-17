@@ -71,8 +71,8 @@ _SELF_EVIDENT_INTERACTIVE_TAGS = {
 # Window-chrome button names to reject at source (before they enter the graph).
 # Lowercase substrings — matched against node name.
 _WINDOW_CHROME_NAMES = {
-    "close", "minimize", "maximize", "quit",
-    "关闭", "最小化", "最大化",
+    "close", "minimize", "maximize", "restore", "unmaximize", "quit",
+    "关闭", "最小化", "最大化", "还原",
 }
 
 # Parent containers that hold window-chrome buttons
@@ -401,10 +401,17 @@ def filter_nodes_for_app(
     platform: str = "ubuntu",
     include_offscreen: bool = False,
     debug_screenshot_path: str = "",
+    full_window: bool = False,
 ) -> List[UIElement]:
     """Filter the a11y XML tree to interactive elements belonging to *app_name*.
 
     Returns a list of :class:`UIElement` dataclass instances.
+
+    *full_window*: when True (live execution / scenario rollout), do NOT clip
+    the surface to a transient popup (e.g. an open combo dropdown). Traversal
+    intentionally focuses the active popup (one state = one active surface),
+    but a live agent must still see the whole window (sidebar nav etc.) so it
+    can navigate. Modal *dialogs* are still scoped (they truly block the bg).
     """
     if not a11y_xml:
         return []
@@ -435,7 +442,8 @@ def filter_nodes_for_app(
     # overlay dialog), restrict exploration to the *active* frame so
     # that background elements (sidebar behind a dialog) are excluded.
     state_ns = STATE_NS_UBUNTU if platform == "ubuntu" else STATE_NS_WINDOWS
-    explore_subtree = _pick_active_surface(app_subtree, state_ns, comp_ns)
+    explore_subtree = _pick_active_surface(app_subtree, state_ns, comp_ns,
+                                           skip_popup=full_window)
 
     # Build a set of nodes that live inside a title-bar (window chrome zone).
     # Any push-button whose name matches _WINDOW_CHROME_NAMES *or* whose
@@ -476,8 +484,11 @@ def filter_nodes_for_app(
             continue
 
         # ── Source-level window-chrome rejection ────────────────────────
+        # Use EXACT name match (not substring) so we drop the title-bar
+        # "Restore"/"Close"/"Maximize" window controls without nuking legit
+        # content buttons like "Restore defaults" / "Close project".
         node_name_lower = (node.get("name", "") or "").strip().lower()
-        if any(kw in node_name_lower for kw in _WINDOW_CHROME_NAMES):
+        if node_name_lower in _WINDOW_CHROME_NAMES:
             continue
         # Only filter *nameless* push-buttons inside the title-bar chrome
         # zone.  Named buttons (e.g. "All Settings" back-button) that did
@@ -616,7 +627,8 @@ def extract_all_visible_elements(
 
     results: List[Dict[str, Any]] = []
     state_ns = STATE_NS_UBUNTU if platform == "ubuntu" else STATE_NS_WINDOWS
-    explore_subtree = _pick_active_surface(app_subtree, state_ns, comp_ns)
+    explore_subtree = _pick_active_surface(app_subtree, state_ns, comp_ns,
+                                           skip_popup=full_window)
 
     parent_map: Dict[int, ET.Element] = {}
     for parent in explore_subtree.iter():
@@ -774,6 +786,7 @@ def _pick_active_surface(
     app_subtree: ET.Element,
     state_ns: str,
     comp_ns: str,
+    skip_popup: bool = False,
 ) -> ET.Element:
     """Return the currently clickable app surface.
 
@@ -781,6 +794,10 @@ def _pick_active_surface(
     as a descendant of the frame.  In that case background controls remain in
     the a11y tree but are not executable.  Prefer the visible transient child
     with real geometry so candidate discovery does not target obscured UI.
+
+    *skip_popup*: when True (live execution), do NOT clip to a transient popup
+    (open combo dropdown / menu). The live agent needs the whole window
+    (sidebar) to navigate. Modal dialogs are still scoped regardless.
     """
     frame = _pick_active_frame(app_subtree, state_ns)
 
@@ -827,6 +844,12 @@ def _pick_active_surface(
             candidates[0][2].tag,
         )
         return candidates[0][2]
+
+    # Live execution: no modal dialog present → keep the WHOLE window (sidebar
+    # + content + any open dropdown all stay visible) so the agent can navigate.
+    # Traversal (skip_popup=False) instead clips to the active transient popup.
+    if skip_popup:
+        return frame
 
     parent_map: Dict[int, ET.Element] = {}
     for parent in frame.iter():

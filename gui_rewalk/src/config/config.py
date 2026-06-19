@@ -97,6 +97,21 @@ APP_BINARY_MAP: Dict[str, str] = {
     "scanner": "simple-scan",
     "files": "nautilus",
     "vs_code": "code",
+    # ── Batch 3: 探测VM实装新增(2026-06-19, 无需登录的GTK应用) ──
+    "disks": "gnome-disks",
+    "seahorse": "seahorse",
+    "todo": "gnome-todo",
+    "gedit": "gedit",
+    "archive": "file-roller",
+    "sudoku": "gnome-sudoku",
+    "mahjongg": "gnome-mahjongg",
+    "solitaire": "sol",
+    "videos": "totem",
+    "backups": "deja-dup",
+    "power statistics": "gnome-power-statistics",
+    "network config": "nm-connection-editor",
+    "libreoffice draw": "libreoffice --draw --norestore",
+    "libreoffice impress": "libreoffice --impress --norestore",
 }
 
 # Known accessibility / window-title aliases used in the a11y tree.

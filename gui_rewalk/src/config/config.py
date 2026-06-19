@@ -285,6 +285,13 @@ APP_PACKAGE_MAP: Dict[str, tuple] = {
     "android_calculator": ("com.google.android.calculator", ""),
     "android_files": ("com.google.android.documentsui", ""),
     "android_contacts": ("com.google.android.contacts", ""),
+    # ── 新增 AOSP/Google 内置(无需登录, 有丰富UI, 2026-06-19扩展) ──
+    "android_calendar": ("com.google.android.calendar", ""),
+    "android_camera": ("com.android.camera2", ""),
+    "android_photos": ("com.google.android.apps.photos", ""),
+    "android_dialer": ("com.google.android.dialer", ""),
+    "android_messaging": ("com.google.android.apps.messaging", ""),
+    "android_maps": ("com.google.android.apps.maps", ""),
     # ── 国内主流 App ──
     "taobao": ("com.taobao.taobao", ""),
     "douyin": ("com.ss.android.ugc.aweme", ""),

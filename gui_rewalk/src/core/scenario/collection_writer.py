@@ -277,6 +277,16 @@ class CollectionWriter:
                 },
                 "annotation": ann.to_dict(),
             }
+            # observability + runtime backfill (pass through from executor)
+            if t.get("vlm_action_raw") is not None:
+                step_obj["vlm_action_raw"] = t.get("vlm_action_raw")
+            if t.get("grounding_source"):
+                step_obj["grounding_source"] = t.get("grounding_source")
+            if t.get("grounding_failed"):
+                step_obj["grounding_failed"] = True
+            if t.get("resolved_value"):
+                step_obj["resolved_value"] = t.get("resolved_value")
+                step_obj["exploration_hint"] = t.get("exploration_hint", "")
 
             # store a11y snapshot ONLY when off-graph (graph can't supply it)
             if ann.step_type == OFF_GRAPH:
@@ -315,6 +325,22 @@ class CollectionWriter:
             meta.update({k: instruction_meta[k] for k in
                          ("capability_refs", "runtime_slots", "params")
                          if k in instruction_meta})
+        # Runtime backfill: replace "<runtime>" placeholders in params with the
+        # concrete values the VLM discovered live (collected from step
+        # resolved_value, keyed by exploration_hint == slot name).
+        resolved = {}
+        for s in out_steps:
+            rv = s.get("resolved_value")
+            slot = s.get("exploration_hint", "")
+            if rv and slot:
+                resolved[slot] = rv
+        if resolved:
+            meta["resolved_params"] = resolved
+            params = dict(meta.get("params", {}) or {})
+            for slot, val in resolved.items():
+                if params.get(slot) in ("<runtime>", "", None):
+                    params[slot] = val
+            meta["params"] = params
 
         with open(os.path.join(ep_dir, "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)

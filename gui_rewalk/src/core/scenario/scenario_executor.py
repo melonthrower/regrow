@@ -150,6 +150,15 @@ IMPORTANT — stay inside the target app:
   screenshot and click its pixel coordinates directly; or SCROLL to reveal
   more elements; or pick a navigation element. Only if it is genuinely absent
   after looking, use IMPOSSIBLE. Never wander out of the app.
+
+EFFICIENCY — when several ways reach the goal, pick the one with the FEWEST
+total actions:
+- A numeric value with +/- stepper buttons AND a text field: if the target is
+  1-2 steps from the current value (e.g. 3 → 4), click the +/- button; if it's
+  far (e.g. 3 → 9) or arbitrary, type the number directly. Choose whichever
+  takes fewer actions.
+- Prefer a direct control over a multi-step detour. Don't open menus/dialogs
+  you don't need. Count the clicks and choose the shortest path to the goal.
 """
 
 
@@ -484,6 +493,21 @@ class ScenarioExecutor:
             ss_after = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
             arrived, _ = sg.match_live_state(
                 elements=new_elems, screenshot_bytes=ss_after)
+            # Persist the decision frame (screen BEFORE this nav click) so the
+            # graph-navigation step has a real observation in the trajectory —
+            # it executes a real click and must not be a blank frame. Write the
+            # pre-click screenshot bytes to a temp png and hand its path to the
+            # collection writer via screen_before (same contract as VLM steps).
+            nav_before = ""
+            try:
+                if ss and self.screenshot_dir:
+                    os.makedirs(self.screenshot_dir, exist_ok=True)
+                    nav_before = os.path.join(
+                        self.screenshot_dir, f"navframe_{step_id}.png")
+                    with open(nav_before, "wb") as _f:
+                        _f.write(ss)
+            except Exception:
+                nav_before = ""
             nav.append({
                 "step": step_id,
                 "action": "CLICK",
@@ -496,6 +520,7 @@ class ScenarioExecutor:
                 "graph_context_node_id": cur,
                 "arrived_node_id": arrived or "",
                 "scenario_instruction": f"导航: 点击 {want}",
+                "screen_before": nav_before,
                 "reverse_had_effect": True,
             })
             logger.info("Graph replay: clicked '%s' (%s -> %s)",
@@ -1081,7 +1106,19 @@ class ScenarioExecutor:
                 "respond with IMPOSSIBLE."
             )
         current = getattr(step, "current_value", "") or ""
-        if current:
+        exploration_needed = getattr(step, "exploration_needed", False)
+        hint = getattr(step, "exploration_hint", "") or ""
+        RUNTIME = "<runtime>"
+        if exploration_needed or current == RUNTIME:
+            # Runtime parameter: the concrete value must be discovered live by
+            # looking at the page's real options — NOT the literal "<runtime>".
+            slot = f"(参数槽: {hint})" if hint else ""
+            lines.append(
+                f"此步的参数值需要你查看当前页面的真实可选项后,自己选/填一个具体值{slot}。"
+                "从页面上实际可见的选项里挑一个合理的(如真实的设备名/选项名/数值),"
+                "绝不要输出占位符\"<runtime>\"本身。"
+            )
+        elif current:
             lines.append(f'Target value for this step: "{current}".')
         # reachability-based anti-give-up hint
         target_node = getattr(step, "graph_node_id", "") or getattr(step, "node_id", "")
@@ -1233,34 +1270,55 @@ class ScenarioExecutor:
             return {"action_type": "WAIT", "parameters": {}}, None
 
         if action in ("CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE"):
-            eid = resp.get("element_id", 0)
-            if not isinstance(eid, int) or eid < 0 or eid >= len(elements):
-                eid = 0
-            elem = elements[eid]
-            x = elem.screen_x + elem.width // 2
-            y = elem.screen_y + elem.height // 2
             button = "right" if action == "RIGHT_SINGLE" else "left"
-            return {
-                "action_type": action,
-                "parameters": {"x": x, "y": y, "button": button},
-            }, elem
+            eid = resp.get("element_id", None)
+            # 1) valid element_id → use that element's center (preferred).
+            if isinstance(eid, int) and 0 <= eid < len(elements):
+                elem = elements[eid]
+                x = elem.screen_x + elem.width // 2
+                y = elem.screen_y + elem.height // 2
+                return {"action_type": action,
+                        "parameters": {"x": x, "y": y, "button": button}}, elem
+            # 2) VLM gave pixel coords (prompt allows coord actions for targets
+            #    not in the a11y list / visual-only controls) → use them as-is.
+            vx, vy = resp.get("x"), resp.get("y")
+            if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
+                return {"action_type": action,
+                        "parameters": {"x": int(vx), "y": int(vy),
+                                       "button": button}}, None
+            # 3) Neither valid id nor coords → DO NOT fall back to elements[0]
+            #    (that blindly clicks the first list item — top-bar buttons like
+            #    Keyboard Shortcuts — and was the CAP001 "wrong click" root
+            #    cause). Return a no-op so the VLM retries next frame.
+            logger.warning("CLICK has no valid element_id(%r) nor coords — "
+                           "WAIT no-op (no blind eid=0 fallback)", eid)
+            return {"action_type": "WAIT", "parameters": {},
+                    "_grounding_failed": True}, None
 
         if action == "HOVER":
-            eid = resp.get("element_id", 0)
-            if not isinstance(eid, int) or eid < 0 or eid >= len(elements):
-                eid = 0
-            elem = elements[eid]
-            x = elem.screen_x + elem.width // 2
-            y = elem.screen_y + elem.height // 2
-            return {
-                "action_type": "HOVER",
-                "parameters": {"x": x, "y": y, "dwell_ms": 700},
-            }, elem
+            eid = resp.get("element_id", None)
+            if isinstance(eid, int) and 0 <= eid < len(elements):
+                elem = elements[eid]
+                x = elem.screen_x + elem.width // 2
+                y = elem.screen_y + elem.height // 2
+                return {"action_type": "HOVER",
+                        "parameters": {"x": x, "y": y, "dwell_ms": 700}}, elem
+            vx, vy = resp.get("x"), resp.get("y")
+            if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
+                return {"action_type": "HOVER",
+                        "parameters": {"x": int(vx), "y": int(vy),
+                                       "dwell_ms": 700}}, None
+            return {"action_type": "WAIT", "parameters": {},
+                    "_grounding_failed": True}, None
 
         if action == "TYPE":
             # Prefer the value decided at generation time (reproducible);
             # fall back to the LLM-improvised text only when none was pinned.
+            # A "<runtime>" placeholder is NOT a real value — never type it;
+            # use the VLM's text (it chose by looking at the live page).
             pinned = getattr(step, "current_value", "") if step else ""
+            if pinned == "<runtime>":
+                pinned = ""
             text = pinned or resp.get("text", "")
             return {
                 "action_type": "TYPE",
@@ -1326,13 +1384,16 @@ class ScenarioExecutor:
             }, None
 
         if action == "DRAG":
-            sid = resp.get("start_element_id", 0)
-            eid_end = resp.get("end_element_id", 0)
-            if not isinstance(sid, int) or sid < 0 or sid >= len(elements):
-                sid = 0
-            if (not isinstance(eid_end, int) or eid_end < 0
-                    or eid_end >= len(elements)):
-                eid_end = 0
+            sid = resp.get("start_element_id", None)
+            eid_end = resp.get("end_element_id", None)
+            ok_s = isinstance(sid, int) and 0 <= sid < len(elements)
+            ok_e = isinstance(eid_end, int) and 0 <= eid_end < len(elements)
+            if not (ok_s and ok_e) or sid == eid_end:
+                # invalid / degenerate drag (0→0 was the old blind fallback)
+                logger.warning("DRAG invalid ids (s=%r e=%r) — WAIT no-op",
+                               sid, eid_end)
+                return {"action_type": "WAIT", "parameters": {},
+                        "_grounding_failed": True}, None
             se, ee = elements[sid], elements[eid_end]
             return {
                 "action_type": "DRAG",
@@ -1586,6 +1647,20 @@ class ScenarioExecutor:
                                   self.screenshot_dir, step_id, "after")
 
         # 9. Build trajectory record with element metadata
+        # Observability: record what the VLM actually asked for (element_id /
+        # coords) and how we grounded it, so "why did it click there" is
+        # answerable from the trajectory alone (no guessing from thinking).
+        _vlm_eid = parsed.get("element_id", None)
+        _vlm_x, _vlm_y = parsed.get("x", None), parsed.get("y", None)
+        if action_json.get("_grounding_failed"):
+            _gsrc = "failed"
+        elif chosen_elem is not None:
+            _gsrc = "by_element_id"
+        elif isinstance(_vlm_x, (int, float)):
+            _gsrc = "by_coord"
+        else:
+            _gsrc = "other"
+        _gfail = bool(action_json.pop("_grounding_failed", False))
         step_data: Dict[str, Any] = {
             "step": step_id,
             "action": action_type,
@@ -1596,7 +1671,25 @@ class ScenarioExecutor:
             "thinking": thought,
             "goal": instruction,
             "graph_context_node_id": graph_node_id,
+            "vlm_action_raw": {"element_id": _vlm_eid, "x": _vlm_x, "y": _vlm_y},
+            "grounding_source": _gsrc,
         }
+        if _gfail:
+            step_data["grounding_failed"] = True
+        # Runtime backfill: if this step needed a value discovered live, record
+        # what the VLM actually chose/typed so the trajectory carries the
+        # resolved concrete value (not "<runtime>"). From TYPE text or the
+        # clicked option's name.
+        if getattr(step, "exploration_needed", False):
+            rv = ""
+            ap = action_json.get("parameters", {}) if isinstance(action_json, dict) else {}
+            if action_type == "TYPE":
+                rv = ap.get("text", "")
+            elif chosen_elem is not None:
+                rv = chosen_elem.name or chosen_elem.text or ""
+            if rv and rv != "<runtime>":
+                step_data["resolved_value"] = rv
+                step_data["exploration_hint"] = getattr(step, "exploration_hint", "")
         if chosen_elem:
             step_data["element_name"] = chosen_elem.name
             step_data["element_role"] = chosen_elem.role

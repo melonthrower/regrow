@@ -1060,6 +1060,42 @@ class ScenarioExecutor:
 
         return "\n".join(lines)
 
+    def _build_nav_suggestion(self, sg, current_node, target_node):
+        """Graph navigation advice for the prompt: from the matched current
+        node to the step's target node, which element to click next.
+
+        Returns a one-line hint like
+            "GRAPH SUGGESTION: to reach the target page, click 'Accessibility'
+             next (then continue toward the goal)."
+        or "" when no advice applies (already there / unreachable / unknown).
+        The graph replay clicks this deterministically when matching succeeds;
+        surfacing it in the prompt means the VLM still has the graph's guidance
+        when replay is skipped (unstable a11y match → VLM takeover).
+        """
+        import networkx as nx
+        if sg is None or not current_node or not target_node:
+            return ""
+        G = getattr(sg, "graph", None)
+        if G is None or current_node not in G or target_node not in G:
+            return ""
+        if current_node == target_node:
+            return ("GRAPH SUGGESTION: you are already on the target page — "
+                    "perform the page-local action for the sub-goal here.")
+        try:
+            path = nx.shortest_path(G, current_node, target_node)
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            return ""
+        if len(path) < 2:
+            return ""
+        want = self._edge_target_name(G.edges[path[0], path[1]])
+        if not want:
+            return ""
+        hops = len(path) - 1
+        return (f"GRAPH SUGGESTION (from the explored map): the target page is "
+                f"{hops} hop(s) away; to head there, click the element named "
+                f"\"{want}\" next. Prefer this unless the screenshot clearly "
+                f"shows a better direct route.")
+
     @staticmethod
     def _parse_a11y_response(response: str) -> Optional[Dict]:
         """Parse LLM JSON response for a11y action selection."""
@@ -1254,12 +1290,26 @@ class ScenarioExecutor:
     def _action_from_a11y_response(
         resp: Dict, elements: List[UIElement],
         step: "Optional[ScenarioStep]" = None,
+        screen_size: "Optional[Tuple[int, int]]" = None,
     ) -> Tuple[Dict, Optional[UIElement]]:
         """Convert parsed LLM response to env action_json dict.
 
         Returns (action_json, chosen_element_or_None).
+
+        VLM coordinate convention: Qwen2.5/3-VL AND Doubao both return click
+        coords in a **0-1000 normalized space** (verified by calibration:
+        asking either model for the Sound sidebar item returns ~(100,548);
+        normalizing (÷1000×screen) lands on the true pixel (205,594) within a
+        few px, whereas using the raw value clicks ~half-way up-left). So any
+        VLM-supplied x/y must be de-normalized to pixels here. element_id
+        path is unaffected (uses real a11y pixel coords).
         """
         action = resp.get("action", "").upper()
+        sw, sh = (screen_size or (1920, 1080))
+
+        def _denorm(vx, vy):
+            # VLM gives 0-1000 normalized; map to real pixels.
+            return int(round(vx / 1000.0 * sw)), int(round(vy / 1000.0 * sh))
 
         if action in ("FINISHED", "IMPOSSIBLE"):
             return {"action_type": action, "parameters": {}}, None
@@ -1283,8 +1333,9 @@ class ScenarioExecutor:
             #    not in the a11y list / visual-only controls) → use them as-is.
             vx, vy = resp.get("x"), resp.get("y")
             if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
+                px, py = _denorm(vx, vy)
                 return {"action_type": action,
-                        "parameters": {"x": int(vx), "y": int(vy),
+                        "parameters": {"x": px, "y": py,
                                        "button": button}}, None
             # 3) Neither valid id nor coords → DO NOT fall back to elements[0]
             #    (that blindly clicks the first list item — top-bar buttons like
@@ -1305,8 +1356,9 @@ class ScenarioExecutor:
                         "parameters": {"x": x, "y": y, "dwell_ms": 700}}, elem
             vx, vy = resp.get("x"), resp.get("y")
             if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
+                px, py = _denorm(vx, vy)
                 return {"action_type": "HOVER",
-                        "parameters": {"x": int(vx), "y": int(vy),
+                        "parameters": {"x": px, "y": py,
                                        "dwell_ms": 700}}, None
             return {"action_type": "WAIT", "parameters": {},
                     "_grounding_failed": True}, None
@@ -1521,6 +1573,22 @@ class ScenarioExecutor:
         element_list_str = self._build_element_list(
             elements, graph_node, screen_size=_scr_size)
         graph_context = self._build_graph_context(graph_node_id, graph_node)
+
+        # Inject graph navigation suggestion into the prompt: when the matched
+        # current node can reach the step's target node, tell the VLM which
+        # element to click next (the shortest-path next hop). The graph replay
+        # clicks this deterministically when matching succeeds, but if replay is
+        # skipped (a11y match unstable / handed off to VLM), the VLM otherwise
+        # had no idea where to go. Now it always sees the graph's advice.
+        try:
+            target_node = (getattr(step, "graph_node_id", "")
+                           or getattr(step, "node_id", ""))
+            sg = self.supplement.graphs.get(app_name)
+            nav_sugg = self._build_nav_suggestion(sg, graph_node_id, target_node)
+            if nav_sugg:
+                graph_context = (graph_context + "\n" + nav_sugg).strip()
+        except Exception as e:
+            logger.debug("nav suggestion skipped: %s", e)
 
         # Proactive off-screen scroll hint: if the target isn't visible yet but
         # the graph knows it's off-screen, tell the agent which way to scroll

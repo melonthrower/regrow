@@ -43,14 +43,22 @@ def save_image(image, directory, i=0, stats="before"):
         raise ValueError(f"stats must be 'before' or 'after', but got {stats}")
     image_name = f"{unique_id}.png"
     image_path = os.path.join(directory, image_name)
-    if isinstance(image, np.ndarray):
-        image = Image.fromarray(np.uint8(image))
-    elif isinstance(image, bytes):
-        image = Image.open(BytesIO(image))
-    elif isinstance(image, str):
-        image = Image.open(image)
-    image.save(image_path)
-    return image_path
+    # Empty/None input (e.g. the VM died mid-run → blank screenshot bytes): do
+    # NOT crash the whole collection subprocess. Return "" so the caller records
+    # an empty frame and the episode/chunk can end gracefully.
+    if image is None or (isinstance(image, (bytes, bytearray)) and len(image) == 0):
+        return ""
+    try:
+        if isinstance(image, np.ndarray):
+            image = Image.fromarray(np.uint8(image))
+        elif isinstance(image, (bytes, bytearray)):
+            image = Image.open(BytesIO(image))
+        elif isinstance(image, str):
+            image = Image.open(image)
+        image.save(image_path)
+        return image_path
+    except Exception:
+        return ""
 
 def extract_action_from_json(action_json: str) -> Dict[str, Any]:
     """

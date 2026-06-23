@@ -44,6 +44,25 @@ def _stagger(seconds):
         _LAST_LAUNCH[0] = time.time()
 
 
+def _prune_dead_docker():
+    """Remove created/exited osworld-docker containers. A failed container start
+    leaves a 'Created' container holding its port reservation, which docker's
+    port picker doesn't free → cascades into more 'port already allocated'
+    failures. Pruning the dead ones (NOT running, NOT other images) before each
+    launch keeps the pool clean. knowu/other images are untouched (ancestor
+    filter)."""
+    try:
+        out = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", "ancestor=happysixd/osworld-docker",
+             "--filter", "status=created", "--filter", "status=exited"],
+            capture_output=True, text=True, timeout=30).stdout.split()
+        if out:
+            subprocess.run(["docker", "rm", "-f"] + out,
+                           capture_output=True, timeout=60)
+    except Exception:
+        pass
+
+
 def app_key(name):
     return "".join(c if c.isalnum() else "_" for c in str(name)).strip("_")
 
@@ -152,7 +171,10 @@ def run_chunk(job, args, py, port_pool):
         port = port_pool.get()  # blocks until a slot free
         cmd += ["--android_console_port", str(port),
                 "--android_grpc_port", str(port + 3000)]
-    # serialize startup to dodge the docker port-allocation race
+    # serialize startup to dodge the docker port-allocation race; prune dead
+    # containers first so stale port reservations don't cascade.
+    if args.provider == "docker":
+        _prune_dead_docker()
     _stagger(args.launch_stagger)
     logf = f"_par_{app_key(a['app'])}_{idx:03d}.log"
     try:

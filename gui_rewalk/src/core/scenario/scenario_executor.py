@@ -1061,7 +1061,23 @@ class ScenarioExecutor:
         run continues rather than aborting the whole batch).
         """
         provider = getattr(self.env, "provider_name", "")
-        if provider not in {"vmware", "virtualbox", "docker"}:
+        # Docker has NO snapshot revert: a long-lived container accumulates OS
+        # state across episodes until the guest VM destabilizes and dies (port
+        # 5000 connection-refused). 用户选定: recreate the container per episode
+        # — stop+remove the old one and boot a fresh overlay (= init_state).
+        # The provider's FileLock serializes the (fast) container.run; the boot
+        # wait happens outside the lock, so parallel workers still boot at once.
+        if provider == "docker":
+            try:
+                logger.info("reset_environment(docker): recreating container "
+                            "for a clean episode")
+                self.env.close()           # stop + remove current container
+                self.env._start_emulator()  # fresh container + controller
+                return True
+            except Exception as e:
+                logger.warning("reset_environment(docker) failed: %s", e)
+                return False
+        if provider not in {"vmware", "virtualbox"}:
             logger.info("reset_environment: provider %r has no snapshot revert "
                         "— skipping (relying on app relaunch)", provider)
             return False

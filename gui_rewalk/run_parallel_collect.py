@@ -30,6 +30,19 @@ def log(m):
     with _LOG:
         print(f"[{time.strftime('%H:%M:%S')}] {m}", flush=True)
 
+# Stagger container/emulator startups: the docker provider's dynamic port
+# allocation races when 2+ containers start in the same instant (two pick the
+# same free port → "port is already allocated"). Serialize STARTS so each binds
+# its ports before the next begins; runs then overlap normally.
+_LAUNCH = threading.Lock()
+_LAST_LAUNCH = [0.0]
+def _stagger(seconds):
+    with _LAUNCH:
+        wait = seconds - (time.time() - _LAST_LAUNCH[0])
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_LAUNCH[0] = time.time()
+
 
 def app_key(name):
     return "".join(c if c.isalnum() else "_" for c in str(name)).strip("_")
@@ -139,6 +152,8 @@ def run_chunk(job, args, py, port_pool):
         port = port_pool.get()  # blocks until a slot free
         cmd += ["--android_console_port", str(port),
                 "--android_grpc_port", str(port + 3000)]
+    # serialize startup to dodge the docker port-allocation race
+    _stagger(args.launch_stagger)
     logf = f"_par_{app_key(a['app'])}_{idx:03d}.log"
     try:
         with open(logf, "w") as f:
@@ -173,6 +188,8 @@ def main():
     ap.add_argument("--model", default="Qwen")
     ap.add_argument("--max_steps", type=int, default=15)
     ap.add_argument("--chunk_timeout", type=int, default=7200)
+    ap.add_argument("--launch_stagger", type=int, default=18,
+                    help="container/emulator 启动间隔秒(避开 docker 端口分配竞态)")
     ap.add_argument("--android_base_port", type=int, default=5554)
     ap.add_argument("--only_app", default="", help="只跑某个 app(小试用)")
     args = ap.parse_args()

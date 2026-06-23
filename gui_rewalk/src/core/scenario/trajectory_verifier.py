@@ -47,6 +47,8 @@ class QualityReport:
     alignment: float = 0.0
     grounding: float = 0.0
     overall: float = 0.0
+    vlm_score: Optional[int] = None       # 1-5 LLM trajectory reward (None=不评)
+    vlm_reason: str = ""
     flags: List[str] = field(default_factory=list)
     detail: Dict[str, Any] = field(default_factory=dict)
 
@@ -63,7 +65,9 @@ class QualityReport:
                 "alignment": round(self.alignment, 3),
                 "grounding": round(self.grounding, 3),
                 "overall": round(self.overall, 3),
+                "vlm_score": self.vlm_score,
             },
+            "vlm_reason": self.vlm_reason,
             "flags": self.flags,
             "detail": self.detail,
         }
@@ -90,9 +94,12 @@ class TrajectoryVerifier:
     def verify_file(self, trajectory_path: str) -> QualityReport:
         with open(trajectory_path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return self.verify(data)
+        # screenshots live next to trajectory.json under screenshots/
+        ss_dir = os.path.join(os.path.dirname(trajectory_path), "screenshots")
+        return self.verify(data, screenshots_dir=ss_dir if os.path.isdir(ss_dir) else "")
 
-    def verify(self, data: Dict[str, Any]) -> QualityReport:
+    def verify(self, data: Dict[str, Any],
+               screenshots_dir: str = "") -> QualityReport:
         meta = data.get("meta", {})
         steps = data.get("steps", [])
         rep = QualityReport(
@@ -113,7 +120,41 @@ class TrajectoryVerifier:
 
         rep.overall = sum(getattr(rep, d) * w for d, w in _WEIGHTS.items())
         self._raise_flags(rep, steps)
+
+        # Optional VLM trajectory reward (GUI-ReWalk style): semantic 1-5 score
+        # over the whole trajectory (coherence + completion), judged from
+        # screenshots + actions. Complements the rule-based score, which can be
+        # fooled by pixel-changing-but-pointless actions (had_effect trap).
+        if self.agent is not None:
+            self._score_vlm(rep, meta, steps, screenshots_dir)
         return rep
+
+    def _score_vlm(self, rep, meta, steps, screenshots_dir) -> None:
+        """Whole-trajectory LLM reward via TrajectoryRewardEvaluator (1-5)."""
+        try:
+            from ..reward_evaluator import TrajectoryRewardEvaluator
+        except Exception as e:
+            logger.warning("reward evaluator unavailable: %s", e)
+            return
+        # adapt collection steps → evaluator format (needs action_json +
+        # absolute screen_before/after paths; we store relative `frame`)
+        adapted = []
+        for s in steps:
+            step = {"step": s.get("step", 0),
+                    "action_json": s.get("action_json", "{}") or "{}"}
+            frame = s.get("frame", "")
+            if frame and screenshots_dir:
+                step["screen_before"] = os.path.join(screenshots_dir, frame)
+            adapted.append(step)
+        try:
+            score, reason, *_ = TrajectoryRewardEvaluator(self.agent).evaluate_trajectory(
+                adapted, meta.get("instruction", ""))
+            rep.vlm_score = int(score)
+            rep.vlm_reason = str(reason)[:300]
+            if rep.vlm_score <= 2:
+                rep.flags.append("vlm_low_quality")
+        except Exception as e:
+            logger.warning("VLM trajectory scoring failed: %s", e)
 
     # ── dimensions ────────────────────────────────────────────────────
 

@@ -97,3 +97,35 @@
   `<unknown>`（所有应用 role 解析失败 → `_find_app_subtree` 找不到 setting → 元素/prompt
   全空，图匹配只能视觉回退）。重开应用救不了（服务层故障）。`vmrun revertToSnapshot
   init_state` + 重启 VM 恢复（标签变回 application/panel/label）。记入 debugging.md。
+
+### Fix 13: 采集质量第二轮 — 图软提示/终止步/runtime回填/episode隔离 (2026-06-23, D27)
+逐条看 L001-L020 桌面长链轨迹定位 5 组根因。详见 design_decisions.md D27。
+- **A 图改软提示, VLM 全决策**: `enable_graph_nav` 默认改 `False`(构造器 + run_capability_collection
+  `--enable_graph_replay` opt-in)。退役 `_graph_navigate` 强制确定性点击(产出空 thinking 的
+  "导航: 点击 X" 步, L006 连点 Printers 6 次)。图最短路径下一跳改由 `_build_nav_suggestion`
+  以软提示注入 prompt(已存在, 与 enable_graph_nav 无关), 并强化措辞: 直接在侧栏找到该元素点击,
+  **不要用搜索框找、不要乱逛**(治 L004 乱点 12 步)。每步都由 VLM 出动作 + CoT。
+- **B 必须做完 + 显式终止 + 存末帧**: 新增 `_finalize_task`(末子目标后驱动到确定终止态):
+  `_verify_task_complete`(VLM 看当前屏判 complete/incomplete/impossible, 强调"到对页≠做完");
+  incomplete 则再给至多 `_FINALIZE_MAX_ROUNDS`(=3) 次 VLM 动作收尾; 末了 `_append_terminal`
+  追加显式 FINISHED/IMPOSSIBLE 步, 其帧是 settle 后的真·动作后截图 → collection_writer 拷成
+  final.png。`execute_scenario` 的 `final_status` 改由终止步判定(FINISHED 且非 uncertain 才
+  complete; 否则 incomplete/impossible), 修 L003 假 complete。conditional 路径保持旧逻辑。
+- **C runtime 现场选 + 回填指令**: inline 捕获条件放宽(current_value=="<runtime>" 也算);
+  新增 `_ensure_runtime_value_resolved`(子目标做完若没捕到值, 单独 VLM prompt 读回屏上具体值,
+  如壁纸名/缩放%); collection_writer 把 resolved_value 同时回填 params **和指令文本**, 落盘前
+  护栏: 残留 `<runtime>` → `runtime_unresolved=True` + final_status 降级 incomplete。修 L010。
+- **E episode 间隔离**: 新增 `reset_environment()`(provider-aware: vmware/virtualbox/docker
+  走 `_revert_to_snapshot()`+`_wait_for_ready()`, android no-op)。run_capability_collection 每条
+  episode 前 revert 到 init_state(`--no_episode_reset` 关)。修 L12+ "截图过分巨大"真因=L010 开了
+  屏幕放大镜(Zoom)泄漏到后续所有 episode(像素仍 1920×1080, 桌面放大渲染)。
+- 指令具体化(D 组)在 capability_instruction_gen.py: prompt 要求每子目标含确切页面+操作+取值,
+  禁"打开X详细设置界面"含糊动词, 每个 capability_ref 都要有对应可执行子目标(不丢 L003 第三段),
+  能事前定的值写死、少用 `<runtime>` 占位符。
+- 纯逻辑单测 `tools/test_d27_logic.py`(无需 VM): runtime 回填/护栏/多槽顺序 + `_parse_json_object` 全 PASS。
+- **真机验证(2026-06-23 Qwen)**: L001/L008/L012 跑通; A(无空导航步)/B(显式FINISHED+末帧)/E(每条revert)✓。
+  C 真机暴露 bug 并修复: capability_ref slot 常为空(slot 名只在 ins.runtime_slots)→ `to_scenarios` 补 slot;
+  inline capture 滤导航点击噪声(只认候选值/TYPE); 新增 `_resolve_runtime_on_final`(任务末对最终屏读回
+  runtime 值挂 terminal.resolved_runtime); collection_writer 合并。重跑 L012: 光标大小=Default 回填指令+params, 无残留。
+- **Qwen 支持配套**: `_a11y_step` 传真实 screen_size 给 `_action_from_a11y_response`(Qwen 0-1000 坐标÷1000×真分辨率);
+  run_capability_collection `use_ark` 跟模型(Qwen→DashScope)。查看用 `tools/view_trajectory.py <collection目录>`。

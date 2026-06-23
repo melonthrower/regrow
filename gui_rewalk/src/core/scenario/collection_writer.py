@@ -287,6 +287,8 @@ class CollectionWriter:
             if t.get("resolved_value"):
                 step_obj["resolved_value"] = t.get("resolved_value")
                 step_obj["exploration_hint"] = t.get("exploration_hint", "")
+            if t.get("resolved_runtime"):
+                step_obj["resolved_runtime"] = t.get("resolved_runtime")
 
             # store a11y snapshot ONLY when off-graph (graph can't supply it)
             if ann.step_type == OFF_GRAPH:
@@ -325,22 +327,60 @@ class CollectionWriter:
             meta.update({k: instruction_meta[k] for k in
                          ("capability_refs", "runtime_slots", "params")
                          if k in instruction_meta})
-        # Runtime backfill: replace "<runtime>" placeholders in params with the
-        # concrete values the VLM discovered live (collected from step
-        # resolved_value, keyed by exploration_hint == slot name).
+        # Runtime backfill (D27/C组): replace "<runtime>" placeholders in BOTH
+        # params and the instruction text with the concrete values the VLM
+        # discovered live (collected from step resolved_value, keyed by
+        # exploration_hint == slot name). A saved trajectory must NOT retain
+        # "<runtime>" anywhere.
         resolved = {}
         for s in out_steps:
             rv = s.get("resolved_value")
             slot = s.get("exploration_hint", "")
             if rv and slot:
                 resolved[slot] = rv
+            # terminal step may carry {slot: value} resolved on the final screen
+            for k, v in (s.get("resolved_runtime") or {}).items():
+                if k and v:
+                    resolved[k] = v
+        params = dict(meta.get("params", {}) or {})
         if resolved:
             meta["resolved_params"] = resolved
-            params = dict(meta.get("params", {}) or {})
             for slot, val in resolved.items():
                 if params.get(slot) in ("<runtime>", "", None):
                     params[slot] = val
             meta["params"] = params
+        # Substitute into the instruction text. The instruction uses literal
+        # "<runtime>" tokens (one per runtime slot); fill them in slot order,
+        # then mop up any remainder with whatever concrete values we have.
+        instr_text = meta.get("instruction", "") or ""
+        if "<runtime>" in instr_text:
+            for slot in (meta.get("runtime_slots") or []):
+                if "<runtime>" not in instr_text:
+                    break
+                val = resolved.get(slot)
+                if not val and params.get(slot) not in ("<runtime>", "", None):
+                    val = params.get(slot)
+                if val:
+                    instr_text = instr_text.replace("<runtime>", str(val), 1)
+            if "<runtime>" in instr_text and resolved:
+                instr_text = instr_text.replace(
+                    "<runtime>", str(next(iter(resolved.values()))))
+            meta["instruction"] = instr_text
+        # Guard: if a placeholder survived, the value was never resolved live —
+        # flag it and don't let the episode masquerade as a clean success.
+        leftover = ("<runtime>" in (meta.get("instruction", "") or "")
+                    or any(v == "<runtime>"
+                           for v in (meta.get("params", {}) or {}).values()))
+        if leftover:
+            # A genuinely-complete trajectory should never still carry "<runtime>"
+            # (the value was never resolved live). Per project rule there is no
+            # "incomplete" status, so flag it and treat it as not-a-clean-success
+            # (impossible) for filtering — and warn loudly.
+            logger.warning("Episode %s: unresolved <runtime> remains after "
+                           "backfill — flagging runtime_unresolved", instr_id)
+            meta["runtime_unresolved"] = True
+            if meta.get("final_status") == "complete":
+                meta["final_status"] = "impossible"
 
         with open(os.path.join(ep_dir, "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)

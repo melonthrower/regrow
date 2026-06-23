@@ -96,14 +96,9 @@ the FINISHED action.
 """
 
 SYS_A11Y_ACTION = """\
-You are a desktop GUI automation agent. You see a screenshot and a numbered
-list of interactive UI elements detected by the OS accessibility layer.
-Prefer picking elements by index — coordinates are computed automatically.
-If the element you want is NOT in the list (the accessibility layer misses
-some controls), you may act directly by pixel coordinates read from the
-screenshot instead: add "x" and "y" to the action. Do not give up or call
-IMPOSSIBLE merely because a target is absent from the list — look at the
-screenshot and click its coordinates.
+You are a desktop GUI automation agent. You see a SCREENSHOT of the current
+screen and act by reading PIXEL POSITIONS directly off it. There is no element
+list and no element ids — you locate every target visually in the screenshot.
 
 Overall user request:
 {overall_instruction}
@@ -114,51 +109,52 @@ Current sub-goal:
 Known graph context for the current page:
 {graph_context}
 {value_hint}
-Interactive elements:
-{element_list}
+COORDINATE CONVENTION: give "x" and "y" in a 0-1000 normalized space where
+(0,0) is the top-left of the screenshot and (1000,1000) the bottom-right. Look
+at the screenshot and read the target control's position.
 
-Choose ONE action. Respond in JSON only (no markdown fences). For any action
-that targets an element you may use EITHER "element_id" (from the list) OR
-"x"/"y" pixel coordinates (when the target is not listed):
-  Click:       {{"thought": "...", "action": "CLICK", "element_id": 5}}
-  Click (coord):{{"thought": "...", "action": "CLICK", "x": 640, "y": 320}}
-  Double-click:{{"thought": "...", "action": "LEFT_DOUBLE", "element_id": 3}}
-  Right-click: {{"thought": "...", "action": "RIGHT_SINGLE", "element_id": 7}}
-  Hover:       {{"thought": "...", "action": "HOVER", "element_id": 4}}
-  Type text:   {{"thought": "...", "action": "TYPE", "text": "query"}}
-  Scroll:      {{"thought": "...", "action": "SCROLL", "element_id": 3, "direction": "down", "amount": 3}}
-  Keyboard:    {{"thought": "...", "action": "HOTKEY", "keys": ["ctrl", "c"]}}
-  Drag:        {{"thought": "...", "action": "DRAG", "start_element_id": 5, "end_element_id": 8}}
+Keep "thought" to ONE short sentence (≤ ~25 words) — just the reason for this
+action. Do NOT write long step-by-step reasoning; it wastes the response.
+Output STRICTLY VALID JSON: both "x" and "y" must each have their own key and
+numeric value (e.g. "x": 711, "y": 151) — never write a bare number like
+"x": 711, 151, and add no trailing brackets.
+
+Choose ONE action. Respond in JSON only (no markdown fences):
+  Click:        {{"thought": "...", "action": "CLICK", "x": <0-1000>, "y": <0-1000>}}
+  Double-click: {{"thought": "...", "action": "LEFT_DOUBLE", "x": .., "y": ..}}
+  Right-click:  {{"thought": "...", "action": "RIGHT_SINGLE", "x": .., "y": ..}}
+  Hover/move:   {{"thought": "...", "action": "HOVER", "x": .., "y": ..}}
+  Type text:    {{"thought": "...", "action": "TYPE", "text": "query"}}
+  Scroll:       {{"thought": "...", "action": "SCROLL", "x": .., "y": .., "direction": "down", "amount": 3}}
+  Keyboard:     {{"thought": "...", "action": "HOTKEY", "keys": ["ctrl", "f"]}}
+  Drag:         {{"thought": "...", "action": "DRAG", "x1": .., "y1": .., "x2": .., "y2": ..}}
   Whole task done: {{"thought": "...", "action": "FINISHED"}}
   Whole task impossible: {{"thought": "...", "action": "IMPOSSIBLE", "reason": "requested item or option is not available"}}
 
-Use FINISHED when the current goal is achieved (the page already shows the
-target state, or your action this turn completes it). Sub-goal boundaries within
-a multi-step task are recorded automatically — you do NOT emit any special
-"step done" action; just keep acting until the goal is met, then FINISHED.
-Use IMPOSSIBLE only when the entire overall user request has been proven
-impossible after checking the relevant UI evidence. Do not use IMPOSSIBLE just
-because one optional path failed if another reasonable path remains.
+OPERATION RULES (read carefully — these prevent the most common failures):
+- ALREADY DONE: if the current sub-goal's target state already holds (e.g. the
+  toggle is already ON, the value is already set), respond FINISHED. Do NOT
+  click anything "just in case" — a needless click flips it the wrong way.
+- TYPING TEXT: you must FIRST click the target text field to focus it (one CLICK
+  action), and only TYPE on the NEXT turn once it is focused. Never emit TYPE
+  without having clicked into the field first.
+- SCROLLING CONTENT: before scrolling, FIRST move the cursor onto the area you
+  want to scroll by emitting a HOVER over that content (e.g. the right-hand
+  content panel), THEN on the next turn SCROLL with x/y over that same area. If
+  the cursor sits on the left category sidebar, scrolling moves the SIDEBAR, not
+  the page content. Hover the content first.
+- SETTING A NUMBER (spin-button / number field): CLICK the number field to focus
+  it, then TYPE the number. Do not repeatedly click the tiny +/- arrows.
 
-IMPORTANT — stay inside the target app:
-- You are ALREADY inside the target application. Do NOT try to "reopen" or
-  "relaunch" it.
-- NEVER press the Super/Win key (alone or as a hotkey). It opens the system
-  Activities overview and takes you OUT of the app — you will get stuck.
+STAY INSIDE THE APP:
+- You are ALREADY inside the target application. Do NOT reopen / relaunch it.
+- NEVER press the Super/Win key — it opens Activities and takes you OUT of the app.
 - Do NOT close the application window.
-- If you cannot find the target in the element list, FIRST look at the
-  screenshot and click its pixel coordinates directly; or SCROLL to reveal
-  more elements; or pick a navigation element. Only if it is genuinely absent
-  after looking, use IMPOSSIBLE. Never wander out of the app.
+- If the target isn't visible, SCROLL (hover content first) to reveal it. Only
+  use IMPOSSIBLE when the requested option genuinely does not exist after looking.
 
-EFFICIENCY — when several ways reach the goal, pick the one with the FEWEST
-total actions:
-- A numeric value with +/- stepper buttons AND a text field: if the target is
-  1-2 steps from the current value (e.g. 3 → 4), click the +/- button; if it's
-  far (e.g. 3 → 9) or arbitrary, type the number directly. Choose whichever
-  takes fewer actions.
-- Prefer a direct control over a multi-step detour. Don't open menus/dialogs
-  you don't need. Count the clicks and choose the shortest path to the goal.
+EFFICIENCY: when several ways reach the goal, pick the FEWEST-action path; prefer
+a direct control over opening extra menus/dialogs you don't need.
 """
 
 
@@ -187,8 +183,37 @@ Rules:
 """
 
 
+SYS_TASK_VERIFY = """\
+You are verifying, sub-task by sub-task, whether a desktop GUI task is fully done.
+
+Overall user request:
+{overall_instruction}
+
+SUB-TASK CHECKLIST (every item must be satisfied for the task to be complete):
+{checklist}
+
+Look at the CURRENT screenshot. For EACH numbered sub-task, decide whether its
+END STATE is visibly satisfied right now (toggle ON/OFF as asked, the target
+value shown/selected, the option chosen). Respond JSON only (no markdown fences):
+{{"remaining": [<numbers of sub-tasks NOT yet satisfied>], "reason": "what is still missing, one short phrase"}}
+
+Be STRICT:
+- Reaching the right page is NOT completing a sub-task — the actual change must
+  be visible on screen.
+- If a value is requested (e.g. workspaces = 6) and you cannot see that exact
+  value applied, the sub-task is NOT satisfied.
+- Return "remaining": [] only when truly EVERY sub-task is satisfied.
+"""
+
+
 class ScenarioExecutor:
     """Execute scenarios in the VM and collect trajectories."""
+
+    # B组(D27): after the last sub-goal, drive the task to a definite terminal
+    # state via the checklist gate (D28). Up to this many verify→act-on-earliest
+    # -remaining rounds so any sub-task left undone by the main loop gets
+    # finished (in order) instead of the task false-completing.
+    _FINALIZE_MAX_ROUNDS = 5
 
     def __init__(
         self,
@@ -201,7 +226,7 @@ class ScenarioExecutor:
         max_explore_steps: int = 10,
         default_app: str = "setting",
         graph_grounded_actions: bool = False,
-        enable_graph_nav: bool = True,
+        enable_graph_nav: bool = False,
     ):
         self.agent = agent
         self.env = env
@@ -284,8 +309,26 @@ class ScenarioExecutor:
                 scenario, obs, current_app, nodes_visited)
 
         elapsed = time.time() - start_time
-        impossible_detected = any(
-            t.get("action") == "IMPOSSIBLE" for t in trajectory)
+        if scenario.task_structure == "conditional":
+            # Conditional path has its own dual-branch structure and no single
+            # finalize terminal — keep the original lenient status.
+            final_status = ("impossible" if any(
+                t.get("action") == "IMPOSSIBLE" for t in trajectory)
+                else "complete")
+        else:
+            # final_status from the explicit terminal step (D27/B组). Project
+            # rule: a sequential trajectory ALWAYS ends FINISHED (→ complete) or
+            # IMPOSSIBLE (→ impossible). There is no "incomplete" terminal — if
+            # completion could not be confirmed, finalize already closed it as
+            # IMPOSSIBLE. A missing terminal (shouldn't happen) is treated as
+            # impossible, never a clean success.
+            last_t = trajectory[-1] if trajectory else {}
+            last_action = last_t.get("action", "")
+            if last_action == "FINISHED":
+                final_status = "complete"
+            else:
+                final_status = "impossible"
+            scenario_success = scenario_success and (final_status == "complete")
         return {
             "scenario_id": scenario.scenario_id,
             "task_structure": scenario.task_structure,
@@ -297,7 +340,7 @@ class ScenarioExecutor:
             ],
             "trajectory": trajectory,
             "scenario_success": scenario_success,
-            "final_status": "impossible" if impossible_detected else "complete",
+            "final_status": final_status,
             "new_nodes_discovered": new_nodes_discovered,
             "nodes_visited": nodes_visited,
             "covers_pages": scenario.covers_pages,
@@ -330,13 +373,16 @@ class ScenarioExecutor:
                 current_app = step.app_name
                 prev_state_id = ""  # crossing apps: no edge across the switch
 
-            # Graph-guided deterministic replay (D21): if this step's target
-            # page is a known graph node and reachable from where we are now,
-            # navigate there by replaying the shortest path's edges (click by
-            # element name in the live a11y tree) — NO VLM calls. The VLM is
-            # only needed once we're ON the target page for the in-page action.
+            # Graph-guided deterministic replay (D21) — OPT-IN ONLY (D27).
+            # Default is OFF: forced replay emitted empty-thinking "导航: 点击 X"
+            # steps with no chain-of-thought and could loop (L006 clicked
+            # Printers 6×). The graph's guidance is now surfaced to the VLM as a
+            # SOFT hint inside the action prompt (_build_nav_suggestion), so the
+            # VLM decides every action with reasoning while still being pointed
+            # the right way. Set enable_graph_nav=True to restore deterministic
+            # replay for special cases.
             target_node = getattr(step, "graph_node_id", "") or getattr(step, "node_id", "")
-            if target_node and getattr(self, "enable_graph_nav", True):
+            if target_node and getattr(self, "enable_graph_nav", False):
                 nav_traj, obs = self._graph_navigate(
                     target_node, obs, current_app)
                 if nav_traj:
@@ -432,7 +478,270 @@ class ScenarioExecutor:
                          or terminal_action == "IMPOSSIBLE"):
                 break
 
+        # B组(D27): drive to an explicit terminal FINISHED/IMPOSSIBLE and save
+        # the settled post-action frame, so trajectories never stop one action
+        # short and always carry a real terminal record + final.png of the
+        # completed state.
+        obs = self._finalize_task(scenario, obs, current_app, trajectory)
         return trajectory
+
+    # ── Task finalization (B组 / D27) ────────────────────────────────────
+
+    def _finalize_task(
+        self, scenario: "Scenario", obs: Any, current_app: str,
+        trajectory: List[Dict],
+    ) -> Any:
+        """Drive the task to a definite terminal state and capture the
+        post-action frame (D27 / B组).
+
+        Many trajectories used to end the moment the per-step completion judge
+        fired — which could be one action too early (L008) or skip a sub-goal
+        entirely (L003), leaving the episode marked complete without the setting
+        actually applied, and with no explicit terminal record. Here we:
+          1. verify (VLM) whether the WHOLE request is satisfied on the live
+             screen — not just that we reached the right page;
+          2. if not, let the VLM take up to _FINALIZE_MAX_ROUNDS more concrete
+             actions toward the goal (continuing on the last sub-goal's page);
+          3. always append an explicit FINISHED or IMPOSSIBLE terminal step
+             whose frame is the settled post-action screenshot → collection
+             writer copies it to final.png.
+
+        Returns the latest obs.
+        """
+        if not trajectory:
+            return obs
+        last = trajectory[-1]
+        # Already terminal — nothing to do.
+        if last.get("action") in ("FINISHED", "IMPOSSIBLE"):
+            return obs
+        # Crash / lost-grounding aborts: the env is in a bad state, a VLM verify
+        # would just see a broken screen. Emit an IMPOSSIBLE terminal directly.
+        if last.get("crash_aborted"):
+            self._append_terminal(
+                trajectory, obs, "IMPOSSIBLE", scenario.instruction,
+                "App crashed during the task; could not complete.")
+            return obs
+
+        for _ in range(self._FINALIZE_MAX_ROUNDS):
+            verdict = self._verify_task_complete(scenario, obs, current_app)
+            remaining = verdict.get("remaining", [])
+            reason = verdict.get("reason", "")
+            if not remaining:
+                # 用户规则: 只有所有子任务都满足才算正确 FINISH。
+                rr = self._resolve_runtime_on_final(scenario, obs, trajectory)
+                self._append_terminal(
+                    trajectory, obs, "FINISHED", scenario.instruction,
+                    "all sub-tasks satisfied", resolved_runtime=rr)
+                return obs
+            # Work the EARLIEST unsatisfied sub-task (complete sub-tasks IN ORDER,
+            # per the graph/instruction sequence — 用户要求按顺序完成).
+            idx = remaining[0]
+            target_step = (scenario.steps[idx]
+                           if 0 <= idx < len(scenario.steps) else None)
+            sub = (getattr(target_step, "low_level_instruction", "")
+                   if target_step else "") or scenario.instruction
+            fin_instr = (
+                f"{scenario.instruction}\n"
+                f"(按顺序完成子任务。当前还差第 {idx + 1} 项: {sub}"
+                + (f"；缺: {reason}" if reason else "")
+                + " 把这一项做完——要输入数值先点文本框再 TYPE；弹窗设好后关闭它。)")
+            step_data, obs, finished = self._a11y_step(
+                fin_instr, obs, current_app, history=[],
+                overall_instruction=scenario.instruction,
+                is_final_step=True, step=target_step,
+            )
+            step_data["scenario_step"] = (
+                getattr(target_step, "step_number", -1) if target_step else -1)
+            step_data["scenario_instruction"] = "完成任务收尾(finalize)"
+            step_data["finalize_action"] = True
+            if step_data.get("action") == "IMPOSSIBLE":
+                trajectory.append(step_data)
+                return obs
+            if not step_data.get("marker_only"):
+                trajectory.append(step_data)
+
+        # Budget exhausted with sub-tasks still unsatisfied. Project rule: a
+        # trajectory MUST end FINISHED (ALL sub-tasks done) or IMPOSSIBLE — never
+        # a half-done "complete". Not all sub-tasks satisfied → IMPOSSIBLE.
+        rr = self._resolve_runtime_on_final(scenario, obs, trajectory)
+        self._append_terminal(
+            trajectory, obs, "IMPOSSIBLE", scenario.instruction,
+            f"Not all sub-tasks completed within budget ({reason})".strip(),
+            resolved_runtime=rr)
+        return obs
+
+    def _verify_task_complete(
+        self, scenario: "Scenario", obs: Any, current_app: str,
+    ) -> Dict[str, Any]:
+        """Checklist-gated verification (用户规则: 所有子任务都完成才算 FINISH).
+
+        Builds a checklist from the scenario's sub-goals and asks the VLM which
+        are NOT yet visibly satisfied on the live screen. Returns
+        {"remaining": [sub-goal indices, in order], "reason": str}. Empty
+        remaining == every sub-task done. On any failure returns all indices as
+        remaining (strict — never a false-complete)."""
+        steps = list(scenario.steps or [])
+        all_idx = list(range(len(steps)))
+        if not steps:
+            return {"remaining": [], "reason": ""}
+        screen_bytes = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
+        if not screen_bytes:
+            return {"remaining": all_idx, "reason": "no screenshot"}
+        lines = []
+        for i, st in enumerate(steps, 1):
+            desc = (getattr(st, "low_level_instruction", "")
+                    or getattr(st, "control_label", "") or f"sub-task {i}")
+            lines.append(f"{i}. {desc}")
+        prompt = SYS_TASK_VERIFY.format(
+            overall_instruction=scenario.instruction,
+            checklist="\n".join(lines),
+        )
+        try:
+            arr = np.array(Image.open(BytesIO(screen_bytes)).convert("RGB"))
+            response, *_ = self.agent.predict_mm(prompt, [arr])
+            parsed = self._parse_json_object(response)
+            if parsed and isinstance(parsed.get("remaining"), list):
+                rem = []
+                for n in parsed["remaining"]:
+                    try:
+                        j = int(n) - 1
+                        if 0 <= j < len(steps):
+                            rem.append(j)
+                    except (ValueError, TypeError):
+                        continue
+                return {"remaining": sorted(set(rem)),
+                        "reason": str(parsed.get("reason", ""))}
+        except Exception as e:
+            logger.warning("task verify failed: %s", e)
+        return {"remaining": all_idx, "reason": "verification inconclusive"}
+
+    def _append_terminal(
+        self, trajectory: List[Dict], obs: Any, action: str,
+        goal: str, reason: str, uncertain: bool = False,
+        resolved_runtime: "Optional[Dict[str, str]]" = None,
+    ) -> None:
+        """Append an explicit FINISHED/IMPOSSIBLE terminal step whose frame is a
+        freshly captured (settled) post-action screenshot. This guarantees both
+        a real terminal record and that final.png shows the completed state.
+
+        resolved_runtime: {slot: concrete_value} discovered on the final screen;
+        carried on the terminal so collection_writer backfills params + the
+        instruction text (D27/C组)."""
+        step_id = self._global_step_id
+        self._global_step_id += 1
+        # Settle, then grab the true post-action frame.
+        try:
+            obs = self.env.step({"action_type": "WAIT", "parameters": {}}, pause=1)
+        except Exception:
+            pass
+        screen_bytes = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
+        screen_path = ""
+        if screen_bytes:
+            try:
+                screen_path = save_image(
+                    Image.open(BytesIO(screen_bytes)), self.screenshot_dir,
+                    step_id, "after")
+            except Exception:
+                screen_path = ""
+        payload = {"action_type": action, "parameters": {}}
+        if action == "IMPOSSIBLE" and reason:
+            payload["parameters"]["reason"] = reason
+        rec = {
+            "step": step_id,
+            "action": action,
+            "action_json": json.dumps(payload),
+            "screen_before": screen_path,
+            "screen_after": screen_path,
+            "sub_instruction": reason,
+            "thinking": reason,
+            "goal": goal,
+            "scenario_step": -1,
+            "scenario_instruction": "任务终止(finalize)",
+            "finalize_terminal": True,
+        }
+        if action == "IMPOSSIBLE":
+            rec["impossible_reason"] = reason
+        if uncertain:
+            rec["completion_uncertain"] = True
+        if resolved_runtime:
+            rec["resolved_runtime"] = dict(resolved_runtime)
+        trajectory.append(rec)
+
+    def _resolve_runtime_on_final(
+        self, scenario: "Scenario", obs: Any, trajectory: List[Dict],
+    ) -> Dict[str, str]:
+        """Read back concrete values for the scenario's runtime slots from the
+        FINAL screen (D27/C组). Runs at task end so the value reflects what was
+        actually applied (a value set across several finalize actions would be
+        missed by the per-step read-back). Skips slots already resolved earlier
+        in the trajectory. Returns {slot: value}."""
+        # gather the scenario's runtime slots
+        slots = []
+        for st in (scenario.steps or []):
+            if (getattr(st, "exploration_needed", False)
+                    or getattr(st, "current_value", "") == "<runtime>"):
+                h = getattr(st, "exploration_hint", "") or ""
+                if h and h not in slots:
+                    slots.append(h)
+        for s in ((scenario.metadata or {}).get("runtime_slots", []) or []):
+            if s and s not in slots:
+                slots.append(s)
+        if not slots:
+            return {}
+        already = set()
+        for t in trajectory:
+            if t.get("resolved_value") and t.get("exploration_hint"):
+                already.add(t["exploration_hint"])
+            for k in (t.get("resolved_runtime") or {}):
+                already.add(k)
+        todo = [s for s in slots if s not in already]
+        if not todo:
+            return {}
+        screen_bytes = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
+        if not screen_bytes:
+            return {}
+        out: Dict[str, str] = {}
+        try:
+            arr = np.array(Image.open(BytesIO(screen_bytes)).convert("RGB"))
+        except Exception:
+            return {}
+        for slot in todo:
+            prompt = (
+                f"任务: {scenario.instruction}\n"
+                f"看当前截图, 说出现在为「{slot}」**实际被选中/高亮/已生效**的那个具体值"
+                "(如壁纸名、缩放比例像\"200%\"、设备名、尺寸名)。"
+                "注意: 是当前真正选中/打勾/高亮的那一项, 不是默认项也不是列表里随便一项。"
+                "只回答这个值本身, 不要别的字。确实看不出就回答: UNKNOWN。"
+            )
+            try:
+                response, *_ = self.agent.predict_mm(prompt, [arr])
+                val = (response or "").strip().splitlines()[0].strip().strip('"').strip()
+                if val and val.upper() != "UNKNOWN" and val != "<runtime>" and len(val) <= 80:
+                    out[slot] = val
+                    logger.info("Runtime slot %r resolved on final screen -> %r",
+                                slot, val)
+            except Exception as e:
+                logger.warning("final runtime read-back failed for %r: %s", slot, e)
+        return out
+
+    @staticmethod
+    def _parse_json_object(response: str) -> Optional[Dict]:
+        """Parse the first JSON object from an LLM response (fence-tolerant)."""
+        if not response:
+            return None
+        text = response.strip()
+        m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+        if m:
+            text = m.group(1)
+        else:
+            m2 = re.search(r"\{.*\}", text, re.DOTALL)
+            if m2:
+                text = m2.group(0)
+        try:
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, dict) else None
+        except (json.JSONDecodeError, ValueError):
+            return None
 
     # ── Graph-guided deterministic replay (D21) ──────────────────────────
 
@@ -731,6 +1040,46 @@ class ScenarioExecutor:
                 self._pending_snapshots.remove(name)
             except Exception as e:
                 logger.warning("Failed to clean up snapshot '%s': %s", name, e)
+
+    def reset_environment(self) -> bool:
+        """Revert the VM to its clean snapshot so each episode starts isolated
+        (D27 / E组).
+
+        Why: episodes mutate global OS state and nothing reset between them.
+        L010 turned ON the Accessibility screen magnifier (Zoom); with no reset,
+        every later episode rendered zoomed-in — that is the real cause of the
+        "L12+ screenshots are huge" report (pixels stayed 1920×1080, the desktop
+        was magnified). Leftover dialogs / open search boxes / wrong pages from
+        a prior episode also drove the L004-style flailing. Reverting to
+        ``init_state`` guarantees a known clean desktop before each run.
+
+        execute_scenario() relaunches the target app via _switch_app() right
+        after this, so we only need to revert + wait here.
+
+        Returns True if a revert happened; False if skipped (provider has no
+        snapshot revert, e.g. android) or on failure (logged, non-fatal — the
+        run continues rather than aborting the whole batch).
+        """
+        provider = getattr(self.env, "provider_name", "")
+        if provider not in {"vmware", "virtualbox", "docker"}:
+            logger.info("reset_environment: provider %r has no snapshot revert "
+                        "— skipping (relying on app relaunch)", provider)
+            return False
+        snap = getattr(self.env, "snapshot_name", "init_state")
+        try:
+            logger.info("reset_environment: reverting VM to snapshot '%s' for a "
+                        "clean episode", snap)
+            self.env._revert_to_snapshot()
+            self.env._wait_for_ready(timeout=90)
+            try:
+                self.env.is_environment_used = False
+            except Exception:
+                pass
+            return True
+        except Exception as e:
+            logger.warning("reset_environment failed (continuing without "
+                           "revert): %s", e)
+            return False
 
 
     # ── Visual change detection ──────────────────────────────────────────
@@ -1060,17 +1409,15 @@ class ScenarioExecutor:
 
         return "\n".join(lines)
 
-    def _build_nav_suggestion(self, sg, current_node, target_node):
-        """Graph navigation advice for the prompt: from the matched current
-        node to the step's target node, which element to click next.
+    def _build_nav_suggestion(self, sg, current_node, target_node,
+                              elements=None, screen_size=None):
+        """Graph navigation advice for the prompt (D28: coordinate-primary).
 
-        Returns a one-line hint like
-            "GRAPH SUGGESTION: to reach the target page, click 'Accessibility'
-             next (then continue toward the goal)."
-        or "" when no advice applies (already there / unreachable / unknown).
-        The graph replay clicks this deterministically when matching succeeds;
-        surfacing it in the prompt means the VLM still has the graph's guidance
-        when replay is skipped (unstable a11y match → VLM takeover).
+        From the matched current node to the step's target node, name the next
+        element to click AND — by matching that name in the LIVE a11y tree —
+        give its location as a 0-1000 normalized box, so the VLM (which acts by
+        coordinates, not element ids) knows exactly where to click. Falls back
+        to a name-only hint if the element isn't found live.
         """
         import networkx as nx
         if sg is None or not current_node or not target_node:
@@ -1091,10 +1438,25 @@ class ScenarioExecutor:
         if not want:
             return ""
         hops = len(path) - 1
+        # Locate "want" in the live a11y elements → give a 0-1000 box.
+        loc = ""
+        sw, sh = (screen_size or (1920, 1080))
+        if elements:
+            wl = want.strip().lower()
+            for e in elements:
+                en = (getattr(e, "name", "") or getattr(e, "text", "")).strip().lower()
+                if en and (en == wl or wl in en):
+                    cx = (e.screen_x + e.width / 2) / sw * 1000
+                    cy = (e.screen_y + e.height / 2) / sh * 1000
+                    loc = (f" It is located around (x={int(cx)}, y={int(cy)}) in "
+                           f"0-1000 coords — click there.")
+                    break
         return (f"GRAPH SUGGESTION (from the explored map): the target page is "
-                f"{hops} hop(s) away; to head there, click the element named "
-                f"\"{want}\" next. Prefer this unless the screenshot clearly "
-                f"shows a better direct route.")
+                f"{hops} hop(s) away. The next element to click is \"{want}\".{loc} "
+                f"Find it directly on screen (e.g. the sidebar / nav list) and "
+                f"click it; do NOT use the search box or wander through unrelated "
+                f"pages — the map already proved \"{want}\" is the correct next "
+                f"step. Only deviate if the screenshot clearly shows a better route.")
 
     @staticmethod
     def _parse_a11y_response(response: str) -> Optional[Dict]:
@@ -1108,7 +1470,7 @@ class ScenarioExecutor:
                 return parsed
         except (json.JSONDecodeError, ValueError):
             pass
-        # Fallback: extract first JSON object containing "action"
+        # Fallback 1: extract first well-formed JSON object containing "action"
         match = re.search(
             r'\{[^{}]*"action"\s*:\s*"[A-Z_]+"[^{}]*\}', response)
         if match:
@@ -1116,7 +1478,44 @@ class ScenarioExecutor:
                 return json.loads(match.group(0))
             except (json.JSONDecodeError, ValueError):
                 pass
-        return None
+        # Fallback 2: scavenge fields from MALFORMED JSON. Coordinate-primary
+        # models often botch the coord pair — e.g. '"x": 711, 151' (the "y" key
+        # dropped, bare number) or stray brackets '"x": 711, 342]}'. Rather than
+        # discard a clearly-intended action (→ WAIT loop → abort), recover it.
+        am = re.search(r'"action"\s*:\s*"?([A-Za-z_]+)"?', response)
+        if not am:
+            return None
+        out: Dict[str, Any] = {"action": am.group(1).upper()}
+        tm = re.search(r'"thought"\s*:\s*"([^"]*)"', response)
+        if tm:
+            out["thought"] = tm.group(1)
+        txt = re.search(r'"text"\s*:\s*"([^"]*)"', response)
+        if txt:
+            out["text"] = txt.group(1)
+        dm = re.search(r'"direction"\s*:\s*"(\w+)"', response)
+        if dm:
+            out["direction"] = dm.group(1)
+        km = re.search(r'"keys"\s*:\s*\[([^\]]*)\]', response)
+        if km:
+            out["keys"] = [k.strip().strip('"\'')
+                           for k in km.group(1).split(",") if k.strip()]
+        for fld in ("x", "y", "x1", "y1", "x2", "y2", "amount", "element_id"):
+            m = re.search(r'"%s"\s*:\s*(-?\d+(?:\.\d+)?)' % fld, response)
+            if m:
+                v = float(m.group(1))
+                out[fld] = int(v) if v == int(v) else v
+        # recover a missing "y" from '"x": A, B' (bare second number)
+        if "x" in out and "y" not in out:
+            m = re.search(r'"x"\s*:\s*-?\d+(?:\.\d+)?\s*,\s*(-?\d+(?:\.\d+)?)',
+                          response)
+            if m:
+                out["y"] = int(float(m.group(1)))
+        if "x1" in out and "y1" not in out:
+            m = re.search(r'"x1"\s*:\s*-?\d+(?:\.\d+)?\s*,\s*(-?\d+(?:\.\d+)?)',
+                          response)
+            if m:
+                out["y1"] = int(float(m.group(1)))
+        return out
 
     def _build_value_hint(self, step: "Optional[ScenarioStep]") -> str:
         """Per-step value/candidate hint injected into the action prompt.
@@ -1296,13 +1695,14 @@ class ScenarioExecutor:
 
         Returns (action_json, chosen_element_or_None).
 
-        VLM coordinate convention: Qwen2.5/3-VL AND Doubao both return click
-        coords in a **0-1000 normalized space** (verified by calibration:
-        asking either model for the Sound sidebar item returns ~(100,548);
-        normalizing (÷1000×screen) lands on the true pixel (205,594) within a
-        few px, whereas using the raw value clicks ~half-way up-left). So any
-        VLM-supplied x/y must be de-normalized to pixels here. element_id
-        path is unaffected (uses real a11y pixel coords).
+        COORDINATE-PRIMARY grounding (D28): the VLM acts purely by 0-1000
+        normalized coordinates read off the screenshot — there is no element_id
+        path anymore (the a11y element list is no longer shown to the model; it
+        is kept only for background state matching). Qwen2.5/3-VL grounds pixel
+        positions well; the old "pick element_id from a list" indirection caused
+        wrong/empty clicks on nameless controls (CAP001/003/004). VLM x/y are
+        de-normalized to real pixels here (÷1000×screen, calibration-verified).
+        chosen_element is always None now (we don't bind to an a11y element).
         """
         action = resp.get("action", "").upper()
         sw, sh = (screen_size or (1920, 1080))
@@ -1311,57 +1711,32 @@ class ScenarioExecutor:
             # VLM gives 0-1000 normalized; map to real pixels.
             return int(round(vx / 1000.0 * sw)), int(round(vy / 1000.0 * sh))
 
+        def _xy(default=None):
+            vx, vy = resp.get("x"), resp.get("y")
+            if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
+                return _denorm(vx, vy)
+            return default
+
         if action in ("FINISHED", "IMPOSSIBLE"):
             return {"action_type": action, "parameters": {}}, None
 
-        # No grounded elements this frame: any element_id would be out of range.
-        # Return a safe no-op (WAIT) instead of indexing into an empty list.
-        if not elements and action not in ("WAIT", "HOTKEY", "TYPE"):
-            return {"action_type": "WAIT", "parameters": {}}, None
-
         if action in ("CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE"):
             button = "right" if action == "RIGHT_SINGLE" else "left"
-            eid = resp.get("element_id", None)
-            # 1) valid element_id → use that element's center (preferred).
-            if isinstance(eid, int) and 0 <= eid < len(elements):
-                elem = elements[eid]
-                x = elem.screen_x + elem.width // 2
-                y = elem.screen_y + elem.height // 2
-                return {"action_type": action,
-                        "parameters": {"x": x, "y": y, "button": button}}, elem
-            # 2) VLM gave pixel coords (prompt allows coord actions for targets
-            #    not in the a11y list / visual-only controls) → use them as-is.
-            vx, vy = resp.get("x"), resp.get("y")
-            if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
-                px, py = _denorm(vx, vy)
-                return {"action_type": action,
-                        "parameters": {"x": px, "y": py,
-                                       "button": button}}, None
-            # 3) Neither valid id nor coords → DO NOT fall back to elements[0]
-            #    (that blindly clicks the first list item — top-bar buttons like
-            #    Keyboard Shortcuts — and was the CAP001 "wrong click" root
-            #    cause). Return a no-op so the VLM retries next frame.
-            logger.warning("CLICK has no valid element_id(%r) nor coords — "
-                           "WAIT no-op (no blind eid=0 fallback)", eid)
-            return {"action_type": "WAIT", "parameters": {},
-                    "_grounding_failed": True}, None
+            xy = _xy()
+            if xy is None:
+                logger.warning("%s has no coords — WAIT no-op", action)
+                return {"action_type": "WAIT", "parameters": {},
+                        "_grounding_failed": True}, None
+            return {"action_type": action,
+                    "parameters": {"x": xy[0], "y": xy[1], "button": button}}, None
 
         if action == "HOVER":
-            eid = resp.get("element_id", None)
-            if isinstance(eid, int) and 0 <= eid < len(elements):
-                elem = elements[eid]
-                x = elem.screen_x + elem.width // 2
-                y = elem.screen_y + elem.height // 2
-                return {"action_type": "HOVER",
-                        "parameters": {"x": x, "y": y, "dwell_ms": 700}}, elem
-            vx, vy = resp.get("x"), resp.get("y")
-            if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
-                px, py = _denorm(vx, vy)
-                return {"action_type": "HOVER",
-                        "parameters": {"x": px, "y": py,
-                                       "dwell_ms": 700}}, None
-            return {"action_type": "WAIT", "parameters": {},
-                    "_grounding_failed": True}, None
+            xy = _xy()
+            if xy is None:
+                return {"action_type": "WAIT", "parameters": {},
+                        "_grounding_failed": True}, None
+            return {"action_type": "HOVER",
+                    "parameters": {"x": xy[0], "y": xy[1], "dwell_ms": 700}}, None
 
         if action == "TYPE":
             # Prefer the value decided at generation time (reproducible);
@@ -1380,30 +1755,24 @@ class ScenarioExecutor:
         if action == "SCROLL":
             direction = resp.get("direction", "down")
             amount = resp.get("amount", 3)
-            eid = resp.get("element_id")
-            elem = None
-            if isinstance(eid, int) and 0 <= eid < len(elements):
-                elem = elements[eid]
-            # Scroll point: do NOT use the picked element's center — the VLM
-            # often points at a title/header label (e.g. "Multitasking" at the
-            # very top), which lands the cursor outside the scrollable content
-            # and scrolls the wrong pane (e.g. the left sidebar). Always scroll
-            # over the center of the content region instead.
-            x, y = ScenarioExecutor._content_scroll_point(elements)
-            # NOTE: both controllers (osworld_reload.execute_gui_action for
-            # desktop, android_controller._scroll for mobile) read FLAT
-            # parameters["x"]/["y"] to position the cursor/swipe before
-            # scrolling. A nested {"point": {...}} is silently ignored, so the
-            # desktop moveTo is skipped (scrolls at the last cursor position —
-            # the CAP003 "wrong pane" bug) and mobile falls back to screen
-            # center. Emit flat x/y; keep "point" for any other consumer.
+            # Scroll position: prefer the VLM's x/y (the prompt tells it to hover
+            # the content area first, then scroll there). Fall back to the a11y
+            # content-region center if no coords were given, so we never scroll
+            # the left sidebar by accident (CAP003).
+            xy = _xy()
+            if xy is None:
+                xy = ScenarioExecutor._content_scroll_point(elements)
+            x, y = xy
+            # Both controllers read FLAT parameters["x"]/["y"] to position the
+            # cursor/swipe before scrolling; a nested {"point"} is ignored. Emit
+            # flat x/y (keep "point" for any other consumer).
             return {
                 "action_type": "SCROLL",
                 "parameters": {"x": x, "y": y,
                                "point": {"x": x, "y": y},
                                "direction": direction,
                                "amount": int(amount)},
-            }, elem
+            }, None
 
         if action == "HOTKEY":
             keys = resp.get("keys", [])
@@ -1436,26 +1805,20 @@ class ScenarioExecutor:
             }, None
 
         if action == "DRAG":
-            sid = resp.get("start_element_id", None)
-            eid_end = resp.get("end_element_id", None)
-            ok_s = isinstance(sid, int) and 0 <= sid < len(elements)
-            ok_e = isinstance(eid_end, int) and 0 <= eid_end < len(elements)
-            if not (ok_s and ok_e) or sid == eid_end:
-                # invalid / degenerate drag (0→0 was the old blind fallback)
-                logger.warning("DRAG invalid ids (s=%r e=%r) — WAIT no-op",
-                               sid, eid_end)
-                return {"action_type": "WAIT", "parameters": {},
-                        "_grounding_failed": True}, None
-            se, ee = elements[sid], elements[eid_end]
-            return {
-                "action_type": "DRAG",
-                "parameters": {
-                    "x1": se.screen_x + se.width // 2,
-                    "y1": se.screen_y + se.height // 2,
-                    "x2": ee.screen_x + ee.width // 2,
-                    "y2": ee.screen_y + ee.height // 2,
-                },
-            }, se
+            # Coordinate-primary drag (sliders etc.): VLM gives start/end in
+            # 0-1000 normalized. Used for volume/mic sliders (CAP004) which the
+            # element_id path could never ground.
+            x1, y1 = resp.get("x1"), resp.get("y1")
+            x2, y2 = resp.get("x2"), resp.get("y2")
+            if all(isinstance(v, (int, float)) for v in (x1, y1, x2, y2)):
+                px1, py1 = _denorm(x1, y1)
+                px2, py2 = _denorm(x2, y2)
+                return {"action_type": "DRAG",
+                        "parameters": {"x1": px1, "y1": py1,
+                                       "x2": px2, "y2": py2}}, None
+            logger.warning("DRAG missing coords — WAIT no-op")
+            return {"action_type": "WAIT", "parameters": {},
+                    "_grounding_failed": True}, None
 
         # Unknown action → WAIT
         return {"action_type": "WAIT", "parameters": {}}, None
@@ -1570,21 +1933,22 @@ class ScenarioExecutor:
             _scr_size = screen.size  # actual screenshot resolution
         except Exception:
             _scr_size = getattr(self.env, "screen_size", None)
-        element_list_str = self._build_element_list(
-            elements, graph_node, screen_size=_scr_size)
+        # D28: the a11y element list is NO LONGER shown to the VLM (it acts by
+        # coordinates read off the screenshot). `elements` is still parsed above
+        # for background graph state matching + the nav-suggestion bbox lookup.
         graph_context = self._build_graph_context(graph_node_id, graph_node)
 
-        # Inject graph navigation suggestion into the prompt: when the matched
-        # current node can reach the step's target node, tell the VLM which
-        # element to click next (the shortest-path next hop). The graph replay
-        # clicks this deterministically when matching succeeds, but if replay is
-        # skipped (a11y match unstable / handed off to VLM), the VLM otherwise
-        # had no idea where to go. Now it always sees the graph's advice.
+        # Graph navigation suggestion (coordinate-primary): name the next hop AND
+        # give its 0-1000 box from the live a11y tree so the VLM clicks the right
+        # spot. Background state-match drives which node we're on; this only
+        # advises where to go next.
         try:
             target_node = (getattr(step, "graph_node_id", "")
                            or getattr(step, "node_id", ""))
             sg = self.supplement.graphs.get(app_name)
-            nav_sugg = self._build_nav_suggestion(sg, graph_node_id, target_node)
+            nav_sugg = self._build_nav_suggestion(
+                sg, graph_node_id, target_node,
+                elements=elements, screen_size=_scr_size)
             if nav_sugg:
                 graph_context = (graph_context + "\n" + nav_sugg).strip()
         except Exception as e:
@@ -1613,10 +1977,9 @@ class ScenarioExecutor:
             history_block=history_block,
             graph_context=graph_context,
             value_hint=self._build_value_hint(step),
-            element_list=element_list_str,
         )
 
-        # 4. Call LLM (screenshot + element list)
+        # 4. Call LLM (screenshot only; coordinate-primary, no element list)
         response, *_ = self.agent.predict_mm(prompt, [screen_array])
 
         # 5. Parse response
@@ -1694,11 +2057,25 @@ class ScenarioExecutor:
                 "impossible_reason": reason,
             }, obs, True
 
-        # 7. Convert to env action using element coordinates
+        # 7. Convert to env action using element coordinates. Pass the REAL
+        # screenshot size so the 0-1000 normalized coords Qwen/Doubao return are
+        # de-normalized against the true resolution (not the (1920,1080)
+        # default). Coord output must land on real pixels for grounding.
         action_json, chosen_elem = self._action_from_a11y_response(
-            parsed, elements, step=step)
+            parsed, elements, step=step, screen_size=_scr_size)
 
         # 8. Execute in VM (with safety net for invalid actions)
+        # D28: a TYPE replaces, never appends. The model kept typing into a
+        # focused number field that still held its old value → "4"+"3"="43"+...
+        # ="433" (CAP001M). Select-all (ctrl+a) right before typing makes the
+        # typed text overwrite whatever is there; on an empty field ctrl+a is a
+        # harmless no-op. This pre-action is not recorded as its own step.
+        if action_type == "TYPE":
+            try:
+                self.env.step({"action_type": "HOTKEY",
+                               "parameters": {"keys": ["ctrl", "a"]}}, pause=1)
+            except Exception as e:
+                logger.debug("pre-TYPE select-all failed: %s", e)
         try:
             obs_new = self.env.step(action_json, pause=6)
         except Exception as e:
@@ -1744,17 +2121,31 @@ class ScenarioExecutor:
         }
         if _gfail:
             step_data["grounding_failed"] = True
+        # D28 coord-primary: bind element_center to the executed pixel so the
+        # downstream "lost grounding" check and the trajectory viewer (red dot)
+        # still work even though we no longer pick an a11y element.
+        _p = action_json.get("parameters", {}) if isinstance(action_json, dict) else {}
+        if isinstance(_p.get("x"), (int, float)) and isinstance(_p.get("y"), (int, float)):
+            step_data["element_center"] = {"x": int(_p["x"]), "y": int(_p["y"])}
+        elif isinstance(_p.get("x1"), (int, float)) and isinstance(_p.get("y1"), (int, float)):
+            step_data["element_center"] = {"x": int(_p["x1"]), "y": int(_p["y1"])}
         # Runtime backfill: if this step needed a value discovered live, record
         # what the VLM actually chose/typed so the trajectory carries the
         # resolved concrete value (not "<runtime>"). From TYPE text or the
         # clicked option's name.
-        if getattr(step, "exploration_needed", False):
-            rv = ""
+        _is_runtime_step = (getattr(step, "exploration_needed", False)
+                            or getattr(step, "current_value", "") == "<runtime>")
+        if _is_runtime_step and action_type == "TYPE":
+            # Only TYPE is captured inline: the typed text IS the value, decided
+            # this instant. A CLICK is NOT trusted as the value — an early click
+            # on a candidate name (e.g. "Default") may be overridden by later
+            # actions that actually apply a different option (L012: clicked
+            # around, ended on "Largest"). Click-set values are read back from
+            # the FINAL screen by _resolve_runtime_on_final, which reflects what
+            # was actually applied. Inline click-capture used to shadow that read
+            # -back and record the wrong value.
             ap = action_json.get("parameters", {}) if isinstance(action_json, dict) else {}
-            if action_type == "TYPE":
-                rv = ap.get("text", "")
-            elif chosen_elem is not None:
-                rv = chosen_elem.name or chosen_elem.text or ""
+            rv = ap.get("text", "")
             if rv and rv != "<runtime>":
                 step_data["resolved_value"] = rv
                 step_data["exploration_hint"] = getattr(step, "exploration_hint", "")
@@ -1941,6 +2332,13 @@ class ScenarioExecutor:
                         if rev.get("reverse_step_completed"):
                             logger.info("Step goal achieved, moving to next step")
                             break
+
+        # C组(D27): runtime-slot values set by CLICK are resolved from the FINAL
+        # screen in _finalize_task (_resolve_runtime_on_final), which reflects
+        # what was actually applied. A mid-step read-back here would capture too
+        # early (before later actions change the value) and then shadow the final
+        # one — that caused L012 to record "Default" while "Largest" was applied.
+        # So no mid-step read-back; TYPE values are already captured inline above.
 
         if (
             step.action_type == "IMPOSSIBLE"

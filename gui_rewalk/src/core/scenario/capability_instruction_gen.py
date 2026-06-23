@@ -113,11 +113,14 @@ _PROMPT = """你是 GUI 任务设计专家。下面是从一个应用状态图�
    - single：完成单个功能
    - cross_page：串 2-3 个不同页面的功能成一个合理目标
    - conditional：带"如果…就…否则…"，条件基于某功能当前状态
-3. 参数处理（重要）：
-   - 功能标记 runtime=yes 的：参数值留空写 "{placeholder}"，并把槽名列进该指令的 runtime_slots。
-     （这类参数要等实机打开页面看到真实选项才能定，比如具体的输出设备型号、列表里的某一项）
-   - 功能 runtime=no 且有可选值的：你直接填一个合理的具体值。
-4. 每条指令标注用到的功能名（capability_refs，原样抄"页面::功能名"）。
+3. **每个子目标都要具体、可执行**：含明确的目标页面 + 具体操作 + 具体取值。
+   禁止"打开X的详细设置界面""看看X"这类只到页面、没有操作和取值的含糊说法；
+   每个用到的功能都必须在指令文本里有对应的一句可执行子目标，不能只在 refs 里挂名。
+4. 参数处理（重要）：
+   - 功能 runtime=no 且有可选值的：**直接填一个具体值**（如主题=Dark、缩放=200%）。
+   - 只有真要到实机页面看到才知道的值才写 "{placeholder}" 并列进 runtime_slots
+     （比如壁纸文件名、具体的输出设备型号、列表里的某一项）。能事前定的一律写死。
+5. 每条指令标注用到的功能名（capability_refs，原样抄"页面::功能名"）。
 
 只输出 JSON：
 {{"instructions":[
@@ -141,10 +144,18 @@ _PROMPT_LONG = """你是 GUI 任务设计专家。下面是从一个应用状态
    不要贪心地串太多功能——宁可短而连贯，也不要长而散乱。
 3. **优先选同一设置区域、彼此相邻的功能**（如都在声音页、或声音→通知这种相近页面），
    减少在多个不相关页面间反复跳转（跨页跳转越多，agent 越容易迷路）。
-4. 参数处理：
-   - 功能标记 runtime=yes 的：参数值留空写 "{placeholder}"，并把槽名列进 runtime_slots。
-   - 功能 runtime=no 且有可选值的：直接填一个合理的具体值。
-5. 每条指令标注用到的功能名（capability_refs，原样抄"页面::功能名"，按操作顺序排列）。
+4. **每个子目标都要具体、可执行、含明确的目标页面 + 具体操作 + 具体取值**——
+   像"先切换到外观设置页面，把桌面背景换成日落田野的预设图片，再把系统主题改成深色模式"。
+   - **禁止含糊动词**：不要写"打开X的详细设置界面/页面""看看X""配置一下X"这类只到页面、
+     没有具体操作和取值的说法。要写成"进入 Network 页面，把 Network Proxy 模式切到 Manual"。
+   - 每个用到的功能（capability_refs 里的每一项）都必须在指令文本里有一句对应的、
+     可执行的子目标——**不能漏掉某个功能只在 refs 里挂名**（否则采集会少做一步）。
+   - 子目标顺序 = capability_refs 顺序 = 真实操作顺序。
+5. 参数处理：
+   - 功能 runtime=no 且有可选值的：**直接填一个具体值**（如主题=Dark、缩放=200%、模式=Manual）。
+   - 只有"真要到实机页面看到才知道"的值才写 "{placeholder}" 并列进 runtime_slots
+     （例：壁纸文件列表里的某个文件名、输出设备的具体型号）。能事前定的一律写死，别滥用 placeholder。
+6. 每条指令标注用到的功能名（capability_refs，原样抄"页面::功能名"，按操作顺序排列）。
 
 只输出 JSON：
 {{"instructions":[
@@ -424,7 +435,16 @@ class CapabilityInstructionGenerator:
             steps: List[ScenarioStep] = []
             atomics: List[AtomicInstruction] = []
             pages: List[str] = []
+            # D27/C组: the slot name often lives only in ins.runtime_slots, not
+            # on the capability_ref (r.slot == "" even when r.runtime). Without a
+            # slot the resolved value can't be backfilled into params/instruction.
+            # Hand out the instruction's runtime slots, in order, to runtime refs
+            # whose own slot is empty.
+            _slot_queue = [s for s in (ins.runtime_slots or []) if s]
             for i, r in enumerate(ins.capability_refs, 1):
+                slot_name = r.slot
+                if r.runtime and not slot_name and _slot_queue:
+                    slot_name = _slot_queue.pop(0)
                 # build a clear low-level instruction from the capability
                 lli = r.name
                 if r.runtime:
@@ -454,7 +474,7 @@ class CapabilityInstructionGenerator:
                     current_value=r.value,
                     candidate_values=list(r.element_map.keys()) if r.element_map else [],
                     exploration_needed=r.runtime,
-                    exploration_hint=(r.slot if r.runtime else ""),
+                    exploration_hint=(slot_name if r.runtime else ""),
                     function_scope="capability",
                 ))
                 atomics.append(AtomicInstruction(

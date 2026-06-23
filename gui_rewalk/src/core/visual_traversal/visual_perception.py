@@ -1,0 +1,465 @@
+"""Perception layer: screenshot -> YOLO boxes -> SoM numbering -> VLM naming.
+
+Pure-visual element discovery. No a11y tree is read anywhere here.
+
+Reuses OmniParser building blocks from ``gui_rewalk.env.utils`` (import-only):
+``predict_yolo`` -> pixel-space xyxy, ``remove_overlap_new`` -> drop overlaps,
+``get_parsed_content_icon`` -> Florence-2 caption fallback. The naming step
+sends one Set-of-Mark (numbered) screenshot to the VLM via
+``agent.predict_mm`` and asks for a JSON array of {id, name, type, interactive}.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import re
+from dataclasses import dataclass, field, asdict
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+logger = logging.getLogger(__name__)
+
+# Names matching these (case-insensitive) are never clicked by the engine.
+# Mirrors the existing "dangerous" classification intent: only shutdown/reboot/
+# logout/format/delete-class destructive controls are skipped.
+DANGER_WORDS = (
+    "shut down", "shutdown", "power off", "reboot", "restart", "log out",
+    "logout", "sign out", "format", "factory reset", "erase disk",
+    "关机", "重启", "注销", "登出", "格式化", "恢复出厂", "清空磁盘",
+)
+
+
+@dataclass
+class VisualElement:
+    """A single detected, named, clickable region. Coordinates are pixels."""
+
+    id: int                       # SoM index within its own state
+    name: str                     # VLM-given semantic name (or caption fallback)
+    bbox_xywh: List[int]          # [x, y, w, h] pixel space
+    center: List[int]             # [cx, cy] pixel space — the click point
+    el_type: str = "icon"         # button / icon / text / input / ...
+    interactive: bool = True
+    category: str = ""            # control | nav | input | static (VLM-assigned)
+    score: float = 0.0            # YOLO confidence
+    source: str = "yolo"          # yolo | caption | vlm | ocr
+    uid: str = ""                 # cross-state visual identity (filled later)
+    visited: bool = False
+
+    def is_dangerous(self) -> bool:
+        low = (self.name or "").strip().lower()
+        return any(w in low for w in DANGER_WORDS)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _to_pil(screenshot_bytes: bytes) -> Image.Image:
+    return Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
+
+
+def _xyxy_ratio_to_xywh_px(box: List[float], w: int, h: int) -> Tuple[List[int], List[int]]:
+    """[x0,y0,x1,y1] in [0,1] -> ([x,y,w,h]px, [cx,cy]px)."""
+    x0, y0, x1, y1 = box
+    px = int(round(x0 * w))
+    py = int(round(y0 * h))
+    pw = max(1, int(round((x1 - x0) * w)))
+    ph = max(1, int(round((y1 - y0) * h)))
+    cx = px + pw // 2
+    cy = py + ph // 2
+    return [px, py, pw, ph], [cx, cy]
+
+
+_VLM_NAMING_PROMPT = (
+    "你看到的是一张 GUI 截图，图上每个可交互区域都画了红框并标了数字编号。\n"
+    "请完成三件事：\n"
+    "1) 给出当前**活动应用的最外层主窗口**的包围框 window=[x0,y0,x1,y1]，坐标用 0~1 的相对比例"
+    "（不要包含桌面、Dock 任务栏、顶部系统状态栏）。\n"
+    "2) 判断是否存在**模态对话框/弹窗**（遮住主窗口、需先处理的浮层）：若有，is_modal=true 并给出"
+    "它的包围框 modal=[x0,y0,x1,y1]（0~1 比例）；若无，is_modal=false、modal=null。\n"
+    "3) 为每个编号给出：语义名(name，中文或界面原文，简短)、类型(type: "
+    "button/icon/text/input/menu/tab/link/checkbox/other)、是否可交互(interactive)，"
+    "以及探索类别(category)，类别只能取以下四种之一：\n"
+    "  - dangerous: 会终止/中断探索或不可恢复的操作——关机/重启/注销/挂起/退出应用，"
+    "以及 安装/更新/卸载、删除/移除/重置/清除、保存/应用/添加 等提交系统配置的、"
+    "网络/账户更改、权限/隐私/安全开关。这些**绝不点击**。"
+    "（注意：应用内可逆的取值选择如计算器数制/单位/主题/排序，不算 dangerous，归 shallow）\n"
+    "  - shallow: 点击后**不会出现任何新的 UI 界面/功能**，结果从标签即可预测——"
+    "数值调整、计算器数字与运算符(=+-×÷C)、文本字符输入、复制/撤销/缩放/导出，"
+    "以及已展开下拉/列表里只改变当前取值的选项。除非它会打开菜单/面板/对话框/模式切换/"
+    "历史记录/设置页/帮助/关于/快捷键/文档等新界面，否则归 shallow。这些**跳过不点但记录**。\n"
+    "  - navigation: 点击**可能出现当前不可见的新 UI 控件/菜单/页面/功能区**——"
+    "菜单、侧栏分类、标签页、设置项、分页控件，以及结果无法仅凭标签预测的元素。"
+    "闭合的下拉/选择器若点击会展开选项列表，也算 navigation（探一次以记录选项）。"
+    "帮助/关于/快捷键/文档若打开对话框或页面，算 navigation。这些是**要探索的**。\n"
+    "  - display: 纯展示只读内容——文字标签/标题/说明/日期/版本号/状态指示，点击无效，跳过。\n"
+    "（窗口控制按钮如关闭/最小化/最大化请把 category 标为 dangerous）\n"
+    "只输出一个 JSON 对象，不要任何解释或 markdown 围栏，格式严格如下：\n"
+    '{"window":[0.06,0.03,0.64,0.97],"is_modal":false,"modal":null,"elements":['
+    '{"id":0,"name":"网络","type":"menu","category":"navigation","interactive":true},'
+    '{"id":1,"name":"数字7","type":"button","category":"shallow","interactive":true},'
+    '{"id":2,"name":"删除","type":"button","category":"dangerous","interactive":true},'
+    '{"id":3,"name":"版本说明","type":"text","category":"display","interactive":false}]}\n'
+    "编号必须与图上一致；看不清的框 name 给空字符串、category 给 display、interactive 给 false。"
+)
+
+
+def _draw_som(image: Image.Image, boxes_xywh: List[List[int]]) -> np.ndarray:
+    """Draw numbered red boxes (Set-of-Mark) on a copy. Returns ndarray (RGB)."""
+    img = image.copy()
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("arial.ttf", 16)
+    except Exception:
+        font = ImageFont.load_default()
+    for idx, (x, y, w, h) in enumerate(boxes_xywh):
+        draw.rectangle([x, y, x + w, y + h], outline=(255, 0, 0), width=2)
+        label = str(idx)
+        ly = max(0, y - 16)
+        # filled label chip for readability
+        draw.rectangle([x, ly, x + 8 * len(label) + 4, ly + 15], fill=(255, 0, 0))
+        draw.text((x + 2, ly), label, fill=(255, 255, 255), font=font)
+    return np.asarray(img)
+
+
+def _parse_vlm_json(raw: str):
+    """Tolerant parse of the naming response.
+
+    Returns (elements_list, meta) where meta = {window, is_modal, modal}.
+    Accepts the object shape {"window":..,"is_modal":..,"modal":..,"elements":[..]}
+    or a bare [...] array (back-compat / model drift).
+    """
+    empty_meta = {"window": None, "is_modal": False, "modal": None}
+    if not raw:
+        return None, empty_meta
+    txt = raw.strip()
+    txt = re.sub(r"^```(?:json)?", "", txt).strip()
+    txt = re.sub(r"```$", "", txt).strip()
+
+    def _split(obj):
+        if isinstance(obj, dict):
+            meta = {"window": obj.get("window"),
+                    "is_modal": bool(obj.get("is_modal", False)),
+                    "modal": obj.get("modal")}
+            return obj.get("elements"), meta
+        if isinstance(obj, list):
+            return obj, dict(empty_meta)
+        return None, dict(empty_meta)
+
+    try:
+        return _split(json.loads(txt))
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", txt, re.DOTALL)
+    if m:
+        try:
+            return _split(json.loads(m.group(0)))
+        except Exception:
+            pass
+    m = re.search(r"\[.*\]", txt, re.DOTALL)
+    if m:
+        try:
+            return _split(json.loads(m.group(0)))
+        except Exception:
+            return None, dict(empty_meta)
+    return None, dict(empty_meta)
+
+
+class VisualPerception:
+    """Detects and names clickable regions from a screenshot, no a11y.
+
+    Parameters
+    ----------
+    yolo_model : ultralytics YOLO model (from get_yolo_model)
+    agent : GUIGenAgent — used for VLM unified naming via predict_mm
+    caption_mp : optional Florence-2 {'model','processor'} for caption fallback
+    box_threshold / iou_threshold : YOLO detection / overlap-removal knobs
+    use_ocr : when True, run easyocr to recover text-only entries (e.g. left-nav
+        menu items) that YOLO can't box. These get merged via the same
+        ``remove_overlap_new`` OCR-priority logic the full OmniParser uses.
+    ocr_engine : "easyocr" (official default) or "paddleocr". OmniParser itself
+        ships NO OCR model — it imports easyocr/paddleocr exactly like this.
+    ocr_languages : easyocr language list (default English + simplified Chinese)
+    """
+
+    def __init__(
+        self,
+        yolo_model,
+        agent=None,
+        caption_mp: Optional[Dict[str, Any]] = None,
+        box_threshold: float = 0.05,
+        iou_threshold: float = 0.7,
+        batch_size: int = 128,
+        use_ocr: bool = True,
+        ocr_engine: str = "easyocr",
+        ocr_languages: Optional[List[str]] = None,
+        ocr_text_threshold: float = 0.5,
+    ):
+        self.yolo_model = yolo_model
+        self.agent = agent
+        self.caption_mp = caption_mp
+        self.box_threshold = box_threshold
+        self.iou_threshold = iou_threshold
+        self.batch_size = batch_size
+        self.use_ocr = use_ocr
+        self.ocr_engine = ocr_engine
+        self.ocr_languages = ocr_languages or ["en", "ch_sim"]
+        self.ocr_text_threshold = ocr_text_threshold
+        self.last_som_image: Optional[np.ndarray] = None
+        self.last_window_xywh: Optional[List[int]] = None  # active surface px
+        self.last_is_modal: bool = False
+        self.last_node_local_functions: List[Dict[str, Any]] = []  # shallow recs
+        self._ocr_reader = None  # lazy-initialised easyocr.Reader / PaddleOCR
+
+    def _get_ocr_reader(self):
+        """Lazy OCR init, mirroring official OmniParser (which imports both
+        easyocr and paddleocr). The repo's ``check_ocr_box`` references an
+        uninitialised global ``paddle_ocr``/``reader`` (OCR was never actually
+        wired here), so we own the reader instead of calling that helper.
+        """
+        if self._ocr_reader is None:
+            import torch
+            if self.ocr_engine == "paddleocr":
+                from paddleocr import PaddleOCR
+                # Match official OmniParser PaddleOCR config (lang fixed to 'en';
+                # paddle's 'ch' model also reads latin, good enough for GUIs).
+                self._ocr_reader = PaddleOCR(
+                    lang="ch", use_angle_cls=False, show_log=False,
+                    use_dilation=True, det_db_score_mode="slow")
+            else:
+                import easyocr
+                self._ocr_reader = easyocr.Reader(
+                    self.ocr_languages, gpu=torch.cuda.is_available())
+        return self._ocr_reader
+
+    def _ocr_elements(self, image: Image.Image) -> List[Dict[str, Any]]:
+        """Return OCR text boxes as remove_overlap_new-style elements ([0,1] xyxy)."""
+        from gui_rewalk.env.utils import int_box_area
+        w, h = image.size
+        img_np = np.asarray(image)
+        try:
+            reader = self._get_ocr_reader()
+            if self.ocr_engine == "paddleocr":
+                # paddle returns [[ [poly, (text, conf)], ... ]]
+                result = reader.ocr(img_np, cls=False)[0] or []
+                raw = [(item[0], item[1][0], item[1][1]) for item in result
+                       if item[1][1] >= self.ocr_text_threshold]
+            else:
+                raw = reader.readtext(img_np, text_threshold=self.ocr_text_threshold)
+        except Exception as e:
+            logger.warning("OCR (%s) failed (%s); continuing YOLO-only",
+                           self.ocr_engine, e)
+            return []
+        elems = []
+        for poly, text, _conf in raw:
+            xs = [p[0] for p in poly]
+            ys = [p[1] for p in poly]
+            bbox = [min(xs) / w, min(ys) / h, max(xs) / w, max(ys) / h]
+            if int_box_area(bbox, w, h) <= 0:
+                continue
+            elems.append({"type": "text", "bbox": bbox, "interactivity": False,
+                          "content": (text or "").strip(),
+                          "source": "box_ocr_content_ocr"})
+        return elems
+
+    # ── detection ────────────────────────────────────────────────────────
+    def detect(self, image: Image.Image) -> List[Dict[str, Any]]:
+        """YOLO (+optional OCR) + overlap removal. Returns dicts: [0,1] xyxy bbox.
+
+        With OCR enabled the result includes text-only entries (e.g. left-nav
+        menu items) that YOLO alone misses — the dominant gap measured on the
+        Settings page (YOLO 56 vs YOLO+OCR 78 boxes).
+        """
+        from gui_rewalk.env.utils import predict_yolo, remove_overlap_new
+        import torch
+
+        image = image.convert("RGB")
+        w, h = image.size
+        xyxy, conf, _ = predict_yolo(
+            model=self.yolo_model, image=image, box_threshold=self.box_threshold,
+            imgsz=(h, w), scale_img=False, iou_threshold=0.1, yolo_print=False,
+        )
+        yolo_ratio = (xyxy / torch.tensor([w, h, w, h], device=xyxy.device)).cpu().tolist() \
+            if len(xyxy) else []
+        conf_list = conf.cpu().tolist() if len(xyxy) else []
+        elems = [
+            {"type": "icon", "bbox": b, "interactivity": True, "content": None, "_score": s}
+            for b, s in zip(yolo_ratio, conf_list)
+        ]
+
+        ocr_bbox = self._ocr_elements(image) if self.use_ocr else None
+        if not elems and not ocr_bbox:
+            return []
+
+        filtered = remove_overlap_new(
+            boxes=elems, iou_threshold=self.iou_threshold, ocr_bbox=ocr_bbox or None)
+        score_by_box = {tuple(e["bbox"]): e.get("_score", 0.0) for e in elems}
+        for e in filtered:
+            if "_score" not in e:
+                e["_score"] = score_by_box.get(tuple(e["bbox"]), 0.0)
+        return filtered or []
+
+    # ── naming ───────────────────────────────────────────────────────────
+    def _name_with_vlm(self, som_image: np.ndarray, n: int):
+        """Return (names_by_id, meta). meta = {window, is_modal, modal}."""
+        empty_meta = {"window": None, "is_modal": False, "modal": None}
+        if self.agent is None:
+            return {}, empty_meta
+        try:
+            resp, *_ = self.agent.predict_mm(_VLM_NAMING_PROMPT, [som_image])
+        except Exception as e:
+            logger.warning("VLM naming call failed: %s", e)
+            return {}, empty_meta
+        parsed, meta = _parse_vlm_json(resp)
+        if not parsed:
+            logger.warning("VLM naming returned unparseable JSON; caption fallback")
+            return {}, meta
+        out: Dict[int, Dict[str, Any]] = {}
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            try:
+                idx = int(item.get("id"))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < n:
+                out[idx] = item
+        return out, meta
+
+    def _caption_fallback(self, filtered: List[Dict[str, Any]], image_np: np.ndarray) -> List[str]:
+        if not self.caption_mp:
+            return ["" for _ in filtered]
+        try:
+            from gui_rewalk.env.utils import get_parsed_content_icon
+            import torch
+            boxes_t = torch.tensor([e["bbox"] for e in filtered])
+            caps = get_parsed_content_icon(
+                boxes_t, starting_idx=0, image_source=image_np,
+                caption_model_processor=self.caption_mp, prompt=None,
+                batch_size=self.batch_size,
+            )
+            return [(c or "").strip() for c in caps]
+        except Exception as e:
+            logger.warning("Florence-2 caption fallback failed: %s", e)
+            return ["" for _ in filtered]
+
+    # ── public API ───────────────────────────────────────────────────────
+    def detect_and_name(self, screenshot_bytes: bytes,
+                        apply_filter: bool = True) -> List[VisualElement]:
+        """Full pipeline: returns named VisualElements with pixel coords.
+
+        When ``apply_filter`` is True (engine default), the result is the
+        screenshot-only analogue of app_filter.py: elements outside the active
+        surface (window, or modal bbox when a modal is present) are dropped, and
+        the four-category model (graph_prompts.py) is applied —
+        ``navigation`` is kept (clickable), while ``dangerous`` / ``shallow`` /
+        ``display`` are dropped from the click set. ``shallow`` elements are
+        also recorded in ``self.last_node_local_functions`` (discover, don't
+        execute). Set ``apply_filter=False`` to keep everything (annotation).
+        """
+        from .visual_filter import (
+            center_in_window, should_click, should_record_node_local,
+            effective_category, window_ratio_to_px)
+
+        image = _to_pil(screenshot_bytes)
+        w, h = image.size
+        image_np = np.asarray(image)
+        filtered = self.detect(image)
+        if not filtered:
+            self.last_som_image = image_np
+            return []
+
+        boxes_xywh, centers = [], []
+        for e in filtered:
+            xywh, center = _xyxy_ratio_to_xywh_px(e["bbox"], w, h)
+            boxes_xywh.append(xywh)
+            centers.append(center)
+
+        som_image = _draw_som(image, boxes_xywh)
+        self.last_som_image = som_image
+        vlm_names, vlm_meta = self._name_with_vlm(som_image, len(filtered))
+        # Active surface = modal bbox when a modal is present (aligns with the
+        # a11y traversal's _pick_active_surface), else the main window.
+        if vlm_meta.get("is_modal") and vlm_meta.get("modal"):
+            crop_box = window_ratio_to_px(vlm_meta.get("modal"), (w, h))
+            self.last_is_modal = True
+        else:
+            crop_box = window_ratio_to_px(vlm_meta.get("window"), (w, h))
+            self.last_is_modal = False
+        self.last_window_xywh = crop_box
+        captions = None
+        if len(vlm_names) < len(filtered):
+            captions = self._caption_fallback(filtered, image_np)
+
+        elements: List[VisualElement] = []
+        for i, e in enumerate(filtered):
+            meta = vlm_names.get(i)
+            ocr_content = (e.get("content") or "").strip()
+            is_text_box = e.get("type") == "text"
+            category = ""
+            if meta and (meta.get("name") or "").strip():
+                name = str(meta["name"]).strip()
+                el_type = str(meta.get("type", "icon"))
+                interactive = bool(meta.get("interactive", True))
+                category = str(meta.get("category", "")).strip().lower()
+                source = "vlm"
+            elif ocr_content:
+                # OCR recovered the label (e.g. left-nav menu item). Treat as a
+                # clickable nav entry — this is the whole point of adding OCR.
+                name = ocr_content
+                el_type = "text" if is_text_box else "icon"
+                interactive = True
+                category = "navigation"
+                source = "ocr"
+            else:
+                name = (captions[i] if captions else "") or ""
+                el_type = "icon"
+                interactive = True
+                source = "caption" if name else "yolo"
+            elements.append(VisualElement(
+                id=i, name=name, bbox_xywh=boxes_xywh[i], center=centers[i],
+                el_type=el_type, interactive=interactive, category=category,
+                score=round(float(e.get("_score", 0.0)), 4), source=source,
+            ))
+
+        # normalise category to the resolved four-category value on every elem
+        for el in elements:
+            el.category = effective_category(el.category, el.name)
+
+        if not apply_filter:
+            return elements
+
+        kept: List[VisualElement] = []
+        node_local: List[Dict[str, Any]] = []
+        n_win = n_danger = n_shallow = n_display = 0
+        for el in elements:
+            if not center_in_window(el.center, self.last_window_xywh, (w, h)):
+                n_win += 1
+                continue
+            if should_record_node_local(el.category, el.name):
+                # shallow: skip clicking, but record as a node-local function
+                node_local.append({"name": el.name, "el_type": el.el_type,
+                                   "center": el.center, "bbox_xywh": el.bbox_xywh,
+                                   "category": "shallow"})
+                n_shallow += 1
+                continue
+            if not should_click(el.category, el.name):
+                if el.category == "dangerous":
+                    n_danger += 1
+                else:
+                    n_display += 1
+                continue
+            kept.append(el)
+        self.last_node_local_functions = node_local
+        if n_win or n_danger or n_shallow or n_display:
+            logger.info("visual_filter: dropped %d outside + %d dangerous + "
+                        "%d shallow(recorded) + %d display (kept %d/%d, modal=%s)",
+                        n_win, n_danger, n_shallow, n_display, len(kept),
+                        len(elements), self.last_is_modal)
+        # re-index so SoM ids stay contiguous for the kept set
+        for new_id, el in enumerate(kept):
+            el.id = new_id
+        return kept

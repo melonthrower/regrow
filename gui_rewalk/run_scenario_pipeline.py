@@ -645,17 +645,34 @@ def main():
     from gui_rewalk.src.core.scenario.task_composer import TaskComposer
     from gui_rewalk.src.core.scenario.graph_task_context import GraphTaskContext
 
-    # LLM wrapper (text + image) — used for both VLM supplement and rewriting
-    from volcenginesdkarkruntime import Ark
-
+    # LLM wrapper (text + image) — used for both VLM supplement and rewriting.
+    # Backend is chosen at runtime: DashScope (Qwen) via its OpenAI-compatible
+    # endpoint when DASHSCOPE_API_KEY is set (servers that only have a Qwen
+    # key, e.g. js1), otherwise Volc Ark (Doubao). Both expose the same
+    # client.chat.completions.create surface, so predict_mm is backend-agnostic.
     class ArkLLM:
         """LLM wrapper for scenario composition (text + image)."""
         def __init__(self):
-            self.client = Ark(
-                api_key=os.environ.get("API_KEY"),
-                base_url=os.environ.get("API_BASE_URL"),
-            )
-            self.model = os.environ.get("ARK_MODEL", "doubao-seed-1-8-251228")
+            dashscope_key = os.environ.get("DASHSCOPE_API_KEY")
+            if dashscope_key:
+                from openai import OpenAI
+                self.client = OpenAI(
+                    api_key=dashscope_key,
+                    base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                )
+                # vision-language model so predict_mm's image path works
+                self.model = os.environ.get("DASHSCOPE_VL_MODEL", "qwen-vl-max")
+                logger.info("ArkLLM: using DashScope (Qwen) backend, model=%s",
+                            self.model)
+            else:
+                from volcenginesdkarkruntime import Ark
+                self.client = Ark(
+                    api_key=os.environ.get("API_KEY"),
+                    base_url=os.environ.get("API_BASE_URL"),
+                )
+                self.model = os.environ.get("ARK_MODEL", "doubao-seed-1-8-251228")
+                logger.info("ArkLLM: using Volc Ark (Doubao) backend, model=%s",
+                            self.model)
 
         def predict_mm(self, prompt, images=None):
             import base64

@@ -955,3 +955,173 @@ a11y 元素表降为**可选接地底料**：匹配到真实 id 就填，匹配�
 - 排查"服务变慢/卡死"先查：是不是有第二个进程连了同一 VM(`Get-Process python` 看有几个)。
 - 桌面 VLM hang 已用线程超时(40s)隔离(见 `_debug_server.py` analyze with_vlm)，
   但抓帧层的抢连接超时无法靠超时救——只能靠"单 env"纪律避免。
+
+---
+
+## D26 采集质量:CLICK坐标bug(真因) + runtime回填 + 可观测性 (2026-06-21, 小克)
+
+逐条看轨迹+读代码定位采集质量(桌面长链均值0.66)根因,最关键是个**执行层bug**:
+
+**真因:CLICK分支忽略坐标 + fallback eid=0**(`_action_from_a11y_response`)。旧代码
+`eid=resp.get("element_id",0); if 无效: eid=0` —— ①prompt允许坐标动作(给无a11y id的视觉
+目标),但CLICK分支只读element_id不读x/y,VLM给的坐标被忽略;②element_id无效/越界时默默
+fallback到eid=0,**点列表第0个元素**(常是顶栏Keyboard Shortcuts等)。CAP001"想点Unlock点成
+Keyboard Shortcuts"实锤:VLM thinking点Unlock,坐标却落(288,111)=列表第0个→触发帮助弹窗→
+后续5步卡死关弹窗。这一个bug可能解释大量"莫名点错/脱轨"。
+
+**修复**(commit 45fba406):
+1. CLICK/HOVER/DRAG: 优先element_id→其次VLM的x/y坐标→都无效返回WAIT no-op(取消eid=0瞎点)。
+2. runtime回填: `_build_value_hint`对`<runtime>`/exploration_needed步引导VLM看页面选真实值;
+   TYPE不再输入"<runtime>"字面;step_data记resolved_value;collection_writer按slot回填meta.params。
+3. prompt加"最少操作"原则: 多路径达标时选总操作最少的(数值差1-2步点+/-,差很多直接输入)。
+4. 可观测性: step_data记vlm_action_raw(原始element_id/x/y)+grounding_source(by_element_id/
+   by_coord/failed),"为什么点这"从轨迹直接可查,不靠thinking猜。
+另: 图导航步(_graph_navigate)补存决策帧截图(之前frame空→轨迹空白帧)。
+
+**验证**: 音频输出任务0.78/flags清空, resolved_value=真实设备名"Analog Output...", 所有步
+grounding_source=by_element_id。三台已同步45fba406。
+**注意**: 用户决策——不写"spinbutton必须点按钮"硬规则, 用"最少操作"通用原则; 弹窗问题根因
+是点错(eid=0)非弹窗关不掉, 修复1解决后不需额外过滤Keyboard Shortcuts。
+
+## D27 采集质量第二轮:图改软提示 + 必须做完设置 + 运行时参数回填 + 指令具体化 + episode隔离 (2026-06-23, 小克, 已落地待真机验证)
+
+用户逐条看 `collections/OS/260622local/setting/episodes/L001-L020` 桌面长链轨迹后给出 9 条反馈,
+读代码定位为 5 组根因。**本条是设计决策,代码待实施**(实施计划另出)。
+
+**问题→根因映射(读代码确认)**:
+1. **图强制点击步无意义、无思维链**(L001 step0-1 / L008 step0 / L010 step0): `_execute_sequential`
+   (scenario_executor.py:333-348)每步前调 `_graph_navigate`(:439-536),沿最短路径**确定性点击、
+   不调VLM、thinking空**,产出 `"导航: 点击 X"` 步。
+2. **L006 连点 Printers 6 次**: 同 `_graph_navigate` 的 max_hops=6 循环,在页内动作前空转。
+3. **L004 乱点 12 步**: 反向失败——图没命中 Appearance,VLM 盲搜搜不到反复乱点。图知道
+   Background 在哪却没告诉 VLM。
+4. **没做完设置/无显式终止/末帧可疑**(L003 第三段代理never执行却标complete; L008): 子任务靠
+   `reverse_step_completed` 启发式结束,可能在生效前判完;全任务无显式 FINISHED/IMPOSSIBLE 步;
+   `final.png`=末步 screen_after(collection_writer.py:309)。
+5. **L010 `<runtime>` 没换成实际数字**: 运行时回填(collection_writer.py:328-343)依赖 VLM 写
+   resolved_value,本轮没写→params 留字面 `<runtime>`。
+6. **L003 指令太含糊**("打开网络代理的详细设置界面"): capability_instruction_gen.py 产出泛化子目标。
+7. **L12 之后截图"过分巨大"**: **真因=屏幕放大镜(Accessibility→Zoom)被 L010 开启后泄漏到后续
+   所有 episode**(像素仍 1920×1080,但桌面放大渲染;L013 step00 实证只剩巨大的"Network Proxy")。
+   run 循环(run_capability_collection.py:179-181)`execute_scenario` 背靠背跑,**episode 间零重置**,
+   设置改动累积污染后续——这也是 L004 乱点(残留搜索框/页面)的助因。
+
+**5 组改法(用户已确认全部一起做一个完整设计)**:
+- **A 图作为软提示,VLM 全决策**(治1/3/4/6,用户拍板"对,软提示+VLM全决策"): 退役强制点击回放
+  (`enable_graph_nav` 默认关);新增 `_compute_graph_hint(target_node,obs,app)` 算最短路径下一跳元素名+
+  目标页名,作为**软提示**注入 VLM prompt("图建议:目标在X页,下一步可点Y,仅供参考可自行判断")。
+  每步都由 VLM 出动作+CoT,无空 thinking 导航步。图把 Background 直接指给 VLM(治L004)但不替它点。
+  图匹配仍用于状态跟踪/标注。
+- **B 必须做完 + 显式终止 + 存做完后帧**(治4/L008): ①生效确认(changed_pixels阈值/a11y状态变化)后
+  才推进子目标;②最后一个子目标后强制再走一次 VLM turn,只允 FINISHED/IMPOSSIBLE 并采集动作后的帧;
+  ③确认 `_execute_step` 末次 env.step 后重截图,final.png 拷已生效帧;④只有 FINISHED+效果确认才标
+  complete,否则 incomplete/impossible(修 L003 假 complete)。用户取舍:接受额外一次终止 turn 的开销。
+- **C 运行时参数现场选并回填指令**(治5,用户说明:如壁纸文件名事前给不了,选择时才看到具体文件名):
+  到 runtime_slot 步时**单独 prompt** 让 VLM 枚举屏上可见选项、选一个具体值→记 resolved_value;
+  该步采完把具体值**同时回填 params 和指令文本**(扩展 collection_writer 也改写 meta.instruction);
+  落盘前护栏:仍残留 `<runtime>` 则告警+据此标 final_status。**铁律:整条轨迹存完指令里不能还有参数占位符**。
+- **D 指令具体、可执行、子目标不丢**(治3): 改 capability_instruction_gen.py prompt——每子目标含确切
+  目标页/区域+具体参数值(仅真运行时才知的才留 `<runtime>`)+禁"打开…详细设置界面"类含糊动词;
+  保证执行步数与子目标数对应(L003 别再丢第三段)。
+- **E episode 间重置环境**(治7放大泄漏,顺带助A/B): run 循环每条 episode 开始前 revert VM 到
+  `init_state` 快照(VMware revertToSnapshot+`_wait_for_ready`;docker provider 重启容器走 overlay 回
+  init_state)再重启 app。配 `--reset-between-episodes`(默认开)。用户取舍:用 revert 快照(彻底)而非
+  逐项复位脚本(易漏)。**截图问题不需改查看器**,纯靠 E 消除 Zoom 泄漏。
+
+**关键用户决策留痕**: 图只辅助不强制(软提示);运行时参数现场选定后必须把指令里的占位符换成实际值再落盘;
+episode 间用快照 revert 做隔离;9 条一次性纳入一个完整设计。
+涉及文件: scenario_executor.py(A/B/C)、collection_writer.py(B/C)、capability_instruction_gen.py(D)、
+command_planner.py(D)、run_capability_collection.py(A开关/E重置)。模块文档已同步: design/modules/
+scenario_executor.md Fix 13。
+
+**落地实现(2026-06-23)**:
+- A: 构造器 `enable_graph_nav=False` 默认; run 加 `--enable_graph_replay` opt-in(deprecated `--no_graph_nav`);
+  `_build_nav_suggestion` 强化措辞(直接点侧栏元素、别用搜索别乱逛)。
+- B: 新增 `_finalize_task`/`_verify_task_complete`/`_append_terminal`/`_parse_json_object` +
+  `SYS_TASK_VERIFY` prompt + `_FINALIZE_MAX_ROUNDS=3`; `_execute_sequential` 末尾调 finalize;
+  `execute_scenario` final_status 改由终止步判定(conditional 保旧逻辑)。
+- C: inline 捕获放宽 + 新增 `_ensure_runtime_value_resolved`(读回屏上具体值);
+  collection_writer 回填 params+指令文本 + `<runtime>` 残留护栏(runtime_unresolved + 降级)。
+- E: 新增 `reset_environment()`(provider-aware revert); run 循环每条 episode 前调; `--no_episode_reset` 关。
+- D: capability_instruction_gen.py `_PROMPT`/`_PROMPT_LONG` 加具体化+不丢子目标+少用占位符要求。
+- 单测 `tools/test_d27_logic.py` 全 PASS(纯逻辑, 无需 VM)。
+
+**真机验证 (2026-06-23, Qwen/DashScope, 本机 VMware)**: 跑 L001/L008/L012(均 single→sequential)。
+- A ✓: L001 三步全 `by_element_id`+有思维链, 空 thinking 的"导航:点击X"步消失(对比原 L001 step0/1)。
+- B ✓: L001/L008/L012 末步都是显式 FINISHED(`任务终止(finalize)`)+ final.png 存在; L008 finalize 补了一步收尾(原 2 步"没做完"→现 3 步 complete)。
+- E ✓: 每条 episode 前都打印 `reset_environment: reverting VM to snapshot 'init_state'`。
+- C: **真机暴露并修复一个 bug**——L012 首跑 incomplete+护栏报 runtime_unresolved。根因: capability_ref `runtime=True 但 slot=''`(slot 名只在 instruction.runtime_slots), 且 inline capture 把导航点击"Accessibility"误记为值。**修复(小修, 用户同意保留)**: ①`to_scenarios` r.slot 空时从 ins.runtime_slots 顺序补; ②inline capture 只认命中候选值的点击或 TYPE(滤导航噪声); ③新增 `_resolve_runtime_on_final` 任务结束对最终屏读回每个未解析 slot 值挂 terminal 的 `resolved_runtime`; ④collection_writer 合并 resolved_runtime。**重跑 L012 ✓**: instruction="...光标大小为Default", params={光标大小:Default}, 无 <runtime> 残留, runtime_unresolved=None, complete。
+
+**配套修复 (Qwen 支持)**: ①`run_capability_collection` `use_ark` 改跟模型走(Qwen→DashScope use_ark=False, 原按平台→桌面选Qwen会错走ARK); ②`_a11y_step` 把真实 screen_size 传给 `_action_from_a11y_response`(Qwen 输出 0-1000 归一坐标, ÷1000×真实分辨率反归一; 原默认写死1920×1080)。Qwen 需 env 有 DASHSCOPE_API_KEY。
+
+**C 二次修复 (2026-06-23, 用户在查看器里抓到)**: L012修复版记录"Default"但实机实际设成"Largest"——**值不符**。
+根因: inline **click** capture 在 step0 早早抓了个候选名"Default", 写进 resolved_value → `already` 含该 slot →
+`_resolve_runtime_on_final` 跳过 → 最终屏真实值没读到。**再修(小修)**: ①inline capture 只保留 TYPE(点击不再当值,
+点击型一律靠最终屏读回); ②删掉中途 `_ensure_runtime_value_resolved`(会提前抓+遮蔽最终读回); ③最终读回 prompt
+改问"当前**被选中/高亮/已生效**的那一项, 不是默认项也不是随便一项"。重跑: `resolved on final -> 'Large'`,
+params/指令=Large, final.png 右栏"Cursor Size: Large"一致 ✓。(注: 该轮 final_status=incomplete, 因对话框
+没关+B verify 保守; 值已正确写入, 只是没判定为 complete——是否把"值已设"也算完成待定。)
+
+**查看**: `tools/view_trajectory.py <collection目录>` 生成自含 HTML; 或 `_trajectory_viewer.py`(交互网页:5008, 读 collections/)。
+
+**B 终止态改二元 (2026-06-23, 用户规则)**: 用户明确"只有值对+指令完成+FINISHED/IMPOSSIBLE 才算完成,
+incomplete 不是完整轨迹、不能当独立动作"。故去掉 incomplete 终止态: ①finalize 预算耗尽 →
+emit IMPOSSIBLE(不再 uncertain-FINISHED); ②finalize 每轮把 verify 的"还差什么"反馈进下一步指令
+(常见: 值选好了但对话框还开着 → 让它关掉收尾); ③`execute_scenario` sequential final_status 只剩
+complete(末步FINISHED)/impossible(其它); ④collection_writer `<runtime>`残留护栏 complete→impossible
+(不再 incomplete)。verify 内部的 "incomplete" 仅作中间判定驱动继续操作, 不是终止状态。
+单测 test_d27_logic 同步(unresolved→impossible)。
+
+**D 验证 (2026-06-23, --generate_only --long_chain --model Qwen, 5条)**: 全部具体可执行——每子目标含
+确切页面+操作+取值(如"主题切深色/配色青蓝色/桌面图标调大一级/Dock图标64/位置底部"), 每个 capability_ref
+都在指令文本里有对应子目标(不丢段), 含糊动词("详细设置界面/看看/配置一下")命中=0, 具体值写死、
+runtime 占位符只留真运行时项。对比旧 L003"打开网络代理的详细设置界面"已消除。存 _instructions_260623dgen.json。
+(D 仅做了生成级验证, 未实机跑这 5 条。)
+已生成 collections/OS/260623qwen/setting/trajectory_view.html(L001/L008/L012旧) 和 260623l012(L012修复版)。
+**接续点**: D 组(指令具体化)未单独真机验证(复用了旧 _instructions, 未重新生成指令); 要验 D 需 `--long_chain` 重新生成几条看子目标是否具体不丢。conditional 路径(_execute_conditional)未加 finalize, 暂沿用旧逻辑。
+
+## D28 执行接地转向坐标/视觉主导, a11y 退后台 (2026-06-23, 小克, 已落地待真机验证)
+
+**起因**: D27 五组落地后实机跑 5 条 D 组长链(CAP001-005)全 impossible。逐帧诊断+离线对照实验
+(`tools/test_som_grounding.py` / `tools/test_coord_grounding.py`)定位到**执行层接地方式**才是大多数翻车的根:
+- CAP001 一直点 spinbutton 中心(无效)。查图节点 06b0eb0e5f70a8a8: 该 spin-button `name='4' sem=''`,
+  **图和运行时都无语义**;喂给 VLM 的是**原图 + 半残文字元素表(1/3 无名)、无视觉编号锚点**。
+- 对照实验铁证: 同一页"设工作区=6", **a11y element_id 模式**选错(spinbutton 空点);**纯坐标模式** Qwen
+  直接点中"Fixed number of workspaces"单选(837,689≈真值839,694)且推理正确; SoM 编号框能锁定元素但
+  spinbutton 仍 click-not-type。结论: **Qwen 原生视觉坐标定位强, a11y"从编号列表选"的间接反而拖后腿**。
+
+**用户拍板的新架构**: 执行接地从 a11y element_id 改成**坐标/视觉主导**, a11y 退到后台只做状态匹配。
+- ①**纯坐标输出**: VLM 只看截图, 按 0-1000 归一化坐标动作; **去掉元素编号列表和 element_id**。
+- ②**a11y 留后台**: match_live_state / 完成判定 / reverse 仍用 a11y+截图, 不再当动作菜单。
+- ③**图建议出 bbox**: `_build_nav_suggestion` 在 live a11y 找到下一跳元素, 输出其 0-1000 坐标(不是编号)。
+- ④**操作纪律(prompt)**: TYPE 前必须先 CLICK 文本框聚焦; SCROLL 前先 HOVER 到要滚的内容区(否则滚侧栏);
+  spin-button 设数值用 CLICK 聚焦+TYPE; 已完成则 FINISHED 不空点。
+
+**落地**(scenario_executor.py): 重写 `SYS_A11Y_ACTION`(纯坐标+四条纪律); `_action_from_a11y_response`
+坐标优先(CLICK/HOVER/SCROLL/DRAG 全用 VLM 的 x,y de-norm, 去 element_id; SCROLL 用 VLM 坐标回退
+content_scroll_point; DRAG 用坐标救滑条 CAP004); `_build_nav_suggestion` 加 elements+screen_size 出 bbox;
+`_a11y_step` 去掉 element_list、给 nav_suggestion 传 elements; coord-mode 用执行像素回填 element_center
+(保 grounded 检查+查看器红点)。`_action_from_a11y_response` chosen_element 恒 None。
+离线实验脚本 `tools/test_som_grounding.py`(SoM对照)、`tools/test_coord_grounding.py`(坐标打红点, 3目标全准)。
+**接续点**: 实机重跑 CAP001(看 spinbutton 能否 CLICK 聚焦→TYPE 6)及 CAP003/004; conditional 路径未改。
+
+### D28 续: 坐标主导真机验证 + 连带修复 (2026-06-23, 小克)
+实机验证坐标主导(CAP001/CAP001M), 暴露并修掉若干连带问题, 并按用户要求加完成表闸门。
+- **CAP001 原版(260623d28→d28b)**: a11y模式 impossible → 坐标模式 complete; spinbutton 数值用
+  `CLICK字段→ctrl+a→TYPE 6` 真设上, final.png 5/5 全对(Hot Corner/Active Edges/Fixed/数量6/全显示器)。
+- **完成表闸门(用户规则: 所有子任务完成才算 FINISH)**: `SYS_TASK_VERIFY` 改成喂子任务清单, VLM 逐项判,
+  返回 `remaining`(未满足子任务序号); `_verify_task_complete(scenario,obs,app)` 返回 remaining;
+  `_finalize_task` 取**最早一个未满足**子任务来做(按序), remaining 空才 FINISHED, 预算耗尽仍有剩→IMPOSSIBLE。
+  去掉"holistic 单判"。`_FINALIZE_MAX_ROUNDS` 3→5。
+- **thought 精简**: prompt 要求 thought 一句话(≤25词), 不写长推理(治 max_tokens 截断, 不靠加大 token)。
+- **子任务顺序**: 确认=指令生成的 capability_refs 顺序(非图最短路径); 主循环+finalize 都按序执行。
+- **CAP001M(翻转目标版, 强制多操作: 关HotCorner/开ActiveEdges/Fixed/数量3/仅主屏)** 跑出两个坐标主导连带bug:
+  - **坐标 JSON 崩坏**(m1 abort): 模型偶尔写 `"x":711,151`(漏y键裸数)或 `"x":711,342]}`(多余括号)→
+    parse 失败→WAIT→abort。**修**: `_parse_a11y_response` 加第三层兜底, 从崩坏JSON抢救 action+x/y
+    (含"x后裸数当y"), prompt 加"x/y都要带键名"。单测 `test_parse_a11y_malformed_coords`。
+  - **数值 append**(m2 impossible): TYPE 进数字框旧值还在→'4'+'3'='43'+...='433'。**修**: `_a11y_step`
+    TYPE 前自动 `ctrl+a` 全选, 输入即覆盖(空字段无害), 不单独记步。
+  - **m3 验证**: 全修后 complete 7步, 数量干净设3, 5/5 全对。完成表闸门在 m2 正确判 impossible 不假完成。
+- **调试台 `_debug_server.py`**: 评估=可用无需大改(VLM分支本就de-norm坐标); 小修=nav建议传elements显bbox、
+  去掉失效的 element_list 参数。已编译通过。
+**接续点**: 跑完整 5 条原版看真实分布; 或多操作翻转压测 CAP003/004。

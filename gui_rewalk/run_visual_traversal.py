@@ -1,0 +1,186 @@
+"""Entry point for the visual-driven (route B) traversal.
+
+Mirrors ``run_random_walker.py`` env/agent construction but runs the a11y-free
+``visual_traversal`` engine. Two modes:
+
+  --perception-only --image <png>   Run YOLO+VLM perception on ONE screenshot,
+                                     write som_labeled.png + elements.json so a
+                                     human can eyeball detection/naming quality.
+                                     No VM is started.
+
+  (default)                          Full BFS visual traversal on the VM.
+
+This file is NEW; it imports existing modules but modifies none.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("visual_traversal.entry")
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Visual-driven (VLM+OmniParser) traversal")
+    # perception-only mode
+    p.add_argument("--perception-only", action="store_true",
+                   help="Run perception on a single image and exit (no VM)")
+    p.add_argument("--image", type=str, default="",
+                   help="Screenshot path for --perception-only")
+    # VM / app
+    p.add_argument("--vm_provider", default="vmware")
+    p.add_argument("--path_to_vm", default="")
+    p.add_argument("--screen_width", type=int, default=1920)
+    p.add_argument("--screen_height", type=int, default=1080)
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--app_name", default="calculator")
+    # models
+    p.add_argument("--model", default="Doubao")
+    p.add_argument("--model_version", default="doubao-seed-1-8-251228")
+    p.add_argument("--max_tokens", type=int, default=1500)
+    p.add_argument("--temperature", type=float, default=0.5)
+    p.add_argument("--use_ark", action="store_true")
+    p.add_argument("--enable_thinking", action="store_true")
+    p.add_argument("--ocr_model_path", default="OmniParser/weights/icon_detect/model.pt")
+    p.add_argument("--caption_weights", default="",
+                   help="Florence-2 dir for caption fallback (optional)")
+    p.add_argument("--no_ocr", action="store_true",
+                   help="Disable OCR text recovery (YOLO-only detection)")
+    p.add_argument("--ocr_engine", default="easyocr", choices=["easyocr", "paddleocr"],
+                   help="OCR engine (OmniParser default = easyocr)")
+    p.add_argument("--ocr_lang", default="en,ch_sim",
+                   help="Comma-separated easyocr languages (e.g. 'en' for English-only)")
+    # traversal limits / output
+    p.add_argument("--max_states", type=int, default=30)
+    p.add_argument("--max_actions", type=int, default=100)
+    p.add_argument("--result_dir", default="result_visual")
+    p.add_argument("--box_threshold", type=float, default=0.05)
+    p.add_argument("--iou_threshold", type=float, default=0.7)
+    return p.parse_args()
+
+
+def _build_perception(args):
+    from gui_rewalk.env.utils import get_yolo_model
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
+
+    yolo = get_yolo_model(args.ocr_model_path)
+    caption_mp = None
+    if args.caption_weights and os.path.isdir(args.caption_weights):
+        try:
+            from gui_rewalk.env.utils import get_caption_model_processor
+            caption_mp = get_caption_model_processor(model_path=args.caption_weights)
+        except Exception as e:
+            logger.warning("caption model load failed (%s); proceeding VLM-only", e)
+    return yolo, caption_mp
+
+
+def run_perception_only(args) -> int:
+    import numpy as np
+    from PIL import Image
+    from gui_rewalk.env.gui_gen_agent import GUIGenAgent
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
+
+    if not args.image or not os.path.exists(args.image):
+        logger.error("--perception-only requires a valid --image path")
+        return 2
+
+    agent = GUIGenAgent(model=args.model, model_version=args.model_version,
+                        max_tokens=args.max_tokens, temperature=args.temperature,
+                        use_ark=args.use_ark, enable_thinking=args.enable_thinking)
+    yolo, caption_mp = _build_perception(args)
+    perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
+                                  box_threshold=args.box_threshold,
+                                  iou_threshold=args.iou_threshold,
+                                  use_ocr=not args.no_ocr,
+                                  ocr_engine=args.ocr_engine,
+                                  ocr_languages=[s for s in args.ocr_lang.split(",") if s])
+
+    with open(args.image, "rb") as f:
+        shot = f.read()
+    elements = perception.detect_and_name(shot)
+
+    os.makedirs(args.result_dir, exist_ok=True)
+    if perception.last_som_image is not None:
+        Image.fromarray(perception.last_som_image).save(
+            os.path.join(args.result_dir, "som_labeled.png"))
+    out = [e.to_dict() for e in elements]
+    with open(os.path.join(args.result_dir, "elements.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    logger.info("perception-only: %d elements -> %s/{som_labeled.png,elements.json}",
+                len(elements), args.result_dir)
+    for e in elements:
+        logger.info("  [%2d] %-20s %-8s %s int=%s", e.id, e.name, e.el_type,
+                    e.center, e.interactive)
+    return 0
+
+
+def run_full(args) -> int:
+    from gui_rewalk.env.gui_gen_agent import GUIGenAgent
+    from gui_rewalk.env.desktop_gui_gen_env import DesktopGUIGenEnv
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
+    from gui_rewalk.src.core.visual_traversal import visual_engine
+
+    agent = GUIGenAgent(model=args.model, model_version=args.model_version,
+                        max_tokens=args.max_tokens, temperature=args.temperature,
+                        use_ark=args.use_ark, enable_thinking=args.enable_thinking)
+    # KEY: a11y tree is never requested in route B.
+    env = DesktopGUIGenEnv(
+        provider_name=args.vm_provider, path_to_vm=args.path_to_vm,
+        action_space=agent.action_space,
+        screen_size=(args.screen_width, args.screen_height),
+        headless=args.headless, require_a11y_tree=False, os_type="Ubuntu",
+    )
+    yolo, caption_mp = _build_perception(args)
+    perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
+                                  box_threshold=args.box_threshold,
+                                  iou_threshold=args.iou_threshold,
+                                  use_ocr=not args.no_ocr,
+                                  ocr_engine=args.ocr_engine,
+                                  ocr_languages=[s for s in args.ocr_lang.split(",") if s])
+
+    output_root = os.path.join(args.result_dir,
+                               f"{args.app_name}_{time.strftime('%Y%m%d_%H%M%S')}")
+    os.makedirs(output_root, exist_ok=True)
+
+    agent.reset(logger)
+    env.reset()
+    if args.vm_provider != "android":
+        time.sleep(60)
+    obs = env._get_obs()
+
+    def relaunch_fn():
+        env.reset()
+        if args.vm_provider != "android":
+            time.sleep(60)
+        return env._get_obs()
+
+    visual_engine.run(
+        env=env, agent=agent, perception=perception, app_name=args.app_name,
+        output_root=output_root, initial_obs=obs,
+        max_states=args.max_states, max_actions=args.max_actions,
+        relaunch_fn=relaunch_fn,
+    )
+    logger.info("done -> %s", output_root)
+    return 0
+
+
+def main() -> int:
+    args = parse_args()
+    if args.perception_only:
+        return run_perception_only(args)
+    return run_full(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

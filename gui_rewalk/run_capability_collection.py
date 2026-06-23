@@ -55,13 +55,19 @@ def main():
                     help="reuse a previously generated instructions json")
     ap.add_argument("--generate_only", action="store_true")
     ap.add_argument("--no_graph_nav", action="store_true",
-                    help="关闭图导航回放(stale坐标点击会破坏窗口),纯VLM从当前页导航")
+                    help="[deprecated] 图回放现已默认关闭, 此开关保留为兼容(无副作用)")
+    ap.add_argument("--enable_graph_replay", action="store_true",
+                    help="(D27默认关)opt-in 恢复图导航确定性回放; 默认走纯VLM+图软提示,"
+                         "每步都有思维链, 不再产生空thinking的'导航:点击X'步")
     ap.add_argument("--skip_vlm_score", action="store_true",
                     help="只跑规则质量分,跳过 VLM 整条轨迹评分(省调用)")
     ap.add_argument("--long_chain", action="store_true",
                     help="generate complex multi-page chains (~10+ steps each)")
     ap.add_argument("--screen_width", type=int, default=1920)
     ap.add_argument("--screen_height", type=int, default=1080)
+    ap.add_argument("--no_episode_reset", action="store_true",
+                    help="(D27默认开重置)关闭 episode 间 VM 快照 revert。默认每条 episode "
+                         "前 revert 到 init_state, 防止上条设置(如L010开屏幕缩放)泄漏污染后续")
     args = ap.parse_args()
 
     graph = StateGraph.load(args.graph_path)
@@ -89,7 +95,7 @@ def main():
             max_tokens=8000, top_p=0.9, temperature=0.6,
             action_space="gen_data", observation_type="screenshot",
             enable_ocr=False, max_trajectory_length=0, max_retry=2,
-            enable_thinking=False, use_ark=not _is_android)
+            enable_thinking=False, use_ark=_gen_model != "Qwen")
         gen.agent = gen_agent
         instrs = gen.generate(n=args.num_instructions, long_chain=args.long_chain)
         gen.save(instrs, f"_instructions_{args.date}.json")
@@ -123,7 +129,10 @@ def main():
         exec_model = args.model
     else:
         exec_model = "Qwen" if is_android else "Doubao"
-    exec_use_ark = not is_android
+    # use_ark follows the MODEL, not the platform: Qwen → DashScope (use_ark
+    # =False), Doubao → ARK (use_ark=True). Keying off is_android broke Qwen on
+    # desktop (it would be sent to ARK). Qwen needs DASHSCOPE_API_KEY in env.
+    exec_use_ark = exec_model != "Qwen"
     exec_model_version = ("qwen3.7-plus" if exec_model == "Qwen"
                           else "doubao-seed-1-8-251228")
     agent = GUIGenAgent(
@@ -169,7 +178,7 @@ def main():
         agent=agent, env=env, ocr=ocr, supplement=supp,
         screenshot_dir=ss_tmp, max_steps_per_scenario=args.max_steps_per_scenario,
         default_app=app, graph_grounded_actions=False,
-        enable_graph_nav=not args.no_graph_nav)
+        enable_graph_nav=args.enable_graph_replay)
 
     writer = CollectionWriter(args.collections_root, args.platform, args.date,
                               app, graph=graph, node_dir=args.node_dir)
@@ -177,6 +186,11 @@ def main():
 
     all_nodes = set()
     for s in scenarios:
+        # D27/E组: revert to a clean snapshot before EVERY episode (incl. the
+        # first — a prior run may have left the VM dirty, e.g. Zoom on) so
+        # settings mutations never leak across episodes. android skips内部.
+        if not args.no_episode_reset:
+            executor.reset_environment()
         print(f"[exec] {s.scenario_id} ...", flush=True)
         result = executor.execute_scenario(s)
         uid = uuid.uuid4().hex[:8]

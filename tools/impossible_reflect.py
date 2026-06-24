@@ -165,6 +165,12 @@ def build_repaired_entry(rep: Dict[str, Any]) -> Dict[str, Any]:
     keep = ("app", "task_structure", "target_node", "graph_path", "covers_pages",
             "capability_refs", "runtime_slots", "params")
     entry = {k: m[k] for k in keep if k in m}
+    # run_capability_collection's Instruction loader requires a `type` field
+    # (= the task structure); meta stores it as `task_structure`.
+    entry["type"] = m.get("type") or m.get("task_structure") or "sequential"
+    entry["runtime_slots"] = m.get("runtime_slots", [])
+    entry["params"] = m.get("params", {})
+    entry["capability_refs"] = m.get("capability_refs", [])
     entry["instruction_id"] = str(m.get("instruction_id", "CAP")) + "_rep"
     entry["instruction"] = rep["repaired_instruction"]
     entry["repaired_from"] = m.get("instruction_id", "")

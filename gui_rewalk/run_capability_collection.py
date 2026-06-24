@@ -184,6 +184,7 @@ def main():
                               app, graph=graph, node_dir=args.node_dir)
     writer.write_instructions([i.to_dict() for i in instrs])
 
+    from gui_rewalk.env.osworld_reload import VMUnreachableError
     all_nodes = set()
     for s in scenarios:
         # D27/E组: revert to a clean snapshot before EVERY episode (incl. the
@@ -192,7 +193,18 @@ def main():
         if not args.no_episode_reset:
             executor.reset_environment()
         print(f"[exec] {s.scenario_id} ...", flush=True)
-        result = executor.execute_scenario(s)
+        try:
+            result = executor.execute_scenario(s)
+        except VMUnreachableError as e:
+            # VM died mid-episode: skip this scenario, recreate a fresh VM, and
+            # continue with the next one (don't crash the whole chunk).
+            print(f"   !! VM unreachable on {s.scenario_id}: {e} — "
+                  f"recreating VM, skipping this episode", flush=True)
+            try:
+                executor.reset_environment()
+            except Exception as re:
+                print(f"   !! recreate after VM death failed: {re}", flush=True)
+            continue
         uid = uuid.uuid4().hex[:8]
         writer.write_episode(result, uid=uid,
                              target_node=targets.get(s.scenario_id, ""),

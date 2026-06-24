@@ -10,6 +10,13 @@ from OSWorld.desktop_env.actions import KEYBOARD_KEYS
 logger = logging.getLogger("desktopenv.pycontroller")
 
 
+class VMUnreachableError(Exception):
+    """The guest VM/server is unreachable (likely the VM died mid-run). Raised
+    after too many consecutive connection failures so callers abort this episode
+    fast and recreate the VM, instead of limping through dozens of slow 75s
+    timeouts (the "hang" symptom during parallel docker collection)."""
+
+
 class PythonController:
     def __init__(self, vm_ip: str,
                  server_port: int,
@@ -21,6 +28,26 @@ class PythonController:
         self.retry_interval = 5
         self.request_timeout = 20
         self._last_screenshot_diagnosis_at = 0.0
+        # Dead-VM detection: count consecutive connection failures across calls;
+        # raise VMUnreachableError once it crosses the threshold.
+        self._consecutive_conn_fail = 0
+        self._dead_vm_threshold = 6
+
+    def _note_conn_fail(self):
+        self._consecutive_conn_fail += 1
+        if self._consecutive_conn_fail >= self._dead_vm_threshold:
+            raise VMUnreachableError(
+                f"{self.http_server} unreachable after "
+                f"{self._consecutive_conn_fail} consecutive connection failures "
+                "— VM likely dead")
+
+    def _note_ok(self):
+        self._consecutive_conn_fail = 0
+
+    @staticmethod
+    def _is_conn_error(e: Exception) -> bool:
+        return isinstance(e, (requests.exceptions.ConnectionError,
+                              requests.exceptions.Timeout))
 
     def get_screenshot(self) -> Optional[bytes]:
         """
@@ -35,6 +62,7 @@ class PythonController:
                 )
                 if response.status_code == 200:
                     logger.info("Got screenshot successfully")
+                    self._note_ok()
                     return response.content
                 else:
                     detail = response.text[:500] if response.text else ""
@@ -46,6 +74,8 @@ class PythonController:
                     logger.info("Retrying to get screenshot.")
             except Exception as e:
                 logger.error("An error occurred while trying to get the screenshot: %s", e)
+                if self._is_conn_error(e):
+                    self._note_conn_fail()  # may raise VMUnreachableError
                 logger.info("Retrying to get screenshot.")
             time.sleep(self.retry_interval)
 
@@ -187,6 +217,7 @@ class PythonController:
                                          data=payload, timeout=90)
                 if response.status_code == 200:
                     # logger.info("Command executed successfully: %s", response.text)
+                    self._note_ok()
                     return response.json()
                 else:
                     logger.error("Failed to execute command. Status code: %d", response.status_code)
@@ -195,6 +226,8 @@ class PythonController:
                 break
             except Exception as e:
                 logger.error("An error occurred while trying to execute the command: %s", e)
+                if self._is_conn_error(e):
+                    self._note_conn_fail()  # may raise VMUnreachableError
                 logger.info("Retrying to execute command.")
             time.sleep(self.retry_interval)
 

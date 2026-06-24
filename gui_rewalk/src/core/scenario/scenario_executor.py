@@ -34,6 +34,11 @@ from .graph_supplement import GraphSupplement
 from .graph_enricher import GraphEnricher
 from .scenario_generator import Scenario, ScenarioStep, Constraint
 from OSWorld.desktop_env.actions import KEYBOARD_KEYS
+try:
+    from gui_rewalk.env.osworld_reload import VMUnreachableError
+except Exception:  # pragma: no cover - keep importable in odd path setups
+    class VMUnreachableError(Exception):
+        pass
 
 logger = logging.getLogger("desktopenv.scenario.executor")
 
@@ -2090,10 +2095,17 @@ class ScenarioExecutor:
             try:
                 self.env.step({"action_type": "HOTKEY",
                                "parameters": {"keys": ["ctrl", "a"]}}, pause=1)
+            except VMUnreachableError:
+                raise
             except Exception as e:
                 logger.debug("pre-TYPE select-all failed: %s", e)
         try:
             obs_new = self.env.step(action_json, pause=6)
+        except VMUnreachableError:
+            # VM died mid-episode → abort this episode immediately (don't limp
+            # through dozens of slow timeouts). The collection driver recreates
+            # the container and moves on.
+            raise
         except Exception as e:
             logger.warning("env.step failed for %s: %s — treating as WAIT",
                            action_type, e)

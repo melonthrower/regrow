@@ -135,8 +135,16 @@ Choose ONE action. Respond in JSON only (no markdown fences):
   Drag:         {{"thought": "...", "action": "DRAG", "x1": .., "y1": .., "x2": .., "y2": ..}}
   Whole task done: {{"thought": "...", "action": "FINISHED"}}
   Whole task impossible: {{"thought": "...", "action": "IMPOSSIBLE", "reason": "requested item or option is not available"}}
+  App crashed/closed: {{"thought": "...", "action": "ABNORMAL", "reason": "the target app window is gone / a crash or error-report dialog is shown / a DIFFERENT application or the bare desktop is in front"}}
 
 OPERATION RULES (read carefully — these prevent the most common failures):
+- ABNORMAL — use ONLY when the target application has clearly crashed, closed,
+  or been replaced by a different application or the bare desktop (e.g. a
+  "closed unexpectedly" / "problem detected" crash dialog, or you are looking at
+  the empty desktop with the app gone). Do NOT use ABNORMAL for an ordinary
+  in-app dialog (a normal "save?" / "unable to open file" message is NOT a
+  crash — the app is alive) or a large in-app view change. Reporting ABNORMAL
+  triggers an automatic relaunch of the app; never try to relaunch it yourself.
 - ALREADY DONE: if the current sub-goal's target state already holds (e.g. the
   toggle is already ON, the value is already set), respond FINISHED. Do NOT
   click anything "just in case" — a needless click flips it the wrong way.
@@ -169,6 +177,7 @@ You are an expert at analyzing UI changes in desktop screenshots.
 I provide two screenshots: BEFORE and AFTER executing an action.
 Action performed: {action}
 Clicked element: {element}
+Agent's intent for this action (its own reasoning): {intent}
 Step goal: {goal}
 
 Analyze the visual difference and respond in JSON (no markdown fences):
@@ -176,6 +185,7 @@ Analyze the visual difference and respond in JSON (no markdown fences):
   "sub_instruction": "Concise description of what this action accomplished (e.g. 'Toggled Sunday repeat on for the alarm')",
   "analysis": "Brief description of what changed visually between the two screenshots",
   "had_effect": true,
+  "intent_consistent": true,
   "step_completed": true
 }}
 
@@ -184,6 +194,12 @@ Rules:
 - Ignore system changes (clock time, cursor position)
 - sub_instruction should read like a step in a tutorial — describe the RESULT, not the intent
 - If nothing meaningful changed, set had_effect to false
+- intent_consistent: did the BEFORE→AFTER change move TOWARD the agent's stated intent
+  (or correctly progress)? Set to FALSE ONLY when the action clearly did the WRONG
+  thing — e.g. the intent was to open 'Sound' but it opened 'Display', or it clicked
+  an unrelated control and landed on an off-topic page. A normal intermediate step
+  that progresses correctly (even if the step goal is not yet fully done) is
+  intent_consistent=true. Be conservative: when unsure, true.
 - step_completed: true if the step goal has been achieved by this action (or was already achieved), false if more actions are needed
 """
 
@@ -364,6 +380,19 @@ class ScenarioExecutor:
         """Execute steps sequentially (for non-conditional scenarios)."""
         trajectory: List[Dict] = []
         prev_state_id = ""  # last known graph state, for edge registration
+
+        # The initial _switch_app (in execute_scenario) flags when the target app
+        # never reached the foreground. Collecting anyway would record steps on
+        # whatever wrong window is up (the GIMP→Calc / Inkscape→VLC bug). Close
+        # the episode as IMPOSSIBLE instead of polluting the dataset.
+        if getattr(self, "_switch_failed", False):
+            logger.error("Scenario %s: target app never reached foreground — "
+                         "marking IMPOSSIBLE (not collecting wrong-app steps)",
+                         scenario.scenario_id)
+            self._append_terminal(
+                trajectory, obs, "IMPOSSIBLE", scenario.instruction,
+                "target application did not come to the foreground")
+            return trajectory
 
         for step in scenario.steps:
             if len(trajectory) >= self.max_steps_per_scenario:
@@ -1190,6 +1219,15 @@ class ScenarioExecutor:
         if not step_traj:
             return False
         last = step_traj[-1]
+        # D30: VLM self-reported the app is in an abnormal state (crashed/closed/
+        # replaced). Trust it directly — OR it in BEFORE the WAIT guard below,
+        # because the abnormal marker carries action="WAIT" and would otherwise
+        # be skipped. Validated near-zero false-positive across three axes
+        # (wrong_app / desktop_blank / crash_dialog); see design D30.
+        if last.get("vlm_abnormal"):
+            logger.warning("Crash signal: VLM self-reported abnormal app state (%s)",
+                           last.get("vlm_abnormal_reason", ""))
+            return True
         if last.get("action", "") in ("IMPOSSIBLE", "FINISHED", "WAIT"):
             return False
         if last.get("sub_task_complete") or last.get("marker_only"):
@@ -1232,8 +1270,11 @@ class ScenarioExecutor:
         elem_role = step_data.get("element_role", "")
         element_desc = f"{elem_role}: {elem_name}" if elem_name else elem_role or "unknown"
 
+        intent = (step_data.get("thinking", "")
+                  or step_data.get("sub_instruction", "") or goal or "N/A")
         prompt = SYS_REVERSE_INFERENCE.format(
             action=action, element=element_desc, goal=goal or "N/A",
+            intent=str(intent)[:300],
         )
 
         try:
@@ -1259,6 +1300,7 @@ class ScenarioExecutor:
                     "reverse_sub_instruction": parsed.get("sub_instruction", ""),
                     "reverse_analysis": parsed.get("analysis", ""),
                     "reverse_had_effect": parsed.get("had_effect", True),
+                    "reverse_intent_consistent": parsed.get("intent_consistent", True),
                     "reverse_step_completed": parsed.get("step_completed", False),
                 }
         except Exception as e:
@@ -1905,7 +1947,18 @@ class ScenarioExecutor:
         # (e.g. agent mis-clicked the close button — the CAP002 failure mode).
         # GTK only reports the content area when the window is focused &
         # maximized, so re-focus+maximize and re-grab once before deciding.
-        if len(elements) < 5:
+        #
+        # ANDROID GUARD (D29): this is a DESKTOP window-management heuristic.
+        # On mobile, many perfectly valid screens (in-app Search, a single-
+        # toggle page, a confirm dialog) legitimately expose <5 a11y elements,
+        # so the "<5 → relaunch the app" rule mis-fires on every such screen and
+        # bounces the agent back to the app home → infinite click→relaunch loop
+        # (the dark-mode/search failure: agent taps Search → SearchActivity has
+        # ~2 elements → self-heal relaunches Settings home → repeat). Mobile
+        # apps are always fullscreen/focused; the window-loss concept does not
+        # apply. Skip self-heal entirely on android.
+        _is_android = "android" in type(self.env).__name__.lower()
+        if len(elements) < 5 and not _is_android:
             try:
                 from ..graph.traversal import _maximize_app_window, launch_app, wait_for_app
                 import time as _t
@@ -2066,6 +2119,31 @@ class ScenarioExecutor:
                 "sub_task_complete": True,
                 "marker_only": True,
             }, obs, False
+        # D30: VLM self-reported the app crashed / closed / was replaced. This is
+        # NOT a terminal — it feeds the existing crash-retry loop (relaunch + redo
+        # the step, abort cleanly after max_crash_retries). We execute no env
+        # action and return a non-collected marker carrying vlm_abnormal; the
+        # retry overwrites this step_traj, so the marker never reaches the dataset.
+        # action="WAIT" is intentional but _looks_like_crash checks vlm_abnormal
+        # BEFORE its WAIT guard, so the signal is not swallowed.
+        if action_type == "ABNORMAL":
+            reason = parsed.get("reason", "") if isinstance(parsed, dict) else ""
+            logger.warning("VLM self-reported ABNORMAL app state: %s", reason)
+            return {
+                "step": step_id,
+                "action": "WAIT",
+                "action_json": json.dumps({"action_type": "WAIT", "parameters": {}}),
+                "screen_before": screen_before,
+                "screen_after": screen_before,
+                "sub_instruction": thought,
+                "thinking": thought,
+                "goal": instruction,
+                "graph_context_node_id": graph_node_id,
+                "vlm_abnormal": True,
+                "vlm_abnormal_reason": reason,
+                "marker_only": True,
+            }, obs, False
+
         if action_type not in {
             "CLICK", "LEFT_DOUBLE", "RIGHT_SINGLE", "TYPE", "SCROLL",
             "HOTKEY", "DRAG", "FINISHED", "IMPOSSIBLE",
@@ -2259,6 +2337,7 @@ class ScenarioExecutor:
         history: List[str] = []
         is_done = False
         no_effect_count = 0  # consecutive no-effect actions
+        wrong_count = 0  # 意图闸: "有变化但走错方向" 的重试计数 (preemptive correction)
         action_sigs: List[str] = []  # action signatures for loop detection
 
         for _ in range(8):  # max 8 sub-actions per step
@@ -2373,6 +2452,28 @@ class ScenarioExecutor:
                         if rev.get("reverse_step_completed"):
                             logger.info("Step goal achieved, moving to next step")
                             break
+                        # 意图闸 (preemptive correction): 动作改变了屏幕, 但 reverse
+                        # 判定它"走错了方向"(点中错元素/跳到无关页)——像素 had_effect
+                        # 放行的"有效但错误"步, 这里当场拦下、追加纠正提示重试 (有界,
+                        # 防止过度重试). 重试上限内不接受这一步, 用上一次失败做反例上下文。
+                        if rev.get("reverse_intent_consistent") is False:
+                            wrong_count += 1
+                            if wrong_count <= 2:
+                                logger.info("Intent gate: action changed screen but "
+                                            "went the WRONG way (%d/2), retrying with "
+                                            "corrective hint", wrong_count)
+                                step_data["intent_retry"] = wrong_count
+                                clean_instruction = (
+                                    "The previous action changed the screen but did "
+                                    "the WRONG thing (it did not progress toward the "
+                                    "goal — likely the wrong element/control). Pick a "
+                                    "DIFFERENT element or approach to accomplish: "
+                                    + clean_instruction)
+                                continue
+                            logger.info("Intent gate: %d wrong-way retries exhausted, "
+                                        "accepting step as-is", wrong_count)
+                        else:
+                            wrong_count = 0  # reset when a step goes the right way
 
         # C组(D27): runtime-slot values set by CLICK are resolved from the FINAL
         # screen in _finalize_task (_resolve_runtime_on_final), which reflects
@@ -2655,10 +2756,27 @@ class ScenarioExecutor:
         (its a11y subtree has real interactive elements) and retry the launch up
         to 3 times before giving up. See 20250618 collection notes.
         """
-        from ..graph.traversal import startup_reset_app, launch_app, _maximize_app_window
-        from ..graph.app_filter import filter_nodes_for_app
+        from ..graph.traversal import (startup_reset_app, launch_app,
+                                        _maximize_app_window, _focus_app_window,
+                                        _active_window_wm_class)
+        from ..graph.app_filter import filter_nodes_for_app, check_app_focused
+        import time as _t
         logger.info("Switching to app: %s", app_name)
         self.agent.reset()
+        self._switch_failed = False
+        is_android = "android" in type(self.env).__name__.lower()
+
+        def _ready(o):
+            """Both conditions: target has real elements AND is the FOREGROUND
+            window. The element check alone passed wrong-app episodes (GIMP's
+            background subtree had 59 elements while Calc stayed raised); the
+            focus check closes that hole. Android verifies foreground activity
+            inside focus_app_window already, so element count suffices there."""
+            a = o.get("accessibility_tree", "") if isinstance(o, dict) else ""
+            n = len(filter_nodes_for_app(a, app_name, full_window=True)) if a else 0
+            foc = True if is_android else check_app_focused(a, app_name)
+            return n, foc
+
         obs = None
         for attempt in range(1, 4):
             try:
@@ -2667,23 +2785,44 @@ class ScenarioExecutor:
                 logger.warning("startup_reset_app failed for %s (attempt %d): %s",
                                app_name, attempt, e)
             obs = self.env.step({"action_type": "WAIT", "parameters": {}}, pause=3)
-            a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
-            els = filter_nodes_for_app(a11y, app_name, full_window=True) if a11y else []
-            if len(els) >= 5:
-                logger.info("App %s ready: %d interactive elements (attempt %d)",
-                            app_name, len(els), attempt)
+            n, foc = _ready(obs)
+            if n >= 5 and foc:
+                logger.info("App %s ready & foreground: %d elements (attempt %d)",
+                            app_name, n, attempt)
                 return obs
-            logger.warning("App %s NOT ready after attempt %d (only %d elements) "
-                           "— relaunching", app_name, attempt, len(els))
-            # explicit relaunch + maximize before next verification
+            if n >= 5 and not foc:
+                # Launched but NOT raised — a stale window (Calc/VLC) is on top.
+                # Bring the target to the front and re-verify before giving up.
+                logger.warning("App %s launched but NOT foreground (%d elems, "
+                               "active=%s) — raising to front",
+                               app_name, n, _active_window_wm_class(self.env))
+                try:
+                    _focus_app_window(self.env, app_name)
+                    _maximize_app_window(self.env, app_name)
+                except Exception as e:
+                    logger.warning("Raise %s failed: %s", app_name, e)
+                obs = self.env.step({"action_type": "WAIT", "parameters": {}}, pause=2)
+                n, foc = _ready(obs)
+                if n >= 5 and foc:
+                    logger.info("App %s raised to foreground: %d elements (attempt %d)",
+                                app_name, n, attempt)
+                    return obs
+            logger.warning("App %s NOT ready/foreground after attempt %d "
+                           "(elems=%d, focused=%s) — relaunching",
+                           app_name, attempt, n, foc)
             try:
                 launch_app(self.env, app_name)
-                import time as _t; _t.sleep(3)
+                _t.sleep(3)
                 _maximize_app_window(self.env, app_name)
             except Exception as e:
                 logger.warning("Relaunch %s failed: %s", app_name, e)
-        logger.error("App %s failed to render after 3 attempts — proceeding anyway",
-                     app_name)
+        # Never reached the target as foreground → do NOT collect on whatever
+        # wrong window is up. Flag the episode so the executor closes it as
+        # IMPOSSIBLE instead of polluting the dataset with wrong-app steps.
+        logger.error("App %s never reached foreground after 3 attempts — "
+                     "marking episode IMPOSSIBLE (active=%s)",
+                     app_name, _active_window_wm_class(self.env))
+        self._switch_failed = True
         return obs if obs is not None else self.env.step(
             {"action_type": "WAIT", "parameters": {}}, pause=3)
 

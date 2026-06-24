@@ -1125,3 +1125,65 @@ content_scroll_point; DRAG 用坐标救滑条 CAP004); `_build_nav_suggestion` �
 - **调试台 `_debug_server.py`**: 评估=可用无需大改(VLM分支本就de-norm坐标); 小修=nav建议传elements显bbox、
   去掉失效的 element_list 参数。已编译通过。
 **接续点**: 跑完整 5 条原版看真实分布; 或多操作翻转压测 CAP003/004。
+
+## D30 VLM 自报应用异常 → 接入崩溃重试循环 (2026-06-24, 小克)
+
+**起因**: 当前应用崩溃/异常关闭只靠**启发式** `_looks_like_crash`(截图变化率≥0.6 **且** 该app live a11y 元素
+<5)。盲区: ①崩溃但截图没大变(崩溃/错误对话框、卡死灰屏, ratio<0.6); ②崩溃但 a11y 仍≥5(崩溃报告窗自带元素);
+③被别的应用顶替(错app)。用户提议: 在 prompt 里让 VLM 发现"应用异常"时输出标记, 捕获后触发对应用重采集。
+
+**先验证信号质量再接(用户选"先写脚本试是否误判")**——两轮离线探针:
+- **第一轮 wrong_app 轴** (`tools/probe_crash_vlm.py`): 用 Qwen 对 20 条已完成桌面 episode 的 132 帧跑"应用异常自检"
+  prompt。结果 **51 帧标异常, 100% 都是 `wrong_app`**(零 crash_dialog/desktop_blank 误报)。抽查 4 帧实图
+  (GNU image→Calc、setting→Inkscape、vlc→设置隐私页、transmission 正常)**4/4 与真相一致, 无幻觉**。本批本就是
+  之前查出的"错app"脏数据, 故 51 个异常全是真错app, **假阳≈0**。
+- **第二轮 crash_dialog + desktop_blank 轴** (`tools/capture_abnormal_frames.py` 真机造帧 +
+  `tools/make_synth_crash_dialogs.py` 合成崩溃框 + `tools/probe_abnormal_axis.py` 打分): 6 帧带标注——真实裸桌面×2
+  (关所有窗口 / GIMP 用着被 kill)、合成崩溃框×2、正常 GIMP×1、**evince 弹真实"无法打开文档"错误框×1(应用还活着)**。
+  结果 **6/6 全对: 灵敏度 4/4(崩溃/裸桌面都抓到)、特异度 2/2**。关键: **应用内错误对话框被正确判 normal**——
+  这正是"会不会误判"最硬的那条线(in-app 对话框 ≠ 崩溃), 扛住了。
+- **合并结论**: 信号跨三轴(wrong_app / desktop_blank / crash_dialog)都不误判, 假阳≈0, **可安全接入**。
+
+**改动(全在 `scenario_executor.py`, 零额外 API 成本——复用每步那次 action 调用)**:
+1. **`SYS_A11Y_ACTION` 加 `ABNORMAL` 自检动作**: 动作菜单加
+   `{"action":"ABNORMAL","reason":"目标app窗口消失/崩溃对话框/前台是别的应用"}`;
+   加规则界定边界(崩溃/关闭/被别app或裸桌面顶替→ABNORMAL; 应用内对话框或页面大跳转→不是异常), 并说明
+   "报 ABNORMAL 会自动重拉应用"(免得它自己违反"别重启应用"纪律)。
+2. **`_execute_step` 捕获 ABNORMAL**: 在 FINISHED/IMPOSSIBLE 分支前加一段, 遇 ABNORMAL 不执行任何 env 动作,
+   返回带 `vlm_abnormal=True` + `marker_only=True` 的标记步, `done=False`。该标记步只触发恢复, 会被重试结果
+   覆盖、**不进数据集**。
+3. **`_looks_like_crash` 顶部 OR 进 VLM 信号**: `last=step_traj[-1]` 之后、WAIT/FINISHED/IMPOSSIBLE 早退守卫之前,
+   加 `if last.get("vlm_abnormal"): return True`(必须在 WAIT 守卫前, 因为标记步 action=WAIT 否则会被跳过)。
+
+接入后**完全复用现成崩溃重试循环**(traversal `_switch_app` 重拉+重跑该步, `max_crash_retries=2` 仍异常→
+`crash_aborted`→episode 干净 IMPOSSIBLE "App crashed during the task"), 循环一行不用改。Android 同执行器, 改动无害
+(移动端极少崩到桌面; 若 VLM 报异常, `_switch_app` 在 android 也走重拉路径)。
+
+**验证脚本(均无需占模拟器或仅一次性造帧)**: `tools/probe_crash_vlm.py`(wrong_app 轴, 132帧)、
+`tools/capture_abnormal_frames.py`(真机造裸桌面/被kill帧)、`tools/make_synth_crash_dialogs.py`(合成崩溃框)、
+`tools/probe_abnormal_axis.py`(崩溃+裸桌面轴打分, 6/6)。
+**接续点**: 全量重采(D22, recycle_every=1 + 前台闸门 + 本 D30 异常自检)跑一轮, 看 `crash_aborted` 的 episode
+是否都是真崩溃(而非误杀正常长跳转)。
+
+## D31 并行采集截图串号 (共享临时目录) — 根因+修复 (2026-06-24, 小克)
+
+**发现**: 交互式查看器看 260624m, CAP0038 thinking 全程 Wi-Fi 但截图在 Chrome App info/通知/就寝日程间乱跳。
+
+**诊断 (判别式 QC + 全量哈希)**: 新建 `tools/trajectory_qc.py`(离线: thinking+action+前后存盘帧喂 VLM 判
+`transition_plausible`/`screen_matches_intent`/`intent_achieved`/`click_hits_intended_target`)。本地20条判废
+15-19/20。全943 episode/9828帧 md5: CAP0038 多帧与**同一时间窗(13:55-13:58)并发跑的别的 episode 字节相同**
+(`_mobile_sample20/_server_dupscan.py`) + 物理不可能跳转 + **reverse 当时 analysis 描述 Wi-Fi 但存盘帧是 Chrome**。
+
+**根因 (确诊)**: `run_capability_collection.py` 用**共享**临时目录 `collections/_tmp_screens`, `save_image` 按
+`{i}_before.png`(`i`=`ScenarioExecutor._global_step_id`, 每进程从0递增), **延迟拷贝**(episode 结束 writer 才
+`shutil.copy` 到各自 `screenshots/`)。并行多进程同名 `{step}_before.png` 写同一目录互相覆盖→拷出别人的帧。
+**trajectory.json 元数据对**(各进程内存独立+目录带随机uid), 只截图被串; **单进程不串, 仅并行发作**。
+`run_random_walker` 每任务独立 dir 不共享→**不受影响**; 仅 capability 批(含260624m及任何 parallel>1 桌面 capability 批)中招→重采。
+
+**修复 (最小)**: `ss_tmp` 改 `f"_tmp_screens_{os.getpid()}"` + 进程末 `shutil.rmtree`。不动 executor/writer。py_compile 通过。
+
+**连带纠正**: 一度疑"第二个 grounding bug(de-norm 用(1080,2400)但截图1080x1920)"=**误判**; 实际 de-norm
+(`scenario_executor.py:2008`)用 `screen.size`=真实截图尺寸, 反归一化对的。故 QC 测的 ~62% `grounding_miss`
+**极可能全是污染假象**(红点=正确坐标画在被覆盖的错帧上)。**大概率只一个根因, 修了串号+grounding_miss 一起消失。**
+
+**验证计划**: 服务器开12路并行每路2条(24条), 跑 `trajectory_qc.py` → 预期 contamination=0 且 grounding_miss→近0。

@@ -309,6 +309,16 @@ class AndroidController:
         span_y = h // 3
         span_x = w // 3
 
+        # Keep swipe endpoints inside the screen. A swipe whose start lands
+        # off-screen (e.g. cy + span//2 > h, which happens whenever the VLM
+        # anchors the scroll low to "find content below") is silently dropped
+        # by Android → the scroll is a no-op. Clamp both ends into a safe band.
+        my, mx = h // 12, w // 12
+        def _cy(v: float) -> int:
+            return max(my, min(h - my, int(v)))
+        def _cx(v: float) -> int:
+            return max(mx, min(w - mx, int(v)))
+
         direction = str(params.get("direction", "") or "").strip().lower()
         amount = int(params.get("amount", 1) or 1)
         if not dy and not dx and direction:
@@ -317,13 +327,13 @@ class AndroidController:
             span = (h * 2) // 3
             if direction in ("down", "up"):
                 sign = -1 if direction == "down" else 1
-                start = (cx, cy - sign * span // 2)
-                end = (cx, cy + sign * span // 2)
+                start = (cx, _cy(cy - sign * span // 2))
+                end = (cx, _cy(cy + sign * span // 2))
             elif direction in ("left", "right"):
                 spanx = (w * 2) // 3
                 sign = -1 if direction == "right" else 1
-                start = (cx - sign * spanx // 2, cy)
-                end = (cx + sign * spanx // 2, cy)
+                start = (_cx(cx - sign * spanx // 2), cy)
+                end = (_cx(cx + sign * spanx // 2), cy)
             else:
                 return
             for _ in range(max(1, amount)):
@@ -335,12 +345,12 @@ class AndroidController:
 
         if dy:
             sign = 1 if dy > 0 else -1
-            start = (cx, cy - sign * span_y // 2)
-            end = (cx, cy + sign * span_y // 2)
+            start = (cx, _cy(cy - sign * span_y // 2))
+            end = (cx, _cy(cy + sign * span_y // 2))
         elif dx:
             sign = 1 if dx > 0 else -1
-            start = (cx - sign * span_x // 2, cy)
-            end = (cx + sign * span_x // 2, cy)
+            start = (_cx(cx - sign * span_x // 2), cy)
+            end = (_cx(cx + sign * span_x // 2), cy)
         else:
             return
         cmd = adb_utils.generate_swipe_command(

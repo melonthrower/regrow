@@ -174,7 +174,13 @@ def main():
     inv = FeatureInventory(); inv.load_graph(args.graph_path, app); inv.build_inventory()
     supp = GraphSupplement({app: graph}, inv)
 
-    ss_tmp = os.path.join(args.collections_root, "_tmp_screens")
+    # D31: per-process temp screenshot dir. The shared "_tmp_screens" + the
+    # per-process _global_step_id (both start at 0) made parallel workers write
+    # the SAME filenames ({step}_before.png) into one dir; the deferred copy at
+    # write_episode then grabbed whatever a sibling process last overwrote ->
+    # cross-episode frame contamination (trajectory.json was fine, screenshots
+    # were swapped). Isolate by pid so concurrent workers never collide.
+    ss_tmp = os.path.join(args.collections_root, f"_tmp_screens_{os.getpid()}")
     os.makedirs(ss_tmp, exist_ok=True)
     executor = ScenarioExecutor(
         agent=agent, env=env, ocr=ocr, supplement=supp,
@@ -240,6 +246,12 @@ def main():
         json.dump(quality, f, ensure_ascii=False, indent=2)
     print(f"[done] quality_report: {os.path.join(base, 'quality_report.json')}")
     try: env.close()
+    except Exception: pass
+    # D31: remove this process's private temp screenshot dir (frames already
+    # copied into each episode's screenshots/ by write_episode).
+    try:
+        import shutil as _sh
+        _sh.rmtree(ss_tmp, ignore_errors=True)
     except Exception: pass
 
 

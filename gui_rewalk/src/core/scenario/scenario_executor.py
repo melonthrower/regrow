@@ -1073,6 +1073,19 @@ class ScenarioExecutor:
         # The provider's FileLock serializes the (fast) container.run; the boot
         # wait happens outside the lock, so parallel workers still boot at once.
         if provider == "docker":
+            # Recycle cadence: recreating the container every episode is the
+            # cleanest but costs a ~2-4 min boot each time. docker_recycle_every
+            # (default 1) lets callers recreate only every N episodes — the VM
+            # was empirically stable for ~16 min before drifting, so a small N
+            # (e.g. 5 ≈ 10 min) keeps it clean while amortizing the boot. Between
+            # recreates, execute_scenario's _switch_app still relaunches the app.
+            self._docker_episode_count = getattr(self, "_docker_episode_count", 0) + 1
+            n = max(1, getattr(self, "docker_recycle_every", 1))
+            if (self._docker_episode_count - 1) % n != 0:
+                logger.info("reset_environment(docker): episode %d, recycle "
+                            "every %d — app-relaunch only this episode",
+                            self._docker_episode_count, n)
+                return False
             try:
                 logger.info("reset_environment(docker): recreating container "
                             "for a clean episode")

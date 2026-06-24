@@ -65,6 +65,8 @@ def main():
                     help="generate complex multi-page chains (~10+ steps each)")
     ap.add_argument("--screen_width", type=int, default=1920)
     ap.add_argument("--screen_height", type=int, default=1080)
+    ap.add_argument("--docker_recycle_every", type=int, default=1,
+                    help="docker: 每 N 条 episode 重建一次容器(1=每条, 越大越快但隔离越弱)")
     ap.add_argument("--no_episode_reset", action="store_true",
                     help="(D27默认开重置)关闭 episode 间 VM 快照 revert。默认每条 episode "
                          "前 revert 到 init_state, 防止上条设置(如L010开屏幕缩放)泄漏污染后续")
@@ -179,6 +181,7 @@ def main():
         screenshot_dir=ss_tmp, max_steps_per_scenario=args.max_steps_per_scenario,
         default_app=app, graph_grounded_actions=False,
         enable_graph_nav=args.enable_graph_replay)
+    executor.docker_recycle_every = args.docker_recycle_every
 
     writer = CollectionWriter(args.collections_root, args.platform, args.date,
                               app, graph=graph, node_dir=args.node_dir)

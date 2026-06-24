@@ -166,7 +166,8 @@ def run_chunk(job, args, py, port_pool):
            "--skip_vlm_score"]
     port = None
     if args.provider == "docker":
-        cmd += ["--path_to_vm", args.path_to_vm]
+        cmd += ["--path_to_vm", args.path_to_vm,
+                "--docker_recycle_every", str(args.recycle_every)]
     elif args.provider == "android":
         port = port_pool.get()  # blocks until a slot free
         cmd += ["--android_console_port", str(port),
@@ -212,6 +213,8 @@ def main():
     ap.add_argument("--chunk_timeout", type=int, default=7200)
     ap.add_argument("--launch_stagger", type=int, default=18,
                     help="container/emulator 启动间隔秒(避开 docker 端口分配竞态)")
+    ap.add_argument("--recycle_every", type=int, default=5,
+                    help="docker: 每 N 条 episode 重建容器(1=每条最干净最慢, 5≈10min 平衡)")
     ap.add_argument("--android_base_port", type=int, default=5554)
     ap.add_argument("--only_app", default="", help="只跑某个 app(小试用)")
     args = ap.parse_args()

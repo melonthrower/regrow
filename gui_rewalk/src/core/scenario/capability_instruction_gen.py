@@ -42,6 +42,13 @@ class CapabilityRef:
     runtime: bool = False           # True if value must be discovered at runtime
     elements: List[str] = field(default_factory=list)
     element_map: Dict[str, List[str]] = field(default_factory=dict)
+    # For a navigation capability (e.g. "进入设置分类页面" with value
+    # "Sound & vibration") node_id is where the control LIVES (the parent/home
+    # page) while target_node is the page you LAND on after the click. Graph nav
+    # must aim at the landing page, not the control's page, or it concludes
+    # "already at target" and never navigates. Defaults to node_id when the ref
+    # is not a resolvable navigation (see _resolve_nav_target).
+    target_node: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -54,6 +61,7 @@ class CapabilityRef:
             "runtime": self.runtime,
             "elements": self.elements,
             "element_map": self.element_map,
+            "target_node": self.target_node,
         }
 
 
@@ -371,6 +379,46 @@ class CapabilityInstructionGenerator:
                     len(out), sum(1 for o in out if o.runtime_slots))
         return out
 
+    @staticmethod
+    def _norm_edge_label(s: str) -> str:
+        """Strip the 'Click <role>: ' prefix from a graph edge label.
+
+        Edge labels are stored as e.g. 'Click list-item: Sound & vibration';
+        the navigation capability's element_map / param value is the bare name
+        'Sound & vibration'. Normalize both to the bare lowercased name.
+        """
+        return re.sub(r"^click [a-z-]+:\s*", "", (s or "").strip().lower())
+
+    def _resolve_nav_target(self, src_node: str, value: str) -> str:
+        """Resolve a navigation capability's value to the page it lands on.
+
+        For a category-navigation capability (e.g. value 'Sound & vibration'
+        clicked on the Settings home), find the out-edge of *src_node* whose
+        label names that value and return its target node — that's the real
+        goal page. Returns '' if no graph, no value, or no matching edge (e.g.
+        the category was never traversed → off-graph; caller keeps src_node and
+        lets the VLM find it). Name-matched, not id-matched: element ids differ
+        between capability synthesis and the graph edges, but labels are stable.
+        """
+        if self.G is None or not src_node or not value:
+            return ""
+        if value == RUNTIME_PLACEHOLDER or src_node not in self.G:
+            return ""
+        want = value.strip().lower()
+        if not want:
+            return ""
+        # exact label match first, then bidirectional substring
+        fuzzy = None
+        for _, tgt, ed in self.G.out_edges(src_node, data=True):
+            lbl = self._norm_edge_label(ed.get("element_label", ""))
+            if not lbl:
+                continue
+            if lbl == want:
+                return tgt
+            if fuzzy is None and (want in lbl or lbl in want):
+                fuzzy = tgt
+        return fuzzy or ""
+
     def _resolve_refs(self, ref_names: List[str],
                       params: Dict[str, Any]) -> List[CapabilityRef]:
         """Map LLM-cited capability names back to loaded caps + grounding."""
@@ -395,6 +443,12 @@ class CapabilityInstructionGenerator:
                 value = str(params[cap.slot])
             if runtime:
                 value = RUNTIME_PLACEHOLDER
+            # Navigation resolution: if this capability's value names a page
+            # reachable by one click from cap.node_id, the real goal is that
+            # landing page — set target_node so graph nav aims there instead of
+            # concluding "already at target" (the control's own page). Only
+            # fires for compile-time values; runtime placeholders resolve live.
+            target_node = self._resolve_nav_target(cap.node_id, value)
             refs.append(CapabilityRef(
                 node_id=cap.node_id,
                 page_name=cap.page_name,
@@ -405,6 +459,7 @@ class CapabilityInstructionGenerator:
                 runtime=runtime,
                 elements=cap.elements,
                 element_map=cap.element_map,
+                target_node=target_node,
             ))
         return refs
 
@@ -461,6 +516,10 @@ class CapabilityInstructionGenerator:
                         eid = first[0] if first else ""
                 elif r.elements:
                     eid = r.elements[0]
+                # For navigation refs aim graph nav at the LANDING page
+                # (target_node), not the control's own page, else nav sees
+                # current==target and skips. Falls back to node_id otherwise.
+                nav_target = getattr(r, "target_node", "") or r.node_id
                 steps.append(ScenarioStep(
                     step_number=i,
                     node_id=r.node_id,
@@ -468,7 +527,7 @@ class CapabilityInstructionGenerator:
                     low_level_instruction=lli,
                     action_type="CLICK",
                     target_page=r.page_name,
-                    graph_node_id=r.node_id,
+                    graph_node_id=nav_target,
                     element_id=eid,
                     control_label=r.name,
                     current_value=r.value,

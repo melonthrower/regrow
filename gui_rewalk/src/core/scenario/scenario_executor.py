@@ -779,6 +779,98 @@ class ScenarioExecutor:
 
     # ── Graph-guided deterministic replay (D21) ──────────────────────────
 
+    def _scroll_to_find(self, want: str, obs: Any, app_name: str,
+                        max_scrolls: int = 8):
+        """Bring an off-screen graph-nav hop target into view by scrolling.
+
+        Graph replay clicks the next edge's element located in the LIVE a11y
+        tree; if that element is below the fold (e.g. 'Sound & vibration', 7th
+        in the Settings home list) the viewport dump misses it and replay
+        aborts to the VLM, which then oscillates up/down without committing
+        (the CAP0254 / user '上下滑动循环' failure). Scroll the content area
+        down — re-dumping each time — until the element appears or the page
+        stops changing. Returns (element_or_None, new_obs, new_elements,
+        scroll_steps); scroll_steps are nav-trajectory dicts so the replayed
+        scrolls are persisted faithfully.
+        """
+        wl = (want or "").strip().lower()
+        sw, sh = getattr(self.env, "screen_size", (1080, 1920)) or (1080, 1920)
+        steps: List[Dict] = []
+        elements: List = []
+        prev_names = None
+
+        def _match(els):
+            for e in els:
+                en = (getattr(e, "name", "") or getattr(e, "text", "") or "").strip().lower()
+                if en and (en == wl or wl in en):
+                    return e
+            return None
+
+        unchanged = 0
+        for _i in range(max_scrolls):
+            a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+            elements = filter_nodes_for_app(a11y, app_name, full_window=True) if a11y else []
+            found = _match(elements)
+            cur_names = [(getattr(e, "name", "") or getattr(e, "text", "") or "")
+                         for e in elements]
+            logger.debug("scroll_to_find[%d] want=%r found=%s elems=%s",
+                         _i, want, bool(found),
+                         [n[:16] for n in cur_names if n][:10])
+            if found is not None:
+                return found, obs, elements, steps
+            names = tuple(sorted(cur_names))
+            # Patience (D18/D20): a single unchanged dump can be swipe-animation
+            # jitter, not the real bottom. Only stop after 2 consecutive
+            # unchanged viewports.
+            if names == prev_names:
+                unchanged += 1
+                if unchanged >= 2:
+                    break
+            else:
+                unchanged = 0
+            prev_names = names
+            sx, sy = ScenarioExecutor._content_scroll_point(elements, sw, sh)
+            ss_before = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
+            # amount=1 (small step): amount=3 scrolls ~3 viewports and skips the
+            # middle band entirely — e.g. it jumped Settings home straight from
+            # the top (…Battery) to the bottom (Safety…Tips), hopping clean over
+            # 'Sound & vibration' (item 7) so it never appeared. Step one screen
+            # at a time so every item is observed.
+            obs = self.env.step(
+                {"action_type": "SCROLL",
+                 "parameters": {"x": sx, "y": sy, "point": {"x": sx, "y": sy},
+                                "direction": "down", "amount": 1}}, pause=2)
+            step_id = self._global_step_id
+            self._global_step_id += 1
+            nav_before = ""
+            try:
+                if ss_before and self.screenshot_dir:
+                    os.makedirs(self.screenshot_dir, exist_ok=True)
+                    nav_before = os.path.join(
+                        self.screenshot_dir, f"navscroll_{step_id}.png")
+                    with open(nav_before, "wb") as _f:
+                        _f.write(ss_before)
+            except Exception:
+                nav_before = ""
+            steps.append({
+                "step": step_id,
+                "action": "SCROLL",
+                "action_json": json.dumps(
+                    {"action_type": "SCROLL",
+                     "parameters": {"x": sx, "y": sy,
+                                    "direction": "down", "amount": 1}}),
+                "element_name": f"scroll to find {want}",
+                "element_role": "",
+                "source": "graph_replay_scroll",
+                "scenario_instruction": f"导航: 滚动寻找 {want}",
+                "screen_before": nav_before,
+                "reverse_had_effect": True,
+            })
+        # one last dump after the final scroll
+        a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+        elements = filter_nodes_for_app(a11y, app_name, full_window=True) if a11y else []
+        return _match(elements), obs, elements, steps
+
     def _graph_navigate(self, target_node: str, obs: Any,
                         app_name: str, max_hops: int = 6):
         """Navigate to target_node by replaying the graph's shortest path.
@@ -800,6 +892,8 @@ class ScenarioExecutor:
             ss = obs.get("screenshot", b"") if isinstance(obs, dict) else b""
             elements = filter_nodes_for_app(a11y, app_name, full_window=True) if a11y else []
             cur, conf = sg.match_live_state(elements=elements, screenshot_bytes=ss)
+            logger.info("Graph nav: cur=%s/%s target=%s (%d live elems)",
+                        (cur or "-")[:8], conf, target_node[:8], len(elements))
             if not cur:
                 break                      # off-graph → let VLM take over
             if cur == target_node:
@@ -807,6 +901,7 @@ class ScenarioExecutor:
             try:
                 path = nx.shortest_path(G, cur, target_node)
             except (nx.NetworkXNoPath, nx.NodeNotFound):
+                logger.info("Graph nav: no path %s -> %s", cur[:8], target_node[:8])
                 break                      # unreachable → VLM
             if len(path) < 2:
                 break
@@ -822,7 +917,15 @@ class ScenarioExecutor:
                     hit = e
                     break
             if hit is None:
-                break                      # name not found live → VLM fallback
+                # Off-screen hop target (D19-class): the wanted nav element is
+                # below the fold. Scroll it into view before giving up to the
+                # VLM (which oscillates without clicking — CAP0254). Persist the
+                # scroll steps into the replay trajectory.
+                hit, obs, elements, scroll_steps = self._scroll_to_find(
+                    want, obs, app_name)
+                nav.extend(scroll_steps)
+                if hit is None:
+                    break                  # truly not found → VLM fallback
             x = hit.screen_x + hit.width // 2
             y = hit.screen_y + hit.height // 2
             ss_before = ss
@@ -1124,6 +1227,35 @@ class ScenarioExecutor:
             except Exception as e:
                 logger.warning("reset_environment(docker) failed: %s", e)
                 return False
+        if provider == "android":
+            # Android has no snapshot revert here, and previously did NOTHING
+            # between episodes — so system-level mutations LEAKED across episodes
+            # (a prior task that bumped font size / display size / volume left the
+            # next task starting dirty: instructions like "set volume to 50%" are
+            # judged against a polluted baseline, and "display size 120%" tasks
+            # inherited a changed font_scale). Restore the commonly-mutated
+            # settings to defaults before each episode. Best-effort: each command
+            # is independent so one failing (image-specific) doesn't abort.
+            ctrl = getattr(self.env, "controller", None)
+            if ctrl is None or not hasattr(ctrl, "adb_shell"):
+                return False
+            reset_cmds = [
+                "settings put system font_scale 1.0",          # font size
+                "wm density reset",                             # display size
+                "cmd media_session volume --stream 3 --set 7",  # media volume → mid
+                "cmd media_session volume --stream 2 --set 5",  # ring volume → mid
+                "settings put system screen_brightness 128",    # brightness
+                "settings put system accelerometer_rotation 0", # rotation lock off-state
+            ]
+            done = 0
+            for c in reset_cmds:
+                try:
+                    ctrl.adb_shell(c); done += 1
+                except Exception as e:
+                    logger.debug("android reset cmd failed (%s): %s", c[:30], e)
+            logger.info("reset_environment(android): reset %d/%d system settings "
+                        "(font/density/volume/brightness)", done, len(reset_cmds))
+            return done > 0
         if provider not in {"vmware", "virtualbox"}:
             logger.info("reset_environment: provider %r has no snapshot revert "
                         "— skipping (relying on app relaunch)", provider)
@@ -2757,8 +2889,15 @@ class ScenarioExecutor:
         to 3 times before giving up. See 20250618 collection notes.
         """
         from ..graph.traversal import (startup_reset_app, launch_app,
-                                        _maximize_app_window, _focus_app_window,
-                                        _active_window_wm_class)
+                                        _maximize_app_window, _focus_app_window)
+        # Diagnostic-only (logs the active window's wm class). Optional: older
+        # traversal.py builds (e.g. some deployed servers) predate it, so degrade
+        # to a placeholder rather than fail the whole import/episode.
+        try:
+            from ..graph.traversal import _active_window_wm_class
+        except ImportError:
+            def _active_window_wm_class(_env):
+                return "?"
         from ..graph.app_filter import filter_nodes_for_app, check_app_focused
         import time as _t
         logger.info("Switching to app: %s", app_name)

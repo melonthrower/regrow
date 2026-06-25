@@ -87,6 +87,22 @@ def main():
             instruction=x["instruction"],
             capability_refs=[CapabilityRef(**r) for r in x["capability_refs"]],
             runtime_slots=x["runtime_slots"], params=x["params"]) for x in raw]
+        # Backfill nav target_node for instruction files written before the
+        # navigation-resolution fix (target_node missing → control's own page
+        # was used as the graph-nav goal → "already at target", no nav). Old
+        # files load with target_node="" — recompute it from the graph here so
+        # reused instructions get the same landing-page targeting as fresh ones.
+        _bf = 0
+        for _ins in instrs:
+            for _r in _ins.capability_refs:
+                if not getattr(_r, "target_node", "") and _r.value:
+                    _t = gen._resolve_nav_target(_r.node_id, _r.value)
+                    if _t and _t != _r.node_id:
+                        _r.target_node = _t
+                        _bf += 1
+        if _bf:
+            print(f"[nav-fix] backfilled target_node for {_bf} navigation refs",
+                  flush=True)
     else:
         _is_android = args.vm_provider == "android"
         _gen_model = args.model or ("Qwen" if _is_android else "Doubao")
@@ -108,12 +124,15 @@ def main():
         "capability_refs": [r.to_dict() for r in ins.capability_refs],
         "runtime_slots": ins.runtime_slots, "params": ins.params,
     } for ins in instrs}
-    # target node = last capability_ref's node (final sub-goal)
-    targets = {ins.instruction_id: (ins.capability_refs[-1].node_id
+    # target node = last capability_ref's LANDING page (target_node when the
+    # ref is a resolved navigation, else its own node) — the real final sub-goal
+    def _tnode(r):
+        return getattr(r, "target_node", "") or r.node_id
+    targets = {ins.instruction_id: (_tnode(ins.capability_refs[-1])
                if ins.capability_refs else "") for ins in instrs}
-    # full sub-goal sequence (each ref's node) for segmented graph distance
-    target_seqs = {ins.instruction_id: [r.node_id for r in ins.capability_refs
-                   if r.node_id] for ins in instrs}
+    # full sub-goal sequence (each ref's landing node) for segmented distance
+    target_seqs = {ins.instruction_id: [_tnode(r) for r in ins.capability_refs
+                   if _tnode(r)] for ins in instrs}
 
     print(f"[instructions] {len(scenarios)} scenarios; "
           f"steps={[len(s.steps) for s in scenarios]}")

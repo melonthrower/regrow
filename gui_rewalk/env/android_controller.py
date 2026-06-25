@@ -264,6 +264,22 @@ class AndroidController:
         elif action_type == "SCROLL":
             self._scroll(params)
 
+        elif action_type == "DRAG":
+            # D32: the executor (_action_from_a11y_response) emits action_type
+            # "DRAG" with de-normalized pixel endpoints x1,y1,x2,y2 (sliders /
+            # drag handles, e.g. volume CAP004). There was NO "DRAG" branch — it
+            # fell through to "Unknown action type" and EVERY drag failed.
+            # Swipe start->end as a slow press-drag; clamp on-screen so an edge
+            # coord (volume slider often near the screen edge) doesn't drop the
+            # gesture the way an off-screen scroll start did.
+            w, h = self.screen_size
+            x1 = max(1, min(w - 1, int(params["x1"])))
+            y1 = max(1, min(h - 1, int(params["y1"])))
+            x2 = max(1, min(w - 1, int(params["x2"])))
+            y2 = max(1, min(h - 1, int(params["y2"])))
+            cmd = adb_utils.generate_swipe_command(x1, y1, x2, y2, duration_ms=800)
+            adb_utils.issue_generic_request(cmd, env)
+
         elif action_type == "DRAG_TO":
             x, y = int(params["x"]), int(params["y"])
             sx = int(params.get("start_x", self.screen_size[0] // 2))

@@ -99,6 +99,60 @@ class PageIdentityJudge:
         return False
 
 
+# ── App-focus guard ───────────────────────────────────────────────────────
+
+_APP_FOCUS_PROMPT = (
+    "这是一张安卓手机截图。我正在遍历目标 app：【{app}】。\n"
+    "判断当前画面是不是仍然停留在【这个目标 app 的界面】里。\n"
+    "下面这些都算【离开了目标 app】（on_app=false）：\n"
+    "- 安卓桌面/启动器主屏（一排排应用图标、搜索栏、底部 Dock）；\n"
+    "- 最近任务/多任务切换界面；\n"
+    "- 通知栏下拉、快捷设置面板、电源菜单（关机/重启）；\n"
+    "- 应用崩溃/无响应弹窗（“XX 已停止运行/没有响应”）；\n"
+    "- 另一个完全不同的 app（如电话、短信、相机、Play 商店），"
+    "但目标 app 内部的子页面/设置页/对话框【仍算在 app 内】(on_app=true)。\n"
+    "纯黑屏/加载中无法判断时给 on_app=false。\n"
+    "只输出 JSON：{{\"on_app\": true 或 false, \"reason\": \"一句话\"}}"
+)
+
+
+class AppFocusGuard:
+    """VLM guard: 'are we still inside the target app?'.
+
+    The engine calls this after each observation. If the screen has left the
+    target app (launcher/home, recents, power menu, a crash dialog, or a
+    DIFFERENT app), the engine relaunches the target app instead of recording
+    the off-app screen as a graph node — exactly the off-app junk the a11y
+    traversal produced. App-internal sub-pages/dialogs stay on_app=true.
+
+    Fails OPEN (assumes on-app) on any VLM error so a flaky judge never blocks
+    legitimate exploration.
+    """
+
+    def __init__(self, agent, app_name: str):
+        self.agent = agent
+        self.app_name = app_name or "(目标应用)"
+
+    def on_app(self, screenshot_bytes: bytes) -> bool:
+        if self.agent is None:
+            return True
+        try:
+            resp, *_ = self.agent.predict_mm(
+                _APP_FOCUS_PROMPT.format(app=self.app_name),
+                [_img_arr(screenshot_bytes)])
+        except Exception as e:
+            logger.warning("app-focus guard failed: %s", e)
+            return True  # fail open
+        parsed = _parse_json(resp)
+        if isinstance(parsed, dict):
+            verdict = bool(parsed.get("on_app", True))
+            if not verdict:
+                logger.info("app-focus: OFF-APP (%s)",
+                            str(parsed.get("reason", ""))[:60])
+            return verdict
+        return True  # unparseable -> fail open
+
+
 # ── Exploration memory (semantic, cross-page) ─────────────────────────────
 
 class ExplorationMemory:

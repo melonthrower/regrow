@@ -49,6 +49,7 @@ class VisualTraversalEngine:
         max_states: int = 50,
         max_actions: int = 200,
         relaunch_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+        focus_guard_enabled: bool = True,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
         from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
@@ -72,10 +73,17 @@ class VisualTraversalEngine:
         # In-traversal VLM agent roles (a11y-free): semantic page identity,
         # cross-page explored-function memory, and the next-button explorer.
         from .visual_agents import (
-            PageIdentityJudge, ExplorationMemory, ExplorerAgent)
+            PageIdentityJudge, ExplorationMemory, ExplorerAgent, AppFocusGuard)
         self.page_judge = PageIdentityJudge(agent)
         self.mem = ExplorationMemory()
         self.explorer = ExplorerAgent(agent, self.mem)
+        # App-focus guard: keep traversal inside the target app; relaunch if a
+        # click/crash kicks us out to the launcher, recents, power menu, a crash
+        # dialog, or a different app — so off-app screens never become nodes.
+        self.relaunch_fn = relaunch_fn
+        self.focus_guard = (
+            AppFocusGuard(agent, app_name) if focus_guard_enabled else None)
+        self._relaunch_attempts = 0
 
         # state_id -> {"elements": [VisualElement], "path": [action dicts]}
         self._state_data: Dict[str, Dict[str, Any]] = {}
@@ -89,6 +97,47 @@ class VisualTraversalEngine:
         tmp.write(shot)
         tmp.close()
         return tmp.name
+
+    # Max consecutive relaunches before we give up guarding (avoid an infinite
+    # relaunch loop if the app simply won't stay up).
+    MAX_RELAUNCH_ATTEMPTS = 3
+
+    def _ensure_on_app(self, obs: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+        """Guarantee ``obs`` is a screen INSIDE the target app.
+
+        If the focus guard reports we left the app (launcher/home, recents,
+        power menu, crash dialog, a different app), relaunch the target app and
+        re-observe — up to ``MAX_RELAUNCH_ATTEMPTS`` times — so off-app screens
+        are never handed to ``_register`` (and thus never become nodes).
+
+        Returns ``(obs, relaunched)``; ``relaunched`` is True iff at least one
+        relaunch happened, in which case the obs is the app ROOT (callers should
+        treat its path as empty, not the click that led off-app). On
+        guard-disabled / no relaunch_fn / exhausted attempts the obs is returned
+        unchanged with whatever relaunch flag was reached.
+        """
+        if self.focus_guard is None or self.relaunch_fn is None:
+            return obs, False
+        shot = obs.get("screenshot")
+        if not shot:
+            return obs, False
+        attempts = 0
+        relaunched = False
+        while attempts < self.MAX_RELAUNCH_ATTEMPTS and not self.focus_guard.on_app(shot):
+            attempts += 1
+            self._relaunch_attempts += 1
+            logger.warning("focus guard: off-app detected, relaunching '%s' "
+                           "(attempt %d)", self.app_name, attempts)
+            try:
+                obs = self.relaunch_fn()
+            except Exception as e:
+                logger.warning("focus guard: relaunch failed: %s", e)
+                return obs, relaunched
+            relaunched = True
+            shot = obs.get("screenshot")
+            if not shot:
+                return obs, relaunched
+        return obs, relaunched
 
     def _register(self, obs: Dict[str, Any], path: List[Dict[str, Any]]) -> Tuple[str, bool]:
         """Register the current screenshot as a state; persist artifacts if new."""
@@ -180,6 +229,7 @@ class VisualTraversalEngine:
     # ── main loop ────────────────────────────────────────────────────────
     def run(self, initial_obs: Dict[str, Any]) -> "Any":
         path: List[Dict[str, Any]] = []
+        initial_obs, _ = self._ensure_on_app(initial_obs)
         current_id, _ = self._register(initial_obs, path)
         current_path = list(self._state_data[current_id]["path"])
         current_obs = initial_obs
@@ -203,6 +253,14 @@ class VisualTraversalEngine:
                 if not ok or obs is None:
                     logger.warning("backtrack to %s failed; marking unreachable", nxt)
                     self.graph.mark_unreachable(nxt)
+                    continue
+                obs, relaunched = self._ensure_on_app(obs)
+                if relaunched:
+                    # backtrack landed off-app and we relaunched to root; the
+                    # intended node wasn't reached, so don't claim it.
+                    current_id, _ = self._register(obs, [])
+                    current_path = list(self._state_data.get(current_id, {}).get("path", []))
+                    current_obs = obs
                     continue
                 current_id, _ = self._register(obs, target_path)
                 current_path = list(target_path)
@@ -239,9 +297,22 @@ class VisualTraversalEngine:
                 continue
             self._action_count += 1
 
+            # Focus guard: if this click kicked us out of the target app
+            # (launcher/home, crash dialog, a different app, power menu),
+            # relaunch so the off-app screen never becomes a node. After a
+            # relaunch we are back at the app ROOT, so the click's path no
+            # longer leads there — register at root and skip the misleading edge.
+            obs, relaunched = self._ensure_on_app(obs)
+            current_obs = obs
+            if relaunched:
+                new_id, _ = self._register(obs, [])
+                current_id = new_id
+                current_path = list(self._state_data.get(new_id, {}).get("path", []))
+                self._maybe_save()
+                continue
+
             new_path = current_path + [action]
             new_id, is_new = self._register(obs, new_path)
-            current_obs = obs
             self.graph.add_transition(
                 src=current_id, dst=new_id, action=action,
                 element_id=str(elem.id), element_label=elem.name,
@@ -269,11 +340,12 @@ class VisualTraversalEngine:
 
 
 def run(env, agent, perception, app_name, output_root, initial_obs,
-        max_states=50, max_actions=200, relaunch_fn=None):
+        max_states=50, max_actions=200, relaunch_fn=None,
+        focus_guard_enabled=True):
     """Convenience entry: build the engine and run it."""
     engine = VisualTraversalEngine(
         env=env, agent=agent, perception=perception, app_name=app_name,
         output_root=output_root, max_states=max_states, max_actions=max_actions,
-        relaunch_fn=relaunch_fn,
+        relaunch_fn=relaunch_fn, focus_guard_enabled=focus_guard_enabled,
     )
     return engine.run(initial_obs)

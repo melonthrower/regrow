@@ -1,0 +1,126 @@
+# 视觉主导遍历模块 (visual_traversal)
+
+## 功能说明
+
+路 B 视觉主导遍历：输入纯截图，用 VLM + OmniParser 识别并命名按钮，
+视觉哈希做状态去重，像素坐标直接点击，**全程不依赖 A11y 树**。
+
+这是与现有 `traversal.py`（a11y 主导）**平行**的独立模块，不修改任何既有文件。
+
+## 设计动机
+
+现有按钮识别完全依赖 A11y：元素提取、`state_id`、`global_uid`、回溯全部扫 a11y 树。
+痛点：a11y 里 `name=""` 的哑按钮（toggle、纯图标、Logs 侧栏 label）探不到；
+OmniParser/`GUIDecorator` 接线已存在但从未被决策回路调用（空转）。
+
+用户指令：完全摆脱 A11y，改动不影响现有框架，全部落在新建文件。
+
+## 文件结构
+
+```
+src/core/visual_traversal/
+├── __init__.py            # 导出 VisualPerception/VisualStateRegistry/...
+├── visual_perception.py   # 感知层：截图→YOLO→SoM编号→VLM统一命名→VisualElement
+├── visual_state.py        # 视觉身份：state_id(pHash+SSIM) + element uid(区域指纹)
+├── visual_backtrack.py    # 视觉回溯：Escape → VLM找返回键 → 硬重启回放
+├── visual_engine.py       # BFS 主循环（纯视觉）
+└── artifacts.py           # 产物写盘（StateGraph 兼容 layout）
+
+run_visual_traversal.py    # 入口（含 --perception-only 单图验证模式）
+run_visual_calculator.ps1  # 启动脚本
+```
+
+## 复用的现有接口（import-only，不修改）
+
+| 能力 | 来源 |
+|---|---|
+| YOLO检测/去重叠/caption | `gui_rewalk.env.utils`: `predict_yolo` / `remove_overlap_new` / `get_parsed_content_icon` / `get_yolo_model` |
+| 状态图 | `StateGraph.add_state/add_transition/save`（`state_type="visual"`，原生支持 `visual_fingerprint`）|
+| 视觉哈希 | `StateGraph.compute_visual_state_id`（pHash）/ `compute_visual_fingerprint` |
+| SSIM | `gui_rewalk.src.core.reverse.image_ssim_calculator.get_image_ssim` |
+| VLM | `GUIGenAgent.predict_mm(prompt, [ndarray])` |
+| VM I/O | `DesktopGUIGenEnv.step(action_dict, pause)` / `_get_obs()` / `controller.get_screenshot()` |
+
+## 关键设计
+
+- **命名 = VLM 统一命名**：检测框画 SoM 编号 → 整图交 VLM → 返回 JSON
+  `[{"id","name","type","interactive"}]`；VLM 没覆盖到的框用 Florence-2 caption 兜底。
+- **点击 = 像素坐标**：`execute_gui_action` 的 CLICK 直接吃 `(x,y)` 喂 pyautogui，
+  执行层本就不经 a11y，这是路 B 成立的基础。
+- **状态去重**：pHash 距离 ≤5 视为候选同态，再用 SSIM≥0.85 复核才合并。
+- **元素身份**：`compute_element_uid` = 元素区域 pHash + 3×3 网格 zone，替代 a11y `global_uid`。
+- **危险元素**：名字含关机/重启/注销/格式化/删除等词的元素跳过点击（`DANGER_WORDS`）。
+- **回溯三层**：Escape → 在已命名元素里找 back/返回/关闭控件点击 → 硬重启回放
+  `action_path_from_root` 坐标序列；每层后 SSIM 验证是否到达目标态。
+
+## 验证
+
+1. 感知层单测：`--perception-only --image <png>`，看 `som_labeled.png` 框覆盖 + `elements.json` 名字。
+2. 纯视觉点击连通性：跑 calculator，`max_states=5`，确认坐标点击真能进子页面（路B成败关键）。
+3. 状态去重：检查 graph.json 无同页面重复建节点。
+4. 回溯：看日志确认点完一页能返回父页继续 BFS。
+5. 产物兼容：用现有 `trajectory_composer` 读 graph.json 跑通。
+6. 回归：`git status` 确认现有 traversal.py/app_filter.py/state_graph.py 未改。
+
+## 修改历史
+
+- 初版：建模块骨架，感知/状态/回溯/引擎/产物五件 + 入口脚本文档。VLM统一命名、BFS全覆盖、一步到位完整回路。
+- 接入 OCR：`detect()` 由纯 YOLO 改为 YOLO+OCR（对齐官方 OmniParser——官方本体不含 OCR 模型，
+  顶部无条件 `import easyocr` + `from paddleocr import PaddleOCR`）。实测设置页 YOLO 56 框 → YOLO+OCR 78 框，
+  多出的 22 个是左侧导航菜单这类纯文字入口。去重分析确认无重复/高IoU/嵌套框。
+  - OCR 引擎可配：`ocr_engine` = easyocr(默认，对齐官方) / paddleocr；`ocr_languages` 默认 en+ch_sim。
+  - 懒加载 reader（比官方模块顶部初始化更克制，不用 OCR 时不占内存）。
+  - 命令行：`--no_ocr` 关 OCR、`--ocr_engine`、`--ocr_lang`。
+  - 命名兜底链：VLM 统一命名 → OCR content（文字入口）→ Florence-2 caption → 空。
+  - 分析脚本：`tools/compare_yolo_vs_omniparser.py`、`tools/analyze_box_dedup.py`。
+- 加视觉筛选层 `visual_filter.py`（截图版 app_filter.py），与 a11y 版逐条对齐：
+  - ① App 窗口裁剪：VLM 返回主窗口框，中心在框外的（Dock/状态栏/桌面）丢弃。
+  - ② 活动表面/模态收窄：VLM 返回 `is_modal` + 模态框 bbox，检测到模态时裁剪用模态框
+    （对齐 a11y `_pick_active_surface`：有模态框只探模态框，背后菜单不点）。
+  - ③ static 文字过滤：VLM 每元素 `category`，纯展示 `static` 不进 BFS 待点队列。
+  - ④ 窗口装饰排除：VLM `category=chrome` + 名字匹配（关闭/最小化/最大化）跳过，避免误点关窗。
+  - 全部信号来自**同一次** VLM 命名调用（window+is_modal+modal+category），不增加 API 调用。
+  - `detect_and_name(apply_filter=True)` 默认过滤；`=False` 保留全部（标注/检视用）。
+  - 标注脚本 `tools/annotate_buttons_on_nodes.py` 用颜色展示过滤决策：
+    黄=活动表面框，灰=窗口外，红=chrome，紫=static，绿/蓝=保留(vlm/ocr)。
+  - 与 a11y 的本质差异：a11y 靠 `st:modal/active/focusable/sensitive` 语义属性，视觉靠 VLM 判断
+    + 几何裁剪（2% margin 容错），非 100% 精确但实测带模态框复杂页行为正确。
+- 对齐 a11y 四分类（dangerous/shallow/navigation/display），复用 graph_prompts.py 的权威定义：
+  - VLM 命名时为每个元素返回 category（四选一），替代原 control/nav/input/static/chrome。
+  - **navigation**=可能开新界面→**点**（唯一可点类，OCR 文字入口默认归此）。
+  - **shallow**=页内可预测操作（计算器数字/调值/复制等）→**跳过但记录**为 node_local_functions
+    （对齐 a11y，写进 state_meta.json，"只发现功能不执行"）。
+  - **dangerous**=关机/重启/注销 + 删除/重置/格式化/安装/保存应用/权限开关→**绝不点**。
+  - **display**=纯展示只读→跳过。
+  - 名字安全网 `_DANGER_NAMES`：即使 VLM 误判，名字命中删除/清空/格式化/最小化等也强制 dangerous
+    （防御纵深）。cancel/取消**故意不在**网内——关对话框是安全的回溯正道。
+  - 引擎 `_register` 把 shallow 的 node_local_functions 传给 artifacts 写盘；BFS 只点 navigation。
+  - 标注脚本颜色改为四分类：绿=navigation(点)、红=dangerous、橙=shallow(记录)、紫=display、灰=窗口外。
+  - 实测 Trash 模态框：Empty Trash 正确标红 dangerous 不点，Cancel 归 navigation 可点关窗，
+    背后设置项窗口外变灰——完全符合"只发现页面、不执行危险功能"。
+
+## 2026-06-27 应用焦点守卫 AppFocusGuard（治"离开目标 app 仍记节点"）
+
+**问题**（android_calculator it0 实测）：纯视觉引擎**没有应用焦点保护**。一旦某次点击/崩溃
+把画面带出目标 app（安卓桌面/启动器、最近任务、电源菜单、崩溃弹窗、或切到另一个 app），
+引擎照样把这些**离 app 画面注册成图节点**继续探索——正是 a11y 遍历产出的那种垃圾节点。
+日志现象：注册出 `0 clickable, 0 node-local` 的空节点（桌面/加载页感知不到可点元素），
+`landed_on_target_app=false`。app 名写错时还会在桌面乱走（曾观测）。
+
+**修复**（最通用、惠及所有 app，不是单 app hack）：新增第 4 个 in-traversal VLM 角色
+`AppFocusGuard`（`visual_agents.py`）——一句 `predict_mm` 判"当前画面是否仍在目标 app 内"。
+判离开的情形：启动器主屏 / 最近任务 / 通知栏快捷面板 / 电源菜单 / 崩溃无响应弹窗 /
+完全不同的 app；**app 内部子页/设置页/对话框仍算 on_app=true**（不误杀正常深入）。
+VLM 出错/不可解析时**fail-open**（默认在 app 内），避免抖动阻断正常探索。
+
+引擎接线（`visual_engine.py`）：
+- 新增 `_ensure_on_app(obs) -> (obs, relaunched)`：守卫报告离 app 时调用 `relaunch_fn`
+  （android = `startup_reset_app` 重新拉起目标 app）重新观测，最多 `MAX_RELAUNCH_ATTEMPTS=3` 次
+  防死循环。**离 app 画面永不进 `_register`，故永不成节点**。
+- 三个观测点全部过守卫：初始 obs、每次点击 `env.step` 之后、回溯落地之后。
+- 点击/回溯触发 relaunch 后画面回到 **app 根**，那条点击路径已不再通向此处 →
+  以空 path 在根注册、**不记误导边**（标注"此按钮退出了 app，恢复回根"语义）。
+- 开关 `focus_guard_enabled`（默认 True）；`agent is None` 或无 `relaunch_fn` 时自动旁路。
+
+意义：兼顾**崩溃韧性**（崩了自动重拉接着探）与**节点纯净**（不再混入桌面/别的 app/电源菜单），
+对齐 PROJECT_GOAL "no garbage / off-app nodes"。代价：每个观测点多一次 VLM 调用（fail-open）。

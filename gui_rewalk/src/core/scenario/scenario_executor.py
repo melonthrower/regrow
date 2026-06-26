@@ -148,6 +148,18 @@ OPERATION RULES (read carefully — these prevent the most common failures):
 - ALREADY DONE: if the current sub-goal's target state already holds (e.g. the
   toggle is already ON, the value is already set), respond FINISHED. Do NOT
   click anything "just in case" — a needless click flips it the wrong way.
+- DISABLED / GRAYED-OUT CONTROL: before clicking, judge whether the control is
+  interactive. A control that is greyed-out, dimmed, faded, shown with reduced
+  opacity, or labeled empty/unavailable (e.g. "No SIM", "Not available", an
+  empty list where the item should be) is DISABLED — clicking it does nothing.
+  If the control REQUIRED to accomplish the task is disabled and nothing on this
+  screen can enable it first, do NOT click it (and do NOT click it repeatedly):
+  respond IMPOSSIBLE immediately, naming the disabled control in "reason" (e.g.
+  "the 'SIMs' entry is greyed-out — no SIM present, cannot toggle it"). Only
+  click a disabled-looking control if there is a clear enabling step you can
+  take first. Repeatedly clicking a control that produced no visible change on
+  the previous turn is forbidden — treat the no-response as proof it is disabled
+  and switch to IMPOSSIBLE.
 - TYPING TEXT: you must FIRST click the target text field to focus it (one CLICK
   action), and only TYPE on the NEXT turn once it is focused. Never emit TYPE
   without having clicked into the field first.

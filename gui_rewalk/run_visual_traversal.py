@@ -45,6 +45,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--screen_height", type=int, default=1080)
     p.add_argument("--headless", action="store_true")
     p.add_argument("--app_name", default="calculator")
+    # android (route B on a phone — pure visual, never reads the a11y tree)
+    p.add_argument("--android_console_port", type=int, default=5554)
+    p.add_argument("--android_grpc_port", type=int, default=8554)
+    p.add_argument("--avd_name", default="")
     # models
     p.add_argument("--model", default="Doubao")
     p.add_argument("--model_version", default="doubao-seed-1-8-251228")
@@ -134,13 +138,33 @@ def run_full(args) -> int:
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=args.max_tokens, temperature=args.temperature,
                         use_ark=args.use_ark, enable_thinking=args.enable_thinking)
-    # KEY: a11y tree is never requested in route B.
-    env = DesktopGUIGenEnv(
-        provider_name=args.vm_provider, path_to_vm=args.path_to_vm,
-        action_space=agent.action_space,
-        screen_size=(args.screen_width, args.screen_height),
-        headless=args.headless, require_a11y_tree=False, os_type="Ubuntu",
-    )
+    is_android = args.vm_provider == "android"
+    # KEY: a11y tree is never requested in route B (require_a11y_tree=False).
+    if is_android:
+        from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
+        from gui_rewalk.src.config.config import (
+            ANDROID_DEFAULT_AVD, ANDROID_STATUS_BAR_CROP_PX,
+            ANDROID_NAV_BAR_CROP_PX, android_package_aliases,
+        )
+        from gui_rewalk.src.core.graph import state_graph as _sg
+        # crop dynamic status/nav bars out of the visual hash (same as a11y traversal)
+        _sg.set_visual_crop(ANDROID_STATUS_BAR_CROP_PX, ANDROID_NAV_BAR_CROP_PX)
+        env = AndroidGUIGenEnv(
+            avd_name=args.avd_name or ANDROID_DEFAULT_AVD,
+            console_port=args.android_console_port,
+            grpc_port=args.android_grpc_port,
+            action_space=agent.action_space,
+            headless=True,
+            require_a11y_tree=False,
+            package_aliases=android_package_aliases(),
+        )
+    else:
+        env = DesktopGUIGenEnv(
+            provider_name=args.vm_provider, path_to_vm=args.path_to_vm,
+            action_space=agent.action_space,
+            screen_size=(args.screen_width, args.screen_height),
+            headless=args.headless, require_a11y_tree=False, os_type="Ubuntu",
+        )
     yolo, caption_mp = _build_perception(args)
     perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
                                   box_threshold=args.box_threshold,
@@ -153,16 +177,31 @@ def run_full(args) -> int:
                                f"{args.app_name}_{time.strftime('%Y%m%d_%H%M%S')}")
     os.makedirs(output_root, exist_ok=True)
 
+    from gui_rewalk.src.core.graph.traversal import startup_reset_app
+
     agent.reset(logger)
     env.reset()
-    if args.vm_provider != "android":
+    if not is_android:
         time.sleep(60)
+    # Launch the target app (kill → clear → relaunch) so traversal starts on it,
+    # not on whatever was last open. Pure-visual: no a11y needed to launch/observe.
+    if args.app_name:
+        logger.info("Startup-resetting app '%s' ...", args.app_name)
+        if not startup_reset_app(env, args.app_name):
+            logger.warning("App '%s' did not appear within timeout — continuing",
+                           args.app_name)
     obs = env._get_obs()
 
     def relaunch_fn():
-        env.reset()
-        if args.vm_provider != "android":
-            time.sleep(60)
+        # Recover by relaunching the TARGET app (not just env.reset, which for a
+        # crashed/off-app state would land on home). Visual engine calls this when
+        # backtracking fails.
+        if args.app_name:
+            startup_reset_app(env, args.app_name)
+        else:
+            env.reset()
+            if not is_android:
+                time.sleep(60)
         return env._get_obs()
 
     visual_engine.run(

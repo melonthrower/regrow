@@ -177,6 +177,12 @@ STAY INSIDE THE APP:
 - Do NOT close the application window.
 - If the target isn't visible, SCROLL (hover content first) to reveal it. Only
   use IMPOSSIBLE when the requested option genuinely does not exist after looking.
+- SEARCH EXHAUSTION: scroll a list/page in ONE direction to cover it; do NOT
+  oscillate up-and-down. Once you have seen the whole scrollable content (you
+  reached the end, or a scroll revealed nothing new, or a message tells you the
+  list has been fully viewed) and the target still is not there, it is NOT
+  present — respond IMPOSSIBLE instead of scrolling again. Scrolling the same
+  list back and forth makes no progress and is forbidden.
 
 EFFICIENCY: when several ways reach the goal, pick the FEWEST-action path; prefer
 a direct control over opening extra menus/dialogs you don't need.
@@ -788,6 +794,27 @@ class ScenarioExecutor:
             return parsed if isinstance(parsed, dict) else None
         except (json.JSONDecodeError, ValueError):
             return None
+
+    def _visible_content_keys(self, obs: Any, app_name: str) -> set:
+        """Semantic names of the elements currently on screen (for coverage).
+
+        Used by the search-exhaustion tracker to tell whether a scroll surfaced
+        anything new. Names (not coords) so the same item before/after a scroll
+        counts once. Empty set on an unparseable tree (treated as 'no signal').
+        """
+        a11y = obs.get("accessibility_tree", "") if isinstance(obs, dict) else ""
+        if not a11y:
+            return set()
+        try:
+            els = filter_nodes_for_app(a11y, app_name, full_window=True)
+        except Exception:
+            return set()
+        keys = set()
+        for e in els:
+            nm = (getattr(e, "name", "") or getattr(e, "text", "") or "").strip()
+            if nm:
+                keys.add(nm)
+        return keys
 
     # ── Graph-guided deterministic replay (D21) ──────────────────────────
 
@@ -2483,6 +2510,17 @@ class ScenarioExecutor:
         no_effect_count = 0  # consecutive no-effect actions
         wrong_count = 0  # 意图闸: "有变化但走错方向" 的重试计数 (preemptive correction)
         action_sigs: List[str] = []  # action signatures for loop detection
+        # Search-exhaustion tracker (general, not target-specific): accumulate
+        # the content the agent has seen across scrolls. When a scroll reveals
+        # nothing new, the whole scrollable area has been covered — the agent
+        # tends NOT to realize this across turns and oscillates up/down forever
+        # (CAP0553: scrolled the app list 20+ times hunting an app that isn't
+        # installed). We feed back an explicit "you've now seen the whole list"
+        # hint so the VLM can decide IMPOSSIBLE, rather than hard-coding any
+        # particular target.
+        seen_content: set = set()
+        scroll_no_new = 0
+        search_exhausted = False
 
         for _ in range(8):  # max 8 sub-actions per step
             step_data, obs, finished = self._a11y_step(
@@ -2528,6 +2566,35 @@ class ScenarioExecutor:
                 history.append(f'{act_desc}  (思路: {thought})')
             else:
                 history.append(act_desc)
+
+            # Search-exhaustion tracking: after a SCROLL, measure how much NEW
+            # content it revealed. Once two scrolls in a row surface nothing new,
+            # the whole scrollable area has been covered — tell the VLM so it can
+            # conclude IMPOSSIBLE instead of oscillating. General, target-free:
+            # we never look for a specific item, only whether the view is still
+            # producing unseen content.
+            if act == "SCROLL":
+                cur = self._visible_content_keys(obs, current_app)
+                new = cur - seen_content
+                seen_content |= cur
+                if cur and not new:
+                    scroll_no_new += 1
+                else:
+                    scroll_no_new = 0
+                # Inject the "you've seen everything" note ONCE on transition;
+                # clean_instruction persists across turns so a single prepend
+                # carries forward (no stacking).
+                if scroll_no_new >= 2 and not search_exhausted:
+                    search_exhausted = True
+                    logger.info("Search exhausted: scrolled the whole view "
+                                "(%d items seen, no new content) — prompting "
+                                "the agent to decide/IMPOSSIBLE", len(seen_content))
+                    clean_instruction = (
+                        "NOTE: you have now scrolled through the ENTIRE list/page "
+                        "and no new items are appearing — you have seen everything "
+                        "here. If the target is not among what you have seen, it is "
+                        "NOT present: respond IMPOSSIBLE. Do NOT scroll again.\n"
+                        + clean_instruction)
 
             # Loop detection: same action signature repeated => spinning in place
             # (catches repeated win+i / repeated TYPE that DO change pixels but

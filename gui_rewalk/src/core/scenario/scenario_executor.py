@@ -107,7 +107,7 @@ list and no element ids — you locate every target visually in the screenshot.
 
 Overall user request:
 {overall_instruction}
-
+{subtask_progress}
 Current sub-goal:
 {instruction}
 {history_block}
@@ -148,6 +148,12 @@ OPERATION RULES (read carefully — these prevent the most common failures):
 - ALREADY DONE: if the current sub-goal's target state already holds (e.g. the
   toggle is already ON, the value is already set), respond FINISHED. Do NOT
   click anything "just in case" — a needless click flips it the wrong way.
+- SUB-TASK FOCUS: the task is a checklist of sub-tasks (shown under "Progress"
+  when present). Work ONLY on the one marked ▶ (current). Sub-tasks marked ✓ are
+  already done — do NOT redo or touch their controls again. Two sub-tasks may
+  use similar adjacent controls (e.g. a 'Font size' slider and a 'Display size'
+  slider stacked together) — operate the one for the CURRENT sub-goal, not the
+  one you already finished.
 - DISABLED / GRAYED-OUT CONTROL: before clicking, judge whether the control is
   interactive. A control that is greyed-out, dimmed, faded, shown with reduced
   opacity, or labeled empty/unavailable (e.g. "No SIM", "Not available", an
@@ -204,7 +210,9 @@ Analyze the visual difference and respond in JSON (no markdown fences):
   "analysis": "Brief description of what changed visually between the two screenshots",
   "had_effect": true,
   "intent_consistent": true,
-  "step_completed": true
+  "step_completed": true,
+  "value_expressible": true,
+  "achieved_value": ""
 }}
 
 Rules:
@@ -219,6 +227,22 @@ Rules:
   that progresses correctly (even if the step goal is not yet fully done) is
   intent_consistent=true. Be conservative: when unsure, true.
 - step_completed: true if the step goal has been achieved by this action (or was already achieved), false if more actions are needed
+- value_expressible / achieved_value — ADAPTIVE VALUE HANDLING. If the step goal
+  asks for a SPECIFIC value (e.g. "120%", "Larger", "50%"):
+    * If the control CAN express that exact value (an option/percentage/field that
+      matches), set value_expressible=true; step_completed reflects whether it was
+      actually set to that value.
+    * If the control CANNOT express the requested value — e.g. the goal says "120%"
+      but the control is a stepwise slider with named steps and NO percentage at
+      all, or the unit simply does not exist in this UI — set value_expressible=
+      false. In that case, if the action moved the control toward the requested
+      intent to the CLOSEST reasonable setting, accept it: set step_completed=true.
+      Do NOT keep the step incomplete forever over a value the UI can never show.
+    * achieved_value: the value actually reached/selected now (read it off the
+      AFTER screenshot — e.g. the slider's named step, the selected option, the
+      percentage shown). "" if the goal requested no specific value.
+  When the goal requests NO specific value, value_expressible=true and
+  achieved_value="".
 """
 
 
@@ -239,8 +263,14 @@ value shown/selected, the option chosen). Respond JSON only (no markdown fences)
 Be STRICT:
 - Reaching the right page is NOT completing a sub-task — the actual change must
   be visible on screen.
-- If a value is requested (e.g. workspaces = 6) and you cannot see that exact
-  value applied, the sub-task is NOT satisfied.
+- If a value is requested (e.g. workspaces = 6) and the control CAN show that
+  exact value but you cannot see it applied, the sub-task is NOT satisfied.
+- ADAPTIVE VALUE: but if the requested value simply CANNOT be expressed by the
+  control (e.g. the goal says "120%" yet the control is a stepwise slider with
+  named steps and no percentage at all, or uses a unit this UI does not have),
+  then the sub-task counts as satisfied once the control has been moved toward
+  that intent (e.g. the display/font size is visibly enlarged). Do NOT hold a
+  sub-task open forever over an exact value the UI can never display.
 - Return "remaining": [] only when truly EVERY sub-task is satisfied.
 """
 
@@ -331,6 +361,7 @@ class ScenarioExecutor:
         Each branch's trajectory is tagged with "branch": "seq_0" / "seq_1".
         """
         start_time = time.time()
+        self._subtask_progress = ""   # reset checklist for this scenario
         current_app = ""
         obs = self._switch_app(self.default_app)
         current_app = self.default_app
@@ -388,6 +419,36 @@ class ScenarioExecutor:
 
     # ── Sequential scenario execution ────────────────────────────────────
 
+    @staticmethod
+    def _subtask_name(step: "ScenarioStep") -> str:
+        """Human label for a sub-task (one capability function = one step)."""
+        nm = (getattr(step, "control_label", "")
+              or getattr(step, "low_level_instruction", "") or "").strip()
+        # low_level_instruction may be "name → value"; keep it as-is (informative)
+        return nm[:60] if nm else "(sub-task)"
+
+    def _render_subtask_progress(
+        self, steps: "List[ScenarioStep]", current_idx: int,
+        done: "List[bool]",
+    ) -> str:
+        """Render the sub-task checklist (✓ done / ▶ current / ☐ pending) so the
+        action agent knows which capability function it is on and never redoes a
+        finished one (the CAP0047 font-vs-display mix-up)."""
+        if len(steps) <= 1:
+            return ""          # single sub-task: the overall instruction suffices
+        lines = []
+        for i, st in enumerate(steps):
+            if done[i]:
+                mark = "[✓]"
+            elif i == current_idx:
+                mark = "[▶]"
+            else:
+                mark = "[ ]"
+            suffix = "  ← current" if i == current_idx else ""
+            lines.append(f"  {mark} {i+1}. {self._subtask_name(st)}{suffix}")
+        return "Progress (sub-tasks — do ONLY the ▶ one; ✓ are already done):\n" \
+               + "\n".join(lines) + "\n"
+
     def _execute_sequential(
         self,
         scenario: Scenario,
@@ -398,6 +459,10 @@ class ScenarioExecutor:
         """Execute steps sequentially (for non-conditional scenarios)."""
         trajectory: List[Dict] = []
         prev_state_id = ""  # last known graph state, for edge registration
+        # Sub-task progress checklist fed to the action agent (each capability
+        # function = one sub-task). Marked ✓ as each step completes.
+        _steps = scenario.steps
+        _done = [False] * len(_steps)
 
         # The initial _switch_app (in execute_scenario) flags when the target app
         # never reached the foreground. Collecting anyway would record steps on
@@ -412,12 +477,16 @@ class ScenarioExecutor:
                 "target application did not come to the foreground")
             return trajectory
 
-        for step in scenario.steps:
+        for _si, step in enumerate(scenario.steps):
             if len(trajectory) >= self.max_steps_per_scenario:
                 logger.warning("Scenario %s: hit max steps limit (%d)",
                                scenario.scenario_id,
                                self.max_steps_per_scenario)
                 break
+
+            # Update the checklist fed to the action agent for THIS sub-task.
+            self._subtask_progress = self._render_subtask_progress(
+                _steps, _si, _done)
 
             if (step.app_name and step.app_name != current_app
                     and step.app_name in self.supplement.graphs):
@@ -452,6 +521,10 @@ class ScenarioExecutor:
                 overall_instruction=scenario.instruction,
                 is_final_step=(step == scenario.steps[-1]),
             )
+            # Mark this sub-task ✓ for the checklist if it completed (the next
+            # sub-task's action prompt will show it as done).
+            if done:
+                _done[_si] = True
 
             # Crash detection + retry: a CLICK that wipes most of the screen and
             # leaves the agent ungrounded usually means the target app crashed /
@@ -1473,6 +1546,9 @@ class ScenarioExecutor:
                     "reverse_had_effect": parsed.get("had_effect", True),
                     "reverse_intent_consistent": parsed.get("intent_consistent", True),
                     "reverse_step_completed": parsed.get("step_completed", False),
+                    "reverse_value_expressible": parsed.get("value_expressible", True),
+                    "reverse_achieved_value": str(
+                        parsed.get("achieved_value", "") or "").strip(),
                 }
         except Exception as e:
             logger.warning("Reverse inference failed: %s", e)
@@ -1801,7 +1877,14 @@ class ScenarioExecutor:
                 "绝不要输出占位符\"<runtime>\"本身。"
             )
         elif current:
-            lines.append(f'Target value for this step: "{current}".')
+            lines.append(
+                f'Target value for this step: "{current}". If the control can '
+                f'express this exact value (a matching option/percentage/field), '
+                f'set it precisely. If the control CANNOT express it (e.g. the '
+                f'goal is a percentage but this is a stepwise slider with named steps '
+                f'and no percentage), do NOT give up — operate the control toward '
+                f'the requested intent to the closest reasonable setting; the '
+                f'judge will accept the closest achievable value.')
         # reachability-based anti-give-up hint
         target_node = getattr(step, "graph_node_id", "") or getattr(step, "node_id", "")
         app = getattr(step, "app_name", "") or self.default_app
@@ -2231,6 +2314,7 @@ class ScenarioExecutor:
 
         prompt = SYS_A11Y_ACTION.format(
             overall_instruction=overall_instruction or instruction,
+            subtask_progress=getattr(self, "_subtask_progress", "") or "",
             instruction=instruction_for_prompt,
             history_block=history_block,
             graph_context=graph_context,
@@ -2661,6 +2745,22 @@ class ScenarioExecutor:
                                     rev.get("reverse_sub_instruction", "")[:70],
                                     rev.get("reverse_step_completed", "?"))
                         if rev.get("reverse_step_completed"):
+                            # Adaptive value repair: the step's requested value
+                            # was inexpressible on this control and reverse
+                            # accepted the closest achieved value. Record the
+                            # achieved value (backfilled into the instruction by
+                            # _resolve_runtime_on_final via resolved_value) and
+                            # flag value_relaxed so QC can see it was not exact.
+                            av = rev.get("reverse_achieved_value", "")
+                            if rev.get("reverse_value_expressible") is False and av:
+                                step_data["value_relaxed"] = True
+                                step_data["resolved_value"] = av
+                                step_data["exploration_hint"] = (
+                                    getattr(step, "exploration_hint", "")
+                                    or getattr(step, "control_label", ""))
+                                logger.info("Value relaxed: requested value not "
+                                            "expressible on control — accepted "
+                                            "closest achieved '%s'", av[:40])
                             logger.info("Step goal achieved, moving to next step")
                             break
                         # 意图闸 (preemptive correction): 动作改变了屏幕, 但 reverse

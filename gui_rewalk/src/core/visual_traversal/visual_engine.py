@@ -102,7 +102,9 @@ class VisualTraversalEngine:
     # relaunch loop if the app simply won't stay up).
     MAX_RELAUNCH_ATTEMPTS = 3
 
-    def _ensure_on_app(self, obs: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    def _ensure_on_app(
+        self, obs: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], bool, bool]:
         """Guarantee ``obs`` is a screen INSIDE the target app.
 
         If the focus guard reports we left the app (launcher/home, recents,
@@ -110,20 +112,31 @@ class VisualTraversalEngine:
         re-observe — up to ``MAX_RELAUNCH_ATTEMPTS`` times — so off-app screens
         are never handed to ``_register`` (and thus never become nodes).
 
-        Returns ``(obs, relaunched)``; ``relaunched`` is True iff at least one
-        relaunch happened, in which case the obs is the app ROOT (callers should
-        treat its path as empty, not the click that led off-app). On
-        guard-disabled / no relaunch_fn / exhausted attempts the obs is returned
-        unchanged with whatever relaunch flag was reached.
+        Returns ``(obs, relaunched, on_app)``:
+          * ``relaunched`` — True iff at least one relaunch happened, in which
+            case the obs is the app ROOT (callers should treat its path as
+            empty, not the click that led off-app).
+          * ``on_app`` — True iff the FINAL obs is judged inside the target app.
+            This is the critical signal: when relaunch cannot recover (app
+            crashed for good, app not installed, unrecoverable off-app state)
+            we exhaust attempts and return ``on_app=False`` so callers can
+            REFUSE to register the off-app screen (fail-CLOSED, no junk node)
+            and abort the run instead of looping forever.
+
+        On guard-disabled / no relaunch_fn the obs is returned unchanged with
+        ``on_app=True`` (we can't tell / can't recover, so don't block).
         """
         if self.focus_guard is None or self.relaunch_fn is None:
-            return obs, False
+            return obs, False, True
         shot = obs.get("screenshot")
         if not shot:
-            return obs, False
+            # No screenshot to judge — treat as off-app so we don't register a
+            # blank/garbage node, but we have nothing to relaunch from here.
+            return obs, False, False
         attempts = 0
         relaunched = False
-        while attempts < self.MAX_RELAUNCH_ATTEMPTS and not self.focus_guard.on_app(shot):
+        on_app = self.focus_guard.on_app(shot)
+        while attempts < self.MAX_RELAUNCH_ATTEMPTS and not on_app:
             attempts += 1
             self._relaunch_attempts += 1
             logger.warning("focus guard: off-app detected, relaunching '%s' "
@@ -132,12 +145,17 @@ class VisualTraversalEngine:
                 obs = self.relaunch_fn()
             except Exception as e:
                 logger.warning("focus guard: relaunch failed: %s", e)
-                return obs, relaunched
+                return obs, relaunched, False
             relaunched = True
             shot = obs.get("screenshot")
             if not shot:
-                return obs, relaunched
-        return obs, relaunched
+                return obs, relaunched, False
+            on_app = self.focus_guard.on_app(shot)
+        if not on_app:
+            logger.warning("focus guard: still OFF-APP after %d relaunch attempts "
+                           "for '%s' — refusing to register off-app screen",
+                           attempts, self.app_name)
+        return obs, relaunched, on_app
 
     def _register(self, obs: Dict[str, Any], path: List[Dict[str, Any]]) -> Tuple[str, bool]:
         """Register the current screenshot as a state; persist artifacts if new."""
@@ -227,14 +245,33 @@ class VisualTraversalEngine:
             self.graph.save(self.graph_save_path)
 
     # ── main loop ────────────────────────────────────────────────────────
+    # If we land off-app this many times in a row (relaunch never recovers),
+    # the target app is unlaunchable here (crashed for good / not installed) —
+    # abort instead of looping forever registering / refusing junk screens.
+    MAX_CONSECUTIVE_OFF_APP = 3
+
     def run(self, initial_obs: Dict[str, Any]) -> "Any":
         path: List[Dict[str, Any]] = []
-        initial_obs, _ = self._ensure_on_app(initial_obs)
+        initial_obs, _, on_app = self._ensure_on_app(initial_obs)
+        if not on_app:
+            logger.error(
+                "could not reach target app '%s' on startup (off-app after "
+                "relaunch attempts) — aborting before registering any junk node",
+                self.app_name)
+            self.graph.save(self.graph_save_path)
+            return self.graph
         current_id, _ = self._register(initial_obs, path)
         current_path = list(self._state_data[current_id]["path"])
         current_obs = initial_obs
+        off_app_streak = 0
 
         while self._action_count < self.max_actions:
+            if off_app_streak >= self.MAX_CONSECUTIVE_OFF_APP:
+                logger.error(
+                    "off-app %d times in a row for '%s' — app appears "
+                    "unlaunchable here; stopping traversal",
+                    off_app_streak, self.app_name)
+                break
             if self.graph.graph.number_of_nodes() >= self.max_states and not self._next_unvisited(current_id):
                 logger.info("reached max_states with current state exhausted; stopping")
                 break
@@ -254,7 +291,14 @@ class VisualTraversalEngine:
                     logger.warning("backtrack to %s failed; marking unreachable", nxt)
                     self.graph.mark_unreachable(nxt)
                     continue
-                obs, relaunched = self._ensure_on_app(obs)
+                obs, relaunched, on_app = self._ensure_on_app(obs)
+                if not on_app:
+                    # backtrack landed off-app and relaunch could not recover —
+                    # do NOT register the off-app screen (fail-closed).
+                    off_app_streak += 1
+                    current_obs = obs
+                    continue
+                off_app_streak = 0
                 if relaunched:
                     # backtrack landed off-app and we relaunched to root; the
                     # intended node wasn't reached, so don't claim it.
@@ -302,8 +346,15 @@ class VisualTraversalEngine:
             # relaunch so the off-app screen never becomes a node. After a
             # relaunch we are back at the app ROOT, so the click's path no
             # longer leads there — register at root and skip the misleading edge.
-            obs, relaunched = self._ensure_on_app(obs)
+            obs, relaunched, on_app = self._ensure_on_app(obs)
             current_obs = obs
+            if not on_app:
+                # click kicked us off-app and relaunch could not recover — do
+                # NOT register the off-app screen (fail-closed, no junk node).
+                off_app_streak += 1
+                self._maybe_save()
+                continue
+            off_app_streak = 0
             if relaunched:
                 new_id, _ = self._register(obs, [])
                 current_id = new_id

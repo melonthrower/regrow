@@ -195,9 +195,15 @@ def run_full(args) -> int:
     def relaunch_fn():
         # Recover by relaunching the TARGET app (not just env.reset, which for a
         # crashed/off-app state would land on home). Visual engine calls this when
-        # backtracking fails.
+        # the focus guard sees an off-app screen or backtracking fails.
         if args.app_name:
-            startup_reset_app(env, args.app_name)
+            if not startup_reset_app(env, args.app_name):
+                # App did not appear (crashed for good / not installed / wrong
+                # package). The focus guard will see we are still off-app and,
+                # after MAX_RELAUNCH_ATTEMPTS, abort instead of recording junk.
+                logger.warning("relaunch: app '%s' did not appear — likely "
+                               "crashed or not installed on this device",
+                               args.app_name)
         else:
             env.reset()
             if not is_android:

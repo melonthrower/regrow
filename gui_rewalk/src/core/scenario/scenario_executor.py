@@ -284,6 +284,12 @@ class ScenarioExecutor:
     # finished (in order) instead of the task false-completing.
     _FINALIZE_MAX_ROUNDS = 5
 
+    # 误点重采 (用户): on a wrong click (reverse intent_consistent=False) discard
+    # the contaminated attempt and re-run the whole episode this many times,
+    # feeding past misclicks into the prompt. After this, the intent-gate
+    # falls back to in-place course-correction.
+    _MAX_RECOLLECT = 2
+
     def __init__(
         self,
         agent,
@@ -362,6 +368,10 @@ class ScenarioExecutor:
         """
         start_time = time.time()
         self._subtask_progress = ""   # reset checklist for this scenario
+        self._recollect_enabled = False  # only sequential enables 误点重采
+        self._recollect_mistakes = []
+        self._needs_recollect = False
+        self._recollect_attempt = 0
         current_app = ""
         obs = self._switch_app(self.default_app)
         current_app = self.default_app
@@ -375,8 +385,31 @@ class ScenarioExecutor:
             new_nodes_discovered = sum(
                 1 for t in trajectory if t.get("new_state_discovered"))
         else:
-            trajectory = self._execute_sequential(
-                scenario, obs, current_app, nodes_visited)
+            # Re-collect on wrong click (用户): a misclick contaminates the
+            # trajectory, so instead of course-correcting forward we DISCARD the
+            # attempt and re-run the whole episode from a clean state, feeding the
+            # past mistake(s) into the action prompt so the agent avoids them.
+            # Bounded; after the budget the intent-gate falls back to in-place
+            # course-correction so the episode still produces something.
+            self._recollect_mistakes = []
+            self._recollect_enabled = True
+            for _attempt in range(self._MAX_RECOLLECT + 1):
+                self._needs_recollect = False
+                self._recollect_attempt = _attempt
+                if _attempt > 0:
+                    logger.warning("Scenario %s: wrong click — re-collecting "
+                                   "from scratch (attempt %d/%d) with %d past "
+                                   "mistake hint(s)", scenario.scenario_id,
+                                   _attempt, self._MAX_RECOLLECT,
+                                   len(self._recollect_mistakes))
+                    self._subtask_progress = ""
+                    nodes_visited.clear()
+                    obs = self._switch_app(self.default_app)
+                    current_app = self.default_app
+                trajectory = self._execute_sequential(
+                    scenario, obs, current_app, nodes_visited)
+                if not self._needs_recollect:
+                    break
 
         elapsed = time.time() - start_time
         if scenario.task_structure == "conditional":
@@ -525,6 +558,12 @@ class ScenarioExecutor:
             # sub-task's action prompt will show it as done).
             if done:
                 _done[_si] = True
+
+            # Wrong click → abort this whole attempt; execute_scenario re-collects
+            # the episode clean. Skip finalize: this trajectory is discarded.
+            if getattr(self, "_needs_recollect", False):
+                trajectory.extend(step_traj)
+                return trajectory
 
             # Crash detection + retry: a CLICK that wipes most of the screen and
             # leaves the agent ungrounded usually means the target app crashed /
@@ -1900,6 +1939,31 @@ class ScenarioExecutor:
             return ""
         return "Value guidance:\n" + "\n".join(lines) + "\n"
 
+    def _recollect_mistake_hint(
+        self, step: "Optional[ScenarioStep]", instruction: str,
+    ) -> str:
+        """Hint listing wrong clicks made in prior aborted attempts at THIS
+        sub-goal, so the re-collected run does not repeat them (误点重采)."""
+        mistakes = getattr(self, "_recollect_mistakes", None)
+        if not mistakes:
+            return ""
+        sub = (getattr(step, "low_level_instruction", "") if step else "") \
+            or instruction or ""
+        relevant = [m for m in mistakes if m.get("sub_goal", "") == sub]
+        if not relevant:
+            return ""
+        lines = ["⚠ AVOID PAST MISTAKES — in an earlier attempt at this same "
+                 "sub-goal you clicked the WRONG control here:"]
+        for m in relevant[-3:]:
+            el = m.get("wrong_element", "") or "?"
+            xy = m.get("wrong_xy", "")
+            why = (m.get("what_happened", "") or "").strip()
+            why = f" — it {why[:80]}" if why else ""
+            lines.append(f"  • clicking \"{el}\" {xy} was WRONG{why}.")
+        lines.append("Do NOT click those again — identify the CORRECT target for "
+                     "the sub-goal and click it instead.")
+        return "\n".join(lines)
+
     @staticmethod
     def _offscreen_scroll_hint(
         step: "Optional[ScenarioStep]",
@@ -2299,9 +2363,11 @@ class ScenarioExecutor:
         # the graph knows it's off-screen, tell the agent which way to scroll
         # up-front instead of waiting for it to fail and guess.
         scroll_hint = self._offscreen_scroll_hint(step, elements, graph_node)
-        instruction_for_prompt = (
-            f"{scroll_hint}\n{instruction}" if scroll_hint else instruction
-        )
+        # 误点重采: surface mistakes made in PRIOR aborted attempts at this same
+        # sub-goal so the re-collected run avoids the wrong target.
+        mistake_hint = self._recollect_mistake_hint(step, instruction)
+        parts = [p for p in (mistake_hint, scroll_hint, instruction) if p]
+        instruction_for_prompt = "\n".join(parts) if parts else instruction
 
         # 3. Build prompt with action history
         history_block = ""
@@ -2763,10 +2829,39 @@ class ScenarioExecutor:
                                             "closest achieved '%s'", av[:40])
                             logger.info("Step goal achieved, moving to next step")
                             break
-                        # 意图闸 (preemptive correction): 动作改变了屏幕, 但 reverse
-                        # 判定它"走错了方向"(点中错元素/跳到无关页)——像素 had_effect
-                        # 放行的"有效但错误"步, 这里当场拦下、追加纠正提示重试 (有界,
-                        # 防止过度重试). 重试上限内不接受这一步, 用上一次失败做反例上下文。
+                        # 误点重采 (用户): a wrong click contaminates the run.
+                        # While re-collect budget remains, record the mistake and
+                        # ABORT the whole attempt so execute_scenario re-runs the
+                        # episode clean with this misclick fed into the prompt.
+                        if (rev.get("reverse_intent_consistent") is False
+                                and getattr(self, "_recollect_enabled", False)
+                                and getattr(self, "_recollect_attempt", 0)
+                                    < self._MAX_RECOLLECT):
+                            xy = ""
+                            try:
+                                aj = json.loads(step_data.get("action_json", "{}"))
+                                p = aj.get("parameters", {})
+                                if "x" in p and "y" in p:
+                                    xy = f"(x≈{int(p['x'])}, y≈{int(p['y'])})"
+                            except Exception:
+                                xy = ""
+                            self._recollect_mistakes.append({
+                                "sub_goal": (getattr(step, "low_level_instruction", "")
+                                             or instruction),
+                                "wrong_element": step_data.get("element_name", ""),
+                                "wrong_xy": xy,
+                                "what_happened": rev.get("reverse_analysis", "")
+                                or rev.get("reverse_sub_instruction", ""),
+                            })
+                            logger.warning("Wrong click detected (clicked '%s' %s) "
+                                           "— discarding attempt, will re-collect",
+                                           step_data.get("element_name", "?"), xy)
+                            self._needs_recollect = True
+                            step_data["wrong_click_aborted"] = True
+                            return trajectory, obs, False
+                        # 意图闸 (preemptive correction, fallback after re-collect
+                        # budget): 动作改变了屏幕, 但 reverse 判"走错方向"——当场拦下、
+                        # 追加纠正提示重试 (有界, 防过度重试), 重试上限内不接受这一步。
                         if rev.get("reverse_intent_consistent") is False:
                             wrong_count += 1
                             if wrong_count <= 2:

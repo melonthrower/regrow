@@ -69,6 +69,14 @@ class VisualTraversalEngine:
             ssim_fn=get_image_ssim, relaunch_fn=relaunch_fn,
         )
 
+        # In-traversal VLM agent roles (a11y-free): semantic page identity,
+        # cross-page explored-function memory, and the next-button explorer.
+        from .visual_agents import (
+            PageIdentityJudge, ExplorationMemory, ExplorerAgent)
+        self.page_judge = PageIdentityJudge(agent)
+        self.mem = ExplorationMemory()
+        self.explorer = ExplorerAgent(agent, self.mem)
+
         # state_id -> {"elements": [VisualElement], "path": [action dicts]}
         self._state_data: Dict[str, Dict[str, Any]] = {}
         self._bfs_queue: deque[str] = deque()
@@ -90,8 +98,18 @@ class VisualTraversalEngine:
         # Use a throwaway temp file for the SSIM comparison so we don't litter
         # the screenshots dir before the stable state_id is known.
         tmp_path = self._screenshot_to_tmp(shot)
+
+        def _judge(cand_path: str, cur_bytes: bytes) -> bool:
+            # VLM page-identity: same functional page despite data differences?
+            try:
+                with open(cand_path, "rb") as f:
+                    cand_bytes = f.read()
+            except OSError:
+                return False
+            return self.page_judge.same_page(cand_bytes, cur_bytes)
+
         try:
-            state_id, is_new = self.registry.register(shot, tmp_path)
+            state_id, is_new = self.registry.register(shot, tmp_path, judge=_judge)
         finally:
             try:
                 os.unlink(tmp_path)
@@ -130,19 +148,30 @@ class VisualTraversalEngine:
             )
         return state_id, is_new
 
-    def _next_unvisited(self, state_id: str) -> Optional[VisualElement]:
+    def _unvisited_candidates(self, state_id: str) -> List[VisualElement]:
+        """All still-explorable elements on a state (unvisited, interactive,
+        non-dangerous) — the pool the ExplorerAgent picks from. Also drops
+        elements whose function the cross-page memory already explored."""
         data = self._state_data.get(state_id)
         if not data:
-            return None
+            return []
+        out: List[VisualElement] = []
         for e in data["elements"]:
             if not e.interactive or e.visited or e.uid in self._visited_uids:
                 continue
             if e.is_dangerous():
                 e.visited = True
-                logger.info("skip dangerous element '%s'", e.name)
                 continue
-            return e
-        return None
+            if self.mem.is_explored(e.name):
+                # same function already explored on this or another page
+                e.visited = True
+                continue
+            out.append(e)
+        return out
+
+    def _next_unvisited(self, state_id: str) -> Optional[VisualElement]:
+        cands = self._unvisited_candidates(state_id)
+        return cands[0] if cands else None
 
     def _maybe_save(self) -> None:
         if self._action_count % GRAPH_SAVE_INTERVAL == 0:
@@ -153,14 +182,15 @@ class VisualTraversalEngine:
         path: List[Dict[str, Any]] = []
         current_id, _ = self._register(initial_obs, path)
         current_path = list(self._state_data[current_id]["path"])
+        current_obs = initial_obs
 
         while self._action_count < self.max_actions:
             if self.graph.graph.number_of_nodes() >= self.max_states and not self._next_unvisited(current_id):
                 logger.info("reached max_states with current state exhausted; stopping")
                 break
 
-            elem = self._next_unvisited(current_id)
-            if elem is None:
+            candidates = self._unvisited_candidates(current_id)
+            if not candidates:
                 # current state exhausted -> dequeue next state with work
                 nxt = self._dequeue_with_work()
                 if nxt is None:
@@ -176,11 +206,31 @@ class VisualTraversalEngine:
                     continue
                 current_id, _ = self._register(obs, target_path)
                 current_path = list(target_path)
+                current_obs = obs
                 continue
 
-            # click the element
+            # ── ExplorerAgent decides the next button (or a seed action, or
+            #    that the page is done) ────────────────────────────────────
+            decision = self.explorer.decide(current_obs["screenshot"], candidates)
+            if decision["action"] == "done":
+                # explorer judges nothing here opens a new function page
+                for e in candidates:
+                    e.visited = True
+                continue
+            elem = decision.get("seed") or decision.get("button")
+            if elem is None:
+                for e in candidates:
+                    e.visited = True
+                continue
+            is_seed = decision["action"] == "seed"
+
+            # click the chosen element
             elem.visited = True
             self._visited_uids.add(elem.uid)
+            # Record the explored FUNCTION (cross-page dedup). Seed actions are a
+            # prerequisite, not a function we are checking off, so don't record.
+            if not is_seed:
+                self.mem.mark_explored(current_id, elem.name)
             action = _click_action(elem)
             try:
                 obs = self.env.step(action, pause=DEFAULT_PAUSE)
@@ -191,6 +241,7 @@ class VisualTraversalEngine:
 
             new_path = current_path + [action]
             new_id, is_new = self._register(obs, new_path)
+            current_obs = obs
             self.graph.add_transition(
                 src=current_id, dst=new_id, action=action,
                 element_id=str(elem.id), element_label=elem.name,

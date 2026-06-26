@@ -171,12 +171,33 @@ class VisualStateRegistry:
             logger.debug("SSIM check failed (%s); skipping confirmation", e)
             return 1.0  # don't block merge if SSIM unavailable
 
-    def register(self, screenshot_bytes: bytes, screenshot_path: str) -> Tuple[str, bool]:
+    # Loose pHash distance: candidates within this (but beyond the tight
+    # threshold / SSIM-failed) are "maybe the same functional page with
+    # different data" and handed to the VLM page-identity judge.
+    LOOSE_DISTANCE = 18
+
+    def _loose_candidates(self, ph, k: int = 3):
+        """Existing states visually similar-ish to ``ph`` (nearest-first), for
+        the VLM 'same functional page?' judge — catches the 1-alarm vs 2-alarm
+        case where data changes push pHash past the tight threshold."""
+        scored = []
+        for sid, (known_ph, path) in self._states.items():
+            d = ph - known_ph
+            if d <= self.LOOSE_DISTANCE:
+                scored.append((d, sid, path))
+        scored.sort(key=lambda t: t[0])
+        return [(sid, path) for _d, sid, path in scored[:k]]
+
+    def register(self, screenshot_bytes: bytes, screenshot_path: str,
+                 judge=None) -> Tuple[str, bool]:
         """Return (state_id, is_new).
 
-        Computes the pHash, finds the nearest known state within the Hamming
-        threshold, then confirms with SSIM. Falls back to a brand-new state id
-        (the raw pHash hex) when nothing matches.
+        Layered identity:
+          1. Tight pHash match + SSIM confirm → merge (fast, no VLM).
+          2. Else, if a ``judge(candidate_path, current_bytes) -> bool`` is
+             given, ask whether the current screen is the SAME FUNCTIONAL page
+             as any loose visual candidate (ignoring data/content) → merge.
+          3. Else a brand-new state id (the raw pHash hex).
         """
         from gui_rewalk.src.core.graph.state_graph import StateGraph
 
@@ -189,14 +210,26 @@ class VisualStateRegistry:
             if d < best_dist:
                 best_id, best_dist = sid, d
 
+        # 1. tight visual duplicate (no VLM)
         if best_id is not None and best_dist <= self.phash_threshold:
             known_path = self._states[best_id][1]
-            if os.path.exists(known_path) and os.path.exists(screenshot_path):
-                if self._ssim(known_path, screenshot_path) >= self.ssim_threshold:
-                    return best_id, False
-            else:
+            if not (os.path.exists(known_path) and os.path.exists(screenshot_path)):
                 return best_id, False  # can't SSIM; trust pHash
+            if self._ssim(known_path, screenshot_path) >= self.ssim_threshold:
+                return best_id, False
 
+        # 2. semantic same-functional-page (1 vs 2 alarms): VLM judge on loose
+        #    candidates. Pixels differ (data changed) so pHash/SSIM miss it.
+        if judge is not None:
+            for sid, cand_path in self._loose_candidates(ph):
+                if os.path.exists(cand_path):
+                    try:
+                        if judge(cand_path, screenshot_bytes):
+                            return sid, False
+                    except Exception as e:
+                        logger.debug("page-identity judge errored: %s", e)
+
+        # 3. genuinely new
         self._states[phash_hex] = (ph, screenshot_path)
         return phash_hex, True
 

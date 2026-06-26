@@ -124,3 +124,27 @@ VLM 出错/不可解析时**fail-open**（默认在 app 内），避免抖动阻
 
 意义：兼顾**崩溃韧性**（崩了自动重拉接着探）与**节点纯净**（不再混入桌面/别的 app/电源菜单），
 对齐 PROJECT_GOAL "no garbage / off-app nodes"。代价：每个观测点多一次 VLM 调用（fail-open）。
+
+### 2026-06-27 — 焦点守卫改 fail-CLOSED：重拉失败时拒绝注册离 app 画面 + 不可拉起即中止
+
+**问题（android_calculator iter2 暴露，环境层根因 + 代码层缺陷）**：
+该 AVD 上 **未安装** `com.google.android.calculator`（`pm list packages | grep calc` 空），
+`startup_reset_app` 每次都失败（monkey "No activities found", pm clear exit 1），
+遍历起步落在 Pixel 启动器主屏。iter1 的 AppFocusGuard **正确**检出 62 次 OFF-APP 并触发重拉，
+但 app 根本拉不起来 → 重拉全失败 → 旧的 **fail-OPEN** 路径在 `MAX_RELAUNCH_ATTEMPTS=3` 耗尽后
+**照样把离 app 画面注册成节点** → 产出 12 个空 page_name / 0 边 / action_counter=0 的
+启动器/拨号垃圾节点，且因每步都重拉失败而空转约 55 分钟才被人工杀掉。
+
+**修复（commit 2ef33641，通用，惠及所有 app 的崩溃/不可拉起场景）**：
+- `_ensure_on_app` 返回三元组 `(obs, relaunched, on_app)`。`on_app` = 最终画面是否真的在目标 app 内；
+  重拉耗尽后仍离 app → `on_app=False`。
+- 三个观测点（初始 / 点击后 / 回溯后）：`on_app=False` 时 **不再 `_register`**（fail-CLOSED，
+  彻底杜绝垃圾节点），并累加 `off_app_streak`。
+- 初始观测就 `on_app=False` → 直接中止（app 启动即不可达，连一个节点都不建）。
+- 连续 `MAX_CONSECUTIVE_OFF_APP=3` 次离 app → 判定"此机上 app 不可拉起"，中止遍历（不再空转 55 分钟）。
+- `run_visual_traversal.relaunch_fn` 透传 `startup_reset_app` 的失败并 warning（崩溃/未安装/包名错可见）。
+- 避免守卫多花一次 VLM：循环内复用上一次 `on_app(shot)` 结果，`attempts==0`（一进来就在 app 内）零额外开销。
+
+**注意**：android_calculator 在该 AVD 本身的问题是环境层（app 未装），需装 APK 或改指向已装 app
+（android_dialer / android_clock / android_contacts）才能真正验证视觉引擎；本次修复让引擎面对
+任何"拉不起来的 app"都干净中止而非产垃圾节点。

@@ -225,3 +225,22 @@ visual_perception.py（VisualElement.scroll_steps）。本地 + deploy-asr 双�
 
 **改动文件**：visual_backtrack.py、visual_agents.py、visual_state.py、visual_engine.py、env/android_controller.py。
 本地 + deploy-asr 双端 ast-parse 通过。
+
+---
+
+## 2026-06-27 — BFS frontier infinite-loop on unreachable backtrack target (评审 #1 连带 bug)
+
+**现象（android_dialer v0 round 0, console 5578）**：遍历早早探完 dialer 5 个可达页（Favorites/
+Recents/Contacts/Dialpad/Search），随后**死循环**：`_dequeue_with_work` 反复回传同一节点
+`ab6b6b4b4949494b` → `backtrack_to` 每次失败 → `mark_unreachable` → 下轮再次回传同一节点。约 110s/轮，
+把整个 action budget（200）耗在一个不可达节点上，BFS 永不前进、永不自然结束。
+
+**根因**：`_dequeue_with_work()` 只 **peek** `self._bfs_queue[0]`，当该节点仍有 unvisited candidate 时
+直接 return 而**不出队**。`mark_unreachable` 仅在 graph node 上置 `unreachable=True`，既不弹出队列、也不把
+candidate 标 visited。于是 backtrack 失败后该节点仍居队首且仍有未访问候选 → 被无限重选。
+
+**修复（visual_engine.py，两处）**：
+1. backtrack 失败分支：`mark_unreachable(nxt)` 后把该节点**逐出 BFS frontier**（队首则 popleft，否则 remove）。
+2. `_dequeue_with_work`：循环里**跳过已标 `unreachable` 的节点**（popleft 后 continue），防止其仍埋在队列深处时被再次 peek。
+
+**改动文件**：visual_engine.py。本地 ast-parse 通过；scp 到 deploy-asr 同路径后再 ast-parse 通过。

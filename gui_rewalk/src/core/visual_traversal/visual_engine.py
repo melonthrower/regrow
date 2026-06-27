@@ -545,6 +545,17 @@ class VisualTraversalEngine:
                 if not ok or obs is None:
                     logger.warning("backtrack to %s failed; marking unreachable", nxt)
                     self.graph.mark_unreachable(nxt)
+                    # Evict the failed node from the BFS frontier. Otherwise
+                    # _dequeue_with_work() (which only PEEKS the head) keeps
+                    # re-returning the same unreachable node forever, burning the
+                    # whole action budget on one node and never advancing the BFS.
+                    if self._bfs_queue and self._bfs_queue[0] == nxt:
+                        self._bfs_queue.popleft()
+                    else:
+                        try:
+                            self._bfs_queue.remove(nxt)
+                        except ValueError:
+                            pass
                     continue
                 obs, relaunched, on_app = self._ensure_on_app(obs)
                 if not on_app:
@@ -689,6 +700,12 @@ class VisualTraversalEngine:
     def _dequeue_with_work(self) -> Optional[str]:
         while self._bfs_queue:
             sid = self._bfs_queue[0]
+            # Skip nodes already proven unreachable by a failed backtrack —
+            # they would otherwise be re-peeked indefinitely (their unvisited
+            # candidates never get consumed because we can never land on them).
+            if sid in self.graph.graph and self.graph.graph.nodes[sid].get("unreachable"):
+                self._bfs_queue.popleft()
+                continue
             if self._next_unvisited(sid) is not None:
                 return sid
             self._bfs_queue.popleft()

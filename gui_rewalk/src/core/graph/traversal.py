@@ -69,6 +69,7 @@ from ...config.config import (
     APP_A11Y_NAME_MAP,
     APP_BINARY_MAP,
     APP_CACHE_CLEAR_CMDS,
+    APP_SEED_FILE,
     INPUT_DEFAULTS,
 )
 from . import mobile_ops
@@ -345,6 +346,10 @@ def execute_graph_exploration(
 
     # 鈹€鈹€ Initial state registration 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
     tracker.start_phase("state_registration")
+    # Recover an empty root a11y dump (window rendered but tree came back empty)
+    # before registering — otherwise the root has nothing to explore → 1-node
+    # graph regardless of budget. Desktop only; no-op on Android.
+    obs = _ensure_nonempty_root_obs(env, app_name, obs)
     current_state_id, obs = _register_state(
         graph,
         obs,
@@ -13377,6 +13382,95 @@ def _maximize_app_window(env, app_name: str) -> None:
         logger.debug("Maximize failed for '%s': %s", app_name, exc)
 
 
+def _count_app_elements(obs: Dict[str, Any], app_name: str) -> int:
+    """Number of app-relevant a11y elements in *obs* (0 if tree missing)."""
+    a11y = obs.get("accessibility_tree")
+    if not a11y:
+        return 0
+    try:
+        return len(filter_nodes_for_app(a11y, app_name))
+    except Exception:
+        return 0
+
+
+def _ensure_nonempty_root_obs(
+    env, app_name: str, obs: Dict[str, Any],
+    min_elements: int = 1, max_tries: int = 3,
+) -> Dict[str, Any]:
+    """Recover an empty root a11y dump (text_editor-type failure).
+
+    Symptom: the app window is rendered (screenshot is a full UI) but the
+    accessibility tree comes back with 0 elements because the dump raced the
+    window paint or the window was never focused/maximized. Without this the
+    root state registers with nothing to explore → 1-node graph regardless of
+    budget. Re-focus + re-maximize + settle + re-dump until elements appear.
+
+    Desktop only — Android has its own scroll-aggregate path and self-heal
+    guard, so it is returned unchanged.
+    """
+    if mobile_ops.is_android_env(env):
+        return obs
+    n = _count_app_elements(obs, app_name)
+    if n >= min_elements:
+        return obs
+    for attempt in range(max_tries):
+        logger.warning(
+            "Root a11y empty (%d elements) for '%s'; "
+            "refocus+remaximize+redump (try %d/%d)",
+            n, app_name, attempt + 1, max_tries,
+        )
+        _focus_app_window(env, app_name)
+        _maximize_app_window(env, app_name)
+        time.sleep(2.0)
+        obs = _get_obs_resilient(env, require_a11y=True)
+        n = _count_app_elements(obs, app_name)
+        if n >= min_elements:
+            logger.info(
+                "Root a11y recovered: %d elements for '%s' after %d retr%s",
+                n, app_name, attempt + 1, "y" if attempt == 0 else "ies",
+            )
+            return obs
+    logger.warning(
+        "Root a11y still empty (%d) for '%s' after %d tries; "
+        "registering as-is", n, app_name, max_tries,
+    )
+    return obs
+
+
+def _active_window_wm_class(env) -> str:
+    """Return the WM_CLASS of the currently-active (foreground) X window.
+
+    Used to verify the target app is actually the raised/foreground window —
+    the a11y subtree being present only proves the app launched, not that it is
+    on top (the 'wrong-app collection' bug: app launches in the background while
+    a stale Calc/VLC stays raised, so the VLM operates on the wrong screenshot).
+    xprop is reliable in the VM (xdotool returns nothing). Best-effort: returns
+    "" on any failure.
+    """
+    if mobile_ops.is_android_env(env):
+        return ""
+    try:
+        payload = json.dumps({
+            "command": ["bash", "-lc",
+                        "xprop -id $(xprop -root _NET_ACTIVE_WINDOW | "
+                        "grep -o '0x[0-9a-f]*') WM_CLASS"],
+            "shell": False,
+        })
+        resp = requests.post(
+            env.controller.http_server + "/execute",
+            headers={"Content-Type": "application/json"},
+            data=payload, timeout=10,
+        )
+        out = resp.json().get("output", "") or ""
+        # out like: WM_CLASS(STRING) = "gimp", "Gimp"
+        if "=" in out:
+            return out.split("=", 1)[1].strip()
+        return out.strip()
+    except Exception as e:
+        logger.debug("_active_window_wm_class failed: %s", e)
+        return ""
+
+
 def _close_all_windows(env) -> None:
     """Close every visible window except desktop/panel/dock.
 
@@ -13508,6 +13602,56 @@ _APP_SEARCH_NAME: Dict[str, str] = {
 }
 
 
+def _ensure_seed_file(env, vm_path: str, kind: str) -> bool:
+    """Create a sample file inside the VM (idempotent) so an empty-content app
+    has something to display. ``kind`` ∈ {txt, png, pdf}.
+
+    txt is written directly; png/pdf are rendered with Pillow (present in the
+    OSWorld VM). If Pillow is missing the snippet leaves the file absent and we
+    fall back to launching the app empty (no worse than before).
+    Returns True if the file exists in the VM after the call.
+    """
+    sample_text = (
+        "GUI ReWalk sample document\\n\\n"
+        "Line one of sample content.\\n"
+        "Line two of sample content.\\n"
+        "Line three of sample content.\\n"
+    )
+    script = (
+        "import os\n"
+        f"p = {vm_path!r}\n"
+        "os.makedirs(os.path.dirname(p), exist_ok=True)\n"
+        "ok = os.path.exists(p)\n"
+        "if not ok:\n"
+        f"    kind = {kind!r}\n"
+        "    try:\n"
+        "        if kind == 'txt':\n"
+        f"            open(p, 'w').write({sample_text!r})\n"
+        "            ok = True\n"
+        "        else:\n"
+        "            from PIL import Image, ImageDraw\n"
+        "            img = Image.new('RGB', (1000, 760), 'white')\n"
+        "            d = ImageDraw.Draw(img)\n"
+        "            d.rectangle([40, 40, 960, 720], outline='black', width=4)\n"
+        "            for i in range(6):\n"
+        "                y = 120 + i * 90\n"
+        "                d.line([90, y, 910, y], fill=(60, 60, 60), width=3)\n"
+        "            d.text((110, 60), 'GUI ReWalk sample', fill='black')\n"
+        "            img.save(p)\n"
+        "            ok = True\n"
+        "    except Exception as e:\n"
+        "        print('seed_err', e)\n"
+        "        ok = False\n"
+        "print('seed_ok' if ok else 'seed_fail')\n"
+    )
+    try:
+        env.controller.execute_python_command("exec(%r)" % script)
+        return True
+    except Exception as e:  # best-effort; launch will just open empty
+        logger.warning("Seed file %s (%s) failed: %s", vm_path, kind, e)
+        return False
+
+
 def launch_app(env, app_name: str) -> None:
     """Launch an application by simulating Activities search 鈥?the same
     way a human user would open it on the GNOME desktop.
@@ -13521,10 +13665,18 @@ def launch_app(env, app_name: str) -> None:
         return
     search_name = _APP_SEARCH_NAME.get(app_name, app_name)
     binary = APP_BINARY_MAP.get(app_name, "")
+    # Seed empty-content apps with a sample file so the real UI (toolbars,
+    # menus, content actions) appears instead of an "Open"-only dead-end root.
+    launch_target = binary
+    seed = APP_SEED_FILE.get(app_name)
+    if binary and seed:
+        if _ensure_seed_file(env, seed[0], seed[1]):
+            launch_target = f"{binary} {seed[0]}"
+            logger.info("Seeded '%s' with %s", app_name, seed[0])
     if binary:
         script = (
             "import shlex, subprocess, time\n"
-            f"subprocess.Popen(shlex.split({binary!r}))\n"
+            f"subprocess.Popen(shlex.split({launch_target!r}))\n"
             "time.sleep(0.5)\n"
         )
         try:
@@ -13573,7 +13725,18 @@ def launch_app(env, app_name: str) -> None:
 
 
 def wait_for_app(env, app_name: str, timeout: float = APP_LAUNCH_TIMEOUT_S) -> bool:
-    """Poll until the app appears in the a11y tree."""
+    """Poll until the app appears.
+
+    Desktop: poll until ``filter_nodes_for_app`` finds elements in the a11y tree.
+    Android: the pure-visual emulator's accessibilityforwarder crashes, so the
+    a11y tree is permanently empty and the a11y-based check would ALWAYS time out
+    — every relaunch then falsely reports 'did not appear' and burns the whole
+    wall-clock on bogus relaunch timeouts (root cause #3). On Android we instead
+    verify the app actually surfaced via the foreground package/activity, with no
+    a11y dependency.
+    """
+    if mobile_ops.is_android_env(env):
+        return mobile_ops.wait_for_app(env, app_name, timeout=timeout)
     start = time.time()
     while time.time() - start < timeout:
         obs = env._get_obs()

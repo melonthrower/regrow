@@ -97,13 +97,36 @@ def close_all_windows(env) -> None:
     return
 
 
+# In-app sub-packages that belong to the same logical app and must NOT trigger
+# a relaunch. The Settings in-app Search ("Search settings" bar) opens
+# com.google.android.settings.intelligence — a different package but the same
+# app flow. Without this, every search attempt is bounced back to Settings home,
+# trapping the agent in a click-search→relaunch loop (→ impossible episodes).
+_ANDROID_RELATED_PACKAGES = {
+    "com.android.settings": {"com.google.android.settings.intelligence"},
+}
+
+
+def _is_in_app_activity(current: str, package: str) -> bool:
+    if not current:
+        return False
+    if package in current:
+        return True
+    for rel in _ANDROID_RELATED_PACKAGES.get(package, ()):  # in-app sub-packages
+        if rel in current:
+            return True
+    return False
+
+
 def focus_app_window(env, app_name: str) -> bool:
-    """对应桌面端 wmctrl -a：检查前台 activity，不对则重新拉起。"""
+    """对应桌面端 wmctrl -a：检查前台 activity，不对则重新拉起。
+    放行同一应用的内嵌子包(如 Settings 的应用内搜索 settings.intelligence)，
+    避免点搜索→被弹回主页的死循环。"""
     package = get_android_package(app_name)
     if not package:
         return False
     current = env.controller.current_activity()
-    if current and package in current:
+    if _is_in_app_activity(current, package):
         return True
     logger.info(
         "Foreground activity '%s' is not '%s'; relaunching", current, package
@@ -112,12 +135,37 @@ def focus_app_window(env, app_name: str) -> bool:
     env.controller.launch_app_android(package, activity)
     time.sleep(2.0)
     current = env.controller.current_activity()
-    return bool(current and package in current)
+    return _is_in_app_activity(current, package)
 
 
 def maximize_app_window(env, app_name: str) -> None:
     """手机应用天然全屏；确保前台即可。"""
     focus_app_window(env, app_name)
+
+
+def wait_for_app(env, app_name: str, timeout: float = 12.0) -> bool:
+    """对应桌面端 wait_for_app：轮询【前台 activity】判断应用是否拉起。
+
+    桌面端 ``wait_for_app`` 靠 a11y 树里 ``filter_nodes_for_app`` 是否非空判定
+    “应用出现了”。但纯视觉遍历跑的模拟器 accessibilityforwarder 崩溃 → a11y 树
+    恒空 → 该判据永远超时 → 每次 relaunch 都误报 “did not appear”，把整轮 wall
+    clock 烧在假失败的 relaunch 超时上（root cause #3）。手机端改用前台包名判据：
+    ``current_activity()`` 落在目标包（含同应用内嵌子包，如 Settings 的
+    settings.intelligence）即视为已出现，与 a11y 完全无关。
+    """
+    package = get_android_package(app_name)
+    if not package:
+        return False
+    start = time.time()
+    while time.time() - start < timeout:
+        try:
+            current = env.controller.current_activity()
+        except Exception:
+            current = ""
+        if _is_in_app_activity(current, package):
+            return True
+        time.sleep(1.0)
+    return False
 
 
 def run_vm_command(env, command, timeout: float = 10) -> str:

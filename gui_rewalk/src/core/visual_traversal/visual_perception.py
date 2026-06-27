@@ -62,6 +62,24 @@ def _to_pil(screenshot_bytes: bytes) -> Image.Image:
     return Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
 
 
+_TOKEN_RE = re.compile(r"[0-9a-z一-鿿]+")
+
+
+def _shares_token(a: str, b: str) -> bool:
+    """True iff the two labels share any meaningful token (case-insensitive).
+
+    Used to detect VLM name-vs-OCR drift on dense screenshots: if a box's VLM
+    name and its own OCR text overlap in NO token, the VLM name was mis-bound to
+    this box. Latin words are matched as whole tokens; CJK by single character
+    (no word boundaries). Empty/whitespace-only inputs never 'share'."""
+    ta = set(_TOKEN_RE.findall((a or "").lower()))
+    tb = set(_TOKEN_RE.findall((b or "").lower()))
+    # also compare CJK at character granularity so '网络设置' vs '网络' overlaps
+    ta |= {c for c in (a or "").lower() if "一" <= c <= "鿿"}
+    tb |= {c for c in (b or "").lower() if "一" <= c <= "鿿"}
+    return bool(ta and tb and (ta & tb))
+
+
 def _xyxy_ratio_to_xywh_px(box: List[float], w: int, h: int) -> Tuple[List[int], List[int]]:
     """[x0,y0,x1,y1] in [0,1] -> ([x,y,w,h]px, [cx,cy]px)."""
     x0, y0, x1, y1 = box
@@ -407,6 +425,19 @@ class VisualPerception:
                 interactive = bool(meta.get("interactive", True))
                 category = str(meta.get("category", "")).strip().lower()
                 source = "vlm"
+                # (root cause #2) The VLM SoM-id->name table DRIFTS on dense
+                # screenshots: it names a real row, but binds that name to the
+                # WRONG box (a launcher app name on a Settings row). OCR text is
+                # geometry-bound to THIS exact box and cannot drift across the map.
+                # So when this box has its own OCR text AND the VLM name shares no
+                # token with it, the VLM name is mis-bound — prefer the OCR label,
+                # which actually sits at this box's location. Only overrides on a
+                # genuine disagreement (no shared token); a matching name is kept.
+                if ocr_content and not _shares_token(name, ocr_content):
+                    logger.debug("name re-bind (drift): VLM '%s' != OCR '%s' at "
+                                 "box %d -> using OCR", name, ocr_content, i)
+                    name = ocr_content
+                    source = "ocr_rebind"
             elif ocr_content:
                 # OCR recovered the label (e.g. left-nav menu item). Treat as a
                 # clickable nav entry — this is the whole point of adding OCR.

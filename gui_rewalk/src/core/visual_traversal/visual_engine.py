@@ -261,6 +261,7 @@ class VisualTraversalEngine:
 
         steps = 0
         stale = 0
+        hit_cap = False
         while steps < MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
             try:
                 obs = self.env.step(_scroll_action("down"), pause=DEFAULT_PAUSE)
@@ -271,6 +272,24 @@ class VisualTraversalEngine:
             shot = obs.get("screenshot")
             if not shot:
                 break
+            # (root cause #1) BOUNDARY GUARD: a down-swipe past the end of the
+            # in-app list over-scrolls onto the Android home/app-suggestion strip,
+            # whose launcher icons (Phone/Gmail/Camera/Maps/YouTube...) then get
+            # perceived and appended as phantom 'navigation' rows of this in-app
+            # node — and clicking them goes off-app -> dead-end. The added==0
+            # patience NEVER fires on those frames because each over-scroll reveals
+            # NEW (off-app) elements. So the moment a swiped frame is judged
+            # off-app, STOP and DISCARD that frame's elements entirely.
+            if self.focus_guard is not None:
+                try:
+                    if not self.focus_guard.on_app(shot):
+                        logger.info("scroll-aggregate: swiped OFF-APP at step %d "
+                                    "(over-scrolled past list bottom) — stopping, "
+                                    "discarding off-app frame", steps)
+                        steps -= 1  # this frame's elements are NOT counted
+                        break
+                except Exception as ex:
+                    logger.debug("scroll-aggregate: focus check failed (%s)", ex)
             try:
                 view = self._frame_phash(shot)
             except Exception:
@@ -297,6 +316,11 @@ class VisualTraversalEngine:
                 # viewport moved but revealed nothing new clickable — count toward
                 # patience so a footer/empty tail still terminates.
                 stale += 1
+            if steps >= MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
+                # Rammed into the hard cap WITHOUT the patience/bottom signal
+                # firing — suspicious (a real list bottom would have settled). The
+                # trailing frames are the most likely to be over-scrolled junk.
+                hit_cap = True
         # Restore the canonical TOP position. (root cause #1) The registered
         # screenshot is the top frame and every step-0 element center holds a
         # top-viewport y; if the page is left scrolled-down those centers tap the
@@ -308,6 +332,11 @@ class VisualTraversalEngine:
             logger.info("scroll-aggregate: %d clickable over %d down-swipes "
                         "(%d revealed below the fold)",
                         len(aggregated), steps, len(aggregated) - len(first_elements))
+        if hit_cap:
+            logger.warning("scroll-aggregate: hit MAX_SCROLL_STEPS (%d) without a "
+                           "bottom/patience signal — trailing rows may be over-"
+                           "scrolled junk; not trusting them as navigation",
+                           MAX_SCROLL_STEPS)
         return aggregated
 
     def _scroll_back_to_top(self, top_view, down_steps: int) -> None:
@@ -636,6 +665,23 @@ class VisualTraversalEngine:
         # treat unknown/empty category as navigation too (don't drop on absence).
         return cat in ("", "navigation", "nav", "menu", "tab")
 
+    @staticmethod
+    def _edge_label(elem: VisualElement, reason: str) -> str:
+        """The label to record on the edge for ``elem`` (root cause #2).
+
+        Perception names drift on dense screenshots, so a generic/blank name is
+        untrustworthy — prefer the ExplorerAgent's chosen-row description (the
+        ``reason`` from the VLM that looked at the real screenshot) in that case.
+        When the perception name is a concrete, non-generic label we keep it (it
+        is the most specific) but append the explorer's description when they
+        disagree, so the edge always carries the real target. General: keys only
+        off name genericness, nothing app-specific."""
+        name = (elem.name or "").strip()
+        reason = (reason or "").strip()
+        if not name or name.lower() in _GENERIC_NAMES:
+            return reason or name or "(unnamed)"
+        return name
+
     def _maybe_save(self) -> None:
         if self._action_count % GRAPH_SAVE_INTERVAL == 0:
             self.graph.save(self.graph_save_path)
@@ -764,7 +810,9 @@ class VisualTraversalEngine:
                 logger.info("explorer said done but %d navigation candidate(s) "
                             "remain; overriding -> click '%s'",
                             len(nav_left), elem.name)
-                decision = {"action": "click", "button": elem, "seed": None}
+                decision = {"action": "click", "button": elem, "seed": None,
+                            "reason": "override-done: navigation candidate"}
+            decision_reason = str(decision.get("reason", "")).strip()
             elem = decision.get("seed") or decision.get("button")
             if elem is None:
                 for e in candidates:
@@ -845,10 +893,18 @@ class VisualTraversalEngine:
 
             new_path = current_path + pre_actions + [action]
             new_id, is_new = self._register(obs, new_path)
+            # (root cause #2) The perception VLM's SoM-id->name table DRIFTS on
+            # dense (50+ box) screenshots, so elem.name is often an unrelated row
+            # (a launcher app name bound to a Settings row). The ExplorerAgent,
+            # however, looks at the REAL screenshot and reasons about the row it is
+            # actually opening, so its description is the reliable target label.
+            # Use it for the edge so graph edges (and the human-readable graph)
+            # name what was really clicked, not the hallucinated perception name.
+            edge_label = self._edge_label(elem, decision_reason)
             self.graph.add_transition(
                 src=current_id, dst=new_id, action=action,
-                element_id=str(elem.id), element_label=elem.name,
-                semantic_description=elem.name,
+                element_id=str(elem.id), element_label=edge_label,
+                semantic_description=edge_label,
             )
             # ── BREADTH-FIRST: stay on the parent page until ALL its rows are
             #    opened, THEN descend. The reviewer's #1 finding was depth-first

@@ -329,3 +329,23 @@ icon/'1'）一处点过→他页同名全剪→子页候选塌缩成死端。
   `mark_explored(global_scope=)` 参数；引擎 `mark_explored` 只对 chrome 名传 `global_scope=True`）。
 
 本地 + deploy-asr 双端 ast-parse 通过。
+
+## 2026-06-27 — Settings broad-but-shallow 资深诊断三项治本 (RC1 边界守卫 HIGH + RC2 命名漂移 HIGH + RC3 relaunch 假失败 HIGH)
+
+针对 Settings「广而浅」图的资深工程师诊断（root cause 1/2/3），落地全部 HIGH（+便宜 MEDIUM）修复。全部**通用**、惠及所有 app，桌面零影响。改动文件 `visual_engine.py`、`visual_perception.py`、`mobile_ops.py`、`traversal.py`。
+
+**RC1 (HIGH) — scroll-aggregate 越界滑到桌面把启动器图标当成本节点导航行 (visual_engine.py)**：
+`_scroll_aggregate` 滑过 in-app 列表底部 → 越界到 Android 桌面/应用建议条 → 感知到 Phone/Gmail/Camera/Maps/YouTube 等启动器图标 → 当成本节点 navigation 行 append。`added==0` patience 永不触发（每帧越界都露出 NEW off-app 元素），永远撞 `MAX_SCROLL_STEPS=8`。这些幻影行成了 root 的 12 条出边，点了全部 off-app 死端。
+- **环内边界守卫**：每次下滑后、append 前先跑 `focus_guard.on_app(frame)`，**一旦判定离开 app 立即 STOP 并丢弃该帧元素**（`steps -= 1` 不计该帧）。这是唯一能挡住「footer 全是新 off-app 图标」的判据（pHash/added 都挡不住）。
+- **撞 raw cap 视为可疑**：滑满 `MAX_SCROLL_STEPS` 而 patience/bottom 信号未触发 → `hit_cap=True` → WARNING 日志提示尾部行可能是越界垃圾。
+
+**RC2 (HIGH) — 感知 VLM 的 SoM-id→name 映射在密集截图上漂移，边标签/去重键错乱 (visual_perception.py + visual_engine.py)**：
+密集（50+ 框）截图上 VLM 把真实行名**绑到错误的框**（Settings 行上挂了启动器 app 名）。日志实锤：`explorer: click 'YouTube' (点击 'Sound & Vibration' 进入…)`——reason 说对了真行、elem.name 是无关 app 名；graph 边因此标错（c1cc9594→e0380e0f 标 'YouTube'）。
+- **OCR 几何回绑 (perception)**：OCR 文本几何绑定到**本框**、不会跨 SoM 映射漂移。当该框有自己的 OCR 文本且 VLM name 与之**零 token 重合**（`_shares_token`，拉丁按词、CJK 按字）→ VLM name 是误绑 → 改用 OCR 标签（`source="ocr_rebind"`）。完全匹配则保留 VLM name。
+- **边标签用 explorer 的目标描述 (engine)**：ExplorerAgent 看真截图、reason 描述了真正打开的行，比漂移的感知 name 可靠。`_edge_label(elem, reason)`：name 为泛名/空时用 explorer reason，否则保留具体 name。边 `element_label`/`semantic_description` 都改用它，graph 边反映真实点击目标。
+
+**RC3 (HIGH) — Android relaunch 永远假失败「did not appear」烧光 wall-clock (traversal.py + mobile_ops.py)**：
+`wait_for_app` 靠 a11y 树 `filter_nodes_for_app` 非空判定「应用出现」。但纯视觉模拟器 accessibilityforwarder 崩溃 → a11y 树恒空 → 该判据**永远超时** → 每次 relaunch/startup_reset 都误报失败（日志 41 次 "did not appear" 而同轮明明注册了 System/Gestures/Network 深层页）→ 整轮 wall-clock 烧在假失败的 relaunch 超时上，56min 只到 ~25 state。
+- **Android 改前台包名判据**：新增 `mobile_ops.wait_for_app`——轮询 `current_activity()`，落在目标包（含同 app 内嵌子包 settings.intelligence）即视为出现，与 a11y 完全解耦。`traversal.wait_for_app` 在 `is_android_env` 时委托它（桌面 a11y 路径不变）。
+
+本地 + deploy-asr 双端 ast-parse 通过。

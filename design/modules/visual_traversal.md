@@ -351,3 +351,5 @@ icon/'1'）一处点过→他页同名全剪→子页候选塌缩成死端。
 本地 + deploy-asr 双端 ast-parse 通过。
 
 **运行环境修复 (deploy-asr 服务器, 2026-06-27)**：跑 android_contacts 视觉遍历时 `ImportError: cannot import name 'APP_SEED_FILE' from config`。根因=服务器仓库停在 `feat/aliyun-provider` 分支（非 `feat/visual-traversal`）且带大量未提交改动，其 `traversal.py` 已引用 `APP_SEED_FILE`（line 72 import / 13671 使用）但 `config.py` 缺该定义。修法：在服务器 `config.py` 的 `APP_A11Y_NAME_MAP` 定义前补回 `APP_SEED_FILE` 静态 dict（与本地 visual-traversal 分支一致），未动其它未提交改动。服务器 ast-parse + `from ...config import APP_SEED_FILE` 双验通过，遍历正常启动（VLM page-identity/app-focus/visual_filter/backtrack 各层激活）。
+
+**ZeroDivisionError 修复 (`gui_rewalk/env/utils.py` `remove_overlap_new.is_inside`, 2026-06-27)**：android_messaging 视觉遍历跑到 backtrack 阶段 `detect_and_name → detect → remove_overlap_new → is_inside` 崩 `ZeroDivisionError: float division by zero`（utils.py:249）。根因=退化的零面积框（YOLO/OCR 偶发产出 0 宽或 0 高 bbox）进入 `is_inside`，`intersection / box_area(box1)` 除零；同文件 `IoU` 已对零面积加守卫（line 239），唯独 `is_inside` 漏了。修法：`is_inside` 开头 `a1 = box_area(box1); if a1 <= 0: return False`（零面积框不可能"在任何框内部"，且短路除零）。本地 + deploy-asr 双端 ast-parse 通过。

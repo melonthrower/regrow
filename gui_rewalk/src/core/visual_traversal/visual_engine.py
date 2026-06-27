@@ -24,6 +24,7 @@ from .visual_perception import VisualPerception, VisualElement
 from .visual_state import VisualStateRegistry, ElementMatcher, assign_element_uids
 from .visual_backtrack import VisualBacktracker
 from .artifacts import ArtifactWriter
+from . import visual_relocate as _reloc
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +251,10 @@ class VisualTraversalEngine:
         for e in first_elements:
             matcher.match_or_add(shot0, e.bbox_xywh)
             e.scroll_steps = 0
+            # Crop the element's appearance from the frame it was seen in, for
+            # later template-match relocation (fast a11y-free "where is this
+            # button now"). Step-0 elements live on the top frame.
+            e._template = _reloc.save_template(shot0, e.bbox_xywh)
         aggregated: List[VisualElement] = list(first_elements)
 
         try:
@@ -310,6 +315,9 @@ class VisualTraversalEngine:
                 _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
                 if is_new:
                     e.scroll_steps = steps
+                    # below-fold element: crop from THIS scrolled frame (its bbox
+                    # is in this frame's coords, not the top frame's).
+                    e._template = _reloc.save_template(shot, e.bbox_xywh)
                     aggregated.append(e)
                     added += 1
             if added == 0:
@@ -383,18 +391,63 @@ class VisualTraversalEngine:
                 break
         return obs
 
+    def _scroll_locate(self, elem: VisualElement
+                       ) -> Tuple[Optional[Dict[str, Any]], Optional[List[int]], int]:
+        """Closed-loop scroll-down to bring a below-the-fold ``elem`` into view,
+        stopping the INSTANT its template matches the live frame.
+
+        Replaces the open-loop "swipe a FIXED ``scroll_steps`` times then trust
+        the stored center" (root cause #1): a swipe is not a fixed number of rows
+        (fling momentum is non-deterministic), so N swipes land at a different
+        offset each time and overshoot — scrolling the target past the top of the
+        viewport. Here we re-match the element's saved appearance after EVERY
+        swipe and stop the moment it appears (earliest = safely inside the
+        viewport, never overshot), returning the matched LIVE center so the click
+        lands on the element wherever it currently is.
+
+        Returns ``(obs, center, n_swipes)``; ``center`` is None if the template
+        never matched within budget (caller falls back to re-perception).
+        """
+        tmpl = getattr(elem, "_template", None)
+        # generous budget around the recorded depth; +2 absorbs fling variance
+        budget = max(1, int(getattr(elem, "scroll_steps", 0))) + 2
+        obs = None
+        for i in range(budget):
+            try:
+                obs = self.env.step(_scroll_action("down"), pause=DEFAULT_PAUSE)
+            except Exception as ex:
+                logger.debug("scroll-locate swipe failed (%s); stopping", ex)
+                break
+            shot = obs.get("screenshot") if isinstance(obs, dict) else None
+            if tmpl is None or not shot:
+                continue
+            hit = _reloc.relocate(tmpl, shot)
+            if hit is not None:
+                logger.info("scroll-locate '%s' found after %d swipe(s) @%s "
+                            "(score %.2f)", elem.name, i + 1, (hit[0], hit[1]), hit[2])
+                return obs, [int(hit[0]), int(hit[1])], i + 1
+        return obs, None, budget
+
     def _live_center_for(self, elem: VisualElement,
                          obs: Optional[Dict[str, Any]]) -> Optional[List[int]]:
-        """Re-perceive the current frame and return the live center of the
-        element that matches ``elem``'s appearance, or None if no confident
-        match. Used after scrolling a below-the-fold element into view: clicking
-        a stored center captured at a different scroll offset lands on the wrong
-        row (root cause #1), so we re-detect on the CURRENT frame and tap the
-        freshly-found box center instead. Best-effort — on any failure the caller
-        falls back to the stored center."""
+        """Return the live center of ``elem`` on the CURRENT frame, or None.
+
+        Fast path: template-match the element's saved appearance into the live
+        screenshot (~80ms). Fallback: re-perceive the whole frame (slow YOLO+VLM)
+        and match by appearance. Used after scrolling a below-the-fold element
+        into view: clicking a stored center captured at a different scroll offset
+        lands on the wrong row (root cause #1). Best-effort — on any failure the
+        caller falls back to the stored center."""
         shot = obs.get("screenshot") if isinstance(obs, dict) else None
         if not shot:
             return None
+        # fast template-match path
+        tmpl = getattr(elem, "_template", None)
+        if tmpl is not None:
+            hit = _reloc.relocate(tmpl, shot)
+            if hit is not None:
+                return [int(hit[0]), int(hit[1])]
+        # slow re-perception fallback
         try:
             live = self.perception.detect_and_name(shot)
         except Exception as ex:
@@ -577,6 +630,12 @@ class VisualTraversalEngine:
             if self._scroll_aggregate_enabled:
                 elements = self._scroll_aggregate(obs, elements)
             assign_element_uids(shot, elements)
+            # Ensure every top-frame element carries a relocation template (the
+            # non-scroll / desktop path skips _scroll_aggregate, and a few crops
+            # may have been rejected as unreliable -> leave None -> VLM fallback).
+            for e in elements:
+                if getattr(e, "_template", None) is None:
+                    e._template = _reloc.save_template(shot, e.bbox_xywh)
             self._state_data[state_id] = {"elements": elements, "path": list(path)}
             elem_dicts = [e.to_dict() for e in elements]
             self.graph.add_state(
@@ -842,10 +901,19 @@ class VisualTraversalEngine:
             pre_actions: List[Dict[str, Any]] = []
             live_center: Optional[List[int]] = None
             if getattr(elem, "scroll_steps", 0) > 0:
-                for _ in range(elem.scroll_steps):
-                    pre_actions.append(_scroll_action("down"))
-                scrolled_obs = self._scroll_to_steps(elem.scroll_steps)
-                live_center = self._live_center_for(elem, scrolled_obs)
+                if getattr(elem, "_template", None) is not None:
+                    # closed-loop: swipe down until the template matches, stop the
+                    # instant it appears (no fixed-count overshoot, root cause #1).
+                    scrolled_obs, live_center, n_swipes = self._scroll_locate(elem)
+                    for _ in range(n_swipes):
+                        pre_actions.append(_scroll_action("down"))
+                    if live_center is None:  # never matched -> slow fallback
+                        live_center = self._live_center_for(elem, scrolled_obs)
+                else:
+                    for _ in range(elem.scroll_steps):
+                        pre_actions.append(_scroll_action("down"))
+                    scrolled_obs = self._scroll_to_steps(elem.scroll_steps)
+                    live_center = self._live_center_for(elem, scrolled_obs)
                 if live_center is not None and live_center != list(elem.center):
                     logger.info("below-fold live retarget '%s' %s -> %s",
                                 elem.name, elem.center, live_center)

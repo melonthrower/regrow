@@ -892,17 +892,24 @@ class VisualTraversalEngine:
         return self.graph
 
     def _dequeue_with_work(self) -> Optional[str]:
+        # DEPTH-FIRST frontier: take the MOST-recently-discovered node with work
+        # (the tail), not the oldest (BFS head). After a state is exhausted the
+        # next target is then the branch point we JUST passed — reachable by a
+        # few BACK presses (Tier-0) instead of a cross-branch jump that forced an
+        # expensive hard-reset+replay (Tier-2) every time under BFS. We finish a
+        # subtree before moving to the next, which fits BACK-key navigation and
+        # gives deeper coverage of each category.
         while self._bfs_queue:
-            sid = self._bfs_queue[0]
+            sid = self._bfs_queue[-1]
             # Skip nodes already proven unreachable by a failed backtrack —
             # they would otherwise be re-peeked indefinitely (their unvisited
             # candidates never get consumed because we can never land on them).
             if sid in self.graph.graph and self.graph.graph.nodes[sid].get("unreachable"):
-                self._bfs_queue.popleft()
+                self._bfs_queue.pop()
                 continue
             if self._next_unvisited(sid) is not None:
                 return sid
-            self._bfs_queue.popleft()
+            self._bfs_queue.pop()
         return None
 
 

@@ -349,3 +349,5 @@ icon/'1'）一处点过→他页同名全剪→子页候选塌缩成死端。
 - **Android 改前台包名判据**：新增 `mobile_ops.wait_for_app`——轮询 `current_activity()`，落在目标包（含同 app 内嵌子包 settings.intelligence）即视为出现，与 a11y 完全解耦。`traversal.wait_for_app` 在 `is_android_env` 时委托它（桌面 a11y 路径不变）。
 
 本地 + deploy-asr 双端 ast-parse 通过。
+
+**运行环境修复 (deploy-asr 服务器, 2026-06-27)**：跑 android_contacts 视觉遍历时 `ImportError: cannot import name 'APP_SEED_FILE' from config`。根因=服务器仓库停在 `feat/aliyun-provider` 分支（非 `feat/visual-traversal`）且带大量未提交改动，其 `traversal.py` 已引用 `APP_SEED_FILE`（line 72 import / 13671 使用）但 `config.py` 缺该定义。修法：在服务器 `config.py` 的 `APP_A11Y_NAME_MAP` 定义前补回 `APP_SEED_FILE` 静态 dict（与本地 visual-traversal 分支一致），未动其它未提交改动。服务器 ast-parse + `from ...config import APP_SEED_FILE` 双验通过，遍历正常启动（VLM page-identity/app-focus/visual_filter/backtrack 各层激活）。

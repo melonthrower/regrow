@@ -68,13 +68,27 @@ class VisualBacktracker:
 
     def __init__(self, env, perception, registry, ssim_fn: Callable[[str, str], float],
                  relaunch_fn: Optional[Callable[[], Dict[str, Any]]] = None,
-                 ssim_threshold: float = SSIM_ARRIVE_THRESHOLD):
+                 ssim_threshold: float = SSIM_ARRIVE_THRESHOLD,
+                 same_page_fn: Optional[Callable[[bytes, bytes], bool]] = None,
+                 on_app_fn: Optional[Callable[[bytes], bool]] = None):
         self.env = env
         self.perception = perception
         self.registry = registry
         self.ssim_fn = ssim_fn
         self.relaunch_fn = relaunch_fn
         self.ssim_threshold = ssim_threshold
+        # Optional semantic arrival fallback: the parent page's DATA often changed
+        # since it was registered (settings home shows different live values, a
+        # list grew a row), so a strict SSIM never confirms arrival even though we
+        # ARE back on the page — this was the reviewer's #1 backtrack failure
+        # (settings parent failed 10x). When SSIM falls short we ask the VLM
+        # page-identity judge whether the current screen is the SAME functional
+        # page as the target screenshot, and accept that as arrival.
+        self.same_page_fn = same_page_fn
+        # Optional focus check: stop pressing BACK the instant we leave the app so
+        # Tier 0 cannot overshoot the parent into the launcher/recents (which would
+        # then force an expensive hard reset).
+        self.on_app_fn = on_app_fn
 
     # ── arrival check ────────────────────────────────────────────────────
     def _arrived(self, obs: Dict[str, Any], target_screenshot_path: str) -> bool:
@@ -87,12 +101,42 @@ class VisualBacktracker:
         try:
             tmp.write(shot)
             tmp.close()
-            return self.ssim_fn(tmp.name, target_screenshot_path) >= self.ssim_threshold
+            if self.ssim_fn(tmp.name, target_screenshot_path) >= self.ssim_threshold:
+                return True
         finally:
             try:
                 os.unlink(tmp.name)
             except OSError:
                 pass
+        # SSIM fell short — the page's live data may simply have changed. Confirm
+        # via the semantic same-page judge if available (one VLM call, only on the
+        # near-miss path so it is cheap).
+        if self.same_page_fn is not None:
+            try:
+                with open(target_screenshot_path, "rb") as f:
+                    target_bytes = f.read()
+            except OSError:
+                return False
+            try:
+                if self.same_page_fn(target_bytes, shot):
+                    logger.info("backtrack: arrival confirmed by page-identity "
+                                "judge (SSIM below threshold, same functional page)")
+                    return True
+            except Exception as e:
+                logger.debug("backtrack: same-page arrival check failed (%s)", e)
+        return False
+
+    def _left_app(self, obs: Dict[str, Any]) -> bool:
+        """True iff a focus check is wired AND the current frame is off-app."""
+        if self.on_app_fn is None:
+            return False
+        shot = obs.get("screenshot") if isinstance(obs, dict) else None
+        if not shot:
+            return False
+        try:
+            return not self.on_app_fn(shot)
+        except Exception:
+            return False
 
     # ── tiers ────────────────────────────────────────────────────────────
     def _tier_back_stack(self, target_path: str,
@@ -121,6 +165,15 @@ class VisualBacktracker:
             if self._arrived(obs, target_path):
                 logger.info("backtrack: BACK x%d reached target", press + 1)
                 return True, obs
+            # Overshoot guard: if this BACK press took us OUT of the app
+            # (launcher/recents/home), stop hammering BACK — further presses only
+            # go deeper into the OS. Hand off to the next tier (which can relaunch
+            # + replay) instead of walking off into the launcher. (reviewer #1:
+            # Tier 0 overshooting the parent forced needless hard resets.)
+            if self._left_app(obs):
+                logger.info("backtrack: BACK x%d left the app — stop pressing, "
+                            "defer to back-control/hard-reset tier", press + 1)
+                break
         return False, obs
 
     def _tier_back_control(self, target_path: str, obs: Dict[str, Any],

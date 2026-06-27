@@ -416,13 +416,18 @@ class AndroidController:
         DocumentsUI), which is exactly the silent-failure case that left
         files=0/messaging empty: ``monkey -c LAUNCHER`` matched nothing and we
         stayed on the home screen."""
-        out = self.adb_shell(
-            f"cmd package resolve-activity --brief -c "
-            f"android.intent.category.LAUNCHER {package}")
-        for line in out.splitlines():
-            line = line.strip()
-            if line.startswith(f"{package}/"):
-                return line
+        # Try LAUNCHER first (the normal home-screen entry), then fall back to a
+        # plain MAIN resolve. Some AOSP/Google packages (DocumentsUI "Files",
+        # certain Messaging builds) expose a MAIN activity but no LAUNCHER
+        # category, so a LAUNCHER-only resolve returns nothing and we wrongly gave
+        # up — this MAIN fallback recovers those (files/messaging).
+        for category in ("-c android.intent.category.LAUNCHER", ""):
+            out = self.adb_shell(
+                f"cmd package resolve-activity --brief {category} {package}".strip())
+            for line in out.splitlines():
+                line = line.strip()
+                if line.startswith(f"{package}/"):
+                    return line
         return ""
 
     def launch_app_android(self, package: str, activity: str = "") -> bool:

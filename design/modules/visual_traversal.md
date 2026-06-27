@@ -244,3 +244,40 @@ candidate 标 visited。于是 backtrack 失败后该节点仍居队首且仍有
 2. `_dequeue_with_work`：循环里**跳过已标 `unreachable` 的节点**（popleft 后 continue），防止其仍埋在队列深处时被再次 peek。
 
 **改动文件**：visual_engine.py。本地 ast-parse 通过；scp 到 deploy-asr 同路径后再 ast-parse 通过。
+
+---
+
+## 2026-06-27 (round 1) — backtrack arrival robustness + global fail budget + focus-guard overlay tightening
+
+round 0 修了五个已知瓶颈但 by-eye 复查仍不达标：settings 卡 13 节点（backtrack 失败 10 次），
+contacts 死循环（56 次 backtrack 失败 / ~60min，graph.json 一字未写）。本轮针对**最高杠杆的
+backtrack 可靠性**继续加固，并补两条防线。
+
+1. **backtrack 到达判定语义化（评审 #1 最高杠杆，visual_backtrack.py）** — 真因：父页（如 settings
+   主页）登记后其**实时数据已变**（不同的取值、列表多了一行），严格 SSIM≥0.85 永远确认不了到达，
+   即使我们其实已经回到该页 → 标 unreachable → frontier 死。
+   - `VisualBacktracker` 新增可选 `same_page_fn`（= 引擎的 `PageIdentityJudge.same_page`）。`_arrived`
+     在 SSIM 不足时回退到**语义同页判定**：把当前帧与目标截图交给 VLM 判"是否同一功能页"，是则算到达。
+     只在 SSIM 临界失败路径上触发，单次 VLM，开销可控。
+   - 新增可选 `on_app_fn`（= 焦点守卫 `on_app`）+ `_left_app`。Tier 0 `_tier_back_stack` **越界守卫**：
+     某次 BACK 把我们带出 app（桌面/最近任务）立即停止再按 BACK（再按只会更深入系统），改交下一 tier
+     （back-control / hard-reset）。避免 Tier 0 越过父页冲进 launcher 后被迫昂贵 hard reset。
+
+2. **全局 backtrack 失败预算 + 卡死即时落盘（visual_engine.py）** — contacts 那种"设备上 app 反复拉
+   不起来"会产生无界的慢失败串。
+   - 新增 `MAX_BACKTRACK_FAILS=12`：累计失败达阈值即**干净收尾**（不再耗满 wall-clock）。
+   - backtrack 失败分支每次都 `graph.save()`：卡死的设备也能产出部分结果（修 contacts "graph.json 一字
+     未写"——原 save 只在 action 自增 / 干净结束时触发，而 backtrack 循环二者都不触发）。
+
+3. **焦点守卫收紧系统权限浮层（评审 #3，visual_agents.py）** — dialer 把一帧带系统定位权限弹窗的
+   Search 页登记成了节点（`ca6a1235`）。`_APP_FOCUS_PROMPT` 明确：**哪怕目标 app 页面在权限/同意弹窗
+   背后隐约可见，只要画面出现系统权限/同意浮层（居中小卡片 + Allow/Deny/While using the app/Dismiss +
+   一两句说明），就一律 on_app=false**——该帧被系统浮层污染，引擎先关掉再重新观察底层干净页，绝不登记。
+
+4. **files/messaging launchable 解析回退 MAIN（评审 #4，env/android_controller.py）** —
+   `_resolved_launch_activity` 原只 resolve LAUNCHER category。部分 AOSP/Google 包（DocumentsUI "Files"、
+   某些 Messaging 构建）只暴露 MAIN activity 无 LAUNCHER → LAUNCHER-only resolve 返回空被误判放弃。
+   改为先 LAUNCHER 再退回**无 category 的 MAIN resolve**，recover 这些包。
+
+**改动文件**：visual_backtrack.py、visual_engine.py、visual_agents.py、env/android_controller.py。
+本地 + deploy-asr 双端 ast-parse 通过。

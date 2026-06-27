@@ -98,10 +98,6 @@ class VisualTraversalEngine:
         self.registry = VisualStateRegistry()
         self.writer = ArtifactWriter(output_root)
         self.graph_save_path = os.path.join(output_root, "graph.json")
-        self.backtracker = VisualBacktracker(
-            env=env, perception=perception, registry=self.registry,
-            ssim_fn=get_image_ssim, relaunch_fn=relaunch_fn,
-        )
 
         # In-traversal VLM agent roles (a11y-free): semantic page identity,
         # cross-page explored-function memory, and the next-button explorer.
@@ -118,11 +114,30 @@ class VisualTraversalEngine:
             AppFocusGuard(agent, app_name) if focus_guard_enabled else None)
         self._relaunch_attempts = 0
 
+        # The backtracker shares the engine's page-identity judge (semantic
+        # arrival fallback when the parent page's live data changed since it was
+        # registered) and the focus guard (overshoot guard: stop pressing BACK
+        # once we leave the app). Both make returning to a parent reliable —
+        # reviewer bottleneck #1.
+        self.backtracker = VisualBacktracker(
+            env=env, perception=perception, registry=self.registry,
+            ssim_fn=get_image_ssim, relaunch_fn=relaunch_fn,
+            same_page_fn=self.page_judge.same_page,
+            on_app_fn=(self.focus_guard.on_app if self.focus_guard else None),
+        )
+
         # state_id -> {"elements": [VisualElement], "path": [action dicts]}
         self._state_data: Dict[str, Dict[str, Any]] = {}
         self._bfs_queue: deque[str] = deque()
         self._visited_uids: set[str] = set()
         self._action_count = 0
+        # Global failed-backtrack budget. The contacts run looped ~60min with 56
+        # failed backtracks (each fires a slow kill+clear+relaunch that the app
+        # increasingly didn't survive) and never even flushed graph.json. Cap the
+        # TOTAL number of failed backtracks across the whole run: once exceeded,
+        # the BFS frontier is effectively unreachable from here, so stop cleanly
+        # (and we always flush the graph) instead of burning the wall-clock cap.
+        self._backtrack_fail_count = 0
 
     # ── helpers ──────────────────────────────────────────────────────────
     def _screenshot_to_tmp(self, shot: bytes) -> str:
@@ -503,6 +518,13 @@ class VisualTraversalEngine:
     # abort instead of looping forever registering / refusing junk screens.
     MAX_CONSECUTIVE_OFF_APP = 3
 
+    # Stop the whole run after this many TOTAL failed backtracks. Each failure
+    # already evicts its node, so the BFS does advance, but a device whose app
+    # won't relaunch produces an unbounded run of slow failures (contacts: 56
+    # fails / ~60min, no graph written). Past this many we conclude the frontier
+    # is unreachable here and end cleanly with whatever was collected.
+    MAX_BACKTRACK_FAILS = 12
+
     def run(self, initial_obs: Dict[str, Any]) -> "Any":
         path: List[Dict[str, Any]] = []
         initial_obs, _, on_app = self._ensure_on_app(initial_obs)
@@ -543,7 +565,10 @@ class VisualTraversalEngine:
                 ok, obs = self.backtracker.backtrack_to(
                     nxt, tgt_shot, target_path, current_obs=None)
                 if not ok or obs is None:
-                    logger.warning("backtrack to %s failed; marking unreachable", nxt)
+                    self._backtrack_fail_count += 1
+                    logger.warning("backtrack to %s failed (%d/%d); marking "
+                                   "unreachable", nxt, self._backtrack_fail_count,
+                                   self.MAX_BACKTRACK_FAILS)
                     self.graph.mark_unreachable(nxt)
                     # Evict the failed node from the BFS frontier. Otherwise
                     # _dequeue_with_work() (which only PEEKS the head) keeps
@@ -556,6 +581,18 @@ class VisualTraversalEngine:
                             self._bfs_queue.remove(nxt)
                         except ValueError:
                             pass
+                    # Flush the graph so a stuck device still produces partial
+                    # results (the contacts run wrote nothing because save only
+                    # fires on action increments / clean end, and a backtrack loop
+                    # increments neither).
+                    self.graph.save(self.graph_save_path)
+                    if self._backtrack_fail_count >= self.MAX_BACKTRACK_FAILS:
+                        logger.error("%d total backtrack failures for '%s' — "
+                                     "frontier unreachable here; ending cleanly "
+                                     "with %d states collected",
+                                     self._backtrack_fail_count, self.app_name,
+                                     self.graph.graph.number_of_nodes())
+                        break
                     continue
                 obs, relaunched, on_app = self._ensure_on_app(obs)
                 if not on_app:

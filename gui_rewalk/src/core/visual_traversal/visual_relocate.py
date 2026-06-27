@@ -89,6 +89,41 @@ def relocate(template, scene, threshold: float = MATCH_THRESHOLD
     return maxl[0] + tw // 2, maxl[1] + th // 2, float(maxv)
 
 
+def relocate_near(template, scene, expected_xy: Tuple[int, int],
+                  radius: int = 160, threshold: float = MATCH_THRESHOLD
+                  ) -> Optional[Tuple[int, int, float]]:
+    """Like ``relocate`` but search ONLY a window of ``radius`` px around
+    ``expected_xy`` (the element's last-known position).
+
+    Essential on DESKTOP, where many controls are visually identical (a row of
+    "On" toggles, repeated toolbar icons, colour swatches): a GLOBAL match picks
+    the wrong instance ~1/3 of the time (measured), because all the duplicates
+    score the same. After backtracking, the right instance is near where it was,
+    so constraining the search to its old neighbourhood disambiguates it. On
+    mobile this is a no-op-cost safety net. Returns (x, y, score) in FULL-image
+    coords, or None.
+    """
+    import cv2
+    t = _bgr(template); s = _bgr(scene)
+    if t is None or s is None:
+        return None
+    th, tw = t.shape[:2]; sh, sw = s.shape[:2]
+    ex, ey = int(expected_xy[0]), int(expected_xy[1])
+    x0 = max(0, ex - radius); y0 = max(0, ey - radius)
+    x1 = min(sw, ex + radius); y1 = min(sh, ey + radius)
+    win = s[y0:y1, x0:x1]
+    if win.shape[0] <= th or win.shape[1] <= tw:
+        return None
+    try:
+        res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED)
+        _mn, mv, _ml, ml = cv2.minMaxLoc(res)
+    except Exception:
+        return None
+    if mv < threshold:
+        return None
+    return x0 + ml[0] + tw // 2, y0 + ml[1] + th // 2, float(mv)
+
+
 def crop_element(screenshot, bbox_xywh: List[int]) -> Optional["np.ndarray"]:
     """Crop an element's appearance from a screenshot (for later relocation)."""
     s = _bgr(screenshot)

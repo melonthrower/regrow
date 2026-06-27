@@ -281,3 +281,51 @@ backtrack 可靠性**继续加固，并补两条防线。
 
 **改动文件**：visual_backtrack.py、visual_engine.py、visual_agents.py、env/android_controller.py。
 本地 + deploy-asr 双端 ast-parse 通过。
+
+## 诊断 (2026-06-27, diag0 run, 小克): broad-but-shallow 真因
+
+诊断对象: result_visual_settings_diag0/android_settings_20260627_193019 (21节点/24边/14死端, 跑到 action 50/180 仍在跑, ~85s/action)。
+
+**根因1 (HIGH) — 滚动后坐标失配, 顶层category点错页**: `_scroll_aggregate` 聚合时把元素 center 记成各 scroll_step 当时的视口像素 y。但「restore canonical top」只回滚 `steps` 次, home 注册期实测 10 次下滑 vs 7 次上滑→页面停在底部 (saved screenshot=顶部 Network@y797, som_labeled=底部 Safety/DigitalWellbeing)。点 "Network & internet"(411,797) 实际打开 Digital Wellbeing(日志 page-identity same=False 实锤)。home 探了~20个category只生成7条边, 标签错乱(grid/Privacy icon/Battery)。→ 顶层category大量点错/自环, 子树never生成。修: 注册的 canonical screenshot 必须是聚合用的同一帧(顶部); 点击 below-fold 元素时用「滚到该元素可见后重新感知拿当前帧坐标」而非回放旧 center; 或干脆放弃 scroll-aggregate 改逐屏注册独立 state。
+
+**根因2 (HIGH) — explorer 过早 done + done 抹掉全部候选**: visual_engine.py:620 `done` 分支把剩余 candidates 全 `visited=True` 永久弃。日志 explorer 在 home 仍有 Safety&emergency/Digital Wellbeing/Google/System/Tips 未探时判 done。这些真category就此 0 边。修: done 不抹候选(只记一次, 下次revisit再问); 或 done 前强制要求 explored 覆盖 candidate 名集合才允许。
+
+**根因3 (MEDIUM) — 跨页 ExplorationMemory 按 name 全局剪枝**: `mem.is_explored(name)` 命中即把所有同名元素标 visited(engine:500)。Settings 大量重复/泛名("Settings"/"Back"/""/icon/"1"), 一处点过→他页同名全剪→子页候选塌缩成死端。修: 全局 dedup 只对真正导航类共享控件(Back/Home)生效, 普通 category 名按 (state,name) per-page 维度。
+
+**根因4 (MEDIUM, 放大器) — 每动作10次VLM, ~85s/action**: 512 次 DashScope / 50 action。scroll-aggregate 每滑一屏 detect_and_name(YOLO+VLM naming), backtrack tier 每次 re-perceive, page-identity 199 次。72分钟才28%预算→死端多半是「已注册未出队」。修: 缓存 perception 结果(同 state 不重 detect); backtrack 优先纯 SSIM/pHash 不调 VLM; scroll-aggregate 上限收紧。
+
+**根因5 (LOW) — relaunch 总失败**: "did not appear within timeout" x58, hard-reset replay 经常落不到 target, 但被 page-identity「same=True(只是滚动位置不同)」放行→回放后页面滚动态错位, 叠加根因1。
+
+## 2026-06-27 — broad-but-shallow 三项治本修复 (根因1/2 HIGH + 根因3 MEDIUM)
+
+针对上面 diag0 诊断的 HIGH/MEDIUM 根因落地修复（全部通用、惠及所有 app，桌面零影响）。
+改动文件 `visual_engine.py`、`visual_agents.py`。
+
+**根因1 (HIGH) — 滚动后坐标失配 (visual_engine.py)**：聚合用的 canonical screenshot 是顶部帧，
+每个 step-0 元素 center 持有顶部视口 y；但旧「restore top」盲滚 `steps` 次上滑（down/up 单次行程不等→
+复位不全），页面停在中部/底部 → 点顶层 category 的 stored center 打到当前 y 处的另一行（实测点
+"Network & internet" 打开 Digital Wellbeing）。
+- **复位改 pHash 校验**：新增 `_scroll_back_to_top(top_view, down_steps)`——记录注册时的顶部帧 pHash，
+  向上滑直到**实时帧 pHash 匹配顶部帧**（预算 `down_steps+3` 有界防挂），而非盲数次数。
+- **点击 below-fold 元素改用 live center**：新增 `_live_center_for(elem, obs)`——`_scroll_to_steps` 滚到
+  该元素可见后，**重新感知当前帧**并用 `ElementMatcher` 按外观匹配回目标元素，取**当前帧的 box center**
+  点击，而非回放在不同滚动位采到的 stored center（匹配失败则回退 stored center，best-effort）。
+
+**根因2 (HIGH) — explorer 过早 done + done 抹掉全部候选 (visual_engine.py + visual_agents.py)**：
+旧 done 分支把剩余 candidates 全 `visited=True` 永久弃 → 主页真 category 子树（安全/数字健康/谷歌/
+系统/提示）被截肢、0 边。
+- **done 永不截肢**：done 时只 `visited=True` 那些**无新功能**的候选（generic/blank 名、或已探索同义），
+  若仍有真正的 navigation 候选未探，**覆盖** done 改 click 第一个 nav 候选（新增 `_is_navigation`）。
+- **prompt 加硬约束**：`_EXPLORER_PROMPT` 显式禁止——只要列表里还有任何可能开新页/二级页/菜单的
+  navigation 候选未探就**绝对不许 done**，必须先 click。
+
+**根因3 (MEDIUM) — 跨页 name 全局剪枝塌缩页面 (visual_engine.py + visual_agents.py)**：
+`mem.is_explored(name)` 全局命中即剪所有同名元素 → Settings 大量重复/泛名（'Settings'/'Back'/''/
+icon/'1'）一处点过→他页同名全剪→子页候选塌缩成死端。
+- **泛名直接丢出候选池**：`_GENERIC_NAMES`（''/icon/grid/'1'…）的元素既不进 BFS 也不进全局 dedup 集
+  （`_is_generic_name`），不再毒化。
+- **全局 dedup 只对真 chrome 控件**：`_CHROME_NAMES`（Back/Home/Close/返回/主页…，子串匹配）才走全局
+  `is_explored`；普通行改 **per-(state,name)** dedup（`ExplorationMemory.is_explored_in_state` 新增 +
+  `mark_explored(global_scope=)` 参数；引擎 `mark_explored` 只对 chrome 名传 `global_scope=True`）。
+
+本地 + deploy-asr 双端 ast-parse 通过。

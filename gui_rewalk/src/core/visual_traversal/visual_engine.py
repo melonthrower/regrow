@@ -48,6 +48,27 @@ SETTLE_MAX_POLLS = 4         # frames to poll for a stable canonical screenshot
 SETTLE_PAUSE = 0.6
 
 
+# Names that carry no discriminating function — perception emits these for
+# blank/icon/number boxes. They poison the cross-page name-dedup (root cause #3:
+# clicking one 'icon'/'' anywhere would prune every same-named row everywhere) and
+# never represent a real navigation target, so they are dropped from the global
+# function-dedup and never count as a navigation candidate. All lower-cased.
+_GENERIC_NAMES = frozenset({
+    "", "icon", "image", "button", "text", "label", "grid", "menu", "more",
+    "无名", "图标", "按钮", "未知", "unknown", "n/a", "...", "…",
+})
+
+# Genuinely cross-page shared CHROME controls — the same Back/Home/Close/Up
+# navigation arrow that legitimately repeats on every page. ONLY these are deduped
+# GLOBALLY by name; ordinary list rows are deduped per-(state_id, name) so a
+# 'Settings'/'Search'/duplicate row on page A never prunes the same-named row on
+# page B (root cause #3). All lower-cased; substring match.
+_CHROME_NAMES = (
+    "back", "返回", "上一步", "navigate up", "go back", "close", "关闭", "dismiss",
+    "home", "主页", "首页", "up", "返回上级", "返回上一页",
+)
+
+
 def _scroll_action(direction: str, amount: int = 1) -> Dict[str, Any]:
     return {"action_type": "SCROLL",
             "parameters": {"direction": direction, "amount": amount}}
@@ -236,6 +257,8 @@ class VisualTraversalEngine:
         except Exception:
             return first_elements
 
+        top_view = prev_view  # the registered top frame; restore must return here
+
         steps = 0
         stale = 0
         while steps < MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
@@ -274,23 +297,54 @@ class VisualTraversalEngine:
                 # viewport moved but revealed nothing new clickable — count toward
                 # patience so a footer/empty tail still terminates.
                 stale += 1
-        # restore canonical top position
-        for _ in range(steps):
-            try:
-                self.env.step(_scroll_action("up"), pause=1.0)
-            except Exception:
-                break
+        # Restore the canonical TOP position. (root cause #1) The registered
+        # screenshot is the top frame and every step-0 element center holds a
+        # top-viewport y; if the page is left scrolled-down those centers tap the
+        # wrong row. A blind ``steps`` up-swipes is unreliable (down/up swipe
+        # distances differ → incomplete restore). Instead swipe up until the live
+        # frame pHash-matches the registered top frame, with a bounded budget.
+        self._scroll_back_to_top(top_view, steps)
         if steps:
             logger.info("scroll-aggregate: %d clickable over %d down-swipes "
                         "(%d revealed below the fold)",
                         len(aggregated), steps, len(aggregated) - len(first_elements))
         return aggregated
 
+    def _scroll_back_to_top(self, top_view, down_steps: int) -> None:
+        """Swipe up until the live frame matches the registered top frame.
+
+        Verifies the restore by pHash-comparing each frame against ``top_view``
+        (the frame the node was registered from) instead of trusting a fixed
+        up-swipe count — down- and up-swipe travel differently, so a blind
+        ``down_steps`` up-swipes routinely leaves the page mid-list, desyncing
+        every stored element center from the live page (root cause #1). Budget is
+        generous (down_steps + 3) but bounded so a non-scrollable/jittery page
+        can't hang. Best-effort: stops on any error."""
+        budget = max(0, down_steps) + 3
+        for _ in range(budget):
+            try:
+                obs = self.env.step(_scroll_action("up"), pause=1.0)
+            except Exception:
+                return
+            shot = obs.get("screenshot")
+            if not shot:
+                return
+            try:
+                view = self._frame_phash(shot)
+            except Exception:
+                return
+            if (view - top_view) <= VIEW_STABLE_DISTANCE:
+                return  # back at the registered top view
+        logger.debug("scroll-aggregate: could not confirm restore-to-top within "
+                     "%d up-swipes; element centers may be slightly off", budget)
+
     def _scroll_to_steps(self, target_steps: int) -> Optional[Dict[str, Any]]:
         """Swipe down ``target_steps`` times from the top to bring a below-the-
         fold element back into view before clicking it. Returns the obs after
-        scrolling (caller re-uses its screenshot is NOT required — the click uses
-        the element's recorded center, valid at this scroll offset)."""
+        scrolling, whose live screenshot the caller re-perceives to get a FRESH
+        center for the target element (the stored center was captured at this
+        element's original scroll offset, which the live page may not exactly
+        reproduce — root cause #1)."""
         obs = None
         for _ in range(max(0, target_steps)):
             try:
@@ -299,6 +353,39 @@ class VisualTraversalEngine:
                 logger.debug("scroll-to-steps failed: %s", ex)
                 break
         return obs
+
+    def _live_center_for(self, elem: VisualElement,
+                         obs: Optional[Dict[str, Any]]) -> Optional[List[int]]:
+        """Re-perceive the current frame and return the live center of the
+        element that matches ``elem``'s appearance, or None if no confident
+        match. Used after scrolling a below-the-fold element into view: clicking
+        a stored center captured at a different scroll offset lands on the wrong
+        row (root cause #1), so we re-detect on the CURRENT frame and tap the
+        freshly-found box center instead. Best-effort — on any failure the caller
+        falls back to the stored center."""
+        shot = obs.get("screenshot") if isinstance(obs, dict) else None
+        if not shot:
+            return None
+        try:
+            live = self.perception.detect_and_name(shot)
+        except Exception as ex:
+            logger.debug("live re-perception failed (%s); using stored center", ex)
+            return None
+        if not live:
+            return None
+        matcher = ElementMatcher()
+        target_uid, _ = matcher.match_or_add(shot, elem.bbox_xywh)
+        # feed live elements through the same matcher; the one whose appearance
+        # matches the target (is_new==False against the seeded target) is it.
+        best = None
+        for le in live:
+            _uid, is_new = matcher.match_or_add(shot, le.bbox_xywh)
+            if not is_new:
+                best = le
+                break
+        if best is None:
+            return None
+        return [int(best.center[0]), int(best.center[1])]
 
     # ── bottom-tab x-targeting ─────────────────────────────────────────────
     # A bottom tab-bar (clock: Alarm/Clock/Timer/Stopwatch; dialer/contacts/
@@ -497,16 +584,57 @@ class VisualTraversalEngine:
             if e.is_dangerous():
                 e.visited = True
                 continue
-            if self.mem.is_explored(e.name):
-                # same function already explored on this or another page
+            # (root cause #3) The cross-page name-dedup must NOT collapse whole
+            # pages: Settings emits many generic/duplicate names ('Settings',
+            # 'Back', '', 'icon', '1') and a single global hit would prune every
+            # same-named row on every other page. So:
+            #   * generic/blank names never carry a function -> drop from the pool
+            #     entirely (also keeps them out of the global set when clicked);
+            #   * the GLOBAL is_explored check applies only to genuine chrome
+            #     controls (Back/Home/Close) — for those, exploring once anywhere
+            #     legitimately covers all pages;
+            #   * ordinary list rows use PER-(state,name) dedup, so a row explored
+            #     on page A never amputates the same-named row on page B.
+            if self._is_generic_name(e.name):
+                e.visited = True
+                continue
+            if self._is_chrome_name(e.name):
+                if self.mem.is_explored(e.name):
+                    e.visited = True
+                    continue
+            elif self.mem.is_explored_in_state(state_id, e.name):
                 e.visited = True
                 continue
             out.append(e)
         return out
 
+    @staticmethod
+    def _is_generic_name(name: str) -> bool:
+        return (name or "").strip().lower() in _GENERIC_NAMES
+
+    @staticmethod
+    def _is_chrome_name(name: str) -> bool:
+        low = (name or "").strip().lower()
+        return bool(low) and any(c in low for c in _CHROME_NAMES)
+
     def _next_unvisited(self, state_id: str) -> Optional[VisualElement]:
         cands = self._unvisited_candidates(state_id)
         return cands[0] if cands else None
+
+    @staticmethod
+    def _is_navigation(elem: VisualElement) -> bool:
+        """A candidate that plausibly opens a NEW page/menu (navigation), as
+        opposed to a generic/blank/chrome row. Used to override a premature
+        explorer 'done' (root cause #2): we never amputate a node while a real
+        navigation entry is still unexplored. General — keys only off the
+        VLM-assigned category and a non-empty, non-generic name."""
+        name = (elem.name or "").strip().lower()
+        if not name or name in _GENERIC_NAMES:
+            return False
+        cat = (elem.category or "").strip().lower()
+        # navigation is the only "opens a new surface" category the filter keeps;
+        # treat unknown/empty category as navigation too (don't drop on absence).
+        return cat in ("", "navigation", "nav", "menu", "tab")
 
     def _maybe_save(self) -> None:
         if self._action_count % GRAPH_SAVE_INTERVAL == 0:
@@ -618,10 +746,25 @@ class VisualTraversalEngine:
             #    that the page is done) ────────────────────────────────────
             decision = self.explorer.decide(current_obs["screenshot"], candidates)
             if decision["action"] == "done":
-                # explorer judges nothing here opens a new function page
+                # (root cause #2) The explorer often declares 'done' while real
+                # navigation rows are still unexplored, and the old branch marked
+                # EVERY candidate visited=True permanently — amputating the home
+                # page's whole subtree (Safety/Digital Wellbeing/Google/System/
+                # Tips). Never amputate: only retire candidates that carry NO new
+                # function (generic/blank rows, or whose function is already
+                # explored). If any genuine navigation candidate remains, OVERRIDE
+                # the premature 'done' and click the first one instead.
+                nav_left = [e for e in candidates if self._is_navigation(e)]
                 for e in candidates:
-                    e.visited = True
-                continue
+                    if e not in nav_left:
+                        e.visited = True  # safe to retire: no new page behind it
+                if not nav_left:
+                    continue  # genuinely exhausted -> move on (frontier handles rest)
+                elem = nav_left[0]
+                logger.info("explorer said done but %d navigation candidate(s) "
+                            "remain; overriding -> click '%s'",
+                            len(nav_left), elem.name)
+                decision = {"action": "click", "button": elem, "seed": None}
             elem = decision.get("seed") or decision.get("button")
             if elem is None:
                 for e in candidates:
@@ -632,19 +775,33 @@ class VisualTraversalEngine:
             # click the chosen element
             elem.visited = True
             self._visited_uids.add(elem.uid)
-            # Record the explored FUNCTION (cross-page dedup). Seed actions are a
-            # prerequisite, not a function we are checking off, so don't record.
+            # Record the explored FUNCTION. Seed actions are a prerequisite, not a
+            # function we are checking off, so don't record. (root cause #3) Only
+            # genuine cross-page chrome (Back/Home/Close) goes into the GLOBAL set;
+            # ordinary rows are recorded per-state so they don't prune same-named
+            # rows on other pages.
             if not is_seed:
-                self.mem.mark_explored(current_id, elem.name)
+                self.mem.mark_explored(
+                    current_id, elem.name,
+                    global_scope=self._is_chrome_name(elem.name))
             # If the element was revealed below the fold by the in-node scroll
             # aggregate, bring it back into view first; record those swipes in the
-            # path so hard-reset replay can reach it again. Its center is valid at
-            # this scroll offset (where it was originally detected).
+            # path so hard-reset replay can reach it again. After scrolling, the
+            # live page may not exactly reproduce the offset at which the element
+            # was first detected, so re-perceive the CURRENT frame and use the
+            # freshly-found box center instead of the stored one (root cause #1):
+            # a stale center taps whatever row now sits at that y.
             pre_actions: List[Dict[str, Any]] = []
+            live_center: Optional[List[int]] = None
             if getattr(elem, "scroll_steps", 0) > 0:
                 for _ in range(elem.scroll_steps):
                     pre_actions.append(_scroll_action("down"))
-                self._scroll_to_steps(elem.scroll_steps)
+                scrolled_obs = self._scroll_to_steps(elem.scroll_steps)
+                live_center = self._live_center_for(elem, scrolled_obs)
+                if live_center is not None and live_center != list(elem.center):
+                    logger.info("below-fold live retarget '%s' %s -> %s",
+                                elem.name, elem.center, live_center)
+                    elem.center = live_center
             # Bottom-tab x-targeting: if this element is one of a row of bottom
             # tabs, tap its evenly-divided segment center instead of the jittery
             # YOLO/OCR box center (reviewer #5). General no-op for non-tab clicks.

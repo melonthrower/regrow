@@ -193,16 +193,31 @@ class ExplorationMemory:
         self._explored_fn: set[str] = set()       # function name -> explored
         self._explored_fn_per_state: Dict[str, set] = {}
 
-    def mark_explored(self, state_id: str, name: str) -> None:
+    def mark_explored(self, state_id: str, name: str, *,
+                      global_scope: bool = True) -> None:
+        """Record ``name`` as explored. Always recorded per-state; only added to
+        the GLOBAL cross-page set when ``global_scope`` is True. The engine passes
+        ``global_scope=True`` only for genuine cross-page chrome controls
+        (Back/Home/Close) and ``False`` for ordinary list rows, so a row on page A
+        never prunes a same-named row on page B (root cause #3)."""
         fn = _norm_fn(name)
         if not fn:
             return
-        self._explored_fn.add(fn)
+        if global_scope:
+            self._explored_fn.add(fn)
         self._explored_fn_per_state.setdefault(state_id, set()).add(fn)
 
     def is_explored(self, name: str) -> bool:
+        """True iff ``name``'s function was explored GLOBALLY (cross-page chrome)."""
         fn = _norm_fn(name)
         return bool(fn) and fn in self._explored_fn
+
+    def is_explored_in_state(self, state_id: str, name: str) -> bool:
+        """True iff ``name`` was already explored ON THIS state (per-page dedup)."""
+        fn = _norm_fn(name)
+        if not fn:
+            return False
+        return fn in self._explored_fn_per_state.get(state_id, set())
 
     def explored_names(self) -> List[str]:
         return sorted(self._explored_fn)
@@ -229,7 +244,12 @@ _EXPLORER_PROMPT = (
     "- **前置依赖(seed)**：若某个功能页需要先创建数据才会出现"
     "（例：要进闹钟详情，得先点“+”创建一个闹钟；空列表需先添加一项），"
     "且当前正缺这个前置，就用 action=seed 指出要先点哪个【创建/添加】按钮。\n"
-    "- 本页确实没有值得探索的新功能了 → action=done。"
+    "- **严禁过早 done**：只要上面【尚未探索】列表里还有任何一个**可能打开新功能"
+    "页面/二级页/菜单的导航类候选**没被探索过，就【绝对不许】返回 done——必须先 click "
+    "它。像“安全与紧急情况 / 数字健康 / 谷歌 / 系统 / 关于手机 / 提示与支持”这种明显的"
+    "功能入口若还在列表里，一定要继续 click，不能 done。\n"
+    "- 只有当本页**剩下的候选全部**是纯页内操作、已探索同义项、或确实无法进入的死项时，"
+    "才允许 action=done。"
 )
 
 

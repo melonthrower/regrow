@@ -148,3 +148,35 @@ VLM 出错/不可解析时**fail-open**（默认在 app 内），避免抖动阻
 **注意**：android_calculator 在该 AVD 本身的问题是环境层（app 未装），需装 APK 或改指向已装 app
 （android_dialer / android_clock / android_contacts）才能真正验证视觉引擎；本次修复让引擎面对
 任何"拉不起来的 app"都干净中止而非产垃圾节点。
+
+### 2026-06-27 — 三项通用框架修复：页内滚动聚合 + 广度优先 BFS + 落帧 settle
+
+**动机（android_settings 逐眼评审，惠及所有长列表/多页 app）**：visual 引擎只看**首屏 viewport**，
+长列表页（设置/时钟/联系人/短信）折叠线以下的功能行（Display / Sound / Storage / System /
+About phone…）永远不进 BFS 队列；且引擎**深度优先**——点开一行就一路钻到底（Apps>App-info>
+Permissions>逐 app 权限）才回头，导致 max_states 预算被一个子树吃光，主页广度饿死；另有两个节点
+截图卡在键盘滑入/转场，分辨率/清晰度不一致，弱化 pHash state-id。
+
+**修复（全部通用、桌面零影响）**：
+
+1. **页内滚动聚合 `_scroll_aggregate`（visual_engine.py，最高杠杆）**：注册**新**节点时，从首屏起
+   向下 swipe、重新感知、用 `ElementMatcher`（visual_state.py 既有，按外观 pHash 近似去重）只累加
+   **真正新增**的可点元素，直到 viewport 连续 `SCROLL_PATIENCE=2` 帧不变（到底，吸收单帧抖动）或
+   `MAX_SCROLL_STEPS=8` 上限，然后滚回顶部复位。镜像 a11y 的 D18/D20 聚合，但纯视觉。每个折叠线以下
+   元素记录 `scroll_steps`（从顶部下滑几次才可见，VisualElement 新增字段）。
+   - **可点性闭环**：点这类元素前先 `_scroll_to_steps` 滚回它可见处（其 center 在该滚动位有效），
+     并把这些 swipe 记入 `action_path`，使 hard-reset 重放能再次抵达折叠线以下的节点。
+   - 仅 `vm_platform=="Android"` 启用（触屏 SWIPE 语义）；桌面滚轮语义不同，路径保持不变。
+
+2. **广度优先 BFS（visual_engine.py 主循环）**：点开子页、记录边后**不再**把 `current_id` 切到子页
+   深钻，而是 `backtrack_to` 回父页继续点它**剩余的行**（子页已 enqueue 进 FIFO 前沿，稍后按
+   最浅优先出队探索）。直接铲掉评审 #1 根因"深度优先吃光预算"。回溯走既有三层（escape/back/hard-reset），
+   多数"开页→返回"在便宜的 tier0/1 解决。父页探尽后才下降/出队。
+
+3. **落帧 settle `_settle`（visual_engine.py）**：动作后轮询截图，直到连续两帧 pHash 稳定
+   （Hamming ≤ `VIEW_STABLE_DISTANCE=4`）或 `SETTLE_MAX_POLLS=4` 超时，再把该帧当 canonical 注册。
+   清掉键盘滑入/转场的瞬态帧，保证节点截图与 state-id 是稳定、统一分辨率的视图。初始观测与点击后均 settle。
+
+**开关**：`VisualTraversalEngine(scroll_aggregate=True, settle=True)`，`run()` 同名透传；
+`scroll_aggregate` 经 `vm_platform` 自动只在 Android 生效。改动文件 visual_engine.py、
+visual_perception.py（VisualElement.scroll_steps）。本地 + deploy-asr 双端 ast-parse 通过。

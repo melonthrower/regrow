@@ -48,6 +48,7 @@ class VisualElement:
     source: str = "yolo"          # yolo | caption | vlm | ocr
     uid: str = ""                 # cross-state visual identity (filled later)
     visited: bool = False
+    scroll_steps: int = 0         # downward swipes from page top to reveal it
 
     def is_dangerous(self) -> bool:
         low = (self.name or "").strip().lower()

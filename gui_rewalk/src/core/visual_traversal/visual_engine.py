@@ -21,7 +21,7 @@ from collections import deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .visual_perception import VisualPerception, VisualElement
-from .visual_state import VisualStateRegistry, assign_element_uids
+from .visual_state import VisualStateRegistry, ElementMatcher, assign_element_uids
 from .visual_backtrack import VisualBacktracker
 from .artifacts import ArtifactWriter
 
@@ -29,6 +29,28 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PAUSE = 2.0
 GRAPH_SAVE_INTERVAL = 10
+
+# ── In-node scroll-aggregate (settings-class long lists) ────────────────────
+# Most apps a11y crashed on (settings, clock, contacts, messaging) hide the bulk
+# of their functional rows BELOW the fold. A single perception only sees the top
+# viewport, so BFS never queues the lower rows. We swipe down, re-perceive, and
+# accumulate only genuinely-new clickable elements (deduped by ElementMatcher),
+# until the viewport stops changing for SCROLL_PATIENCE swipes — mirroring the
+# a11y traversal's D18/D20 aggregation but purely visual. Each newly-revealed
+# element remembers how many swipes from the top it took, so it can be scrolled
+# back into view before being clicked.
+SCROLL_PATIENCE = 2          # consecutive no-new-element swipes => bottom reached
+MAX_SCROLL_STEPS = 8         # hard cap so a runaway/infinite list can't hang
+# pHash Hamming distance below which two consecutive frames are "the same view"
+# (settle check + scroll-stuck detection).
+VIEW_STABLE_DISTANCE = 4
+SETTLE_MAX_POLLS = 4         # frames to poll for a stable canonical screenshot
+SETTLE_PAUSE = 0.6
+
+
+def _scroll_action(direction: str, amount: int = 1) -> Dict[str, Any]:
+    return {"action_type": "SCROLL",
+            "parameters": {"direction": direction, "amount": amount}}
 
 
 def _click_action(elem: VisualElement) -> Dict[str, Any]:
@@ -50,6 +72,8 @@ class VisualTraversalEngine:
         max_actions: int = 200,
         relaunch_fn: Optional[Callable[[], Dict[str, Any]]] = None,
         focus_guard_enabled: bool = True,
+        scroll_aggregate: bool = True,
+        settle: bool = True,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
         from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
@@ -60,6 +84,15 @@ class VisualTraversalEngine:
         self.app_name = app_name
         self.max_states = max_states
         self.max_actions = max_actions
+        # Scroll-aggregate uses touch SWIPE (Android semantics). Only enable on a
+        # touch/Android surface; desktop wheel-scroll semantics differ and the
+        # desktop path is intentionally left unchanged.
+        try:
+            is_touch = str(getattr(env, "vm_platform", "")).lower() == "android"
+        except Exception:
+            is_touch = False
+        self._scroll_aggregate_enabled = scroll_aggregate and is_touch
+        self._settle_enabled = settle
 
         self.graph = StateGraph(app_name)
         self.registry = VisualStateRegistry()
@@ -97,6 +130,144 @@ class VisualTraversalEngine:
         tmp.write(shot)
         tmp.close()
         return tmp.name
+
+    @staticmethod
+    def _frame_phash(shot: bytes):
+        """pHash of a frame for cheap same-view comparison (settle / scroll)."""
+        import io as _io
+        import imagehash
+        from PIL import Image
+        return imagehash.phash(Image.open(_io.BytesIO(shot)).convert("RGB"))
+
+    def _settle(self, obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Poll until two consecutive frames are pHash-stable before we treat
+        ``obs`` as canonical. Removes transient keyboard/transition frames so the
+        registered node screenshot (and its pHash state-id) is a settled view at
+        a uniform resolution — the blurry/mid-animation 'All apps' & 'Search'
+        nodes the reviewer flagged. Best-effort: returns the latest obs on any
+        error or if it never fully settles within ``SETTLE_MAX_POLLS``."""
+        import time as _time
+        shot = obs.get("screenshot")
+        if not shot:
+            return obs
+        try:
+            prev = self._frame_phash(shot)
+        except Exception:
+            return obs
+        for _ in range(SETTLE_MAX_POLLS):
+            _time.sleep(SETTLE_PAUSE)
+            try:
+                nxt = self.env._get_obs()
+            except Exception:
+                return obs
+            nshot = nxt.get("screenshot")
+            if not nshot:
+                return obs
+            try:
+                cur = self._frame_phash(nshot)
+            except Exception:
+                return nxt
+            obs = nxt
+            if (cur - prev) <= VIEW_STABLE_DISTANCE:
+                return nxt  # two consecutive stable frames -> settled
+            prev = cur
+        return obs
+
+    def _scroll_aggregate(self, obs: Dict[str, Any],
+                          first_elements: List[VisualElement]) -> List[VisualElement]:
+        """Aggregate a scrollable page's clickable elements over the WHOLE page.
+
+        Starting from the top viewport (``first_elements`` already perceived),
+        swipe down, re-perceive, and append only genuinely-new clickable elements
+        (deduped against everything seen so far by appearance pHash via
+        ``ElementMatcher``). Stop when the viewport is unchanged for
+        ``SCROLL_PATIENCE`` swipes (true bottom — absorbs single-frame jitter) or
+        ``MAX_SCROLL_STEPS`` is hit, then scroll back to the top so the page is
+        left in its canonical (top) position. Each appended element records the
+        ``scroll_steps`` (downward swipes from top) at which it became visible,
+        so the engine can scroll it back into view before clicking.
+
+        No-op (returns ``first_elements``) when the env can't scroll — keeps the
+        desktop path and any non-scrollable page unaffected.
+        """
+        matcher = ElementMatcher()
+        # seed matcher with the top-viewport elements (step 0)
+        shot0 = obs.get("screenshot")
+        if not shot0:
+            return first_elements
+        for e in first_elements:
+            matcher.match_or_add(shot0, e.bbox_xywh)
+            e.scroll_steps = 0
+        aggregated: List[VisualElement] = list(first_elements)
+
+        try:
+            prev_view = self._frame_phash(shot0)
+        except Exception:
+            return first_elements
+
+        steps = 0
+        stale = 0
+        while steps < MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
+            try:
+                obs = self.env.step(_scroll_action("down"), pause=DEFAULT_PAUSE)
+            except Exception as ex:
+                logger.debug("scroll-aggregate: swipe failed (%s); stopping", ex)
+                break
+            steps += 1
+            shot = obs.get("screenshot")
+            if not shot:
+                break
+            try:
+                view = self._frame_phash(shot)
+            except Exception:
+                break
+            if (view - prev_view) <= VIEW_STABLE_DISTANCE:
+                # viewport did not move — at the bottom (or non-scrollable). Wait
+                # SCROLL_PATIENCE such frames to absorb a single jittery dump.
+                stale += 1
+                prev_view = view
+                continue
+            stale = 0
+            prev_view = view
+            # perceive the newly-scrolled viewport and keep only genuinely-new
+            # clickable elements (the same button shifted up is deduped out).
+            new_elems = self.perception.detect_and_name(shot)
+            added = 0
+            for e in new_elems:
+                _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
+                if is_new:
+                    e.scroll_steps = steps
+                    aggregated.append(e)
+                    added += 1
+            if added == 0:
+                # viewport moved but revealed nothing new clickable — count toward
+                # patience so a footer/empty tail still terminates.
+                stale += 1
+        # restore canonical top position
+        for _ in range(steps):
+            try:
+                self.env.step(_scroll_action("up"), pause=1.0)
+            except Exception:
+                break
+        if steps:
+            logger.info("scroll-aggregate: %d clickable over %d down-swipes "
+                        "(%d revealed below the fold)",
+                        len(aggregated), steps, len(aggregated) - len(first_elements))
+        return aggregated
+
+    def _scroll_to_steps(self, target_steps: int) -> Optional[Dict[str, Any]]:
+        """Swipe down ``target_steps`` times from the top to bring a below-the-
+        fold element back into view before clicking it. Returns the obs after
+        scrolling (caller re-uses its screenshot is NOT required — the click uses
+        the element's recorded center, valid at this scroll offset)."""
+        obs = None
+        for _ in range(max(0, target_steps)):
+            try:
+                obs = self.env.step(_scroll_action("down"), pause=DEFAULT_PAUSE)
+            except Exception as ex:
+                logger.debug("scroll-to-steps failed: %s", ex)
+                break
+        return obs
 
     # Max consecutive relaunches before we give up guarding (avoid an infinite
     # relaunch loop if the app simply won't stay up).
@@ -192,6 +363,11 @@ class VisualTraversalEngine:
         if is_new:
             elements = self.perception.detect_and_name(shot)
             node_local = list(self.perception.last_node_local_functions)
+            # In-node scroll-aggregate: reveal below-the-fold clickable rows so
+            # long-list pages (settings/clock/contacts) are explored in full,
+            # not just their top viewport. Off for desktop / non-scrollable pages.
+            if self._scroll_aggregate_enabled:
+                elements = self._scroll_aggregate(obs, elements)
             assign_element_uids(shot, elements)
             self._state_data[state_id] = {"elements": elements, "path": list(path)}
             elem_dicts = [e.to_dict() for e in elements]
@@ -260,6 +436,8 @@ class VisualTraversalEngine:
                 self.app_name)
             self.graph.save(self.graph_save_path)
             return self.graph
+        if self._settle_enabled:
+            initial_obs = self._settle(initial_obs)
         current_id, _ = self._register(initial_obs, path)
         current_path = list(self._state_data[current_id]["path"])
         current_obs = initial_obs
@@ -333,6 +511,15 @@ class VisualTraversalEngine:
             # prerequisite, not a function we are checking off, so don't record.
             if not is_seed:
                 self.mem.mark_explored(current_id, elem.name)
+            # If the element was revealed below the fold by the in-node scroll
+            # aggregate, bring it back into view first; record those swipes in the
+            # path so hard-reset replay can reach it again. Its center is valid at
+            # this scroll offset (where it was originally detected).
+            pre_actions: List[Dict[str, Any]] = []
+            if getattr(elem, "scroll_steps", 0) > 0:
+                for _ in range(elem.scroll_steps):
+                    pre_actions.append(_scroll_action("down"))
+                self._scroll_to_steps(elem.scroll_steps)
             action = _click_action(elem)
             try:
                 obs = self.env.step(action, pause=DEFAULT_PAUSE)
@@ -340,6 +527,8 @@ class VisualTraversalEngine:
                 logger.warning("click failed on '%s': %s", elem.name, e)
                 continue
             self._action_count += 1
+            if self._settle_enabled:
+                obs = self._settle(obs)
 
             # Focus guard: if this click kicked us out of the target app
             # (launcher/home, crash dialog, a different app, power menu),
@@ -362,18 +551,47 @@ class VisualTraversalEngine:
                 self._maybe_save()
                 continue
 
-            new_path = current_path + [action]
+            new_path = current_path + pre_actions + [action]
             new_id, is_new = self._register(obs, new_path)
             self.graph.add_transition(
                 src=current_id, dst=new_id, action=action,
                 element_id=str(elem.id), element_label=elem.name,
                 semantic_description=elem.name,
             )
+            # ── BREADTH-FIRST: stay on the parent page until ALL its rows are
+            #    opened, THEN descend. The reviewer's #1 finding was depth-first
+            #    budget exhaustion — clicking one row drilled all the way down its
+            #    subtree (Apps>App-info>Permissions>per-app...) before sibling
+            #    home rows (Display, Sound, Storage, System...) were ever opened.
+            #    The child IS already enqueued in the BFS frontier (FIFO, so it is
+            #    explored shallowest-first later). So after recording the edge we
+            #    backtrack to the parent and keep exploring its remaining
+            #    candidates, instead of switching current_id to the child.
             if new_id == current_id:
                 logger.debug("self-loop (no-op) on '%s'", elem.name)
+            elif self._next_unvisited(current_id) is not None:
+                # parent still has unopened rows -> return to it (BFS)
+                parent_shot = self.registry.known_path(current_id)
+                ok, back_obs = self.backtracker.backtrack_to(
+                    current_id, parent_shot, current_path, current_obs=obs)
+                if ok and back_obs is not None:
+                    back_obs, _r, on_app2 = self._ensure_on_app(back_obs)
+                    if on_app2:
+                        current_obs = back_obs
+                    else:
+                        # couldn't get back on-app; fall through to the child so
+                        # we don't stall (child still in frontier regardless).
+                        current_id, current_path = new_id, new_path
+                else:
+                    # backtrack to parent failed; continue from the child (it is
+                    # the current screen) rather than stalling.
+                    current_id, current_path = new_id, new_path
             else:
-                current_id = new_id
-                current_path = new_path
+                # parent exhausted -> let the BFS frontier pick the next state
+                # (shallowest-first). Descend into the child only if it is the
+                # current screen and has work; otherwise the next loop iteration's
+                # empty-candidates branch dequeues correctly.
+                current_id, current_path = new_id, new_path
             self._maybe_save()
 
         self.graph.save(self.graph_save_path)
@@ -392,11 +610,12 @@ class VisualTraversalEngine:
 
 def run(env, agent, perception, app_name, output_root, initial_obs,
         max_states=50, max_actions=200, relaunch_fn=None,
-        focus_guard_enabled=True):
+        focus_guard_enabled=True, scroll_aggregate=True, settle=True):
     """Convenience entry: build the engine and run it."""
     engine = VisualTraversalEngine(
         env=env, agent=agent, perception=perception, app_name=app_name,
         output_root=output_root, max_states=max_states, max_actions=max_actions,
         relaunch_fn=relaunch_fn, focus_guard_enabled=focus_guard_enabled,
+        scroll_aggregate=scroll_aggregate, settle=settle,
     )
     return engine.run(initial_obs)

@@ -37,15 +37,22 @@ SKIP_CATEGORIES = {SHALLOW_CATEGORY, DANGEROUS_CATEGORY, DISPLAY_CATEGORY}
 
 # Hard safety net: names matching these are forced dangerous even if the VLM
 # mis-classified them (defence in depth on top of the VLM category).
+#
+# NARROWED (priority-1): this net is now restricted to verbs that COMMIT
+# IRREVERSIBLY THE INSTANT THEY ARE TAPPED — shutdown/reboot/log-out/factory-
+# reset. The old net swept in reset/delete/remove/erase/format/uninstall, which
+# wiped the WHOLE Reset/Erase/Delete-account subtree of Settings (0 such rows
+# survived anywhere) even though tapping a row labelled "Reset options" or
+# "Erase all data" only OPENS a sub-page with a confirm button — it does not
+# destroy anything on the tap. Those rows are now handed to the ExplorerAgent,
+# which looks at the screenshot and explores the sub-page WITHOUT pressing the
+# final confirm (see _EXPLORER_PROMPT danger clause in visual_agents.py).
 # NOTE: "cancel"/"取消"/"close-dialog" are intentionally NOT here — dismissing a
 # dialog is safe and is the normal way back; those are handled by backtracking.
 _DANGER_NAMES = (
     "shut down", "shutdown", "power off", "reboot", "restart", "log out",
-    "logout", "sign out", "format", "factory reset", "erase", "delete",
-    "remove", "reset", "uninstall", "empty trash", "discard",
-    "minimize", "maximize", "quit",
-    "关机", "重启", "注销", "登出", "格式化", "恢复出厂", "清空回收站", "删除",
-    "移除", "重置", "卸载", "丢弃", "最小化", "最大化", "退出",
+    "logout", "sign out", "factory reset",
+    "关机", "重启", "注销", "登出", "恢复出厂",
 )
 
 # Window-crop margin (fraction of screen) — keep elements slightly outside the
@@ -89,6 +96,42 @@ def effective_category(category: Optional[str], name: Optional[str]) -> str:
 def should_click(category: Optional[str], name: Optional[str]) -> bool:
     """True only for navigation — the single clickable class (aligns a11y)."""
     return effective_category(category, name) == NAVIGATION_CATEGORY
+
+
+# Priority ORDER hint (priority-1): instead of HARD-dropping display/shallow at
+# perception time (the dominant silent, unrecoverable coverage loss — Settings
+# home kept only 2/9, pages 2/10, 7/27, 1/30 because most real navigation rows
+# get mis-tagged ``display``), every non-dangerous element is now KEPT and
+# handed to the ExplorerAgent, which looks at the real screenshot. The cheap
+# per-element category survives only as an ORDER hint so the explorer sees the
+# likely-navigation rows first and the likely-display rows last. Lower number =
+# explored first. ``dangerous`` is never enqueued (still dropped).
+_CATEGORY_PRIORITY = {
+    NAVIGATION_CATEGORY: 0,
+    "": 1,            # unknown — treat as mid (explore, don't bury)
+    SHALLOW_CATEGORY: 2,
+    DISPLAY_CATEGORY: 3,
+    DANGEROUS_CATEGORY: 99,
+}
+
+
+def candidate_priority(category: Optional[str], name: Optional[str]) -> int:
+    """Lower = explore first. Cheap deterministic ORDER hint only — never a
+    keep/drop decision (that is the ExplorerAgent's job, looking at the screen).
+    """
+    return _CATEGORY_PRIORITY.get(effective_category(category, name), 1)
+
+
+def is_enqueueable(category: Optional[str], name: Optional[str]) -> bool:
+    """True for every element the engine may hand to the ExplorerAgent.
+
+    Priority-1 widening: this keeps navigation/shallow/display (the explorer
+    decides from the screenshot whether a low-priority row actually does
+    anything, and PageIdentityJudge.same_page retires it post-click if the
+    screen didn't change). Only ``dangerous`` (truly-irreversible-on-tap) stays
+    excluded from the click pool.
+    """
+    return effective_category(category, name) != DANGEROUS_CATEGORY
 
 
 def should_record_node_local(category: Optional[str], name: Optional[str]) -> bool:

@@ -86,12 +86,19 @@ _PAGE_IDENTITY_PROMPT = (
 
 
 class PageIdentityJudge:
-    """VLM judge for 'same functional page, different data'."""
+    """VLM judge for 'same functional page, different data'.
 
-    def __init__(self, agent):
+    Priority-4: a shared per-run cache (keyed by the ordered pHash pair) wraps the
+    call so the identical (candidate, current) pair — fired up to 6x back-to-back
+    during a single register, and again on every backtrack arrival check — costs
+    one VLM call, not six.
+    """
+
+    def __init__(self, agent, cache=None):
         self.agent = agent
+        self.cache = cache
 
-    def same_page(self, candidate_bytes: bytes, current_bytes: bytes) -> bool:
+    def _judge(self, candidate_bytes: bytes, current_bytes: bytes) -> bool:
         if self.agent is None:
             return False
         try:
@@ -108,6 +115,13 @@ class PageIdentityJudge:
                         str(parsed.get("reason", ""))[:60])
             return verdict
         return False
+
+    def same_page(self, candidate_bytes: bytes, current_bytes: bytes) -> bool:
+        if self.cache is not None:
+            return self.cache.get_same_page(
+                candidate_bytes, current_bytes,
+                lambda: self._judge(candidate_bytes, current_bytes))
+        return self._judge(candidate_bytes, current_bytes)
 
 
 # ── App-focus guard ───────────────────────────────────────────────────────
@@ -153,11 +167,12 @@ class AppFocusGuard:
     legitimate exploration.
     """
 
-    def __init__(self, agent, app_name: str):
+    def __init__(self, agent, app_name: str, cache=None):
         self.agent = agent
         self.app_name = app_name or "(目标应用)"
+        self.cache = cache
 
-    def on_app(self, screenshot_bytes: bytes) -> bool:
+    def _judge(self, screenshot_bytes: bytes) -> bool:
         if self.agent is None:
             return True
         try:
@@ -175,6 +190,15 @@ class AppFocusGuard:
                             str(parsed.get("reason", ""))[:60])
             return verdict
         return True  # unparseable -> fail open
+
+    def on_app(self, screenshot_bytes: bytes) -> bool:
+        # Priority-4: cache by frame pHash. on_app fired on EVERY observation incl.
+        # every scroll swipe (~296 calls/run); identical frames are the same
+        # screen so a content-addressed verdict is exact, not approximate.
+        if self.cache is not None:
+            return self.cache.get_on_app(
+                screenshot_bytes, lambda: self._judge(screenshot_bytes))
+        return self._judge(screenshot_bytes)
 
 
 # ── Exploration memory (semantic, cross-page) ─────────────────────────────
@@ -228,28 +252,40 @@ class ExplorationMemory:
 _EXPLORER_PROMPT = (
     "你在对一个应用做【功能页面遍历】，目标是发现这个 app 的**全部功能页面**，"
     "不重复、不遗漏。\n"
-    "当前页面截图见图。下面是本页【尚未探索】的候选可点按钮（已过滤掉危险项）：\n"
+    "当前页面截图见图。下面是本页【尚未探索】的候选可点元素（已过滤掉绝对危险项）。"
+    "每条带一个【优先级】数字：0=很可能进新页(导航) ，1=未知，2/3=多半是页内操作或纯展示文字，"
+    "但**仍可能是真功能入口**，需要你看截图判断：\n"
     "{candidates}\n\n"
     "【已经探索过的功能】（本页或其他页面都算，别再点同义的）：\n{explored}\n\n"
     "请决定下一步，只输出 JSON：\n"
     "{{\n"
     '  "action": "click" 或 "seed" 或 "done",\n'
-    '  "button_id": <要点的按钮编号, action=click 时必填>,\n'
-    '  "seed_button_id": <要先做的前置操作按钮编号, action=seed 时必填>,\n'
+    '  "button_id": <要点的元素编号, action=click 时必填>,\n'
+    '  "seed_button_id": <要先做的前置操作元素编号, action=seed 时必填>,\n'
+    '  "unexplored": [<若返回 done，仍肉眼可见、尚未探索的真功能入口编号列表，没有则空[]>],\n'
     '  "reason": "一句话"\n'
     "}}\n"
     "规则：\n"
-    "- 优先点【可能打开新功能页面】的按钮（导航/进入二级页）。\n"
-    "- 跳过：与【已探索功能】同义的、纯页内操作不开新页的、看起来无法进入的。\n"
+    "- **先点优先级 0/1 的导航类元素**（可能打开新功能页面/二级页）。\n"
+    "- **只有当 0/1 都点完了，再考虑 2/3 的低优先项**：看截图判断它是不是其实会打开"
+    "新页面/对话框/模式（例如设置里很多看似纯文字的行，点进去其实是子页）；若看着确实只是"
+    "静态标题/说明/状态指示、点了不会有新界面，就别点。\n"
+    "- 跳过：与【已探索功能】同义的、确认只是纯页内取值/静态展示、看起来无法进入的。\n"
+    "- **危险确认按钮的处理**：点一个元素若是【打开】一个子页/确认对话框（如“重置选项 / "
+    "抹掉全部数据 / 删除账号 / 恢复出厂”入口），可以点进去探索那个页面以登记它；"
+    "**但绝对不要点该子页/对话框里那个会【立刻不可逆执行】的最终确认按钮**"
+    "（“确定重置 / 全部删除 / 抹掉 / Erase / Delete / Reset / 确认卸载”等真正落地的按钮）。"
+    "判断标准：这一下点下去是【打开一个还能取消的页面/弹窗】(可以点)，还是【现在就不可逆地执行】"
+    "(不要点)。\n"
+    "- **软键盘/输入法按键永远不是 app 功能入口**：表情/GIF/语音输入/?123/符号/键盘切换/"
+    "回车/空格 等输入法按键不要点；若候选里只剩这些（和已探索项、纯展示项），就返回 done。\n"
     "- **前置依赖(seed)**：若某个功能页需要先创建数据才会出现"
     "（例：要进闹钟详情，得先点“+”创建一个闹钟；空列表需先添加一项），"
     "且当前正缺这个前置，就用 action=seed 指出要先点哪个【创建/添加】按钮。\n"
-    "- **严禁过早 done**：只要上面【尚未探索】列表里还有任何一个**可能打开新功能"
-    "页面/二级页/菜单的导航类候选**没被探索过，就【绝对不许】返回 done——必须先 click "
-    "它。像“安全与紧急情况 / 数字健康 / 谷歌 / 系统 / 关于手机 / 提示与支持”这种明显的"
-    "功能入口若还在列表里，一定要继续 click，不能 done。\n"
-    "- 只有当本页**剩下的候选全部**是纯页内操作、已探索同义项、或确实无法进入的死项时，"
-    "才允许 action=done。"
+    "- **done 的判定靠你看截图**：当你认为本页没有可探索的新功能入口了，返回 done，"
+    "并在 unexplored 里**老实列出你在截图上仍看到、确实还没探索过的真功能入口编号**（如果有的话）。"
+    "只要 unexplored 非空，就说明其实还没探完——引擎会据此继续。"
+    "若截图上真的没有未探索的功能入口了，unexplored 给 []。"
 )
 
 
@@ -265,18 +301,28 @@ class ExplorerAgent:
         """candidates: VisualElement list (unvisited, non-dangerous).
 
         Returns {"action": click|seed|done, "button": elem|None,
-                 "seed": elem|None, "reason": str}. Falls back to the first
-        candidate on any VLM failure so BFS never stalls.
+                 "seed": elem|None, "reason": str, "unexplored": [elem,..]}.
+        ``unexplored`` is the VLM-produced list of genuinely-unexplored functional
+        entries it still sees on a 'done' (priority-2: replaces the engine's
+        ``_is_navigation`` whitelist override — the engine only overrides 'done'
+        if THIS list is non-empty). Falls back to the first candidate on any VLM
+        failure so BFS never stalls.
         """
         fallback = {"action": "click",
                     "button": candidates[0] if candidates else None,
-                    "seed": None, "reason": "fallback: first candidate"}
+                    "seed": None, "reason": "fallback: first candidate",
+                    "unexplored": []}
         if self.agent is None or not candidates:
             return fallback
+        # Show candidates lowest-priority-number first so the VLM sees the
+        # likely-navigation rows at the top and the display/shallow rows last
+        # (priority-1 ORDER hint; not a keep/drop signal).
+        ordered = sorted(candidates, key=lambda e: getattr(e, "priority", 1))
         by_id = {e.id: e for e in candidates}
         cand_lines = "\n".join(
-            f"  [{e.id}] {e.name or '(无名)'}  类别={e.category or '?'}"
-            for e in candidates)
+            f"  [{e.id}] {e.name or '(无名)'}  优先级={getattr(e, 'priority', 1)} "
+            f"类别={e.category or '?'}"
+            for e in ordered)
         explored = self.memory.explored_names()
         explored_str = ", ".join(explored[:40]) if explored else "（暂无）"
         prompt = _EXPLORER_PROMPT.format(
@@ -291,16 +337,32 @@ class ExplorerAgent:
             return fallback
         action = str(parsed.get("action", "click")).strip().lower()
         reason = str(parsed.get("reason", ""))[:80]
+        # Resolve the VLM-listed still-unexplored functional entries to elements
+        # (priority-2 anti-premature-done signal). Tolerant of ints or strings.
+        unexplored: List[Any] = []
+        raw_unx = parsed.get("unexplored")
+        if isinstance(raw_unx, list):
+            for v in raw_unx:
+                try:
+                    e = by_id.get(int(v))
+                except (TypeError, ValueError):
+                    e = None
+                if e is not None:
+                    unexplored.append(e)
         if action == "done":
-            logger.info("explorer: page done (%s)", reason)
-            return {"action": "done", "button": None, "seed": None, "reason": reason}
+            logger.info("explorer: page done (%s); %d still-unexplored listed",
+                        reason, len(unexplored))
+            return {"action": "done", "button": None, "seed": None,
+                    "reason": reason, "unexplored": unexplored}
         if action == "seed":
             seed = by_id.get(parsed.get("seed_button_id"))
             if seed is not None:
                 logger.info("explorer: SEED '%s' first (%s)", seed.name, reason)
-                return {"action": "seed", "button": None, "seed": seed, "reason": reason}
+                return {"action": "seed", "button": None, "seed": seed,
+                        "reason": reason, "unexplored": unexplored}
         btn = by_id.get(parsed.get("button_id"))
         if btn is None:
             return fallback
         logger.info("explorer: click '%s' (%s)", btn.name, reason)
-        return {"action": "click", "button": btn, "seed": None, "reason": reason}
+        return {"action": "click", "button": btn, "seed": None,
+                "reason": reason, "unexplored": unexplored}

@@ -49,6 +49,8 @@ class VisualElement:
     uid: str = ""                 # cross-state visual identity (filled later)
     visited: bool = False
     scroll_steps: int = 0         # downward swipes from page top to reveal it
+    priority: int = 0             # explore-order hint (0=nav .. 3=display); set
+                                  # from category, NOT a keep/drop signal
 
     def is_dangerous(self) -> bool:
         low = (self.name or "").strip().lower()
@@ -232,6 +234,11 @@ class VisualPerception:
         self.last_is_modal: bool = False
         self.last_node_local_functions: List[Dict[str, Any]] = []  # shallow recs
         self._ocr_reader = None  # lazy-initialised easyocr.Reader / PaddleOCR
+        # Optional shared VLMRoleCache (priority-4): set by the engine. When
+        # present, the naming VLM call is memoised by the source frame's pHash so
+        # re-perceiving an identical frame (backtrack re-observe) is free.
+        self.cache = None
+        self._cur_frame_bytes: Optional[bytes] = None  # frame being named now
 
     def _get_ocr_reader(self):
         """Lazy OCR init, mirroring official OmniParser (which imports both
@@ -323,10 +330,26 @@ class VisualPerception:
 
     # ── naming ───────────────────────────────────────────────────────────
     def _name_with_vlm(self, som_image: np.ndarray, n: int):
-        """Return (names_by_id, meta). meta = {window, is_modal, modal}."""
+        """Return (names_by_id, meta). meta = {window, is_modal, modal}.
+
+        Priority-4: memoised by the SOURCE frame's pHash via the shared cache (if
+        wired). YOLO boxes are recomputed deterministically from the same frame,
+        so a cached id->name table stays valid for an identical re-perception.
+        """
         empty_meta = {"window": None, "is_modal": False, "modal": None}
         if self.agent is None:
             return {}, empty_meta
+        cache = getattr(self, "cache", None)
+        frame = getattr(self, "_cur_frame_bytes", None)
+        cache_key = None
+        if cache is not None and frame:
+            from .visual_cache import frame_phash
+            ph = frame_phash(frame)
+            if ph is not None:
+                cache_key = ph
+                hit = cache.naming.get(cache_key, None)
+                if hit is not None:
+                    return hit
         try:
             resp, *_ = self.agent.predict_mm(_VLM_NAMING_PROMPT, [som_image])
         except Exception as e:
@@ -346,6 +369,8 @@ class VisualPerception:
                 continue
             if 0 <= idx < n:
                 out[idx] = item
+        if cache_key is not None:
+            cache.naming.put(cache_key, (out, meta))
         return out, meta
 
     def _caption_fallback(self, filtered: List[Dict[str, Any]], image_np: np.ndarray) -> List[str]:
@@ -380,9 +405,12 @@ class VisualPerception:
         execute). Set ``apply_filter=False`` to keep everything (annotation).
         """
         from .visual_filter import (
-            center_in_window, should_click, should_record_node_local,
-            effective_category, window_ratio_to_px)
+            center_in_window, should_record_node_local, candidate_priority,
+            is_enqueueable, effective_category, window_ratio_to_px,
+            NAVIGATION_CATEGORY)
 
+        # Remember the source frame so _name_with_vlm can pHash-key its cache.
+        self._cur_frame_bytes = screenshot_bytes
         image = _to_pil(screenshot_bytes)
         w, h = image.size
         image_np = np.asarray(image)
@@ -464,33 +492,42 @@ class VisualPerception:
         if not apply_filter:
             return elements
 
+        # (priority-1) Stop HARD-dropping display/shallow rows here — that was
+        # the dominant silent, unrecoverable coverage loss (most real Settings
+        # navigation rows get mis-tagged ``display``/``shallow`` by the one-shot
+        # per-element category, so they never reached the explorer at all). Now
+        # we keep every non-dangerous in-window element and hand it to the
+        # ExplorerAgent (which looks at the screenshot); the cheap category only
+        # sets an explore-ORDER priority. ``shallow`` rows are ALSO recorded as
+        # node-local functions (discover, don't execute) as before. Only
+        # ``dangerous`` (truly-irreversible-on-tap) and out-of-window stay out.
         kept: List[VisualElement] = []
         node_local: List[Dict[str, Any]] = []
-        n_win = n_danger = n_shallow = n_display = 0
+        n_win = n_danger = n_shallow = n_lowprio = 0
         for el in elements:
             if not center_in_window(el.center, self.last_window_xywh, (w, h)):
                 n_win += 1
                 continue
             if should_record_node_local(el.category, el.name):
-                # shallow: skip clicking, but record as a node-local function
+                # shallow: record as a node-local function (discover, don't run)
                 node_local.append({"name": el.name, "el_type": el.el_type,
                                    "center": el.center, "bbox_xywh": el.bbox_xywh,
                                    "category": "shallow"})
                 n_shallow += 1
-                continue
-            if not should_click(el.category, el.name):
-                if el.category == "dangerous":
-                    n_danger += 1
-                else:
-                    n_display += 1
-                continue
+            if not is_enqueueable(el.category, el.name):
+                n_danger += 1
+                continue  # dangerous — never enqueue
+            el.priority = candidate_priority(el.category, el.name)
+            if el.category != NAVIGATION_CATEGORY:
+                n_lowprio += 1
             kept.append(el)
         self.last_node_local_functions = node_local
-        if n_win or n_danger or n_shallow or n_display:
-            logger.info("visual_filter: dropped %d outside + %d dangerous + "
-                        "%d shallow(recorded) + %d display (kept %d/%d, modal=%s)",
-                        n_win, n_danger, n_shallow, n_display, len(kept),
-                        len(elements), self.last_is_modal)
+        if n_win or n_danger or n_shallow or n_lowprio:
+            logger.info("visual_filter: dropped %d outside + %d dangerous; kept "
+                        "%d/%d (%d low-priority display/shallow handed to "
+                        "explorer, %d shallow also recorded node-local, modal=%s)",
+                        n_win, n_danger, len(kept), len(elements), n_lowprio,
+                        n_shallow, self.last_is_modal)
         # re-index so SoM ids stay contiguous for the kept set
         for new_id, el in enumerate(kept):
             el.id = new_id

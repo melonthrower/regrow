@@ -353,3 +353,37 @@ icon/'1'）一处点过→他页同名全剪→子页候选塌缩成死端。
 **运行环境修复 (deploy-asr 服务器, 2026-06-27)**：跑 android_contacts 视觉遍历时 `ImportError: cannot import name 'APP_SEED_FILE' from config`。根因=服务器仓库停在 `feat/aliyun-provider` 分支（非 `feat/visual-traversal`）且带大量未提交改动，其 `traversal.py` 已引用 `APP_SEED_FILE`（line 72 import / 13671 使用）但 `config.py` 缺该定义。修法：在服务器 `config.py` 的 `APP_A11Y_NAME_MAP` 定义前补回 `APP_SEED_FILE` 静态 dict（与本地 visual-traversal 分支一致），未动其它未提交改动。服务器 ast-parse + `from ...config import APP_SEED_FILE` 双验通过，遍历正常启动（VLM page-identity/app-focus/visual_filter/backtrack 各层激活）。
 
 **ZeroDivisionError 修复 (`gui_rewalk/env/utils.py` `remove_overlap_new.is_inside`, 2026-06-27)**：android_messaging 视觉遍历跑到 backtrack 阶段 `detect_and_name → detect → remove_overlap_new → is_inside` 崩 `ZeroDivisionError: float division by zero`（utils.py:249）。根因=退化的零面积框（YOLO/OCR 偶发产出 0 宽或 0 高 bbox）进入 `is_inside`，`intersection / box_area(box1)` 除零；同文件 `IoU` 已对零面积加守卫（line 239），唯独 `is_inside` 漏了。修法：`is_inside` 开头 `a1 = box_area(box1); if a1 <= 0: return False`（零面积框不可能"在任何框内部"，且短路除零）。本地 + deploy-asr 双端 ast-parse 通过。
+
+## 2026-06-28 — VLM 主导五项治本（去硬编码规则，提覆盖/降单步成本/补连通）
+
+针对资深评审 5 项（按优先级），把「人看截图就能判」的脆弱字符串/几何规则换成 VLM-prompt 判断，廉价确定性检查只作 VLM 前的快筛。全部通用、桌面零影响。改动文件 `visual_filter.py`、`visual_perception.py`、`visual_agents.py`、`visual_engine.py`、`visual_backtrack.py`、新增 `visual_cache.py`。离线测试 `tools/test_visual_filter_widen.py`、`test_explorer_done_override.py`、`test_visual_cache.py`、`test_replay_closed_loop.py` 全绿（无需模拟器）。
+
+**P1 (最大覆盖杠杆) — keep/drop 从一次性 category tag 移交 ExplorerAgent 看真截图 + danger 网收窄到"点下立即不可逆"**：
+旧路径在感知层**硬丢** display/shallow（Settings 主页只留 2/9、子页 2/10、7/27、1/30，绝大多数真导航行被误标 display 静默丢失，不可恢复），且 `_DANGER_NAMES` 子串网把整个 Reset/Erase/Delete-account 子树在任何 VLM 看之前抹掉（0 行幸存）。
+- `visual_filter._DANGER_NAMES` 收窄到 shutdown/reboot/power off/log out/sign out/factory reset（+CJK 关机/重启/注销/登出/恢复出厂）——只留点一下就不可逆落地的。reset/delete/remove/erase/format/uninstall 移出网，交 explorer 判（点进子页探索但不点最终确认）。
+- 新增 `is_enqueueable`（只排除 dangerous）+ `candidate_priority`（nav=0 < unknown=0 < shallow=2 < display=3，纯**探索顺序**提示，非 keep/drop）。`VisualElement.priority` 新字段。
+- `detect_and_name` 不再硬丢 display/shallow：除 dangerous/越界外全保留交 explorer，shallow 仍记 node-local。
+- `_EXPLORER_PROMPT` 扩展：候选带优先级，先点 0/1 导航，再看截图判 2/3 低优先项是否其实开新页；危险确认按钮明确"可点进子页探索、绝不点立即不可逆的最终确认"。`ExplorerAgent.decide` 按 priority 升序展示候选。
+
+**P2 (去禁忌规则) — 删 `_is_navigation` 空类别 done-override，信任 ExplorerAgent 的 done + 一句廉价确认**：
+`_is_navigation` 正是 standing directive 禁止的"规则覆盖 VLM"，且在真 app 上灾难：它强点软键盘/输入法键（表情/GIF/语音/?123）——explorer 已正确判为非功能——每次强点 off-app → 慢 hard-reset+replay（calendar 烧光预算、真视图切换抽屉没探）。
+- 删 `visual_engine._is_navigation` 及 done-override 块。`_EXPLORER_PROMPT` 改为 done 时由 VLM **自己列出截图上仍可见、未探索的真功能入口**（`unexplored` 字段）+ 一句"软键盘/输入法键永远不是功能入口，只剩这些就 done"。引擎只在 `unexplored` 非空时覆盖 done，且只点 VLM 点名的那些——无字符串白名单。
+
+**P3 (深应用最大限制) — Tier-2 hard-reset replay 改闭环：逐步模板重定位 + 一句 same-page 门，不再盲replay末端才验**：
+旧 replay 用另一滚动偏移下抓的像素坐标盲点（`_replay_once`），第 k 步错点、后续连锁，3 分钟后末端才发现（Settings 12 失败丢 142 行/12 节点）。
+- `_replay_once` 每个 CLICK 用 `visual_relocate.relocate` 把元素存的外观模板匹配到**实时帧**点实时中心（~80ms，无 VLM）；每步用一句 `PageIdentityJudge.same_page`（存的步后截图 vs 实时帧）当 tripwire，不同页即早停返 `derailed=True`，回退而非跑完已脱轨的链。
+- `_relaunch_with_retry`：首次 relaunch 无可用帧时重试一次（"app did not appear"）。
+- replay hints 经 `_register(path, replay_hints)` 与 path 平行存（每 CLICK `{template, post_shot, scroll_steps}`，scroll/press 为 None），`backtrack_to(replay_hints=)` 透传；引擎在点击时构建并随 `current_hints` 维护。无 hints 时退化回旧 raw replay（向后兼容）。
+
+**P4 (单步成本即覆盖限制) — 四个 VLM 角色加 pHash 内容寻址缓存 + page-identity 前筛 top-K + 滚动内 on_app 降频**：
+单步 ~85s，预算先于 frontier 耗尽。PageIdentityJudge 占全部 VLM 调用 38%（355/921）且零缓存，单次 register 内对错候选连发 6 次；on_app 每次观测含每滚动帧（~296 次）。同 pHash 帧就是同屏，内容寻址缓存是**精确**非近似。
+- 新增 `visual_cache.VLMRoleCache`（per-run LRU）：`on_app`/naming 按单帧 pHash 键，`same_page` 按**有序** pHash 对键。引擎构造时建实例并注入 page_judge/focus_guard/perception；引擎 per-app 新建=天然 per-run 清空。
+- `PageIdentityJudge`/`AppFocusGuard` 加 `cache=` 走缓存；`VisualPerception._name_with_vlm` 按源帧 pHash 缓存命名结果（YOLO 框确定性重算，id→name 表对同帧仍有效）。
+- top-K 前筛已存在（`VisualStateRegistry.LOOSE_TOPK=4`，最近优先，杀 6→1 堆叠）。
+- scroll-aggregate 内 `on_app` 只在**揭示了新元素的帧**上跑（越界垃圾只在过了真底部才冒出），不再每个中段滑动都查——省调用又保留越界守卫。
+
+**P5 (图连通) — relaunch 重连孤儿子树：落地页 re-register 到既有 state 时认回其存的父路径，不再用空 path**：
+旧码 relaunch 后用**空 path** re-register 落地页并跳过边，Settings 图碎成 4 个 indegree-0 根（System、Network&internet 整条 Hotspot/VPN/SIMs/Data-Saver 分支无入边），对能力图目标不可用。
+- 新增 `_register_landed(obs, parent_id, parent_action, parent_label)`：落地页若 re-register 到既有 state_id，**采用其存的 `action_path_from_root`** 而非 []，使从此处建的后代边不悬空；若有在途点击边真实发生则补回 `parent→landed` 边。两处 relaunch 分支（空候选 backtrack / 点击 off-app）改用它（点击 off-app 分支不重连点击边——它确实 off-app 了，但仍认回根路径保连通）。
+
+本地 py_compile 全过；deploy-asr import 验证见部署节。

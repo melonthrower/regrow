@@ -121,19 +121,31 @@ class VisualTraversalEngine:
         self.writer = ArtifactWriter(output_root)
         self.graph_save_path = os.path.join(output_root, "graph.json")
 
+        # Shared per-run cache for the VLM roles (priority-4): keyed by frame
+        # pHash so identical frames cost ONE VLM call. Cleared per app-run.
+        from .visual_cache import VLMRoleCache
+        self.vlm_cache = VLMRoleCache()
+
         # In-traversal VLM agent roles (a11y-free): semantic page identity,
         # cross-page explored-function memory, and the next-button explorer.
         from .visual_agents import (
             PageIdentityJudge, ExplorationMemory, ExplorerAgent, AppFocusGuard)
-        self.page_judge = PageIdentityJudge(agent)
+        self.page_judge = PageIdentityJudge(agent, cache=self.vlm_cache)
         self.mem = ExplorationMemory()
         self.explorer = ExplorerAgent(agent, self.mem)
+        # Let perception reuse the same pHash cache for its naming call so a
+        # re-perceived identical frame (backtrack re-observe) isn't re-named.
+        try:
+            self.perception.cache = self.vlm_cache
+        except Exception:
+            pass
         # App-focus guard: keep traversal inside the target app; relaunch if a
         # click/crash kicks us out to the launcher, recents, power menu, a crash
         # dialog, or a different app — so off-app screens never become nodes.
         self.relaunch_fn = relaunch_fn
         self.focus_guard = (
-            AppFocusGuard(agent, app_name) if focus_guard_enabled else None)
+            AppFocusGuard(agent, app_name, cache=self.vlm_cache)
+            if focus_guard_enabled else None)
         self._relaunch_attempts = 0
 
         # The backtracker shares the engine's page-identity judge (semantic
@@ -277,24 +289,6 @@ class VisualTraversalEngine:
             shot = obs.get("screenshot")
             if not shot:
                 break
-            # (root cause #1) BOUNDARY GUARD: a down-swipe past the end of the
-            # in-app list over-scrolls onto the Android home/app-suggestion strip,
-            # whose launcher icons (Phone/Gmail/Camera/Maps/YouTube...) then get
-            # perceived and appended as phantom 'navigation' rows of this in-app
-            # node — and clicking them goes off-app -> dead-end. The added==0
-            # patience NEVER fires on those frames because each over-scroll reveals
-            # NEW (off-app) elements. So the moment a swiped frame is judged
-            # off-app, STOP and DISCARD that frame's elements entirely.
-            if self.focus_guard is not None:
-                try:
-                    if not self.focus_guard.on_app(shot):
-                        logger.info("scroll-aggregate: swiped OFF-APP at step %d "
-                                    "(over-scrolled past list bottom) — stopping, "
-                                    "discarding off-app frame", steps)
-                        steps -= 1  # this frame's elements are NOT counted
-                        break
-                except Exception as ex:
-                    logger.debug("scroll-aggregate: focus check failed (%s)", ex)
             try:
                 view = self._frame_phash(shot)
             except Exception:
@@ -310,6 +304,27 @@ class VisualTraversalEngine:
             # perceive the newly-scrolled viewport and keep only genuinely-new
             # clickable elements (the same button shifted up is deduped out).
             new_elems = self.perception.detect_and_name(shot)
+            # (root cause #1) BOUNDARY GUARD: a down-swipe past the end of the
+            # in-app list over-scrolls onto the Android home/app-suggestion strip,
+            # whose launcher icons (Phone/Gmail/Camera/Maps/YouTube...) then get
+            # perceived and appended as phantom 'navigation' rows of this in-app
+            # node — and clicking them goes off-app -> dead-end. (priority-4) The
+            # over-scroll junk only appears once the swipe starts revealing NEW
+            # elements past the list's real bottom, so we run the focus guard ONLY
+            # on a frame that produced new elements (not on every mid-list swipe —
+            # those clearly stayed on-app and the per-swipe on_app call was pure
+            # cost). The moment such a frame is judged off-app, STOP and DISCARD
+            # its elements entirely.
+            if new_elems and self.focus_guard is not None:
+                try:
+                    if not self.focus_guard.on_app(shot):
+                        logger.info("scroll-aggregate: swiped OFF-APP at step %d "
+                                    "(over-scrolled past list bottom) — stopping, "
+                                    "discarding off-app frame", steps)
+                        steps -= 1  # this frame's elements are NOT counted
+                        break
+                except Exception as ex:
+                    logger.debug("scroll-aggregate: focus check failed (%s)", ex)
             added = 0
             for e in new_elems:
                 _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
@@ -589,8 +604,16 @@ class VisualTraversalEngine:
                            attempts, self.app_name)
         return obs, relaunched, on_app
 
-    def _register(self, obs: Dict[str, Any], path: List[Dict[str, Any]]) -> Tuple[str, bool]:
-        """Register the current screenshot as a state; persist artifacts if new."""
+    def _register(self, obs: Dict[str, Any], path: List[Dict[str, Any]],
+                  replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
+                  ) -> Tuple[str, bool]:
+        """Register the current screenshot as a state; persist artifacts if new.
+
+        ``replay_hints`` (priority-3) is a list parallel to ``path``: for each
+        CLICK action a ``{"template", "post_shot", "scroll_steps"}`` dict (None
+        for SCROLL/PRESS) so a later closed-loop hard-reset replay can relocate
+        each step and same-page-gate it. Stored alongside the path.
+        """
         from gui_rewalk.src.core.graph.state_graph import StateGraph
 
         shot = obs["screenshot"]
@@ -636,7 +659,9 @@ class VisualTraversalEngine:
             for e in elements:
                 if getattr(e, "_template", None) is None:
                     e._template = _reloc.save_template(shot, e.bbox_xywh)
-            self._state_data[state_id] = {"elements": elements, "path": list(path)}
+            self._state_data[state_id] = {
+                "elements": elements, "path": list(path),
+                "replay_hints": list(replay_hints) if replay_hints else []}
             elem_dicts = [e.to_dict() for e in elements]
             self.graph.add_state(
                 state_id=state_id, elements=elem_dicts, screenshot_path=real_path,
@@ -657,6 +682,51 @@ class VisualTraversalEngine:
                 app_name=self.app_name, state_type="visual", visual_fingerprint=fingerprint,
             )
         return state_id, is_new
+
+    def _register_landed(
+        self, obs: Dict[str, Any], parent_id: Optional[str] = None,
+        parent_action: Optional[Dict[str, Any]] = None,
+        parent_label: str = "",
+    ) -> Tuple[str, List[Dict[str, Any]], List[Optional[Dict[str, Any]]]]:
+        """Register the screen we LANDED ON after a relaunch, preserving graph
+        connectivity (priority-5).
+
+        The old code registered the re-landed page with an EMPTY path and dropped
+        the edge, so the Settings graph fragmented into 4 indegree-0 roots —
+        whole functional subtrees (System, Network&internet/Hotspot/VPN/SIMs,
+        ...) with no incoming edge, unusable for the capability-graph goal.
+
+        Instead:
+          * if the re-landed frame re-registers to an EXISTING state_id, adopt
+            that state's STORED ``action_path_from_root`` (its true path) instead
+            of ``[]`` — so descendant edges built from here are not orphaned; and
+          * if a ``parent_id``/``parent_action`` was the in-flight click that
+            triggered the relaunch, record that parent→landed edge so the
+            transition that DID happen is preserved.
+
+        Returns ``(state_id, path, replay_hints)`` to resume from.
+        """
+        landed_id, is_new = self._register(obs, [])
+        # adopt the stored path of an existing node (don't clobber to empty)
+        data = self._state_data.get(landed_id, {})
+        path = list(data.get("path", []))
+        hints = list(data.get("replay_hints", []))
+        if is_new and not path:
+            # genuinely new root-after-relaunch: stored path is [] (correct).
+            pass
+        # reconnect the in-flight edge that actually occurred, if any, so we never
+        # silently drop a real parent→child transition.
+        if (parent_id is not None and parent_action is not None
+                and parent_id in self.graph.graph and landed_id in self.graph.graph
+                and not self.graph.graph.has_edge(parent_id, landed_id)):
+            self.graph.add_transition(
+                src=parent_id, dst=landed_id, action=parent_action,
+                element_id="", element_label=parent_label,
+                semantic_description=parent_label or "(relaunch-reconnect)",
+            )
+            logger.info("relaunch: reconnected edge %s -> %s (preserved in-flight "
+                        "transition)", parent_id, landed_id)
+        return landed_id, path, hints
 
     def _unvisited_candidates(self, state_id: str) -> List[VisualElement]:
         """All still-explorable elements on a state (unvisited, interactive,
@@ -710,21 +780,6 @@ class VisualTraversalEngine:
         return cands[0] if cands else None
 
     @staticmethod
-    def _is_navigation(elem: VisualElement) -> bool:
-        """A candidate that plausibly opens a NEW page/menu (navigation), as
-        opposed to a generic/blank/chrome row. Used to override a premature
-        explorer 'done' (root cause #2): we never amputate a node while a real
-        navigation entry is still unexplored. General — keys only off the
-        VLM-assigned category and a non-empty, non-generic name."""
-        name = (elem.name or "").strip().lower()
-        if not name or name in _GENERIC_NAMES:
-            return False
-        cat = (elem.category or "").strip().lower()
-        # navigation is the only "opens a new surface" category the filter keeps;
-        # treat unknown/empty category as navigation too (don't drop on absence).
-        return cat in ("", "navigation", "nav", "menu", "tab")
-
-    @staticmethod
     def _edge_label(elem: VisualElement, reason: str) -> str:
         """The label to record on the edge for ``elem`` (root cause #2).
 
@@ -772,6 +827,8 @@ class VisualTraversalEngine:
             initial_obs = self._settle(initial_obs)
         current_id, _ = self._register(initial_obs, path)
         current_path = list(self._state_data[current_id]["path"])
+        current_hints: List[Optional[Dict[str, Any]]] = list(
+            self._state_data[current_id].get("replay_hints", []))
         current_obs = initial_obs
         off_app_streak = 0
 
@@ -794,9 +851,11 @@ class VisualTraversalEngine:
                     logger.info("BFS frontier empty; traversal complete")
                     break
                 target_path = self._state_data[nxt]["path"]
+                target_hints = self._state_data[nxt].get("replay_hints") or None
                 tgt_shot = self.registry.known_path(nxt)
                 ok, obs = self.backtracker.backtrack_to(
-                    nxt, tgt_shot, target_path, current_obs=None)
+                    nxt, tgt_shot, target_path, current_obs=None,
+                    replay_hints=target_hints)
                 if not ok or obs is None:
                     self._backtrack_fail_count += 1
                     logger.warning("backtrack to %s failed (%d/%d); marking "
@@ -837,13 +896,15 @@ class VisualTraversalEngine:
                 off_app_streak = 0
                 if relaunched:
                     # backtrack landed off-app and we relaunched to root; the
-                    # intended node wasn't reached, so don't claim it.
-                    current_id, _ = self._register(obs, [])
-                    current_path = list(self._state_data.get(current_id, {}).get("path", []))
+                    # intended node wasn't reached, so don't claim it. Preserve
+                    # graph connectivity (priority-5): adopt the landed node's
+                    # stored path instead of dropping it to [].
+                    current_id, current_path, current_hints = self._register_landed(obs)
                     current_obs = obs
                     continue
-                current_id, _ = self._register(obs, target_path)
+                current_id, _ = self._register(obs, target_path, target_hints)
                 current_path = list(target_path)
+                current_hints = list(target_hints or [])
                 current_obs = obs
                 continue
 
@@ -851,26 +912,29 @@ class VisualTraversalEngine:
             #    that the page is done) ────────────────────────────────────
             decision = self.explorer.decide(current_obs["screenshot"], candidates)
             if decision["action"] == "done":
-                # (root cause #2) The explorer often declares 'done' while real
-                # navigation rows are still unexplored, and the old branch marked
-                # EVERY candidate visited=True permanently — amputating the home
-                # page's whole subtree (Safety/Digital Wellbeing/Google/System/
-                # Tips). Never amputate: only retire candidates that carry NO new
-                # function (generic/blank rows, or whose function is already
-                # explored). If any genuine navigation candidate remains, OVERRIDE
-                # the premature 'done' and click the first one instead.
-                nav_left = [e for e in candidates if self._is_navigation(e)]
+                # (priority-2) Trust the ExplorerAgent's 'done' — but it ALSO
+                # looked at the real screenshot and reported any genuinely-
+                # unexplored functional entries it still sees (decision
+                # ["unexplored"]). The old code overrode 'done' via the
+                # _is_navigation() category/name WHITELIST, which mis-fired
+                # catastrophically: it force-clicked soft-keyboard/IME keys the
+                # explorer had correctly rejected (burning the calendar/clock
+                # budgets off-app) while real drawers went unexplored. We now
+                # override ONLY when the VLM's own unexplored list is non-empty,
+                # and only on the entries IT named — no string whitelist.
+                unexplored = decision.get("unexplored") or []
                 for e in candidates:
-                    if e not in nav_left:
-                        e.visited = True  # safe to retire: no new page behind it
-                if not nav_left:
-                    continue  # genuinely exhausted -> move on (frontier handles rest)
-                elem = nav_left[0]
-                logger.info("explorer said done but %d navigation candidate(s) "
-                            "remain; overriding -> click '%s'",
-                            len(nav_left), elem.name)
+                    if e not in unexplored:
+                        e.visited = True  # explorer judged it not worth exploring
+                if not unexplored:
+                    continue  # genuinely exhausted -> frontier handles the rest
+                elem = unexplored[0]
+                logger.info("explorer said done but named %d still-unexplored "
+                            "functional entr(ies); exploring '%s' next",
+                            len(unexplored), elem.name)
                 decision = {"action": "click", "button": elem, "seed": None,
-                            "reason": "override-done: navigation candidate"}
+                            "reason": "explorer-named unexplored entry",
+                            "unexplored": unexplored}
             decision_reason = str(decision.get("reason", "")).strip()
             elem = decision.get("seed") or decision.get("button")
             if elem is None:
@@ -953,14 +1017,28 @@ class VisualTraversalEngine:
                 continue
             off_app_streak = 0
             if relaunched:
-                new_id, _ = self._register(obs, [])
-                current_id = new_id
-                current_path = list(self._state_data.get(new_id, {}).get("path", []))
+                # The click kicked us off-app and we relaunched to the app ROOT —
+                # the click's destination was NOT reached, so we do NOT reconnect
+                # the click edge (it really did go off-app). But we DO adopt the
+                # landed root's stored path so descendants from here stay
+                # connected instead of dangling under an empty path (priority-5).
+                current_id, current_path, current_hints = self._register_landed(obs)
                 self._maybe_save()
                 continue
 
+            # Build this CLICK's closed-loop replay hint (priority-3): the
+            # element's saved appearance template + the post-click settled
+            # screenshot (the per-step same-page tripwire target). Pre-action
+            # scroll swipes get None hints (re-derived live during replay).
+            click_hint = {
+                "template": getattr(elem, "_template", None),
+                "post_shot": obs.get("screenshot"),
+                "scroll_steps": int(getattr(elem, "scroll_steps", 0)),
+            }
             new_path = current_path + pre_actions + [action]
-            new_id, is_new = self._register(obs, new_path)
+            new_hints = (list(current_hints)
+                         + [None] * len(pre_actions) + [click_hint])
+            new_id, is_new = self._register(obs, new_path, new_hints)
             # (root cause #2) The perception VLM's SoM-id->name table DRIFTS on
             # dense (50+ box) screenshots, so elem.name is often an unrelated row
             # (a launcher app name bound to a Settings row). The ExplorerAgent,
@@ -988,8 +1066,10 @@ class VisualTraversalEngine:
             elif self._next_unvisited(current_id) is not None:
                 # parent still has unopened rows -> return to it (BFS)
                 parent_shot = self.registry.known_path(current_id)
+                parent_hints = self._state_data.get(current_id, {}).get("replay_hints") or None
                 ok, back_obs = self.backtracker.backtrack_to(
-                    current_id, parent_shot, current_path, current_obs=obs)
+                    current_id, parent_shot, current_path, current_obs=obs,
+                    replay_hints=parent_hints)
                 if ok and back_obs is not None:
                     back_obs, _r, on_app2 = self._ensure_on_app(back_obs)
                     if on_app2:
@@ -997,17 +1077,17 @@ class VisualTraversalEngine:
                     else:
                         # couldn't get back on-app; fall through to the child so
                         # we don't stall (child still in frontier regardless).
-                        current_id, current_path = new_id, new_path
+                        current_id, current_path, current_hints = new_id, new_path, new_hints
                 else:
                     # backtrack to parent failed; continue from the child (it is
                     # the current screen) rather than stalling.
-                    current_id, current_path = new_id, new_path
+                    current_id, current_path, current_hints = new_id, new_path, new_hints
             else:
                 # parent exhausted -> let the BFS frontier pick the next state
                 # (shallowest-first). Descend into the child only if it is the
                 # current screen and has work; otherwise the next loop iteration's
                 # empty-candidates branch dequeues correctly.
-                current_id, current_path = new_id, new_path
+                current_id, current_path, current_hints = new_id, new_path, new_hints
             self._maybe_save()
 
         self.graph.save(self.graph_save_path)

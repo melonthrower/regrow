@@ -197,28 +197,110 @@ class VisualBacktracker:
                 return True, obs
         return False, obs
 
-    def _replay_once(self, action_path: List[Dict[str, Any]]
-                     ) -> Optional[Dict[str, Any]]:
-        """Relaunch the app to root and replay ``action_path`` as raw actions."""
-        obs = self.relaunch_fn()
-        for act in action_path:
+    def _relaunch_with_retry(self) -> Optional[Dict[str, Any]]:
+        """Relaunch the app, retrying ONCE if the first launch yields no usable
+        frame (priority-3: a relaunch occasionally returns before the app window
+        is up — 'app did not appear' — and a single clean retry recovers it
+        instead of burning a whole hard-reset attempt)."""
+        for attempt in range(2):
             try:
-                obs = self.env.step(act, pause=DEFAULT_PAUSE)
+                obs = self.relaunch_fn()
+            except Exception as e:
+                logger.warning("backtrack: relaunch raised (%s); retry", e)
+                obs = None
+            if isinstance(obs, dict) and obs.get("screenshot"):
+                return obs
+            logger.info("backtrack: relaunch produced no frame (attempt %d) — "
+                        "retrying", attempt + 1)
+            time.sleep(BACK_SETTLE_PAUSE)
+        return obs if isinstance(obs, dict) else None
+
+    def _replay_once(self, action_path: List[Dict[str, Any]],
+                     replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
+                     ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Relaunch to root and replay ``action_path``, CLOSED-LOOP.
+
+        Priority-3 fix: the old replay tapped stored pixel coords captured at a
+        DIFFERENT scroll offset, so step k mis-tapped and every later step
+        compounded — only discovered minutes later by the end-only arrival check.
+        Now, for each CLICK we:
+          * template-relocate the element's saved appearance into the LIVE frame
+            (scroll-locate first if it was below the fold) and click the LIVE
+            center — exactly what the forward path does (~80ms, no VLM); and
+          * gate the step with ONE cheap PageIdentityJudge.same_page call against
+            the stored post-step screenshot — if the live frame is a DIFFERENT
+            page the chain has derailed, so we stop early and let the caller fall
+            back rather than finish a broken replay.
+
+        ``replay_hints`` is a parallel list (same length as ``action_path``) of
+        per-step ``{"template": ndarray|None, "post_shot": bytes|None,
+        "scroll_steps": int}`` for CLICK steps (None for SCROLL/PRESS). When it
+        is absent the method degrades to the old raw-coord replay (back-compat).
+
+        Returns ``(obs, derailed)``. ``derailed`` is True iff a per-step same-page
+        gate said the chain went off the expected path.
+        """
+        from . import visual_relocate as _reloc
+        obs = self._relaunch_with_retry()
+        if obs is None:
+            return None, False
+        hints = replay_hints or []
+        for i, act in enumerate(action_path):
+            hint = hints[i] if i < len(hints) else None
+            act_to_run = act
+            # CLOSED-LOOP CLICK: relocate the saved appearance in the live frame.
+            if (isinstance(act, dict) and act.get("action_type") == "CLICK"
+                    and hint and hint.get("template") is not None):
+                shot = obs.get("screenshot") if isinstance(obs, dict) else None
+                live = None
+                if shot:
+                    try:
+                        hit = _reloc.relocate(hint["template"], shot)
+                    except Exception:
+                        hit = None
+                    if hit is not None:
+                        live = [int(hit[0]), int(hit[1])]
+                if live is not None:
+                    p = dict(act.get("parameters", {}))
+                    if [p.get("x"), p.get("y")] != live:
+                        logger.info("backtrack-replay: retarget step %d %s -> %s",
+                                    i, (p.get("x"), p.get("y")), live)
+                    p["x"], p["y"] = live[0], live[1]
+                    act_to_run = {"action_type": "CLICK", "parameters": p}
+            try:
+                obs = self.env.step(act_to_run, pause=DEFAULT_PAUSE)
             except Exception as e:
                 logger.warning("backtrack: replay action failed: %s", e)
-                return obs
-        return obs
+                return obs, False
+            # PER-STEP same-page TRIPWIRE (only when we have a stored post-step
+            # frame and the judge is wired): catch derailment at step k, not at
+            # the end of a 9-step chain.
+            if (hint and hint.get("post_shot") and self.same_page_fn is not None
+                    and isinstance(obs, dict) and obs.get("screenshot")):
+                try:
+                    if not self.same_page_fn(hint["post_shot"], obs["screenshot"]):
+                        logger.info("backtrack-replay: step %d landed on a "
+                                    "DIFFERENT page than recorded — derailed, "
+                                    "stopping replay early", i)
+                        return obs, True
+                except Exception as e:
+                    logger.debug("backtrack-replay: same-page gate failed (%s)", e)
+        return obs, False
 
     def _tier_hard_reset(self, target_path: str,
                          action_path: List[Dict[str, Any]],
-                         max_attempts: int = 2) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                         max_attempts: int = 2,
+                         replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
+                         ) -> Tuple[bool, Optional[Dict[str, Any]]]:
         """Tier 2: kill/relaunch the app and replay the path to the target.
 
         Retried up to ``max_attempts`` times: a single transient mis-tap (a slow
         animation, a one-frame popup) during replay can land us off-target, and a
         clean second relaunch+replay usually recovers — cheaper than abandoning
         the whole subtree as unreachable. Arrival is SSIM-verified, so a retry is
-        only spent when the first replay genuinely missed.
+        only spent when the first replay genuinely missed. Replay is closed-loop
+        (per-step template-relocate + same-page tripwire) when ``replay_hints``
+        are supplied (priority-3).
         """
         if self.relaunch_fn is None:
             logger.warning("backtrack: no relaunch_fn; hard reset unavailable")
@@ -227,12 +309,17 @@ class VisualBacktracker:
         for attempt in range(max_attempts):
             logger.info("backtrack: hard reset + replay %d actions (attempt %d/%d)",
                         len(action_path), attempt + 1, max_attempts)
-            obs = self._replay_once(action_path)
+            obs, derailed = self._replay_once(action_path, replay_hints)
             if obs is None:
                 continue
             if self._arrived(obs, target_path):
                 logger.info("backtrack: hard reset replay reached target")
                 return True, obs
+            if derailed:
+                # a per-step gate already told us the chain went wrong — a clean
+                # retry of the SAME path will likely derail the same way; spend
+                # the remaining attempt only if there is one, else stop early.
+                logger.info("backtrack: replay derailed mid-chain")
         logger.warning("backtrack: hard reset replay did not reach target after "
                        "%d attempt(s)", max_attempts)
         return False, obs
@@ -240,12 +327,15 @@ class VisualBacktracker:
     # ── public API ───────────────────────────────────────────────────────
     def backtrack_to(self, target_state_id: str, target_screenshot_path: str,
                      action_path_from_root: List[Dict[str, Any]],
-                     current_obs: Optional[Dict[str, Any]] = None) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                     current_obs: Optional[Dict[str, Any]] = None,
+                     replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
+                     ) -> Tuple[bool, Optional[Dict[str, Any]]]:
         """Try tiers in order; return (success, obs) at the target state.
 
         Tier 0  repeated BACK (climb the back-stack, arrival-checked each press),
         Tier 1  VLM-detected back/close/home control,
-        Tier 2  hard reset + replay of ``action_path_from_root`` (retried).
+        Tier 2  hard reset + replay of ``action_path_from_root`` (retried),
+                closed-loop when ``replay_hints`` are supplied (priority-3).
         """
         ok, obs = self._tier_back_stack(target_screenshot_path, current_obs)
         if ok:
@@ -253,4 +343,6 @@ class VisualBacktracker:
         ok, obs = self._tier_back_control(target_screenshot_path, obs or current_obs or {})
         if ok:
             return True, obs
-        return self._tier_hard_reset(target_screenshot_path, action_path_from_root or [])
+        return self._tier_hard_reset(
+            target_screenshot_path, action_path_from_root or [],
+            replay_hints=replay_hints)

@@ -132,6 +132,22 @@ class VisualTraversalEngine:
         return tmp.name
 
     @staticmethod
+    def _screen_wh(obs: Dict[str, Any]) -> Tuple[int, int]:
+        """(w, h) of the current screenshot — the pixel space the element boxes
+        and centers live in. Read from the screenshot itself so it matches the
+        coordinates exactly (avoids any logical-vs-physical resolution mismatch).
+        Falls back to a phone-portrait default if the obs has no usable shot."""
+        import io as _io
+        from PIL import Image
+        shot = obs.get("screenshot") if isinstance(obs, dict) else None
+        if shot:
+            try:
+                return Image.open(_io.BytesIO(shot)).size  # (w, h)
+            except Exception:
+                pass
+        return (1080, 2400)
+
+    @staticmethod
     def _frame_phash(shot: bytes):
         """pHash of a frame for cheap same-view comparison (settle / scroll)."""
         import io as _io
@@ -269,6 +285,50 @@ class VisualTraversalEngine:
                 break
         return obs
 
+    # ── bottom-tab x-targeting ─────────────────────────────────────────────
+    # A bottom tab-bar (clock: Alarm/Clock/Timer/Stopwatch; dialer/contacts/
+    # messaging: Recents/Contacts/...) is a row of >=2 elements in the bottom
+    # band, roughly evenly spaced. YOLO/OCR box centers drift horizontally so a
+    # raw-center tap lands on the wrong tab (reviewer #5: clock's Alarm tab
+    # missed). We re-derive the tap x from the bar's evenly-divided SEGMENT
+    # centers, which are far more stable than per-icon box centers.
+    TABBAR_BAND_FRAC = 0.86      # elements below this y-fraction are tab-bar candidates
+    TABBAR_ROW_TOL_FRAC = 0.06   # candidates within this y-spread are one row
+
+    def _tabbar_center(self, elem: "VisualElement", state_id: str,
+                       screen_wh: Tuple[int, int]) -> Optional[List[int]]:
+        """If ``elem`` sits in a bottom tab-bar row, return the segment-center
+        tap point [cx, cy] for its column; else None (caller keeps the raw
+        center). General: works for any app whose bottom bar is a horizontal row
+        of >=2 evenly-spread items — derives nothing app-specific."""
+        data = self._state_data.get(state_id)
+        if not data:
+            return None
+        w, h = screen_wh
+        band_y = self.TABBAR_BAND_FRAC * h
+        row_tol = self.TABBAR_ROW_TOL_FRAC * h
+        ey = elem.center[1]
+        if ey < band_y:
+            return None
+        # collect the row of bottom-band elements at ~the same y as elem
+        row = [e for e in data["elements"]
+               if e.center[1] >= band_y and abs(e.center[1] - ey) <= row_tol]
+        # need a genuine multi-tab bar; dedup near-identical x to avoid double-boxes
+        xs = sorted({round(e.center[0]) for e in row})
+        if len(xs) < 2:
+            return None
+        # evenly divide the screen width into len(xs) segments; snap elem to the
+        # segment whose center is nearest its raw x.
+        n = len(xs)
+        seg_centers = [int(w * (i + 0.5) / n) for i in range(n)]
+        rank = xs.index(round(elem.center[0]))
+        cx = seg_centers[rank]
+        cy = int(sum(e.center[1] for e in row) / len(row))  # row's mean y, steadier
+        if abs(cx - elem.center[0]) > w * 0.18:
+            # snap moved the tap too far — distrust the row hypothesis, keep raw.
+            return None
+        return [cx, cy]
+
     # Max consecutive relaunches before we give up guarding (avoid an infinite
     # relaunch loop if the app simply won't stay up).
     MAX_RELAUNCH_ATTEMPTS = 3
@@ -304,9 +364,26 @@ class VisualTraversalEngine:
             # No screenshot to judge — treat as off-app so we don't register a
             # blank/garbage node, but we have nothing to relaunch from here.
             return obs, False, False
+        on_app = self.focus_guard.on_app(shot)
+        # Cheap dismiss first: an OS permission dialog or a GMS/Google sign-in
+        # overlay popped ON TOP of the target app is usually closed by a single
+        # BACK, leaving us right where we were — far cheaper than a kill+relaunch
+        # that throws away our position. Try BACK once and re-judge; only fall
+        # back to relaunch if that didn't return us on-app. (reviewer #3)
+        if not on_app:
+            try:
+                obs = self.env.step(
+                    {"action_type": "PRESS", "parameters": {"key": "back"}},
+                    pause=DEFAULT_PAUSE)
+                shot = obs.get("screenshot")
+                if shot and self.focus_guard.on_app(shot):
+                    logger.info("focus guard: BACK dismissed an off-app overlay "
+                                "(OS/GMS dialog) — stayed in '%s'", self.app_name)
+                    on_app = True
+            except Exception as e:
+                logger.debug("focus guard: BACK-dismiss failed (%s)", e)
         attempts = 0
         relaunched = False
-        on_app = self.focus_guard.on_app(shot)
         while attempts < self.MAX_RELAUNCH_ATTEMPTS and not on_app:
             attempts += 1
             self._relaunch_attempts += 1
@@ -520,7 +597,17 @@ class VisualTraversalEngine:
                 for _ in range(elem.scroll_steps):
                     pre_actions.append(_scroll_action("down"))
                 self._scroll_to_steps(elem.scroll_steps)
+            # Bottom-tab x-targeting: if this element is one of a row of bottom
+            # tabs, tap its evenly-divided segment center instead of the jittery
+            # YOLO/OCR box center (reviewer #5). General no-op for non-tab clicks.
             action = _click_action(elem)
+            tab_xy = self._tabbar_center(elem, current_id, self._screen_wh(current_obs))
+            if tab_xy is not None:
+                if [tab_xy[0], tab_xy[1]] != list(elem.center):
+                    logger.info("tab-bar retarget '%s' %s -> %s",
+                                elem.name, elem.center, tab_xy)
+                action = {"action_type": "CLICK",
+                          "parameters": {"x": tab_xy[0], "y": tab_xy[1], "button": "left"}}
             try:
                 obs = self.env.step(action, pause=DEFAULT_PAUSE)
             except Exception as e:

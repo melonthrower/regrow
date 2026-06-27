@@ -180,3 +180,48 @@ Permissions>逐 app 权限）才回头，导致 max_states 预算被一个子树
 **开关**：`VisualTraversalEngine(scroll_aggregate=True, settle=True)`，`run()` 同名透传；
 `scroll_aggregate` 经 `vm_platform` 自动只在 Android 生效。改动文件 visual_engine.py、
 visual_perception.py（VisualElement.scroll_steps）。本地 + deploy-asr 双端 ast-parse 通过。
+
+---
+
+## 2026-06-27 — ROUND 0 深层瓶颈修复（backtrack / over-split / focus-guard / launch / tab-bar）
+
+上一轮并行 sweep（budget 50）逐眼复核暴露 5 个深层瓶颈，本轮全部处理（feat/visual-traversal）：
+
+1. **回溯可靠性（最高杠杆，visual_backtrack.py）** — 评审 #1 根因：单次 escape 退不回多层父页 →
+   状态被标 unreachable、BFS 前沿早死，settings 卡在 ~18。
+   - Tier 0 改为 `_tier_back_stack`：连续按 **BACK 最多 `MAX_BACK_PRESSES=6` 次**，**每按一次就 SSIM 核对到达**，
+     沿任意深度返回栈爬回父页（Android 上 escape→KEYCODE_BACK，对应 a11y 的 mobile_ops MAX_BACK_PRESSES）。
+     并加 **already-arrived 短路**（self-loop / 幂等回溯时不白按 BACK 退出页面）。
+   - Tier 2 hard-reset 改 `_replay_once` + **整段重放最多重试 2 次**（单次瞬态误点/动画可由干净二次 relaunch+replay
+     恢复，便宜过整棵子树判 unreachable），到达仍 SSIM 校验。
+   - 公共 API 顺序：Tier0 back-stack → Tier1 VLM back 控件 → Tier2 hard-reset。
+
+2. **PageIdentityJudge 过分裂（评审 #2，visual_agents.py + visual_state.py）** — 瞬态浮层/动画帧/弹窗背景变暗
+   把同一功能页裂成多个节点、吃预算。
+   - `_PAGE_IDENTITY_PROMPT` 显式要求**忽略**：动画中间帧、tooltip/气泡/Toast/筛选 chip/高亮/加载圈、
+     **弹窗背后的背景变暗蒙层**、软键盘弹收/光标/滚动条；判定原则=去掉瞬态层后标题+主控件集合+可执行操作一致即 same=true。
+   - `VisualStateRegistry.LOOSE_DISTANCE` 18→**28**（背景整体压暗/全宽浮层把 pHash 推到 ~20-26，旧 18 截断使这些重复页
+     根本到不了 judge），`LOOSE_TOPK=4` 限制每次最多送 judge 的候选数，避免稠密图每节点一次 VLM。
+
+3. **AppFocusGuard 漏放系统/谷歌屏（评审 #3，visual_agents.py + visual_engine.py）** — OS 权限弹窗、Google/GMS
+   登录同意屏被当 app 内对话框登记成节点。
+   - `_APP_FOCUS_PROMPT` 新增两类 **off-app**：安卓系统级权限请求弹窗（允许/拒绝/仅这次…）、Google/GMS 账户登录/
+     同意屏；并保留例外：app **自己**绘制的子页/对话框仍 on_app=true。
+   - `_ensure_on_app` 在重启前先**按一次 BACK 廉价 dismiss** 浮层并复判，成功则原地继续（不丢位置），失败才走 kill+relaunch。
+
+4. **files=0 / messaging 空（评审 #4，env/android_controller.py）** — 根因：`monkey -c LAUNCHER` 对无 launcher
+   activity 的包（AOSP DocumentsUI 等）静默失败，旧 `launch_app_android` 恒 return True → 实际停在桌面 →
+   focus-guard 0 节点中止。
+   - `launch_app_android` 现**核对前台包**（`current_activity` 含 package 才算成功）；失败则 `is_package_installed`
+     快速判未安装；已安装但没起来则 `cmd package resolve-activity` 解析真正 launchable 组件并 `start_activity` 重试；
+     如实返回成败（未安装/无 launchable activity → 上层报 "not installed/launchable"，不再伪 0 节点）。
+   - 新增辅助 `is_package_installed` / `_resolved_launch_activity`。
+
+5. **底部 tab x 偏移（评审 #5，visual_engine.py）** — clock 的 Alarm tab 因 YOLO/OCR box center 横向漂移点偏。
+   - 新增 `_tabbar_center`：元素落在底部带（y≥`TABBAR_BAND_FRAC=0.86`H）且同排（y 差≤`TABBAR_ROW_TOL_FRAC=0.06`H）
+     有 ≥2 个均布兄弟时，把点击 x **吸附到屏宽均分的 segment 中心**（按 x 排名取第 k 段中心），y 取整排均值；
+     吸附位移 >0.18W 则放弃（不信任该排假设，保留原 center）。通用：不含任何 app 专属常量，非 tab 点击为 no-op。
+   - 屏幕尺寸由 `_screen_wh` 直接读截图像素（与元素 box 同坐标空间，规避逻辑/物理分辨率不一致）。
+
+**改动文件**：visual_backtrack.py、visual_agents.py、visual_state.py、visual_engine.py、env/android_controller.py。
+本地 + deploy-asr 双端 ast-parse 通过。

@@ -173,13 +173,22 @@ class VisualStateRegistry:
 
     # Loose pHash distance: candidates within this (but beyond the tight
     # threshold / SSIM-failed) are "maybe the same functional page with
-    # different data" and handed to the VLM page-identity judge.
-    LOOSE_DISTANCE = 18
+    # different data / a transient overlay" and handed to the VLM page-identity
+    # judge. Raised from 18 -> 28 because a TRANSIENT OVERLAY changes pixels
+    # globally — a modal that dims the whole background, a full-width tooltip/
+    # snackbar, or an animation mid-frame can push pHash to ~20-26 from the same
+    # underlying page (measured), beyond the old 18 cutoff, so those duplicates
+    # never even reached the judge and over-split into new nodes (reviewer #2).
+    LOOSE_DISTANCE = 28
+    # Cap how many candidates we hand the judge so a dense graph doesn't fire a
+    # VLM call per existing node. Nearest-first, so the most likely match wins.
+    LOOSE_TOPK = 4
 
-    def _loose_candidates(self, ph, k: int = 3):
+    def _loose_candidates(self, ph, k: int = LOOSE_TOPK):
         """Existing states visually similar-ish to ``ph`` (nearest-first), for
-        the VLM 'same functional page?' judge — catches the 1-alarm vs 2-alarm
-        case where data changes push pHash past the tight threshold."""
+        the VLM 'same functional page?' judge — catches both the 1-alarm vs
+        2-alarm data case and the transient-overlay/animation/background-dim case
+        where the pixels (and pHash) move but the functional page is unchanged."""
         scored = []
         for sid, (known_ph, path) in self._states.items():
             d = ph - known_ph

@@ -32,6 +32,15 @@ BACK_PATTERNS = (
 SSIM_ARRIVE_THRESHOLD = 0.85
 DEFAULT_PAUSE = 2.0
 
+# Tier-0 BACK: how many times to press BACK (Android back-stack / desktop Escape)
+# while checking arrival after each press. The reviewer's #1 finding was that a
+# SINGLE escape press could not climb back up several pages to the parent, so the
+# frontier died. Pressing BACK repeatedly and checking arrival after each press
+# climbs an arbitrary-depth back-stack — the same idea as the a11y traversal's
+# mobile_ops MAX_BACK_PRESSES tier.
+MAX_BACK_PRESSES = 6
+BACK_SETTLE_PAUSE = 1.5
+
 
 def _press(env, key: str, pause: float = DEFAULT_PAUSE) -> Dict[str, Any]:
     return env.step({"action_type": "PRESS", "parameters": {"key": key}}, pause=pause)
@@ -86,11 +95,32 @@ class VisualBacktracker:
                 pass
 
     # ── tiers ────────────────────────────────────────────────────────────
-    def _tier_escape(self, target_path: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
-        obs = _press(self.env, "escape")
-        if self._arrived(obs, target_path):
-            logger.info("backtrack: Escape reached target")
-            return True, obs
+    def _tier_back_stack(self, target_path: str,
+                         current_obs: Optional[Dict[str, Any]] = None
+                         ) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """Tier 0: climb the back-stack with repeated BACK presses.
+
+        Press BACK (KEYCODE_BACK on Android, Escape elsewhere) up to
+        ``MAX_BACK_PRESSES`` times, checking arrival at the target screenshot
+        after EACH press. A single press only undoes one navigation level, so the
+        original one-shot Escape could not return from a 3-deep category to the
+        Settings home — the frontier then died (reviewer finding #1). Checking
+        arrival after every press lets us stop the instant we hit the target and
+        climb an arbitrary-depth stack otherwise.
+
+        Also short-circuits when we are ALREADY at the target (a no-op backtrack,
+        e.g. a self-loop click) so we don't needlessly press BACK off the page.
+        """
+        # already there? (covers self-loops and idempotent re-registers)
+        if current_obs is not None and self._arrived(current_obs, target_path):
+            logger.info("backtrack: already at target (no BACK needed)")
+            return True, current_obs
+        obs = current_obs
+        for press in range(MAX_BACK_PRESSES):
+            obs = _press(self.env, "back", pause=BACK_SETTLE_PAUSE)
+            if self._arrived(obs, target_path):
+                logger.info("backtrack: BACK x%d reached target", press + 1)
+                return True, obs
         return False, obs
 
     def _tier_back_control(self, target_path: str, obs: Dict[str, Any],
@@ -114,28 +144,57 @@ class VisualBacktracker:
                 return True, obs
         return False, obs
 
-    def _tier_hard_reset(self, target_path: str,
-                         action_path: List[Dict[str, Any]]) -> Tuple[bool, Optional[Dict[str, Any]]]:
-        if self.relaunch_fn is None:
-            logger.warning("backtrack: no relaunch_fn; hard reset unavailable")
-            return False, None
-        logger.info("backtrack: hard reset + replay %d actions", len(action_path))
+    def _replay_once(self, action_path: List[Dict[str, Any]]
+                     ) -> Optional[Dict[str, Any]]:
+        """Relaunch the app to root and replay ``action_path`` as raw actions."""
         obs = self.relaunch_fn()
         for act in action_path:
             try:
                 obs = self.env.step(act, pause=DEFAULT_PAUSE)
             except Exception as e:
                 logger.warning("backtrack: replay action failed: %s", e)
-                return False, obs
-        ok = self._arrived(obs, target_path)
-        return ok, obs
+                return obs
+        return obs
+
+    def _tier_hard_reset(self, target_path: str,
+                         action_path: List[Dict[str, Any]],
+                         max_attempts: int = 2) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """Tier 2: kill/relaunch the app and replay the path to the target.
+
+        Retried up to ``max_attempts`` times: a single transient mis-tap (a slow
+        animation, a one-frame popup) during replay can land us off-target, and a
+        clean second relaunch+replay usually recovers — cheaper than abandoning
+        the whole subtree as unreachable. Arrival is SSIM-verified, so a retry is
+        only spent when the first replay genuinely missed.
+        """
+        if self.relaunch_fn is None:
+            logger.warning("backtrack: no relaunch_fn; hard reset unavailable")
+            return False, None
+        obs = None
+        for attempt in range(max_attempts):
+            logger.info("backtrack: hard reset + replay %d actions (attempt %d/%d)",
+                        len(action_path), attempt + 1, max_attempts)
+            obs = self._replay_once(action_path)
+            if obs is None:
+                continue
+            if self._arrived(obs, target_path):
+                logger.info("backtrack: hard reset replay reached target")
+                return True, obs
+        logger.warning("backtrack: hard reset replay did not reach target after "
+                       "%d attempt(s)", max_attempts)
+        return False, obs
 
     # ── public API ───────────────────────────────────────────────────────
     def backtrack_to(self, target_state_id: str, target_screenshot_path: str,
                      action_path_from_root: List[Dict[str, Any]],
                      current_obs: Optional[Dict[str, Any]] = None) -> Tuple[bool, Optional[Dict[str, Any]]]:
-        """Try tiers in order; return (success, obs) at the target state."""
-        ok, obs = self._tier_escape(target_screenshot_path)
+        """Try tiers in order; return (success, obs) at the target state.
+
+        Tier 0  repeated BACK (climb the back-stack, arrival-checked each press),
+        Tier 1  VLM-detected back/close/home control,
+        Tier 2  hard reset + replay of ``action_path_from_root`` (retried).
+        """
+        ok, obs = self._tier_back_stack(target_screenshot_path, current_obs)
         if ok:
             return True, obs
         ok, obs = self._tier_back_control(target_screenshot_path, obs or current_obs or {})

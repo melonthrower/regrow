@@ -400,8 +400,49 @@ class AndroidController:
 
     # ── App lifecycle (used by traversal platform branches) ─────────────
 
+    def is_package_installed(self, package: str) -> bool:
+        """True iff ``package`` is installed on the device."""
+        if not package:
+            return False
+        out = self.adb_shell(f"pm list packages {package}")
+        # `pm list packages` substring-matches; require an exact package: line.
+        return any(line.strip() == f"package:{package}"
+                   for line in out.splitlines())
+
+    def _resolved_launch_activity(self, package: str) -> str:
+        """Resolve the package's launchable component (``pkg/.Activity``) via
+        ``cmd package resolve-activity``. Returns '' if none — i.e. the package
+        has no launcher entry (a system/intent-only component like AOSP
+        DocumentsUI), which is exactly the silent-failure case that left
+        files=0/messaging empty: ``monkey -c LAUNCHER`` matched nothing and we
+        stayed on the home screen."""
+        out = self.adb_shell(
+            f"cmd package resolve-activity --brief -c "
+            f"android.intent.category.LAUNCHER {package}")
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith(f"{package}/"):
+                return line
+        return ""
+
     def launch_app_android(self, package: str, activity: str = "") -> bool:
+        """Launch ``package`` and VERIFY it reached the foreground.
+
+        Returns True only if the target package is actually foregrounded
+        afterwards. Previously a bare ``monkey -c LAUNCHER`` was fired and we
+        always returned True even when nothing launched (no launcher activity →
+        we silently sat on the home screen → the visual focus-guard then aborted
+        with 0 nodes; the files/messaging=0 bug). Now: try the explicit activity,
+        else monkey, and if neither foregrounds the package, resolve the real
+        launchable component and start it; report the true outcome."""
         from android_world.env import adb_utils
+        import time as _time
+
+        def _foregrounded() -> bool:
+            try:
+                return package in (self.current_activity() or "")
+            except Exception:
+                return False
 
         try:
             if activity:
@@ -412,7 +453,27 @@ class AndroidController:
                 self.adb_shell(
                     f"monkey -p {package} -c android.intent.category.LAUNCHER 1"
                 )
-            return True
+            _time.sleep(2.0)
+            if _foregrounded():
+                return True
+            # Primary path did not foreground the package. If it isn't even
+            # installed, fail fast (caller -> "not installed/launchable").
+            if not self.is_package_installed(package):
+                logger.warning("launch: package %s is not installed", package)
+                return False
+            # Installed but monkey/activity didn't bring it forward — resolve the
+            # real launchable activity and start it explicitly.
+            comp = self._resolved_launch_activity(package)
+            if comp:
+                logger.info("launch: retrying %s via resolved component %s",
+                            package, comp)
+                adb_utils.start_activity(comp, [], self._ctrl.env)
+                _time.sleep(2.0)
+                if _foregrounded():
+                    return True
+            logger.warning("launch: %s installed but could not be foregrounded "
+                           "(no launchable activity?)", package)
+            return False
         except Exception as exc:
             logger.warning("Failed to launch %s: %s", package, exc)
             return False

@@ -1096,25 +1096,39 @@ class VisualTraversalEngine:
         return self.graph
 
     def _dequeue_with_work(self) -> Optional[str]:
-        # DEPTH-FIRST frontier: take the MOST-recently-discovered node with work
-        # (the tail), not the oldest (BFS head). After a state is exhausted the
-        # next target is then the branch point we JUST passed — reachable by a
-        # few BACK presses (Tier-0) instead of a cross-branch jump that forced an
-        # expensive hard-reset+replay (Tier-2) every time under BFS. We finish a
-        # subtree before moving to the next, which fits BACK-key navigation and
-        # gives deeper coverage of each category.
+        # BREADTH-AT-ROOT frontier: take the SHALLOWEST node that still has
+        # unvisited work (depth = length of its action_path from root), ties
+        # broken toward the MOST-recently-discovered node at that depth (usually a
+        # few BACK presses away -> cheap Tier-0 return).
+        #
+        # Pure depth-first (take the tail) was measured to STARVE broad-root apps:
+        # on Settings it drilled the first deep subtree (Safety & emergency,
+        # Digital Wellbeing) until the budget drained, so the root's other
+        # top-level categories (Network & internet, Apps, Battery, ...) were never
+        # reached -> low FUNCTION coverage (16 nodes, big categories missed).
+        # Shallowest-first expands the root's whole breadth before drilling, which
+        # is what the final goal (full capability coverage) needs; the now
+        # BACK-dominant, template-relocating backtrack makes the occasional
+        # cross-branch return affordable. Exhausted / proven-unreachable nodes are
+        # dropped from the frontier as we scan (they can never yield work again).
+        keep = []
+        best_sid = None
+        best_key = None
         while self._bfs_queue:
-            sid = self._bfs_queue[-1]
-            # Skip nodes already proven unreachable by a failed backtrack —
-            # they would otherwise be re-peeked indefinitely (their unvisited
-            # candidates never get consumed because we can never land on them).
+            sid = self._bfs_queue.popleft()
             if sid in self.graph.graph and self.graph.graph.nodes[sid].get("unreachable"):
-                self._bfs_queue.pop()
-                continue
-            if self._next_unvisited(sid) is not None:
-                return sid
-            self._bfs_queue.pop()
-        return None
+                continue                      # drop permanently
+            if self._next_unvisited(sid) is None:
+                continue                      # exhausted -> drop permanently
+            keep.append(sid)
+            depth = len(self._state_data.get(sid, {}).get("path", []))
+            pos = len(keep) - 1               # later in enqueue order = more recent
+            key = (depth, -pos)               # min depth, then most-recent
+            if best_key is None or key < best_key:
+                best_key, best_sid = key, sid
+        # rebuild the frontier with only still-workable nodes (enqueue order kept)
+        self._bfs_queue.extend(keep)
+        return best_sid
 
 
 def run(env, agent, perception, app_name, output_root, initial_obs,

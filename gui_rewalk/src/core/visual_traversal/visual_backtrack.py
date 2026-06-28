@@ -107,6 +107,13 @@ class VisualBacktracker:
         # Tier 0 cannot overshoot the parent into the launcher/recents (which would
         # then force an expensive hard reset).
         self.on_app_fn = on_app_fn
+        # The state_id we are CURRENTLY backtracking toward — set at the top of
+        # ``backtrack_to`` for the duration of one call, read by ``_arrived`` so the
+        # lenient ``same_page_fn`` fallback can be gated against the registry's own
+        # (pHash) identity: if the live frame confidently IS a DIFFERENT known
+        # state, it is a sibling page, not "the target page with changed data", so
+        # we must NOT accept it as arrival. None when unknown (no gate applied).
+        self._target_state_id: Optional[str] = None
 
     # ── arrival check ────────────────────────────────────────────────────
     @staticmethod
@@ -159,6 +166,43 @@ class VisualBacktracker:
         # data may simply have changed, OR a sibling-tab SSIM collision needs the
         # semantic judge to adjudicate. Confirm via the same-page judge if
         # available (one VLM call, only on this near-miss path so it is cheap).
+        #
+        # REGISTRY-IDENTITY GATE (coverage fix — the visual_engine frontier
+        # thrash): the same_page_fn (the VLM page-identity judge) is intentionally
+        # lenient — it merges "same functional page, different DATA" (1 alarm vs 2,
+        # a list that grew a row). But sibling pages that merely SHARE the app
+        # chrome (a bottom tab-bar: contacts' Fix&manage tab vs the Contacts-home
+        # tab; a clock's Alarm/Timer/Stopwatch) ALSO read as "same functional page"
+        # to it, so it false-confirms arrival on the WRONG page. When that happens
+        # to the dequeue→backtrack path, the engine re-registers the wrong frame,
+        # the dequeued node's candidates are never consumed, and it re-dequeues the
+        # same target forever (observed: android_contacts thrash-guarded out at 7
+        # nodes / 26 empty frontier moves; node 9e9d52d4 "Fix & manage" and its
+        # entire deep Settings subtree — Settings/Import/Blocked — never explored).
+        # The registry's pHash identity does NOT confuse these siblings (their
+        # state-id pHash distance is >> the tight threshold — measured >=20 across
+        # every contacts page-pair), so before trusting the lenient judge we ask
+        # the registry what this frame actually IS: if it confidently identifies as
+        # a known state OTHER than our target, it is a different page and we REJECT
+        # arrival outright. The legitimate "same page, data changed" case is NOT
+        # rejected — changed data means the frame does NOT tight-match the old
+        # target screenshot either, so identify() returns None and the judge still
+        # adjudicates. General: pure identity math, nothing app-specific.
+        if (self.same_page_fn is not None
+                and self.registry is not None
+                and self._target_state_id is not None):
+            try:
+                actual_id = self.registry.identify(shot)
+            except Exception as e:
+                logger.debug("backtrack: registry identify failed (%s)", e)
+                actual_id = None
+            if actual_id is not None and actual_id != self._target_state_id:
+                logger.info(
+                    "backtrack: live frame confidently identifies as state %s, NOT "
+                    "the target %s (a sibling page sharing app chrome) — rejecting "
+                    "the lenient same-page arrival to avoid a frontier thrash",
+                    actual_id, self._target_state_id)
+                return False
         if self.same_page_fn is not None:
             try:
                 with open(target_screenshot_path, "rb") as f:
@@ -560,39 +604,48 @@ class VisualBacktracker:
         ``current_obs`` is given, else inside Tier 0), and Tier 0 remains the
         fallback when ``current_path`` is absent or the cheap tier defers.
         """
-        # already at the target? (self-loops / idempotent re-registers) — cheapest
-        # possible: no BACK, no replay. Honour it before any climb regardless of
-        # which tier order we take below.
-        if current_obs is not None and self._arrived(current_obs, target_screenshot_path):
-            logger.info("backtrack: already at target (no backtrack needed)")
-            return True, current_obs
+        # Remember the target identity for ``_arrived``'s registry-identity gate
+        # (rejects a lenient same-page arrival that landed on a DIFFERENT known
+        # state — a sibling page sharing app chrome). Cleared in ``finally`` so a
+        # later same-page-only arrival check (e.g. a parent re-register) is never
+        # gated by a stale target.
+        self._target_state_id = target_state_id
+        try:
+            # already at the target? (self-loops / idempotent re-registers) —
+            # cheapest possible: no BACK, no replay. Honour it before any climb
+            # regardless of which tier order we take below.
+            if current_obs is not None and self._arrived(current_obs, target_screenshot_path):
+                logger.info("backtrack: already at target (no backtrack needed)")
+                return True, current_obs
 
-        # Tier 1.5 FIRST when we know our live path: a precise LCA climb beats the
-        # blind Tier-0 climb and avoids the hard reset entirely.
-        if current_path:
-            ok, obs15 = self._tier_cheap_ancestor(
-                target_screenshot_path, current_path, current_obs,
-                action_path_from_root or [], replay_hints=replay_hints)
-            if ok:
-                return True, obs15
-            # cheap tier deferred (overshoot/derail/arrival miss); its last frame
-            # feeds the remaining tiers so they don't start from a stale obs.
-            current_obs = obs15 if obs15 is not None else current_obs
+            # Tier 1.5 FIRST when we know our live path: a precise LCA climb beats
+            # the blind Tier-0 climb and avoids the hard reset entirely.
+            if current_path:
+                ok, obs15 = self._tier_cheap_ancestor(
+                    target_screenshot_path, current_path, current_obs,
+                    action_path_from_root or [], replay_hints=replay_hints)
+                if ok:
+                    return True, obs15
+                # cheap tier deferred (overshoot/derail/arrival miss); its last
+                # frame feeds the remaining tiers so they don't start from a stale obs.
+                current_obs = obs15 if obs15 is not None else current_obs
 
-        ok, obs = self._tier_back_stack(target_screenshot_path, current_obs)
-        if ok:
-            return True, obs
-        ok, obs = self._tier_back_control(target_screenshot_path, obs or current_obs or {})
-        if ok:
-            return True, obs
-        # Tier 1.5 fallback: when no current_path was supplied above, try it now
-        # from whatever frame Tier 0/1 left us on (degrades to a root replay).
-        if not current_path:
-            ok, obs2 = self._tier_cheap_ancestor(
-                target_screenshot_path, current_path, obs or current_obs,
-                action_path_from_root or [], replay_hints=replay_hints)
+            ok, obs = self._tier_back_stack(target_screenshot_path, current_obs)
             if ok:
-                return True, obs2
-        return self._tier_hard_reset(
-            target_screenshot_path, action_path_from_root or [],
-            replay_hints=replay_hints)
+                return True, obs
+            ok, obs = self._tier_back_control(target_screenshot_path, obs or current_obs or {})
+            if ok:
+                return True, obs
+            # Tier 1.5 fallback: when no current_path was supplied above, try it now
+            # from whatever frame Tier 0/1 left us on (degrades to a root replay).
+            if not current_path:
+                ok, obs2 = self._tier_cheap_ancestor(
+                    target_screenshot_path, current_path, obs or current_obs,
+                    action_path_from_root or [], replay_hints=replay_hints)
+                if ok:
+                    return True, obs2
+            return self._tier_hard_reset(
+                target_screenshot_path, action_path_from_root or [],
+                replay_hints=replay_hints)
+        finally:
+            self._target_state_id = None

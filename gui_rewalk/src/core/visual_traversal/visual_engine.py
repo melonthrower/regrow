@@ -1040,7 +1040,53 @@ class VisualTraversalEngine:
                     current_id, current_path, current_hints = self._register_landed(obs)
                     current_obs = obs
                     continue
-                current_id, _ = self._register(obs, target_path, target_hints)
+                landed_id, _ = self._register(obs, target_path, target_hints)
+                # ARRIVAL VERIFICATION (frontier-thrash guard): the backtracker
+                # reported success, but if the frame we actually landed on
+                # re-registers to a DIFFERENT existing state than the node we
+                # dequeued, the arrival was a false positive (a sibling page that
+                # the lenient same-page judge mistook for the target). If we just
+                # adopted ``nxt`` here, its candidates would never be consumed and
+                # the next loop would re-dequeue the SAME ``nxt`` forever — exactly
+                # the spin that thrash-guarded android_contacts out at 7 nodes,
+                # dropping every child subtree (Fix&manage→Settings/Import/Blocked).
+                # Treat a mismatch as a backtrack failure: mark ``nxt`` unreachable
+                # and EVICT it from the frontier so the BFS advances to other work
+                # instead of looping. (The backtracker's own registry-identity gate
+                # now prevents most false arrivals; this is the engine-side backstop
+                # for any that still slip through a different tier.)
+                if landed_id != nxt:
+                    self._backtrack_fail_count += 1
+                    logger.warning(
+                        "backtrack to %s reported success but landed on %s "
+                        "(false arrival on a sibling page) — marking %s unreachable "
+                        "and evicting from frontier (%d/%d)",
+                        nxt, landed_id, nxt, self._backtrack_fail_count,
+                        self.MAX_BACKTRACK_FAILS)
+                    self.graph.mark_unreachable(nxt)
+                    if self._bfs_queue and self._bfs_queue[-1] == nxt:
+                        self._bfs_queue.pop()
+                    else:
+                        try:
+                            self._bfs_queue.remove(nxt)
+                        except ValueError:
+                            pass
+                    # resync to where we ACTUALLY are so subsequent work is coherent.
+                    landed = self._state_data.get(landed_id)
+                    current_id = landed_id
+                    current_path = list(landed.get("path", [])) if landed else []
+                    current_hints = list(landed.get("replay_hints", []) or []) if landed else []
+                    current_obs = obs
+                    self.graph.save(self.graph_save_path)
+                    if self._backtrack_fail_count >= self.MAX_BACKTRACK_FAILS:
+                        logger.error("%d total backtrack failures for '%s' — "
+                                     "frontier unreachable here; ending cleanly "
+                                     "with %d states collected",
+                                     self._backtrack_fail_count, self.app_name,
+                                     self.graph.graph.number_of_nodes())
+                        break
+                    continue
+                current_id = landed_id
                 current_path = list(target_path)
                 current_hints = list(target_hints or [])
                 current_obs = obs

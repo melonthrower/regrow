@@ -1,12 +1,17 @@
 """Visual backtracking — return to a prior state without an a11y tree.
 
 The existing engine's backtrack tiers all scan the a11y tree, so they can't
-be reused. This module replaces them with three pure-visual tiers, each
+be reused. This module replaces them with four pure-visual tiers, each
 verified by SSIM against the target state's screenshot:
 
   Tier 0  Escape            — dismiss a transient menu/dialog/overlay.
   Tier 1  VLM back control  — re-perceive the screen and click a back/close/
                               home control found among the named elements.
+  Tier 1.5 Cheap ancestor   — BACK up the LIVE back-stack only as far as the
+                              common ancestor of the current and target paths,
+                              then forward-replay the divergent suffix. Keeps
+                              the app process warm (no pm-clear), so it is far
+                              cheaper than Tier 2 for deep apps.
   Tier 2  Hard reset+replay — kill/relaunch the app and replay the target's
                               ``action_path_from_root`` as raw pixel clicks.
 
@@ -240,10 +245,27 @@ class VisualBacktracker:
         Returns ``(obs, derailed)``. ``derailed`` is True iff a per-step same-page
         gate said the chain went off the expected path.
         """
-        from . import visual_relocate as _reloc
         obs = self._relaunch_with_retry()
         if obs is None:
             return None, False
+        return self._replay_steps(action_path, replay_hints, obs)
+
+    def _replay_steps(self, action_path: List[Dict[str, Any]],
+                      replay_hints: Optional[List[Optional[Dict[str, Any]]]],
+                      obs: Dict[str, Any]
+                      ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """CLOSED-LOOP forward replay of ``action_path`` from the LIVE ``obs``.
+
+        Factored out of ``_replay_once`` so both the hard-reset tier (which
+        relaunches first) and the cheap-ancestor tier (which BACKs to a common
+        ancestor and replays only the divergent suffix) share the same per-step
+        template-relocate retargeting and same-page derail tripwire. The caller
+        owns getting to the right starting frame; this method NEVER relaunches.
+
+        Returns ``(obs, derailed)``; ``derailed`` is True iff a per-step
+        same-page gate said the chain went off the expected path.
+        """
+        from . import visual_relocate as _reloc
         hints = replay_hints or []
         for i, act in enumerate(action_path):
             hint = hints[i] if i < len(hints) else None
@@ -287,6 +309,114 @@ class VisualBacktracker:
                     logger.debug("backtrack-replay: same-page gate failed (%s)", e)
         return obs, False
 
+    # ── cheap-ancestor (Tier 1.5) ────────────────────────────────────────
+    # Two CLICK steps count as the SAME navigation step if their centers are
+    # within this many px — the same row re-tapped at a slightly different
+    # scroll offset (relocate jitter) must not split the prefix.
+    CLICK_SAME_TOL = 36
+
+    @classmethod
+    def _same_action(cls, a: Any, b: Any) -> bool:
+        """VLM-free structural equality of two path actions.
+
+        CLICK: same type AND centers within ``CLICK_SAME_TOL`` px (tolerates
+        relocate/scroll-offset jitter on the same row). PRESS: same key.
+        SCROLL: same direction. This is pure path math (allowed), not a UI
+        heuristic.
+        """
+        if not (isinstance(a, dict) and isinstance(b, dict)):
+            return False
+        at = a.get("action_type")
+        if at != b.get("action_type"):
+            return False
+        pa = a.get("parameters", {}) or {}
+        pb = b.get("parameters", {}) or {}
+        if at == "CLICK":
+            try:
+                dx = abs(float(pa.get("x", 0)) - float(pb.get("x", 0)))
+                dy = abs(float(pa.get("y", 0)) - float(pb.get("y", 0)))
+            except (TypeError, ValueError):
+                return False
+            return dx <= cls.CLICK_SAME_TOL and dy <= cls.CLICK_SAME_TOL
+        if at == "PRESS":
+            return str(pa.get("key", "")) == str(pb.get("key", ""))
+        if at == "SCROLL":
+            return str(pa.get("direction", "")) == str(pb.get("direction", ""))
+        # unknown action type: equal only if the whole dict matches
+        return a == b
+
+    @classmethod
+    def _common_prefix_len(cls, a: Optional[List[Dict[str, Any]]],
+                           b: Optional[List[Dict[str, Any]]]) -> int:
+        """Length of the longest common action prefix (the LCA depth)."""
+        a = a or []
+        b = b or []
+        n = 0
+        for x, y in zip(a, b):
+            if cls._same_action(x, y):
+                n += 1
+            else:
+                break
+        return n
+
+    def _tier_cheap_ancestor(
+            self, target_path: str,
+            current_path: Optional[List[Dict[str, Any]]],
+            current_obs: Optional[Dict[str, Any]],
+            action_path: List[Dict[str, Any]],
+            replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
+            ) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """Tier 1.5: BACK to the common ancestor, then replay the suffix.
+
+        Climbs the LIVE back-stack only ``len(current_path) - L`` presses (L =
+        longest common prefix with the target's ``action_path``), which lands
+        on a shared ancestor page, then forward-replays only ``action_path[L:]``
+        with the parallel ``replay_hints[L:]`` from that page. The process stays
+        warm — no pm-clear, back-stack preserved — so it is far cheaper than the
+        Tier-2 hard reset for deep apps. Degrades gracefully (L==0 still climbs
+        to root and replays the full path, which keeps the process warm).
+
+        Returns (arrived, obs); on any failure returns (False, obs) so the
+        caller falls through to the hard-reset tier.
+        """
+        if not current_path:
+            return False, current_obs
+        L = self._common_prefix_len(current_path, action_path)
+        n_back = len(current_path) - L
+        if n_back <= 0:
+            # already at/below the target's branch — no shared climb helps here.
+            return False, current_obs
+        obs = current_obs
+        presses = min(n_back, MAX_BACK_PRESSES)
+        for _ in range(presses):
+            obs = _press(self.env, "back", pause=BACK_SETTLE_PAUSE)
+            # Overshoot guard: stop the instant we leave the app (climbed past
+            # the ancestor into launcher/recents) — defer to hard reset.
+            if self._left_app(obs):
+                logger.info("cheap-backtrack: BACK climb left the app (L=%d) — "
+                            "deferring to hard reset", L)
+                return False, obs
+        # forward-replay ONLY the divergent suffix from the live ancestor frame.
+        suffix = action_path[L:]
+        suffix_hints = (replay_hints or [])[L:] if replay_hints else None
+        if not isinstance(obs, dict) or not obs.get("screenshot"):
+            return False, obs
+        obs, derailed = self._replay_steps(suffix, suffix_hints, obs)
+        if obs is None:
+            return False, None
+        if derailed:
+            logger.info("cheap-backtrack: suffix replay derailed (L=%d)", L)
+            return False, obs
+        if self._arrived(obs, target_path):
+            logger.info("cheap-backtrack: BACK x%d to common ancestor (L=%d), "
+                        "forward-replayed %d suffix steps -> arrived",
+                        presses, L, len(suffix))
+            return True, obs
+        logger.info("cheap-backtrack: BACK x%d to common ancestor (L=%d), "
+                    "replayed %d suffix steps but arrival check failed — "
+                    "deferring to hard reset", presses, L, len(suffix))
+        return False, obs
+
     def _tier_hard_reset(self, target_path: str,
                          action_path: List[Dict[str, Any]],
                          max_attempts: int = 2,
@@ -328,14 +458,23 @@ class VisualBacktracker:
     def backtrack_to(self, target_state_id: str, target_screenshot_path: str,
                      action_path_from_root: List[Dict[str, Any]],
                      current_obs: Optional[Dict[str, Any]] = None,
-                     replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
+                     replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None,
+                     current_path: Optional[List[Dict[str, Any]]] = None,
+                     current_replay_hints: Optional[List] = None
                      ) -> Tuple[bool, Optional[Dict[str, Any]]]:
         """Try tiers in order; return (success, obs) at the target state.
 
-        Tier 0  repeated BACK (climb the back-stack, arrival-checked each press),
-        Tier 1  VLM-detected back/close/home control,
-        Tier 2  hard reset + replay of ``action_path_from_root`` (retried),
-                closed-loop when ``replay_hints`` are supplied (priority-3).
+        Tier 0   repeated BACK (climb the back-stack, arrival-checked each press),
+        Tier 1   VLM-detected back/close/home control,
+        Tier 1.5 cheap ancestor — BACK to the common ancestor of ``current_path``
+                 and the target path, then forward-replay only the suffix (keeps
+                 the app warm, no pm-clear); needs ``current_path``,
+        Tier 2   hard reset + replay of ``action_path_from_root`` (retried),
+                 closed-loop when ``replay_hints`` are supplied (priority-3).
+
+        ``current_path`` / ``current_replay_hints`` describe the engine's LIVE
+        position (where we are RIGHT NOW), used only by Tier 1.5; when absent
+        that tier no-ops and we fall straight through to the hard reset.
         """
         ok, obs = self._tier_back_stack(target_screenshot_path, current_obs)
         if ok:
@@ -343,6 +482,12 @@ class VisualBacktracker:
         ok, obs = self._tier_back_control(target_screenshot_path, obs or current_obs or {})
         if ok:
             return True, obs
+        # Tier 1.5: cheap ancestor BACK + suffix replay (process stays warm).
+        ok, obs2 = self._tier_cheap_ancestor(
+            target_screenshot_path, current_path, obs or current_obs,
+            action_path_from_root or [], replay_hints=replay_hints)
+        if ok:
+            return True, obs2
         return self._tier_hard_reset(
             target_screenshot_path, action_path_from_root or [],
             replay_hints=replay_hints)

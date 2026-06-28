@@ -891,7 +891,8 @@ class VisualTraversalEngine:
                 tgt_shot = self.registry.known_path(nxt)
                 ok, obs = self.backtracker.backtrack_to(
                     nxt, tgt_shot, target_path, current_obs=None,
-                    replay_hints=target_hints)
+                    replay_hints=target_hints,
+                    current_path=current_path, current_replay_hints=current_hints)
                 if not ok or obs is None:
                     self._backtrack_fail_count += 1
                     logger.warning("backtrack to %s failed (%d/%d); marking "

@@ -41,6 +41,28 @@ logger = logging.getLogger("desktopenv.agent")
 ERROR_CALLING_LLM = 'Error calling LLM'
 pure_text_settings = ['a11y_tree']
 
+# Per-request VLM timeout (seconds). The openai client's built-in default is
+# Timeout(connect=5, read=600, write=600, pool=600) — i.e. a single stalled
+# chat.completions request can HANG for ~10 minutes with no progress, freezing
+# the whole visual traversal (observed: node count frozen, one unanswered HTTP
+# line, the client's first "Retrying request" only after ~10 min). We cap the
+# read/write/pool to a short value so a stuck request fails FAST and the retry
+# loop (max_retry) actually kicks in. Override via env if a slow model needs it.
+_VLM_CONNECT_TIMEOUT = float(os.environ.get("GUIWALK_LLM_CONNECT_TIMEOUT", "10"))
+_VLM_REQUEST_TIMEOUT = float(os.environ.get("GUIWALK_LLM_TIMEOUT", "75"))
+# Disable the openai client's OWN internal retries: we run our own bounded retry
+# loop in predict_mm with explicit backoff, and don't want them to compound
+# (client-retries * our-retries) into another multi-minute stall.
+_VLM_CLIENT_MAX_RETRIES = 0
+
+
+def _vlm_timeout():
+    """httpx.Timeout with a short read/write/pool cap but a normal connect."""
+    return httpx.Timeout(
+        _VLM_REQUEST_TIMEOUT,
+        connect=_VLM_CONNECT_TIMEOUT,
+    )
+
 attributes_ns_ubuntu = "https://accessibility.windows.example.org/ns/attributes"
 attributes_ns_windows = "https://accessibility.windows.example.org/ns/attributes"
 state_ns_ubuntu = "https://accessibility.ubuntu.example.org/ns/state"
@@ -284,6 +306,11 @@ class GUIGenAgent:
                 api_key=os.environ.get("API_KEY"),
                 base_url=os.environ.get("API_BASE_URL"),
                 # http_client=httpx.Client(trust_env=False),
+                # Bound per-request time + disable client-internal retries (our
+                # own predict_mm loop handles retries) so a stuck request can't
+                # hang ~10 min on the default 600s read timeout.
+                timeout=_vlm_timeout(),
+                max_retries=_VLM_CLIENT_MAX_RETRIES,
             )
         else:
             self.model_client = openai.OpenAI(
@@ -292,7 +319,14 @@ class GUIGenAgent:
                 base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
                 # Pass an explicit http_client: openai 1.3.5 forwards a `proxies` kwarg
                 # that httpx>=0.28 removed, so its default client construction crashes.
-                http_client=httpx.Client(),
+                # Give that client the same short timeout so even code paths that
+                # don't go through the openai per-request timeout still fail fast.
+                http_client=httpx.Client(timeout=_vlm_timeout()),
+                # Per-request timeout: openai's built-in default read timeout is
+                # 600s; cap it so one stalled request fails in ~75s, not ~10 min.
+                timeout=_vlm_timeout(),
+                # Run our own bounded retry loop (predict_mm); don't double-retry.
+                max_retries=_VLM_CLIENT_MAX_RETRIES,
             )
         
 
@@ -621,8 +655,11 @@ class GUIGenAgent:
         counter = 1
         prompt_token_total = 0
         completion_token_total = 0
-        wait_seconds = 20
-
+        # Short backoff: each attempt is already capped at ~_VLM_REQUEST_TIMEOUT
+        # by the client timeout, so a stalled request fails fast; we only need a
+        # brief pause before retrying (3s, 6s, ...), not the old 20s/40s waits
+        # that turned a transient blip into a multi-minute stall.
+        wait_seconds = 3
 
         while counter <= self.max_retry:
             try:
@@ -631,12 +668,16 @@ class GUIGenAgent:
                 completion_token_total += completion_token
                 return response, prompt_token_total, completion_token_total, counter
             except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.warning(
+                    "predict_mm: VLM call failed (attempt %d/%d): %s",
+                    counter, self.max_retry, e)
                 counter += 1
-                print(f'Error calling LLM API, will retry in {wait_seconds} seconds')
-                print(e)
-                if counter > 0:
+                if counter <= self.max_retry:
                     time.sleep(wait_seconds)
-                wait_seconds *= 2
+                    wait_seconds *= 2
+        logger.error(
+            "predict_mm: VLM call failed after %d attempts; returning safe default",
+            self.max_retry)
         return ERROR_CALLING_LLM, None, None, counter
         
     def predict_random_rewalk(
@@ -694,7 +735,16 @@ class GUIGenAgent:
             extra_body = {"chat_template_kwargs": {"enable_thinking": self.enable_thinking}}
         else:
             extra_body = {"enable_thinking": self.enable_thinking}
-        completion = self.model_client.chat.completions.create(
+        # Belt-and-suspenders: also pin the per-request timeout at the call site
+        # via with_options, so even a client built without our timeout (or reused
+        # from elsewhere) still fails fast instead of hanging on the 600s default.
+        client = self.model_client
+        try:
+            client = client.with_options(timeout=_vlm_timeout())
+        except (AttributeError, TypeError):
+            # Older/other client without with_options — rely on constructor timeout.
+            pass
+        completion = client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=self.temperature,

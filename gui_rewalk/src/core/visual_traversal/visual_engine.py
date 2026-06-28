@@ -172,6 +172,22 @@ class VisualTraversalEngine:
         # the BFS frontier is effectively unreachable from here, so stop cleanly
         # (and we always flush the graph) instead of burning the wall-clock cap.
         self._backtrack_fail_count = 0
+        # Thrash guard. Backtrack work (BACK presses, pm-clear relaunches, replay)
+        # does NOT increment _action_count, so a run that SUCCEEDS at each
+        # backtrack but never registers a new node (re-exploring the same handful
+        # of pages, each move a slow hard-reset) is invisible to the max_actions
+        # budget and can spin for HOURS (observed: settings breadth-first did 1546
+        # hard-resets / 7 nodes / ~7h before the wall clock). Count consecutive
+        # frontier MOVES (dequeue+backtrack) that produce no new node; once the
+        # graph stops growing for this many moves the frontier is unproductive
+        # here — end cleanly with whatever was collected.
+        self._moves_without_new = 0
+        self._last_node_count = 0
+
+    # Consecutive backtrack-moves with ZERO new nodes before we declare the
+    # frontier unproductive and stop (each move can be a slow relaunch, so this
+    # bounds a thrash to minutes, not hours).
+    MAX_MOVES_WITHOUT_NEW = 25
 
     # ── helpers ──────────────────────────────────────────────────────────
     def _screenshot_to_tmp(self, shot: bytes) -> str:
@@ -843,12 +859,32 @@ class VisualTraversalEngine:
                 logger.info("reached max_states with current state exhausted; stopping")
                 break
 
+            # Thrash guard: reset the no-progress counter whenever the graph grew.
+            ncount = self.graph.graph.number_of_nodes()
+            if ncount > self._last_node_count:
+                self._last_node_count = ncount
+                self._moves_without_new = 0
+
             candidates = self._unvisited_candidates(current_id)
             if not candidates:
                 # current state exhausted -> dequeue next state with work
                 nxt = self._dequeue_with_work()
                 if nxt is None:
                     logger.info("BFS frontier empty; traversal complete")
+                    break
+                # Each dequeue+backtrack is one frontier MOVE. If the graph hasn't
+                # grown for too many consecutive moves, the frontier is spinning on
+                # already-known pages (slow relaunches, no new coverage) — stop
+                # before it burns the wall clock (the 1546-hard-reset thrash).
+                self._moves_without_new += 1
+                if self._moves_without_new > self.MAX_MOVES_WITHOUT_NEW:
+                    logger.error(
+                        "no new node in %d consecutive frontier moves for '%s' — "
+                        "frontier unproductive (thrash guard); ending cleanly with "
+                        "%d states collected",
+                        self._moves_without_new, self.app_name,
+                        self.graph.graph.number_of_nodes())
+                    self.graph.save(self.graph_save_path)
                     break
                 target_path = self._state_data[nxt]["path"]
                 target_hints = self._state_data[nxt].get("replay_hints") or None
@@ -862,12 +898,12 @@ class VisualTraversalEngine:
                                    "unreachable", nxt, self._backtrack_fail_count,
                                    self.MAX_BACKTRACK_FAILS)
                     self.graph.mark_unreachable(nxt)
-                    # Evict the failed node from the BFS frontier. Otherwise
-                    # _dequeue_with_work() (which only PEEKS the head) keeps
+                    # Evict the failed node from the frontier. Otherwise
+                    # _dequeue_with_work() (which only PEEKS the tail) keeps
                     # re-returning the same unreachable node forever, burning the
-                    # whole action budget on one node and never advancing the BFS.
-                    if self._bfs_queue and self._bfs_queue[0] == nxt:
-                        self._bfs_queue.popleft()
+                    # whole budget on one node and never advancing.
+                    if self._bfs_queue and self._bfs_queue[-1] == nxt:
+                        self._bfs_queue.pop()
                     else:
                         try:
                             self._bfs_queue.remove(nxt)
@@ -1096,39 +1132,32 @@ class VisualTraversalEngine:
         return self.graph
 
     def _dequeue_with_work(self) -> Optional[str]:
-        # BREADTH-AT-ROOT frontier: take the SHALLOWEST node that still has
-        # unvisited work (depth = length of its action_path from root), ties
-        # broken toward the MOST-recently-discovered node at that depth (usually a
-        # few BACK presses away -> cheap Tier-0 return).
+        # DEPTH-FIRST frontier: take the MOST-recently-discovered node with work
+        # (the tail). After a state is exhausted the next target is the branch
+        # point we JUST passed — reachable by a few BACK presses (cheap Tier-0)
+        # instead of a far cross-branch jump that forces an expensive pm-clear
+        # hard-reset every time.
         #
-        # Pure depth-first (take the tail) was measured to STARVE broad-root apps:
-        # on Settings it drilled the first deep subtree (Safety & emergency,
-        # Digital Wellbeing) until the budget drained, so the root's other
-        # top-level categories (Network & internet, Apps, Battery, ...) were never
-        # reached -> low FUNCTION coverage (16 nodes, big categories missed).
-        # Shallowest-first expands the root's whole breadth before drilling, which
-        # is what the final goal (full capability coverage) needs; the now
-        # BACK-dominant, template-relocating backtrack makes the occasional
-        # cross-branch return affordable. Exhausted / proven-unreachable nodes are
-        # dropped from the frontier as we scan (they can never yield work again).
-        keep = []
-        best_sid = None
-        best_key = None
+        # Pure BREADTH-FIRST (shallowest) was tried and THRASHED on deep apps:
+        # settings did 1546 hard-resets / 7 nodes / ~7h, because every dequeue
+        # jumped to a far shallow node that needed a relaunch, and a pm-clear
+        # relaunch EMPTIES the back-stack so the next BACK exits the app -> yet
+        # another relaunch, ad infinitum. DFS keeps each move local and cheap.
+        # (Root-breadth coverage is to be recovered by making backtrack itself
+        # cheaper — BACK-to-ancestor + forward replay instead of pm-clear — NOT by
+        # reordering the frontier into a relaunch thrash.)
         while self._bfs_queue:
-            sid = self._bfs_queue.popleft()
+            sid = self._bfs_queue[-1]
+            # Skip nodes already proven unreachable by a failed backtrack — they
+            # would otherwise be re-peeked forever (their candidates never get
+            # consumed because we can never land on them).
             if sid in self.graph.graph and self.graph.graph.nodes[sid].get("unreachable"):
-                continue                      # drop permanently
-            if self._next_unvisited(sid) is None:
-                continue                      # exhausted -> drop permanently
-            keep.append(sid)
-            depth = len(self._state_data.get(sid, {}).get("path", []))
-            pos = len(keep) - 1               # later in enqueue order = more recent
-            key = (depth, -pos)               # min depth, then most-recent
-            if best_key is None or key < best_key:
-                best_key, best_sid = key, sid
-        # rebuild the frontier with only still-workable nodes (enqueue order kept)
-        self._bfs_queue.extend(keep)
-        return best_sid
+                self._bfs_queue.pop()
+                continue
+            if self._next_unvisited(sid) is not None:
+                return sid
+            self._bfs_queue.pop()
+        return None
 
 
 def run(env, agent, perception, app_name, output_root, initial_obs,

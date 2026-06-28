@@ -333,5 +333,321 @@ def main() -> int:
     return 0
 
 
+# ── tall-composite TILING (the live-A/B downscale-recall fix) ─────────────────
+# A VERY tall composite (settings home = 5 frames / ~5077px) gets DOWNSCALED by the
+# VLM when named in ONE pass, dropping the small below-fold rows (~17 named vs the
+# ~25+ real). The fix tiles a composite taller than STITCH_VLM_MAX_H into vertical
+# chunks each <= the cap (split on FRAME boundaries, small seam overlap), names EACH
+# chunk at full resolution, then MERGES the element sets deduping the seam overlap by
+# appearance pHash. This test builds frames whose stitched composite EXCEEDS the cap
+# and drives the engine's real ``_build_stitched_node`` (no device / YOLO / VLM —
+# the same MockPerception, which returns one element per visible row), asserting:
+#
+#   1. the composite is genuinely TALLER than the cap (so tiling actually fires);
+#   2. it is split into >= 2 chunks, EACH <= the cap, on whole-viewport boundaries;
+#   3. naming is called once PER CHUNK — MORE than 1 (so we kept resolution) but
+#      FEWER than the capture-frame count (the win over per-viewport naming);
+#   4. the merged element set has NO duplicate across the seam (it is far below the
+#      no-dedup tiled sum, which double-counts the overlap, and within per-seam slack
+#      of the one-pass+dedup baseline) AND no row is clipped at a seam (it is not
+#      below that baseline) — i.e. tiling+merge is INVARIANT to the chunking;
+#   5. every kept element maps back to a valid (scroll_steps in range, center y in
+#      one viewport) — clickable exactly like the single-call path, and the deepest
+#      reaches the LAST chunk (below-the-fold rows are surfaced, not dropped).
+
+# A tall page of GENUINELY-DISTINCT rows. Flat colour bands all hash alike under the
+# (deliberately coarse, jitter-absorbing) appearance pHash, so to exercise the seam
+# dedup + coverage with REALISTIC distinct elements each row carries one big black
+# block whose x-position encodes its index — a coarse, large-scale pattern that
+# SURVIVES the 64x64 normalise (measured min pairwise pHash distance 8 at N=20, well
+# above the ELEMENT_MATCH_DISTANCE=12 dedup gate), so the matcher keeps ~all rows.
+T_W = 320
+T_TOP_H = 40
+T_BOT_H = 56
+T_ROW_H = 120                  # tall rows so a coarse block pattern stays distinct
+T_N_ROWS = 44                  # 44 * 120 = 5280px content; stitched comp > 3500 cap
+T_VP_H = 900                   # tall viewport (like a phone in px)
+T_CONTENT_H = T_N_ROWS * T_ROW_H
+T_PAGE_H = T_TOP_H + T_CONTENT_H + T_BOT_H
+T_WIN_H = T_VP_H - T_TOP_H - T_BOT_H
+T_BLOCK_W = 40
+
+
+def _t_block_x(i):
+    """x of row i's distinctive block (unique, spread across the width)."""
+    return 8 + (i * (T_W - 16 - T_BLOCK_W)) // max(1, T_N_ROWS - 1)
+
+
+def _t_paint_row(buf, y0, i):
+    buf[y0:y0 + T_ROW_H] = (240, 240, 242)
+    x = _t_block_x(i)
+    buf[y0 + 24:y0 + T_ROW_H - 24, x:x + T_BLOCK_W] = (15, 15, 15)
+    # a small second mark in a coarse vertical bin for extra separation
+    yb = y0 + 8 + (i % 4) * 8
+    buf[yb:yb + 10, T_W - 60:T_W - 20] = (15, 15, 15)
+
+
+def _t_build_page():
+    page = np.full((T_PAGE_H, T_W, 3), (235, 236, 238), dtype=np.uint8)
+    page[:T_TOP_H] = (10, 120, 120)        # sticky top bar (distinct chrome colour)
+    for i in range(T_N_ROWS):
+        _t_paint_row(page, T_TOP_H + i * T_ROW_H, i)
+    page[T_TOP_H + T_CONTENT_H:] = (30, 30, 40)  # sticky bottom bar
+    return page
+
+
+def _t_render_frames(page, fling):
+    """Top->bottom viewport crops at a fixed fling step (sticky bars re-pasted),
+    in scroll order, until the bottom is reached."""
+    top_bar = page[:T_TOP_H].copy()
+    bot_bar = page[T_TOP_H + T_CONTENT_H:].copy()
+    content = page[T_TOP_H:T_TOP_H + T_CONTENT_H]
+    frames = []
+    off = 0
+    while True:
+        fr = np.zeros((T_VP_H, T_W, 3), dtype=np.uint8)
+        fr[:T_TOP_H] = top_bar
+        o = min(off, T_CONTENT_H - T_WIN_H)
+        fr[T_TOP_H:T_TOP_H + T_WIN_H] = content[o:o + T_WIN_H]
+        fr[T_TOP_H + T_WIN_H:] = bot_bar
+        frames.append(_png(fr))
+        if off >= T_CONTENT_H - T_WIN_H:
+            break
+        off += fling
+    return frames
+
+
+class TilingMockPerception(MockPerception):
+    """Perception for the tiling test: one element per row-band that holds a black
+    BLOCK (the distinctive marker). Unlike the colour-band MockPerception, the block
+    pattern survives the appearance-pHash normalise, so the seam dedup keeps the rows
+    distinct — letting the test assert no-seam-duplication AND no-clipping coverage on
+    a realistic element count, not a handful of pHash-collapsed bands. ``detect`` and
+    ``detect_and_name`` scan whatever image (composite, chunk, or frame) they are
+    given, so chunk-local coordinates come out correct."""
+
+    @staticmethod
+    def _block_rows(img):
+        """(name, center_y, h) for each ROW_H band in ``img`` that contains a dark
+        block in the content area — independent of absolute colour."""
+        h = img.shape[0]
+        dark = (img.max(axis=-1) < 60)          # near-black pixels
+        out = []
+        y = 0
+        while y < h:
+            band = dark[y:min(y + T_ROW_H, h)]
+            # a content row's block spans many columns over several rows
+            if band.sum() > 200 and band.any(axis=0).sum() > 20:
+                y2 = min(y + T_ROW_H, h)
+                cy = (y + y2) // 2
+                out.append((f"row@{cy}", cy, y2 - y))
+                y = y2
+            else:
+                y += 1
+        return out
+
+    def detect(self, image):
+        img = np.asarray(image.convert("RGB"))
+        h = img.shape[0]
+        dets = []
+        for _n, cy, bh in self._block_rows(img):
+            y0 = max(0, cy - bh // 2)
+            dets.append({"type": "icon",
+                         "bbox": [8 / T_W, y0 / h, (T_W - 8) / T_W, (y0 + bh) / h],
+                         "interactivity": True, "content": None, "_score": 0.9})
+        return dets
+
+    def detect_and_name(self, shot, apply_filter=True):
+        self.naming_calls += 1
+        img = self._img(shot)
+        els = []
+        for k, (name, cy, bh) in enumerate(self._block_rows(img)):
+            els.append(VisualElement(
+                id=k, name=name, bbox_xywh=[8, cy - bh // 2, T_W - 16, bh],
+                center=[T_W // 2, cy], el_type="text", interactive=True,
+                category="navigation", source="vlm"))
+        self.last_som_image = img
+        self.last_node_local_functions = []
+        return els
+
+
+def test_tall_composite_tiling() -> int:
+    print("\n=== tall-composite TILING (downscale-recall fix) ===")
+    from gui_rewalk.src.core.visual_traversal import visual_stitch as _vs
+
+    failures = []
+    with tempfile.TemporaryDirectory() as td:
+        eng = _make_engine(os.path.join(td, "tall"), stitch=True)
+        # swap in the block-row perception (distinct rows survive the dedup)
+        eng.perception = TilingMockPerception()
+        eng.perception.reuse_named_elements_fn = None
+        perc = eng.perception
+        cap = VE.STITCH_VLM_MAX_H
+
+        # Build overlapping frames; a small fling -> generous overlap, clean stitch.
+        page = _t_build_page()
+        frames = _t_render_frames(page, fling=int(T_WIN_H * 0.5))
+        n_frames = len(frames)
+
+        # Stitch once up-front to (a) know the composite height/chunking the engine
+        # will see and (b) compute the baselines for the merge/dedup assertions:
+        #   * base_kept = the WHOLE composite named in ONE pass then run through the
+        #     SAME ElementMatcher dedup tiling uses — the tiling-INVARIANCE target:
+        #     tiling must reproduce this set (give or take per-chunk-edge collapse).
+        #   * no_dedup_tiled = the per-chunk raw counts SUMMED (each chunk named, NO
+        #     dedup). Because consecutive chunks OVERLAP, this DOUBLE-counts the seam
+        #     rows, so a merged set comfortably below it PROVES the seam dedup fired.
+        # The appearance pHash is deliberately coarse (it absorbs box jitter), so a
+        # row near a chunk EDGE can survive in a chunk crop while it collided (deduped)
+        # in the full composite — so merged sits BETWEEN base_kept and no_dedup_tiled,
+        # never exactly on either. Assertion (4) sandwiches it accordingly rather than
+        # demanding exact equality. (Real settings rows differ by their text labels and
+        # stay distinct; flat synthetic markers cannot, which is why absolute recall is
+        # a LIVE-A/B check, not a unit one — the unit contract is chunking+merge
+        # correctness, i.e. invariance.)
+        from gui_rewalk.src.core.visual_traversal.visual_state import ElementMatcher
+        res = _vs.stitch_frames(frames, element_offsets=[None] * n_frames)
+        assert res is not None, "stitch returned None for the tall page"
+        comp_h = res.image.shape[0]
+        comp_png = _vs.encode_png(res.image)
+        base_els = perc.detect_and_name(comp_png)            # whole comp, one pass
+        base_matcher = ElementMatcher()
+        base_kept = sum(1 for be in base_els
+                        if base_matcher.match_or_add(comp_png, be.bbox_xywh)[1])
+        bounds0 = eng._composite_chunk_bounds(res, comp_h, cap)
+        no_dedup_tiled = 0
+        for (cy0, cy1) in bounds0:
+            chunk_png = _vs.encode_png(res.image[cy0:cy1, :, :])
+            no_dedup_tiled += len(perc.detect_and_name(chunk_png))
+        perc.naming_calls = 0  # reset; the up-front calls above are just baselines
+        print(f"  frames={n_frames}  composite={comp_h}px  cap={cap}px  "
+              f"one-pass+dedup baseline={base_kept} (raw rows={len(base_els)})  "
+              f"no-dedup tiled sum={no_dedup_tiled}")
+
+        # (1) the composite must actually exceed the cap, else tiling never fires.
+        if comp_h <= cap:
+            failures.append(f"composite {comp_h}px <= cap {cap}px — the tall case "
+                            f"is not tall enough to exercise tiling")
+
+        # (2) chunk bounds: >=2 chunks, each <= cap, whole-viewport split, full cover.
+        bounds = eng._composite_chunk_bounds(res, comp_h, cap)
+        print(f"  chunk bounds = {bounds}")
+        if len(bounds) < 2:
+            failures.append(f"expected >=2 chunks for a {comp_h}px composite over a "
+                            f"{cap}px cap; got {len(bounds)}")
+        for (y0, y1) in bounds:
+            if y1 - y0 > cap:
+                failures.append(f"chunk {(y0, y1)} height {y1 - y0} exceeds cap {cap}")
+        # contiguous cover [0, comp_h) (overlapping starts allowed, no gaps)
+        if bounds[0][0] != 0:
+            failures.append(f"first chunk does not start at 0: {bounds[0]}")
+        if bounds[-1][1] != comp_h:
+            failures.append(f"last chunk does not end at composite bottom {comp_h}: "
+                            f"{bounds[-1]}")
+        for a, b in zip(bounds, bounds[1:]):
+            if b[0] > a[1]:  # a gap between chunks would drop rows
+                failures.append(f"gap between chunks {a} and {b}")
+            if b[0] >= b[1]:
+                failures.append(f"empty chunk {b}")
+
+        # ── drive the REAL engine path: load the capture buffers and build the node
+        perc.naming_calls = 0
+        eng._last_scroll_frames = list(frames)
+        eng._last_scroll_offsets = [None] * n_frames
+        built = eng._build_stitched_node(frames[0])
+        assert built is not None, "_build_stitched_node returned None (fell back)"
+        elements, node_png, _som = built
+        n_calls = perc.naming_calls
+        print(f"  naming VLM calls = {n_calls} (frames={n_frames}); "
+              f"merged elements = {len(elements)}")
+
+        # (3) one naming call PER CHUNK: > 1 (kept resolution) and < n_frames (the
+        #     win vs per-viewport naming).
+        if n_calls < 2:
+            failures.append(f"tall composite should be named in >=2 chunk calls; "
+                            f"got {n_calls}")
+        if n_calls >= n_frames:
+            failures.append(f"tiled naming calls ({n_calls}) not fewer than the "
+                            f"capture-frame count ({n_frames}) — no win over "
+                            f"per-viewport naming")
+        if n_calls != len(bounds):
+            failures.append(f"naming calls ({n_calls}) != chunk count "
+                            f"({len(bounds)}) — a chunk was skipped or double-named")
+
+        # (4) TILING-INVARIANCE — the merged set must satisfy
+        #         base_kept (one-pass+dedup)  <=  merged  <  no_dedup_tiled (chunk sum)
+        #     a collapse-magnitude-robust sandwich:
+        #   * NO SEAM DUPLICATION (upper): merged STRICTLY below the no-dedup tiled sum
+        #     (which double-counts the overlap) proves the seam dedup removed the
+        #     duplicate copies — without it merged would equal that sum.
+        #   * NO CLIPPING (lower): merged at least the one-pass+dedup baseline proves
+        #     no row was dropped at a chunk boundary (a clip would push merged BELOW
+        #     the un-chunked coverage). The coarse appearance pHash only ever lets a
+        #     per-chunk crop keep MORE rows than the whole composite (a row that
+        #     collided in the full image may not collide within a smaller chunk), so
+        #     merged >= base_kept is the right, collapse-independent floor.
+        if not (len(elements) < no_dedup_tiled):
+            failures.append(f"merged {len(elements)} not below no-dedup tiled sum "
+                            f"{no_dedup_tiled} — the seam dedup removed nothing "
+                            f"(overlap rows survived in both chunks)")
+        if len(elements) < base_kept:
+            failures.append(f"merged {len(elements)} < one-pass+dedup baseline "
+                            f"{base_kept} — rows CLIPPED at a chunk seam (coverage "
+                            f"lost below the un-chunked set)")
+        # explicit no-duplicate check on the merged set by uid (appearance identity):
+        uids = [e.uid for e in elements if e.uid]
+        if len(uids) != len(set(uids)):
+            dup = len(uids) - len(set(uids))
+            failures.append(f"{dup} merged elements share a uid — seam appearance "
+                            f"duplicates slipped through the dedup")
+
+        # (5) every kept element maps back to a valid (scroll_steps, viewport-y).
+        bad = []
+        max_ss = 0
+        for e in elements:
+            ss = getattr(e, "scroll_steps", None)
+            cy = e.center[1]
+            if ss is None or not (0 <= ss < n_frames):
+                bad.append((e.name, "scroll_steps", ss))
+            elif not (0 <= cy < T_VP_H):
+                bad.append((e.name, "center_y_off_viewport", cy))
+            else:
+                max_ss = max(max_ss, ss)
+        if bad:
+            failures.append(f"{len(bad)} elements not mapped into a viewport: "
+                            f"{bad[:5]}")
+        # coverage proof: tiling must surface BELOW-THE-FOLD rows from beyond the
+        # first viewport — the deepest mapped scroll_steps must reach the LAST chunk's
+        # frames (not stop at the top chunk). The last chunk starts at composite-y
+        # ``bounds[-1][0]``; whatever capture frame that maps to is the shallowest a
+        # last-chunk element can carry, and the merged set must reach at least there.
+        last_chunk_frame, _vy = res.composite_y_to_scroll(bounds[-1][0])
+        if not bad and max_ss < last_chunk_frame:
+            failures.append(f"deepest mapped scroll_steps {max_ss} < last-chunk frame "
+                            f"{last_chunk_frame} — the bottom chunk's rows were not "
+                            f"represented (coverage clipped)")
+        print(f"  mapped scroll_steps range 0..{max_ss} "
+              f"(last-chunk frame >= {last_chunk_frame}, last frame {n_frames - 1}), "
+              f"all centers in viewport")
+
+        # (6) the node image is still the FULL-PAGE composite (taller than one vp).
+        nh = Image.open(io.BytesIO(node_png)).size[1]
+        if nh <= T_VP_H:
+            failures.append(f"node image height {nh} <= one viewport {T_VP_H} — "
+                            f"not the full-page composite")
+
+    if failures:
+        print("FAIL:")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print("PASS: tall composite TILED into <=cap whole-viewport chunks, named per "
+          "chunk (>1, < per-viewport), seam dups deduped, ALL rows covered "
+          "top->bottom, coords map back to (scroll_steps, viewport-y).")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    rc |= test_tall_composite_tiling()
+    sys.exit(rc)

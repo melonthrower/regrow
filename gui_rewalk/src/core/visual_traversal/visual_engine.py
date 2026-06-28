@@ -71,6 +71,19 @@ STITCH_SCROLL_FRAC = 0.42    # finger-swipe span as a fraction of screen height
 # less), so the cap is raised only for the stitch path — the per-viewport path's
 # MAX_SCROLL_STEPS is untouched.
 STITCH_MAX_SCROLL_STEPS = 14
+# Max composite height (px) the VLM may be asked to name in ONE pass. The live A/B
+# found a VERY tall composite (settings home = 5 frames / ~5077px) gets DOWNSCALED
+# by the VLM (Qwen) when named in one shot, so small below-fold rows drop out
+# (~17 named vs the ~25+ real rows). Composites <= ~3 frames / ~3500px named in one
+# pass have recall EQUAL to per-viewport. So a composite TALLER than this is TILED
+# into vertical chunks each <= this cap (split on FRAME boundaries) and each chunk
+# is named at full resolution; a composite <= this cap stays a SINGLE naming call.
+STITCH_VLM_MAX_H = 3500
+# Overlap (px) between consecutive tiled chunks so a row sitting exactly on a chunk
+# SEAM appears WHOLE in at least one chunk and is not clipped/lost. The duplicate
+# copies a seam row then makes in both chunks are deduped by appearance pHash
+# (ElementMatcher) when the chunks' element sets are merged. ~one tall list row.
+STITCH_TILE_OVERLAP_PX = 140
 
 
 # Names that carry no discriminating function — perception emits these for
@@ -598,13 +611,29 @@ class VisualTraversalEngine:
         self, top_shot: bytes
     ) -> Optional[Tuple[List[VisualElement], bytes, Any]]:
         """Stitch the captured scroll frames into a full-page composite, perceive
-        it ONCE (single VLM naming call), and map every composite element back to
-        its (scroll_step, in-viewport y) so it stays scroll-into-view + clickable.
+        it (ONE VLM naming call when short; TILED into a few chunk calls when very
+        tall — see below), and map every composite element back to its (scroll_step,
+        in-viewport y) so it stays scroll-into-view + clickable.
 
         Returns ``(elements, composite_png, som_image)`` or ``None`` to fall back to
-        the per-viewport path (no/too-few frames, decode/stitch failure). Identity
-        is NOT touched here — the node was already registered from ``top_shot``'s
-        pHash/chrome-band; this only builds the node's IMAGE + element set."""
+        the per-viewport path (no/too-few frames, decode/stitch/perception failure).
+        Identity is NOT touched here — the node was already registered from
+        ``top_shot``'s pHash/chrome-band; this only builds the node's IMAGE + element
+        set.
+
+        TALL-COMPOSITE TILING (the live-A/B regression fix). A VERY tall composite
+        (settings home = 5 frames / ~5077px) gets DOWNSCALED by the VLM when named in
+        one pass, dropping the small below-fold rows (~17 named vs the ~25+ real
+        rows; composites <= ~3500px have recall EQUAL to per-viewport). So when the
+        composite exceeds ``STITCH_VLM_MAX_H`` we TILE it into vertical chunks each
+        <= the cap — split on FRAME boundaries so a chunk is a clean set of whole
+        viewports, with a small ``STITCH_TILE_OVERLAP_PX`` overlap so a row on a seam
+        is whole in at least one chunk — name EACH chunk at full resolution (no
+        downscale loss), then MERGE the element sets, deduping the overlap-region
+        duplicates by appearance pHash (the same ElementMatcher ``_scroll_aggregate``
+        uses). A 5-frame page → ~3 chunk calls (vs 5+ per-viewport), names stay clean,
+        and recall matches per-viewport. A composite <= the cap stays a SINGLE call.
+        """
         frames = list(self._last_scroll_frames)
         offsets = list(self._last_scroll_offsets)
         # consume the buffer regardless of outcome
@@ -623,14 +652,33 @@ class VisualTraversalEngine:
                            "fallback", e)
             return None
 
-        # perceive the WHOLE page once (the VLM saving)
+        comp_h = res.image.shape[0]
+        comp_w = res.image.shape[1]
+        cap = int(getattr(self, "STITCH_VLM_MAX_H", STITCH_VLM_MAX_H))
         try:
-            elements = self.perception.detect_and_name(composite_png)
+            if comp_h <= cap:
+                # SHORT composite: one naming call, recall already equals per-viewport.
+                elements = self.perception.detect_and_name(composite_png)
+                som_image = self.perception.last_som_image
+                n_calls = 1
+            else:
+                # TALL composite: tile into <= cap chunks on frame boundaries, name
+                # each, merge+dedup the seam overlap. composite element coords are
+                # already in the FULL-PAGE space here (each chunk element is lifted
+                # back to composite-y inside _perceive_tiled), so the mapping below
+                # is identical to the single-call path.
+                elements, som_image, n_calls = self._perceive_tiled(
+                    res, composite_png, cap)
         except Exception as e:
             logger.warning("stitch: composite perception failed (%s); per-viewport "
                            "fallback", e)
             return None
-        som_image = self.perception.last_som_image
+        if not elements and comp_h > cap:
+            # tiling produced nothing usable — don't register an empty node; let the
+            # per-viewport path re-perceive instead.
+            logger.warning("stitch: tiled perception yielded 0 elements; "
+                           "per-viewport fallback")
+            return None
 
         # Assign visual uids from the COMPOSITE now, while each element's bbox still
         # points at its true appearance on the full page. (Doing it later on the TOP
@@ -647,7 +695,24 @@ class VisualTraversalEngine:
         # Map each composite element's center back to a real (scroll_step, viewport
         # center) so the existing scroll_steps click path works unchanged, and crop
         # its relocation template from the frame that actually shows it.
-        comp_h = res.image.shape[0]
+        self._map_composite_elements_back(elements, res, frames, comp_h)
+        logger.info("stitch: composite %dx%d from %d frames -> %d named elements "
+                    "(%d naming VLM call%s for the whole page)",
+                    comp_w, comp_h, len(frames), len(elements), n_calls,
+                    "" if n_calls == 1 else "s")
+        return elements, composite_png, som_image
+
+    def _map_composite_elements_back(
+        self, elements: List[VisualElement], res: Any,
+        frames: List[bytes], comp_h: int,
+    ) -> None:
+        """Map each COMPOSITE-space element back to a real (scroll_step, in-viewport
+        center) + viewport bbox + relocation template, in place.
+
+        Shared by the single-call and the tiled paths — both hand elements whose
+        ``center``/``bbox_xywh`` live in FULL-PAGE composite coordinates, so the
+        y-map round-trip is identical regardless of how many VLM calls produced
+        them."""
         for e in elements:
             cy = int(max(0, min(comp_h - 1, e.center[1])))
             frame_idx, in_y = res.composite_y_to_scroll(cy)
@@ -671,10 +736,110 @@ class VisualTraversalEngine:
             # keep the composite bbox y in viewport space too, so downstream
             # geometry (uid occurrence ordering) reflects the live frame.
             e.bbox_xywh = vp_bbox
-        logger.info("stitch: composite %dx%d from %d frames -> %d named elements "
-                    "(1 naming VLM call for the whole page)",
-                    res.image.shape[1], comp_h, len(frames), len(elements))
-        return elements, composite_png, som_image
+
+    # ── tall-composite tiling (VLM downscale-recall fix) ─────────────────────
+    def _composite_chunk_bounds(
+        self, res: Any, comp_h: int, cap: int,
+    ) -> List[Tuple[int, int]]:
+        """Vertical [y0, y1) chunk spans covering the whole composite, each <= ``cap``
+        px, split on FRAME BOUNDARIES (``frame_top_in_composite``) so every chunk is a
+        clean set of whole viewports, with a ``STITCH_TILE_OVERLAP_PX`` overlap before
+        each non-first chunk so a row on a seam is whole in at least one chunk.
+
+        Greedy: walk the frame-top boundaries and start a new chunk whenever adding
+        the next frame would exceed the cap; a single frame taller than the cap (rare)
+        becomes its own chunk (clamped). Always covers [0, comp_h)."""
+        overlap = int(getattr(self, "STITCH_TILE_OVERLAP_PX", STITCH_TILE_OVERLAP_PX))
+        # frame-top composite-y boundaries, plus the composite bottom as the final
+        # boundary; de-duplicated + sorted + in-range so a clamped/duplicate frame_top
+        # can't make a zero/negative span.
+        tops = sorted({int(t) for t in (getattr(res, "frame_top_in_composite", None)
+                                        or [0]) if 0 <= int(t) < comp_h})
+        if not tops or tops[0] != 0:
+            tops = [0] + tops
+        boundaries = tops + [comp_h]
+
+        chunks: List[Tuple[int, int]] = []
+        seg_start = 0  # composite-y where the current chunk's content begins
+        i = 1
+        while i < len(boundaries):
+            nxt = boundaries[i]
+            if nxt - seg_start > cap and boundaries[i - 1] > seg_start:
+                # adding this frame overflows the cap — close the chunk at the prior
+                # boundary (a whole-viewport split).
+                end = boundaries[i - 1]
+                y0 = max(0, seg_start - overlap) if chunks else seg_start
+                chunks.append((y0, end))
+                seg_start = end
+                continue  # re-test this same frame against the fresh chunk
+            i += 1
+        # close the final chunk (covers down to the composite bottom)
+        y0 = max(0, seg_start - overlap) if chunks else seg_start
+        if comp_h > seg_start:
+            chunks.append((y0, comp_h))
+        if not chunks:  # degenerate guard — one chunk covering everything
+            chunks = [(0, comp_h)]
+        return chunks
+
+    def _perceive_tiled(
+        self, res: Any, composite_png: bytes, cap: int,
+    ) -> Tuple[List[VisualElement], Any, int]:
+        """Name a too-tall composite by TILING it into <= ``cap`` chunks (split on
+        frame boundaries, small seam overlap), naming each chunk at full resolution,
+        and MERGING the element sets with appearance-pHash dedup of the seam overlap.
+
+        Returns ``(elements_in_composite_coords, som_image, n_naming_calls)``. Every
+        returned element's ``center``/``bbox_xywh`` is lifted back into FULL-PAGE
+        composite coordinates (chunk-local y + chunk y0), so the caller maps them with
+        the SAME y-map round-trip as the single-call path. ``som_image`` is the first
+        chunk's SoM image (the node's top, the most useful single annotated view)."""
+        from . import visual_stitch as _vs
+
+        comp_img = res.image
+        comp_h = comp_img.shape[0]
+        bounds = self._composite_chunk_bounds(res, comp_h, cap)
+
+        merged: List[VisualElement] = []
+        matcher = ElementMatcher()  # appearance-pHash dedup across the seams
+        som_image = None
+        n_calls = 0
+        for ci, (y0, y1) in enumerate(bounds):
+            chunk_arr = comp_img[y0:y1, :, :]
+            try:
+                chunk_png = _vs.encode_png(chunk_arr)
+            except Exception as e:
+                logger.debug("stitch tile: chunk %d encode failed (%s); skipping",
+                             ci, e)
+                continue
+            try:
+                chunk_els = self.perception.detect_and_name(chunk_png)
+            except Exception as e:
+                logger.debug("stitch tile: chunk %d perception failed (%s); skipping",
+                             ci, e)
+                continue
+            n_calls += 1
+            if som_image is None:
+                som_image = self.perception.last_som_image
+            for e in chunk_els:
+                # lift chunk-local coords -> full-page composite coords
+                e.center = [int(e.center[0]), int(e.center[1] + y0)]
+                bx, by, bw, bh = e.bbox_xywh
+                e.bbox_xywh = [int(bx), int(by + y0), int(bw), int(bh)]
+                # dedup the seam: an element in the overlap region appears in BOTH
+                # this chunk and the previous one. Match its appearance (cropped from
+                # the COMPOSITE — same pixels in both chunks) against everything kept
+                # so far; keep only genuinely-new controls.
+                try:
+                    _uid, is_new = matcher.match_or_add(composite_png, e.bbox_xywh)
+                except Exception:
+                    is_new = True  # on hash failure, don't drop a real element
+                if is_new:
+                    merged.append(e)
+        logger.info("stitch tile: composite %dpx > cap %dpx -> %d chunk(s) "
+                    "%s, %d naming call(s) -> %d merged elements (seam dups deduped)",
+                    comp_h, cap, len(bounds), [list(b) for b in bounds],
+                    n_calls, len(merged))
+        return merged, som_image, n_calls
 
     def _detect_boxes_only(self, shot: bytes) -> List[VisualElement]:
         """YOLO(+OCR) detection with NO VLM naming — geometry-only VisualElements.

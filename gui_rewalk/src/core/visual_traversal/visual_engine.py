@@ -220,6 +220,24 @@ class VisualTraversalEngine:
         from PIL import Image
         return imagehash.phash(Image.open(_io.BytesIO(shot)).convert("RGB"))
 
+    @staticmethod
+    def _renumber_unique(elements: List[VisualElement]) -> None:
+        """Give every element a unique contiguous ``id`` for THIS node, in place.
+
+        Perception numbers each frame 0..N on its own; the scroll-aggregate then
+        concatenates the top frame with each re-perceived scrolled frame, so the
+        merged set carries DUPLICATE ids (the same 0..N run repeated per frame).
+        A node must own a single id space — otherwise an id->element map collides
+        and the wrong element is clicked. We assign ids in reading order
+        (top→bottom, left→right) so the numbering is stable across re-visits and
+        matches the order the ExplorerAgent and SoM image present elements in.
+        Each element's name / clickable flag / center are untouched and travel
+        with their record, so re-id only fixes the KEY, never the binding."""
+        order = sorted(range(len(elements)),
+                       key=lambda i: (elements[i].center[1], elements[i].center[0]))
+        for new_id, i in enumerate(order):
+            elements[i].id = new_id
+
     def _settle(self, obs: Dict[str, Any]) -> Dict[str, Any]:
         """Poll until two consecutive frames are pHash-stable before we treat
         ``obs`` as canonical. Removes transient keyboard/transition frames so the
@@ -668,6 +686,14 @@ class VisualTraversalEngine:
             # not just their top viewport. Off for desktop / non-scrollable pages.
             if self._scroll_aggregate_enabled:
                 elements = self._scroll_aggregate(obs, elements)
+            # Re-number so every element in THIS node carries a unique, contiguous
+            # id. detect_and_name numbers each frame 0..N independently, so the
+            # scroll-aggregate above CONCATENATES several 0..N runs -> duplicate
+            # ids within one node (contacts home had ids 2/5/11 twice). Those
+            # collisions corrupt any id->element map (the ExplorerAgent's, the
+            # graph edge's element_id) and were the source of the mis-clicks. One
+            # node, one id space — assigned once the full element set is known.
+            self._renumber_unique(elements)
             assign_element_uids(shot, elements)
             # Ensure every top-frame element carries a relocation template (the
             # non-scroll / desktop path skips _scroll_aggregate, and a few crops
@@ -745,15 +771,26 @@ class VisualTraversalEngine:
         return landed_id, path, hints
 
     def _unvisited_candidates(self, state_id: str) -> List[VisualElement]:
-        """All still-explorable elements on a state (unvisited, interactive,
-        non-dangerous) — the pool the ExplorerAgent picks from. Also drops
-        elements whose function the cross-page memory already explored."""
+        """All still-explorable elements on a state (unvisited, non-dangerous) —
+        the pool the ExplorerAgent picks from. Also drops elements whose function
+        the cross-page memory already explored.
+
+        VLM-first clickability (standing directive): a genuinely-DETECTED box is
+        NOT pruned here just because its ``interactive`` flag is False. That flag
+        is set from a shaky OCR/VLM guess that drifts on dense screens, and it was
+        wrongly Falsing real bottom-nav tab-bar items (contacts: 'Fix & manage',
+        'Phone contacts' got interactive=False → never enqueued → the deep
+        Settings page behind 'Fix & manage' was never reached, coverage 15→4). We
+        let the ExplorerAgent — which looks at the screenshot — decide what is
+        worth clicking, rather than trusting that flag. Noise is still filtered by
+        the generic/blank-name and dangerous checks below; this only stops the
+        OCR flag alone from amputating a detected, named control."""
         data = self._state_data.get(state_id)
         if not data:
             return []
         out: List[VisualElement] = []
         for e in data["elements"]:
-            if not e.interactive or e.visited or e.uid in self._visited_uids:
+            if e.visited or e.uid in self._visited_uids:
                 continue
             if e.is_dangerous():
                 e.visited = True

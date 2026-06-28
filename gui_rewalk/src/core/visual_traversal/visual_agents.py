@@ -318,11 +318,22 @@ class ExplorerAgent:
         # likely-navigation rows at the top and the display/shallow rows last
         # (priority-1 ORDER hint; not a keep/drop signal).
         ordered = sorted(candidates, key=lambda e: getattr(e, "priority", 1))
-        by_id = {e.id: e for e in candidates}
+        # CRITICAL binding fix: key the prompt numbers off a FRESH per-call index
+        # (``pid``), NOT ``elem.id``. ``elem.id`` is only unique within ONE
+        # perception frame; after the engine's scroll-aggregate concatenates the
+        # top frame with each re-perceived scrolled frame, several elements share
+        # the same ``id`` (observed on the contacts home: ids 2/5/11 each appear
+        # twice). A ``{e.id: e}`` map then COLLIDES — a later element clobbers an
+        # earlier one — so the VLM picks "the row labelled N in the prompt" but the
+        # engine resolves N to a DIFFERENT element and clicks ITS center → a real
+        # mis-click (Highlights→FAB). Numbering the prompt with a collision-free
+        # local index and resolving the VLM's choice through the SAME index keeps
+        # {shown number} ↔ {element record / its center} a single consistent unit.
+        by_id = {pid: e for pid, e in enumerate(ordered)}
         cand_lines = "\n".join(
-            f"  [{e.id}] {e.name or '(无名)'}  优先级={getattr(e, 'priority', 1)} "
+            f"  [{pid}] {e.name or '(无名)'}  优先级={getattr(e, 'priority', 1)} "
             f"类别={e.category or '?'}"
-            for e in ordered)
+            for pid, e in enumerate(ordered))
         explored = self.memory.explored_names()
         explored_str = ", ".join(explored[:40]) if explored else "（暂无）"
         prompt = _EXPLORER_PROMPT.format(

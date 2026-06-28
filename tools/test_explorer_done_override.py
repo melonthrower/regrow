@@ -40,20 +40,28 @@ class FakeAgent:
 
 
 def main():
+    # NOTE: the VLM-shown button numbers are now POSITIONAL (a fresh per-call
+    # index over the priority-ordered candidate list), NOT ``elem.id`` — that is
+    # the mis-click fix (elem.id is not unique within a node after scroll-
+    # aggregate, so an id-keyed map collided). So a "button_id" / "unexplored"
+    # number i refers to the i-th row AS LISTED, which this test now reflects.
     cands = [
-        Elem(0, "Display", "display", 3),
-        Elem(1, "About phone", "navigation", 0),
-        Elem(2, "Tips & support", "navigation", 0),
+        Elem(7, "Display", "display", 3),       # ids deliberately non-positional
+        Elem(3, "About phone", "navigation", 0),
+        Elem(9, "Tips & support", "navigation", 0),
     ]
+    # priority-ordered listing => [About(0), Tips(0), Display(3)] => shown 0,1,2
 
-    # 1. done but two functional entries still unexplored (by the VLM's own list)
-    agent = FakeAgent('{"action":"done","unexplored":[1,2],"reason":"r"}')
+    # 1. done but two functional entries still unexplored (by the VLM's own list).
+    #    The VLM names shown-numbers 0 and 1 (About, Tips) — must resolve to those
+    #    exact elements regardless of their .id values.
+    agent = FakeAgent('{"action":"done","unexplored":[0,1],"reason":"r"}')
     ex = ExplorerAgent(agent, ExplorationMemory())
     d = ex.decide(_png(), cands)
     assert d["action"] == "done"
-    unx = [e.id for e in d["unexplored"]]
-    assert unx == [1, 2], unx
-    print(f"[1] done + VLM-named unexplored={unx} -> engine can override")
+    unx_names = [e.name for e in d["unexplored"]]
+    assert unx_names == ["About phone", "Tips & support"], unx_names
+    print(f"[1] done + VLM-named unexplored={unx_names} -> engine can override")
 
     # 3. candidate block ordered by priority (nav 0 before display 3)
     prompt = agent.last_prompt
@@ -61,7 +69,9 @@ def main():
     i_display = prompt.index("Display")
     assert i_about < i_display, "nav row must be listed before display row"
     assert "优先级" in prompt, "priority hint must be shown to the VLM"
-    print("[3] candidates shown nav-first with priority hint")
+    # the shown number for About must be [0] (positional), not its .id [3]
+    assert "[0] About phone" in prompt, prompt
+    print("[3] candidates shown nav-first with positional numbers + priority hint")
 
     # 2. genuinely done: empty unexplored
     agent2 = FakeAgent('{"action":"done","unexplored":[],"reason":"nothing left"}')
@@ -70,12 +80,12 @@ def main():
     assert d2["action"] == "done" and d2["unexplored"] == [], d2
     print("[2] done + empty unexplored -> page truly done")
 
-    # a normal click still works and carries unexplored=[]
-    agent3 = FakeAgent('{"action":"click","button_id":1,"reason":"go"}')
+    # a normal click still works: shown-number 0 -> the first listed row (About)
+    agent3 = FakeAgent('{"action":"click","button_id":0,"reason":"go"}')
     ex3 = ExplorerAgent(agent3, ExplorationMemory())
     d3 = ex3.decide(_png(), cands)
-    assert d3["action"] == "click" and d3["button"].id == 1
-    print("[click] click path intact")
+    assert d3["action"] == "click" and d3["button"].name == "About phone", d3
+    print("[click] click path intact (positional id -> correct element)")
 
     # 4. the forbidden _is_navigation rule is gone from the engine
     from gui_rewalk.src.core.visual_traversal import visual_engine

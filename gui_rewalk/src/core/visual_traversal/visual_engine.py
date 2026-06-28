@@ -42,6 +42,19 @@ GRAPH_SAVE_INTERVAL = 10
 # back into view before being clicked.
 SCROLL_PATIENCE = 2          # consecutive no-new-element swipes => bottom reached
 MAX_SCROLL_STEPS = 8         # hard cap so a runaway/infinite list can't hang
+# When the cap is hit WITHOUT a bottom/patience signal the list is non-
+# terminating (Calendar's infinite agenda, a long contact/message feed). Its row
+# COUNT then varies by visit (measured 103 vs 114 on the same Schedule page),
+# which both bloats the node and — together with the differing captured frame —
+# was forking the page into two state ids. On a runaway list we KEEP the full top
+# viewport (step 0 — identical across visits, both register from the settled top)
+# plus at most ``MAX_BELOW_FOLD_ON_RUNAWAY`` below-the-fold rows in scroll order,
+# and DISCARD the rest. A fixed COUNT (not a swipe-depth) makes the kept set
+# deterministic despite non-deterministic fling distance, so the node's element
+# set reproduces across visits. (Identity no longer depends on this — lever (a)'s
+# chrome-band judge merges the page regardless — but a stable, un-bloated element
+# set keeps the node clean and the per-node work bounded.)
+MAX_BELOW_FOLD_ON_RUNAWAY = 12
 # pHash Hamming distance below which two consecutive frames are "the same view"
 # (settle check + scroll-stuck detection).
 VIEW_STABLE_DISTANCE = 4
@@ -411,15 +424,36 @@ class VisualTraversalEngine:
         # distances differ → incomplete restore). Instead swipe up until the live
         # frame pHash-matches the registered top frame, with a bounded budget.
         self._scroll_back_to_top(top_view, steps)
+        if hit_cap:
+            # Non-terminating list: drop the runaway tail so the element set is
+            # STABLE across visits (else the same page is captured with a varying
+            # count). ``aggregated`` is in scroll order (step-0 rows first, then
+            # the below-fold rows as they were revealed), so keep ALL step-0 rows
+            # plus only the first MAX_BELOW_FOLD_ON_RUNAWAY below-fold rows — a
+            # fixed COUNT, hence reproducible despite non-deterministic fling
+            # distance per swipe.
+            before = len(aggregated)
+            kept: List[VisualElement] = []
+            below = 0
+            for e in aggregated:
+                if getattr(e, "scroll_steps", 0) <= 0:
+                    kept.append(e)
+                elif below < MAX_BELOW_FOLD_ON_RUNAWAY:
+                    kept.append(e)
+                    below += 1
+            aggregated = kept
+            if len(aggregated) < before:
+                logger.warning(
+                    "scroll-aggregate: hit MAX_SCROLL_STEPS (%d) without a bottom/"
+                    "patience signal — non-terminating list; trimmed %d runaway-tail "
+                    "rows (kept top viewport + %d below-fold = %d total) so the "
+                    "node's element set is stable across visits",
+                    MAX_SCROLL_STEPS, before - len(aggregated), below,
+                    len(aggregated))
         if steps:
             logger.info("scroll-aggregate: %d clickable over %d down-swipes "
                         "(%d revealed below the fold)",
                         len(aggregated), steps, len(aggregated) - len(first_elements))
-        if hit_cap:
-            logger.warning("scroll-aggregate: hit MAX_SCROLL_STEPS (%d) without a "
-                           "bottom/patience signal — trailing rows may be over-"
-                           "scrolled junk; not trusting them as navigation",
-                           MAX_SCROLL_STEPS)
         return aggregated
 
     def _scroll_back_to_top(self, top_view, down_steps: int) -> None:

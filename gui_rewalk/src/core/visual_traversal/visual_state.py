@@ -54,6 +54,41 @@ def _normalized_region_phash(img: Image.Image, bbox_xywh: List[int],
     return str(imagehash.phash(crop))
 
 
+# Fractions of the frame (from top / from bottom) that hold the PERSISTENT app
+# chrome — status+title/nav bar at the top, FAB / bottom tab bar at the bottom.
+# The middle band is the scrollable CONTENT region and is deliberately excluded:
+# on an infinite-scroll list (Calendar Schedule, contact/message lists) the
+# content dominates the full-frame pHash, so two scroll positions of the SAME
+# page score a huge full-frame distance (measured 34-36) and never reach the
+# page-identity judge — the page over-splits into two nodes. A pHash over just
+# the chrome bands stays small across scroll positions (measured 26) so the
+# candidate DOES reach the judge, which then makes the same/different call.
+CHROME_TOP_FRAC = 0.16
+CHROME_BOT_FRAC = 0.16
+
+
+def chrome_band_phash(screenshot_bytes: bytes,
+                      top_frac: float = CHROME_TOP_FRAC,
+                      bot_frac: float = CHROME_BOT_FRAC) -> "imagehash.ImageHash":
+    """pHash of ONLY the stable top+bottom chrome bands (content middle dropped).
+
+    Used as a SECOND, content-insensitive distance for loose-candidate selection
+    so a scrollable list page whose middle changed (different rows on screen)
+    still reaches the VLM page-identity judge instead of forking a new node. It
+    NEVER decides identity on its own — it only widens who the judge is asked
+    about; the judge keeps the final same/different verdict (no over-merge)."""
+    img = _to_pil(screenshot_bytes)
+    w, h = img.size
+    th = max(1, int(h * top_frac))
+    bh = max(1, int(h * bot_frac))
+    top = img.crop((0, 0, w, th))
+    bot = img.crop((0, max(th, h - bh), w, h))
+    strip = Image.new("RGB", (w, top.height + bot.height))
+    strip.paste(top, (0, 0))
+    strip.paste(bot, (0, top.height))
+    return imagehash.phash(strip)
+
+
 def compute_element_uid(screenshot_bytes: bytes, bbox_xywh: List[int],
                         occurrence: int = 0) -> str:
     """Scroll-invariant visual identity for one element.
@@ -162,6 +197,11 @@ class VisualStateRegistry:
         self.ssim_threshold = ssim_threshold
         # state_id -> (phash object, screenshot_path)
         self._states: Dict[str, Tuple[imagehash.ImageHash, str]] = {}
+        # state_id -> chrome-band pHash (content-insensitive). Parallel to
+        # ``_states`` so the engine's existing (phash, path) tuple re-pointing
+        # stays untouched. Used only to widen loose-candidate selection so a
+        # scrollable-list page reaches the page-identity judge (see register).
+        self._chrome: Dict[str, "imagehash.ImageHash"] = {}
 
     def _ssim(self, path_a: str, path_b: str) -> float:
         try:
@@ -184,14 +224,31 @@ class VisualStateRegistry:
     # VLM call per existing node. Nearest-first, so the most likely match wins.
     LOOSE_TOPK = 4
 
-    def _loose_candidates(self, ph, k: int = LOOSE_TOPK):
-        """Existing states visually similar-ish to ``ph`` (nearest-first), for
-        the VLM 'same functional page?' judge — catches both the 1-alarm vs
-        2-alarm data case and the transient-overlay/animation/background-dim case
-        where the pixels (and pHash) move but the functional page is unchanged."""
+    def _loose_candidates(self, ph, chrome_ph=None, k: int = LOOSE_TOPK):
+        """Existing states similar-ish to the current frame (nearest-first), for
+        the VLM 'same functional page?' judge — catches the 1-alarm vs 2-alarm
+        data case, the transient-overlay/animation/background-dim case, AND the
+        scrollable-list case (Calendar Schedule / contact / message lists).
+
+        A candidate qualifies if EITHER distance is within ``LOOSE_DISTANCE``:
+          * the full-frame pHash (``ph``), or
+          * the content-insensitive CHROME-band pHash (``chrome_ph``).
+        The chrome band is the second gate: on an infinite-scroll list the
+        content middle blows up the full-frame distance (measured 34-36) past the
+        cutoff so the same page never reached the judge and forked into a 2nd
+        node; the chrome bands (top bar + FAB/tab bar) stay close across scroll
+        positions (measured 26 <= 28), so the candidate reaches the judge, which
+        keeps the final say (no over-merge — Day/Week/Month, Search, Onboarding
+        chrome may also be near, but the judge rejects those as same=False).
+        Ranked by the SMALLER of the two distances so the best match wins the
+        topk budget."""
         scored = []
         for sid, (known_ph, path) in self._states.items():
-            d = ph - known_ph
+            d_full = ph - known_ph
+            d_chrome = (chrome_ph - self._chrome[sid]
+                        if chrome_ph is not None and sid in self._chrome
+                        else 1 << 30)
+            d = min(d_full, d_chrome)
             if d <= self.LOOSE_DISTANCE:
                 scored.append((d, sid, path))
         scored.sort(key=lambda t: t[0])
@@ -212,6 +269,11 @@ class VisualStateRegistry:
 
         phash_hex = StateGraph.compute_visual_state_id(screenshot_bytes)
         ph = imagehash.hex_to_hash(phash_hex)
+        try:
+            chrome_ph = chrome_band_phash(screenshot_bytes)
+        except Exception as e:
+            logger.debug("chrome-band pHash failed (%s); loose-gate full-frame only", e)
+            chrome_ph = None
 
         best_id, best_dist = None, 1 << 30
         for sid, (known_ph, _path) in self._states.items():
@@ -227,10 +289,12 @@ class VisualStateRegistry:
             if self._ssim(known_path, screenshot_path) >= self.ssim_threshold:
                 return best_id, False
 
-        # 2. semantic same-functional-page (1 vs 2 alarms): VLM judge on loose
-        #    candidates. Pixels differ (data changed) so pHash/SSIM miss it.
+        # 2. semantic same-functional-page (1 vs 2 alarms, OR a scrollable list
+        #    showing different rows): VLM judge on loose candidates. Pixels differ
+        #    (data/scroll changed) so pHash/SSIM miss it; the chrome-band distance
+        #    lets a scrolled list page through to the judge (see _loose_candidates).
         if judge is not None:
-            for sid, cand_path in self._loose_candidates(ph):
+            for sid, cand_path in self._loose_candidates(ph, chrome_ph):
                 if os.path.exists(cand_path):
                     try:
                         if judge(cand_path, screenshot_bytes):
@@ -240,6 +304,8 @@ class VisualStateRegistry:
 
         # 3. genuinely new
         self._states[phash_hex] = (ph, screenshot_path)
+        if chrome_ph is not None:
+            self._chrome[phash_hex] = chrome_ph
         return phash_hex, True
 
     def known_path(self, state_id: str) -> Optional[str]:

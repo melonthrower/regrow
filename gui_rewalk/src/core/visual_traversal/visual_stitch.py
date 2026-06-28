@@ -1,0 +1,385 @@
+"""Full-page screenshot STITCHING for a scrollable page (a11y-free).
+
+Takes the ORDERED frames captured by ``visual_engine._scroll_aggregate`` (top→
+bottom swipes) and reconstructs ONE tall composite image = the page's canonical
+"state image". Two problems are solved purely with cv2 / numpy:
+
+  (a) OVERLAP between consecutive frames. A down-swipe moves the content up by an
+      UNKNOWN, non-deterministic amount (fling momentum), and the frames overlap.
+      We recover the exact per-frame vertical shift by template-matching a strip
+      from the bottom of the SCROLLING band of frame N into frame N+1 (1-D search
+      over y), then append only the genuinely-new content below the overlap. No
+      row is duplicated and no gap is left.
+
+  (b) STICKY bars. A sticky top app-bar and/or a sticky bottom nav repeat in
+      every frame and do NOT move with the content. If we blindly concatenated
+      the new band we would either re-paste the sticky bottom bar N times or, when
+      measuring the shift, mistake the unchanging sticky region for "no scroll".
+      We detect the sticky bands by finding, from the top and from the bottom, the
+      maximal run of rows that are (near-)identical between two well-separated
+      frames — those rows never move, hence they are chrome. The shift is then
+      measured ONLY on the middle SCROLLING band, the sticky top bar is kept once
+      (from the first frame), the scrolling content is stitched, and the sticky
+      bottom bar is kept once (from the last frame).
+
+The function also returns a y-MAP: composite-y -> (frame_index, in-frame y) for
+every stitched row, so a detected element's composite-y can be turned back into
+"which swipe + where in that viewport" — exactly the ``scroll_steps`` mechanism
+the engine already uses to scroll a below-the-fold element into view before
+clicking it (see ``visual_engine._scroll_locate``).
+
+This module is STANDALONE: it imports nothing from the live engine and the engine
+imports nothing from it. It is a prototype for evaluating the stitched-image-as-
+node-representation idea; wiring it in is a separate, deliberate step.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+# ── tunables ────────────────────────────────────────────────────────────────
+# A row of frame N and the corresponding row of frame N+1 count as "the same"
+# (used for sticky-bar detection) if their mean absolute per-pixel difference is
+# below this (0..255). Small but non-zero to absorb JPEG/scaling noise and a
+# blinking caret / clock second.
+STICKY_ROW_MAD = 6.0
+# Fraction of a row's pixels allowed to differ a LOT (e.g. a moving caret inside
+# an otherwise static search bar) before the row is declared "moving". Combined
+# with the MAD gate so a single animated pixel run doesn't break a sticky band.
+STICKY_ROW_OUTLIER_FRAC = 0.04
+# Hard ceiling on how tall a detected sticky band may be, as a fraction of frame
+# height — a sticky bar is chrome, never half the screen. Guards against a page
+# that genuinely didn't scroll (two identical frames) being read as "all sticky".
+STICKY_MAX_FRAC = 0.30
+# Template-match score (TM_CCOEFF_NORMED) below which the measured overlap shift
+# is not trusted (caller falls back to "assume the whole new band is new").
+SHIFT_MATCH_MIN = 0.55
+# Height of the probe strip taken from the bottom of frame N's scrolling band,
+# as a fraction of the scrolling-band height, to locate in frame N+1.
+PROBE_STRIP_FRAC = 0.22
+# Min probe-strip height in px (a too-thin strip matches everywhere).
+PROBE_STRIP_MIN_PX = 24
+# Below this measured shift (px) two consecutive frames are treated as the same
+# view (no real scroll happened — bottom reached / non-scrollable).
+MIN_SHIFT_PX = 6
+
+
+# ── data carrier ────────────────────────────────────────────────────────────
+@dataclass
+class StitchResult:
+    """Output of :func:`stitch_frames`.
+
+    Attributes
+    ----------
+    image : np.ndarray
+        The composite full-page image (RGB, HxWx3, uint8).
+    y_map : np.ndarray
+        Shape (H, 2), int32. ``y_map[Y] == (frame_index, in_frame_y)`` — the
+        frame and in-that-frame row that composite row ``Y`` was painted from.
+        This is the inverse of the scroll: it tells the engine WHICH swipe-step
+        (frame_index) brings a composite-y element back on screen and at what
+        in-viewport y it then sits. Sticky-top rows map to frame 0; sticky-bottom
+        rows map to the last frame.
+    sticky_top_h : int
+        Height (px) of the detected sticky top app-bar (0 if none).
+    sticky_bot_h : int
+        Height (px) of the detected sticky bottom nav bar (0 if none).
+    frame_h : int
+        Height (px) of one input viewport frame (all frames assumed equal size).
+    frame_top_in_composite : List[int]
+        ``frame_top_in_composite[i]`` = the composite-y at which frame ``i``'s
+        TOP edge sits (i.e. where this viewport begins in the full page). Lets the
+        forward map composite-y -> scroll-step be computed without scanning y_map.
+    """
+
+    image: np.ndarray
+    y_map: np.ndarray
+    sticky_top_h: int = 0
+    sticky_bot_h: int = 0
+    frame_h: int = 0
+    frame_top_in_composite: List[int] = field(default_factory=list)
+
+    # ── element ⇄ composite helpers (mirror scroll_steps) ───────────────────
+    def composite_y_to_scroll(self, comp_y: int) -> Tuple[int, int]:
+        """Composite-y -> (frame_index a.k.a. scroll_steps, in-viewport y).
+
+        The engine scrolls a below-the-fold element into view by swiping down
+        ``scroll_steps`` times; this returns the frame (= swipe depth) on which
+        ``comp_y`` is visible and the y it occupies there, so a composite-detected
+        element can be scrolled in and clicked exactly like a per-viewport one."""
+        comp_y = int(max(0, min(self.image.shape[0] - 1, comp_y)))
+        fi, in_y = self.y_map[comp_y]
+        return int(fi), int(in_y)
+
+    def scroll_to_composite_y(self, frame_index: int, in_frame_y: int) -> int:
+        """Inverse of :meth:`composite_y_to_scroll`: (frame, in-frame y) ->
+        composite-y. Used to project a per-viewport detection onto the page."""
+        top = (self.frame_top_in_composite[frame_index]
+               if 0 <= frame_index < len(self.frame_top_in_composite) else 0)
+        return int(top + in_frame_y)
+
+
+# ── image helpers ───────────────────────────────────────────────────────────
+def _to_rgb(shot) -> Optional[np.ndarray]:
+    """PNG bytes / path / PIL / ndarray -> RGB uint8 HxWx3."""
+    if isinstance(shot, np.ndarray):
+        if shot.ndim == 2:
+            return np.stack([shot] * 3, axis=-1).astype(np.uint8)
+        return shot[:, :, :3].astype(np.uint8)
+    from PIL import Image
+    if isinstance(shot, (bytes, bytearray)):
+        return np.asarray(Image.open(io.BytesIO(bytes(shot))).convert("RGB"))
+    if isinstance(shot, str):
+        return np.asarray(Image.open(shot).convert("RGB"))
+    if isinstance(shot, Image.Image):
+        return np.asarray(shot.convert("RGB"))
+    return None
+
+
+def _row_diff(a: np.ndarray, b: np.ndarray) -> Tuple[float, float]:
+    """(mean-abs-diff, fraction-of-strongly-differing-pixels) between two equal-
+    shape row blocks. Used to decide whether a row 'moved' between frames."""
+    d = np.abs(a.astype(np.int16) - b.astype(np.int16))
+    mad = float(d.mean())
+    # a pixel "strongly differs" if any channel moved > 24 levels
+    strong = (d.max(axis=-1) > 24)
+    frac = float(strong.mean())
+    return mad, frac
+
+
+def _rows_equal(a: np.ndarray, b: np.ndarray) -> bool:
+    mad, frac = _row_diff(a, b)
+    return mad <= STICKY_ROW_MAD and frac <= STICKY_ROW_OUTLIER_FRAC
+
+
+# ── sticky-band detection ───────────────────────────────────────────────────
+def detect_sticky_bands(frames: List[np.ndarray]) -> Tuple[int, int]:
+    """Return (sticky_top_h, sticky_bot_h) in px.
+
+    A sticky band is a maximal run of rows that stay (near-)identical across
+    frames that are KNOWN to have scrolled relative to each other. We compare the
+    first frame against the LAST frame (maximally separated → the content band is
+    guaranteed different, so any rows that are still identical are genuinely
+    pinned chrome, not coincidentally-similar content). The runs are measured from
+    the top edge downward (sticky top bar) and from the bottom edge upward (sticky
+    bottom nav), then clamped to ``STICKY_MAX_FRAC`` of the frame height so a
+    non-scrolling page can't be read as all-chrome.
+    """
+    if len(frames) < 2:
+        return 0, 0
+    a = frames[0]
+    b = frames[-1]
+    h = min(a.shape[0], b.shape[0])
+    cap = int(h * STICKY_MAX_FRAC)
+
+    top = 0
+    while top < cap and _rows_equal(a[top:top + 1], b[top:top + 1]):
+        top += 1
+
+    bot = 0
+    while bot < cap and _rows_equal(a[h - 1 - bot:h - bot], b[h - 1 - bot:h - bot]):
+        bot += 1
+
+    return top, bot
+
+
+# ── overlap / shift estimation ──────────────────────────────────────────────
+def estimate_shift(prev: np.ndarray, cur: np.ndarray,
+                   top: int, bot: int) -> Tuple[int, float]:
+    """Vertical pixels the CONTENT moved up from ``prev`` to ``cur``.
+
+    Restricting the search to the scrolling band ``[top, H-bot)`` (the sticky bars
+    excluded), take a probe strip near the BOTTOM of ``prev``'s scrolling band and
+    1-D template-match it down ``cur``'s scrolling band. The y at which it matches,
+    minus where it sat in ``prev``, is the shift. Returns (shift_px, score). A
+    score below ``SHIFT_MATCH_MIN`` means the match is unreliable.
+    """
+    import cv2
+
+    H = min(prev.shape[0], cur.shape[0])
+    band_lo = top
+    band_hi = H - bot
+    band_h = band_hi - band_lo
+    if band_h <= PROBE_STRIP_MIN_PX:
+        return 0, 0.0
+
+    strip_h = max(PROBE_STRIP_MIN_PX, int(band_h * PROBE_STRIP_FRAC))
+    strip_h = min(strip_h, band_h - 2)
+    # take the strip from the bottom of prev's scrolling band (most likely to have
+    # scrolled up into cur's visible area)
+    strip_y0 = band_hi - strip_h
+    strip = prev[strip_y0:band_hi, :, :]
+    scene = cur[band_lo:band_hi, :, :]
+    if strip.shape[0] >= scene.shape[0] or strip.shape[1] < 1:
+        return 0, 0.0
+
+    s_gray = cv2.cvtColor(scene, cv2.COLOR_RGB2GRAY)
+    t_gray = cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY)
+    try:
+        res = cv2.matchTemplate(s_gray, t_gray, cv2.TM_CCOEFF_NORMED)
+        _mn, score, _ml, maxloc = cv2.minMaxLoc(res)
+    except Exception as e:
+        logger.debug("estimate_shift matchTemplate failed: %s", e)
+        return 0, 0.0
+
+    # maxloc[1] is the y (within the scene band) where prev's bottom strip now
+    # sits in cur. prev's strip used to sit at (strip_y0 - band_lo) within the
+    # band; the content moved up by the difference.
+    matched_band_y = maxloc[1]
+    prev_band_y = strip_y0 - band_lo
+    shift = prev_band_y - matched_band_y
+    return int(shift), float(score)
+
+
+# ── main stitch ─────────────────────────────────────────────────────────────
+def stitch_frames(frames_in: List, debug: bool = False) -> Optional[StitchResult]:
+    """Stitch ORDERED top→bottom scroll frames into one full-page composite.
+
+    Parameters
+    ----------
+    frames_in : list of (PNG bytes | path | PIL.Image | ndarray)
+        Viewport screenshots in scroll order (index 0 = page top). All must be the
+        same WxH (the device viewport); mismatched frames are skipped.
+    debug : bool
+        Log per-frame shift / sticky decisions.
+
+    Returns
+    -------
+    StitchResult or None
+        None only when there are zero decodable frames.
+
+    Algorithm
+    ---------
+    1. Detect the sticky top / bottom bands once (first-vs-last frame).
+    2. Seed the canvas with frame 0 in full (sticky top + its content + sticky
+       bottom). Record its y-map.
+    3. For each subsequent frame, measure the content shift vs the previous frame
+       over the scrolling band only. Append the bottom ``shift`` px of this frame's
+       SCROLLING band (the genuinely-new content) below the canvas's current
+       content tail, and extend the y-map to point at this frame's rows. A
+       sub-threshold shift means no new content (bottom reached) → skip.
+    4. Re-attach the sticky bottom bar once at the very end (taken from the last
+       frame), and patch the y-map of those rows to the last frame.
+    """
+    frames: List[np.ndarray] = []
+    for f in frames_in:
+        img = _to_rgb(f)
+        if img is not None and img.ndim == 3 and img.shape[0] > 1:
+            frames.append(img)
+    if not frames:
+        return None
+
+    # enforce a common width/height (use the first frame's); drop oddballs
+    H0, W0 = frames[0].shape[:2]
+    frames = [f for f in frames if f.shape[0] == H0 and f.shape[1] == W0]
+    if not frames:
+        return None
+
+    if len(frames) == 1:
+        # nothing to stitch — the page fit in one viewport
+        ymap = np.empty((H0, 2), dtype=np.int32)
+        ymap[:, 0] = 0
+        ymap[:, 1] = np.arange(H0, dtype=np.int32)
+        return StitchResult(image=frames[0].copy(), y_map=ymap,
+                            sticky_top_h=0, sticky_bot_h=0, frame_h=H0,
+                            frame_top_in_composite=[0])
+
+    sticky_top_h, sticky_bot_h = detect_sticky_bands(frames)
+    if debug:
+        logger.info("stitch: sticky_top=%dpx sticky_bot=%dpx over %d frames",
+                    sticky_top_h, sticky_bot_h, len(frames))
+
+    content_lo = sticky_top_h
+    content_hi = H0 - sticky_bot_h  # exclusive
+
+    # ── seed canvas with frame 0 (full frame) ──
+    canvas_rows: List[np.ndarray] = [frames[0].copy()]
+    map_frame: List[np.ndarray] = [np.full(H0, 0, dtype=np.int32)]
+    map_y: List[np.ndarray] = [np.arange(H0, dtype=np.int32)]
+    # composite-y of each frame's top edge; frame 0 sits at 0
+    frame_top: List[int] = [0]
+    # running composite height
+    cur_h = H0
+    # the composite-y at which the sticky-bottom bar currently begins (we trim it
+    # off before appending new content, then re-add at the very end)
+    # We keep the seed's sticky-bottom in place and insert new content ABOVE it.
+
+    # We will build the body WITHOUT the trailing sticky bottom, then add it once.
+    # Re-seed cleanly: body = frame0[: content_hi]  (sticky top + content),
+    # we'll append each frame's new content, and finally the sticky bottom.
+    body = frames[0][:content_hi].copy()
+    body_map_frame = np.full(content_hi, 0, dtype=np.int32)
+    body_map_y = np.arange(content_hi, dtype=np.int32)
+    frame_top = [0]
+    # the composite-y of the bottom edge of the last-appended content
+    body_h = content_hi
+
+    prev = frames[0]
+    for i in range(1, len(frames)):
+        cur = frames[i]
+        shift, score = estimate_shift(prev, cur, sticky_top_h, sticky_bot_h)
+        if debug:
+            logger.info("stitch: frame %d shift=%dpx score=%.3f", i, shift, score)
+
+        if score < SHIFT_MATCH_MIN or shift < MIN_SHIFT_PX:
+            # no reliable new content (bottom reached / jitter) — skip this frame
+            prev = cur
+            continue
+
+        # The new content is the bottom ``shift`` px of cur's scrolling band.
+        new_lo = content_hi - shift
+        new_lo = max(content_lo, new_lo)
+        new_block = cur[new_lo:content_hi, :, :]
+        nb_h = new_block.shape[0]
+        if nb_h <= 0:
+            prev = cur
+            continue
+
+        # this frame's TOP edge lands at: (composite-y of new_block top) - new_lo
+        # composite-y of new_block top == body_h (we append directly below body)
+        ft = body_h - new_lo
+        frame_top.append(ft)
+
+        body = np.vstack([body, new_block])
+        body_map_frame = np.concatenate(
+            [body_map_frame, np.full(nb_h, i, dtype=np.int32)])
+        body_map_y = np.concatenate(
+            [body_map_y, np.arange(new_lo, content_hi, dtype=np.int32)])
+        body_h += nb_h
+        prev = cur
+
+    # ── re-attach the sticky bottom bar ONCE (from the last frame) ──
+    if sticky_bot_h > 0:
+        last = frames[-1]
+        bot_block = last[content_hi:H0, :, :]
+        body = np.vstack([body, bot_block])
+        body_map_frame = np.concatenate(
+            [body_map_frame, np.full(sticky_bot_h, len(frames) - 1, dtype=np.int32)])
+        body_map_y = np.concatenate(
+            [body_map_y, np.arange(content_hi, H0, dtype=np.int32)])
+        body_h += sticky_bot_h
+
+    y_map = np.stack([body_map_frame, body_map_y], axis=-1).astype(np.int32)
+    assert y_map.shape[0] == body.shape[0], (y_map.shape, body.shape)
+
+    return StitchResult(
+        image=body, y_map=y_map,
+        sticky_top_h=sticky_top_h, sticky_bot_h=sticky_bot_h,
+        frame_h=H0, frame_top_in_composite=frame_top,
+    )
+
+
+def encode_png(img: np.ndarray) -> bytes:
+    """Encode an RGB ndarray to PNG bytes (for handing to perception/writers)."""
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.fromarray(img.astype(np.uint8)).save(buf, format="PNG")
+    return buf.getvalue()

@@ -245,3 +245,39 @@ class VisualStateRegistry:
     def known_path(self, state_id: str) -> Optional[str]:
         rec = self._states.get(state_id)
         return rec[1] if rec else None
+
+    def identify(self, screenshot_bytes: bytes,
+                 screenshot_path: Optional[str] = None) -> Optional[str]:
+        """Read-only state lookup: which EXISTING state is this frame, if any?
+
+        Unlike :meth:`register`, this NEVER mutates the registry (no new id is
+        minted) and NEVER calls a VLM judge — it only reports a tight visual
+        duplicate (pHash Hamming <= ``phash_threshold`` AND, when both files
+        exist, SSIM >= ``ssim_threshold``). Returns the matched ``state_id`` or
+        ``None`` when the frame is not a confident match to any known state.
+
+        Used by the engine to VERIFY where it actually is before recording an
+        edge: the backtracker's SSIM-only arrival check false-positives across
+        visually near-identical sibling pages (e.g. a Clock app's Alarm / Timer /
+        Stopwatch tabs all share the dark chrome + bottom tab bar and score SSIM
+        ~0.90 against each other, above the 0.85 arrival threshold), so it can
+        report "arrived" at the parent while the live screen is a different tab.
+        The pHash GATE here does not confuse those tabs (their pHash distance is
+        >> the tight threshold), so it is the reliable identity signal.
+        """
+        from gui_rewalk.src.core.graph.state_graph import StateGraph
+
+        phash_hex = StateGraph.compute_visual_state_id(screenshot_bytes)
+        ph = imagehash.hex_to_hash(phash_hex)
+        best_id, best_dist = None, 1 << 30
+        for sid, (known_ph, _path) in self._states.items():
+            d = ph - known_ph
+            if d < best_dist:
+                best_id, best_dist = sid, d
+        if best_id is None or best_dist > self.phash_threshold:
+            return None
+        known_path = self._states[best_id][1]
+        if screenshot_path and os.path.exists(known_path) and os.path.exists(screenshot_path):
+            if self._ssim(known_path, screenshot_path) < self.ssim_threshold:
+                return None
+        return best_id

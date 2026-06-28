@@ -220,6 +220,32 @@ class VisualTraversalEngine:
         from PIL import Image
         return imagehash.phash(Image.open(_io.BytesIO(shot)).convert("RGB"))
 
+    def _frame_state_id(self, obs: Optional[Dict[str, Any]]) -> Optional[str]:
+        """Read-only identity of ``obs``'s frame: which EXISTING state is it?
+
+        Thin wrapper over ``registry.identify`` (pHash-gated, VLM-free, no
+        mutation) that handles the SSIM temp-file. Returns the matched state_id
+        or None when the frame is not a confident match to any known state. Used
+        only to VERIFY the engine's believed position before recording an edge
+        (transition-attribution fix) — never to register or rename a state.
+        """
+        if not isinstance(obs, dict):
+            return None
+        shot = obs.get("screenshot")
+        if not shot:
+            return None
+        tmp_path = self._screenshot_to_tmp(shot)
+        try:
+            return self.registry.identify(shot, tmp_path)
+        except Exception as e:
+            logger.debug("frame identity check failed (%s)", e)
+            return None
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
     @staticmethod
     def _renumber_unique(elements: List[VisualElement]) -> None:
         """Give every element a unique contiguous ``id`` for THIS node, in place.
@@ -1017,6 +1043,23 @@ class VisualTraversalEngine:
                 continue
             is_seed = decision["action"] == "seed"
 
+            # EDGE-SOURCE VERIFICATION (transition-attribution fix): record the
+            # identity of the frame we are ABOUT to click on. The click's edge is
+            # only trustworthy if this pre-click frame really is ``current_id`` —
+            # i.e. the click was executed on the verified current state. A prior
+            # backtrack-to-parent can land us on a visually-similar SIBLING page
+            # while still believing we are on ``current_id`` (the backtracker's
+            # SSIM-only arrival check scores ~0.90 across a Clock app's
+            # Alarm/Timer/Stopwatch tabs, above the 0.85 threshold, so it reports
+            # "already at target" on the wrong tab). If we click from that
+            # stranded page, the marker is a ``current_id`` element but the result
+            # is the stranded page's consequence — a physically-impossible
+            # "in-page control -> different tab" edge. We detect the desync with
+            # the pHash-gated registry identity (which does NOT confuse those tabs)
+            # and QUARANTINE the resulting edge below. None = not confidently any
+            # known state (e.g. mid-transition); we don't penalise that case.
+            pre_click_id = self._frame_state_id(current_obs)
+
             # click the chosen element
             elem.visited = True
             self._visited_uids.add(elem.uid)
@@ -1121,6 +1164,37 @@ class VisualTraversalEngine:
             # Use it for the edge so graph edges (and the human-readable graph)
             # name what was really clicked, not the hallucinated perception name.
             edge_label = self._edge_label(elem, decision_reason)
+            # QUARANTINE a mis-attributed transition: only record the edge when
+            # the click was executed on the VERIFIED current state. If the
+            # pre-click frame confidently identifies as a DIFFERENT known state
+            # than ``current_id`` (we were stranded on a sibling tab after a loose
+            # backtrack arrival), the source — and therefore the whole edge — is
+            # wrong, so we drop it rather than poison the graph with an impossible
+            # transition. The node ``new_id`` is still registered above (graph
+            # coverage preserved); we just don't emit the spurious edge, and we
+            # resync ``current_id`` to where we actually are so subsequent edges
+            # are attributed correctly. pre_click_id is None when the frame was
+            # not a confident match to any state (mid-transition) — that is the
+            # normal case and is NOT treated as a desync.
+            if pre_click_id is not None and pre_click_id != current_id:
+                logger.warning(
+                    "QUARANTINE edge '%s': pre-click frame was state %s, not the "
+                    "believed current %s (stranded after a loose backtrack "
+                    "arrival) — dropping mis-attributed %s->%s transition; "
+                    "resyncing to actual state",
+                    edge_label, pre_click_id, current_id, current_id, new_id)
+                # Resync to the real position so we keep exploring coherently. The
+                # post-click frame (new_id) is the live screen now; adopt its
+                # stored path/hints when known so descendant edges stay connected.
+                landed = self._state_data.get(new_id)
+                if landed is not None:
+                    current_id = new_id
+                    current_path = list(landed.get("path", new_path))
+                    current_hints = list(landed.get("replay_hints", []) or new_hints)
+                else:
+                    current_id, current_path, current_hints = new_id, new_path, new_hints
+                self._maybe_save()
+                continue
             self.graph.add_transition(
                 src=current_id, dst=new_id, action=action,
                 element_id=str(elem.id), element_label=edge_label,

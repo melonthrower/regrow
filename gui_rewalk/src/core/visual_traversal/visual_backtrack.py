@@ -37,6 +37,19 @@ BACK_PATTERNS = (
 SSIM_ARRIVE_THRESHOLD = 0.85
 DEFAULT_PAUSE = 2.0
 
+# pHash Hamming gate for an SSIM-based arrival (transition-attribution fix).
+# Visually near-identical SIBLING pages — a Clock app's Alarm / Timer / Stopwatch
+# tabs all share the dark chrome + status bar + bottom tab bar — score SSIM ~0.90
+# against each other (above SSIM_ARRIVE_THRESHOLD), so a bare SSIM check
+# FALSE-POSITIVES "arrived" on the wrong tab. Their state-id pHash distance,
+# however, is large (measured >=16), so we additionally require the live frame's
+# pHash to be within this Hamming distance of the target before trusting an SSIM
+# pass outright. Beyond it we don't reject — we defer to the VLM same-page judge
+# (the page's live data may legitimately have shifted), so a genuine return whose
+# data merely changed still confirms. Sized to admit data/animation drift on the
+# SAME page while excluding a different-tab collision.
+ARRIVE_PHASH_GATE = 12
+
 # Tier-0 BACK: how many times to press BACK (Android back-stack / desktop Escape)
 # while checking arrival after each press. The reviewer's #1 finding was that a
 # SINGLE escape press could not climb back up several pages to the parent, so the
@@ -96,6 +109,23 @@ class VisualBacktracker:
         self.on_app_fn = on_app_fn
 
     # ── arrival check ────────────────────────────────────────────────────
+    @staticmethod
+    def _phash_distance(shot_a: bytes, target_path: str) -> Optional[int]:
+        """State-id-space pHash Hamming distance between a live frame and a
+        target screenshot file, or None if it can't be computed. Uses the SAME
+        crop as the registry's state identity so the two agree on what is 'the
+        same page'."""
+        try:
+            import imagehash
+            from gui_rewalk.src.core.graph.state_graph import StateGraph
+            with open(target_path, "rb") as f:
+                tgt_bytes = f.read()
+            ph_a = imagehash.hex_to_hash(StateGraph.compute_visual_state_id(shot_a))
+            ph_t = imagehash.hex_to_hash(StateGraph.compute_visual_state_id(tgt_bytes))
+            return ph_a - ph_t
+        except Exception:
+            return None
+
     def _arrived(self, obs: Dict[str, Any], target_screenshot_path: str) -> bool:
         if not target_screenshot_path or not os.path.exists(target_screenshot_path):
             return False
@@ -107,15 +137,28 @@ class VisualBacktracker:
             tmp.write(shot)
             tmp.close()
             if self.ssim_fn(tmp.name, target_screenshot_path) >= self.ssim_threshold:
-                return True
+                # SSIM says "same", but visually near-identical SIBLING tabs pass
+                # SSIM while being a DIFFERENT page (the mis-attribution bug). Gate
+                # an outright SSIM accept on a tight pHash match; if pHash is far,
+                # fall through to the VLM same-page judge instead of trusting SSIM
+                # alone — so a different-tab collision can't be accepted as arrival
+                # while a genuine same-page-with-changed-data return still confirms.
+                dist = self._phash_distance(shot, target_screenshot_path)
+                if dist is None or dist <= ARRIVE_PHASH_GATE:
+                    return True
+                logger.info("backtrack: SSIM passed but pHash distance %d > %d "
+                            "(likely a different sibling page) — deferring to "
+                            "page-identity judge before accepting arrival", dist,
+                            ARRIVE_PHASH_GATE)
         finally:
             try:
                 os.unlink(tmp.name)
             except OSError:
                 pass
-        # SSIM fell short — the page's live data may simply have changed. Confirm
-        # via the semantic same-page judge if available (one VLM call, only on the
-        # near-miss path so it is cheap).
+        # SSIM fell short (or was overruled by the pHash gate) — the page's live
+        # data may simply have changed, OR a sibling-tab SSIM collision needs the
+        # semantic judge to adjudicate. Confirm via the same-page judge if
+        # available (one VLM call, only on this near-miss path so it is cheap).
         if self.same_page_fn is not None:
             try:
                 with open(target_screenshot_path, "rb") as f:

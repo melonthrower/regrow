@@ -140,6 +140,116 @@ def keyboard_key_indices(names) -> set:
     return key_idx
 
 
+# ── Data-entry FORM suppression (visual port of the a11y form-vs-page intent) ─
+# USER DIRECTIVE: "只发现功能页面，不实现功能" — a data-entry FORM (contact editor,
+# calendar event editor, a settings text-input form) is ONE explorable function:
+# the form EXISTS = a capability. Its individual input fields (First/Last name,
+# Company, Email, Phone …), its value-picker / label dropdowns (the phone-type
+# Home/Work/Mobile picker, the date Birthday/Anniversary picker, the
+# relationship Assistant/Manager picker) and "More fields"/"Add photo" widgets
+# are DATA-ENTRY MECHANICS, not separate function pages — clicking each one fills
+# in / picks a value, it does not map a new feature surface. The a11y traversal
+# collapses exactly this with ``_filter_obvious_value_entry_controls`` (drop a
+# dense cluster of short value-entry controls so a form is one node, not
+# field-by-field). This is the screenshot-only analogue.
+#
+# WHY THIS DOES NOT REGRESS dff86e15 (genuine drawers / menus / dialogs that
+# expose NEW NAVIGATION still split): the gate REQUIRES at least one real TEXT
+# INPUT field (``el_type=="input"``) to be present. A nav drawer, an options /
+# overflow menu, a confirm dialog, a bottom sheet — the surfaces dff86e15
+# intentionally registers — contain ZERO text-input fields (you tap a row, you
+# do not type), so this gate never fires on them. The distinction is precisely
+# data-entry-widget (input field + its value picker) vs navigation (a row / menu
+# item that opens a different page). Only a real form trips it.
+#
+# A "value-picker" is a CLOSED dropdown whose visible text is the CURRENT value
+# of an adjacent input field (Mobile / Home / Work / Birthday / Assistant …),
+# emitted by perception as ``el_type in {menu, dropdown}``. We only treat such a
+# dropdown as a value-picker (and suppress it) WHEN a form context is confirmed
+# by the presence of input fields — so a STANDALONE navigation dropdown on a
+# non-form page (which would have no sibling text inputs) is left clickable and
+# still splits per dff86e15.
+_FORM_FIELD_INPUT_TYPES = frozenset({"input", "textfield", "edittext", "textbox"})
+_FORM_VALUE_PICKER_TYPES = frozenset({"menu", "dropdown", "spinner", "select", "combobox"})
+
+# A value-picker label is the SHORT current value of a field, not a multi-word
+# navigation phrase. Cap the token/char length so a genuine navigation menu item
+# ("Manage accounts on this device", "Import from file") is never mistaken for a
+# field value. Generic/blank names are handled by the caller's generic filter.
+_FORM_VALUE_MAX_TOKENS = 3
+_FORM_VALUE_MAX_CHARS = 22
+
+# A page is judged a data-entry FORM when it has either:
+#   * >= _FORM_MIN_INPUTS text-input fields (two stacked text boxes is already a
+#     form — login, name-entry — never a navigation surface); OR
+#   * >= 1 text input AND >= _FORM_MIN_FIELDS total form-field widgets
+#     (the 1-input + many-value-pickers shape: the contact/event editor).
+# A lone search box (1 input, 0 pickers) satisfies NEITHER, so it stays clickable
+# and its search page still registers — only a genuine multi-field form trips this.
+_FORM_MIN_INPUTS = 2
+_FORM_MIN_FIELDS = 3
+
+
+def _looks_like_field_value(name) -> bool:
+    """True iff ``name`` looks like the SHORT current value of a form field
+    (a closed value-picker's text), not a navigation phrase. Length-gated so a
+    multi-word nav menu row never qualifies. Generic/blank handled elsewhere."""
+    txt = str(name or "").strip()
+    if not txt:
+        return False
+    if len(txt) > _FORM_VALUE_MAX_CHARS:
+        return False
+    # token count: Latin words by whitespace, CJK by character (no word breaks)
+    latin = [t for t in txt.split() if any(ch.isalpha() for ch in t)]
+    cjk = [c for c in txt if "一" <= c <= "鿿"]
+    if cjk:
+        return len(cjk) <= _FORM_VALUE_MAX_TOKENS
+    return len(latin) <= _FORM_VALUE_MAX_TOKENS if latin else len(txt) <= _FORM_VALUE_MAX_CHARS
+
+
+def form_field_indices(el_types, names) -> set:
+    """Indices of the data-entry-FORM widgets to suppress from the click set —
+    BUT ONLY when the page is a genuine data-entry form.
+
+    ``el_types`` / ``names`` are the parallel per-element type / name lists of one
+    state's full element set. Returns the indices of every text-input field and
+    every value-picker dropdown that belongs to a confirmed form, so a form is
+    explored as ONE leaf node instead of field-by-field. Genuinely-navigational
+    chrome (Save, the X/Back that leaves the form, a "More options" overflow that
+    opens a different menu) is ``el_type`` icon/button — never an input or a
+    value-picker — so it is NEVER in the returned set and stays clickable.
+
+    Gate (general, no per-app rules) — a form is confirmed iff at least one real
+    TEXT INPUT is present (``el_type=="input"``: this is what tells a form apart
+    from a nav drawer / options menu / dialog, which have NO text inputs, so
+    dff86e15 is preserved) AND either:
+      * there are ``>= _FORM_MIN_INPUTS`` text inputs (two stacked text boxes is
+        already a form), or
+      * the total form-field widget count (inputs + value-pickers) is
+        ``>= _FORM_MIN_FIELDS`` (the 1-input + many-pickers editor shape).
+    A lone search box satisfies neither, so it is left clickable.
+
+    Returns an empty set on any non-form page (zero cost to the common case).
+    """
+    n = min(len(el_types), len(names))
+    input_idx, picker_idx = set(), set()
+    for i in range(n):
+        et = str(el_types[i] or "").strip().lower()
+        if et in _FORM_FIELD_INPUT_TYPES:
+            input_idx.add(i)
+        elif et in _FORM_VALUE_PICKER_TYPES and _looks_like_field_value(names[i]):
+            picker_idx.add(i)
+    # No text-input field => not a data-entry form (it's a nav surface). Bail so a
+    # standalone navigation dropdown / drawer / menu is untouched (dff86e15).
+    if not input_idx:
+        return set()
+    field_idx = input_idx | picker_idx
+    is_form = len(input_idx) >= _FORM_MIN_INPUTS or len(field_idx) >= _FORM_MIN_FIELDS
+    if not is_form:
+        return set()
+    return field_idx
+
+
 # Window-crop margin (fraction of screen) — keep elements slightly outside the
 # reported window box, since VLM bbox is approximate.
 WINDOW_MARGIN = 0.02

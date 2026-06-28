@@ -407,7 +407,7 @@ class VisualPerception:
         from .visual_filter import (
             center_in_window, should_record_node_local, candidate_priority,
             is_enqueueable, effective_category, window_ratio_to_px,
-            keyboard_key_indices, NAVIGATION_CATEGORY)
+            keyboard_key_indices, form_field_indices, NAVIGATION_CATEGORY)
 
         # Remember the source frame so _name_with_vlm can pHash-key its cache.
         self._cur_frame_bytes = screenshot_bytes
@@ -511,9 +511,25 @@ class VisualPerception:
         # untouched (empty set). Indices are over the full ``elements`` list.
         kbd_idx = keyboard_key_indices([el.name for el in elements])
 
+        # (form-leaf port) Data-entry FORM suppression. A contact/event/settings
+        # editor is ONE explorable function (the form exists = a capability); its
+        # input fields + value-picker dropdowns (phone-type Home/Work/Mobile, date
+        # Birthday, relationship Assistant) are data-entry mechanics, NOT separate
+        # function pages, so they must NOT each be enqueued (else BFS over-explores
+        # the form field-by-field — contacts: the Create-contact form ate 5 of 9
+        # nodes via its pickers, so "Fix & manage -> Settings" was never reached).
+        # USER DIRECTIVE: 只发现功能页面，不实现功能. Mirrors the a11y
+        # _filter_obvious_value_entry_controls. Gate requires >=1 real text input,
+        # so a nav drawer / options menu / dialog (no inputs) is untouched —
+        # dff86e15 (genuine NEW-navigation overlays still split) is preserved. The
+        # form's genuinely-navigational chrome (Save / X-close / Back / a "More
+        # options" overflow) is an icon/button, never an input/picker -> survives.
+        form_idx = form_field_indices(
+            [el.el_type for el in elements], [el.name for el in elements])
+
         kept: List[VisualElement] = []
         node_local: List[Dict[str, Any]] = []
-        n_win = n_danger = n_shallow = n_lowprio = n_kbd = 0
+        n_win = n_danger = n_shallow = n_lowprio = n_kbd = n_form = 0
         for idx, el in enumerate(elements):
             if not center_in_window(el.center, self.last_window_xywh, (w, h)):
                 n_win += 1
@@ -523,6 +539,16 @@ class VisualPerception:
                 # enqueue (so it is never clicked / typed). Not recorded as a
                 # node-local function either (it carries no app capability).
                 n_kbd += 1
+                continue
+            if idx in form_idx:
+                # data-entry-form field / value-picker — the form is ONE leaf
+                # function; do NOT enqueue this widget as a separate exploration
+                # target. Record it as a node-local function so the form's fields
+                # are still DISCOVERED (capability inventory), never EXECUTED.
+                node_local.append({"name": el.name, "el_type": el.el_type,
+                                   "center": el.center, "bbox_xywh": el.bbox_xywh,
+                                   "category": "form-field"})
+                n_form += 1
                 continue
             if should_record_node_local(el.category, el.name):
                 # shallow: record as a node-local function (discover, don't run)
@@ -538,13 +564,13 @@ class VisualPerception:
                 n_lowprio += 1
             kept.append(el)
         self.last_node_local_functions = node_local
-        if n_win or n_danger or n_shallow or n_lowprio or n_kbd:
+        if n_win or n_danger or n_shallow or n_lowprio or n_kbd or n_form:
             logger.info("visual_filter: dropped %d outside + %d dangerous + %d "
-                        "keyboard-keys; kept %d/%d (%d low-priority display/shallow "
-                        "handed to explorer, %d shallow also recorded node-local, "
-                        "modal=%s)",
-                        n_win, n_danger, n_kbd, len(kept), len(elements), n_lowprio,
-                        n_shallow, self.last_is_modal)
+                        "keyboard-keys + %d form-fields; kept %d/%d (%d low-priority "
+                        "display/shallow handed to explorer, %d shallow also recorded "
+                        "node-local, %d form-fields recorded node-local, modal=%s)",
+                        n_win, n_danger, n_kbd, n_form, len(kept), len(elements),
+                        n_lowprio, n_shallow, n_form, self.last_is_modal)
         # re-index so SoM ids stay contiguous for the kept set
         for new_id, el in enumerate(kept):
             el.id = new_id

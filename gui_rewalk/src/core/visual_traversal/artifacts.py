@@ -48,6 +48,17 @@ class ArtifactWriter:
                 f.write(screenshot_bytes)
         return path
 
+    def save_fullpage(self, state_id: str, image_bytes: bytes) -> str:
+        """Save a FULL-PAGE composite (STITCH_NODE_IMAGE) to a SEPARATE file and
+        return its path. Kept distinct from ``save_screenshot``'s
+        ``<state_id>.png`` so the registry's SSIM identity file (the top viewport
+        frame) is never overwritten by the tall composite — only the graph / node
+        artifact image is upgraded to the full page."""
+        path = os.path.join(self.screenshots_dir, f"{state_id}__fullpage.png")
+        with open(path, "wb") as f:
+            f.write(image_bytes)
+        return path
+
     # ── per-node artifacts ───────────────────────────────────────────────
     def save_node(
         self,

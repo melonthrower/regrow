@@ -337,16 +337,29 @@ class AndroidController:
 
         direction = str(params.get("direction", "") or "").strip().lower()
         amount = int(params.get("amount", 1) or 1)
+        # Optional small / slow swipe (full-page stitching): ``frac`` (0..1) shrinks
+        # the gesture span to that fraction of the screen (default = 2/3, the big
+        # fling), and ``slow`` lengthens the gesture so it scrolls with little
+        # momentum (content advances ≈ the gesture distance, lots of overlap).
+        # Defaults reproduce the prior behaviour exactly.
+        try:
+            frac = params.get("frac", None)
+            frac = float(frac) if frac is not None else None
+        except (TypeError, ValueError):
+            frac = None
+        slow = bool(params.get("slow", False))
+        dur = 750 if slow else 400
+        span_frac = frac if (frac is not None and 0.0 < frac <= 1.0) else (2.0 / 3.0)
         if not dy and not dx and direction:
             # Translate semantic direction → finger swipe endpoints.
             # To reveal lower content ("down"), the finger swipes UP.
-            span = (h * 2) // 3
+            span = int(h * span_frac)
             if direction in ("down", "up"):
                 sign = -1 if direction == "down" else 1
                 start = (cx, _cy(cy - sign * span // 2))
                 end = (cx, _cy(cy + sign * span // 2))
             elif direction in ("left", "right"):
-                spanx = (w * 2) // 3
+                spanx = int(w * span_frac)
                 sign = -1 if direction == "right" else 1
                 start = (_cx(cx - sign * spanx // 2), cy)
                 end = (_cx(cx + sign * spanx // 2), cy)
@@ -354,7 +367,7 @@ class AndroidController:
                 return
             for _ in range(max(1, amount)):
                 cmd = adb_utils.generate_swipe_command(
-                    start[0], start[1], end[0], end[1], duration_ms=400
+                    start[0], start[1], end[0], end[1], duration_ms=dur
                 )
                 adb_utils.issue_generic_request(cmd, self._ctrl.env)
             return

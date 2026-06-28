@@ -254,5 +254,147 @@ def main() -> int:
     return 0
 
 
+# ── element-anchored offset path (tiny-overlap fling) ────────────────────────
+# The pixel template-match (estimate_shift) is unreliable on a real scroll exactly
+# where the prototype broke: the PRODUCTION large fling advances ~2/3 of the
+# viewport per swipe, so only ~1 row of overlap survives — the prev-frame bottom
+# probe-strip has scrolled OFF, and the matcher latches onto a repeated-ish region
+# returning a CONFIDENTLY-WRONG shift (HIGH score, WRONG value). That collapses the
+# composite (each step under-advances → rows duplicated / page truncated). The
+# engine, though, matches the SAME control across the two frames (ElementMatcher)
+# and measures its y-delta; fed as ``element_offsets`` it overrides the wrong
+# pixel value. This test reproduces that tiny-overlap regime and asserts:
+#   * pixel-only stitch is WRONG (composite height far from the page);
+#   * element-offset stitch reconstructs the full page and the y-map round-trips;
+#   * a bogus element offset is bounded (not blindly trusted).
+
+FLAT_W = 320
+FLAT_TOP_H = 36
+FLAT_BOT_H = 48
+FLAT_ROW_H = 30
+FLAT_N_ROWS = 60
+FLAT_VIEWPORT_H = 480
+FLAT_CONTENT_H = FLAT_N_ROWS * FLAT_ROW_H
+FLAT_PAGE_H = FLAT_TOP_H + FLAT_CONTENT_H + FLAT_BOT_H
+
+
+def build_list_page() -> np.ndarray:
+    """A plain list page: faint chrome bars + distinct (matchable) content rows.
+    Rows are individually distinguishable (so element matching is strong) but the
+    page is repetitive enough that, under a tiny-overlap fling, the strip NCC
+    mis-locks (high score, wrong shift) — the very failure element offsets fix."""
+    page = np.full((FLAT_PAGE_H, FLAT_W, 3), (235, 236, 238), dtype=np.uint8)
+    page[:FLAT_TOP_H] = (210, 212, 216)
+    for i in range(FLAT_N_ROWS):
+        y0 = FLAT_TOP_H + i * FLAT_ROW_H
+        col = ((37 * (i + 1)) % 160 + 40, (91 * (i + 1)) % 160 + 40,
+               (53 * (i + 1)) % 160 + 40)
+        page[y0:y0 + FLAT_ROW_H] = col
+    page[FLAT_TOP_H + FLAT_CONTENT_H:] = (210, 212, 216)
+    return page
+
+
+def render_flat_frames(page, scroll_steps):
+    top_bar = page[:FLAT_TOP_H].copy()
+    bot_bar = page[FLAT_TOP_H + FLAT_CONTENT_H:].copy()
+    content = page[FLAT_TOP_H:FLAT_TOP_H + FLAT_CONTENT_H]
+    win_h = FLAT_VIEWPORT_H - FLAT_TOP_H - FLAT_BOT_H
+    offsets = [0]
+    off = 0
+    for inc in scroll_steps:
+        off = min(off + inc, FLAT_CONTENT_H - win_h)
+        offsets.append(off)
+    frames = []
+    for off in offsets:
+        fr = np.zeros((FLAT_VIEWPORT_H, FLAT_W, 3), dtype=np.uint8)
+        fr[:FLAT_TOP_H] = top_bar
+        fr[FLAT_TOP_H:FLAT_TOP_H + win_h] = content[off:off + win_h]
+        fr[FLAT_TOP_H + win_h:] = bot_bar
+        frames.append(fr)
+    return frames, offsets, win_h
+
+
+def test_element_anchored_offset() -> int:
+    print("\n=== element-anchored offset (tiny-overlap fling) ===")
+    page = build_list_page()
+    win_h = FLAT_VIEWPORT_H - FLAT_TOP_H - FLAT_BOT_H
+    # LARGE per-step shifts close to the content window (~16px overlap) = the
+    # production amount=1 fling; this is where the pixel strip-match mis-locks.
+    incs = [380, 370, 385, 375, 380, 380, 380]
+    frames, offsets, _ = render_flat_frames(page, incs)
+    # element_offsets[i] = content shift from frame i-1 -> i (offsets diff) — what
+    # the engine derives from matched element y-positions (median delta).
+    elem_offsets = [None]
+    for i in range(1, len(offsets)):
+        elem_offsets.append(float(offsets[i] - offsets[i - 1]))
+
+    failures = []
+
+    # (1) pixel-only: the strip mis-locks under tiny overlap -> wrong composite
+    #     height (the page is NOT correctly reconstructed).
+    res_px = vs.stitch_frames(frames, debug=True)
+    assert res_px is not None
+    px_h = res_px.image.shape[0]
+
+    # (2) element-anchored: full page reconstructed within ~a row of tolerance.
+    res_el = vs.stitch_frames(frames, debug=True, element_offsets=elem_offsets)
+    assert res_el is not None
+    el_h = res_el.image.shape[0]
+    print(f"  composite height: pixel-only={px_h}px  element-anchored={el_h}px  "
+          f"(page={FLAT_PAGE_H}px)")
+
+    tol = 2 * FLAT_ROW_H
+    if abs(el_h - FLAT_PAGE_H) > tol:
+        failures.append(f"element-anchored composite {el_h} != page {FLAT_PAGE_H} "
+                        f"(tol {tol}) — offsets not used / wrong")
+    # the pixel-only path must be DEMONSTRABLY worse (the whole reason for offsets):
+    # its height should miss the page by more than the element-anchored path does.
+    if abs(px_h - FLAT_PAGE_H) <= abs(el_h - FLAT_PAGE_H):
+        failures.append(f"pixel-only composite ({px_h}) is not worse than "
+                        f"element-anchored ({el_h}) vs page {FLAT_PAGE_H} — the "
+                        f"tiny-overlap pixel failure was not reproduced, so the "
+                        f"test does not exercise the offset path")
+
+    # (3) y-map of the element-anchored composite round-trips.
+    rng = np.random.default_rng(1)
+    rt_fail = samples = 0
+    for _ in range(200):
+        cy = int(rng.integers(res_el.sticky_top_h,
+                              el_h - res_el.sticky_bot_h - 1))
+        fi, vy = res_el.composite_y_to_scroll(cy)
+        if not (0 <= fi < len(frames)) or not (0 <= vy < frames[fi].shape[0]):
+            rt_fail += 1
+            continue
+        samples += 1
+        comp_px = res_el.image[cy, FLAT_W // 2].astype(np.int16)
+        frame_px = frames[fi][vy, FLAT_W // 2].astype(np.int16)
+        if np.abs(comp_px - frame_px).max() > 2:
+            rt_fail += 1
+    if rt_fail > 0:
+        failures.append(f"element-anchored y-map round-trip: {rt_fail}/{samples} "
+                        f"samples mismatched the source frame pixel")
+    print(f"  y-map round-trip (element-anchored): {samples - rt_fail}/{samples} ok")
+
+    # (4) a bogus (huge) element offset must be REJECTED (clamped to one band, not
+    #     blindly used) — guards against a mis-matched anchor poisoning the stitch.
+    bogus = [None] + [99999.0] * (len(frames) - 1)
+    res_bogus = vs.stitch_frames(frames, element_offsets=bogus)
+    assert res_bogus is not None
+    if res_bogus.image.shape[0] > FLAT_PAGE_H + 4 * FLAT_ROW_H:
+        failures.append(f"bogus huge offset not bounded: composite "
+                        f"{res_bogus.image.shape[0]} >> page {FLAT_PAGE_H}")
+
+    if failures:
+        print("FAIL:")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print("PASS: element-anchored offset reconstructs the tiny-overlap page the "
+          "pixel match got wrong, y-map round-trips, bogus offsets are bounded.")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    rc |= test_element_anchored_offset()
+    sys.exit(rc)

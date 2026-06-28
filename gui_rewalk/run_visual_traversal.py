@@ -71,6 +71,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--result_dir", default="result_visual")
     p.add_argument("--box_threshold", type=float, default=0.05)
     p.add_argument("--iou_threshold", type=float, default=0.7)
+    p.add_argument("--stitch_node_image", action="store_true",
+                   help="STITCH_NODE_IMAGE: stitch a scrollable page's frames into "
+                        "one full-page composite, name it ONCE (fewer VLM calls), "
+                        "and use it as the node image. Android-only; identity is "
+                        "unchanged (element-set). Default off = per-viewport.")
     return p.parse_args()
 
 
@@ -215,6 +220,7 @@ def run_full(args) -> int:
         output_root=output_root, initial_obs=obs,
         max_states=args.max_states, max_actions=args.max_actions,
         relaunch_fn=relaunch_fn,
+        stitch_node_image=getattr(args, "stitch_node_image", False),
     )
     logger.info("done -> %s", output_root)
     return 0

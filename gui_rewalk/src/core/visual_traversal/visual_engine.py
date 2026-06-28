@@ -61,6 +61,17 @@ VIEW_STABLE_DISTANCE = 4
 SETTLE_MAX_POLLS = 4         # frames to poll for a stable canonical screenshot
 SETTLE_PAUSE = 0.6
 
+# ── Full-page STITCH (STITCH_NODE_IMAGE flag) ────────────────────────────────
+# When stitching the node image, the scroll-aggregate uses a SMALLER, SLOWER swipe
+# than the production amount=1 fling so consecutive frames overlap generously
+# (the validated demo: a ~0.4-screen, 750ms swipe gives a clean composite, whereas
+# the big fling advances ~1/3 screen with momentum -> ~1 ambiguous row of overlap).
+STITCH_SCROLL_FRAC = 0.42    # finger-swipe span as a fraction of screen height
+# A stitch capture needs MORE steps than the fling path (each small swipe reveals
+# less), so the cap is raised only for the stitch path — the per-viewport path's
+# MAX_SCROLL_STEPS is untouched.
+STITCH_MAX_SCROLL_STEPS = 14
+
 
 # Names that carry no discriminating function — perception emits these for
 # blank/icon/number boxes. They poison the cross-page name-dedup (root cause #3:
@@ -83,9 +94,22 @@ _CHROME_NAMES = (
 )
 
 
-def _scroll_action(direction: str, amount: int = 1) -> Dict[str, Any]:
-    return {"action_type": "SCROLL",
-            "parameters": {"direction": direction, "amount": amount}}
+def _scroll_action(direction: str, amount: int = 1,
+                   frac: Optional[float] = None,
+                   slow: bool = False) -> Dict[str, Any]:
+    """A SCROLL step. ``frac`` (0..1) requests a SHORTER finger swipe spanning that
+    fraction of the screen instead of the default ~2/3 fling, and ``slow`` requests
+    a longer-duration (low-momentum) gesture — together they give a small,
+    well-overlapping scroll for full-page STITCHING (the production amount=1 fling
+    advances ~1/3 the screen with momentum, leaving only ~1 ambiguous row of
+    overlap). Both are additive params the Android controller honours; omitting
+    them (the default) reproduces today's exact behaviour."""
+    params: Dict[str, Any] = {"direction": direction, "amount": amount}
+    if frac is not None:
+        params["frac"] = float(frac)
+    if slow:
+        params["slow"] = True
+    return {"action_type": "SCROLL", "parameters": params}
 
 
 def _click_action(elem: VisualElement) -> Dict[str, Any]:
@@ -109,6 +133,7 @@ class VisualTraversalEngine:
         focus_guard_enabled: bool = True,
         scroll_aggregate: bool = True,
         settle: bool = True,
+        stitch_node_image: bool = False,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
         from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
@@ -128,6 +153,23 @@ class VisualTraversalEngine:
             is_touch = False
         self._scroll_aggregate_enabled = scroll_aggregate and is_touch
         self._settle_enabled = settle
+        # STITCH_NODE_IMAGE (flag, default OFF = exactly today's per-viewport
+        # behaviour). When ON, _scroll_aggregate captures its scroll frames with
+        # SMALLER swipes, the engine stitches them into one tall full-page composite
+        # (visual_stitch), perceives that composite ONCE for naming (instead of N
+        # per-viewport naming calls), uses it as the node's canonical screenshot,
+        # and maps each composite-detected element back to its (scroll_step,
+        # in-viewport y) so it can still be scrolled-into-view + clicked. Identity is
+        # UNCHANGED (element-set / chrome-band — never the composite pixels), so the
+        # fling-varying frame-set can't re-introduce scroll-splits. Only meaningful
+        # on a touch surface where scroll-aggregate runs.
+        self._stitch_node_image = bool(stitch_node_image) and self._scroll_aggregate_enabled
+        # Filled by _scroll_aggregate on the most recent call when stitching is ON:
+        # the ordered scroll frames (PNG bytes) and per-frame element-anchored
+        # content offsets (frame i-1 -> i shift in px, or None). Read by _register
+        # immediately after the aggregate call, then cleared.
+        self._last_scroll_frames: List[bytes] = []
+        self._last_scroll_offsets: List[Optional[float]] = []
 
         self.graph = StateGraph(app_name)
         self.registry = VisualStateRegistry()
@@ -377,7 +419,22 @@ class VisualTraversalEngine:
 
         No-op (returns ``first_elements``) when the env can't scroll — keeps the
         desktop path and any non-scrollable page unaffected.
+
+        When ``STITCH_NODE_IMAGE`` is on, this also records the ordered scroll
+        frames and a per-frame element-anchored content offset (the median vertical
+        delta of elements matched across consecutive frames) into
+        ``self._last_scroll_frames`` / ``self._last_scroll_offsets`` for the caller
+        to stitch — and uses a smaller/slower swipe for generous frame overlap.
+        Element identity / dedup / scroll_steps are unchanged.
         """
+        # getattr-guarded so a partially-constructed engine (test shim binding this
+        # method onto a bare object) and the default-OFF flag both behave as the
+        # plain per-viewport path.
+        stitching = getattr(self, "_stitch_node_image", False)
+        # reset the per-call capture buffers (read by _register right after)
+        self._last_scroll_frames = []
+        self._last_scroll_offsets = []
+
         matcher = ElementMatcher()
         # seed matcher with the top-viewport elements (step 0)
         shot0 = obs.get("screenshot")
@@ -392,6 +449,20 @@ class VisualTraversalEngine:
             e._template = _reloc.save_template(shot0, e.bbox_xywh)
         aggregated: List[VisualElement] = list(first_elements)
 
+        # Stitch capture: frame 0 is the settled top frame; its element y-positions
+        # seed the element-anchored offset chain. (Offsets index 0 = the seed, so
+        # there is no offset before it.)
+        if stitching:
+            self._last_scroll_frames.append(shot0)
+            self._last_scroll_offsets.append(None)
+            prev_frame_elems = list(first_elements)
+            prev_frame_shot = shot0
+        # smaller, slower swipe for generous overlap when stitching; the production
+        # large fling otherwise (unchanged behaviour with the flag off).
+        scroll_step_action = (_scroll_action("down", frac=STITCH_SCROLL_FRAC, slow=True)
+                              if stitching else _scroll_action("down"))
+        max_steps = STITCH_MAX_SCROLL_STEPS if stitching else MAX_SCROLL_STEPS
+
         try:
             prev_view = self._frame_phash(shot0)
         except Exception:
@@ -402,9 +473,9 @@ class VisualTraversalEngine:
         steps = 0
         stale = 0
         hit_cap = False
-        while steps < MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
+        while steps < max_steps and stale < SCROLL_PATIENCE:
             try:
-                obs = self.env.step(_scroll_action("down"), pause=DEFAULT_PAUSE)
+                obs = self.env.step(scroll_step_action, pause=DEFAULT_PAUSE)
             except Exception as ex:
                 logger.debug("scroll-aggregate: swipe failed (%s); stopping", ex)
                 break
@@ -426,7 +497,12 @@ class VisualTraversalEngine:
             prev_view = view
             # perceive the newly-scrolled viewport and keep only genuinely-new
             # clickable elements (the same button shifted up is deduped out).
-            new_elems = self.perception.detect_and_name(shot)
+            # STITCH MODE: detect boxes WITHOUT VLM naming — the per-viewport naming
+            # is exactly the cost we are eliminating; the whole page is named ONCE on
+            # the composite afterwards. Unnamed boxes still drive scroll_steps /
+            # dedup / the element-anchored offset (all geometry/appearance, no name).
+            new_elems = (self._detect_boxes_only(shot) if stitching
+                         else self.perception.detect_and_name(shot))
             # (root cause #1) BOUNDARY GUARD: a down-swipe past the end of the
             # in-app list over-scrolls onto the Android home/app-suggestion strip,
             # whose launcher icons (Phone/Gmail/Camera/Maps/YouTube...) then get
@@ -448,6 +524,18 @@ class VisualTraversalEngine:
                         break
                 except Exception as ex:
                     logger.debug("scroll-aggregate: focus check failed (%s)", ex)
+            # Stitch capture: record this settled frame and the element-anchored
+            # content offset (how far content moved up since the previous frame),
+            # measured from the y-positions of elements common to both frames. This
+            # is the ROBUST shift for flat low-texture lists where the stitcher's
+            # pixel correlation is weak; the stitcher prefers it only then.
+            if stitching:
+                off = self._element_anchored_offset(
+                    prev_frame_shot, prev_frame_elems, shot, new_elems)
+                self._last_scroll_frames.append(shot)
+                self._last_scroll_offsets.append(off)
+                prev_frame_shot = shot
+                prev_frame_elems = list(new_elems)
             added = 0
             for e in new_elems:
                 _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
@@ -462,7 +550,7 @@ class VisualTraversalEngine:
                 # viewport moved but revealed nothing new clickable — count toward
                 # patience so a footer/empty tail still terminates.
                 stale += 1
-            if steps >= MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
+            if steps >= max_steps and stale < SCROLL_PATIENCE:
                 # Rammed into the hard cap WITHOUT the patience/bottom signal
                 # firing — suspicious (a real list bottom would have settled). The
                 # trailing frames are the most likely to be over-scrolled junk.
@@ -494,17 +582,194 @@ class VisualTraversalEngine:
             aggregated = kept
             if len(aggregated) < before:
                 logger.warning(
-                    "scroll-aggregate: hit MAX_SCROLL_STEPS (%d) without a bottom/"
+                    "scroll-aggregate: hit max scroll steps (%d) without a bottom/"
                     "patience signal — non-terminating list; trimmed %d runaway-tail "
                     "rows (kept top viewport + %d below-fold = %d total) so the "
                     "node's element set is stable across visits",
-                    MAX_SCROLL_STEPS, before - len(aggregated), below,
+                    max_steps, before - len(aggregated), below,
                     len(aggregated))
         if steps:
             logger.info("scroll-aggregate: %d clickable over %d down-swipes "
                         "(%d revealed below the fold)",
                         len(aggregated), steps, len(aggregated) - len(first_elements))
         return aggregated
+
+    def _build_stitched_node(
+        self, top_shot: bytes
+    ) -> Optional[Tuple[List[VisualElement], bytes, Any]]:
+        """Stitch the captured scroll frames into a full-page composite, perceive
+        it ONCE (single VLM naming call), and map every composite element back to
+        its (scroll_step, in-viewport y) so it stays scroll-into-view + clickable.
+
+        Returns ``(elements, composite_png, som_image)`` or ``None`` to fall back to
+        the per-viewport path (no/too-few frames, decode/stitch failure). Identity
+        is NOT touched here — the node was already registered from ``top_shot``'s
+        pHash/chrome-band; this only builds the node's IMAGE + element set."""
+        frames = list(self._last_scroll_frames)
+        offsets = list(self._last_scroll_offsets)
+        # consume the buffer regardless of outcome
+        self._last_scroll_frames = []
+        self._last_scroll_offsets = []
+        if len(frames) < 2:
+            return None  # page fit in one viewport — per-viewport path is fine
+        try:
+            from . import visual_stitch as _vs
+            res = _vs.stitch_frames(frames, element_offsets=offsets)
+            if res is None:
+                return None
+            composite_png = _vs.encode_png(res.image)
+        except Exception as e:
+            logger.warning("stitch: composite build failed (%s); per-viewport "
+                           "fallback", e)
+            return None
+
+        # perceive the WHOLE page once (the VLM saving)
+        try:
+            elements = self.perception.detect_and_name(composite_png)
+        except Exception as e:
+            logger.warning("stitch: composite perception failed (%s); per-viewport "
+                           "fallback", e)
+            return None
+        som_image = self.perception.last_som_image
+
+        # Assign visual uids from the COMPOSITE now, while each element's bbox still
+        # points at its true appearance on the full page. (Doing it later on the TOP
+        # frame would hash the wrong pixels for below-the-fold elements, since their
+        # viewport-y on the top frame shows different content.) The appearance-pHash
+        # uid is identical whether cropped from the composite or the live viewport —
+        # it is the same control's pixels — so it stays comparable to the
+        # per-viewport path and stable across visits.
+        try:
+            assign_element_uids(composite_png, elements)
+        except Exception as e:
+            logger.debug("stitch: composite uid assignment failed (%s)", e)
+
+        # Map each composite element's center back to a real (scroll_step, viewport
+        # center) so the existing scroll_steps click path works unchanged, and crop
+        # its relocation template from the frame that actually shows it.
+        comp_h = res.image.shape[0]
+        for e in elements:
+            cy = int(max(0, min(comp_h - 1, e.center[1])))
+            frame_idx, in_y = res.composite_y_to_scroll(cy)
+            frame_idx = int(max(0, min(len(frames) - 1, frame_idx)))
+            # frame_idx is the capture-frame index; capture frame 0 = the settled
+            # TOP frame (scroll_steps 0), frame k = after k small swipes. The click
+            # path swipes `scroll_steps` times from the top, then re-perceives /
+            # template-relocates — so scroll_steps == frame_idx.
+            e.scroll_steps = frame_idx
+            # x stays as-is (no horizontal scroll); y becomes the in-viewport y so
+            # the stored center matches what the live scrolled frame shows.
+            e.center = [int(e.center[0]), int(in_y)]
+            # crop the template from the frame that shows this element, at its
+            # in-viewport bbox (x unchanged, y shifted to the viewport).
+            bx, by, bw, bh = e.bbox_xywh
+            vp_bbox = [int(bx), int(in_y - bh // 2), int(bw), int(bh)]
+            try:
+                e._template = _reloc.save_template(frames[frame_idx], vp_bbox)
+            except Exception:
+                e._template = None
+            # keep the composite bbox y in viewport space too, so downstream
+            # geometry (uid occurrence ordering) reflects the live frame.
+            e.bbox_xywh = vp_bbox
+        logger.info("stitch: composite %dx%d from %d frames -> %d named elements "
+                    "(1 naming VLM call for the whole page)",
+                    res.image.shape[1], comp_h, len(frames), len(elements))
+        return elements, composite_png, som_image
+
+    def _detect_boxes_only(self, shot: bytes) -> List[VisualElement]:
+        """YOLO(+OCR) detection with NO VLM naming — geometry-only VisualElements.
+
+        Used by the stitch-mode scroll capture: per-viewport NAMING is the VLM cost
+        the stitcher removes (the page is named once on the composite), but the
+        capture loop still needs per-frame boxes to dedup new content, record
+        scroll_steps, and measure the element-anchored offset — none of which need a
+        name. Returns lightweight elements carrying only ``bbox_xywh`` + ``center``
+        (name/category empty); on any failure returns ``[]`` so the loop falls back
+        to pHash-settle termination."""
+        from .visual_perception import _xyxy_ratio_to_xywh_px, _to_pil
+        try:
+            image = _to_pil(shot)
+            w, h = image.size
+            dets = self.perception.detect(image)
+        except Exception as e:
+            logger.debug("stitch capture: YOLO-only detect failed (%s)", e)
+            return []
+        out: List[VisualElement] = []
+        for i, d in enumerate(dets):
+            try:
+                xywh, center = _xyxy_ratio_to_xywh_px(d["bbox"], w, h)
+            except Exception:
+                continue
+            out.append(VisualElement(
+                id=i, name="", bbox_xywh=xywh, center=center,
+                el_type="icon", interactive=True,
+                score=round(float(d.get("_score", 0.0)), 4), source="yolo"))
+        return out
+
+    @staticmethod
+    def _element_anchored_offset(
+        prev_shot: bytes, prev_elems: List[VisualElement],
+        cur_shot: bytes, cur_elems: List[VisualElement],
+    ) -> Optional[float]:
+        """Content shift (px the content moved UP) from ``prev`` to ``cur``,
+        measured from the y-positions of elements common to both frames.
+
+        For the stitcher's element-anchored fallback (flat low-texture lists where
+        pixel correlation is ambiguous): the SAME control appears in both viewports
+        at a higher y in ``cur`` (content scrolled up), so ``prev_y - cur_y`` is the
+        shift. We match each ``cur`` element to the visually-nearest ``prev``
+        element (normalised-appearance pHash, the engine's own ElementMatcher
+        distance) and take the MEDIAN delta over confident matches — the median is
+        robust to a stray mis-match and to a row that genuinely left/entered the
+        viewport. Returns ``None`` when too few elements match to trust a value
+        (the stitcher then falls back to its pixel estimate)."""
+        if not prev_elems or not cur_elems:
+            return None
+        try:
+            from .visual_state import _normalized_region_phash, ELEMENT_MATCH_DISTANCE
+            import imagehash
+            from PIL import Image
+            import io as _io
+
+            prev_img = Image.open(_io.BytesIO(prev_shot)).convert("RGB")
+            cur_img = Image.open(_io.BytesIO(cur_shot)).convert("RGB")
+        except Exception:
+            return None
+
+        # precompute prev-frame appearance hashes + centers once
+        prev_hashes = []
+        for e in prev_elems:
+            try:
+                ph = imagehash.hex_to_hash(_normalized_region_phash(prev_img, e.bbox_xywh))
+                prev_hashes.append((ph, float(e.center[1])))
+            except Exception:
+                continue
+        if not prev_hashes:
+            return None
+
+        deltas: List[float] = []
+        for e in cur_elems:
+            try:
+                cph = imagehash.hex_to_hash(_normalized_region_phash(cur_img, e.bbox_xywh))
+            except Exception:
+                continue
+            best_d, best_prev_y = 1 << 30, None
+            for ph, py in prev_hashes:
+                d = cph - ph
+                if d < best_d:
+                    best_d, best_prev_y = d, py
+            if best_prev_y is not None and best_d <= ELEMENT_MATCH_DISTANCE:
+                # content moved up => element y decreased => prev_y - cur_y > 0
+                deltas.append(best_prev_y - float(e.center[1]))
+
+        # need at least a couple of agreeing anchors to trust the median
+        if len(deltas) < 2:
+            return None
+        deltas.sort()
+        mid = len(deltas) // 2
+        median = (deltas[mid] if len(deltas) % 2 == 1
+                  else 0.5 * (deltas[mid - 1] + deltas[mid]))
+        return float(median) if median > 0 else None
 
     def _scroll_back_to_top(self, top_view, down_steps: int) -> None:
         """Swipe up until the live frame matches the registered top frame.
@@ -789,13 +1054,32 @@ class VisualTraversalEngine:
 
         fingerprint = StateGraph.compute_visual_fingerprint(shot)
         if is_new:
-            elements = self.perception.detect_and_name(shot)
-            node_local = list(self.perception.last_node_local_functions)
-            # In-node scroll-aggregate: reveal below-the-fold clickable rows so
-            # long-list pages (settings/clock/contacts) are explored in full,
-            # not just their top viewport. Off for desktop / non-scrollable pages.
-            if self._scroll_aggregate_enabled:
-                elements = self._scroll_aggregate(obs, elements)
+            # node_image: bytes saved as the node's canonical screenshot (top frame
+            # by default; the full-page COMPOSITE when stitching succeeds).
+            node_image = shot
+            stitched = None
+            if self._stitch_node_image and self._scroll_aggregate_enabled:
+                # STITCH PATH. Capture the scroll frames WITHOUT per-viewport naming
+                # (seed the aggregate with YOLO-only top boxes — the page is named
+                # once on the composite), then build the full-page node from them.
+                seed = self._detect_boxes_only(shot)
+                self._scroll_aggregate(obs, seed)  # fills the frame/offset buffers
+                stitched = self._build_stitched_node(shot)
+            if stitched is not None:
+                elements, node_image, som_for_writer = stitched
+                node_local = list(self.perception.last_node_local_functions)
+            else:
+                # PER-VIEWPORT PATH (flag off, or stitch fell back). Identical to the
+                # prior behaviour: name the top viewport, then scroll-aggregate the
+                # below-the-fold rows with per-viewport naming.
+                elements = self.perception.detect_and_name(shot)
+                node_local = list(self.perception.last_node_local_functions)
+                # In-node scroll-aggregate: reveal below-the-fold clickable rows so
+                # long-list pages (settings/clock/contacts) are explored in full,
+                # not just their top viewport. Off for desktop / non-scrollable pages.
+                if self._scroll_aggregate_enabled:
+                    elements = self._scroll_aggregate(obs, elements)
+                som_for_writer = self.perception.last_som_image
             # Re-number so every element in THIS node carries a unique, contiguous
             # id. detect_and_name numbers each frame 0..N independently, so the
             # scroll-aggregate above CONCATENATES several 0..N runs -> duplicate
@@ -804,10 +1088,18 @@ class VisualTraversalEngine:
             # graph edge's element_id) and were the source of the mis-clicks. One
             # node, one id space — assigned once the full element set is known.
             self._renumber_unique(elements)
-            assign_element_uids(shot, elements)
-            # Ensure every top-frame element carries a relocation template (the
-            # non-scroll / desktop path skips _scroll_aggregate, and a few crops
-            # may have been rejected as unreliable -> leave None -> VLM fallback).
+            # Assign visual uids from the TOP frame for the PER-VIEWPORT path (the
+            # registered, identity frame). The STITCH path already assigned uids from
+            # the composite (where each element's true appearance lives) inside
+            # _build_stitched_node — re-hashing here on the top frame would corrupt
+            # below-the-fold uids (their viewport-y shows different content on the
+            # top frame), so it is skipped there.
+            if stitched is None:
+                assign_element_uids(shot, elements)
+            # Ensure every element carries a relocation template (the non-scroll /
+            # desktop path skips _scroll_aggregate, and a few crops may have been
+            # rejected as unreliable -> leave None -> VLM fallback). In the stitch
+            # path the template was already cropped from the right scroll frame.
             for e in elements:
                 if getattr(e, "_template", None) is None:
                     e._template = _reloc.save_template(shot, e.bbox_xywh)
@@ -815,14 +1107,27 @@ class VisualTraversalEngine:
                 "elements": elements, "path": list(path),
                 "replay_hints": list(replay_hints) if replay_hints else []}
             elem_dicts = [e.to_dict() for e in elements]
+            # When stitching produced a full-page composite, make IT the node's
+            # canonical image for the GRAPH + node artifact. CRITICAL for identity:
+            # the registry's SSIM path (``screenshots/<id>.png`` == ``real_path``)
+            # stays the TOP frame — a re-visit registers from its top frame, so SSIM
+            # must compare against a top frame, NOT the tall composite (which would
+            # SSIM-mismatch and re-introduce scroll-splits). So we write the
+            # composite to a SEPARATE file and only point the graph/node artifact at
+            # it; the registry tuple is left untouched (top-frame pHash + top-frame
+            # path). Identity therefore remains the tolerant element-set/chrome-band
+            # path, never the composite pixels.
+            graph_shot_path = real_path
+            if node_image is not shot:
+                graph_shot_path = self.writer.save_fullpage(state_id, node_image)
             self.graph.add_state(
-                state_id=state_id, elements=elem_dicts, screenshot_path=real_path,
+                state_id=state_id, elements=elem_dicts, screenshot_path=graph_shot_path,
                 app_name=self.app_name, action_path_from_root=list(path),
                 state_type="visual", visual_fingerprint=fingerprint,
             )
             self.writer.save_node(
-                state_id=state_id, screenshot_bytes=shot, elements=elem_dicts,
-                visual_fingerprint=fingerprint, som_image=self.perception.last_som_image,
+                state_id=state_id, screenshot_bytes=node_image, elements=elem_dicts,
+                visual_fingerprint=fingerprint, som_image=som_for_writer,
                 action_path_from_root=list(path), node_local_functions=node_local,
             )
             self._bfs_queue.append(state_id)
@@ -1419,12 +1724,14 @@ class VisualTraversalEngine:
 
 def run(env, agent, perception, app_name, output_root, initial_obs,
         max_states=50, max_actions=200, relaunch_fn=None,
-        focus_guard_enabled=True, scroll_aggregate=True, settle=True):
+        focus_guard_enabled=True, scroll_aggregate=True, settle=True,
+        stitch_node_image=False):
     """Convenience entry: build the engine and run it."""
     engine = VisualTraversalEngine(
         env=env, agent=agent, perception=perception, app_name=app_name,
         output_root=output_root, max_states=max_states, max_actions=max_actions,
         relaunch_fn=relaunch_fn, focus_guard_enabled=focus_guard_enabled,
         scroll_aggregate=scroll_aggregate, settle=settle,
+        stitch_node_image=stitch_node_image,
     )
     return engine.run(initial_obs)

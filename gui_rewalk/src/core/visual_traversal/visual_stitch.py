@@ -70,6 +70,12 @@ PROBE_STRIP_MIN_PX = 24
 # Below this measured shift (px) two consecutive frames are treated as the same
 # view (no real scroll happened — bottom reached / non-scrollable).
 MIN_SHIFT_PX = 6
+# When BOTH a pixel shift (score >= SHIFT_MATCH_MIN) and an element-anchored offset
+# are available, the pixel value is kept only if the two AGREE within this many px
+# (box-jitter slack). A larger disagreement means the high pixel score is a
+# false-confident wrong match (tiny-overlap fling latching onto a repeated region),
+# so the element offset — measured from matched real controls — is taken instead.
+ELEMENT_PIXEL_AGREE_PX = 24
 
 
 # ── data carrier ────────────────────────────────────────────────────────────
@@ -240,7 +246,9 @@ def estimate_shift(prev: np.ndarray, cur: np.ndarray,
 
 
 # ── main stitch ─────────────────────────────────────────────────────────────
-def stitch_frames(frames_in: List, debug: bool = False) -> Optional[StitchResult]:
+def stitch_frames(frames_in: List, debug: bool = False,
+                  element_offsets: Optional[List[Optional[float]]] = None
+                  ) -> Optional[StitchResult]:
     """Stitch ORDERED top→bottom scroll frames into one full-page composite.
 
     Parameters
@@ -250,6 +258,21 @@ def stitch_frames(frames_in: List, debug: bool = False) -> Optional[StitchResult
         same WxH (the device viewport); mismatched frames are skipped.
     debug : bool
         Log per-frame shift / sticky decisions.
+    element_offsets : optional list, parallel to ``frames_in``
+        ``element_offsets[i]`` = the content shift (px the content moved UP) from
+        frame ``i-1`` to frame ``i``, as measured by the caller from the
+        y-positions of the SAME element matched across the two frames (the engine's
+        ``ElementMatcher`` already matches each element across the scroll). It is a
+        ROBUST shift in the two regimes where the pixel template-match fails: a
+        flat, low-texture list (a near-uniform strip matches everywhere → weak
+        score) AND the production large fling (only ~1 row of overlap → the matcher
+        latches onto a repeated region and returns a confidently-WRONG shift with a
+        HIGH score). When a plausible element offset is present it is PREFERRED over
+        the pixel shift unless the pixel match is strong AND agrees with it (within
+        ``ELEMENT_PIXEL_AGREE_PX``), in which case the px-exact pixel value is kept.
+        ``None`` / a non-positive / an implausibly large value for an entry means
+        "no usable element offset" → fall back to the pixel-only behaviour.
+        ``element_offsets[0]`` is ignored (frame 0 is the seed, no predecessor).
 
     Returns
     -------
@@ -262,26 +285,49 @@ def stitch_frames(frames_in: List, debug: bool = False) -> Optional[StitchResult
     2. Seed the canvas with frame 0 in full (sticky top + its content + sticky
        bottom). Record its y-map.
     3. For each subsequent frame, measure the content shift vs the previous frame
-       over the scrolling band only. Append the bottom ``shift`` px of this frame's
-       SCROLLING band (the genuinely-new content) below the canvas's current
-       content tail, and extend the y-map to point at this frame's rows. A
-       sub-threshold shift means no new content (bottom reached) → skip.
+       over the scrolling band only. When the pixel match is unreliable and an
+       element-anchored offset is supplied, use that instead. Append the bottom
+       ``shift`` px of this frame's SCROLLING band (the genuinely-new content)
+       below the canvas's current content tail, and extend the y-map to point at
+       this frame's rows. A sub-threshold shift with no element offset means no
+       new content (bottom reached) → skip.
     4. Re-attach the sticky bottom bar once at the very end (taken from the last
        frame), and patch the y-map of those rows to the last frame.
     """
+    # Decode frames but REMEMBER which originals survived, so element_offsets
+    # (indexed against frames_in) can be re-aligned to the decoded list — a dropped
+    # oddball frame must not silently shift every subsequent offset by one.
     frames: List[np.ndarray] = []
-    for f in frames_in:
+    kept_idx: List[int] = []
+    for src_i, f in enumerate(frames_in):
         img = _to_rgb(f)
         if img is not None and img.ndim == 3 and img.shape[0] > 1:
             frames.append(img)
+            kept_idx.append(src_i)
     if not frames:
         return None
 
-    # enforce a common width/height (use the first frame's); drop oddballs
+    # enforce a common width/height (use the first frame's); drop oddballs, keeping
+    # kept_idx in lock-step so element_offsets can be re-aligned to the survivors.
     H0, W0 = frames[0].shape[:2]
-    frames = [f for f in frames if f.shape[0] == H0 and f.shape[1] == W0]
-    if not frames:
+    _kept = [(j, f) for j, f in zip(kept_idx, frames)
+             if f.shape[0] == H0 and f.shape[1] == W0]
+    if not _kept:
         return None
+    kept_idx = [j for j, _ in _kept]
+    frames = [f for _, f in _kept]
+
+    # Re-align the caller's per-original-frame offsets onto the surviving frames.
+    # elem_off[i] is the content-shift from surviving-frame i-1 -> i (i>=1).
+    elem_off: List[Optional[float]] = [None] * len(frames)
+    if element_offsets:
+        for i, src_i in enumerate(kept_idx):
+            if 0 <= src_i < len(element_offsets):
+                v = element_offsets[src_i]
+                try:
+                    elem_off[i] = float(v) if v is not None else None
+                except (TypeError, ValueError):
+                    elem_off[i] = None
 
     if len(frames) == 1:
         # nothing to stitch — the page fit in one viewport
@@ -322,15 +368,50 @@ def stitch_frames(frames_in: List, debug: bool = False) -> Optional[StitchResult
     # the composite-y of the bottom edge of the last-appended content
     body_h = content_hi
 
+    # the max content a single frame's scrolling band can contribute (used to
+    # sanity-bound an element-anchored offset against a bogus huge value).
+    max_band_shift = content_hi - content_lo
+
     prev = frames[0]
     for i in range(1, len(frames)):
         cur = frames[i]
         shift, score = estimate_shift(prev, cur, sticky_top_h, sticky_bot_h)
-        if debug:
-            logger.info("stitch: frame %d shift=%dpx score=%.3f", i, shift, score)
+        used = "pixel"
 
-        if score < SHIFT_MATCH_MIN or shift < MIN_SHIFT_PX:
-            # no reliable new content (bottom reached / jitter) — skip this frame
+        # ELEMENT-ANCHORED OFFSET: the pixel template-match is unreliable on a real
+        # scroll in TWO ways the prototype hit — (1) a flat, low-texture list
+        # (settings rows on a plain background) gives the strip nothing distinctive,
+        # so the score is weak; and (2) the production large fling advances ~2/3 of
+        # the viewport per swipe, leaving only ~1 row of overlap — the prev-frame
+        # bottom strip has scrolled OFF, so the matcher latches onto a repeated-ish
+        # region and returns a confidently-WRONG shift (high score, wrong value).
+        # The caller, however, matched the SAME UI control across the two frames
+        # (ElementMatcher) and measured how far it moved; that delta IS the content
+        # shift and is robust in BOTH failure modes. So when a plausible element
+        # offset exists (positive, within one scrolling band) we PREFER it — except
+        # when the pixel match is strong AND agrees with it (then either is fine and
+        # the px-exact pixel value is kept). It is only ignored when absent or
+        # implausible (a mis-matched anchor), in which case we fall back to pixels.
+        eo = elem_off[i] if i < len(elem_off) else None
+        eo_i = None
+        if eo is not None:
+            cand = int(round(eo))
+            if MIN_SHIFT_PX <= cand <= max_band_shift:
+                eo_i = cand
+        if eo_i is not None:
+            pixel_trustworthy = (score >= SHIFT_MATCH_MIN
+                                 and abs(eo_i - shift) <= ELEMENT_PIXEL_AGREE_PX)
+            if not pixel_trustworthy:
+                shift, used = eo_i, "element"
+
+        if debug:
+            logger.info("stitch: frame %d shift=%dpx score=%.3f (%s%s)",
+                        i, shift, score, used,
+                        "" if eo is None else f", elem_off={eo:.1f}")
+
+        if shift < MIN_SHIFT_PX or (used == "pixel" and score < SHIFT_MATCH_MIN):
+            # no reliable new content (bottom reached / jitter) and no usable
+            # element offset — skip this frame
             prev = cur
             continue
 

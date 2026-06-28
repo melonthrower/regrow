@@ -55,6 +55,91 @@ _DANGER_NAMES = (
     "关机", "重启", "注销", "登出", "恢复出厂",
 )
 
+# ── On-screen keyboard / keypad keys (D17 visual port) ─────────────────────
+# A search box, when clicked, is registered as a state (discover-only, allowed)
+# but it pops a SOFT KEYBOARD. Perception (YOLO+OCR) then boxes every key
+# ('q'..'p','a'..'l','z'..'m', ?123, space, emoji, mic, delete, ...) as a
+# "clickable" element. With the keys in the candidate pool the ExplorerAgent (or
+# its first-candidate fallback) clicks them — typing 'b','y','d',... into the
+# field — which spawns a PHANTOM search-results subtree (settings: "by by by…" →
+# fake Do-Not-Disturb/Wi-Fi/SIMs rows). The a11y traversal solved the same class
+# generically with ``_filter_obvious_value_entry_controls`` (drop dense clusters
+# of short single-char/value-entry controls — calculators, PIN pads, ON-SCREEN
+# KEYBOARDS). We mirror that intent here: when a frame contains such a cluster,
+# its key elements are dropped from the ENQUEUEABLE click set, so a soft keyboard
+# is never explorable and the engine can never type a query. Clicking the search
+# BOX itself stays a normal navigation click (registers the search page) — only
+# the keyboard KEYS are suppressed.
+#
+# Single-character / value-entry key glyphs (letters a-z, digits, operators,
+# punctuation a key carries). Lower-cased; matched whole.
+_KEY_GLYPHS = frozenset({
+    # digits + operators + common keypad glyphs (calculator / PIN pad / dialer)
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    ".", ",", "+", "-", "−", "–", "—", "*", "×", "/", "÷",
+    "=", "%", "±", "+/-", "#", "⌫", "<", ">",
+} | {chr(c) for c in range(ord("a"), ord("z") + 1)})  # a..z letter keys
+
+# Multi-glyph but unmistakable on-screen-keyboard CHROME (IME control keys). These
+# carry no app function: they only edit text or switch the keyboard. Lower-cased;
+# matched against the compacted (whitespace-stripped) label. EN + the Qwen-named
+# CJK forms observed in the wild (删除/空格/表情/语音输入/返回/清除按钮/语言切换键…).
+_KEYBOARD_CHROME = frozenset({
+    "shift", "delete", "backspace", "enter", "return", "space", "spacebar",
+    "?123", "123", "abc", "=\\<", "gif", "emoji", "mic", "ctrl", "alt", "tab",
+    "caps", "capslock", "del",
+    "空格", "删除", "回车", "换行", "符号", "表情", "贴纸", "贴纸/表情", "语音输入",
+    "清除按钮", "清除", "语言切换键", "键盘", "设置/键盘设置", "更多选项", "数字键盘",
+})
+
+# How many key-like elements must co-occur before we treat the cluster as a
+# keyboard/keypad (mirrors the a11y ``keypad_like < 6`` gate — a handful of stray
+# short labels on a normal page must NOT trip this; only a real key grid does).
+_KEYBOARD_MIN_KEYS = 6
+
+
+def _compact(label) -> str:
+    return "".join(str(label or "").strip().lower().split())
+
+
+def is_keyboard_key_label(name) -> bool:
+    """True iff ``name`` looks like a single on-screen-keyboard / keypad key or
+    an IME control key (Shift / ?123 / space / delete / emoji / mic / …).
+
+    General — keys off the glyph/chrome shape only, nothing app-specific. A real
+    navigation row ('Wi-Fi', 'Notifications', 'Display') never matches; a single
+    letter/digit key or a keyboard control key does.
+    """
+    compact = _compact(name)
+    if not compact:
+        return False
+    if compact in _KEYBOARD_CHROME:
+        return True
+    # a single key glyph: 'b', 'y', '7', '+', '×', '⌫' …
+    if compact in _KEY_GLYPHS:
+        return True
+    # 'shift'/'⇧' arrow variants and lone punctuation a key shows
+    if len(compact) == 1 and not compact.isalnum():
+        return True
+    return False
+
+
+def keyboard_key_indices(names) -> set:
+    """Given the ordered element names of ONE frame, return the indices that are
+    on-screen-keyboard / keypad keys — but ONLY when they form a real cluster
+    (``>= _KEYBOARD_MIN_KEYS`` of them). Below the threshold the page just has a
+    few short labels (e.g. a '+' add button, a single-letter avatar) and nothing
+    is suppressed, so legitimate controls are never amputated.
+
+    Returns an empty set when no keyboard is present — the common case, zero cost
+    to every keyboard-free page.
+    """
+    key_idx = {i for i, nm in enumerate(names) if is_keyboard_key_label(nm)}
+    if len(key_idx) < _KEYBOARD_MIN_KEYS:
+        return set()
+    return key_idx
+
+
 # Window-crop margin (fraction of screen) — keep elements slightly outside the
 # reported window box, since VLM bbox is approximate.
 WINDOW_MARGIN = 0.02

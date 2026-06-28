@@ -407,7 +407,7 @@ class VisualPerception:
         from .visual_filter import (
             center_in_window, should_record_node_local, candidate_priority,
             is_enqueueable, effective_category, window_ratio_to_px,
-            NAVIGATION_CATEGORY)
+            keyboard_key_indices, NAVIGATION_CATEGORY)
 
         # Remember the source frame so _name_with_vlm can pHash-key its cache.
         self._cur_frame_bytes = screenshot_bytes
@@ -501,12 +501,28 @@ class VisualPerception:
         # sets an explore-ORDER priority. ``shallow`` rows are ALSO recorded as
         # node-local functions (discover, don't execute) as before. Only
         # ``dangerous`` (truly-irreversible-on-tap) and out-of-window stay out.
+        # (D17 visual port) On-screen keyboard / keypad suppression. A search box
+        # is discover-only: clicking it to register the search page is fine, but
+        # the soft keyboard it pops must NEVER be explorable — otherwise the
+        # engine clicks letter keys ('b','y','d'...), TYPES a query, and spawns a
+        # phantom search-results subtree. Detect a real key CLUSTER (>= N keys)
+        # and drop those keys from the enqueueable set (the same generic intent as
+        # the a11y _filter_obvious_value_entry_controls). Keyboard-free pages are
+        # untouched (empty set). Indices are over the full ``elements`` list.
+        kbd_idx = keyboard_key_indices([el.name for el in elements])
+
         kept: List[VisualElement] = []
         node_local: List[Dict[str, Any]] = []
-        n_win = n_danger = n_shallow = n_lowprio = 0
-        for el in elements:
+        n_win = n_danger = n_shallow = n_lowprio = n_kbd = 0
+        for idx, el in enumerate(elements):
             if not center_in_window(el.center, self.last_window_xywh, (w, h)):
                 n_win += 1
+                continue
+            if idx in kbd_idx:
+                # soft-keyboard / keypad key — never a function entry; do not
+                # enqueue (so it is never clicked / typed). Not recorded as a
+                # node-local function either (it carries no app capability).
+                n_kbd += 1
                 continue
             if should_record_node_local(el.category, el.name):
                 # shallow: record as a node-local function (discover, don't run)
@@ -522,11 +538,12 @@ class VisualPerception:
                 n_lowprio += 1
             kept.append(el)
         self.last_node_local_functions = node_local
-        if n_win or n_danger or n_shallow or n_lowprio:
-            logger.info("visual_filter: dropped %d outside + %d dangerous; kept "
-                        "%d/%d (%d low-priority display/shallow handed to "
-                        "explorer, %d shallow also recorded node-local, modal=%s)",
-                        n_win, n_danger, len(kept), len(elements), n_lowprio,
+        if n_win or n_danger or n_shallow or n_lowprio or n_kbd:
+            logger.info("visual_filter: dropped %d outside + %d dangerous + %d "
+                        "keyboard-keys; kept %d/%d (%d low-priority display/shallow "
+                        "handed to explorer, %d shallow also recorded node-local, "
+                        "modal=%s)",
+                        n_win, n_danger, n_kbd, len(kept), len(elements), n_lowprio,
                         n_shallow, self.last_is_modal)
         # re-index so SoM ids stay contiguous for the kept set
         for new_id, el in enumerate(kept):

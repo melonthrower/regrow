@@ -16,7 +16,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -239,6 +239,14 @@ class VisualPerception:
         # re-perceiving an identical frame (backtrack re-observe) is free.
         self.cache = None
         self._cur_frame_bytes: Optional[bytes] = None  # frame being named now
+        # Optional state-reuse hook (SPEED): set by the engine to
+        # ``registry.identify``-backed lookup. Given the current frame bytes it
+        # returns the already-registered state's named element list when the frame
+        # CONFIDENTLY (tight pHash + SSIM) matches a known state, else None. When it
+        # returns a list, ``detect_and_name`` reuses those elements verbatim and
+        # runs NO YOLO and NO VLM naming — the backtrack re-observe / re-register of
+        # a page we already named is then free instead of a full re-perception.
+        self.reuse_named_elements_fn: Optional[Callable[[bytes], Optional[List["VisualElement"]]]] = None
 
     def _get_ocr_reader(self):
         """Lazy OCR init, mirroring official OmniParser (which imports both
@@ -411,6 +419,34 @@ class VisualPerception:
 
         # Remember the source frame so _name_with_vlm can pHash-key its cache.
         self._cur_frame_bytes = screenshot_bytes
+
+        # SPEED state-reuse: if this exact frame CONFIDENTLY matches a state we
+        # already perceived+named (tight pHash + SSIM, via the engine-wired hook),
+        # reuse that state's element list verbatim — run NO YOLO and NO VLM naming.
+        # This is the backtrack re-observe / re-register repeat offender: returning
+        # to a parent page we have already named should not pay a full re-perception
+        # (~one naming VLM call + YOLO). Only the filtered/enqueueable set is reused
+        # (apply_filter — the engine default); annotation mode (apply_filter=False,
+        # which needs the FULL raw element set + a fresh SoM image) always
+        # re-perceives. Copies are returned so the caller can freely mutate
+        # .visited/.center without corrupting the registry's stored elements.
+        if apply_filter and self.reuse_named_elements_fn is not None:
+            try:
+                reused = self.reuse_named_elements_fn(screenshot_bytes)
+            except Exception as e:
+                logger.debug("state-reuse hook failed (%s); re-perceiving", e)
+                reused = None
+            if reused:
+                import copy as _copy
+                logger.info("perception: frame matches a known state — reusing %d "
+                            "named elements (no YOLO/VLM re-perception)", len(reused))
+                # The reused set is already the post-filter enqueueable set; node-
+                # local functions are carried on the state record, so clear the
+                # transient here (this frame did not re-derive them) to avoid
+                # leaking the previous frame's list.
+                self.last_node_local_functions = []
+                return [_copy.deepcopy(e) for e in reused]
+
         image = _to_pil(screenshot_bytes)
         w, h = image.size
         image_np = np.asarray(image)

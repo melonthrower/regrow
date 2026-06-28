@@ -188,19 +188,40 @@ class VisualBacktracker:
         # rejected — changed data means the frame does NOT tight-match the old
         # target screenshot either, so identify() returns None and the judge still
         # adjudicates. General: pure identity math, nothing app-specific.
-        if (self.same_page_fn is not None
-                and self.registry is not None
+        if (self.registry is not None
                 and self._target_state_id is not None):
             try:
                 actual_id = self.registry.identify(shot)
             except Exception as e:
                 logger.debug("backtrack: registry identify failed (%s)", e)
                 actual_id = None
-            if actual_id is not None and actual_id != self._target_state_id:
+            # SPEED short-circuit (judge-call elimination): identify() is the FREE
+            # pHash identity (~1ms, no VLM). When it confidently maps the live frame
+            # to a known state we trust THAT verdict and skip the ~10s same-page VLM
+            # call entirely — only an AMBIGUOUS frame (identify()==None) still pays
+            # for the judge. This is the dominant repeat case: a backtrack returns
+            # to a parent we have already registered, so the frame tight-matches it.
+            #   * identifies AS the target  -> arrived, FREE (this is the new save —
+            #     previously this confident return still fired the VLM judge);
+            #   * identifies as a DIFFERENT known state -> a sibling page sharing app
+            #     chrome -> reject, FREE (preserves b44ee00e/aa9f8218: the lenient
+            #     judge must NOT false-confirm arrival here).
+            # Both are equivalent-or-STRICTER than the VLM: identify() uses the TIGHT
+            # pHash threshold (+SSIM), so a confident match is a genuine duplicate.
+            # The legitimate "same page, data merely changed" return does NOT
+            # tight-match the old screenshot, so identify() returns None and the
+            # judge below still adjudicates — no regression of the data-change path.
+            if actual_id is not None:
+                if actual_id == self._target_state_id:
+                    logger.info(
+                        "backtrack: live frame confidently identifies as the target "
+                        "state %s (pHash) — arrival confirmed WITHOUT a VLM same-page "
+                        "call", actual_id)
+                    return True
                 logger.info(
                     "backtrack: live frame confidently identifies as state %s, NOT "
                     "the target %s (a sibling page sharing app chrome) — rejecting "
-                    "the lenient same-page arrival to avoid a frontier thrash",
+                    "the lenient same-page arrival WITHOUT a VLM call (no thrash)",
                     actual_id, self._target_state_id)
                 return False
         if self.same_page_fn is not None:

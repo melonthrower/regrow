@@ -152,6 +152,15 @@ class VisualTraversalEngine:
             self.perception.cache = self.vlm_cache
         except Exception:
             pass
+        # SPEED state-reuse: let perception skip YOLO+VLM entirely when a frame
+        # confidently matches a state we already perceived+named. Backed by the
+        # FREE pHash identity (registry.identify, tight threshold + SSIM), so it
+        # only fires on a genuine duplicate — the dominant backtrack re-observe /
+        # re-register case — and never on an ambiguous/new frame.
+        try:
+            self.perception.reuse_named_elements_fn = self._reuse_named_elements
+        except Exception:
+            pass
         # App-focus guard: keep traversal inside the target app; relaunch if a
         # click/crash kicks us out to the launcher, recents, power menu, a crash
         # dialog, or a different app — so off-app screens never become nodes.
@@ -258,6 +267,47 @@ class VisualTraversalEngine:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+    def _reuse_named_elements(self, shot: bytes) -> Optional[List[VisualElement]]:
+        """Stored element list for ``shot`` IFF it confidently matches a state we
+        have already perceived + named; else None (perception re-perceives).
+
+        The SPEED hook behind ``perception.reuse_named_elements_fn``. Uses the FREE
+        pHash identity (``registry.identify``, tight threshold + SSIM) — never a VLM
+        — so it only returns elements for a genuine visual duplicate of an
+        already-named page (the backtrack re-observe / re-register repeat case).
+
+        CRITICAL correctness guards:
+          * requires ``_state_data[state_id]['elements']`` to exist — a BRAND-NEW
+            state is registered into ``registry`` before ``_register`` calls
+            ``detect_and_name``, but its ``_state_data`` entry is written only
+            AFTER perception returns, so a new state has no stored elements here and
+            correctly falls through to a real perception (no empty-reuse);
+          * returns the registry's OWN stored elements (the post-filter enqueueable
+            set), which is exactly what a fresh ``detect_and_name(apply_filter=True)``
+            would have produced for this page — perception deep-copies them so the
+            caller's mutations never corrupt the stored node.
+        """
+        if not shot:
+            return None
+        tmp_path = self._screenshot_to_tmp(shot)
+        try:
+            sid = self.registry.identify(shot, tmp_path)
+        except Exception as e:
+            logger.debug("reuse-named: identify failed (%s)", e)
+            sid = None
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        if sid is None:
+            return None
+        data = self._state_data.get(sid)
+        if not data:
+            return None
+        els = data.get("elements")
+        return els if els else None
 
     @staticmethod
     def _renumber_unique(elements: List[VisualElement]) -> None:

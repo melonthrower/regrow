@@ -27,6 +27,18 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
+# pHash Hamming distance within which two frames of the SAME page are treated as
+# one cache bucket. Live data jitter on a single page — a battery %, the clock, a
+# changing value, a blinking cursor — perturbs only a few of the 64 pHash bits, so
+# an EXACT-pHash key forced a fresh VLM call on every such micro-change (the
+# measured 10% hit rate). Bucketing within a few bits reuses the cached verdict
+# across that jitter while staying FAR tighter than the genuinely-different-page
+# distance (sibling pages measure >=16-20 apart; LOOSE_DISTANCE is 28), so two
+# different screens cannot collide. Reuses the engine's VIEW_STABLE_DISTANCE (4):
+# it is the same "this is the same view" tolerance the settle/scroll loops use, so
+# the bucket is exactly "frames the engine already considers the same view".
+PHASH_BUCKET_DISTANCE = 4
+
 
 def frame_phash(shot: bytes) -> Optional[str]:
     """pHash hex of a PNG frame, or None on any decode error."""
@@ -41,20 +53,72 @@ def frame_phash(shot: bytes) -> Optional[str]:
         return None
 
 
-class LRU:
-    """Tiny bounded LRU (key -> value)."""
+def _hamming_hex(a: str, b: str) -> Optional[int]:
+    """Hamming distance between two equal-length pHash HEX strings, or None when
+    they are not comparable (different length / non-hex). Pure int math — no
+    imagehash import on the hot path."""
+    if a is None or b is None or len(a) != len(b):
+        return None
+    try:
+        return bin(int(a, 16) ^ int(b, 16)).count("1")
+    except ValueError:
+        return None
 
-    def __init__(self, capacity: int = 512):
+
+class LRU:
+    """Tiny bounded LRU (key -> value).
+
+    Keys may be plain pHash hex strings (single-frame roles) or tuples of them
+    (the ordered same_page pair). When ``bucket`` > 0 a lookup additionally
+    accepts the NEAREST stored key whose pHash Hamming distance is within
+    ``bucket`` (per hex component for tuple keys) — so a same-page frame that
+    differs only by live-data jitter (battery/clock/value) reuses the cached VLM
+    result instead of missing on an exact-string mismatch. Non-string keys fall
+    back to exact equality. The bucket is a few bits only, so genuinely different
+    pages (distance >> bucket) never collide.
+    """
+
+    def __init__(self, capacity: int = 512, bucket: int = 0):
         self.capacity = capacity
+        self.bucket = bucket
         self._d: "OrderedDict[Any, Any]" = OrderedDict()
         self.hits = 0
         self.misses = 0
+
+    @staticmethod
+    def _within(a, b, bucket: int) -> bool:
+        """True iff key ``a`` matches key ``b`` within ``bucket`` pHash bits.
+
+        Handles a bare hex string and an ordered tuple of hex strings (same_page).
+        Every hex component must individually be within ``bucket`` — a tuple key
+        matches only when BOTH frames of the pair are the same-page-jitter of the
+        stored pair, so the candidate↔current orientation cannot be confused."""
+        if isinstance(a, tuple) and isinstance(b, tuple):
+            if len(a) != len(b):
+                return False
+            for xa, xb in zip(a, b):
+                d = _hamming_hex(xa, xb) if isinstance(xa, str) and isinstance(xb, str) else None
+                if d is None or d > bucket:
+                    return False
+            return True
+        if isinstance(a, str) and isinstance(b, str):
+            d = _hamming_hex(a, b)
+            return d is not None and d <= bucket
+        return False
 
     def get(self, key, default=None):
         if key in self._d:
             self._d.move_to_end(key)
             self.hits += 1
             return self._d[key]
+        if self.bucket > 0:
+            # nearest stored key within the bucket (most-recent-first so the
+            # freshest same-page verdict wins on a tie).
+            for k in reversed(self._d):
+                if self._within(key, k, self.bucket):
+                    self._d.move_to_end(k)
+                    self.hits += 1
+                    return self._d[k]
         self.misses += 1
         return default
 
@@ -83,10 +147,16 @@ class VLMRoleCache:
     VLM.
     """
 
-    def __init__(self, capacity: int = 512):
-        self.on_app = LRU(capacity)
-        self.same_page = LRU(capacity)
-        self.naming = LRU(capacity)
+    def __init__(self, capacity: int = 512,
+                 bucket: int = PHASH_BUCKET_DISTANCE):
+        # All three roles bucket by pHash Hamming distance so live-data jitter
+        # (battery %, clock, a changing value) on the SAME page reuses the cached
+        # VLM verdict instead of forcing a fresh call on every micro-change. The
+        # bucket is a few bits only (genuinely different pages are >> away), so it
+        # cannot merge two different screens.
+        self.on_app = LRU(capacity, bucket=bucket)
+        self.same_page = LRU(capacity, bucket=bucket)
+        self.naming = LRU(capacity, bucket=bucket)
 
     def clear(self) -> None:
         self.on_app.clear()

@@ -313,14 +313,35 @@ class VisualBacktracker:
         for i, act in enumerate(action_path):
             hint = hints[i] if i < len(hints) else None
             act_to_run = act
-            # CLOSED-LOOP CLICK: relocate the saved appearance in the live frame.
+            # CLOSED-LOOP CLICK: relocate the saved appearance in the live frame
+            # so the click lands on the ELEMENT wherever it now sits, instead of
+            # tapping the stale pixel coordinate that was captured at a different
+            # scroll offset / layout (priority-3: raw-coord replay mis-tapped on
+            # deep pages and every later step compounded). Fall back to the raw
+            # coordinate only when no confident template match exists.
             if (isinstance(act, dict) and act.get("action_type") == "CLICK"
                     and hint and hint.get("template") is not None):
                 shot = obs.get("screenshot") if isinstance(obs, dict) else None
                 live = None
                 if shot:
+                    p0 = act.get("parameters", {}) or {}
+                    stale_xy = (p0.get("x"), p0.get("y"))
+                    hit = None
                     try:
-                        hit = _reloc.relocate(hint["template"], shot)
+                        # Prefer a LOCAL match around the element's last-known
+                        # coordinate: on desktop many controls look identical (a
+                        # row of "On" toggles, repeated toolbar icons), so a global
+                        # match picks the wrong instance ~1/3 of the time; the right
+                        # one is near where it was. Falls back to a GLOBAL match
+                        # (the element genuinely moved far, e.g. a relocated list
+                        # row after a relaunch) before giving up to the raw coord.
+                        if (isinstance(stale_xy[0], (int, float))
+                                and isinstance(stale_xy[1], (int, float))):
+                            hit = _reloc.relocate_near(
+                                hint["template"], shot,
+                                (int(stale_xy[0]), int(stale_xy[1])))
+                        if hit is None:
+                            hit = _reloc.relocate(hint["template"], shot)
                     except Exception:
                         hit = None
                     if hit is not None:
@@ -332,6 +353,10 @@ class VisualBacktracker:
                                     i, (p.get("x"), p.get("y")), live)
                     p["x"], p["y"] = live[0], live[1]
                     act_to_run = {"action_type": "CLICK", "parameters": p}
+                else:
+                    logger.debug("backtrack-replay: step %d no template match — "
+                                 "falling back to stored coordinate %s", i,
+                                 (act.get("parameters", {}) or {}).get("x"))
             try:
                 obs = self.env.step(act_to_run, pause=DEFAULT_PAUSE)
             except Exception as e:
@@ -518,19 +543,56 @@ class VisualBacktracker:
         ``current_path`` / ``current_replay_hints`` describe the engine's LIVE
         position (where we are RIGHT NOW), used only by Tier 1.5; when absent
         that tier no-ops and we fall straight through to the hard reset.
+
+        ORDER NOTE (coverage fix): when a usable ``current_path`` is supplied the
+        cheap-ancestor tier runs BEFORE the blind Tier-0 back-stack climb. The
+        old order ran Tier 0 first, and its blind BACK-hammering (up to
+        ``MAX_BACK_PRESSES``) OVERSHOOTS the common ancestor and DESYNCS the
+        back-stack the cheap tier depends on — so whenever the return needed
+        "BACK to the ancestor THEN replay a suffix" (the common deep-page case),
+        Tier 0 corrupted the stack, failed, and the run fell straight through to
+        the expensive pm-clear hard reset. The cheap tier's LCA climb is a
+        PRECISE, path-aware superset of Tier 0's climb (pure-ancestor returns
+        replay a zero-length suffix, i.e. it IS the back-stack climb but with the
+        exact press count), so running it first both fires it far more often and
+        stops Tier 0 from sabotaging it. The "already at target" no-op
+        short-circuit still happens first (inside the cheap tier when a
+        ``current_obs`` is given, else inside Tier 0), and Tier 0 remains the
+        fallback when ``current_path`` is absent or the cheap tier defers.
         """
+        # already at the target? (self-loops / idempotent re-registers) — cheapest
+        # possible: no BACK, no replay. Honour it before any climb regardless of
+        # which tier order we take below.
+        if current_obs is not None and self._arrived(current_obs, target_screenshot_path):
+            logger.info("backtrack: already at target (no backtrack needed)")
+            return True, current_obs
+
+        # Tier 1.5 FIRST when we know our live path: a precise LCA climb beats the
+        # blind Tier-0 climb and avoids the hard reset entirely.
+        if current_path:
+            ok, obs15 = self._tier_cheap_ancestor(
+                target_screenshot_path, current_path, current_obs,
+                action_path_from_root or [], replay_hints=replay_hints)
+            if ok:
+                return True, obs15
+            # cheap tier deferred (overshoot/derail/arrival miss); its last frame
+            # feeds the remaining tiers so they don't start from a stale obs.
+            current_obs = obs15 if obs15 is not None else current_obs
+
         ok, obs = self._tier_back_stack(target_screenshot_path, current_obs)
         if ok:
             return True, obs
         ok, obs = self._tier_back_control(target_screenshot_path, obs or current_obs or {})
         if ok:
             return True, obs
-        # Tier 1.5: cheap ancestor BACK + suffix replay (process stays warm).
-        ok, obs2 = self._tier_cheap_ancestor(
-            target_screenshot_path, current_path, obs or current_obs,
-            action_path_from_root or [], replay_hints=replay_hints)
-        if ok:
-            return True, obs2
+        # Tier 1.5 fallback: when no current_path was supplied above, try it now
+        # from whatever frame Tier 0/1 left us on (degrades to a root replay).
+        if not current_path:
+            ok, obs2 = self._tier_cheap_ancestor(
+                target_screenshot_path, current_path, obs or current_obs,
+                action_path_from_root or [], replay_hints=replay_hints)
+            if ok:
+                return True, obs2
         return self._tier_hard_reset(
             target_screenshot_path, action_path_from_root or [],
             replay_hints=replay_hints)

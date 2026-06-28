@@ -986,8 +986,12 @@ class VisualTraversalEngine:
                 target_path = self._state_data[nxt]["path"]
                 target_hints = self._state_data[nxt].get("replay_hints") or None
                 tgt_shot = self.registry.known_path(nxt)
+                # Pass the engine's LIVE obs (not None): the cheap-ancestor tier
+                # BACKs the divergent suffix from where we ACTUALLY are, and Tier 0
+                # short-circuits when we are already at the target. Passing None
+                # forced both to press BACK blindly from an unknown frame.
                 ok, obs = self.backtracker.backtrack_to(
-                    nxt, tgt_shot, target_path, current_obs=None,
+                    nxt, tgt_shot, target_path, current_obs=current_obs,
                     replay_hints=target_hints,
                     current_path=current_path, current_replay_hints=current_hints)
                 if not ok or obs is None:
@@ -1249,9 +1253,20 @@ class VisualTraversalEngine:
                 # parent still has unopened rows -> return to it (BFS)
                 parent_shot = self.registry.known_path(current_id)
                 parent_hints = self._state_data.get(current_id, {}).get("replay_hints") or None
+                # Thread our LIVE position (the child we just opened, ``new_path``/
+                # ``new_hints``) so the cheap-ancestor tier can engage. This is the
+                # DOMINANT backtrack of the whole run — after opening every child we
+                # return here to keep exploring the parent's siblings — and the
+                # parent's path is a STRICT PREFIX of the child's, so the LCA is the
+                # full parent path: the cheap tier just BACKs the (few) divergent
+                # steps with ZERO suffix replay, the cheapest possible return, and
+                # never reaches the pm-clear hard reset. Omitting current_path here
+                # (the old code) is why the cheap tier logged ~0 hits — this path
+                # always fell through Tier-0's blind climb into a hard reset.
                 ok, back_obs = self.backtracker.backtrack_to(
                     current_id, parent_shot, current_path, current_obs=obs,
-                    replay_hints=parent_hints)
+                    replay_hints=parent_hints,
+                    current_path=new_path, current_replay_hints=new_hints)
                 if ok and back_obs is not None:
                     back_obs, _r, on_app2 = self._ensure_on_app(back_obs)
                     if on_app2:

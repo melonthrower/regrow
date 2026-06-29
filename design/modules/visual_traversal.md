@@ -387,3 +387,10 @@ icon/'1'）一处点过→他页同名全剪→子页候选塌缩成死端。
 - 新增 `_register_landed(obs, parent_id, parent_action, parent_label)`：落地页若 re-register 到既有 state_id，**采用其存的 `action_path_from_root`** 而非 []，使从此处建的后代边不悬空；若有在途点击边真实发生则补回 `parent→landed` 边。两处 relaunch 分支（空候选 backtrack / 点击 off-app）改用它（点击 off-app 分支不重连点击边——它确实 off-app 了，但仍认回根路径保连通）。
 
 本地 py_compile 全过；deploy-asr import 验证见部署节。
+
+## 桌面端口适配 (2026-06-30, 小克) — 视觉引擎跑桌面 (run_visual_traversal --vm_provider docker)
+视觉引擎 `require_a11y_tree=False` 在桌面端一样成立 → 桌面遍历也 a11y-free(不依赖 AT-SPI,a11y 坏了无影响)。三处平台适配(全 `self._is_touch` 门控,移动端/a11y traversal.py 完全不动):
+- **scroll 启用**(原 `_scroll_aggregate_enabled = scroll_aggregate and is_touch` 禁用了桌面):桌面滚轮滚的是**鼠标底下那块**,所以 `_scroll_aggregate` 桌面分支先 `MOVE_TO` 内容区中心(屏幕 1/2 高,避开顶部菜单栏),再每步 `SCROLL {dy:-DESKTOP_WHEEL_CLICKS}`(pyautogui.vscroll 负=下);patience/viewport-unchanged 循环平台无关复用;结束滚轮上滚复位。全 try/except,出错退回顶屏不崩。
+- **STITCH 仅移动端**:`stitching = _stitch_node_image and _is_touch`(小swipe overlap 是安卓调的)。
+- **状态栏条带桌面禁用**:`run_visual_traversal.py` 桌面分支 `visual_filter.SYSTEM_UI_BAND_ENABLED=False`(桌面顶部是菜单栏=真UI,别裁)。
+桌面 SCROLL 走 `osworld_reload.execute_gui_action`(`pyautogui.vscroll(dy)`,需 dy;原 `_scroll_action` 只带方向会报错,故桌面用 dy 动作)。结果存 `vlm_graphs_desktop/`。

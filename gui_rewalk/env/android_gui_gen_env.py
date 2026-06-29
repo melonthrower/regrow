@@ -203,6 +203,17 @@ class AndroidGUIGenEnv(gym.Env):
             "-port", str(self.console_port),
             "-grpc", str(self.grpc_port),
             "-no-audio",
+            # -read-only lets many emulator instances boot off the SAME AVD
+            # image concurrently (each gets an ephemeral writable overlay that
+            # is discarded on exit) — required for W-way parallel collection
+            # from a single AVD without per-worker AVD copies. Implies cold
+            # boot / no snapshot write-back, which is also the cleanest per-run
+            # state for trajectory collection.
+            "-read-only",
+            "-no-snapshot-save",
+            "-no-boot-anim",
+            # software GPU: headless servers have no display for host GPU.
+            "-gpu", "swiftshader_indirect",
         ]
         if self.headless:
             cmd.append("-no-window")

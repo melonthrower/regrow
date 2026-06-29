@@ -114,6 +114,20 @@ APP_BINARY_MAP: Dict[str, str] = {
     "libreoffice impress": "libreoffice --impress --norestore",
 }
 
+# Apps that open into an empty "no content loaded" state where the a11y tree
+# exposes almost nothing (e.g. document viewer shows only an "Open" button,
+# image viewer a blank canvas). Seeding a sample file at launch makes the real
+# UI — toolbars, page/zoom controls, menus, content actions — appear, so the
+# traversal has something to explore instead of dead-ending at the root node.
+# Maps app_name -> (vm_file_path, kind). kind ∈ {"txt", "png", "pdf"} drives
+# in-VM sample-file generation (see _ensure_seed_file in traversal.py).
+APP_SEED_FILE: Dict[str, tuple] = {
+    "document viewer": ("/tmp/gui_seed/sample.pdf", "pdf"),
+    "image viewer": ("/tmp/gui_seed/sample.png", "png"),
+    "text editor": ("/tmp/gui_seed/sample.txt", "txt"),
+    "gedit": ("/tmp/gui_seed/sample.txt", "txt"),
+}
+
 # Known accessibility / window-title aliases used in the a11y tree.
 APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
     "setting": ["gnome-control-center", "Settings"],

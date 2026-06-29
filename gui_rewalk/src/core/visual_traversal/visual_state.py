@@ -260,9 +260,11 @@ class VisualStateRegistry:
 
         Layered identity:
           1. Tight pHash match + SSIM confirm → merge (fast, no VLM).
-          2. Else, if a ``judge(candidate_path, current_bytes) -> bool`` is
-             given, ask whether the current screen is the SAME FUNCTIONAL page
-             as any loose visual candidate (ignoring data/content) → merge.
+          2. Else, if a ``judge(candidate_state_id, candidate_path,
+             current_bytes) -> bool`` is given, ask whether the current screen is
+             the SAME FUNCTIONAL page as any loose visual candidate (ignoring
+             data/content; the state_id lets the judge fetch that node's known
+             function set and weigh FUNCTION over pixel appearance) → merge.
           3. Else a brand-new state id (the raw pHash hex).
         """
         from gui_rewalk.src.core.graph.state_graph import StateGraph
@@ -297,7 +299,7 @@ class VisualStateRegistry:
             for sid, cand_path in self._loose_candidates(ph, chrome_ph):
                 if os.path.exists(cand_path):
                     try:
-                        if judge(cand_path, screenshot_bytes):
+                        if judge(sid, cand_path, screenshot_bytes):
                             return sid, False
                     except Exception as e:
                         logger.debug("page-identity judge errored: %s", e)

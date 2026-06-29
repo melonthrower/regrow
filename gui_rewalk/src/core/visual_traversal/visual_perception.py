@@ -413,9 +413,10 @@ class VisualPerception:
         execute). Set ``apply_filter=False`` to keep everything (annotation).
         """
         from .visual_filter import (
-            center_in_window, should_record_node_local, candidate_priority,
-            is_enqueueable, effective_category, window_ratio_to_px,
-            keyboard_key_indices, form_field_indices, NAVIGATION_CATEGORY)
+            center_in_window, in_system_ui_band, should_record_node_local,
+            candidate_priority, is_enqueueable, effective_category,
+            window_ratio_to_px, keyboard_key_indices, form_field_indices,
+            NAVIGATION_CATEGORY)
 
         # Remember the source frame so _name_with_vlm can pHash-key its cache.
         self._cur_frame_bytes = screenshot_bytes
@@ -565,8 +566,15 @@ class VisualPerception:
 
         kept: List[VisualElement] = []
         node_local: List[Dict[str, Any]] = []
-        n_win = n_danger = n_shallow = n_lowprio = n_kbd = n_form = 0
+        n_win = n_danger = n_shallow = n_lowprio = n_kbd = n_form = n_sysui = 0
         for idx, el in enumerate(elements):
+            if in_system_ui_band(el.center, (w, h)):
+                # top status bar (clock/battery/signal/Wi-Fi/DND) or bottom nav
+                # bar — system UI, never an app function. Drop it (do not enqueue,
+                # do not record): clicking it yields a self-loop and its dynamic
+                # clock text would pollute state identity.
+                n_sysui += 1
+                continue
             if not center_in_window(el.center, self.last_window_xywh, (w, h)):
                 n_win += 1
                 continue
@@ -600,13 +608,14 @@ class VisualPerception:
                 n_lowprio += 1
             kept.append(el)
         self.last_node_local_functions = node_local
-        if n_win or n_danger or n_shallow or n_lowprio or n_kbd or n_form:
-            logger.info("visual_filter: dropped %d outside + %d dangerous + %d "
-                        "keyboard-keys + %d form-fields; kept %d/%d (%d low-priority "
-                        "display/shallow handed to explorer, %d shallow also recorded "
-                        "node-local, %d form-fields recorded node-local, modal=%s)",
-                        n_win, n_danger, n_kbd, n_form, len(kept), len(elements),
-                        n_lowprio, n_shallow, n_form, self.last_is_modal)
+        if n_win or n_danger or n_shallow or n_lowprio or n_kbd or n_form or n_sysui:
+            logger.info("visual_filter: dropped %d system-UI + %d outside + %d "
+                        "dangerous + %d keyboard-keys + %d form-fields; kept %d/%d "
+                        "(%d low-priority display/shallow handed to explorer, %d "
+                        "shallow also recorded node-local, %d form-fields recorded "
+                        "node-local, modal=%s)",
+                        n_sysui, n_win, n_danger, n_kbd, n_form, len(kept),
+                        len(elements), n_lowprio, n_shallow, n_form, self.last_is_modal)
         # re-index so SoM ids stay contiguous for the kept set
         for new_id, el in enumerate(kept):
             el.id = new_id

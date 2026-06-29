@@ -164,6 +164,11 @@ def run_full(args) -> int:
             package_aliases=android_package_aliases(),
         )
     else:
+        # The Android status/nav-bar band crop is platform geometry (a fixed system
+        # strip at top/bottom). On desktop the top is the app MENU BAR (File/Edit/…,
+        # real UI), so disable the band for desktop or it would amputate menus.
+        from gui_rewalk.src.core.visual_traversal import visual_filter as _vf
+        _vf.SYSTEM_UI_BAND_ENABLED = False
         env = DesktopGUIGenEnv(
             provider_name=args.vm_provider, path_to_vm=args.path_to_vm,
             action_space=agent.action_space,

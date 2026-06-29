@@ -42,6 +42,9 @@ GRAPH_SAVE_INTERVAL = 10
 # back into view before being clicked.
 SCROLL_PATIENCE = 2          # consecutive no-new-element swipes => bottom reached
 MAX_SCROLL_STEPS = 8         # hard cap so a runaway/infinite list can't hang
+DESKTOP_WHEEL_CLICKS = 8     # desktop per-step vertical wheel amount (pyautogui.vscroll
+                             # units; negative=down). Parked over content, this is one
+                             # viewport-ish scroll; the patience loop stops at the bottom.
 # When the cap is hit WITHOUT a bottom/patience signal the list is non-
 # terminating (Calendar's infinite agenda, a long contact/message feed). Its row
 # COUNT then varies by visit (measured 103 vs 114 on the same Schedule page),
@@ -157,14 +160,19 @@ class VisualTraversalEngine:
         self.app_name = app_name
         self.max_states = max_states
         self.max_actions = max_actions
-        # Scroll-aggregate uses touch SWIPE (Android semantics). Only enable on a
-        # touch/Android surface; desktop wheel-scroll semantics differ and the
-        # desktop path is intentionally left unchanged.
+        # Scroll-aggregate reveals below-the-fold elements. Touch (Android) uses a
+        # SWIPE; desktop uses MOVE-cursor-to-content + wheel SCROLL (the desktop
+        # wheel scrolls whatever sits under the cursor, so the cursor must be parked
+        # over the scrollable content first — see _scroll_aggregate). The re-perceive
+        # + viewport-unchanged patience loop is platform-agnostic, so enabling it on
+        # desktop only requires swapping the scroll action + restore. Full-page
+        # STITCH stays touch-only (its small-swipe overlap capture is Android-tuned).
         try:
             is_touch = str(getattr(env, "vm_platform", "")).lower() == "android"
         except Exception:
             is_touch = False
-        self._scroll_aggregate_enabled = scroll_aggregate and is_touch
+        self._is_touch = is_touch
+        self._scroll_aggregate_enabled = scroll_aggregate
         self._settle_enabled = settle
         # STITCH_NODE_IMAGE (flag, default OFF = exactly today's per-viewport
         # behaviour). When ON, _scroll_aggregate captures its scroll frames with
@@ -443,7 +451,8 @@ class VisualTraversalEngine:
         # getattr-guarded so a partially-constructed engine (test shim binding this
         # method onto a bare object) and the default-OFF flag both behave as the
         # plain per-viewport path.
-        stitching = getattr(self, "_stitch_node_image", False)
+        # STITCH is touch-only (its small-swipe overlap capture is Android-tuned).
+        stitching = getattr(self, "_stitch_node_image", False) and getattr(self, "_is_touch", True)
         # reset the per-call capture buffers (read by _register right after)
         self._last_scroll_frames = []
         self._last_scroll_offsets = []
@@ -470,10 +479,25 @@ class VisualTraversalEngine:
             self._last_scroll_offsets.append(None)
             prev_frame_elems = list(first_elements)
             prev_frame_shot = shot0
-        # smaller, slower swipe for generous overlap when stitching; the production
-        # large fling otherwise (unchanged behaviour with the flag off).
-        scroll_step_action = (_scroll_action("down", frac=STITCH_SCROLL_FRAC, slow=True)
-                              if stitching else _scroll_action("down"))
+        # Per-step scroll action. Touch: a down SWIPE (smaller/slower when stitching).
+        # Desktop: park the cursor over the scrollable content ONCE (the wheel scrolls
+        # whatever is under it), then each step is a vertical wheel scroll DOWN
+        # (pyautogui.vscroll: negative = down). The cursor stays parked for the whole
+        # loop, so one MOVE_TO suffices. All wrapped so a desktop scroll glitch falls
+        # back to the top-viewport set instead of crashing the node.
+        if getattr(self, "_is_touch", True):
+            scroll_step_action = (_scroll_action("down", frac=STITCH_SCROLL_FRAC, slow=True)
+                                  if stitching else _scroll_action("down"))
+        else:
+            try:
+                _sw, _sh = self._screen_wh(obs)
+                self.env.step({"action_type": "MOVE_TO",
+                               "parameters": {"x": int(_sw // 2), "y": int(_sh * 0.5)}},
+                              pause=0.3)
+            except Exception as ex:
+                logger.debug("desktop scroll: MOVE_TO content failed (%s)", ex)
+            scroll_step_action = {"action_type": "SCROLL",
+                                  "parameters": {"dy": -DESKTOP_WHEEL_CLICKS}}
         max_steps = STITCH_MAX_SCROLL_STEPS if stitching else MAX_SCROLL_STEPS
 
         try:
@@ -574,7 +598,17 @@ class VisualTraversalEngine:
         # wrong row. A blind ``steps`` up-swipes is unreliable (down/up swipe
         # distances differ → incomplete restore). Instead swipe up until the live
         # frame pHash-matches the registered top frame, with a bounded budget.
-        self._scroll_back_to_top(top_view, steps)
+        if getattr(self, "_is_touch", True):
+            self._scroll_back_to_top(top_view, steps)
+        else:
+            # desktop: wheel back UP (positive vscroll) to restore the canonical top
+            # position so step-0 element centers still tap the right rows.
+            for _ in range(steps + 1):
+                try:
+                    self.env.step({"action_type": "SCROLL",
+                                   "parameters": {"dy": DESKTOP_WHEEL_CLICKS}}, pause=0.2)
+                except Exception:
+                    break
         if hit_cap:
             # Non-terminating list: drop the runaway tail so the element set is
             # STABLE across visits (else the same page is captured with a varying
@@ -1178,6 +1212,44 @@ class VisualTraversalEngine:
                            attempts, self.app_name)
         return obs, relaunched, on_app
 
+    # chrome / status-bar names that carry no page-specific function (so they are
+    # left OUT of a node's function descriptor — every page has them).
+    _DESCRIPTOR_CHROME = ("back", "返回", "close", "关闭", "more options", "cancel",
+                          "dismiss", "navigate up", "go back", "上一步")
+
+    def _node_descriptor(self, state_id: str) -> Optional[Dict[str, Any]]:
+        """Title + page-specific function names for an already-registered node,
+        used as TEXT context for the identity judge so it weighs FUNCTION over
+        pixel appearance. None when the node has no stored elements (e.g. a
+        relaunch-reconnect root) -> the judge falls back to image-only."""
+        data = self._state_data.get(state_id)
+        if not data:
+            return None
+        seen: set = set()
+        funcs: List[str] = []
+        title_cands: List[Tuple[int, str]] = []
+        for e in (data.get("elements") or []):
+            nm = " ".join(str(getattr(e, "name", "") or "").split())
+            low = nm.lower()
+            if low.endswith(" icon"):
+                nm, low = nm[:-5].strip(), low[:-5].strip()
+            if not low or low in self._DESCRIPTOR_CHROME:
+                continue
+            # drop status-bar clock/battery noise (e.g. '2:13', '100%', '4.15')
+            if low.replace(":", "").replace(".", "").replace("%", "").isdigit():
+                continue
+            if low not in seen:
+                seen.add(low)
+                funcs.append(nm)
+            c = getattr(e, "center", None) or [0, 0]
+            cy = c[1] if len(c) > 1 else 0
+            if 80 < cy < 480:
+                title_cands.append((cy, nm))
+        if not funcs:
+            return None
+        title = min(title_cands)[1] if title_cands else funcs[0]
+        return {"title": title, "functions": funcs[:24]}
+
     def _register(self, obs: Dict[str, Any], path: List[Dict[str, Any]],
                   replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
                   ) -> Tuple[str, bool]:
@@ -1195,14 +1267,20 @@ class VisualTraversalEngine:
         # the screenshots dir before the stable state_id is known.
         tmp_path = self._screenshot_to_tmp(shot)
 
-        def _judge(cand_path: str, cur_bytes: bytes) -> bool:
+        def _judge(cand_sid: str, cand_path: str, cur_bytes: bytes) -> bool:
             # VLM page-identity: same functional page despite data differences?
+            # Pass the CANDIDATE node's stored function descriptor (title + function
+            # set) as TEXT context so the judge weighs FUNCTION over pixels — the fix
+            # for look-alike siblings (pixel-near/function-far -> don't false-merge)
+            # and scroll/data splits (function-near/pixel-far -> do merge) that
+            # pixels alone decide wrongly. None -> judge falls back to image-only.
             try:
                 with open(cand_path, "rb") as f:
                     cand_bytes = f.read()
             except OSError:
                 return False
-            return self.page_judge.same_page(cand_bytes, cur_bytes)
+            return self.page_judge.same_page(
+                cand_bytes, cur_bytes, cand_meta=self._node_descriptor(cand_sid))
 
         try:
             state_id, is_new = self.registry.register(shot, tmp_path, judge=_judge)

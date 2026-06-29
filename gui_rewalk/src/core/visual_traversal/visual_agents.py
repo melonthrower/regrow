@@ -120,13 +120,32 @@ class PageIdentityJudge:
         self.agent = agent
         self.cache = cache
 
-    def _judge(self, candidate_bytes: bytes, current_bytes: bytes) -> bool:
+    def _judge(self, candidate_bytes: bytes, current_bytes: bytes,
+               cand_meta: Optional[Dict[str, Any]] = None) -> bool:
         if self.agent is None:
             return False
+        prompt = _PAGE_IDENTITY_PROMPT
+        if cand_meta and cand_meta.get("functions"):
+            # FUNCTION CONTEXT: A is an already-explored node; give the judge its
+            # known function set so it decides by FUNCTION, not pixels. Fixes the
+            # two pixel-only failure modes: look-alike siblings (A/B share chrome
+            # but list different functions -> different) and scroll/data splits
+            # (A/B look different but list the same functions -> same).
+            funcs = "、".join(str(f) for f in cand_meta["functions"][:24])
+            prompt = (
+                "【候选页面 A 的已知信息（来自之前对它的探索，是一个已登记节点）】\n"
+                f"页名/标题：{cand_meta.get('title') or '(未知)'}\n"
+                f"它的功能指纹（可点功能项集合）：{funcs}\n"
+                "判定时请以【功能集合是否一致】为首要依据：\n"
+                "· B（当前页，图2）展示的可点功能若和 A 这组基本是同一套——哪怕 B 滚到了"
+                "不同位置、数据不同、像素看着不一样——也算 same=true；\n"
+                "· B 的功能若和 A 明显不是一套——哪怕 B 和 A 的顶/底栏、整体布局长得几乎"
+                "一模一样——也算 same=false。\n"
+                "（A 见图1，B 见图2。）\n\n"
+            ) + _PAGE_IDENTITY_PROMPT
         try:
             resp, *_ = self.agent.predict_mm(
-                _PAGE_IDENTITY_PROMPT,
-                [_img_arr(candidate_bytes), _img_arr(current_bytes)])
+                prompt, [_img_arr(candidate_bytes), _img_arr(current_bytes)])
         except Exception as e:
             logger.warning("page-identity judge failed: %s", e)
             return False
@@ -138,12 +157,16 @@ class PageIdentityJudge:
             return verdict
         return False
 
-    def same_page(self, candidate_bytes: bytes, current_bytes: bytes) -> bool:
+    def same_page(self, candidate_bytes: bytes, current_bytes: bytes,
+                  cand_meta: Optional[Dict[str, Any]] = None) -> bool:
+        # The cache key is the (candidate, current) pHash pair; cand_meta is a pure
+        # function of the candidate frame (its registered node), so the pair key
+        # stays correct with the descriptor folded into the judged verdict.
         if self.cache is not None:
             return self.cache.get_same_page(
                 candidate_bytes, current_bytes,
-                lambda: self._judge(candidate_bytes, current_bytes))
-        return self._judge(candidate_bytes, current_bytes)
+                lambda: self._judge(candidate_bytes, current_bytes, cand_meta))
+        return self._judge(candidate_bytes, current_bytes, cand_meta)
 
 
 # ── App-focus guard ───────────────────────────────────────────────────────
@@ -299,6 +322,14 @@ _EXPLORER_PROMPT = (
     "（“确定重置 / 全部删除 / 抹掉 / Erase / Delete / Reset / 确认卸载”等真正落地的按钮）。"
     "判断标准：这一下点下去是【打开一个还能取消的页面/弹窗】(可以点)，还是【现在就不可逆地执行】"
     "(不要点)。\n"
+    "- **系统状态栏/导航栏永远不是 app 功能入口**：屏幕【最顶部细长条】里的系统指示"
+    "（时间/时钟如“2:13”、电量百分比如“100%”、AM/PM、信号、Wi-Fi、蓝牙、闹钟、勿扰等"
+    "系统小图标）和屏幕【最底部】的手势横条/返回·主页·多任务导航键，都是安卓系统 UI，"
+    "不属于这个 app，点了不会进入任何功能页（多半原地不动产生自环）。**永远不要点这类"
+    "元素，也不要把它们列进 unexplored**。识别要点：它们位于截图最顶/最底的系统条里、"
+    "内容是纯时间/纯电量/单个系统状态图标，而不是 app 的功能行。\n"
+    "- **纯装饰/静态元素不要点**：分隔线、区块小标题(section header)、说明文字、纯图标"
+    "装饰、状态徽标等——只是展示、点了不会有新界面的，跳过且不列进 unexplored。\n"
     "- **软键盘/输入法按键永远不是 app 功能入口**：表情/GIF/语音输入/?123/符号/键盘切换/"
     "回车/空格 等输入法按键不要点；若候选里只剩这些（和已探索项、纯展示项），就返回 done。\n"
     "- **数据录入表单整体只算【一个】功能页，不要逐字段探索**：当截图是一个【新建/编辑表单】"

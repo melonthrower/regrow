@@ -270,6 +270,51 @@ def center_in_window(center_px: List[int], window_xywh_px: Optional[List[int]],
     return (wx - mx) <= cx <= (wx + ww + mx) and (wy - my) <= cy <= (wy + wh + my)
 
 
+# ── System-UI band suppression (Android status bar + gesture nav bar) ─────────
+# The top status bar (clock / battery / signal / Wi-Fi / DND) and the bottom
+# gesture nav bar are SYSTEM UI — not part of any app. A screenshot-only pipeline
+# has no a11y "app subtree" to crop them out, and for a FULLSCREEN app (Settings,
+# most apps) the VLM reports the window as the WHOLE screen, so center_in_window
+# does NOT remove them. They then reach the explorer and get CLICKED — producing
+# useless self-loop edges (the "2:13" clock, "100%" battery, "AM") that burn
+# exploration budget + a VLM judge call each, and because the clock TEXT CHANGES
+# every minute ("2:13"->"3:15"->"4:19") it also perturbs pHash/SSIM state
+# identity (the dynamic-text state-split failure mode).
+#
+# This is platform GEOMETRY, not app semantics: the Android status bar is a fixed
+# ~24-32dp strip at the very top and the nav bar a fixed strip at the very bottom
+# on EVERY screen of EVERY app. So a thin top/bottom band is the correct,
+# deterministic tool (a VLM prompt would pay a call per frame to re-derive a
+# constant, and the VLM window bbox is too imprecise to catch it — which is
+# exactly why the clock survives today). App content and toolbars (back-arrow,
+# page title, search bar) always sit BELOW the status bar, so a conservative band
+# never clips a real control — measured: status bar ends ~3.3% of height, the
+# nearest real control (back arrow) sits at ~7%.
+SYSTEM_UI_BAND_ENABLED = True
+STATUS_BAR_FRAC = 0.04   # top 4% (~77px @1920h): status bar only, above any app toolbar
+# Bottom band is deliberately TIGHTER than the top: the gesture pill is rarely
+# even detected as a candidate, so this band's only real job is the literal
+# nav-bar strip. Kept at 2% (~38px) so it never clips a real row that scrolled to
+# the bottom edge — verified against live data: every real row dropped here also
+# exists mid-screen (scroll-aggregate brings every row into the viewport centre),
+# so the bottom copy is redundant; only OCR garbage on the nav strip is removed.
+NAV_BAR_FRAC = 0.02      # bottom 2% (~38px): gesture pill region only
+
+
+def in_system_ui_band(center_px: List[int], screen_wh: Tuple[int, int]) -> bool:
+    """True iff the element center sits in the top status-bar band or the bottom
+    nav-bar band — system UI that no app traversal should ever click.
+
+    General to all Android apps (platform geometry, not per-app). Returns False
+    when ``SYSTEM_UI_BAND_ENABLED`` is off (e.g. a future desktop port).
+    """
+    if not SYSTEM_UI_BAND_ENABLED:
+        return False
+    _, h = screen_wh
+    cy = center_px[1]
+    return cy < STATUS_BAR_FRAC * h or cy > (1.0 - NAV_BAR_FRAC) * h
+
+
 def effective_category(category: Optional[str], name: Optional[str]) -> str:
     """Resolve the final category, applying the name-based danger safety net.
 

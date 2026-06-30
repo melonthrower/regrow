@@ -128,6 +128,31 @@ def assign_element_uids(screenshot_bytes: bytes, elements) -> None:
         el.uid = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
+# Ubiquitous chrome labels that appear on MANY pages — too weak to identify a
+# node by, so they are dropped from the button-set identity / coverage universe.
+_GENERIC_BUTTONS = frozenset({
+    "back", "navigate up", "up", "more options", "more", "menu", "close", "ok",
+    "cancel", "done", "next", "search",
+    "返回", "向上", "更多", "更多选项", "菜单", "关闭", "确定", "取消", "下一步", "搜索",
+})
+
+
+def normalize_button_names(names) -> set:
+    """Normalise grounded element NAMES into a comparable identity set.
+
+    Lower-case, collapse whitespace, drop empties / 1-char fragments / ubiquitous
+    chrome (Back/Search/…). The result is the page's *discriminating* button set —
+    used both for button-containment state identity and as the coverage ledger's
+    universe. Clean grounding names (no OCR garbage) make this set reliable."""
+    out = set()
+    for n in (names or []):
+        s = " ".join(str(n or "").lower().split())
+        if len(s) < 2 or s in _GENERIC_BUTTONS:
+            continue
+        out.add(s)
+    return out
+
+
 # Element appearance match threshold (pHash Hamming distance). Two crops within
 # this distance are treated as the SAME element — absorbs YOLO/OCR box jitter
 # (measured 6-26 bits under jitter, so精确相等 fails; approximate matching works).
@@ -202,6 +227,15 @@ class VisualStateRegistry:
         # stays untouched. Used only to widen loose-candidate selection so a
         # scrollable-list page reaches the page-identity judge (see register).
         self._chrome: Dict[str, "imagehash.ImageHash"] = {}
+        # state_id -> FULL discriminating button-name set of the node (from the
+        # node's grounded elements). Two uses, one structure:
+        #   * BUTTON-SET IDENTITY: a partial / mid-scroll viewport whose buttons
+        #     are a subset of a node's set IS that node (pHash on the top frame
+        #     can't see this — see identify_by_buttons).
+        #   * COVERAGE LEDGER: the universe of buttons that must each be clicked.
+        self._buttons: Dict[str, frozenset] = {}
+        # state_id -> set of button names already clicked (the ledger's progress).
+        self._clicked: Dict[str, set] = {}
 
     def _ssim(self, path_a: str, path_b: str) -> float:
         try:
@@ -255,17 +289,22 @@ class VisualStateRegistry:
         return [(sid, path) for _d, sid, path in scored[:k]]
 
     def register(self, screenshot_bytes: bytes, screenshot_path: str,
-                 judge=None) -> Tuple[str, bool]:
+                 judge=None, button_names=None) -> Tuple[str, bool]:
         """Return (state_id, is_new).
 
-        Layered identity:
+        Layered identity (cheap → expensive):
           1. Tight pHash match + SSIM confirm → merge (fast, no VLM).
-          2. Else, if a ``judge(candidate_state_id, candidate_path,
+          2. BUTTON-SET containment: when ``button_names`` (the current frame's
+             grounded buttons) are a subset of a known node's full button set,
+             that node IS the match — re-identifies a partial / mid-scroll
+             viewport whose top-frame pHash differs but whose buttons ⊆ the page
+             (see ``identify_by_buttons``). No VLM.
+          3. Else, if a ``judge(candidate_state_id, candidate_path,
              current_bytes) -> bool`` is given, ask whether the current screen is
              the SAME FUNCTIONAL page as any loose visual candidate (ignoring
              data/content; the state_id lets the judge fetch that node's known
              function set and weigh FUNCTION over pixel appearance) → merge.
-          3. Else a brand-new state id (the raw pHash hex).
+          4. Else a brand-new state id (the raw pHash hex).
         """
         from gui_rewalk.src.core.graph.state_graph import StateGraph
 
@@ -291,7 +330,17 @@ class VisualStateRegistry:
             if self._ssim(known_path, screenshot_path) >= self.ssim_threshold:
                 return best_id, False
 
-        # 2. semantic same-functional-page (1 vs 2 alarms, OR a scrollable list
+        # 2. button-set containment (no VLM): a partial / mid-scroll viewport
+        #    whose grounded buttons are a subset of a known node's full button
+        #    set IS that node. This is the re-identification the top-frame pHash
+        #    cannot do — a middle viewport hashes differently, but its buttons
+        #    (Storage / Sound / Display …) are a subset of the page's full set.
+        if button_names:
+            bid = self.identify_by_buttons(button_names)
+            if bid is not None:
+                return bid, False
+
+        # 3. semantic same-functional-page (1 vs 2 alarms, OR a scrollable list
         #    showing different rows): VLM judge on loose candidates. Pixels differ
         #    (data/scroll changed) so pHash/SSIM miss it; the chrome-band distance
         #    lets a scrolled list page through to the judge (see _loose_candidates).
@@ -304,11 +353,104 @@ class VisualStateRegistry:
                     except Exception as e:
                         logger.debug("page-identity judge errored: %s", e)
 
-        # 3. genuinely new
+        # 4. genuinely new
         self._states[phash_hex] = (ph, screenshot_path)
         if chrome_ph is not None:
             self._chrome[phash_hex] = chrome_ph
         return phash_hex, True
+
+    # ── button-set identity + coverage ledger ────────────────────────────
+    def set_buttons(self, state_id: str, names) -> None:
+        """Record a node's FULL discriminating button-name set (its grounded
+        element names). Used for button-containment identity AND as the coverage
+        ledger's universe. Call once the node's full element set is known (after
+        scroll-aggregate / stitch)."""
+        self._buttons[state_id] = frozenset(normalize_button_names(names))
+        self._clicked.setdefault(state_id, set())
+
+    def _common_buttons(self, min_frac: float = 0.5, min_nodes: int = 4) -> frozenset:
+        """Button names shared across MANY nodes — app chrome that carries NO page
+        identity: the desktop Settings LEFT SIDEBAR (Network / Bluetooth / Sound /
+        Display / … repeated on every panel), a persistent top toolbar, a bottom
+        nav bar. A name is common when it appears in >= max(min_nodes, min_frac *
+        #nodes) nodes. Empty until enough nodes exist; mobile pages (which share no
+        sidebar — each page's rows are its own) never accumulate a common set, so
+        this is a no-op there and only kicks in on shared-chrome apps."""
+        n = len(self._buttons)
+        if n < min_nodes:
+            return frozenset()
+        thresh = max(min_nodes, int(min_frac * n + 0.999))
+        counts: Dict[str, int] = {}
+        for node_set in self._buttons.values():
+            for name in node_set:
+                counts[name] = counts.get(name, 0) + 1
+        return frozenset(name for name, c in counts.items() if c >= thresh)
+
+    def identify_by_buttons(self, names, min_overlap: float = 0.6,
+                            min_hits: int = 2) -> Optional[str]:
+        """Identify a node by DISCRIMINATING button-set containment.
+
+        A partial / mid-scroll viewport whose page-unique buttons are a subset of a
+        node's page-unique set IS that node — the re-identification pHash on the top
+        frame can't do (a middle viewport hashes differently).
+
+        **Shared chrome is deduplicated first** (the user's desktop-Settings case):
+        buttons appearing across many nodes — the left sidebar's Network / Bluetooth
+        / Sound / … rows present on EVERY panel — carry no page identity, so they
+        are removed from BOTH the viewport and the node sets before matching.
+        Otherwise every panel (all carrying the same 22 sidebar rows) would contain
+        the viewport equally well and the ambiguity guard would refuse to decide.
+        After de-duping, only the panel content distinguishes Sound from Display.
+
+        Returns the best UNAMBIGUOUS container, or None (only shared chrome visible,
+        no confident match, or a tie)."""
+        common = self._common_buttons()
+        vp = normalize_button_names(names) - common
+        if len(vp) < min_hits:
+            return None  # only shared chrome visible -> cannot disambiguate
+        scored = []
+        for sid, node_set in self._buttons.items():
+            node_disc = node_set - common
+            hits = len(vp & node_disc)
+            if hits >= min_hits and hits / len(vp) >= min_overlap:
+                scored.append((hits, hits / len(vp), sid))
+        if not scored:
+            return None
+        scored.sort(reverse=True)
+        # ambiguity guard: a tie on hit count means >1 node contains the viewport
+        # equally well -> don't guess (caller falls back to the VLM page-judge).
+        if len(scored) >= 2 and scored[1][0] == scored[0][0]:
+            return None
+        return scored[0][2]
+
+    def mark_clicked(self, state_id: str, name) -> None:
+        """Ledger: record that a button was clicked on this node (for coverage)."""
+        n = " ".join(str(name or "").lower().split())
+        if n:
+            self._clicked.setdefault(state_id, set()).add(n)
+
+    def unclicked_buttons(self, state_id: str) -> set:
+        """The node's PAGE-UNIQUE buttons not yet clicked — its own per-node
+        coverage frontier. Shared chrome (the sidebar repeated on every page) is
+        excluded: it is one navigation structure, explored once across the graph
+        (every sidebar row is already an edge to its own node), not re-drained on
+        each page."""
+        common = self._common_buttons()
+        return (set(self._buttons.get(state_id, frozenset())) - common) - \
+            self._clicked.get(state_id, set())
+
+    def coverage(self, state_id: str) -> Tuple[int, int]:
+        """(#clicked, #total) PAGE-UNIQUE buttons for a node — shared chrome (the
+        sidebar / toolbar, counted once globally) is excluded so a node's coverage
+        reflects its own functions, not the sidebar repeated on every page."""
+        total = self._buttons.get(state_id, frozenset()) - self._common_buttons()
+        clicked = self._clicked.get(state_id, set()) & total
+        return len(clicked), len(total)
+
+    def common_buttons(self) -> frozenset:
+        """The shared-chrome button set (sidebar / toolbar) deduped out of identity
+        and per-node coverage — exposed for the engine's global coverage view."""
+        return self._common_buttons()
 
     def known_path(self, state_id: str) -> Optional[str]:
         rec = self._states.get(state_id)

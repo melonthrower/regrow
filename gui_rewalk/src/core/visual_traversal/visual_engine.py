@@ -1179,8 +1179,11 @@ class VisualTraversalEngine:
         # back to relaunch if that didn't return us on-app. (reviewer #3)
         if not on_app:
             try:
+                # 'back' is Android-only; desktop has no 'back' key (pyautogui raises)
+                # — use Escape there to dismiss the topmost overlay/dialog.
+                _dismiss_key = "back" if getattr(self, "_is_touch", True) else "esc"
                 obs = self.env.step(
-                    {"action_type": "PRESS", "parameters": {"key": "back"}},
+                    {"action_type": "PRESS", "parameters": {"key": _dismiss_key}},
                     pause=DEFAULT_PAUSE)
                 shot = obs.get("screenshot")
                 if shot and self.focus_guard.on_app(shot):
@@ -1282,8 +1285,22 @@ class VisualTraversalEngine:
             return self.page_judge.same_page(
                 cand_bytes, cur_bytes, cand_meta=self._node_descriptor(cand_sid))
 
+        # Ground the arrival frame for BUTTON-SET identity: a mid-scroll revisit
+        # hashes differently from the registered top frame, but its buttons are a
+        # subset of the page's full set, so register() can re-identify it (no new
+        # node). Cheap on a pHash-matchable frame (perception reuse-hook returns
+        # cached elements for free); only a genuinely-unseen frame pays a VLM call.
+        arrival_els = None
+        arrival_names = None
+        if getattr(self.perception, "use_vlm_grounding", False):
+            try:
+                arrival_els = self.perception.detect_and_name(shot)
+                arrival_names = [e.name for e in arrival_els]
+            except Exception as e:
+                logger.debug("arrival grounding for button-id failed (%s)", e)
         try:
-            state_id, is_new = self.registry.register(shot, tmp_path, judge=_judge)
+            state_id, is_new = self.registry.register(
+                shot, tmp_path, judge=_judge, button_names=arrival_names)
         finally:
             try:
                 os.unlink(tmp_path)
@@ -1314,8 +1331,10 @@ class VisualTraversalEngine:
             else:
                 # PER-VIEWPORT PATH (flag off, or stitch fell back). Identical to the
                 # prior behaviour: name the top viewport, then scroll-aggregate the
-                # below-the-fold rows with per-viewport naming.
-                elements = self.perception.detect_and_name(shot)
+                # below-the-fold rows with per-viewport naming. Reuse the arrival
+                # grounding (already computed for button-id) to avoid a 2nd call.
+                elements = (arrival_els if arrival_els is not None
+                            else self.perception.detect_and_name(shot))
                 node_local = list(self.perception.last_node_local_functions)
                 # In-node scroll-aggregate: reveal below-the-fold clickable rows so
                 # long-list pages (settings/clock/contacts) are explored in full,
@@ -1331,6 +1350,10 @@ class VisualTraversalEngine:
             # graph edge's element_id) and were the source of the mis-clicks. One
             # node, one id space — assigned once the full element set is known.
             self._renumber_unique(elements)
+            # Record this node's full button universe — doubles as the coverage
+            # ledger (every meaningful button to be clicked) AND the button-set
+            # identity index (so a future mid-scroll viewport re-identifies here).
+            self.registry.set_buttons(state_id, [el.name for el in elements])
             # Assign visual uids from the TOP frame for the PER-VIEWPORT path (the
             # registered, identity frame). The STITCH path already assigned uids from
             # the composite (where each element's true appearance lives) inside
@@ -1447,6 +1470,13 @@ class VisualTraversalEngine:
         if not data:
             return []
         out: List[VisualElement] = []
+        # Dynamically-detected SHARED buttons: a sidebar / tab bar that recurs
+        # across many nodes (desktop Settings' Network/Bluetooth/Sound on EVERY
+        # panel). Treated like chrome below — explored once globally, matched by
+        # NAME (stable) rather than the appearance hash (which drifts with the
+        # selected/highlighted state and would re-explore the sidebar per panel).
+        shared = (self.registry.common_buttons()
+                  if hasattr(self.registry, "common_buttons") else frozenset())
         for e in data["elements"]:
             if e.visited or e.uid in self._visited_uids:
                 continue
@@ -1467,7 +1497,10 @@ class VisualTraversalEngine:
             if self._is_generic_name(e.name):
                 e.visited = True
                 continue
-            if self._is_chrome_name(e.name):
+            if self._is_chrome_name(e.name) or \
+                    " ".join((e.name or "").lower().split()) in shared:
+                # chrome (Back/Home/Close) OR a shared sidebar/tab entry: exploring
+                # it once ANYWHERE covers all pages -> GLOBAL name dedup.
                 if self.mem.is_explored(e.name):
                     e.visited = True
                     continue
@@ -1475,7 +1508,35 @@ class VisualTraversalEngine:
                 e.visited = True
                 continue
             out.append(e)
+        # Homogeneous-list collapse: items the VLM tagged with the SAME ``group``
+        # (multiple alarms / contacts / songs — same kind, only the data differs)
+        # are explored through ONE representative; the rest are marked visited so a
+        # long list does not burn one click per row (they lead to the same kind of
+        # detail page, which the state-identity judge merges anyway). The full set
+        # still lives in the node's elements (capability inventory knows the list
+        # exists); we just don't enqueue every row.
+        if any((e.group or "").strip() for e in out):
+            seen_groups: set[str] = set()
+            collapsed: List[VisualElement] = []
+            for e in out:
+                g = (getattr(e, "group", "") or "").strip()
+                if g and g in seen_groups:
+                    e.visited = True
+                    continue
+                if g:
+                    seen_groups.add(g)
+                collapsed.append(e)
+            return collapsed
         return out
+
+    def _is_shared_button(self, name: str) -> bool:
+        """A name the registry detected as a SHARED button — recurring across many
+        nodes (a desktop Settings sidebar entry, a persistent tab bar). Explored
+        once globally; matched by NAME (stable across the selected/highlighted
+        state, unlike the appearance hash)."""
+        n = " ".join((name or "").lower().split())
+        return bool(n) and hasattr(self.registry, "common_buttons") \
+            and n in self.registry.common_buttons()
 
     @staticmethod
     def _is_generic_name(name: str) -> bool:
@@ -1753,7 +1814,8 @@ class VisualTraversalEngine:
             if not is_seed:
                 self.mem.mark_explored(
                     current_id, elem.name,
-                    global_scope=self._is_chrome_name(elem.name))
+                    global_scope=(self._is_chrome_name(elem.name)
+                                  or self._is_shared_button(elem.name)))
             # If the element was revealed below the fold by the in-node scroll
             # aggregate, bring it back into view first; record those swipes in the
             # path so hard-reset replay can reach it again. After scrolling, the

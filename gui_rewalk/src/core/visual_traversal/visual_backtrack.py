@@ -61,6 +61,12 @@ BACK_SETTLE_PAUSE = 1.5
 
 
 def _press(env, key: str, pause: float = DEFAULT_PAUSE) -> Dict[str, Any]:
+    # 'back' is the Android KEYCODE_BACK; desktop (pyautogui) has no 'back' key and
+    # raises "Key must be one of …". On desktop use Escape (closes the topmost
+    # dialog/menu); real back-navigation there is handled by the hard-reset replay
+    # tier, so a non-climbing Escape is harmless — it just must not crash the run.
+    if key == "back" and str(getattr(env, "vm_platform", "")).lower() != "android":
+        key = "esc"
     return env.step({"action_type": "PRESS", "parameters": {"key": key}}, pause=pause)
 
 

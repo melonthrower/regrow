@@ -68,7 +68,9 @@ def parse_args() -> argparse.Namespace:
     # traversal limits / output
     p.add_argument("--max_states", type=int, default=30)
     p.add_argument("--max_actions", type=int, default=100)
-    p.add_argument("--result_dir", default="result_visual")
+    p.add_argument("--result_dir", default="graphs",
+                   help="base dir for graph output; each run is saved under "
+                        "<result_dir>/<YYYYMMDD>/<app_name>/ (date / app / files)")
     p.add_argument("--box_threshold", type=float, default=0.05)
     p.add_argument("--iou_threshold", type=float, default=0.7)
     p.add_argument("--stitch_node_image", action="store_true",
@@ -76,6 +78,12 @@ def parse_args() -> argparse.Namespace:
                         "one full-page composite, name it ONCE (fewer VLM calls), "
                         "and use it as the node image. Android-only; identity is "
                         "unchanged (element-set). Default off = per-viewport.")
+    p.add_argument("--vlm_grounding", action="store_true",
+                   help="VLM_GROUNDING: source elements from ONE VLM call that "
+                        "returns name+type+category+bbox directly (no YOLO/OCR). "
+                        "Recovers prominent rows YOLO misses (Settings 'Network & "
+                        "internet') and emits no OCR garbage. YOLO+OCR stays as the "
+                        "automatic fallback when grounding yields nothing.")
     return p.parse_args()
 
 
@@ -114,6 +122,7 @@ def run_perception_only(args) -> int:
                                   use_ocr=not args.no_ocr,
                                   ocr_engine=args.ocr_engine,
                                   ocr_languages=[s for s in args.ocr_lang.split(",") if s])
+    perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
 
     with open(args.image, "rb") as f:
         shot = f.read()
@@ -182,10 +191,19 @@ def run_full(args) -> int:
                                   use_ocr=not args.no_ocr,
                                   ocr_engine=args.ocr_engine,
                                   ocr_languages=[s for s in args.ocr_lang.split(",") if s])
+    perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
 
-    output_root = os.path.join(args.result_dir,
-                               f"{args.app_name}_{time.strftime('%Y%m%d_%H%M%S')}")
+    # Standard graph layout: <result_dir>/<YYYYMMDD>/<app_name>/  (date / app /
+    # graph files: graph.json, node_artifacts/, screenshots/). A same-day re-run
+    # of the same app gets an _HHMMSS suffix so it never clobbers the earlier
+    # graph. Override the base dir with --result_dir (default "graphs").
+    _date, _hms = time.strftime("%Y%m%d"), time.strftime("%H%M%S")
+    _app = args.app_name or "app"
+    output_root = os.path.join(args.result_dir, _date, _app)
+    if os.path.isdir(output_root) and os.listdir(output_root):
+        output_root = os.path.join(args.result_dir, _date, f"{_app}_{_hms}")
     os.makedirs(output_root, exist_ok=True)
+    logger.info("graph output -> %s", output_root)
 
     from gui_rewalk.src.core.graph.traversal import startup_reset_app
 

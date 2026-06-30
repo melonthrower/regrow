@@ -59,9 +59,14 @@ def main() -> int:
 
     synth = CapabilitySynthesizer(args.node_dir, agent=agent)
 
-    # Only a11y nodes with controls are worth synthesizing.
+    # Nodes worth synthesizing. The synthesizer is SCREENSHOT-driven (VLM looks at
+    # node_dir/<id>/screenshot.png + an element list from elements.json; grounding
+    # element_ids are optional — it can describe a control's visual position from
+    # the screenshot alone). So pure-VISUAL nodes (state_type="visual", a11y-free
+    # traversal) are equally synthesizable — they have the same screenshot.png +
+    # elements.json. Accept both; only state-less/transient nodes are skipped.
     node_ids = [n for n, d in graph.graph.nodes(data=True)
-                if d.get("state_type") == "a11y"]
+                if d.get("state_type") in ("a11y", "visual")]
     if args.limit:
         node_ids = node_ids[:args.limit]
     logger.info("Synthesizing capabilities for %d a11y nodes...", len(node_ids))

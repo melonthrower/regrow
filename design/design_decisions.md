@@ -1187,3 +1187,28 @@ content_scroll_point; DRAG 用坐标救滑条 CAP004); `_build_nav_suggestion` �
 **极可能全是污染假象**(红点=正确坐标画在被覆盖的错帧上)。**大概率只一个根因, 修了串号+grounding_miss 一起消失。**
 
 **验证计划**: 服务器开12路并行每路2条(24条), 跑 `trajectory_qc.py` → 预期 contamination=0 且 grounding_miss→近0。
+
+## D32 (c) 出区块点击守卫: 区块 bbox 判界(否决列判界) + DRAG 实机验证 (2026-07-06, 小克)
+
+**背景**: foldcheck5 点飞链(见 memory visual-traversal-overnight-260706): below-fold retarget 误匹配远处
+look-alike(`Color [187,761]->[1123,48]` 撞上 "Network" 标题)→点飞→边 dst 记错→8节点早停。三层防线中
+(c) 外层原定"列判界"(垂直滚 x 列不变, 落点 x 出元素 bbox 列范围就 fail-closed)。
+
+**用户拍板(本条核心)**: 列判界**否决**——横向可拖列表(轮播/横向卡片流)拖动后 x 合法大幅变化, 列约束会误杀。
+改为**区块判界**: 元素只可能在自己所属区块内移动(区块 bbox 同时约束纵滚与横拖), `live_center` 出
+`elem.region_bbox` 即 mis-locate → 丢弃 → 走既有 fail-closed 跳点击(不点飞、不记脏边)。无 region_bbox
+的元素不设防(零误伤)。
+
+**落地**: 判断抽成模块级 `_region_guard_reject(elem, live_center)`(visual_engine.py, `_click_action` 旁),
+主循环 ~3320 调用; `region_bbox` 在 `_regional_scroll_dedup` 两处(首屏 1132/滚后 1216)打标, 点击时 elem 为
+同轮内存对象、动态属性可达(遍历无 resume, 不经序列化)。TDD: `tools/test_region_click_guard.py` 6用例
+(含 foldcheck5 真实飞点、横向大位移区块内放行、无标不设防、边界含端点) 全 PASS。
+
+**DRAG 现状(用户问, 已查+实测)**: env 层桌面 `DRAG`/`DRAG_TO`(pyautogui.dragTo)+`SCROLL left/right`(hscroll)
+齐备, android DRAG 早修(CAP004); **遍历引擎层从不发 DRAG/横向滚**——横向列表是探索盲区(待办能力, 非 bug)。
+实机验证: `_scratch/verify_drag.py` v2(计算器 TYPE 数字→diff 最大连通域定位数字区→DRAG 横扫选中→选中反色
+97.33% 像素变化) **PASS**。v1 教训: 全屏 diff bbox 会吞顶栏/壁纸噪点, 拖点落 GNOME 顶栏——定位要用最大连通域
+且别拖 headerbar(易按到按钮)。
+
+**接续点**: 短验证跑 `result_foldcheck6 --max_states 20 --max_actions 60` 验点击准确性(侧栏页各成独立节点、
+无 retarget 飞点、节点数 >> 8、不早停)。

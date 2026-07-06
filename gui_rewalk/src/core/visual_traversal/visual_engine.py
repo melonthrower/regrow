@@ -15,16 +15,22 @@ Reuses ``StateGraph`` (add_state/add_transition/save) with ``state_type=
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
 import os
 from collections import deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .visual_perception import VisualPerception, VisualElement
-from .visual_state import VisualStateRegistry, ElementMatcher, assign_element_uids
-from .visual_backtrack import VisualBacktracker
+from .visual_state import (VisualStateRegistry, ElementMatcher,
+                           assign_element_uids, signature_names)
+# (VisualBacktracker removed 2026-07-05 — the graph router is the sole backtrack
+#  mechanism; route_to self-handles no-path via hard-reset-to-root.)
 from .artifacts import ArtifactWriter
 from . import visual_relocate as _reloc
+# [REGION-SCROLL CHANGE 8] region-dedup (node→region→button). Only used when the
+# region_dedup flag is on; import is harmless otherwise. revert: remove this import.
+from .region_registry import RegionRegistry, assign_elements_to_regions
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +48,14 @@ GRAPH_SAVE_INTERVAL = 10
 # back into view before being clicked.
 SCROLL_PATIENCE = 2          # consecutive no-new-element swipes => bottom reached
 MAX_SCROLL_STEPS = 8         # hard cap so a runaway/infinite list can't hang
+# [REGION-SCROLL CHANGE 10] desktop lists (long Settings sidebar in a small window)
+# may need more small wheel steps than the mobile fling cap to reach the true bottom.
+DESKTOP_MAX_SCROLL_STEPS = 16
+# [REGION-SCROLL CHANGE 11] Do NOT VLM-ground every scroll frame. Track movement with
+# the CHEAP crop-pHash each step; only run a (costly) VLM grounding when the region
+# view has changed by >= this pHash distance since the LAST grounding (~one page of
+# new rows), plus once at the true bottom. Cuts grounding from per-step to ~per-page.
+GROUND_STRIDE_DISTANCE = 12
 DESKTOP_WHEEL_CLICKS = 8     # desktop per-step vertical wheel amount (pyautogui.vscroll
                              # units; negative=down). Parked over content, this is one
                              # viewport-ish scroll; the patience loop stops at the bottom.
@@ -62,6 +76,7 @@ MAX_BELOW_FOLD_ON_RUNAWAY = 12
 # (settle check + scroll-stuck detection).
 VIEW_STABLE_DISTANCE = 4
 SETTLE_MAX_POLLS = 4         # frames to poll for a stable canonical screenshot
+INTERRUPTION_MAX_ROUNDS = 3  # bounded dismiss->re-observe rounds for stacked popups
 SETTLE_PAUSE = 0.6
 
 # ── Full-page STITCH (STITCH_NODE_IMAGE flag) ────────────────────────────────
@@ -87,6 +102,20 @@ STITCH_VLM_MAX_H = 3500
 # copies a seam row then makes in both chunks are deduped by appearance pHash
 # (ElementMatcher) when the chunks' element sets are merged. ~one tall list row.
 STITCH_TILE_OVERLAP_PX = 140
+
+# ── [SCROLL-MAP CHANGE 18] map-based desktop goto (flag-guarded, default OFF) ──
+# design/modules/scroll_scheme.md: the region is scrolled ONCE into a pixel-exact
+# tall MAP; later gotos MEASURE the live viewport's offset inside the map instead
+# of counting wheel steps (fling/animation displacement is not reproducible).
+# Validated standalone: _scratch/_scrollmap_probe.py run8 = 5/5 landings,
+# _scrollmap_sound_demo.py ALL PASS (incl. stale-map auto-rebuild).
+# revert: set env GUIWALK_SCROLL_MAP=0 (default) — every _map_* path is dormant.
+SCROLL_MAP_ENABLED = os.environ.get("GUIWALK_SCROLL_MAP", "0") == "1"
+SCROLL_MAP_WHEEL_STEP = 3      # small capture step => generous stitch overlap
+SCROLL_MAP_MAX_FRAMES = 24     # map-build frame cap
+SCROLL_MAP_SERVO_BUDGET = 18   # measure->step fixes per goto
+SCROLL_MAP_STRIP_SCORE = 0.75  # localize strip acceptance (0.6 let wallpaper through)
+SCROLL_MAP_STRIPS_AGREE = 3    # strips that must agree (±3px) on the offset
 
 
 # Names that carry no discriminating function — perception emits these for
@@ -128,11 +157,89 @@ def _scroll_action(direction: str, amount: int = 1,
     return {"action_type": "SCROLL", "parameters": params}
 
 
+# [REGION-SCROLL CHANGE 6 helpers] name normalisation for OCR name-verify.
+_NAME_TOK = re.compile(r"[0-9a-z一-鿿]+")
+
+
+def _norm_name(s: str) -> str:
+    """Lowercase, keep alnum + CJK tokens, collapse whitespace."""
+    return " ".join(_NAME_TOK.findall((s or "").lower()))
+
+
+def _name_match(target: str, got: str) -> bool:
+    """True if OCR/live text ``got`` plausibly IS the ``target`` label.
+    Substring hit, or >=60% of the target's tokens present in ``got``."""
+    if not target or not got:
+        return False
+    if target in got:
+        return True
+    tt = set(_NAME_TOK.findall(target))
+    gg = set(_NAME_TOK.findall(got))
+    return bool(tt) and (len(tt & gg) / len(tt)) >= 0.6
+
+
+# [REGION-SCROLL CHANGE 8] modal-aware region segmentation prompt (validated in
+# _scratch/_modal_regseg_probe.py). Used only when region_dedup is on.
+# [G2 fix 2026-07-03] The modal-aware rewrite dropped the §7 prompt's two load-
+# bearing constraints — (a) "app window ONLY, exclude the desktop / system tray /
+# left Dock launcher" and (b) a concrete role glossary — and regressed hard on a
+# FULL-SCREEN shot: the content region swallowed the Ubuntu Dock icons (VLC/Sheets
+# polluted the content signature -> false "shared" skip) and the whole nav sidebar
+# collapsed into a single toolbar item. The §7 wording, re-verified live on the
+# EXACT failing frame, segments it perfectly (nav_sidebar tight around all 22 rows,
+# content starts at the sidebar edge, Dock excluded). Restore those constraints;
+# keep the modal branch. revert: git-diff this block back to the terser version.
+_REGION_SEG_PROMPT = (
+    "这是一张桌面 GUI 截图。请把**当前活动应用窗口**划分成功能区块(region/panel),用于 UI 遍历。\n"
+    "**只划分应用窗口内部**;**务必排除**屏幕最左侧的系统 Dock/启动器图标、桌面背景、"
+    "顶部/底部系统任务栏——它们不属于应用窗口,绝不能并入任何区块(尤其不能并入 content)。\n"
+    "先判断是否存在**模态对话框/弹窗**(居中浮层、背景通常变暗、需先处理它):\n"
+    "- **若有 modal**:以**对话框内部结构**为准划分,role 只能取 "
+    "dialog_titlebar / tab_bar / form_body / action_bar / other;"
+    "背景(其后的侧栏/主内容)只给一个 role=background 的大框。\n"
+    "- **若无 modal**:role 只能取以下之一——\n"
+    "  · titlebar:窗口标题栏(最小化/最大化/关闭)\n"
+    "  · menubar:顶部菜单栏(File/Edit…)\n"
+    "  · nav_sidebar:**左侧完整的导航分类列表**(设置类应用常有 10~25 个分类项:"
+    "Network/Bluetooth/Sound/Displays… 一直到底部),框要**竖向框住整列所有项**\n"
+    "  · toolbar:工具/操作按钮条(通常在标题栏下或内容区顶部,项目少)\n"
+    "  · content:右侧当前分类的详情面板;左边界必须紧贴 nav_sidebar 右缘,不得覆盖侧栏\n"
+    "  · statusbar:底部状态栏\n"
+    "每个区块给:role, bbox=[x0,y0,x1,y1](**0~1000 归一化整数**,左上原点), "
+    "scrollable(true/false), note(一句话)。\n"
+    "只输出一个 JSON,无解释无 markdown:\n"
+    '{"is_modal":false,"regions":[{"role":"nav_sidebar","bbox":[40,80,250,1000],'
+    '"scrollable":true,"note":"左侧设置分类列表(全部项)"},{"role":"content",'
+    '"bbox":[250,80,1000,1000],"scrollable":false,"note":"当前分类详情"}]}'
+)
+
+
 def _click_action(elem: VisualElement) -> Dict[str, Any]:
     return {
         "action_type": "CLICK",
         "parameters": {"x": int(elem.center[0]), "y": int(elem.center[1]), "button": "left"},
     }
+
+
+def _region_guard_reject(elem: VisualElement,
+                         live_center: Optional[List[int]]) -> bool:
+    """[2026-07-06 (c) 用户: 出区块就 fail] True iff a retargeted click point
+    landed OUTSIDE the element's recorded region bbox — a mis-locate.
+
+    The retarget/re-perception can false-match a look-alike FAR from the
+    element (Color's sidebar-row crop matched the "Network" TITLE ->
+    live_center [1123,48], off the sidebar). An element can only move WITHIN
+    its own region — the region bbox bounds BOTH vertical AND horizontal
+    scroll/drag (the REGION box, not the element's x-column, so a
+    horizontally-scrolling region does not false-reject a valid move).
+    Elements with no region_bbox (not from a region scroll) are not guarded
+    (zero false reject). Caller drops the center -> fail-closed click skip.
+    """
+    rb = getattr(elem, "region_bbox", None)
+    if live_center is None or not rb:
+        return False
+    return not (rb[0] <= live_center[0] <= rb[2]
+                and rb[1] <= live_center[1] <= rb[3])
 
 
 class VisualTraversalEngine:
@@ -150,6 +257,7 @@ class VisualTraversalEngine:
         scroll_aggregate: bool = True,
         settle: bool = True,
         stitch_node_image: bool = False,
+        region_dedup: bool = False,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
         from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
@@ -173,6 +281,12 @@ class VisualTraversalEngine:
             is_touch = False
         self._is_touch = is_touch
         self._scroll_aggregate_enabled = scroll_aggregate
+        # [REGION-SCROLL CHANGE 8] region-dedup: when ON (desktop), node registration
+        # segments regions (VLM), registers each in a shared RegionRegistry, scrolls
+        # only NEW scrollable regions to full, and SKIPS re-scroll/re-explore of a
+        # region already seen on another node. Default OFF = existing behaviour.
+        self._region_dedup = bool(region_dedup)
+        self.region_registry = RegionRegistry()
         self._settle_enabled = settle
         # STITCH_NODE_IMAGE (flag, default OFF = exactly today's per-viewport
         # behaviour). When ON, _scroll_aggregate captures its scroll frames with
@@ -205,10 +319,44 @@ class VisualTraversalEngine:
         # In-traversal VLM agent roles (a11y-free): semantic page identity,
         # cross-page explored-function memory, and the next-button explorer.
         from .visual_agents import (
-            PageIdentityJudge, ExplorationMemory, ExplorerAgent, AppFocusGuard)
+            PageIdentityJudge, ExplorationMemory, ExplorerAgent, AppFocusGuard,
+            InterruptionDismisser, AnnotationReviewer, ReviewDebugSink,
+            classify_edge_consistency, classify_scroll_waste, ClickEffectVerifier)
+        self._classify_edge_consistency = classify_edge_consistency
+        self._classify_scroll_waste = classify_scroll_waste
+        # [spec C] semantic click-effect verifier (debug-mode). no_change is decided
+        # cheaply by the registry state-id at the call site (pHash/SSIM identity), so
+        # the verifier is only asked to judge CONSISTENCY on a real transition — one
+        # VLM call per page change, zero on self-loops.
+        self.click_verifier = ClickEffectVerifier(agent)
         self.page_judge = PageIdentityJudge(agent, cache=self.vlm_cache)
         self.mem = ExplorationMemory()
         self.explorer = ExplorerAgent(agent, self.mem)
+        # Exception-handling agent (two-layer, 用户 2026-07-05): grounding flags
+        # is_interruption on a frame (boot wizard / cookie / update / permission /
+        # ad popup); this VLM agent then picks the control that closes it so we
+        # register the REAL page, not the popup (task #42). No hard-coded close-word
+        # list — the VLM decides, so non-standard keys / multi-step / decline cases
+        # all work.
+        self.interruption = InterruptionDismisser(agent)
+        self._dismiss_enabled = True
+        # [2026-07-06] Annotation QA: after a node is grounded, a reviewer VLM checks
+        # the boxes like a human (wrong / missing / duplicate). Log-only wiring for
+        # now (safe, fails open) — surfaces grounding quality per node; the dedup /
+        # re-ground / stop-scroll consumption is a follow-up.
+        self.reviewer = AnnotationReviewer(agent)
+        # [2026-07-06] DEBUG-agent mode: with env GUIWALK_REVIEW_DEBUG=1, persist
+        # every node's reviewer verdict + engine mis-click/retarget events to
+        # <output_root>/_review_debug.jsonl (structured, UTF-8) so a run's grounding
+        # quality + fly-clicks are inspectable without grepping the log. No-op when
+        # the env is unset (production default).
+        _dbg_path = (os.path.join(output_root, "_review_debug.jsonl")
+                     if os.environ.get("GUIWALK_REVIEW_DEBUG") else None)
+        self.review_debug = ReviewDebugSink(_dbg_path)
+        # [spec B] (src, button-name) -> first dst, for non-deterministic edge detect
+        self._edge_dsts: Dict[Any, Any] = {}
+        if self.review_debug.enabled:
+            logger.info("review DEBUG sink ON -> %s", _dbg_path)
         # Let perception reuse the same pHash cache for its naming call so a
         # re-perceived identical frame (backtrack re-observe) isn't re-named.
         try:
@@ -229,27 +377,46 @@ class VisualTraversalEngine:
         # dialog, or a different app — so off-app screens never become nodes.
         self.relaunch_fn = relaunch_fn
         self.focus_guard = (
-            AppFocusGuard(agent, app_name, cache=self.vlm_cache)
+            AppFocusGuard(agent, app_name, cache=self.vlm_cache, is_touch=self._is_touch)
             if focus_guard_enabled else None)
         self._relaunch_attempts = 0
 
-        # The backtracker shares the engine's page-identity judge (semantic
-        # arrival fallback when the parent page's live data changed since it was
-        # registered) and the focus guard (overshoot guard: stop pressing BACK
-        # once we leave the app). Both make returning to a parent reliable —
-        # reviewer bottleneck #1.
-        self.backtracker = VisualBacktracker(
-            env=env, perception=perception, registry=self.registry,
-            ssim_fn=get_image_ssim, relaunch_fn=relaunch_fn,
-            same_page_fn=self.page_judge.same_page,
-            on_app_fn=(self.focus_guard.on_app if self.focus_guard else None),
-        )
+        # [2026-07-05 用户决定] The legacy VisualBacktracker (blind BACK / raw path
+        # replay / hard reset) was REMOVED — the graph router below is the SOLE
+        # backtrack mechanism. Its route_to() self-handles the no-path case by
+        # hard-resetting to root and re-routing, so no separate backtracker is
+        # needed; the old blind BACK is exactly what thrashed into the sibling-page
+        # retry storms (settings run 2026-07-05).
 
         # state_id -> {"elements": [VisualElement], "path": [action dicts]}
         self._state_data: Dict[str, Dict[str, Any]] = {}
         self._bfs_queue: deque[str] = deque()
         self._visited_uids: set[str] = set()
+        # [homogeneous-group cross-frame dedup] (state_id, group) pairs whose ONE
+        # representative was already explored. Survives re-detection, so a
+        # same-kind list (app-notification items backups/files/…, alarms, songs)
+        # is NOT re-entered from its first item every time we return to the page.
+        # The per-frame seen_groups collapse only dedups within one detection;
+        # this makes "explore one representative" persist across frames — the fix
+        # for the backups dialog spin (stale uid/name that live-dedup misses).
+        self._explored_groups: set[tuple[str, str]] = set()
         self._action_count = 0
+        # [M1 graph router, §11] ALWAYS ON (2026-07-05 用户决定: sole backtrack
+        # mechanism; the GUIWALK_GRAPH_ROUTER flag + its off-path were removed). A
+        # frontier backtrack routes by GRAPH PATH (region-inherited edges, Q2) —
+        # sidebar edges are inherited by every page, so returning to any node is a
+        # shortest hop sequence, not a sibling-page-confusing blind BACK. route_to
+        # self-handles no-path by hard-resetting to root + re-routing. Router holds
+        # only graph/plan logic; the execution primitives are engine-provided.
+        from .visual_router import VisualRouter
+        self.router = VisualRouter(
+            graph=self.graph, region_registry=self.region_registry,
+            state_data=self._state_data,
+            identify_fn=self._router_identify,
+            click_button_fn=self._router_click_button,
+            back_fn=self._router_back,
+            hard_reset_root_fn=self._router_hard_reset_root)
+        logger.info("[M1] graph router ACTIVE (sole backtrack mechanism)")
         # Global failed-backtrack budget. The contacts run looped ~60min with 56
         # failed backtracks (each fires a slow kill+clear+relaunch that the app
         # increasingly didn't survive) and never even flushed graph.json. Cap the
@@ -305,7 +472,9 @@ class VisualTraversalEngine:
         from PIL import Image
         return imagehash.phash(Image.open(_io.BytesIO(shot)).convert("RGB"))
 
-    def _frame_state_id(self, obs: Optional[Dict[str, Any]]) -> Optional[str]:
+    def _frame_state_id(self, obs: Optional[Dict[str, Any]],
+                        elements: Optional[List["VisualElement"]] = None
+                        ) -> Optional[str]:
         """Read-only identity of ``obs``'s frame: which EXISTING state is it?
 
         Thin wrapper over ``registry.identify`` (pHash-gated, VLM-free, no
@@ -313,15 +482,29 @@ class VisualTraversalEngine:
         or None when the frame is not a confident match to any known state. Used
         only to VERIFY the engine's believed position before recording an edge
         (transition-attribution fix) — never to register or rename a state.
+
+        [identity-fix] When the caller has the current frame's grounded
+        ``elements``, their names (buttons AND non-interactive status/label text)
+        are passed as the CONTENT SIGNATURE, so identify() can VETO a pixel
+        (pHash)-near but content-DIFFERENT sibling — the bug where the Search
+        page's pHash matched the Screen page, so a recorded edge's dst pointed at
+        the wrong node (edge-dst corruption → phantom routes → unreachable). With
+        no elements (or an empty/nameless frame) it falls back to pure pHash, so
+        behaviour is unchanged for callers that can't supply a signature.
         """
         if not isinstance(obs, dict):
             return None
         shot = obs.get("screenshot")
         if not shot:
             return None
+        names = None
+        if elements:
+            names = signature_names(elements)  # §1+§7: group-folded identity signature
+            if not names:
+                names = None
         tmp_path = self._screenshot_to_tmp(shot)
         try:
-            return self.registry.identify(shot, tmp_path)
+            return self.registry.identify(shot, tmp_path, button_names=names)
         except Exception as e:
             logger.debug("frame identity check failed (%s)", e)
             return None
@@ -424,6 +607,52 @@ class VisualTraversalEngine:
             prev = cur
         return obs
 
+    def _dismiss_interruptions(self, obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Close interruption popups overlaying the real page so the node we
+        register is the app itself, not the popup (task #42: boot wizard / cookie /
+        update / rating / permission / ad). Two-layer (用户): the grounding agent
+        flags ``is_interruption``; the InterruptionDismisser agent picks the control
+        that closes it (NO hard-coded close-word list — the VLM decides, so
+        non-standard keys / multi-step / decline-don't-accept all work). Bounded
+        loop dismiss -> re-observe -> re-check so stacked popups clear and a
+        mis-judged frame can't loop forever. Flag-guarded; fails safe (returns the
+        latest obs on any error) so it never blocks exploration."""
+        if not getattr(self, "_dismiss_enabled", True) or self.interruption is None:
+            return obs
+        for _round in range(INTERRUPTION_MAX_ROUNDS):
+            shot = obs.get("screenshot")
+            if not shot:
+                return obs
+            try:
+                els = self.perception.detect_and_name(shot)
+            except Exception as e:
+                logger.debug("dismiss: perception failed (%s)", e)
+                return obs
+            if not getattr(self.perception, "last_is_interruption", False):
+                return obs  # no (longer an) interruption popup -> settled
+            decision = self.interruption.decide(shot, els)
+            btn = decision.get("button")
+            if decision.get("action") != "click" or btn is None:
+                logger.info("dismiss: interruption flagged but no control chosen "
+                            "— leaving frame as-is")
+                return obs
+            cx, cy = btn.center
+            logger.info("dismiss: closing interruption via '%s' (round %d/%d)",
+                        btn.name, _round + 1, INTERRUPTION_MAX_ROUNDS)
+            try:
+                obs = self.env.step(
+                    {"action_type": "CLICK",
+                     "parameters": {"x": cx, "y": cy, "button": "left"}},
+                    pause=DEFAULT_PAUSE)
+                if self._settle_enabled:
+                    obs = self._settle(obs)
+            except Exception as e:
+                logger.warning("dismiss: click failed (%s)", e)
+                return obs
+        logger.info("dismiss: still flagged after %d rounds — giving up",
+                    INTERRUPTION_MAX_ROUNDS)
+        return obs
+
     def _scroll_aggregate(self, obs: Dict[str, Any],
                           first_elements: List[VisualElement]) -> List[VisualElement]:
         """Aggregate a scrollable page's clickable elements over the WHOLE page.
@@ -453,6 +682,14 @@ class VisualTraversalEngine:
         # plain per-viewport path.
         # STITCH is touch-only (its small-swipe overlap capture is Android-tuned).
         stitching = getattr(self, "_stitch_node_image", False) and getattr(self, "_is_touch", True)
+        # DESKTOP: panels scroll INDEPENDENTLY (Settings sidebar vs content). The
+        # single center-parked wheel loop below only ever scrolled the content pane
+        # (missing below-fold sidebar rows) AND sent {"dy":..} which this env's
+        # SCROLL rejects -> every desktop swipe silently failed. Route desktop to a
+        # dedicated region-aware path; the mobile/touch swipe loop below is untouched.
+        # [REGION-SCROLL CHANGE 2a — revert: delete these 2 lines]
+        if not getattr(self, "_is_touch", True):
+            return self._desktop_regional_scroll(obs, first_elements)
         # reset the per-call capture buffers (read by _register right after)
         self._last_scroll_frames = []
         self._last_scroll_offsets = []
@@ -639,6 +876,420 @@ class VisualTraversalEngine:
             logger.info("scroll-aggregate: %d clickable over %d down-swipes "
                         "(%d revealed below the fold)",
                         len(aggregated), steps, len(aggregated) - len(first_elements))
+        return aggregated
+
+    # [REGION-SCROLL CHANGE 2b — entire method is additive; revert: delete it]
+    def _desktop_regional_scroll(self, obs, first_elements):
+        """DESKTOP region-aware scroll-aggregate.
+
+        Desktop panels (Settings sidebar vs content) scroll INDEPENDENTLY, so the
+        old single center-parked wheel only covered the content pane. Here we:
+          1. cluster the top-viewport elements into candidate panels (left column
+             = sidebar, right = content) from their x-centers;
+          2. wheel-DIFF each panel (park cursor over it, scroll, diff the crop) to
+             learn which actually scrolls — immune to hidden overlay scrollbars;
+          3. scroll each scrollable panel to the bottom (cursor parked OVER it),
+             re-perceiving and de-duping revealed rows (appearance match), tagging
+             each with scroll_steps + a relocation template, then restore to top.
+        Returns the unioned element list. Never raises (falls back to the top set).
+        """
+        import io
+        import numpy as np
+        from PIL import Image
+        try:
+            import imagehash
+        except Exception:
+            imagehash = None
+
+        self._last_scroll_frames = []
+        self._last_scroll_offsets = []
+        shot0 = obs.get("screenshot")
+        if not shot0:
+            return first_elements
+        matcher = ElementMatcher()
+        for e in first_elements:
+            try:
+                matcher.match_or_add(shot0, e.bbox_xywh)
+                e.scroll_steps = 0
+                e._template = _reloc.save_template(shot0, e.bbox_xywh)
+            except Exception:
+                pass
+        aggregated = list(first_elements)
+        # [REGION-SCROLL CHANGE 6 dedup] also de-dup by (normalized name, type) so a
+        # look-alike row re-perceived at a slightly different scroll offset (appearance
+        # match missed it) is not stored twice — fewer duplicate templates to false-
+        # match against later. Seeded from the top-viewport set.
+        _seen_nt = {(_norm_name(a.name), a.el_type) for a in aggregated
+                    if (a.name or "").strip()}
+
+        try:
+            sw, sh = self._screen_wh(obs)
+        except Exception:
+            sw, sh = 1920, 1080
+        win = getattr(self.perception, "last_window_xywh", None) or [0, 0, sw, sh]
+        wx, wy, ww, wh = win
+
+        def bbox_of(els, fb):
+            if not els:
+                return fb
+            x0 = min(e.bbox_xywh[0] for e in els); y0 = min(e.bbox_xywh[1] for e in els)
+            x1 = max(e.bbox_xywh[0] + e.bbox_xywh[2] for e in els)
+            y1 = max(e.bbox_xywh[1] + e.bbox_xywh[3] for e in els)
+            return [x0, y0, x1, y1]
+
+        split_x = wx + 0.45 * ww
+        left = [e for e in first_elements if e.center[0] < split_x]
+        right = [e for e in first_elements if e.center[0] >= split_x]
+        regions = []
+        if len(left) >= 4:  # a tall left column of rows = a nav sidebar
+            regions.append(("sidebar", bbox_of(left, [wx, wy, int(wx + 0.3 * ww), wy + wh])))
+        regions.append(("content", bbox_of(right, [int(wx + 0.5 * ww), wy, wx + ww, wy + wh])))
+
+        def gray_crop(b, rect):
+            a = np.asarray(Image.open(io.BytesIO(b)).convert("L"), dtype=np.int16)
+            x0, y0, x1, y1 = rect
+            return a[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+
+        def region_changed(a_b, b_b, rect):
+            try:
+                ca = gray_crop(a_b, rect); cb = gray_crop(b_b, rect)
+                if ca.size == 0 or ca.shape != cb.shape:
+                    return 0.0
+                return float((np.abs(ca - cb) > 15).mean())
+            except Exception:
+                return 0.0
+
+        def crop_ph(b, rect):
+            if imagehash is None:
+                return None
+            try:
+                return imagehash.phash(Image.open(io.BytesIO(b)).convert("RGB").crop(tuple(rect)))
+            except Exception:
+                return None
+
+        def scroll_at(x, y, direction, n=1):
+            for _ in range(n):
+                try:
+                    self.env.step({"action_type": "SCROLL",
+                                   "parameters": {"x": int(x), "y": int(y),
+                                                  "direction": direction,
+                                                  "amount": DESKTOP_WHEEL_CLICKS}}, pause=0.3)
+                except Exception as ex:
+                    logger.debug("regional scroll step failed (%s)", ex)
+                    break
+
+        def cur_shot():
+            try:
+                return self.env._get_obs().get("screenshot")
+            except Exception:
+                return None
+
+        for label, rect in regions:
+            cx = (rect[0] + rect[2]) // 2; cy = (rect[1] + rect[3]) // 2
+            a = cur_shot()
+            scroll_at(cx, cy, "down", 2)
+            b = cur_shot()
+            chg = region_changed(a, b, rect) if (a and b) else 0.0
+            scroll_at(cx, cy, "up", 2)  # restore before deciding
+            if chg <= 0.02:
+                logger.info("regional scroll: %-7s static (changed=%.3f) — skip", label, chg)
+                continue
+            logger.info("regional scroll: %-7s SCROLLABLE (changed=%.3f)", label, chg)
+            # [REGION-SCROLL CHANGE 11] cheap movement tracking every step (crop-pHash,
+            # no VLM); VLM-ground only when the view changed ~a page since the last
+            # grounding, plus once at the true bottom. Stop when the view stopped
+            # moving AND nothing new appeared for SCROLL_PATIENCE frames.
+            prev = crop_ph(cur_shot(), rect); last_g = prev; steps = 0; stale = 0
+            while steps < DESKTOP_MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
+                scroll_at(cx, cy, "down", 1)
+                steps += 1
+                shot = cur_shot()
+                if not shot:
+                    break
+                cph = crop_ph(shot, rect)
+                moved = not (prev is not None and cph is not None
+                             and (cph - prev) <= VIEW_STABLE_DISTANCE)
+                prev = cph
+                big = (last_g is None or cph is None or (cph - last_g) >= GROUND_STRIDE_DISTANCE)
+                do_ground = big or (not moved and stale == 0)   # per-page + bottom-once
+                added = 0
+                if do_ground:
+                    last_g = cph
+                    try:
+                        fresh = self.perception.detect_and_name(shot)
+                    except Exception as ex:
+                        logger.debug("regional scroll perceive failed (%s)", ex)
+                        fresh = []
+                    for e in fresh:
+                        if not (rect[0] - 10 <= e.center[0] <= rect[2] + 10):
+                            continue
+                        _nt = (_norm_name(e.name), e.el_type)
+                        if _nt[0] and _nt in _seen_nt:
+                            continue
+                        try:
+                            _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
+                        except Exception:
+                            is_new = True
+                        if is_new:
+                            e.scroll_steps = steps
+                            try:
+                                e._template = _reloc.save_template(shot, e.bbox_xywh)
+                            except Exception:
+                                pass
+                            aggregated.append(e); added += 1
+                            if e.name and e.name.strip():
+                                _seen_nt.add((_norm_name(e.name), e.el_type))
+                # [2026-07-06] Terminate on CROP MOVEMENT alone, not `added`: VLM
+                # grounding is non-deterministic, so a STATIC frame re-detects the
+                # same controls (jittered bboxes → matcher counts each as new) →
+                # added>0 forever → the old `and added == 0` scrolled a non-scrolling
+                # region to max (dialog: 16 steps, 17 controls counted ~6×). Crop
+                # unmoved for SCROLL_PATIENCE steps = no new content = stop.
+                stale = stale + 1 if not moved else 0
+            if SCROLL_MAP_ENABLED:
+                # [SCROLL-MAP CHANGE 18] absorbing-state restore: wheel up until
+                # the panel stops changing — count-based restore under-/overshoots
+                # when a step was clamped at the bottom. Parks on the label column
+                # (a content-pane CENTER can be a wheel-eating slider).
+                # revert: else-branch only.
+                self._map_to_top(rect)
+            else:
+                scroll_at(cx, cy, "up", steps + 1)  # restore panel to canonical top
+        logger.info("desktop regional scroll: %d total (%d revealed below the fold)",
+                    len(aggregated), len(aggregated) - len(first_elements))
+        return aggregated
+
+    # [REGION-SCROLL CHANGE 8 — additive; used only when region_dedup is ON]
+    def _segment_regions(self, shot):
+        """VLM modal-aware region segmentation -> [{role, bbox(px), scrollable}]
+        (background dropped). [] on any failure (caller falls back)."""
+        import io as _io, json as _json
+        import numpy as _np
+        from PIL import Image as _Image
+        try:
+            im = _Image.open(_io.BytesIO(shot)).convert("RGB"); W, H = im.size
+            resp, *_ = self.agent.predict_mm(_REGION_SEG_PROMPT, [_np.asarray(im)])
+        except Exception as e:
+            logger.debug("region-seg VLM failed (%s)", e); return []
+        t = re.sub(r"^```(?:json)?|```$", "", (resp or "").strip(), flags=re.M).strip()
+        m = re.search(r"\{.*\}", t, re.S)
+        try:
+            d = _json.loads(m.group(0) if m else t)
+        except Exception:
+            logger.debug("region-seg parse failed"); return []
+        out = []
+        for r in d.get("regions", []):
+            b = r.get("bbox")
+            if not (isinstance(b, (list, tuple)) and len(b) == 4):
+                continue
+            role = str(r.get("role", "other"))
+            if role == "background":
+                continue
+            try:
+                x0, y0, x1, y1 = (float(v) / 1000.0 for v in b)
+            except (TypeError, ValueError):
+                continue
+            out.append({"role": role,
+                        "bbox": [int(x0 * W), int(y0 * H), int(x1 * W), int(y1 * H)],
+                        "scrollable": bool(r.get("scrollable"))})
+        return out
+
+    def _regional_scroll_dedup(self, obs, first_elements, state_id):
+        """Region-aware aggregation with cross-node dedup. Segment regions, register
+        each in self.region_registry: a NEW scrollable region is scrolled to full and
+        its rows aggregated; a region already seen on another node (MATCHED) is NOT
+        re-scrolled and its elements are marked visited (not re-enqueued) — so shared
+        chrome (the sidebar) is explored ONCE across the whole graph. Falls back to
+        the plain regional scroll if segmentation yields nothing."""
+        import io as _io
+        import numpy as _np
+        from PIL import Image as _Image
+        try:
+            import imagehash as _ih
+        except Exception:
+            _ih = None
+        shot0 = obs.get("screenshot")
+        if not shot0:
+            return first_elements
+        # [2026-07-06] Modal dialogs (Wired settings, …) are fixed overlays that fit
+        # one viewport — no below-fold. Scrolling them only re-detects the same
+        # controls (VLM bbox non-determinism → the appearance matcher counts each as
+        # new) and drags in the dimmed background. Skip scroll-aggregate entirely; the
+        # top frame's elements are already the complete set.
+        if getattr(self.perception, "last_is_modal", False):
+            logger.info("region-dedup: modal dialog — skip scroll-aggregate "
+                        "(fits one viewport, no below-fold)")
+            return first_elements
+        regions = self._segment_regions(shot0)
+        if not regions:
+            return self._desktop_regional_scroll(obs, first_elements)
+
+        matcher = ElementMatcher()
+        for e in first_elements:
+            try:
+                matcher.match_or_add(shot0, e.bbox_xywh)
+                e.scroll_steps = 0
+                e._template = _reloc.save_template(shot0, e.bbox_xywh)
+            except Exception:
+                pass
+        aggregated = list(first_elements)
+        amap = assign_elements_to_regions(first_elements, regions)
+        # [REGION-SCROLL CHANGE 14] per-node region composites (role -> PNG bytes),
+        # saved by _register for downstream capability synth / instruction viewing.
+        self._region_composites = {}
+
+        def crop_rgb(b, rect):
+            im = _Image.open(_io.BytesIO(b)).convert("RGB").crop(tuple(int(v) for v in rect))
+            return _np.asarray(im)
+
+        def crop_ph(b, rect):
+            if _ih is None:
+                return None
+            try:
+                return _ih.phash(_Image.open(_io.BytesIO(b)).convert("RGB").crop(tuple(rect)))
+            except Exception:
+                return None
+
+        def scroll_at(x, y, direction, n=1):
+            for _ in range(n):
+                try:
+                    self.env.step({"action_type": "SCROLL",
+                                   "parameters": {"x": int(x), "y": int(y),
+                                                  "direction": direction,
+                                                  "amount": DESKTOP_WHEEL_CLICKS}}, pause=0.3)
+                except Exception as ex:
+                    logger.debug("region-dedup scroll failed (%s)", ex); break
+
+        def cur():
+            try:
+                return self.env._get_obs().get("screenshot")
+            except Exception:
+                return None
+
+        for i, rpx in enumerate(regions):
+            rel = amap.get(i, [])
+            for e in rel:                       # [CHANGE 14] tag region on elements
+                e.region = rpx["role"]
+                e.region_bbox = list(rpx["bbox"])   # [2026-07-06 (c)] out-of-region click guard
+            names = [e.name for e in rel if (e.name or "").strip()]
+            if not names:
+                continue
+            rid, is_new = self.region_registry.register(
+                rpx["role"], names, rpx["scrollable"], node_id=state_id)
+            if not is_new:
+                # shared region already seen elsewhere -> skip RE-SCROLLING it (the
+                # `continue` below does that). Do NOT mark its visible buttons
+                # visited: "seen this region" != "clicked every button in it". A new
+                # panel's sidebar carries genuinely-unexplored entries (Display/Sound/
+                # Power) next to the recurring ones; blanket-visiting them starved BFS
+                # to 3 nodes (G2). Let each button flow to the downstream per-button
+                # dedup (_actionable_elements: global name-dedup for shared/chrome,
+                # per-state for the rest) so explored ones skip by NAME and new ones
+                # still enqueue.
+                logger.info("region-dedup: %s region %s already known (shared) — "
+                            "skip re-scroll (%d visible btns kept for per-button dedup)",
+                            rpx["role"], rid, len(names))
+                continue
+            if not rpx["scrollable"]:
+                continue
+            cx = (rpx["bbox"][0] + rpx["bbox"][2]) // 2
+            cy = (rpx["bbox"][1] + rpx["bbox"][3]) // 2
+            # [REGION-SCROLL CHANGE 11] cheap movement tracking every step; VLM-ground
+            # only ~once per page (view changed >= GROUND_STRIDE since last grounding)
+            # plus once at the true bottom — not per step.
+            prev = crop_ph(cur(), rpx["bbox"]); last_g = prev; steps = 0; stale = 0; new_names = []
+            # [2026-07-06 用户: name-dedup, keep the FIRST (top-frame) sighting] A FIXED
+            # item (a sidebar row) re-detected on later scroll steps — the appearance
+            # matcher counts it new because the VLM bbox jitters — must NOT be re-added
+            # as a phantom below-fold duplicate (Color ×3 with fake scroll_steps → the
+            # below-fold servo then mis-clicks to the wrong spot). Drop any later
+            # same-name detection; keep only the top-frame one (scroll_steps=0, real
+            # coords, no servo). Seeded with this region's top-frame names; empty-name
+            # icons still fall back to the appearance matcher.
+            _seen_names = {n.strip().lower() for n in names if n and n.strip()}
+            _crops = [crop_rgb(shot0, rpx["bbox"])]   # [CHANGE 14] cheap region crops for stitch
+            while steps < DESKTOP_MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
+                scroll_at(cx, cy, "down", 1); steps += 1
+                shot = cur()
+                if not shot:
+                    break
+                try:
+                    _crops.append(crop_rgb(shot, rpx["bbox"]))
+                except Exception:
+                    pass
+                cph = crop_ph(shot, rpx["bbox"])
+                moved = not (prev is not None and cph is not None
+                             and (cph - prev) <= VIEW_STABLE_DISTANCE)
+                prev = cph
+                big = (last_g is None or cph is None or (cph - last_g) >= GROUND_STRIDE_DISTANCE)
+                do_ground = big or (not moved and stale == 0)
+                added = 0
+                if do_ground:
+                    last_g = cph
+                    try:
+                        fresh = self.perception.detect_and_name(shot)
+                    except Exception:
+                        fresh = []
+                    for e in fresh:
+                        if not (rpx["bbox"][0] - 10 <= e.center[0] <= rpx["bbox"][2] + 10):
+                            continue
+                        try:
+                            _u, isn = matcher.match_or_add(shot, e.bbox_xywh)
+                        except Exception:
+                            isn = True
+                        if isn:
+                            # [2026-07-06 用户] name-dedup: a later scroll step that
+                            # re-detects an ALREADY-SEEN name is a phantom duplicate of
+                            # the top-frame item (VLM bbox jitter defeated the appearance
+                            # matcher) — drop it. Only genuinely NEW names (real below-
+                            # fold rows) pass; empty-name icons keep the matcher result.
+                            _nk = (e.name or "").strip().lower()
+                            if _nk and _nk in _seen_names:
+                                continue
+                            if _nk:
+                                _seen_names.add(_nk)
+                            e.scroll_steps = steps
+                            try:
+                                e._template = _reloc.save_template(shot, e.bbox_xywh)
+                            except Exception:
+                                pass
+                            e.region = rpx["role"]      # [CHANGE 14] tag below-fold too
+                            e.region_bbox = list(rpx["bbox"])   # [2026-07-06 (c)] out-of-region click guard
+                            aggregated.append(e); new_names.append(e.name); added += 1
+                # [2026-07-06] Terminate on CROP MOVEMENT alone, not `added`: VLM
+                # grounding is non-deterministic, so a STATIC frame re-detects the
+                # same controls (jittered bboxes → matcher counts each as new) →
+                # added>0 forever → the old `and added == 0` scrolled a non-scrolling
+                # region to max (dialog: 16 steps, 17 controls counted ~6×). Crop
+                # unmoved for SCROLL_PATIENCE steps = no new content = stop.
+                stale = stale + 1 if not moved else 0
+            scroll_at(cx, cy, "up", steps + 1)
+            # [spec B / Q4] repeated-scroll: hit the cap with 0 new names = the
+            # over-scroll pattern (should be stopped by stale-patience). Record-only.
+            if self.review_debug.enabled:
+                _sw = self._classify_scroll_waste(steps, len(new_names),
+                                                  DESKTOP_MAX_SCROLL_STEPS)
+                if _sw:
+                    self.review_debug.record_event(
+                        "repeated_scroll", node=state_id, region=rpx.get("role", ""),
+                        steps=steps, n_new=len(new_names), reason=_sw)
+            if new_names:
+                self.region_registry.extend(rid, new_names)
+            # [CHANGE 14] stitch the cheap region crops into one composite + stash it
+            # (saved by _register) so downstream sees the full region, not just top.
+            try:
+                from .visual_stitch import stitch_region_crops
+                comp = stitch_region_crops(_crops)
+                if comp is not None:
+                    import io as _io2
+                    from PIL import Image as _Img2
+                    _buf = _io2.BytesIO(); _Img2.fromarray(comp).save(_buf, "PNG")
+                    self._region_composites[rpx["role"]] = _buf.getvalue()
+            except Exception as _ex:
+                logger.debug("region composite stitch failed (%s)", _ex)
+            logger.info("region-dedup: %s region %s NEW — scrolled, +%d below-fold, "
+                        "composite=%s", rpx["role"], rid, len(new_names),
+                        rpx["role"] in self._region_composites)
         return aggregated
 
     def _build_stitched_node(
@@ -845,8 +1496,20 @@ class VisualTraversalEngine:
                 logger.debug("stitch tile: chunk %d encode failed (%s); skipping",
                              ci, e)
                 continue
+            # [SCROLL-MAP CHANGE 18/B1] the status/nav bars exist ONCE in the
+            # composite (stitch de-dups sticky bands): only the first chunk's top
+            # and the last chunk's bottom are system UI — a middle chunk's top/
+            # bottom bands are REAL rows and must not be band-filtered away.
+            if len(bounds) == 1:
+                _sb = "both"
+            elif ci == 0:
+                _sb = "top"
+            elif ci == len(bounds) - 1:
+                _sb = "bottom"
+            else:
+                _sb = "none"
             try:
-                chunk_els = self.perception.detect_and_name(chunk_png)
+                chunk_els = self.perception.detect_and_name(chunk_png, system_band=_sb)
             except Exception as e:
                 logger.debug("stitch tile: chunk %d perception failed (%s); skipping",
                              ci, e)
@@ -1014,6 +1677,544 @@ class VisualTraversalEngine:
                 break
         return obs
 
+    # ── [SCROLL-MAP CHANGE 18] map-based desktop goto ─────────────────────────
+    # All _map_* methods are desktop-only and dormant unless SCROLL_MAP_ENABLED.
+    # Coordinate spaces: rect=[x0,y0,x1,y1] SCREEN px; map/live-crop coords are
+    # rect-relative; click points are converted back to screen at the last step.
+
+    def _map_frame(self):
+        """Current full frame as (RGB ndarray, png bytes); (None, None) on failure."""
+        import io as _io
+        import numpy as _np
+        from PIL import Image as _Image
+        try:
+            shot = self.env._get_obs().get("screenshot")
+            if not shot:
+                return None, None
+            return _np.asarray(_Image.open(_io.BytesIO(shot)).convert("RGB")), shot
+        except Exception:
+            return None, None
+
+    def _map_segments_cached(self, obs, win_key):
+        """VLM region segmentation (CHANGE 8, modal-aware) as the map path's
+        FIRST geometry source, cached per window geometry so the whole run pays
+        ~one call — heuristics (element bbox, 0.30 width) become fallbacks only.
+        Empty results are cached too (a failing VLM must not re-bill per goto)."""
+        cache = getattr(self, "_map_seg_cache", None)
+        if cache is None:
+            cache = self._map_seg_cache = {}
+        if win_key in cache:
+            return cache[win_key]
+        segs = []
+        try:
+            shot = obs.get("screenshot") if isinstance(obs, dict) else None
+            if shot:
+                # segment the WINDOW CROP, not the full screen: the full-screen
+                # input made the VLM emit the Ubuntu DOCK as a nav_sidebar and
+                # let it confidently "segment" bare wallpaper after an app crash
+                # (no refusal). With the crop, a dead/absent window yields a
+                # degenerate crop and NO regions — refusal for free. Boxes are
+                # translated back to screen coords.
+                import io as _io
+                from PIL import Image as _Image
+                wx, wy, ww, wh = win_key
+                im = _Image.open(_io.BytesIO(shot)).convert("RGB")
+                crop = im.crop((wx, wy, min(im.width, wx + ww),
+                                min(im.height, wy + wh)))
+                if crop.width >= 200 and crop.height >= 150:
+                    buf = _io.BytesIO(); crop.save(buf, "PNG")
+                    segs = self._segment_regions(buf.getvalue()) or []
+                    for r in segs:
+                        b = r.get("bbox")
+                        if isinstance(b, (list, tuple)) and len(b) == 4:
+                            r["bbox"] = [int(b[0]) + wx, int(b[1]) + wy,
+                                         int(b[2]) + wx, int(b[3]) + wy]
+        except Exception as ex:
+            logger.debug("scroll-map: segmentation failed (%s)", ex)
+            segs = []
+        # keep only usable scroll panels; thin bars (titlebar/statusbar) are not
+        # regions a below-fold element can live in
+        segs = [r for r in segs
+                if (r["bbox"][2] - r["bbox"][0]) >= 80
+                and (r["bbox"][3] - r["bbox"][1]) >= 120]
+        cache[win_key] = segs
+        if segs:
+            logger.info("scroll-map: VLM segmentation cached (%d region(s): %s)",
+                        len(segs), [r.get("role") for r in segs])
+        return segs
+
+    def _map_region_candidates(self, elem, obs, node_elements=None):
+        """ORDERED candidate (rect, side, source) list for the panel the element
+        lives in: (1) VLM region segmentation (cached, modal-aware), (2) the
+        node's element-cluster bbox, (3) width-fraction fallback. The goto tries
+        candidates until the target RESOLVES on the built map — segmentation
+        output varies run-to-run (one run's bbox built a map the target never
+        resolved on), so a bad source must cost ONE retry, not the whole goto.
+        The 0.45 split only assigns the SIDE, never the geometry."""
+        try:
+            sw, sh = self._screen_wh(obs)
+        except Exception:
+            sw, sh = 1920, 1080
+        win = getattr(self.perception, "last_window_xywh", None) or [0, 0, sw, sh]
+        wx, wy, ww, wh = [int(v) for v in win]
+        split_x = wx + int(0.45 * ww)
+        y0, y1 = wy + int(0.08 * wh), wy + wh - 4   # skip the headerbar band
+        side = "sidebar" if int(elem.center[0]) < split_x else "content"
+        cands = []
+        # (1) VLM segmentation FIRST (user architecture: node-region-button,
+        # semantics over priors). The seg decides the COLUMNS only — its x0/x1
+        # carry the real signal (where panels split); the y-extent comes from
+        # the standard window band, because a scroll panel spans the window
+        # vertically and trusting the seg's y once clipped the last row (About)
+        # in half at the map bottom. Earlier "seg variance" evidence was mostly
+        # contaminated by app-crash frames (it was segmenting wallpaper); with
+        # the window-crop input (see _map_segments_cached) a dead window yields
+        # no regions at all. Sanity: role agrees with the split side; a sidebar
+        # is never wider than the split.
+        best = None
+        for r in self._map_segments_cached(obs, (wx, wy, ww, wh)) or []:
+            bx0, by0, bx1, by1 = [int(v) for v in r["bbox"]]
+            if bx0 <= int(elem.center[0]) <= bx1 and by0 <= int(elem.center[1]) <= by1:
+                area = max(1, (bx1 - bx0) * (by1 - by0))
+                if best is None or area < best[0]:
+                    best = (area, r)
+        if best is not None:
+            r = best[1]
+            rx0 = max(wx + 2, int(r["bbox"][0]))
+            rx1 = min(wx + ww - 4, int(r["bbox"][2]))
+            role = str(r.get("role", "") or "").lower()
+            seg_side = ("sidebar" if ("side" in role or "nav" in role)
+                        else (role or side))
+            side_ok = (seg_side == side) or (side == "content")
+            width_ok = (side != "sidebar") or (rx1 - rx0 <= int(0.45 * ww))
+            if rx1 - rx0 >= 80 and side_ok and width_ok:
+                cands.append(([rx0, y0, rx1, y1], seg_side, "vlm-seg"))
+        # (2) node element-cluster bbox
+        els = [e for e in (node_elements or [])
+               if (e.center[0] < split_x) == (side == "sidebar")]
+        if len(els) >= 3:
+            try:
+                x0 = max(wx + 2, min(e.bbox_xywh[0] for e in els) - 8)
+                x1 = min(wx + ww - 4,
+                         max(e.bbox_xywh[0] + e.bbox_xywh[2] for e in els) + 24)
+                if x1 - x0 >= 80:
+                    cands.append(([int(x0), y0, int(x1), y1], side, "elements"))
+            except Exception:
+                pass
+        # (3) width-fraction last-resort
+        if side == "sidebar":
+            cands.append(([wx + 2, y0, wx + int(0.30 * ww), y1], side, "fraction"))
+        else:
+            cands.append(([wx + int(0.34 * ww), y0, wx + ww - 4, y1], side, "fraction"))
+        out, seen = [], set()
+        for rc, sc, src in cands:
+            k = tuple(rc)
+            if k not in seen:
+                seen.add(k)
+                out.append((rc, sc, src))
+        return out
+
+    def _map_region_rect(self, elem, obs, node_elements=None):
+        """First region candidate (back-compat wrapper)."""
+        c = self._map_region_candidates(elem, obs, node_elements)
+        return (c[0][0], c[0][1]) if c else ([0, 0, 0, 0], "content")
+
+    def _map_replay_resolver(self, name, template, stale_xy, obs):
+        """Backtrack-replay hook (wired only when SCROLL_MAP_ENABLED, desktop):
+        resolve a BELOW-FOLD replayed click by NAME on the region map. Raw
+        scroll-replay + the stored-coordinate fallback was the replay path's
+        stale-center blind spot (same bug class CHANGE 17 removed from the main
+        loop). Returns a live screen center or None (caller fail-closes)."""
+        try:
+            import types as _types
+            elem = _types.SimpleNamespace(
+                name=name or "", center=[int(stale_xy[0]), int(stale_xy[1])],
+                scroll_steps=1, _template=template, el_type="row")
+            center, _down = self._map_goto(elem, obs)
+            return center
+        except Exception as ex:
+            logger.debug("scroll-map replay resolver failed (%s)", ex)
+            return None
+
+    def _map_park(self, rect):
+        """Park the cursor over the LABEL COLUMN of the region — never its center:
+        the center of a settings content pane is often a SLIDER, which eats wheel
+        events to adjust its value (live demo: the pane simply never scrolled)."""
+        x = min(rect[0] + 60, (rect[0] + rect[2]) // 2)
+        y = (rect[1] + rect[3]) // 2
+        try:
+            self.env.step({"action_type": "MOVE_TO",
+                           "parameters": {"x": int(x), "y": int(y)}}, pause=0.15)
+        except Exception:
+            pass
+        return int(x), int(y)
+
+    def _map_wheel(self, park_xy, direction, amount):
+        try:
+            self.env.step({"action_type": "SCROLL",
+                           "parameters": {"x": park_xy[0], "y": park_xy[1],
+                                          "direction": direction,
+                                          "amount": int(amount)}}, pause=0.25)
+        except Exception as ex:
+            logger.debug("scroll-map wheel failed (%s)", ex)
+
+    def _map_settle_crop(self, rect, timeout=2.5, interval=0.18, outage_grace=12.0):
+        """Region crop AFTER motion stops: poll until two consecutive crops are
+        pixel-identical (with animations off this converges in 1-2 polls).
+
+        A frame OUTAGE (guest server segfault+restart mid-capture returns no
+        screenshot for ~10s) must not burn the settle budget and truncate a map
+        build — it is waited out up to ``outage_grace`` and the settle clock is
+        restarted on recovery."""
+        import numpy as _np
+        import time as _time
+        last = None
+        t0 = _time.time()
+        none_t0 = None
+        while True:
+            fr, _shot = self._map_frame()
+            if fr is None:
+                none_t0 = none_t0 or _time.time()
+                if _time.time() - none_t0 > outage_grace:
+                    return last
+                _time.sleep(0.8)
+                continue
+            if none_t0 is not None:
+                none_t0 = None
+                t0 = _time.time()   # fresh settle budget after the outage
+            cur = fr[rect[1]:rect[3], rect[0]:rect[2]]
+            if (last is not None and cur.shape == last.shape
+                    and _np.array_equal(cur, last)):
+                return cur
+            last = cur
+            if _time.time() - t0 > timeout:
+                return cur
+            _time.sleep(interval)
+
+    def _map_disable_animations(self):
+        """One-shot: GTK smooth-scroll animation is the main displacement-
+        nondeterminism source (wheel events coalesce mid-animation; with it off
+        the validated probe measured a constant 179px per 3-click step)."""
+        if getattr(self, "_map_anims_off", False):
+            return
+        self._map_anims_off = True
+        try:
+            self.env.controller.execute_python_command(
+                "import subprocess; subprocess.run(['gsettings','set',"
+                "'org.gnome.desktop.interface','enable-animations','false'],"
+                " check=False)")
+            logger.info("scroll-map: gnome animations disabled")
+        except Exception as ex:
+            logger.debug("scroll-map: animations-off failed (%s)", ex)
+
+    def _map_to_top(self, rect, park_xy=None):
+        """Absorbing-state top: wheel up until the region stops changing. No step
+        counting — the top is the only offset reproducible by construction."""
+        import numpy as _np
+        park_xy = park_xy or self._map_park(rect)
+        cur = self._map_settle_crop(rect)
+        for _ in range(12):
+            self._map_wheel(park_xy, "up", DESKTOP_WHEEL_CLICKS)
+            nxt = self._map_settle_crop(rect)
+            if (cur is not None and nxt is not None and nxt.shape == cur.shape
+                    and _np.array_equal(nxt, cur)):
+                return nxt
+            cur = nxt
+        return cur
+
+    def _map_build(self, rect, park_xy=None):
+        """Build the region's tall MAP: top -> absorbing bottom in SMALL wheel
+        steps (generous overlap), pixel-exact stitch. Leaves the panel at top.
+        Returns ndarray or None."""
+        import numpy as _np
+        from . import visual_stitch as _vs
+        self._map_disable_animations()
+        park_xy = park_xy or self._map_park(rect)
+        top = self._map_to_top(rect, park_xy)
+        if top is None:
+            return None
+        crops = [top]
+        for _ in range(SCROLL_MAP_MAX_FRAMES):
+            self._map_wheel(park_xy, "down", SCROLL_MAP_WHEEL_STEP)
+            nxt = self._map_settle_crop(rect)
+            if nxt is None:
+                break
+            if nxt.shape == crops[-1].shape and _np.array_equal(nxt, crops[-1]):
+                break  # absorbing bottom
+            crops.append(nxt)
+        try:
+            comp = _vs.stitch_region_crops(crops)
+        except Exception as ex:
+            logger.debug("scroll-map stitch failed (%s)", ex)
+            comp = None
+        self._map_to_top(rect, park_xy)
+        if comp is not None:
+            logger.info("scroll-map: built map %dx%d from %d frame(s)",
+                        comp.shape[1], comp.shape[0], len(crops))
+        return comp
+
+    def _map_name_index(self, map_img):
+        """OCR the map ONCE -> (merged_rows, word_boxes), each [(x, y, text)].
+        Same-row boxes are MERGED (multi-word labels come back split and then
+        match nothing), but word boxes are kept too: a single button inside a
+        multi-button row must be clicked at the BUTTON's x, not the row mean."""
+        try:
+            reader = self.perception._get_ocr_reader()
+            res = reader.readtext(map_img, text_threshold=0.4)
+        except Exception as ex:
+            logger.debug("scroll-map OCR failed (%s)", ex)
+            return [], []
+        words = []
+        for box, txt, _c in res:
+            xs = [p[0] for p in box]; ys = [p[1] for p in box]
+            words.append((float(sum(xs)) / 4.0, float(sum(ys)) / 4.0, txt or ""))
+        words.sort(key=lambda w: w[1])
+        lines: List[List[Any]] = []
+        for x, y, txt in words:
+            if lines and abs(y - lines[-1][0]) <= 12:
+                lines[-1][1].append((x, txt))
+                lines[-1][0] = (lines[-1][0] + y) / 2.0
+            else:
+                lines.append([y, [(x, txt)]])
+        merged = []
+        for y, parts in lines:
+            parts.sort(key=lambda p: p[0])
+            merged.append((sum(p[0] for p in parts) / len(parts), y,
+                           " ".join(p[1] for p in parts)))
+        return merged, words
+
+    def _map_resolve_name(self, index, name):
+        """(x, y) of ``name`` on the map. Word-box exact first (button-level x),
+        then merged-line exact/containment, then CONSTRAINED fuzzy: same first two
+        chars + ratio>=0.8 — easyocr stably misreads t->l ('Nelwork'), while the
+        prefix guard keeps 'sound' from ever matching 'background'/'ground'."""
+        import difflib as _difflib
+        merged, words = index
+        tn = _norm_name(name or "")
+        if not tn:
+            return None
+        for x, y, txt in words:
+            if _norm_name(txt) == tn:
+                return [int(x), int(y)]
+        for x, y, txt in merged:
+            mn = _norm_name(txt)
+            if mn and (mn == tn or (len(tn) >= 4 and tn in mn)):
+                return [int(x), int(y)]
+        best = None
+        for x, y, txt in list(merged) + list(words):
+            mn = _norm_name(txt)
+            if not mn or len(tn) < 4 or mn[:2] != tn[:2]:
+                continue
+            r = _difflib.SequenceMatcher(None, tn, mn).ratio()
+            if r >= 0.8 and (best is None or r > best[0]):
+                best = (r, x, y)
+        if best is not None:
+            return [int(best[1]), int(best[2])]
+        return None
+
+    def _map_localize(self, live_crop, map_img):
+        """Viewport offset of ``live_crop`` inside ``map_img`` (strip-median
+        matchTemplate), or None. STRICT acceptance: >=SCROLL_MAP_STRIPS_AGREE
+        strips scoring >=SCROLL_MAP_STRIP_SCORE and agreeing within ±3px — a 0.6
+        threshold once matched bare WALLPAPER after an app crash; a confidence
+        collapse must be DETECTED, not turned into a hallucinated offset."""
+        import cv2 as _cv2
+        if live_crop is None or map_img is None:
+            return None
+        try:
+            gl = _cv2.cvtColor(live_crop, _cv2.COLOR_RGB2GRAY)
+            gc = _cv2.cvtColor(map_img, _cv2.COLOR_RGB2GRAY)
+        except Exception:
+            return None
+        if gl.shape[1] != gc.shape[1] or gc.shape[0] < gl.shape[0]:
+            return None  # window moved/resized or degenerate map
+        H = gl.shape[0]
+        offs = []
+        for f in (0.08, 0.28, 0.5, 0.72, 0.9):
+            y = min(max(0, int(f * H)), max(0, H - 38))
+            strip = gl[y:y + 36]
+            if strip.shape[0] < 8:
+                continue
+            try:
+                res = _cv2.matchTemplate(gc, strip, _cv2.TM_CCOEFF_NORMED)
+            except Exception:
+                continue
+            _mn, mv, _mnl, mxl = _cv2.minMaxLoc(res)
+            if mv >= SCROLL_MAP_STRIP_SCORE:
+                offs.append(mxl[1] - y)
+        if len(offs) < SCROLL_MAP_STRIPS_AGREE:
+            return None
+        offs.sort()
+        med = offs[len(offs) // 2]
+        agree = sum(1 for o in offs if abs(o - med) <= 3)
+        return int(med) if agree >= SCROLL_MAP_STRIPS_AGREE else None
+
+    def _map_goto(self, elem, obs, node_elements=None):
+        """One goto attempt + ONE app-recovery retry.
+
+        GNOME's About panel sporadically crashes the whole app (observed live,
+        repeatedly): wheel events then land on the bare wallpaper, every build
+        comes back a single frame tall and nothing resolves. When the first
+        attempt fails, ask the focus guard — if it had to RELAUNCH the app, the
+        maps/segmentation built during the dead window are garbage: clear them
+        and retry once from the fresh app root. If the app was fine all along
+        (a genuine resolve failure) no retry is spent."""
+        center, down = self._map_goto_once(elem, obs, node_elements)
+        if center is not None:
+            return center, down
+        try:
+            cur = self.env._get_obs()
+            cur, relaunched, on_app = self._ensure_on_app(cur)
+        except Exception as ex:
+            logger.debug("scroll-map: app-recovery check failed (%s)", ex)
+            return None, down
+        if relaunched and on_app:
+            logger.info("scroll-map: app was gone — relaunched; retrying the goto "
+                        "on fresh maps")
+            try:
+                self._region_maps.clear()
+            except Exception:
+                pass
+            self._map_seg_cache = {}
+            return self._map_goto_once(elem, cur, node_elements)
+        return None, down
+
+    def _map_goto_once(self, elem, obs, node_elements=None):
+        """Map-based goto for a below-the-fold desktop element. Resolve the target
+        BY NAME on the region map (appearance template as fallback), scroll to the
+        absorbing top, then measure->step->measure until the target is in view;
+        gate the click with row-OCR at the expected spot. Returns
+        ``(screen_center | None, down_swipes)`` — None = fail-closed, never a
+        stale-center click. A stale/unusable map (page changed, first visit after
+        a crash, mis-click landed elsewhere) is REBUILT once and the name
+        re-resolved on the fresh map — the auto-rebuild the live demo validated.
+        """
+        maps = getattr(self, "_region_maps", None)
+        if maps is None:
+            maps = self._region_maps = {}
+
+        def resolve(cmp_img):
+            pt = self._map_resolve_name(self._map_name_index(cmp_img),
+                                        getattr(elem, "name", "") or "")
+            if pt is None and getattr(elem, "_template", None) is not None:
+                import cv2 as _cv2
+                try:
+                    g = _cv2.cvtColor(cmp_img, _cv2.COLOR_RGB2GRAY)
+                    t = elem._template
+                    if getattr(t, "ndim", 2) == 3:
+                        t = _cv2.cvtColor(t, _cv2.COLOR_RGB2GRAY)
+                    r = _cv2.matchTemplate(g, t, _cv2.TM_CCOEFF_NORMED)
+                    _a, mv, _b, ml = _cv2.minMaxLoc(r)
+                    if mv >= 0.8:
+                        pt = [int(ml[0] + t.shape[1] // 2),
+                              int(ml[1] + t.shape[0] // 2)]
+                except Exception:
+                    pt = None
+            return pt
+
+        # candidate-chain: try each geometry source until the target RESOLVES
+        # on the built map (VLM seg variance / a bad bbox costs one retry only)
+        comp = rect = side = target = park_xy = None
+        rebuilt = False
+        for rect_c, side_c, src in self._map_region_candidates(elem, obs,
+                                                               node_elements):
+            if rect_c[2] - rect_c[0] < 60 or rect_c[3] - rect_c[1] < 60:
+                continue
+            park_c = self._map_park(rect_c)
+            entry = maps.get(side_c)
+            comp_c = (entry.get("comp")
+                      if isinstance(entry, dict) and entry.get("rect") == list(rect_c)
+                      else None)
+            built = False
+            if comp_c is None:
+                comp_c = self._map_build(rect_c, park_c)
+                maps[side_c] = {"rect": list(rect_c), "comp": comp_c}
+                built = True
+            # degenerate-build guard: a below-fold target needs a map taller than
+            # the viewport — a truncated capture (frame outage mid-build) must
+            # not silently eat the retry.
+            if (comp_c is not None and getattr(elem, "scroll_steps", 0) > 0
+                    and comp_c.shape[0] < (rect_c[3] - rect_c[1]) + 40):
+                logger.info("scroll-map: %s map looks truncated (%dpx) — rebuilding",
+                            side_c, comp_c.shape[0])
+                comp_c = self._map_build(rect_c, park_c)
+                maps[side_c] = {"rect": list(rect_c), "comp": comp_c}
+                built = True
+            if comp_c is None:
+                continue
+            t = resolve(comp_c)
+            if t is None and not built:   # cached map may be stale — rebuild once
+                comp_c = self._map_build(rect_c, park_c)
+                maps[side_c] = {"rect": list(rect_c), "comp": comp_c}
+                built = True
+                t = None if comp_c is None else resolve(comp_c)
+            if t is not None:
+                comp, rect, side, target, park_xy = comp_c, rect_c, side_c, t, park_c
+                rebuilt = built
+                break
+            logger.info("scroll-map: '%s' not on the %s map from %s — trying the "
+                        "next geometry source", elem.name, side_c, src)
+        if target is None:
+            logger.warning("scroll-map: '%s' not resolvable on any region map — "
+                           "fail-closed", elem.name)
+            return None, 0
+        xg, yg = target
+
+        self._map_to_top(rect, park_xy)
+        H = rect[3] - rect[1]
+        M = 28
+        prev_yv = None
+        down = 0
+        for _ in range(SCROLL_MAP_SERVO_BUDGET):
+            live = self._map_settle_crop(rect)
+            yv = self._map_localize(live, comp)
+            if yv is None:
+                # one cheap re-settle retry before the expensive rebuild path — a
+                # single mid-repaint frame must not burn the rebuild budget
+                live = self._map_settle_crop(rect)
+                yv = self._map_localize(live, comp)
+            if yv is None:
+                if not rebuilt:
+                    comp = self._map_build(rect, park_xy)   # stale map -> rebuild once
+                    maps[side] = {"rect": list(rect), "comp": comp}
+                    rebuilt = True
+                    target = None if comp is None else resolve(comp)
+                    if target is None:
+                        return None, down
+                    xg, yg = target
+                    self._map_to_top(rect, park_xy)
+                    prev_yv = None
+                    continue
+                logger.warning("scroll-map: localize failed on %s — fail-closed", side)
+                return None, down
+            rel = yg - yv
+            stuck = prev_yv is not None and yv == prev_yv
+            prev_yv = yv
+            lo, hi = (4, H - 6) if stuck else (M, H - M)
+            if lo <= rel <= hi:
+                # row-OCR gate at the expected spot. Raw pixels are NOT the gate:
+                # the selection highlight recolors the whole row between map time
+                # and click time; text survives highlight.
+                _fr, shot = self._map_frame()
+                sx, sy = rect[0] + int(xg), rect[1] + int(rel)
+                got = self._ocr_text_at(shot, (sx, sy), (34, 200)) if shot else ""
+                if not _name_match(_norm_name(elem.name or ""), got):
+                    logger.warning("scroll-map: row-OCR gate failed for '%s' "
+                                   "(read '%s') — fail-closed", elem.name, got[:40])
+                    return None, down
+                return [sx, sy], down
+            if stuck:
+                logger.warning("scroll-map: '%s' unreachable (pinned yv=%d rel=%d)",
+                               elem.name, yv, rel)
+                return None, down
+            if rel > hi:
+                self._map_wheel(park_xy, "down", SCROLL_MAP_WHEEL_STEP)
+                down += 1
+            else:
+                self._map_wheel(park_xy, "up", SCROLL_MAP_WHEEL_STEP)
+                down = max(0, down - 1)
+        return None, down
+
     def _scroll_locate(self, elem: VisualElement
                        ) -> Tuple[Optional[Dict[str, Any]], Optional[List[int]], int]:
         """Closed-loop scroll-down to bring a below-the-fold ``elem`` into view,
@@ -1034,6 +2235,17 @@ class VisualTraversalEngine:
         tmpl = getattr(elem, "_template", None)
         # generous budget around the recorded depth; +2 absorbs fling variance
         budget = max(1, int(getattr(elem, "scroll_steps", 0))) + 2
+        # [REGION-SCROLL CHANGE 6] NAME-VERIFY. The pixel template alone false-
+        # matches look-alike list rows (About vs Power in the Settings sidebar
+        # share icon+font+background; matchTemplate scores overall pixels and the
+        # tiny text region loses). So a shape hit is CONFIRMED by OCR-reading that
+        # crop and checking it shows the target label; a look-alike is rejected and
+        # we keep scrolling. Icon-only elements (no real text) skip OCR and trust
+        # the template score. If nothing is confirmed within budget, fall back to a
+        # single VLM re-ground that picks the element literally NAMED the target.
+        # revert: restore the simple loop returning on the first _reloc.relocate hit.
+        target = _norm_name(getattr(elem, "name", ""))
+        want_text = len(target) >= 2
         obs = None
         for i in range(budget):
             try:
@@ -1045,11 +2257,63 @@ class VisualTraversalEngine:
             if tmpl is None or not shot:
                 continue
             hit = _reloc.relocate(tmpl, shot)
-            if hit is not None:
-                logger.info("scroll-locate '%s' found after %d swipe(s) @%s "
-                            "(score %.2f)", elem.name, i + 1, (hit[0], hit[1]), hit[2])
-                return obs, [int(hit[0]), int(hit[1])], i + 1
+            if hit is None:
+                continue
+            if want_text:
+                got = self._ocr_text_at(shot, (hit[0], hit[1]), getattr(tmpl, "shape", None))
+                if not _name_match(target, got):
+                    logger.debug("scroll-locate '%s': shape hit @%s but OCR read "
+                                 "'%s' — look-alike row, keep scrolling",
+                                 elem.name, (hit[0], hit[1]), got[:40])
+                    continue
+            logger.info("scroll-locate '%s' confirmed after %d swipe(s) @%s "
+                        "(score %.2f)", elem.name, i + 1, (hit[0], hit[1]), hit[2])
+            return obs, [int(hit[0]), int(hit[1])], i + 1
+        # VLM fallback (last resort, once): ground the current frame and take the
+        # element literally named the target — authoritative when shape+OCR failed.
+        if want_text and isinstance(obs, dict) and obs.get("screenshot"):
+            vc = self._vlm_locate_by_name(obs["screenshot"], target)
+            if vc is not None:
+                logger.info("scroll-locate '%s' recovered via VLM re-ground @%s",
+                            elem.name, vc)
+                return obs, vc, budget
         return obs, None, budget
+
+    def _ocr_text_at(self, shot_bytes, center, tmpl_shape):
+        """OCR a small crop around ``center`` (sized to the template + padding).
+        Returns lowercased joined text ('' on any failure). Reuses the perception
+        OCR reader (lazy; works even when use_ocr=False)."""
+        try:
+            import io as _io
+            import numpy as _np
+            from PIL import Image as _Image
+            im = _Image.open(_io.BytesIO(shot_bytes)).convert("RGB")
+            W, H = im.size
+            th, tw = (int(tmpl_shape[0]), int(tmpl_shape[1])) if tmpl_shape else (32, 200)
+            cx, cy = int(center[0]), int(center[1])
+            padx, pady = int(tw * 0.6), int(th * 0.8)
+            x0 = max(0, cx - tw // 2 - padx); x1 = min(W, cx + tw // 2 + padx)
+            y0 = max(0, cy - th // 2 - pady); y1 = min(H, cy + th // 2 + pady)
+            crop = _np.asarray(im.crop((x0, y0, x1, y1)))
+            reader = self.perception._get_ocr_reader()
+            res = reader.readtext(crop, text_threshold=0.4)
+            return " ".join((t or "") for _b, t, _c in res).lower()
+        except Exception as ex:
+            logger.debug("_ocr_text_at failed (%s)", ex)
+            return ""
+
+    def _vlm_locate_by_name(self, shot_bytes, target):
+        """Ground the frame and return the center of the element whose name matches
+        ``target`` (normalized). None if not found. VLM fallback for _scroll_locate."""
+        try:
+            els = self.perception.detect_and_name(shot_bytes)
+        except Exception as ex:
+            logger.debug("_vlm_locate_by_name ground failed (%s)", ex)
+            return None
+        for e in els:
+            if _name_match(target, _norm_name(e.name)):
+                return [int(e.center[0]), int(e.center[1])]
+        return None
 
     def _live_center_for(self, elem: VisualElement,
                          obs: Optional[Dict[str, Any]]) -> Optional[List[int]]:
@@ -1069,7 +2333,23 @@ class VisualTraversalEngine:
         if tmpl is not None:
             hit = _reloc.relocate(tmpl, shot)
             if hit is not None:
-                return [int(hit[0]), int(hit[1])]
+                # [2026-07-06] NAME-VERIFY (align with _scroll_locate): a bare template
+                # match false-positives on look-alike rows — Color's sidebar-row crop
+                # (light bg + dark text) matched the "Network" TITLE and this fallback
+                # returned it UNVERIFIED → click flew to [1123,48]. OCR-read the SMALL
+                # crop at the hit and require the target label. NB: this is SMALL-CROP
+                # OCR at a KNOWN spot (reliable) — NOT the full-frame detection OCR we
+                # retired (that one made garbage boxes). A look-alike falls through to
+                # re-perception; icon-only (no real text) trusts the template score.
+                _t = _norm_name(getattr(elem, "name", ""))
+                if len(_t) < 2:
+                    return [int(hit[0]), int(hit[1])]
+                _got = self._ocr_text_at(shot, (hit[0], hit[1]), getattr(tmpl, "shape", None))
+                if _name_match(_t, _got):
+                    return [int(hit[0]), int(hit[1])]
+                logger.debug("live-center '%s': template hit @%s but OCR read '%s' — "
+                             "look-alike, re-perceiving instead", elem.name,
+                             (hit[0], hit[1]), _got[:40])
         # slow re-perception fallback
         try:
             live = self.perception.detect_and_name(shot)
@@ -1140,6 +2420,144 @@ class VisualTraversalEngine:
     # relaunch loop if the app simply won't stay up).
     MAX_RELAUNCH_ATTEMPTS = 3
 
+    def _router_identify(self, obs):
+        """[M1] router primitive: G1 registry identity of the current frame.
+
+        Grounds the frame FIRST so identity uses the button/text SIGNATURE, not
+        bare pHash. The router verifies every hop's landing through here; the
+        names-less identify path returns None on pHash sibling ties (settings'
+        sparse panels all hash close), so the router could never confirm an
+        arrival → replan loop → give up (the unreachable spam). Detect is cheap on
+        a pHash-matchable frame (perception's reuse hook returns cached elements).
+        """
+        try:
+            els = None
+            shot = obs.get("screenshot") if isinstance(obs, dict) else None
+            if shot:
+                try:
+                    els = self.perception.detect_and_name(shot)
+                except Exception:
+                    els = None
+            return self._frame_state_id(obs, els)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _is_close_control(el) -> bool:
+        """A dialog CLOSE control: name is × / Close / 关闭 / Dismiss / Cancel / Done,
+        or the element type is a window/close control. Used by the BACK hop to
+        dismiss dialogs that ignore Esc."""
+        name = (getattr(el, "name", "") or "").strip().lower()
+        et = (getattr(el, "el_type", "") or "").strip().lower()
+        if et in ("close",):
+            return True
+        return any(w in name for w in (
+            "close", "×", "✕", "关闭", "dismiss", "cancel", "取消", "done", "完成"))
+
+    def _router_back(self, obs):
+        """[M1] router primitive: __BACK__ hop — dismiss the current dialog/overlay.
+        PREFER clicking the dialog's CLOSE control (× / Close / 关闭 / Cancel / Done),
+        which reliably dismisses GNOME dialogs that ignore Esc (e.g. the Backups
+        app-notification dialog). With modal-focus on, grounding sees only the
+        dialog's own elements, so the close control is right there. Falls back to
+        the Esc/BACK key when no close control is found."""
+        shot = obs.get("screenshot") if obs else None
+        if shot:
+            try:
+                els = self.perception.detect_and_name(shot)
+                close = next((e for e in els if self._is_close_control(e)), None)
+                if close is not None:
+                    cx, cy = close.center
+                    obs2 = self.env.step(
+                        {"action_type": "CLICK",
+                         "parameters": {"x": cx, "y": cy, "button": "left"}},
+                        pause=DEFAULT_PAUSE)
+                    if self._settle_enabled:
+                        obs2 = self._settle(obs2)
+                    obs2, _r, _on = self._ensure_on_app(obs2)
+                    return obs2
+            except Exception:
+                pass
+        key = "back" if getattr(self, "_is_touch", True) else "esc"
+        try:
+            obs2 = self.env.step(
+                {"action_type": "PRESS", "parameters": {"key": key}},
+                pause=DEFAULT_PAUSE)
+            obs2, _r, _on = self._ensure_on_app(obs2)
+            return obs2
+        except Exception:
+            return obs
+
+    def _router_hard_reset_root(self):
+        """[M1] router primitive (last resort): relaunch to app root, register it,
+        return (root_id, obs). root_id None on unrecoverable off-app."""
+        try:
+            obs = self.relaunch_fn() if self.relaunch_fn else None
+            if obs is None:
+                return None, None
+            obs, _r, on_app = self._ensure_on_app(obs)
+            if not on_app:
+                return None, obs
+            root_id, _ = self._register(obs, [])
+            return root_id, obs
+        except Exception as e:
+            logger.warning("[M1] router hard-reset-root failed: %s", e)
+            return None, None
+
+    def _router_click_button(self, name, region, obs):
+        """[M1] router primitive: resolve a button by NAME on the current page and
+        click it (region-scoped hop, §11 Q6). Perceives the live frame, matches the
+        element by normalized name, clicks its center. Returns post-click obs
+        (on-app) or None if the button isn't on this page / the click left the app."""
+        from .visual_router import _norm as _rnorm
+        shot = obs.get("screenshot") if obs else None
+        if not shot:
+            return None
+        try:
+            els = self.perception.detect_and_name(shot)
+        except Exception:
+            return None
+        want = _rnorm(name)
+        target = next((e for e in els
+                       if _rnorm(getattr(e, "name", "")) == want), None)
+        if target is None:
+            return None
+        cx, cy = target.center
+        try:
+            obs2 = self.env.step(
+                {"action_type": "CLICK",
+                 "parameters": {"x": cx, "y": cy, "button": "left"}},
+                pause=DEFAULT_PAUSE)
+            if self._settle_enabled:
+                obs2 = self._settle(obs2)
+            obs2, _r, on_app = self._ensure_on_app(obs2)
+            return obs2 if on_app else None
+        except Exception:
+            return None
+
+    def _refresh_window_crop(self) -> None:
+        """[A: real-window crop] Desktop: point perception's grounding-crop at the
+        REAL app window (wmctrl rect) so the GNOME Dock (left) + top bar (time /
+        Activities) are dropped instead of clicked — clicking them opens other apps
+        and leaves the target, the dominant off-app/relaunch source (28 resets in a
+        run, 2026-07-03). No-op on mobile (touch): keep the VLM window bbox."""
+        if getattr(self, "_is_touch", True):
+            return
+        try:
+            from ..graph.traversal import _get_app_window_bbox, _surface_app_window
+            bbox = _get_app_window_bbox(self.env, self.app_name)
+            # A click can tile/resize the window to a half-screen (w~1032 vs the
+            # ~1850 full work-area) — then Dock/wallpaper re-enter the frame and
+            # app-focus/grounding degrade. If it shrank, re-maximize (a11y-free
+            # surface) and re-read the rect (2026-07-03: 4 half-screen frames).
+            if bbox and bbox[2] < 1400:
+                logger.info("[A] window shrank to w=%d — re-maximizing", bbox[2])
+                _surface_app_window(self.env, self.app_name)
+                bbox = _get_app_window_bbox(self.env, self.app_name) or bbox
+            self.perception.window_px_override = bbox
+        except Exception as exc:
+            logger.debug("window-crop refresh failed: %s", exc)
+
     def _ensure_on_app(
         self, obs: Dict[str, Any]
     ) -> Tuple[Dict[str, Any], bool, bool]:
@@ -1172,6 +2590,22 @@ class VisualTraversalEngine:
             # blank/garbage node, but we have nothing to relaunch from here.
             return obs, False, False
         on_app = self.focus_guard.on_app(shot)
+        # [transient-frame grace] A single off-app verdict right after a click is
+        # often a page-transition / load frame (the window is momentarily repainting
+        # so the shot is a bare desktop) — NOT a real leave. Settle one more frame
+        # and re-judge before anything drastic; only a persistent off-app proceeds
+        # to dismiss/relaunch. Kills the "clicked Sound -> desktop frame -> relaunch,
+        # losing the page" flake (2026-07-03, settings).
+        if not on_app:
+            try:
+                settled = self._settle(obs) if self._settle_enabled else obs
+                s2 = settled.get("screenshot") if settled else None
+                if s2 and self.focus_guard.on_app(s2):
+                    on_app = True
+                    obs = settled
+                    shot = s2
+            except Exception:
+                pass
         # Cheap dismiss first: an OS permission dialog or a GMS/Google sign-in
         # overlay popped ON TOP of the target app is usually closed by a single
         # BACK, leaving us right where we were — far cheaper than a kill+relaunch
@@ -1282,8 +2716,16 @@ class VisualTraversalEngine:
                     cand_bytes = f.read()
             except OSError:
                 return False
-            return self.page_judge.same_page(
+            _same = self.page_judge.same_page(
                 cand_bytes, cur_bytes, cand_meta=self._node_descriptor(cand_sid))
+            # [agent transcript] record the judge's verdict + reason (why it merged
+            # this arrival into cand_sid, or split it) so we can see if tab-switches
+            # are being wrongly collapsed vs correctly kept distinct.
+            self.review_debug.record_agent(
+                "page_identity", node=str(cand_sid), step=self._action_count,
+                verdict=("same" if _same else "different"),
+                reason=getattr(self.page_judge, "last_reason", ""))
+            return _same
 
         # Ground the arrival frame for BUTTON-SET identity: a mid-scroll revisit
         # hashes differently from the registered top frame, but its buttons are a
@@ -1295,7 +2737,7 @@ class VisualTraversalEngine:
         if getattr(self.perception, "use_vlm_grounding", False):
             try:
                 arrival_els = self.perception.detect_and_name(shot)
-                arrival_names = [e.name for e in arrival_els]
+                arrival_names = signature_names(arrival_els)  # §1+§7 group-folded
             except Exception as e:
                 logger.debug("arrival grounding for button-id failed (%s)", e)
         try:
@@ -1339,7 +2781,21 @@ class VisualTraversalEngine:
                 # In-node scroll-aggregate: reveal below-the-fold clickable rows so
                 # long-list pages (settings/clock/contacts) are explored in full,
                 # not just their top viewport. Off for desktop / non-scrollable pages.
-                if self._scroll_aggregate_enabled:
+                if self._region_dedup and not getattr(self, "_is_touch", True):
+                    # [REGION-SCROLL CHANGE 8] region-aware: segment regions, register
+                    # each in the shared RegionRegistry, scroll only NEW scrollable
+                    # regions, and mark shared (already-seen) regions' elements
+                    # visited so they are not re-explored. revert: delete this branch.
+                    elements = self._regional_scroll_dedup(obs, elements, state_id)
+                    # [REGION-SCROLL CHANGE 14] persist each scrollable region's
+                    # stitched composite as a node artifact (full region, not just top
+                    # viewport) for downstream capability synth / instruction viewing.
+                    for _role, _png in getattr(self, "_region_composites", {}).items():
+                        try:
+                            self.writer.save_region_composite(state_id, _role, _png)
+                        except Exception as _e:
+                            logger.debug("save_region_composite(%s) failed: %s", _role, _e)
+                elif self._scroll_aggregate_enabled:
                     elements = self._scroll_aggregate(obs, elements)
                 som_for_writer = self.perception.last_som_image
             # Re-number so every element in THIS node carries a unique, contiguous
@@ -1353,7 +2809,7 @@ class VisualTraversalEngine:
             # Record this node's full button universe — doubles as the coverage
             # ledger (every meaningful button to be clicked) AND the button-set
             # identity index (so a future mid-scroll viewport re-identifies here).
-            self.registry.set_buttons(state_id, [el.name for el in elements])
+            self.registry.set_buttons(state_id, elements)
             # Assign visual uids from the TOP frame for the PER-VIEWPORT path (the
             # registered, identity frame). The STITCH path already assigned uids from
             # the composite (where each element's true appearance lives) inside
@@ -1371,7 +2827,9 @@ class VisualTraversalEngine:
                     e._template = _reloc.save_template(shot, e.bbox_xywh)
             self._state_data[state_id] = {
                 "elements": elements, "path": list(path),
-                "replay_hints": list(replay_hints) if replay_hints else []}
+                "replay_hints": list(replay_hints) if replay_hints else [],
+                "is_system_dialog": bool(getattr(self.perception,
+                                                 "last_is_system_dialog", False))}
             elem_dicts = [e.to_dict() for e in elements]
             # When stitching produced a full-page composite, make IT the node's
             # canonical image for the GRAPH + node artifact. CRITICAL for identity:
@@ -1399,7 +2857,28 @@ class VisualTraversalEngine:
             self._bfs_queue.append(state_id)
             logger.info("registered NEW visual state %s (%d clickable, %d node-local)",
                         state_id, len(elements), len(node_local))
+            # [2026-07-06] Annotation QA (log-only, best-effort): reviewer VLM checks
+            # this node's boxes like a human — wrong / missing / duplicate — so the
+            # overnight run surfaces grounding quality per node. Never blocks.
+            try:
+                _rev = self.reviewer.review(som_for_writer, elements)
+                if not _rev.get("ok", True):
+                    logger.info("review[%s]: wrong=%s missing=%s duplicate=%s",
+                                state_id[:8], _rev.get("wrong"),
+                                [m.get("name") for m in _rev.get("missing", [])][:6],
+                                _rev.get("duplicate"))
+                # DEBUG-agent: persist the full verdict + this node's elements
+                # (unicode-safe, structured) for post-run inspection.
+                self.review_debug.record_node(state_id, elements, _rev)
+            except Exception as _re:
+                logger.debug("annotation review failed: %s", _re)
         else:
+            # [REGION-SCROLL CHANGE 3b] TOP-UP on revisit: a merge used to touch
+            # nothing, so any row seen only on a later visit was lost. set_buttons
+            # now UNIONs, so folding this arrival's buttons in only GROWS the ledger
+            # (coverage frontier) — never shrinks it. revert: delete these 3 lines.
+            if arrival_els:
+                self.registry.set_buttons(state_id, arrival_els)
             self.graph.add_state(
                 state_id=state_id, elements=[], screenshot_path=real_path,
                 app_name=self.app_name, state_type="visual", visual_fingerprint=fingerprint,
@@ -1469,7 +2948,23 @@ class VisualTraversalEngine:
         data = self._state_data.get(state_id)
         if not data:
             return []
+        if data.get("is_system_dialog"):
+            logger.info("skip candidates: %s is a system dialog (VLM is_system_dialog "
+                        "label; not an app function)", state_id[:8])
+            return []
         out: List[VisualElement] = []
+        # [spec A / Q3] DEBUG-agent in-place instrumentation: collect (name, reason)
+        # for every element dropped from the explorable pool — the SAME reason the
+        # engine actually uses (single source of truth, no drift). Only when the
+        # debug sink is on; zero overhead otherwise. Emitted via
+        # record_candidate_breakdown before each return so an early-stop is legible
+        # ("root: 22 dropped by shared_global_explored").
+        _dbg = self.review_debug.enabled
+        _dropped: List[tuple] = []
+
+        def _drop(el, reason):
+            if _dbg:
+                _dropped.append(((el.name or ""), reason))
         # Dynamically-detected SHARED buttons: a sidebar / tab bar that recurs
         # across many nodes (desktop Settings' Network/Bluetooth/Sound on EVERY
         # panel). Treated like chrome below — explored once globally, matched by
@@ -1479,9 +2974,19 @@ class VisualTraversalEngine:
                   if hasattr(self.registry, "common_buttons") else frozenset())
         for e in data["elements"]:
             if e.visited or e.uid in self._visited_uids:
+                _drop(e, "visited")
+                continue
+            # Cross-frame homogeneous-group dedup: a group whose representative was
+            # already explored on THIS state drops the rest AND survives re-detection
+            # (stale uid/name that live-dedup misses — the backups/files app-list
+            # spin). This is what makes the per-frame "one representative" persist.
+            _g = (getattr(e, "group", "") or "").strip()
+            if _g and (state_id, _g) in self._explored_groups:
+                _drop(e, "group_explored")
                 continue
             if e.is_dangerous():
                 e.visited = True
+                _drop(e, "dangerous")
                 continue
             # (root cause #3) The cross-page name-dedup must NOT collapse whole
             # pages: Settings emits many generic/duplicate names ('Settings',
@@ -1496,6 +3001,7 @@ class VisualTraversalEngine:
             #     on page A never amputates the same-named row on page B.
             if self._is_generic_name(e.name):
                 e.visited = True
+                _drop(e, "generic_name")
                 continue
             if self._is_chrome_name(e.name) or \
                     " ".join((e.name or "").lower().split()) in shared:
@@ -1503,9 +3009,11 @@ class VisualTraversalEngine:
                 # it once ANYWHERE covers all pages -> GLOBAL name dedup.
                 if self.mem.is_explored(e.name):
                     e.visited = True
+                    _drop(e, "shared_global_explored")
                     continue
             elif self.mem.is_explored_in_state(state_id, e.name):
                 e.visited = True
+                _drop(e, "state_explored")
                 continue
             out.append(e)
         # Homogeneous-list collapse: items the VLM tagged with the SAME ``group``
@@ -1522,11 +3030,18 @@ class VisualTraversalEngine:
                 g = (getattr(e, "group", "") or "").strip()
                 if g and g in seen_groups:
                     e.visited = True
+                    _drop(e, "group_collapsed")
                     continue
                 if g:
                     seen_groups.add(g)
                 collapsed.append(e)
+            if _dbg:
+                self.review_debug.record_candidate_breakdown(
+                    state_id, kept=[x.name for x in collapsed], dropped=_dropped)
             return collapsed
+        if _dbg:
+            self.review_debug.record_candidate_breakdown(
+                state_id, kept=[x.name for x in out], dropped=_dropped)
         return out
 
     def _is_shared_button(self, name: str) -> bool:
@@ -1597,6 +3112,11 @@ class VisualTraversalEngine:
             return self.graph
         if self._settle_enabled:
             initial_obs = self._settle(initial_obs)
+        self._refresh_window_crop()   # [A] crop grounding to the real app window
+        # Close any boot / first-run popup (setup wizard, cookie, update, permission,
+        # ad) BEFORE seeding the BFS root, so the root node is the real app page and
+        # not the popup (task #42). No-op when grounding sees no interruption.
+        initial_obs = self._dismiss_interruptions(initial_obs)
         current_id, _ = self._register(initial_obs, path)
         current_path = list(self._state_data[current_id]["path"])
         current_hints: List[Optional[Dict[str, Any]]] = list(
@@ -1605,6 +3125,7 @@ class VisualTraversalEngine:
         off_app_streak = 0
 
         while self._action_count < self.max_actions:
+            self._refresh_window_crop()   # [A] keep grounding cropped to app window
             if off_app_streak >= self.MAX_CONSECUTIVE_OFF_APP:
                 logger.error(
                     "off-app %d times in a row for '%s' — app appears "
@@ -1624,9 +3145,17 @@ class VisualTraversalEngine:
             candidates = self._unvisited_candidates(current_id)
             if not candidates:
                 # current state exhausted -> dequeue next state with work
-                nxt = self._dequeue_with_work()
+                # [M1/B] router-driven: pick the graph-NEAREST node with work
+                # (shortest path) instead of the FIFO/LIFO queue; router then
+                # navigates the shortest hops there (0 hops for a shared sidebar
+                # item still on this page). Falls back to the queue when router off.
+                nxt = self._nearest_unexplored_node(current_id)
                 if nxt is None:
                     logger.info("BFS frontier empty; traversal complete")
+                    self.review_debug.record_event(
+                        "frontier_empty",
+                        n_nodes=self.graph.graph.number_of_nodes(),
+                        n_actions=self._action_count)
                     break
                 # Each dequeue+backtrack is one frontier MOVE. If the graph hasn't
                 # grown for too many consecutive moves, the frontier is spinning on
@@ -1649,10 +3178,12 @@ class VisualTraversalEngine:
                 # BACKs the divergent suffix from where we ACTUALLY are, and Tier 0
                 # short-circuits when we are already at the target. Passing None
                 # forced both to press BACK blindly from an unknown frame.
-                ok, obs = self.backtracker.backtrack_to(
-                    nxt, tgt_shot, target_path, current_obs=current_obs,
-                    replay_hints=target_hints,
-                    current_path=current_path, current_replay_hints=current_hints)
+                # [M1 §11 Q6] Router shortest-path nav over region-inherited edges
+                # (sidebar edges inherited by every page). route_to self-handles the
+                # no-path case: it hard-resets to root and re-routes from there, so a
+                # target with no graph edge yet is still reached (or cleanly marked
+                # unreachable) — no blind BACK/replay storm.
+                ok, obs = self.router.route_to(current_obs, current_id, nxt)
                 if not ok or obs is None:
                     self._backtrack_fail_count += 1
                     logger.warning("backtrack to %s failed (%d/%d); marking "
@@ -1716,6 +3247,9 @@ class VisualTraversalEngine:
                 # for any that still slip through a different tier.)
                 if landed_id != nxt:
                     self._backtrack_fail_count += 1
+                    self.review_debug.record_event(
+                        "backtrack_false_arrival", target=nxt, landed=landed_id,
+                        fail_count=self._backtrack_fail_count)
                     logger.warning(
                         "backtrack to %s reported success but landed on %s "
                         "(false arrival on a sibling page) — marking %s unreachable "
@@ -1785,6 +3319,13 @@ class VisualTraversalEngine:
                     e.visited = True
                 continue
             is_seed = decision["action"] == "seed"
+            # [agent transcript] record WHAT the explorer chose + WHY (its
+            # anticipation), keyed by node + step, so the analyzer can line it up
+            # against the click's actual outcome (click_effect) and judge accuracy.
+            self.review_debug.record_agent(
+                "explorer", node=current_id, step=self._action_count + 1,
+                verdict=(getattr(elem, "name", "") or ""),
+                reason=decision_reason, action=decision.get("action", ""))
 
             # EDGE-SOURCE VERIFICATION (transition-attribution fix): record the
             # identity of the frame we are ABOUT to click on. The click's edge is
@@ -1801,11 +3342,20 @@ class VisualTraversalEngine:
             # the pHash-gated registry identity (which does NOT confuse those tabs)
             # and QUARANTINE the resulting edge below. None = not confidently any
             # known state (e.g. mid-transition); we don't penalise that case.
-            pre_click_id = self._frame_state_id(current_obs)
+            # Pass THIS frame's candidates as the content signature so identity is
+            # decided by buttons/text, not pixels — stops the Search-page frame
+            # from pHash-matching the Screen page and recording a corrupt edge dst.
+            pre_click_id = self._frame_state_id(current_obs, candidates)
 
             # click the chosen element
             elem.visited = True
             self._visited_uids.add(elem.uid)
+            # Persist the "one representative" collapse: remember this element's
+            # homogeneous group as explored on this state so re-detecting the
+            # same-kind list (backups/files/…) doesn't re-enter it every return.
+            _eg = (getattr(elem, "group", "") or "").strip()
+            if _eg:
+                self._explored_groups.add((current_id, _eg))
             # Record the explored FUNCTION. Seed actions are a prerequisite, not a
             # function we are checking off, so don't record. (root cause #3) Only
             # genuine cross-page chrome (Back/Home/Close) goes into the GLOBAL set;
@@ -1826,7 +3376,32 @@ class VisualTraversalEngine:
             pre_actions: List[Dict[str, Any]] = []
             live_center: Optional[List[int]] = None
             if getattr(elem, "scroll_steps", 0) > 0:
-                if getattr(elem, "_template", None) is not None:
+                # [REGION-SCROLL CHANGE 4] DESKTOP: park the cursor over THIS
+                # element's column first, so the wheel scrolls the panel the element
+                # lives in (sidebar vs content) — not screen-center. The scroll
+                # actions below carry no x,y, so they scroll wherever the cursor is.
+                # revert: delete this if-block.
+                if not getattr(self, "_is_touch", True):
+                    try:
+                        _sw, _sh = self._screen_wh(current_obs)
+                        self.env.step({"action_type": "MOVE_TO",
+                                       "parameters": {"x": int(elem.center[0]),
+                                                      "y": int(_sh * 0.5)}}, pause=0.2)
+                    except Exception:
+                        pass
+                if SCROLL_MAP_ENABLED and not getattr(self, "_is_touch", True):
+                    # [SCROLL-MAP CHANGE 18] desktop map-based goto: resolve the
+                    # element BY NAME on the region map and servo by MEASURING the
+                    # live offset — replaces the count/template re-scroll whose
+                    # displacement is not reproducible. Fail-closed on any doubt
+                    # (the CHANGE 16/17 shell below handles live_center=None).
+                    # revert: delete this branch (falls back to _scroll_locate).
+                    live_center, _map_down = self._map_goto(
+                        elem, current_obs,
+                        self._state_data.get(current_id, {}).get("elements"))
+                    for _ in range(max(0, _map_down)):
+                        pre_actions.append(_scroll_action("down"))
+                elif getattr(elem, "_template", None) is not None:
                     # closed-loop: swipe down until the template matches, stop the
                     # instant it appears (no fixed-count overshoot, root cause #1).
                     scrolled_obs, live_center, n_swipes = self._scroll_locate(elem)
@@ -1839,7 +3414,34 @@ class VisualTraversalEngine:
                         pre_actions.append(_scroll_action("down"))
                     scrolled_obs = self._scroll_to_steps(elem.scroll_steps)
                     live_center = self._live_center_for(elem, scrolled_obs)
-                if live_center is not None and live_center != list(elem.center):
+                # [REGION-SCROLL CHANGE 17] FAIL-CLOSED click: if the element could
+                # not be confirmed anywhere on the live frame, do NOT fall through
+                # to the stored center — scroll offset is not reproducible, so the
+                # stale center taps whatever row drifted under it, navigating
+                # somewhere wrong AND recording an edge labeled with THIS element's
+                # name (graph corruption, worse than skipping one element). Seen
+                # live: About's stale center opened Removable Media (§6 2026-07-02).
+                # revert: replace this if-block with the old unconditional
+                # "if live_center is not None and != stored: retarget" two-liner.
+                # [2026-07-06 (c) 用户: 出区块就 fail] see _region_guard_reject —
+                # drop a live_center that landed outside the element's region
+                # → fail-closed below (no fly-click, no corrupt edge).
+                if _region_guard_reject(elem, live_center):
+                    logger.warning("retarget '%s' -> %s is OUTSIDE its region %s — "
+                                   "mis-locate, fail-closed", elem.name, live_center,
+                                   getattr(elem, "region_bbox", None))
+                    self.review_debug.record_event(
+                        "retarget_rejected", node=current_id, elem=elem.name,
+                        frm=list(elem.center), to=list(live_center),
+                        region=list(getattr(elem, "region_bbox", []) or []),
+                        scroll_steps=getattr(elem, "scroll_steps", 0))
+                    live_center = None
+                if live_center is None:
+                    logger.warning("below-fold '%s': not confirmed on live frame; "
+                                   "skipping click (no blind stale-center tap)",
+                                   elem.name)
+                    continue
+                if live_center != list(elem.center):
                     logger.info("below-fold live retarget '%s' %s -> %s",
                                 elem.name, elem.center, live_center)
                     elem.center = live_center
@@ -1854,6 +3456,11 @@ class VisualTraversalEngine:
                                 elem.name, elem.center, tab_xy)
                 action = {"action_type": "CLICK",
                           "parameters": {"x": tab_xy[0], "y": tab_xy[1], "button": "left"}}
+            # [spec C] capture the PRE-click frame (post-scroll, the frame the click
+            # actually lands on) for the click-effect verifier. Debug-mode only.
+            _before_shot = None
+            if self.review_debug.enabled:
+                _before_shot = (current_obs or {}).get("screenshot")
             try:
                 obs = self.env.step(action, pause=DEFAULT_PAUSE)
             except Exception as e:
@@ -1873,6 +3480,9 @@ class VisualTraversalEngine:
             if not on_app:
                 # click kicked us off-app and relaunch could not recover — do
                 # NOT register the off-app screen (fail-closed, no junk node).
+                self.review_debug.record_event(
+                    "off_app_click", node=current_id, elem=elem.name,
+                    recovered=bool(relaunched))
                 off_app_streak += 1
                 self._maybe_save()
                 continue
@@ -1895,6 +3505,8 @@ class VisualTraversalEngine:
                 "template": getattr(elem, "_template", None),
                 "post_shot": obs.get("screenshot"),
                 "scroll_steps": int(getattr(elem, "scroll_steps", 0)),
+                # [SCROLL-MAP CHANGE 18] the replay map-resolver needs the NAME
+                "name": (getattr(elem, "name", "") or ""),
             }
             new_path = current_path + pre_actions + [action]
             new_hints = (list(current_hints)
@@ -1921,6 +3533,9 @@ class VisualTraversalEngine:
             # not a confident match to any state (mid-transition) — that is the
             # normal case and is NOT treated as a desync.
             if pre_click_id is not None and pre_click_id != current_id:
+                self.review_debug.record_event(
+                    "quarantine_edge", elem=edge_label, believed=current_id,
+                    actual_pre_click=pre_click_id, dst=new_id)
                 logger.warning(
                     "QUARANTINE edge '%s': pre-click frame was state %s, not the "
                     "believed current %s (stranded after a loose backtrack "
@@ -1943,60 +3558,111 @@ class VisualTraversalEngine:
                 src=current_id, dst=new_id, action=action,
                 element_id=str(elem.id), element_label=edge_label,
                 semantic_description=edge_label,
+                region=getattr(elem, "region", "") or "",
             )
-            # ── BREADTH-FIRST: stay on the parent page until ALL its rows are
-            #    opened, THEN descend. The reviewer's #1 finding was depth-first
-            #    budget exhaustion — clicking one row drilled all the way down its
-            #    subtree (Apps>App-info>Permissions>per-app...) before sibling
-            #    home rows (Display, Sound, Storage, System...) were ever opened.
-            #    The child IS already enqueued in the BFS frontier (FIFO, so it is
-            #    explored shallowest-first later). So after recording the edge we
-            #    backtrack to the parent and keep exploring its remaining
-            #    candidates, instead of switching current_id to the child.
+            # [spec B / Q4] non-deterministic edge: same (src, button) reaching a
+            # DIFFERENT dst than a prior click = mis-click / flaky page. Record-only.
+            if self.review_debug.enabled:
+                _prev = self._classify_edge_consistency(
+                    self._edge_dsts, current_id, edge_label, new_id)
+                if _prev is not None:
+                    self.review_debug.record_event(
+                        "nondeterministic_edge", node=current_id, elem=edge_label,
+                        prior_dst=_prev, now_dst=new_id)
+                # [spec C] click-effect: no_change if the registry says we are still
+                # on the same state (cheap, no VLM); else one VLM call judges whether
+                # the transition is consistent with clicking THIS element (catches the
+                # adjacent-row mis-click the geometric guard is blind to).
+                _after_shot = obs.get("screenshot")
+                if new_id == current_id:
+                    _ce = {"verdict": "no_change", "note": "same state id after click"}
+                elif _before_shot and _after_shot:
+                    _ce = self.click_verifier.verify(_before_shot, edge_label, _after_shot)
+                else:
+                    _ce = None
+                if _ce is not None:
+                    # Save before/after PNGs for an ANOMALOUS verdict (dead click /
+                    # mis-click) so we can SEE what was on screen when it landed —
+                    # e.g. a stuck overlay swallowing clicks vs the believed page.
+                    _shots = None
+                    if _ce["verdict"] in ("no_change", "transitioned_inconsistent") \
+                            and _before_shot and _after_shot:
+                        self._click_shot_seq = getattr(self, "_click_shot_seq", 0) + 1
+                        _shots = self.review_debug.save_click_shots(
+                            f"{str(current_id)[:8]}_{edge_label}_{self._click_shot_seq}",
+                            _before_shot, _after_shot)
+                    self.review_debug.record_event(
+                        "click_effect", node=current_id, elem=edge_label,
+                        dst=new_id, verdict=_ce["verdict"], note=_ce.get("note", ""),
+                        step=self._action_count, shots=_shots)
+            # ── [IN-PLACE / DFS descent, 2026-07-03] node-region-edge insight:
+            #    the edge we just built (2->3, "click Sound") belongs to the SHARED
+            #    nav-sidebar region. Because the parent (1) also contains that region,
+            #    graph routing's "a node's out-edges = union of its regions' button
+            #    edges" (grilling Q2) makes 1 INHERIT the same 1->3 edge — so clicking
+            #    IN PLACE from the child loses NO graph info (2->3 built directly, 1->3
+            #    inherited via the region) while AVOIDING the old "return to parent"
+            #    backtrack, which was the run's most frequent + most expensive step and
+            #    kept mis-identifying sibling settings pages (pHash ~22) → hard reset
+            #    (12 sibling-rejects in a 12-node run). So after recording the edge we
+            #    just DESCEND into the child and keep exploring in place — the next
+            #    unexplored sidebar item is right there on this page, one click away.
+            #    Depth-first budget exhaustion (reviewer #1) is held off by: explorer
+            #    NAV priority (sidebar priority=0 → the whole sidebar layer is opened
+            #    first, shallow) + global per-button dedup (each sidebar item explored
+            #    once) + homogeneous-list collapse. Only when the child's candidates
+            #    are TRULY exhausted does the loop-top empty-candidates branch fall to
+            #    the frontier dequeue — a cross-subtree backtrack that now fires far
+            #    less often than the old per-click return-to-parent.
             if new_id == current_id:
                 logger.debug("self-loop (no-op) on '%s'", elem.name)
-            elif self._next_unvisited(current_id) is not None:
-                # parent still has unopened rows -> return to it (BFS)
-                parent_shot = self.registry.known_path(current_id)
-                parent_hints = self._state_data.get(current_id, {}).get("replay_hints") or None
-                # Thread our LIVE position (the child we just opened, ``new_path``/
-                # ``new_hints``) so the cheap-ancestor tier can engage. This is the
-                # DOMINANT backtrack of the whole run — after opening every child we
-                # return here to keep exploring the parent's siblings — and the
-                # parent's path is a STRICT PREFIX of the child's, so the LCA is the
-                # full parent path: the cheap tier just BACKs the (few) divergent
-                # steps with ZERO suffix replay, the cheapest possible return, and
-                # never reaches the pm-clear hard reset. Omitting current_path here
-                # (the old code) is why the cheap tier logged ~0 hits — this path
-                # always fell through Tier-0's blind climb into a hard reset.
-                ok, back_obs = self.backtracker.backtrack_to(
-                    current_id, parent_shot, current_path, current_obs=obs,
-                    replay_hints=parent_hints,
-                    current_path=new_path, current_replay_hints=new_hints)
-                if ok and back_obs is not None:
-                    back_obs, _r, on_app2 = self._ensure_on_app(back_obs)
-                    if on_app2:
-                        current_obs = back_obs
-                    else:
-                        # couldn't get back on-app; fall through to the child so
-                        # we don't stall (child still in frontier regardless).
-                        current_id, current_path, current_hints = new_id, new_path, new_hints
-                else:
-                    # backtrack to parent failed; continue from the child (it is
-                    # the current screen) rather than stalling.
-                    current_id, current_path, current_hints = new_id, new_path, new_hints
             else:
-                # parent exhausted -> let the BFS frontier pick the next state
-                # (shallowest-first). Descend into the child only if it is the
-                # current screen and has work; otherwise the next loop iteration's
-                # empty-candidates branch dequeues correctly.
                 current_id, current_path, current_hints = new_id, new_path, new_hints
+                current_obs = obs
             self._maybe_save()
 
         self.graph.save(self.graph_save_path)
         logger.info("visual traversal done: %d states, %d actions",
                     self.graph.graph.number_of_nodes(), self._action_count)
+        self.review_debug.close()
         return self.graph
+
+    def _nearest_unexplored_node(self, current_id: str) -> Optional[str]:
+        """[M1/B §11 Q1] The graph-NEAREST node (fewest router hops from current)
+        that still has unexplored candidates. Replaces the FIFO/LIFO frontier queue
+        when the router is on: after the current page is exhausted we route the
+        SHORTEST path to the next work — a shared sidebar item is 0-1 hops away, a
+        deep page a few, with no blind BACK/replay sibling confusion. None => no
+        reachable node has work left (traversal complete)."""
+        if self.router is None:
+            return None
+        best, best_hops = None, None
+        any_work = None
+        for nid in list(self.graph.graph.nodes()):
+            if nid == current_id:
+                continue
+            # Skip nodes a failed route already proved unreachable — else we re-pick
+            # the same dead target forever, burning backtrack budget on hard resets
+            # until MAX_BACKTRACK_FAILS ends the run early (verify15: router looped
+            # a066→'File History Trash' 8× → 18 resets → 12 fails → stopped at 16/40
+            # with ~15 sidebar pages never explored). _dequeue_with_work already
+            # skips unreachable; the router frontier was missing the same guard.
+            if nid in self.graph.graph and self.graph.graph.nodes[nid].get("unreachable"):
+                continue
+            if not self._unvisited_candidates(nid):
+                continue
+            any_work = any_work or nid
+            route = self.router.plan_route(current_id, nid)
+            if route is None:
+                continue
+            hops = len(route)
+            if best_hops is None or hops < best_hops:
+                best, best_hops = nid, hops
+        # Graph-shortest wins when a path exists; otherwise fall back to ANY node
+        # with work (early graph is incomplete → route_to's backtracker fallback
+        # reaches it). NEVER return None just because the graph has no path yet —
+        # that mis-signals "frontier empty" and terminates the traversal early.
+        return best or any_work
 
     def _dequeue_with_work(self) -> Optional[str]:
         # DEPTH-FIRST frontier: take the MOST-recently-discovered node with work
@@ -2030,13 +3696,13 @@ class VisualTraversalEngine:
 def run(env, agent, perception, app_name, output_root, initial_obs,
         max_states=50, max_actions=200, relaunch_fn=None,
         focus_guard_enabled=True, scroll_aggregate=True, settle=True,
-        stitch_node_image=False):
+        stitch_node_image=False, region_dedup=False):
     """Convenience entry: build the engine and run it."""
     engine = VisualTraversalEngine(
         env=env, agent=agent, perception=perception, app_name=app_name,
         output_root=output_root, max_states=max_states, max_actions=max_actions,
         relaunch_fn=relaunch_fn, focus_guard_enabled=focus_guard_enabled,
         scroll_aggregate=scroll_aggregate, settle=settle,
-        stitch_node_image=stitch_node_image,
+        stitch_node_image=stitch_node_image, region_dedup=region_dedup,
     )
     return engine.run(initial_obs)

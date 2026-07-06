@@ -21,9 +21,11 @@ All prompts are Chinese to match the perception prompts (VLM = Qwen).
 
 from __future__ import annotations
 
+import datetime as _dt
 import io
 import json
 import logging
+import os
 import re
 from typing import Any, Dict, List, Optional
 
@@ -64,8 +66,12 @@ def _norm_fn(name: str) -> str:
 
 _PAGE_IDENTITY_PROMPT = (
     "两张界面截图：A（候选已有页面）和 B（当前页面）。\n"
-    "判断它们是不是【同一个可探索状态】——核心标准是：B 相对 A，是不是出现了一组"
-    "【新的、可以点的操作/入口】。只看页面【能提供的可点功能集合】，不看数据内容。\n"
+    "判断它们是不是【同一个可探索状态】。核心标准有两条,**满足任一即 same=false**：\n"
+    "(1) B 相对 A 出现了一组【新的可点操作/入口】(新面板/菜单/对话框/抽屉/表单等)；\n"
+    "(2) B 与 A 的【内容区主题】不同——**即使双方内容区都没什么可点控件**,只要内容区的"
+    "标题/大图标/说明文字所指的【主题对象】变了(例:A=有线/VPN 网络设置, "
+    "B=“Bluetooth Turned Off”蓝牙页),就是不同页 same=false。\n"
+    "只忽略【数据/内容】差异,**不要忽略【主题】差异**。\n"
     "\n"
     "【判 same=true：只是同一页面的内容/数据变化，可点操作集合没变】\n"
     "**忽略数据/内容差异**：列表里项目的数量或内容、滚动到不同位置（同一列表/日程滚到"
@@ -101,8 +107,11 @@ _PAGE_IDENTITY_PROMPT = (
     "【其余 same=false】标题不同，或可点操作集合实质不同（列表页 vs 详情页、"
     "网络设置页 vs 显示设置页）。\n"
     "\n"
-    "判定口诀：把纯数据/滚动/键盘/tooltip 这类变化抹掉后，问“B 比 A 多出了一组可以点的"
-    "新操作/新入口吗？”——多出来了就 same=false（新状态），没多就 same=true（同一页）。\n"
+    "判定口诀：抹掉纯数据/滚动/键盘/tooltip 后，问两件事——"
+    "①“B 比 A 多出了一组新的可点入口吗？” ②“B 的内容区【主题/标题】和 A 一样吗？”"
+    "只要①多出来了、**或**②主题变了(哪怕 B 的控件更少、甚至几乎没有可点控件)，"
+    "就 same=false；两者都否才 same=true。"
+    "**切勿因为“两页可点功能都很少/看起来没变”就判 same——先比内容区主题对象。**\n"
     "只输出 JSON：{\"same\": true 或 false, \"reason\": \"一句话\"}"
 )
 
@@ -141,6 +150,10 @@ class PageIdentityJudge:
                 "不同位置、数据不同、像素看着不一样——也算 same=true；\n"
                 "· B 的功能若和 A 明显不是一套——哪怕 B 和 A 的顶/底栏、整体布局长得几乎"
                 "一模一样——也算 same=false。\n"
+                "· **例外/补充**：当 B 的内容区几乎【没有可点功能】(如某开关关闭态的空页)时,"
+                "不要因为“功能都没了/看着都空”就判 same；此时改看**内容区主题**——B 的标题/"
+                "大图标/说明文字所指对象若与 A 的功能主题不同(如 A 是网络设置、B 是"
+                "“Bluetooth Turned Off”),仍判 same=false。\n"
                 "（A 见图1，B 见图2。）\n\n"
             ) + _PAGE_IDENTITY_PROMPT
         try:
@@ -152,6 +165,10 @@ class PageIdentityJudge:
         parsed = _parse_json(resp)
         if isinstance(parsed, dict):
             verdict = bool(parsed.get("same", False))
+            # [agent transcript] expose the last verdict + reason so the engine can
+            # record WHY a frame was merged / split into the debug transcript.
+            self.last_verdict = verdict
+            self.last_reason = str(parsed.get("reason", ""))[:200]
             logger.info("page-identity: same=%s (%s)", verdict,
                         str(parsed.get("reason", ""))[:60])
             return verdict
@@ -171,29 +188,25 @@ class PageIdentityJudge:
 
 # ── App-focus guard ───────────────────────────────────────────────────────
 
+# 通用 app-focus：只问"是否还在目标应用内",**不描述任何系统类型**(安卓/Linux)。系统是
+# 固定的(一个 VM 一个系统、不会中途变)、跟"在不在 app 内"无关;之前分两套 + is_touch 选择,
+# docker 桌面被 is_touch 判成 True → 套了安卓版"这是安卓手机截图"→ VLM 顺着把 Ubuntu 桌面
+# 说成"安卓桌面"→ 误 OFF-APP。一套通用 prompt 通吃桌面/移动,不给 VLM 错的系统前提。
 _APP_FOCUS_PROMPT = (
-    "这是一张安卓手机截图。我正在遍历目标 app：【{app}】。\n"
-    "判断当前画面是不是仍然停留在【这个目标 app 自己的界面】里。\n"
-    "下面这些都算【离开了目标 app】（on_app=false）：\n"
-    "- 安卓桌面/启动器主屏（一排排应用图标、搜索栏、底部 Dock）；\n"
-    "- 最近任务/多任务切换界面；\n"
-    "- 通知栏下拉、快捷设置面板、电源菜单（关机/重启）；\n"
-    "- 应用崩溃/无响应弹窗（“XX 已停止运行/没有响应”）；\n"
-    "- 另一个完全不同的 app（如电话、短信、相机、Play 商店）；\n"
-    "- **安卓系统级权限请求弹窗**：由系统弹出、询问是否允许访问 位置/相机/麦克风/"
-    "通讯录/存储/通知/电话 等的对话框（常见按钮“仅在使用应用时允许/允许/拒绝/"
-    "Only this time / While using the app / Allow / Deny / Don't allow”），它属于"
-    "系统而不是目标 app 自身的功能页 → on_app=false（应当关闭/返回，不要登记为节点）。"
-    "**注意：哪怕目标 app 的页面就在这个权限弹窗背后隐约可见，只要画面里出现了这种"
-    "系统权限/同意弹窗（典型特征：居中小卡片 + Allow/Deny/While using the app/Dismiss"
-    " 之类按钮 + 一两句说明文字），就一律判 on_app=false**——因为这一帧被系统浮层污染了，"
-    "不能当作干净的功能页登记；引擎会先把它关掉再重新观察底层页面；\n"
-    "- **Google / GMS 账户登录或同意屏**：登录 Google 账号、选择账号、Google 服务条款/"
-    "隐私同意、“使用 Google 登录 / Sign in with Google / Add account / Google Play 服务”"
-    "等谷歌账户体系界面 → on_app=false。\n"
-    "**例外（仍算在 app 内 on_app=true）**：目标 app【自己】的子页面、设置页，以及"
-    "由 app 自身绘制的对话框/底部弹层（它的内容和按钮是这个 app 的功能，不是上面那些"
-    "系统/谷歌账户屏）。\n"
+    "我正在遍历目标应用：【{app}】。只判断一件事：当前画面是不是还停留在【目标应用"
+    "自己的界面】里。\n"
+    "**算还在应用内(on_app=true)**：目标应用的任意功能页/列表/设置页,以及由它自身"
+    "绘制的对话框/弹层。画面边缘的系统常驻 UI(屏幕边的任务栏/Dock、顶部状态栏、时间"
+    "电量图标、底部导航条/手势条)一直都在,**不要因为看到它们就判离开**。\n"
+    "**算离开了应用(on_app=false)**：\n"
+    "- 桌面/主屏/启动器(只有壁纸+图标、没有应用窗口)；\n"
+    "- 最近任务/应用总览/应用网格(整屏图标)；\n"
+    "- 另一个完全不同的应用占据前台(浏览器/文件管理器/终端/电话/相机/商店等)；\n"
+    "- 关机/注销/电源菜单;应用崩溃或无响应对话框；\n"
+    "- **系统级权限/账户弹窗**：由系统弹出、询问是否允许 位置/相机/麦克风/存储/通知 等,"
+    "或登录谷歌/系统账户的同意屏——属于系统、非目标应用自身功能(典型:居中小卡片 + "
+    "允许/拒绝/仅本次/Allow/Deny 类按钮 + 一两句说明)。哪怕应用页面在弹窗背后隐约可见,"
+    "只要出现这种系统浮层就判 on_app=false(这一帧被污染,引擎会先关掉再重看)。\n"
     "纯黑屏/加载中无法判断时给 on_app=false。\n"
     "只输出 JSON：{{\"on_app\": true 或 false, \"reason\": \"一句话\"}}"
 )
@@ -212,17 +225,19 @@ class AppFocusGuard:
     legitimate exploration.
     """
 
-    def __init__(self, agent, app_name: str, cache=None):
+    def __init__(self, agent, app_name: str, cache=None, is_touch: bool = True):
         self.agent = agent
         self.app_name = app_name or "(目标应用)"
         self.cache = cache
+        self.is_touch = is_touch
 
     def _judge(self, screenshot_bytes: bytes) -> bool:
         if self.agent is None:
             return True
+        prompt = _APP_FOCUS_PROMPT  # 一套通用, 不分平台/系统(不给 VLM 错的系统前提)
         try:
             resp, *_ = self.agent.predict_mm(
-                _APP_FOCUS_PROMPT.format(app=self.app_name),
+                prompt.format(app=self.app_name),
                 [_img_arr(screenshot_bytes)])
         except Exception as e:
             logger.warning("app-focus guard failed: %s", e)
@@ -440,3 +455,351 @@ class ExplorerAgent:
         logger.info("explorer: click '%s' (%s)", btn.name, reason)
         return {"action": "click", "button": btn, "seed": None,
                 "reason": reason, "unexplored": unexplored}
+
+
+# ── Interruption dismisser (exception-handling agent) ──────────────────────
+
+# 两层设计(用户 2026-07-05):判断层 = grounding agent 出 is_interruption;处置层 =
+# 本 agent。VLM 看截图自己决定点哪个能关掉浮层/让应用回到正常界面 —— **不用硬编码
+# 关闭词表**(换语言/非标准键"稍后"/需先拒绝 cookie 就失效),所以能应付多步、非标准、
+# "该拒绝而非接受"的弹窗。引擎点掉后重新观察、再判 is_interruption,有界循环到回正常。
+_DISMISS_PROMPT = (
+    "当前画面弹出了一个【打断浏览的浮层】——不是应用的功能页,而是首次启动向导/欢迎页、"
+    "cookie 同意、更新提示、评分/订阅请求、通知或权限请求、促销广告之类,挡住了正常界面。\n"
+    "你的目标:选一个【最能关掉它、让应用回到正常界面】的元素点一下。\n"
+    "画面上探测到的可点元素(编号 + 名字 + 类别):\n{candidates}\n\n"
+    "决策要点:\n"
+    "- **优先**点能【彻底关掉 / 跳过 / 拒绝】这个浮层的:关闭 ✕、跳过 Skip、以后再说 "
+    "Later / Not now、不用了 / 不同意 No thanks / Deny、稍后、取消,或明确的 完成 / "
+    "开始使用 / 知道了 Got it / 继续(**仅当**点它是进入正常应用、而不是进入引导的下一步);\n"
+    "- **不要**点会【深入这个浮层 / 开始注册登录 / 接受订阅付费 / 授予权限 / 跳到外部网页】"
+    "的按钮 —— 那会离开应用或陷进流程;\n"
+    "- 若这个浮层是【多步】的(先 cookie 再欢迎页),这次只要关掉当前这一层就好,引擎会再来;\n"
+    "- 若你判断当前其实【已经是正常应用界面、没有打断浮层】了,返回 done。\n"
+    "只输出 JSON:{{\"action\": \"click\" 或 \"done\", "
+    "\"button_id\": <要点的元素编号, action=click 时必填>, \"reason\": \"一句话\"}}"
+)
+
+
+class InterruptionDismisser:
+    """VLM decision: which control closes the current interruption popup.
+
+    Second half of the two-layer popup handling (用户 2026-07-05). The grounding
+    perception agent flags ``is_interruption`` on a frame; when set, THIS agent
+    looks at that frame and picks the control that dismisses the popup / returns
+    the app to a normal page. NO hard-coded close-word list — the VLM decides, so
+    non-standard keys (only "稍后"), multi-step popups, and "decline-don't-accept"
+    (cookie/subscription) cases are handled. The engine clicks the chosen control,
+    re-observes, and re-checks ``is_interruption`` in a bounded loop until the
+    popup is gone (``_dismiss_interruptions``). Fails to ``done`` on any error so a
+    flaky judge never blocks exploration.
+    """
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    def decide(self, screenshot_bytes: bytes,
+               candidates: List["Any"]) -> Dict[str, Any]:
+        """candidates: VisualElement list on the current (popup) frame.
+
+        Returns {"action": "click"|"done", "button": elem|None, "reason": str}.
+        ``done`` means "no dismiss control chosen / already normal" — the engine
+        then stops the dismiss loop and proceeds."""
+        done = {"action": "done", "button": None, "reason": "no-op"}
+        if self.agent is None or not candidates:
+            return done
+        by_id = {pid: e for pid, e in enumerate(candidates)}
+        cand_lines = "\n".join(
+            f"  [{pid}] {e.name or '(无名)'}  类别={getattr(e, 'category', '?') or '?'}"
+            for pid, e in enumerate(candidates))
+        prompt = _DISMISS_PROMPT.format(candidates=cand_lines)
+        try:
+            resp, *_ = self.agent.predict_mm(prompt, [_img_arr(screenshot_bytes)])
+        except Exception as e:
+            logger.warning("interruption-dismisser failed: %s", e)
+            return done
+        parsed = _parse_json(resp)
+        if not isinstance(parsed, dict):
+            return done
+        reason = str(parsed.get("reason", ""))[:80]
+        if str(parsed.get("action", "done")).strip().lower() == "click":
+            btn = by_id.get(parsed.get("button_id"))
+            if btn is not None:
+                logger.info("dismiss: click '%s' (%s)", btn.name, reason)
+                return {"action": "click", "button": btn, "reason": reason}
+        logger.info("dismiss: done (%s)", reason)
+        return {"action": "done", "button": None, "reason": reason}
+
+
+# ── Annotation reviewer (QA over grounding's boxes) ────────────────────────
+
+# 用户 2026-07-06: grounding 每帧标注后,本 agent 站在**人类视角**质检 —— 覆盖 grounding
+# 的三类错误(错标 / 漏标 / 重复标)。通用 prompt,不写死"什么算异常",让 VLM 像质检员
+# 一样看这批框对不对。引擎消费:去重复框、日志暴露漏标/错标(供分析),重复严重可作
+# "该停止滚动"的语义信号(补 moved-termination 的像素信号)。
+_REVIEW_PROMPT = (
+    "这是一张 GUI 截图,上面用**编号方框**标出了自动检测到的可交互元素。请你当一个"
+    "**人工标注质检员**,像人一样对照截图看这批框,只挑出**明显**的问题:\n"
+    "1) **框错/框偏(wrong)**:某个编号框没框住一个真实、有意义的控件 —— 框到了空白/"
+    "壁纸/背景/大段留白,或只框了半个控件、框歪了,或名字明显不对;\n"
+    "2) **漏标(missing)**:截图上有**明显该标却没标**的可交互控件 —— 按钮/开关/输入框/"
+    "标签页,尤其是**段落或行旁边的小 +/−/齿轮/箭头按钮**;给出它大概的名字和位置;\n"
+    "3) **重复标(duplicate)**:**同一个控件**被多个编号框重复标了(几乎重叠、指同一个东西)。\n"
+    "只报**明显**的,拿不准就别报。只输出 JSON:\n"
+    "{\"wrong\":[编号,...], \"missing\":[{\"name\":\"..\",\"where\":\"大致位置\"},...], "
+    "\"duplicate\":[[编号,编号,...],...]}"
+)
+
+
+class AnnotationReviewer:
+    """VLM QA over grounding's annotations: catches wrong / missing / duplicate
+    boxes like a human proof-reader (用户 2026-07-06). Called after grounding on a
+    NORMAL frame (post-dispatch, so it never wastes a call on an off-app / overlay
+    frame). General prompt — the VLM judges 'do these boxes look right', code does
+    NOT hard-code 'what is abnormal'. Fails to 'no issues' on any error so it never
+    blocks exploration; the engine consumes the result (dedup / log / stop-scroll)."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    def review(self, som_image, elements) -> Dict[str, Any]:
+        """som_image: SoM-labeled frame (np array, numbered boxes matching element
+        ids). Returns {"wrong":[id,..], "missing":[{name,where},..],
+        "duplicate":[[id,..],..], "ok": bool}. Empty/ok on any error."""
+        empty = {"wrong": [], "missing": [], "duplicate": [], "ok": True}
+        if self.agent is None or som_image is None or not elements:
+            return empty
+        try:
+            resp, *_ = self.agent.predict_mm(_REVIEW_PROMPT, [np.asarray(som_image)])
+        except Exception as e:
+            logger.warning("annotation reviewer failed: %s", e)
+            return empty
+        parsed = _parse_json(resp)
+        if not isinstance(parsed, dict):
+            return empty
+        wrong = [v for v in (parsed.get("wrong") or []) if isinstance(v, int)]
+        missing = [m for m in (parsed.get("missing") or []) if isinstance(m, dict)]
+        dup = [g for g in (parsed.get("duplicate") or []) if isinstance(g, list)]
+        ok = not (wrong or missing or dup)
+        if not ok:
+            logger.info("review: %d wrong, %d missing, %d duplicate-group(s)",
+                        len(wrong), len(missing), len(dup))
+        return {"wrong": wrong, "missing": missing, "duplicate": dup, "ok": ok}
+
+
+_CLICK_EFFECT_PROMPT = (
+    "你是一个 GUI 遍历的动作核验员。图1 是点击【前】的界面, 图2 是在图1上点击了名为"
+    "『{elem}』的元素之后的界面。请判断: 点这个元素得到的结果【对不对】——即图2 是不是"
+    "点『{elem}』**应该**跳到的页面/面板/对话框。\n"
+    "· 点某项进入它对应的页(点 Network 进 Network 设置、点 Add VPN 进新建VPN对话框)="
+    "consistent=true;\n"
+    "· 点了却跳到**别的**东西(点 Network 却显示 Bluetooth 页)=consistent=false(点偏了);\n"
+    "判据看**内容主题**是否和所点元素的名字/功能相符, 别只看布局像不像。\n"
+    "只输出 JSON, 无解释: {\"consistent\": true/false, \"note\": \"一句话原因\"}"
+)
+
+
+class ClickEffectVerifier:
+    """[spec C / grill Q5-Q6] Read-only DEBUG-agent role: did clicking element
+    ``elem_name`` on BEFORE correctly produce AFTER? Catches the geometric guard's
+    blind spot — an adjacent-row mis-click (clicked 'Network', landed on the
+    'Bluetooth' page) stays inside the sidebar region so the out-of-region guard
+    can't see it; only a semantic before+action+after judge catches it. Verdicts:
+    no_change / transitioned_consistent / transitioned_inconsistent / uncertain.
+
+    The ``no_change`` sub-check is DELEGATED to PageIdentityJudge via ``same_page_fn``
+    (reuse the same-page competency — do not duplicate it, do not replace it). Only
+    when the page actually CHANGED do we spend a VLM call on the consistency judge.
+    Fail-open to 'uncertain' on any error so it never blocks the BFS."""
+
+    def __init__(self, agent, same_page_fn=None):
+        self.agent = agent
+        self.same_page_fn = same_page_fn
+
+    def verify(self, before_bytes: bytes, elem_name: str,
+               after_bytes: bytes) -> Dict[str, Any]:
+        # 1) no-op click? delegate the "same page?" question to PageIdentityJudge.
+        if self.same_page_fn is not None:
+            try:
+                if self.same_page_fn(before_bytes, after_bytes):
+                    return {"verdict": "no_change", "note": "page unchanged after click"}
+            except Exception as e:
+                logger.debug("click-verify same_page_fn failed: %s", e)
+        # 2) page changed -> ask the VLM if the change is consistent with the click.
+        if self.agent is None:
+            return {"verdict": "uncertain", "note": "no agent"}
+        try:
+            prompt = _CLICK_EFFECT_PROMPT.replace("{elem}", str(elem_name or ""))
+            resp, *_ = self.agent.predict_mm(
+                prompt, [_img_arr(before_bytes), _img_arr(after_bytes)])
+        except Exception as e:
+            logger.debug("click-verify VLM failed: %s", e)
+            return {"verdict": "uncertain", "note": "vlm error"}
+        parsed = _parse_json(resp)
+        if not isinstance(parsed, dict) or "consistent" not in parsed:
+            return {"verdict": "uncertain", "note": "unparseable"}
+        verdict = ("transitioned_consistent" if bool(parsed.get("consistent"))
+                   else "transitioned_inconsistent")
+        return {"verdict": verdict, "note": str(parsed.get("note", ""))[:120]}
+
+
+def classify_edge_consistency(seen: Dict[Any, Any], src: str, name: str,
+                              dst: str) -> Optional[str]:
+    """[spec B / Q4] Non-deterministic edge detector. Keyed by (src, button name):
+    the SAME button clicked from the SAME page should reach the SAME destination.
+    Returns the PRIOR (different) dst if this click contradicts a remembered edge
+    (a mis-click / flaky page / broken replay), else None. Mutates ``seen`` to
+    remember the first dst per (src, name). Per-source keying so a shared button
+    name on another page is independent."""
+    key = (src, name)
+    prev = seen.get(key)
+    if prev is not None and prev != dst:
+        return prev
+    if prev is None:
+        seen[key] = dst
+    return None
+
+
+def classify_scroll_waste(steps: int, n_new: int,
+                          max_steps: int) -> Optional[str]:
+    """[spec B / Q4] Repeated-scroll detector. A region that scrolled all the way
+    to the CAP while finding ZERO new names is the over-scroll pattern (a modal /
+    non-scrolling region dragged to max re-detecting the same controls) — a
+    regression signal now that stale-patience should stop it. Hitting the cap WHILE
+    finding new rows is a legit long page (not flagged). Returns a reason or None."""
+    if steps >= max_steps and n_new == 0:
+        return "hit_max_no_new"
+    return None
+
+
+class ReviewDebugSink:
+    """Turns the (log-only) AnnotationReviewer into a DEBUG agent: persists each
+    node's grounding + review verdict AND engine mis-click/retarget events as
+    structured JSONL, so a run's quality is inspectable without grepping a giant,
+    mojibake-prone log (用户 2026-07-06: "把检测异常的 agent 输出记录下来当 debug").
+
+    One line per record: {kind:"node"|"event", ...}. UTF-8, ensure_ascii=False so
+    Chinese element / missing names survive (the log garbled them). ``path=None``
+    -> disabled no-op (production default). Best-effort: never raises into the BFS
+    loop. Enable from the engine via env GUIWALK_REVIEW_DEBUG=1."""
+
+    def __init__(self, path: Optional[str]):
+        self.path = path
+        self._fh = None
+        if path:
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                self._fh = open(path, "a", encoding="utf-8")
+            except Exception as e:  # pragma: no cover - disk error
+                logger.warning("ReviewDebugSink open failed (%s); disabled", e)
+                self._fh = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._fh is not None
+
+    def _write(self, rec: Dict[str, Any]) -> None:
+        if self._fh is None:
+            return
+        try:
+            rec.setdefault("ts", _dt.datetime.now().isoformat(timespec="seconds"))
+            self._fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            self._fh.flush()
+        except Exception as e:  # pragma: no cover
+            logger.debug("ReviewDebugSink write failed: %s", e)
+
+    def record_node(self, node_id: str, elements, review: Dict[str, Any]) -> None:
+        """Snapshot a registered node: its final elements (name/coords/region/
+        scroll_steps/source) paired with the reviewer's verdict. NOTE the review
+        ids are SoM-image ids (pre-filter) and may not index this element list —
+        that id-space gap is itself a finding, so we record both verbatim."""
+        if self._fh is None:
+            return
+        els = []
+        for e in (elements or []):
+            get = (lambda k, d=None: getattr(e, k, d)) if not isinstance(e, dict) \
+                else (lambda k, d=None: e.get(k, d))
+            els.append({"id": get("id"), "name": get("name", ""),
+                        "center": list(get("center") or []),
+                        "bbox_xywh": list(get("bbox_xywh") or []),
+                        "region": get("region", ""),
+                        "scroll_steps": get("scroll_steps", 0),
+                        "source": get("source", "")})
+        self._write({"kind": "node", "node": node_id,
+                     "n_elements": len(els), "elements": els,
+                     "review": review or {}})
+
+    def record_event(self, event_type: str, **fields: Any) -> None:
+        """Log an engine-level anomaly (retarget_rejected / fly-click / off-app /
+        early-stop) with arbitrary structured fields."""
+        if self._fh is None:
+            return
+        self._write({"kind": "event", "type": event_type, **fields})
+
+    def record_agent(self, agent: str, node: str = "", step: Optional[int] = None,
+                     verdict: Any = None, reason: str = "", **extra: Any) -> None:
+        """[spec: structured agent transcript] Record ONE agent role's parsed reply
+        (verdict + reason) tagged with the node + step, so the analyzer can line up
+        what each agent SAID around a click (e.g. explorer anticipated 'opens detail
+        page') against the ACTUAL outcome (click_effect) and judge accuracy. Not the
+        raw VLM text — the parsed decision, which is what tells us if it ran right."""
+        if self._fh is None:
+            return
+        rec = {"kind": "agent", "agent": agent, "node": node,
+               "verdict": verdict, "reason": reason}
+        if step is not None:
+            rec["step"] = step
+        rec.update(extra)
+        self._write(rec)
+
+    def record_candidate_breakdown(self, node_id: str, kept, dropped) -> None:
+        """[spec A] Neutral per-node record: of this node's elements, which were
+        DROPPED from the explorable pool and WHY, plus how many remain. ``dropped``
+        is a list of (name, reason) tuples collected in-place by
+        _unvisited_candidates (single source of truth — the reason recorded IS the
+        reason used). Makes an early-stop legible: e.g. "root: 22 dropped by
+        shared_global_explored". No judgment here (Q1) — the analyzer/human spots
+        the suspicious pattern."""
+        if self._fh is None:
+            return
+        det = [{"name": n, "reason": r} for (n, r) in (dropped or [])]
+        by_reason: Dict[str, int] = {}
+        for d in det:
+            by_reason[d["reason"]] = by_reason.get(d["reason"], 0) + 1
+        self._write({"kind": "candidate_breakdown", "node": node_id,
+                     "n_kept": len(kept or []), "n_dropped": len(det),
+                     "by_reason": by_reason,
+                     "kept": list(kept or []), "dropped": det})
+
+    def save_click_shots(self, tag: str, before_bytes: Optional[bytes],
+                         after_bytes: Optional[bytes]) -> Optional[Dict[str, str]]:
+        """Save before/after PNGs for an ANOMALOUS click (no_change /
+        transitioned_inconsistent) so the verdict carries visual proof — you can
+        SEE whether the screen was the believed page or a stuck overlay when the
+        click landed. Returns {"before":path,"after":path} or None. Files go in
+        <jsonl_dir>/_click_shots/. Disabled sink / missing bytes -> None."""
+        if self._fh is None or not before_bytes or not after_bytes:
+            return None
+        try:
+            shots_dir = os.path.join(os.path.dirname(os.path.abspath(self.path)),
+                                     "_click_shots")
+            os.makedirs(shots_dir, exist_ok=True)
+            safe = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(tag))[:80]
+            bp = os.path.join(shots_dir, f"{safe}_before.png")
+            ap = os.path.join(shots_dir, f"{safe}_after.png")
+            with open(bp, "wb") as f:
+                f.write(before_bytes)
+            with open(ap, "wb") as f:
+                f.write(after_bytes)
+            return {"before": bp, "after": ap}
+        except Exception as e:  # pragma: no cover
+            logger.debug("save_click_shots failed: %s", e)
+            return None
+
+    def close(self) -> None:
+        if self._fh is not None:
+            try:
+                self._fh.close()
+            except Exception:
+                pass
+            self._fh = None

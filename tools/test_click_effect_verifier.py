@@ -1,23 +1,23 @@
-"""Unit test: ClickEffectVerifier — the DEBUG agent's semantic click check
-(spec C, 2026-07-06 grill Q5/Q6).
+"""Unit test: ClickEffectVerifier — semantic ACTION-EFFECT judge (2026-07 用户重构).
 
-Catches the geometric-guard blind spot: clicked the box labeled 'Network' but
-landed on the Bluetooth page (adjacent sidebar rows, both inside the sidebar
-region -> the out-of-region guard can't see it). Takes BEFORE + clicked element +
-AFTER; returns one of:
-  no_change                 -> click had no effect (still same page; dead click)
-  transitioned_consistent   -> new page consistent with clicking that element
-  transitioned_inconsistent -> landed on a DIFFERENT page (mis-click)
-  uncertain                 -> could not judge (fail-open)
+The VLM judges before+action+after -> did clicking `elem` TAKE EFFECT, and if so
+is it consistent? Verdicts:
+  no_effect                 -> effect="no": dead click (clicked IPv4 tab but dialog
+                               stayed on Identity; clicked something, nothing changed)
+  transitioned_consistent   -> effect="yes" + consistent: took effect, right result
+  transitioned_inconsistent -> effect="yes" + not consistent: took effect, mis-click
+  uncertain                 -> no agent / VLM error / unparseable
 
-The no_change sub-check is DELEGATED to PageIdentityJudge (reuse same-page
-competency, spec: don't duplicate / don't replace it). Offline, mock VLM.
+NO registry-id short-circuit — the verifier ALWAYS judges (that shortcut previously
+architected the verifier out of the exact dead-click case). Offline, mock VLM.
 
 Usage:  python tools/test_click_effect_verifier.py
 """
+import io
 import sys
 
 sys.path.insert(0, ".")
+from PIL import Image  # noqa: E402
 
 from gui_rewalk.src.core.visual_traversal.visual_agents import (  # noqa: E402
     ClickEffectVerifier)
@@ -33,7 +33,6 @@ def check(desc, cond):
 
 
 class FakeAgent:
-    """Stubs predict_mm -> returns a preset response string."""
     def __init__(self, resp):
         self.resp = resp
         self.calls = 0
@@ -43,64 +42,45 @@ class FakeAgent:
         return (self.resp, None)
 
 
-import io  # noqa: E402
-from PIL import Image  # noqa: E402
-
-
 def _png(color):
-    buf = io.BytesIO()
-    Image.new("RGB", (8, 8), color).save(buf, format="PNG")
-    return buf.getvalue()
+    b = io.BytesIO(); Image.new("RGB", (8, 8), color).save(b, format="PNG")
+    return b.getvalue()
 
 
 B = _png((10, 20, 30)); A = _png((200, 100, 50))
 
-# 1. no_change: same_page_fn says before==after -> delegated verdict, NO VLM call
-ag = FakeAgent('{"consistent": true}')
-v = ClickEffectVerifier(ag, same_page_fn=lambda b, a: True)
-r = v.verify(B, "Network", A)
-check("same page -> no_change", r["verdict"] == "no_change")
-check("no_change short-circuits before VLM (0 calls)", ag.calls == 0)
+# 1. DEAD CLICK: clicked IPv4 but nothing changed -> effect=no -> no_effect (ANOMALY)
+ag = FakeAgent('{"effect":"no","consistent":null,"note":"点了IPv4但还停在Identity标签"}')
+v = ClickEffectVerifier(ag)
+r = v.verify(B, "IPv4", A)
+check("dead click (effect=no) -> no_effect", r["verdict"] == "no_effect")
+check("verifier WAS consulted (no id short-circuit)", ag.calls == 1)
 
-# 2. transitioned + VLM says consistent -> transitioned_consistent
-ag = FakeAgent('{"consistent": true, "note": "opened Network panel"}')
-v = ClickEffectVerifier(ag, same_page_fn=lambda b, a: False)
-r = v.verify(B, "Network", A)
-check("page changed + consistent -> transitioned_consistent",
+# 2. took effect + consistent -> transitioned_consistent
+ag = FakeAgent('{"effect":"yes","consistent":true,"note":"进入Network面板"}')
+r = ClickEffectVerifier(ag).verify(B, "Network", A)
+check("effect=yes + consistent -> transitioned_consistent",
       r["verdict"] == "transitioned_consistent")
-check("VLM was consulted once", ag.calls == 1)
 
-# 3. transitioned + VLM says NOT consistent -> transitioned_inconsistent (the mis-click)
-ag = FakeAgent('{"consistent": false, "note": "clicked Network but shows Bluetooth"}')
-v = ClickEffectVerifier(ag, same_page_fn=lambda b, a: False)
-r = v.verify(B, "Network", A)
-check("page changed + inconsistent -> transitioned_inconsistent",
+# 3. took effect + NOT consistent -> transitioned_inconsistent (mis-click)
+ag = FakeAgent('{"effect":"yes","consistent":false,"note":"点Network却是Bluetooth"}')
+r = ClickEffectVerifier(ag).verify(B, "Network", A)
+check("effect=yes + inconsistent -> transitioned_inconsistent",
       r["verdict"] == "transitioned_inconsistent")
 
-# 4. VLM garbage / parse failure -> uncertain (fail-open, never crashes traversal)
-ag = FakeAgent("not json at all")
-v = ClickEffectVerifier(ag, same_page_fn=lambda b, a: False)
-r = v.verify(B, "Network", A)
-check("unparseable VLM -> uncertain", r["verdict"] == "uncertain")
+# 4. unparseable / missing effect -> uncertain (fail-open)
+r = ClickEffectVerifier(FakeAgent("not json")).verify(B, "X", A)
+check("unparseable -> uncertain", r["verdict"] == "uncertain")
 
-# 5. agent is None -> uncertain, no crash
-v = ClickEffectVerifier(None, same_page_fn=lambda b, a: False)
-r = v.verify(B, "Network", A)
+# 5. no agent -> uncertain
+r = ClickEffectVerifier(None).verify(B, "X", A)
 check("no agent -> uncertain", r["verdict"] == "uncertain")
 
-# 6. agent raises -> uncertain (fail-open)
-class BoomAgent:
-    def predict_mm(self, p, i):
-        raise RuntimeError("boom")
-v = ClickEffectVerifier(BoomAgent(), same_page_fn=lambda b, a: False)
-r = v.verify(B, "Network", A)
+# 6. agent raises -> uncertain
+class Boom:
+    def predict_mm(self, p, i): raise RuntimeError("boom")
+r = ClickEffectVerifier(Boom()).verify(B, "X", A)
 check("agent error -> uncertain", r["verdict"] == "uncertain")
-
-# 7. no same_page_fn provided -> still works, goes straight to VLM
-ag = FakeAgent('{"consistent": true}')
-v = ClickEffectVerifier(ag)
-r = v.verify(B, "Network", A)
-check("no same_page_fn -> consults VLM", r["verdict"] == "transitioned_consistent")
 
 print("=" * 40)
 if fails:

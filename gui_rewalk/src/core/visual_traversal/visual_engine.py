@@ -3651,15 +3651,19 @@ class VisualTraversalEngine:
                     self.review_debug.record_event(
                         "nondeterministic_edge", node=current_id, elem=edge_label,
                         prior_dst=_prev, now_dst=new_id)
-                # [spec C] click-effect: no_change if the registry says we are still
-                # on the same state (cheap, no VLM); else one VLM call judges whether
-                # the transition is consistent with clicking THIS element (catches the
-                # adjacent-row mis-click the geometric guard is blind to).
+                # [spec C, 2026-07 用户] click-effect: the ClickEffectVerifier VLM
+                # judges the ACTION EFFECT from before+action+after — ALWAYS, not
+                # short-circuited by the registry state-id. The old id-shortcut
+                # ("new_id==current_id -> no_change") ARCHITECTED-OUT the verifier for
+                # exactly the ambiguous case that matters: a click that stays on the
+                # same node is either a legit in-page change (tab/toggle) OR a DEAD
+                # click (clicked IPv4 tab, dialog stayed on Identity) — only the VLM
+                # can tell, and it returns 'no_effect' for the dead click. Same-node
+                # is recorded as a hint, not the verdict.
                 _after_shot = obs.get("screenshot")
-                if new_id == current_id:
-                    _ce = {"verdict": "no_change", "note": "same state id after click"}
-                elif _before_shot and _after_shot:
+                if _before_shot and _after_shot:
                     _ce = self.click_verifier.verify(_before_shot, edge_label, _after_shot)
+                    _ce["same_node"] = bool(new_id == current_id)
                 else:
                     _ce = None
                 if _ce is not None:
@@ -3667,7 +3671,7 @@ class VisualTraversalEngine:
                     # mis-click) so we can SEE what was on screen when it landed —
                     # e.g. a stuck overlay swallowing clicks vs the believed page.
                     _shots = None
-                    if _ce["verdict"] in ("no_change", "transitioned_inconsistent") \
+                    if _ce["verdict"] in ("no_effect", "transitioned_inconsistent") \
                             and _before_shot and _after_shot:
                         self._click_shot_seq = getattr(self, "_click_shot_seq", 0) + 1
                         _shots = self.review_debug.save_click_shots(

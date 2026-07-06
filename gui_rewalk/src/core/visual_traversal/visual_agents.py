@@ -600,13 +600,17 @@ class AnnotationReviewer:
 
 _CLICK_EFFECT_PROMPT = (
     "你是一个 GUI 遍历的动作核验员。图1 是点击【前】的界面, 图2 是在图1上点击了名为"
-    "『{elem}』的元素之后的界面。请判断: 点这个元素得到的结果【对不对】——即图2 是不是"
-    "点『{elem}』**应该**跳到的页面/面板/对话框。\n"
-    "· 点某项进入它对应的页(点 Network 进 Network 设置、点 Add VPN 进新建VPN对话框)="
-    "consistent=true;\n"
-    "· 点了却跳到**别的**东西(点 Network 却显示 Bluetooth 页)=consistent=false(点偏了);\n"
-    "判据看**内容主题**是否和所点元素的名字/功能相符, 别只看布局像不像。\n"
-    "只输出 JSON, 无解释: {\"consistent\": true/false, \"note\": \"一句话原因\"}"
+    "『{elem}』的元素之后的界面。分两步判断:\n"
+    "**第一步 effect(动作有没有生效)**: 点『{elem}』本应产生一个可见结果(切标签/进新页/"
+    "开子面板/开关切换/展开菜单…)。图2 相对图1 出现了这个预期的变化吗?\n"
+    "· 出现了预期变化(内容区换了/进了新页/开关变了/菜单展开了)= effect=\"yes\";\n"
+    "· **图2 和图1 实质一样、该变的没变**(例: 点了 IPv4 标签, 图2 却还停在 Identity 标签;"
+    "点了某项却毫无反应)= effect=\"no\"(动作【没生效】= 死点, 这是异常);\n"
+    "  注意: 纯瞬态差异(光标/时间/tooltip)不算变化, 那也是 effect=\"no\"。\n"
+    "**第二步 consistent(生效了的话, 结果对不对)**: 仅当 effect=\"yes\" 时判——图2 是不是"
+    "点『{elem}』**应该**得到的结果(点 Network 进 Network 设置=对; 点 Network 却显示"
+    "Bluetooth 页=不对/点偏了)。看内容主题是否和元素名字/功能相符。effect=\"no\" 时 consistent 填 null。\n"
+    "只输出 JSON, 无解释: {\"effect\":\"yes\"或\"no\", \"consistent\":true/false/null, \"note\":\"一句话原因\"}"
 )
 
 
@@ -629,14 +633,16 @@ class ClickEffectVerifier:
 
     def verify(self, before_bytes: bytes, elem_name: str,
                after_bytes: bytes) -> Dict[str, Any]:
-        # 1) no-op click? delegate the "same page?" question to PageIdentityJudge.
-        if self.same_page_fn is not None:
-            try:
-                if self.same_page_fn(before_bytes, after_bytes):
-                    return {"verdict": "no_change", "note": "page unchanged after click"}
-            except Exception as e:
-                logger.debug("click-verify same_page_fn failed: %s", e)
-        # 2) page changed -> ask the VLM if the change is consistent with the click.
+        # The VLM judges the ACTION EFFECT (did clicking `elem_name` take effect +
+        # is the result what it should be) — NOT decided by registry state-id. This
+        # is the whole point: a click can leave the same NODE yet mean two very
+        # different things — the action took effect in-page (tab switched, toggle
+        # flipped) OR the action had NO effect at all (clicked the IPv4 tab but the
+        # dialog stayed on Identity = dead click). Verdicts:
+        #   no_effect                 -> effect="no": 死点, 该变没变 (ANOMALY)
+        #   transitioned_consistent   -> effect="yes" + consistent: 生效且对
+        #   transitioned_inconsistent -> effect="yes" + not consistent: 生效但点偏
+        #   uncertain                 -> agent missing / VLM error / unparseable
         if self.agent is None:
             return {"verdict": "uncertain", "note": "no agent"}
         try:
@@ -647,11 +653,14 @@ class ClickEffectVerifier:
             logger.debug("click-verify VLM failed: %s", e)
             return {"verdict": "uncertain", "note": "vlm error"}
         parsed = _parse_json(resp)
-        if not isinstance(parsed, dict) or "consistent" not in parsed:
+        if not isinstance(parsed, dict) or "effect" not in parsed:
             return {"verdict": "uncertain", "note": "unparseable"}
+        note = str(parsed.get("note", ""))[:120]
+        if str(parsed.get("effect", "")).strip().lower() == "no":
+            return {"verdict": "no_effect", "note": note}
         verdict = ("transitioned_consistent" if bool(parsed.get("consistent"))
                    else "transitioned_inconsistent")
-        return {"verdict": verdict, "note": str(parsed.get("note", ""))[:120]}
+        return {"verdict": verdict, "note": note}
 
 
 def classify_edge_consistency(seen: Dict[Any, Any], src: str, name: str,

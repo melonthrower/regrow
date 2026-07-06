@@ -636,6 +636,11 @@ class VisualTraversalEngine:
                 return obs  # no (longer an) interruption popup -> settled
             decision = self.interruption.decide(shot, els)
             btn = decision.get("button")
+            # [agent transcript] record the关窗工 verdict (what it closes, or why not).
+            self.review_debug.record_agent(
+                "dismisser", step=self._action_count,
+                verdict=(getattr(btn, "name", "") if btn else "no-control"),
+                reason=str(decision.get("reason", ""))[:120], round=_round + 1)
             if decision.get("action") != "click" or btn is None:
                 logger.info("dismiss: interruption flagged but no control chosen "
                             "— leaving frame as-is")
@@ -2594,6 +2599,11 @@ class VisualTraversalEngine:
             # blank/garbage node, but we have nothing to relaunch from here.
             return obs, False, False
         on_app = self.focus_guard.on_app(shot)
+        # [agent transcript] record the看家工 verdict (in/out of app) per check.
+        self.review_debug.record_agent(
+            "app_focus", step=self._action_count,
+            verdict=("on_app" if on_app else "off_app"),
+            reason=getattr(self.focus_guard, "last_reason", ""))
         # [transient-frame grace] A single off-app verdict right after a click is
         # often a page-transition / load frame (the window is momentarily repainting
         # so the shot is a bare desktop) — NOT a real leave. Settle one more frame

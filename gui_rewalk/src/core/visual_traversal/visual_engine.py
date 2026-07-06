@@ -3177,6 +3177,23 @@ class VisualTraversalEngine:
                 self._moves_without_new = 0
 
             candidates = self._unvisited_candidates(current_id)
+            if os.environ.get("GUIWALK_LEDGER_FRONTIER") and candidates:
+                # [2026-07-06 用户 #1] LEDGER = navigation-worth ONLY. display/shallow
+                # (form fields / status text / toggles — category from grounding) are
+                # recorded node-local, NEVER explored: mark them visited so they leave
+                # the ledger and ledger-authoritative doesn't waste clicks on them
+                # (foldcheck12 clicked Name/MAC form fields -> no_change). "Worth
+                # clicking" = the grounding CATEGORY (用户), not a per-page VLM judgment.
+                # Keep navigation + uncertain(empty) categories; drop only explicit
+                # display/shallow. revert: delete this if-block.
+                _skip = {"display", "shallow"}
+                _kept = [e for e in candidates
+                         if (getattr(e, "category", "") or "") not in _skip]
+                if len(_kept) != len(candidates):
+                    for e in candidates:
+                        if (getattr(e, "category", "") or "") in _skip:
+                            e.visited = True  # record-only, never explore
+                    candidates = _kept
             if not candidates:
                 # current state exhausted -> dequeue next state with work
                 # [M1/B] router-driven: pick the graph-NEAREST node with work

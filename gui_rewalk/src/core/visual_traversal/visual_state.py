@@ -133,7 +133,12 @@ def assign_element_uids(screenshot_bytes: bytes, elements) -> None:
 _GENERIC_BUTTONS = frozenset({
     "back", "navigate up", "up", "more options", "more", "menu", "close", "ok",
     "cancel", "done", "next", "search",
+    # [REGION-SCROLL CHANGE 5b] window controls are chrome, never page content —
+    # drop them so a content-empty page's signature doesn't collapse to {min,max}
+    # and falsely match another empty page.
+    "minimize", "maximize", "restore", "unmaximize", "minimise", "maximise",
     "返回", "向上", "更多", "更多选项", "菜单", "关闭", "确定", "取消", "下一步", "搜索",
+    "最小化", "最大化", "还原",
 })
 
 
@@ -151,6 +156,75 @@ def normalize_button_names(names) -> set:
             continue
         out.add(s)
     return out
+
+
+def signature_names(elements) -> list:
+    """页面身份签名的名单 —— 把「内容重复单元(group)」折叠掉 (§1+§7).
+
+    身份是页面**骨架**, 不是**内容**. 一组 group 成员(应用列表项 / 帖子 / 商品 /
+    下拉展开的候选值)是"内容 / 控件展开的临时项": 列表滚动、数据刷新、换一批数据
+    都会让逐项名变 —— 逐项进签名 => 同一页分裂成多个 state(长列表 D18 分裂、Default
+    Apps 下拉展开拆 4 节点都是它). 折叠规则:
+      * 非 group 元素(骨架: 导航项/标题/字段/当前值)   -> 保留原名;
+      * group 成员 -> 每个 group 只折成一个 ``grp:<group>`` token(算"有这么一组",
+        不看里面此刻是哪几项).
+    于是"有哪些功能区 / 有几种列表"决定身份,"列表里此刻是哪几条数据"不再决定身份.
+    ``elements`` 为 VisualElement(有 ``.name`` / ``.group``). 仅供**身份**用;
+    覆盖账本另存全名(见 VisualStateRegistry.set_buttons)."""
+    out = []
+    seen_groups = set()
+    for e in (elements or []):
+        if isinstance(e, str):               # back-compat: a bare skeleton name
+            n = e.strip()
+            if n:
+                out.append(n)
+            continue
+        g = (getattr(e, "group", "") or "").strip().lower()
+        if g:
+            if g not in seen_groups:
+                seen_groups.add(g)
+                out.append("grp:" + g)
+        else:
+            n = (getattr(e, "name", "") or "").strip()
+            if n:
+                out.append(n)
+    return out
+
+
+# ── Signature-based identity decider (2026-07-06 用户) ─────────────────────────
+# The identity signature (discriminating button + CONTENT-TEXT names, chrome
+# removed, group-folded) can decide MOST pages by itself — same page (high
+# overlap), different page (low overlap), INCLUDING sparse pages (their content
+# titles "Bluetooth Turned Off" vs "No Thunderbolt support" differ). The VLM
+# page-identity judge is then only needed for the AMBIGUOUS MIDDLE band, where
+# grounding non-determinism makes the overlap unreliable. Overlap coefficient
+# |A∩B|/min(|A|,|B|) so a mid-scroll/small-window SUBSET (overlap 1.0) reads same.
+SIG_SAME_OVERLAP = 0.70    # >= this: clearly the same page (no VLM)
+SIG_DIFF_OVERLAP = 0.30    # <= this: clearly a different page (no VLM)
+SIG_MIN_TERMS = 2          # need >= this many discriminating names each side to decide
+
+
+def signature_verdict(names_a, names_b,
+                      high: float = SIG_SAME_OVERLAP,
+                      low: float = SIG_DIFF_OVERLAP,
+                      min_terms: int = SIG_MIN_TERMS) -> str:
+    """Decide page identity from two DISCRIMINATING name sets (chrome already
+    removed) WITHOUT a VLM. Returns 'same' / 'different' / 'ambiguous'.
+
+    'ambiguous' (-> caller should fall back to the VLM judge) when either side has
+    fewer than ``min_terms`` discriminating names (too sparse to trust the set) or
+    the overlap lands in the uncertain middle band. High/low use the OVERLAP
+    COEFFICIENT so a subset viewport of the same page still reads 'same'."""
+    a = normalize_button_names(names_a)
+    b = normalize_button_names(names_b)
+    if min(len(a), len(b)) < min_terms:
+        return "ambiguous"
+    overlap = len(a & b) / min(len(a), len(b))
+    if overlap >= high:
+        return "same"
+    if overlap <= low:
+        return "different"
+    return "ambiguous"
 
 
 # Element appearance match threshold (pHash Hamming distance). Two crops within
@@ -227,13 +301,19 @@ class VisualStateRegistry:
         # stays untouched. Used only to widen loose-candidate selection so a
         # scrollable-list page reaches the page-identity judge (see register).
         self._chrome: Dict[str, "imagehash.ImageHash"] = {}
-        # state_id -> FULL discriminating button-name set of the node (from the
-        # node's grounded elements). Two uses, one structure:
-        #   * BUTTON-SET IDENTITY: a partial / mid-scroll viewport whose buttons
-        #     are a subset of a node's set IS that node (pHash on the top frame
-        #     can't see this — see identify_by_buttons).
-        #   * COVERAGE LEDGER: the universe of buttons that must each be clicked.
+        # state_id -> the node's IDENTITY signature name-set — group members are
+        # FOLDED into a single ``grp:<group>`` token by signature_names. Used for
+        # BUTTON-SET IDENTITY: a partial / mid-scroll viewport whose skeleton
+        # buttons are a subset of a node's set IS that node (the top-frame pHash
+        # can't see this — see identify_by_buttons). Folding keeps a list / dropdown
+        # page from splitting when its data changes (§1+§7).
         self._buttons: Dict[str, frozenset] = {}
+        # [§1+§7] state_id -> FULL element-name set for the COVERAGE ledger (every
+        # meaningful button to click). SEPARATE from _buttons because identity
+        # FOLDS group members while coverage must KEEP each app/item name so the
+        # explorer can drain them (group collapse is the explorer's job, via its
+        # _explored_groups ledger — not identity's).
+        self._coverage: Dict[str, frozenset] = {}
         # state_id -> set of button names already clicked (the ledger's progress).
         self._clicked: Dict[str, set] = {}
 
@@ -253,6 +333,9 @@ class VisualStateRegistry:
     # snackbar, or an animation mid-frame can push pHash to ~20-26 from the same
     # underlying page (measured), beyond the old 18 cutoff, so those duplicates
     # never even reached the judge and over-split into new nodes (reviewer #2).
+    # [REGION-SCROLL CHANGE 5b] two frames are the SAME page iff their content-region
+    # signatures overlap >= this by the overlap coefficient (subset-tolerant).
+    SAME_OVERLAP = 0.6
     LOOSE_DISTANCE = 28
     # Cap how many candidates we hand the judge so a dense graph doesn't fire a
     # VLM call per existing node. Nearest-first, so the most likely match wins.
@@ -287,6 +370,19 @@ class VisualStateRegistry:
                 scored.append((d, sid, path))
         scored.sort(key=lambda t: t[0])
         return [(sid, path) for _d, sid, path in scored[:k]]
+
+    # [G1 identity-flip, 2026-07-03] the content-signature veto (CHANGE 5b) is
+    # shared by register()'s tight path AND identify(): the button/content set is
+    # the PRIMARY identity signal wherever names are available; pHash+SSIM only
+    # NOMINATE candidates. Returns (overlap, comparable): comparable=False when
+    # either side has no discriminating names (veto must then abstain).
+    def _signature_overlap(self, button_names, cand_id):
+        _common = self._common_buttons()
+        _cur = frozenset(normalize_button_names(button_names or [])) - _common
+        _cand = self._buttons.get(cand_id, frozenset()) - _common
+        if not (_cur and _cand):
+            return 1.0, False
+        return len(_cur & _cand) / min(len(_cur), len(_cand)), True
 
     def register(self, screenshot_bytes: bytes, screenshot_path: str,
                  judge=None, button_names=None) -> Tuple[str, bool]:
@@ -328,7 +424,44 @@ class VisualStateRegistry:
             if not (os.path.exists(known_path) and os.path.exists(screenshot_path)):
                 return best_id, False  # can't SSIM; trust pHash
             if self._ssim(known_path, screenshot_path) >= self.ssim_threshold:
-                return best_id, False
+                # [REGION-SCROLL CHANGE 5 — content-region identity gate]
+                # A sparse content pane under a dominant UNCHANGED chrome (the
+                # desktop Settings sidebar) fools BOTH pHash and SSIM: clicking a
+                # sidebar item swaps only the content, most pixels (sidebar + white
+                # space) stay, so SSIM stays >= threshold and the two DIFFERENT
+                # pages blind-merge (About collapsed into Network). Guard: if the
+                # arriving frame shows >= 2 DISCRIMINATING buttons (chrome deduped)
+                # the candidate does NOT have, the content pane changed -> do NOT
+                # blind-merge; fall through to the VLM page-identity judge (accurate,
+                # 18/19). Buttons agree / current is a subset (revisit or mid-scroll)
+                # -> fast-merge as before. Mobile is effectively unaffected: a tight
+                # pHash frame there is near-identical, so no new buttons appear.
+                # revert: replace this block with `return best_id, False`.
+                # [REGION-SCROLL CHANGE 5b] Decide SAME-vs-DIFF by CONTENT-SIGNATURE
+                # OVERLAP (validated: label+button set, subset-tolerant). Chrome (the
+                # shared sidebar) is removed via _common_buttons; window controls / "+"
+                # symbols are already dropped by normalize_button_names. Two frames are
+                # the SAME page iff their content sets overlap >= SAME_OVERLAP by the
+                # OVERLAP COEFFICIENT |A∩B|/min(|A|,|B|) — so a mid-scroll/small-window
+                # SUBSET of the page (overlap 1.0) merges, while a genuinely different
+                # content pane (Bluetooth vs Network, overlap ~0) is NOT blind-merged
+                # and defers to the VLM subject judge. revert: `return best_id, False`.
+                _merge = True
+                if button_names:
+                    _ov, _comparable = self._signature_overlap(button_names, best_id)
+                    if _comparable and _ov < self.SAME_OVERLAP:
+                        logger.info("content-identity: tight pHash+SSIM but content "
+                                    "overlap %.2f (<%.2f) vs %s — deferring to VLM "
+                                    "judge (not blind-merging)",
+                                    _ov, self.SAME_OVERLAP, best_id[:8])
+                        _merge = False
+                    elif not _comparable:
+                        # [G1] veto had to abstain (no signature on one side) —
+                        # log it so the identity probe can quantify this hatch.
+                        logger.debug("content-identity: veto abstained for %s "
+                                     "(missing signature)", best_id[:8])
+                if _merge:
+                    return best_id, False
 
         # 2. button-set containment (no VLM): a partial / mid-scroll viewport
         #    whose grounded buttons are a subset of a known node's full button
@@ -354,18 +487,41 @@ class VisualStateRegistry:
                         logger.debug("page-identity judge errored: %s", e)
 
         # 4. genuinely new
-        self._states[phash_hex] = (ph, screenshot_path)
+        # [G1 identity-flip] UNIQUE id even under pHash collision: pixel-tight
+        # SIBLINGS (sparse content under dominant chrome) legitimately share a
+        # pHash — a raw-hash id then OVERWRITES the existing state's record and
+        # silently re-merges exactly what the signature veto just kept apart
+        # (the veto was defeasible all along; likely the real mechanism behind
+        # the desktop-Settings 3-node collapse). Suffix until unique.
+        new_id = phash_hex
+        n = 2
+        while new_id in self._states:
+            new_id = f"{phash_hex}-{n}"
+            n += 1
+        self._states[new_id] = (ph, screenshot_path)
         if chrome_ph is not None:
-            self._chrome[phash_hex] = chrome_ph
-        return phash_hex, True
+            self._chrome[new_id] = chrome_ph
+        return new_id, True
 
     # ── button-set identity + coverage ledger ────────────────────────────
-    def set_buttons(self, state_id: str, names) -> None:
-        """Record a node's FULL discriminating button-name set (its grounded
-        element names). Used for button-containment identity AND as the coverage
-        ledger's universe. Call once the node's full element set is known (after
-        scroll-aggregate / stitch)."""
-        self._buttons[state_id] = frozenset(normalize_button_names(names))
+    def set_buttons(self, state_id: str, elements) -> None:
+        """Record a node's IDENTITY signature (group-FOLDED) AND its COVERAGE
+        universe (FULL names) from its grounded ``elements`` (VisualElement with
+        ``.name`` / ``.group``; bare name strings also accepted, for the revisit
+        top-up path). Two SEPARATE ledgers (see __init__): identity folds group
+        members so list data / dropdown expansion can't split the page (§1+§7);
+        coverage keeps each name so the explorer can drain them. Call once the full
+        element set is known (after scroll-aggregate / stitch)."""
+        # [REGION-SCROLL CHANGE 3a] UNION, not overwrite: a revisit / later scroll
+        # that reveals more rows must EXTEND both ledgers, never clobber them with a
+        # partial viewport. First call seeds (empty | set = set); top-ups grow.
+        sig = signature_names(elements)                              # identity (folded)
+        full = [(e if isinstance(e, str) else getattr(e, "name", ""))
+                for e in (elements or [])]                           # coverage (full)
+        self._buttons[state_id] = (self._buttons.get(state_id, frozenset())
+                                   | frozenset(normalize_button_names(sig)))
+        self._coverage[state_id] = (self._coverage.get(state_id, frozenset())
+                                    | frozenset(normalize_button_names(full)))
         self._clicked.setdefault(state_id, set())
 
     def _common_buttons(self, min_frac: float = 0.5, min_nodes: int = 4) -> frozenset:
@@ -404,6 +560,17 @@ class VisualStateRegistry:
 
         Returns the best UNAMBIGUOUS container, or None (only shared chrome visible,
         no confident match, or a tie)."""
+        # #43 chicken-and-egg: shared chrome (the Settings left sidebar) can only be
+        # DEDUPED once enough nodes exist for _common_buttons to see it repeat. Below
+        # that floor the common-set is empty, so the sidebar rows count as
+        # DISCRIMINATING and every panel "contains" every other -> the first sub-pages
+        # all collapse into the root, the graph never reaches the floor, and the
+        # sidebar is never learned (desktop Settings stuck at 3 nodes). Until the
+        # chrome is learnable, DON'T guess by buttons — defer to the VLM page-identity
+        # judge, which decides Sound vs Power correctly. Mobile scroll re-id is
+        # unaffected: long-list re-visits happen well after the first few nodes.
+        if len(self._buttons) < 4:  # == _common_buttons min_nodes floor
+            return None
         common = self._common_buttons()
         vp = normalize_button_names(names) - common
         if len(vp) < min_hits:
@@ -436,14 +603,14 @@ class VisualStateRegistry:
         (every sidebar row is already an edge to its own node), not re-drained on
         each page."""
         common = self._common_buttons()
-        return (set(self._buttons.get(state_id, frozenset())) - common) - \
+        return (set(self._coverage.get(state_id, frozenset())) - common) - \
             self._clicked.get(state_id, set())
 
     def coverage(self, state_id: str) -> Tuple[int, int]:
         """(#clicked, #total) PAGE-UNIQUE buttons for a node — shared chrome (the
         sidebar / toolbar, counted once globally) is excluded so a node's coverage
         reflects its own functions, not the sidebar repeated on every page."""
-        total = self._buttons.get(state_id, frozenset()) - self._common_buttons()
+        total = self._coverage.get(state_id, frozenset()) - self._common_buttons()
         clicked = self._clicked.get(state_id, set()) & total
         return len(clicked), len(total)
 
@@ -457,7 +624,8 @@ class VisualStateRegistry:
         return rec[1] if rec else None
 
     def identify(self, screenshot_bytes: bytes,
-                 screenshot_path: Optional[str] = None) -> Optional[str]:
+                 screenshot_path: Optional[str] = None,
+                 button_names=None) -> Optional[str]:
         """Read-only state lookup: which EXISTING state is this frame, if any?
 
         Unlike :meth:`register`, this NEVER mutates the registry (no new id is
@@ -479,13 +647,48 @@ class VisualStateRegistry:
 
         phash_hex = StateGraph.compute_visual_state_id(screenshot_bytes)
         ph = imagehash.hex_to_hash(phash_hex)
-        best_id, best_dist = None, 1 << 30
+        # all tight candidates, nearest first (pixel-tight SIBLINGS can tie)
+        cands = []
         for sid, (known_ph, _path) in self._states.items():
             d = ph - known_ph
-            if d < best_dist:
-                best_id, best_dist = sid, d
-        if best_id is None or best_dist > self.phash_threshold:
+            if d <= self.phash_threshold:
+                cands.append((d, sid))
+        cands.sort(key=lambda t: t[0])
+        if not cands:
             return None
+        # [G1 identity-flip] names ARMED: the content signature OUTRANKS pixels.
+        # Among the tight candidates keep those whose recorded signature AGREES
+        # with the live frame's buttons; pick the nearest agreeing one. All
+        # vetoed / none comparable while several tie -> not confident.
+        if button_names is not None:
+            agreeing = []
+            incomparable = []
+            for d, sid in cands:
+                ov, comparable = self._signature_overlap(button_names, sid)
+                if comparable and ov >= self.SAME_OVERLAP:
+                    agreeing.append((d, sid))
+                elif not comparable:
+                    incomparable.append((d, sid))
+                else:
+                    logger.info("identify: pixel match to %s vetoed by content "
+                                "signature (overlap %.2f < %.2f)", sid[:8], ov,
+                                self.SAME_OVERLAP)
+            pool = agreeing or (incomparable if len(incomparable) == 1 else [])
+            if not pool:
+                return None
+            best_dist, best_id = pool[0]
+        else:
+            # [G1 identity-flip] AMBIGUITY GUARD for the names-less fast path:
+            # >= 2 tight candidates = sibling-confusion territory (sparse content
+            # under dominant shared chrome). Guessing compounds downstream (the
+            # element-reuse hook would clone the wrong node's elements) — refuse;
+            # callers fall back to real perception / the VLM judge, both safe.
+            if len(cands) >= 2:
+                logger.info("identify: ambiguous tight match (best=%d second=%d) "
+                            "— refusing to guess between sibling states",
+                            cands[0][0], cands[1][0])
+                return None
+            best_dist, best_id = cands[0]
         known_path = self._states[best_id][1]
         if screenshot_path and os.path.exists(known_path) and os.path.exists(screenshot_path):
             if self._ssim(known_path, screenshot_path) < self.ssim_threshold:

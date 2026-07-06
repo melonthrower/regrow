@@ -32,6 +32,12 @@ DANGER_WORDS = (
     "关机", "重启", "注销", "登出", "格式化", "恢复出厂", "清空磁盘",
 )
 
+# [G2 表单抑制退休, 2026-07-03] 表单"整表算一个功能"的判定交给 VLM(category=shallow)+explorer,
+# 不再用 form_field_indices 结构启发式——它按 el_type=menu + 全页有 input 抓, 几何盲, 把导航
+# 侧栏(也是 menu)误当表单字段抹掉, 导致 settings 侧栏 21 项出不了候选、图塌成 3 节点。
+# 设 True 恢复旧结构抑制。
+FORM_FIELD_SUPPRESS_ENABLED = False
+
 
 @dataclass
 class VisualElement:
@@ -55,6 +61,11 @@ class VisualElement:
                                   # repeated same-kind items (multiple alarms /
                                   # contacts / songs) share one group label, so the
                                   # engine explores ONE representative not all N
+    region: str = ""              # [REGION-SCROLL CHANGE 14] sub-region role this
+                                  # element belongs to (nav_sidebar/content/toolbar/
+                                  # tab_bar/form/...), set by _regional_scroll_dedup.
+                                  # Carried into elem_dicts -> graph -> capability
+                                  # synth's node->region->function grouping.
 
     def is_dangerous(self) -> bool:
         low = (self.name or "").strip().lower()
@@ -107,24 +118,33 @@ _VLM_NAMING_PROMPT = (
     "它的包围框 modal=[x0,y0,x1,y1]（0~1 比例）；若无，is_modal=false、modal=null。\n"
     "3) 为每个编号给出：语义名(name，中文或界面原文，简短)、类型(type: "
     "button/icon/text/input/menu/tab/link/checkbox/other)、是否可交互(interactive)，"
-    "以及探索类别(category)，类别只能取以下四种之一：\n"
+    "以及探索类别(category)。\n"
+    "**我们在遍历一个应用、找出它的全部功能页面。核心判断法则**：想象点下这个元素，"
+    "会不会进入/弹出一个你现在看不到的新界面(新页面/面板/对话框/菜单/选项列表)？"
+    "会→navigation(要探)；只是填值/改数→shallow；不可逆的提交/删除/开关→dangerous；"
+    "纯只读文字→display。\n"
+    "**type 规则**：导航到新页面的侧栏分类/设置项/列表行一律用 link 或 button；"
+    "menu 只留给“显示当前取值、点击才展开选项”的值下拉(如电话类型 Home/Work、排序方式)；"
+    "纯只读文字用 text、文本输入框用 input。**不要把设置项标成 menu**。\n"
+    "category 四选一：\n"
+    "  - navigation: 点了会进入/弹出新界面——侧栏分类、设置项、标签页、二级入口、"
+    "“更多/管理”、分页、独立的下拉选择器(语言/排序，展开算记录一次功能)、"
+    "打开对话框或帮助/关于/快捷键页的按钮。这些是**要探索的**。\n"
+    "  - shallow: 点了不出现任何新界面，只是填个值/改个数——文本字符输入、数值调整、"
+    "计算器数字与运算符(=+-×÷C)、复制/撤销/缩放/导出、已展开列表里只改当前取值的选项。"
+    "**特别注意「数据录入表单」**：一屏排着多个输入框时(如新建联系人的 姓/名/电话/邮箱/生日，"
+    "或登录的 账号/密码)，这**整个表单算一个功能**——里面的输入框、以及紧挨字段的值下拉"
+    "(电话类型、日期选择)都是填表机制，一律 shallow，**不要**把每个字段当独立功能入口；"
+    "只有会离开表单去别处的按钮(如右上角打开另一组设置的 ⋮)才算 navigation。"
+    "这些**跳过不点但记录**。\n"
     "  - dangerous: 会终止/中断探索或不可恢复的操作——关机/重启/注销/挂起/退出应用，"
     "以及 安装/更新/卸载、删除/移除/重置/清除、保存/应用/添加 等提交系统配置的、"
-    "网络/账户更改、权限/隐私/安全开关。这些**绝不点击**。"
+    "网络/账户更改、权限/隐私/安全开关，以及窗口关闭/最小化/最大化。这些**绝不点击**。"
     "（注意：应用内可逆的取值选择如计算器数制/单位/主题/排序，不算 dangerous，归 shallow）\n"
-    "  - shallow: 点击后**不会出现任何新的 UI 界面/功能**，结果从标签即可预测——"
-    "数值调整、计算器数字与运算符(=+-×÷C)、文本字符输入、复制/撤销/缩放/导出，"
-    "以及已展开下拉/列表里只改变当前取值的选项。除非它会打开菜单/面板/对话框/模式切换/"
-    "历史记录/设置页/帮助/关于/快捷键/文档等新界面，否则归 shallow。这些**跳过不点但记录**。\n"
-    "  - navigation: 点击**可能出现当前不可见的新 UI 控件/菜单/页面/功能区**——"
-    "菜单、侧栏分类、标签页、设置项、分页控件，以及结果无法仅凭标签预测的元素。"
-    "闭合的下拉/选择器若点击会展开选项列表，也算 navigation（探一次以记录选项）。"
-    "帮助/关于/快捷键/文档若打开对话框或页面，算 navigation。这些是**要探索的**。\n"
     "  - display: 纯展示只读内容——文字标签/标题/说明/日期/版本号/状态指示，点击无效，跳过。\n"
-    "（窗口控制按钮如关闭/最小化/最大化请把 category 标为 dangerous）\n"
     "只输出一个 JSON 对象，不要任何解释或 markdown 围栏，格式严格如下：\n"
     '{"window":[0.06,0.03,0.64,0.97],"is_modal":false,"modal":null,"elements":['
-    '{"id":0,"name":"网络","type":"menu","category":"navigation","interactive":true},'
+    '{"id":0,"name":"网络","type":"link","category":"navigation","interactive":true},'
     '{"id":1,"name":"数字7","type":"button","category":"shallow","interactive":true},'
     '{"id":2,"name":"删除","type":"button","category":"dangerous","interactive":true},'
     '{"id":3,"name":"版本说明","type":"text","category":"display","interactive":false}]}\n'
@@ -138,42 +158,58 @@ _VLM_NAMING_PROMPT = (
 # YOLO never boxed (the Settings home "Network & internet") are recovered and no
 # OCR garbage is produced. Coordinates are 0~1000 normalized (Qwen convention);
 # the parser converts x/1000*W, y/1000*H. Same four-category taxonomy as naming.
+# VLM grounding is RETRIED on an empty/failed result rather than dropping to
+# YOLO+OCR: an empty grounding is almost always TRANSIENT (a timeout or unparseable
+# JSON), and a re-ask returns the same high-quality elements — whereas YOLO+OCR
+# misses prominent rows (Settings "Network & internet") AND injects OCR garbage the
+# user does not trust. Bounded so a genuinely element-less frame still terminates.
+_GROUNDING_MAX_ATTEMPTS = 3
+
+
 _VLM_GROUNDING_PROMPT = (
-    "你看到的是一张 GUI 截图（手机或桌面应用）。请你**直接定位**图中所有【有意义的可"
-    "交互元素】并给出它们的位置框，用于 UI 遍历——不依赖任何编号，自己判断。\n"
-    "请完成三件事：\n"
-    "1) 给出当前**活动应用最外层主窗口**的包围框 window=[x0,y0,x1,y1]"
-    "（不要包含桌面、Dock 任务栏、顶部系统状态栏）。\n"
-    "2) 是否存在**模态对话框/弹窗**：有则 is_modal=true 且 modal=[x0,y0,x1,y1]；"
-    "无则 is_modal=false、modal=null。\n"
-    "3) 列出每个可交互元素：name(语义名，用界面里的真实文字，简短)、"
-    "type(button/icon/text/input/menu/tab/link/checkbox/other)、interactive、"
-    "category(四选一)、bbox=[x0,y0,x1,y1]。\n"
-    "**type 规则**：导航到新页面的列表行/侧边栏分类/设置项一律用 link 或 button；"
-    "menu/dropdown 只指显示当前取值、点击才展开选项的下拉选择器(如电话类型 Home/Work、"
-    "排序方式)；纯只读文字用 text；文本输入框用 input。不要把设置项当成 menu。\n"
-    "**所有坐标（bbox/window/modal）一律用 0~1000 的整数**：相对图像宽高归一化，"
-    "左上角为原点，x 向右、y 向下（例：占满整行的条目 x 从 0 到 1000）。\n"
-    "category 只能取以下之一：\n"
-    "  - dangerous: 关机/重启/注销/挂起/退出应用、安装/更新/卸载、删除/移除/重置/清除、"
-    "保存/应用/添加等提交系统配置、网络/账户更改、权限/隐私/安全开关、"
-    "窗口关闭/最小化/最大化。**绝不点击**。\n"
-    "  - shallow: 点击后不出现任何新界面，结果可从标签预测——数值调整、计算器数字与"
-    "运算符、字符输入、复制/撤销/缩放/导出，已展开列表里只改当前取值的选项。**跳过但记录**。\n"
-    "  - navigation: 点击可能出现当前不可见的新界面/菜单/页面/功能区——菜单、侧栏分类、"
-    "标签页、设置项、分页控件、闭合的下拉(展开以记录选项)、打开对话框或页面的帮助/关于。"
-    "**这些是要探索的**。\n"
-    "  - display: 纯展示只读内容——标签/标题/说明/日期/版本号/状态指示，点击无效。\n"
-    "要求：①尽量找全所有真实可点条目(含小图标按钮、侧边栏每一项、列表每一行)，"
-    "**显眼的主入口绝不能漏**；②**排除**系统状态栏(时间/电量/信号/Wi-Fi 图标)、纯装饰、"
-    "壁纸、无意义乱码；③name 必须是界面里真实可读的文字，看不清就给简短描述，**不要编造乱码**；"
-    "④若页面有一组**重复的同质项**(多个闹钟/联系人/歌曲/文件/邮件——同类、结构一样,只是内容/"
-    "时间/名字不同),给它们**同一个 group 标签**(如 alarm_item、contact_item、song_item);"
-    "**独立的不同功能项(如设置里 Network/Bluetooth/Sound 这种不同类别)group 留空字符串**。\n"
-    "只输出一个 JSON 对象,无任何解释或 markdown 围栏,每个元素含 name/type/category/interactive/"
-    "bbox/group,格式严格如下：\n"
-    '{"window":[60,30,640,970],"is_modal":false,"modal":null,"elements":['
-    '{"name":"网络与互联网","type":"link","category":"navigation","interactive":true,'
+    "你看到的是一张 GUI 截图(手机或桌面应用)。请**直接定位**图中所有【有意义的可交互"
+    "元素】并给出位置框,用于 UI 遍历;不依赖编号,自己判断。只输出一个 JSON,含:\n"
+    "1) window=[x0,y0,x1,y1]:活动应用最外层主窗口(不含桌面/Dock/顶部系统状态栏)。\n"
+    "2) is_modal(true/false) + modal=[x0,y0,x1,y1]或null:是否有遮住主窗口的模态弹窗。\n"
+    "3) is_system_dialog(true/false):当前弹窗是否是**系统级通用对话框**(文件选择/打开/"
+    "保存/打印/系统权限授权等——操作系统提供、不属于本应用功能的浮层)。\n"
+    "3b) is_interruption(true/false):当前弹窗是否是**打断浏览、应直接关掉**的浮层——"
+    "首次启动的设置向导/欢迎页、cookie 同意、更新提示、评分/订阅请求、通知/权限请求、"
+    "促销广告等**不是本应用功能页**的东西;若它是应用自身的功能对话框(新建/设置/属性等)则 false。\n"
+    "4) elements:输出**两类**元素,都给 name/type/bbox/interactive/category/group —— "
+    "①每个**可交互元素**(按钮/开关/输入/链接/列表行/侧栏项…);②能**标识本页身份**的关键"
+    "**内容文字**:页面标题、分区小标题、以及描述当前状态的说明句(如 \"Bluetooth Turned "
+    "Off\"、\"No Thunderbolt support\"、\"No Printers Found\")—— 这类标 type=text、"
+    "category=display、interactive=false,专门用来区分内容稀疏、几乎没有可点控件的页面;"
+    "**②类只取标签/标题本身,后面跟的具体数值/百分比别带**(出 \"Refresh Rate\" 而非 "
+    "\"Refresh Rate 59.96 Hz\"、出 \"Battery\" 而非 \"Battery 47%\"):\n"
+    "   · name:界面里真实可读的文字(简短;看不清给简短描述,别编乱码)。\n"
+    "   · type:button/icon/text/input/menu/tab/link/checkbox/other。导航到新页的侧栏项/"
+    "设置项/列表行用 link 或 button;menu 只给点击才展开选项的值下拉(如电话类型、排序)。\n"
+    "   · bbox=[x0,y0,x1,y1]:**0~1000 整数**(相对图像宽高,左上为原点)。\n"
+    "   · category(想象点下它会怎样,四选一):\n"
+    "       navigation=进入/弹出一个现在看不到的新页面/面板/对话框/菜单 → 要探索;\n"
+    "       shallow=只是填值/改数/输入,或数据录入表单里的字段(不出新页) → 跳过但记录;\n"
+    "       dangerous=关机/删除/安装/卸载/重置、保存或提交配置、权限隐私开关、关窗等"
+    "**不可逆或会中断探索**的 → 绝不点;\n"
+    "       display=纯只读文字/标题/状态 → 跳过。\n"
+    "   · group:凡是**同一套行/卡片模板批量渲染**出来的一组内容项(骨架完全相同=图片/"
+    "图标+标题+副信息+操作,只是数据不同)标成**同一个组名**(如 app_item/song_item/post_item);"
+    "判据:遮住文字和图片、只看排版骨架是否一模一样批量重复。小红书卡/淘宝商品/知乎回答/"
+    "聊天/邮件/联系人/歌曲/通知行都算;反例:Network/Bluetooth/Sound 各是不同功能入口、"
+    "数量固定,不打,留空。\n"
+    "尽量找全:小图标按钮、侧栏每一项、列表每一行、段落或行旁的 +/−/齿轮/开关、以及内容区的"
+    "**标题/状态说明文字**都要框;②类只要**标识性/结构文字**,**别把会变的数据值**(IP、"
+    "数字、时间、百分比、已选中的具体值)当标识文字输出(否则同一页会因数据变化而分裂);"
+    "排除系统状态栏(时间/电量/信号)、纯装饰、壁纸、乱码。\n"
+    "**还要排除【不属于当前应用窗口】的系统级浮层/通知**:操作系统弹出的通知横幅/toast"
+    "(常在屏幕顶部或角落一闪而过,形如「应用名 + 已就绪/已完成/已安装/有更新」,例:"
+    "「Ubuntu Software \"Software\" is ready」)、系统托盘气泡、桌面全局通知等——它们由系统/"
+    "别的程序渲染、不是本应用的功能内容,一律不框、不当元素输出(几何上可能压在本应用窗口"
+    "顶部,但语义上在 app 之外)。\n"
+    "只输出 JSON,无解释无 markdown 围栏,格式:\n"
+    '{"window":[60,30,640,970],"is_modal":false,"modal":null,"is_system_dialog":false,"is_interruption":false,'
+    '"elements":[{"name":"网络","type":"link","category":"navigation","interactive":true,'
     '"bbox":[0,376,1000,481],"group":""},'
     '{"name":"闹钟 7:00","type":"link","category":"navigation","interactive":true,'
     '"bbox":[0,500,1000,600],"group":"alarm_item"},'
@@ -207,7 +243,8 @@ def _parse_vlm_json(raw: str):
     Accepts the object shape {"window":..,"is_modal":..,"modal":..,"elements":[..]}
     or a bare [...] array (back-compat / model drift).
     """
-    empty_meta = {"window": None, "is_modal": False, "modal": None}
+    empty_meta = {"window": None, "is_modal": False, "modal": None,
+                  "is_system_dialog": False, "is_interruption": False}
     if not raw:
         return None, empty_meta
     txt = raw.strip()
@@ -218,7 +255,9 @@ def _parse_vlm_json(raw: str):
         if isinstance(obj, dict):
             meta = {"window": obj.get("window"),
                     "is_modal": bool(obj.get("is_modal", False)),
-                    "modal": obj.get("modal")}
+                    "modal": obj.get("modal"),
+                    "is_system_dialog": bool(obj.get("is_system_dialog", False)),
+                    "is_interruption": bool(obj.get("is_interruption", False))}
             return obj.get("elements"), meta
         if isinstance(obj, list):
             return obj, dict(empty_meta)
@@ -291,7 +330,20 @@ class VisualPerception:
         # YOLO+OCR stays as the automatic fallback when grounding returns nothing.
         self.use_vlm_grounding = False
         self.last_window_xywh: Optional[List[int]] = None  # active surface px
+        # [A: real-window crop] desktop engine sets this to the wmctrl window rect
+        # [x,y,w,h]px so grounding is cropped to the app window (GNOME Dock + top
+        # bar dropped, not clicked). None on mobile/unset → fall back to the
+        # VLM-reported window bbox (self.last_window_xywh) below.
+        self.window_px_override: Optional[List[int]] = None
         self.last_is_modal: bool = False
+        # [VLM label] the current overlay is a SYSTEM dialog (file chooser / print /
+        # OS permission) — not an app function; engine skips exploring it. Set from
+        # the grounding meta, replacing the old目录名 code heuristic.
+        self.last_is_system_dialog: bool = False
+        # [interruption dismiss] boot/first-run wizard, cookie/consent, update,
+        # rating/permission/ad popup — an overlay to CLOSE, not explore; the engine
+        # dismisses it to reveal the real page (task #42).
+        self.last_is_interruption: bool = False
         self.last_node_local_functions: List[Dict[str, Any]] = []  # shallow recs
         self._ocr_reader = None  # lazy-initialised easyocr.Reader / PaddleOCR
         # Optional shared VLMRoleCache (priority-4): set by the engine. When
@@ -468,6 +520,8 @@ class VisualPerception:
         from .visual_filter import window_ratio_to_px
         self.last_window_xywh = None
         self.last_is_modal = False
+        self.last_is_system_dialog = False
+        self.last_is_interruption = False
         if self.agent is None:
             self.last_som_image = image_np
             return []
@@ -493,6 +547,7 @@ class VisualPerception:
         else:
             self.last_window_xywh = window_ratio_to_px(_ratio(meta.get("window")), (w, h))
             self.last_is_modal = False
+        self.last_is_system_dialog = bool(meta.get("is_system_dialog"))
 
         elements: List[VisualElement] = []
         for item in (parsed or []):
@@ -605,7 +660,8 @@ class VisualPerception:
 
     # ── public API ───────────────────────────────────────────────────────
     def detect_and_name(self, screenshot_bytes: bytes,
-                        apply_filter: bool = True) -> List[VisualElement]:
+                        apply_filter: bool = True,
+                        system_band: str = "both") -> List[VisualElement]:
         """Full pipeline: returns named VisualElements with pixel coords.
 
         When ``apply_filter`` is True (engine default), the result is the
@@ -668,14 +724,30 @@ class VisualPerception:
         # a VisualElement list (or None = nothing detected); the tail is shared.
         elements: Optional[List[VisualElement]] = None
         if getattr(self, "use_vlm_grounding", False):
-            elements = self._ground_with_vlm(image, image_np, w, h) or None
-            if elements is None:
-                logger.info("VLM grounding produced 0 elements; falling back to "
-                            "YOLO+OCR perception")
-        if elements is None:
+            # RETRY the VLM on an empty/errored result instead of dropping to
+            # YOLO+OCR: an empty grounding is almost always transient (timeout /
+            # bad JSON) and a re-ask returns the same high-quality elements, while
+            # YOLO+OCR misses prominent rows AND injects distrusted OCR garbage.
+            for _attempt in range(1, _GROUNDING_MAX_ATTEMPTS + 1):
+                try:
+                    elements = self._ground_with_vlm(image, image_np, w, h) or None
+                except Exception as e:
+                    logger.warning("VLM grounding call errored (attempt %d/%d): %s",
+                                   _attempt, _GROUNDING_MAX_ATTEMPTS, e)
+                    elements = None
+                if elements is not None:
+                    break
+                if _attempt < _GROUNDING_MAX_ATTEMPTS:
+                    logger.info("VLM grounding empty/failed; retrying (%d/%d)",
+                                _attempt, _GROUNDING_MAX_ATTEMPTS)
+                else:
+                    logger.info("VLM grounding still empty after %d attempts; "
+                                "returning [] (no YOLO/OCR fallback in grounding "
+                                "mode — distrusted)", _GROUNDING_MAX_ATTEMPTS)
+        else:
             elements = self._yolo_detect_name(image, image_np, w, h)
         if elements is None:
-            return []  # nothing detected by either source
+            return []  # nothing detected (blank frame, or all grounding retries empty)
 
         # normalise category to the resolved four-category value on every elem
         for el in elements:
@@ -716,21 +788,38 @@ class VisualPerception:
         # dff86e15 (genuine NEW-navigation overlays still split) is preserved. The
         # form's genuinely-navigational chrome (Save / X-close / Back / a "More
         # options" overflow) is an icon/button, never an input/picker -> survives.
-        form_idx = form_field_indices(
+        form_idx = (form_field_indices(
             [el.el_type for el in elements], [el.name for el in elements])
+            if FORM_FIELD_SUPPRESS_ENABLED else set())
 
         kept: List[VisualElement] = []
         node_local: List[Dict[str, Any]] = []
         n_win = n_danger = n_shallow = n_lowprio = n_kbd = n_form = n_sysui = 0
+        # [SCROLL-MAP CHANGE 18/B1] which bands apply to THIS image: a middle
+        # chunk of a tall stitched composite has real rows in both bands
+        # ("none"); the first chunk only has the status bar ("top"), the last
+        # only the nav bar ("bottom"). Default "both" = original behaviour.
+        _band_top = system_band in ("both", "top")
+        _band_bottom = system_band in ("both", "bottom")
         for idx, el in enumerate(elements):
-            if in_system_ui_band(el.center, (w, h)):
+            if in_system_ui_band(el.center, (w, h),
+                                 top=_band_top, bottom=_band_bottom):
                 # top status bar (clock/battery/signal/Wi-Fi/DND) or bottom nav
                 # bar — system UI, never an app function. Drop it (do not enqueue,
                 # do not record): clicking it yields a self-loop and its dynamic
                 # clock text would pollute state identity.
                 n_sysui += 1
                 continue
-            if not center_in_window(el.center, self.last_window_xywh, (w, h)):
+            # Focus priority: when a MODAL dialog is open, crop to it (last_window_xywh
+            # already = the modal bbox) so the BACKGROUND sidebar/content — which the
+            # dialog covers and deactivates — is dropped, not treated as clickable.
+            # Only WITHOUT a modal does the real-window override (Dock/top-bar crop)
+            # apply. The A override must NOT outrank the modal, else a dialog's
+            # background sidebar re-enters the click set and the router keeps aiming
+            # at a covered sidebar item → loop (2026-07-03 Backups dialog).
+            _win = (self.last_window_xywh if self.last_is_modal
+                    else (self.window_px_override or self.last_window_xywh))
+            if not center_in_window(el.center, _win, (w, h)):
                 n_win += 1
                 continue
             if idx in kbd_idx:

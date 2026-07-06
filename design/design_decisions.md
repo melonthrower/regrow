@@ -1212,3 +1212,32 @@ look-alike(`Color [187,761]->[1123,48]` 撞上 "Network" 标题)→点飞→边 
 
 **接续点**: 短验证跑 `result_foldcheck6 --max_states 20 --max_actions 60` 验点击准确性(侧栏页各成独立节点、
 无 retarget 飞点、节点数 >> 8、不早停)。
+
+## D33 身份诊断攻坚: region-集合身份 + 标签拆分 + app外通知过滤 (2026-07-06 通宵, 小克+用户)
+
+**debug agent 全套落地后**(D32), 用它在真机遍历(foldcheck6-10)上诊断身份问题, 逐个攻破:
+
+**① 标签拆分 (已提交 c834d2b)**: PageIdentityJudge 把对话框标签(Details/Identity/IPv4/IPv6/
+Security)当"同页视图切换"合并, 丢各标签独有功能。转录抓到判官原话"内容区控件变了但同对话框→
+same"。改 prompt: 内容区被替换成另一套功能=different(新节点), 滚动续接同面=same。存档帧 VLM
+验证 3/3(Identity vs IPv4→different, 两轮同页→same)。
+
+**② region-集合身份 (已验证, 待实现入 register)**: 用户洞察——页面身份=它含的区块 id 集合,
+区块共享也计入。框架已有 `RegionRegistry`(role+名字集 0.6 重叠→稳定 rid, 跨节点共享)。
+在 foldcheck7(9节点)+foldcheck10(17节点)上验: **两两 region 集合全不同, 0 假合并**。治好了
+扁平按钮阈值的假合并(8003097e Thunderbolt vs 80031a6c FileHistory 共享 Privacy 子侧栏 r9 但
+content rid 不同→不同)。主侧栏=同一个 r3 被 ~14 节点共享(正是"a/b 侧栏是同一区块")。比频率法
+common 去除通用(子侧栏只在2节点出现、频率法漏, region 结构直接认)。工具: `verify_region_set_identity.py`
+/ `verify_signature_identity.py` / `viz_node_regions.py`(左截图标区块框+右列区块内容)/ `signature_verdict`
+双阈值三分器(visual_state.py, VLM 只兜中间带)。
+
+**③ app 外通知过滤 (已改+已验证)**: foldcheck10 出垃圾节点 8003071f(1元素="Ubuntu Software
+Software is ready" toast)+ 假边 Privacy→它。真相: 那帧是**完整 Privacy→Connectivity 页**, 但
+Ubuntu Software 系统 toast 压顶部**劫持了 grounding**(只吐 toast、漏了整个真页面)。修: grounding
+prompt 加排除"不属于当前应用窗口的系统级浮层/通知(app名+就绪/完成/已安装, 几何压在窗口顶但语义在
+app外)"。实测(`verify_toast_filter.py`): toast 元素 0, 真页面元素(Connectivity/Thunderbolt/
+Connectivity Checking…)11 个浮现→该帧改注册成真 Privacy 页、边正确。**不需空壳过滤**(用户: app外
+提示框在过滤阶段丢掉即可)——治本在源头。
+
+**接续**: region-集合身份实现入 `register`(高置信快路径: 集合等→same/共享但content rid异→different/
+差一个模糊区块→VLM), 真机重验。

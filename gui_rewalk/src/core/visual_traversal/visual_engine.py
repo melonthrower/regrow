@@ -3334,18 +3334,49 @@ class VisualTraversalEngine:
                 # override ONLY when the VLM's own unexplored list is non-empty,
                 # and only on the entries IT named — no string whitelist.
                 unexplored = decision.get("unexplored") or []
-                for e in candidates:
-                    if e not in unexplored:
-                        e.visited = True  # explorer judged it not worth exploring
-                if not unexplored:
-                    continue  # genuinely exhausted -> frontier handles the rest
-                elem = unexplored[0]
-                logger.info("explorer said done but named %d still-unexplored "
-                            "functional entr(ies); exploring '%s' next",
-                            len(unexplored), elem.name)
-                decision = {"action": "click", "button": elem, "seed": None,
-                            "reason": "explorer-named unexplored entry",
-                            "unexplored": unexplored}
+                # [agent transcript] record the explorer's DONE verdict + how many
+                # unclicked ledger candidates it is about to prune (was invisible
+                # before — the foldcheck11 early-stop root: explorer said done,
+                # pruned the whole unclicked sidebar).
+                self.review_debug.record_agent(
+                    "explorer", node=current_id, step=self._action_count + 1,
+                    verdict="done", reason=str(decision.get("reason", ""))[:100],
+                    n_ledger=len(candidates), n_named_unexplored=len(unexplored))
+                if os.environ.get("GUIWALK_LEDGER_FRONTIER"):
+                    # [2026-07-06 用户] LEDGER-AUTHORITATIVE: the button ledger
+                    # (_unvisited_candidates: structure-filtered unclicked set) decides
+                    # when a page is done, NOT the VLM. NEVER mark an unclicked
+                    # candidate visited via the VLM's 'done'. While the ledger still
+                    # has items, explore the next one (prefer the explorer's named
+                    # unexplored ordering, else ledger order) — just reassign the
+                    # decision and FALL THROUGH to the normal click handling below.
+                    # End only when the ledger is genuinely empty. Fixes foldcheck11
+                    # (explorer pruned 22 unclicked sidebar panels via a hallucinated
+                    # 'done'). revert: delete this if-block.
+                    if not candidates:
+                        continue  # ledger truly empty -> page done
+                    elem = unexplored[0] if unexplored else candidates[0]
+                    logger.info("explorer said done but ledger has %d unclicked "
+                                "candidate(s) — LEDGER-AUTHORITATIVE: exploring '%s'",
+                                len(candidates), elem.name)
+                    decision = {"action": "click", "button": elem, "seed": None,
+                                "reason": "ledger-authoritative next candidate",
+                                "unexplored": unexplored}
+                    # fall through to normal click handling (records + marks visited
+                    # + executes the click) — do NOT prune, do NOT continue.
+                else:
+                    for e in candidates:
+                        if e not in unexplored:
+                            e.visited = True  # explorer judged it not worth exploring
+                    if not unexplored:
+                        continue  # genuinely exhausted -> frontier handles the rest
+                    elem = unexplored[0]
+                    logger.info("explorer said done but named %d still-unexplored "
+                                "functional entr(ies); exploring '%s' next",
+                                len(unexplored), elem.name)
+                    decision = {"action": "click", "button": elem, "seed": None,
+                                "reason": "explorer-named unexplored entry",
+                                "unexplored": unexplored}
             decision_reason = str(decision.get("reason", "")).strip()
             elem = decision.get("seed") or decision.get("button")
             if elem is None:

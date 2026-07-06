@@ -355,6 +355,10 @@ class VisualTraversalEngine:
         self.review_debug = ReviewDebugSink(_dbg_path)
         # [spec B] (src, button-name) -> first dst, for non-deterministic edge detect
         self._edge_dsts: Dict[Any, Any] = {}
+        # [2026-07-06 用户] region-集合身份 (observer): node_id -> {"role:rid"} set
+        from .visual_state import region_set_verdict as _rsv
+        self._region_set_verdict = staticmethod(_rsv).__func__
+        self._node_region_sets: Dict[str, Any] = {}
         if self.review_debug.enabled:
             logger.info("review DEBUG sink ON -> %s", _dbg_path)
         # Let perception reuse the same pHash cache for its naming call so a
@@ -2857,6 +2861,26 @@ class VisualTraversalEngine:
             self._bfs_queue.append(state_id)
             logger.info("registered NEW visual state %s (%d clickable, %d node-local)",
                         state_id, len(elements), len(node_local))
+            # [2026-07-06 用户: region-集合身份, OBSERVER 阶段] compute this new node's
+            # REGION-ID SET and, flag-guarded, log where region-set identity would
+            # DISAGREE with the pHash/button/VLM decision just made — i.e. an existing
+            # node whose region-set is 'same' (this NEW node is a false-split that
+            # region-identity would have merged). Log-only: does NOT change identity
+            # yet; gives live evidence before we make region-set the decider. Env
+            # GUIWALK_REGION_IDENTITY=1.
+            if os.environ.get("GUIWALK_REGION_IDENTITY"):
+                try:
+                    rset = self.region_registry.regions_of(state_id)
+                    for _oid, _oset in self._node_region_sets.items():
+                        _v = self._region_set_verdict(rset, _oset)
+                        if _v == "same":
+                            logger.info("region-identity[OBSERVER]: NEW %s has SAME "
+                                        "region-set as %s — pHash/VLM split it but "
+                                        "region-identity would MERGE (rset=%s)",
+                                        state_id[:8], _oid[:8], sorted(rset))
+                    self._node_region_sets[state_id] = rset
+                except Exception as _re:
+                    logger.debug("region-identity observer failed: %s", _re)
             # [2026-07-06] Annotation QA (log-only, best-effort): reviewer VLM checks
             # this node's boxes like a human — wrong / missing / duplicate — so the
             # overnight run surfaces grounding quality per node. Never blocks.

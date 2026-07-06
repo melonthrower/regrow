@@ -204,6 +204,27 @@ SIG_DIFF_OVERLAP = 0.30    # <= this: clearly a different page (no VLM)
 SIG_MIN_TERMS = 2          # need >= this many discriminating names each side to decide
 
 
+def region_set_verdict(set_a, set_b) -> str:
+    """[2026-07-06 用户] Page identity by REGION-ID SET. Each region maps to a
+    stable "role:rid" (RegionRegistry, shared across nodes); a page's identity is
+    the SET of its regions. Returns 'same' / 'different' / 'ambiguous'.
+
+      * equal sets                        -> same
+      * symmetric difference of exactly 1 -> ambiguous (one region added/dropped:
+                                             grounding jitter; let the VLM decide)
+      * otherwise (>=2 regions differ, or a discriminating region swapped)
+                                          -> different
+    Empty on either side -> ambiguous (nothing segmented; cannot decide)."""
+    a, b = set(set_a or ()), set(set_b or ())
+    if not a or not b:
+        return "ambiguous"
+    if a == b:
+        return "same"
+    if len(a ^ b) == 1:
+        return "ambiguous"
+    return "different"
+
+
 def signature_verdict(names_a, names_b,
                       high: float = SIG_SAME_OVERLAP,
                       low: float = SIG_DIFF_OVERLAP,

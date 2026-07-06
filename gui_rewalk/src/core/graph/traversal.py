@@ -110,6 +110,8 @@ TRANSITION_EXTRA_WAIT_MAX_S = 12.0
 MAX_BACKTRACK_RETRIES = 3   # attempts before marking a state unreachable
 FOCUS_RECOVERY_ATTEMPTS = 2
 APP_LAUNCH_TIMEOUT_S = 30.0
+VISUAL_APPEAR_POLL_S = 3.0  # #39: a11y-free visual wait_for_app poll interval
+VISUAL_LAUNCH_TIMEOUT_S = 45.0  # #39: visual wait budget (LibreOffice cold start)
 GRAPH_SAVE_INTERVAL = 10    # save graph every N actions
 MAX_HEURISTIC_BACK_ATTEMPTS = 5   # D11: cap heuristic-back retries
 VLM_BACK_TIMEOUT_S = 30.0         # D11: VLM call timeout for back-button
@@ -13369,7 +13371,17 @@ def _maximize_app_window(env, app_name: str) -> None:
         return
     try:
         if not _focus_app_window(env, app_name):
-            logger.debug("Maximize skipped: could not focus '%s'", app_name)
+            # a11y-free visual route (#39): the a11y tree is empty, so
+            # _focus_app_window (which consults it) always fails and maximize was
+            # silently skipped — leaving Settings a small window that exposes the
+            # Dock + wallpaper, which the visual app-focus guard then reads as
+            # OFF-APP → endless kill/relaunch (settings 19x reset, 2026-07-03).
+            # Fall back to the a11y-free surface (wmctrl -l title match) which
+            # already un-hides + maximizes + activates the window by id.
+            if _surface_app_window(env, app_name):
+                logger.info("Maximized app window for '%s' (a11y-free surface)", app_name)
+            else:
+                logger.debug("Maximize skipped: could not focus '%s'", app_name)
             return
         _run_vm_command(
             env,
@@ -13380,6 +13392,86 @@ def _maximize_app_window(env, app_name: str) -> None:
         logger.info("Maximized app window for '%s'", app_name)
     except Exception as exc:
         logger.debug("Maximize failed for '%s': %s", app_name, exc)
+
+
+def _surface_app_window(env, app_name: str) -> bool:
+    """a11y-free: force the target app window to be VISIBLE on screen.
+
+    Some apps (LibreOffice in the docker VM) map their window MINIMISED/hidden on
+    launch, so the screenshot stays on the desktop and the visual app-focus judge
+    reports off-app forever — the launch then loops / aborts with 0 nodes even
+    though the window exists (calc/impress, 2026-06-30 #39). Unlike
+    ``_focus_app_window``, this does NOT consult the a11y tree (empty in route B):
+    it enumerates windows via ``wmctrl -l``, matches the target by title alias,
+    and un-minimises + un-shades + maximises + activates it by window id.
+    Returns True if a matching window was surfaced.
+    """
+    if mobile_ops.is_android_env(env):
+        return False
+    try:
+        listing = _run_vm_command(env, ["wmctrl", "-l"], timeout=10)
+    except Exception as exc:
+        logger.debug("surface: wmctrl -l failed for '%s': %s", app_name, exc)
+        return False
+    cands = [c.lower() for c in _window_focus_candidates(app_name) if c]
+    for line in listing.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        wid, title = parts[0], parts[3]
+        tl = title.lower()
+        if not any(c in tl for c in cands):
+            continue
+        for args in (["-ir", wid, "-b", "remove,hidden"],
+                     ["-ir", wid, "-b", "remove,shaded"],
+                     ["-ir", wid, "-b", "add,maximized_vert,maximized_horz"],
+                     ["-ia", wid]):
+            try:
+                _run_vm_command(env, ["wmctrl"] + args, timeout=10)
+            except Exception:
+                pass
+        logger.debug("surface: raised '%s' window id=%s (%s)", app_name, wid, title)
+        return True
+    return False
+
+
+def _get_app_window_bbox(env, app_name: str):
+    """a11y-free: the target window's REAL pixel rect via ``wmctrl -lG``, matched by
+    title alias. Returns [x, y, w, h] px, or None to fall back to the VLM window bbox.
+
+    Used to crop grounding to the actual app window so the GNOME **Dock (left column)**
+    and **top bar (time / Activities)** — which sit OUTSIDE the window — get dropped
+    instead of clicked. Clicking them opens the clock/other apps and leaves Settings,
+    which the app-focus guard then reads as off-app → relaunch loop (2026-07-03:
+    28 resets in one run, the dominant reset source). ``wmctrl -lG`` line format:
+    ``wid desktop x y w h host title``. NOTE: under some WMs x/y can carry a small
+    decoration offset — callers apply WINDOW_MARGIN, and Dock/top-bar sit well
+    outside the window so the margin never clips real rows."""
+    if mobile_ops.is_android_env(env):
+        return None
+    try:
+        listing = _run_vm_command(env, ["wmctrl", "-lG"], timeout=10)
+    except Exception as exc:
+        logger.debug("window-bbox: wmctrl -lG failed for '%s': %s", app_name, exc)
+        return None
+    cands = [c.lower() for c in _window_focus_candidates(app_name) if c]
+    for line in (listing or "").splitlines():
+        parts = line.split(None, 7)
+        if len(parts) < 8:
+            continue
+        title = parts[7].lower()
+        if not any(c in title for c in cands):
+            continue
+        try:
+            x, y, w, h = int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5])
+        except ValueError:
+            continue
+        if w > 0 and h > 0:
+            logger.info("window-bbox '%s' = [x=%d y=%d w=%d h=%d] (wmctrl -lG)",
+                        app_name, x, y, w, h)
+            return [x, y, w, h]
+    logger.debug("window-bbox: no matching window for '%s'", app_name)
+    return None
 
 
 def _count_app_elements(obs: Dict[str, Any], app_name: str) -> int:
@@ -13652,7 +13744,7 @@ def _ensure_seed_file(env, vm_path: str, kind: str) -> bool:
         return False
 
 
-def launch_app(env, app_name: str) -> None:
+def launch_app(env, app_name: str, appear_check=None) -> None:
     """Launch an application by simulating Activities search 鈥?the same
     way a human user would open it on the GNOME desktop.
 
@@ -13674,9 +13766,18 @@ def launch_app(env, app_name: str) -> None:
             launch_target = f"{binary} {seed[0]}"
             logger.info("Seeded '%s' with %s", app_name, seed[0])
     if binary:
+        # [REGION-SCROLL CHANGE 16] DETACH the launched app: without redirecting the
+        # child's std streams + a new session, the app INHERITS the `python -c`
+        # process's stdout/stderr pipe, and the guest /execute server blocks reading
+        # that pipe until it closes — which never happens while the app runs, so every
+        # launch hung the full execute timeout (~90s, measured every startup in real
+        # collection logs). DEVNULL + start_new_session lets the command return in
+        # ~0.5s. revert: drop the DEVNULL/start_new_session kwargs.
         script = (
             "import shlex, subprocess, time\n"
-            f"subprocess.Popen(shlex.split({launch_target!r}))\n"
+            f"subprocess.Popen(shlex.split({launch_target!r}), "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+            "stderr=subprocess.DEVNULL, start_new_session=True)\n"
             "time.sleep(0.5)\n"
         )
         try:
@@ -13687,11 +13788,16 @@ def launch_app(env, app_name: str) -> None:
             # Activities search (that fallback often strands us in an empty
             # Activities overview when its typing/Enter misfires under
             # automation — the "empty desktop" collection bug, 20250618).
-            if wait_for_app(env, app_name, timeout=12):
+            # Visual route (#39): give the direct launch a real budget so slow
+            # apps (LibreOffice cold start ~15-30s) are detected instead of being
+            # declared dead at 12s and triggering a fallback/relaunch loop that
+            # kills the still-painting instance. a11y route keeps the short 12s.
+            _direct_to = VISUAL_LAUNCH_TIMEOUT_S if appear_check is not None else 12
+            if wait_for_app(env, app_name, timeout=_direct_to, appear_check=appear_check):
                 logger.debug("Launched app directly: %s (%s)", app_name, binary)
                 return
-            logger.warning("Direct launch of %s did not surface a window in 12s; "
-                           "falling back to Activities search", app_name)
+            logger.warning("Direct launch of %s did not surface a window in %ss; "
+                           "falling back to Activities search", app_name, _direct_to)
         except Exception as e:
             logger.warning("Failed to launch %s directly: %s", app_name, e)
 
@@ -13724,7 +13830,8 @@ def launch_app(env, app_name: str) -> None:
         logger.warning("Failed to launch %s via Activities: %s", app_name, e)
 
 
-def wait_for_app(env, app_name: str, timeout: float = APP_LAUNCH_TIMEOUT_S) -> bool:
+def wait_for_app(env, app_name: str, timeout: float = APP_LAUNCH_TIMEOUT_S,
+                 appear_check=None) -> bool:
     """Poll until the app appears.
 
     Desktop: poll until ``filter_nodes_for_app`` finds elements in the a11y tree.
@@ -13734,9 +13841,35 @@ def wait_for_app(env, app_name: str, timeout: float = APP_LAUNCH_TIMEOUT_S) -> b
     wall-clock on bogus relaunch timeouts (root cause #3). On Android we instead
     verify the app actually surfaced via the foreground package/activity, with no
     a11y dependency.
+
+    ``appear_check``: optional ``callable(screenshot_bytes) -> bool``. Supplied by
+    the a11y-free DESKTOP visual route (#39), where the a11y tree is permanently
+    empty so the a11y poll below would ALWAYS time out — making every launch wait
+    the full ~90s and, worse, declare slow apps (LibreOffice cold start) "did not
+    appear" so the caller relaunches and kills the still-painting instance in a
+    loop (calc/impress 0-node abort, 2026-06-30). When given, we poll the
+    SCREENSHOT through this check and return True the moment the target app is
+    judged on-screen — removing the tax and giving slow apps time to paint.
     """
     if mobile_ops.is_android_env(env):
         return mobile_ops.wait_for_app(env, app_name, timeout=timeout)
+    if appear_check is not None:
+        # a11y-free visual route: judge the screenshot, not the (empty) a11y tree.
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                # Force the window visible first: some apps (LibreOffice) map their
+                # window minimised/hidden, so without this the judge sees only the
+                # desktop forever and the launch loops/aborts (#39).
+                _surface_app_window(env, app_name)
+                obs = env._get_obs()
+                ss = obs.get("screenshot")
+                if ss and appear_check(ss):
+                    return True
+            except Exception as e:  # never let a flaky judge hang the launch
+                logger.debug("wait_for_app visual check error: %s", e)
+            time.sleep(VISUAL_APPEAR_POLL_S)
+        return False
     start = time.time()
     while time.time() - start < timeout:
         obs = env._get_obs()
@@ -13756,7 +13889,7 @@ def wait_for_app(env, app_name: str, timeout: float = APP_LAUNCH_TIMEOUT_S) -> b
     return False
 
 
-def startup_reset_app(env, app_name: str) -> bool:
+def startup_reset_app(env, app_name: str, appear_check=None) -> bool:
     """Perform a clean startup reset identical to a hard-reset during exploration.
 
     Kills any existing instance, clears cached UI state (e.g. dconf last-panel
@@ -13778,9 +13911,9 @@ def startup_reset_app(env, app_name: str) -> bool:
     _clear_app_cache(env, app_name)
 
     logger.info("Startup reset: launching '%s'", app_name)
-    launch_app(env, app_name)
+    launch_app(env, app_name, appear_check=appear_check)
 
-    ready = wait_for_app(env, app_name)
+    ready = wait_for_app(env, app_name, appear_check=appear_check)
     if ready:
         _maximize_app_window(env, app_name)
         logger.info("Startup reset: '%s' is ready", app_name)

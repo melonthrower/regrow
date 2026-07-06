@@ -758,10 +758,15 @@ class StateGraph:
         element_id: str = "",
         element_label: str = "",
         semantic_description: str = "",
+        region: str = "",
     ) -> None:
         """Add a directed edge (transition) from *src* to *dst*.
 
         ``action`` can be a single action dict or a list of dicts (compound).
+        ``region`` = the sub-region (role) the clicked button belongs to, so the
+        graph router (M1, §11 Q2) can compute "a node's out-edges = the union of its
+        regions' button edges": a shared-sidebar edge (e.g. Sound->Sound-page) is
+        then inherited by every node that contains that region. Empty when unknown.
         """
         self._action_counter += 1
         self.graph.add_edge(
@@ -771,6 +776,7 @@ class StateGraph:
             element_id=element_id,
             element_label=element_label,
             semantic_description=semantic_description,
+            region=region,
             timestamp=time.time(),
             action_index=self._action_counter,
         )

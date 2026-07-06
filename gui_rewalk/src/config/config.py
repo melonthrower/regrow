@@ -126,6 +126,20 @@ APP_SEED_FILE: Dict[str, tuple] = {
     "image viewer": ("/tmp/gui_seed/sample.png", "png"),
     "text editor": ("/tmp/gui_seed/sample.txt", "txt"),
     "gedit": ("/tmp/gui_seed/sample.txt", "txt"),
+    # ── OSWorld 对齐: 指向 System_seeded.qcow2 已烤进的内容文件, 让应用启动即开进
+    #    内容(_ensure_seed_file 见文件已存在→不重建→launch_app 带文件打开)。
+    #    在非种子 VM 上文件不存在→优雅回退到空开(launch_app 仍可启动)。
+    #    路径假定 System_seeded 烤入布局(/home/user/...); 已实测 Documents/budget.xlsx
+    #    + Chrome 书签存在。用无空格路径避免 shlex 拆参。
+    "LibreOffice calc": ("/home/user/Documents/budget.xlsx", "xlsx"),
+    "LibreOffice writer": ("/home/user/Documents/project_plan.md", "txt"),
+    "GNU image": ("/home/user/Pictures/vacation_beach.jpg", "jpg"),
+    "vs_code": ("/home/user/Projects/todo-app", "dir"),
+    # Impress/VLC 内容(soffice 由 flat-ODF 生成的 3 页 pptx / ffmpeg 生成的测试
+    # 视频),已烤进 System_seeded.qcow2。Thunderbird 不在此表——它靠烤入的
+    # ~/.thunderbird profile(账号 anonym-x2024@outlook.com 已配)直接 launch。
+    "libreoffice impress": ("/home/user/Documents/quarterly_review.pptx", "pptx"),
+    "vlc": ("/home/user/Videos/sample_clip.mp4", "mp4"),
 }
 
 # Known accessibility / window-title aliases used in the a11y tree.
@@ -321,6 +335,23 @@ APP_PACKAGE_MAP: Dict[str, tuple] = {
     "android_dialer": ("com.google.android.dialer", ""),
     "android_messaging": ("com.google.android.apps.messaging", ""),
     "android_maps": ("com.google.android.apps.maps", ""),
+    # ── android_world 第三方 App(本地离线, 无需登录, 2026-06-30 对齐补全) ──
+    "markor": ("net.gsantner.markor", ""),
+    "joplin": ("net.cozic.joplin", ""),
+    "tasks": ("org.tasks", ""),
+    "simple_calendar_pro": ("com.simplemobiletools.calendar.pro", ""),
+    "simple_sms_messenger": ("com.simplemobiletools.smsmessenger", ""),
+    "simple_gallery_pro": ("com.simplemobiletools.gallery.pro", ""),
+    "simple_draw_pro": ("com.simplemobiletools.draw.pro", ""),
+    "retro_music": ("code.name.monkey.retromusic", ""),
+    "vlc": ("org.videolan.vlc", ""),
+    "audio_recorder": ("com.dimowner.audiorecorder", ""),
+    "pro_expense": ("com.arduia.expense", ""),
+    "broccoli": ("com.flauschcode.broccoli", ""),
+    "opentracks": ("de.dennisguse.opentracks", ""),
+    "osmand": ("net.osmand", ""),
+    "clipper": ("ca.zgrs.clipper", ""),
+    "miniwob": ("com.google.androidenv.miniwob", ""),
     # ── 国内主流 App ──
     "taobao": ("com.taobao.taobao", ""),
     "douyin": ("com.ss.android.ugc.aweme", ""),
@@ -362,15 +393,41 @@ ANDROID_DEFAULT_CONSOLE_PORT = 5554
 ANDROID_DEFAULT_GRPC_PORT = 8554
 
 
+def _normalize_app_key(name: str) -> str:
+    """Canonicalise an app name: lowercase, treat space/-/_ as one separator.
+
+    Lets a launcher pass display-style names ('Simple Gallery Pro',
+    'simple gallery pro') and still hit the canonical map key
+    ('simple_gallery_pro'). Without this the visual-traversal batch silently
+    failed every third-party app with 'not in APP_PACKAGE_MAP'.
+    """
+    parts = (name or "").strip().lower().replace("-", " ").replace("_", " ").split()
+    return "_".join(parts)
+
+
+def _resolve_app_entry(app_name: str):
+    """APP_PACKAGE_MAP lookup tolerant of separator/case differences."""
+    if not app_name:
+        return None
+    entry = APP_PACKAGE_MAP.get(app_name)
+    if entry:
+        return entry
+    target = _normalize_app_key(app_name)
+    for key, val in APP_PACKAGE_MAP.items():
+        if _normalize_app_key(key) == target:
+            return val
+    return None
+
+
 def get_android_package(app_name: str) -> str:
     """Return the Android package for *app_name* ('' if unknown)."""
-    entry = APP_PACKAGE_MAP.get(app_name)
+    entry = _resolve_app_entry(app_name)
     return entry[0] if entry else ""
 
 
 def get_android_activity(app_name: str) -> str:
     """Return the launch activity for *app_name* ('' → default launcher)."""
-    entry = APP_PACKAGE_MAP.get(app_name)
+    entry = _resolve_app_entry(app_name)
     return entry[1] if entry else ""
 
 

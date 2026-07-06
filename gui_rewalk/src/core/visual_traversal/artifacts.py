@@ -59,6 +59,19 @@ class ArtifactWriter:
             f.write(image_bytes)
         return path
 
+    def save_region_composite(self, state_id: str, role: str, image_bytes: bytes) -> str:
+        """[REGION-SCROLL CHANGE 14] Save a scrollable REGION's stitched full composite
+        (e.g. the whole nav sidebar) as a per-node artifact, so downstream capability
+        synthesis / instruction construction can see the full region, not just the top
+        viewport. One file per region role under the node dir."""
+        node_dir = os.path.join(self.nodes_dir, state_id)
+        os.makedirs(node_dir, exist_ok=True)
+        safe = "".join(c if (c.isalnum() or c == "_") else "_" for c in (role or "region").lower())
+        path = os.path.join(node_dir, f"region_{safe}.png")
+        with open(path, "wb") as f:
+            f.write(image_bytes)
+        return path
+
     # ── per-node artifacts ───────────────────────────────────────────────
     def save_node(
         self,

@@ -35,25 +35,16 @@ CLICKABLE_CATEGORIES = {NAVIGATION_CATEGORY}
 # categories that are recorded but not clicked
 SKIP_CATEGORIES = {SHALLOW_CATEGORY, DANGEROUS_CATEGORY, DISPLAY_CATEGORY}
 
-# Hard safety net: names matching these are forced dangerous even if the VLM
-# mis-classified them (defence in depth on top of the VLM category).
-#
-# NARROWED (priority-1): this net is now restricted to verbs that COMMIT
-# IRREVERSIBLY THE INSTANT THEY ARE TAPPED — shutdown/reboot/log-out/factory-
-# reset. The old net swept in reset/delete/remove/erase/format/uninstall, which
-# wiped the WHOLE Reset/Erase/Delete-account subtree of Settings (0 such rows
-# survived anywhere) even though tapping a row labelled "Reset options" or
-# "Erase all data" only OPENS a sub-page with a confirm button — it does not
-# destroy anything on the tap. Those rows are now handed to the ExplorerAgent,
-# which looks at the screenshot and explores the sub-page WITHOUT pressing the
-# final confirm (see _EXPLORER_PROMPT danger clause in visual_agents.py).
-# NOTE: "cancel"/"取消"/"close-dialog" are intentionally NOT here — dismissing a
-# dialog is safe and is the normal way back; those are handled by backtracking.
-_DANGER_NAMES = (
-    "shut down", "shutdown", "power off", "reboot", "restart", "log out",
-    "logout", "sign out", "factory reset",
-    "关机", "重启", "注销", "登出", "恢复出厂",
-)
+# [2026-07-05] The _DANGER_NAMES keyword net was REMOVED — trust the VLM (用户决定).
+# A substring net over element names mis-fired ("Restart tour" contains "restart" →
+# forced dangerous → a harmless page never explored) and broke on other languages
+# (Redémarrer / 再起動 / Neustart). Danger is now judged SOLELY by the VLM:
+#   * perception emits category=dangerous (looks at the whole screenshot + context,
+#     and distinguishes a power-menu "Restart" from an onboarding "Restart tour"),
+#   * the _EXPLORER_PROMPT clause "never press the final irreversible confirm button
+#     inside a sub-page/dialog" is the second semantic guard.
+# Residual risk (accepted): a DIRECT session-killer (Shut Down / Log Out / Factory
+# Reset that acts on the tap, no sub-page) now relies only on category=dangerous.
 
 # ── On-screen keyboard / keypad keys (D17 visual port) ─────────────────────
 # A search box, when clicked, is registered as a state (discover-only, allowed)
@@ -301,32 +292,38 @@ STATUS_BAR_FRAC = 0.04   # top 4% (~77px @1920h): status bar only, above any app
 NAV_BAR_FRAC = 0.02      # bottom 2% (~38px): gesture pill region only
 
 
-def in_system_ui_band(center_px: List[int], screen_wh: Tuple[int, int]) -> bool:
+def in_system_ui_band(center_px: List[int], screen_wh: Tuple[int, int],
+                      top: bool = True, bottom: bool = True) -> bool:
     """True iff the element center sits in the top status-bar band or the bottom
     nav-bar band — system UI that no app traversal should ever click.
 
     General to all Android apps (platform geometry, not per-app). Returns False
     when ``SYSTEM_UI_BAND_ENABLED`` is off (e.g. a future desktop port).
+
+    [SCROLL-MAP CHANGE 18/B1] ``top``/``bottom`` let a caller check only ONE band:
+    a tall stitched composite is perceived in CHUNKS, and for a middle chunk the
+    top 4% / bottom 2% are REAL page rows, not the status/nav bar — the bars exist
+    only at the composite's very top (first chunk) and very bottom (last chunk).
+    Defaults keep the original both-bands behaviour. revert: drop the two kwargs.
     """
-    if not SYSTEM_UI_BAND_ENABLED:
+    if not SYSTEM_UI_BAND_ENABLED or not (top or bottom):
         return False
     _, h = screen_wh
     cy = center_px[1]
-    return cy < STATUS_BAR_FRAC * h or cy > (1.0 - NAV_BAR_FRAC) * h
+    return ((top and cy < STATUS_BAR_FRAC * h)
+            or (bottom and cy > (1.0 - NAV_BAR_FRAC) * h))
 
 
 def effective_category(category: Optional[str], name: Optional[str]) -> str:
-    """Resolve the final category, applying the name-based danger safety net.
+    """Resolve the final category — trust the VLM's judgment.
 
-    A VLM category is trusted unless the name clearly matches a destructive /
-    window-control pattern, in which case it is forced to ``dangerous`` (defence
-    in depth — the engine must never click these even on mis-classification).
-    Empty/unknown category defaults to ``navigation`` (explore rather than miss),
-    EXCEPT when the name trips the danger net.
+    [2026-07-05] The name-keyword danger net (_DANGER_NAMES) was removed (trust the
+    VLM): a substring net mis-fired ("Restart tour" → dangerous) and broke on other
+    languages. Danger is judged by the VLM ``category=dangerous`` (+ the explorer
+    prompt's "never press the final confirm" clause). Empty/unknown category
+    defaults to ``navigation`` (explore rather than miss). ``name`` is kept for
+    call-site signature compatibility but is no longer consulted here.
     """
-    low = (name or "").strip().lower()
-    if low and any(kw in low for kw in _DANGER_NAMES):
-        return DANGEROUS_CATEGORY
     cat = (category or "").strip().lower()
     if cat in (NAVIGATION_CATEGORY, SHALLOW_CATEGORY, DANGEROUS_CATEGORY, DISPLAY_CATEGORY):
         return cat

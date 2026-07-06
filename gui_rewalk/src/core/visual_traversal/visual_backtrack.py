@@ -94,13 +94,19 @@ class VisualBacktracker:
                  relaunch_fn: Optional[Callable[[], Dict[str, Any]]] = None,
                  ssim_threshold: float = SSIM_ARRIVE_THRESHOLD,
                  same_page_fn: Optional[Callable[[bytes, bytes], bool]] = None,
-                 on_app_fn: Optional[Callable[[bytes], bool]] = None):
+                 on_app_fn: Optional[Callable[[bytes], bool]] = None,
+                 goto_resolver: Optional[Callable[..., Optional[List[int]]]] = None):
         self.env = env
         self.perception = perception
         self.registry = registry
         self.ssim_fn = ssim_fn
         self.relaunch_fn = relaunch_fn
         self.ssim_threshold = ssim_threshold
+        # [SCROLL-MAP CHANGE 18] optional (name, template, stale_xy, obs) ->
+        # live screen center for a BELOW-FOLD replayed click: resolve the target
+        # by NAME on the engine's region map instead of raw scroll-replay +
+        # stored coordinates. None = feature off (old behaviour untouched).
+        self.goto_resolver = goto_resolver
         # Optional semantic arrival fallback: the parent page's DATA often changed
         # since it was registered (settings home shows different live values, a
         # list grew a row), so a strict SSIM never confirms arrival even though we
@@ -390,7 +396,37 @@ class VisualBacktracker:
             # scroll offset / layout (priority-3: raw-coord replay mis-tapped on
             # deep pages and every later step compounded). Fall back to the raw
             # coordinate only when no confident template match exists.
+            # [SCROLL-MAP CHANGE 18] BELOW-FOLD replayed click: raw scroll-replay
+            # + the stored-coordinate fallback below is the stale-center bug
+            # class (CHANGE 17). When the engine wired a map resolver, resolve
+            # the step's target by NAME on the region map (scroll-to-top + servo
+            # + row-OCR gate inside); an unresolvable target DERAILS the replay
+            # (fail-closed) instead of clicking a stale coordinate.
+            resolved_by_map = False
             if (isinstance(act, dict) and act.get("action_type") == "CLICK"
+                    and hint and self.goto_resolver is not None
+                    and int(hint.get("scroll_steps", 0) or 0) > 0):
+                p0 = act.get("parameters", {}) or {}
+                try:
+                    live = self.goto_resolver(
+                        hint.get("name", ""), hint.get("template"),
+                        (int(p0.get("x", 0) or 0), int(p0.get("y", 0) or 0)), obs)
+                except Exception as e:
+                    logger.debug("backtrack-replay: map resolver raised (%s)", e)
+                    live = None
+                if live is None:
+                    logger.info("backtrack-replay: step %d below-fold target '%s' "
+                                "unresolvable on the map — derailed (fail-closed)",
+                                i, hint.get("name", ""))
+                    return obs, True
+                p = dict(p0)
+                p["x"], p["y"] = int(live[0]), int(live[1])
+                logger.info("backtrack-replay: step %d map-resolved '%s' -> %s",
+                            i, hint.get("name", ""), live)
+                act_to_run = {"action_type": "CLICK", "parameters": p}
+                resolved_by_map = True
+            if (not resolved_by_map
+                    and isinstance(act, dict) and act.get("action_type") == "CLICK"
                     and hint and hint.get("template") is not None):
                 shot = obs.get("screenshot") if isinstance(obs, dict) else None
                 live = None

@@ -213,8 +213,12 @@ class PythonController:
 
         for _ in range(self.retry_times):
             try:
+                # [REGION-SCROLL CHANGE 15] was hardcoded timeout=90 -> a hung guest
+                # /execute cost 90s x retry_times (~5min) and tanked traversal speed.
+                # Use the standard request_timeout (20s) so a stuck command fails fast
+                # and the retry loop recovers quickly. revert: change back to 90.
                 response = requests.post(self.http_server + "/execute", headers={'Content-Type': 'application/json'},
-                                         data=payload, timeout=90)
+                                         data=payload, timeout=self.request_timeout)
                 if response.status_code == 200:
                     # logger.info("Command executed successfully: %s", response.text)
                     self._note_ok()

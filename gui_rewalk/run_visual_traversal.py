@@ -73,6 +73,10 @@ def parse_args() -> argparse.Namespace:
                         "<result_dir>/<YYYYMMDD>/<app_name>/ (date / app / files)")
     p.add_argument("--box_threshold", type=float, default=0.05)
     p.add_argument("--iou_threshold", type=float, default=0.7)
+    p.add_argument("--region_dedup", action="store_true",
+                   help="Desktop: VLM region segmentation + region tagging + "
+                        "cross-node region dedup (node-region-button data for "
+                        "the graph router; G2 round)")
     p.add_argument("--stitch_node_image", action="store_true",
                    help="STITCH_NODE_IMAGE: stitch a scrollable page's frames into "
                         "one full-page composite, name it ONCE (fewer VLM calls), "
@@ -206,6 +210,15 @@ def run_full(args) -> int:
     logger.info("graph output -> %s", output_root)
 
     from gui_rewalk.src.core.graph.traversal import startup_reset_app
+    # #39: a11y-free desktop app-appearance must be judged VISUALLY. The a11y tree
+    # is empty in route B, so the a11y-based wait_for_app would always time out →
+    # ~90s tax per launch AND slow apps (LibreOffice cold start) declared dead →
+    # relaunch loop that kills the still-painting instance (calc/impress 0-node
+    # abort, 2026-06-30). Reuse the same VLM app-focus judge the engine's focus
+    # guard uses; it returns the moment the target app is on-screen. Android keeps
+    # its own foreground-package check (appear_check=None).
+    from gui_rewalk.src.core.visual_traversal.visual_agents import AppFocusGuard
+    appear_check = None if is_android else AppFocusGuard(agent, args.app_name).on_app
 
     agent.reset(logger)
     env.reset()
@@ -215,7 +228,7 @@ def run_full(args) -> int:
     # not on whatever was last open. Pure-visual: no a11y needed to launch/observe.
     if args.app_name:
         logger.info("Startup-resetting app '%s' ...", args.app_name)
-        if not startup_reset_app(env, args.app_name):
+        if not startup_reset_app(env, args.app_name, appear_check=appear_check):
             logger.warning("App '%s' did not appear within timeout — continuing",
                            args.app_name)
     obs = env._get_obs()
@@ -225,7 +238,7 @@ def run_full(args) -> int:
         # crashed/off-app state would land on home). Visual engine calls this when
         # the focus guard sees an off-app screen or backtracking fails.
         if args.app_name:
-            if not startup_reset_app(env, args.app_name):
+            if not startup_reset_app(env, args.app_name, appear_check=appear_check):
                 # App did not appear (crashed for good / not installed / wrong
                 # package). The focus guard will see we are still off-app and,
                 # after MAX_RELAUNCH_ATTEMPTS, abort instead of recording junk.
@@ -238,15 +251,25 @@ def run_full(args) -> int:
                 time.sleep(60)
         return env._get_obs()
 
-    visual_engine.run(
-        env=env, agent=agent, perception=perception, app_name=args.app_name,
-        output_root=output_root, initial_obs=obs,
-        max_states=args.max_states, max_actions=args.max_actions,
-        relaunch_fn=relaunch_fn,
-        stitch_node_image=getattr(args, "stitch_node_image", False),
-    )
-    logger.info("done -> %s", output_root)
-    return 0
+    try:
+        visual_engine.run(
+            env=env, agent=agent, perception=perception, app_name=args.app_name,
+            output_root=output_root, initial_obs=obs,
+            max_states=args.max_states, max_actions=args.max_actions,
+            relaunch_fn=relaunch_fn,
+            stitch_node_image=getattr(args, "stitch_node_image", False),
+            region_dedup=getattr(args, "region_dedup", False),
+        )
+        logger.info("done -> %s", output_root)
+        return 0
+    finally:
+        # Release the docker container / VM so a queue run does not leak a live
+        # QEMU per app (run_capability_collection does the same).
+        try:
+            env.close()
+            logger.info("env closed (container/VM released)")
+        except Exception as _e:
+            logger.warning("env.close() failed: %s", _e)
 
 
 def main() -> int:

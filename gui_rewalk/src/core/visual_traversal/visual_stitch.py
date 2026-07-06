@@ -464,3 +464,51 @@ def encode_png(img: np.ndarray) -> bytes:
     buf = io.BytesIO()
     Image.fromarray(img.astype(np.uint8)).save(buf, format="PNG")
     return buf.getvalue()
+
+
+# [REGION-SCROLL CHANGE 13] Region-crop vertical stitcher (validated in
+# _scratch/_stitch_sidebar_probe.py): tall-template matchTemplate + SAD pixel-refine
+# + flat-row (inter-item gap, bg-colour-agnostic) seam snap. For desktop region
+# scroll: cheap crops while scrolling, stitch, then ONE VLM grounding on the composite.
+def stitch_region_crops(crops, template_frac: float = 0.6, min_score: float = 0.55):
+    """Stitch ordered top->bottom REGION crops (same width, overlapping) into one tall
+    composite. ``crops`` = list of numpy RGB arrays. Returns composite RGB (or
+    ``crops[0]`` when <2). Weak/duplicate crops (no confident overlap) are dropped."""
+    import numpy as np
+    import cv2
+    if not crops:
+        return None
+    canvas = np.asarray(crops[0]).copy()
+    for B in crops[1:]:
+        B = np.asarray(B)
+        if B.ndim != 3 or B.shape[1] != canvas.shape[1]:
+            continue
+        h = B.shape[0]
+        tail = canvas[-h:] if canvas.shape[0] >= h else canvas
+        gA = cv2.cvtColor(tail, cv2.COLOR_RGB2GRAY)
+        gB = cv2.cvtColor(B, cv2.COLOR_RGB2GRAY)
+        th = max(8, int(h * template_frac))
+        if gA.shape[0] < th:
+            continue
+        res = cv2.matchTemplate(gA, gB[:th], cv2.TM_CCOEFF_NORMED)
+        _, maxv, _, loc = cv2.minMaxLoc(res)
+        y = loc[1]
+        if maxv < min_score or (tail.shape[0] - y) <= 0 or (tail.shape[0] - y) > h:
+            continue
+        # SAD pixel-refine ±3
+        Hh = gA.shape[0]; best_y, best = y, 1e18
+        for yy in range(max(0, y - 3), min(Hh - 1, y + 3) + 1):
+            n = min(Hh - yy, gB.shape[0])
+            if n < 8:
+                continue
+            c = float(np.abs(gA[yy:yy + n].astype(np.int16) - gB[:n].astype(np.int16)).mean())
+            if c < best:
+                best, best_y = c, yy
+        y = best_y
+        oh = tail.shape[0] - y
+        # seam snap to flattest (lowest horizontal-variance) row = an inter-item gap
+        win = min(oh, 44)
+        cut = int(np.argmin(B[:win].reshape(win, -1).std(axis=1))) if win > 1 else 0
+        canvas[-(oh - cut):] = B[cut:oh]
+        canvas = np.vstack([canvas, B[oh:]])
+    return canvas

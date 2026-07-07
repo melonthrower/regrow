@@ -1840,27 +1840,8 @@ class VisualTraversalEngine:
                 out.append((rc, sc, src))
         return out
 
-    def _map_region_rect(self, elem, obs, node_elements=None):
-        """First region candidate (back-compat wrapper)."""
-        c = self._map_region_candidates(elem, obs, node_elements)
-        return (c[0][0], c[0][1]) if c else ([0, 0, 0, 0], "content")
-
-    def _map_replay_resolver(self, name, template, stale_xy, obs):
-        """Backtrack-replay hook (wired only when SCROLL_MAP_ENABLED, desktop):
-        resolve a BELOW-FOLD replayed click by NAME on the region map. Raw
-        scroll-replay + the stored-coordinate fallback was the replay path's
-        stale-center blind spot (same bug class CHANGE 17 removed from the main
-        loop). Returns a live screen center or None (caller fail-closes)."""
-        try:
-            import types as _types
-            elem = _types.SimpleNamespace(
-                name=name or "", center=[int(stale_xy[0]), int(stale_xy[1])],
-                scroll_steps=1, _template=template, el_type="row")
-            center, _down = self._map_goto(elem, obs)
-            return center
-        except Exception as ex:
-            logger.debug("scroll-map replay resolver failed (%s)", ex)
-            return None
+    # [2026-07-07 用户 删除] _map_region_rect / _map_replay_resolver(SCROLL_MAP 死代码,
+    # 零调用)已删。
 
     def _map_park(self, rect):
         """Park the cursor over the LABEL COLUMN of the region — never its center:

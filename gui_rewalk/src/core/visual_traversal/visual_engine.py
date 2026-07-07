@@ -189,6 +189,12 @@ def _name_match(target: str, got: str) -> bool:
 # EXACT failing frame, segments it perfectly (nav_sidebar tight around all 22 rows,
 # content starts at the sidebar edge, Dock excluded). Restore those constraints;
 # keep the modal branch. revert: git-diff this block back to the terser version.
+# [2026-07-07 用户: 身份质检根因] 纯 window-chrome 区块(标题栏/菜单栏/状态栏)每页都一样,
+# 对【区分页面】零贡献,却因 VLM seg 不稳定而时有时无地被切出来 -> 混进区块集身份 -> 同一页
+# rset 抖动 -> 过度分裂(实证: 蓝牙同图 pHash=0 却因 titlebar 时切时不切建了两个节点)。身份
+# 只取【有语义、能区分页面】的区块; chrome 排除。revert: 清空这个集合。
+_IDENTITY_CHROME_ROLES = frozenset({"titlebar", "menubar", "statusbar"})
+
 _REGION_SEG_PROMPT = (
     "这是一张桌面 GUI 截图。请把**当前活动应用窗口**划分成功能区块(region/panel),用于 UI 遍历。\n"
     "**只划分应用窗口内部**;**务必排除**屏幕最左侧的系统 Dock/启动器图标、桌面背景、"
@@ -2727,6 +2733,8 @@ class VisualTraversalEngine:
             dbg = {}                             # role -> (name, count, first3)
             for i, rpx in enumerate(regions_px):
                 role = rpx.get("role", "other")
+                if role in _IDENTITY_CHROME_ROLES:
+                    continue                     # window chrome: 每页都一样, 不进身份(防抖动分裂)
                 names = [(e.name or "").strip() for e in amap.get(i, []) if (e.name or "").strip()]
                 if len(names) < 2:               # RegionRegistry min_names gate
                     continue

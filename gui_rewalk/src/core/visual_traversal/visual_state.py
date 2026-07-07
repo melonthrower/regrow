@@ -448,6 +448,11 @@ class VisualStateRegistry:
                 v = region_set_verdict(rs, known_rs)
                 if v == "same":
                     self._region_sets[sid] = known_rs | rs          # grow shared regions
+                    # [身份质检] 疑似过度合并: 判了同页, 但两帧视觉差异其实很大
+                    _kp = self._states.get(sid, (None, None))[0]
+                    if _kp is not None and (ph - _kp) >= 20:
+                        logger.warning("[身份质检] 疑似过度合并: 本帧并入 %s 但视觉差异大"
+                                       "(pHash=%d) —— 区块集可能误判同页", sid[:8], ph - _kp)
                     logger.info("[region-id] register: rset=%s SAME as %s -> MERGE",
                                 sorted(rs), sid[:8])
                     return sid, False
@@ -472,6 +477,13 @@ class VisualStateRegistry:
             if chrome_ph is not None:
                 self._chrome[new_id] = chrome_ph
             self._region_sets[new_id] = rs
+            # [身份质检] 疑似过度分裂: 判了新页, 但视觉上和某已有节点极近(该是同页?)
+            _near = min(((ph - kp, s) for s, (kp, _p) in self._states.items()
+                         if s != new_id and kp is not None), default=None)
+            if _near and _near[0] <= 6:
+                logger.warning("[身份质检] 疑似过度分裂: 新页 %s 与 %s 视觉极近"
+                               "(pHash=%d)却判不同页 —— 区块集可能该合并",
+                               new_id[:8], _near[1][:8], _near[0])
             logger.info("[region-id] register: rset=%s matched NO node -> NEW %s",
                         sorted(rs), new_id[:8])
             return new_id, True

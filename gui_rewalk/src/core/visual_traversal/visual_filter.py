@@ -330,9 +330,7 @@ def effective_category(category: Optional[str], name: Optional[str]) -> str:
     return NAVIGATION_CATEGORY  # unknown -> explore
 
 
-def should_click(category: Optional[str], name: Optional[str]) -> bool:
-    """True only for navigation — the single clickable class (aligns a11y)."""
-    return effective_category(category, name) == NAVIGATION_CATEGORY
+# [2026-07-07 用户 删除] should_click 已删——被 explorer + category ORDER 提示取代,零调用。
 
 
 # Priority ORDER hint (priority-1): instead of HARD-dropping display/shallow at

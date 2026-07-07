@@ -121,22 +121,11 @@ class RegionRegistry:
         r = self._regions.get(region_id)
         return set(r.names) if r else set()
 
-    def mark_clicked(self, region_id: str, name: str) -> None:
-        r = self._regions.get(region_id)
-        if r:
-            k = _norm(name)
-            if k:
-                r.clicked.add(k)
-
     def unclicked(self, region_id: str) -> Set[str]:
         """A region's still-to-explore buttons — drained ONCE globally, so a shared
         region is not re-explored on every node that references it."""
         r = self._regions.get(region_id)
         return (r.names - r.clicked) if r else set()
-
-    def is_shared(self, region_id: str) -> bool:
-        r = self._regions.get(region_id)
-        return bool(r and len(r.seen_on) > 1)
 
     def summary(self) -> List[dict]:
         return [{"id": r.id, "role": r.role, "name": r.name, "n_buttons": len(r.names),

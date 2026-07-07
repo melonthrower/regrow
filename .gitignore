@@ -78,3 +78,12 @@ clock_issue_visualization_*/
 
 # scratch & one-off debug artifacts (ops/storage_convention.md)
 _scratch/
+
+# ── 清理补漏 (2026-07-07): _前缀目录 / js探针 / tgz快照 / 数据目录 ──
+# /_*/ 只匹配【根目录】下 _ 前缀的目录(_mobile50/_diag_nodes…),不碰子目录的
+# __init__.py/__pycache__(那些是文件, 且已被上面规则覆盖)。
+/_*/
+_*.js
+*.tgz
+/collections/
+/data/

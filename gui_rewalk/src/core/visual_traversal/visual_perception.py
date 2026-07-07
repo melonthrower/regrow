@@ -32,11 +32,9 @@ DANGER_WORDS = (
     "关机", "重启", "注销", "登出", "格式化", "恢复出厂", "清空磁盘",
 )
 
-# [G2 表单抑制退休, 2026-07-03] 表单"整表算一个功能"的判定交给 VLM(category=shallow)+explorer,
-# 不再用 form_field_indices 结构启发式——它按 el_type=menu + 全页有 input 抓, 几何盲, 把导航
-# 侧栏(也是 menu)误当表单字段抹掉, 导致 settings 侧栏 21 项出不了候选、图塌成 3 节点。
-# 设 True 恢复旧结构抑制。
-FORM_FIELD_SUPPRESS_ENABLED = False
+# [G2 表单抑制退休, 2026-07-03; 2026-07-07 用户 删除开关] 表单"整表算一个功能"的判定交给
+# VLM(category=shallow)+explorer;旧的 form_field_indices 结构启发式(几何盲、把导航侧栏误当
+# 表单抹掉)已彻底退休,form_idx 恒空。
 
 
 @dataclass
@@ -50,6 +48,12 @@ class VisualElement:
     el_type: str = "icon"         # button / icon / text / input / ...
     interactive: bool = True
     category: str = ""            # control | nav | input | static (VLM-assigned)
+    back: bool = False            # [2026-07-07 用户] VLM-flagged "go back ONE level"
+                                  # control (top-left ‹/Back/返回, or a dialog's own
+                                  # close ×) — a backtrack STEP. NOT the window-close
+                                  # × that quits the app (that is category=dangerous).
+                                  # Consumed by _router_back; VLM labels, code doesn't
+                                  # guess by position.
     score: float = 0.0            # YOLO confidence
     source: str = "yolo"          # yolo | caption | vlm | ocr
     uid: str = ""                 # cross-state visual identity (filled later)
@@ -193,11 +197,19 @@ _VLM_GROUNDING_PROMPT = (
     "       dangerous=关机/删除/安装/卸载/重置、保存或提交配置、权限隐私开关、关窗等"
     "**不可逆或会中断探索**的 → 绝不点;\n"
     "       display=纯只读文字/标题/状态 → 跳过。\n"
-    "   · group:凡是**同一套行/卡片模板批量渲染**出来的一组内容项(骨架完全相同=图片/"
-    "图标+标题+副信息+操作,只是数据不同)标成**同一个组名**(如 app_item/song_item/post_item);"
-    "判据:遮住文字和图片、只看排版骨架是否一模一样批量重复。小红书卡/淘宝商品/知乎回答/"
-    "聊天/邮件/联系人/歌曲/通知行都算;反例:Network/Bluetooth/Sound 各是不同功能入口、"
-    "数量固定,不打,留空。\n"
+    "   · back(true/false,默认 false):这个元素是不是【回退上一层】的控件—— 左上角的"
+    "返回箭头 ‹/←/Back/返回、或**对话框自身**的关闭 ×/Close/取消/完成(点了回到上一页/关掉这层浮层)。"
+    "**要区分**:整窗右上角关闭**整个应用**的 ×(点了 app 就退出了)**不是** back、它是 dangerous;"
+    "内容里名字带 back 的普通项(如 Backups 备份)也**不是** back。判据是'点了会不会退回上一层',不是看名字/位置。\n"
+    "   · group:**只给【同质功能入口】分组** —— 一批点开后进入**同一种功能页/详情页**、"
+    "只是承载数据不同的内容项(小红书任一帖子/淘宝任一商品/歌单任一首歌/wifi 列表任一网络/"
+    "任一联系人/任一邮件——点开都是**同一种页**,只是里面数据不同)→ 标**同一个组名**"
+    "(如 post_item/song_item/wifi_item)。\n"
+    "     **判据是功能同不同质,不是长得像**:哪怕排版骨架一模一样批量重复,只要每一项点开是"
+    "**不同的功能页**,就**不是一个组、group 必须留空**、每一项都要单独探索。"
+    "反例:设置侧栏 Network/Bluetooth/Sound/Displays/Power —— 排版全是图标+标签行长得一样,"
+    "但各自是**完全不同的功能**、数量固定 → **绝不分组,group 一律留空**;工具栏/标签栏/"
+    "固定导航菜单同理,不分组。\n"
     "尽量找全:小图标按钮、侧栏每一项、列表每一行、段落或行旁的 +/−/齿轮/开关、以及内容区的"
     "**标题/状态说明文字**都要框;②类只要**标识性/结构文字**,**别把会变的数据值**(IP、"
     "数字、时间、百分比、已选中的具体值)当标识文字输出(否则同一页会因数据变化而分裂);"
@@ -207,8 +219,10 @@ _VLM_GROUNDING_PROMPT = (
     "「Ubuntu Software \"Software\" is ready」)、系统托盘气泡、桌面全局通知等——它们由系统/"
     "别的程序渲染、不是本应用的功能内容,一律不框、不当元素输出(几何上可能压在本应用窗口"
     "顶部,但语义上在 app 之外)。\n"
+    "另外在顶层给一个 page 字段:用 2-6 字概括**这一页是什么**(页面主题/标题的语义名,"
+    "给人看,如\"网络\"\"蓝牙\"\"声音\"\"搜索\"\"应用\");拿不准给最贴切的简短词,别留空。\n"
     "只输出 JSON,无解释无 markdown 围栏,格式:\n"
-    '{"window":[60,30,640,970],"is_modal":false,"modal":null,"is_system_dialog":false,"is_interruption":false,'
+    '{"window":[60,30,640,970],"is_modal":false,"modal":null,"is_system_dialog":false,"is_interruption":false,"page":"网络",'
     '"elements":[{"name":"网络","type":"link","category":"navigation","interactive":true,'
     '"bbox":[0,376,1000,481],"group":""},'
     '{"name":"闹钟 7:00","type":"link","category":"navigation","interactive":true,'
@@ -244,7 +258,7 @@ def _parse_vlm_json(raw: str):
     or a bare [...] array (back-compat / model drift).
     """
     empty_meta = {"window": None, "is_modal": False, "modal": None,
-                  "is_system_dialog": False, "is_interruption": False}
+                  "is_system_dialog": False, "is_interruption": False, "page": None}
     if not raw:
         return None, empty_meta
     txt = raw.strip()
@@ -336,6 +350,9 @@ class VisualPerception:
         # VLM-reported window bbox (self.last_window_xywh) below.
         self.window_px_override: Optional[List[int]] = None
         self.last_is_modal: bool = False
+        # [2026-07-07 用户] 整页 VLM 语义名(grounding 顺带出的 page 字段),供注册日志/
+        # 监视窗口即时显示"这是什么页"(如"网络""蓝牙""搜索")。None = 本帧未命名。
+        self.last_page_name: Optional[str] = None
         # [VLM label] the current overlay is a SYSTEM dialog (file chooser / print /
         # OS permission) — not an app function; engine skips exploring it. Set from
         # the grounding meta, replacing the old目录名 code heuristic.
@@ -351,14 +368,7 @@ class VisualPerception:
         # re-perceiving an identical frame (backtrack re-observe) is free.
         self.cache = None
         self._cur_frame_bytes: Optional[bytes] = None  # frame being named now
-        # Optional state-reuse hook (SPEED): set by the engine to
-        # ``registry.identify``-backed lookup. Given the current frame bytes it
-        # returns the already-registered state's named element list when the frame
-        # CONFIDENTLY (tight pHash + SSIM) matches a known state, else None. When it
-        # returns a list, ``detect_and_name`` reuses those elements verbatim and
-        # runs NO YOLO and NO VLM naming — the backtrack re-observe / re-register of
-        # a page we already named is then free instead of a full re-perception.
-        self.reuse_named_elements_fn: Optional[Callable[[bytes], Optional[List["VisualElement"]]]] = None
+        # [2026-07-07 用户 删除] state-reuse hook 已删(pHash 抄近路暗坑)——每帧真感知。
 
     def _get_ocr_reader(self):
         """Lazy OCR init, mirroring official OmniParser (which imports both
@@ -548,6 +558,7 @@ class VisualPerception:
             self.last_window_xywh = window_ratio_to_px(_ratio(meta.get("window")), (w, h))
             self.last_is_modal = False
         self.last_is_system_dialog = bool(meta.get("is_system_dialog"))
+        self.last_page_name = (str(meta.get("page") or "").strip() or None)
 
         elements: List[VisualElement] = []
         for item in (parsed or []):
@@ -577,6 +588,7 @@ class VisualPerception:
                 category=str(item.get("category", "")).strip().lower(),
                 score=1.0, source="vlm_ground",
                 group=str(item.get("group", "")).strip().lower(),
+                back=bool(item.get("back", False)),
             ))
         self.last_som_image = (_draw_som(image, [e.bbox_xywh for e in elements])
                                if elements else image_np)
@@ -682,32 +694,9 @@ class VisualPerception:
         # Remember the source frame so _name_with_vlm can pHash-key its cache.
         self._cur_frame_bytes = screenshot_bytes
 
-        # SPEED state-reuse: if this exact frame CONFIDENTLY matches a state we
-        # already perceived+named (tight pHash + SSIM, via the engine-wired hook),
-        # reuse that state's element list verbatim — run NO YOLO and NO VLM naming.
-        # This is the backtrack re-observe / re-register repeat offender: returning
-        # to a parent page we have already named should not pay a full re-perception
-        # (~one naming VLM call + YOLO). Only the filtered/enqueueable set is reused
-        # (apply_filter — the engine default); annotation mode (apply_filter=False,
-        # which needs the FULL raw element set + a fresh SoM image) always
-        # re-perceives. Copies are returned so the caller can freely mutate
-        # .visited/.center without corrupting the registry's stored elements.
-        if apply_filter and self.reuse_named_elements_fn is not None:
-            try:
-                reused = self.reuse_named_elements_fn(screenshot_bytes)
-            except Exception as e:
-                logger.debug("state-reuse hook failed (%s); re-perceiving", e)
-                reused = None
-            if reused:
-                import copy as _copy
-                logger.info("perception: frame matches a known state — reusing %d "
-                            "named elements (no YOLO/VLM re-perception)", len(reused))
-                # The reused set is already the post-filter enqueueable set; node-
-                # local functions are carried on the state record, so clear the
-                # transient here (this frame did not re-derive them) to avoid
-                # leaking the previous frame's list.
-                self.last_node_local_functions = []
-                return [_copy.deepcopy(e) for e in reused]
+        # [2026-07-07 用户 删除] pHash state-reuse 已删(暗坑): 它在 grounding 前用
+        # pHash 判帧、绕过 region-set,框架相似的子页被误判成已见帧→复用旧元素→content
+        # 永不更新→全部假合并。每帧都真感知,region-set 身份才可靠。
 
         image = _to_pil(screenshot_bytes)
         w, h = image.size
@@ -788,9 +777,8 @@ class VisualPerception:
         # dff86e15 (genuine NEW-navigation overlays still split) is preserved. The
         # form's genuinely-navigational chrome (Save / X-close / Back / a "More
         # options" overflow) is an icon/button, never an input/picker -> survives.
-        form_idx = (form_field_indices(
-            [el.el_type for el in elements], [el.name for el in elements])
-            if FORM_FIELD_SUPPRESS_ENABLED else set())
+        # [2026-07-07 用户 删除] FORM_FIELD_SUPPRESS 已退休(恒 False)——form_idx 恒空。
+        form_idx: set = set()
 
         kept: List[VisualElement] = []
         node_local: List[Dict[str, Any]] = []

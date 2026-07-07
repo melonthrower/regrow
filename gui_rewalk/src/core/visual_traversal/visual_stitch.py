@@ -125,12 +125,7 @@ class StitchResult:
         fi, in_y = self.y_map[comp_y]
         return int(fi), int(in_y)
 
-    def scroll_to_composite_y(self, frame_index: int, in_frame_y: int) -> int:
-        """Inverse of :meth:`composite_y_to_scroll`: (frame, in-frame y) ->
-        composite-y. Used to project a per-viewport detection onto the page."""
-        top = (self.frame_top_in_composite[frame_index]
-               if 0 <= frame_index < len(self.frame_top_in_composite) else 0)
-        return int(top + in_frame_y)
+# [2026-07-07 用户 删除] scroll_to_composite_y(拼接图坐标逆变换)已删,零调用。
 
 
 # ── image helpers ───────────────────────────────────────────────────────────

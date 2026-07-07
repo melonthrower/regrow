@@ -386,7 +386,6 @@ class VisualTraversalEngine:
         # [2026-07-06 用户] region-集合身份 (observer): node_id -> {"role:rid"} set
         from .visual_state import region_set_verdict as _rsv
         self._region_set_verdict = staticmethod(_rsv).__func__
-        self._node_region_sets: Dict[str, Any] = {}
         if self.review_debug.enabled:
             logger.info("review DEBUG sink ON -> %s", _dbg_path)
         # Let perception reuse the same pHash cache for its naming call so a
@@ -395,15 +394,10 @@ class VisualTraversalEngine:
             self.perception.cache = self.vlm_cache
         except Exception:
             pass
-        # SPEED state-reuse: let perception skip YOLO+VLM entirely when a frame
-        # confidently matches a state we already perceived+named. Backed by the
-        # FREE pHash identity (registry.identify, tight threshold + SSIM), so it
-        # only fires on a genuine duplicate — the dominant backtrack re-observe /
-        # re-register case — and never on an ambiguous/new frame.
-        try:
-            self.perception.reuse_named_elements_fn = self._reuse_named_elements
-        except Exception:
-            pass
+        # [2026-07-07 用户 删除] 感知 state-reuse(pHash 抄近路)已删:它在 grounding
+        # 之前用 pHash 判身份、绕过 region-set,GNOME Settings 框架相似的子页被误判成
+        # 已见帧 → 复用旧元素 → content 区块永不更新 → 全部假合并进 Network(暗坑)。
+        # 每帧都真感知,region-set 身份才能生效。
         # App-focus guard: keep traversal inside the target app; relaunch if a
         # click/crash kicks us out to the launcher, recents, power menu, a crash
         # dialog, or a different app — so off-app screens never become nodes.
@@ -559,47 +553,6 @@ class VisualTraversalEngine:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-
-    def _reuse_named_elements(self, shot: bytes) -> Optional[List[VisualElement]]:
-        """Stored element list for ``shot`` IFF it confidently matches a state we
-        have already perceived + named; else None (perception re-perceives).
-
-        The SPEED hook behind ``perception.reuse_named_elements_fn``. Uses the FREE
-        pHash identity (``registry.identify``, tight threshold + SSIM) — never a VLM
-        — so it only returns elements for a genuine visual duplicate of an
-        already-named page (the backtrack re-observe / re-register repeat case).
-
-        CRITICAL correctness guards:
-          * requires ``_state_data[state_id]['elements']`` to exist — a BRAND-NEW
-            state is registered into ``registry`` before ``_register`` calls
-            ``detect_and_name``, but its ``_state_data`` entry is written only
-            AFTER perception returns, so a new state has no stored elements here and
-            correctly falls through to a real perception (no empty-reuse);
-          * returns the registry's OWN stored elements (the post-filter enqueueable
-            set), which is exactly what a fresh ``detect_and_name(apply_filter=True)``
-            would have produced for this page — perception deep-copies them so the
-            caller's mutations never corrupt the stored node.
-        """
-        if not shot:
-            return None
-        tmp_path = self._screenshot_to_tmp(shot)
-        try:
-            sid = self.registry.identify(shot, tmp_path)
-        except Exception as e:
-            logger.debug("reuse-named: identify failed (%s)", e)
-            sid = None
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-        if sid is None:
-            return None
-        data = self._state_data.get(sid)
-        if not data:
-            return None
-        els = data.get("elements")
-        return els if els else None
 
     @staticmethod
     def _renumber_unique(elements: List[VisualElement]) -> None:
@@ -3031,28 +2984,11 @@ class VisualTraversalEngine:
                 action_path_from_root=list(path), node_local_functions=node_local,
             )
             self._bfs_queue.append(state_id)
-            logger.info("registered NEW visual state %s (%d clickable, %d node-local)",
-                        state_id, len(elements), len(node_local))
-            # [2026-07-06 用户: region-集合身份, OBSERVER 阶段] compute this new node's
-            # REGION-ID SET and, flag-guarded, log where region-set identity would
-            # DISAGREE with the pHash/button/VLM decision just made — i.e. an existing
-            # node whose region-set is 'same' (this NEW node is a false-split that
-            # region-identity would have merged). Log-only: does NOT change identity
-            # yet; gives live evidence before we make region-set the decider. Env
-            # GUIWALK_REGION_IDENTITY=1.
-            if os.environ.get("GUIWALK_REGION_IDENTITY"):
-                try:
-                    rset = self.region_registry.regions_of(state_id)
-                    for _oid, _oset in self._node_region_sets.items():
-                        _v = self._region_set_verdict(rset, _oset)
-                        if _v == "same":
-                            logger.info("region-identity[OBSERVER]: NEW %s has SAME "
-                                        "region-set as %s — pHash/VLM split it but "
-                                        "region-identity would MERGE (rset=%s)",
-                                        state_id[:8], _oid[:8], sorted(rset))
-                    self._node_region_sets[state_id] = rset
-                except Exception as _re:
-                    logger.debug("region-identity observer failed: %s", _re)
+            _pg = getattr(self.perception, "last_page_name", None)   # [用户] 整页 VLM 名
+            logger.info("registered NEW visual state %s 页面「%s」(%d clickable, %d node-local)",
+                        state_id, _pg or "?", len(elements), len(node_local))
+            # [2026-07-07 用户 删除] region-identity OBSERVER(log-only)已删——region-set
+            # 身份早已是 register/identify 的主判据(不再是观察阶段),观察器冗余。
             # [2026-07-06] Annotation QA (log-only, best-effort): reviewer VLM checks
             # this node's boxes like a human — wrong / missing / duplicate — so the
             # overnight run surfaces grounding quality per node. Never blocks.

@@ -225,27 +225,8 @@ def region_set_verdict(set_a, set_b) -> str:
     return "different"
 
 
-def signature_verdict(names_a, names_b,
-                      high: float = SIG_SAME_OVERLAP,
-                      low: float = SIG_DIFF_OVERLAP,
-                      min_terms: int = SIG_MIN_TERMS) -> str:
-    """Decide page identity from two DISCRIMINATING name sets (chrome already
-    removed) WITHOUT a VLM. Returns 'same' / 'different' / 'ambiguous'.
-
-    'ambiguous' (-> caller should fall back to the VLM judge) when either side has
-    fewer than ``min_terms`` discriminating names (too sparse to trust the set) or
-    the overlap lands in the uncertain middle band. High/low use the OVERLAP
-    COEFFICIENT so a subset viewport of the same page still reads 'same'."""
-    a = normalize_button_names(names_a)
-    b = normalize_button_names(names_b)
-    if min(len(a), len(b)) < min_terms:
-        return "ambiguous"
-    overlap = len(a & b) / min(len(a), len(b))
-    if overlap >= high:
-        return "same"
-    if overlap <= low:
-        return "different"
-    return "ambiguous"
+# [2026-07-07 用户 删除] signature_verdict(pHash 时代的按钮签名身份判定)已删 —
+# 被 region-set 身份(region_set_verdict)取代,生产零调用。
 
 
 # Element appearance match threshold (pHash Hamming distance). Two crops within
@@ -682,16 +663,6 @@ class VisualStateRegistry:
         n = " ".join(str(name or "").lower().split())
         if n:
             self._clicked.setdefault(state_id, set()).add(n)
-
-    def unclicked_buttons(self, state_id: str) -> set:
-        """The node's PAGE-UNIQUE buttons not yet clicked — its own per-node
-        coverage frontier. Shared chrome (the sidebar repeated on every page) is
-        excluded: it is one navigation structure, explored once across the graph
-        (every sidebar row is already an edge to its own node), not re-drained on
-        each page."""
-        common = self._common_buttons()
-        return (set(self._coverage.get(state_id, frozenset())) - common) - \
-            self._clicked.get(state_id, set())
 
     def coverage(self, state_id: str) -> Tuple[int, int]:
         """(#clicked, #total) PAGE-UNIQUE buttons for a node — shared chrome (the

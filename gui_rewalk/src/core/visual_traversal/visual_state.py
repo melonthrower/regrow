@@ -204,6 +204,35 @@ SIG_DIFF_OVERLAP = 0.30    # <= this: clearly a different page (no VLM)
 SIG_MIN_TERMS = 2          # need >= this many discriminating names each side to decide
 
 
+def _region_set_id(rset) -> str:
+    """[2026-07-07 用户] state_id 从【区块集】派生: 对 sorted(rset) 取稳定哈希。
+    同一区块集恒得同 id, 不同区块集必不同 id —— 取代 pHash 派生(pHash 在同框架
+    桌面页上恒撞, 让两个真不同页共享 id 前缀)。首次登记时区块集固定该 id。"""
+    raw = "|".join(sorted(str(x) for x in (rset or ())))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _most_overlapping_rset(rs, known_sets, exclude=None):
+    """[2026-07-07 用户 身份质检] 已登记节点里, 与 rs 区块集重叠最高的 (sid, Jaccard)。
+    过度分裂质检用【区块集重叠】而非 pHash —— 独立于判定口径? 不: 判定看 verdict
+    (相等/差1/差≥2), 质检看连续 Jaccard, 能抓到"差≥2 判不同、但其实大半区块共享"的
+    可疑分裂(如 content 区块相同只是侧栏 seg 抖动多切一块)。None = 无可比。"""
+    best = None
+    a = set(rs or ())
+    if not a:
+        return None
+    for sid, known in (known_sets or {}).items():
+        if sid == exclude:
+            continue
+        b = set(known or ())
+        if not b:
+            continue
+        jac = len(a & b) / len(a | b)
+        if best is None or jac > best[1]:
+            best = (sid, jac)
+    return best
+
+
 def region_set_verdict(set_a, set_b) -> str:
     """[2026-07-06 用户] Page identity by REGION-ID SET. Each region maps to a
     stable "role:rid" (RegionRegistry, shared across nodes); a page's identity is
@@ -468,22 +497,28 @@ class VisualStateRegistry:
                                 return sid, False
                         except Exception as e:
                             logger.debug("region-set ambiguous judge errored: %s", e)
-            new_id = phash_hex
+            # [2026-07-07 用户] state_id 从【区块集】派生, 不再用 pHash: 同一区块集恒
+            # 同 id, 不同区块集必不同 id。修 pHash 撞车让两个【真不同页】(搜索/屏幕设置
+            # pHash 近)共享 id 前缀 → 统计/质检误判。派生自 sorted(rset) 的稳定哈希。
+            new_id = _region_set_id(rs)
             n = 2
             while new_id in self._states:
-                new_id = f"{phash_hex}-{n}"
+                new_id = f"{new_id}-{n}"
                 n += 1
             self._states[new_id] = (ph, screenshot_path)
             if chrome_ph is not None:
                 self._chrome[new_id] = chrome_ph
             self._region_sets[new_id] = rs
-            # [身份质检] 疑似过度分裂: 判了新页, 但视觉上和某已有节点极近(该是同页?)
-            _near = min(((ph - kp, s) for s, (kp, _p) in self._states.items()
-                         if s != new_id and kp is not None), default=None)
-            if _near and _near[0] <= 6:
-                logger.warning("[身份质检] 疑似过度分裂: 新页 %s 与 %s 视觉极近"
-                               "(pHash=%d)却判不同页 —— 区块集可能该合并",
-                               new_id[:8], _near[1][:8], _near[0])
+            # [身份质检] 疑似过度分裂: 判了新页, 但和某已有节点【区块集高度重叠】(共享
+            # content 区块却判不同)→ 可能该合并。用【区块集重叠】而非 pHash(pHash 在同框架
+            # 桌面页上恒近 → 系统性误报: 搜索 vs 屏幕设置 pHash=6 但 content 区块完全不同)。
+            _susp = _most_overlapping_rset(rs, self._region_sets, exclude=new_id)
+            if _susp is not None:
+                _osid, _jac = _susp
+                if _jac >= 0.6:
+                    logger.warning("[身份质检] 疑似过度分裂: 新页 %s 与 %s 区块集高度重叠"
+                                   "(Jaccard=%.2f)却判不同页 —— 可能该合并",
+                                   new_id[:8], _osid[:8], _jac)
             logger.info("[region-id] register: rset=%s matched NO node -> NEW %s",
                         sorted(rs), new_id[:8])
             return new_id, True

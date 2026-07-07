@@ -38,7 +38,7 @@ prompt 规则新增三条：点开关前先对状态表；控件已是目标态�
 对称于已有的 FINISHED 事后校验。解析出 CLICK 且 grounding 命中有状态控件时：
 - 控件当前态 == 子任务期望态 → **不发送点击**，记 `step_type=already_satisfied`，走 reverse 校验推进子任务；
 - 命中 `enabled=False` 控件 → 不发送，把"该控件禁用"反馈进下一轮 prompt 并计入组件 3 黑名单。
-期望态解析不出来（自然语言指令无明确目标值）时放行——保守设计，防误伤正常点击。
+期望态来源：优先取 ScenarioStep / capability_ref 的结构化字段（value、subtask checklist 目标值），无结构化值时不做自然语言猜测。期望态解析不出来时放行——保守设计，防误伤正常点击。
 
 ### 组件 3：无效动作黑名单（治"重复动作"·决策侧）
 按子任务维护 eff=False 动作记录 `[(action, coord/element_name, 次数)]`。出现 noop 后把黑名单**点名列进 prompt**（例："以下动作已试且无效，禁止重复：CLICK(784,35)×2"），坐标匹配 ±30px 容差。两轮审查证明泛泛提示无效，必须点名坐标。
@@ -49,7 +49,7 @@ prompt 规则新增三条：点开关前先对状态表；控件已是目标态�
 补充：px=0 的无效 SCROLL 直接计入 scroll_no_new（没滚动=必然无新内容）；search-exhaustion 提示在移动端复测生效性。
 
 ### 组件 5：目标可用性预检（早判 impossible）
-到达子任务落地页后的**第一次动作调用**里，要求 VLM 在响应 JSON 中多输出 `target_assessment: present_usable / present_disabled / not_found`（label 化，符合"VLM 出 label、代码只消费"原则，**不增加额外 VLM 调用**）。
+**每个子任务（scenario step）的第一次动作调用**里（以子任务切换为触发点，不依赖图匹配成功），要求 VLM 在响应 JSON 中多输出 `target_assessment: present_usable / present_disabled / not_found`（label 化，符合"VLM 出 label、代码只消费"原则，**不增加额外 VLM 调用**）。
 - `present_disabled` 且无解锁路径 → 早判 impossible；
 - `not_found` 且滚动穷尽（组件 4 信号）→ 早判 impossible。
 消灭 CAP001（找不存在的 Appearance 耗 8 步）、CAP003（蓝牙无硬件耗 5 步）类空转。

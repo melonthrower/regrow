@@ -40,6 +40,8 @@ RULES = [
     (r"Startup reset: '(\w+)' is ready", "[就绪]", lambda m: f"{m.group(1)} 就绪"),
     (r"Startup reset: killing", "[重启]", lambda m: "hard-reset:关闭应用准备重启(回根恢复)"),
     (r"\[M1\] graph router ACTIVE", "[路由]", lambda m: "图路由器已激活(唯一回退机制)"),
+    (r"\[进度\] 节点 (\d+)\((\d+)待探\) · 区块 (\d+) · 元素 (\d+)/(\d+)已探\((\d+)%\)", "[进度]",
+     lambda m: f"进度 ▶ 节点 {m.group(1)}个(待探 {m.group(2)}) ｜ 区块 {m.group(3)}个 ｜ 按钮 {m.group(4)}/{m.group(5)} 已探 {m.group(6)}%"),
     (r"\[region-id\] arrival .*侧栏\[([^\]]*)\]\((\d+)\)=(\[[^\]]*\]) \| 内容\[([^\]]*)\]\((\d+)\)=(\[[^\]]*\])", "[所在]",
      lambda m: f"当前所在 … 侧栏{_reg(m.group(1), m.group(3), m.group(2))} ｜ 内容{_reg(m.group(4), m.group(6), m.group(5))}"),
     (r"\[region-id\] arrival .*侧栏\((\d+)\)=(\[[^\]]*\]) \| 内容\((\d+)\)=(\[[^\]]*\])", "[识别]",

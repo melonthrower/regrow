@@ -3104,6 +3104,26 @@ class VisualTraversalEngine:
             logger.debug("[reconcile] self-check skipped (%s)", e)
             return current_id, current_path, current_hints
 
+    def _log_progress(self) -> None:
+        """[2026-07-07 用户] 探索进度快照 -> 日志(监视窗口 [进度]):已建/待探节点、
+        区块数、元素已探比例。已探=元素 visited(点击后标记, 可靠); 未探=其余。轻量
+        (只 sum 已存节点), 每轮一次。任何异常静默跳过, 不影响遍历。"""
+        try:
+            nb = self.graph.graph.number_of_nodes()
+            tot = done = pend_nodes = 0
+            for _sid, d in self._state_data.items():
+                els = d.get("elements") or []
+                nd = sum(1 for e in els if getattr(e, "visited", False))
+                tot += len(els); done += nd
+                if els and nd < len(els):
+                    pend_nodes += 1
+            nr = len(getattr(self.region_registry, "_regions", {}))
+            pct = int(100 * done / tot) if tot else 0
+            logger.info("[进度] 节点 %d(%d待探) · 区块 %d · 元素 %d/%d已探(%d%%)",
+                        nb, pend_nodes, nr, done, tot, pct)
+        except Exception as e:
+            logger.debug("progress log failed: %s", e)
+
     def _unvisited_candidates(self, state_id: str) -> List[VisualElement]:
         """All still-explorable elements on a state (unvisited, non-dangerous) —
         the pool the ExplorerAgent picks from. Also drops elements whose function
@@ -3321,6 +3341,7 @@ class VisualTraversalEngine:
             # 原页未点候选原封留在原页账本, 经可信路径再点)。
             current_id, current_path, current_hints = self._reconcile_position(
                 current_id, current_obs, current_path, current_hints)
+            self._log_progress()          # [用户] 探索进度 -> 监视窗口 [进度]
             candidates = self._unvisited_candidates(current_id)
             if os.environ.get("GUIWALK_LEDGER_FRONTIER") and candidates:
                 # [2026-07-06 用户 #1] LEDGER = navigation-worth ONLY. display/shallow

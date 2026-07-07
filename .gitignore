@@ -75,3 +75,6 @@ clock_issue_visualization_*/
 *_capabilities.json
 *_capabilities_prompt.txt
 *.html
+
+# scratch & one-off debug artifacts (ops/storage_convention.md)
+_scratch/

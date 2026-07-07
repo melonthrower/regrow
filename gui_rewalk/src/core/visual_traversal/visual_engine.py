@@ -2732,13 +2732,16 @@ class VisualTraversalEngine:
         content 框进空白+边界元素随坐标横跳,是同页分裂的根因。改用 VLM 真实边界后, 归属
         稳定。touch/无元素/seg 失败 -> 空集(register 回退 legacy pHash)。revert: `return set()`."""
         try:
-            if getattr(self, "_is_touch", True) or not elements:
+            # 身份看【全量元素】(含 display 标题等非交互项,最稳定);过滤后的候选只用于探索。
+            _perc = getattr(self, "perception", None)
+            all_els = (getattr(_perc, "last_all_elements", None) if _perc else None) or elements
+            if getattr(self, "_is_touch", True) or not all_els:
                 return set()
             shot = obs.get("screenshot") if obs else None
             regions_px = self._segment_regions_cached(shot) if shot else []
             if not regions_px:
                 return set()                     # 无 VLM 区块 -> 回退 legacy
-            amap = assign_elements_to_regions(elements, regions_px)   # {region_idx: [els]}
+            amap = assign_elements_to_regions(all_els, regions_px)   # {region_idx: [els]}
             rset = set()
             dbg = {}                             # role -> (name, count, first3)
             for i, rpx in enumerate(regions_px):

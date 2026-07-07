@@ -356,6 +356,8 @@ class VisualPerception:
         # [2026-07-07 用户] 整页 VLM 语义名(grounding 顺带出的 page 字段),供注册日志/
         # 监视窗口即时显示"这是什么页"(如"网络""蓝牙""搜索")。None = 本帧未命名。
         self.last_page_name: Optional[str] = None
+        # [2026-07-07 用户] 过滤前的全量元素(含 display 标题),供 region-set 身份用。
+        self.last_all_elements: List["VisualElement"] = []
         # [VLM label] the current overlay is a SYSTEM dialog (file chooser / print /
         # OS permission) — not an app function; engine skips exploring it. Set from
         # the grounding meta, replacing the old目录名 code heuristic.
@@ -744,6 +746,10 @@ class VisualPerception:
         # normalise category to the resolved four-category value on every elem
         for el in elements:
             el.category = effective_category(el.category, el.name)
+        # [2026-07-07 用户] 存过滤前的【全量元素】(含 display 分区标题等非交互项)。页面
+        # 身份(region-set)要看所有元素 —— display 标题(Wired/VPN/Network Proxy…)最稳定、
+        # 最能锚定页面身份; 探索才只用 navigation 候选(下面过滤后的 kept)。
+        self.last_all_elements = list(elements)
 
         if not apply_filter:
             return elements

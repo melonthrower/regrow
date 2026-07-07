@@ -127,6 +127,19 @@ class RegionRegistry:
         r = self._regions.get(region_id)
         return (r.names - r.clicked) if r else set()
 
+    def shared_button_names(self) -> Set[str]:
+        """[2026-07-07 用户 三层框架] Normalised names of every button living in a
+        SHARED region (seen_on > 1) — the region-based replacement for the button-
+        frequency ``common_buttons`` (which needed 4 nodes). A sidebar region is
+        recognised as shared the moment a 2nd page overlaps it (≥0.6), so its
+        entries are globally deduped from candidates without the 4-node warm-up
+        that made the engine re-click the sidebar on the first few pages."""
+        out: Set[str] = set()
+        for r in self._regions.values():
+            if len(r.seen_on) > 1:
+                out |= r.names
+        return out
+
     def summary(self) -> List[dict]:
         return [{"id": r.id, "role": r.role, "name": r.name, "n_buttons": len(r.names),
                  "scrollable": r.scrollable, "seen_on_nodes": len(r.seen_on),

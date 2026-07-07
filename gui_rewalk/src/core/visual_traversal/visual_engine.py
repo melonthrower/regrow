@@ -3174,8 +3174,11 @@ class VisualTraversalEngine:
         # panel). Treated like chrome below — explored once globally, matched by
         # NAME (stable) rather than the appearance hash (which drifts with the
         # selected/highlighted state and would re-explore the sidebar per panel).
-        shared = (self.registry.common_buttons()
-                  if hasattr(self.registry, "common_buttons") else frozenset())
+        # [2026-07-07 用户 三层框架] SHARED = 区块法(seen_on>1, 无门槛), 取代旧按钮频率法
+        # (common_buttons 要 4 节点才生效 → 前几页侧栏被重复点)。区块重叠≥0.6 认定共享,
+        # 第 2 个页面就把侧栏识别为一个共享区块 → 其按钮全局只探一次。
+        shared = (self.region_registry.shared_button_names()
+                  if hasattr(self, "region_registry") and self.region_registry else frozenset())
         for e in data["elements"]:
             if e.visited or e.uid in self._visited_uids:
                 _drop(e, "visited")
@@ -3249,13 +3252,15 @@ class VisualTraversalEngine:
         return out
 
     def _is_shared_button(self, name: str) -> bool:
-        """A name the registry detected as a SHARED button — recurring across many
-        nodes (a desktop Settings sidebar entry, a persistent tab bar). Explored
-        once globally; matched by NAME (stable across the selected/highlighted
-        state, unlike the appearance hash)."""
+        """A name in a SHARED region — a region (sidebar / tab bar) that recurs
+        across >1 node (RegionRegistry seen_on>1, overlap≥0.6, NO node-count
+        threshold). Explored once globally; matched by NAME (stable across the
+        selected/highlighted state, unlike the appearance hash). [2026-07-07 用户
+        三层框架] region-based, replaces the old common_buttons frequency method."""
         n = " ".join((name or "").lower().split())
-        return bool(n) and hasattr(self.registry, "common_buttons") \
-            and n in self.registry.common_buttons()
+        return bool(n) and hasattr(self, "region_registry") \
+            and bool(self.region_registry) \
+            and n in self.region_registry.shared_button_names()
 
     @staticmethod
     def _is_generic_name(name: str) -> bool:

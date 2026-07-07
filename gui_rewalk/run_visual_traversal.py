@@ -19,6 +19,7 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 
@@ -88,7 +89,41 @@ def parse_args() -> argparse.Namespace:
                         "Recovers prominent rows YOLO misses (Settings 'Network & "
                         "internet') and emits no OCR garbage. YOLO+OCR stays as the "
                         "automatic fallback when grounding yields nothing.")
+    p.add_argument("--live_monitor", dest="live_monitor", action="store_true",
+                   default=True, help="Auto-open the natural-language live status "
+                        "window (tools/live_status.py) in a new console at start.")
+    p.add_argument("--no_live_monitor", dest="live_monitor", action="store_false",
+                   help="Disable the auto-opened live status window.")
     return p.parse_args()
+
+
+def setup_live_monitor(args) -> None:
+    """[2026-07-07 用户] Tee engine logs to a clean UTF-8 file and auto-open the
+    natural-language status window (tools/live_status.py) in a NEW console, so
+    starting a traversal pops the monitor automatically. Best-effort: any failure
+    (headless box, no console) just skips it — the run is never affected."""
+    try:
+        os.makedirs("_scratch", exist_ok=True)
+        tag = os.path.basename(str(getattr(args, "result_dir", "") or "run").rstrip("/\\"))
+        log_path = os.path.join("_scratch", f"live_{tag}.log")
+        # clean UTF-8 file handler on the root logger (Chinese never mangled)
+        fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
+        fh.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logging.getLogger().addHandler(fh)
+        logger.info("live log -> %s", log_path)
+        if not getattr(args, "live_monitor", True):
+            return
+        mon = os.path.join(REPO_ROOT, "tools", "live_status.py")
+        if not os.path.exists(mon):
+            return
+        kwargs = {}
+        if os.name == "nt":                       # own window, doesn't block the run
+            kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+        subprocess.Popen([sys.executable, mon, log_path], **kwargs)
+        logger.info("live monitor window opened (tools/live_status.py)")
+    except Exception as e:
+        logger.warning("live monitor setup skipped (%s)", e)
 
 
 def _build_perception(args):
@@ -274,6 +309,7 @@ def run_full(args) -> int:
 
 def main() -> int:
     args = parse_args()
+    setup_live_monitor(args)
     if args.perception_only:
         return run_perception_only(args)
     return run_full(args)

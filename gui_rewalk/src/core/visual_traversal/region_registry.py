@@ -42,6 +42,9 @@ class Region:
     scrollable: bool = False
     clicked: Set[str] = field(default_factory=set)
     seen_on: Set[str] = field(default_factory=set)   # node ids that contain this region
+    name: str = ""                      # VLM display label (region-seg `note`), cosmetic
+                                        # only — identity is the button-name set, so name
+                                        # drift is harmless. Set once (first-wins).
 
 
 class RegionRegistry:
@@ -94,6 +97,18 @@ class RegionRegistry:
         if region_id in self._regions:
             self._regions[region_id].names |= norm_names(names)
 
+    def set_name(self, region_id: str, name: str) -> None:
+        """Attach a VLM display label (region-seg `note`) to a region. First-wins:
+        only sets if still empty, so later-visit drift never overwrites. Cosmetic —
+        does NOT affect identity (button-name set)."""
+        r = self._regions.get(region_id)
+        if r and not r.name and (name or "").strip():
+            r.name = " ".join(str(name).split())[:40]
+
+    def name_of(self, region_id: str) -> str:
+        r = self._regions.get(region_id)
+        return r.name if r else ""
+
     def regions_of(self, node_id: str) -> Set[str]:
         """[2026-07-06 用户] The node's REGION-ID SET = {"role:rid"} for every region
         seen on it. This IS the page's structural identity: two nodes with the same
@@ -124,7 +139,7 @@ class RegionRegistry:
         return bool(r and len(r.seen_on) > 1)
 
     def summary(self) -> List[dict]:
-        return [{"id": r.id, "role": r.role, "n_buttons": len(r.names),
+        return [{"id": r.id, "role": r.role, "name": r.name, "n_buttons": len(r.names),
                  "scrollable": r.scrollable, "seen_on_nodes": len(r.seen_on),
                  "shared": len(r.seen_on) > 1} for r in self._regions.values()]
 

@@ -221,6 +221,34 @@ def _click_action(elem: VisualElement) -> Dict[str, Any]:
     }
 
 
+def reconcile_verdict(cur_rset, believed_rset, verdict_fn, thrash_count, thrash_limit):
+    """[2026-07-07 用户 问题1] 串页自纠决策核心 — 纯函数, 完整性优先.
+
+    在原地点候选前(或回溯落点后)核对 "引擎以为的页" 与 "当前帧真实区块集":
+      cur_rset      当前帧几何区块集 (role:rid)
+      believed_rset current_id 的存储区块集 (region_registry.regions_of)
+      verdict_fn    region_set_verdict(a,b) -> "same"/"different"/"ambiguous"
+      thrash_count  这条 (believed→cur) 串页边已触发过的次数
+      thrash_limit  达此次数才隔离该边 (默认 3)
+
+    返回:
+      "ok"         放行 — 自洽, 或无法判定则不误伤 (交下游像素兜底)
+      "resync"     串页 — 只重定位 current_id, 候选留在原页账本, 绝不标死页
+      "quarantine" 同一串页边反复 >= thrash_limit — 隔离这条边 (是边不是页)
+
+    fail-open: cur_rset 为空 (几何切分失败 / 模态弹窗) -> "ok", 不误伤。
+    below-fold 不影响: 比的是区块集 rid 身份, 滚动不改 rid, 所以首屏没滚全也不误伤。
+    """
+    if not cur_rset or not believed_rset:             # 几何失败/模态/无身份 -> 放行
+        return "ok"
+    v = verdict_fn(cur_rset, believed_rset)
+    if v in ("same", "ambiguous"):                    # 自洽 / 不确定 -> 放行
+        return "ok"
+    if thrash_count + 1 >= thrash_limit:              # 反复横跳同一边 -> 隔离边
+        return "quarantine"
+    return "resync"                                   # 首次串页 -> 只重定位
+
+
 def _region_guard_reject(elem: VisualElement,
                          live_center: Optional[List[int]]) -> bool:
     """[2026-07-06 (c) 用户: 出区块就 fail] True iff a retargeted click point
@@ -396,6 +424,12 @@ class VisualTraversalEngine:
         self._state_data: Dict[str, Dict[str, Any]] = {}
         self._bfs_queue: deque[str] = deque()
         self._visited_uids: set[str] = set()
+        # [2026-07-07 用户 问题1] 串页自纠状态: 上一帧真实区块集(自检免费复用)、
+        # 每条串页边触发计数、隔离边集(router 规划绕开)。
+        self._last_arrival_rset: set = set()
+        self._reconcile_counts: dict = {}
+        self._quarantined_edges: set = set()
+        self.RECONCILE_THRASH_LIMIT = 3
         # [homogeneous-group cross-frame dedup] (state_id, group) pairs whose ONE
         # representative was already explored. Survives re-detection, so a
         # same-kind list (app-notification items backups/files/…, alarms, songs)
@@ -419,7 +453,8 @@ class VisualTraversalEngine:
             identify_fn=self._router_identify,
             click_button_fn=self._router_click_button,
             back_fn=self._router_back,
-            hard_reset_root_fn=self._router_hard_reset_root)
+            hard_reset_root_fn=self._router_hard_reset_root,
+            quarantined_edges=self._quarantined_edges)   # [问题1] 绕开串页隔离边
         logger.info("[M1] graph router ACTIVE (sole backtrack mechanism)")
         # Global failed-backtrack budget. The contacts run looped ~60min with 56
         # failed backtracks (each fires a slow kill+clear+relaunch that the app
@@ -507,8 +542,15 @@ class VisualTraversalEngine:
             if not names:
                 names = None
         tmp_path = self._screenshot_to_tmp(shot)
+        # [2026-07-07 用户] region-set identity for the router-hop / pre-click "where
+        # am I" check: compute THIS frame's region set (geometric, from its grounded
+        # els) and hand it to identify() as the SOLE signal — so the router no longer
+        # false-confirms a pHash-near sibling (Privacy≈Bluetooth) as the target.
+        # Empty (touch/modal/sparse) -> identify falls back to its legacy pHash+veto.
+        _rset = self._arrival_region_set(obs, elements) if elements else set()
         try:
-            return self.registry.identify(shot, tmp_path, button_names=names)
+            return self.registry.identify(shot, tmp_path, button_names=names,
+                                          region_set=_rset)
         except Exception as e:
             logger.debug("frame identity check failed (%s)", e)
             return None
@@ -690,6 +732,10 @@ class VisualTraversalEngine:
         # method onto a bare object) and the default-OFF flag both behave as the
         # plain per-viewport path.
         # STITCH is touch-only (its small-swipe overlap capture is Android-tuned).
+        # NOTE: desktop never reaches this line — the is_touch check ~10 lines below
+        # early-returns into `_desktop_regional_scroll`, which does NOT capture stitch
+        # frames. Un-gating here is inert for desktop; desktop perceive-once needs
+        # frame capture built INTO the regional path (per-panel), not this gate.
         stitching = getattr(self, "_stitch_node_image", False) and getattr(self, "_is_touch", True)
         # DESKTOP: panels scroll INDEPENDENTLY (Settings sidebar vs content). The
         # single center-parked wheel loop below only ever scrolled the content pane
@@ -1100,7 +1146,8 @@ class VisualTraversalEngine:
                 continue
             out.append({"role": role,
                         "bbox": [int(x0 * W), int(y0 * H), int(x1 * W), int(y1 * H)],
-                        "scrollable": bool(r.get("scrollable"))})
+                        "scrollable": bool(r.get("scrollable")),
+                        "note": str(r.get("note", "")).strip()})
         return out
 
     def _regional_scroll_dedup(self, obs, first_elements, state_id):
@@ -1185,6 +1232,9 @@ class VisualTraversalEngine:
                 continue
             rid, is_new = self.region_registry.register(
                 rpx["role"], names, rpx["scrollable"], node_id=state_id)
+            # [2026-07-07 用户] piggyback the VLM display name on this seg pass — zero
+            # extra call. First-wins (set_name no-ops if already named); cosmetic only.
+            self.region_registry.set_name(rid, rpx.get("note", ""))
             if not is_new:
                 # shared region already seen elsewhere -> skip RE-SCROLLING it (the
                 # `continue` below does that). Do NOT mark its visible buttons
@@ -2474,7 +2524,13 @@ class VisualTraversalEngine:
         if shot:
             try:
                 els = self.perception.detect_and_name(shot)
-                close = next((e for e in els if self._is_close_control(e)), None)
+                # [2026-07-07 用户] PREFER the grounder-flagged back control (top-left
+                # ‹/Back/返回, or a dialog's OWN close) — a VLM semantic label, not a
+                # position/name guess; it excludes the window-close × that quits the
+                # app (that is category=dangerous, back=false). Fall back to the old
+                # close-control heuristic, then Esc.
+                close = next((e for e in els if getattr(e, "back", False)), None) \
+                    or next((e for e in els if self._is_close_control(e)), None)
                 if close is not None:
                     cx, cy = close.center
                     obs2 = self.env.step(
@@ -2701,6 +2757,82 @@ class VisualTraversalEngine:
         title = min(title_cands)[1] if title_cands else funcs[0]
         return {"title": title, "functions": funcs[:24]}
 
+    def _arrival_region_set(self, obs, elements):
+        """[2026-07-07 用户] The arrival frame's REGION SET {"role:rid"} for region-set
+        state identity — GEOMETRIC (no VLM): the same left-column/content x-split
+        _desktop_regional_scroll uses, registered in the shared RegionRegistry (stable
+        rids across nodes). A page's identity is its region structure; the sidebar is
+        ONE rid shared across pages, so pages differ by their CONTENT region — pHash-
+        near siblings (Privacy vs Bluetooth, pHash-dist 4) no longer merge. Desktop
+        only; touch / failure / empty -> empty set (register falls back to legacy
+        pHash). Validated: 0 false-merge over fc15's 9 nodes; Privacy!=Bluetooth.
+        revert: `return set()`."""
+        try:
+            if getattr(self, "_is_touch", True) or not elements:
+                return set()
+            sw, sh = self._screen_wh(obs)
+            win = getattr(self.perception, "last_window_xywh", None) or [0, 0, sw, sh]
+            wx, wy, ww, wh = win
+            split_x = wx + 0.45 * ww
+            left = [e for e in elements if e.center[0] < split_x]
+            right = [e for e in elements if e.center[0] >= split_x]
+            rmap = {}
+            if len(left) >= 4:                       # tall left column = nav sidebar
+                rmap["nav_sidebar"] = [(e.name or "").strip() for e in left]
+            rmap["content"] = [(e.name or "").strip() for e in right]
+            rset = set()
+            _label = {}
+            for role, names in rmap.items():
+                names = [n for n in names if n]
+                if len(names) < 2:                   # RegionRegistry min_names gate
+                    continue
+                rid, _ = self.region_registry.register(role, names)
+                rset.add(f"{role}:{rid}")
+                _label[role] = self.region_registry.name_of(rid)   # VLM name (set by seg)
+            # [2026-07-07 用户 诊断] surface the arrival region-set + each region's VLM
+            # display NAME (from region-seg, may be blank until seg runs on first visit)
+            # + member button names (first few + total count). No heuristic, no extra VLM.
+            _nav = [n for n in rmap.get("nav_sidebar", []) if n]
+            _cont = [n for n in rmap.get("content", []) if n]
+            logger.info("[region-id] arrival rset=%s | 侧栏[%s](%d)=%s | 内容[%s](%d)=%s (win=%s)",
+                        sorted(rset), _label.get("nav_sidebar", ""), len(_nav), _nav[:3],
+                        _label.get("content", ""), len(_cont), _cont[:3], win)
+            return rset
+        except Exception as e:
+            logger.warning("[region-id] arrival region-set FAILED (%s) -> legacy pHash "
+                           "identity (this can cause a pHash false-match)", e)
+            return set()
+
+    def _heal_grounding_via_review(self, shot, elements, som):
+        """[2026-07-07 用户A] Active SELF-HEAL using the AnnotationReviewer (was
+        log-only). If the reviewer flags WRONG boxes — Qwen occasionally mislocates
+        controls, esp. on MODAL dialogs (observed fc13: IPv4/IPv6/Security tabs boxed
+        in empty space right of the tabs -> clicks miss -> dead clicks) — RE-GROUND the
+        frame and keep whichever grounding the reviewer likes better (fewer wrong).
+        Gated to MODAL frames: a scrolled multi-frame aggregate cannot be re-derived by
+        one re-ground without losing below-fold rows (that heal is a follow-up).
+        Bounded (<=2 re-grounds), best-effort, never raises. revert: `return elements, som`."""
+        try:
+            if not getattr(self.perception, "last_is_modal", False):
+                return elements, som
+            best_el, best_som = elements, som
+            best_n = len(self.reviewer.review(best_som, best_el).get("wrong") or [])
+            prev_n, attempts = best_n, 0
+            while best_n > 0 and attempts < 2:
+                attempts += 1
+                re_el = self.perception.detect_and_name(shot)
+                re_som = self.perception.last_som_image
+                re_n = len(self.reviewer.review(re_som, re_el).get("wrong") or [])
+                if re_n < best_n:
+                    best_el, best_som, best_n = re_el, re_som, re_n
+            if best_n < prev_n:
+                logger.info("review self-heal (modal): wrong boxes %d -> %d via "
+                            "re-ground (%d attempt(s))", prev_n, best_n, attempts)
+            return best_el, best_som
+        except Exception as e:
+            logger.debug("review self-heal failed (%s); keeping original grounding", e)
+            return elements, som
+
     def _register(self, obs: Dict[str, Any], path: List[Dict[str, Any]],
                   replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
                   ) -> Tuple[str, bool]:
@@ -2754,14 +2886,39 @@ class VisualTraversalEngine:
                 arrival_names = signature_names(arrival_els)  # §1+§7 group-folded
             except Exception as e:
                 logger.debug("arrival grounding for button-id failed (%s)", e)
+        # [2026-07-07 用户] REGION-SET IDENTITY: compute the arrival frame's region
+        # structure (geometric, no VLM) and hand it to register() as the SOLE merge
+        # discriminator — pHash no longer merges pHash-near/content-different siblings
+        # (Privacy vs Bluetooth). Empty (touch/modal/sparse) -> legacy pHash path.
+        _arrival_rset = self._arrival_region_set(obs, arrival_els)
+        # [2026-07-07 用户 问题1] remember THIS frame's true region-set so the main
+        # loop's on-page self-check (_reconcile_position) can compare it against
+        # current_id's stored identity for FREE — no extra grounding.
+        self._last_arrival_rset = _arrival_rset
         try:
             state_id, is_new = self.registry.register(
-                shot, tmp_path, judge=_judge, button_names=arrival_names)
+                shot, tmp_path, judge=_judge, button_names=arrival_names,
+                region_set=_arrival_rset)
         finally:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+        # [2026-07-07 用户 取证] on a MERGE (identity matched an EXISTING node), save the
+        # EXACT frame register grounded + log its rset — so a false-match (a clean
+        # Privacy frame identified as a main page) is caught RED-HANDED with the image.
+        if not is_new:
+            try:
+                _md = os.path.join(os.path.dirname(self.graph_save_path), "_merge_shots")
+                os.makedirs(_md, exist_ok=True)
+                self._merge_seq = getattr(self, "_merge_seq", 0) + 1
+                _mfn = os.path.join(_md, f"merge{self._merge_seq:03d}_{state_id[:8]}.png")
+                with open(_mfn, "wb") as _mf:
+                    _mf.write(shot)
+                logger.info("[merge-shot] %s matched=%s rset=%s",
+                            os.path.basename(_mfn), state_id[:8], sorted(_arrival_rset))
+            except Exception as _me:
+                logger.debug("merge-shot save failed: %s", _me)
         real_path = self.writer.save_screenshot(state_id, shot)
         # Re-point the registry at the stable on-disk path for future SSIM checks.
         self.registry._states[state_id] = (
@@ -2812,6 +2969,11 @@ class VisualTraversalEngine:
                 elif self._scroll_aggregate_enabled:
                     elements = self._scroll_aggregate(obs, elements)
                 som_for_writer = self.perception.last_som_image
+            # [2026-07-07 用户A] reviewer SELF-HEAL before committing: re-ground modal
+            # frames whose boxes the reviewer flags wrong (Qwen mislocation) so bad
+            # coords never reach set_buttons / graph / the click path. revert: delete.
+            elements, som_for_writer = self._heal_grounding_via_review(
+                shot, elements, som_for_writer)
             # Re-number so every element in THIS node carries a unique, contiguous
             # id. detect_and_name numbers each frame 0..N independently, so the
             # scroll-aggregate above CONCATENATES several 0..N runs -> duplicate
@@ -2963,6 +3125,48 @@ class VisualTraversalEngine:
             logger.info("relaunch: reconnected edge %s -> %s (preserved in-flight "
                         "transition)", parent_id, landed_id)
         return landed_id, path, hints
+
+    def _reconcile_position(self, current_id, current_obs, current_path, current_hints):
+        """[2026-07-07 用户 问题1] 原地串页自检 + 自纠(完整性优先).
+
+        主循环取候选前调用。比 "当前帧真实区块集" (self._last_arrival_rset — register
+        的免费副产品, 无额外 grounding) 与 current_id 的存储身份 rset:
+          - 自洽 / 无法判定 / 无身份 -> 原样返回(放行, 不误伤)
+          - different(串页) -> 用真实区块集反查真实节点(sid_for_region_set, 绕过可能
+            出错的 replay/identify 落点), 重定位 current_id。**候选留在原页账本(不删、
+            不标死页)** — 完整性由 BFS + 按页账本保证, 原页候选以后经可信路径再点。
+          - 同一串页边反复 >= RECONCILE_THRASH_LIMIT -> 隔离这条边(是边不是页),
+            router 规划时绕开。
+        返回更新后的 (current_id, current_path, current_hints)。异常绝不影响主循环。
+        """
+        try:
+            cur = getattr(self, "_last_arrival_rset", set())
+            believed = self.registry.region_set_of(current_id)
+            real_id = self.registry.sid_for_region_set(cur) if cur else None
+            edge = (current_id, real_id) if real_id else None
+            cnt = self._reconcile_counts.get(edge, 0) if edge else 0
+            verdict = reconcile_verdict(cur, believed, self._region_set_verdict,
+                                        cnt, self.RECONCILE_THRASH_LIMIT)
+            if verdict == "ok" or not real_id or real_id == current_id:
+                return current_id, current_path, current_hints
+            # 串页确认 -> 计数 + (超阈值)隔离边
+            self._reconcile_counts[edge] = cnt + 1
+            if verdict == "quarantine":
+                self._quarantined_edges.add(edge)
+                logger.warning("[reconcile] QUARANTINE 串页边 %s->%s (反复 %d 次) — "
+                               "router 规划将绕开", current_id[:8], real_id[:8], cnt + 1)
+            rd = self._state_data.get(real_id) or {}
+            logger.info("[reconcile] 串页自纠: 以为在 %s 实际在 %s -> 重定位(候选留原页账本)",
+                        current_id[:8], real_id[:8])
+            self.review_debug.record_event(
+                "reconcile_resync", believed=current_id, actual=real_id,
+                verdict=verdict, count=cnt + 1, cur_rset=sorted(cur),
+                believed_rset=sorted(believed))
+            return (real_id, list(rd.get("path", []) or []),
+                    list(rd.get("replay_hints", []) or []))
+        except Exception as e:
+            logger.debug("[reconcile] self-check skipped (%s)", e)
+            return current_id, current_path, current_hints
 
     def _unvisited_candidates(self, state_id: str) -> List[VisualElement]:
         """All still-explorable elements on a state (unvisited, non-dangerous) —
@@ -3176,6 +3380,11 @@ class VisualTraversalEngine:
                 self._last_node_count = ncount
                 self._moves_without_new = 0
 
+            # [2026-07-07 用户 问题1] 取候选前先核对"以为在哪" vs "真实在哪"——串页则
+            # 重定位 current_id, 使 candidates 与真实所在页一致(explorer 不再错页选候选;
+            # 原页未点候选原封留在原页账本, 经可信路径再点)。
+            current_id, current_path, current_hints = self._reconcile_position(
+                current_id, current_obs, current_path, current_hints)
             candidates = self._unvisited_candidates(current_id)
             if os.environ.get("GUIWALK_LEDGER_FRONTIER") and candidates:
                 # [2026-07-06 用户 #1] LEDGER = navigation-worth ONLY. display/shallow
@@ -3222,6 +3431,14 @@ class VisualTraversalEngine:
                         self.graph.graph.number_of_nodes())
                     self.graph.save(self.graph_save_path)
                     break
+                # [2026-07-07 用户] 明确"下一步意图"到日志(监视窗口 [目标]):去哪个
+                # 节点、点它账本里的哪个候选、还剩几个。random plan 路径日志在 router 里。
+                try:
+                    _tc = self._unvisited_candidates(nxt)
+                    logger.info("[目标] 下一步: 前往 %s 点「%s」(账本还剩 %d 个候选)",
+                                nxt[:8], _tc[0].name if _tc else "?", len(_tc))
+                except Exception:
+                    pass
                 target_path = self._state_data[nxt]["path"]
                 target_hints = self._state_data[nxt].get("replay_hints") or None
                 tgt_shot = self.registry.known_path(nxt)

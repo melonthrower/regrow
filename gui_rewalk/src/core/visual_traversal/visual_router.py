@@ -50,7 +50,8 @@ class VisualRouter:
                  identify_fn: Callable, click_button_fn: Callable,
                  back_fn: Optional[Callable] = None,
                  hard_reset_root_fn: Optional[Callable] = None,
-                 replan_budget: int = 3):
+                 replan_budget: int = 3,
+                 quarantined_edges: Optional[set] = None):
         self.graph = graph                     # StateGraph (has .graph = networkx DiGraph)
         self.regions = region_registry         # RegionRegistry (._regions: id->Region)
         self.state_data = state_data           # state_id -> {"elements","path",...}
@@ -59,6 +60,9 @@ class VisualRouter:
         self._back = back_fn
         self._hard_reset_root = hard_reset_root_fn
         self._replan_budget = max(0, int(replan_budget))
+        # [2026-07-07 用户 问题1] 串页自纠隔离的 (from,to) 转移集(engine 传引用, 会随
+        # 震荡增长)。plan_route 规划时绕开这些反复串页的边。
+        self._quarantined = quarantined_edges if quarantined_edges is not None else set()
 
     # ── Q2 edge model ──────────────────────────────────────────────────────
     def node_out_edges(self, node_id: str) -> Dict[str, Dict[str, Any]]:
@@ -119,6 +123,8 @@ class VisualRouter:
                 dst = e["dst"]
                 if dst is None:            # registered but unexplored → not routable
                     continue
+                if (node, dst) in self._quarantined:   # 反复串页的边 → 绕开
+                    continue
                 step = {"name": e["label"], "region": e["region"], "dst": dst}
                 if dst == target:
                     return path + [step]
@@ -138,44 +144,54 @@ class VisualRouter:
         for attempt in range(self._replan_budget + 1):
             route = self.plan_route(cur, target_id)
             if route is None:
-                logger.info("router: no path %s -> %s (attempt %d)", cur, target_id, attempt)
-                break
-            if not route:
-                # plan returned [] = cur already IS target (a hop landed on target
-                # early, or a BACK/derail resync moved cur to target). An empty
-                # route into _run_route does route[-1] on [] -> IndexError (crashed
-                # verify18 at 15 nodes). We are there — done.
-                return True, obs
-            logger.info("router: plan %s -> %s = %d hop(s)", cur, target_id, len(route))
-            ok, obs, new_cur = self._run_route(route, obs)
-            if ok:
-                return True, obs
-            logger.info("router: no-progress check: new_cur=%s cur=%s eq=%s back=%s",
-                        new_cur, cur, new_cur == cur, self._back is not None)
-            if new_cur == cur:
-                # No progress: the planned button click did NOT leave this page.
-                # The dominant cause is a MODAL/dialog state — a dialog is open over
-                # the page, so clicking the sidebar behind it does nothing. §11 Q4
-                # BACK hop: press Esc/BACK to close the dialog → the background page,
-                # then re-identify and continue from there.
+                # [2026-07-07 用户] No FORWARD path (backtracking to an ANCESTOR — the
+                # graph has only forward edges, so plan_route can't route UP). The
+                # reliable way up is the grounder-flagged back control (‹/Back), NOT
+                # hard-reset (GNOME Settings reopens to the LAST page, not root). Click
+                # back, verify by ACTUAL region-set identity, replan from where we
+                # really landed. This is the fix for "no path + back key not in graph".
                 if self._back is not None:
                     obs = self._back(obs) or obs
                     back_cur = self._identify(obs)
                     if back_cur == target_id:
-                        logger.info("router: BACK dismissed dialog → reached target %s",
-                                    target_id)
+                        logger.info("router: back-ascent reached target %s", target_id)
                         return True, obs
                     if back_cur and back_cur != cur:
-                        logger.info("router: BACK closed a dialog %s -> %s — continue",
-                                    cur, back_cur)
+                        logger.info("router: back-ascent %s -> %s — replan", cur, back_cur)
                         cur = back_cur
                         continue
-                logger.info("router: no progress + BACK didn't help at %s — abort route "
-                            "to %s", cur, target_id)
+                logger.info("router: no path %s -> %s and back didn't help (attempt %d)",
+                            cur, target_id, attempt)
                 break
-            # derailed: _run_route synced new_cur to the real landing; replan there
-            cur = new_cur
-        # no route or over budget → hard reset + route from root (§11 step 3)
+            if not route:
+                return True, obs           # plan_route [] = cur already IS target
+            logger.info("router: plan %s -> %s = %d hop(s) [路径: %s]",
+                        cur, target_id, len(route),
+                        " → ".join(str(s.get("name", "?")) for s in route))
+            ok, obs, new_cur = self._run_route(route, obs)
+            if ok:
+                return True, obs           # every hop VERIFIED by region-set identity
+            logger.info("router: derail: new_cur=%s cur=%s", new_cur, cur)
+            # Derail or lost. Made real progress to a KNOWN different node -> replan
+            # there. Otherwise (no progress, or identity UNKNOWN=None) -> BACK hop
+            # (dismiss a dialog / ascend one level), verify by ACTUAL identity, replan.
+            if new_cur is not None and new_cur != cur:
+                cur = new_cur
+                continue
+            if self._back is not None:
+                obs = self._back(obs) or obs
+                back_cur = self._identify(obs)
+                if back_cur == target_id:
+                    return True, obs
+                if back_cur and back_cur != cur:
+                    cur = back_cur
+                    continue
+            logger.info("router: no progress + back didn't help at %s — abort to %s",
+                        cur, target_id)
+            break
+        # Last resort: hard reset to root + route from there. _hard_reset_root returns
+        # the ACTUAL identified landing (it may reopen to the last page, not root), so
+        # only claim success when the landing TRULY equals the target — no optimism.
         if self._hard_reset_root is None:
             return False, obs
         root_id, obs = self._hard_reset_root()
@@ -200,12 +216,18 @@ class VisualRouter:
             obs2 = self._click_button(step["name"], step["region"], obs)
             if obs2 is None:
                 logger.info("router: hop click '%s' failed", step["name"])
-                return False, obs, cur or step["dst"]
+                return False, obs, cur            # ACTUAL last-confirmed (may be None)
             obs = obs2
             landed = self._identify(obs)
             if landed != step["dst"]:
+                # [2026-07-07 用户: 去掉乐观拐杖] NO optimism — report the ACTUAL
+                # region-set identity (None = "don't know where I am"), NEVER assume
+                # the planned dst. The old `landed or step["dst"]` fallback (a pHash-
+                # era crutch for identify() returning None on sparse pages) made the
+                # router claim it arrived when it had strayed — the stranded-click
+                # desync. Region-set identity is reliable now, so require real proof.
                 logger.info("router: hop '%s' expected %s got %s — replan",
                             step["name"], step["dst"], landed)
-                return False, obs, landed or step["dst"]
+                return False, obs, landed
             cur = landed
-        return True, obs, cur or route[-1]["dst"]
+        return True, obs, cur                     # all hops VERIFIED -> cur == dst

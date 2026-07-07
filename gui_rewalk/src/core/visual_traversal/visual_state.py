@@ -337,6 +337,12 @@ class VisualStateRegistry:
         self._coverage: Dict[str, frozenset] = {}
         # state_id -> set of button names already clicked (the ledger's progress).
         self._clicked: Dict[str, set] = {}
+        # [2026-07-07 用户: region-集合身份为唯一合并判据, pHash 退出] state_id -> its
+        # REGION SET {"role:rid"} (RegionRegistry ids, computed by the engine). When
+        # the caller supplies a non-empty region_set to register()/identify(), it is
+        # the SOLE merge discriminator — pHash NEVER merges (it false-merged similar-
+        # layout pages: Privacy≈Bluetooth pHash-dist 4 -> stranded-click desync).
+        self._region_sets: Dict[str, set] = {}
 
     def _ssim(self, path_a: str, path_b: str) -> float:
         try:
@@ -405,8 +411,23 @@ class VisualStateRegistry:
             return 1.0, False
         return len(_cur & _cand) / min(len(_cur), len(_cand)), True
 
+    def region_set_of(self, sid: str) -> set:
+        """[2026-07-07 用户 问题1] 某节点登记时的区块集(身份 rset)。空 = 无身份。"""
+        return set(self._region_sets.get(sid, set()))
+
+    def sid_for_region_set(self, rset):
+        """[2026-07-07 用户 问题1] 用区块集反查匹配的已登记节点(verdict==same),
+        找不到返回 None。串页自纠用它绕过可能出错的 replay/identify 落点,直接按当前
+        帧真实区块集定位真实节点(rset-verdict 已验证可靠,fc20 0 假合并)。"""
+        if not rset:
+            return None
+        for sid, known_rs in self._region_sets.items():
+            if region_set_verdict(rset, known_rs) == "same":
+                return sid
+        return None
+
     def register(self, screenshot_bytes: bytes, screenshot_path: str,
-                 judge=None, button_names=None) -> Tuple[str, bool]:
+                 judge=None, button_names=None, region_set=None) -> Tuple[str, bool]:
         """Return (state_id, is_new).
 
         Layered identity (cheap → expensive):
@@ -433,6 +454,51 @@ class VisualStateRegistry:
             logger.debug("chrome-band pHash failed (%s); loose-gate full-frame only", e)
             chrome_ph = None
 
+        # [2026-07-07 用户] REGION-SET IDENTITY = the SOLE merge discriminator; pHash
+        # does NOT merge (it false-merged similar-layout pages — Privacy≈Bluetooth
+        # pHash-dist 4 -> stranded-click desync). same set -> merge; ±1 region (seg
+        # jitter) -> VLM arbitrates; all-different -> NEW. Empty region_set (modal /
+        # sparse / touch) falls through to the legacy pHash+button+VLM path below.
+        # revert: delete this whole `if region_set:` block.
+        if region_set:
+            rs = set(region_set)
+            ambiguous_sids = []
+            for sid, known_rs in self._region_sets.items():
+                v = region_set_verdict(rs, known_rs)
+                if v == "same":
+                    self._region_sets[sid] = known_rs | rs          # grow shared regions
+                    logger.info("[region-id] register: rset=%s SAME as %s -> MERGE",
+                                sorted(rs), sid[:8])
+                    return sid, False
+                if v == "ambiguous":
+                    ambiguous_sids.append(sid)
+            if judge is not None:
+                for sid in ambiguous_sids:
+                    cand_path = self._states.get(sid, (None, None))[1]
+                    if cand_path and os.path.exists(cand_path):
+                        try:
+                            if judge(sid, cand_path, screenshot_bytes):
+                                self._region_sets[sid] = self._region_sets.get(sid, set()) | rs
+                                return sid, False
+                        except Exception as e:
+                            logger.debug("region-set ambiguous judge errored: %s", e)
+            new_id = phash_hex
+            n = 2
+            while new_id in self._states:
+                new_id = f"{phash_hex}-{n}"
+                n += 1
+            self._states[new_id] = (ph, screenshot_path)
+            if chrome_ph is not None:
+                self._chrome[new_id] = chrome_ph
+            self._region_sets[new_id] = rs
+            logger.info("[region-id] register: rset=%s matched NO node -> NEW %s",
+                        sorted(rs), new_id[:8])
+            return new_id, True
+
+        # [2026-07-07 用户 诊断] reached only when region_set was EMPTY (touch / modal /
+        # sparse / _arrival_region_set failed): identity falls back to legacy pHash —
+        # the exact path that pHash-false-matches Privacy sub-pages to the home page.
+        logger.info("[region-id] register: EMPTY region_set -> legacy pHash identity")
         best_id, best_dist = None, 1 << 30
         for sid, (known_ph, _path) in self._states.items():
             d = ph - known_ph
@@ -646,7 +712,7 @@ class VisualStateRegistry:
 
     def identify(self, screenshot_bytes: bytes,
                  screenshot_path: Optional[str] = None,
-                 button_names=None) -> Optional[str]:
+                 button_names=None, region_set=None) -> Optional[str]:
         """Read-only state lookup: which EXISTING state is this frame, if any?
 
         Unlike :meth:`register`, this NEVER mutates the registry (no new id is
@@ -668,6 +734,19 @@ class VisualStateRegistry:
 
         phash_hex = StateGraph.compute_visual_state_id(screenshot_bytes)
         ph = imagehash.hex_to_hash(phash_hex)
+        # [2026-07-07 用户] REGION-SET identity for this read-only check (router hop /
+        # pre-click "where am I"): when the caller supplies the frame's region set it
+        # is the SOLE signal — pHash does NOT decide (it false-confirmed Privacy as
+        # Bluetooth, pHash-dist 4 -> stranded-click desync). Return the node whose
+        # region set is 'same'; None when nothing matches (frame is an other/unseen
+        # page -> the router treats None as "NOT arrived" and hard-resets to root).
+        # revert: delete this `if region_set:` block.
+        if region_set:
+            rs = set(region_set)
+            for sid, known_rs in self._region_sets.items():
+                if region_set_verdict(rs, known_rs) == "same":
+                    return sid
+            return None
         # all tight candidates, nearest first (pixel-tight SIBLINGS can tie)
         cands = []
         for sid, (known_ph, _path) in self._states.items():

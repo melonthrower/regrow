@@ -410,7 +410,7 @@ def draw_label(draw: ImageDraw.ImageDraw, xy: Tuple[int, int], text: str, color:
 > "真退休"门槛需要:文档明证已弃用 **且** 无逆转意图。逐条核对后无一满足:
 > - **暂关待验证(5)**:有 design 文档出处但默认关/observer-only/待默认开——`SCROLL_MAP`、`GRAPH_ROUTER`(×2)、`REGION_IDENTITY`、`LEDGER_FRONTIER`。功能演进中,删了会丢可逆能力。
 > - **留退路(9)**:`ANDROID_A11Y` / `LLM_CONNECT_TIMEOUT` / `LLM_TIMEOUT` / `EVALUATE_TRAJECTORY` / `SEARCH_PROBE_ENABLED` / `REVIEW_DEBUG`(×2) / `SYSTEM_UI_BAND_ENABLED` / `FORM_FIELD_SUPPRESS_ENABLED`。其中无正式 design 文档出处者一律按"spec 风险对策 4"留;`SEARCH_PROBE_ENABLED` 虽 D17 关闭但 D17 明言"最小可逆"→留退路。
-> - **11/14 行位于 WIP 文件**(`visual_traversal/` 全部 + `visual_perception.py`),处置=留到 WIP 提交后。
+> - **9/14 行位于 WIP 的 `visual_traversal/` 目录内**(visual_agents×1、visual_engine×5、visual_filter×1、visual_perception×1、visual_router×1),处置=留到 WIP 提交后。
 >
 > 因 0 flag 建议删,本节不贴"守护代码块"原文(无删除动作);外审若要 second-guess 某 flag 的定性,请直接看下方 **§7 flag 档案全表**——那正是外审要挑战的对象。若外审判某 flag 应"真退休删路径",可在 §8 判决表外单独提出,由 owner 复核该 flag 守护的代码块。
 
@@ -462,7 +462,7 @@ def draw_label(draw: ImageDraw.ImageDraw, xy: Tuple[int, int], text: str, color:
 
 ## ④ 仓库杂物(127 行盘点摘要 + 待决项)
 
-> 来源:`ops/storage_convention.md`(判定标准)+ `git status --porcelain` 的 85 条 `??` + 根目录 `run_*`/`_*`/`*.tgz` 模式扫描。完整 127 行盘点见证据文件;此处贴关键节 + 待用户决策项。
+> 来源:`ops/storage_convention.md`(判定标准)+ `git status --porcelain` 的 85 条 `??` + 根目录 `run_*`/`_*`/`*.tgz` 模式扫描。④.A/④.B 是核销结果与待决项摘要;**完整 127 行盘点全表已内联于 ④.C**(外审无需仓库访问)。
 
 ### ④.A brief 列的"已知杂物"13 项 —— 全部已核销(另一会话已删)
 brief 里点名的这批一次性调试探针,在本轮盘点执行时**逐一 `[ -e ]` 检查已全部不在盘上**(它们本是未跟踪文件,删除不留 git 痕迹)。结合同仓另一会话正在做 `.gitignore` "清理补漏 (2026-07-07)"的未提交改动,判断是**同一会话已手动清理**,早于本任务。本报告未对它们做任何删除操作。
@@ -490,7 +490,169 @@ brief 里点名的这批一次性调试探针,在本轮盘点执行时**逐一 `
 
 **`_mysecret/` 安全结论(单独强调)**:未发现凭据/密钥/token。grep 模式 `sk-[A-Za-z0-9]{10,}|api[_-]?key|Bearer|token[:=]|password[:=]|-----BEGIN` 对目录内全部 json 零命中;目录名来源已由指令原文完整解释。不属"绝不入 git"的密钥场景,但因命名易误读为密钥目录,仍建议用户看一眼确认后再决定去留。
 
-### ④.C 非杂物、仅核对(不删)
+### ④.C 完整清单(clutter.md 全表内联,127 行盘点)
+
+> 以下为杂物盘点全表原文内联(分 §A–§E 五段),供外审逐项复核。§A 即 ④.A 的核销明细;§B 即 ④.B 待决项的原始行;§C 为并发编辑说明;§D 为 85 条未跟踪项逐条;§E 为已跟踪 run 脚本核对。
+
+#### §A. "已知杂物"核对结果 — 全部已不存在(另一会话已清理)
+
+| 路径 | 类型 | 最后修改 | 判定依据(存储规范条款) | 处置建议 |
+|---|---|---|---|---|
+| `_js_check.js` | 已不存在 | — | 列为已知杂物;`[ -e ]` 检查 MISSING,判断已被另一会话删除 | 已核销(无需处置) |
+| `_live_js.js` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_page_script.js` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_page_script2.js` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_vis_v0/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_vis_par/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_vis_review/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_vis_final/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_mobile50/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_mobile_d31test/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_mobile_sample20/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_d18_viewer_data/` | 已不存在 | — | 同上 | 已核销(无需处置) |
+| `_setting_graph.tgz` | 已不存在 | — | 同上 | 已核销(无需处置) |
+
+#### §B. 未跟踪但已被新增 `.gitignore` 规则覆盖的项(仍物理存在,需分类)
+
+新增规则 `/_*/`、`_*.js`、`*.tgz`、`/collections/`、`/data/` 生效后,这些项不再出现在 `git status` 的 `??` 里,但磁盘上仍在,需要人工判定去留。
+
+| 路径 | 类型 | 最后修改 | 判定依据(存储规范条款) | 处置建议 |
+|---|---|---|---|---|
+| `_mysecret/` | 目录(5.5M, 4文件+1子目录) | 2026-06-24 22:38 | 已查内容——是 android_settings 场景的采集 episode 存档(CAP0005,Wi-Fi 添加隐藏网络的指令测试数据)+ reflect_report.json + repaired_instructions.json + 打包 tgz。目录名含"secret"只因测试指令内容是"取名叫 MySecretNet 的隐藏 Wi-Fi",**不是凭据目录**;grep 全部 json 未命中 key/token/password/Bearer/PEM 特征。已被 `/_*/` 规则覆盖,不会再入 git | 留(用户决定)——内容非敏感但命名易引起误解,建议用户核实后按数据版式归位到 `data/<date>/android_settings/trajectories/` 或直接清掉(episode 数量少,价值存疑) |
+| `d16_result.tgz` | 文件(17.6MB) | 2026-06-15 19:21 | 数据快照 tgz,存储规范"数据快照→留(可能还要回看)";已被 `*.tgz` 规则覆盖 | 留(用户决定) |
+| `d17_snapshot.tgz` | 文件(14.0MB) | 2026-06-15 21:04 | 同上 | 留(用户决定) |
+| `desktop_impossible_samples.tgz` | 文件(18.9MB) | 2026-06-24 14:41 | 同上;与根目录同名解压目录 `desktop_impossible_samples/` 并存(该目录建议一并处理,不在本次 `??`/模式扫描范围内未单列) | 留(用户决定) |
+| `desktop_probe_set.tgz` | 文件(22.9MB) | 2026-06-24 18:15 | 同上 | 留(用户决定) |
+| `collections/` | 目录(550M) | 2026-06-30 01:17 | 采集产物目录,应归位到 `data/<date>/<app>/trajectories/`(§1 数据目录版式);体量大(550M),已被 `/collections/` 规则覆盖不再入 git,但物理位置未迁移 | 归位到 `data/<date>/<app>/`(用户按批次拆分后迁移,550M 建议先确认哪些批次已完成迁移、哪些是孤儿再动) |
+| `data/` | 目录(6.7M) | 2026-07-03 02:28 | 已经是版式目标目录本身(`data/<date>/<app>/{graph,instructions,trajectories}`);已被 `/data/` 规则覆盖,行为符合预期,只是列出核对 | 留(此目录就是正确的归宿,不是杂物) |
+
+#### §C. `.gitignore` 的未提交改动本身
+
+| 路径 | 类型 | 最后修改 | 判定依据(存储规范条款) | 处置建议 |
+|---|---|---|---|---|
+| `.gitignore`(工作区未提交改动,新增"清理补漏 (2026-07-07)"块: `/_*/` `_*.js` `*.tgz` `/collections/` `/data/`) | 未提交的修改(非本任务所做) | 2026-07-07 17:24 | 属于另一会话在本仓库的并发编辑,不属于本次盘点范围,不应被本任务碰或暂存 | 另一会话的未提交改动,留它自己提交 |
+
+#### §D. 当前 `git status --porcelain` 的全部 `??` 未跟踪项(85 条,全部核对)
+
+这些是设计文档(`design/`、`design/modules/`)、`ops/` 运维脚本与文档、`tools/` 正式工具脚本、`research/` 调研笔记、根目录散落的历史 `run_*` 启动脚本、以及几份项目级说明文档。**均不是"一次性调试探针"性质的杂物**——已按存储规范核对,`design/`、`tools/`、`ops/` 三处的文件本身已放在规范要求的正确目录下,只是尚未 `git add`;是否提交、是否精简属用户对这批 WIP 产出的决定,不在"删除代码"主线裁决范围内。
+
+| 路径 | 类型 | 最后修改 | 判定依据(存储规范条款) | 处置建议 |
+|---|---|---|---|---|
+| `CLAUDE-FABLE-5.md` | 文件(120040B) | 2026-06-14 14:02:45 | 项目级说明文档,存储规范未规定位置,非杂物 | 留(用户决定) |
+| `PROJECT_GOAL.md` | 文件(7266B) | 2026-05-26 00:37:53 | 项目级说明文档,存储规范未规定位置,非杂物 | 留(用户决定) |
+| `PROJECT_MOTIVATION_MEMORY.md` | 文件(2529B) | 2026-05-27 12:52:05 | 项目级说明文档,存储规范未规定位置,非杂物 | 留(用户决定) |
+| `design/aliyun_migration_guide.md` | 文件(7107B) | 2026-06-05 11:59:55 | 位置符合规范(设计文档归 design/),仅未 git add,非本次死代码清理范围 | 留(用户决定) |
+| `design/deploy_desktop_js1_prompt.md` | 文件(6637B) | 2026-06-16 21:06:52 | 同上 | 留(用户决定) |
+| `design/deploy_desktop_visual_prompt.md` | 文件(3879B) | 2026-06-30 23:47:25 | 同上 | 留(用户决定) |
+| `design/deploy_two_servers_prompt.md` | 文件(8283B) | 2026-06-16 21:21:29 | 同上 | 留(用户决定) |
+| `design/implementation_plan.md` | 文件(35260B) | 2026-03-07 12:37:32 | 同上 | 留(用户决定) |
+| `design/modules/ab_truthtable_260628.md` | 文件(6496B) | 2026-06-28 16:48:24 | 同上 | 留(用户决定) |
+| `design/modules/app_filter.md` | 文件(1097B) | 2026-04-23 22:43:06 | 同上 | 留(用户决定) |
+| `design/modules/branch_node_finder.md` | 文件(1183B) | 2026-04-23 22:44:30 | 同上 | 留(用户决定) |
+| `design/modules/collection_quality_review_260628.md` | 文件(11807B) | 2026-06-28 11:20:27 | 同上 | 留(用户决定) |
+| `design/modules/collection_review2_260628fix.md` | 文件(12778B) | 2026-06-28 15:57:55 | 同上 | 留(用户决定) |
+| `design/modules/crossapp_composition_design.md` | 文件(19036B) | 2026-06-28 18:01:31 | 同上 | 留(用户决定) |
+| `design/modules/dynamic_ui_traversal.md` | 文件(10892B) | 2026-07-05 19:08:05 | 同上 | 留(用户决定) |
+| `design/modules/env_and_config.md` | 文件(2304B) | 2026-04-23 22:46:00 | 同上 | 留(用户决定) |
+| `design/modules/exploration_memory.md` | 文件(1453B) | 2026-04-23 22:42:53 | 同上 | 留(用户决定) |
+| `design/modules/export_benchmark.md` | 文件(998B) | 2026-04-23 22:45:18 | 同上 | 留(用户决定) |
+| `design/modules/feature_inventory.md` | 文件(867B) | 2026-04-23 22:45:29 | 同上 | 留(用户决定) |
+| `design/modules/intent_coherence_review.md` | 文件(10610B) | 2026-06-28 19:58:28 | 同上 | 留(用户决定) |
+| `design/modules/longtask_intent_review.md` | 文件(8743B) | 2026-06-28 20:14:39 | 同上 | 留(用户决定) |
+| `design/modules/phase1_support.md` | 文件(531B) | 2026-04-23 22:43:23 | 同上 | 留(用户决定) |
+| `design/modules/phase3_support.md` | 文件(794B) | 2026-04-23 22:45:37 | 同上 | 留(用户决定) |
+| `design/modules/scroll_scheme.md` | 文件(18992B) | 2026-07-03 13:58:42 | 同上 | 留(用户决定) |
+| `design/modules/skeptic_capability_audit.md` | 文件(10144B) | 2026-06-28 17:40:17 | 同上 | 留(用户决定) |
+| `design/modules/state_graph.md` | 文件(1220B) | 2026-04-23 22:42:39 | 同上 | 留(用户决定) |
+| `design/modules/subtask_chain_builder.md` | 文件(2453B) | 2026-04-24 16:13:27 | 同上 | 留(用户决定) |
+| `design/modules/task_atom_extractor.md` | 文件(4583B) | 2026-06-14 17:21:59 | 同上 | 留(用户决定) |
+| `design/modules/task_composer.md` | 文件(1450B) | 2026-04-23 22:44:46 | 同上 | 留(用户决定) |
+| `design/modules/trajectory_composer.md` | 文件(284B) | 2026-04-23 22:43:14 | 同上 | 留(用户决定) |
+| `design/osworld_eval_deployment.md` | 文件(6927B) | 2026-07-07 17:39:34 | 同上 | 留(用户决定) |
+| `design/overnight_260707_report.md` | 文件(17746B) | 2026-07-07 04:52:25 | 同上 | 留(用户决定) |
+| `design/pipeline_tracking.md` | 文件(14937B) | 2026-06-16 20:06:58 | 同上 | 留(用户决定) |
+| `design/plans/` | 目录(1文件, 24K) | 2026-07-07 18:01:05 | 位置符合规范(design/ 下的计划文档目录),未 git add | 留(用户决定) |
+| `js1_parallel.sh` | 文件(1968B) | 2026-06-30 13:20:25 | 根目录散落 run 脚本(非 _ 前缀调试探针);存储规范未强制其位置,是否归 ops/ 或删除历史脚本由用户判断 | 留(用户决定) |
+| `js1_parallel2.sh` | 文件(1786B) | 2026-06-30 15:32:06 | 同上 | 留(用户决定) |
+| `js1_short_run.sh` | 文件(1257B) | 2026-06-30 01:27:45 | 同上 | 留(用户决定) |
+| `ops/README.md` | 文件(1141B) | 2026-06-30 20:59:35 | 位置符合规范(ops/ 运维脚本与日志),仅未 git add | 留(用户决定) |
+| `ops/collected_data_log.md` | 文件(1666B) | 2026-06-30 20:59:24 | 同上 | 留(用户决定) |
+| `ops/container_ops_log.md` | 文件(2928B) | 2026-07-01 00:36:29 | 同上 | 留(用户决定) |
+| `ops/launch_guide.md` | 文件(7133B) | 2026-06-30 21:41:31 | 同上 | 留(用户决定) |
+| `ops/overnight_orchestrate.sh` | 文件(5325B) | 2026-07-01 00:54:14 | 同上 | 留(用户决定) |
+| `ops/run_desktop_queue_traverse.sh` | 文件(3732B) | 2026-07-01 00:16:54 | 同上 | 留(用户决定) |
+| `ops/run_mobile_8route_traverse.sh` | 文件(4504B) | 2026-06-30 21:26:24 | 同上 | 留(用户决定) |
+| `ops/run_mobile_queue_traverse.sh` | 文件(4194B) | 2026-07-01 00:42:29 | 同上 | 留(用户决定) |
+| `ops/seed_all.sh` | 文件(4215B) | 2026-06-30 22:26:23 | 同上 | 留(用户决定) |
+| `ops/seed_music.sh` | 文件(2697B) | 2026-06-30 22:19:25 | 同上 | 留(用户决定) |
+| `ops/storage_convention.md` | 文件(2574B) | 2026-06-30 18:26:52 | 同上 | 留(用户决定) |
+| `research/` | 目录(9文件, 172K) | 2026-04-05 01:51:59 | 早期调研笔记目录,位置未被存储规范约束,非一次性调试产物 | 留(用户决定) |
+| `run_batch2_traverse.sh` | 文件(2193B) | 2026-06-19 18:09:43 | 根目录散落 run 脚本(非 _ 前缀调试探针);同 js1_parallel.sh 判据 | 留(用户决定) |
+| `run_batch3.sh` | 文件(1795B) | 2026-06-20 20:16:15 | 同上 | 留(用户决定) |
+| `run_batch_traverse.sh` | 文件(2939B) | 2026-06-19 01:26:10 | 同上 | 留(用户决定) |
+| `run_gen_instructions.sh` | 文件(1828B) | 2026-06-20 15:29:44 | 同上 | 留(用户决定) |
+| `run_graph_android_d16verify.ps1` | 文件(772B) | 2026-06-15 16:56:49 | 同上 | 留(用户决定) |
+| `run_short_desktop.bat` | 文件(612B) | 2026-06-30 01:16:21 | 同上 | 留(用户决定) |
+| `run_short_desktop.sh` | 文件(1182B) | 2026-06-30 00:51:35 | 同上 | 留(用户决定) |
+| `run_synth_batch.sh` | 文件(1699B) | 2026-06-20 03:55:48 | 同上 | 留(用户决定) |
+| `run_visual_calculator.ps1` | 文件(1348B) | 2026-07-03 14:28:34 | 同上 | 留(用户决定) |
+| `run_visual_foldcheck13_allon.ps1` | 文件(1570B) | 2026-07-07 17:25:39 | 同上 | 留(用户决定) |
+| `tools/aggregate_r3.py` | 文件(3911B) | 2026-06-28 19:56:08 | 位置符合规范(正式工具进 tools/),仅未 git add;是否提交由用户决定 | 留(用户决定) |
+| `tools/analyze_box_dedup.py` | 文件(2213B) | 2026-06-14 17:55:38 | 同上 | 留(用户决定) |
+| `tools/annotate_buttons_on_nodes.py` | 文件(5175B) | 2026-06-15 01:46:13 | 同上 | 留(用户决定) |
+| `tools/capture_abnormal_frames.py` | 文件(3916B) | 2026-06-24 18:29:32 | 同上 | 留(用户决定) |
+| `tools/capture_agent_trace.py` | 文件(6079B) | 2026-06-29 22:04:12 | 同上 | 留(用户决定) |
+| `tools/compare_yolo_vs_omniparser.py` | 文件(3210B) | 2026-06-14 17:44:22 | 同上 | 留(用户决定) |
+| `tools/export_sft_dataset.py` | 文件(9158B) | 2026-06-30 23:29:51 | 同上 | 留(用户决定) |
+| `tools/gen_short_batch.py` | 文件(3229B) | 2026-06-30 01:23:28 | 同上 | 留(用户决定) |
+| `tools/inject_preconditions.py` | 文件(5401B) | 2026-06-29 14:55:50 | 同上 | 留(用户决定) |
+| `tools/make_synth_crash_dialogs.py` | 文件(2316B) | 2026-06-24 18:29:48 | 同上 | 留(用户决定) |
+| `tools/probe_abnormal_axis.py` | 文件(3954B) | 2026-06-24 18:30:11 | 同上 | 留(用户决定) |
+| `tools/probe_crash_vlm.py` | 文件(7786B) | 2026-06-24 18:17:33 | 同上 | 留(用户决定) |
+| `tools/render_grounding_overlay.py` | 文件(2455B) | 2026-06-30 21:51:46 | 同上 | 留(用户决定) |
+| `tools/tap_text.py` | 文件(1754B) | 2026-06-30 22:49:13 | 同上 | 留(用户决定) |
+| `tools/test_group_fold_identity.py` | 文件(5954B) | 2026-07-05 19:05:55 | 同上 | 留(用户决定) |
+| `tools/train_qwenvl_lora.sh` | 文件(2602B) | 2026-06-28 19:21:24 | 同上 | 留(用户决定) |
+| `tools/train_qwenvl_lora_single.sh` | 文件(1361B) | 2026-07-01 00:32:30 | 同上 | 留(用户决定) |
+| `tools/trim_trajectory.py` | 文件(14078B) | 2026-06-28 19:36:46 | 同上 | 留(用户决定) |
+| `tools/view_collection_episode.py` | 文件(8408B) | 2026-06-28 19:37:21 | 同上 | 留(用户决定) |
+| `tools/view_trajectory.py` | 文件(18793B) | 2026-06-16 17:22:06 | 同上 | 留(用户决定) |
+| `tools/visual_graph_html.py` | 文件(5288B) | 2026-06-27 17:50:25 | 同上 | 留(用户决定) |
+| `tools/visual_graph_nav.py` | 文件(9064B) | 2026-06-27 20:03:48 | 同上 | 留(用户决定) |
+| `tools/visual_graph_nav_stitch.py` | 文件(8123B) | 2026-06-29 13:25:36 | 同上 | 留(用户决定) |
+| `tools/visualize_trajectory_html.py` | 文件(13098B) | 2026-06-15 20:44:01 | 同上 | 留(用户决定) |
+| `tools/工具.md` | 文件(13422B) | 2026-04-18 14:12:04 | 同上 | 留(用户决定) |
+| `交互式调试器使用手册.md` | 文件(5321B) | 2026-06-17 22:42:59 | 项目级说明文档,存储规范未规定位置,非杂物 | 留(用户决定) |
+
+#### §E. 根目录散落但**已被 git 跟踪**的 `run_*.ps1/.sh/.bat`(模式扫描命中,单独核对)
+
+这批不是"非 git 管理项",是已提交过的按 app 分类的跑图/场景脚本。列出仅供用户参考是否在后续重构里合并/归档,**不属于本次死代码清理的删除候选**(本线只处理 Python 死代码/flag,不处理已提交的 shell/ps1 启动脚本)。
+
+| 路径 | 类型 | 最后修改 | 判定依据(存储规范条款) | 处置建议 |
+|---|---|---|---|---|
+| `run_batch_explore.ps1` | 文件(1756B, 已跟踪git) | 2026-06-04 12:38:01 | 已被 git 跟踪的按app跑图/场景脚本,非未跟踪杂物;是否合并入 ops/ 或归档属后续重构 | 留(用户决定) |
+| `run_batch_explore.sh` | 文件(1612B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_full_graph_calculator_then_clocks.bat` | 文件(161B, 已跟踪git) | 2026-05-27 20:18:40 | 同上 | 留(用户决定) |
+| `run_full_graph_calculator_then_clocks.ps1` | 文件(3195B, 已跟踪git) | 2026-05-27 20:18:23 | 同上 | 留(用户决定) |
+| `run_full_pipeline_setting.ps1` | 文件(1122B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_graph_android_settings.ps1` | 文件(777B, 已跟踪git) | 2026-06-10 21:09:07 | 同上 | 留(用户决定) |
+| `run_graph_android_settings.sh` | 文件(906B, 已跟踪git) | 2026-06-11 12:29:17 | 同上 | 留(用户决定) |
+| `run_graph_calculator.ps1` | 文件(859B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_graph_calculator_valuecontrols.ps1` | 文件(970B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_graph_docker.sh` | 文件(1330B, 已跟踪git) | 2026-06-06 02:28:11 | 同上 | 留(用户决定) |
+| `run_graph_firefox.ps1` | 文件(919B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_graph_setting.ps1` | 文件(865B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_graph_taobao.ps1` | 文件(844B, 已跟踪git) | 2026-06-10 21:09:18 | 同上 | 留(用户决定) |
+| `run_graph_taobao.sh` | 文件(863B, 已跟踪git) | 2026-06-11 12:30:12 | 同上 | 留(用户决定) |
+| `run_graph_vscode.ps1` | 文件(893B, 已跟踪git) | 2026-06-04 22:44:25 | 同上 | 留(用户决定) |
+| `run_graph_writer_valuecontrols.ps1` | 文件(976B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_rewalk.sh` | 文件(2460B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_scenario.ps1` | 文件(950B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_scenario_e2e_test.ps1` | 文件(835B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_scenario_generate.ps1` | 文件(1030B, 已跟踪git) | 2026-06-04 12:38:01 | 同上 | 留(用户决定) |
+| `run_visual_foldcheck6.ps1` | 文件(1029B, 已跟踪git) | 2026-07-06 16:48:29 | 同上 | 留(用户决定) |
+
+### ④.D 非杂物、仅核对(不删)——④.C 全表的读法小结
 - **§D 的 85 条 `??`**:design/(设计文档)、ops/(运维脚本+日志)、tools/(正式工具)、research/(调研笔记)、根目录历史 `run_*.sh/ps1/bat`、几份项目级 md(CLAUDE-FABLE-5.md/PROJECT_GOAL.md 等)。均**位置合规、仅未 git add**,不是"一次性调试探针",不在本次死代码删除线内→留用户判断是否提交/归档。
 - **§E 已被 git 跟踪的根目录 `run_*`**:按 app 分类的跑图/场景启动脚本(calculator/firefox/vscode/taobao/setting/android/docker/rewalk/scenario 等),已提交,非未跟踪杂物→不属删除候选。
 - `.gitignore` 的未提交改动是**另一会话**并发编辑,本任务不碰。

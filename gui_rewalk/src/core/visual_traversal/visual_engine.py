@@ -1103,6 +1103,20 @@ class VisualTraversalEngine:
                         "note": str(r.get("note", "")).strip()})
         return out
 
+    def _segment_regions_cached(self, shot):
+        """[2026-07-07 用户] 同一帧的 VLM 区块只分割一次(按帧 md5 缓存): register 的
+        arrival identity 与紧随的滚动聚合复用【同一次】_segment_regions 结果, 不重复调
+        VLM。不同帧(如 identify 重访)自然 miss 再算一次。"""
+        if not shot:
+            return []
+        import hashlib
+        k = hashlib.md5(shot).hexdigest()
+        if k == getattr(self, "_seg_cache_key", None):
+            return self._seg_cache_val
+        regs = self._segment_regions(shot)
+        self._seg_cache_key, self._seg_cache_val = k, regs
+        return regs
+
     def _regional_scroll_dedup(self, obs, first_elements, state_id):
         """Region-aware aggregation with cross-node dedup. Segment regions, register
         each in self.region_registry: a NEW scrollable region is scrolled to full and
@@ -1129,7 +1143,7 @@ class VisualTraversalEngine:
             logger.info("region-dedup: modal dialog — skip scroll-aggregate "
                         "(fits one viewport, no below-fold)")
             return first_elements
-        regions = self._segment_regions(shot0)
+        regions = self._segment_regions_cached(shot0)   # 复用 identity 同帧那次 seg
         if not regions:
             return self._desktop_regional_scroll(obs, first_elements)
 
@@ -2711,45 +2725,36 @@ class VisualTraversalEngine:
         return {"title": title, "functions": funcs[:24]}
 
     def _arrival_region_set(self, obs, elements):
-        """[2026-07-07 用户] The arrival frame's REGION SET {"role:rid"} for region-set
-        state identity — GEOMETRIC (no VLM): the same left-column/content x-split
-        _desktop_regional_scroll uses, registered in the shared RegionRegistry (stable
-        rids across nodes). A page's identity is its region structure; the sidebar is
-        ONE rid shared across pages, so pages differ by their CONTENT region — pHash-
-        near siblings (Privacy vs Bluetooth, pHash-dist 4) no longer merge. Desktop
-        only; touch / failure / empty -> empty set (register falls back to legacy
-        pHash). Validated: 0 false-merge over fc15's 9 nodes; Privacy!=Bluetooth.
-        revert: `return set()`."""
+        """[2026-07-07 用户] 页面的【区块集合身份】{"role:rid"} —— 用 VLM 区块分割
+        (_segment_regions,同帧缓存复用、不额外调 VLM) 把元素按【真实 bbox】归到各区块,
+        每个区块用其按钮名集合登记到 RegionRegistry 拿稳定 rid。**取代此前的几何 x-split
+        (0.45 一刀切)**:几何切假设“侧栏永远在左 45%”,宽窗口/无侧栏/其他布局全错、还把
+        content 框进空白+边界元素随坐标横跳,是同页分裂的根因。改用 VLM 真实边界后, 归属
+        稳定。touch/无元素/seg 失败 -> 空集(register 回退 legacy pHash)。revert: `return set()`."""
         try:
             if getattr(self, "_is_touch", True) or not elements:
                 return set()
-            sw, sh = self._screen_wh(obs)
-            win = getattr(self.perception, "last_window_xywh", None) or [0, 0, sw, sh]
-            wx, wy, ww, wh = win
-            split_x = wx + 0.45 * ww
-            left = [e for e in elements if e.center[0] < split_x]
-            right = [e for e in elements if e.center[0] >= split_x]
-            rmap = {}
-            if len(left) >= 4:                       # tall left column = nav sidebar
-                rmap["nav_sidebar"] = [(e.name or "").strip() for e in left]
-            rmap["content"] = [(e.name or "").strip() for e in right]
+            shot = obs.get("screenshot") if obs else None
+            regions_px = self._segment_regions_cached(shot) if shot else []
+            if not regions_px:
+                return set()                     # 无 VLM 区块 -> 回退 legacy
+            amap = assign_elements_to_regions(elements, regions_px)   # {region_idx: [els]}
             rset = set()
-            _label = {}
-            for role, names in rmap.items():
-                names = [n for n in names if n]
-                if len(names) < 2:                   # RegionRegistry min_names gate
+            dbg = {}                             # role -> (name, count, first3)
+            for i, rpx in enumerate(regions_px):
+                role = rpx.get("role", "other")
+                names = [(e.name or "").strip() for e in amap.get(i, []) if (e.name or "").strip()]
+                if len(names) < 2:               # RegionRegistry min_names gate
                     continue
                 rid, _ = self.region_registry.register(role, names)
                 rset.add(f"{role}:{rid}")
-                _label[role] = self.region_registry.name_of(rid)   # VLM name (set by seg)
-            # [2026-07-07 用户 诊断] surface the arrival region-set + each region's VLM
-            # display NAME (from region-seg, may be blank until seg runs on first visit)
-            # + member button names (first few + total count). No heuristic, no extra VLM.
-            _nav = [n for n in rmap.get("nav_sidebar", []) if n]
-            _cont = [n for n in rmap.get("content", []) if n]
-            logger.info("[region-id] arrival rset=%s | 侧栏[%s](%d)=%s | 内容[%s](%d)=%s (win=%s)",
-                        sorted(rset), _label.get("nav_sidebar", ""), len(_nav), _nav[:3],
-                        _label.get("content", ""), len(_cont), _cont[:3], win)
+                self.region_registry.set_name(rid, rpx.get("note", ""))
+                dbg[role] = (self.region_registry.name_of(rid), len(names), names[:3])
+            # 监视窗口 [所在]: 显示 nav_sidebar / content 的名字 + 成员(前3+总数)
+            _nn, _ncnt, _nf = dbg.get("nav_sidebar", ("", 0, []))
+            _cn, _ccnt, _cf = dbg.get("content", ("", 0, []))
+            logger.info("[region-id] arrival rset=%s | 侧栏[%s](%d)=%s | 内容[%s](%d)=%s (segVLM)",
+                        sorted(rset), _nn, _ncnt, _nf, _cn, _ccnt, _cf)
             return rset
         except Exception as e:
             logger.warning("[region-id] arrival region-set FAILED (%s) -> legacy pHash "

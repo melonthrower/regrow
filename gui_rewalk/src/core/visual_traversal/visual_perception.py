@@ -273,7 +273,8 @@ def _parse_vlm_json(raw: str):
                     "is_modal": bool(obj.get("is_modal", False)),
                     "modal": obj.get("modal"),
                     "is_system_dialog": bool(obj.get("is_system_dialog", False)),
-                    "is_interruption": bool(obj.get("is_interruption", False))}
+                    "is_interruption": bool(obj.get("is_interruption", False)),
+                    "page": obj.get("page")}
             return obj.get("elements"), meta
         if isinstance(obj, list):
             return obj, dict(empty_meta)

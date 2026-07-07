@@ -3109,17 +3109,30 @@ class VisualTraversalEngine:
         区块数、元素已探比例。已探=元素 visited(点击后标记, 可靠); 未探=其余。轻量
         (只 sum 已存节点), 每轮一次。任何异常静默跳过, 不影响遍历。"""
         try:
-            nb = self.graph.graph.number_of_nodes()
-            tot = done = pend_nodes = 0
+            # 只算【navigation 候选】(排除 display/shallow/chrome 文字),并按名字【全局去重】
+            # —— 共享侧栏(每页都出现的 Network/Bluetooth…)算一批, 不再每节点重复计。
+            uniq: dict = {}                        # norm_name -> visited(跨节点取 OR)
+            pend_nodes = 0
             for _sid, d in self._state_data.items():
-                els = d.get("elements") or []
-                nd = sum(1 for e in els if getattr(e, "visited", False))
-                tot += len(els); done += nd
-                if els and nd < len(els):
+                npend = 0
+                for e in (d.get("elements") or []):
+                    if (getattr(e, "category", "") or "") != "navigation":
+                        continue
+                    key = " ".join((getattr(e, "name", "") or "").lower().split())
+                    if not key:
+                        continue
+                    v = bool(getattr(e, "visited", False))
+                    uniq[key] = uniq.get(key, False) or v
+                    if not v:
+                        npend += 1
+                if npend:
                     pend_nodes += 1
+            tot = len(uniq)
+            done = sum(1 for v in uniq.values() if v)
+            nb = self.graph.graph.number_of_nodes()
             nr = len(getattr(self.region_registry, "_regions", {}))
             pct = int(100 * done / tot) if tot else 0
-            logger.info("[进度] 节点 %d(%d待探) · 区块 %d · 元素 %d/%d已探(%d%%)",
+            logger.info("[进度] 节点 %d(%d待探) · 区块 %d · 导航按钮 %d/%d已探(%d%%)",
                         nb, pend_nodes, nr, done, tot, pct)
         except Exception as e:
             logger.debug("progress log failed: %s", e)

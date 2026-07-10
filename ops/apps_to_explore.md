@@ -62,9 +62,9 @@
 | gimp | GIMP | ✅ 有图(本地VMware) | png ✅已验证 | 待在docker种子VM重跑 |
 | libreoffice_calc | LibreOffice Calc | ⬜ 待建图 | .xlsx/.csv | **独立域, 之前没单独做** |
 | libreoffice_writer | LibreOffice Writer | ✅ 有图(本地) | .docx/.txt | |
-| libreoffice_impress | LibreOffice Impress | ✅ 有图(本地) | .pptx | |
-| vlc | VLC | ✅ 有图(本地) | 媒体文件 | |
-| thunderbird | Thunderbird | ⬜ 待建图 | ⚠️ 需配邮箱账号(否则只有设置向导) | **原清单遗漏! OSWorld 预配账号** |
+| libreoffice_impress | LibreOffice Impress | ✅ 有图(本地) | .pptx ✅已烤入(quarterly_review.pptx, soffice造) | 待docker种子VM重跑 |
+| vlc | VLC | ✅ 有图(本地) | 媒体 ✅已烤入(sample_clip.mp4+sample_tone.mp3, ffmpeg造) | 待docker种子VM重跑 |
+| thunderbird | Thunderbird | ⬜ 待建图 | ✅已烤入(OSWorld预配profile, 账号anonym-x2024@outlook.com) | profile自动带账号, 直接launch |
 | vs_code | VS Code | ✅ 有图(本地) | 打开文件夹(已灌VSCode项目) | |
 | os | GNOME Settings | ✅ 本地图(51节点) | — | 左侧栏21项=跨节点共享按钮 |
 | os | Files (Nautilus) | ✅ 有图 | 已灌Documents/Pictures | |
@@ -77,6 +77,7 @@
 - **待补齐(对齐缺口)**：Chrome、LibreOffice Calc、Thunderbird、Terminal、multi_apps;
 - 已有图都是在**本地 VMware** 建的, 需在 **docker 种子 VM 重跑** 以与采集环境(System_seeded.qcow2)一致;
 - 种子一律**固定预制样本**(确定性, 防 hard reset 间漂移); Thunderbird 另需账号。
+- **种子进度 (2026-06-30)**: Impress/VLC/Thunderbird 已烤进 System_seeded.qcow2(详见 memory desktop-seeded-baseline 第二轮补种)。三应用 + 已有的 Calc/Writer/GIMP/VSCode/Files/Chrome 种子齐 → 桌面 10 域种子层完成, 剩待办=在 docker 种子 VM 上重跑建图(本地图需迁到种子环境一致)。⚠️ config.py 的 impress/vlc seed 接线仅本地, js1 跑前需部署。
 
 ---
 

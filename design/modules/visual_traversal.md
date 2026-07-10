@@ -2,29 +2,34 @@
 
 ## 功能说明
 
-路 B 视觉主导遍历：输入纯截图，用 VLM + OmniParser 识别并命名按钮，
+当前视觉主导遍历：输入纯截图，用 VLM + OmniParser 识别并命名按钮，
 视觉哈希做状态去重，像素坐标直接点击，**全程不依赖 A11y 树**。
 
-这是与现有 `traversal.py`（a11y 主导）**平行**的独立模块，不修改任何既有文件。
+这是当前唯一的图遍历运行时，共享纯视觉 `StateGraph` 和
+`app_lifecycle.py`。旧 UI-tree traversal 已于 2026-07-10 退役。
 
 ## 设计动机
 
-现有按钮识别完全依赖 A11y：元素提取、`state_id`、`global_uid`、回溯全部扫 a11y 树。
-痛点：a11y 里 `name=""` 的哑按钮（toggle、纯图标、Logs 侧栏 label）探不到；
-OmniParser/`GUIDecorator` 接线已存在但从未被决策回路调用（空转）。
-
-用户指令：完全摆脱 A11y，改动不影响现有框架，全部落在新建文件。
+早期实现依赖 UI tree，无法稳定覆盖无名称图标、动态内容与模态表面。
+当前实现以截图中的可见证据作为唯一身份、grounding 和验收来源。
 
 ## 文件结构
 
 ```
 src/core/visual_traversal/
-├── __init__.py            # 导出 VisualPerception/VisualStateRegistry/...
-├── visual_perception.py   # 感知层：截图→YOLO→SoM编号→VLM统一命名→VisualElement
-├── visual_state.py        # 视觉身份：state_id(pHash+SSIM) + element uid(区域指纹)
-├── visual_backtrack.py    # 视觉回溯：Escape → VLM找返回键 → 硬重启回放
-├── visual_engine.py       # BFS 主循环（纯视觉）
-└── artifacts.py           # 产物写盘（StateGraph 兼容 layout）
+├── __init__.py            # 公共感知/状态/Engine 导出
+├── visual_perception.py   # grounding/SoM → VisualElement
+├── visual_state.py        # region/content/pHash 状态身份与元素 UID
+├── region_registry.py     # node ↔ shared region ↔ button 账本
+├── visual_agents.py       # explorer/focus/reviewer/effect 等 VLM 角色
+├── visual_cache.py        # 语义缓存与 VLM 调用账本
+├── visual_router.py       # 最短 hop、逐跳 identify、偏航重规划与 BACK/reset
+├── visual_resume.py       # 临时对象上原子重建 resume runtime
+├── visual_relocate.py     # 实时目标重定位算法
+├── visual_stitch.py       # 滚动帧/区域拼接算法
+├── visual_filter.py       # 候选与键盘/数据控件过滤
+├── visual_engine.py       # 编排主循环与 runtime 提交
+└── artifacts.py           # StateGraph 兼容产物写盘
 
 run_visual_traversal.py    # 入口（含 --perception-only 单图验证模式）
 run_visual_calculator.ps1  # 启动脚本
@@ -394,3 +399,137 @@ icon/'1'）一处点过→他页同名全剪→子页候选塌缩成死端。
 - **STITCH 仅移动端**:`stitching = _stitch_node_image and _is_touch`(小swipe overlap 是安卓调的)。
 - **状态栏条带桌面禁用**:`run_visual_traversal.py` 桌面分支 `visual_filter.SYSTEM_UI_BAND_ENABLED=False`(桌面顶部是菜单栏=真UI,别裁)。
 桌面 SCROLL 走 `osworld_reload.execute_gui_action`(`pyautogui.vscroll(dy)`,需 dy;原 `_scroll_action` 只带方向会报错,故桌面用 dy 动作)。结果存 `vlm_graphs_desktop/`。
+
+## 三层完成度模型·第2层(区块级覆盖账本)接线 (2026-07-08, 小克)
+**病根(共享侧栏重复点的时序洞)**:第一页 A 侧栏 `seen_on={A}`(=1)尚未认定共享 → 点 A「网络」时 `_is_shared_button` 为 False → 只按 **per-state** 记进 `mem`(非 global)。进第二页 B,注册后侧栏 `seen_on={A,B}`(=2)此刻才共享 → B 上「网络」查 `mem.is_explored`(global)→ 当初没记 global → 返 False → **再点一次**。uid 也拦不住(B 的「网络」是另一张截图裁剪,uid 不同)。
+**修法(区块级账本从死代码转正)**:`RegionRegistry.clicked`/`unclicked()` 原是死代码(无处写读)。新增 `mark_clicked(rid,name)`/`is_clicked(rid,name)`(名字经 `_norm` 归一)。给元素打**稳定 region id**(`VisualElement.region_id`,`_regional_scroll_dedup` 在 top-frame `register` 后 + below-fold CHANGE 14 打标点各赋 `e.region_id=rid`)。点击时 `mark_clicked(elem.region_id, elem.name)`(非 seed);`_unvisited_candidates` 开头(visited 检查之后)先查 `is_clicked` → 命中即丢(reason=`region_clicked`)。因 region id **首次注册即固定、跨页由 name-set 重叠(≥0.6)认回**,A 点过 B 当场丢,**无 `seen_on>1` 预热延迟**。纯加法:`region_id` 空处(移动端/桌面无 dedup / 身份计算路径)全自动 no-op。`region_id` 是 dataclass 字段 → `to_dict()` 自动带进 graph 供质检。单测 `tools/test_region_click_ledger.py`(无需 key,3/3 PASS:预热洞关闭/归一一致/未知 region no-op)。节点级(候选耗尽才移动)+按钮级(visited/uid/mem)本已在;此为补上中间层。
+
+## 断点续跑:在既有 graph.json 上继续遍历 (2026-07-08, 小克)
+**缺口**:`graph.save/load` 只存节点+边(elements 已带 `region_id/visited/name/group`、node 带 `action_path_from_root`+`visual_fingerprint`(pHash)+`screenshot_path`);但 4 套去重/身份账本(`RegionRegistry`、`VisualStateRegistry`、`_visited_uids`、`_explored_groups`、`mem`)纯内存、退出即丢 → 重跑会重探。
+**方案(从 graph.json 重建,不加 sidecar)**:引擎新增 `resume_from_graph(graph)`(best-effort,失败返 False → 调用方回退全新跑)。`_rebuild_from_graph` 逐节点重建:①`_state_data`(dict→`VisualElement`,`_template`/hints 未序列化=None/空,走运行时兜底);②`VisualStateRegistry`(pHash 从 fingerprint 直接 `hex_to_hash` 免读图 + `set_buttons` 填身份/覆盖集 + `_region_sets` 现算 + `_clicked`);③`RegionRegistry` 按 `region_id` 分组重建每个 `Region`(names/seen_on/clicked,`rebuild_region` 内归一 + 顶 `_n` 计数器防新 region 撞 id);④`_visited_uids`/`_explored_groups`/`mem`(global-vs-per-state **镜像点击点** `_is_chrome_name or _is_shared_button`);⑤`_bfs_queue`=全节点。**关键**:`_region_set_from_elements` 严格镜像 `_arrival_region_set`(跳 `_IDENTITY_CHROME_ROLES`、`<2 名`门槛),重启 app 落地页才能 region-set 认回既有节点(自动 MERGE,不新建 root)。`_action_count` 续 `graph._action_counter`。
+**入口**:`run_visual_traversal.py --resume <graph.json>` → output_root 指向该图目录(写回同一份,不加 _HHMMSS);`visual_engine.run(resume_path=)` 透传。单测 `tools/test_resume_from_graph.py`(无需 key,dummy stub 构造引擎,2/2 PASS:账本重建+页B已点侧栏项【异 uid】仍被 region 账本丢+未点项保留;坏图 fail-safe 返 False)。**未实机验**:对冒烟图 `--resume` 起一轮看落地页认回(日志 "rset=... SAME as <root> -> MERGE")+ 已探侧栏不再点。**未做**:不序列化 `_template`/replay_hints(现算/退化兜底);不做 UI 变更增量 diff。
+
+## 2026-07-10 — 指定起始模态框的真实遍历闭环
+
+实机复现表明感知层能正确得到 `modal=True`、模态边界及 Identity/IPv4/IPv6/Security 四个页签，但 `VisualTraversalEngine.run()` 在根节点登记前用 `force_first=True` 调用 interruption dismisser。缺少“当前模态框就是待测目标”的任务上下文时，dismisser 会选择 Cancel，导致根节点退回 Settings 主页。修复为显式启动策略：`preserve_initial_surface=True` 时当前画面直接成为根节点并记录 startup policy；默认 `False`，冷启动清 welcome/update 的行为不变。便捷 `visual_engine.run(...)` 已透传，正式 CLI 暂未暴露。
+
+页签闭环同时修复三处：
+
+- `VisualElement.selected` 由 VLM grounding/naming 结构化返回。当前激活页签在 `_regional_scroll_dedup` 中直接写入 region 点击账本；`_unvisited_candidates` 也 fail-safe 排除 selected。`back=True` 的 Cancel/Close 只留给 Router 恢复，不参与普通探索。
+
+## 2026-07-10 — Settings 新图短测：grounding 重试去放大与页面名落盘
+
+- 真机 Background 页连续卡在 75 秒边界，Network/Bluetooth 则需约 53–69 秒，说明整屏 grounding 的大结构化输出不适合统一短 timeout。grounding 现使用单次 150 秒 role timeout（可配置），不再嵌套重试；其它语义 role 保持 75 秒与原 transport policy。
+- 空 grounding 是瞬时感知失败，不是合法页面。`_register()` 现在 fail-closed 抛出 `PerceptionUnavailable`；主循环保存已有图、标记 `perception_unavailable`、不写空节点/边且不 commit 候选，后续 resume 可重试。
+- `ArtifactWriter.save_node()` 新增 `page_name`，同步写入 `state_meta.json` 与 `node_index.json`。
+- startup dismisser 对正常页的 `done` 结果使用明确日志，不再把 force-first 检查写成“interruption flagged”。
+- 离线验证覆盖 role timeout、artifact page name、cache、modal candidate、空感知和动作事务；前两轮真机产物仅作失败证据，不作为可接受图。
+- 第三轮 2-action Settings 探针确认 Background 在 75.6s 成功，3 节点/2 条落地验收边、lint 0 error。VLM ledger 显示 grounding 占约 79% 模型延迟与约 87% completion tokens，后续正常提速应优化 grounding 输入/输出范围，而不是继续调 retry。
+- `_arrival_region_set` 对 tab bar 增加 `tab_selected:<normalized-name>`。IPv4 与 IPv6 即使共享同一个 tab bar 和近似 form body，也会因两个激活 token 发生替换（symmetric diff=2）而登记为不同节点；身份质检不再把这种显式 sibling-tab 差异误报警为过度分裂。
+- reviewer 的模态框 self-heal 可能换成一批全新元素。新 `_retag_healed_regions` 复用同帧 segmentation cache，把 `region/region_id/region_bbox` 与 selected coverage 重新绑定，避免新元素绕过 region 点击账本并重复点击已覆盖页签。
+
+新增 `tools/test_live_modal_traversal.py`：只附着运行中的 VM，不 reset/relaunch/close；启动 `tools/live_status.py` 调试台，打开 review/region-match debug，保存预检、每次感知、独立截图、图与最终 JSON 报告。`tools/test_modal_candidate_policy.py` 离线验证 selected/back 候选、自愈重绑和 sibling-tab 身份。
+
+验证（Windows + VMware Ubuntu Settings “New Profile”，Qwen `qwen3.7-plus`）：
+
+```powershell
+C:\Users\Admin\miniconda3\envs\guiwalk\python.exe -B tools/test_modal_candidate_policy.py
+C:\Users\Admin\miniconda3\envs\guiwalk\python.exe -B tools/test_live_modal_traversal.py --expect-tab Identity --expect-tab IPv4 --expect-tab IPv6 --expect-tab Security --max_actions 3 --max_states 8
+```
+
+结果：离线 PASS；实机 4 states / 3 actions，初始 IPv4，三条边 Identity、IPv6、Security，最终四页签全覆盖，missing=[]、no_effect=0、inconsistent=0、modal_closed=False。报告：`_scratch/modal_traversal_20260710_114716_8692/modal_test_report.json`。已知缺口是表单字段 grounding 仍有 reviewer 告警，本轮没有填写/提交表单；两次 VLM timeout 由既有重试自动恢复。
+
+## 2026-07-10 — 旧 Settings 图质量问题的生产级闭环
+
+对 `result_visual_setting/20260708/setting/graph.json` 的截图复核确认：旧点击闭环只在 `scroll_steps>0` 的屏下元素上运行；当前可见侧栏元素直接沿用节点登记时的中心。窗口/布局约 20–30px 漂移后，`Displays` 的旧中心落到 `Power`，`Removable Media` 落到 `Printers`，`Color` 落到 `Removable Media`。同时 `ClickEffectVerifier` 只在 review debug 中记录，错误边仍先写进图；switch/toggle 又被 explorer 点击并扩成状态，Search Locations 三页签膨胀为六节点，最终在 `max_states` 前耗掉预算。
+
+修复分四层：
+
+1. **所有点击实时重绑**：`_live_center_for` 在实时帧重新定位；对 `nav_sidebar/tab_bar` 的文字控件，VLM 只提供语义名称，最终点击点由区域内 OCR 精确锚定文字中心，避免 VLM 名称正确但 bbox 错绑相邻行。其他控件再按当前 grounding 的归一名称/region 或模板匹配。`scroll_steps=0` 也强制执行，找不到或出 region 即 fail-closed。
+2. **事务式覆盖提交**：不再在定位/执行前写 visited、uid、region clicked、group、memory。失败重试一次；连续失败只退休当前节点候选，不写共享账本，其他页面上的同一侧栏项仍可尝试。
+3. **导航语义验收成为生产 gate**：默认对 navigation/nav_sidebar/tab_bar 点击执行 before/after verifier。`no_effect` 或 `transitioned_inconsistent` 不写目标语义边，并把物理落地状态隔离/重同步。可用 `--no_navigation_effect_verify` 显式关闭，但质量会降级。
+4. **数据状态不扩图**：input/checkbox/radio/switch/toggle/slider/combobox 等保留在元素/能力清单，候选阶段直接视为 node-local；tab/button/link/menu 不受影响。避免配置值笛卡尔积挤占页面预算。
+
+新图证据 schema：节点写 `page_name`；边写 `effect_verdict/effect_note/landing_verified/target_page_name`。`graph_lint.py` 新增截断、运行时 unreachable、自环率、导航边 region、未验收导航边和异常 effect 检查。对旧 41 节点 Settings 图现报告 7 WARN（旧版是 0 WARN），包括 `max_states`、3 个 unreachable、24 条无 region 导航边、58 条未验收导航边和 25.7% 自环。
+
+离线回归：`tools/test_graph_quality_guards.py`、`test_edge_attribution.py`、`test_region_click_guard.py`、`test_region_click_ledger.py`、`test_overlay_split.py`、`test_modal_candidate_policy.py`、`test_resume_from_graph.py`、`test_click_effect_verifier.py`、`test_explorer_done_override.py` 均通过。新增 `tools/test_live_sidebar_rebind.py` 附着当前 VM 并启用调试台：第一轮成功复现 `Displays` 被点到 `Mouse & Touchpad`，verifier 判错并拒绝语义边；修复后将人为偏移 45px 的坐标精确回绑到 `[140,687]`（0px 误差），落页判为 `transitioned_consistent`，报告在 `_scratch/sidebar_rebind_20260710_132127_6408/sidebar_rebind_report.json`，VM 未 reset/close。
+
+正式入口新增 `--require_complete`：若 `stop_reason != frontier_empty` 返回退出码 3，避免预算截断仍以成功码进入后续流程。Settings 启动脚本 `run_visual_setting.ps1` 已从 40 states/150 actions 提高到 80/300，并默认启用该门禁。尚需用新代码跑一轮 Settings 全图，再以 `graph_lint.py --strict` 作为最终闭环；不能再用“节点很多”代替完成度。
+
+## 2026-07-10 — VLM 调用去重与成本可观测性（第一阶段）
+
+本阶段只消除质量等价的重复调用，不修改 Explorer 决策和导航 click-effect 门禁：
+
+1. `VLMCallLedger` 包装纯视觉目录内全部 `predict_mm`，写 `vlm_calls.json`。按 grounding、region segmentation、merged/annotation review、Explorer、page identity、app focus、interruption、click effect 等角色统计 logical calls、transport attempts、cache hits、error、耗时和 token。
+2. VLM grounding 对截图 exact MD5 缓存**原始响应**；命中后重新解析并构造新元素，避免 visited/region/id/template 等运行态跨观察共享。普通重复观察复用；reviewer 的 `force_refresh` 必须真调用模型。
+3. 强刷响应先不进入 canonical cache。模态 reviewer 在最多两次强刷中选择 wrong 最少者，随后同时恢复获胜元素、SoM、page/window/modal/system/interruption、all-elements、node-local 与 raw response，并只提升该 winner。空/失败 grounding 不负缓存。
+4. Region segmentation 增加 exact-MD5 LRU；强刷空结果保留此前成功分区，不用瞬时超时毒化身份。每次 `_arrival_region_set` 入口清空上一帧 region 描述。
+5. merged QA 只有在元素 id/name/bbox 与 SoM exact digest 都一致时，才能作为模态 self-heal 的第一次 verdict；最终 debug 记录 winner 的 review，不记录被淘汰的原始 verdict。
+
+`tools/test_visual_cache.py` 覆盖 exact grounding fresh-object、force bypass、tentative 不污染 canonical、region 空强刷保留、region 描述早退清空、SoM-bound review signature、winner 元数据/响应提升和 ledger 落盘。相关既有 modal/region/overlay/effect/edge/resume/timeout 回归均通过。
+
+实机受控 A/B：`tools/test_live_sidebar_rebind.py --target Network --stale-offset-y 45` 在同一帧故意重复 grounding，并清除单项 region cache 后重访。结果为 3 logical calls（grounding/region/click-effect 各 1）+ 2 cache hits；无缓存的同一受控序列需 5 calls，即本样本减少 40%。导航仍精确落到 Network，报告 `_scratch/sidebar_rebind_20260710_140207_25708/sidebar_rebind_report.json`。该数字不是完整 Settings 图结论；下一阶段需先跑全图收集角色分布，再评估 Explorer 每状态计划和条件式 verifier。
+
+## 2026-07-10 — 纯视觉主链退出 legacy traversal import 图
+
+- 新增共享 `src/core/app_lifecycle.py` 后，`run_visual_traversal.py` 的 startup/relaunch 与 `visual_engine.py` 的 window bbox/surface 均直接依赖该 529 行模块，不再导入 13k+ 行的 A11y `graph/traversal.py`。
+- `StateGraph` 的 `UIElement` 依赖改为 `TYPE_CHECKING`；纯视觉导入图层不会顺带加载 `app_filter`。无 a11y 的窗口聚焦路径也只在真的拿到 a11y tree 时才加载 parser。
+- 包入口不再默认 import/export 已退休的 `VisualBacktracker`；历史 `visual_backtrack.py` 仍可显式导入，当前 Router 行为不变。此前被 `.gitignore` 的 `_*.py` 误吞的本包 `__init__.py` 增加精确例外，其他临时脚本仍保持忽略。
+- 新增 `tools/test_architecture_boundaries.py` 固化 import、兼容 re-export、bbox、启动调用顺序与元素 schema。相关视觉离线回归通过；本次纯结构调整未运行 VM/VLM。
+- 下一拆分优先级不是继续制造小文件：先加主循环表征测试，再抽 resume、实时 targeting、滚动/region 三个职责岛；最后才拆 670 行 `run()` 的事务阶段。
+
+## 2026-07-10 — 原子 resume、run/Router 表征与退役回退器删除
+
+- 新增 `visual_resume.py`：从图重建元素、身份、region、memory、visited/group、frontier 和 action count 时只使用全新临时对象；成功后 Engine 才一次性交换并重绑 Router/Explorer。`None` 或后续坏节点不污染当前 runtime，也不修改输入图 hook。
+- 新增 `test_visual_run_state_machine.py`，直接跑真实 `VisualTraversalEngine.run()` 的纯内存边界，锁定“执行 → 计数 → 登记落点 → 语义验收 → 提交覆盖 → 写边”顺序，并覆盖串页来源隔离、重绑重试和路由后下一轮再点击。
+- 新增 `test_visual_router.py` 6 个现役契约：shared-region 继承、BFS 最少 hop、quarantine 绕行、已知偏航重规划、BACK 上溯、硬重置真实落点与 unknown fail-closed。
+- 删除已无任何生产 import 的 `visual_backtrack.py` 和 5 个旧 replay/LCA/arrival 测试。仍有价值的 pHash cache 抖动、候选页作用域、键盘抑制、兄弟页身份与真实 edge-source 隔离已迁到现役测试。另删除仍导入已退役 `signature_verdict` 的僵尸测试和硬编码旧批次的 `verify_signature_identity.py`，现役身份由 region-set、button containment、list/overlay 契约覆盖。包边界测试要求旧文件和 import spec 都不存在。
+- 扩大回归同步修复了测试本身的契约漂移：box-binding shim 补 review/region/data-control，scroll-locate 用纯 stub 明确模拟 OCR 名称确认，system-UI 测试改为 canonical 包导入，手工图片 probe 无参时给出 usage。这些修正不改生产策略，但让测试重新真正执行现役方法。
+- 全部为 Windows 本地离线/纯内存验证，未操作 VM，未调用 VLM。resume 仍需一次真实落地页续跑闭环。
+
+## 2026-07-10 — 危险名称安全网实现对齐
+
+`visual_filter.effective_category()` 早已按设计取消名称子串强制分类，但 Engine 后续的 `VisualElement.is_dangerous()` 仍保留旧宽表，导致 `Restart tour`、`Format SD card` 等仍在候选阶段被静默剪掉。现改为规范化后的直接会话终止名称精确匹配：`Restart`、`Shut down`、`Log out`、`Factory reset` 等仍作为无模型调用的最小安全网，带更长上下文的子页入口交给 VLM category 和 Explorer 最终确认禁点规则。`test_visual_filter_widen.py` 直接锁定 Engine 实际调用的 `is_dangerous()`，不再测试已不存在的 filter 子串覆写。本改动不新增 VLM 调用，仅做离线验证。
+
+## 2026-07-10 — live monitor 进程结束摘要
+
+`run_visual_traversal.py` 现在以 `--pid <traversal-pid>` 启动 `tools/live_status.py`。
+结束判定绑定真实进程存活状态，不把长时间无日志的 grounding 误判为退出。进程结束后，
+监视台优先读取日志中 `graph output -> ...` 指向的 `graph.json`，报告节点、实测边、已提交
+动作、页面示例；最新 `[进度]` 行补充区块数、导航覆盖和仍有候选的节点数。日志侧累计
+off-app/闪退（并归因最近点击）、Router hard reset、隔离点击/边、VLM/grounding 失败和
+关键感知失败。`stop_reason=frontier_empty` 显示“遍历已完成”；其它停止原因显示“遍历已
+停止”并说明图可否 resume。
+
+兼容入口 `python tools/live_status.py <log>` 保留；无 PID 时必须观察到明确的环境关闭日志
+才结束，不采用静默阈值。离线回归 `tools/test_live_status_summary.py` 覆盖完整结束与预算停止
+两类摘要，另通过 `py_compile` 和 `git diff --check`；尚未等待正在运行的旧监视台实例结束，
+因此本节不声明当前窗口已真机验证（旧进程不会热加载新文件）。
+
+## 2026-07-10 — 闪退按钮成为可持久化的终态
+
+Settings 100/200 resume 实验在 14 节点后反复点击 `Sound`：坐标每轮都在实时帧重新定位，
+但点击后目标窗口消失为桌面，Focus Guard relaunch 回 Network；旧代码既不提交成功覆盖，也
+不累计该 off-app 失败，所以候选永远保持 pending。实验由用户关闭 VM，图保持 14 节点/
+14 实测边；以下修复只做离线验证。
+
+`AppFocusGuard` 的既有单次判断新增结构化 `kind`：`target_missing`、`crash_dialog`、
+`external_app`、`system_overlay`、`unknown/on_app`。完整 verdict/kind/reason 进入原 app-focus
+cache，调用数不变；模型漏 kind 时从 reason 兼容归一。Engine 只把前两类视为按钮导致的
+`app_crash`，避免把 `Learn more` 打开 Chrome 误称为应用闪退。
+
+崩溃事务不调用 `_commit_explored()`：源元素写 `visited/abnormal_reason/abnormal_detail`，
+`StateGraph.abnormal_buttons` 记录 state/element/region/reason/detail/action/timestamps，且不生成
+边、不写成功 region clicked 或 memory。运行时异常 ledger 对稳定共享区块使用
+`(region_id, normalized button)`，因此其它节点上的同一侧栏按钮也跳过；无 region_id 时用
+`(state_id, uid/name)`，避免把其它页面的同名普通按钮误杀。`visual_resume.py` 原子重建该
+ledger，并在恢复 registry/region/memory 时明确排除异常元素的“成功覆盖”。旧图无字段按空
+账本兼容。
+
+`tools/live_status.py` 增加 `[异常按钮]` 事件和结束摘要字段。离线验证覆盖 target-missing 与
+external-app 分类/cache、真实 run-loop 的一次点击→relaunch→记录→无边→不再重试、共享
+region 的跨节点 resume 跳过，以及 graph/monitor round-trip；相关现役回归和 `py_compile`
+通过，尚未做修复后 VM 复跑。两轮实机日志共含 21 次 Sound→桌面（另有一次 Learn more
+打开 Chrome，未计作 crash）；当前 14 节点/14 边 Settings 图已回填唯一
+`Sound/app_crash/r1` 异常记录。加载这份真实图做纯内存 resume 后，Sound 候选为 False、
+`region_registry.is_clicked(r1, Sound)` 为 False，说明“跳过”没有伪装成成功覆盖。

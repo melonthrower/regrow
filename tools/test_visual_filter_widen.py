@@ -1,11 +1,10 @@
-"""Priority-1 offline test: danger net narrowed + display/shallow no longer dropped.
+"""Priority-1 offline test: direct-danger guard + widened candidate categories.
 
 No emulator, no VLM. Exercises the pure helpers in visual_filter that decide
 which rows reach the ExplorerAgent. Validates:
-  1. The narrowed _DANGER_NAMES net no longer wipes Reset/Delete/Erase/Remove/
-     Uninstall/Format rows (they used to be force-dropped before any VLM look),
-     while truly-irreversible-on-tap verbs (shutdown/reboot/factory reset/sign
-     out) are STILL forced dangerous.
+  1. The Engine's exact-name safety net no longer wipes Reset/Delete/Erase/
+     Remove/Uninstall/Format rows, while direct session-ending controls remain
+     blocked even if their VLM category drifts.
   2. is_enqueueable keeps navigation/shallow/display and excludes only dangerous.
   3. candidate_priority orders nav < unknown < shallow < display (explore-order
      hint, not a keep/drop signal).
@@ -14,6 +13,11 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from gui_rewalk.src.core.visual_traversal import visual_filter as vf
+from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+
+def _element(name):
+    return VisualElement(0, name, [0, 0, 10, 10], [5, 5])
 
 
 def main():
@@ -33,15 +37,15 @@ def main():
         ("卸载", "navigation"),
     ]
     for name, cat in recovered:
-        eff = vf.effective_category(cat, name)
-        assert eff != vf.DANGEROUS_CATEGORY, \
-            f"{name!r} wrongly forced dangerous (eff={eff})"
+        assert vf.effective_category(cat, name) == cat
         assert vf.is_enqueueable(cat, name), f"{name!r} should be enqueueable"
+        assert not _element(name).is_dangerous(), \
+            f"{name!r} wrongly hit the Engine direct-danger guard"
     print(f"[1a] {len(recovered)} reset/delete/remove/uninstall/format rows "
           f"recovered (no longer force-dropped)")
 
-    # 1b. truly-irreversible-on-tap verbs are STILL forced dangerous regardless
-    #     of the VLM category.
+    # 1b. Direct session-ending labels remain a deterministic Engine guard even
+    #     when the VLM category is wrong. The filter itself still trusts category.
     still_danger = [
         ("Shut down", "navigation"),
         ("Power off", "shallow"),
@@ -55,10 +59,13 @@ def main():
         ("恢复出厂", "navigation"),
     ]
     for name, cat in still_danger:
-        assert vf.effective_category(cat, name) == vf.DANGEROUS_CATEGORY, \
-            f"{name!r} must stay dangerous"
-        assert not vf.is_enqueueable(cat, name), f"{name!r} must NOT be enqueueable"
-    print(f"[1b] {len(still_danger)} truly-irreversible verbs still dangerous")
+        assert vf.effective_category(cat, name) == cat
+        assert _element(name).is_dangerous(), \
+            f"{name!r} must hit the Engine direct-danger guard"
+    assert not _element("Restart tour").is_dangerous()
+    assert not _element("Format SD card").is_dangerous()
+    print(f"[1b] {len(still_danger)} direct session-ending labels guarded; "
+          "Restart tour / Format SD card remain explorable")
 
     # 2. display/shallow are KEPT (enqueueable) — the dominant silent drop is gone.
     for cat in ("display", "shallow", "navigation", ""):
@@ -78,8 +85,8 @@ def main():
     print(f"[3] priority order nav({p_nav}) == unknown({p_unk}) < "
           f"shallow({p_sh}) < display({p_dis})")
 
-    print("ALL PASS — danger net narrowed to irreversible-on-tap; display/shallow "
-          "rows now reach the ExplorerAgent as low-priority candidates.")
+    print("ALL PASS — exact direct-danger guard blocks session killers without "
+          "substring false positives; display/shallow rows reach the Explorer.")
 
 
 if __name__ == "__main__":

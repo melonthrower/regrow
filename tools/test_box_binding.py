@@ -158,6 +158,18 @@ class _Shim:
     pass
 
 
+class _NoDebug:
+    enabled = False
+
+
+class _NoRegions:
+    def shared_button_names(self):
+        return frozenset()
+
+    def is_clicked(self, _region_id, _name):
+        return False
+
+
 def test_false_clickable_not_pruned():
     els = _agg_node_like_contacts()
     VisualTraversalEngine._renumber_unique(els)
@@ -168,9 +180,13 @@ def test_false_clickable_not_pruned():
     shim = _Shim()
     shim._state_data = {"S": {"elements": els}}
     shim._visited_uids = set()
+    shim._explored_groups = set()
     shim.mem = ExplorationMemory()
+    shim.review_debug = _NoDebug()
+    shim.region_registry = _NoRegions()
     shim._unvisited_candidates = \
         VisualTraversalEngine._unvisited_candidates.__get__(shim)
+    shim._is_data_control = VisualTraversalEngine._is_data_control
     shim._is_generic_name = VisualTraversalEngine._is_generic_name
     shim._is_chrome_name = VisualTraversalEngine._is_chrome_name
 

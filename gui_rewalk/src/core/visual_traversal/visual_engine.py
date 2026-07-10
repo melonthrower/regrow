@@ -14,6 +14,7 @@ Reuses ``StateGraph`` (add_state/add_transition/save) with ``state_type=
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import tempfile
@@ -21,6 +22,7 @@ import os
 from collections import deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ..app_lifecycle import _get_app_window_bbox, _surface_app_window
 from .visual_perception import VisualPerception, VisualElement
 from .visual_state import (VisualStateRegistry, ElementMatcher,
                            assign_element_uids, signature_names)
@@ -30,9 +32,25 @@ from .artifacts import ArtifactWriter
 from . import visual_relocate as _reloc
 # [REGION-SCROLL CHANGE 8] region-dedup (node→region→button). Only used when the
 # region_dedup flag is on; import is harmless otherwise. revert: remove this import.
-from .region_registry import RegionRegistry, assign_elements_to_regions
+from .region_registry import RegionRegistry, assign_elements_to_regions, norm_names
+from .visual_resume import (
+    VisualResumeRebuilder,
+    abnormal_button_key as resume_abnormal_button_key,
+    element_from_dict as resume_element_from_dict,
+    region_set_from_elements as resume_region_set_from_elements,
+    sync_live_to_graph as resume_sync_live_to_graph,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class PerceptionUnavailable(RuntimeError):
+    """The live frame produced no trustworthy visual elements.
+
+    This is a transient rollout failure, not a valid empty UI state. Callers
+    must preserve the last good graph and leave the triggering candidate
+    uncommitted so a later resume can retry it.
+    """
 
 DEFAULT_PAUSE = 2.0
 GRAPH_SAVE_INTERVAL = 10
@@ -203,6 +221,10 @@ _REGION_SEG_PROMPT = (
     "- **若有 modal**:以**对话框内部结构**为准划分,role 只能取 "
     "dialog_titlebar / tab_bar / form_body / action_bar / other;"
     "背景(其后的侧栏/主内容)只给一个 role=background 的大框。\n"
+    "  · tab_bar 只用于包含**至少两个同级页面标签**的横向标签栏;多个标签应大致同一 y、"
+    "相邻排列(如 Identity/IPv4/IPv6/Security)。单个表单字段、字段标题、输入框、复选框"
+    "绝不是 tab_bar;不确定时宁可不输出 tab_bar,归入 form_body。tab_bar 的 bbox 必须覆盖"
+    "整条标签栏和全部标签,不能只框当前选中的一个标签。\n"
     "- **若无 modal**:role 只能取以下之一——\n"
     "  · titlebar:窗口标题栏(最小化/最大化/关闭)\n"
     "  · menubar:顶部菜单栏(File/Edit…)\n"
@@ -292,6 +314,8 @@ class VisualTraversalEngine:
         settle: bool = True,
         stitch_node_image: bool = False,
         region_dedup: bool = False,
+        preserve_initial_surface: bool = False,
+        verify_navigation_effect: bool = True,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
         from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
@@ -320,6 +344,12 @@ class VisualTraversalEngine:
         # only NEW scrollable regions to full, and SKIPS re-scroll/re-explore of a
         # region already seen on another node. Default OFF = existing behaviour.
         self._region_dedup = bool(region_dedup)
+        # An attached/live run may intentionally start on a functional dialog.
+        # In that mode the current surface is the traversal root, so startup
+        # popup cleanup must not dismiss it before registration.  Keep the
+        # historical cleanup behaviour as the default for cold app launches.
+        self._preserve_initial_surface = bool(preserve_initial_surface)
+        self._verify_navigation_effect = bool(verify_navigation_effect)
         self.region_registry = RegionRegistry()
         self._settle_enabled = settle
         # STITCH_NODE_IMAGE (flag, default OFF = exactly today's per-viewport
@@ -341,14 +371,19 @@ class VisualTraversalEngine:
         self._last_scroll_offsets: List[Optional[float]] = []
 
         self.graph = StateGraph(app_name)
+        # [2026-07-08 用户] 落盘前把 live 元素状态回填进节点(见 _sync_live_to_graph)。
+        self.graph._live_sync = self._sync_live_to_graph
         self.registry = VisualStateRegistry()
         self.writer = ArtifactWriter(output_root)
         self.graph_save_path = os.path.join(output_root, "graph.json")
 
-        # Shared per-run cache for the VLM roles (priority-4): keyed by frame
-        # pHash so identical frames cost ONE VLM call. Cleared per app-run.
-        from .visual_cache import VLMRoleCache
-        self.vlm_cache = VLMRoleCache()
+        # Shared per-run cache + role ledger.  The ledger is observational and
+        # persists logical calls, transport attempts, latency/tokens and cache
+        # hits to ``vlm_calls.json`` for cost/quality A/B runs.
+        from .visual_cache import VLMCallLedger, VLMRoleCache
+        self.vlm_ledger = VLMCallLedger(
+            os.path.join(output_root, "vlm_calls.json"))
+        self.vlm_cache = VLMRoleCache(ledger=self.vlm_ledger)
 
         # In-traversal VLM agent roles (a11y-free): semantic page identity,
         # cross-page explored-function memory, and the next-button explorer.
@@ -358,27 +393,47 @@ class VisualTraversalEngine:
             classify_edge_consistency, classify_scroll_waste, ClickEffectVerifier)
         self._classify_edge_consistency = classify_edge_consistency
         self._classify_scroll_waste = classify_scroll_waste
-        # [spec C] semantic click-effect verifier (debug-mode). no_change is decided
-        # cheaply by the registry state-id at the call site (pHash/SSIM identity), so
-        # the verifier is only asked to judge CONSISTENCY on a real transition — one
-        # VLM call per page change, zero on self-loops.
-        self.click_verifier = ClickEffectVerifier(agent)
-        self.page_judge = PageIdentityJudge(agent, cache=self.vlm_cache)
+        # Production semantic click-effect gate: one before/after call for each
+        # navigation click; no-effect and wrong landings are quarantined.
+        self.click_verifier = ClickEffectVerifier(
+            agent, ledger=self.vlm_ledger)
+        self.page_judge = PageIdentityJudge(
+            agent, cache=self.vlm_cache, ledger=self.vlm_ledger)
         self.mem = ExplorationMemory()
-        self.explorer = ExplorerAgent(agent, self.mem)
+        # Resume rehydration is built entirely on fresh temporary objects.  The
+        # factories clone the live registry configuration so a later resume does
+        # not silently reset tuned identity/region thresholds to class defaults.
+        self._resume_rebuilder = VisualResumeRebuilder(
+            registry_factory=lambda: VisualStateRegistry(
+                phash_threshold=self.registry.phash_threshold,
+                ssim_threshold=self.registry.ssim_threshold,
+            ),
+            region_registry_factory=lambda: RegionRegistry(
+                overlap_threshold=self.region_registry.overlap_threshold,
+                min_names=self.region_registry.min_names,
+            ),
+            memory_factory=ExplorationMemory,
+            element_type=VisualElement,
+            identity_chrome_roles=_IDENTITY_CHROME_ROLES,
+            normalize_name=_norm_name,
+            is_chrome_name=self._is_chrome_name,
+        )
+        self.explorer = ExplorerAgent(
+            agent, self.mem, ledger=self.vlm_ledger)
         # Exception-handling agent (two-layer, 用户 2026-07-05): grounding flags
         # is_interruption on a frame (boot wizard / cookie / update / permission /
         # ad popup); this VLM agent then picks the control that closes it so we
         # register the REAL page, not the popup (task #42). No hard-coded close-word
         # list — the VLM decides, so non-standard keys / multi-step / decline cases
         # all work.
-        self.interruption = InterruptionDismisser(agent)
+        self.interruption = InterruptionDismisser(
+            agent, ledger=self.vlm_ledger)
         self._dismiss_enabled = True
         # [2026-07-06] Annotation QA: after a node is grounded, a reviewer VLM checks
         # the boxes like a human (wrong / missing / duplicate). Log-only wiring for
         # now (safe, fails open) — surfaces grounding quality per node; the dedup /
         # re-ground / stop-scroll consumption is a follow-up.
-        self.reviewer = AnnotationReviewer(agent)
+        self.reviewer = AnnotationReviewer(agent, ledger=self.vlm_ledger)
         # [2026-07-06] DEBUG-agent mode: with env GUIWALK_REVIEW_DEBUG=1, persist
         # every node's reviewer verdict + engine mis-click/retarget events to
         # <output_root>/_review_debug.jsonl (structured, UTF-8) so a run's grounding
@@ -395,9 +450,10 @@ class VisualTraversalEngine:
         if self.review_debug.enabled:
             logger.info("review DEBUG sink ON -> %s", _dbg_path)
         # Let perception reuse the same pHash cache for its naming call so a
-        # re-perceived identical frame (backtrack re-observe) isn't re-named.
+        # re-perceived identical frame (route/reconcile re-observe) isn't re-named.
         try:
             self.perception.cache = self.vlm_cache
+            self.perception.vlm_ledger = self.vlm_ledger
         except Exception:
             pass
         # [2026-07-07 用户 删除] 感知 state-reuse(pHash 抄近路)已删:它在 grounding
@@ -409,7 +465,9 @@ class VisualTraversalEngine:
         # dialog, or a different app — so off-app screens never become nodes.
         self.relaunch_fn = relaunch_fn
         self.focus_guard = (
-            AppFocusGuard(agent, app_name, cache=self.vlm_cache, is_touch=self._is_touch)
+            AppFocusGuard(
+                agent, app_name, cache=self.vlm_cache,
+                is_touch=self._is_touch, ledger=self.vlm_ledger)
             if focus_guard_enabled else None)
         self._relaunch_attempts = 0
 
@@ -424,6 +482,16 @@ class VisualTraversalEngine:
         self._state_data: Dict[str, Dict[str, Any]] = {}
         self._bfs_queue: deque[str] = deque()
         self._visited_uids: set[str] = set()
+        # Failed live-target / semantic-effect attempts are retried once.  The
+        # second failure retires only this node-local candidate (without marking
+        # the shared region ledger), preventing an infinite retry while allowing
+        # the same shared button to be resolved from another stable page.
+        self._click_failures: Dict[Tuple[str, str], int] = {}
+        # Terminal button failures. Shared desktop regions use region_id+name;
+        # pages without a stable region fall back to state_id+uid/name.
+        self._abnormal_buttons: set[tuple[str, str, str]] = set()
+        self._last_off_app_kind = ""
+        self._last_off_app_reason = ""
         # [2026-07-07 用户 问题1] 串页自纠状态: 上一帧真实区块集(自检免费复用)、
         # 每条串页边触发计数、隔离边集(router 规划绕开)。
         self._last_arrival_rset: set = set()
@@ -516,20 +584,21 @@ class VisualTraversalEngine:
                         ) -> Optional[str]:
         """Read-only identity of ``obs``'s frame: which EXISTING state is it?
 
-        Thin wrapper over ``registry.identify`` (pHash-gated, VLM-free, no
-        mutation) that handles the SSIM temp-file. Returns the matched state_id
-        or None when the frame is not a confident match to any known state. Used
-        only to VERIFY the engine's believed position before recording an edge
-        (transition-attribution fix) — never to register or rename a state.
+        Thin wrapper over ``registry.identify`` (VLM-free, no mutation) that
+        handles the SSIM temp-file. Returns the matched state_id or None when the
+        frame is not a confident match to any known state. Used only to VERIFY the
+        engine's believed position before recording an edge (transition-
+        attribution fix) — never to register or rename a state.
 
-        [identity-fix] When the caller has the current frame's grounded
-        ``elements``, their names (buttons AND non-interactive status/label text)
-        are passed as the CONTENT SIGNATURE, so identify() can VETO a pixel
-        (pHash)-near but content-DIFFERENT sibling — the bug where the Search
-        page's pHash matched the Screen page, so a recorded edge's dst pointed at
-        the wrong node (edge-dst corruption → phantom routes → unreachable). With
-        no elements (or an empty/nameless frame) it falls back to pure pHash, so
-        behaviour is unchanged for callers that can't supply a signature.
+        IDENTITY SIGNAL: this passes BOTH the frame's REGION SET (``_arrival_
+        region_set``, geometric) and its element name signature to identify().
+        When the region set is non-empty (desktop / segmented pages) it is the
+        SOLE signal inside identify() — pHash does NOT decide, so a pixel-near but
+        structurally-different sibling (Privacy≈Bluetooth, Search≈Screen) can no
+        longer false-confirm and corrupt the edge dst. Only an empty region set
+        (touch / modal / sparse) falls back to identify()'s content tier
+        (exact-pHash / tight-pHash+SSIM+overlap-veto / button-set containment).
+        See ``VisualStateRegistry.identify`` for the exact branch order.
         """
         if not isinstance(obs, dict):
             return None
@@ -549,8 +618,12 @@ class VisualTraversalEngine:
         # Empty (touch/modal/sparse) -> identify falls back to its legacy pHash+veto.
         _rset = self._arrival_region_set(obs, elements) if elements else set()
         try:
+            # [2026-07-08 用户 根因C] 传 judge:region_set 判 ambiguous(±1 区块抖动)时,
+            # identify 交同一个 VLM judge 仲裁而非直接 None —— back 落到抖了一格的已知页
+            # 能认回, 不再误判迷路触发 hard-reset。
             return self.registry.identify(shot, tmp_path, button_names=names,
-                                          region_set=_rset)
+                                          region_set=_rset,
+                                          judge=self._judge_same_page)
         except Exception as e:
             logger.debug("frame identity check failed (%s)", e)
             return None
@@ -612,7 +685,8 @@ class VisualTraversalEngine:
             prev = cur
         return obs
 
-    def _dismiss_interruptions(self, obs: Dict[str, Any]) -> Dict[str, Any]:
+    def _dismiss_interruptions(self, obs: Dict[str, Any],
+                               force_first: bool = False) -> Dict[str, Any]:
         """Close interruption popups overlaying the real page so the node we
         register is the app itself, not the popup (task #42: boot wizard / cookie /
         update / rating / permission / ad). Two-layer (用户): the grounding agent
@@ -621,7 +695,15 @@ class VisualTraversalEngine:
         non-standard keys / multi-step / decline-don't-accept all work). Bounded
         loop dismiss -> re-observe -> re-check so stacked popups clear and a
         mis-judged frame can't loop forever. Flag-guarded; fails safe (returns the
-        latest obs on any error) so it never blocks exploration."""
+        latest obs on any error) so it never blocks exploration.
+
+        force_first (用户 2026-07-08): at app startup, ASK THE DISMISSER on the very
+        first frame even if the grounder did NOT flag is_interruption. Geometry-blind
+        welcome/update overlays are exactly the frames the grounder may mis-tag as a
+        functional modal; the dismisser's own prompt judges semantically and safely
+        returns ``done`` on a genuinely normal page, so an unconditional first look
+        can't register a welcome page as the root node. Later rounds still gate on
+        the flag (cheap, avoids a VLM call once the app is clean)."""
         if not getattr(self, "_dismiss_enabled", True) or self.interruption is None:
             return obs
         for _round in range(INTERRUPTION_MAX_ROUNDS):
@@ -633,7 +715,10 @@ class VisualTraversalEngine:
             except Exception as e:
                 logger.debug("dismiss: perception failed (%s)", e)
                 return obs
-            if not getattr(self.perception, "last_is_interruption", False):
+            flagged = getattr(self.perception, "last_is_interruption", False)
+            # first startup frame: consult the dismiser regardless of the grounder
+            # flag (it returns done on a normal page); afterwards trust the flag.
+            if not flagged and not (force_first and _round == 0):
                 return obs  # no (longer an) interruption popup -> settled
             decision = self.interruption.decide(shot, els)
             btn = decision.get("button")
@@ -643,8 +728,13 @@ class VisualTraversalEngine:
                 verdict=(getattr(btn, "name", "") if btn else "no-control"),
                 reason=str(decision.get("reason", ""))[:120], round=_round + 1)
             if decision.get("action") != "click" or btn is None:
-                logger.info("dismiss: interruption flagged but no control chosen "
-                            "— leaving frame as-is")
+                if decision.get("action") == "done" and not flagged:
+                    logger.info("dismiss: normal frame confirmed; no interruption")
+                elif flagged:
+                    logger.info("dismiss: interruption flagged but no safe control "
+                                "chosen — leaving frame as-is")
+                else:
+                    logger.info("dismiss: no dismissal requested — leaving frame as-is")
                 return obs
             cx, cy = btn.center
             logger.info("dismiss: closing interruption via '%s' (round %d/%d)",
@@ -1082,7 +1172,10 @@ class VisualTraversalEngine:
         from PIL import Image as _Image
         try:
             im = _Image.open(_io.BytesIO(shot)).convert("RGB"); W, H = im.size
-            resp, *_ = self.agent.predict_mm(_REGION_SEG_PROMPT, [_np.asarray(im)])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "region_segmentation", _REGION_SEG_PROMPT,
+                [_np.asarray(im)], getattr(self, "vlm_ledger", None))
         except Exception as e:
             logger.debug("region-seg VLM failed (%s)", e); return []
         t = re.sub(r"^```(?:json)?|```$", "", (resp or "").strip(), flags=re.M).strip()
@@ -1109,7 +1202,7 @@ class VisualTraversalEngine:
                         "note": str(r.get("note", "")).strip()})
         return out
 
-    def _segment_regions_cached(self, shot):
+    def _segment_regions_cached(self, shot, *, force_refresh: bool = False):
         """[2026-07-07 用户] 同一帧的 VLM 区块只分割一次(按帧 md5 缓存): register 的
         arrival identity 与紧随的滚动聚合复用【同一次】_segment_regions 结果, 不重复调
         VLM。不同帧(如 identify 重访)自然 miss 再算一次。"""
@@ -1117,11 +1210,134 @@ class VisualTraversalEngine:
             return []
         import hashlib
         k = hashlib.md5(shot).hexdigest()
-        if k == getattr(self, "_seg_cache_key", None):
+        if not force_refresh and k == getattr(self, "_seg_cache_key", None):
+            if getattr(self, "vlm_ledger", None) is not None:
+                self.vlm_ledger.cache_hit("region_segmentation")
             return self._seg_cache_val
+        cache = getattr(self, "vlm_cache", None)
+        if cache is not None and not force_refresh:
+            hit, regs = cache.lookup_regions(shot)
+            if hit:
+                self._seg_cache_key, self._seg_cache_val = k, regs
+                return regs
         regs = self._segment_regions(shot)
-        self._seg_cache_key, self._seg_cache_val = k, regs
-        return regs
+        if regs:
+            self._seg_cache_key, self._seg_cache_val = k, regs
+            if cache is not None:
+                cache.put_regions(shot, regs)
+            return regs
+        # Empty segmentation is commonly a transient timeout/parse failure. Do
+        # not negative-cache it. A failed forced refresh preserves the previous
+        # successful canonical value instead of poisoning later identity checks.
+        if force_refresh and cache is not None:
+            hit, prior = cache.lookup_regions(shot)
+            if hit and prior:
+                self._seg_cache_key, self._seg_cache_val = k, prior
+                return prior
+        return []
+
+    def _stabilize_region_observations(self, regions, elements):
+        """Reconcile one noisy modal segmentation with confirmed region structure.
+
+        A raw VLM region is only an observation.  For ``tab_bar`` specifically we
+        enforce the structural prior (>=2 horizontally aligned members near the
+        top of the modal).  A weak/singleton observation is dropped; if a confirmed
+        tab layout already exists and the current grounding still sees at least two
+        of its canonical names at that geometry, the cached layout is projected
+        back into this frame.  This absorbs both "one tab" and "no tab_bar" jitter
+        without carrying a tab strip into a different/non-modal page.
+        """
+        regions = [dict(r) for r in (regions or [])]
+        if not getattr(self.perception, "last_is_modal", False):
+            return regions
+        container = getattr(self.perception, "last_window_xywh", None)
+        if not container or not elements:
+            return regions
+
+        cx, cy, cw, ch = container
+        accepted = []
+        strong_tab = False
+        for r in regions:
+            if r.get("role") != "tab_bar":
+                accepted.append(r)
+                continue
+            box = r.get("bbox") or []
+            if len(box) != 4:
+                continue
+            x0, y0, x1, y1 = box
+            members = [e for e in elements
+                       if x0 <= e.center[0] <= x1 and y0 <= e.center[1] <= y1]
+            names = norm_names(e.name for e in members)
+            ys = [e.center[1] for e in members if (e.name or "").strip()]
+            width, height = max(0, x1 - x0), max(1, y1 - y0)
+            aligned = not ys or max(ys) - min(ys) <= max(36, int(height * 0.65))
+            near_top = (y0 + y1) / 2.0 <= cy + ch * 0.48
+            strip_shape = width >= height * 2.0
+            if len(names) >= 2 and aligned and near_top and strip_shape:
+                accepted.append(r)
+                strong_tab = True
+            else:
+                logger.info("region-stability: reject weak tab_bar names=%s "
+                            "aligned=%s near_top=%s strip=%s bbox=%s",
+                            sorted(names), aligned, near_top, strip_shape, box)
+
+        if strong_tab:
+            return accepted
+
+        # No trustworthy raw tab strip.  Reuse a confirmed prototype only when the
+        # current frame independently grounds >=2 canonical tab labels inside it.
+        for cached in self.region_registry.confirmed_layouts("tab_bar", container):
+            x0, y0, x1, y1 = cached["bbox"]
+            visible = norm_names(
+                e.name for e in elements
+                if x0 <= e.center[0] <= x1 and y0 <= e.center[1] <= y1)
+            support = visible & cached["names"]
+            if len(support) < 2:
+                continue
+            accepted.append({k: v for k, v in cached.items()
+                             if k in ("role", "bbox", "scrollable", "note")})
+            logger.info("region-stability: recovered confirmed tab_bar %s from "
+                        "cached geometry; visible support=%s",
+                        cached["id"], sorted(support))
+            break
+        return accepted
+
+    def _retag_healed_regions(self, shot, elements, state_id):
+        """Restore region metadata after modal grounding self-heal.
+
+        ``_heal_grounding_via_review`` may replace the original element list with
+        a freshly grounded one.  Region assignment happens before that review, so
+        the replacement otherwise loses ``region_id``/``region_bbox`` and bypasses
+        the shared click ledger.  Reuse the cached segmentation for the same frame;
+        this performs no scrolling and no extra VLM call.
+        """
+        if not shot or not elements or not self.region_registry:
+            return elements
+        regions = self._segment_regions_cached(shot)
+        regions = self._stabilize_region_observations(regions, elements)
+        amap = assign_elements_to_regions(elements, regions)
+        for i, rpx in enumerate(regions):
+            members = amap.get(i, [])
+            names = [e.name for e in members if (e.name or "").strip()]
+            if not names:
+                continue
+            rid, _ = self.region_registry.register(
+                rpx.get("role", "other"), names,
+                bool(rpx.get("scrollable")), node_id=state_id,
+                bbox=rpx.get("bbox"),
+                container_bbox=getattr(self.perception, "last_window_xywh", None))
+            if not rid:
+                continue
+            for e in members:
+                e.region = rpx.get("role", "other")
+                e.region_id = rid
+                e.region_bbox = list(rpx.get("bbox") or [])
+                if e.region == "tab_bar" and getattr(e, "selected", False):
+                    e.visited = True
+                    self.region_registry.mark_clicked(rid, e.name)
+        logger.info("[模态] 自愈后恢复区块标签: elements=%d regions=%d",
+                    len(elements), len(regions))
+        return elements
 
     def _regional_scroll_dedup(self, obs, first_elements, state_id):
         """Region-aware aggregation with cross-node dedup. Segment regions, register
@@ -1140,17 +1356,26 @@ class VisualTraversalEngine:
         shot0 = obs.get("screenshot")
         if not shot0:
             return first_elements
-        # [2026-07-06] Modal dialogs (Wired settings, …) are fixed overlays that fit
-        # one viewport — no below-fold. Scrolling them only re-detects the same
-        # controls (VLM bbox non-determinism → the appearance matcher counts each as
-        # new) and drags in the dimmed background. Skip scroll-aggregate entirely; the
-        # top frame's elements are already the complete set.
-        if getattr(self.perception, "last_is_modal", False):
-            logger.info("region-dedup: modal dialog — skip scroll-aggregate "
-                        "(fits one viewport, no below-fold)")
-            return first_elements
+        # [2026-07-09 用户] 模态框 = 普通区块容器,不再整体早退。旧版模态帧直接 return,
+        # 顺带跳过了"给子区块打 region_id + 登记"两步 → tab(IPv6/Security)拿不到
+        # region_id、只能按外观 uid 去重(随高亮漂移)→ 同一 tab 在多个分裂节点上反复点。
+        # 现让模态走下面同一条区块路:tab_bar/dialog_titlebar 不可滚(闸门自动跳过,不滚),
+        # form_body 高时按可滚聚合 below-fold。原早退三条理由已被化解:(1)"模态单屏"是错的
+        # (高模态有 below-fold);(2)"重复检测同控件"由 name-dedup(下方 _seen_names)解决;
+        # (3)"拖入变暗背景"由区块内滚 + 感知层 modal-bbox 过滤(visual_perception 705-706)
+        # 双重解决。revert: 恢复此处 last_is_modal 早退。
+        _is_modal = getattr(self.perception, "last_is_modal", False)
         regions = self._segment_regions_cached(shot0)   # 复用 identity 同帧那次 seg
+        regions = self._stabilize_region_observations(regions, first_elements)
+        if _is_modal:
+            logger.info("region-dedup: modal dialog — 走区块路(打 region_id/登记; "
+                        "form_body 可滚则聚合,tab_bar/titlebar 跳过滚动) regions=%d",
+                        len(regions))
         if not regions:
+            # [2026-07-09 用户] 模态帧若分割不出子区块:无区块可打标,滚也无收益,保留旧行为
+            # (原样返回,不做全帧滚动)。非模态页维持原有 _desktop_regional_scroll 兜底。
+            if _is_modal:
+                return first_elements
             return self._desktop_regional_scroll(obs, first_elements)
 
         matcher = ElementMatcher()
@@ -1204,7 +1429,31 @@ class VisualTraversalEngine:
             if not names:
                 continue
             rid, is_new = self.region_registry.register(
-                rpx["role"], names, rpx["scrollable"], node_id=state_id)
+                rpx["role"], names, rpx["scrollable"], node_id=state_id,
+                bbox=rpx.get("bbox"),
+                container_bbox=getattr(self.perception, "last_window_xywh", None))
+            if not rid:
+                # A tentative tab observation is diagnostic-only.  It must not
+                # acquire a ledger id or drive a click in this frame.
+                logger.info("region-stability: no confirmed id for %s names=%s",
+                            rpx["role"], sorted(norm_names(names)))
+                continue
+            # [2026-07-08 用户 三层框架第2层] tag the STABLE region id on every element
+            # of this region (top frame here, below-fold at CHANGE 14 tag site) so the
+            # click ledger (region_registry.mark_clicked/is_clicked) can dedup a shared
+            # sidebar by region — matched back across pages with no seen_on warm-up.
+            for e in rel:
+                e.region_id = rid
+                # The active tab already represents the surface currently being
+                # explored.  Persist it in the region ledger as covered so neither
+                # the ExplorerAgent nor its first-candidate fallback wastes a click
+                # on the highlighted tab (a no-effect self loop observed live on
+                # the Settings Identity/IPv4/IPv6/Security modal).
+                if rpx["role"] == "tab_bar" and getattr(e, "selected", False):
+                    e.visited = True
+                    self.region_registry.mark_clicked(rid, e.name)
+                    logger.info("[模态] 当前 tab 已在位: '%s' (region=%s) — "
+                                "记为已覆盖,不重复点击", e.name, rid)
             # [2026-07-07 用户] piggyback the VLM display name on this seg pass — zero
             # extra call. First-wins (set_name no-ops if already named); cosmetic only.
             self.region_registry.set_name(rid, rpx.get("note", ""))
@@ -1222,14 +1471,38 @@ class VisualTraversalEngine:
                             "skip re-scroll (%d visible btns kept for per-button dedup)",
                             rpx["role"], rid, len(names))
                 continue
-            if not rpx["scrollable"]:
+            # [2026-07-09 用户] 内容类区块(content/form_body)默认按可滚尝试,不完全信 VLM
+            # 的 scrollable 标志 —— VLM 对高模态易漏报 scrollable → 重现"漏 below-fold 元素"。
+            # 代价极小:真不可滚时,滚一下 pHash 不变,stale-patience(SCROLL_PATIENCE=2)即停。
+            # 其余 chrome 类(tab_bar/dialog_titlebar/toolbar/statusbar)仍严格按 VLM 标志。
+            _content_role = rpx["role"] in ("content", "form_body")
+            if not rpx["scrollable"] and not _content_role:
                 continue
-            cx = (rpx["bbox"][0] + rpx["bbox"][2]) // 2
             cy = (rpx["bbox"][1] + rpx["bbox"][3]) // 2
-            # [REGION-SCROLL CHANGE 11] cheap movement tracking every step; VLM-ground
-            # only ~once per page (view changed >= GROUND_STRIDE since last grounding)
-            # plus once at the true bottom — not per step.
-            prev = crop_ph(cur(), rpx["bbox"]); last_g = prev; steps = 0; stale = 0; new_names = []
+            # [2026-07-09 用户] 滚动锚点避开按钮/输入框:区块正中常压在控件上(form_body
+            # 正中=Cloned Address 输入框)→ GNOME 弹 tooltip 气泡 → 遮挡真内容 + 改 pHash
+            # 制造假"moved"信号 → 多滚+多 grounding+误收顶部 chrome(幽灵)。改停在区块内
+            # 最左元素与左边缘之间的空白栏(padding)——够宽(≥24px)就用,否则退回正中。
+            _rleft = rpx["bbox"][0]
+            _elem_left = min([e.center[0] for e in rel], default=_rleft) if rel else _rleft
+            _gutter = _elem_left - _rleft
+            if _gutter >= 24:
+                cx = _rleft + _gutter // 2
+            else:
+                cx = (rpx["bbox"][0] + rpx["bbox"][2]) // 2
+            # [REGION-SCROLL CHANGE 11 / 2026-07-09 用户 互相关重叠判据] 每步只做便宜的帧间
+            # 对齐(cv2 归一化互相关),VLM grounding 只在「自上次识别以来内容累计上移过半屏
+            # (共同区块<50%)」或「真滚动过后到底补一枪」时触发,非每步。取代旧 pHash 判据:
+            # pHash 是标量"变没变"、非平移不变,tooltip 局部叠加会骗出假 moved;互相关是"先对齐
+            # 再看重叠",平移感知,tooltip 无一致位移→shift≈0/低分→不误判。
+            from .visual_stitch import estimate_shift, SHIFT_MATCH_MIN, MIN_SHIFT_PX
+            steps = 0; stale = 0; new_names = []
+            prev_crop = crop_rgb(shot0, rpx["bbox"])   # 上一帧区块裁剪(RGB),互相关基准
+            scrolled_since_ground = 0                  # 自上次 grounding 以来内容累计上移(px)
+            region_h = rpx["bbox"][3] - rpx["bbox"][1] # 区块高,用于 50% 重叠阈值
+            # ever_moved:整段滚动里是否真产生过位移。不可滚区块 shift 恒<MIN_SHIFT_PX →
+            # 全程 False → 不补尾部 grounding → 不重识别顶部固定 chrome(无幽灵)。
+            ever_moved = False
             # [2026-07-06 用户: name-dedup, keep the FIRST (top-frame) sighting] A FIXED
             # item (a sidebar row) re-detected on later scroll steps — the appearance
             # matcher counts it new because the VLM bbox jitters — must NOT be re-added
@@ -1240,30 +1513,60 @@ class VisualTraversalEngine:
             # icons still fall back to the appearance matcher.
             _seen_names = {n.strip().lower() for n in names if n and n.strip()}
             _crops = [crop_rgb(shot0, rpx["bbox"])]   # [CHANGE 14] cheap region crops for stitch
+            # [2026-07-09 用户 已知位移拼图] 与 _crops 严格平行:_crop_shifts[i] = 第 i 帧相对
+            # 第 i-1 帧内容上移的像素(互相关判据顺手已算,无需拼接器重推)。[0]=0(种子无前驱)。
+            # 喂给 stitch_region_crops 直接用,免得它在稀疏表单上重跑 matchTemplate 分数过低而丢帧
+            # → 长图塌成单屏。只有 append 成功的帧才追加对应 shift,保证两列表下标对齐。
+            _crop_shifts = [0]
             while steps < DESKTOP_MAX_SCROLL_STEPS and stale < SCROLL_PATIENCE:
                 scroll_at(cx, cy, "down", 1); steps += 1
                 shot = cur()
                 if not shot:
                     break
+                _appended = False
                 try:
                     _crops.append(crop_rgb(shot, rpx["bbox"]))
+                    _appended = True
                 except Exception:
                     pass
-                cph = crop_ph(shot, rpx["bbox"])
-                moved = not (prev is not None and cph is not None
-                             and (cph - prev) <= VIEW_STABLE_DISTANCE)
-                prev = cph
-                big = (last_g is None or cph is None or (cph - last_g) >= GROUND_STRIDE_DISTANCE)
-                do_ground = big or (not moved and stale == 0)
+                # [2026-07-09 用户 互相关重叠判据] 相邻帧对齐:测这一步内容上移了几像素。
+                # 只测相邻两帧(重叠大、匹配稳),累加得"自上次 grounding 以来共移多少"——
+                # 避开"当前 vs 上次识别帧"重叠过小时 matchTemplate 抓错的坑(见 stitch 注释)。
+                cur_crop = _crops[-1] if _appended else crop_rgb(shot, rpx["bbox"])
+                try:
+                    step_shift, step_score = estimate_shift(prev_crop, cur_crop, 0, 0)
+                except Exception:
+                    step_shift, step_score = 0, 0.0
+                prev_crop = cur_crop
+                # 真移动:位移够大且匹配可信。tooltip 等局部叠加无一致位移→shift≈0 或低分→不算动。
+                moved = (step_shift >= MIN_SHIFT_PX and step_score >= SHIFT_MATCH_MIN)
+                # 记录这帧的已知位移(与 _crops 平行);没动则记 0 → 拼接器视作无新内容不追加。
+                if _appended:
+                    _crop_shifts.append(int(step_shift) if moved else 0)
+                if moved:
+                    ever_moved = True
+                    scrolled_since_ground += step_shift
+                # grounding 触发:(a) 自上次识别以来累计上移 ≥ 半个区块高(共同区块<50%,过半是
+                # 新内容,该重识别);或 (b) 真滚动过、这步停下了(到底),补最后一枪抓尾部。
+                # 不可滚区块:从没动过→(b)被 ever_moved 挡→整轮 0 次 grounding→无幽灵。
+                big = (region_h > 0 and scrolled_since_ground >= 0.5 * region_h)
+                do_ground = big or (not moved and stale == 0 and ever_moved)
                 added = 0
                 if do_ground:
-                    last_g = cph
+                    scrolled_since_ground = 0
                     try:
                         fresh = self.perception.detect_and_name(shot)
                     except Exception:
                         fresh = []
                     for e in fresh:
+                        # [2026-07-09 用户 补 y 判据] grounding 喂的是整帧,返回整屏元素;归属
+                        # 本区块要求中心同时落在区块 x 和 y 内。旧版只筛 x:竖排模态里顶部固定
+                        # chrome(标题栏/tab)与 form_body 同宽(共享 x),滚动中重识别整帧时被
+                        # 误收进来(cy 在区块上方却漏筛)→ 幽灵。真 below-fold 元素滚进视口后
+                        # cy 落在区块 y 范围内,不受影响。x/y 各留 10px 余量吸收 bbox 抖动。
                         if not (rpx["bbox"][0] - 10 <= e.center[0] <= rpx["bbox"][2] + 10):
+                            continue
+                        if not (rpx["bbox"][1] - 10 <= e.center[1] <= rpx["bbox"][3] + 10):
                             continue
                         try:
                             _u, isn = matcher.match_or_add(shot, e.bbox_xywh)
@@ -1286,6 +1589,7 @@ class VisualTraversalEngine:
                             except Exception:
                                 pass
                             e.region = rpx["role"]      # [CHANGE 14] tag below-fold too
+                            e.region_id = rid           # [三层框架第2层] stable region id
                             e.region_bbox = list(rpx["bbox"])   # [2026-07-06 (c)] out-of-region click guard
                             aggregated.append(e); new_names.append(e.name); added += 1
                 # [2026-07-06] Terminate on CROP MOVEMENT alone, not `added`: VLM
@@ -1311,7 +1615,7 @@ class VisualTraversalEngine:
             # (saved by _register) so downstream sees the full region, not just top.
             try:
                 from .visual_stitch import stitch_region_crops
-                comp = stitch_region_crops(_crops)
+                comp = stitch_region_crops(_crops, shifts=_crop_shifts)
                 if comp is not None:
                     import io as _io2
                     from PIL import Image as _Img2
@@ -1319,8 +1623,9 @@ class VisualTraversalEngine:
                     self._region_composites[rpx["role"]] = _buf.getvalue()
             except Exception as _ex:
                 logger.debug("region composite stitch failed (%s)", _ex)
-            logger.info("region-dedup: %s region %s NEW — scrolled, +%d below-fold, "
-                        "composite=%s", rpx["role"], rid, len(new_names),
+            logger.info("region-dedup: %s region %s NEW — scrolled %d steps, +%d below-fold, "
+                        "互相关实测可滚=%s, composite=%s", rpx["role"], rid, steps,
+                        len(new_names), ever_moved,
                         rpx["role"] in self._region_composites)
         return aggregated
 
@@ -2328,19 +2633,66 @@ class VisualTraversalEngine:
                 return [int(e.center[0]), int(e.center[1])]
         return None
 
+    def _ocr_live_center_by_name(
+            self, shot_bytes: bytes, elem: VisualElement) -> Optional[List[int]]:
+        """Resolve a textual navigation target inside its own live region.
+
+        Dense sidebars expose a failure mode that a second VLM call cannot fix:
+        the label can be semantically correct while its returned bbox belongs to
+        the adjacent row.  OCR is used only as a *local coordinate anchor* after
+        the VLM has already supplied the target name and region.  This keeps the
+        semantic/geometry responsibilities separate and avoids full-screen OCR
+        boxes becoming traversal candidates.
+        """
+        role = (getattr(elem, "region", "") or "").lower()
+        if role not in {"nav_sidebar", "tab_bar"}:
+            return None
+        target = _norm_name(getattr(elem, "name", ""))
+        rb = getattr(elem, "region_bbox", None)
+        if len(target) < 2 or not rb or len(rb) != 4:
+            return None
+        try:
+            import io as _io
+            import numpy as _np
+            from PIL import Image as _Image
+
+            image = _Image.open(_io.BytesIO(shot_bytes)).convert("RGB")
+            x0 = max(0, min(image.width - 1, int(rb[0])))
+            y0 = max(0, min(image.height - 1, int(rb[1])))
+            x1 = max(x0 + 1, min(image.width, int(rb[2])))
+            y1 = max(y0 + 1, min(image.height, int(rb[3])))
+            crop = _np.asarray(image.crop((x0, y0, x1, y1)))
+            local = self._map_resolve_name(
+                self._map_name_index(crop), getattr(elem, "name", ""))
+            if local is None:
+                return None
+            point = [x0 + int(local[0]), y0 + int(local[1])]
+            logger.info("live-center OCR anchor '%s' -> %s in %s",
+                        elem.name, point, list(rb))
+            return point
+        except Exception as ex:
+            logger.debug("live-center OCR anchor failed for '%s' (%s)",
+                         getattr(elem, "name", ""), ex)
+            return None
+
     def _live_center_for(self, elem: VisualElement,
                          obs: Optional[Dict[str, Any]]) -> Optional[List[int]]:
         """Return the live center of ``elem`` on the CURRENT frame, or None.
 
-        Fast path: template-match the element's saved appearance into the live
-        screenshot (~80ms). Fallback: re-perceive the whole frame (slow YOLO+VLM)
-        and match by appearance. Used after scrolling a below-the-fold element
-        into view: clicking a stored center captured at a different scroll offset
-        lands on the wrong row (root cause #1). Best-effort — on any failure the
-        caller falls back to the stored center."""
+        Text navigation first uses region-local OCR; other elements use saved
+        appearance or a fresh perception pass.  Used for visible and scrolled
+        elements alike.  On failure the caller rejects the click rather than
+        falling back to a stale center."""
         shot = obs.get("screenshot") if isinstance(obs, dict) else None
         if not shot:
             return None
+        # For textual sidebar/tab navigation, the target name comes from VLM but
+        # the click coordinate comes from exact text geometry inside that region.
+        # This runs before template/VLM bbox matching because both can bind a
+        # semantically-correct label to the adjacent dense-list row.
+        ocr_center = self._ocr_live_center_by_name(shot, elem)
+        if ocr_center is not None:
+            return ocr_center
         # fast template-match path
         tmpl = getattr(elem, "_template", None)
         if tmpl is not None:
@@ -2371,6 +2723,29 @@ class VisualTraversalEngine:
             return None
         if not live:
             return None
+        # Prefer semantic rebinding by the current-frame name.  This is the
+        # critical visible-sidebar path: a stored y can drift by one row after a
+        # maximize/layout change even when scroll_steps==0.  Exact normalized
+        # names are more reliable than appearance for homogeneous sidebar rows.
+        wanted = _norm_name(getattr(elem, "name", ""))
+        named = [le for le in live
+                 if wanted and _name_match(wanted, _norm_name(le.name))]
+        rb = getattr(elem, "region_bbox", None)
+        if rb:
+            in_region = [le for le in named
+                         if rb[0] <= le.center[0] <= rb[2]
+                         and rb[1] <= le.center[1] <= rb[3]]
+            if in_region:
+                named = in_region
+        if named:
+            # Duplicate labels such as '+' are resolved to the occurrence nearest
+            # the stored position; global layout drift is small relative to the
+            # spacing between distinct controls.
+            best_named = min(
+                named,
+                key=lambda le: ((le.center[0] - elem.center[0]) ** 2
+                                + (le.center[1] - elem.center[1]) ** 2))
+            return [int(best_named.center[0]), int(best_named.center[1])]
         matcher = ElementMatcher()
         target_uid, _ = matcher.match_or_add(shot, elem.bbox_xywh)
         # feed live elements through the same matcher; the one whose appearance
@@ -2384,6 +2759,110 @@ class VisualTraversalEngine:
         if best is None:
             return None
         return [int(best.center[0]), int(best.center[1])]
+
+    @staticmethod
+    def _is_data_control(elem: VisualElement) -> bool:
+        """Controls whose value changes data but does not open a new surface.
+
+        They remain in node artifacts/capability inventory, but exploring every
+        checkbox, radio, input, or switch creates a state-product explosion (the
+        old Settings graph spent six nodes on a three-tab Search Locations dialog).
+        Tabs/buttons/links/menus are deliberately not covered by this gate.
+        """
+        typ = " ".join((getattr(elem, "el_type", "") or "").lower().split())
+        return typ in {
+            "input", "textbox", "text field", "text_field", "checkbox",
+            "radio", "radio button", "switch", "toggle", "slider",
+            "combobox", "combo box", "select", "dropdown",
+        }
+
+    def _commit_explored(self, state_id: str, elem: VisualElement,
+                         is_seed: bool) -> None:
+        """Commit coverage only after a click is located, executed and verified."""
+        elem.visited = True
+        self._visited_uids.add(elem.uid)
+        rid = getattr(elem, "region_id", "") or ""
+        if rid and self.region_registry and not is_seed:
+            self.region_registry.mark_clicked(rid, elem.name)
+        group = (getattr(elem, "group", "") or "").strip()
+        if group:
+            self._explored_groups.add((state_id, group))
+        if not is_seed:
+            self.mem.mark_explored(
+                state_id, elem.name,
+                global_scope=(self._is_chrome_name(elem.name)
+                              or self._is_shared_button(elem.name)))
+        self._click_failures.pop((state_id, elem.uid or elem.name), None)
+
+    def _record_click_failure(self, state_id: str, elem: VisualElement,
+                              reason: str) -> int:
+        """Retry once, then retire locally without poisoning shared coverage."""
+        key = (state_id, elem.uid or elem.name)
+        count = self._click_failures.get(key, 0) + 1
+        self._click_failures[key] = count
+        self.review_debug.record_event(
+            "click_rejected", node=state_id, elem=elem.name,
+            reason=reason, attempt=count)
+        if count >= 2:
+            elem.visited = True
+            logger.error("click target '%s' rejected twice (%s) — retiring on "
+                         "node %s without shared-ledger coverage",
+                         elem.name, reason, state_id[:8])
+        else:
+            logger.warning("click target '%s' rejected (%s) — will retry once",
+                           elem.name, reason)
+        return count
+
+    @staticmethod
+    def _abnormal_button_key(state_id: str, elem: VisualElement):
+        return resume_abnormal_button_key(
+            state_id,
+            getattr(elem, "name", "") or "",
+            getattr(elem, "uid", "") or "",
+            getattr(elem, "region_id", "") or "",
+            _norm_name,
+        )
+
+    def _is_abnormal_button(self, state_id: str, elem: VisualElement) -> bool:
+        return self._abnormal_button_key(state_id, elem) in getattr(
+            self, "_abnormal_buttons", set())
+
+    def _record_abnormal_button(
+        self,
+        state_id: str,
+        elem: VisualElement,
+        reason: str,
+        detail: str,
+        action: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Retire and persist a crashing button without claiming coverage/edge."""
+        reason = str(reason or "unknown")
+        detail = str(detail or "")[:240]
+        elem.visited = True
+        elem.abnormal_reason = reason
+        elem.abnormal_detail = detail
+        key = self._abnormal_button_key(state_id, elem)
+        self._abnormal_buttons.add(key)
+        self.graph.record_abnormal_button(
+            state_id=state_id,
+            element_id=str(getattr(elem, "id", "")),
+            element_uid=str(getattr(elem, "uid", "") or ""),
+            element_name=str(getattr(elem, "name", "") or ""),
+            region=str(getattr(elem, "region", "") or ""),
+            region_id=str(getattr(elem, "region_id", "") or ""),
+            reason=reason,
+            detail=detail,
+            action=action,
+        )
+        logger.error(
+            "ABNORMAL BUTTON '%s': reason=%s state=%s region_id=%s detail=%s "
+            "— skipping this button and continuing",
+            elem.name, reason, state_id[:8],
+            getattr(elem, "region_id", "") or "(node-local)", detail)
+        self.review_debug.record_event(
+            "abnormal_button", node=state_id, elem=elem.name,
+            reason=reason, detail=detail,
+            region_id=getattr(elem, "region_id", "") or "")
 
     # ── bottom-tab x-targeting ─────────────────────────────────────────────
     # A bottom tab-bar (clock: Alarm/Clock/Timer/Stopwatch; dialer/contacts/
@@ -2563,7 +3042,6 @@ class VisualTraversalEngine:
         if getattr(self, "_is_touch", True):
             return
         try:
-            from ..graph.traversal import _get_app_window_bbox, _surface_app_window
             bbox = _get_app_window_bbox(self.env, self.app_name)
             # A click can tile/resize the window to a half-screen (w~1032 vs the
             # ~1850 full work-area) — then Dock/wallpaper re-enter the frame and
@@ -2601,14 +3079,23 @@ class VisualTraversalEngine:
         On guard-disabled / no relaunch_fn the obs is returned unchanged with
         ``on_app=True`` (we can't tell / can't recover, so don't block).
         """
+        self._last_off_app_kind = ""
+        self._last_off_app_reason = ""
         if self.focus_guard is None or self.relaunch_fn is None:
             return obs, False, True
         shot = obs.get("screenshot")
         if not shot:
             # No screenshot to judge — treat as off-app so we don't register a
             # blank/garbage node, but we have nothing to relaunch from here.
+            self._last_off_app_kind = "target_missing"
+            self._last_off_app_reason = "observation has no screenshot"
             return obs, False, False
         on_app = self.focus_guard.on_app(shot)
+        if not on_app:
+            self._last_off_app_kind = getattr(
+                self.focus_guard, "last_kind", "unknown") or "unknown"
+            self._last_off_app_reason = getattr(
+                self.focus_guard, "last_reason", "") or ""
         # [agent transcript] record the看家工 verdict (in/out of app) per check.
         self.review_debug.record_agent(
             "app_focus", step=self._action_count,
@@ -2624,10 +3111,17 @@ class VisualTraversalEngine:
             try:
                 settled = self._settle(obs) if self._settle_enabled else obs
                 s2 = settled.get("screenshot") if settled else None
-                if s2 and self.focus_guard.on_app(s2):
-                    on_app = True
-                    obs = settled
-                    shot = s2
+                if s2:
+                    settled_on_app = self.focus_guard.on_app(s2)
+                    if settled_on_app:
+                        on_app = True
+                        obs = settled
+                        shot = s2
+                    else:
+                        self._last_off_app_kind = getattr(
+                            self.focus_guard, "last_kind", "unknown") or "unknown"
+                        self._last_off_app_reason = getattr(
+                            self.focus_guard, "last_reason", "") or ""
             except Exception:
                 pass
         # Cheap dismiss first: an OS permission dialog or a GMS/Google sign-in
@@ -2648,6 +3142,11 @@ class VisualTraversalEngine:
                     logger.info("focus guard: BACK dismissed an off-app overlay "
                                 "(OS/GMS dialog) — stayed in '%s'", self.app_name)
                     on_app = True
+                elif shot:
+                    self._last_off_app_kind = getattr(
+                        self.focus_guard, "last_kind", "unknown") or "unknown"
+                    self._last_off_app_reason = getattr(
+                        self.focus_guard, "last_reason", "") or ""
             except Exception as e:
                 logger.debug("focus guard: BACK-dismiss failed (%s)", e)
         attempts = 0
@@ -2711,13 +3210,15 @@ class VisualTraversalEngine:
         title = min(title_cands)[1] if title_cands else funcs[0]
         return {"title": title, "functions": funcs[:24]}
 
-    def _arrival_region_set(self, obs, elements):
+    def _arrival_region_set(self, obs, elements, *,
+                            force_region_refresh: bool = False):
         """[2026-07-07 用户] 页面的【区块集合身份】{"role:rid"} —— 用 VLM 区块分割
         (_segment_regions,同帧缓存复用、不额外调 VLM) 把元素按【真实 bbox】归到各区块,
         每个区块用其按钮名集合登记到 RegionRegistry 拿稳定 rid。**取代此前的几何 x-split
         (0.45 一刀切)**:几何切假设“侧栏永远在左 45%”,宽窗口/无侧栏/其他布局全错、还把
         content 框进空白+边界元素随坐标横跳,是同页分裂的根因。改用 VLM 真实边界后, 归属
         稳定。touch/无元素/seg 失败 -> 空集(register 回退 legacy pHash)。revert: `return set()`."""
+        self._last_regions_desc = []
         try:
             # 身份看【全量元素】(含 display 标题等非交互项,最稳定);过滤后的候选只用于探索。
             _perc = getattr(self, "perception", None)
@@ -2725,35 +3226,102 @@ class VisualTraversalEngine:
             if getattr(self, "_is_touch", True) or not all_els:
                 return set()
             shot = obs.get("screenshot") if obs else None
-            regions_px = self._segment_regions_cached(shot) if shot else []
+            if not shot:
+                regions_px = []
+            elif force_region_refresh:
+                regions_px = self._segment_regions_cached(
+                    shot, force_refresh=True)
+            else:
+                # Preserve compatibility with small test doubles/overrides that
+                # still expose the historical one-argument method.
+                regions_px = self._segment_regions_cached(shot)
+            regions_px = self._stabilize_region_observations(regions_px, all_els)
             if not regions_px:
                 return set()                     # 无 VLM 区块 -> 回退 legacy
             amap = assign_elements_to_regions(all_els, regions_px)   # {region_idx: [els]}
             rset = set()
             dbg = {}                             # role -> (name, count, first3)
+            desc = []                            # [2026-07-08 用户] 供合并质检看的区块描述
             for i, rpx in enumerate(regions_px):
                 role = rpx.get("role", "other")
+                names = [(e.name or "").strip() for e in amap.get(i, []) if (e.name or "").strip()]
+                # 质检要看到【所有】非 chrome 区块(含被 <2 门槛丢弃的稀疏 content)——
+                # 恰恰是稀疏 content 被丢导致的分裂,要让质检员有机会指出。
+                if role not in _IDENTITY_CHROME_ROLES:
+                    desc.append({"role": role, "note": rpx.get("note", ""), "names": names})
                 if role in _IDENTITY_CHROME_ROLES:
                     continue                     # window chrome: 每页都一样, 不进身份(防抖动分裂)
-                names = [(e.name or "").strip() for e in amap.get(i, []) if (e.name or "").strip()]
                 if len(names) < 2:               # RegionRegistry min_names gate
                     continue
-                rid, _ = self.region_registry.register(role, names)
+                rid, _ = self.region_registry.register(
+                    role, names, bbox=rpx.get("bbox"),
+                    container_bbox=getattr(self.perception, "last_window_xywh", None))
+                if not rid:
+                    continue
                 rset.add(f"{role}:{rid}")
+                # Structurally-similar sibling tabs (notably IPv4 vs IPv6) can
+                # share the exact same region ids and form controls.  The active
+                # tab is therefore part of page identity.  Missing selection is a
+                # one-token ambiguity; switching selection replaces one token
+                # (symmetric diff=2) and is a definite distinct state.
+                if role == "tab_bar":
+                    for e in amap.get(i, []):
+                        if getattr(e, "selected", False):
+                            selected_name = _norm_name(e.name)
+                            if selected_name:
+                                rset.add(f"tab_selected:{selected_name}")
                 self.region_registry.set_name(rid, rpx.get("note", ""))
                 dbg[role] = (self.region_registry.name_of(rid), len(names), names[:3])
+            self._last_regions_desc = desc       # 合并质检用(review_with_regions)
             # 监视窗口 [所在]: 显示 nav_sidebar / content 的名字 + 成员(前3+总数)
             _nn, _ncnt, _nf = dbg.get("nav_sidebar", ("", 0, []))
             _cn, _ccnt, _cf = dbg.get("content", ("", 0, []))
-            logger.info("[region-id] arrival rset=%s | 侧栏[%s](%d)=%s | 内容[%s](%d)=%s (segVLM)",
-                        sorted(rset), _nn, _ncnt, _nf, _cn, _ccnt, _cf)
+            # [2026-07-08 用户] 监视窗口 [所在] 改显【整页概括名】(grounder 的 last_page_name,
+            # 简洁如「打印机」),而非 segVLM 的区块描述句;区块分解降级为括号内极简计数
+            # (侧栏N项/内容M项),仍保留可观测性但不再刷屏。模态无区块时也能显示页面名。
+            _pg = (getattr(self.perception, "last_page_name", "") or "").strip()
+            logger.info("[region-id] arrival page=「%s」 rset=%s | 侧栏[%s](%d)=%s | 内容[%s](%d)=%s (segVLM)",
+                        _pg, sorted(rset), _nn, _ncnt, _nf, _cn, _ccnt, _cf)
             return rset
         except Exception as e:
             logger.warning("[region-id] arrival region-set FAILED (%s) -> legacy pHash "
                            "identity (this can cause a pHash false-match)", e)
             return set()
 
-    def _heal_grounding_via_review(self, shot, elements, som):
+    @staticmethod
+    def _review_subject_signature(elements, som=None) -> Tuple[Any, ...]:
+        """Immutable identity of the exact annotation batch a review judged."""
+        import hashlib
+        try:
+            som_digest = (hashlib.md5(som.tobytes()).hexdigest()
+                          if som is not None else "")
+        except Exception:
+            som_digest = ""
+        element_sig = tuple(
+            (int(getattr(e, "id", -1)), str(getattr(e, "name", "") or ""),
+             tuple(int(v) for v in (getattr(e, "bbox_xywh", None) or [])))
+            for e in (elements or []))
+        return som_digest, element_sig
+
+    def _perception_meta_snapshot(self) -> Dict[str, Any]:
+        """Capture mutable perception metadata paired with one grounding."""
+        fields = (
+            "last_window_xywh", "last_is_modal", "last_is_system_dialog",
+            "last_is_interruption", "last_page_name", "last_all_elements",
+            "last_node_local_functions", "last_som_image",
+            "last_grounding_response",
+        )
+        return {
+            name: copy.deepcopy(getattr(self.perception, name, None))
+            for name in fields
+        }
+
+    def _restore_perception_meta(self, snapshot: Dict[str, Any]) -> None:
+        for name, value in (snapshot or {}).items():
+            setattr(self.perception, name, copy.deepcopy(value))
+
+    def _heal_grounding_via_review(self, shot, elements, som,
+                                   initial_review=None):
         """[2026-07-07 用户A] Active SELF-HEAL using the AnnotationReviewer (was
         log-only). If the reviewer flags WRONG boxes — Qwen occasionally mislocates
         controls, esp. on MODAL dialogs (observed fc13: IPv4/IPv6/Security tabs boxed
@@ -2762,26 +3330,77 @@ class VisualTraversalEngine:
         Gated to MODAL frames: a scrolled multi-frame aggregate cannot be re-derived by
         one re-ground without losing below-fold rows (that heal is a follow-up).
         Bounded (<=2 re-grounds), best-effort, never raises. revert: `return elements, som`."""
+        original_meta = self._perception_meta_snapshot()
         try:
             if not getattr(self.perception, "last_is_modal", False):
-                return elements, som
+                return elements, som, initial_review
             best_el, best_som = elements, som
-            best_n = len(self.reviewer.review(best_som, best_el).get("wrong") or [])
+            best_meta = self._perception_meta_snapshot()
+            first_review = (initial_review if isinstance(initial_review, dict)
+                            else self.reviewer.review(best_som, best_el))
+            if isinstance(initial_review, dict):
+                logger.info("review self-heal: reused merged-QA verdict for the "
+                            "same annotation batch")
+            best_n = len(first_review.get("wrong") or [])
+            best_review = first_review
             prev_n, attempts = best_n, 0
             while best_n > 0 and attempts < 2:
                 attempts += 1
-                re_el = self.perception.detect_and_name(shot)
+                try:
+                    re_el = self.perception.detect_and_name(
+                        shot, force_refresh=True)
+                except TypeError:
+                    # Backward-compatible fake perceptions in offline tests.
+                    re_el = self.perception.detect_and_name(shot)
                 re_som = self.perception.last_som_image
-                re_n = len(self.reviewer.review(re_som, re_el).get("wrong") or [])
-                if re_n < best_n:
+                re_meta = self._perception_meta_snapshot()
+                re_review = self.reviewer.review(re_som, re_el)
+                re_n = len(re_review.get("wrong") or [])
+                if re_el and re_n < best_n:
                     best_el, best_som, best_n = re_el, re_som, re_n
+                    best_meta = re_meta
+                    best_review = re_review
             if best_n < prev_n:
                 logger.info("review self-heal (modal): wrong boxes %d -> %d via "
                             "re-ground (%d attempt(s))", prev_n, best_n, attempts)
-            return best_el, best_som
+            # Keep the metadata and elements from the SAME winning grounding.
+            # Previously a rejected final re-ground leaked its page/window/modal
+            # metadata into the node even when an earlier element set won.
+            self._restore_perception_meta(best_meta)
+            self.perception.last_som_image = best_som
+            # Forced candidates are tentative until review chooses a winner.
+            # Promote only the winning raw response to the exact-frame cache;
+            # otherwise a rejected final attempt would poison later revisits.
+            _winning_response = best_meta.get("last_grounding_response")
+            _cache = getattr(self.perception, "cache", None)
+            if _winning_response and _cache is not None:
+                _cache.put_grounding(shot, _winning_response)
+            return best_el, best_som, best_review
         except Exception as e:
             logger.debug("review self-heal failed (%s); keeping original grounding", e)
-            return elements, som
+            self._restore_perception_meta(original_meta)
+            return elements, som, initial_review
+
+    def _judge_same_page(self, cand_sid: str, cand_path: str, cur_bytes: bytes) -> bool:
+        """[2026-07-08 用户 根因C] 页身份 VLM judge, register 与 identify 共用。
+        判断当前帧 cur_bytes 与候选节点 cand_sid(存图 cand_path)是否【同一功能页】,
+        尽管数据/滚动位置有差异。把候选节点的功能描述(标题+功能集)作为 TEXT 上下文,
+        让 judge 以【功能】而非像素定夺 —— 修 look-alike 兄弟(像素近/功能远, 别误合)
+        与滚动/数据分裂(功能近/像素远, 该合)。cand_path 读不到 -> False(不冒险合并)。"""
+        try:
+            with open(cand_path, "rb") as f:
+                cand_bytes = f.read()
+        except OSError:
+            return False
+        _same = self.page_judge.same_page(
+            cand_bytes, cur_bytes, cand_meta=self._node_descriptor(cand_sid))
+        # [agent transcript] 记录 judge 的判定+理由(为何把本帧并入 cand_sid 或判不同),
+        # 便于事后看 tab 切换是否被错误合并 / 正确保留。
+        self.review_debug.record_agent(
+            "page_identity", node=str(cand_sid), step=self._action_count,
+            verdict=("same" if _same else "different"),
+            reason=getattr(self.page_judge, "last_reason", ""))
+        return _same
 
     def _register(self, obs: Dict[str, Any], path: List[Dict[str, Any]],
                   replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
@@ -2800,28 +3419,10 @@ class VisualTraversalEngine:
         # the screenshots dir before the stable state_id is known.
         tmp_path = self._screenshot_to_tmp(shot)
 
-        def _judge(cand_sid: str, cand_path: str, cur_bytes: bytes) -> bool:
-            # VLM page-identity: same functional page despite data differences?
-            # Pass the CANDIDATE node's stored function descriptor (title + function
-            # set) as TEXT context so the judge weighs FUNCTION over pixels — the fix
-            # for look-alike siblings (pixel-near/function-far -> don't false-merge)
-            # and scroll/data splits (function-near/pixel-far -> do merge) that
-            # pixels alone decide wrongly. None -> judge falls back to image-only.
-            try:
-                with open(cand_path, "rb") as f:
-                    cand_bytes = f.read()
-            except OSError:
-                return False
-            _same = self.page_judge.same_page(
-                cand_bytes, cur_bytes, cand_meta=self._node_descriptor(cand_sid))
-            # [agent transcript] record the judge's verdict + reason (why it merged
-            # this arrival into cand_sid, or split it) so we can see if tab-switches
-            # are being wrongly collapsed vs correctly kept distinct.
-            self.review_debug.record_agent(
-                "page_identity", node=str(cand_sid), step=self._action_count,
-                verdict=("same" if _same else "different"),
-                reason=getattr(self.page_judge, "last_reason", ""))
-            return _same
+        # [2026-07-08 用户 根因C] 页身份 VLM judge 提成方法 _judge_same_page,register 与
+        # identify(back 落点核对)复用同一个 —— identify 从前不带 judge, ±1 区块抖动直接
+        # None -> 误判迷路 hard-reset。现在两边对称。
+        _judge = self._judge_same_page
 
         # Ground the arrival frame for BUTTON-SET identity: a mid-scroll revisit
         # hashes differently from the registered top frame, but its buttons are a
@@ -2836,11 +3437,52 @@ class VisualTraversalEngine:
                 arrival_names = signature_names(arrival_els)  # §1+§7 group-folded
             except Exception as e:
                 logger.debug("arrival grounding for button-id failed (%s)", e)
+        if not arrival_els:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            self.review_debug.record_event(
+                "perception_unavailable", step=self._action_count,
+                path_length=len(path), screenshot_bytes=len(shot or b""))
+            raise PerceptionUnavailable(
+                "live frame produced no trustworthy visual elements")
         # [2026-07-07 用户] REGION-SET IDENTITY: compute the arrival frame's region
         # structure (geometric, no VLM) and hand it to register() as the SOLE merge
         # discriminator — pHash no longer merges pHash-near/content-different siblings
         # (Privacy vs Bluetooth). Empty (touch/modal/sparse) -> legacy pHash path.
         _arrival_rset = self._arrival_region_set(obs, arrival_els)
+        # [2026-07-08 用户] 合并质检 —— 区块检测 + 按钮检测【一次调用】,跑在区块分割后、
+        # register(命名/身份 mint)之前。目的:让质检员在身份定死前指出"右侧 content 面板
+        # 明明有却没被切出来"(稀疏面板被 <2 门槛丢 / segVLM 抖动漏切)——这是同页分裂→
+        # hard-reset 的根因 B。区块有漏 -> 重分割一次、重算 rset(用修好的集定身份);框问题
+        # 记入 transcript(取代命名后那次 log-only reviewer.review)。默认开, 置 GUIWALK_MERGED_QA=0
+        # 回退旧行为。revert: 删本 if 块 + 恢复命名后的 reviewer.review。
+        _merged_rev = None
+        _merged_subject = None
+        if (os.environ.get("GUIWALK_MERGED_QA", "1") != "0"
+                and arrival_els
+                and getattr(self.perception, "last_som_image", None) is not None):
+            try:
+                _merged_rev = self.reviewer.review_with_regions(
+                    self.perception.last_som_image, arrival_els,
+                    getattr(self, "_last_regions_desc", []))
+                _merged_subject = self._review_subject_signature(
+                    arrival_els, self.perception.last_som_image)
+                _rmiss = _merged_rev.get("region_missing") or []
+                if _rmiss:
+                    # 漏了区块(多为 content)-> 强制重分割一次(清同帧缓存), 重算 rset。
+                    logger.info("[merged-qa] 漏区块 %s -> 重分割重算 rset",
+                                [m.get("role") for m in _rmiss])
+                    self._seg_cache_key = None
+                    _rset2 = self._arrival_region_set(
+                        obs, arrival_els, force_region_refresh=True)
+                    if _rset2 != _arrival_rset:
+                        logger.info("[merged-qa] rset 修复: %s -> %s",
+                                    sorted(_arrival_rset), sorted(_rset2))
+                        _arrival_rset = _rset2
+            except Exception as _qe:
+                logger.debug("merged QA failed (%s); 跳过", _qe)
         # [2026-07-07 用户 问题1] remember THIS frame's true region-set so the main
         # loop's on-page self-check (_reconcile_position) can compare it against
         # current_id's stored identity for FREE — no extra grounding.
@@ -2922,8 +3564,18 @@ class VisualTraversalEngine:
             # [2026-07-07 用户A] reviewer SELF-HEAL before committing: re-ground modal
             # frames whose boxes the reviewer flags wrong (Qwen mislocation) so bad
             # coords never reach set_buttons / graph / the click path. revert: delete.
-            elements, som_for_writer = self._heal_grounding_via_review(
-                shot, elements, som_for_writer)
+            _pre_heal_elements = elements
+            _initial_review = (
+                _merged_rev
+                if (_merged_rev is not None
+                    and _merged_subject == self._review_subject_signature(
+                        elements, som_for_writer))
+                else None)
+            elements, som_for_writer, _heal_review = self._heal_grounding_via_review(
+                shot, elements, som_for_writer,
+                initial_review=_initial_review)
+            if self._region_dedup and elements is not _pre_heal_elements:
+                elements = self._retag_healed_regions(shot, elements, state_id)
             # Re-number so every element in THIS node carries a unique, contiguous
             # id. detect_and_name numbers each frame 0..N independently, so the
             # scroll-aggregate above CONCATENATES several 0..N runs -> duplicate
@@ -2951,9 +3603,11 @@ class VisualTraversalEngine:
             for e in elements:
                 if getattr(e, "_template", None) is None:
                     e._template = _reloc.save_template(shot, e.bbox_xywh)
+            _page_name = (getattr(self.perception, "last_page_name", "") or "").strip()
             self._state_data[state_id] = {
                 "elements": elements, "path": list(path),
                 "replay_hints": list(replay_hints) if replay_hints else [],
+                "page_name": _page_name,
                 "is_system_dialog": bool(getattr(self.perception,
                                                  "last_is_system_dialog", False))}
             elem_dicts = [e.to_dict() for e in elements]
@@ -2974,28 +3628,35 @@ class VisualTraversalEngine:
                 state_id=state_id, elements=elem_dicts, screenshot_path=graph_shot_path,
                 app_name=self.app_name, action_path_from_root=list(path),
                 state_type="visual", visual_fingerprint=fingerprint,
+                page_name=_page_name,
             )
             self.writer.save_node(
                 state_id=state_id, screenshot_bytes=node_image, elements=elem_dicts,
                 visual_fingerprint=fingerprint, som_image=som_for_writer,
                 action_path_from_root=list(path), node_local_functions=node_local,
+                page_name=_page_name,
             )
             self._bfs_queue.append(state_id)
-            _pg = getattr(self.perception, "last_page_name", None)   # [用户] 整页 VLM 名
+            _pg = _page_name   # [用户] 整页 VLM 名
             logger.info("registered NEW visual state %s 页面「%s」(%d clickable, %d node-local)",
                         state_id, _pg or "?", len(elements), len(node_local))
             # [2026-07-07 用户 删除] region-identity OBSERVER(log-only)已删——region-set
             # 身份早已是 register/identify 的主判据(不再是观察阶段),观察器冗余。
-            # [2026-07-06] Annotation QA (log-only, best-effort): reviewer VLM checks
-            # this node's boxes like a human — wrong / missing / duplicate — so the
-            # overnight run surfaces grounding quality per node. Never blocks.
+            # [2026-07-08 用户] Annotation QA:合并质检已在 register 前跑过一次(区块+框),
+            # 这里【复用】那次结果记档,不再二次调 VLM(保持每节点调用次数不变)。若合并质检
+            # 未跑(flag 关 / 无 som / 无 arrival_els),回退到命名后单跑一次(旧行为)。
+            # revert: 无条件 `_rev = self.reviewer.review(som_for_writer, elements)`。
             try:
-                _rev = self.reviewer.review(som_for_writer, elements)
+                _rev = _heal_review or _merged_rev
+                if _rev is None:
+                    _rev = self.reviewer.review(som_for_writer, elements)
                 if not _rev.get("ok", True):
-                    logger.info("review[%s]: wrong=%s missing=%s duplicate=%s",
+                    logger.info("review[%s]: wrong=%s missing=%s duplicate=%s "
+                                "region_missing=%s",
                                 state_id[:8], _rev.get("wrong"),
                                 [m.get("name") for m in _rev.get("missing", [])][:6],
-                                _rev.get("duplicate"))
+                                _rev.get("duplicate"),
+                                [m.get("role") for m in _rev.get("region_missing", [])])
                 # DEBUG-agent: persist the full verdict + this node's elements
                 # (unicode-safe, structured) for post-run inspection.
                 self.review_debug.record_node(state_id, elements, _rev)
@@ -3102,13 +3763,29 @@ class VisualTraversalEngine:
             return current_id, current_path, current_hints
 
     def _log_progress(self) -> None:
-        """[2026-07-07 用户] 探索进度快照 -> 日志(监视窗口 [进度]):已建/待探节点、
-        区块数、元素已探比例。已探=元素 visited(点击后标记, 可靠); 未探=其余。轻量
-        (只 sum 已存节点), 每轮一次。任何异常静默跳过, 不影响遍历。"""
+        """[2026-07-07 用户; 2026-07-08 改口径] 探索进度快照 -> 日志([进度])。只统计
+        【navigation 入口】(跳转新页的按钮),按名字全局去重(共享侧栏算一批)。已探判定
+        走【全局账本】(点击即刻入账 _visited_uids / region.clicked / mem,零时差)——与
+        _unvisited_candidates、落盘 _sync_live_to_graph 同一真相源,消除旧'读节点级
+        visited'的滞后突跳。display/shallow/chrome 非 navigation 天然不计。异常静默跳过。"""
         try:
-            # 只算【navigation 候选】(排除 display/shallow/chrome 文字),并按名字【全局去重】
-            # —— 共享侧栏(每页都出现的 Network/Bluetooth…)算一批, 不再每节点重复计。
-            uniq: dict = {}                        # norm_name -> visited(跨节点取 OR)
+            reg = getattr(self, "region_registry", None)
+            mem = getattr(self, "mem", None)
+            vus = getattr(self, "_visited_uids", set()) or set()
+
+            def _explored(e, sid) -> bool:
+                # 与 _unvisited_candidates 的 nav 丢弃判据一致(全局账本为准),
+                # 而非节点级 e.visited(那份没融账本、会滞后 -> 计数突跳)。
+                if getattr(e, "visited", False) or getattr(e, "uid", "") in vus:
+                    return True
+                _rid = getattr(e, "region_id", "") or ""
+                if _rid and reg and reg.is_clicked(_rid, getattr(e, "name", "")):
+                    return True
+                nm = getattr(e, "name", "")
+                return bool(mem and (mem.is_explored(nm)
+                                     or mem.is_explored_in_state(sid, nm)))
+
+            uniq: dict = {}                    # norm_name -> explored(跨节点取 OR)
             pend_nodes = 0
             for _sid, d in self._state_data.items():
                 npend = 0
@@ -3118,9 +3795,9 @@ class VisualTraversalEngine:
                     key = " ".join((getattr(e, "name", "") or "").lower().split())
                     if not key:
                         continue
-                    v = bool(getattr(e, "visited", False))
-                    uniq[key] = uniq.get(key, False) or v
-                    if not v:
+                    done_e = _explored(e, _sid)
+                    uniq[key] = uniq.get(key, False) or done_e
+                    if not done_e:
                         npend += 1
                 if npend:
                     pend_nodes += 1
@@ -3182,6 +3859,54 @@ class VisualTraversalEngine:
         for e in data["elements"]:
             if e.visited or e.uid in self._visited_uids:
                 _drop(e, "visited")
+                continue
+            if self._is_abnormal_button(state_id, e):
+                # A verifier-confirmed target-app crash is terminal coverage of a
+                # failure, not successful functional coverage.  Shared regions
+                # skip the same crashing button everywhere; node-local pages skip
+                # only the exact persisted element.
+                e.visited = True
+                e.abnormal_reason = e.abnormal_reason or "app_crash_shared"
+                _drop(e, "abnormal_button")
+                continue
+            # Data/value widgets are capabilities of the current surface, not
+            # links to additional surfaces.  Clicking them multiplies states by
+            # every toggle/radio value and starves real navigation coverage.
+            if self._is_data_control(e):
+                e.visited = True
+                _drop(e, "node_local_data_control")
+                continue
+            # Recovery controls are consumed only by VisualRouter._router_back.
+            # Keeping them in the normal function pool lets the explorer fallback
+            # click Cancel/Close first and dismiss a modal before its tabs/body have
+            # been explored.  ``back`` is a semantic VLM field, not a name heuristic.
+            if getattr(e, "back", False):
+                e.visited = True
+                _drop(e, "recovery_only")
+                continue
+            # A selected/current tab or navigation item is already the visible
+            # state.  Do not rely solely on the Explorer prompt to notice its visual
+            # highlight: on parse/timeout failure the fallback picks candidate[0].
+            if getattr(e, "selected", False):
+                e.visited = True
+                _rid = getattr(e, "region_id", "") or ""
+                if _rid and self.region_registry:
+                    self.region_registry.mark_clicked(_rid, e.name)
+                _drop(e, "selected_current")
+                continue
+            # [2026-07-08 用户 三层框架第2层] REGION-KEYED coverage ledger — the
+            # authoritative shared-region dedup. A button clicked in region r3 on
+            # page A is recorded against r3 (region id is stable from first
+            # registration, matched back on page B by name-set overlap), so it is
+            # dropped here on B with NO seen_on>1 warm-up — closing the timing hole
+            # where the name-based global dedup re-clicked the sidebar on the 2nd
+            # page (the click was recorded per-state before the region became
+            # shared). No-op when region_id is empty (mobile / desktop no-dedup).
+            _rid = getattr(e, "region_id", "") or ""
+            if _rid and self.region_registry \
+                    and self.region_registry.is_clicked(_rid, e.name):
+                e.visited = True
+                _drop(e, "region_clicked")
                 continue
             # Cross-frame homogeneous-group dedup: a group whose representative was
             # already explored on THIS state drops the rest AND survives re-detection
@@ -3292,9 +4017,89 @@ class VisualTraversalEngine:
             return reason or name or "(unnamed)"
         return name
 
+    @staticmethod
+    def _element_from_dict(ed: Dict[str, Any]) -> "VisualElement":
+        """Compatibility wrapper for persisted-element reconstruction."""
+        return resume_element_from_dict(ed, VisualElement)
+
+    def resume_from_graph(self, graph: "Any") -> bool:
+        """[2026-07-08 用户 断点续跑] Rebuild ALL in-memory ledgers from a loaded
+        StateGraph so traversal CONTINUES on an existing graph instead of re-
+        exploring it. Everything needed is already persisted in the graph nodes
+        (elements carry name/uid/visited/group/region/region_id; nodes carry
+        action_path_from_root + visual_fingerprint pHash + screenshot_path), so
+        no sidecar file is needed — we reconstruct: _state_data, VisualStateRegistry
+        (_states/_buttons/_coverage/_clicked/_region_sets), RegionRegistry
+        (names/seen_on/clicked), _visited_uids, _explored_groups, mem, _bfs_queue.
+
+        Best-effort: on ANY rebuild error we log and return False so the caller
+        falls back to a FRESH run rather than continuing on a half-built state
+        (which could double-register or mis-dedup). Returns True on success."""
+        try:
+            self._rebuild_from_graph(graph)
+            return True
+        except Exception:
+            logger.exception("resume_from_graph failed — falling back to a fresh "
+                             "run (graph will be re-explored from scratch)")
+            return False
+
+    def _rebuild_from_graph(self, graph: "Any") -> None:
+        """Build a complete resume snapshot, then publish it atomically.
+
+        All parsing and ledger reconstruction happens on fresh temporary objects
+        in ``visual_resume``.  Until ``build`` returns, neither this engine nor the
+        loaded graph is mutated; a malformed graph therefore leaves the existing
+        runtime usable as a fresh run.
+        """
+        rebuilt = self._resume_rebuilder.build(graph)
+
+        # These are plain reference assignments and cannot invoke model/runtime
+        # work.  Rebind every collaborating object before exposing the save hook.
+        self.graph = rebuilt.graph
+        self.registry = rebuilt.registry
+        self.region_registry = rebuilt.region_registry
+        self.mem = rebuilt.memory
+        self._state_data = rebuilt.state_data
+        self._visited_uids = rebuilt.visited_uids
+        self._explored_groups = rebuilt.explored_groups
+        self._abnormal_buttons = rebuilt.abnormal_buttons
+        self._bfs_queue = rebuilt.frontier
+        self._action_count = rebuilt.action_count
+
+        self.router.graph = self.graph
+        self.router.regions = self.region_registry
+        self.router.state_data = self._state_data
+        self.explorer.memory = self.mem
+        self.graph._live_sync = self._sync_live_to_graph
+
+        logger.info("resumed from graph: %d nodes, %d regions, %d visited-uids, "
+                    "%d abnormal-buttons, action_count=%d",
+                    self.graph.graph.number_of_nodes(),
+                    len(self.region_registry._regions), len(self._visited_uids),
+                    len(self._abnormal_buttons), self._action_count)
+
+    @staticmethod
+    def _region_set_from_elements(els) -> set:
+        """Compatibility wrapper for persisted region-set reconstruction."""
+        return resume_region_set_from_elements(
+            els, _IDENTITY_CHROME_ROLES, _norm_name
+        )
+
+    def _sync_live_to_graph(self, graph) -> None:
+        """Compatibility callback used by ``StateGraph.save`` before JSON output."""
+        resume_sync_live_to_graph(
+            graph,
+            self._state_data,
+            getattr(self, "_visited_uids", set()) or set(),
+        )
+
     def _maybe_save(self) -> None:
         if self._action_count % GRAPH_SAVE_INTERVAL == 0:
             self.graph.save(self.graph_save_path)
+            try:
+                self.vlm_ledger.save()
+            except Exception as exc:
+                logger.debug("vlm ledger save failed (%s)", exc)
 
     # ── main loop ────────────────────────────────────────────────────────
     # If we land off-app this many times in a row (relaunch never recovers),
@@ -3318,15 +4123,38 @@ class VisualTraversalEngine:
                 "relaunch attempts) — aborting before registering any junk node",
                 self.app_name)
             self.graph.save(self.graph_save_path)
+            try:
+                self.vlm_ledger.save()
+            except Exception:
+                pass
             return self.graph
         if self._settle_enabled:
             initial_obs = self._settle(initial_obs)
         self._refresh_window_crop()   # [A] crop grounding to the real app window
-        # Close any boot / first-run popup (setup wizard, cookie, update, permission,
-        # ad) BEFORE seeding the BFS root, so the root node is the real app page and
-        # not the popup (task #42). No-op when grounding sees no interruption.
-        initial_obs = self._dismiss_interruptions(initial_obs)
-        current_id, _ = self._register(initial_obs, path)
+        # Cold launches clean boot/first-run popups before seeding the root.  A
+        # live-attach run can instead declare the current surface authoritative:
+        # this is required when the requested root is itself a functional modal.
+        if self._preserve_initial_surface:
+            logger.info("startup: preserving caller-selected initial surface; "
+                        "interruption dismissal skipped")
+            self.review_debug.record_agent(
+                "startup_policy", step=self._action_count,
+                verdict="preserve_initial_surface",
+                reason="caller selected the current live surface as traversal root")
+        else:
+            initial_obs = self._dismiss_interruptions(initial_obs, force_first=True)
+        try:
+            current_id, _ = self._register(initial_obs, path)
+        except PerceptionUnavailable as exc:
+            logger.error("root perception unavailable; preserving empty graph: %s", exc)
+            self.graph.stop_reason = "perception_unavailable"
+            self.graph.save(self.graph_save_path)
+            try:
+                self.vlm_ledger.save()
+            except Exception:
+                pass
+            self.review_debug.close()
+            return self.graph
         current_path = list(self._state_data[current_id]["path"])
         current_hints: List[Optional[Dict[str, Any]]] = list(
             self._state_data[current_id].get("replay_hints", []))
@@ -3340,9 +4168,11 @@ class VisualTraversalEngine:
                     "off-app %d times in a row for '%s' — app appears "
                     "unlaunchable here; stopping traversal",
                     off_app_streak, self.app_name)
+                self.graph.stop_reason = "off_app"  # app unlaunchable / kept leaving
                 break
             if self.graph.graph.number_of_nodes() >= self.max_states and not self._next_unvisited(current_id):
                 logger.info("reached max_states with current state exhausted; stopping")
+                self.graph.stop_reason = "max_states"  # hit node budget
                 break
 
             # Thrash guard: reset the no-progress counter whenever the graph grew.
@@ -3376,14 +4206,15 @@ class VisualTraversalEngine:
                             e.visited = True  # record-only, never explore
                     candidates = _kept
             if not candidates:
-                # current state exhausted -> dequeue next state with work
+                # Current state exhausted -> select the nearest state with work.
                 # [M1/B] router-driven: pick the graph-NEAREST node with work
                 # (shortest path) instead of the FIFO/LIFO queue; router then
                 # navigates the shortest hops there (0 hops for a shared sidebar
-                # item still on this page). Falls back to the queue when router off.
+                # item still on this page). The router is the sole active path.
                 nxt = self._nearest_unexplored_node(current_id)
                 if nxt is None:
                     logger.info("BFS frontier empty; traversal complete")
+                    self.graph.stop_reason = "frontier_empty"  # clean, fully explored
                     self.review_debug.record_event(
                         "frontier_empty",
                         n_nodes=self.graph.graph.number_of_nodes(),
@@ -3401,6 +4232,7 @@ class VisualTraversalEngine:
                         "%d states collected",
                         self._moves_without_new, self.app_name,
                         self.graph.graph.number_of_nodes())
+                    self.graph.stop_reason = "thrash_guard"  # frontier unproductive
                     self.graph.save(self.graph_save_path)
                     break
                 # [2026-07-07 用户] 明确"下一步意图"到日志(监视窗口 [目标]):去哪个
@@ -3413,11 +4245,8 @@ class VisualTraversalEngine:
                     pass
                 target_path = self._state_data[nxt]["path"]
                 target_hints = self._state_data[nxt].get("replay_hints") or None
-                tgt_shot = self.registry.known_path(nxt)
-                # Pass the engine's LIVE obs (not None): the cheap-ancestor tier
-                # BACKs the divergent suffix from where we ACTUALLY are, and Tier 0
-                # short-circuits when we are already at the target. Passing None
-                # forced both to press BACK blindly from an unknown frame.
+                # Pass the engine's LIVE observation so every planned hop is
+                # executed and identified from where the app actually is.
                 # [M1 §11 Q6] Router shortest-path nav over region-inherited edges
                 # (sidebar edges inherited by every page). route_to self-handles the
                 # no-path case: it hard-resets to root and re-routes from there, so a
@@ -3452,6 +4281,7 @@ class VisualTraversalEngine:
                                      "with %d states collected",
                                      self._backtrack_fail_count, self.app_name,
                                      self.graph.graph.number_of_nodes())
+                        self.graph.stop_reason = "backtrack_unreachable"
                         break
                     continue
                 obs, relaunched, on_app = self._ensure_on_app(obs)
@@ -3467,12 +4297,23 @@ class VisualTraversalEngine:
                     # intended node wasn't reached, so don't claim it. Preserve
                     # graph connectivity (priority-5): adopt the landed node's
                     # stored path instead of dropping it to [].
-                    current_id, current_path, current_hints = self._register_landed(obs)
+                    try:
+                        current_id, current_path, current_hints = \
+                            self._register_landed(obs)
+                    except PerceptionUnavailable as exc:
+                        logger.error("relaunch landing perception unavailable: %s", exc)
+                        self.graph.stop_reason = "perception_unavailable"
+                        break
                     current_obs = obs
                     continue
-                landed_id, _ = self._register(obs, target_path, target_hints)
-                # ARRIVAL VERIFICATION (frontier-thrash guard): the backtracker
-                # reported success, but if the frame we actually landed on
+                try:
+                    landed_id, _ = self._register(obs, target_path, target_hints)
+                except PerceptionUnavailable as exc:
+                    logger.error("frontier landing perception unavailable: %s", exc)
+                    self.graph.stop_reason = "perception_unavailable"
+                    break
+                # ARRIVAL VERIFICATION (frontier-thrash guard): even after the
+                # router reports success, if the frame we actually landed on
                 # re-registers to a DIFFERENT existing state than the node we
                 # dequeued, the arrival was a false positive (a sibling page that
                 # the lenient same-page judge mistook for the target). If we just
@@ -3482,9 +4323,8 @@ class VisualTraversalEngine:
                 # dropping every child subtree (Fix&manage→Settings/Import/Blocked).
                 # Treat a mismatch as a backtrack failure: mark ``nxt`` unreachable
                 # and EVICT it from the frontier so the BFS advances to other work
-                # instead of looping. (The backtracker's own registry-identity gate
-                # now prevents most false arrivals; this is the engine-side backstop
-                # for any that still slip through a different tier.)
+                # instead of looping. Per-hop router identity prevents most false
+                # arrivals; this is the engine-side registration backstop.
                 if landed_id != nxt:
                     self._backtrack_fail_count += 1
                     self.review_debug.record_event(
@@ -3517,6 +4357,7 @@ class VisualTraversalEngine:
                                      "with %d states collected",
                                      self._backtrack_fail_count, self.app_name,
                                      self.graph.graph.number_of_nodes())
+                        self.graph.stop_reason = "backtrack_unreachable"
                         break
                     continue
                 current_id = landed_id
@@ -3603,40 +4444,25 @@ class VisualTraversalEngine:
             # only trustworthy if this pre-click frame really is ``current_id`` —
             # i.e. the click was executed on the verified current state. A prior
             # backtrack-to-parent can land us on a visually-similar SIBLING page
-            # while still believing we are on ``current_id`` (the backtracker's
-            # SSIM-only arrival check scores ~0.90 across a Clock app's
-            # Alarm/Timer/Stopwatch tabs, above the 0.85 threshold, so it reports
-            # "already at target" on the wrong tab). If we click from that
+            # while still believing we are on ``current_id`` (historically, an
+            # SSIM-only arrival check scored ~0.90 across a Clock app's
+            # Alarm/Timer/Stopwatch tabs and accepted the wrong tab). If we click from that
             # stranded page, the marker is a ``current_id`` element but the result
             # is the stranded page's consequence — a physically-impossible
             # "in-page control -> different tab" edge. We detect the desync with
-            # the pHash-gated registry identity (which does NOT confuse those tabs)
+            # the region-set registry identity (which does NOT confuse those tabs)
             # and QUARANTINE the resulting edge below. None = not confidently any
             # known state (e.g. mid-transition); we don't penalise that case.
             # Pass THIS frame's candidates as the content signature so identity is
-            # decided by buttons/text, not pixels — stops the Search-page frame
+            # decided by region set + buttons/text, not pixels — stops the
+            # Search-page frame
             # from pHash-matching the Screen page and recording a corrupt edge dst.
             pre_click_id = self._frame_state_id(current_obs, candidates)
 
-            # click the chosen element
-            elem.visited = True
-            self._visited_uids.add(elem.uid)
-            # Persist the "one representative" collapse: remember this element's
-            # homogeneous group as explored on this state so re-detecting the
-            # same-kind list (backups/files/…) doesn't re-enter it every return.
-            _eg = (getattr(elem, "group", "") or "").strip()
-            if _eg:
-                self._explored_groups.add((current_id, _eg))
-            # Record the explored FUNCTION. Seed actions are a prerequisite, not a
-            # function we are checking off, so don't record. (root cause #3) Only
-            # genuine cross-page chrome (Back/Home/Close) goes into the GLOBAL set;
-            # ordinary rows are recorded per-state so they don't prune same-named
-            # rows on other pages.
-            if not is_seed:
-                self.mem.mark_explored(
-                    current_id, elem.name,
-                    global_scope=(self._is_chrome_name(elem.name)
-                                  or self._is_shared_button(elem.name)))
+            # Coverage is deliberately NOT committed yet.  A stale coordinate or
+            # semantically-wrong landing must leave this source candidate available
+            # for a corrected retry; committing before execution caused the old
+            # graph to mark Displays covered after physically clicking Power.
             # If the element was revealed below the fold by the in-node scroll
             # aggregate, bring it back into view first; record those swipes in the
             # path so hard-reset replay can reach it again. After scrolling, the
@@ -3676,6 +4502,8 @@ class VisualTraversalEngine:
                     # closed-loop: swipe down until the template matches, stop the
                     # instant it appears (no fixed-count overshoot, root cause #1).
                     scrolled_obs, live_center, n_swipes = self._scroll_locate(elem)
+                    if scrolled_obs is not None:
+                        current_obs = scrolled_obs
                     for _ in range(n_swipes):
                         pre_actions.append(_scroll_action("down"))
                     if live_center is None:  # never matched -> slow fallback
@@ -3684,6 +4512,8 @@ class VisualTraversalEngine:
                     for _ in range(elem.scroll_steps):
                         pre_actions.append(_scroll_action("down"))
                     scrolled_obs = self._scroll_to_steps(elem.scroll_steps)
+                    if scrolled_obs is not None:
+                        current_obs = scrolled_obs
                     live_center = self._live_center_for(elem, scrolled_obs)
                 # [REGION-SCROLL CHANGE 17] FAIL-CLOSED click: if the element could
                 # not be confirmed anywhere on the live frame, do NOT fall through
@@ -3711,9 +4541,29 @@ class VisualTraversalEngine:
                     logger.warning("below-fold '%s': not confirmed on live frame; "
                                    "skipping click (no blind stale-center tap)",
                                    elem.name)
+                    self._record_click_failure(
+                        current_id, elem, "below_fold_target_not_confirmed")
                     continue
                 if live_center != list(elem.center):
                     logger.info("below-fold live retarget '%s' %s -> %s",
+                                elem.name, elem.center, live_center)
+                    elem.center = live_center
+            else:
+                # Visible elements used to bypass closed-loop relocation entirely.
+                # Rebind EVERY click to the current frame by semantic name/template;
+                # this closes the one-row sidebar drift seen in the Settings graph.
+                live_center = self._live_center_for(elem, current_obs)
+                if _region_guard_reject(elem, live_center):
+                    logger.warning("visible retarget '%s' -> %s is OUTSIDE region %s — "
+                                   "fail-closed", elem.name, live_center,
+                                   getattr(elem, "region_bbox", None))
+                    live_center = None
+                if live_center is None:
+                    self._record_click_failure(
+                        current_id, elem, "visible_target_not_confirmed")
+                    continue
+                if live_center != list(elem.center):
+                    logger.info("visible live retarget '%s' %s -> %s",
                                 elem.name, elem.center, live_center)
                     elem.center = live_center
             # Bottom-tab x-targeting: if this element is one of a row of bottom
@@ -3727,15 +4577,21 @@ class VisualTraversalEngine:
                                 elem.name, elem.center, tab_xy)
                 action = {"action_type": "CLICK",
                           "parameters": {"x": tab_xy[0], "y": tab_xy[1], "button": "left"}}
-            # [spec C] capture the PRE-click frame (post-scroll, the frame the click
-            # actually lands on) for the click-effect verifier. Debug-mode only.
-            _before_shot = None
-            if self.review_debug.enabled:
-                _before_shot = (current_obs or {}).get("screenshot")
+            # Capture the PRE-click frame (post-scroll, the frame the click
+            # actually lands on) for the production navigation-effect gate and
+            # optional review transcript.
+            _verify_effect = self._verify_navigation_effect and (
+                (getattr(elem, "category", "") or "").lower() == "navigation"
+                or (getattr(elem, "region", "") or "")
+                in ("nav_sidebar", "tab_bar"))
+            _before_shot = ((current_obs or {}).get("screenshot")
+                            if (_verify_effect or self.review_debug.enabled)
+                            else None)
             try:
                 obs = self.env.step(action, pause=DEFAULT_PAUSE)
             except Exception as e:
                 logger.warning("click failed on '%s': %s", elem.name, e)
+                self._record_click_failure(current_id, elem, "env_step_failed")
                 continue
             self._action_count += 1
             if self._settle_enabled:
@@ -3751,11 +4607,18 @@ class VisualTraversalEngine:
             if not on_app:
                 # click kicked us off-app and relaunch could not recover — do
                 # NOT register the off-app screen (fail-closed, no junk node).
+                _off_kind = self._last_off_app_kind or "unknown"
+                _off_reason = self._last_off_app_reason or "target app unavailable"
+                if _off_kind in {"target_missing", "crash_dialog"}:
+                    self._record_abnormal_button(
+                        current_id, elem, "app_crash", _off_reason, action)
                 self.review_debug.record_event(
                     "off_app_click", node=current_id, elem=elem.name,
-                    recovered=bool(relaunched))
+                    recovered=bool(relaunched), kind=_off_kind,
+                    reason=_off_reason)
                 off_app_streak += 1
-                self._maybe_save()
+                # Abnormal evidence must survive an immediate process/VM exit.
+                self.graph.save(self.graph_save_path)
                 continue
             off_app_streak = 0
             if relaunched:
@@ -3764,8 +4627,21 @@ class VisualTraversalEngine:
                 # the click edge (it really did go off-app). But we DO adopt the
                 # landed root's stored path so descendants from here stay
                 # connected instead of dangling under an empty path (priority-5).
-                current_id, current_path, current_hints = self._register_landed(obs)
-                self._maybe_save()
+                _off_kind = self._last_off_app_kind or "unknown"
+                _off_reason = self._last_off_app_reason or "left target app"
+                if _off_kind in {"target_missing", "crash_dialog"}:
+                    self._record_abnormal_button(
+                        current_id, elem, "app_crash", _off_reason, action)
+                try:
+                    current_id, current_path, current_hints = \
+                        self._register_landed(obs)
+                except PerceptionUnavailable as exc:
+                    logger.error("post-click relaunch perception unavailable: %s", exc)
+                    self.graph.stop_reason = "perception_unavailable"
+                    break
+                # Persist both the abnormal record and the landed root now; this
+                # path is rare and durability matters more than save cadence.
+                self.graph.save(self.graph_save_path)
                 continue
 
             # Build this CLICK's closed-loop replay hint (priority-3): the
@@ -3782,7 +4658,18 @@ class VisualTraversalEngine:
             new_path = current_path + pre_actions + [action]
             new_hints = (list(current_hints)
                          + [None] * len(pre_actions) + [click_hint])
-            new_id, is_new = self._register(obs, new_path, new_hints)
+            try:
+                new_id, is_new = self._register(obs, new_path, new_hints)
+            except PerceptionUnavailable as exc:
+                logger.error(
+                    "post-click perception unavailable for '%s'; preserving "
+                    "last good graph and leaving candidate pending: %s",
+                    elem.name, exc)
+                self.review_debug.record_event(
+                    "post_click_perception_unavailable",
+                    node=current_id, elem=elem.name, step=self._action_count)
+                self.graph.stop_reason = "perception_unavailable"
+                break
             # (root cause #2) The perception VLM's SoM-id->name table DRIFTS on
             # dense (50+ box) screenshots, so elem.name is often an unrelated row
             # (a launcher app name bound to a Settings row). The ExplorerAgent,
@@ -3825,11 +4712,67 @@ class VisualTraversalEngine:
                     current_id, current_path, current_hints = new_id, new_path, new_hints
                 self._maybe_save()
                 continue
+            # Semantic landing verification is now a production gate for
+            # navigation clicks, not merely a debug transcript.  It catches the
+            # geometric blind spot where a point remains inside the sidebar but
+            # lands on the adjacent row (Displays -> Power in the old graph).
+            _after_shot = obs.get("screenshot")
+            _ce = None
+            if (_verify_effect or self.review_debug.enabled) \
+                    and _before_shot and _after_shot:
+                _ce = self.click_verifier.verify(
+                    _before_shot, edge_label, _after_shot)
+                _ce["same_node"] = bool(new_id == current_id)
+                _shots = None
+                if _ce["verdict"] in ("no_effect", "transitioned_inconsistent"):
+                    self._click_shot_seq = getattr(self, "_click_shot_seq", 0) + 1
+                    _shots = self.review_debug.save_click_shots(
+                        f"{str(current_id)[:8]}_{edge_label}_{self._click_shot_seq}",
+                        _before_shot, _after_shot)
+                self.review_debug.record_event(
+                    "click_effect", node=current_id, elem=edge_label,
+                    dst=new_id, verdict=_ce["verdict"], note=_ce.get("note", ""),
+                    step=self._action_count, shots=_shots)
+
+            if _verify_effect and _ce is not None \
+                    and _ce["verdict"] in ("no_effect", "transitioned_inconsistent"):
+                verdict = _ce["verdict"]
+                logger.error("QUARANTINE navigation click '%s': %s (%s)",
+                             edge_label, verdict, _ce.get("note", ""))
+                self._record_click_failure(current_id, elem, verdict)
+                if verdict == "transitioned_inconsistent":
+                    self._quarantined_edges.add((current_id, new_id))
+                # Do not commit coverage and do not write the intended semantic
+                # edge.  Adopt the physical landing so routing can return to the
+                # source and retry the still-uncovered candidate.
+                if new_id != current_id:
+                    landed = self._state_data.get(new_id)
+                    current_id = new_id
+                    current_path = list((landed or {}).get("path", new_path))
+                    current_hints = list((landed or {}).get(
+                        "replay_hints", new_hints) or new_hints)
+                    current_obs = obs
+                self._maybe_save()
+                continue
+
+            # Coverage becomes authoritative only after live rebinding, execution,
+            # source verification, and semantic landing acceptance.
+            self._commit_explored(current_id, elem, is_seed)
+            _effect_verdict = (_ce or {}).get("verdict", "")
+            _landing_verified = (
+                True if _effect_verdict == "transitioned_consistent"
+                else None)
+            _target_page = str((self._state_data.get(new_id) or {}).get(
+                "page_name", "") or "")
             self.graph.add_transition(
                 src=current_id, dst=new_id, action=action,
                 element_id=str(elem.id), element_label=edge_label,
                 semantic_description=edge_label,
                 region=getattr(elem, "region", "") or "",
+                effect_verdict=_effect_verdict,
+                effect_note=(_ce or {}).get("note", ""),
+                landing_verified=_landing_verified,
+                target_page_name=_target_page,
             )
             # [spec B / Q4] non-deterministic edge: same (src, button) reaching a
             # DIFFERENT dst than a prior click = mis-click / flaky page. Record-only.
@@ -3840,36 +4783,6 @@ class VisualTraversalEngine:
                     self.review_debug.record_event(
                         "nondeterministic_edge", node=current_id, elem=edge_label,
                         prior_dst=_prev, now_dst=new_id)
-                # [spec C, 2026-07 用户] click-effect: the ClickEffectVerifier VLM
-                # judges the ACTION EFFECT from before+action+after — ALWAYS, not
-                # short-circuited by the registry state-id. The old id-shortcut
-                # ("new_id==current_id -> no_change") ARCHITECTED-OUT the verifier for
-                # exactly the ambiguous case that matters: a click that stays on the
-                # same node is either a legit in-page change (tab/toggle) OR a DEAD
-                # click (clicked IPv4 tab, dialog stayed on Identity) — only the VLM
-                # can tell, and it returns 'no_effect' for the dead click. Same-node
-                # is recorded as a hint, not the verdict.
-                _after_shot = obs.get("screenshot")
-                if _before_shot and _after_shot:
-                    _ce = self.click_verifier.verify(_before_shot, edge_label, _after_shot)
-                    _ce["same_node"] = bool(new_id == current_id)
-                else:
-                    _ce = None
-                if _ce is not None:
-                    # Save before/after PNGs for an ANOMALOUS verdict (dead click /
-                    # mis-click) so we can SEE what was on screen when it landed —
-                    # e.g. a stuck overlay swallowing clicks vs the believed page.
-                    _shots = None
-                    if _ce["verdict"] in ("no_effect", "transitioned_inconsistent") \
-                            and _before_shot and _after_shot:
-                        self._click_shot_seq = getattr(self, "_click_shot_seq", 0) + 1
-                        _shots = self.review_debug.save_click_shots(
-                            f"{str(current_id)[:8]}_{edge_label}_{self._click_shot_seq}",
-                            _before_shot, _after_shot)
-                    self.review_debug.record_event(
-                        "click_effect", node=current_id, elem=edge_label,
-                        dst=new_id, verdict=_ce["verdict"], note=_ce.get("note", ""),
-                        step=self._action_count, shots=_shots)
             # ── [IN-PLACE / DFS descent, 2026-07-03] node-region-edge insight:
             #    the edge we just built (2->3, "click Sound") belongs to the SHARED
             #    nav-sidebar region. Because the parent (1) also contains that region,
@@ -3896,9 +4809,27 @@ class VisualTraversalEngine:
                 current_obs = obs
             self._maybe_save()
 
+        # Loop fell through the `while self._action_count < self.max_actions`
+        # guard without an explicit break -> action budget exhausted. Only stamp it
+        # if no more specific reason (frontier_empty / thrash / max_states / off_app)
+        # was already set by a break above.
+        if getattr(self.graph, "stop_reason", "incomplete") == "incomplete":
+            self.graph.stop_reason = "max_actions"
         self.graph.save(self.graph_save_path)
-        logger.info("visual traversal done: %d states, %d actions",
-                    self.graph.graph.number_of_nodes(), self._action_count)
+        try:
+            self.vlm_ledger.save()
+            _vlm = self.vlm_ledger.snapshot()
+            logger.info(
+                "VLM ledger: %d logical calls, %d transport attempts, "
+                "%d cache hits, %.1fs model latency -> %s",
+                _vlm["logical_calls"], _vlm["transport_attempts"],
+                _vlm["cache_hits"], _vlm["latency_seconds"],
+                self.vlm_ledger.output_path)
+        except Exception as exc:
+            logger.warning("vlm ledger final save failed (%s)", exc)
+        logger.info("visual traversal done: %d states, %d actions (stop=%s)",
+                    self.graph.graph.number_of_nodes(), self._action_count,
+                    self.graph.stop_reason)
         self.review_debug.close()
         return self.graph
 
@@ -3934,8 +4865,8 @@ class VisualTraversalEngine:
             if best_hops is None or hops < best_hops:
                 best, best_hops = nid, hops
         # Graph-shortest wins when a path exists; otherwise fall back to ANY node
-        # with work (early graph is incomplete → route_to's backtracker fallback
-        # reaches it). NEVER return None just because the graph has no path yet —
+        # with work (early graph is incomplete; route_to's BACK/reset recovery may
+        # still reach it). NEVER return None just because the graph has no path yet —
         # that mis-signals "frontier empty" and terminates the traversal early.
         return best or any_work
 
@@ -3971,13 +4902,29 @@ class VisualTraversalEngine:
 def run(env, agent, perception, app_name, output_root, initial_obs,
         max_states=50, max_actions=200, relaunch_fn=None,
         focus_guard_enabled=True, scroll_aggregate=True, settle=True,
-        stitch_node_image=False, region_dedup=False):
-    """Convenience entry: build the engine and run it."""
+        stitch_node_image=False, region_dedup=False, resume_path=None,
+        preserve_initial_surface=False, verify_navigation_effect=True):
+    """Convenience entry: build the engine and run it.
+
+    ``resume_path`` (optional): a prior graph.json to CONTINUE. When given and it
+    loads+rebuilds, the engine picks up on that graph (dedup/identity ledgers
+    rehydrated); on any load/rebuild failure it logs and starts fresh."""
     engine = VisualTraversalEngine(
         env=env, agent=agent, perception=perception, app_name=app_name,
         output_root=output_root, max_states=max_states, max_actions=max_actions,
         relaunch_fn=relaunch_fn, focus_guard_enabled=focus_guard_enabled,
         scroll_aggregate=scroll_aggregate, settle=settle,
         stitch_node_image=stitch_node_image, region_dedup=region_dedup,
+        preserve_initial_surface=preserve_initial_surface,
+        verify_navigation_effect=verify_navigation_effect,
     )
+    if resume_path:
+        try:
+            from gui_rewalk.src.core.graph.state_graph import StateGraph
+            if engine.resume_from_graph(StateGraph.load(resume_path)):
+                logger.info("resume: continuing from %s", resume_path)
+            else:
+                logger.warning("resume: rebuild failed — fresh run")
+        except Exception:
+            logger.exception("resume: could not load %s — fresh run", resume_path)
     return engine.run(initial_obs)

@@ -1,7 +1,7 @@
-"""Entry point for the visual-driven (route B) traversal.
+"""Entry point for screenshot-only visual traversal.
 
-Mirrors ``run_random_walker.py`` env/agent construction but runs the a11y-free
-``visual_traversal`` engine. Two modes:
+Builds the environment and agent for the active ``visual_traversal`` engine.
+Two modes:
 
   --perception-only --image <png>   Run YOLO+VLM perception on ONE screenshot,
                                      write som_labeled.png + elements.json so a
@@ -10,7 +10,6 @@ Mirrors ``run_random_walker.py`` env/agent construction but runs the a11y-free
 
   (default)                          Full BFS visual traversal on the VM.
 
-This file is NEW; it imports existing modules but modifies none.
 """
 
 from __future__ import annotations
@@ -69,9 +68,26 @@ def parse_args() -> argparse.Namespace:
     # traversal limits / output
     p.add_argument("--max_states", type=int, default=30)
     p.add_argument("--max_actions", type=int, default=100)
+    p.add_argument(
+        "--require_complete", action="store_true",
+        help="Return a non-zero exit code unless traversal stops because the "
+             "frontier is empty (prevents max_states/max_actions runs from being "
+             "accepted as complete)")
+    p.add_argument(
+        "--no_navigation_effect_verify", dest="verify_navigation_effect",
+        action="store_false", default=True,
+        help="Disable semantic before/after verification for navigation clicks")
     p.add_argument("--result_dir", default="graphs",
                    help="base dir for graph output; each run is saved under "
                         "<result_dir>/<YYYYMMDD>/<app_name>/ (date / app / files)")
+    p.add_argument("--resume", default=None, metavar="GRAPH_JSON",
+                   help="Continue an existing traversal: path to a prior "
+                        "graph.json. Its dir becomes the output dir (writes back "
+                        "into the SAME graph), the in-memory dedup/identity ledgers "
+                        "are rebuilt from it, and exploration picks up where it "
+                        "stopped (already-clicked buttons/sidebars are not re-"
+                        "explored). Falls back to a fresh run if the graph can't "
+                        "be loaded/rebuilt.")
     p.add_argument("--box_threshold", type=float, default=0.05)
     p.add_argument("--iou_threshold", type=float, default=0.7)
     p.add_argument("--region_dedup", action="store_true",
@@ -104,7 +120,15 @@ def setup_live_monitor(args) -> None:
     (headless box, no console) just skips it — the run is never affected."""
     try:
         os.makedirs("_scratch", exist_ok=True)
-        tag = os.path.basename(str(getattr(args, "result_dir", "") or "run").rstrip("/\\"))
+        # [2026-07-08 用户] tag by RESULT_DIR + APP + PID, not result_dir alone.
+        # Before: every app under one --result_dir (e.g. `graphs`) wrote the SAME
+        # `live_graphs.log` in mode="w", so parallel/sequential apps CLOBBERED each
+        # other's log — clipper's file ended up full of clock's output, wrecking
+        # per-app debugging. app_name + pid make each traversal's log unique.
+        _rd = os.path.basename(str(getattr(args, "result_dir", "") or "run").rstrip("/\\"))
+        _app = str(getattr(args, "app_name", "") or "app")
+        _safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in _app)[:40]
+        tag = f"{_rd}_{_safe}_{os.getpid()}"
         log_path = os.path.join("_scratch", f"live_{tag}.log")
         # clean UTF-8 file handler on the root logger (Chinese never mangled)
         fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
@@ -120,7 +144,13 @@ def setup_live_monitor(args) -> None:
         kwargs = {}
         if os.name == "nt":                       # own window, doesn't block the run
             kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
-        subprocess.Popen([sys.executable, mon, log_path], **kwargs)
+        # Pass the supervised traversal PID explicitly.  The monitor must not
+        # infer completion from a quiet log because one grounding request may be
+        # silent for up to 150 seconds.
+        subprocess.Popen(
+            [sys.executable, mon, log_path, "--pid", str(os.getpid())],
+            **kwargs,
+        )
         logger.info("live monitor window opened (tools/live_status.py)")
     except Exception as e:
         logger.warning("live monitor setup skipped (%s)", e)
@@ -192,15 +222,15 @@ def run_full(args) -> int:
                         max_tokens=args.max_tokens, temperature=args.temperature,
                         use_ark=args.use_ark, enable_thinking=args.enable_thinking)
     is_android = args.vm_provider == "android"
-    # KEY: a11y tree is never requested in route B (require_a11y_tree=False).
+    # Both environments expose screenshot observations only.
     if is_android:
         from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
         from gui_rewalk.src.config.config import (
             ANDROID_DEFAULT_AVD, ANDROID_STATUS_BAR_CROP_PX,
-            ANDROID_NAV_BAR_CROP_PX, android_package_aliases,
+            ANDROID_NAV_BAR_CROP_PX,
         )
         from gui_rewalk.src.core.graph import state_graph as _sg
-        # crop dynamic status/nav bars out of the visual hash (same as a11y traversal)
+        # Crop dynamic status/nav bars out of the visual hash.
         _sg.set_visual_crop(ANDROID_STATUS_BAR_CROP_PX, ANDROID_NAV_BAR_CROP_PX)
         env = AndroidGUIGenEnv(
             avd_name=args.avd_name or ANDROID_DEFAULT_AVD,
@@ -208,8 +238,6 @@ def run_full(args) -> int:
             grpc_port=args.android_grpc_port,
             action_space=agent.action_space,
             headless=True,
-            require_a11y_tree=False,
-            package_aliases=android_package_aliases(),
         )
     else:
         # The Android status/nav-bar band crop is platform geometry (a fixed system
@@ -221,7 +249,7 @@ def run_full(args) -> int:
             provider_name=args.vm_provider, path_to_vm=args.path_to_vm,
             action_space=agent.action_space,
             screen_size=(args.screen_width, args.screen_height),
-            headless=args.headless, require_a11y_tree=False, os_type="Ubuntu",
+            headless=args.headless, os_type="Ubuntu",
         )
     yolo, caption_mp = _build_perception(args)
     perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
@@ -236,15 +264,30 @@ def run_full(args) -> int:
     # graph files: graph.json, node_artifacts/, screenshots/). A same-day re-run
     # of the same app gets an _HHMMSS suffix so it never clobbers the earlier
     # graph. Override the base dir with --result_dir (default "graphs").
-    _date, _hms = time.strftime("%Y%m%d"), time.strftime("%H%M%S")
-    _app = args.app_name or "app"
-    output_root = os.path.join(args.result_dir, _date, _app)
-    if os.path.isdir(output_root) and os.listdir(output_root):
-        output_root = os.path.join(args.result_dir, _date, f"{_app}_{_hms}")
+    # [2026-07-08 用户 断点续跑] --resume: write BACK into the prior graph's dir
+    # (continue it) instead of minting a fresh date/app dir. The graph.json's own
+    # directory IS the output_root (screenshots/ + node_artifacts/ live beside it).
+    resume_graph_path = None
+    if getattr(args, "resume", None):
+        rp = os.path.abspath(args.resume)
+        if os.path.isfile(rp):
+            resume_graph_path = rp
+            output_root = os.path.dirname(rp)
+            logger.info("RESUME: continuing existing graph %s (output_root -> %s)",
+                        rp, output_root)
+        else:
+            logger.warning("RESUME: --resume path %s not found — starting a FRESH "
+                           "run instead", rp)
+    if resume_graph_path is None:
+        _date, _hms = time.strftime("%Y%m%d"), time.strftime("%H%M%S")
+        _app = args.app_name or "app"
+        output_root = os.path.join(args.result_dir, _date, _app)
+        if os.path.isdir(output_root) and os.listdir(output_root):
+            output_root = os.path.join(args.result_dir, _date, f"{_app}_{_hms}")
     os.makedirs(output_root, exist_ok=True)
     logger.info("graph output -> %s", output_root)
 
-    from gui_rewalk.src.core.graph.traversal import startup_reset_app
+    from gui_rewalk.src.core.app_lifecycle import startup_reset_app
     # #39: a11y-free desktop app-appearance must be judged VISUALLY. The a11y tree
     # is empty in route B, so the a11y-based wait_for_app would always time out →
     # ~90s tax per launch AND slow apps (LibreOffice cold start) declared dead →
@@ -287,19 +330,29 @@ def run_full(args) -> int:
         return env._get_obs()
 
     try:
-        visual_engine.run(
+        graph = visual_engine.run(
             env=env, agent=agent, perception=perception, app_name=args.app_name,
             output_root=output_root, initial_obs=obs,
             max_states=args.max_states, max_actions=args.max_actions,
             relaunch_fn=relaunch_fn,
             stitch_node_image=getattr(args, "stitch_node_image", False),
             region_dedup=getattr(args, "region_dedup", False),
+            resume_path=resume_graph_path,
+            verify_navigation_effect=getattr(
+                args, "verify_navigation_effect", True),
         )
+        if (getattr(args, "require_complete", False)
+                and getattr(graph, "stop_reason", "") != "frontier_empty"):
+            logger.error(
+                "quality gate failed: traversal stopped with %r, expected "
+                "'frontier_empty' (--require_complete)",
+                getattr(graph, "stop_reason", ""))
+            return 3
         logger.info("done -> %s", output_root)
         return 0
     finally:
         # Release the docker container / VM so a queue run does not leak a live
-        # QEMU per app (run_capability_collection does the same).
+        # QEMU per app; each traversal owns its environment lifecycle.
         try:
             env.close()
             logger.info("env closed (container/VM released)")

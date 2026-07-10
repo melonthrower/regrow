@@ -15,9 +15,8 @@ INJECTED by the engine, so this module holds only the graph/plan logic.
       name resolve + click) -> per-hop identify verify -> derail => replan
       (budget) -> no route/over budget => hard reset + route from root.
 
-Flag: the engine only constructs+uses this when GUIWALK_GRAPH_ROUTER is on.
-Gate (§11): needs the G2 region data (node<->region<->button) to be reliable —
-without it node_out_edges' inheritance is wrong. Verify G2 before trusting routes.
+The engine always constructs this router. Reliable shared-region inheritance
+still depends on sound node<->region<->button data.
 """
 from __future__ import annotations
 

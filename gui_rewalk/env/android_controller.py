@@ -13,13 +13,12 @@
 # limitations under the License.
 
 """AndroidController — drop-in replacement for ``PythonController`` backed by
-android_world's AndroidWorldController (AndroidEnv + a11y gRPC forwarder).
+android_world's AndroidWorldController.
 
 Implements the same observation/action surface the traversal engine relies
 on:
 
 * ``get_screenshot()``        → PNG bytes
-* ``get_accessibility_tree()``→ AT-SPI-style XML string
 * ``execute_gui_action(dict)``→ executes a desktop-format action dict
 * ``execute_python_command``  → maps to ``adb shell`` (best effort)
 * ``start_recording``/``end_recording`` → no-ops
@@ -34,13 +33,6 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any, Dict, Optional, Tuple
-
-import os
-
-from gui_rewalk.env.android_a11y_converter import (
-    forest_to_atspi_xml,
-    uiautomator_xml_to_atspi_xml,
-)
 
 logger = logging.getLogger("desktopenv.android.controller")
 
@@ -73,25 +65,9 @@ class AndroidController:
     def __init__(
         self,
         aw_controller,
-        package_aliases: Optional[Dict[str, str]] = None,
     ):
-        """
-        Args:
-            aw_controller: android_world AndroidWorldController instance.
-            package_aliases: package → logical app-name map used when
-                rendering the AT-SPI XML (e.g. {"com.android.settings": "setting"}).
-        """
+        """Wrap an AndroidWorld controller with screenshot and action methods."""
         self._ctrl = aw_controller
-        self.package_aliases = dict(package_aliases or {})
-        # a11y capture method. The forwarder-gRPC path ("forest") needs the
-        # emulator's data network to reach a host-side gRPC server; on hosts
-        # where emulator netsim networking won't bring up a radio/wifi carrier
-        # the forest never arrives. "uiautomator" reads the same node data over
-        # adb (no device network) and is the safe default. Override with
-        # GUIWALK_ANDROID_A11Y=forest to force the gRPC path.
-        self.a11y_mode = (
-            os.environ.get("GUIWALK_ANDROID_A11Y", "uiautomator").strip().lower()
-        )
         # Desktop code occasionally checks this attribute; keep a marker so
         # any accidental desktop-only HTTP path fails loudly and clearly.
         self.http_server = "android://no-http-server"
@@ -141,62 +117,6 @@ class AndroidController:
                 logger.warning("screencap attempt %d failed: %s", attempt + 1, exc)
             time.sleep(1.0)
         logger.error("Failed to get Android screenshot")
-        return None
-
-    def get_accessibility_tree(self) -> Optional[str]:
-        """Return the current screen's a11y tree as AT-SPI-style XML.
-
-        Default path is ``uiautomator dump`` (over adb, no device network).
-        Set ``GUIWALK_ANDROID_A11Y=forest`` to use the a11y-forwarder gRPC
-        path instead (requires working emulator data networking).
-        """
-        if self.a11y_mode == "forest":
-            return self._get_accessibility_tree_forest()
-        return self._get_accessibility_tree_uiautomator()
-
-    def _get_accessibility_tree_uiautomator(self) -> Optional[str]:
-        from android_world.env import adb_utils
-
-        for attempt in range(3):
-            try:
-                dump = adb_utils.uiautomator_dump(self._ctrl.env)
-                if dump and "<hierarchy" in dump:
-                    return uiautomator_xml_to_atspi_xml(
-                        dump,
-                        app_name="",
-                        package_aliases=self.package_aliases,
-                        screen_size=self.screen_size,
-                    )
-                logger.warning(
-                    "uiautomator dump attempt %d returned no hierarchy",
-                    attempt + 1,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "uiautomator dump attempt %d failed: %s", attempt + 1, exc
-                )
-            time.sleep(1.0)
-        logger.error("Failed to get Android accessibility tree (uiautomator)")
-        return None
-
-    def _get_accessibility_tree_forest(self) -> Optional[str]:
-        """Fetch the a11y forest and convert it to AT-SPI-style XML."""
-        for attempt in range(3):
-            try:
-                forest = self._ctrl.get_a11y_forest()
-                if forest is not None:
-                    return forest_to_atspi_xml(
-                        forest,
-                        app_name="",
-                        package_aliases=self.package_aliases,
-                        screen_size=self.screen_size,
-                    )
-            except Exception as exc:
-                logger.warning(
-                    "a11y forest attempt %d failed: %s", attempt + 1, exc
-                )
-            time.sleep(1.0)
-        logger.error("Failed to get Android accessibility tree (forest)")
         return None
 
     def get_terminal_output(self) -> Optional[str]:
@@ -265,10 +185,7 @@ class AndroidController:
             self._scroll(params)
 
         elif action_type == "DRAG":
-            # D32: the executor (_action_from_a11y_response) emits action_type
-            # "DRAG" with de-normalized pixel endpoints x1,y1,x2,y2 (sliders /
-            # drag handles, e.g. volume CAP004). There was NO "DRAG" branch — it
-            # fell through to "Unknown action type" and EVERY drag failed.
+            # Pixel-grounded drag with absolute endpoints (sliders/handles).
             # Swipe start->end as a slow press-drag; clamp on-screen so an edge
             # coord (volume slider often near the screen edge) doesn't drop the
             # gesture the way an off-screen scroll start did.

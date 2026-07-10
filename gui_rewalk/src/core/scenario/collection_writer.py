@@ -6,10 +6,8 @@ Design (agreed 2026-06-14):
 - One screenshot per step (the "before"/decision frame), not before+after.
   step_i's after == step_{i+1}'s before, so storing decision frames + one
   final frame is lossless and halves image count.
-- Graph is the source of truth for a11y trees / capabilities / element meaning.
-  Trajectory steps only reference arrived_node_id; a per-step a11y snapshot is
-  stored ONLY when the live page maps to no graph node (off-graph / runtime
-  discovery), where the graph can't supply it.
+- The visual graph is the source of truth for capabilities and element meaning.
+  Trajectory steps reference visual ``arrived_node_id`` plus screenshot evidence.
 - Each step gets graph-distance-based annotation:
     d_before = dist(prev_node -> target),  d_after = dist(curr_node -> target)
     delta<0 progress, delta>0 wrong_branch, revisit backtrack, inf recovery-needed.
@@ -153,7 +151,6 @@ class CollectionWriter:
             meta.json
             trajectory.json
             screenshots/step00.png ... stepNN.png  (decision frames + final)
-            a11y/step03.json   (only for off-graph steps)
     """
 
     def __init__(self, root: str, platform: str, date: str, app: str,
@@ -200,7 +197,6 @@ class CollectionWriter:
         ep_name = f"{instr_id}_{uid}"
         ep_dir = os.path.join(self.base, "episodes", ep_name)
         ss_dir = os.path.join(ep_dir, "screenshots")
-        a11y_dir = os.path.join(ep_dir, "a11y")
         os.makedirs(ss_dir, exist_ok=True)
 
         # sub-goal sequence for segmented distance (long cross-page chains).
@@ -289,16 +285,6 @@ class CollectionWriter:
                 step_obj["exploration_hint"] = t.get("exploration_hint", "")
             if t.get("resolved_runtime"):
                 step_obj["resolved_runtime"] = t.get("resolved_runtime")
-
-            # store a11y snapshot ONLY when off-graph (graph can't supply it)
-            if ann.step_type == OFF_GRAPH:
-                a11y = t.get("a11y_tree") or t.get("accessibility_tree")
-                if a11y:
-                    os.makedirs(a11y_dir, exist_ok=True)
-                    ap = os.path.join(a11y_dir, f"step{i:02d}.json")
-                    with open(ap, "w", encoding="utf-8") as f:
-                        json.dump(a11y, f, ensure_ascii=False)
-                    step_obj["a11y_snapshot"] = f"a11y/step{i:02d}.json"
 
             out_steps.append(step_obj)
             if curr_node:

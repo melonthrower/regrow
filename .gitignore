@@ -27,6 +27,7 @@ OmniParser/
 
 # ── 调试 / 探针 / 临时脚本 ──────────────────────────────────
 _*.py
+!gui_rewalk/src/core/visual_traversal/__init__.py
 _*.txt
 _*.png
 _*.jpg

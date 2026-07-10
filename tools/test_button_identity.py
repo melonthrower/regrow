@@ -17,6 +17,11 @@ from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPercept
 from gui_rewalk.src.core.visual_traversal.visual_state import (  # noqa: E402
     VisualStateRegistry, normalize_button_names)
 
+if len(sys.argv) != 3:
+    raise SystemExit(
+        "Usage: python tools/test_button_identity.py <composite.png> <topframe.png>"
+    )
+
 COMPOSITE, TOPFRAME = sys.argv[1], sys.argv[2]
 
 agent = GUIGenAgent(model="Qwen", model_version="qwen3.7-plus", use_ark=False,

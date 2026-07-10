@@ -37,7 +37,7 @@ def main() -> int:
     ap.add_argument("--force", action="store_true",
                     help="忽略已有 page_capabilities.json 缓存,强制重新合成")
     ap.add_argument("--limit", type=int, default=0,
-                    help="只合成前 N 个 a11y 节点(0=全部),用于冒烟")
+                    help="只合成前 N 个视觉节点(0=全部),用于冒烟")
     args = ap.parse_args()
 
     from gui_rewalk.src.core.graph.state_graph import StateGraph
@@ -59,17 +59,12 @@ def main() -> int:
 
     synth = CapabilitySynthesizer(args.node_dir, agent=agent)
 
-    # Nodes worth synthesizing. The synthesizer is SCREENSHOT-driven (VLM looks at
-    # node_dir/<id>/screenshot.png + an element list from elements.json; grounding
-    # element_ids are optional — it can describe a control's visual position from
-    # the screenshot alone). So pure-VISUAL nodes (state_type="visual", a11y-free
-    # traversal) are equally synthesizable — they have the same screenshot.png +
-    # elements.json. Accept both; only state-less/transient nodes are skipped.
+    # The active graph contract accepts visual nodes only.
     node_ids = [n for n, d in graph.graph.nodes(data=True)
-                if d.get("state_type") in ("a11y", "visual")]
+                if str(d.get("state_type", "visual")).startswith("visual")]
     if args.limit:
         node_ids = node_ids[:args.limit]
-    logger.info("Synthesizing capabilities for %d a11y nodes...", len(node_ids))
+    logger.info("Synthesizing capabilities for %d visual nodes...", len(node_ids))
 
     caps = synth.synthesize_all(node_ids, force=args.force)
     logger.info("Done: %d nodes got page_capabilities.json", len(caps))

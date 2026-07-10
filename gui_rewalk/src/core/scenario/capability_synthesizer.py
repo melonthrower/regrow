@@ -1,7 +1,7 @@
 """Capability Synthesizer: synthesize human-oriented page capabilities from
 graph node elements via a single VLM call.
 
-Phase 2 Step 0 (runs before TaskAtomExtractor consumes the result).
+Phase 2 Step 0 over pure-visual node artifacts.
 
 Design: see design/design_decisions.md D12.
 - Plan X: fully independent of traversal. Reads traversal artifacts
@@ -9,9 +9,8 @@ Design: see design/design_decisions.md D12.
 - Plan A: parameterized merging of structurally-identical repeated functions.
 - Rich explain: page_breakdown prose + per-capability detailed explanation.
 
-The synthesizer reuses the grounding data (element_id + control_label + tag +
-current/candidate values) produced by TaskAtomExtractor and asks the VLM to
-re-organize it into named capabilities that map back to element_ids.
+The synthesizer reuses visual grounding data from ``elements.json`` and asks the
+VLM to organize it into named capabilities that map back to visual element ids.
 """
 
 from __future__ import annotations
@@ -42,10 +41,15 @@ class Capability:
     elements: List[str] = field(default_factory=list)    # element_ids (non-param)
     element_map: Dict[str, List[str]] = field(default_factory=dict)  # {obj: [id]}
     explain: str = ""
+    region: str = ""                    # [3-level] sub-region role this function lives
+                                        # in: content / toolbar / tab_bar / form /
+                                        # action_bar / dialog / other. Enables the
+                                        # node->region->function grouping.
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
+            "region": self.region,
             "param": {
                 "type": self.param_type,
                 "current": self.current,
@@ -74,6 +78,7 @@ class Capability:
                 for k, vs in (p.get("element_map") or raw.get("element_map") or {}).items()
             },
             explain=str(raw.get("explain", "") or "").strip(),
+            region=str(raw.get("region", "") or "").strip().lower(),
         )
 
 
@@ -85,11 +90,18 @@ class PageCapabilities:
     capabilities: List[Capability] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
+        # [3-level] grouped view: node -> region -> functions. Derived from each
+        # capability's `region` tag; falls back to a single "content" bucket when no
+        # region tags are present (back-compat). The flat "capabilities" list is kept.
+        regions: Dict[str, List[Dict[str, Any]]] = {}
+        for c in self.capabilities:
+            regions.setdefault(c.region or "content", []).append(c.to_dict())
         return {
             "node_id": self.node_id,
             "page_name": self.page_name,
             "page_breakdown": self.page_breakdown,
             "capabilities": [c.to_dict() for c in self.capabilities],
+            "regions": [{"region": r, "capabilities": caps} for r, caps in regions.items()],
         }
 
     @classmethod
@@ -102,8 +114,8 @@ class PageCapabilities:
         )
 
 
-_PROMPT_TEMPLATE = """你是 GUI 功能分析专家。下面是一个应用页面的截图，以及一份**仅供参考**的
-可交互元素清单（来自不稳定的无障碍树，可能不全或有缺漏，**以截图为准**）。
+_PROMPT_TEMPLATE = """你是 GUI 功能分析专家。下面是一个应用页面的截图，以及视觉
+grounder 在同一页面识别的元素清单。**以截图为主，元素清单用于语义和位置接地**。
 
 请**以截图为主要依据**，模拟人类理解界面的方式，分三步分析：
 
@@ -149,21 +161,22 @@ _PROMPT_TEMPLATE = """你是 GUI 功能分析专家。下面是一个应用页�
 4. 普通功能：param 填 type(continuous/boolean/enum/none)；boolean填current(on/off)；
    enum选项要点开才知道填source="discover_at_runtime"，否则填values。
 5. explain 要详细（当前状态、后果、场景）。
+6. **region（区块归属，三层结构）**：给每个功能标它在活跃表面里所处的**子区块**——
+   - 普通页：本页主内容面板里的功能填 `content`；页内工具栏/操作条填 `toolbar`。
+   - 对话框/弹层：标签切换栏填 `tab_bar`，表单/主体填 `form`，底部确定取消等按钮条填
+     `action_bar`，其它对话框控件填 `dialog`。
+   - 拿不准就填 `content`。（导航侧栏/窗口控件本来就不提取，不用管。）
 
 只输出 JSON：
 {{"active_surface":"一句话说明当前活跃表面是什么",
   "page_breakdown":"只讲本页特有功能的散文...",
   "capabilities":[
-    {{"name":"...","elements":["真实id或留空"],"param":{{"type":"...","current":"...","values":[...],"source":"...","slot":"...","element_map":{{}}}},"explain":"...（含视觉位置）"}}
+    {{"name":"...","region":"content/toolbar/tab_bar/form/action_bar/dialog","elements":["真实id或留空"],"param":{{"type":"...","current":"...","values":[...],"source":"...","slot":"...","element_map":{{}}}},"explain":"...（含视觉位置）"}}
   ]}}
 
 参考元素清单（可能不全，以截图为准；id 用于接地，找不到可留空）：
 {elem_table}
 """
-
-
-# placeholder values that older extractor emits for unnamed controls
-_BAD_VALUE_SETS = (["slider"], ["toggle-button"])
 
 
 class CapabilitySynthesizer:
@@ -173,17 +186,10 @@ class CapabilitySynthesizer:
     ``predict_mm(text_prompt, [np.ndarray]) -> (response, ...)``.
     """
 
-    def __init__(self, node_dir: str, agent: Any,
-                 atom_extractor: Any = None):
-        """
-        :param node_dir: directory holding per-node artifacts (<node>/screenshot.png)
-        :param agent: VLM agent (GUIGenAgent) for predict_mm
-        :param atom_extractor: optional TaskAtomExtractor providing grounding atoms;
-                               if None, falls back to reading elements.json directly
-        """
+    def __init__(self, node_dir: str, agent: Any):
+        """Use ``screenshot.png`` plus visual ``elements.json`` per node."""
         self.node_dir = node_dir
         self.agent = agent
-        self.ext = atom_extractor
 
     # ── public API ────────────────────────────────────────────────────
 
@@ -229,11 +235,12 @@ class CapabilitySynthesizer:
             return None
 
         page_name = ""
-        if self.ext is not None:
-            try:
-                page_name = self.ext.get_page_name(node_id)
-            except Exception:
-                page_name = ""
+        try:
+            meta_path = os.path.join(state_dir, "state_meta.json")
+            with open(meta_path, "r", encoding="utf-8") as stream:
+                page_name = str(json.load(stream).get("page_name", "") or "")
+        except Exception:
+            pass
 
         pc = self._parse_response(resp, node_id, page_name)
         if pc is None:
@@ -262,83 +269,42 @@ class CapabilitySynthesizer:
     # ── internals ─────────────────────────────────────────────────────
 
     def _build_element_table(self, node_id: str):
-        """Build the grounding element list fed to the VLM.
-
-        Returns ``(table_text, valid_ids)`` where *valid_ids* is the set of
-        real a11y element ids on this node's active surface. Capabilities whose
-        elements reference ids outside this set are VLM hallucinations (e.g.
-        background controls visible behind an open dropdown) and are dropped in
-        ``synthesize_node``.
-
-        Uses TaskAtomExtractor atoms when available (preferred: clean
-        control_label + element_id). Filters out synthetic placeholder ids
-        (e.g. ``<node>:setting:16:0``) so the VLM only sees real a11y ids.
-        """
+        """Build a visual element table and its valid persisted ids."""
         lines: List[str] = []
         valid_ids: set = set()
-        if self.ext is not None:
-            atoms = self.ext.extract_all().get(node_id, [])
-            seen = set()
-            for a in atoms:
-                eid = a.element_id or ""
-                # skip synthetic placeholder ids from older value-option expansion
-                if ":" in eid and eid.split(":", 1)[0] == node_id:
-                    continue
-                if eid in seen:
-                    continue
-                seen.add(eid)
+        path = os.path.join(self.node_dir, node_id, "elements.json")
+        try:
+            with open(path, "r", encoding="utf-8") as stream:
+                elements = json.load(stream)
+        except Exception:
+            return "", set()
+
+        for element in elements:
+            eid = str(element.get("id", ""))
+            if eid:
                 valid_ids.add(eid)
-                cv = ""
-                if a.candidate_values and a.candidate_values not in _BAD_VALUE_SETS:
-                    cv = f" values={a.candidate_values[:6]}"
-                label = a.control_label or a.element_name
-                lines.append(
-                    f"- id={eid} tag={a.element_tag} label={label!r} "
-                    f"current={a.current_value!r}{cv}"
-                )
-        else:
-            # fallback: read elements.json directly
-            ep = os.path.join(self.node_dir, node_id, "elements.json")
-            try:
-                with open(ep, "r", encoding="utf-8") as f:
-                    elements = json.load(f)
-            except Exception:
-                return "", set()
-            # screenshot height → flag off-screen (below-fold) elements that the
-            # single screenshot can't show but DO exist on the page (the a11y
-            # tree exposes them with real coords). The visual-first prompt would
-            # otherwise miss real below-fold content controls (e.g. 8 radios at
-            # y=1295..1491 on the Multitasking page). We annotate them so the VLM
-            # knows they exist beyond the visible fold. See design_decisions D24.
-            screen_h = 0
-            try:
-                from PIL import Image
-                sp = os.path.join(self.node_dir, node_id, "screenshot.png")
-                if os.path.exists(sp):
-                    screen_h = Image.open(sp).size[1]
-            except Exception:
-                screen_h = 0
-            for e in elements:
-                eid = e.get("id", "")
-                valid_ids.add(eid)
-                name = e.get("name") or e.get("text") or ""
-                sy = e.get("screen_y")
-                off = ""
-                if screen_h and isinstance(sy, (int, float)) and sy >= screen_h:
-                    off = " [屏幕下方-需滚动才可见]"
-                ypos = f" y={sy}" if isinstance(sy, (int, float)) else ""
-                lines.append(
-                    f"- id={eid} tag={e.get('tag','')} label={name!r}{ypos}{off}")
+            name = element.get("name") or ""
+            kind = element.get("el_type") or ""
+            category = element.get("category") or ""
+            region = element.get("region") or ""
+            center = element.get("center") or []
+            offscreen = (
+                " [需滚动才可见]"
+                if int(element.get("scroll_steps", 0) or 0) > 0
+                else ""
+            )
+            lines.append(
+                f"- id={eid} type={kind} category={category} region={region} "
+                f"label={name!r} center={center}{offscreen}"
+            )
         return "\n".join(lines), valid_ids
 
     @staticmethod
     def _filter_hallucinated(capabilities, valid_ids, node_id):
         """Clean grounding ids: strip ids not on the active surface (VLM-invented
         e.g. ``system_volume_slider``), but **keep** capabilities that have no
-        real id — under the visual-first design a capability may be extracted
-        purely from the screenshot with its location described in ``explain``,
-        and the a11y list is only an optional grounding aid (it is unreliable /
-        incomplete). So we no longer drop a capability just because it lacks a
+        real id — a capability may be extracted purely from the screenshot with
+        its location described in ``explain``. So we do not drop it for lacking a
         real id; we only remove fabricated ids so nothing points at a non-existent
         element. See design_decisions D24.
         """

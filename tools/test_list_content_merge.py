@@ -1,33 +1,33 @@
-"""Offline test: a functional page whose only difference is scrollable LIST
-CONTENT must MERGE to ONE node — while a genuinely different page stays DISTINCT.
+"""Offline test: identity is CONTENT (group-folded button+label set), NOT pixels.
 
-Reproduces the confirmed Calendar bug (result_lc_calendar): the Schedule view
-registered as TWO state ids (9aa582d5 / ad9e31cc) purely because its infinite
-agenda showed different months/illustrations on different visits. The two frames
-share identical chrome (top bar + FAB) but their full-frame pHash distance is
-~34-36 — beyond the loose-candidate gate (28) — so the PageIdentityJudge was
-NEVER consulted and a 2nd node was minted.
+[方向1 2026-07-08] pHash no longer decides same-vs-different. For an EMPTY
+region_set (touch / mobile / modal / sparse), register() merges by:
+  1. EXACT-identical frame (pHash dist==0) — the ONLY allowed pHash use (an
+     action that produced no visual change is the same node);
+  2. CONTENT identity — the group-FOLDED signature (``signature_names``): a list
+     whose rows differ but share a ``group`` folds to ONE ``grp:<g>`` token, so
+     two visits to the SAME page with DIFFERENT list data get the SAME signature
+     -> SAME ``_button_set_id`` -> MERGE. A genuinely different page (different
+     skeleton buttons) folds to a different signature -> its OWN id.
 
-No emulator, no a11y, no VLM. Two synthetic worlds:
+Reproduces the confirmed Calendar bug (same Schedule page, different agenda rows
+per visit) WITHOUT pHash / SSIM / VLM-judge: the fix is now the group-fold, and
+this test drives it end-to-end through the REAL ``signature_names`` +
+``register``. The old test drove the removed pHash-chrome-loose-gate + VLM-judge
+path; that path is gone (方向1), so this asserts the new content contract.
 
-  (1) REGISTRY MERGE — build same-page frames (fixed chrome top+bottom, random
-      LOUD content middle that differs per visit) plus a genuinely-different page
-      (different chrome). A stub judge stands in for the VLM and answers by chrome
-      similarity (mirrors what the real VLM does: identity = stable chrome, not
-      list rows). Asserts:
-        * the two same-page frames merge to ONE state id (judge WAS reached via
-          the new chrome-band loose gate),
-        * the different page gets its OWN id (judge said different),
-        * REGRESSION GUARD: with the chrome-band gate disabled the same-page 2nd
-          frame would NOT even reach the judge (full-frame distance > loose) —
-          proving the chrome band is what fixes it,
-        * the judge is NOT over-consulted into a false merge (different page).
+No emulator, no a11y, no VLM. Two worlds:
+
+  (1) CONTENT IDENTITY — same skeleton + a grouped list whose rows differ across
+      two DIFFERENT-pixel frames must MERGE (content path, not exact-identical);
+      an identical frame merges via dist==0; a different-skeleton page stays
+      DISTINCT. All with region_set EMPTY (the mobile/touch path).
 
   (2) AGGREGATE DAMP — a fake never-ending list (every swipe yields brand-new
       rows, like the infinite agenda). Asserts _scroll_aggregate hits the cap,
       flags it, and TRIMS the runaway tail to a STABLE element set whose size is
       identical across two visits with DIFFERENT fling jitter (so the captured
-      node no longer varies 103<->114).
+      node no longer varies 103<->114). UNCHANGED by 方向1.
 """
 import os
 import sys
@@ -37,9 +37,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cv2
 import numpy as np
 
-from gui_rewalk.src.core.visual_traversal import visual_state as vs
 from gui_rewalk.src.core.visual_traversal.visual_state import (
-    VisualStateRegistry, chrome_band_phash)
+    VisualStateRegistry, signature_names)
 
 W, H = 360, 720
 TOP_BAND = int(H * 0.16)
@@ -89,94 +88,77 @@ def _frame(top_bar_color, fab_color, content_seed, chrome_style="schedule"):
     return img
 
 
-def _stub_judge_factory():
-    """A VLM stand-in: 'same functional page?' answered by CHROME similarity.
-
-    Mirrors the real PageIdentityJudge verdict (identity = stable chrome / FAB /
-    nav, NOT the scrollable rows). Same chrome -> same=True; different chrome ->
-    same=False. Counts how often it was consulted so the test can assert the
-    chrome-band gate actually delivered the near-miss to the judge."""
-    calls = {"n": 0}
-
-    def judge(cand_path, cur_bytes):
-        calls["n"] += 1
-        with open(cand_path, "rb") as f:
-            cand = f.read()
-        d = chrome_band_phash(cand) - chrome_band_phash(cur_bytes)
-        return d <= 8  # same chrome => same functional page
-
-    return judge, calls
+class _El:
+    """Minimal grounded-element stub: signature_names only reads .name / .group."""
+    def __init__(self, name, group=""):
+        self.name = name
+        self.group = group
 
 
-# ── world (1): registry merge ───────────────────────────────────────────────
+def _sig(skeleton, grouped_rows):
+    """Fold like the engine does: signature_names(skeleton + grouped list rows).
 
-def test_registry_merge(tmpdir):
-    BLUE = (200, 120, 30)   # Schedule page chrome
-    GREEN = (40, 160, 60)   # a DIFFERENT page's chrome
-    FAB = (255, 90, 80)
+    ``skeleton`` = the page's stable non-group buttons (nav/title/fields).
+    ``grouped_rows`` = list of (name, group) — homogeneous list items; rows with
+    the same group fold to ONE ``grp:<group>`` token regardless of their names,
+    so different data on different visits yields the SAME signature."""
+    els = [_El(n) for n in skeleton] + [_El(n, g) for (n, g) in grouped_rows]
+    return signature_names(els)
 
-    # Same page (Schedule), two scroll positions: same chrome, different content.
-    # seeds 1 vs 15 diverge the full-frame pHash by ~34 (the real bug magnitude).
+
+# ── world (1): content identity (group-fold), region_set EMPTY ──────────────
+
+def test_content_identity(tmpdir):
+    EMPTY = set()          # touch/mobile/modal/sparse -> the content-identity path
+    BLUE, GREEN, FAB = (200, 120, 30), (40, 160, 60), (255, 90, 80)
+
+    # Schedule page, two visits: SAME skeleton, a grouped agenda whose rows DIFFER
+    # (different months) but share group 'event_item'. Pixels differ (seeds 1/15,
+    # full-frame pHash ~34 — the real bug magnitude) so this is NOT the dist==0
+    # path; the merge must come from the group-FOLDED signature.
     sched_a = _frame(BLUE, FAB, content_seed=1, chrome_style="schedule")
     sched_b = _frame(BLUE, FAB, content_seed=15, chrome_style="schedule")
-    # A genuinely different page: a Search/detail page — different bar layout, no
-    # FAB -> its chrome-band pHash genuinely differs (the judge must reject it).
     other = _frame(GREEN, (120, 120, 120), content_seed=3, chrome_style="search")
-
-    pa = os.path.join(tmpdir, "a.png")
-    pb = os.path.join(tmpdir, "b.png")
-    po = os.path.join(tmpdir, "o.png")
+    pa, pb, po = (os.path.join(tmpdir, f) for f in ("a.png", "b.png", "o.png"))
     for p, im in ((pa, sched_a), (pb, sched_b), (po, other)):
         cv2.imwrite(p, im)
     ba, bb, bo = _png(sched_a), _png(sched_b), _png(other)
 
-    # sanity: the bug precondition — full-frame distance of the two same-page
-    # frames must EXCEED the loose gate (else there'd be nothing to fix).
+    SCHED_SKEL = ["Schedule View", "Month Toggle", "Add Event"]
+    sig_a = _sig(SCHED_SKEL, [("Jan 3 Dentist", "event_item"),
+                             ("Jan 9 Standup", "event_item")])
+    sig_b = _sig(SCHED_SKEL, [("Mar 21 Flight", "event_item"),
+                             ("Mar 28 Gym", "event_item"),
+                             ("Mar 30 Review", "event_item")])
+    # the fold makes different agenda data collapse to the SAME signature
+    assert sig_a == sig_b, f"group-fold should equalise agenda visits: {sig_a} vs {sig_b}"
+
+    # sanity: frames are pixel-DIFFERENT (so a merge can't be the dist==0 shortcut)
     import imagehash
     from gui_rewalk.src.core.graph.state_graph import StateGraph
     fa = imagehash.hex_to_hash(StateGraph.compute_visual_state_id(ba))
     fb = imagehash.hex_to_hash(StateGraph.compute_visual_state_id(bb))
-    full_d = fa - fb
-    chrome_d = chrome_band_phash(ba) - chrome_band_phash(bb)
-    print(f"[1] same-page frames: full-frame pHash dist={full_d}, "
-          f"chrome-band dist={chrome_d} (loose gate={VisualStateRegistry.LOOSE_DISTANCE})")
-    assert full_d > VisualStateRegistry.LOOSE_DISTANCE, (
-        "test invalid: synthetic same-page frames are too similar full-frame "
-        "to reproduce the bug")
-    assert chrome_d <= VisualStateRegistry.LOOSE_DISTANCE, (
-        "test invalid: chrome band not close enough to reach the judge")
+    assert (fa - fb) > 0, "test invalid: frames identical — would merge via dist==0"
 
-    judge, calls = _stub_judge_factory()
     reg = VisualStateRegistry()
-
-    id_a, new_a = reg.register(ba, pa, judge=judge)
+    id_a, new_a = reg.register(ba, pa, button_names=sig_a, region_set=EMPTY)
     assert new_a, "first Schedule frame must be a NEW state"
-    id_b, new_b = reg.register(bb, pb, judge=judge)
-    assert not new_b, ("SAME Schedule page (different list content) must MERGE, "
-                       "not fork a 2nd node")
-    assert id_b == id_a, "merged frame must adopt the existing state id"
-    assert calls["n"] >= 1, ("the page-identity judge must have been CONSULTED "
-                             "for the near-miss (chrome-band gate)")
-    print(f"[1] same page merged: {id_a} == {id_b}  (judge consulted {calls['n']}x)")
+    id_b, new_b = reg.register(bb, pb, button_names=sig_b, region_set=EMPTY)
+    assert not new_b and id_b == id_a, (
+        "SAME page (different agenda data) must MERGE via group-folded content id "
+        f"— got new={new_b} id_b={id_b} id_a={id_a}")
+    print(f"[1] content merge: {id_a} == {id_b} (folded sig {sig_a})")
 
-    id_o, new_o = reg.register(bo, po, judge=judge)
-    assert new_o and id_o != id_a, ("a genuinely different page (different "
-                                    "chrome) must stay DISTINCT — no over-merge")
+    # exact-identical frame (dist==0) also merges — the one allowed pHash use
+    id_a2, new_a2 = reg.register(ba, pa, button_names=sig_a, region_set=EMPTY)
+    assert not new_a2 and id_a2 == id_a, "identical frame must merge via dist==0"
+
+    # a genuinely different page (different skeleton) stays DISTINCT — no over-merge
+    sig_o = _sig(["Search Field", "Result Count", "Recent Query"], [])
+    id_o, new_o = reg.register(bo, po, button_names=sig_o, region_set=EMPTY)
+    assert new_o and id_o != id_a, (
+        f"different-skeleton page must stay DISTINCT — got id_o={id_o} id_a={id_a}")
     print(f"[1] different page distinct: {id_o} != {id_a}")
-
-    # REGRESSION GUARD: turn the chrome-band gate OFF (LOOSE_DISTANCE shrunk so
-    # only the full-frame distance matters and the chrome-only path is moot) and
-    # confirm the SAME-page 2nd frame would NOT reach the judge -> would fork.
-    judge2, calls2 = _stub_judge_factory()
-    reg2 = VisualStateRegistry()
-    # simulate "no chrome lever": full-frame distance only, by clearing chrome map
-    reg2.register(ba, pa, judge=judge2)
-    reg2._chrome.clear()   # remove chrome anchors -> _loose_candidates full-frame only
-    id_b2, new_b2 = reg2.register(bb, pb, judge=judge2)
-    assert new_b2, ("control: without the chrome-band anchor the same page forks "
-                    "(proves the chrome band is the fix)")
-    print(f"[1] control (no chrome anchor): same page FORKED as expected "
-          f"(judge consulted only {calls2['n']}x) — chrome band is the lever")
 
 
 # ── world (2): aggregate damp on a non-terminating list ─────────────────────
@@ -297,12 +279,13 @@ def test_aggregate_damp():
 def main():
     import tempfile
     with tempfile.TemporaryDirectory() as td:
-        test_registry_merge(td)
+        test_content_identity(td)
     test_aggregate_damp()
     print("\nALL PASS — same functional page (only list content differs) merges "
-          "to ONE node via the chrome-band loose gate + VLM judge; a genuinely "
-          "different page stays distinct; a non-terminating list is trimmed to a "
-          "STABLE element set across visits.")
+          "to ONE node via the GROUP-FOLDED content signature (no pHash/SSIM/VLM "
+          "judge); an identical frame merges via dist==0; a different-skeleton "
+          "page stays distinct; a non-terminating list is trimmed to a STABLE "
+          "element set across visits.")
 
 
 if __name__ == "__main__":

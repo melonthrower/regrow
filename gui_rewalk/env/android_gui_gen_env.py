@@ -17,7 +17,7 @@
 Presents the same surface the traversal engine relies on:
 
 * ``env.controller``  → :class:`AndroidController`
-* ``env._get_obs()``  → {"screenshot", "accessibility_tree", "terminal"}
+* ``env._get_obs()``  → {"screenshot", "terminal"}
 * ``env.reset()`` / ``env.close()``
 * ``env.provider.save_state / revert_to_snapshot`` → AVD snapshots
 * ``env.platform == "android"`` lets traversal pick mobile code paths
@@ -120,8 +120,6 @@ class AndroidGUIGenEnv(gym.Env):
         action_space: str = "gen_data",
         screen_size: Tuple[int, int] = (1080, 2400),
         headless: bool = False,
-        require_a11y_tree: bool = True,
-        package_aliases: Optional[Dict[str, str]] = None,
         boot_timeout: float = 300.0,
         **_: Any,
     ):
@@ -138,12 +136,10 @@ class AndroidGUIGenEnv(gym.Env):
         self.serial = f"emulator-{console_port}"
         self.snapshot_name = snapshot_name
         self.headless = headless
-        self.require_a11y_tree = require_a11y_tree
         self.require_terminal = False
         self.os_type = "Android"
         self.action_space = action_space
         self.screen_size = screen_size
-        self.package_aliases = dict(package_aliases or {})
         self.boot_timeout = boot_timeout
         self._emulator_proc: Optional[subprocess.Popen] = None
         self._aw_env = None
@@ -235,48 +231,9 @@ class AndroidGUIGenEnv(gym.Env):
             f"Emulator '{self.avd_name}' did not boot within {self.boot_timeout}s"
         )
 
-    _A11Y_FORWARDER_PACKAGE = "com.google.androidenv.accessibilityforwarder"
-    _A11Y_FORWARDER_APK_URL = (
-        "https://storage.googleapis.com/android_env-tasks/"
-        "2024.05.13-accessibility_forwarder.apk"
-    )
-
-    def _ensure_a11y_forwarder_installed(self):
-        """预装 a11y forwarder APK。
-
-        android_env 自带的安装路径在 Windows 上有两个坑：stdlib urllib 读
-        系统证书报 ssl 错误、NamedTemporaryFile 句柄未关导致 adb 读不到。
-        这里用 requests 下载到本地缓存再 `adb install`，之后让 controller
-        以 install_a11y_forwarding_app=False 跳过它的安装步骤。
-        """
-        installed = self._adb("shell", "pm", "list", "packages",
-                              self._A11Y_FORWARDER_PACKAGE)
-        if self._A11Y_FORWARDER_PACKAGE in installed:
-            logger.debug("a11y forwarder already installed")
-            return
-
-        cache_path = os.path.join(
-            os.path.expanduser("~"), ".cache", "android_env",
-            "accessibility_forwarder.apk",
-        )
-        if not os.path.exists(cache_path):
-            import requests
-
-            logger.info("Downloading accessibility forwarder APK...")
-            resp = requests.get(self._A11Y_FORWARDER_APK_URL, timeout=180)
-            resp.raise_for_status()
-            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-            with open(cache_path, "wb") as f:
-                f.write(resp.content)
-
-        out = self._adb("install", "-r", "-t", "-g", cache_path, timeout=120)
-        logger.info("a11y forwarder install: %s", out.strip()[-200:])
-
     def _connect_controller(self):
-        self._ensure_a11y_forwarder_installed()
-
         # NOTE: 不用 env_launcher / get_controller（前者的 import 链经
-        # task_evals 依赖未编译的 proto；后者不透传 install 开关），直接
+        # task_evals 依赖未编译的 proto），直接
         # 构建 AndroidWorldController。
         from android_env import loader
         from android_env.components import config_classes
@@ -304,10 +261,7 @@ class AndroidGUIGenEnv(gym.Env):
             install_a11y_forwarding_app=False,
         )
         self._aw_env = interface.AsyncAndroidEnv(aw_controller)
-        self.controller = AndroidController(
-            aw_controller,
-            package_aliases=self.package_aliases,
-        )
+        self.controller = AndroidController(aw_controller)
         logger.info("AndroidController connected (grpc=%d)", self.grpc_port)
 
     def _wait_for_ready(self, timeout: int = 180):
@@ -384,12 +338,6 @@ class AndroidGUIGenEnv(gym.Env):
         return self._get_obs()
 
     def _get_obs(self):
-        a11y_tree = None
-        if self.require_a11y_tree:
-            try:
-                a11y_tree = self.controller.get_accessibility_tree()
-            except Exception as e:
-                logger.warning("Failed to fetch accessibility tree: %s", e)
         screenshot = None
         try:
             screenshot = self.controller.get_screenshot()
@@ -397,7 +345,6 @@ class AndroidGUIGenEnv(gym.Env):
             logger.warning("Failed to fetch screenshot: %s", e)
         return {
             "screenshot": screenshot,
-            "accessibility_tree": a11y_tree,
             "terminal": None,
         }
 

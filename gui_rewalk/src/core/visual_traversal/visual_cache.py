@@ -7,25 +7,138 @@ re-invoked with NO caching, and PageIdentityJudge alone was ~38% of all VLM
 calls (355/921 in one run), fired up to 6x back-to-back against the wrong
 candidates during a single register, and on_app fired on every scroll swipe.
 
-Identical-pHash frames ARE the same screen, so a content-addressed cache is
-CORRECT, not approximate:
-  * single-frame roles (on_app, detect_and_name) key on one frame's pHash;
+Two cache strengths are deliberately separated:
+  * semantic-only roles (on_app, naming) use a tight pHash bucket;
+  * geometry-bearing grounding and region results require exact screenshot MD5;
   * the pair role (same_page) keys on the ORDERED pair of pHashes.
 
+Grounding stores the raw response, not mutable ``VisualElement`` instances, so
+each hit reconstructs fresh objects. Reviewer-driven force refresh bypasses the
+cache and promotes only the reviewed winner.
+
 These are small per-app-run LRUs; the engine clears them between app runs so a
-stale verdict from a different app can never leak. A pHash bucket tolerates the
-1-bit jitter of re-encoding the SAME screen (distance 0) without merging
-genuinely different screens.
+stale verdict from a different app can never leak.
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import io
+import json
 import logging
+import os
+import time
 from collections import OrderedDict
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
+
+
+class VLMCallLedger:
+    """Per-run accounting for semantic VLM roles.
+
+    ``calls`` counts logical ``predict_mm`` invocations; ``attempts`` uses the
+    transport wrapper's returned retry counter when available.  Cache hits are
+    recorded separately, so an optimisation can be evaluated without scraping
+    generic HTTP logs.  The ledger is observational only: it returns the exact
+    value produced by ``agent.predict_mm`` and never changes fallback semantics.
+    """
+
+    def __init__(self, output_path: Optional[str] = None):
+        self.output_path = output_path
+        self._roles: Dict[str, Dict[str, Any]] = {}
+
+    def _role(self, role: str) -> Dict[str, Any]:
+        return self._roles.setdefault(str(role), {
+            "calls": 0,
+            "attempts": 0,
+            "cache_hits": 0,
+            "errors": 0,
+            "latency_seconds": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+        })
+
+    def predict(self, role: str, agent, prompt: str, images,
+                max_attempts: Optional[int] = None,
+                timeout_seconds: Optional[float] = None):
+        rec = self._role(role)
+        rec["calls"] += 1
+        started = time.monotonic()
+        try:
+            if max_attempts is not None and hasattr(agent, "predict_mm_with_policy"):
+                result = agent.predict_mm_with_policy(
+                    prompt, images, max_attempts=max_attempts,
+                    timeout_seconds=timeout_seconds)
+            else:
+                result = agent.predict_mm(prompt, images)
+        except Exception:
+            rec["errors"] += 1
+            raise
+        finally:
+            rec["latency_seconds"] += time.monotonic() - started
+        try:
+            response = result[0]
+            prompt_tokens = result[1] if len(result) > 1 else 0
+            completion_tokens = result[2] if len(result) > 2 else 0
+            attempts = result[3] if len(result) > 3 else 1
+            rec["prompt_tokens"] += int(prompt_tokens or 0)
+            rec["completion_tokens"] += int(completion_tokens or 0)
+            # GUIGenAgent returns max_retry+1 after exhausting its loop; cap the
+            # accounting value to the configured transport budget.
+            max_retry = int(
+                max_attempts
+                if max_attempts is not None
+                else (getattr(agent, "max_retry", attempts or 1) or 1)
+            )
+            rec["attempts"] += min(max_retry, max(1, int(attempts or 1)))
+            if str(response or "").strip().lower() == "error calling llm":
+                rec["errors"] += 1
+        except Exception:
+            rec["attempts"] += 1
+        return result
+
+    def cache_hit(self, role: str) -> None:
+        self._role(role)["cache_hits"] += 1
+
+    def snapshot(self) -> Dict[str, Any]:
+        roles = {name: dict(values) for name, values in sorted(self._roles.items())}
+        return {
+            "logical_calls": sum(v["calls"] for v in roles.values()),
+            "transport_attempts": sum(v["attempts"] for v in roles.values()),
+            "cache_hits": sum(v["cache_hits"] for v in roles.values()),
+            "errors": sum(v["errors"] for v in roles.values()),
+            "latency_seconds": round(
+                sum(v["latency_seconds"] for v in roles.values()), 3),
+            "prompt_tokens": sum(v["prompt_tokens"] for v in roles.values()),
+            "completion_tokens": sum(v["completion_tokens"] for v in roles.values()),
+            "roles": roles,
+        }
+
+    def save(self) -> None:
+        if not self.output_path:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.output_path)), exist_ok=True)
+        tmp = self.output_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.snapshot(), fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.output_path)
+
+
+def predict_mm_role(agent, role: str, prompt: str, images, ledger=None,
+                    max_attempts: Optional[int] = None,
+                    timeout_seconds: Optional[float] = None):
+    """Call ``predict_mm`` with optional role-owned transport budget."""
+    if ledger is not None:
+        return ledger.predict(
+            role, agent, prompt, images, max_attempts=max_attempts,
+            timeout_seconds=timeout_seconds)
+    if max_attempts is not None and hasattr(agent, "predict_mm_with_policy"):
+        return agent.predict_mm_with_policy(
+            prompt, images, max_attempts=max_attempts,
+            timeout_seconds=timeout_seconds)
+    return agent.predict_mm(prompt, images)
 
 # pHash Hamming distance within which two frames of the SAME page are treated as
 # one cache bucket. Live data jitter on a single page — a battery %, the clock, a
@@ -33,8 +146,8 @@ logger = logging.getLogger(__name__)
 # an EXACT-pHash key forced a fresh VLM call on every such micro-change (the
 # measured 10% hit rate). Bucketing within a few bits reuses the cached verdict
 # across that jitter while staying FAR tighter than the genuinely-different-page
-# distance (sibling pages measure >=16-20 apart; LOOSE_DISTANCE is 28), so two
-# different screens cannot collide. Reuses the engine's VIEW_STABLE_DISTANCE (4):
+# distance (sibling pages measure >=16-20 apart), so two different screens cannot
+# collide. Reuses the engine's VIEW_STABLE_DISTANCE (4):
 # it is the same "this is the same view" tolerance the settle/scroll loops use, so
 # the bucket is exactly "frames the engine already considers the same view".
 PHASH_BUCKET_DISTANCE = 4
@@ -148,7 +261,7 @@ class VLMRoleCache:
     """
 
     def __init__(self, capacity: int = 512,
-                 bucket: int = PHASH_BUCKET_DISTANCE):
+                 bucket: int = PHASH_BUCKET_DISTANCE, ledger=None):
         # All three roles bucket by pHash Hamming distance so live-data jitter
         # (battery %, clock, a changing value) on the SAME page reuses the cached
         # VLM verdict instead of forcing a fresh call on every micro-change. The
@@ -157,21 +270,92 @@ class VLMRoleCache:
         self.on_app = LRU(capacity, bucket=bucket)
         self.same_page = LRU(capacity, bucket=bucket)
         self.naming = LRU(capacity, bucket=bucket)
+        # Geometry-bearing results require an EXACT frame.  A 1-bit pHash-near
+        # frame may have a changed selected tab or shifted bbox, so no bucketing.
+        self.grounding = LRU(capacity, bucket=0)
+        self.regions = LRU(capacity, bucket=0)
+        self.ledger = ledger
 
     def clear(self) -> None:
         self.on_app.clear()
         self.same_page.clear()
         self.naming.clear()
+        self.grounding.clear()
+        self.regions.clear()
+
+    @staticmethod
+    def _exact_key(shot: bytes) -> Optional[str]:
+        return hashlib.md5(shot).hexdigest() if shot else None
+
+    def _hit(self, role: str) -> None:
+        if self.ledger is not None:
+            self.ledger.cache_hit(role)
+
+    # ── exact-frame grounding / regions ───────────────────────────────
+    def lookup_grounding(self, shot: bytes):
+        key = self._exact_key(shot)
+        if key is None:
+            return False, None
+        marker = object()
+        value = self.grounding.get(key, marker)
+        if value is marker:
+            return False, None
+        self._hit("grounding")
+        return True, value
+
+    def put_grounding(self, shot: bytes, raw_response: str) -> None:
+        key = self._exact_key(shot)
+        if key is not None:
+            self.grounding.put(key, raw_response)
+
+    def lookup_regions(self, shot: bytes):
+        key = self._exact_key(shot)
+        if key is None:
+            return False, None
+        marker = object()
+        value = self.regions.get(key, marker)
+        if value is marker:
+            return False, None
+        self._hit("region_segmentation")
+        return True, copy.deepcopy(value)
+
+    def put_regions(self, shot: bytes, regions) -> None:
+        key = self._exact_key(shot)
+        if key is not None:
+            self.regions.put(key, copy.deepcopy(regions))
+
+    def lookup_naming(self, shot: bytes):
+        ph = frame_phash(shot)
+        if ph is None:
+            return False, None
+        marker = object()
+        value = self.naming.get(ph, marker)
+        if value is marker:
+            return False, None
+        self._hit("perception_naming")
+        return True, value
+
+    def put_naming(self, shot: bytes, value) -> None:
+        ph = frame_phash(shot)
+        if ph is not None:
+            self.naming.put(ph, value)
 
     # ── on_app ──────────────────────────────────────────────────────────
-    def get_on_app(self, shot: bytes, compute: Callable[[], bool]) -> bool:
+    def get_on_app(self, shot: bytes, compute: Callable[[], Any]) -> Any:
+        """Cache the complete app-focus verdict, not only its boolean.
+
+        Existing boolean callers remain valid.  ``AppFocusGuard`` stores a
+        ``(on_app, kind, reason)`` tuple so a cached off-app frame retains the
+        evidence needed to distinguish an app crash from an external link.
+        """
         ph = frame_phash(shot)
         if ph is None:
             return compute()
         cached = self.on_app.get(ph, None)
         if cached is not None:
-            return bool(cached)
-        v = bool(compute())
+            self._hit("app_focus")
+            return cached
+        v = compute()
         self.on_app.put(ph, v)
         return v
 
@@ -184,6 +368,7 @@ class VLMRoleCache:
         key = (a, b)
         cached = self.same_page.get(key, None)
         if cached is not None:
+            self._hit("page_identity")
             return bool(cached)
         v = bool(compute())
         self.same_page.put(key, v)

@@ -126,9 +126,8 @@ def main():
     from gui_rewalk.env.utils import get_yolo_model
     from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
     from gui_rewalk.src.core.visual_traversal import visual_stitch as vs
-    from gui_rewalk.src.config.config import (
-        ANDROID_DEFAULT_AVD, android_package_aliases)
-    from gui_rewalk.src.core.graph.traversal import startup_reset_app
+    from gui_rewalk.src.config.config import ANDROID_DEFAULT_AVD
+    from gui_rewalk.src.core.app_lifecycle import startup_reset_app
 
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=1500, temperature=0.5, use_ark=False)
@@ -136,8 +135,7 @@ def main():
     env = AndroidGUIGenEnv(
         avd_name=args.avd_name or ANDROID_DEFAULT_AVD,
         console_port=args.console_port, grpc_port=args.grpc_port,
-        action_space=agent.action_space, headless=True,
-        require_a11y_tree=False, package_aliases=android_package_aliases())
+        action_space=agent.action_space, headless=True)
     yolo = get_yolo_model(args.ocr_model_path)
     perception = VisualPerception(yolo, agent=agent, use_ocr=True,
                                   ocr_languages=["en"])

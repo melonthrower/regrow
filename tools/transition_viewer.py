@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -10,7 +11,28 @@ from typing import Any, Dict, List, Optional, Tuple
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
+
+_TOK = re.compile(r"[0-9a-z一-鿿]+")
+
+
+def _norm(s: Optional[str]) -> str:
+    return " ".join(_TOK.findall((s or "").lower()))
+
+
+# ── region role → outline colour (region boxes) ──────────────────────────────
+REGION_COLORS: Dict[str, Tuple[int, int, int]] = {
+    "nav_sidebar": (70, 130, 255),      # blue   — main navigation sidebar
+    "content": (40, 180, 80),           # green  — page content pane
+    "titlebar": (150, 150, 150),        # grey   — window title bar
+    "tab_bar": (180, 80, 220),          # purple — tab strip
+    "form_body": (240, 150, 40),        # orange — form / dialog body
+    "dialog_titlebar": (220, 60, 60),   # red    — modal title bar
+    "action_bar": (200, 120, 40),       # amber  — bottom action bar
+    "toolbar": (200, 180, 40),          # yellow — toolbar
+    "menubar": (0, 190, 190),           # teal   — menu bar
+    "statusbar": (120, 120, 120),       # grey   — status bar
+}
 
 
 @dataclass
@@ -26,6 +48,38 @@ class Transition:
 def _load_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def _elem_bbox(e: Dict[str, Any]) -> Optional[Tuple[int, int, int, int]]:
+    """Screen-space (x1, y1, x2, y2) of an element, tolerant of both formats:
+    visual traversal ``bbox_xywh`` [x, y, w, h], or the a11y ``screen_x/width``."""
+    b = e.get("bbox_xywh") or e.get("bbox")
+    if isinstance(b, (list, tuple)) and len(b) >= 4:
+        try:
+            x, y, w, h = (int(round(float(v))) for v in b[:4])
+        except (TypeError, ValueError):
+            x = y = w = h = 0
+        if w > 0 and h > 0:
+            return (x, y, x + w, y + h)
+    x, y = int(e.get("screen_x", 0) or 0), int(e.get("screen_y", 0) or 0)
+    w, h = int(e.get("width", 0) or 0), int(e.get("height", 0) or 0)
+    if w > 0 and h > 0:
+        return (x, y, x + w, y + h)
+    return None
+
+
+def _load_node_index(path: Path) -> Dict[str, Any]:
+    """Return a {state_id: meta} dict. Visual traversal writes a LIST of
+    {state_id, state_type, elements_count}; the a11y pipeline writes a dict."""
+    raw = _load_json(path)
+    if isinstance(raw, dict):
+        return raw
+    out: Dict[str, Any] = {}
+    for item in raw if isinstance(raw, list) else []:
+        sid = str(item.get("state_id", "") or item.get("id", ""))
+        if sid:
+            out[sid] = item
+    return out
 
 
 def _load_transitions(path: Path) -> List[Transition]:
@@ -46,6 +100,27 @@ def _load_transitions(path: Path) -> List[Transition]:
                     action_index=int(obj.get("action_index", 0)),
                 )
             )
+    return rows
+
+
+def _load_transitions_from_graph(path: Path) -> List[Transition]:
+    """Build the transition list from a networkx node-link ``graph.json`` (visual
+    traversal), which has no transitions.ndjson. Edges carry source/target
+    state_ids + element_label + region + the CLICK action."""
+    g = _load_json(path)
+    edges = g.get("edges", g.get("links", []))
+    rows: List[Transition] = []
+    for i, e in enumerate(edges):
+        rows.append(
+            Transition(
+                src=str(e.get("source", e.get("src", ""))),
+                dst=str(e.get("target", e.get("dst", ""))),
+                element_id=str(e.get("element_id", "")),
+                element_label=str(e.get("element_label", "")),
+                action=e.get("action", {}),
+                action_index=int(e.get("action_index", e.get("timestamp", i)) or i),
+            )
+        )
     return rows
 
 
@@ -110,7 +185,8 @@ def _resolve_screenshot_path(nodes_dir: Path, state_id: str) -> Optional[Path]:
 
 
 class TransitionViewerApp:
-    def __init__(self, root: tk.Tk, nodes_dir: Path, transitions_path: Path, start_state: Optional[str]):
+    def __init__(self, root: tk.Tk, nodes_dir: Path, transitions_path: Optional[Path],
+                 start_state: Optional[str]):
         self.root = root
         self.root.title("GUI-ReWalk Transition Viewer")
         self.nodes_dir = nodes_dir
@@ -120,24 +196,58 @@ class TransitionViewerApp:
         if not self.node_index_path.exists():
             raise FileNotFoundError(f"Missing node index: {self.node_index_path}")
 
-        self.node_index: Dict[str, Any] = _load_json(self.node_index_path)
+        self.node_index: Dict[str, Any] = _load_node_index(self.node_index_path)
         self.elements_cache: Dict[str, List[Dict[str, Any]]] = {}
-        self.transitions = sorted(_load_transitions(transitions_path), key=lambda x: x.action_index)
+        self._label_dst_cache: Optional[Dict[str, str]] = None
+        self.current_rows: List[Dict[str, Any]] = []
+
+        # Transitions: prefer an explicit transitions.ndjson; else fall back to the
+        # networkx graph.json that visual traversal writes (no ndjson there).
+        if transitions_path and transitions_path.exists():
+            self.transitions = sorted(_load_transitions(transitions_path),
+                                      key=lambda x: x.action_index)
+        else:
+            gp = self._find_graph_path()
+            self.transitions = (sorted(_load_transitions_from_graph(gp),
+                                       key=lambda x: x.action_index)
+                                if gp else [])
 
         self.outgoing: Dict[str, List[Transition]] = {}
         for t in self.transitions:
             self.outgoing.setdefault(t.src, []).append(t)
 
         ordered_ids = list(self.node_index.keys())
-        self.current_state = start_state if start_state in self.node_index else (ordered_ids[0] if ordered_ids else "")
+        self.current_state = (start_state if start_state in self.node_index
+                              else (ordered_ids[0] if ordered_ids else ""))
         self.history: List[str] = []
 
+        # overlay toggles
+        self.show_regions = tk.BooleanVar(value=True)
+        self.show_buttons = tk.BooleanVar(value=True)
+        self.show_trans = tk.BooleanVar(value=True)
+
+        self._font = self._load_font(15)
         self._image_ref = None
         self._build_ui()
         self._refresh()
 
+    @staticmethod
+    def _load_font(size: int) -> ImageFont.FreeTypeFont:
+        for p in ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/arial.ttf"):
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                continue
+        return ImageFont.load_default()
+
+    def _find_graph_path(self) -> Optional[Path]:
+        for cand in (self.nodes_dir / "graph.json", self.nodes_dir.parent / "graph.json"):
+            if cand.exists():
+                return cand
+        return None
+
     def _build_ui(self) -> None:
-        self.root.geometry("1400x900")
+        self.root.geometry("1500x900")
 
         main = ttk.Frame(self.root)
         main.pack(fill=tk.BOTH, expand=True)
@@ -145,7 +255,7 @@ class TransitionViewerApp:
         left = ttk.Frame(main)
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        right = ttk.Frame(main, width=460)
+        right = ttk.Frame(main, width=480)
         right.pack(side=tk.RIGHT, fill=tk.Y)
 
         top_bar = ttk.Frame(left)
@@ -157,6 +267,16 @@ class TransitionViewerApp:
         ttk.Label(top_bar, textvariable=self.state_var, font=("Segoe UI", 12, "bold")).pack(anchor=tk.W)
         ttk.Label(top_bar, textvariable=self.meta_var).pack(anchor=tk.W, pady=(4, 0))
 
+        # overlay toggles
+        toggles = ttk.Frame(left)
+        toggles.pack(fill=tk.X, padx=10)
+        ttk.Checkbutton(toggles, text="区块框", variable=self.show_regions,
+                        command=self._refresh).pack(side=tk.LEFT)
+        ttk.Checkbutton(toggles, text="可交互按钮框", variable=self.show_buttons,
+                        command=self._refresh).pack(side=tk.LEFT, padx=(10, 0))
+        ttk.Checkbutton(toggles, text="点击/输入标注", variable=self.show_trans,
+                        command=self._refresh).pack(side=tk.LEFT, padx=(10, 0))
+
         self.image_label = ttk.Label(left)
         self.image_label.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
@@ -167,19 +287,18 @@ class TransitionViewerApp:
         ttk.Button(right_top, text="回退", command=self._go_back).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(right_top, text="刷新", command=self._refresh).pack(side=tk.LEFT, padx=(8, 0))
 
-        self.listbox = tk.Listbox(right, font=("Consolas", 10), width=70)
+        self.listbox = tk.Listbox(right, font=("Consolas", 10), width=72)
         self.listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
         self.listbox.bind("<Double-Button-1>", lambda _e: self._jump_selected())
         self.listbox.bind("<Return>", lambda _e: self._jump_selected())
 
         tip = (
-            "标注规则:\n"
-            "- 点击操作: 画红点(落点)\n"
-            "- 输入操作: 画蓝框(文本框)\n"
-            "- 编号与右侧列表序号一致\n"
-            "双击右侧一行即可跳转到目标节点"
+            "区块框(粗): 按 region 上色, 左上标 role\n"
+            "按钮框(细): 绿=直接点过 / 蓝=继承(别处点过·可跳) / 橙=待补点(navigation 该探没探) / 浅灰=跳过(shallow/dangerous 不深探)\n"
+            "点击=红点  输入=蓝框\n"
+            "右侧列表: 双击[直接]/[继承]跳转; [待补点]=真该补的; [跳过·shallow]=点了不出新页、不用探"
         )
-        ttk.Label(right, text=tip, justify=tk.LEFT).pack(fill=tk.X, padx=10, pady=(0, 10))
+        ttk.Label(right, text=tip, justify=tk.LEFT, foreground="#444").pack(fill=tk.X, padx=10, pady=(0, 10))
 
     def _load_elements(self, state_id: str) -> List[Dict[str, Any]]:
         if state_id in self.elements_cache:
@@ -198,6 +317,86 @@ class TransitionViewerApp:
         self.elements_cache[state_id] = []
         return []
 
+    def _region_boxes(self, elements: List[Dict[str, Any]]) -> Dict[str, Tuple[int, int, int, int]]:
+        """One bounding box per region role = the union of that role's element boxes."""
+        boxes: Dict[str, Tuple[int, int, int, int]] = {}
+        for e in elements:
+            role = (e.get("region") or "").strip()
+            if not role:
+                continue
+            bb = _elem_bbox(e)
+            if not bb:
+                continue
+            if role in boxes:
+                x1, y1, x2, y2 = boxes[role]
+                boxes[role] = (min(x1, bb[0]), min(y1, bb[1]), max(x2, bb[2]), max(y2, bb[3]))
+            else:
+                boxes[role] = bb
+        return boxes
+
+    def _button_boxes(self, elements: List[Dict[str, Any]]) -> List[Tuple[Tuple[int, int, int, int], str]]:
+        """Box + name for every INTERACTIVE element (non-interactive text is not boxed)."""
+        out = []
+        for e in elements:
+            if not e.get("interactive"):
+                continue
+            bb = _elem_bbox(e)
+            if bb:
+                out.append((bb, (e.get("name") or "").strip()))
+        return out
+
+    def _label_dst(self) -> Dict[str, str]:
+        """Whole-graph button-label -> a destination state (first seen). A shared
+        sidebar item clicked ANYWHERE gives every page that same reachable dest —
+        exactly the region-inheritance the router relies on."""
+        if getattr(self, "_label_dst_cache", None) is not None:
+            return self._label_dst_cache
+        m: Dict[str, str] = {}
+        for t in self.transitions:
+            k = _norm(t.element_label)
+            if k and k not in m:
+                m[k] = t.dst
+        self._label_dst_cache = m
+        return m
+
+    def _inherited_rows(self, state_id: str) -> List[Dict[str, Any]]:
+        """Region-inheritance out-edges (§11 three-part graph): every INTERACTIVE
+        element on the page is a hop, classified:
+          direct      -> an edge was recorded from THIS node          (green)
+          inherited   -> same-named button clicked on ANOTHER node,
+                         so its dest is reachable here too via the
+                         shared region                                 (blue)
+          unexplored  -> registered but never clicked anywhere         (grey, 待补点)
+        """
+        elements = self._load_elements(state_id)
+        label_dst = self._label_dst()
+        direct = {_norm(t.element_label): t.dst for t in self.outgoing.get(state_id, [])}
+        seen = set()
+        rows: List[Dict[str, Any]] = []
+        for e in elements:
+            if not e.get("interactive"):
+                continue
+            name = (e.get("name") or "").strip()
+            k = _norm(name)
+            if not k or k in seen:
+                continue
+            seen.add(k)
+            bb = _elem_bbox(e)
+            cat = (e.get("category") or "").strip()
+            if k in direct:
+                kind, dst = "direct", direct[k]
+            elif k in label_dst:
+                kind, dst = "inherited", label_dst[k]
+            elif cat in ("shallow", "dangerous"):
+                # not a page entry — clicking stays put (shallow) or is refused
+                # (dangerous). Not a 待补点; the explorer legitimately skips it.
+                kind, dst = "skip", None
+            else:
+                # navigation (or unclassified) never clicked = the real 待补点
+                kind, dst = "unexplored", None
+            rows.append({"name": name, "dst": dst, "kind": kind, "bbox": bb, "cat": cat})
+        return rows
+
     def _build_annotations(self, state_id: str, transitions: List[Transition]) -> List[Dict[str, Any]]:
         elements = self._load_elements(state_id)
         elem_by_id = {str(e.get("id", "")): e for e in elements}
@@ -206,31 +405,14 @@ class TransitionViewerApp:
         for idx, t in enumerate(transitions, start=1):
             if _contains_type_action(t.action):
                 elem = elem_by_id.get(t.element_id, {})
-                x = int(elem.get("screen_x", 0))
-                y = int(elem.get("screen_y", 0))
-                w = int(elem.get("width", 0))
-                h = int(elem.get("height", 0))
-                if w > 0 and h > 0:
-                    annotations.append(
-                        {
-                            "kind": "type",
-                            "idx": idx,
-                            "bbox": (x, y, x + w, y + h),
-                            "label": t.element_label,
-                        }
-                    )
+                bb = _elem_bbox(elem)
+                if bb:
+                    annotations.append({"kind": "type", "idx": idx, "bbox": bb, "label": t.element_label})
                     continue
 
             point = _find_click_point(t.action)
             if point:
-                annotations.append(
-                    {
-                        "kind": "click",
-                        "idx": idx,
-                        "point": point,
-                        "label": t.element_label,
-                    }
-                )
+                annotations.append({"kind": "click", "idx": idx, "point": point, "label": t.element_label})
 
         return annotations
 
@@ -241,18 +423,54 @@ class TransitionViewerApp:
 
         img = Image.open(img_path).convert("RGB")
         draw = ImageDraw.Draw(img)
+        elements = self._load_elements(state_id)
 
-        for ann in self._build_annotations(state_id, transitions):
-            idx = ann["idx"]
-            if ann["kind"] == "click":
-                x, y = ann["point"]
-                r = 7
-                draw.ellipse((x - r, y - r, x + r, y + r), outline=(255, 60, 60), width=3)
-                draw.text((x + 10, y - 12), str(idx), fill=(255, 60, 60))
-            else:
-                x1, y1, x2, y2 = ann["bbox"]
-                draw.rectangle((x1, y1, x2, y2), outline=(70, 130, 255), width=3)
-                draw.text((x1 + 3, max(0, y1 - 14)), f"{idx}", fill=(70, 130, 255))
+        # 1) region boxes (bottom layer): union box per role, coloured, role label
+        if self.show_regions.get():
+            for role, (x1, y1, x2, y2) in self._region_boxes(elements).items():
+                col = REGION_COLORS.get(role, (120, 120, 120))
+                draw.rectangle((x1, y1, x2, y2), outline=col, width=4)
+                tag = role
+                tw = draw.textlength(tag, font=self._font) if hasattr(draw, "textlength") else 8 * len(tag)
+                draw.rectangle((x1, y1, x1 + tw + 6, y1 + 20), fill=col)
+                draw.text((x1 + 3, y1 + 2), tag, fill=(255, 255, 255), font=self._font)
+
+        # 2) interactive buttons, coloured by REGION-INHERITANCE status:
+        #    green = direct (edge recorded from here), blue = inherited (reachable
+        #    via the shared region — same button clicked on another node), grey =
+        #    unexplored (registered but never clicked anywhere = 待补点). Name drawn
+        #    INSIDE the box on a filled bar so labels never stack/overlap.
+        KIND_COL = {"direct": (0, 190, 90), "inherited": (70, 130, 255),
+                    "unexplored": (245, 150, 30), "skip": (180, 180, 180)}
+        if self.show_buttons.get():
+            for row in self._inherited_rows(state_id):
+                bb = row["bbox"]
+                if not bb:
+                    continue
+                x1, y1, x2, y2 = bb
+                col = KIND_COL.get(row["kind"], (0, 190, 90))
+                draw.rectangle((x1, y1, x2, y2), outline=col, width=2)
+                name = row["name"]
+                if name and (y2 - y1) >= 14 and (x2 - x1) >= 24:
+                    tag = name[:26]
+                    tw = int(draw.textlength(tag, font=self._font)) if hasattr(draw, "textlength") else 8 * len(tag)
+                    bar_w = min(tw + 6, x2 - x1)
+                    draw.rectangle((x1, y1, x1 + bar_w, min(y1 + 18, y2)), fill=col)
+                    draw.text((x1 + 3, y1 + 1), tag, fill=(255, 255, 255), font=self._font)
+
+        # 3) click/type transition annotations (top layer)
+        if self.show_trans.get():
+            for ann in self._build_annotations(state_id, transitions):
+                idx = ann["idx"]
+                if ann["kind"] == "click":
+                    x, y = ann["point"]
+                    r = 8
+                    draw.ellipse((x - r, y - r, x + r, y + r), outline=(255, 40, 40), width=3)
+                    draw.text((x + 11, y - 13), str(idx), fill=(255, 40, 40), font=self._font)
+                else:
+                    x1, y1, x2, y2 = ann["bbox"]
+                    draw.rectangle((x1, y1, x2, y2), outline=(70, 130, 255), width=3)
+                    draw.text((x1 + 3, max(0, y1 - 14)), f"{idx}", fill=(70, 130, 255), font=self._font)
 
         return img
 
@@ -278,18 +496,35 @@ class TransitionViewerApp:
         outgoing = self.outgoing.get(self.current_state, [])
         outgoing = sorted(outgoing, key=lambda x: x.action_index)
 
-        alias = self.node_index.get(self.current_state, {}).get("node_alias", "")
-        self.state_var.set(f"当前节点: {self.current_state[:8]} ({alias})")
-        self.meta_var.set(f"出边数量: {len(outgoing)} | 历史步数: {len(self.history)}")
+        meta = self.node_index.get(self.current_state, {})
+        alias = meta.get("node_alias", "") or meta.get("state_type", "")
+        elements = self._load_elements(self.current_state)
+        n_inter = sum(1 for e in elements if e.get("interactive"))
+        n_region = len(self._region_boxes(elements))
+
+        # region-inheritance out-edges (direct / inherited / unexplored)
+        rows = self._inherited_rows(self.current_state)
+        rows.sort(key=lambda r: {"direct": 0, "inherited": 1, "unexplored": 2, "skip": 3}.get(r["kind"], 4))
+        self.current_rows = rows
+        n_d = sum(1 for r in rows if r["kind"] == "direct")
+        n_i = sum(1 for r in rows if r["kind"] == "inherited")
+        n_u = sum(1 for r in rows if r["kind"] == "unexplored")
+        n_s = sum(1 for r in rows if r["kind"] == "skip")
+
+        self.state_var.set(f"当前节点: {self.current_state[:10]} ({alias})")
+        self.meta_var.set(
+            f"元素 {len(elements)} (可交互 {n_inter}) | 区块 {n_region} | "
+            f"出边: 直接 {n_d} / 继承 {n_i} / 待补 {n_u} / 跳过 {n_s} | 历史 {len(self.history)}")
 
         self.listbox.delete(0, tk.END)
-        if not outgoing:
-            self.listbox.insert(tk.END, "(该节点无可用跳转)")
+        if not rows:
+            self.listbox.insert(tk.END, "(该节点无可交互元素)")
         else:
-            for idx, t in enumerate(outgoing, start=1):
-                label = t.element_label or "(no label)"
-                item = f"[{idx:02d}] a#{t.action_index:03d}  {label}  -> {t.dst[:8]}"
-                self.listbox.insert(tk.END, item)
+            TAG = {"direct": "[直接  ]", "inherited": "[继承·可跳]",
+                   "unexplored": "[待补点]", "skip": "[跳过·shallow]"}
+            for r in rows:
+                dst = r["dst"][:8] if r["dst"] else "--------"
+                self.listbox.insert(tk.END, f"{TAG.get(r['kind'], '')}  {r['name'][:26]:28} -> {dst}")
             self.listbox.selection_set(0)
 
         rendered = self._render_state_image(self.current_state, outgoing)
@@ -306,23 +541,18 @@ class TransitionViewerApp:
         self._image_ref = tk_img
 
     def _jump_selected(self) -> None:
-        outgoing = sorted(self.outgoing.get(self.current_state, []), key=lambda x: x.action_index)
-        if not outgoing:
-            return
-
+        rows = self.current_rows
         sel = self.listbox.curselection()
-        if not sel:
+        if not sel or sel[0] >= len(rows):
             return
-
-        idx = sel[0]
-        if idx >= len(outgoing):
+        row = rows[sel[0]]
+        target = row.get("dst")
+        if not target:
+            messagebox.showinfo("提示", f"'{row['name']}' 未探索(待补点),尚无目标节点")
             return
-
-        target = outgoing[idx].dst
         if target not in self.node_index:
             messagebox.showwarning("提示", f"目标节点不在 node_index: {target}")
             return
-
         self.history.append(self.current_state)
         self.current_state = target
         self._refresh()
@@ -338,13 +568,14 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Interactive transition viewer for GUI-ReWalk graph results")
     parser.add_argument(
         "--nodes-dir",
-        default=r"C:\Users\Admin\Desktop\result\gen_data\Doubao\0\nodes",
-        help="Path to nodes directory containing node_index.json and state folders",
+        default=r"result_g2_verify17\20260704\setting\node_artifacts",
+        help="Path to nodes directory containing node_index.json + <state>/ folders "
+             "(visual traversal: <result>/<date>/<app>/node_artifacts)",
     )
     parser.add_argument(
         "--transitions",
         default="",
-        help="Path to transitions.ndjson (default: <nodes-dir>/transitions.ndjson)",
+        help="Path to transitions.ndjson (optional; falls back to graph.json next to nodes-dir)",
     )
     parser.add_argument(
         "--start-state",
@@ -357,12 +588,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     nodes_dir = Path(args.nodes_dir)
-    transitions_path = Path(args.transitions) if args.transitions else nodes_dir / "transitions.ndjson"
+    transitions_path = Path(args.transitions) if args.transitions else None
 
     if not nodes_dir.exists():
         raise FileNotFoundError(f"nodes-dir not found: {nodes_dir}")
-    if not transitions_path.exists():
-        raise FileNotFoundError(f"transitions file not found: {transitions_path}")
 
     root = tk.Tk()
     app = TransitionViewerApp(

@@ -144,15 +144,7 @@ def maximize_app_window(env, app_name: str) -> None:
 
 
 def wait_for_app(env, app_name: str, timeout: float = 12.0) -> bool:
-    """对应桌面端 wait_for_app：轮询【前台 activity】判断应用是否拉起。
-
-    桌面端 ``wait_for_app`` 靠 a11y 树里 ``filter_nodes_for_app`` 是否非空判定
-    “应用出现了”。但纯视觉遍历跑的模拟器 accessibilityforwarder 崩溃 → a11y 树
-    恒空 → 该判据永远超时 → 每次 relaunch 都误报 “did not appear”，把整轮 wall
-    clock 烧在假失败的 relaunch 超时上（root cause #3）。手机端改用前台包名判据：
-    ``current_activity()`` 落在目标包（含同应用内嵌子包，如 Settings 的
-    settings.intelligence）即视为已出现，与 a11y 完全无关。
-    """
+    """轮询前台 activity，确认目标应用或其内嵌子包已经出现。"""
     package = get_android_package(app_name)
     if not package:
         return False

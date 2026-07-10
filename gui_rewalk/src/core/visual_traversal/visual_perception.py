@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -23,14 +24,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger(__name__)
 
-# Names matching these (case-insensitive) are never clicked by the engine.
-# Mirrors the existing "dangerous" classification intent: only shutdown/reboot/
-# logout/format/delete-class destructive controls are skipped.
-DANGER_WORDS = (
+# Second safety net after the VLM category: exact normalized labels for controls
+# whose tap itself can terminate the session.  Exact matching is intentional:
+# substring matching silently amputated harmless entries such as "Restart tour"
+# and "Format SD card" before the Explorer could inspect their context.
+DIRECT_DANGER_NAMES = frozenset({
     "shut down", "shutdown", "power off", "reboot", "restart", "log out",
-    "logout", "sign out", "format", "factory reset", "erase disk",
-    "关机", "重启", "注销", "登出", "格式化", "恢复出厂", "清空磁盘",
-)
+    "logout", "sign out", "factory reset",
+    "关机", "重启", "注销", "登出", "恢复出厂",
+})
 
 # [G2 表单抑制退休, 2026-07-03; 2026-07-07 用户 删除开关] 表单"整表算一个功能"的判定交给
 # VLM(category=shallow)+explorer;旧的 form_field_indices 结构启发式(几何盲、把导航侧栏误当
@@ -54,6 +56,9 @@ class VisualElement:
                                   # × that quits the app (that is category=dangerous).
                                   # Consumed by _router_back; VLM labels, code doesn't
                                   # guess by position.
+    selected: bool = False        # Current/active tab, navigation item, radio, etc.
+                                  # It already represents the visible state and must
+                                  # not be clicked as an unexplored function.
     score: float = 0.0            # YOLO confidence
     source: str = "yolo"          # yolo | caption | vlm | ocr
     uid: str = ""                 # cross-state visual identity (filled later)
@@ -70,10 +75,21 @@ class VisualElement:
                                   # tab_bar/form/...), set by _regional_scroll_dedup.
                                   # Carried into elem_dicts -> graph -> capability
                                   # synth's node->region->function grouping.
+    region_id: str = ""           # [2026-07-08 用户 三层框架第2层] STABLE cross-node
+                                  # region id (RegionRegistry rid, e.g. "r3"), set by
+                                  # _regional_scroll_dedup alongside ``region``. Unlike
+                                  # the role string (many regions share role
+                                  # "nav_sidebar"), this is the identity the click
+                                  # ledger keys on so a shared sidebar is deduped with
+                                  # no seen_on>1 warm-up. Empty on mobile / no-dedup.
+    abnormal_reason: str = ""     # terminal local outcome such as ``app_crash``;
+                                  # persisted for resume/audit but never treated as
+                                  # successful region/function coverage
+    abnormal_detail: str = ""     # short human-readable evidence from focus guard
 
     def is_dangerous(self) -> bool:
-        low = (self.name or "").strip().lower()
-        return any(w in low for w in DANGER_WORDS)
+        normalized = " ".join((self.name or "").strip().lower().split())
+        return normalized in DIRECT_DANGER_NAMES
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -121,8 +137,8 @@ _VLM_NAMING_PROMPT = (
     "2) 判断是否存在**模态对话框/弹窗**（遮住主窗口、需先处理的浮层）：若有，is_modal=true 并给出"
     "它的包围框 modal=[x0,y0,x1,y1]（0~1 比例）；若无，is_modal=false、modal=null。\n"
     "3) 为每个编号给出：语义名(name，中文或界面原文，简短)、类型(type: "
-    "button/icon/text/input/menu/tab/link/checkbox/other)、是否可交互(interactive)，"
-    "以及探索类别(category)。\n"
+    "button/icon/text/input/menu/tab/link/checkbox/other)、是否可交互(interactive)、"
+    "是否为当前已选中/激活项(selected；当前 tab/侧栏项=true)，以及探索类别(category)。\n"
     "**我们在遍历一个应用、找出它的全部功能页面。核心判断法则**：想象点下这个元素，"
     "会不会进入/弹出一个你现在看不到的新界面(新页面/面板/对话框/菜单/选项列表)？"
     "会→navigation(要探)；只是填值/改数→shallow；不可逆的提交/删除/开关→dangerous；"
@@ -148,7 +164,7 @@ _VLM_NAMING_PROMPT = (
     "  - display: 纯展示只读内容——文字标签/标题/说明/日期/版本号/状态指示，点击无效，跳过。\n"
     "只输出一个 JSON 对象，不要任何解释或 markdown 围栏，格式严格如下：\n"
     '{"window":[0.06,0.03,0.64,0.97],"is_modal":false,"modal":null,"elements":['
-    '{"id":0,"name":"网络","type":"link","category":"navigation","interactive":true},'
+    '{"id":0,"name":"网络","type":"link","category":"navigation","interactive":true,"selected":true},'
     '{"id":1,"name":"数字7","type":"button","category":"shallow","interactive":true},'
     '{"id":2,"name":"删除","type":"button","category":"dangerous","interactive":true},'
     '{"id":3,"name":"版本说明","type":"text","category":"display","interactive":false}]}\n'
@@ -167,19 +183,30 @@ _VLM_NAMING_PROMPT = (
 # JSON), and a re-ask returns the same high-quality elements — whereas YOLO+OCR
 # misses prominent rows (Settings "Network & internet") AND injects OCR garbage the
 # user does not trust. Bounded so a genuinely element-less frame still terminates.
-_GROUNDING_MAX_ATTEMPTS = 3
+_GROUNDING_MAX_ATTEMPTS = 1
+_GROUNDING_REQUEST_TIMEOUT = float(
+    os.environ.get("GUIWALK_GROUNDING_TIMEOUT", "150"))
 
 
 _VLM_GROUNDING_PROMPT = (
     "你看到的是一张 GUI 截图(手机或桌面应用)。请**直接定位**图中所有【有意义的可交互"
     "元素】并给出位置框,用于 UI 遍历;不依赖编号,自己判断。只输出一个 JSON,含:\n"
     "1) window=[x0,y0,x1,y1]:活动应用最外层主窗口(不含桌面/Dock/顶部系统状态栏)。\n"
-    "2) is_modal(true/false) + modal=[x0,y0,x1,y1]或null:是否有遮住主窗口的模态弹窗。\n"
-    "3) is_system_dialog(true/false):当前弹窗是否是**系统级通用对话框**(文件选择/打开/"
+    "2) is_interruption(true/false):当前画面上有没有**挡在应用和用户之间、不属于应用本身"
+    "功能、应当直接关掉/跳过才能开始正常使用**的浮层。**判据只看语义(它是不是应用的功能),"
+    "不看大小/位置/是否居中**——首屏的欢迎页/引导向导/新功能介绍(哪怕全屏铺满、居中显示)、"
+    "cookie 同意、登录/注册墙(非必须登录时)、更新提示/更新失败气泡(如 Chrome "
+    "\"Can't update Chrome / Reinstall\"、\"Software Updates Available\")、评分/订阅/促销弹窗、"
+    "通知/权限请求等,都算 is_interruption=true。这些引擎会**自动点掉再重看**,不会当成功能页。\n"
+    "3) is_modal(true/false) + modal=[x0,y0,x1,y1]或null:**仅当** is_interruption=false 时才考虑——"
+    "是否有一个**应用自身功能**的对话框浮在主界面上、需要先在其中操作(如\"未保存,是否保存?\"、"
+    "新建/设置/属性/查找替换对话框、应用弹的登录框)。它是应用的一部分、值得进去探索,所以给出它的"
+    "包围框 modal=[..]让遍历聚焦其中;若无则 is_modal=false、modal=null。\n"
+    "   **二者互斥且 is_interruption 优先**:拿不准一个浮层是"
+    "'该关掉的干扰'还是'该探索的功能对话框'时——若它是首启欢迎/更新/cookie/广告/评分这类"
+    "**与应用核心功能无关、只是拦路**的,一律 is_interruption=true、is_modal=false。\n"
+    "3c) is_system_dialog(true/false):当前弹窗是否是**系统级通用对话框**(文件选择/打开/"
     "保存/打印/系统权限授权等——操作系统提供、不属于本应用功能的浮层)。\n"
-    "3b) is_interruption(true/false):当前弹窗是否是**打断浏览、应直接关掉**的浮层——"
-    "首次启动的设置向导/欢迎页、cookie 同意、更新提示、评分/订阅请求、通知/权限请求、"
-    "促销广告等**不是本应用功能页**的东西;若它是应用自身的功能对话框(新建/设置/属性等)则 false。\n"
     "4) elements:输出**两类**元素,都给 name/type/bbox/interactive/category/group —— "
     "①每个**可交互元素**(按钮/开关/输入/链接/列表行/侧栏项…);②能**标识本页身份**的关键"
     "**内容文字**:页面标题、分区小标题、以及描述当前状态的说明句(如 \"Bluetooth Turned "
@@ -197,6 +224,9 @@ _VLM_GROUNDING_PROMPT = (
     "       dangerous=关机/删除/安装/卸载/重置、保存或提交配置、权限隐私开关、关窗等"
     "**不可逆或会中断探索**的 → 绝不点;\n"
     "       display=纯只读文字/标题/状态 → 跳过。\n"
+    "   · selected(true/false,默认 false):这个元素当前是否已选中/已激活(当前 tab 的高亮/"
+    "下划线、当前侧栏项、已选 radio/checkbox)。只按截图可见状态判断;当前 tab 必须 true,"
+    "其余同级 tab 必须 false。\n"
     "   · back(true/false,默认 false):这个元素是不是【回退上一层】的控件—— 左上角的"
     "返回箭头 ‹/←/Back/返回、或**对话框自身**的关闭 ×/Close/取消/完成(点了回到上一页/关掉这层浮层)。"
     "**要区分**:整窗右上角关闭**整个应用**的 ×(点了 app 就退出了)**不是** back、它是 dangerous;"
@@ -226,7 +256,7 @@ _VLM_GROUNDING_PROMPT = (
     "只输出 JSON,无解释无 markdown 围栏,格式:\n"
     '{"window":[60,30,640,970],"is_modal":false,"modal":null,"is_system_dialog":false,"is_interruption":false,"page":"网络",'
     '"elements":[{"name":"网络","type":"link","category":"navigation","interactive":true,'
-    '"bbox":[0,376,1000,481],"group":""},'
+    '"bbox":[0,376,1000,481],"selected":true,"back":false,"group":""},'
     '{"name":"闹钟 7:00","type":"link","category":"navigation","interactive":true,'
     '"bbox":[0,500,1000,600],"group":"alarm_item"},'
     '{"name":"闹钟 8:30","type":"link","category":"navigation","interactive":true,'
@@ -368,11 +398,13 @@ class VisualPerception:
         self.last_is_interruption: bool = False
         self.last_node_local_functions: List[Dict[str, Any]] = []  # shallow recs
         self._ocr_reader = None  # lazy-initialised easyocr.Reader / PaddleOCR
-        # Optional shared VLMRoleCache (priority-4): set by the engine. When
-        # present, the naming VLM call is memoised by the source frame's pHash so
-        # re-perceiving an identical frame (backtrack re-observe) is free.
+        # Optional shared VLMRoleCache set by the engine. SoM naming uses a tight
+        # pHash bucket; geometry-bearing grounding uses exact screenshot MD5 and
+        # caches the raw response so every hit rebuilds fresh element objects.
         self.cache = None
+        self.vlm_ledger = None
         self._cur_frame_bytes: Optional[bytes] = None  # frame being named now
+        self.last_grounding_response: Optional[str] = None
         # [2026-07-07 用户 删除] state-reuse hook 已删(pHash 抄近路暗坑)——每帧真感知。
 
     def _get_ocr_reader(self):
@@ -476,17 +508,15 @@ class VisualPerception:
             return {}, empty_meta
         cache = getattr(self, "cache", None)
         frame = getattr(self, "_cur_frame_bytes", None)
-        cache_key = None
         if cache is not None and frame:
-            from .visual_cache import frame_phash
-            ph = frame_phash(frame)
-            if ph is not None:
-                cache_key = ph
-                hit = cache.naming.get(cache_key, None)
-                if hit is not None:
-                    return hit
+            hit, cached = cache.lookup_naming(frame)
+            if hit:
+                return cached
         try:
-            resp, *_ = self.agent.predict_mm(_VLM_NAMING_PROMPT, [som_image])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "perception_naming", _VLM_NAMING_PROMPT,
+                [som_image], getattr(self, "vlm_ledger", None))
         except Exception as e:
             logger.warning("VLM naming call failed: %s", e)
             return {}, empty_meta
@@ -504,8 +534,8 @@ class VisualPerception:
                 continue
             if 0 <= idx < n:
                 out[idx] = item
-        if cache_key is not None:
-            cache.naming.put(cache_key, (out, meta))
+        if cache is not None and frame:
+            cache.put_naming(frame, (out, meta))
         return out, meta
 
     def _caption_fallback(self, filtered: List[Dict[str, Any]], image_np: np.ndarray) -> List[str]:
@@ -526,7 +556,8 @@ class VisualPerception:
             return ["" for _ in filtered]
 
     # ── VLM grounding (alternative element source) ───────────────────────
-    def _ground_with_vlm(self, image, image_np, w, h) -> List["VisualElement"]:
+    def _ground_with_vlm(self, image, image_np, w, h, *,
+                         force_refresh: bool = False) -> List["VisualElement"]:
         """One predict_mm returns ALL interactive elements with name/type/category
         + bbox (normalized [0,1000] -> px). No YOLO/OCR. Sets last_som_image (boxes
         drawn on the frame), last_window_xywh and last_is_modal. Returns the
@@ -537,15 +568,29 @@ class VisualPerception:
         self.last_is_modal = False
         self.last_is_system_dialog = False
         self.last_is_interruption = False
+        self.last_grounding_response = None
         if self.agent is None:
             self.last_som_image = image_np
             return []
-        try:
-            resp, *_ = self.agent.predict_mm(_VLM_GROUNDING_PROMPT, [image_np])
-        except Exception as e:
-            logger.warning("VLM grounding call failed: %s", e)
-            self.last_som_image = image_np
-            return []
+        frame = getattr(self, "_cur_frame_bytes", None)
+        cache = getattr(self, "cache", None)
+        cache_hit = False
+        resp = None
+        if cache is not None and frame and not force_refresh:
+            cache_hit, resp = cache.lookup_grounding(frame)
+        if not cache_hit:
+            try:
+                from .visual_cache import predict_mm_role
+                resp, *_ = predict_mm_role(
+                    self.agent, "grounding", _VLM_GROUNDING_PROMPT,
+                    [image_np], getattr(self, "vlm_ledger", None),
+                    max_attempts=1,
+                    timeout_seconds=_GROUNDING_REQUEST_TIMEOUT)
+            except Exception as e:
+                logger.warning("VLM grounding call failed: %s", e)
+                self.last_som_image = image_np
+                return []
+        self.last_grounding_response = resp
         parsed, meta = _parse_vlm_json(resp)
 
         # window / modal also come back in [0,1000] -> ratio for *_ratio_to_px
@@ -563,6 +608,10 @@ class VisualPerception:
             self.last_window_xywh = window_ratio_to_px(_ratio(meta.get("window")), (w, h))
             self.last_is_modal = False
         self.last_is_system_dialog = bool(meta.get("is_system_dialog"))
+        # [2026-07-08] grounding 路径此前漏设 is_interruption(只 reset 不赋值)→
+        # dismisser 门(engine:_dismiss_interruptions)永远看到 False、从不触发关闭浮层。
+        # 补上后, VLM 判定的更新/cookie/欢迎页等打断浮层才会被真正点掉再重看。
+        self.last_is_interruption = bool(meta.get("is_interruption"))
         self.last_page_name = (str(meta.get("page") or "").strip() or None)
 
         elements: List[VisualElement] = []
@@ -594,9 +643,16 @@ class VisualPerception:
                 score=1.0, source="vlm_ground",
                 group=str(item.get("group", "")).strip().lower(),
                 back=bool(item.get("back", False)),
+                selected=bool(item.get("selected", False)),
             ))
         self.last_som_image = (_draw_som(image, [e.bbox_xywh for e in elements])
                                if elements else image_np)
+        # Cache only a usable response.  Empty/unparseable results keep the retry
+        # path alive; a reviewer-triggered force refresh overwrites an older bad
+        # but parseable grounding with the newer response.
+        if (elements and cache is not None and frame
+                and not cache_hit and not force_refresh):
+            cache.put_grounding(frame, resp)
         return elements
 
     def _yolo_detect_name(self, image, image_np, w, h) -> Optional[List["VisualElement"]]:
@@ -672,13 +728,15 @@ class VisualPerception:
                 id=i, name=name, bbox_xywh=boxes_xywh[i], center=centers[i],
                 el_type=el_type, interactive=interactive, category=category,
                 score=round(float(e.get("_score", 0.0)), 4), source=source,
+                selected=bool(meta.get("selected", False)) if meta else False,
             ))
         return elements
 
     # ── public API ───────────────────────────────────────────────────────
     def detect_and_name(self, screenshot_bytes: bytes,
                         apply_filter: bool = True,
-                        system_band: str = "both") -> List[VisualElement]:
+                        system_band: str = "both",
+                        force_refresh: bool = False) -> List[VisualElement]:
         """Full pipeline: returns named VisualElements with pixel coords.
 
         When ``apply_filter`` is True (engine default), the result is the
@@ -698,6 +756,12 @@ class VisualPerception:
 
         # Remember the source frame so _name_with_vlm can pHash-key its cache.
         self._cur_frame_bytes = screenshot_bytes
+        # A failed perception must not leak semantic metadata from the previous
+        # frame into identity, review, or graph output.
+        self.last_page_name = None
+        self.last_all_elements = []
+        self.last_node_local_functions = []
+        self.last_grounding_response = None
 
         # [2026-07-07 用户 删除] pHash state-reuse 已删(暗坑): 它在 grounding 前用
         # pHash 判帧、绕过 region-set,框架相似的子页被误判成已见帧→复用旧元素→content
@@ -718,13 +782,13 @@ class VisualPerception:
         # a VisualElement list (or None = nothing detected); the tail is shared.
         elements: Optional[List[VisualElement]] = None
         if getattr(self, "use_vlm_grounding", False):
-            # RETRY the VLM on an empty/errored result instead of dropping to
-            # YOLO+OCR: an empty grounding is almost always transient (timeout /
-            # bad JSON) and a re-ask returns the same high-quality elements, while
-            # YOLO+OCR misses prominent rows AND injects distrusted OCR garbage.
+            # Grounding gets one longer request (large structured output) instead
+            # of short nested retries. Failure is handled fail-closed by _register.
             for _attempt in range(1, _GROUNDING_MAX_ATTEMPTS + 1):
                 try:
-                    elements = self._ground_with_vlm(image, image_np, w, h) or None
+                    elements = self._ground_with_vlm(
+                        image, image_np, w, h,
+                        force_refresh=force_refresh) or None
                 except Exception as e:
                     logger.warning("VLM grounding call errored (attempt %d/%d): %s",
                                    _attempt, _GROUNDING_MAX_ATTEMPTS, e)

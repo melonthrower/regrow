@@ -114,9 +114,8 @@ APP_BINARY_MAP: Dict[str, str] = {
     "libreoffice impress": "libreoffice --impress --norestore",
 }
 
-# Apps that open into an empty "no content loaded" state where the a11y tree
-# exposes almost nothing (e.g. document viewer shows only an "Open" button,
-# image viewer a blank canvas). Seeding a sample file at launch makes the real
+# Apps that open into an empty "no content loaded" state. Seeding a sample file
+# at launch makes the real
 # UI — toolbars, page/zoom controls, menus, content actions — appear, so the
 # traversal has something to explore instead of dead-ending at the root node.
 # Maps app_name -> (vm_file_path, kind). kind ∈ {"txt", "png", "pdf"} drives
@@ -142,8 +141,8 @@ APP_SEED_FILE: Dict[str, tuple] = {
     "vlc": ("/home/user/Videos/sample_clip.mp4", "mp4"),
 }
 
-# Known accessibility / window-title aliases used in the a11y tree.
-APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
+# Known desktop process/window-title aliases used by wmctrl.
+APP_WINDOW_NAME_MAP: Dict[str, List[str]] = {
     "setting": ["gnome-control-center", "Settings"],
     "Chrome": ["google-chrome", "Google Chrome", "Chrome"],
     "terminal": ["gnome-terminal", "Terminal"],
@@ -364,13 +363,6 @@ APP_PACKAGE_MAP: Dict[str, tuple] = {
     "alipay": ("com.eg.android.AlipayGphone", ""),
 }
 
-# a11y 树中 <application name=...> 的别名（converter 输出 package 名，
-# _find_app_subtree 据此匹配）。
-ANDROID_APP_A11Y_NAME_MAP: Dict[str, List[str]] = {
-    app: [pkg, app] for app, (pkg, _act) in APP_PACKAGE_MAP.items()
-}
-APP_A11Y_NAME_MAP.update(ANDROID_APP_A11Y_NAME_MAP)
-
 # 回溯时允许 `pm clear`（清数据）的应用白名单。
 # 国内 App（淘宝/微信等）清数据会丢登录态，绝不能加入这里；
 # 它们的 hard-reset 只做 am force-stop + 重启。
@@ -429,10 +421,5 @@ def get_android_activity(app_name: str) -> str:
     """Return the launch activity for *app_name* ('' → default launcher)."""
     entry = _resolve_app_entry(app_name)
     return entry[1] if entry else ""
-
-
-def android_package_aliases() -> Dict[str, str]:
-    """package → app_name map handed to the a11y converter."""
-    return {pkg: app for app, (pkg, _act) in APP_PACKAGE_MAP.items()}
 
 

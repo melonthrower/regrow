@@ -83,6 +83,7 @@ class ArtifactWriter:
         action_path_from_root: Optional[List[Dict[str, Any]]] = None,
         state_type: str = "visual",
         node_local_functions: Optional[List[Dict[str, Any]]] = None,
+        page_name: str = "",
     ) -> str:
         node_dir = os.path.join(self.nodes_dir, state_id)
         os.makedirs(node_dir, exist_ok=True)
@@ -106,6 +107,7 @@ class ArtifactWriter:
             "visual_fingerprint": visual_fingerprint,
             "action_path_from_root": action_path_from_root or [],
             "node_local_functions": node_local_functions or [],
+            "page_name": page_name or "",
         }
         with open(os.path.join(node_dir, "state_meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
@@ -114,6 +116,7 @@ class ArtifactWriter:
             "state_id": state_id,
             "state_type": state_type,
             "elements_count": len(elements),
+            "page_name": page_name or "",
         }
         self._flush_index()
         return node_dir

@@ -465,20 +465,40 @@ def encode_png(img: np.ndarray) -> bytes:
 # _scratch/_stitch_sidebar_probe.py): tall-template matchTemplate + SAD pixel-refine
 # + flat-row (inter-item gap, bg-colour-agnostic) seam snap. For desktop region
 # scroll: cheap crops while scrolling, stitch, then ONE VLM grounding on the composite.
-def stitch_region_crops(crops, template_frac: float = 0.6, min_score: float = 0.55):
+def stitch_region_crops(crops, template_frac: float = 0.6, min_score: float = 0.55,
+                        shifts=None):
     """Stitch ordered top->bottom REGION crops (same width, overlapping) into one tall
     composite. ``crops`` = list of numpy RGB arrays. Returns composite RGB (or
-    ``crops[0]`` when <2). Weak/duplicate crops (no confident overlap) are dropped."""
+    ``crops[0]`` when <2). Weak/duplicate crops (no confident overlap) are dropped.
+
+    ``shifts`` (optional, parallel to ``crops``): ``shifts[i]`` = px the content moved
+    UP from crop i-1 to crop i, as ALREADY measured by the caller (the engine's
+    cross-correlation scroll gate). When a valid positive shift is supplied for a frame
+    we append its bottom ``shift`` rows DIRECTLY — no matchTemplate re-derivation. This
+    is the robust path on sparse/low-texture forms (settings rows on plain bg), where
+    re-running matchTemplate here scores below ``min_score`` and the frame gets dropped,
+    collapsing the composite to a single viewport. ``shifts[i] <= 0`` means "no new
+    content" (bottom reached / non-scroll step) → skip. A missing/None entry falls back
+    to the matchTemplate path for that frame."""
     import numpy as np
     import cv2
     if not crops:
         return None
     canvas = np.asarray(crops[0]).copy()
-    for B in crops[1:]:
-        B = np.asarray(B)
+    for idx in range(1, len(crops)):
+        B = np.asarray(crops[idx])
         if B.ndim != 3 or B.shape[1] != canvas.shape[1]:
             continue
         h = B.shape[0]
+        # ── known-shift fast path: append exactly the new rows, no re-matching ──
+        if shifts is not None and idx < len(shifts) and shifts[idx] is not None:
+            sh = int(shifts[idx])
+            if sh <= 1:
+                continue                      # no real scroll this step → no new content
+            sh = min(sh, h)                   # clamp: a step can't reveal more than one crop
+            canvas = np.vstack([canvas, B[h - sh:]])
+            continue
+        # ── fallback: derive overlap by matchTemplate (original behaviour) ──
         tail = canvas[-h:] if canvas.shape[0] >= h else canvas
         gA = cv2.cvtColor(tail, cv2.COLOR_RGB2GRAY)
         gB = cv2.cvtColor(B, cv2.COLOR_RGB2GRAY)

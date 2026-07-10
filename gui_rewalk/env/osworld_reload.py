@@ -86,8 +86,8 @@ class PythonController:
     def _diagnose_screenshot_failure(self) -> None:
         """Log guest-side health hints after repeated screenshot failures.
 
-        The /screenshot endpoint can fail even while /execute and /accessibility
-        still work.  A common cause in long VMware runs is the guest filesystem
+        The /screenshot endpoint can fail even while /execute still works.  A
+        common cause in long VMware runs is the guest filesystem
         being remounted read-only, which prevents the OSWorld Flask server from
         saving its screenshot file.  This diagnostic is rate-limited because it
         runs through the same in-VM HTTP server.
@@ -127,36 +127,6 @@ class PythonController:
             logger.warning("Screenshot failure diagnosis output:\n%s\n%s", output, error)
         except Exception as exc:
             logger.warning("Screenshot failure diagnosis failed: %s", exc)
-
-    def get_accessibility_tree(self) -> Optional[str]:
-        """
-        Gets the accessibility tree from the server. None -> no accessibility tree or unexpected error.
-        """
-
-        for _ in range(self.retry_times):
-            try:
-                response: requests.Response = requests.get(
-                    self.http_server + "/accessibility",
-                    timeout=self.request_timeout,
-                )
-                if response.status_code == 200:
-                    logger.info("Got accessibility tree successfully")
-                    return response.json()["AT"]
-                else:
-                    detail = response.text[:500] if response.text else ""
-                    logger.error(
-                        "Failed to get accessibility tree. Status code: %d. Body: %s",
-                        response.status_code,
-                        detail,
-                    )
-                    logger.info("Retrying to get accessibility tree.")
-            except Exception as e:
-                logger.error("An error occurred while trying to get the accessibility tree: %s", e)
-                logger.info("Retrying to get accessibility tree.")
-            time.sleep(self.retry_interval)
-
-        logger.error("Failed to get accessibility tree.")
-        return None
 
     def get_terminal_output(self) -> Optional[str]:
         """

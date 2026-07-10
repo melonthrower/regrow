@@ -136,9 +136,10 @@ class PageIdentityJudge:
     one VLM call, not six.
     """
 
-    def __init__(self, agent, cache=None):
+    def __init__(self, agent, cache=None, ledger=None):
         self.agent = agent
         self.cache = cache
+        self.ledger = ledger
 
     def _judge(self, candidate_bytes: bytes, current_bytes: bytes,
                cand_meta: Optional[Dict[str, Any]] = None) -> bool:
@@ -168,8 +169,10 @@ class PageIdentityJudge:
                 "（A 见图1，B 见图2。）\n\n"
             ) + _PAGE_IDENTITY_PROMPT
         try:
-            resp, *_ = self.agent.predict_mm(
-                prompt, [_img_arr(candidate_bytes), _img_arr(current_bytes)])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "page_identity", prompt,
+                [_img_arr(candidate_bytes), _img_arr(current_bytes)], self.ledger)
         except Exception as e:
             logger.warning("page-identity judge failed: %s", e)
             return False
@@ -219,7 +222,12 @@ _APP_FOCUS_PROMPT = (
     "允许/拒绝/仅本次/Allow/Deny 类按钮 + 一两句说明)。哪怕应用页面在弹窗背后隐约可见,"
     "只要出现这种系统浮层就判 on_app=false(这一帧被污染,引擎会先关掉再重看)。\n"
     "纯黑屏/加载中无法判断时给 on_app=false。\n"
-    "只输出 JSON：{{\"on_app\": true 或 false, \"reason\": \"一句话\"}}"
+    "同时给出 kind：目标应用正常界面用 on_app；桌面/主屏且目标应用窗口消失用 "
+    "target_missing；明确崩溃/无响应对话框用 crash_dialog；另一个应用在前台用 "
+    "external_app；系统权限/账户浮层用 system_overlay；无法确定用 unknown。\n"
+    "只输出 JSON：{{\"on_app\": true 或 false, \"kind\": \"on_app | "
+    "target_missing | crash_dialog | external_app | system_overlay | unknown\", "
+    "\"reason\": \"一句话\"}}"
 )
 
 
@@ -236,40 +244,85 @@ class AppFocusGuard:
     legitimate exploration.
     """
 
-    def __init__(self, agent, app_name: str, cache=None, is_touch: bool = True):
+    def __init__(self, agent, app_name: str, cache=None, is_touch: bool = True,
+                 ledger=None):
         self.agent = agent
         self.app_name = app_name or "(目标应用)"
         self.cache = cache
         self.is_touch = is_touch
+        self.ledger = ledger
+        self.last_kind = "unknown"
+        self.last_reason = ""
 
-    def _judge(self, screenshot_bytes: bytes) -> bool:
+    @staticmethod
+    def _normalize_kind(kind: str, reason: str, on_app: bool) -> str:
+        if on_app:
+            return "on_app"
+        value = str(kind or "").strip().lower()
+        allowed = {
+            "target_missing", "crash_dialog", "external_app",
+            "system_overlay", "unknown",
+        }
+        if value in allowed:
+            return value
+        # Compatibility for models that omit the new field but explain the
+        # verdict correctly in ``reason``.
+        text = str(reason or "").lower()
+        if any(token in text for token in (
+                "chrome", "browser", "浏览器", "文件管理器", "终端",
+                "another app", "different app")):
+            return "external_app"
+        if any(token in text for token in (
+                "崩溃", "无响应", "crash", "stopped responding")):
+            return "crash_dialog"
+        if any(token in text for token in (
+                "权限", "允许", "permission", "allow", "deny", "账户弹窗")):
+            return "system_overlay"
+        if any(token in text for token in (
+                "桌面", "主屏", "壁纸", "启动器", "无任何应用窗口",
+                "no application window", "desktop", "home screen")):
+            return "target_missing"
+        return "unknown"
+
+    def _judge(self, screenshot_bytes: bytes):
         if self.agent is None:
-            return True
+            return True, "on_app", "no agent"
         prompt = _APP_FOCUS_PROMPT  # 一套通用, 不分平台/系统(不给 VLM 错的系统前提)
         try:
-            resp, *_ = self.agent.predict_mm(
-                prompt.format(app=self.app_name),
-                [_img_arr(screenshot_bytes)])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "app_focus", prompt.format(app=self.app_name),
+                [_img_arr(screenshot_bytes)], self.ledger)
         except Exception as e:
             logger.warning("app-focus guard failed: %s", e)
-            return True  # fail open
+            return True, "on_app", "vlm error"  # fail open
         parsed = _parse_json(resp)
         if isinstance(parsed, dict):
             verdict = bool(parsed.get("on_app", True))
+            reason = str(parsed.get("reason", ""))[:120]
+            kind = self._normalize_kind(parsed.get("kind", ""), reason, verdict)
             if not verdict:
-                logger.info("app-focus: OFF-APP (%s)",
-                            str(parsed.get("reason", ""))[:60])
-            return verdict
-        return True  # unparseable -> fail open
+                logger.info("app-focus: OFF-APP kind=%s (%s)", kind, reason[:60])
+            return verdict, kind, reason
+        return True, "on_app", "unparseable"  # fail open
 
     def on_app(self, screenshot_bytes: bytes) -> bool:
         # Priority-4: cache by frame pHash. on_app fired on EVERY observation incl.
         # every scroll swipe (~296 calls/run); identical frames are the same
         # screen so a content-addressed verdict is exact, not approximate.
-        if self.cache is not None:
-            return self.cache.get_on_app(
-                screenshot_bytes, lambda: self._judge(screenshot_bytes))
-        return self._judge(screenshot_bytes)
+        result = (self.cache.get_on_app(
+            screenshot_bytes, lambda: self._judge(screenshot_bytes))
+                  if self.cache is not None else self._judge(screenshot_bytes))
+        if isinstance(result, tuple) and len(result) == 3:
+            verdict, kind, reason = result
+            self.last_kind = str(kind or "unknown")
+            self.last_reason = str(reason or "")
+            return bool(verdict)
+        # Compatibility with a cache populated by a historical boolean caller.
+        verdict = bool(result)
+        self.last_kind = "on_app" if verdict else "unknown"
+        self.last_reason = "cached boolean verdict"
+        return verdict
 
 
 # ── Exploration memory (semantic, cross-page) ─────────────────────────────
@@ -337,6 +390,8 @@ _EXPLORER_PROMPT = (
     '  "reason": "一句话"\n'
     "}}\n"
     "规则：\n"
+    "- **不要点【代表当前页、点了不会引起页面变化】的元素**（如已高亮/选中态的当前页导航项、"
+    "当前所在 tab）——点它是原地空转、白费一步；这类项留给【其他页面】去点即可（届时才是真实跳转）。\n"
     "- **先点优先级 0/1 的导航类元素**（可能打开新功能页面/二级页）。\n"
     "- **只有当 0/1 都点完了，再考虑 2/3 的低优先项**：看截图判断它是不是其实会打开"
     "新页面/对话框/模式（例如设置里很多看似纯文字的行，点进去其实是子页）；若看着确实只是"
@@ -381,9 +436,10 @@ _EXPLORER_PROMPT = (
 class ExplorerAgent:
     """VLM decision: which unexplored button to click next (or seed, or done)."""
 
-    def __init__(self, agent, memory: ExplorationMemory):
+    def __init__(self, agent, memory: ExplorationMemory, ledger=None):
         self.agent = agent
         self.memory = memory
+        self.ledger = ledger
 
     def decide(self, screenshot_bytes: bytes,
                candidates: List["Any"]) -> Dict[str, Any]:
@@ -421,14 +477,18 @@ class ExplorerAgent:
         by_id = {pid: e for pid, e in enumerate(ordered)}
         cand_lines = "\n".join(
             f"  [{pid}] {e.name or '(无名)'}  优先级={getattr(e, 'priority', 1)} "
-            f"类别={e.category or '?'}"
+            f"类别={e.category or '?'} selected={bool(getattr(e, 'selected', False))} "
+            f"back={bool(getattr(e, 'back', False))}"
             for pid, e in enumerate(ordered))
         explored = self.memory.explored_names()
         explored_str = ", ".join(explored[:40]) if explored else "（暂无）"
         prompt = _EXPLORER_PROMPT.format(
             candidates=cand_lines, explored=explored_str)
         try:
-            resp, *_ = self.agent.predict_mm(prompt, [_img_arr(screenshot_bytes)])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "explorer", prompt, [_img_arr(screenshot_bytes)],
+                self.ledger)
         except Exception as e:
             logger.warning("explorer agent failed: %s", e)
             return fallback
@@ -506,8 +566,9 @@ class InterruptionDismisser:
     flaky judge never blocks exploration.
     """
 
-    def __init__(self, agent):
+    def __init__(self, agent, ledger=None):
         self.agent = agent
+        self.ledger = ledger
 
     def decide(self, screenshot_bytes: bytes,
                candidates: List["Any"]) -> Dict[str, Any]:
@@ -525,7 +586,10 @@ class InterruptionDismisser:
             for pid, e in enumerate(candidates))
         prompt = _DISMISS_PROMPT.format(candidates=cand_lines)
         try:
-            resp, *_ = self.agent.predict_mm(prompt, [_img_arr(screenshot_bytes)])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "interruption_dismisser", prompt,
+                [_img_arr(screenshot_bytes)], self.ledger)
         except Exception as e:
             logger.warning("interruption-dismisser failed: %s", e)
             return done
@@ -562,6 +626,35 @@ _REVIEW_PROMPT = (
 )
 
 
+# [2026-07-08 用户] 合并质检:区块检测 + 按钮检测【一次调用】,跑在区块分割后、节点命名前。
+# 除了原三类框错误,再让质检员核对【区块分割】——尤其"明明有右侧详情面板却没被分出来"
+# (稀疏 content 面板被 <2 名门槛丢弃 / segVLM 抖动漏切),这是同页分裂→hard-reset 的根因。
+# regions 文本给出当前分割(role + 备注 + 成员前几项),VLM 对照截图判分割对不对。
+_REVIEW_WITH_REGIONS_PROMPT = (
+    "这是一张桌面 GUI 截图,上面用**编号方框**标出了自动检测到的可交互元素。"
+    "我已把窗口初步划成若干**功能区块(region)**,列在下面:\n"
+    "{regions}\n\n"
+    "请当一个**人工标注质检员**,像人一样对照截图,分两部分检查,只报**明显**的问题:\n"
+    "【A. 元素框】\n"
+    "1) **框错/框偏(wrong)**:编号框没框住真实控件——框到空白/壁纸/背景/大段留白,"
+    "或只框半个、框歪、名字明显不对;\n"
+    "2) **漏标(missing)**:截图上明显该标却没标的控件(按钮/开关/输入框/标签页,尤其"
+    "行旁的小 +/−/齿轮/箭头);给大概名字和位置;\n"
+    "3) **重复标(duplicate)**:同一控件被多个编号框重复标(几乎重叠)。\n"
+    "【B. 区块分割】对照上面的区块列表看划分对不对:\n"
+    "4) **漏了区块(region_missing)**:截图里有明显的功能面板**没出现在**上面列表里 —— "
+    "**最常见: 右侧的详情/内容面板(content)明明有内容却没被分出来**;给 role(如 content/"
+    "nav_sidebar)和大致位置;\n"
+    "5) **该拆(region_split)**:某个框把**两个本应分开**的面板并成了一个;给它的 role;\n"
+    "6) **该并(region_merge)**:两个框其实是**同一个**面板被切成两半;给这两个 role。\n"
+    "只报**明显**的,拿不准就别报。只输出 JSON,无解释:\n"
+    "{{\"wrong\":[编号,...], \"missing\":[{{\"name\":\"..\",\"where\":\"..\"}},...], "
+    "\"duplicate\":[[编号,...],...], "
+    "\"region_missing\":[{{\"role\":\"content\",\"where\":\"..\"}},...], "
+    "\"region_split\":[\"role\",...], \"region_merge\":[[\"role\",\"role\"],...]}}"
+)
+
+
 class AnnotationReviewer:
     """VLM QA over grounding's annotations: catches wrong / missing / duplicate
     boxes like a human proof-reader (用户 2026-07-06). Called after grounding on a
@@ -570,8 +663,9 @@ class AnnotationReviewer:
     NOT hard-code 'what is abnormal'. Fails to 'no issues' on any error so it never
     blocks exploration; the engine consumes the result (dedup / log / stop-scroll)."""
 
-    def __init__(self, agent):
+    def __init__(self, agent, ledger=None):
         self.agent = agent
+        self.ledger = ledger
 
     def review(self, som_image, elements) -> Dict[str, Any]:
         """som_image: SoM-labeled frame (np array, numbered boxes matching element
@@ -581,7 +675,10 @@ class AnnotationReviewer:
         if self.agent is None or som_image is None or not elements:
             return empty
         try:
-            resp, *_ = self.agent.predict_mm(_REVIEW_PROMPT, [np.asarray(som_image)])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "annotation_review", _REVIEW_PROMPT,
+                [np.asarray(som_image)], self.ledger)
         except Exception as e:
             logger.warning("annotation reviewer failed: %s", e)
             return empty
@@ -596,6 +693,53 @@ class AnnotationReviewer:
             logger.info("review: %d wrong, %d missing, %d duplicate-group(s)",
                         len(wrong), len(missing), len(dup))
         return {"wrong": wrong, "missing": missing, "duplicate": dup, "ok": ok}
+
+    def review_with_regions(self, som_image, elements, regions) -> Dict[str, Any]:
+        """[2026-07-08 用户] 合并质检:一次 VLM 调用同时核 元素框(wrong/missing/duplicate)
+        + 区块分割(region_missing/region_split/region_merge)。跑在区块分割后、命名前,
+        让质检员能在身份 mint 前指出"漏了 content 面板"这类分裂根因。
+        regions: [{role, note, names:[..]}] 当前分割的文本描述。
+        返回在 review() 基础上多 region_missing / region_split / region_merge 三键。"""
+        empty = {"wrong": [], "missing": [], "duplicate": [], "ok": True,
+                 "region_missing": [], "region_split": [], "region_merge": []}
+        if self.agent is None or som_image is None or not elements:
+            return empty
+        # 区块列表文本化(role + 备注 + 成员前3),VLM 对照截图判分割
+        if regions:
+            lines = []
+            for r in regions:
+                nm = "、".join((r.get("names") or [])[:3])
+                lines.append(f"  - {r.get('role','?')}: {r.get('note','') or ''}"
+                             + (f" (含 {nm}…)" if nm else ""))
+            regions_txt = "\n".join(lines)
+        else:
+            regions_txt = "  (未能划出任何区块)"
+        prompt = _REVIEW_WITH_REGIONS_PROMPT.format(regions=regions_txt)
+        try:
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "merged_review", prompt,
+                [np.asarray(som_image)], self.ledger)
+        except Exception as e:
+            logger.warning("merged reviewer failed: %s", e)
+            return empty
+        parsed = _parse_json(resp)
+        if not isinstance(parsed, dict):
+            return empty
+        wrong = [v for v in (parsed.get("wrong") or []) if isinstance(v, int)]
+        missing = [m for m in (parsed.get("missing") or []) if isinstance(m, dict)]
+        dup = [g for g in (parsed.get("duplicate") or []) if isinstance(g, list)]
+        rmiss = [m for m in (parsed.get("region_missing") or []) if isinstance(m, dict)]
+        rsplit = [s for s in (parsed.get("region_split") or []) if isinstance(s, str)]
+        rmerge = [g for g in (parsed.get("region_merge") or []) if isinstance(g, list)]
+        ok = not (wrong or missing or dup or rmiss or rsplit or rmerge)
+        if not ok:
+            logger.info("merged review: %dw %dm %ddup | region: %d漏 %d该拆 %d该并",
+                        len(wrong), len(missing), len(dup),
+                        len(rmiss), len(rsplit), len(rmerge))
+        return {"wrong": wrong, "missing": missing, "duplicate": dup, "ok": ok,
+                "region_missing": rmiss, "region_split": rsplit,
+                "region_merge": rmerge}
 
 
 _CLICK_EFFECT_PROMPT = (
@@ -615,21 +759,20 @@ _CLICK_EFFECT_PROMPT = (
 
 
 class ClickEffectVerifier:
-    """[spec C / grill Q5-Q6] Read-only DEBUG-agent role: did clicking element
+    """Production navigation gate: did clicking element
     ``elem_name`` on BEFORE correctly produce AFTER? Catches the geometric guard's
     blind spot — an adjacent-row mis-click (clicked 'Network', landed on the
     'Bluetooth' page) stays inside the sidebar region so the out-of-region guard
     can't see it; only a semantic before+action+after judge catches it. Verdicts:
-    no_change / transitioned_consistent / transitioned_inconsistent / uncertain.
-
-    The ``no_change`` sub-check is DELEGATED to PageIdentityJudge via ``same_page_fn``
-    (reuse the same-page competency — do not duplicate it, do not replace it). Only
-    when the page actually CHANGED do we spend a VLM call on the consistency judge.
+    no_effect / transitioned_consistent / transitioned_inconsistent / uncertain.
+    One before/after VLM call judges effect and semantic consistency together;
+    ``no_effect`` and inconsistent landings are quarantined by the engine.
     Fail-open to 'uncertain' on any error so it never blocks the BFS."""
 
-    def __init__(self, agent, same_page_fn=None):
+    def __init__(self, agent, same_page_fn=None, ledger=None):
         self.agent = agent
         self.same_page_fn = same_page_fn
+        self.ledger = ledger
 
     def verify(self, before_bytes: bytes, elem_name: str,
                after_bytes: bytes) -> Dict[str, Any]:
@@ -647,8 +790,10 @@ class ClickEffectVerifier:
             return {"verdict": "uncertain", "note": "no agent"}
         try:
             prompt = _CLICK_EFFECT_PROMPT.replace("{elem}", str(elem_name or ""))
-            resp, *_ = self.agent.predict_mm(
-                prompt, [_img_arr(before_bytes), _img_arr(after_bytes)])
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "click_effect", prompt,
+                [_img_arr(before_bytes), _img_arr(after_bytes)], self.ledger)
         except Exception as e:
             logger.debug("click-verify VLM failed: %s", e)
             return {"verdict": "uncertain", "note": "vlm error"}

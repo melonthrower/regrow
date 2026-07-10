@@ -136,7 +136,6 @@ def main():
             snapshot_name=args.snapshot_name,
             action_space="gen_data",
             headless=args.headless,
-            require_a11y_tree=True,
             os_type="Ubuntu",
         )
 

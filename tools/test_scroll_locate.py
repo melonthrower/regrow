@@ -80,6 +80,11 @@ def _bind_scroll_locate(env):
         pass
     shim = Shim()
     shim.env = env
+    # The production locator confirms a template hit with OCR before accepting
+    # it.  This synthetic page has no glyphs, so model that deterministic name
+    # confirmation explicitly and keep the VLM fallback disabled.
+    shim._ocr_text_at = lambda _shot, _center, _shape: "target"
+    shim._vlm_locate_by_name = lambda _shot, _target: None
     shim._scroll_locate = VisualTraversalEngine._scroll_locate.__get__(shim)
     return shim
 

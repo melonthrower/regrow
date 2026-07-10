@@ -11,8 +11,8 @@ A capability's param can be:
     rollout when the real page/options are observed (PROJECT_GOAL section 3).
 
 Design: see design/design_decisions.md D12 (and the capability synthesizer).
-Output instructions carry capability_refs + element grounding so the executor
-can ground them to live a11y element_ids.
+Output instructions carry capability refs plus visual element grounding for the
+future screenshot-only collection engine.
 """
 
 from __future__ import annotations
@@ -470,92 +470,3 @@ class CapabilityInstructionGenerator:
             json.dump([i.to_dict() for i in instructions], f,
                       ensure_ascii=False, indent=2)
         logger.info("Saved %d instructions to %s", len(instructions), path)
-
-    # ── conversion to executor Scenario ───────────────────────────────
-
-    def to_scenarios(self, instructions: List[Instruction],
-                     app_name: str = "setting") -> List[Any]:
-        """Convert Instructions into ScenarioExecutor-compatible Scenario objects.
-
-        Each capability_ref becomes one ScenarioStep. Runtime-slot refs are
-        marked exploration_needed=True so the executor knows the concrete
-        value must be discovered live (the VLM reads real options on the page).
-        Conditional instructions map to task_structure='conditional'.
-        """
-        from gui_rewalk.src.core.scenario.scenario_generator import (
-            Scenario, ScenarioStep, AtomicInstruction,
-        )
-        scenarios: List[Any] = []
-        for ins in instructions:
-            steps: List[ScenarioStep] = []
-            atomics: List[AtomicInstruction] = []
-            pages: List[str] = []
-            # D27/C组: the slot name often lives only in ins.runtime_slots, not
-            # on the capability_ref (r.slot == "" even when r.runtime). Without a
-            # slot the resolved value can't be backfilled into params/instruction.
-            # Hand out the instruction's runtime slots, in order, to runtime refs
-            # whose own slot is empty.
-            _slot_queue = [s for s in (ins.runtime_slots or []) if s]
-            for i, r in enumerate(ins.capability_refs, 1):
-                slot_name = r.slot
-                if r.runtime and not slot_name and _slot_queue:
-                    slot_name = _slot_queue.pop(0)
-                # build a clear low-level instruction from the capability
-                lli = r.name
-                if r.runtime:
-                    lli = f"{r.name}（打开后查看实际选项再决定具体值）"
-                elif r.value and r.value != RUNTIME_PLACEHOLDER:
-                    lli = f"{r.name} → {r.value}"
-                # pick a grounding element_id if available
-                eid = ""
-                if r.element_map:
-                    if r.value and r.value in r.element_map and r.element_map[r.value]:
-                        eid = r.element_map[r.value][0]
-                    else:
-                        first = next(iter(r.element_map.values()), [])
-                        eid = first[0] if first else ""
-                elif r.elements:
-                    eid = r.elements[0]
-                # For navigation refs aim graph nav at the LANDING page
-                # (target_node), not the control's own page, else nav sees
-                # current==target and skips. Falls back to node_id otherwise.
-                nav_target = getattr(r, "target_node", "") or r.node_id
-                steps.append(ScenarioStep(
-                    step_number=i,
-                    node_id=r.node_id,
-                    app_name=app_name,
-                    low_level_instruction=lli,
-                    action_type="CLICK",
-                    target_page=r.page_name,
-                    graph_node_id=nav_target,
-                    element_id=eid,
-                    control_label=r.name,
-                    current_value=r.value,
-                    candidate_values=list(r.element_map.keys()) if r.element_map else [],
-                    exploration_needed=r.runtime,
-                    exploration_hint=(slot_name if r.runtime else ""),
-                    function_scope="capability",
-                ))
-                atomics.append(AtomicInstruction(
-                    node_id=r.node_id, instruction=r.name,
-                    canonical_task=r.name, control_label=r.name,
-                    current_value=r.value,
-                ))
-                if r.page_name and r.page_name not in pages:
-                    pages.append(r.page_name)
-            task_structure = ("conditional" if ins.type == "conditional"
-                              else "sequential")
-            scenarios.append(Scenario(
-                scenario_id=ins.instruction_id,
-                task_structure=task_structure,
-                instruction=ins.instruction,
-                atomic_instructions=atomics,
-                steps=steps,
-                apps_involved=[app_name],
-                estimated_actions=len(steps),
-                covers_pages=pages,
-                metadata={"runtime_slots": ins.runtime_slots,
-                          "params": ins.params,
-                          "source": "capability_instruction_gen"},
-            ))
-        return scenarios

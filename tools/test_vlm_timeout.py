@@ -69,6 +69,7 @@ class FakeClient:
         self.calls = 0
         self.last_kwargs = None
         self.with_options_calls = 0
+        self.last_options = {}
         self.chat = _FakeChat(self)
 
     def with_options(self, **kwargs):
@@ -76,6 +77,7 @@ class FakeClient:
         # options; we just record that the call site pinned a timeout and reuse
         # ourselves so the call counter is shared.
         self.with_options_calls += 1
+        self.last_options = kwargs
         assert "timeout" in kwargs, "call site must pin a per-request timeout"
         return self
 
@@ -164,10 +166,29 @@ def test_slow_call_wall_clock_bounded():
     print(f"[3] slow-call path bounded: {elapsed:.3f}s for {fake.calls} attempts  OK")
 
 
+def test_role_owned_attempt_budget_prevents_nested_retries():
+    """Grounding's outer retry must be able to request one transport attempt."""
+    agent = _make_agent()
+    fake = FakeClient(mode="timeout")
+    agent.model_client = fake
+    resp, _ptok, _ctok, counter = agent.predict_mm_with_policy(
+        "ground this frame", [__import__("numpy").zeros((4, 4, 3), "uint8")],
+        max_attempts=1,
+        timeout_seconds=150,
+    )
+    assert resp == ERROR_CALLING_LLM
+    assert fake.calls == 1
+    assert fake.with_options_calls == 1
+    assert counter == 2
+    assert fake.last_options["timeout"].read == 150
+    print("[4] grounding policy -> 1 transport attempt with 150s timeout  OK")
+
+
 def main():
     test_real_client_has_bounded_timeout()
     test_predict_mm_times_out_fast_retries_and_returns_safe_default()
     test_slow_call_wall_clock_bounded()
+    test_role_owned_attempt_budget_prevents_nested_retries()
     print("ALL PASS — a stalled VLM request now fails fast, retries with short "
           "backoff, and returns the safe default without hanging ~10 min.")
 

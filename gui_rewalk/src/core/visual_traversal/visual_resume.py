@@ -1,0 +1,350 @@
+"""Atomic reconstruction of a visual traversal run from a persisted graph.
+
+This module owns the resume data transformation, but deliberately knows nothing
+about :class:`VisualTraversalEngine`.  It builds every mutable runtime ledger on
+fresh objects and returns a snapshot.  The engine may then publish that snapshot
+in one short commit step; a malformed graph therefore cannot leave a half-resumed
+engine behind.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, FrozenSet
+
+import imagehash
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ResumeSnapshot:
+    """A completely rebuilt, not-yet-published visual traversal runtime."""
+
+    graph: Any
+    state_data: Dict[str, Dict[str, Any]]
+    registry: Any
+    region_registry: Any
+    memory: Any
+    visited_uids: set[str]
+    explored_groups: set[tuple[str, str]]
+    abnormal_buttons: set[tuple[str, str, str]]
+    frontier: deque[str]
+    action_count: int
+
+
+def element_from_dict(ed: Dict[str, Any], element_type) -> Any:
+    """Reconstruct one persisted element while tolerating schema drift."""
+    keep = {field.name for field in dataclasses.fields(element_type)}
+    values = {key: value for key, value in (ed or {}).items() if key in keep}
+    values.setdefault("id", -1)
+    values.setdefault("name", "")
+    values.setdefault("bbox_xywh", [0, 0, 1, 1])
+    values.setdefault("center", [0, 0])
+    return element_type(**values)
+
+
+def abnormal_button_key(
+    state_id: str,
+    name: str,
+    uid: str,
+    region_id: str,
+    normalize_name: Callable[[str], str],
+) -> tuple[str, str, str]:
+    """Stable skip key: shared region+name when possible, else node-local id."""
+    normalized = normalize_name(name or "")
+    if region_id and normalized:
+        return "region", str(region_id), normalized
+    return "state", str(state_id), str(uid or normalized or name or "")
+
+
+def region_set_from_elements(
+    elements,
+    identity_chrome_roles: FrozenSet[str],
+    normalize_name: Callable[[str], str],
+) -> set:
+    """Rebuild the persisted ``role:region_id`` page-identity tokens."""
+    by_region: Dict[str, Dict[str, Any]] = {}
+    selected_tabs: set[str] = set()
+    for element in elements:
+        region_id = getattr(element, "region_id", "") or ""
+        role = getattr(element, "region", "") or ""
+        if not region_id or not role or role in identity_chrome_roles:
+            continue
+        slot = by_region.setdefault(region_id, {"role": role, "names": set()})
+        name = (element.name or "").strip()
+        if not name:
+            continue
+        slot["names"].add(name)
+        if role == "tab_bar" and getattr(element, "selected", False):
+            selected_name = normalize_name(name)
+            if selected_name:
+                selected_tabs.add(f"tab_selected:{selected_name}")
+    return (
+        {
+            f"{facts['role']}:{region_id}"
+            for region_id, facts in by_region.items()
+            if len(facts["names"]) >= 2
+        }
+        | selected_tabs
+    )
+
+
+def _accumulate_region_facts(
+    state_id,
+    elements,
+    names_by_region,
+    role_by_region,
+    seen_by_region,
+    clicked_by_region,
+) -> None:
+    for element in elements:
+        region_id = getattr(element, "region_id", "") or ""
+        if not region_id:
+            continue
+        role_by_region.setdefault(
+            region_id, getattr(element, "region", "") or ""
+        )
+        name = (element.name or "").strip()
+        if name:
+            names_by_region.setdefault(region_id, set()).add(name)
+            if (getattr(element, "visited", False)
+                    and not getattr(element, "abnormal_reason", "")):
+                clicked_by_region.setdefault(region_id, set()).add(name)
+        seen_by_region.setdefault(region_id, set()).add(state_id)
+
+
+def _rebuild_registry_node(
+    registry,
+    state_id,
+    node_data,
+    elements,
+    identity_chrome_roles,
+    normalize_name,
+) -> None:
+    fingerprint = node_data.get("visual_fingerprint", {}) or {}
+    phash_hex = fingerprint.get("phash")
+    screenshot_path = node_data.get("screenshot_path", "") or ""
+    if phash_hex:
+        try:
+            registry._states[state_id] = (
+                imagehash.hex_to_hash(phash_hex),
+                screenshot_path,
+            )
+        except Exception:
+            # Preserve the old fail-soft contract: a corrupt diagnostic pHash
+            # does not discard otherwise usable button/region identity.
+            logger.debug("bad phash hex for %s; skipping pHash tuple", state_id)
+    registry.set_buttons(state_id, elements)
+    registry._region_sets[state_id] = region_set_from_elements(
+        elements, identity_chrome_roles, normalize_name
+    )
+    registry._clicked[state_id] = {
+        (element.name or "").strip()
+        for element in elements
+        if (getattr(element, "visited", False)
+            and not getattr(element, "abnormal_reason", "")
+            and (element.name or "").strip())
+    }
+
+
+def _install_regions(
+    region_registry,
+    names_by_region,
+    role_by_region,
+    seen_by_region,
+    clicked_by_region,
+) -> None:
+    for region_id in names_by_region.keys() | role_by_region.keys():
+        region_registry.rebuild_region(
+            region_id=region_id,
+            role=role_by_region.get(region_id, ""),
+            names=names_by_region.get(region_id, set()),
+            seen_on=seen_by_region.get(region_id, set()),
+            clicked=clicked_by_region.get(region_id, set()),
+        )
+
+
+def _is_shared_button(name: str, region_registry) -> bool:
+    normalized = " ".join((name or "").lower().split())
+    return bool(normalized) and normalized in region_registry.shared_button_names()
+
+
+def _rebuild_cross_node_ledgers(
+    graph_data,
+    node_ids,
+    region_registry,
+    memory,
+    visited_uids,
+    explored_groups,
+    is_chrome_name,
+) -> None:
+    for state_id in node_ids:
+        for element in graph_data.nodes[state_id].get("elements", []) or []:
+            if not element.get("visited"):
+                continue
+            uid = element.get("uid")
+            if uid:
+                visited_uids.add(uid)
+            if element.get("abnormal_reason"):
+                # Terminal failure is not successful functional/region coverage.
+                continue
+            group = (element.get("group") or "").strip()
+            if group:
+                explored_groups.add((state_id, group))
+            name = element.get("name") or ""
+            if name.strip():
+                memory.mark_explored(
+                    state_id,
+                    name,
+                    global_scope=(
+                        is_chrome_name(name)
+                        or _is_shared_button(name, region_registry)
+                    ),
+                )
+
+
+def sync_live_to_graph(graph, state_data, visited_uids) -> None:
+    """Backfill live element mutations into graph-node element dictionaries."""
+    visited_uids = visited_uids or set()
+    for state_id, data in state_data.items():
+        if state_id not in graph.graph:
+            continue
+        live = {
+            getattr(element, "uid", None): element
+            for element in data.get("elements", [])
+            if getattr(element, "uid", None)
+        }
+        node_elements = graph.graph.nodes[state_id].get("elements", [])
+        for element_dict in node_elements:
+            uid = element_dict.get("uid")
+            live_element = live.get(uid)
+            if live_element is not None:
+                element_dict["visited"] = bool(
+                    getattr(live_element, "visited", False)
+                ) or (uid in visited_uids)
+                region = getattr(live_element, "region", "") or ""
+                if region:
+                    element_dict["region"] = region
+                element_dict["abnormal_reason"] = (
+                    getattr(live_element, "abnormal_reason", "") or ""
+                )
+                element_dict["abnormal_detail"] = (
+                    getattr(live_element, "abnormal_detail", "") or ""
+                )
+            elif uid in visited_uids:
+                element_dict["visited"] = True
+
+
+class VisualResumeRebuilder:
+    """Build atomic resume snapshots from explicit, engine-owned dependencies."""
+
+    def __init__(
+        self,
+        *,
+        registry_factory: Callable[[], Any],
+        region_registry_factory: Callable[[], Any],
+        memory_factory: Callable[[], Any],
+        element_type,
+        identity_chrome_roles: FrozenSet[str],
+        normalize_name: Callable[[str], str],
+        is_chrome_name: Callable[[str], bool],
+    ):
+        self._registry_factory = registry_factory
+        self._region_registry_factory = region_registry_factory
+        self._memory_factory = memory_factory
+        self._element_type = element_type
+        self._identity_chrome_roles = identity_chrome_roles
+        self._normalize_name = normalize_name
+        self._is_chrome_name = is_chrome_name
+
+    def build(self, graph: Any) -> ResumeSnapshot:
+        """Build a complete snapshot without mutating ``graph`` or live engine state."""
+        graph_data = graph.graph
+        node_ids = tuple(graph_data.nodes())
+        action_count = int(getattr(graph, "_action_counter", 0) or 0)
+
+        registry = self._registry_factory()
+        region_registry = self._region_registry_factory()
+        memory = self._memory_factory()
+        state_data: Dict[str, Dict[str, Any]] = {}
+        visited_uids: set[str] = set()
+        explored_groups: set[tuple[str, str]] = set()
+        abnormal_buttons: set[tuple[str, str, str]] = set()
+
+        names_by_region: Dict[str, set] = {}
+        role_by_region: Dict[str, str] = {}
+        seen_by_region: Dict[str, set] = {}
+        clicked_by_region: Dict[str, set] = {}
+
+        for state_id in node_ids:
+            node_data = graph_data.nodes[state_id]
+            element_dicts = node_data.get("elements", []) or []
+            elements = [
+                element_from_dict(element, self._element_type)
+                for element in element_dicts
+            ]
+            state_data[state_id] = {
+                "elements": elements,
+                "path": list(node_data.get("action_path_from_root", []) or []),
+                "replay_hints": [],
+                "page_name": str(node_data.get("page_name", "") or ""),
+                "is_system_dialog": False,
+            }
+            _rebuild_registry_node(
+                registry,
+                state_id,
+                node_data,
+                elements,
+                self._identity_chrome_roles,
+                self._normalize_name,
+            )
+            _accumulate_region_facts(
+                state_id,
+                elements,
+                names_by_region,
+                role_by_region,
+                seen_by_region,
+                clicked_by_region,
+            )
+
+        _install_regions(
+            region_registry,
+            names_by_region,
+            role_by_region,
+            seen_by_region,
+            clicked_by_region,
+        )
+        _rebuild_cross_node_ledgers(
+            graph_data,
+            node_ids,
+            region_registry,
+            memory,
+            visited_uids,
+            explored_groups,
+            self._is_chrome_name,
+        )
+        for record in list(getattr(graph, "abnormal_buttons", []) or []):
+            abnormal_buttons.add(abnormal_button_key(
+                str(record.get("state_id", "") or ""),
+                str(record.get("element_name", "") or ""),
+                str(record.get("element_uid", "") or ""),
+                str(record.get("region_id", "") or ""),
+                self._normalize_name,
+            ))
+
+        return ResumeSnapshot(
+            graph=graph,
+            state_data=state_data,
+            registry=registry,
+            region_registry=region_registry,
+            memory=memory,
+            visited_uids=visited_uids,
+            explored_groups=explored_groups,
+            abnormal_buttons=abnormal_buttons,
+            frontier=deque(node_ids),
+            action_count=action_count,
+        )

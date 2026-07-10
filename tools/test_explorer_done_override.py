@@ -16,6 +16,8 @@ import cv2
 
 from gui_rewalk.src.core.visual_traversal.visual_agents import (
     ExplorerAgent, ExplorationMemory)
+from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
 
 
 def _png():
@@ -39,7 +41,67 @@ class FakeAgent:
         return self.resp, None
 
 
+class _NoRegions:
+    def shared_button_names(self):
+        return frozenset()
+
+    def is_clicked(self, _region_id, _name):
+        return False
+
+
+class _NoDebug:
+    enabled = False
+
+
+def _candidate_elements():
+    def row(eid, name):
+        elem = VisualElement(
+            id=eid, name=name, bbox_xywh=[0, eid * 10, 100, 8],
+            center=[50, eid * 10 + 4], el_type="link", interactive=True,
+            category="navigation", uid=f"uid-{eid}")
+        return elem
+    return [
+        row(1, "Settings"),
+        row(2, "Import from file"),
+        row(3, "Blocked numbers"),
+        row(4, ""),
+        row(5, "icon"),
+    ]
+
+
+def _candidate_names(state_id, elements, memory):
+    engine = object.__new__(VisualTraversalEngine)
+    engine._state_data = {state_id: {"elements": elements}}
+    engine._visited_uids = set()
+    engine._explored_groups = set()
+    engine.region_registry = _NoRegions()
+    engine.mem = memory
+    engine.review_debug = _NoDebug()
+    return {
+        elem.name
+        for elem in VisualTraversalEngine._unvisited_candidates(engine, state_id)
+    }
+
+
+def test_candidate_memory_is_page_scoped_for_non_chrome_rows():
+    current, other = "fix-and-manage", "other-page"
+    memory = ExplorationMemory()
+    for name in ("Settings", "Import from file", "Blocked numbers"):
+        memory.mark_explored(other, name, global_scope=False)
+
+    names = _candidate_names(current, _candidate_elements(), memory)
+    assert {"Settings", "Import from file", "Blocked numbers"} <= names
+    assert "" not in names and "icon" not in names
+
+    memory.mark_explored(current, "Settings", global_scope=False)
+    names = _candidate_names(current, _candidate_elements(), memory)
+    assert "Settings" not in names
+    assert {"Import from file", "Blocked numbers"} <= names
+    print("[scope] non-chrome rows dedupe per page; generic names are dropped")
+
+
 def main():
+    test_candidate_memory_is_page_scoped_for_non_chrome_rows()
     # NOTE: the VLM-shown button numbers are now POSITIONAL (a fresh per-call
     # index over the priority-ordered candidate list), NOT ``elem.id`` — that is
     # the mis-click fix (elem.id is not unique within a node after scroll-

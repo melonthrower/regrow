@@ -10,10 +10,10 @@ Run:  python tools/test_system_ui_band.py
 """
 import os, sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gui_rewalk", "src"))
-from core.visual_traversal.visual_filter import (  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from gui_rewalk.src.core.visual_traversal.visual_filter import (  # noqa: E402
     in_system_ui_band, STATUS_BAR_FRAC, NAV_BAR_FRAC, SYSTEM_UI_BAND_ENABLED)
-import core.visual_traversal.visual_filter as vf  # noqa: E402
+from gui_rewalk.src.core.visual_traversal import visual_filter as vf  # noqa: E402
 
 W, H = 1080, 1920
 top = STATUS_BAR_FRAC * H        # 76.8

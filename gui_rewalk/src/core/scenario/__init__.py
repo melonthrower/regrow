@@ -1,1 +1,1 @@
-# Scenario-driven trajectory collection pipeline
+"""Capability artifacts and screenshot-only collection support components."""

@@ -267,6 +267,19 @@ class RegionRegistry:
         return {f"{r.role}:{rid}" for rid, r in self._regions.items()
                 if node_id in r.seen_on}
 
+    def unregister_state(self, node_id: str) -> None:
+        """Remove provisional-node membership from the shared-region index."""
+        node_id = str(node_id or "")
+        if not node_id:
+            return
+        for region_id, region in list(self._regions.items()):
+            region.seen_on.discard(node_id)
+            # A region observed only on a discarded provisional node has no live
+            # graph provenance.  Numeric ids remain monotonic; they need not be
+            # reused.
+            if not region.seen_on:
+                self._regions.pop(region_id, None)
+
     def buttons(self, region_id: str) -> Set[str]:
         r = self._regions.get(region_id)
         return set(r.names) if r else set()

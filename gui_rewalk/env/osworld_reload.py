@@ -1,9 +1,11 @@
+import io
 import json
 import logging
 import random
 from typing import Any, Dict, Optional
 import time
 import requests
+from PIL import Image
 
 from OSWorld.desktop_env.actions import KEYBOARD_KEYS
 
@@ -49,21 +51,50 @@ class PythonController:
         return isinstance(e, (requests.exceptions.ConnectionError,
                               requests.exceptions.Timeout))
 
+    @staticmethod
+    def _is_valid_screenshot_payload(data: Optional[bytes]) -> bool:
+        """Return ``True`` only for a complete, decodable screenshot image.
+
+        The OSWorld guest endpoint writes every request through one shared PNG
+        path.  Concurrent readers (for example the traversal plus a monitor)
+        can therefore receive HTTP 200 with a partially overwritten PNG.  A
+        status code or Content-Type check cannot detect that race; PIL's
+        ``verify`` walks the encoded image structure without retaining pixels.
+        """
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            return False
+        try:
+            with Image.open(io.BytesIO(bytes(data))) as image:
+                image.verify()
+            return True
+        except Exception:
+            return False
+
     def get_screenshot(self) -> Optional[bytes]:
         """
         Gets a screenshot from the server. With the cursor. None -> no screenshot or unexpected error.
         """
 
-        for _ in range(self.retry_times):
+        for attempt_idx in range(self.retry_times):
             try:
                 response = requests.get(
                     self.http_server + "/screenshot",
                     timeout=self.request_timeout,
                 )
                 if response.status_code == 200:
-                    logger.info("Got screenshot successfully")
-                    self._note_ok()
-                    return response.content
+                    content = response.content
+                    if self._is_valid_screenshot_payload(content):
+                        logger.info("Got screenshot successfully")
+                        self._note_ok()
+                        return bytes(content)
+                    logger.warning(
+                        "Invalid screenshot payload (attempt %d/%d, bytes=%d, "
+                        "content_type=%r); retrying",
+                        attempt_idx + 1,
+                        self.retry_times,
+                        len(content or b""),
+                        response.headers.get("Content-Type", ""),
+                    )
                 else:
                     detail = response.text[:500] if response.text else ""
                     logger.error(

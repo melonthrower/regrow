@@ -65,14 +65,14 @@ def test_active_consumers_only_use_visual_runtime() -> None:
         ROOT / "gui_rewalk" / "src" / "core" / "scenario" / "collection_writer.py",
     )
     forbidden = (
-        ".graph.traversal",
-        ".graph.app_filter",
-        ".scenario.scenario_executor",
-        ".scenario.scenario_generator",
+        "gui_rewalk.src.core.graph.traversal",
+        "gui_rewalk.src.core.graph.app_filter",
+        "gui_rewalk.src.core.scenario.scenario_executor",
+        "gui_rewalk.src.core.scenario.scenario_generator",
     )
     for path in consumers:
         modules = _imports(path)
-        bad = [name for name in modules if any(token in f".{name}" for token in forbidden)]
+        bad = [name for name in modules if name in forbidden]
         assert not bad, f"{path.name}: {bad}"
 
 
@@ -139,8 +139,17 @@ def test_node_artifact_persists_page_name() -> None:
             (Path(directory) / "node_artifacts" / "node_index.json")
             .read_text(encoding="utf-8")
         )
-    assert meta["page_name"] == "Bluetooth"
-    assert index[0]["page_name"] == "Bluetooth"
+        assert meta["page_name"] == "Bluetooth"
+        assert index[0]["page_name"] == "Bluetooth"
+        writer.discard_node_index("visual-1")
+        index_after = json.loads(
+            (Path(directory) / "node_artifacts" / "node_index.json")
+            .read_text(encoding="utf-8")
+        )
+        assert index_after == []
+        assert (Path(directory) / "node_artifacts" / "visual-1"
+                / "state_meta.json").exists(), (
+            "diagnostic files are retained outside the authoritative index")
 
 
 def test_environment_observation_sources_are_screenshot_only() -> None:

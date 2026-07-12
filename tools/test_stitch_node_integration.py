@@ -7,7 +7,8 @@ naming call). We drive the engine's real ``_register`` with the flag ON and asse
 the integration contracts:
 
   1. the scroll-capture buffers are filled and the composite is built + perceived
-     EXACTLY ONCE for naming (the VLM saving), not once-per-viewport;
+     EXACTLY ONCE for naming after the mandatory arrival grounding (the VLM
+     saving), not once-per-viewport;
   2. composite-detected elements are mapped back to a real (scroll_steps,
      in-viewport y) so they remain scrollable + clickable (scroll_steps in range,
      center y inside one viewport);
@@ -129,6 +130,11 @@ class MockPerception:
         self.naming_calls = 0
         self.last_som_image = None
         self.last_node_local_functions = []
+        self.last_all_elements = []
+        self.last_page_name = "Synthetic list"
+        # Current _register is fail-closed and only accepts its screenshot-native
+        # grounding path. This mock provides that path without any real VLM call.
+        self.use_vlm_grounding = True
         self.cache = None
         self.reuse_named_elements_fn = None
 
@@ -173,7 +179,7 @@ class MockPerception:
                          "interactivity": True, "content": None, "_score": 0.9})
         return dets
 
-    def detect_and_name(self, shot, apply_filter=True):
+    def detect_and_name(self, shot, apply_filter=True, system_band="both"):
         self.naming_calls += 1
         img = self._img(shot)
         h = img.shape[0]
@@ -186,6 +192,7 @@ class MockPerception:
         # SoM image just the input (not asserted on)
         self.last_som_image = img
         self.last_node_local_functions = []
+        self.last_all_elements = list(els)
         return els
 
 
@@ -228,10 +235,12 @@ def main() -> int:
         print(f"[ON ] state {sid}: naming_calls={perc.naming_calls} "
               f"elements={len(eng._state_data[sid]['elements'])}")
 
-        # (1) composite perceived ONCE for naming (not per-viewport)
-        if perc.naming_calls != 1:
-            failures.append(f"[ON] expected exactly 1 naming VLM call (composite), "
-                            f"got {perc.naming_calls}")
+        # (1) current _register performs one fail-closed arrival grounding before
+        # identity, then STITCH names the whole composite exactly once. Two total
+        # calls is therefore the contract; per-viewport naming would be >2.
+        if perc.naming_calls != 2:
+            failures.append(f"[ON] expected 2 naming calls (arrival + one "
+                            f"composite), got {perc.naming_calls}")
 
         elements = eng._state_data[sid]["elements"]
         # the full page has N_ROWS rows; composite naming should see most of them
@@ -457,7 +466,7 @@ class TilingMockPerception(MockPerception):
                          "interactivity": True, "content": None, "_score": 0.9})
         return dets
 
-    def detect_and_name(self, shot, apply_filter=True):
+    def detect_and_name(self, shot, apply_filter=True, system_band="both"):
         self.naming_calls += 1
         img = self._img(shot)
         els = []
@@ -468,6 +477,7 @@ class TilingMockPerception(MockPerception):
                 category="navigation", source="vlm"))
         self.last_som_image = img
         self.last_node_local_functions = []
+        self.last_all_elements = list(els)
         return els
 
 

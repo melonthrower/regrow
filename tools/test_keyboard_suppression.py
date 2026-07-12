@@ -88,6 +88,14 @@ def main():
     print(f"(c) normal page: {n_short} short label(s) < {_KEYBOARD_MIN_KEYS} "
           f"threshold -> 0 suppressed (no false amputation)")
 
+    # Android may expose only the accessibility-labelled IME dismiss affordance
+    # even when no six-key cluster is grounded.  It is system chrome, never an
+    # application capability, so it is retired on its own.
+    lone_ime = ["Notification history", "Hide keyboard", "Most recent"]
+    idx_lone_ime = keyboard_key_indices(lone_ime)
+    assert idx_lone_ime == {1}, idx_lone_ime
+    print("(c2) lone Android 'Hide keyboard' system affordance is suppressed")
+
     # ── extra: a calculator/keypad cluster (general, not just IME) ───────────
     keypad = ["7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "-",
               "0", ".", "=", "+", "History", "Mode"]

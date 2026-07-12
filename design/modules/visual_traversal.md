@@ -3,7 +3,7 @@
 ## 功能说明
 
 当前视觉主导遍历：输入纯截图，用 VLM + OmniParser 识别并命名按钮，
-视觉哈希做状态去重，像素坐标直接点击，**全程不依赖 A11y 树**。
+以 region-set/页面语义识别稳定 Page、以可观察事实区分 Variant，在登记节点时在线生成 portable `discovered` 能力，实时重定位后执行像素/键盘动作，**全程不依赖 A11y 树**。
 
 这是当前唯一的图遍历运行时，共享纯视觉 `StateGraph` 和
 `app_lifecycle.py`。旧 UI-tree traversal 已于 2026-07-10 退役。
@@ -19,7 +19,8 @@
 src/core/visual_traversal/
 ├── __init__.py            # 公共感知/状态/Engine 导出
 ├── visual_perception.py   # grounding/SoM → VisualElement
-├── visual_state.py        # region/content/pHash 状态身份与元素 UID
+├── visual_state.py        # 执行状态、Page/Variant 身份与元素 UID
+├── capability_discovery.py # 观察期 portable capability discovery
 ├── region_registry.py     # node ↔ shared region ↔ button 账本
 ├── visual_agents.py       # explorer/focus/reviewer/effect 等 VLM 角色
 ├── visual_cache.py        # 语义缓存与 VLM 调用账本
@@ -50,24 +51,160 @@ run_visual_calculator.ps1  # 启动脚本
 
 - **命名 = VLM 统一命名**：检测框画 SoM 编号 → 整图交 VLM → 返回 JSON
   `[{"id","name","type","interactive"}]`；VLM 没覆盖到的框用 Florence-2 caption 兜底。
-- **点击 = 像素坐标**：`execute_gui_action` 的 CLICK 直接吃 `(x,y)` 喂 pyautogui，
-  执行层本就不经 a11y，这是路 B 成立的基础。
-- **状态去重**：pHash 距离 ≤5 视为候选同态，再用 SSIM≥0.85 复核才合并。
+- **执行坐标是瞬时值**：`execute_gui_action` 仍把当前帧实时定位得到的 `(x,y)` 交给 pyautogui/ADB；持久 ActionEdge/capability 会剥离坐标和 bbox，只保存下一环境可重新 grounding 的语义 selector。
+- **Page/Variant 两级身份**：`state_id` 是 Router 可执行的具体 Page@Variant 节点；稳定 `page_id` 聚合同一语义页面，`variant_id` 保存空/非空、开/关、选中模式等可观察功能条件。函数集合变化可以拆执行节点/variant，但不再把同一页面升级为不同 page。
+- **在线能力发现**：每个新观察在写 node artifact 的同时生成 `discovered` 能力；只有真实动作、明确 target 与 `landing_verified=True` 才晋升为 `verified`。
 - **元素身份**：`compute_element_uid` = 元素区域 pHash + 3×3 网格 zone，替代 a11y `global_uid`。
-- **危险元素**：名字含关机/重启/注销/格式化/删除等词的元素跳过点击（`DANGER_WORDS`）。
-- **回溯三层**：Escape → 在已命名元素里找 back/返回/关闭控件点击 → 硬重启回放
-  `action_path_from_root` 坐标序列；每层后 SSIM 验证是否到达目标态。
+- **危险元素**：VLM category 负责危险最终动作；无模型安全网只对规范化后的直接会话终止/恢复出厂名称做精确匹配，普通 Reset/Delete 子页入口不能被宽泛子串静默剪掉。
+- **实时目标绑定**：历史坐标不能直接点击；每次 pointer action 都从实时帧按 element/region 重新定位，落点超出 region bbox 时 fail-closed。
+- **恢复/路由**：现役 `VisualRouter` 只读 schema v3 的 verified `routing_graph`，使用最少 hop、逐跳身份核对、偏航重规划、语义 BACK 与必要时 hard reset；旧 `visual_backtrack.py` 已删除。
+
+## 2026-07-12 当前契约
+
+### 执行节点与 Page/Variant
+
+`VisualStateRegistry` 仍以 region-set、功能签名、selected navigation、页面名和必要时的 same-page VLM judge 区分可执行状态，但登记后为每个 `state_id` 补充两级语义身份：
+
+- `page_id` 由稳定页面语义生成，聚合相同职责和核心结构的页面；
+- `variant_id` 由 `page_id + observed_facts` 生成，保存 `states/present_groups/selected_modes` 等截图可观察条件；
+- `state_id` 是具体执行节点，可以继续保留不同 variant 的截图、元素账本和落地路径。
+
+因此 Bluetooth off/on、Alarm Home empty/has_alarm 仍是两个执行节点，但共享一个 `page_id`、拥有不同 `variant_id`。Alarm Home、Alarm Editor 与 Alarm Detail 的职责不同，保持不同 page。不同具体闹钟时间的详情只改变实例数据，不拆 page 或 variant。缺失的重访页面名不能覆盖已建立的 page mapping。
+
+### 功能集合状态控件（应用无关）
+
+状态控件不再仅按 `switch/toggle/checkbox` 类型一刀切。`VisualElement` 使用正交字段
+`stateful/state_key/state_value/effect_scope/reversible/risk` 描述其当前状态和因果作用：
+
+- `effect_scope=data_only` 仍是节点内取值，不参与 page/variant 身份；
+- 只有 `effect_scope=function_set + reversible=true + risk=none + enabled!=false`，且没有 permission/login gate，才可能进入受控探索；
+- `signature_names()` 与 observed facts 为 `function_set` 保留状态值，使不同功能可达状态登记为同 page 下的不同 variant；普通数据值不进入身份；
+- 每次 probe 前另由 `StatefulRiskGuard` 看整页和执行环境做独立因果风险裁决。裁决按“是否会破坏 automation transport/control channel、会话、数据、权限/认证/安全边界或产生不可逆外部效果”判断，不使用具体 app/page/control 名称白名单；不确定即拒绝；
+- Engine 同时只展开一个状态轴；默认每节点最多 2 个、全局最多 20 个 probe，并为逆操作预留最后一个 GUI action。状态轴激活时暂缓共享 sidebar/tab 和其他独立状态轴，先探索新暴露的内容区功能，再实时重绑同 `state_key` 的逆控件；
+- probe 与 restore 都必须是实际 GUI 动作并进入同一 `mutation_id` 的 ActionEdge attempts，成功边标 `transition_kind=stateful_surface`。OFF→ON 不能推断出 ON→OFF；只有实际逆操作、状态翻转和落地验收成功才清除 mutation；
+- no-effect、错页、离 app 或无法恢复不写成功边。两次确定性 no-effect 记为 `stateful_no_effect` 终态；遍历结束仍有 open mutation 时 `stop_reason=state_restore_failed`。resume 会由 probe/restore 配对恢复未闭合 mutation；GraphQuality 将未恢复 probe 报为 ERROR。
+
+这套策略的判断对象是“功能可达集合与动作后果”，不是 Settings 或某个开关。桌面端和移动端共享同一字段、风险门、事务账本和状态身份规则。
+
+### 可用性、权限与 active surface
+
+`VisualElement` 新增 `enabled: true|false|null`、`requires_permission` 和 canonical `blocked_reason`。明确 disabled 或授权/登录 gate 保留在 node artifact，但不交 Explorer；Engine 将其以 `disabled/permission_blocked` 写入 terminal abnormal ledger。唯一自动例外同时要求：`enabled=true`、`requires_permission=true`、`blocked_reason=system_settings_unlock`、navigation、button/link；该判断不读按钮名称。应用登录及未知 permission context 不自动点。
+
+active surface 统一分为 `page/dialog/popup_menu`。应用内对话框、dropdown、overflow/context menu 和选项 popup 都会停用背景；其 active elements 要求 bbox 至少 80% 落在 `active_surface`，仅中心点落入、主体仍属于背景/sidebar/list 的框会被剔除，不能污染函数签名或候选。每个保留元素同时写 `surface_kind/surface_bbox_xywh/surface_scrollable` sidecar。
+
+overlay-bound 元素点击禁用 OCR/template 快捷命中，必须先主动 capture 最新 observation 再重新 grounding：仍是同类 overlay、live surface 与记录 bbox 至少有 60% 小框重叠、候选 bbox 仍位于 live surface，三项都满足才返回点击中心。生产环境无法取得 fresh screenshot 时直接拒点。因此 Android 排序 popup 消失后，背景页仍显示的当前排序标签和应用列表行都不能冒充 popup option。tab-bar segment 吸附仍只允许显式 `region=tab_bar` 的同 region peers，最终点必须仍在该 region bbox。
+
+### 在线 capability lifecycle
+
+新观察完成 grounding、Page/Variant 登记后，`discover_capabilities()` 从当前可交互元素直接生成 portable 候选：
+
+- 同一 `page_id + semantic_key` 使用稳定 capability id；
+- `available_when` 记录可见 variant 与 observed facts；同一 page 的多 variant 证据增量合并；
+- recipe 只含动作类型、元素 label/type、region/group 和运行时参数槽；截图路径、坐标和 bbox 不进入便携契约；
+- drag/slider 若没有语义目标，不用历史起终点伪造可执行 recipe；
+- 观察只能得到 `discovered`；真实动作+明确 target+`landing_verified=True` 才补 action edge/effect/target 并晋升 `verified`。
+
+### ActionEdge attempts 与离场终态
+
+真实 CLICK 在调用 `env.step` **之前**先调用兼容名 `record_action_event()`，把 `outcome=attempted` 的 attempt 追加到语义 `ActionEdge.attempts[]`；环境返回后更新为 `executed`，focus/effect/landing 继续更新同一 attempt。若 `env.step` 抛错，同一 attempt 更新为 `execution_error`、`landing_verified=false`。这样即使后端在送达点击后才抛错，真实操作也不会从账本消失。`graph.json` 不再持久化顶层 `transition_events`，该属性只是从 attempts 生成的只读内存兼容视图。
+
+只有 committed、`landing_verified=True` 且 outcome 可路由的 attempt 才令 ActionEdge 成为 `routing_verified`，并进入 Router 的派生 `routing_graph`。`external_app`、`app_crash`、no-effect、串页隔离、permission gate 和感知失败保留 attempt/异常证据，但不写 verified route，也不晋升 capability。
+
+两次失败只会把当前节点候选退休，不会把失败伪装为成功覆盖。完成证书可接受的 terminal abnormal reason 仅为 `disabled`、`permission_blocked`、`blocked`、`no_effect`、`stateful_no_effect`、`stateful_risk_blocked`、`external_app`/`external_app_*` 和 `app_crash`/`app_crash_*`。重绑失败、执行失败、验收失败、`stateful_verification_failed`、`uncertain` 或 `transitioned_inconsistent` 都必须保持未解决，因此即使调度层已将元素标为 visited，也不能颁发完成证书。
+
+### scroll_ledger 与 resume 补审
+
+Engine 在滚动聚合/区域审计时同步写 `StateGraph.scroll_ledger`。页级 scope 为 `state:<state_id>:page`，稳定桌面区块 scope 为 `region:<region_id>`；记录 `classification/termination/bottom_reached/top_restored/steps/max_steps/detail/observations/complete` 和所覆盖的 `state_ids`。
+
+- static surface 必须以 `static`/`viewport_stable` 结束并回到 canonical top；
+- touch 上短且 `surface_scrollable!=true` 的 `popup_menu` 不执行 swipe/stitch，直接以 `static/static/steps=0/top_restored=true` 记录；紧凑 legacy modal 也使用同一保守门，避免滚动事件穿透/关闭浮层后把背景列表并入 popup；
+- scrollable surface 必须真实到达 bottom、以稳定边界结束并回到 top；
+- hard cap、error、off-app、budget、timeout 和未知终止都保留为不完整证据；
+- 已有节点重访时，移动端只在页级 scope 缺失/未完成时重新聚合；桌面共享 region 只复用 `complete=true` 的证据，缺失/未完成的 region 会重新滚动补审。
+
+因此 scroll 尾部被预算截断后可以用 `--resume` 修复原图，而不是因为节点已经注册就永久跳过；已完成共享 region 也不会被后续 reuse 记录降级。
+
+### Android/touch 长图的系统栏边界
+
+Android 状态栏和 gesture/navigation 栏是固定平台几何，但其像素会因时钟、信号、电池和手势提示动画而逐帧变化。`_build_stitched_node()` 现在把感知层的固定 top/bottom band 换算成源帧像素高并传给 `visual_stitch.stitch_frames()`。它们是 sticky 高度下限：系统带本身只保留顶/底一份，同时像素推断可从该下限内侧继续扩展到稳定 app toolbar，不会把 app chrome 等同于 system UI。
+
+`StitchResult` 保存独立的 `system_top_h/system_bot_h` 及原有 `y_map`。短 composite 和 tiled composite 都在元素坐标抬回后查 `composite_y -> (frame, in_frame_y)`；任何源行落在固定系统带的元素都被拒绝。这是 middle tile 的防御性门禁：它不再仅依赖“系统栏应该只在 composite 外缘”的假设，即使坏长图在 seam 残留 pill/时钟，也不会生成 app element、capability 或 frontier。`stitch_frames()` 新参数默认为 0，非 touch 调用保持旧的像素 sticky 推断。
+
+离线合成验证：`python -B tools/test_visual_stitch.py` 同时覆盖旧拼接/tiny-overlap、6 帧每帧不同的 Android 系统栏去重，以及故意把三帧系统栏留在中间 seam 的 tiled provenance 回归，结果 PASS；`python -B tools/test_stitch_node_integration.py` PASS，覆盖现役强制 arrival grounding 后的单次 short-composite naming，以及 5376px 长图的 2-tile merge/坐标回映；`test_system_ui_band.py`、`test_architecture_boundaries.py` 与相关 `py_compile` 通过。未启动 emulator，未调用真实 VLM，不属于 live 验收。
+
+### fail-closed 完成证书
+
+`traversal_completion.py` 只读取持久 schema v3 证据，八项检查全部通过才返回 `status=certified`：`schema_materials`、`frontier_exhaustion`、`scroll_exhaustion`、`control_coverage`、`state_restoration`、`page_variant_consistency`、`routing_reachability`、`capability_integrity`。控件覆盖必须能归因到 verified attempt、白名单 terminal abnormal、selected/back、合格同构 group 代表，或非 navigation/stateful 控件的 grounded inventory capability；`visited=true` 本身不是执行或终态证据。navigation 同构组只有真实 `verified_attempt` 代表能覆盖参数化 aliases；abnormal/no-effect 代表只退休自身，不能掩盖仍未执行的兄弟导航项。
+
+`stop_reason=frontier_empty` 只满足 `frontier_exhaustion` 一项，**不等于完整探索**。正常返回的 CLI 无论是否带 `--require_complete` 都原子写 `<output_root>/completion.json`；带该参数时只有证书为 `certified` 才返回成功，否则退出码 3。`GraphQualityAgent` 嵌入同一个 evaluator，incomplete 产生 graph-level ERROR；`tools/live_status.py` 也复用它，只有 certified 才显示“遍历已完成”。三处不再维护各自漂移的完成定义。
+
+证书的限定 scope 是：**当前 app/环境 fixture 中，在当前视觉感知与安全策略下已经发现且可达的功能表面**。它不证明从未出现在感知结果中的功能不存在，也不覆盖安全策略拒绝的危险操作，不能外推到另一权限、账户、硬件、数据状态、locale、应用/OS 版本。桌面 Settings 与移动 Settings 的“完整”都必须相对于明确 fixture/matrix 陈述。
+
+### capability-driven frontier
+
+遍历 CLI 已移除 discovery prerequisite 开关和默认 resolver。Create/Add、填写、保存、打开条目都是普通 frontier 动作，中间 Page/Variant 逐帧登记；遍历阶段不构造“若没有闹钟则先创建”的领域分支。M13 仍可在后续能力组合/采集阶段使用独立 prerequisite runtime。
+
+覆盖账本是是否完成的权威。Explorer 只负责候选排序；即使模型返回 `done`，只要账本仍有未执行候选，引擎就继续选择下一项，不能把 Create/Add 或其他控件静默标成 visited。失败和 no-effect 由动作事务带证据退休，不由模型提前剪枝。
 
 ## 验证
 
-1. 感知层单测：`--perception-only --image <png>`，看 `som_labeled.png` 框覆盖 + `elements.json` 名字。
-2. 纯视觉点击连通性：跑 calculator，`max_states=5`，确认坐标点击真能进子页面（路B成败关键）。
-3. 状态去重：检查 graph.json 无同页面重复建节点。
-4. 回溯：看日志确认点完一页能返回父页继续 BFS。
-5. 产物兼容：用现有 `trajectory_composer` 读 graph.json 跑通。
-6. 回归：`git status` 确认现有 traversal.py/app_filter.py/state_graph.py 未改。
+2026-07-11 已确认的离线回归：
 
-## 修改历史
+```powershell
+python -B tools/test_graph_event_ledger.py
+python -B tools/test_online_capability_discovery.py
+python -B tools/test_functional_surface_identity.py
+python -B tools/test_capability_driven_frontier.py
+python -B tools/test_discovery_seed_runtime.py
+python -B tools/test_visual_run_state_machine.py
+python -B tools/test_resume_from_graph.py
+python -m pytest -q tools/test_visual_router.py
+python -B tools/test_graph_quality_agent.py
+python -B tools/test_architecture_boundaries.py
+```
+
+上述测试均通过，Router 批次为 7 passed。目标模块 `compileall` 亦通过。本次没有启动 VM、Android emulator 或真实 VLM；Clock/Alarm 的 empty → Create → Editor → Save → has_alarm → Detail live 闭环尚未验收，不能用离线 stub 结果声称遍历已实机完成。
+
+2026-07-12 本轮 scroll/完成证书离线回归：
+
+```powershell
+python -B tools/test_traversal_completion_certificate.py
+python -B tools/test_graph_event_ledger.py
+python -B tools/test_visual_run_state_machine.py
+python -B tools/test_resume_from_graph.py
+python -B tools/test_graph_quality_agent.py
+python -B tools/test_live_status_summary.py
+```
+
+六条命令均以退出码 0 通过；该批次只检查纯内存/离线证书、ActionEdge attempt、resume、GraphQuality 和 monitor 契约。没有启动桌面 VM、Android emulator 或真实 VLM，也没有做 live GUI 点击/landing 验收。
+
+2026-07-12 popup active-surface 回归：`python -B tools/test_popup_surface_guard.py` 通过，覆盖 structured dropdown 即使漏 `is_modal` 也提升为 active overlay、背景 bbox 过滤、0 次 swipe 与 static scroll ledger、同一 popup live rebind，以及 popup 消失/换位时拒绝背景同名项。相关 `test_modal_surface_bbox_filter.py`、`test_graph_quality_guards.py`、`test_scroll_waste.py`、`test_visual_cache.py`、`test_modal_candidate_policy.py`、`test_visual_run_state_machine.py`、`test_architecture_boundaries.py` 和 targeted `py_compile` 通过。全部是本机离线/合成验证；未操作 emulator，Notifications 排序 popup 尚未 live 重跑。
+
+### provisional landing reconciliation（2026-07-12）
+
+状态控件点击和 focus-relaunch 都可能在语义验收前把光标/标注抖动帧登记成新 execution state。当前不会笼统删除 rejected landing：只有 before/after 是相同的已知 off/on，源与落地 `page_id` 相同，完整 structured state map 与 selected modes 相同，且新节点没有任何已提交引用时，才调用 `_discard_uncommitted_equivalent_state()` 将 attempt 归一回源并清理 graph/visual registry/region `seen_on`/runtime frontier/artifact index。诊断文件保留，但不再属于图或权威 node index。
+
+`transitioned_inconsistent`、不同页面、facts 不同、unknown value、已提交边或 restore failure 一律保留真实落地节点；unknown relaunch 继续产生 `state_restore_failed`。桌面 GNOME Settings 首轮 live 失败图的 Bluetooth no-effect jitter 与 crash recovery jitter 均满足新谓词，但该判断只验证修复能覆盖已观察故障，不能替代修复后全图复跑。
+
+离线通过 `test_visual_run_state_machine.py`（含两次 no-effect 后 terminal、relaunch unchanged 回收、unknown 保留）、`test_graph_event_ledger.py`、`test_functional_surface_identity.py`、`test_region_click_ledger.py`、`test_architecture_boundaries.py`；本节不声明 VM/VLM runtime validation。
+
+## 修改历史（以下为带日期的历史证据）
+
+### 2026-07-11 — Page/Variant、在线能力与 capability-driven frontier
+
+- 执行节点升级为 Page@Variant：稳定 page 聚合 variants，Router 仍在具体 state 上落地。
+- 观察期直接生成 portable discovered capability；真实动作与严格 landing 才 verified。
+- schema v3 以 ActionEdge.attempts 为唯一持久动作真值，Router 只读 verified routing view；语义动作不持久化 discovery geometry。
+- 遍历移除 domain seed planner；Create/Add 走普通 coverage frontier，Explorer `done` 无权剪掉未执行候选。M13 prerequisite runtime 保留。
+- 验证仅为上述离线/纯内存批次；未启动 VM/emulator/VLM，Clock empty→detail 仍待 live 验收。
+
+### 2026-07-11 Settings 小预算现场证据（schema v2 历史）
+
+- `result_visual_setting_v2_smoke_20260711_120003/.../graph.json`：并发手工截图与 guest 固定截图文件竞争，收到截断的 HTTP-200 payload；图安全停止为 1 node / 0 edge / 1 `perception_failed` event，没有伪边。此后 controller 对每个 200 payload 做 PIL 完整解码校验和有界重试。
+- `result_visual_setting_v2_smoke_retry_20260711_121136/.../graph.json`：fresh 7 node / 6 edge 后同图 resume 到 12 node / 11 edge / 12 event；前 11 个成功落地均与标题/截图一致，第 12 个 `Learn more` 为未提交 `no_effect`，未伪造边。现图 `stop_reason=max_actions`，不是完整覆盖。
+- `result_visual_setting_stateful_smoke_20260711_154035/.../graph.json`：真实识别出一个 `function_set` 控件并在正确视觉位置执行 probe；before/after 的结构化状态仍为 `off`，因此 event 记为未提交 `no_effect`、不建状态边。该结果只证明事务门能拒绝假翻转，不证明当前 VM 具备对应环境能力，也不能据此写页面/控件特判。
+
+### 更早历史记录
 
 - 初版：建模块骨架，感知/状态/回溯/引擎/产物五件 + 入口脚本文档。VLM统一命名、BFS全覆盖、一步到位完整回路。
 - 接入 OCR：`detect()` 由纯 YOLO 改为 YOLO+OCR（对齐官方 OmniParser——官方本体不含 OCR 模型，
@@ -448,13 +585,13 @@ C:\Users\Admin\miniconda3\envs\guiwalk\python.exe -B tools/test_live_modal_trave
 1. **所有点击实时重绑**：`_live_center_for` 在实时帧重新定位；对 `nav_sidebar/tab_bar` 的文字控件，VLM 只提供语义名称，最终点击点由区域内 OCR 精确锚定文字中心，避免 VLM 名称正确但 bbox 错绑相邻行。其他控件再按当前 grounding 的归一名称/region 或模板匹配。`scroll_steps=0` 也强制执行，找不到或出 region 即 fail-closed。
 2. **事务式覆盖提交**：不再在定位/执行前写 visited、uid、region clicked、group、memory。失败重试一次；连续失败只退休当前节点候选，不写共享账本，其他页面上的同一侧栏项仍可尝试。
 3. **导航语义验收成为生产 gate**：默认对 navigation/nav_sidebar/tab_bar 点击执行 before/after verifier。`no_effect` 或 `transitioned_inconsistent` 不写目标语义边，并把物理落地状态隔离/重同步。可用 `--no_navigation_effect_verify` 显式关闭，但质量会降级。
-4. **数据状态不扩图**：input/checkbox/radio/switch/toggle/slider/combobox 等保留在元素/能力清单，候选阶段直接视为 node-local；tab/button/link/menu 不受影响。避免配置值笛卡尔积挤占页面预算。
+4. **数据状态不扩图**：input/checkbox/radio/switch/toggle/slider/combobox 等默认保留在元素/能力清单并视为 node-local；唯一受控例外是结构化确认、安全可逆且会改变功能可达集合的 `function_set` 状态控件。该例外一次只展开一个状态轴并实际恢复，避免配置值笛卡尔积挤占页面预算。
 
 新图证据 schema：节点写 `page_name`；边写 `effect_verdict/effect_note/landing_verified/target_page_name`。`graph_lint.py` 新增截断、运行时 unreachable、自环率、导航边 region、未验收导航边和异常 effect 检查。对旧 41 节点 Settings 图现报告 7 WARN（旧版是 0 WARN），包括 `max_states`、3 个 unreachable、24 条无 region 导航边、58 条未验收导航边和 25.7% 自环。
 
 离线回归：`tools/test_graph_quality_guards.py`、`test_edge_attribution.py`、`test_region_click_guard.py`、`test_region_click_ledger.py`、`test_overlay_split.py`、`test_modal_candidate_policy.py`、`test_resume_from_graph.py`、`test_click_effect_verifier.py`、`test_explorer_done_override.py` 均通过。新增 `tools/test_live_sidebar_rebind.py` 附着当前 VM 并启用调试台：第一轮成功复现 `Displays` 被点到 `Mouse & Touchpad`，verifier 判错并拒绝语义边；修复后将人为偏移 45px 的坐标精确回绑到 `[140,687]`（0px 误差），落页判为 `transitioned_consistent`，报告在 `_scratch/sidebar_rebind_20260710_132127_6408/sidebar_rebind_report.json`，VM 未 reset/close。
 
-正式入口新增 `--require_complete`：若 `stop_reason != frontier_empty` 返回退出码 3，避免预算截断仍以成功码进入后续流程。Settings 启动脚本 `run_visual_setting.ps1` 已从 40 states/150 actions 提高到 80/300，并默认启用该门禁。尚需用新代码跑一轮 Settings 全图，再以 `graph_lint.py --strict` 作为最终闭环；不能再用“节点很多”代替完成度。
+正式入口当时新增了只看 `stop_reason` 的初版 `--require_complete` 门禁；当前实现已由八项证书替代：CLI 总写 `completion.json`，该参数只接受 `status=certified`，`frontier_empty` 单独不再等于完成。Settings 启动脚本当时从 40 states/150 actions 提高到 80/300。仍不能用“节点很多”或单独 `graph_lint.py --strict` 代替当前完成证书。
 
 ## 2026-07-10 — VLM 调用去重与成本可观测性（第一阶段）
 
@@ -498,8 +635,9 @@ C:\Users\Admin\miniconda3\envs\guiwalk\python.exe -B tools/test_live_modal_trave
 监视台优先读取日志中 `graph output -> ...` 指向的 `graph.json`，报告节点、实测边、已提交
 动作、页面示例；最新 `[进度]` 行补充区块数、导航覆盖和仍有候选的节点数。日志侧累计
 off-app/闪退（并归因最近点击）、Router hard reset、隔离点击/边、VLM/grounding 失败和
-关键感知失败。`stop_reason=frontier_empty` 显示“遍历已完成”；其它停止原因显示“遍历已
-停止”并说明图可否 resume。
+关键感知失败。历史 monitor 初版曾把 `stop_reason=frontier_empty` 直接显示为“遍历已完成”；
+当前实现已改为读取同一 fail-closed 完成证书，只有 `completion_status=certified` 才显示完成，
+其余均显示停止并列出失败 check，`frontier_empty` 只作为停止原因说明。
 
 兼容入口 `python tools/live_status.py <log>` 保留；无 PID 时必须观察到明确的环境关闭日志
 才结束，不采用静默阈值。离线回归 `tools/test_live_status_summary.py` 覆盖完整结束与预算停止

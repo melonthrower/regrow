@@ -24,6 +24,7 @@
 ## 2. 核心思想(SLAM 类比)
 
 - **建图一次**:滚到底采帧,`stitch_region_crops` 拼像素级长图(CHANGE 13,单测 SAD 0.00);
+- **Android 系统带只留一份**:touch 整屏 stitch 用固定 status/navigation 像素带作 sticky 下限，避免动态时钟/手势 pill 打断像素推断后被重复贴到 seam；`y_map` 源行在 tiled grounding 再做一次系统 UI 门禁，app sticky toolbar 与 system band 分开;
 - **定位每帧**:当前截图在长图里 matchTemplate → 直接读出视口偏移,不数步数;
 - **按图导航**:目标在图上的绝对坐标是稳定地址,伺服环"测量→滚一步→再测量"收敛到可见。
 

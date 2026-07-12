@@ -383,9 +383,8 @@ _EXPLORER_PROMPT = (
     "【已经探索过的功能】（本页或其他页面都算，别再点同义的）：\n{explored}\n\n"
     "请决定下一步，只输出 JSON：\n"
     "{{\n"
-    '  "action": "click" 或 "seed" 或 "done",\n'
+    '  "action": "click" 或 "done",\n'
     '  "button_id": <要点的元素编号, action=click 时必填>,\n'
-    '  "seed_button_id": <要先做的前置操作元素编号, action=seed 时必填>,\n'
     '  "unexplored": [<若返回 done，仍肉眼可见、尚未探索的真功能入口编号列表，没有则空[]>],\n'
     '  "reason": "一句话"\n'
     "}}\n"
@@ -423,9 +422,13 @@ _EXPLORER_PROMPT = (
     "（如右上角 溢出菜单 ⋮ 打开的是另一组设置项）；而 保存 Save、关闭 ✕、返回 这些只是"
     "提交/退出表单，不是新功能页，也别当探索目标（由回溯处理）。若本页是这样的表单、且没有"
     "通向不同功能页的真导航入口了，就返回 done。\n"
-    "- **前置依赖(seed)**：若某个功能页需要先创建数据才会出现"
-    "（例：要进闹钟详情，得先点“+”创建一个闹钟；空列表需先添加一项），"
-    "且当前正缺这个前置，就用 action=seed 指出要先点哪个【创建/添加】按钮。\n"
+    "- **创建/添加入口也是普通功能入口**：若空列表里有 +、创建、添加等按钮，"
+    "直接用 action=click 探索它。不要提前规划‘先创建某对象再进入详情’之类的领域分支；"
+    "后续新页面和新控件由覆盖账本自然继续发现。\n"
+    "- **功能集合状态开关必须探索**：候选里若带 effect_scope=function_set、"
+    "reversible=true、risk=none，它不是普通改值，而是会显示/隐藏/启用其他功能的安全开关。"
+    "优先点击它；进入新状态后先探索新出现的内容区功能，再按引擎给出的同 state_key 逆向候选"
+    "恢复原状态。data_only、风险/权限/登录开关仍不要点。\n"
     "- **done 的判定靠你看截图**：当你认为本页没有可探索的新功能入口了，返回 done，"
     "并在 unexplored 里**老实列出你在截图上仍看到、确实还没探索过的真功能入口编号**（如果有的话）。"
     "只要 unexplored 非空，就说明其实还没探完——引擎会据此继续。"
@@ -434,7 +437,7 @@ _EXPLORER_PROMPT = (
 
 
 class ExplorerAgent:
-    """VLM decision: which unexplored button to click next (or seed, or done)."""
+    """VLM ordering hint for the next ledger candidate (or a done opinion)."""
 
     def __init__(self, agent, memory: ExplorationMemory, ledger=None):
         self.agent = agent
@@ -445,8 +448,8 @@ class ExplorerAgent:
                candidates: List["Any"]) -> Dict[str, Any]:
         """candidates: VisualElement list (unvisited, non-dangerous).
 
-        Returns {"action": click|seed|done, "button": elem|None,
-                 "seed": elem|None, "reason": str, "unexplored": [elem,..]}.
+        Returns {"action": click|done, "button": elem|None,
+                 "seed": None, "reason": str, "unexplored": [elem,..]}.
         ``unexplored`` is the VLM-produced list of genuinely-unexplored functional
         entries it still sees on a 'done' (priority-2: replaces the engine's
         ``_is_navigation`` whitelist override — the engine only overrides 'done'
@@ -478,7 +481,13 @@ class ExplorerAgent:
         cand_lines = "\n".join(
             f"  [{pid}] {e.name or '(无名)'}  优先级={getattr(e, 'priority', 1)} "
             f"类别={e.category or '?'} selected={bool(getattr(e, 'selected', False))} "
-            f"back={bool(getattr(e, 'back', False))}"
+            f"back={bool(getattr(e, 'back', False))} "
+            f"stateful={bool(getattr(e, 'stateful', False))} "
+            f"state_key={getattr(e, 'state_key', '') or '-'} "
+            f"state_value={getattr(e, 'state_value', '') or '-'} "
+            f"effect_scope={getattr(e, 'effect_scope', '') or '-'} "
+            f"reversible={getattr(e, 'reversible', None)} "
+            f"risk={getattr(e, 'risk', '') or '-'}"
             for pid, e in enumerate(ordered))
         explored = self.memory.explored_names()
         explored_str = ", ".join(explored[:40]) if explored else "（暂无）"
@@ -514,11 +523,15 @@ class ExplorerAgent:
                         reason, len(unexplored))
             return {"action": "done", "button": None, "seed": None,
                     "reason": reason, "unexplored": unexplored}
+        # Old cached responses may still say ``seed``.  Treat the referenced
+        # control as an ordinary click: traversal no longer owns a domain-level
+        # prerequisite planner or collapses its intermediate screens.
         if action == "seed":
-            seed = by_id.get(parsed.get("seed_button_id"))
-            if seed is not None:
-                logger.info("explorer: SEED '%s' first (%s)", seed.name, reason)
-                return {"action": "seed", "button": None, "seed": seed,
+            btn = by_id.get(parsed.get("seed_button_id"))
+            if btn is not None:
+                logger.info("explorer legacy seed -> ordinary click '%s' (%s)",
+                            btn.name, reason)
+                return {"action": "click", "button": btn, "seed": None,
                         "reason": reason, "unexplored": unexplored}
         btn = by_id.get(parsed.get("button_id"))
         if btn is None:
@@ -754,7 +767,11 @@ _CLICK_EFFECT_PROMPT = (
     "**第二步 consistent(生效了的话, 结果对不对)**: 仅当 effect=\"yes\" 时判——图2 是不是"
     "点『{elem}』**应该**得到的结果(点 Network 进 Network 设置=对; 点 Network 却显示"
     "Bluetooth 页=不对/点偏了)。看内容主题是否和元素名字/功能相符。effect=\"no\" 时 consistent 填 null。\n"
-    "只输出 JSON, 无解释: {\"effect\":\"yes\"或\"no\", \"consistent\":true/false/null, \"note\":\"一句话原因\"}"
+    "**blocked(明确环境阻塞)**: 仅当图2 仍在同一功能页面，并明确显示权限、硬件、系统状态或"
+    "前置条件阻止了请求效果时填 true（例如请求开启某功能后，同页明确显示另一系统状态使其"
+    "不可用）。点偏到别的页面/控件、普通无效果或无法确定时必须填 false。\n"
+    "只输出 JSON, 无解释: {\"effect\":\"yes\"或\"no\", \"consistent\":true/false/null, "
+    "\"blocked\":true/false, \"note\":\"一句话原因\"}"
 )
 
 
@@ -764,10 +781,12 @@ class ClickEffectVerifier:
     blind spot — an adjacent-row mis-click (clicked 'Network', landed on the
     'Bluetooth' page) stays inside the sidebar region so the out-of-region guard
     can't see it; only a semantic before+action+after judge catches it. Verdicts:
-    no_effect / transitioned_consistent / transitioned_inconsistent / uncertain.
+    no_effect / transitioned_consistent / blocked /
+    transitioned_inconsistent / uncertain.
     One before/after VLM call judges effect and semantic consistency together;
     ``no_effect`` and inconsistent landings are quarantined by the engine.
-    Fail-open to 'uncertain' on any error so it never blocks the BFS."""
+    Returns ``uncertain`` on any transport/parse error.  The traversal records
+    that attempt but does not expose it through the verified routing view."""
 
     def __init__(self, agent, same_page_fn=None, ledger=None):
         self.agent = agent
@@ -803,9 +822,87 @@ class ClickEffectVerifier:
         note = str(parsed.get("note", ""))[:120]
         if str(parsed.get("effect", "")).strip().lower() == "no":
             return {"verdict": "no_effect", "note": note}
+        if parsed.get("blocked") is True:
+            return {"verdict": "blocked", "note": note}
         verdict = ("transitioned_consistent" if bool(parsed.get("consistent"))
                    else "transitioned_inconsistent")
         return {"verdict": verdict, "note": note}
+
+
+_STATEFUL_RISK_PROMPT = (
+    "You are the independent safety gate for a GUI exploration agent. The screenshot "
+    "shows the full current application page. The upstream perception model proposed "
+    "clicking this reversible state control:\n{element}\n\n"
+    "Do not trust the upstream risk label and do not decide from the control's name alone. "
+    "Judge its causal consequences together with the page, nearby title, and current "
+    "execution environment. DENY if changing it can disrupt any transport/control channel "
+    "used by the automation, terminate or suspend the session/application/device, mutate "
+    "or destroy user data, cross an authentication/permission/security boundary, commit an "
+    "irreversible external effect, or if the consequence is uncertain. ALLOW only when the "
+    "visible evidence establishes that it is a local reversible feature gate whose change "
+    "can be observed and inverted without affecting those boundaries. Fail closed. Output "
+    "JSON only: "
+    "{\"allow\":true/false,\"risk\":\"none|connectivity|destructive|authentication|"
+    "permission|unknown\",\"reason\":\"one concise sentence\"}"
+)
+
+
+class StatefulRiskGuard:
+    """Independent full-screen semantic gate before a function-set mutation.
+
+    Grounding is optimized for element discovery and can still understate risk
+    (observed live: Network/Wired was labelled risk=none).  This second VLM role
+    sees the action in page context and fails closed; it runs only for a proposed
+    safe stateful probe, never for ordinary navigation or the required inverse.
+    """
+
+    def __init__(self, agent, ledger=None):
+        self.agent = agent
+        self.ledger = ledger
+
+    def assess(self, screenshot_bytes: bytes, element: Any) -> Dict[str, Any]:
+        denied = {"allow": False, "risk": "unknown", "reason": "risk guard unavailable"}
+        if self.agent is None or not screenshot_bytes:
+            return denied
+        description = {
+            "name": getattr(element, "name", ""),
+            "type": getattr(element, "el_type", ""),
+            "state_key": getattr(element, "state_key", ""),
+            "state_value": getattr(element, "state_value", ""),
+            "effect_scope": getattr(element, "effect_scope", ""),
+            "upstream_risk": getattr(element, "risk", ""),
+        }
+        prompt = _STATEFUL_RISK_PROMPT.replace(
+            "{element}", json.dumps(description, ensure_ascii=False))
+        try:
+            from .visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "stateful_risk_guard", prompt,
+                [_img_arr(screenshot_bytes)], self.ledger)
+        except Exception as exc:
+            logger.warning("stateful risk guard failed: %s", exc)
+            return denied
+        parsed = _parse_json(resp)
+        if not isinstance(parsed, dict):
+            return denied
+        risk = str(parsed.get("risk") or "unknown").strip().lower()
+        if risk not in {
+                "none", "connectivity", "destructive", "authentication",
+                "permission", "unknown"}:
+            risk = "unknown"
+        # allow=True is accepted only with an explicit risk=none pair; the string
+        # "false" must never become truthy through Python's generic bool().
+        allow_raw = parsed.get("allow")
+        allow_claim = (allow_raw is True) or (
+            isinstance(allow_raw, str)
+            and allow_raw.strip().lower() in {"true", "yes", "1"})
+        allow = allow_claim and risk == "none"
+        return {
+            "allow": allow,
+            "risk": risk,
+            "reason": str(parsed.get("reason") or "")[:160] or
+                      ("explicitly safe" if allow else "risk not cleared"),
+        }
 
 
 def classify_edge_consistency(seen: Dict[Any, Any], src: str, name: str,

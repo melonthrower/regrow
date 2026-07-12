@@ -94,6 +94,113 @@ def test_region_ocr_overrides_wrong_vlm_bbox() -> None:
         stored, {"screenshot": buf.getvalue()}) == [130, 120]
 
 
+def test_live_noninteractive_reclassification_removes_stale_capability() -> None:
+    eng = _bare_engine()
+    stored = VisualElement(
+        10, "Information icon", [54, 90, 76, 77], [92, 128],
+        el_type="icon", interactive=True, category="navigation", uid="info")
+    stored._template = None
+    fresh = VisualElement(
+        13, "Information icon", [54, 90, 76, 77], [92, 128],
+        el_type="icon", interactive=False, category="display")
+    eng.perception = _Perception([fresh])
+    eng._state_data = {"page": {
+        "elements": [stored], "page_name": "Pair device",
+        "page_id": "pair", "variant_id": "default",
+        "observed_facts": {}, "visible_capabilities": ["info"],
+    }}
+    eng.graph = StateGraph("settings")
+    eng.graph.add_state(
+        "page", [stored.to_dict()], "page.png", "settings",
+        page_id="pair", variant_id="default",
+        visible_capabilities=["info"],
+    )
+    eng.graph.register_capability_candidates("page", [{
+        "capability_id": "info", "page_id": "pair",
+        "source_elements": [{
+            "state_id": "page", "variant_id": "default",
+            "element_id": "10", "element_uid": "info",
+            "element_label": "Information icon",
+        }],
+    }])
+
+    assert eng._live_center_for(stored, {"screenshot": b"frame"}) is None
+    assert eng._retire_live_noninteractive_reclassification("page", stored)
+    assert stored.interactive is False and stored.category == "display"
+    assert eng.graph.graph.nodes["page"]["elements"][0]["interactive"] is False
+    assert "info" not in eng.graph.capabilities
+    assert eng.graph.graph.nodes["page"]["visible_capabilities"] == []
+    assert eng._unvisited_candidates("page") == []
+
+
+def test_stateful_live_rebind_prefers_compact_same_key_widget() -> None:
+    eng = _bare_engine()
+    stored = VisualElement(
+        5, "Allow notification dot", [0, 100, 1080, 134], [540, 167],
+        el_type="switch", interactive=True, category="navigation",
+        stateful=True, state_key="allow_notification_dot", state_value="on",
+        effect_scope="function_set", reversible=True, risk="none")
+    stored._template = None
+    label = VisualElement(
+        14, "Allow notification dot", [50, 100, 700, 120], [400, 160],
+        el_type="text", interactive=False, category="display")
+    coarse = VisualElement(
+        15, "Allow notification dot", [0, 100, 1080, 134], [540, 167],
+        el_type="switch", interactive=True, category="navigation",
+        stateful=True, state_key="allow_notification_dot", state_value="on",
+        effect_scope="function_set", reversible=True, risk="none")
+    compact = VisualElement(
+        16, "Notification switch", [875, 110, 173, 115], [961, 167],
+        el_type="switch", interactive=True, category="navigation",
+        stateful=True, state_key="allow_notification_dot", state_value="on",
+        effect_scope="function_set", reversible=True, risk="none")
+    eng.perception = _Perception([label, coarse, compact])
+
+    assert eng._live_center_for(
+        stored, {"screenshot": b"frame"}) == [961, 167]
+    assert stored.bbox_xywh == compact.bbox_xywh
+    assert stored.center == compact.center
+
+
+def test_revisit_topup_merges_physical_uid_and_static_correction() -> None:
+    stale = VisualElement(
+        10, "Information icon", [54, 90, 76, 77], [92, 128],
+        el_type="icon", interactive=True, category="navigation", uid="info")
+    corrected = VisualElement(
+        13, "Information", [55, 91, 76, 77], [93, 129],
+        el_type="icon", interactive=False, category="display", uid="info")
+    score = VisualTraversalEngine._topup_match_score(stale, corrected)
+    assert score is not None
+    assert VisualTraversalEngine._merge_topup_observation(stale, corrected)
+    assert stale.id == 10 and stale.uid == "info"
+    assert stale.interactive is False and stale.category == "display"
+    assert stale.visited is True
+
+    # Appearance UIDs alone do not collapse identical icons in different rows.
+    other_row = VisualElement(
+        14, "Information", [55, 491, 76, 77], [93, 529],
+        el_type="icon", interactive=False, category="display", uid="info")
+    assert VisualTraversalEngine._topup_match_score(stale, other_row) is None
+
+
+def test_revisit_topup_prefers_compact_stateful_alias() -> None:
+    row = VisualElement(
+        5, "Allow notification dot", [0, 100, 1080, 134], [540, 167],
+        el_type="switch", interactive=True, category="navigation",
+        stateful=True, state_key="allow_notification_dot", state_value="on",
+        effect_scope="function_set", reversible=True, risk="none", uid="row")
+    compact = VisualElement(
+        16, "Notification switch", [875, 110, 173, 115], [961, 167],
+        el_type="switch", interactive=True, category="navigation",
+        stateful=True, state_key="allow_notification_dot", state_value="on",
+        effect_scope="function_set", reversible=True, risk="none", uid="switch")
+    assert VisualTraversalEngine._topup_match_score(row, compact) is not None
+    assert not VisualTraversalEngine._merge_topup_observation(row, compact)
+    assert row.id == 5 and row.uid == "row"
+    assert row.bbox_xywh == compact.bbox_xywh
+    assert row.center == compact.center
+
+
 def test_data_controls_are_node_local() -> None:
     eng = _bare_engine()
     toggle = VisualElement(
@@ -163,6 +270,10 @@ def test_graph_schema_and_linter() -> None:
 def main() -> int:
     test_visible_sidebar_rebind()
     test_region_ocr_overrides_wrong_vlm_bbox()
+    test_live_noninteractive_reclassification_removes_stale_capability()
+    test_stateful_live_rebind_prefers_compact_same_key_widget()
+    test_revisit_topup_merges_physical_uid_and_static_correction()
+    test_revisit_topup_prefers_compact_stateful_alias()
     test_data_controls_are_node_local()
     test_failed_click_is_not_shared_coverage()
     test_graph_schema_and_linter()

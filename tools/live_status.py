@@ -16,6 +16,10 @@ import sys
 import time
 from collections import Counter
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -266,6 +270,21 @@ class RunSummary:
             name = str(node.get("page_name", "") or "").strip()
             if name and name not in pages:
                 pages.append(name)
+        try:
+            from gui_rewalk.src.core.graph.traversal_completion import (
+                evaluate_traversal_completion,
+            )
+            certificate = evaluate_traversal_completion(data)
+            completion_status = str(
+                certificate.get("status") or "incomplete")
+            failed_checks = [
+                check_id for check_id, check in
+                certificate.get("checks", {}).items()
+                if check.get("passed") is not True
+            ]
+        except Exception:
+            completion_status = "unavailable"
+            failed_checks = ["certificate_unavailable"]
         return {
             "nodes": len(nodes),
             "edges": len(edges),
@@ -273,6 +292,8 @@ class RunSummary:
             "stop_reason": str(data.get("stop_reason", "") or ""),
             "pages": pages,
             "abnormal_buttons": list(data.get("abnormal_buttons", []) or []),
+            "completion_status": completion_status,
+            "completion_failed_checks": failed_checks,
         }
 
     @staticmethod
@@ -294,7 +315,7 @@ class RunSummary:
         # A completed log line belongs to this supervised run and is authoritative.
         # A loaded graph may retain an older stop_reason until the run finishes.
         reason = self.stop_reason or "process_exited_without_final_status"
-        complete = reason == "frontier_empty"
+        complete = (graph or {}).get("completion_status") == "certified"
         headline = "遍历已完成" if complete else "遍历已停止"
         counts = []
         if nodes is not None:
@@ -319,6 +340,10 @@ class RunSummary:
         lines.append(f"停止原因：{self._reason_text(reason)}")
 
         issues = []
+        if graph and graph.get("completion_status") != "certified":
+            failed = graph.get("completion_failed_checks") or []
+            issues.append(
+                "完整性认证未通过: " + (", ".join(failed) or "unknown"))
         if self.off_app:
             detail = ""
             if self.off_app_by_click:

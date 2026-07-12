@@ -6,11 +6,18 @@ router with an in-memory NetworkX graph and tiny region/execution stubs.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from gui_rewalk.src.core.visual_traversal.visual_router import VisualRouter
+from gui_rewalk.src.core.graph.state_graph import StateGraph
 
 
 class _Graph:
@@ -18,7 +25,9 @@ class _Graph:
         self.graph = nx.DiGraph()
 
     def edge(self, src: str, dst: str, label: str, region: str = "content") -> None:
-        self.graph.add_edge(src, dst, element_label=label, region=region)
+        self.graph.add_edge(
+            src, dst, element_label=label, region=region,
+            routing_verified=True, landing_verified=True)
 
 
 class _Regions:
@@ -58,6 +67,22 @@ def test_shared_region_button_destination_is_inherited() -> None:
     assert inherited["network"]["dst"] is None
 
 
+def test_shared_button_label_is_scoped_by_region_and_ambiguity_fails_closed() -> None:
+    graph = _Graph()
+    graph.edge("sidebar_page", "sidebar_target", "Open", region="sidebar")
+    graph.edge("toolbar_page", "toolbar_target", "Open", region="toolbar")
+    toolbar = _Regions(_region("toolbar", {"Open"}, {"third_page"}))
+
+    inherited = _router(graph, regions=toolbar).node_out_edges("third_page")
+
+    assert inherited["open"]["dst"] == "toolbar_target"
+
+    graph.edge("other_toolbar_page", "other_target", "Open", region="toolbar")
+    ambiguous = _router(graph, regions=toolbar).node_out_edges("third_page")
+    assert ambiguous["open"]["dst"] is None, (
+        "ambiguous shared-region labels must not inherit an arbitrary target")
+
+
 def test_plan_route_is_fewest_hop_and_skips_quarantined_edge() -> None:
     graph = _Graph()
     graph.edge("a", "b", "A to B")
@@ -71,6 +96,77 @@ def test_plan_route_is_fewest_hop_and_skips_quarantined_edge() -> None:
 
     detour = _router(graph, quarantined={("a", "b")}).plan_route("a", "target")
     assert [step["dst"] for step in detour] == ["c", "d", "target"]
+
+
+def test_unverified_attempt_is_not_a_route() -> None:
+    graph = _Graph()
+    graph.graph.add_edge(
+        "a", "target", element_label="uncertain", region="content",
+        routing_verified=False, landing_verified=None,
+    )
+    assert _router(graph).plan_route("a", "target") is None
+
+
+def test_router_replays_action_selector_not_semantic_display_label() -> None:
+    graph = _Graph()
+    graph.graph.add_edge(
+        "a", "target", element_label="Set Bluetooth on", region="content",
+        action={
+            "action_type": "CLICK",
+            "selector": {"element_label": "Bluetooth", "region": "content"},
+        },
+        routing_verified=True, landing_verified=True,
+    )
+    route = _router(graph).plan_route("a", "target")
+    assert route == [{"name": "Bluetooth", "region": "content", "dst": "target"}]
+
+
+def test_compact_topology_cannot_replace_verified_replay_action() -> None:
+    graph = StateGraph("demo")
+    graph.add_state("a", [], "a.png", "demo", page_id="pa", variant_id="va")
+    graph.add_state(
+        "target", [], "target.png", "demo", page_id="pt", variant_id="vt")
+    graph.add_transition(
+        "a", "target", {"action_type": "CLICK"},
+        element_id="good", element_label="Good", region="content",
+        effect_verdict="transitioned_consistent", landing_verified=True,
+    )
+    graph.add_transition(
+        "a", "target", {"action_type": "CLICK"},
+        element_id="unknown", element_label="Unverified", region="content",
+        effect_verdict="transitioned", landing_verified=None,
+    )
+
+    route = _router(graph).plan_route("a", "target")
+
+    assert route is not None
+    assert [step["name"] for step in route] == ["Good"], (
+        "router must replay the verified ActionEdge, not compact topology labels")
+
+
+def test_multistep_prerequisite_edge_is_not_fabricated_as_one_click() -> None:
+    graph = StateGraph("demo")
+    graph.add_state("a", [], "a.png", "demo", page_id="pa", variant_id="va")
+    graph.add_state("target", [], "t.png", "demo", page_id="pt", variant_id="vt")
+    graph.add_transition(
+        "a", "target",
+        {"action_type": "SEQUENCE", "steps": [
+            {"action_type": "TYPE", "parameters": {"text": "fixture"}},
+            {"action_type": "CLICK", "selector": {"element_label": "Save"}},
+        ]},
+        element_label="Create fixture",
+        effect_verdict="transitioned_consistent", landing_verified=True,
+        action_steps=2,
+        action_sequence=[
+            {"action_type": "TYPE", "parameters": {"text": "fixture"}},
+            {"action_type": "CLICK", "selector": {"element_label": "Save"}},
+        ],
+        transition_kind="prerequisite_setup",
+    )
+    assert graph.routing_graph.has_edge("a", "target"), (
+        "verified semantic edge remains evidence for recipe-aware consumers")
+    assert _router(graph).plan_route("a", "target") is None, (
+        "click-only router must fail closed on a multi-step semantic edge")
 
 
 def test_route_verifies_every_hop_and_replans_from_known_derailment() -> None:

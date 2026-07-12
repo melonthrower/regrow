@@ -1,14 +1,15 @@
-"""Priority-2 offline test: trust ExplorerAgent 'done'; override ONLY on the
-VLM's own ``unexplored`` list (no _is_navigation string whitelist).
+"""Offline test: Explorer orders candidates; the coverage ledger owns done.
 
 No emulator. A fake agent returns canned JSON. Validates:
   1. 'done' with a non-empty ``unexplored`` list resolves those ids to elements,
      so the engine can keep exploring (anti-premature-done WITHOUT a whitelist).
-  2. 'done' with empty ``unexplored`` returns no entries -> page truly done.
+  2. 'done' with empty ``unexplored`` cannot prune schema-strong controls, while
+     weak icon/text observations may retire as inventory without a click.
   3. The candidate block is sorted by priority (nav rows shown first).
   4. _is_navigation is gone from the engine (the rule the directive forbids).
 """
 import os, sys
+import inspect
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
@@ -123,7 +124,7 @@ def main():
     assert d["action"] == "done"
     unx_names = [e.name for e in d["unexplored"]]
     assert unx_names == ["About phone", "Tips & support"], unx_names
-    print(f"[1] done + VLM-named unexplored={unx_names} -> engine can override")
+    print(f"[1] done + VLM-named unexplored={unx_names} -> ordering hint retained")
 
     # 3. candidate block ordered by priority (nav 0 before display 3)
     prompt = agent.last_prompt
@@ -135,12 +136,42 @@ def main():
     assert "[0] About phone" in prompt, prompt
     print("[3] candidates shown nav-first with positional numbers + priority hint")
 
-    # 2. genuinely done: empty unexplored
+    # 2. The agent may report no remaining entry.  The engine still executes a
+    # structured navigation/control candidate, but can retire weak visual noise
+    # as inventory instead of manufacturing a failed click.
     agent2 = FakeAgent('{"action":"done","unexplored":[],"reason":"nothing left"}')
     ex2 = ExplorerAgent(agent2, ExplorationMemory())
     d2 = ex2.decide(_png(), cands)
     assert d2["action"] == "done" and d2["unexplored"] == [], d2
-    print("[2] done + empty unexplored -> page truly done")
+    run_source = inspect.getsource(VisualTraversalEngine.run)
+    assert "coverage-ledger strong candidate" in run_source
+    assert "inventory_only_done" in run_source
+
+    strong_nav = VisualElement(
+        id=10, name="Create", bbox_xywh=[0, 0, 20, 20], center=[10, 10],
+        el_type="button", interactive=True, category="shallow",
+    )
+    strong_state = VisualElement(
+        id=11, name="Allow notification dot", bbox_xywh=[30, 0, 20, 20],
+        center=[40, 10], el_type="switch", interactive=True,
+        category="control", stateful=True, state_key="notification_dot",
+        state_value="off", effect_scope="function_set", reversible=True,
+        risk="none",
+    )
+    weak_spinner = VisualElement(
+        id=12, name="Refresh", bbox_xywh=[60, 0, 20, 20], center=[70, 10],
+        el_type="icon", interactive=True, category="shallow",
+    )
+    explicit_display = VisualElement(
+        id=13, name="Information", bbox_xywh=[90, 0, 20, 20],
+        center=[100, 10], el_type="icon", interactive=False,
+        category="display",
+    )
+    assert VisualTraversalEngine._is_strong_frontier_candidate(strong_nav)
+    assert VisualTraversalEngine._is_strong_frontier_candidate(strong_state)
+    assert not VisualTraversalEngine._is_strong_frontier_candidate(weak_spinner)
+    assert not VisualTraversalEngine._is_strong_frontier_candidate(explicit_display)
+    print("[2] done preserves strong controls; weak observations are inventory-only")
 
     # a normal click still works: shown-number 0 -> the first listed row (About)
     agent3 = FakeAgent('{"action":"click","button_id":0,"reason":"go"}')
@@ -153,10 +184,10 @@ def main():
     from gui_rewalk.src.core.visual_traversal import visual_engine
     assert not hasattr(visual_engine.VisualTraversalEngine, "_is_navigation"), \
         "_is_navigation whitelist must be removed (standing directive)"
-    print("[4] engine._is_navigation removed (VLM 'done' now trusted)")
+    print("[4] engine._is_navigation removed; ledger does not use a name whitelist")
 
-    print("ALL PASS — explorer 'done' is trusted; override is driven by the VLM's "
-          "own unexplored list, not a name/category whitelist.")
+    print("ALL PASS — Explorer supplies ordering; schema-strong controls retain "
+          "execution coverage while weak observations remain inventory.")
 
 
 if __name__ == "__main__":

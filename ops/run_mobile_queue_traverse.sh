@@ -6,6 +6,9 @@
 #
 # 用法: setsid bash -c 'cd ~/GUI-ReWalk-mobile && ./ops/run_mobile_queue_traverse.sh \
 #         > q_master.log 2>&1' < /dev/null &
+#   预算覆盖: --max-states 400 --max-actions 1600 --timeout-seconds 18000
+#   等价环境变量: GUIWALK_MOBILE_MAX_STATES / GUIWALK_MOBILE_MAX_ACTIONS /
+#     GUIWALK_MOBILE_TIMEOUT_SECONDS / GUIWALK_MOBILE_WORKERS / GUIWALK_MOBILE_RESULT_DIR
 #   进度: tail -f q_master.log ; 各 app: tail -f logs/traverse_<run_id>/<app>_w*.log ; 结果: ls graphs/<date>/
 set -u
 cd /home/shenghonghui/GUI-ReWalk-mobile
@@ -18,10 +21,68 @@ PY=$HOME/miniconda3/envs/guiwalk-android/bin/python
 A=$HOME/android-sdk/platform-tools/adb
 EMU=$HOME/android-sdk/emulator/emulator
 
-WORKERS=6            # 并发模拟器数(=worker 数); 端口 5612,5614,...
-MAXS=100; MAXA=300   # 每 app 状态/动作上限
+WORKERS="${GUIWALK_MOBILE_WORKERS:-${WORKERS:-6}}"                 # 并发模拟器数; 端口 5612,5614,...
+MAXS="${GUIWALK_MOBILE_MAX_STATES:-${MAXS:-300}}"                 # 每 app 状态上限
+MAXA="${GUIWALK_MOBILE_MAX_ACTIONS:-${MAXA:-1200}}"               # 每 app 动作上限
+TRAVERSE_TIMEOUT_SECONDS="${GUIWALK_MOBILE_TIMEOUT_SECONDS:-${TRAVERSE_TIMEOUT_SECONDS:-14400}}"
+RESULT_DIR="${GUIWALK_MOBILE_RESULT_DIR:-${RESULT_DIR:-graphs}}"
 QUEUE=/tmp/trav_queue.txt
 LOCK=/tmp/trav_queue.lock
+
+usage() {
+  cat <<'EOF'
+Usage: run_mobile_queue_traverse.sh [options]
+  --workers N          Concurrent emulator workers (default: 6)
+  --max-states N       Per-app state budget (default: 300)
+  --max-actions N      Per-app action budget (default: 1200)
+  --timeout-seconds N  Per-app wall-clock timeout (default: 14400)
+  --result-dir PATH    Traversal result root (default: graphs)
+EOF
+}
+
+require_positive_integer() {
+  local name=$1 value=$2
+  case "$value" in
+    ''|*[!0-9]*) echo "[config] $name must be a positive integer: $value" >&2; return 2 ;;
+  esac
+  if [ "$value" -lt 1 ]; then
+    echo "[config] $name must be a positive integer: $value" >&2
+    return 2
+  fi
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --workers|--max-states|--max-actions|--timeout-seconds|--result-dir)
+      if [ "$#" -lt 2 ]; then
+        echo "[config] missing value for $1" >&2
+        usage >&2
+        exit 2
+      fi
+      option=$1
+      value=$2
+      shift 2
+      case "$option" in
+        --workers) WORKERS=$value ;;
+        --max-states) MAXS=$value ;;
+        --max-actions) MAXA=$value ;;
+        --timeout-seconds) TRAVERSE_TIMEOUT_SECONDS=$value ;;
+        --result-dir) RESULT_DIR=$value ;;
+      esac
+      ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "[config] unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+require_positive_integer WORKERS "$WORKERS" || exit $?
+require_positive_integer MAXS "$MAXS" || exit $?
+require_positive_integer MAXA "$MAXA" || exit $?
+require_positive_integer TRAVERSE_TIMEOUT_SECONDS "$TRAVERSE_TIMEOUT_SECONDS" || exit $?
+if [ -z "$RESULT_DIR" ]; then
+  echo "[config] RESULT_DIR must not be empty" >&2
+  exit 2
+fi
 # [2026-07-08 用户] 每次运行一个唯一 RUN_ID,日志放进 logs/<run_id>/ 子目录。
 # 之前 traverse_q_<app>_w<wid>.log 无 run 标识、mode 覆盖,上一轮的旧日志会残留,
 # 按 app 名 grep 时命中过期文件(clipper 日志里翻出的是上一轮 clock 的内容),
@@ -30,6 +91,7 @@ RUN_ID="$(date +%Y%m%d_%H%M%S)"
 LOGDIR="logs/traverse_${RUN_ID}"
 mkdir -p "$LOGDIR"
 echo "[run] RUN_ID=$RUN_ID  日志目录=$LOGDIR"
+echo "[run] budget states=$MAXS actions=$MAXA timeout=${TRAVERSE_TIMEOUT_SECONDS}s result_dir=$RESULT_DIR"
 : > "$LOCK"
 
 # ── 全部待遍历 app 队列(种子型 + AOSP + 第三方; 没装的会被 focus-guard 优雅跳过)──
@@ -76,6 +138,7 @@ boot_seeded() {  # kill 该端口旧实例 + 重启只读种子实例 = 恢复 d
 
 worker() {
   local wid=$1 port=$2 grpc=$3
+  local failed=0
   while true; do
     local app; app=$(next_app)
     [ -z "$app" ] && break
@@ -83,27 +146,51 @@ worker() {
     # ── 恢复快照: 每个 app 前 kill+重启只读实例, 重载 default_boot 干净种子态 ──
     echo "[w$wid:$port] 恢复快照(重启) -> 准备遍历 $app"
     if ! boot_seeded "$wid" "$port" "$grpc"; then
-      echo "[w$wid:$port] boot 失败, 跳过 $app"; continue
+      echo "[w$wid:$port] boot 失败, 无法认证 $app"
+      failed=1
+      continue
     fi
     echo "[w$wid:$port] >>> 遍历 $app (干净种子态)"
-    CUDA_VISIBLE_DEVICES="" timeout 1800 $PY -u gui_rewalk/run_visual_traversal.py \
+    local rc=0
+    CUDA_VISIBLE_DEVICES="" timeout "$TRAVERSE_TIMEOUT_SECONDS" "$PY" -u gui_rewalk/run_visual_traversal.py \
       --vm_provider android --avd_name Small_Phone_seeded --app_name "$app" \
       --android_console_port "$port" --android_grpc_port "$grpc" \
       --model Qwen --model_version qwen3.7-plus \
       --max_states "$MAXS" --max_actions "$MAXA" \
-      --result_dir graphs --ocr_lang en --vlm_grounding --stitch_node_image \
-      > "$LOGDIR/${safe}_w${wid}.log" 2>&1
-    echo "[w$wid:$port] <<< 完成 $app"
+      --require_complete \
+      --result_dir "$RESULT_DIR" --ocr_lang en --vlm_grounding --stitch_node_image \
+      > "$LOGDIR/${safe}_w${wid}.log" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "[w$wid:$port] <<< 完整性认证通过 $app"
+    else
+      echo "[w$wid:$port] <<< 遍历/完整性认证失败 $app (exit=$rc, log=$LOGDIR/${safe}_w${wid}.log)"
+      failed=1
+    fi
   done
   pkill -9 -f "[-]port $port" 2>/dev/null
   echo "[w$wid:$port] 队列空, worker 退出"
+  return "$failed"
 }
 
 PORT=5612
+PIDS=()
 for w in $(seq 1 "$WORKERS"); do
   worker "$w" "$PORT" "$((PORT + 3000))" &
+  PIDS+=("$!")
   PORT=$((PORT + 2))
   sleep 25   # 错峰 boot, 减并发开机压力
 done
-wait
-echo "[ALL DONE] 队列清空, 全部 app 遍历完"
+
+FAILED=0
+for pid in "${PIDS[@]}"; do
+  if ! wait "$pid"; then
+    FAILED=1
+  fi
+done
+
+if [ "$FAILED" -ne 0 ]; then
+  echo "[ALL INCOMPLETE] 队列已清空，至少一个 app 未通过完整性认证"
+  exit 1
+fi
+
+echo "[ALL CERTIFIED] 队列已清空，全部 app 完整性认证通过"

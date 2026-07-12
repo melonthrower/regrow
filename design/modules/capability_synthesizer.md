@@ -1,22 +1,91 @@
-# capability_synthesizer.py — 视觉页面能力合成
+# capability_synthesizer.py — 可选能力归一与旧图入口
 
-路径：`gui_rewalk/src/core/scenario/capability_synthesizer.py`
+路径：
 
-遍历结束后，对每个视觉节点做一次独立 VLM 合成：
+- `gui_rewalk/src/core/visual_traversal/capability_discovery.py`
+- `gui_rewalk/src/core/scenario/capability_synthesizer.py`
+
+能力发现的现役主入口已经进入遍历循环。每次视觉观察完成 grounding 后，`capability_discovery.py` 立即从可交互元素生成 portable `discovered` 能力；`StateGraph.register_capability_candidates()` 将其合并到当前 Page/Variant 和全局能力目录。只有真实动作执行、目标节点注册且 `landing_verified is True` 时，匹配能力才晋升为 `verified` 并补充 action edge、target page/variant 与可观察 effect。
+
+```text
+grounded visual observation
+  → page_id + variant_id + observed facts
+  → portable discovered capabilities
+  → real action + verified landing
+  → verified capability + action_edge/effect provenance
+```
+
+`run_capability_synth.py` 仍保留，但已不是遍历完成后的必经阶段。它用于旧图补录、单节点截图分析和可选的语义归一/参数化：
 
 ```text
 screenshot.png + elements.json + state_meta.json
-  → page name / page breakdown
-  → capabilities[]
+  → optional VLM normalization
   → page_capabilities.json
 ```
 
-每个 capability 包含 name、region、参数类型/current/values/source/slot，以及回指视觉 element id 的 `elements` 或 `element_map`。输出中出现不存在的 element id 会被过滤。
+离线 synthesizer 不启动 VM、不修改遍历拓扑，也不能仅凭单张截图把能力标为 `verified`。新生成能力默认 `availability_status=discovered`；旧 artifact 缺少状态时按 `unknown` 读取。显式持久化的较新状态可以保留，但不能由截图推断升级。
 
-该步骤不启动 VM、不修改图、不调用旧 extractor，也不消费 UI 树。入口是 `gui_rewalk/run_capability_synth.py`，只处理 `state_type` 为 visual 的节点。
+## 在线 portable capability 契约
 
-后续 `capability_instruction_gen.py` 可把能力组合成带 `capability_refs`、`target_node` 和 runtime slots 的指令，但当前没有正式 rollout executor。
+观察期能力至少包含：
 
-## 2026-07-10 修改
+- `schema_version/capability_id/page_id/name/semantic_key`；
+- `status=discovered` 与 `availability_status`；
+- `available_when.variant_ids/observed_facts`、`evidence_variants/entry_variants`；
+- `source_elements`：执行节点、variant、元素语义、region/group；
+- `input_slots/requires/risk_level`；
+- `execution_recipe`：仅动作类型、语义 selector 与运行时参数槽；
+- `effects/success_predicate/observables`；
+- 验证后补充的 `action_edge_ids/target_pages/target_variants`。
+
+稳定 `capability_id` 由 `page_id + semantic_key` 生成。同一页面的多个变体观察到同一能力时合并为一条 page-level 能力，并累积 `available_when.variant_ids`；例如 `open_alarm_detail` 可以只在 `has_alarm` 变体可用。具体闹钟时间、联系人名等内容数据不会被写成页面身份或持久参数值，运行时从可见 group/参数槽重新绑定。
+
+看到控件不等于验证业务效果：
+
+- `discovered`：当前视觉观察中存在可交互入口；
+- `verified`：匹配入口已有真实动作、明确 target 且落地验收成功；
+- `blocked/conditional/unknown`：权限、环境或证据不足，不能冒充 verified。
+
+控件类型到 portable recipe 的当前映射为：
+
+- 文本输入框生成语义 selector 的 `TYPE`，文本值写成运行时 `text` 槽（`{{text}}`），不得固化采集环境中的历史内容；
+- `dropdown/combobox` 生成语义 selector 的 `CLICK`，同时声明必需的运行时 `option` 槽；候选选项由执行环境 `discover_at_runtime`，不得固化历史选项值；
+- 普通按钮生成语义 selector 的 `CLICK`；
+- 对 `slider/drag`，若单个控件观察无法确定具有业务语义的终点，则 `execution_recipe=[]`，并显式写入 `execution_support=unsupported`、`unsupported_reason` 和 `availability_status=unsupported`。这种控件仍可作为 `status=discovered` 的已观察能力进入目录，但在获得可重绑定的语义动作与严格落地证据前不得晋升为 `verified`。
+
+所有 recipe 禁止持久化坐标、bbox、DOM/A11y selector 或截图文件名，只保存可重新 grounding 的视觉语义 selector。截图和元素几何仍可留在本次 node artifact 供感知、人工复核和 GraphQuality 使用。遍历中的视觉观察只产生 `discovered`；只有匹配入口发生真实动作、目标节点明确且 `landing_verified is True`，状态才晋升为 `verified`。
+
+## 离线 Capability 契约
+
+旧字段继续兼容：
+
+- `name/region/explain`
+- `param.{type,current,values,source,slot}`
+- `elements` 或参数化 `element_map`
+
+当前执行字段：
+
+- `app_id/capability_id/entry_surfaces`
+- `input_slots/requires/effects/success_predicate/observables`
+- `execution_recipe/setup_recipe/recovery/cleanup`
+- `availability_status/risk_level/action_steps`
+
+`Capability.from_raw()` 继续读取历史 `action_recipe/actions`，但缺失执行字段时使用空列表或未知状态，不把描述性旧能力凭空升级为已验证能力。`bind_context(app_id,node_id,page_name)` 只补稳定 provenance。`capability_instruction_gen.py` 和联邦 catalog 继续传递上述字段给 M13；M13 的 prerequisite runtime 保留，和遍历期能力发现是不同阶段。
+
+## 2026-07-11 修改与验证
+
+- 新增遍历期 online capability discovery：观察即 `discovered`，真实动作与严格 landing 才 `verified`。
+- 能力与 recipe 改为便携语义 selector；截图路径和历史坐标只作为本地 sidecar 证据。
+- 离线 synthesizer 降为可选归一/旧图入口，单截图默认 `discovered`，旧无状态 artifact 按 `unknown`。
+- 离线运行 `python -B tools/test_online_capability_discovery.py`、`python -B tools/test_capability_atom_contract.py`、`python -m pytest -q tools/test_federated_capability_catalog.py tools/test_visual_collection_executor.py --basetemp _scratch/pytest_capability_contracts`，均通过；M13 catalog/executor 合并批次为 18 passed。
+- 未调用真实 VLM，也未对 Clock/Alarm 等首批应用重新批量归一或 live 验收。
+
+## 2026-07-12 portable recipe 契约验证
+
+- 明确文本框 `TYPE` + runtime `text`、下拉/组合框 `CLICK` + runtime `option`、普通按钮语义 `CLICK` 的映射。
+- 明确无法从单控件观察确定语义终点的 `slider/drag` 不生成历史坐标 recipe，并以 `execution_support=unsupported`、`unsupported_reason`、`availability_status=unsupported` 显式失败关闭。
+- 离线运行 `python -B tools/test_online_capability_discovery.py`：PASS（`PASS online capability discovery: discovered, portable, variant-aware`）。该结果只验证离线数据契约与状态晋升逻辑，未进行真实 GUI、VLM 或 live landing 验收。
+
+## 2026-07-10 历史修改
 
 删除 `TaskAtomExtractor` 依赖和旧 Scenario 转换桥；元素表只从视觉 `elements.json` 建立。

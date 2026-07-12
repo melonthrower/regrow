@@ -16,6 +16,7 @@ VLM to organize it into named capabilities that map back to visual element ids.
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import re
@@ -27,6 +28,28 @@ import numpy as np
 logger = logging.getLogger("desktopenv.scenario.capability_synth")
 
 CAPABILITY_FILE = "page_capabilities.json"
+CAPABILITY_ENRICHMENT_FILE = "page_capabilities_enrichment.json"
+
+
+def _nonnegative_int(value: Any, default: int = 1) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return max(0, int(default))
+
+
+def _execution_recipe_from_raw(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Read the canonical recipe while accepting historical field names."""
+    recipe: Any = raw.get("execution_recipe")
+    if recipe is None:
+        recipe = raw.get("action_recipe")
+    if recipe is None:
+        recipe = raw.get("actions")
+    if isinstance(recipe, dict):
+        recipe = [recipe]
+    if not isinstance(recipe, list):
+        return []
+    return [dict(step) for step in recipe if isinstance(step, dict)]
 
 
 @dataclass
@@ -45,6 +68,37 @@ class Capability:
                                         # in: content / toolbar / tab_bar / form /
                                         # action_bar / dialog / other. Enables the
                                         # node->region->function grouping.
+    app_id: str = ""
+    capability_id: str = ""
+    entry_surfaces: List[str] = field(default_factory=list)
+    input_slots: List[Dict[str, Any]] = field(default_factory=list)
+    requires: List[Dict[str, Any]] = field(default_factory=list)
+    effects: List[Dict[str, Any]] = field(default_factory=list)
+    success_predicate: str = ""
+    observables: List[Dict[str, Any]] = field(default_factory=list)
+    setup_recipe: List[Dict[str, Any]] = field(default_factory=list)
+    execution_recipe: List[Dict[str, Any]] = field(default_factory=list)
+    recovery: List[Dict[str, Any]] = field(default_factory=list)
+    cleanup: List[Dict[str, Any]] = field(default_factory=list)
+    # A screenshot can establish that a control is visible, not that its
+    # business effect works.  Traversal promotes the online graph record only
+    # after a real action + landing verification; offline synthesis therefore
+    # defaults to discovered and may preserve an explicitly persisted verified
+    # value when reading a newer artifact.
+    availability_status: str = "discovered"
+    risk_level: str = "normal"
+    action_steps: int = 1
+
+    def bind_context(self, app_id: str, node_id: str, page_name: str) -> None:
+        """Fill stable graph provenance that a screenshot-only VLM cannot know."""
+        self.app_id = self.app_id or str(app_id or "")
+        if not self.entry_surfaces:
+            self.entry_surfaces = [str(node_id)] if node_id else []
+        if not self.capability_id:
+            raw = "|".join((self.app_id, str(node_id), str(page_name),
+                            self.region, self.name))
+            self.capability_id = hashlib.sha256(
+                raw.encode("utf-8")).hexdigest()[:16]
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -60,11 +114,27 @@ class Capability:
             "elements": self.elements,
             "element_map": self.element_map,
             "explain": self.explain,
+            "app_id": self.app_id,
+            "capability_id": self.capability_id,
+            "entry_surfaces": self.entry_surfaces,
+            "input_slots": self.input_slots,
+            "requires": self.requires,
+            "effects": self.effects,
+            "success_predicate": self.success_predicate,
+            "observables": self.observables,
+            "setup_recipe": self.setup_recipe,
+            "execution_recipe": self.execution_recipe,
+            "recovery": self.recovery,
+            "cleanup": self.cleanup,
+            "availability_status": self.availability_status,
+            "risk_level": self.risk_level,
+            "action_steps": self.action_steps,
         }
 
     @classmethod
     def from_raw(cls, raw: Dict[str, Any]) -> "Capability":
         p = raw.get("param", {}) or {}
+        execution_recipe = _execution_recipe_from_raw(raw)
         return cls(
             name=str(raw.get("name", "")).strip(),
             param_type=str(p.get("type", "none") or "none").strip().lower(),
@@ -79,6 +149,33 @@ class Capability:
             },
             explain=str(raw.get("explain", "") or "").strip(),
             region=str(raw.get("region", "") or "").strip().lower(),
+            app_id=str(raw.get("app_id", "") or ""),
+            capability_id=str(raw.get("capability_id", "") or ""),
+            entry_surfaces=[str(v) for v in (
+                raw.get("entry_surfaces") or []) if str(v)],
+            input_slots=[dict(v) for v in (raw.get("input_slots") or [])
+                         if isinstance(v, dict)],
+            requires=[dict(v) for v in (raw.get("requires") or [])
+                      if isinstance(v, dict)],
+            effects=[dict(v) for v in (raw.get("effects") or [])
+                     if isinstance(v, dict)],
+            success_predicate=str(raw.get("success_predicate", "") or ""),
+            observables=[dict(v) for v in (raw.get("observables") or [])
+                         if isinstance(v, dict)],
+            setup_recipe=[dict(v) for v in (raw.get("setup_recipe") or [])
+                          if isinstance(v, dict)],
+            execution_recipe=execution_recipe,
+            recovery=[dict(v) for v in (raw.get("recovery") or [])
+                      if isinstance(v, dict)],
+            cleanup=[dict(v) for v in (raw.get("cleanup") or [])
+                     if isinstance(v, dict)],
+            availability_status=str(
+                raw.get("availability_status", "unknown") or "unknown"),
+            risk_level=str(raw.get("risk_level", "normal") or "normal"),
+            action_steps=_nonnegative_int(
+                raw.get("action_steps", len(execution_recipe) or 1),
+                len(execution_recipe) or 1,
+            ),
         )
 
 
@@ -88,6 +185,7 @@ class PageCapabilities:
     page_name: str
     page_breakdown: str
     capabilities: List[Capability] = field(default_factory=list)
+    app_id: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         # [3-level] grouped view: node -> region -> functions. Derived from each
@@ -98,6 +196,7 @@ class PageCapabilities:
             regions.setdefault(c.region or "content", []).append(c.to_dict())
         return {
             "node_id": self.node_id,
+            "app_id": self.app_id,
             "page_name": self.page_name,
             "page_breakdown": self.page_breakdown,
             "capabilities": [c.to_dict() for c in self.capabilities],
@@ -106,12 +205,16 @@ class PageCapabilities:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "PageCapabilities":
-        return cls(
+        page = cls(
             node_id=d.get("node_id", ""),
+            app_id=str(d.get("app_id", "") or ""),
             page_name=d.get("page_name", ""),
             page_breakdown=d.get("page_breakdown", ""),
             capabilities=[Capability.from_raw(c) for c in d.get("capabilities", [])],
         )
+        for capability in page.capabilities:
+            capability.bind_context(page.app_id, page.node_id, page.page_name)
+        return page
 
 
 _PROMPT_TEMPLATE = """你是 GUI 功能分析专家。下面是一个应用页面的截图，以及视觉
@@ -166,12 +269,27 @@ grounder 在同一页面识别的元素清单。**以截图为主，元素清单
    - 对话框/弹层：标签切换栏填 `tab_bar`，表单/主体填 `form`，底部确定取消等按钮条填
      `action_bar`，其它对话框控件填 `dialog`。
    - 拿不准就填 `content`。（导航侧栏/窗口控件本来就不提取，不用管。）
+7. **可执行语义**：每个功能还要给出：
+   - requires：截图能够证明的前置条件，kind 只能是 resource/state/authorization/login；
+     不确定就给空列表，绝不能把“没看到”写成 unsupported。
+   - effects：执行后可见状态会怎样变化。
+   - success_predicate：只根据执行后截图，怎样判断这个功能已完成。
+   - observables：完成后截图中可读取、可供后续功能使用的结果；没有就空列表。
+   - availability_status：discovered/conditional/blocked/unknown 之一；仅凭本页截图看到控件只能填
+     discovered，绝不能填 verified。verified 只能由遍历中的真实动作与落地验收写回能力图。
+   - action_steps：从当前活跃表面执行该功能预计需要的最少 GUI 动作数，至少 1。
+   - execution_recipe：按最少 GUI 步数给出可执行步骤。每步只允许动作类型、视觉语义 selector
+     （element_label/type/region）和参数；参数槽用 `{{slot_name}}` 占位。禁止坐标、bbox、可访问性/DOM 选择器和脚本。
+     动作限 CLICK/DOUBLE_CLICK/RIGHT_CLICK/LONG_PRESS/TYPE/PRESS/HOTKEY/BACK/SCROLL/DRAG；
+     DRAG 必须用 source_selector + target_selector 描述当前截图中可见的起点/终点，仍禁止坐标。
+     例如：`{{"action_type":"CLICK","selector":{{"element_label":"Save","region":"action_bar"}}}}`、
+     `{{"action_type":"TYPE","parameters":{{"text":"{{{{title}}}}"}}}}`。
 
 只输出 JSON：
 {{"active_surface":"一句话说明当前活跃表面是什么",
   "page_breakdown":"只讲本页特有功能的散文...",
   "capabilities":[
-    {{"name":"...","region":"content/toolbar/tab_bar/form/action_bar/dialog","elements":["真实id或留空"],"param":{{"type":"...","current":"...","values":[...],"source":"...","slot":"...","element_map":{{}}}},"explain":"...（含视觉位置）"}}
+    {{"name":"...","region":"content/toolbar/tab_bar/form/action_bar/dialog","elements":["真实id或留空"],"param":{{"type":"...","current":"...","values":[...],"source":"...","slot":"...","element_map":{{}}}},"requires":[{{"kind":"resource/state/authorization/login","fact":"...","description":"..."}}],"effects":[{{"fact":"...","value":"..."}}],"success_predicate":"执行后截图中...","observables":[{{"name":"...","type":"text/number/state"}}],"availability_status":"discovered/conditional/blocked/unknown","action_steps":2,"execution_recipe":[{{"action_type":"CLICK","selector":{{"element_label":"...","region":"form"}}}},{{"action_type":"TYPE","parameters":{{"text":"{{{{slot_name}}}}"}}}}],"explain":"...（含视觉位置）"}}
   ]}}
 
 参考元素清单（可能不全，以截图为准；id 用于接地，找不到可留空）：
@@ -186,10 +304,11 @@ class CapabilitySynthesizer:
     ``predict_mm(text_prompt, [np.ndarray]) -> (response, ...)``.
     """
 
-    def __init__(self, node_dir: str, agent: Any):
+    def __init__(self, node_dir: str, agent: Any, app_id: str = ""):
         """Use ``screenshot.png`` plus visual ``elements.json`` per node."""
         self.node_dir = node_dir
         self.agent = agent
+        self.app_id = str(app_id or "")
 
     # ── public API ────────────────────────────────────────────────────
 
@@ -208,12 +327,19 @@ class CapabilitySynthesizer:
                         force: bool = False) -> Optional[PageCapabilities]:
         state_dir = os.path.join(self.node_dir, node_id)
         cache_path = os.path.join(state_dir, CAPABILITY_FILE)
+        protected_online_cache = False
 
         # cache (same strategy as llm_unseen_candidates.json)
-        if not force and os.path.exists(cache_path):
+        if os.path.exists(cache_path):
             try:
                 with open(cache_path, "r", encoding="utf-8") as f:
-                    return PageCapabilities.from_dict(json.load(f))
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    protected_online_cache = (
+                        str(loaded.get("schema_version") or "")
+                        == "capability.discovery.v1")
+                if not force:
+                    return PageCapabilities.from_dict(loaded)
             except Exception:
                 pass
 
@@ -242,7 +368,7 @@ class CapabilitySynthesizer:
         except Exception:
             pass
 
-        pc = self._parse_response(resp, node_id, page_name)
+        pc = self._parse_response(resp, node_id, page_name, self.app_id)
         if pc is None:
             return None
 
@@ -260,8 +386,16 @@ class CapabilitySynthesizer:
 
         try:
             os.makedirs(state_dir, exist_ok=True)
-            with open(cache_path, "w", encoding="utf-8") as f:
+            output_path = (
+                os.path.join(state_dir, CAPABILITY_ENRICHMENT_FILE)
+                if protected_online_cache else cache_path)
+            with open(output_path, "w", encoding="utf-8") as f:
                 json.dump(pc.to_dict(), f, ensure_ascii=False, indent=2)
+            if protected_online_cache:
+                logger.info(
+                    "Node %s: kept online capability evidence canonical; wrote "
+                    "offline enrichment to %s",
+                    node_id[:8], CAPABILITY_ENRICHMENT_FILE)
         except Exception as e:
             logger.warning("Node %s: failed to write cache: %s", node_id[:8], e)
         return pc
@@ -343,7 +477,8 @@ class CapabilitySynthesizer:
 
     @staticmethod
     def _parse_response(resp: str, node_id: str,
-                        page_name: str) -> Optional[PageCapabilities]:
+                        page_name: str,
+                        app_id: str = "") -> Optional[PageCapabilities]:
         if not resp:
             return None
         raw = resp.strip()
@@ -357,10 +492,14 @@ class CapabilitySynthesizer:
             logger.warning("Node %s: capability JSON parse failed: %s",
                            node_id[:8], e)
             return None
-        return PageCapabilities(
+        page = PageCapabilities(
             node_id=node_id,
+            app_id=app_id,
             page_name=page_name,
             page_breakdown=str(d.get("page_breakdown", "") or ""),
             capabilities=[Capability.from_raw(c)
                           for c in d.get("capabilities", []) if c.get("name")],
         )
+        for capability in page.capabilities:
+            capability.bind_context(app_id, node_id, page_name)
+        return page

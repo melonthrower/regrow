@@ -55,7 +55,7 @@ def test_stopped_summary_reports_graph_and_problems():
         assert "异常按钮 1 个（Sound:app_crash）" in text
 
 
-def test_complete_summary_is_clean():
+def test_frontier_empty_without_certificate_is_not_complete():
     with tempfile.TemporaryDirectory() as tmp:
         graph = os.path.join(tmp, "graph.json")
         _graph(graph, stop_reason="frontier_empty")
@@ -64,12 +64,30 @@ def test_complete_summary_is_clean():
             "visual traversal done: 3 states, 2 actions (stop=frontier_empty)"
         )
         text = summary.render()
-        assert "遍历已完成" in text
+        assert summary._read_graph()["completion_status"] == "incomplete"
+        assert "完整性认证未通过" in text
         assert "全部可探索候选已处理" in text
-        assert "问题判断：未发现明显异常" in text
+
+
+def test_certified_summary_is_clean():
+    from tools.test_traversal_completion_certificate import _happy_graph
+
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = os.path.join(tmp, "graph.json")
+        with open(graph, "w", encoding="utf-8") as stream:
+            json.dump(_happy_graph(), stream, ensure_ascii=False)
+        summary = RunSummary(os.path.join(tmp, "live.log"), graph)
+        summary.observe(
+            "visual traversal done: 3 states, 3 actions (stop=frontier_empty)"
+        )
+        text = summary.render()
+        assert summary._read_graph()["completion_status"] == "certified"
+        assert "遍历已完成" in text
+        assert "完整性认证未通过" not in text
 
 
 if __name__ == "__main__":
     test_stopped_summary_reports_graph_and_problems()
-    test_complete_summary_is_clean()
+    test_frontier_empty_without_certificate_is_not_complete()
+    test_certified_summary_is_clean()
     print("ALL PASS")

@@ -44,8 +44,25 @@ def test_unknown_region_is_noop():
     print("PASS: unknown region id is a safe no-op")
 
 
+def test_provisional_state_unregister_repairs_shared_membership():
+    reg = RegionRegistry()
+    rid, _ = reg.register("nav_sidebar", SIDEBAR, node_id="source")
+    same, is_new = reg.register(
+        "nav_sidebar", SIDEBAR, node_id="provisional")
+    assert same == rid and not is_new
+    assert reg.shared_button_names(), "two state memberships make it shared"
+    reg.unregister_state("provisional")
+    assert reg.regions_of("provisional") == set()
+    assert reg.regions_of("source") == {f"nav_sidebar:{rid}"}
+    assert reg.shared_button_names() == set()
+    reg.unregister_state("source")
+    assert rid not in reg._regions
+    print("PASS: provisional state unregister repairs region membership")
+
+
 if __name__ == "__main__":
     test_click_on_A_dedups_on_B_without_warmup()
     test_norm_is_consistent()
     test_unknown_region_is_noop()
+    test_provisional_state_unregister_repairs_shared_membership()
     print("ALL PASS")

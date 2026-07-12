@@ -104,6 +104,12 @@ class StitchResult:
         ``frame_top_in_composite[i]`` = the composite-y at which frame ``i``'s
         TOP edge sits (i.e. where this viewport begins in the full page). Lets the
         forward map composite-y -> scroll-step be computed without scanning y_map.
+    system_top_h / system_bot_h : int
+        Fixed platform-system bands supplied by the caller. These are subsets of
+        ``sticky_top_h`` / ``sticky_bot_h``: the latter may additionally include
+        a real app toolbar or bottom navigation surface. Keeping them separate
+        lets tiled perception reject Android status/gesture UI by row provenance
+        without suppressing app chrome.
     """
 
     image: np.ndarray
@@ -112,6 +118,8 @@ class StitchResult:
     sticky_bot_h: int = 0
     frame_h: int = 0
     frame_top_in_composite: List[int] = field(default_factory=list)
+    system_top_h: int = 0
+    system_bot_h: int = 0
 
     # ── element ⇄ composite helpers (mirror scroll_steps) ───────────────────
     def composite_y_to_scroll(self, comp_y: int) -> Tuple[int, int]:
@@ -162,7 +170,11 @@ def _rows_equal(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 # ── sticky-band detection ───────────────────────────────────────────────────
-def detect_sticky_bands(frames: List[np.ndarray]) -> Tuple[int, int]:
+def detect_sticky_bands(
+    frames: List[np.ndarray],
+    min_top_h: int = 0,
+    min_bot_h: int = 0,
+) -> Tuple[int, int]:
     """Return (sticky_top_h, sticky_bot_h) in px.
 
     A sticky band is a maximal run of rows that stay (near-)identical across
@@ -173,6 +185,13 @@ def detect_sticky_bands(frames: List[np.ndarray]) -> Tuple[int, int]:
     the top edge downward (sticky top bar) and from the bottom edge upward (sticky
     bottom nav), then clamped to ``STICKY_MAX_FRAC`` of the frame height so a
     non-scrolling page can't be read as all-chrome.
+
+    ``min_top_h`` / ``min_bot_h`` are deterministic platform bands that must be
+    treated as sticky even when their pixels change between frames (Android's
+    clock, signal indicators, or navigation-hint animation). Detection continues
+    immediately inside those bands, so an adjacent *app* toolbar can still extend
+    the inferred sticky range. This avoids one dynamic system row collapsing the
+    inferred band to zero and pasting the gesture bar at every composite seam.
     """
     if len(frames) < 2:
         return 0, 0
@@ -181,11 +200,11 @@ def detect_sticky_bands(frames: List[np.ndarray]) -> Tuple[int, int]:
     h = min(a.shape[0], b.shape[0])
     cap = int(h * STICKY_MAX_FRAC)
 
-    top = 0
+    top = min(cap, max(0, int(min_top_h)))
     while top < cap and _rows_equal(a[top:top + 1], b[top:top + 1]):
         top += 1
 
-    bot = 0
+    bot = min(cap, max(0, int(min_bot_h)))
     while bot < cap and _rows_equal(a[h - 1 - bot:h - bot], b[h - 1 - bot:h - bot]):
         bot += 1
 
@@ -242,7 +261,9 @@ def estimate_shift(prev: np.ndarray, cur: np.ndarray,
 
 # ── main stitch ─────────────────────────────────────────────────────────────
 def stitch_frames(frames_in: List, debug: bool = False,
-                  element_offsets: Optional[List[Optional[float]]] = None
+                  element_offsets: Optional[List[Optional[float]]] = None,
+                  system_top_h: int = 0,
+                  system_bot_h: int = 0,
                   ) -> Optional[StitchResult]:
     """Stitch ORDERED top→bottom scroll frames into one full-page composite.
 
@@ -268,6 +289,12 @@ def stitch_frames(frames_in: List, debug: bool = False,
         ``None`` / a non-positive / an implausibly large value for an entry means
         "no usable element offset" → fall back to the pixel-only behaviour.
         ``element_offsets[0]`` is ignored (frame 0 is the seed, no predecessor).
+    system_top_h / system_bot_h : int
+        Fixed system-UI bands in input-frame pixels. Use these for touch/Android
+        screenshots where the platform status and gesture bars are known geometry
+        but are not pixel-stable. They are kept once at the composite exterior and
+        excluded from every appended content block. Defaults preserve the generic
+        pixel-only sticky detection used by existing callers.
 
     Returns
     -------
@@ -312,6 +339,15 @@ def stitch_frames(frames_in: List, debug: bool = False,
     kept_idx = [j for j, _ in _kept]
     frames = [f for _, f in _kept]
 
+    # Keep caller-provided platform bands sane and disjoint. They are deliberately
+    # bounded by the same chrome ceiling as inferred sticky bars: a platform band
+    # can never consume half a viewport. Zero keeps the historical generic path.
+    chrome_cap = int(H0 * STICKY_MAX_FRAC)
+    system_top_h = min(chrome_cap, max(0, int(system_top_h or 0)))
+    system_bot_h = min(chrome_cap, max(0, int(system_bot_h or 0)))
+    if system_top_h + system_bot_h >= H0:
+        system_top_h = system_bot_h = 0
+
     # Re-align the caller's per-original-frame offsets onto the surviving frames.
     # elem_off[i] is the content-shift from surviving-frame i-1 -> i (i>=1).
     elem_off: List[Optional[float]] = [None] * len(frames)
@@ -331,9 +367,12 @@ def stitch_frames(frames_in: List, debug: bool = False,
         ymap[:, 1] = np.arange(H0, dtype=np.int32)
         return StitchResult(image=frames[0].copy(), y_map=ymap,
                             sticky_top_h=0, sticky_bot_h=0, frame_h=H0,
-                            frame_top_in_composite=[0])
+                            frame_top_in_composite=[0],
+                            system_top_h=system_top_h,
+                            system_bot_h=system_bot_h)
 
-    sticky_top_h, sticky_bot_h = detect_sticky_bands(frames)
+    sticky_top_h, sticky_bot_h = detect_sticky_bands(
+        frames, min_top_h=system_top_h, min_bot_h=system_bot_h)
     if debug:
         logger.info("stitch: sticky_top=%dpx sticky_bot=%dpx over %d frames",
                     sticky_top_h, sticky_bot_h, len(frames))
@@ -450,6 +489,7 @@ def stitch_frames(frames_in: List, debug: bool = False,
         image=body, y_map=y_map,
         sticky_top_h=sticky_top_h, sticky_bot_h=sticky_bot_h,
         frame_h=H0, frame_top_in_composite=frame_top,
+        system_top_h=system_top_h, system_bot_h=system_bot_h,
     )
 
 

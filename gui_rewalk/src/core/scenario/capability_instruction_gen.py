@@ -30,6 +30,19 @@ logger = logging.getLogger("desktopenv.scenario.cap_instruction_gen")
 RUNTIME_PLACEHOLDER = "<runtime>"
 
 
+def _execution_recipe_from_mapping(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+    recipe: Any = raw.get("execution_recipe")
+    if recipe is None:
+        recipe = raw.get("action_recipe")
+    if recipe is None:
+        recipe = raw.get("actions")
+    if isinstance(recipe, dict):
+        recipe = [recipe]
+    if not isinstance(recipe, list):
+        return []
+    return [dict(step) for step in recipe if isinstance(step, dict)]
+
+
 @dataclass
 class CapabilityRef:
     """A capability referenced by an instruction, with grounding."""
@@ -49,6 +62,21 @@ class CapabilityRef:
     # "already at target" and never navigates. Defaults to node_id when the ref
     # is not a resolvable navigation (see _resolve_nav_target).
     target_node: str = ""
+    app_id: str = ""
+    capability_id: str = ""
+    requires: List[Dict[str, Any]] = field(default_factory=list)
+    effects: List[Dict[str, Any]] = field(default_factory=list)
+    success_predicate: str = ""
+    observables: List[Dict[str, Any]] = field(default_factory=list)
+    setup_recipe: List[Dict[str, Any]] = field(default_factory=list)
+    execution_recipe: List[Dict[str, Any]] = field(default_factory=list)
+    recovery: List[Dict[str, Any]] = field(default_factory=list)
+    cleanup: List[Dict[str, Any]] = field(default_factory=list)
+    availability_status: str = "verified"
+    risk_level: str = "normal"
+    action_steps: int = 1
+    depends_on: List[str] = field(default_factory=list)
+    params: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -62,6 +90,21 @@ class CapabilityRef:
             "elements": self.elements,
             "element_map": self.element_map,
             "target_node": self.target_node,
+            "app_id": self.app_id,
+            "capability_id": self.capability_id,
+            "requires": self.requires,
+            "effects": self.effects,
+            "success_predicate": self.success_predicate,
+            "observables": self.observables,
+            "setup_recipe": self.setup_recipe,
+            "execution_recipe": self.execution_recipe,
+            "recovery": self.recovery,
+            "cleanup": self.cleanup,
+            "availability_status": self.availability_status,
+            "risk_level": self.risk_level,
+            "action_steps": self.action_steps,
+            "depends_on": self.depends_on,
+            "params": self.params,
         }
 
 
@@ -74,6 +117,8 @@ class Instruction:
     capability_refs: List[CapabilityRef] = field(default_factory=list)
     runtime_slots: List[str] = field(default_factory=list)
     params: Dict[str, str] = field(default_factory=dict)
+    apps_involved: List[str] = field(default_factory=list)
+    fixed_order: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -83,6 +128,8 @@ class Instruction:
             "capability_refs": [r.to_dict() for r in self.capability_refs],
             "runtime_slots": self.runtime_slots,
             "params": self.params,
+            "apps_involved": self.apps_involved,
+            "fixed_order": self.fixed_order,
         }
 
 
@@ -100,6 +147,19 @@ class _Cap:
     elements: List[str]
     element_map: Dict[str, List[str]]
     explain: str
+    app_id: str = ""
+    capability_id: str = ""
+    requires: List[Dict[str, Any]] = field(default_factory=list)
+    effects: List[Dict[str, Any]] = field(default_factory=list)
+    success_predicate: str = ""
+    observables: List[Dict[str, Any]] = field(default_factory=list)
+    setup_recipe: List[Dict[str, Any]] = field(default_factory=list)
+    execution_recipe: List[Dict[str, Any]] = field(default_factory=list)
+    recovery: List[Dict[str, Any]] = field(default_factory=list)
+    cleanup: List[Dict[str, Any]] = field(default_factory=list)
+    availability_status: str = "verified"
+    risk_level: str = "normal"
+    action_steps: int = 1
 
     @property
     def is_runtime(self) -> bool:
@@ -181,9 +241,12 @@ _PROMPT_LONG = """你是 GUI 任务设计专家。下面是从一个应用状态
 class CapabilityInstructionGenerator:
     """Generate user-facing instructions directly from page capabilities."""
 
-    def __init__(self, node_dir: str, agent: Any, graph: Any = None):
+    def __init__(self, node_dir: str, agent: Any, graph: Any = None,
+                 app_id: str = ""):
         self.node_dir = node_dir
         self.agent = agent
+        self.app_id = str(
+            app_id or getattr(graph, "app_name", "") or "")
         self._caps: List[_Cap] = []
         self._by_key: Dict[str, _Cap] = {}
         # graph-awareness (D13.1): reachability + root for ordering refs
@@ -252,12 +315,14 @@ class CapabilityInstructionGenerator:
             except Exception:
                 continue
             node_id = os.path.basename(os.path.dirname(p))
+            page_app_id = str(d.get("app_id", "") or self.app_id)
             page_name = self._short_page_name(d.get("page_name", ""), node_id)
             for c in d.get("capabilities", []) or []:
                 name = str(c.get("name", "") or "").strip()
                 if not name:
                     continue
                 pm = c.get("param", {}) or {}
+                execution_recipe = _execution_recipe_from_mapping(c)
                 cap = _Cap(
                     node_id=node_id,
                     page_name=page_name,
@@ -271,8 +336,33 @@ class CapabilityInstructionGenerator:
                     element_map={str(k): [str(v) for v in (vs or [])]
                                  for k, vs in (pm.get("element_map") or c.get("element_map") or {}).items()},
                     explain=str(c.get("explain", "") or "").strip(),
+                    app_id=str(c.get("app_id", "") or page_app_id),
+                    capability_id=str(c.get("capability_id", "") or ""),
+                    requires=[dict(v) for v in (c.get("requires") or [])
+                              if isinstance(v, dict)],
+                    effects=[dict(v) for v in (c.get("effects") or [])
+                             if isinstance(v, dict)],
+                    success_predicate=str(
+                        c.get("success_predicate", "") or ""),
+                    observables=[dict(v) for v in (c.get("observables") or [])
+                                 if isinstance(v, dict)],
+                    setup_recipe=[dict(v) for v in (c.get("setup_recipe") or [])
+                                  if isinstance(v, dict)],
+                    execution_recipe=execution_recipe,
+                    recovery=[dict(v) for v in (c.get("recovery") or [])
+                              if isinstance(v, dict)],
+                    cleanup=[dict(v) for v in (c.get("cleanup") or [])
+                             if isinstance(v, dict)],
+                    availability_status=str(
+                        c.get("availability_status", "verified") or "verified"),
+                    risk_level=str(c.get("risk_level", "normal") or "normal"),
+                    action_steps=self._safe_action_steps(
+                        c.get("action_steps", len(execution_recipe) or 1)),
                 )
                 self._caps.append(cap)
+                if cap.app_id:
+                    self._by_key[
+                        f"{cap.app_id}::{cap.page_name}::{cap.name}"] = cap
                 self._by_key[f"{cap.page_name}::{cap.name}"] = cap
                 self._by_key[cap.name] = cap  # also key by bare name
         # graph-aware filter: drop caps on nodes unreachable from the root,
@@ -287,10 +377,19 @@ class CapabilityInstructionGenerator:
                             dropped)
             self._by_key = {}
             for c in self._caps:
+                if c.app_id:
+                    self._by_key[f"{c.app_id}::{c.page_name}::{c.name}"] = c
                 self._by_key[f"{c.page_name}::{c.name}"] = c
                 self._by_key[c.name] = c
         logger.info("Loaded %d capabilities from %s", len(self._caps), self.node_dir)
         return len(self._caps)
+
+    @staticmethod
+    def _safe_action_steps(value: Any) -> int:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return 1
 
     @staticmethod
     def _short_page_name(raw: str, fallback: str) -> str:
@@ -318,8 +417,13 @@ class CapabilityInstructionGenerator:
                 extra = f" 可选值={[v[:20] for v in c.values[:6]]}"
             elif c.current:
                 extra = f" 当前={c.current}"
+            if c.requires:
+                extra += " 前置=" + json.dumps(
+                    c.requires, ensure_ascii=False, separators=(",", ":"))
+            extra += f" 页内最少动作={c.action_steps} 状态={c.availability_status}"
             lines.append(
-                f"[{c.page_name}::{c.name}] 参数类型={c.param_type} runtime={runtime}{extra}")
+                f"[{c.app_id}::{c.page_name}::{c.name}] 参数类型={c.param_type} "
+                f"runtime={runtime}{extra}")
         return "\n".join(lines)
 
     # ── generation ────────────────────────────────────────────────────
@@ -374,6 +478,9 @@ class CapabilityInstructionGenerator:
                 capability_refs=refs,
                 runtime_slots=runtime_slots,
                 params={str(k): str(v) for k, v in (ins.get("params", {}) or {}).items()},
+                apps_involved=list(dict.fromkeys(
+                    r.app_id for r in refs if r.app_id)),
+                fixed_order=True,
             ))
         logger.info("Generated %d instructions (%d with runtime slots)",
                     len(out), sum(1 for o in out if o.runtime_slots))
@@ -460,6 +567,20 @@ class CapabilityInstructionGenerator:
                 elements=cap.elements,
                 element_map=cap.element_map,
                 target_node=target_node,
+                app_id=cap.app_id or self.app_id,
+                capability_id=cap.capability_id,
+                requires=cap.requires,
+                effects=cap.effects,
+                success_predicate=cap.success_predicate,
+                observables=cap.observables,
+                setup_recipe=cap.setup_recipe,
+                execution_recipe=cap.execution_recipe,
+                recovery=cap.recovery,
+                cleanup=cap.cleanup,
+                availability_status=cap.availability_status,
+                risk_level=cap.risk_level,
+                action_steps=cap.action_steps,
+                params={str(k): v for k, v in params.items()},
             ))
         return refs
 

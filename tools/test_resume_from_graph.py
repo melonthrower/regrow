@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+from gui_rewalk.src.core.visual_traversal import visual_engine as visual_engine_module
 
 
 class _Stub:
@@ -183,7 +184,7 @@ def test_resume_bad_graph_returns_false():
         eng = _build_engine(tmp)
         before = _runtime_refs(eng)
         assert eng.resume_from_graph(None) is False, \
-            "None graph must fail-safe to False (caller falls back to fresh run)"
+            "None graph must fail-safe to False without mutating the engine"
         _assert_runtime_refs_unchanged(eng, before)
         assert eng._action_count == 0
         assert not eng._state_data and not eng._visited_uids
@@ -210,8 +211,47 @@ def test_resume_mid_build_failure_is_atomic():
         print("PASS: mid-build failure leaves engine and input graph untouched")
 
 
+def test_explicit_resume_load_failure_never_starts_fresh():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph_path = os.path.join(tmp, "graph.json")
+        original_bytes = b"{ definitely not valid graph json"
+        with open(graph_path, "wb") as stream:
+            stream.write(original_bytes)
+        ran = {"value": False}
+
+        class _Engine:
+            def __init__(self, **_kwargs):
+                pass
+
+            def run(self, _initial_obs):
+                ran["value"] = True
+                raise AssertionError("fresh traversal must not start")
+
+        original_engine = visual_engine_module.VisualTraversalEngine
+        visual_engine_module.VisualTraversalEngine = _Engine
+        try:
+            try:
+                visual_engine_module.run(
+                    env=_Stub(), agent=_Stub(), perception=_Stub(),
+                    app_name="settings", output_root=tmp, initial_obs={},
+                    resume_path=graph_path,
+                )
+            except Exception:
+                pass
+            else:
+                raise AssertionError("invalid explicit resume must raise")
+        finally:
+            visual_engine_module.VisualTraversalEngine = original_engine
+
+        assert ran["value"] is False
+        with open(graph_path, "rb") as stream:
+            assert stream.read() == original_bytes
+        print("PASS: invalid explicit resume is fail-closed and preserves graph.json")
+
+
 if __name__ == "__main__":
     test_resume_rebuilds_ledgers_and_dedups()
     test_resume_bad_graph_returns_false()
     test_resume_mid_build_failure_is_atomic()
+    test_explicit_resume_load_failure_never_starts_fresh()
     print("ALL PASS")

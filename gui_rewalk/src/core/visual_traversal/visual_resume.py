@@ -20,6 +20,15 @@ import imagehash
 logger = logging.getLogger(__name__)
 
 
+def _is_function_surface_control(value: Any) -> bool:
+    """Schema-tolerant predicate for stateful controls with node-local coverage."""
+    get = value.get if isinstance(value, dict) else \
+        lambda key, default=None: getattr(value, key, default)
+    return (bool(get("stateful", False))
+            and str(get("effect_scope", "") or "").strip().lower()
+            == "function_set")
+
+
 @dataclass(frozen=True)
 class ResumeSnapshot:
     """A completely rebuilt, not-yet-published visual traversal runtime."""
@@ -112,6 +121,7 @@ def _accumulate_region_facts(
         if name:
             names_by_region.setdefault(region_id, set()).add(name)
             if (getattr(element, "visited", False)
+                    and not _is_function_surface_control(element)
                     and not getattr(element, "abnormal_reason", "")):
                 clicked_by_region.setdefault(region_id, set()).add(name)
         seen_by_region.setdefault(region_id, set()).add(state_id)
@@ -124,7 +134,7 @@ def _rebuild_registry_node(
     elements,
     identity_chrome_roles,
     normalize_name,
-) -> None:
+) -> tuple[str, str]:
     fingerprint = node_data.get("visual_fingerprint", {}) or {}
     phash_hex = fingerprint.get("phash")
     screenshot_path = node_data.get("screenshot_path", "") or ""
@@ -142,13 +152,42 @@ def _rebuild_registry_node(
     registry._region_sets[state_id] = region_set_from_elements(
         elements, identity_chrome_roles, normalize_name
     )
+    if hasattr(registry, "_page_names"):
+        registry._page_names[state_id] = str(node_data.get("page_name", "") or "")
+    page_id = str(node_data.get("page_id", "") or state_id)
+    variant_id = str(node_data.get("variant_id", "") or state_id)
+    if hasattr(registry, "record_page_variant"):
+        page_id, variant_id = registry.record_page_variant(
+            state_id,
+            str(node_data.get("page_name", "") or ""),
+            elements=elements,
+            namespace=str(node_data.get("app_name", "") or ""),
+        )
+        persisted_page = str(node_data.get("page_id", "") or "")
+        persisted_variant = str(node_data.get("variant_id", "") or "")
+        strict_identity = (
+            str(node_data.get("page_identity_version") or "")
+            == "semantic_page_variant_v1"
+        )
+        if strict_identity and persisted_page and persisted_page != page_id:
+            raise ValueError(
+                f"page identity mismatch for {state_id}: "
+                f"{persisted_page} != {page_id}"
+            )
+        if strict_identity and persisted_variant and persisted_variant != variant_id:
+            raise ValueError(
+                f"variant identity mismatch for {state_id}: "
+                f"{persisted_variant} != {variant_id}"
+            )
     registry._clicked[state_id] = {
         (element.name or "").strip()
         for element in elements
         if (getattr(element, "visited", False)
+            and not _is_function_surface_control(element)
             and not getattr(element, "abnormal_reason", "")
             and (element.name or "").strip())
     }
+    return page_id, variant_id
 
 
 def _install_regions(
@@ -186,11 +225,17 @@ def _rebuild_cross_node_ledgers(
         for element in graph_data.nodes[state_id].get("elements", []) or []:
             if not element.get("visited"):
                 continue
+            is_function_surface = _is_function_surface_control(element)
             uid = element.get("uid")
-            if uid:
+            if uid and not is_function_surface:
                 visited_uids.add(uid)
             if element.get("abnormal_reason"):
                 # Terminal failure is not successful functional/region coverage.
+                continue
+            if is_function_surface:
+                # OFF and ON nodes may carry the same visual UID/region/name.  The
+                # source element's own visited flag is sufficient; rebuilding a
+                # global/share ledger here would erase the inverse transition.
                 continue
             group = (element.get("group") or "").strip()
             if group:
@@ -237,6 +282,41 @@ def sync_live_to_graph(graph, state_data, visited_uids) -> None:
                 )
             elif uid in visited_uids:
                 element_dict["visited"] = True
+        # Revisit top-ups can reveal a control that was below the fold or absent
+        # in the first observation of this variant.  Persist those new controls;
+        # otherwise they would enter the live frontier but disappear on resume.
+        persisted_keys = {
+            (
+                str(item.get("uid") or ""),
+                str(item.get("name") or "").casefold().strip(),
+                str(item.get("group") or ""),
+                str(item.get("state_key") or ""),
+                str(item.get("state_value") or ""),
+                str(item.get("region") or ""),
+            )
+            for item in node_elements
+            if isinstance(item, dict)
+        }
+        for element in data.get("elements", []) or []:
+            key = (
+                str(getattr(element, "uid", "") or ""),
+                str(getattr(element, "name", "") or "").casefold().strip(),
+                str(getattr(element, "group", "") or ""),
+                str(getattr(element, "state_key", "") or ""),
+                str(getattr(element, "state_value", "") or ""),
+                str(getattr(element, "region", "") or ""),
+            )
+            if key in persisted_keys:
+                continue
+            payload = (
+                element.to_dict() if hasattr(element, "to_dict")
+                else dataclasses.asdict(element)
+                if dataclasses.is_dataclass(element)
+                else None
+            )
+            if isinstance(payload, dict):
+                node_elements.append(payload)
+                persisted_keys.add(key)
 
 
 class VisualResumeRebuilder:
@@ -292,9 +372,14 @@ class VisualResumeRebuilder:
                 "path": list(node_data.get("action_path_from_root", []) or []),
                 "replay_hints": [],
                 "page_name": str(node_data.get("page_name", "") or ""),
+                "page_id": str(node_data.get("page_id", "") or ""),
+                "variant_id": str(node_data.get("variant_id", "") or state_id),
+                "observed_facts": dict(node_data.get("observed_facts") or {}),
+                "visible_capabilities": list(
+                    node_data.get("visible_capabilities") or []),
                 "is_system_dialog": False,
             }
-            _rebuild_registry_node(
+            page_id, variant_id = _rebuild_registry_node(
                 registry,
                 state_id,
                 node_data,
@@ -302,6 +387,8 @@ class VisualResumeRebuilder:
                 self._identity_chrome_roles,
                 self._normalize_name,
             )
+            state_data[state_id]["page_id"] = page_id
+            state_data[state_id]["variant_id"] = variant_id
             _accumulate_region_facts(
                 state_id,
                 elements,

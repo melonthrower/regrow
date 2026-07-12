@@ -443,6 +443,31 @@ def wait_for_app(
     return False
 
 
+def restart_app_preserving_data(env, app_name: str, appear_check=None) -> bool:
+    """Restart at the app entry surface without clearing persistent resources.
+
+    Traversal uses this after a crash/off-app handoff and for router hard-reset.
+    Unlike :func:`startup_reset_app`, it must retain run-owned prerequisite
+    fixtures (for example a disposable alarm) so dependent pages remain
+    reachable and can later be cleaned explicitly.
+    """
+
+    process_name = _get_process_name(app_name)
+    logger.info("Data-preserving restart: killing '%s' (if running)", app_name)
+    _kill_app(env, process_name)
+    time.sleep(HARD_RESET_SETTLE_S)
+    launch_app(env, app_name, appear_check=appear_check)
+    ready = wait_for_app(env, app_name, appear_check=appear_check)
+    if ready:
+        _maximize_app_window(env, app_name)
+        logger.info("Data-preserving restart: '%s' is ready", app_name)
+    else:
+        logger.warning(
+            "Data-preserving restart: '%s' did not appear within timeout",
+            app_name)
+    return ready
+
+
 def startup_reset_app(env, app_name: str, appear_check=None) -> bool:
     """Kill, clear, relaunch, wait for, and maximize an application."""
     process_name = _get_process_name(app_name)

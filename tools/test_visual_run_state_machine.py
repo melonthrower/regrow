@@ -76,6 +76,17 @@ class _Graph:
                            payload["reason"]))
         self.abnormal_buttons.append(payload)
 
+    def remove_uncommitted_state(
+        self, state_id: str, *, alias_to: str = ""
+    ) -> bool:
+        if (state_id not in self.nodes or alias_to not in self.nodes
+                or any(item["src"] == state_id or item["dst"] == state_id
+                       for item in self.transitions)):
+            return False
+        self.nodes.remove(state_id)
+        self.trace.append(("discard_state", state_id, alias_to))
+        return True
+
 
 class _Environment:
     vm_platform = "test"
@@ -159,6 +170,9 @@ class _RegionCoverage:
     def shared_button_names(self) -> set[str]:
         return {name.lower() for _region_id, name in self.clicked}
 
+    def unregister_state(self, state_id: str) -> None:
+        self.trace.append(("discard_region_state", state_id))
+
 
 class _MemoryCoverage:
     def __init__(self, trace: List[Event]):
@@ -191,6 +205,9 @@ class _Ledger:
 class _Registry:
     def known_path(self, state_id: str) -> str:
         return f"memory://{state_id}.png"
+
+    def unregister_state(self, state_id: str) -> bool:
+        return True
 
 
 class _Router:
@@ -239,6 +256,7 @@ def _make_engine(
     frontier_target: Optional[str] = None,
     max_actions: int = 1,
     relaunch_after_click: bool = False,
+    relaunch_state: str = "root",
 ) -> tuple[VisualTraversalEngine, List[Event]]:
     """Build a run-loop-only engine with deterministic in-memory boundaries."""
     trace: List[Event] = []
@@ -290,9 +308,11 @@ def _make_engine(
 
     if relaunch_after_click:
         def ensure_on_app(_obs):
+            if not engine.env.steps:
+                return _obs, False, True
             engine._last_off_app_kind = "target_missing"
             engine._last_off_app_reason = "target app window disappeared"
-            return {"screenshot": b"root"}, True, True
+            return {"screenshot": relaunch_state.encode("ascii")}, True, True
         engine._ensure_on_app = ensure_on_app
     else:
         engine._ensure_on_app = lambda obs: (obs, False, True)
@@ -310,15 +330,39 @@ def _make_engine(
         engine.graph.nodes.add(state_id)
         data = engine._state_data.setdefault(
             state_id,
-            {"elements": [], "page_name": state_id.title()},
+            {
+                "elements": [],
+                "page_name": state_id.title(),
+                "page_id": "settings-page",
+                "observed_facts": {
+                    "states": {"bluetooth_enabled": "off"},
+                    "selected": ["bluetooth"],
+                },
+            },
         )
+        data.setdefault("page_id", "settings-page")
+        data.setdefault("observed_facts", {
+            "states": {"bluetooth_enabled": "off"},
+            "selected": ["bluetooth"],
+        })
         data["path"] = list(path)
         data["replay_hints"] = list(replay_hints or [])
         trace.append(("register", state_id, engine._action_count))
         return state_id, is_new
 
     engine._register = register
-    engine._register_landed = lambda obs: ("root", [], [])
+
+    def register_landed(obs):
+        state_id, is_new = register(obs, [])
+        data = engine._state_data[state_id]
+        return (
+            state_id,
+            list(data.get("path") or []),
+            list(data.get("replay_hints") or []),
+            is_new,
+        )
+
+    engine._register_landed = register_landed
 
     def reconcile(
         current_id: str,
@@ -441,8 +485,33 @@ def test_rejected_semantic_landings_are_transactional() -> None:
         assert engine._click_failures[("root", elem.uid)] == 1
         if verdict == "transitioned_inconsistent":
             assert ("root", "wrong") in engine._quarantined_edges
+            assert "wrong" in engine.graph.nodes, (
+                "a real but inconsistent landing must not be optimistically deleted"
+            )
         else:
             assert engine._quarantined_edges == set()
+
+
+def test_same_page_environment_block_is_terminal_not_routable() -> None:
+    elem = _element("Enable feature")
+    engine, trace = _make_engine(
+        elem,
+        verdict="blocked",
+        after_state="blocked-variant",
+    )
+
+    engine.run({"screenshot": b"root"})
+
+    assert engine._action_count == 1
+    assert engine.graph.transitions == []
+    assert elem.visited is True
+    assert engine.region_registry.clicked == set()
+    assert engine.mem.explored == []
+    assert engine._click_failures == {}
+    assert "blocked-variant" in engine.graph.nodes
+    assert len(engine.graph.abnormal_buttons) == 1
+    assert engine.graph.abnormal_buttons[0]["reason"] == "blocked"
+    assert ("abnormal_button", "Enable feature", "blocked") in trace
 
 
 def test_stranded_pre_click_source_is_quarantined_by_real_run_loop() -> None:
@@ -570,6 +639,165 @@ def test_app_crash_button_is_recorded_and_retired_without_edge() -> None:
     assert engine.graph.stop_reason == "frontier_empty"
 
 
+def test_stateful_crash_with_verified_unchanged_value_does_not_open_mutation() -> None:
+    elem = _element("Bluetooth Toggle")
+    elem.el_type = "checkbox"
+    elem.stateful = True
+    elem.state_key = "bluetooth_enabled"
+    elem.state_value = "off"
+    elem.effect_scope = "function_set"
+    elem.reversible = True
+    elem.risk = "none"
+    engine, _trace = _make_engine(
+        elem, after_state="desktop", max_actions=2, relaunch_after_click=True)
+    engine.stateful_risk_guard = type(
+        "AllowRisk", (), {"assess": lambda self, shot, target: {
+            "allow": True, "risk": "none", "reason": "offline safe"}})()
+    engine._state_value_on_state = lambda state_id, key: "off"
+
+    engine.run({"screenshot": b"root"})
+
+    assert elem.abnormal_reason == "app_crash"
+    assert engine._active_state_mutation is None
+    assert engine._stateful_inflight is None
+    assert engine.graph.stop_reason == "frontier_empty"
+
+
+def test_stateful_no_effect_discards_new_jitter_state_and_retries() -> None:
+    elem = _element("Bluetooth Toggle")
+    elem.el_type = "checkbox"
+    elem.stateful = True
+    elem.state_key = "bluetooth_enabled"
+    elem.state_value = "off"
+    elem.effect_scope = "function_set"
+    elem.reversible = True
+    elem.risk = "none"
+    engine, trace = _make_engine(
+        elem, after_state="root-jitter", max_actions=3)
+    engine.stateful_risk_guard = type(
+        "AllowRisk", (), {"assess": lambda self, shot, target: {
+            "allow": True, "risk": "none", "reason": "offline safe"}})()
+    engine._state_value_on_state = lambda state_id, key: "off"
+
+    engine.run({"screenshot": b"root"})
+
+    assert engine._action_count == 2
+    assert elem.abnormal_reason == "stateful_no_effect"
+    assert engine.graph.nodes == {"root"}
+    assert "root-jitter" not in engine._state_data
+    assert engine.graph.transitions == []
+    assert engine.region_registry.clicked == set()
+    assert engine.mem.explored == []
+    assert engine.graph.stop_reason == "frontier_empty"
+    assert not any(
+        item[0] == "iteration" and item[2] == "root-jitter"
+        for item in trace
+    )
+
+
+def test_stateful_relaunch_unchanged_discards_new_recovery_root() -> None:
+    elem = _element("Bluetooth Toggle")
+    elem.el_type = "checkbox"
+    elem.stateful = True
+    elem.state_key = "bluetooth_enabled"
+    elem.state_value = "off"
+    elem.effect_scope = "function_set"
+    elem.reversible = True
+    elem.risk = "none"
+    engine, trace = _make_engine(
+        elem,
+        candidate_state="bluetooth",
+        frontier_target="bluetooth",
+        after_state="desktop",
+        max_actions=2,
+        relaunch_after_click=True,
+        relaunch_state="recovered-jitter",
+    )
+    engine.stateful_risk_guard = type(
+        "AllowRisk", (), {"assess": lambda self, shot, target: {
+            "allow": True, "risk": "none", "reason": "offline safe"}})()
+    engine._state_value_on_state = lambda state_id, key: "off"
+
+    engine.run({"screenshot": b"root"})
+
+    assert engine.graph.nodes == {"root", "bluetooth"}
+    assert "recovered-jitter" not in engine._state_data
+    assert engine._state_data["bluetooth"]["path"], (
+        "discarding recovery jitter must preserve the source route")
+    assert elem.abnormal_reason == "app_crash"
+    assert engine._active_state_mutation is None
+    assert engine._stateful_inflight is None
+    assert engine.graph.transitions == []
+    assert engine.region_registry.clicked == set()
+    assert engine.mem.explored == []
+    assert engine.graph.stop_reason == "frontier_empty"
+    assert not any(
+        item[0] == "iteration" and item[2] == "recovered-jitter"
+        for item in trace
+    )
+
+
+def test_stateful_crash_with_unknown_value_stops_fail_closed() -> None:
+    elem = _element("Bluetooth Toggle")
+    elem.el_type = "checkbox"
+    elem.stateful = True
+    elem.state_key = "bluetooth_enabled"
+    elem.state_value = "off"
+    elem.effect_scope = "function_set"
+    elem.reversible = True
+    elem.risk = "none"
+    engine, _trace = _make_engine(
+        elem, after_state="desktop", max_actions=2, relaunch_after_click=True)
+    engine.stateful_risk_guard = type(
+        "AllowRisk", (), {"assess": lambda self, shot, target: {
+            "allow": True, "risk": "none", "reason": "offline safe"}})()
+    engine._state_value_on_state = lambda state_id, key: "unknown"
+
+    engine.run({"screenshot": b"root"})
+
+    assert engine._active_state_mutation is not None
+    assert engine.graph.stop_reason == "state_restore_failed"
+
+
+def test_stateful_relaunch_unknown_keeps_recovery_state_fail_closed() -> None:
+    elem = _element("Bluetooth Toggle")
+    elem.el_type = "checkbox"
+    elem.stateful = True
+    elem.state_key = "bluetooth_enabled"
+    elem.state_value = "off"
+    elem.effect_scope = "function_set"
+    elem.reversible = True
+    elem.risk = "none"
+    engine, _trace = _make_engine(
+        elem,
+        candidate_state="bluetooth",
+        frontier_target="bluetooth",
+        after_state="desktop",
+        max_actions=2,
+        relaunch_after_click=True,
+        relaunch_state="recovered-unknown",
+    )
+    engine.stateful_risk_guard = type(
+        "AllowRisk", (), {"assess": lambda self, shot, target: {
+            "allow": True, "risk": "none", "reason": "offline safe"}})()
+    engine._state_value_on_state = lambda state_id, key: "unknown"
+
+    engine.run({"screenshot": b"root"})
+
+    assert "recovered-unknown" in engine.graph.nodes
+    assert "recovered-unknown" in engine._state_data
+    mutation = engine._active_state_mutation
+    assert mutation is not None
+    assert mutation["source_state"] == "bluetooth"
+    assert mutation["mutated_state"] == "recovered-unknown"
+    assert mutation["after_value"] == "unknown"
+    assert engine._stateful_inflight is None
+    assert engine.graph.transitions == []
+    assert engine.region_registry.clicked == set()
+    assert engine.mem.explored == []
+    assert engine.graph.stop_reason == "state_restore_failed"
+
+
 def main() -> int:
     tests = [
         test_navigation_transaction_order,
@@ -579,6 +807,11 @@ def main() -> int:
         test_frontier_route_defers_click_to_next_iteration,
         test_empty_post_click_grounding_stops_without_graph_pollution,
         test_app_crash_button_is_recorded_and_retired_without_edge,
+        test_stateful_crash_with_verified_unchanged_value_does_not_open_mutation,
+        test_stateful_no_effect_discards_new_jitter_state_and_retries,
+        test_stateful_relaunch_unchanged_discards_new_recovery_root,
+        test_stateful_crash_with_unknown_value_stops_fail_closed,
+        test_stateful_relaunch_unknown_keeps_recovery_state_fail_closed,
     ]
     for test in tests:
         test()

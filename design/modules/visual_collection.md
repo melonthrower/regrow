@@ -1,71 +1,123 @@
-# 视觉采集框架契约（待实现）
+# M13 纯视觉采集执行器
 
 ## 定位
 
-旧 `ScenarioExecutor` 已删除。新采集框架必须是视觉遍历的 rollout 模式，而不是另建一套页面识别、定位和回退系统。
+旧 `ScenarioExecutor` 已删除。现役 M13 从 capability-backed instruction 和每个应用独立的视觉图开始，在桌面或 Android 的实时截图上执行最少 GUI 操作路径，并输出带图 provenance 的 screenshot-only episode。
 
-## 输入
+核心文件：
 
-- visual `graph.json`
-- `node_artifacts/<state_id>/{screenshot.png,elements.json,state_meta.json,page_capabilities.json}`
-- capability-backed instruction：自然语言、capability refs、node/target node、视觉 element refs、参数/runtime slots
+- `src/core/scenario/visual_collection_executor.py`：计划、依赖、app 边界、重规划、前置与完成 gate；
+- `src/core/scenario/live_visual_collection.py`：复用已 resume 的 `VisualTraversalEngine` 做身份、实时 relocation、动作与 settle；
+- `src/core/scenario/visual_prerequisite_agent.py` / `prerequisite_runtime.py`：资源/状态/授权/登录前置与所有权；
+- `src/core/scenario/collection_writer.py`：`write_visual_episode()` 落盘；
+- `gui_rewalk/run_visual_collection.py`：正式 CLI。
 
-## 共享运行组件
+## 输入与 CLI
 
-- `app_lifecycle.py`：episode reset/launch/foreground
-- `VisualStateRegistry`：实时页面身份
-- `VisualRouter`：到达目标节点/恢复
-- `VisualPerception` 与现有 relocation/region 逻辑：实时 grounding
-- traversal 的 settle、effect verifier、landing verifier 语义
-- `CollectionWriter`：episode 落盘
-- `TrajectoryVerifier`：规则/VLM 质检
+```powershell
+python gui_rewalk/run_visual_collection.py `
+  --instruction instruction.json `
+  --graph settings=path/to/settings/graph.json `
+  --node-dir settings=path/to/settings/node_artifacts `
+  --graph calendar=path/to/calendar/graph.json `
+  --node-dir calendar=path/to/calendar/node_artifacts `
+  --initial-app settings `
+  --vm-provider vmware `
+  --path-to-vm path/to/machine.vmx
+```
 
-共享优先采用可复用组件或抽取公共 service，禁止从 4,760 行 engine 复制私有函数形成第二份漂移实现。
+每个 `app_id` 必须同时有一份可 load、非空 `graph.json` 与包含 `*/page_capabilities.json` 的 node dir。Instruction 的每个 ref 必须能在联邦 catalog 中唯一解析，且 `node_id/target_node` 必须属于相应 app 图。`--validate-only` 只验证这些静态契约，不启动 VM、模型或执行动作。CLI 不接受 credential 参数；现有模型 transport 只从环境读取凭据。
 
-## 单步事务
+## Instruction / 计划语义
+
+每个 ref 至少包含 `ref_id/app_id/node_id/target_node/name`，并可带 `requires/depends_on/params/action_steps` 及 capability 的 success contract。执行器：
+
+1. 将 ref 间的显式 `depends_on`、requires-to-ref 依赖、顶层 dependencies 与 `fixed_order` 合并成依赖 DAG；
+2. 在当前 ready refs 中按 `app switch cost + app 内 route cost + capability action_steps` 选择成本最低者；
+3. app 内 route 使用 edge `action_steps` 的 NetworkX shortest path；无字段按 1；
+4. 跨 app switch 是显式 1 GUI step，并记录 `graphs_merged=false`；
+5. `fixed_order=true` 时严格保持 ref 顺序，不能为了省一步破坏用户语义。
+
+这保证的是**在现有图、已声明成本和依赖约束内**的最少 GUI 操作路径，不声称解决未知 UI 状态上的全局最优控制。
+
+## 前置资源与解锁
+
+优先尝试到达 ref entry surface；若该 surface 因缺资源不可达但 ref 有 runtime requirement，则先在当前可见表面处理前置，再从真实落点重规划。
+
+- resource：截图可见已有实例时绑定并零 setup；否则选择可行 recipe 中 `estimated_gui_actions` 最小者。创建资源必须有 cleanup，否则在执行前拒绝。
+- state：检查现状；缺失时按声明 recipe 设置并截图复查。
+- authorization：沙箱允许无密码系统授权；具体 Unlock 仍必须实时 grounding、执行并复查。
+- login：应用账号登录以及带 sign-in/login 语义的通用 setup 永不自动执行，返回 `needs_user` 与零 credential action。M13 还有第二道 ref gate：即使 atom 漏写 `requires.kind=login`，只要 capability name 或 `execution_recipe` 明确包含 sign-in/login 语义，也在 app capability grounding 前返回 `needs_user` 与 0 GUI 动作。
+
+运行时只跟踪本轮创建的资源。episode 结束时按创建逆序幂等 cleanup；已存在并绑定的用户资源不删除；部分 cleanup 失败可从未完成动作继续。setup/cleanup 的每个真实 GUI primitive 都进入轨迹并计数。
+
+## 单步事务与 fail-closed
 
 ```text
 capture before
-  → identify current visual state
-  → choose instruction sub-goal
-  → route if needed
-  → ground target on live screenshot
-  → execute pixel/keyboard action
+  → identify current function surface
+  → verify expected source
+  → live ground/relocate target
+  → execute desktop/Android GUI action
   → settle
-  → verify visual effect and task progress
-  → identify arrived state
-  → commit trajectory + graph references
+  → identify arrived surface
+  → verify graph landing or capability success
+  → commit trajectory step
 ```
 
-任何 grounding、effect 或 landing 失败都必须 fail-closed：记录失败证据但不声称完成、不提交伪边、不污染共享 visited/region 账本。
+grounding 缺失、source 不符、unknown landing、错误 target、VLM parse/transport failure 或 `complete=false` 都不提交完成。图路由偏航时，从已识别的真实落点重规划，最多 `max_replans`；不能识别或超预算即失败。capability 有 `execution_recipe` 时，每个 semantic step 都重新 capture、绑定参数槽、实时 ground、执行和 settle；某一步失败立即停止后续步骤，并把已经执行的 primitive 数量/截图作为未提交轨迹保留。每个 capability ref 通过后，整条 instruction 还要做一次截图 VLM final verification。
+
+## 统一桌面/移动视觉动作边界
+
+`EngineVisualAdapter` 不读取 A11y，也不直接重放 graph 中的历史坐标。graph edge、capability 和 prerequisite pointer action 都必须通过 `engine._live_center_for()` 重新定位，落点若超出源 `region_bbox` 则拒绝。
+
+当前标准动作：
+
+- pointer：`CLICK`, `RIGHT_CLICK/RIGHT_SINGLE`, `DOUBLE_CLICK`, `LONG_PRESS`；
+- semantic drag：`DRAG`（兼容 `DRAG_DROP/DRAG_AND_DROP`），必须同时给 `source_selector` 与 `target_selector`；二者在同一当前帧独立实时 relocation，起点/终点各自必须落在所属 region bbox；
+- direct：`TYPE`, `PRESS`, `HOTKEY`, `SCROLL`, `BACK`；
+- Android：另支持 `HOME`；
+- desktop：`BACK → Alt+Left`，方向 scroll 转为 wheel `dy`。
+
+没有显式 recipe 的文本 capability 可回退 ground 为 `CLICK + TYPE`，实际两步都计入 `gui_action_count`。有 `execution_recipe` 时 selector/参数槽（`{{slot_name}}`）逐步绑定；recipe 中持久化的 x/y/bbox 等 geometry 会被剔除，pointer 仍只接受实时 element id/label/region grounding。DRAG 也忽略 recipe 坐标，只从当前可见 source/target 元素生成 `x1/y1/x2/y2`。prerequisite recipe 使用同一 primitive grounder。当前未覆盖自由轨迹、多指手势、不可见拖拽目标以及所有应用专属复合控件。
 
 ## 输出
 
 ```text
-collections/<platform>/<date>/<app>/
+collections/<platform>/<date>/<collection_app>/
   manifest.json
-  instructions.json
-  capabilities/
   episodes/<instruction_id>_<uid>/
     meta.json
     trajectory.json
-    screenshots/stepNN.png
+    screenshots/
+      stepNNN_before.png
+      stepNNN_after.png
 ```
 
-每一步保存 decision frame、视觉 element grounding、context/arrived node、动作、效果证据、完成判断和模型原始输出。不存在 A11y 快照目录。
+`meta.schema_version="m13.visual_collection.v1"`。meta 保存 apps、final status/success、动作/cleanup/app-switch 计数、完成/失败 refs、final verification 与错误。trajectory 保存 refs/ref results/graph provenance，并为每步保存 kind、app/ref、动作步数、commit、before/after frame、context/arrived node、action spec、grounding 和 verification/evidence。dynamic recipe grounding 还保留 `primitive_actions/recipe_groundings/gui_action_count`；失败时保留 `failed_recipe_index/failure_reason`。没有 A11y 快照和旧 `reverse_*` 字段。
 
-## 并行与版本
+## 跨应用边界
 
-- 每个 worker 写独立 shard；批级 manifest 由单写者合并。
-- trajectory/meta 必须包含 schema version 与 executor version。
-- runtime slot 的解析结果同时写结构化字段和最终用户指令。
-- collection writer 现有 `reverse_*` 输入字段在实现新执行器时迁移为 `verifier_*`，必要时提供显式 schema adapter，而非保留旧执行器。
+应用图始终独立。联邦 instruction 的 ref 用 `app_id` 指向对应图；切 app step 只记录逻辑 boundary provenance，不在 A 图末节点与 B 图初节点之间伪造状态边。当前跨应用目标由功能 refs 组合；任意“从 A 截图抽取值并动态注入 B 参数”的通用 observable dataflow 尚未实现，不应从现有 `blackboard` 字段推断它已经可用。
 
-## 首批验收
+## 2026-07-11 离线验证
 
-1. 单节点 page-local toggle/enum。
-2. 两节点导航 + 参数动作。
-3. modal/tab（含 IPv4/IPv6）定位与返回。
-4. 无 tab 页面：以页面 region-set/视觉身份工作，不要求人为制造 tab。
-5. 联系人/消息类动态列表：内容实例归一化，导航语义与实体参数分离，避免按联系人重复扩图。
-6. VM 调试台同步显示 before、grounding、action、after、state match、verdict 与 commit 状态。
+```powershell
+python -B tools/test_prerequisite_runtime.py
+python -B tools/test_visual_prerequisite_agent.py
+python -B tools/test_live_visual_collection.py
+python -B tools/test_visual_collection_writer.py
+python -B tools/test_run_visual_collection_cli.py
+python -m pytest -q tools/test_federated_capability_catalog.py tools/test_visual_collection_executor.py --basetemp _scratch/pytest_visual_collection
+```
+
+全部通过，其中 prerequisite runtime 为 11 tests、visual prerequisite agent 为 12 tests、pytest catalog/executor 合并批次为 18 passed。`test_live_visual_collection.py` 的 “live” 指 traversal-backed adapter 契约测试，仍使用离线 stub，不是 VMware/Android 真机。当前尚未在 Settings、VS Code、Clock/Alarm、Calendar、Todo 上运行真实 M13 episode，也未调用真实 VLM。
+
+## 首批 live 验收
+
+1. Desktop Settings：开关前后功能面、系统 Unlock、复杂网络配置；
+2. Desktop VS Code：侧栏/命令面板/设置、键盘动作与复杂控件；
+3. Mobile Clock/Alarm：空列表绑定/创建闹钟、详情页与 cleanup；
+4. Mobile Calendar：创建资源、详情编辑、日期/表单；
+5. Mobile Todo：空/已有任务、创建/查看详情；
+6. 每个 app 同时检查 graph quality report、最少 GUI 操作计数、偏航重规划、VLM ref/final verdict 和 episode 截图可解释性。

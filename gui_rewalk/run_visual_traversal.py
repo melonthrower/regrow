@@ -45,6 +45,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--screen_height", type=int, default=1080)
     p.add_argument("--headless", action="store_true")
     p.add_argument("--app_name", default="calculator")
+    p.add_argument(
+        "--clean_start",
+        action="store_true",
+        help="Explicitly clear target-app state before a fresh traversal. "
+             "Default preserves existing data so additional page variants remain visible.")
     # android (route B on a phone — pure visual, never reads the a11y tree)
     p.add_argument("--android_console_port", type=int, default=5554)
     p.add_argument("--android_grpc_port", type=int, default=8554)
@@ -70,24 +75,25 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max_actions", type=int, default=100)
     p.add_argument(
         "--require_complete", action="store_true",
-        help="Return a non-zero exit code unless traversal stops because the "
-             "frontier is empty (prevents max_states/max_actions runs from being "
-             "accepted as complete)")
+        help="Return a non-zero exit code unless the persisted schema-v3 graph "
+             "passes the traversal completion certificate (frontier, scrolling, "
+             "controls, state restoration, Page/Variant, routing and capability "
+             "checks)")
     p.add_argument(
         "--no_navigation_effect_verify", dest="verify_navigation_effect",
         action="store_false", default=True,
-        help="Disable semantic before/after verification for navigation clicks")
+        help="Disable semantic before/after verification for frontier actions")
     p.add_argument("--result_dir", default="graphs",
                    help="base dir for graph output; each run is saved under "
                         "<result_dir>/<YYYYMMDD>/<app_name>/ (date / app / files)")
     p.add_argument("--resume", default=None, metavar="GRAPH_JSON",
                    help="Continue an existing traversal: path to a prior "
                         "graph.json. Its dir becomes the output dir (writes back "
-                        "into the SAME graph), the in-memory dedup/identity ledgers "
-                        "are rebuilt from it, and exploration picks up where it "
-                        "stopped (already-clicked buttons/sidebars are not re-"
-                        "explored). Falls back to a fresh run if the graph can't "
-                        "be loaded/rebuilt.")
+                         "into the SAME graph), the in-memory dedup/identity ledgers "
+                         "are rebuilt from it, and exploration picks up where it "
+                         "stopped (already-clicked buttons/sidebars are not re-"
+                         "explored). Invalid, missing, or incompatible graphs fail "
+                         "closed and are never replaced by a fresh run.")
     p.add_argument("--box_threshold", type=float, default=0.05)
     p.add_argument("--iou_threshold", type=float, default=0.7)
     p.add_argument("--region_dedup", action="store_true",
@@ -156,6 +162,29 @@ def setup_live_monitor(args) -> None:
         logger.warning("live monitor setup skipped (%s)", e)
 
 
+def write_completion_certificate(graph, output_root: str) -> dict:
+    """Derive and atomically persist the fail-closed traversal certificate."""
+    from gui_rewalk.src.core.graph.traversal_completion import (
+        evaluate_traversal_completion,
+    )
+
+    certificate = evaluate_traversal_completion(graph)
+    destination = os.path.join(output_root, "completion.json")
+    temporary = destination + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as stream:
+        json.dump(certificate, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+    os.replace(temporary, destination)
+    failed = [
+        check_id for check_id, check in certificate.get("checks", {}).items()
+        if check.get("passed") is not True
+    ]
+    logger.info(
+        "traversal completion certificate: status=%s failed_checks=%s -> %s",
+        certificate.get("status"), failed, destination)
+    return certificate
+
+
 def _build_perception(args):
     from gui_rewalk.env.utils import get_yolo_model
     from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
@@ -218,6 +247,12 @@ def run_full(args) -> int:
     from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
     from gui_rewalk.src.core.visual_traversal import visual_engine
 
+    if getattr(args, "resume", None):
+        resume_candidate = os.path.abspath(args.resume)
+        if not os.path.isfile(resume_candidate):
+            logger.error("RESUME: graph path does not exist: %s", resume_candidate)
+            return 2
+
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=args.max_tokens, temperature=args.temperature,
                         use_ark=args.use_ark, enable_thinking=args.enable_thinking)
@@ -276,8 +311,10 @@ def run_full(args) -> int:
             logger.info("RESUME: continuing existing graph %s (output_root -> %s)",
                         rp, output_root)
         else:
-            logger.warning("RESUME: --resume path %s not found — starting a FRESH "
-                           "run instead", rp)
+            # Guarded at run_full entry. Keep this branch fail-closed in case the
+            # file disappears between validation and environment construction.
+            logger.error("RESUME: graph path disappeared before load: %s", rp)
+            return 2
     if resume_graph_path is None:
         _date, _hms = time.strftime("%Y%m%d"), time.strftime("%H%M%S")
         _app = args.app_name or "app"
@@ -287,7 +324,10 @@ def run_full(args) -> int:
     os.makedirs(output_root, exist_ok=True)
     logger.info("graph output -> %s", output_root)
 
-    from gui_rewalk.src.core.app_lifecycle import startup_reset_app
+    from gui_rewalk.src.core.app_lifecycle import (
+        restart_app_preserving_data,
+        startup_reset_app,
+    )
     # #39: a11y-free desktop app-appearance must be judged VISUALLY. The a11y tree
     # is empty in route B, so the a11y-based wait_for_app would always time out →
     # ~90s tax per launch AND slow apps (LibreOffice cold start) declared dead →
@@ -302,11 +342,25 @@ def run_full(args) -> int:
     env.reset()
     if not is_android:
         time.sleep(60)
-    # Launch the target app (kill → clear → relaunch) so traversal starts on it,
-    # not on whatever was last open. Pure-visual: no a11y needed to launch/observe.
+    # Preserve application data by default so existing prerequisite resources
+    # can be bound instead of deleted. A caller may request the historical clean
+    # reset explicitly with --clean_start for an isolated reproducibility run.
     if args.app_name:
-        logger.info("Startup-resetting app '%s' ...", args.app_name)
-        if not startup_reset_app(env, args.app_name, appear_check=appear_check):
+        clean_reset = bool(getattr(args, "clean_start", False)) \
+            and not resume_graph_path
+        logger.info(
+            "%s app '%s' ...",
+            "Startup-resetting" if clean_reset
+            else "Data-preserving restart of",
+            args.app_name)
+        launch_ready = (
+            startup_reset_app(
+                env, args.app_name, appear_check=appear_check)
+            if clean_reset
+            else restart_app_preserving_data(
+                env, args.app_name, appear_check=appear_check)
+        )
+        if not launch_ready:
             logger.warning("App '%s' did not appear within timeout — continuing",
                            args.app_name)
     obs = env._get_obs()
@@ -316,7 +370,8 @@ def run_full(args) -> int:
         # crashed/off-app state would land on home). Visual engine calls this when
         # the focus guard sees an off-app screen or backtracking fails.
         if args.app_name:
-            if not startup_reset_app(env, args.app_name, appear_check=appear_check):
+            if not restart_app_preserving_data(
+                    env, args.app_name, appear_check=appear_check):
                 # App did not appear (crashed for good / not installed / wrong
                 # package). The focus guard will see we are still off-app and,
                 # after MAX_RELAUNCH_ATTEMPTS, abort instead of recording junk.
@@ -341,12 +396,18 @@ def run_full(args) -> int:
             verify_navigation_effect=getattr(
                 args, "verify_navigation_effect", True),
         )
+        certificate = write_completion_certificate(graph, output_root)
         if (getattr(args, "require_complete", False)
-                and getattr(graph, "stop_reason", "") != "frontier_empty"):
+                and certificate.get("status") != "certified"):
+            failed = [
+                check_id
+                for check_id, check in certificate.get("checks", {}).items()
+                if check.get("passed") is not True
+            ]
             logger.error(
-                "quality gate failed: traversal stopped with %r, expected "
-                "'frontier_empty' (--require_complete)",
-                getattr(graph, "stop_reason", ""))
+                "quality gate failed: traversal completion certificate is "
+                "incomplete (stop=%r, failed_checks=%s)",
+                getattr(graph, "stop_reason", ""), failed)
             return 3
         logger.info("done -> %s", output_root)
         return 0

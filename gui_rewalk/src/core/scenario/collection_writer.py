@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import networkx as nx
 
@@ -384,6 +386,251 @@ class CollectionWriter:
         })
         logger.info("Wrote episode %s (%d steps)", ep_name, len(out_steps))
         return ep_dir
+
+    def write_visual_episode(
+        self,
+        result: Dict[str, Any],
+        uid: str,
+        *,
+        instruction_meta: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Persist one M13 screenshot-only rollout without legacy annotations.
+
+        ``VisualCollectionExecutor`` keeps observations in memory so the VLM can
+        inspect them.  Those observations may contain PNG bytes, numpy arrays,
+        or other runtime-only objects and therefore cannot be dumped directly.
+        This writer extracts screenshot evidence first and then stores a compact,
+        JSON-safe transaction record.  It deliberately does *not* invent the
+        accessibility/reverse-inference fields used by :meth:`write_episode`.
+        """
+        instruction_id = str(
+            result.get("instruction_id")
+            or result.get("scenario_id")
+            or "M13"
+        )
+        ep_name = "%s_%s" % (
+            self._safe_component(instruction_id, "M13"),
+            self._safe_component(uid, "run"),
+        )
+        ep_dir = os.path.join(self.base, "episodes", ep_name)
+        ss_dir = os.path.join(ep_dir, "screenshots")
+        os.makedirs(ss_dir, exist_ok=True)
+
+        out_steps: List[Dict[str, Any]] = []
+        trajectory = result.get("trajectory") or []
+        if not isinstance(trajectory, list):
+            raise ValueError("visual trajectory must be a list")
+
+        for index, raw_step in enumerate(trajectory):
+            if not isinstance(raw_step, dict):
+                raise ValueError(f"visual trajectory step {index} must be an object")
+            before_name = self._write_observation_frame(
+                raw_step.get("observation_before"),
+                ss_dir,
+                f"step{index:03d}_before.png",
+            )
+            after_name = self._write_observation_frame(
+                raw_step.get("observation_after"),
+                ss_dir,
+                f"step{index:03d}_after.png",
+            )
+            # A cross-app activation may only expose its post-switch frame.
+            if not after_name and raw_step.get("observation") is not None:
+                after_name = self._write_observation_frame(
+                    raw_step.get("observation"),
+                    ss_dir,
+                    f"step{index:03d}_after.png",
+                )
+
+            step = {
+                "step": int(raw_step.get("step", index) or 0),
+                "kind": str(raw_step.get("kind") or "action"),
+                "app_id": str(raw_step.get("app_id") or ""),
+                "ref_id": str(raw_step.get("ref_id") or ""),
+                "action_steps": self._safe_nonnegative_int(
+                    raw_step.get("action_steps"), default=0),
+                "committed": bool(raw_step.get("committed", False)),
+                "frames": {"before": before_name, "after": after_name},
+                "context_node_id": raw_step.get("context_node_id"),
+                "arrived_node_id": raw_step.get("arrived_node_id"),
+                "action_spec": self._json_safe(raw_step.get("action_spec") or {}),
+                "grounding": self._json_safe(raw_step.get("grounding") or {}),
+                "graph_provenance": self._json_safe(
+                    raw_step.get("graph_provenance") or {}),
+            }
+            # Preconditions and semantic checks carry evidence rather than a
+            # normal action_spec. Preserve only fields actually emitted.
+            for key in (
+                "requirement", "evidence", "verification", "reason",
+                "from_app", "status",
+            ):
+                if key in raw_step:
+                    step[key] = self._json_safe(raw_step.get(key))
+            out_steps.append(step)
+
+        apps_involved = []
+        source_meta = instruction_meta or {}
+        for app_id in (
+            source_meta.get("apps_involved")
+            or [step.get("app_id") for step in out_steps]
+        ):
+            value = str(app_id or "")
+            if value and value not in apps_involved:
+                apps_involved.append(value)
+
+        meta = {
+            "schema_version": "m13.visual_collection.v1",
+            "executor": "VisualCollectionExecutor",
+            "instruction_id": instruction_id,
+            "instruction": str(result.get("instruction") or ""),
+            "app": self.app,
+            "apps_involved": apps_involved,
+            "final_status": str(result.get("final_status") or ""),
+            "scenario_success": bool(
+                result.get("scenario_success", result.get("success", False))),
+            "total_action_steps": self._safe_nonnegative_int(
+                result.get("total_action_steps"), default=0),
+            "cleanup_action_steps": self._safe_nonnegative_int(
+                result.get("cleanup_action_steps"), default=0),
+            "total_episode_action_steps": self._safe_nonnegative_int(
+                result.get(
+                    "total_episode_action_steps",
+                    result.get("total_action_steps")),
+                default=0),
+            "num_action_events": self._safe_nonnegative_int(
+                result.get("num_action_events"), default=0),
+            "app_switches": self._safe_nonnegative_int(
+                result.get("app_switches"), default=0),
+            "num_steps": len(out_steps),
+            "completed_refs": self._json_safe(result.get("completed_refs") or []),
+            "failed_refs": self._json_safe(result.get("failed_refs") or []),
+            "final_verification": self._json_safe(
+                result.get("final_verification") or {}),
+            "errors": self._json_safe(result.get("errors") or []),
+            "cleanup_report": self._json_safe(result.get("cleanup_report") or {}),
+        }
+        for key in ("type", "fixed_order", "runtime_slots", "params"):
+            if key in source_meta:
+                meta[key] = self._json_safe(source_meta.get(key))
+
+        payload = {
+            "meta": meta,
+            "capability_refs": self._json_safe(
+                result.get("capability_refs")
+                or source_meta.get("capability_refs")
+                or []),
+            "ref_results": self._json_safe(result.get("ref_results") or []),
+            "graph_provenance": self._json_safe(
+                result.get("graph_provenance") or []),
+            "steps": out_steps,
+        }
+        with open(os.path.join(ep_dir, "meta.json"), "w", encoding="utf-8") as stream:
+            json.dump(meta, stream, ensure_ascii=False, indent=2)
+        with open(
+            os.path.join(ep_dir, "trajectory.json"), "w", encoding="utf-8"
+        ) as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+
+        self._manifest.append({
+            "episode": ep_name,
+            "instruction_id": instruction_id,
+            "instruction": str(result.get("instruction") or ""),
+            "final_status": str(result.get("final_status") or ""),
+            "num_steps": len(out_steps),
+            "total_action_steps": meta["total_action_steps"],
+            "apps_involved": apps_involved,
+            "step_types": [step["kind"] for step in out_steps],
+            "schema_version": meta["schema_version"],
+        })
+        logger.info("Wrote M13 visual episode %s (%d steps)", ep_name, len(out_steps))
+        return ep_dir
+
+    @staticmethod
+    def _safe_component(value: Any, fallback: str) -> str:
+        clean = re.sub(r"[^0-9A-Za-z._-]+", "_", str(value or "")).strip("._")
+        return (clean or fallback)[:120]
+
+    @staticmethod
+    def _safe_nonnegative_int(value: Any, *, default: int) -> int:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return max(0, int(default))
+
+    @classmethod
+    def _json_safe(cls, value: Any) -> Any:
+        if value is None or isinstance(value, (str, int, bool)):
+            return value
+        if isinstance(value, float):
+            return value if math.isfinite(value) else str(value)
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            return {"binary_bytes": len(value)}
+        if isinstance(value, Mapping):
+            return {str(key): cls._json_safe(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple, set)):
+            return [cls._json_safe(item) for item in value]
+        # numpy scalar/array support without importing numpy at module import.
+        if hasattr(value, "tolist"):
+            try:
+                converted = value.tolist()
+                # Do not explode screenshot tensors into trajectory JSON.
+                shape = getattr(value, "shape", None)
+                if shape is not None and len(tuple(shape)) >= 2:
+                    return {
+                        "array_shape": [int(v) for v in tuple(shape)],
+                        "array_dtype": str(getattr(value, "dtype", "")),
+                    }
+                return cls._json_safe(converted)
+            except Exception:
+                pass
+        if hasattr(value, "to_dict") and callable(value.to_dict):
+            try:
+                return cls._json_safe(value.to_dict())
+            except Exception:
+                pass
+        return str(value)
+
+    @staticmethod
+    def _observation_image(observation: Any) -> Any:
+        if isinstance(observation, dict):
+            for key in ("screenshot", "image", "screen"):
+                if observation.get(key) is not None:
+                    return observation.get(key)
+            return None
+        return observation
+
+    @classmethod
+    def _write_observation_frame(
+        cls,
+        observation: Any,
+        directory: str,
+        filename: str,
+    ) -> str:
+        image = cls._observation_image(observation)
+        if image is None:
+            return ""
+        destination = os.path.join(directory, filename)
+        try:
+            if isinstance(image, str):
+                if not os.path.isfile(image):
+                    return ""
+                from PIL import Image
+                with Image.open(image) as source:
+                    source.convert("RGB").save(destination, format="PNG")
+            elif isinstance(image, (bytes, bytearray, memoryview)):
+                import io
+                from PIL import Image
+                with Image.open(io.BytesIO(bytes(image))) as source:
+                    source.convert("RGB").save(destination, format="PNG")
+            elif hasattr(image, "save"):
+                image.save(destination, format="PNG")
+            else:
+                from PIL import Image
+                Image.fromarray(image).convert("RGB").save(destination, format="PNG")
+        except Exception as exc:
+            logger.warning("Could not persist visual frame %s: %s", filename, exc)
+            return ""
+        return filename
 
     # ── batch-level ───────────────────────────────────────────────────
 

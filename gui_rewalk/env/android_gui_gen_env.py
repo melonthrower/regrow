@@ -235,6 +235,7 @@ class AndroidGUIGenEnv(gym.Env):
         # NOTE: 不用 env_launcher / get_controller（前者的 import 链经
         # task_evals 依赖未编译的 proto），直接
         # 构建 AndroidWorldController。
+        from absl import logging as absl_logging
         from android_env import loader
         from android_env.components import config_classes
         from android_world.env import android_world_controller
@@ -255,7 +256,12 @@ class AndroidGUIGenEnv(gym.Env):
                 ),
             ),
         )
-        env_instance = loader.load(config)
+        previous_absl_verbosity = absl_logging.get_verbosity()
+        absl_logging.set_verbosity(absl_logging.WARNING)
+        try:
+            env_instance = loader.load(config)
+        finally:
+            absl_logging.set_verbosity(previous_absl_verbosity)
         aw_controller = android_world_controller.AndroidWorldController(
             env_instance,
             install_a11y_forwarding_app=False,

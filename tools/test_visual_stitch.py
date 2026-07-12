@@ -394,7 +394,231 @@ def test_element_anchored_offset() -> int:
     return 0
 
 
+# ── Android dynamic system-bar regression ────────────────────────────────────────
+def test_dynamic_android_system_bands() -> int:
+    """Dynamic clock/gesture pixels must not defeat sticky-band removal.
+
+    The old detector scanned identical rows from y=0 / y=H-1. One changing
+    status-bar or gesture row therefore returned a zero-height sticky band and
+    pasted a navigation pill at every seam. This fixture changes *every* system
+    bar between frames while keeping an adjacent app toolbar stable.
+    """
+    print("\n=== dynamic Android system bars (fixed geometry) ===")
+    w, h = 260, 620
+    sys_top, app_top, sys_bot = 30, 46, 26
+    row_h, n_rows = 34, 52
+    content_h = row_h * n_rows
+    win_h = h - sys_top - app_top - sys_bot
+
+    content = np.full((content_h, w, 3), 244, dtype=np.uint8)
+    for i in range(n_rows):
+        y0 = i * row_h
+        content[y0:y0 + row_h] = _unique_color(i)
+        x0 = 8 + (i * 13) % (w - 42)
+        content[y0 + 6:y0 + row_h - 6, x0:x0 + 22] = (4, 4, 4)
+
+    offsets = [0]
+    while offsets[-1] < content_h - win_h:
+        offsets.append(min(offsets[-1] + 250, content_h - win_h))
+    frames = []
+    for i, off in enumerate(offsets):
+        fr = np.zeros((h, w, 3), dtype=np.uint8)
+        # Deliberately dynamic platform status bar (clock/signal/battery proxy).
+        fr[:sys_top] = ((31 * i + 17) % 255, (67 * i + 43) % 255,
+                        (97 * i + 71) % 255)
+        fr[4:sys_top - 4, 8 + 7 * i:28 + 7 * i] = (255, 255, 255)
+        # Stable *app* toolbar immediately below the dynamic status bar. The
+        # fixed system minimum must let inferred sticky detection extend over it.
+        fr[sys_top:sys_top + app_top] = (20, 112, 150)
+        fr[sys_top + 15:sys_top + 21, 24:w - 24] = (245, 245, 245)
+        y0 = sys_top + app_top
+        fr[y0:y0 + win_h] = content[off:off + win_h]
+        # Deliberately dynamic gesture/nav strip and moving pill.
+        fr[h - sys_bot:] = ((83 * i + 11) % 255, (29 * i + 23) % 255,
+                            (47 * i + 37) % 255)
+        pill_x = 52 + (i * 19) % (w - 104)
+        fr[h - 9:h - 5, pill_x:pill_x + 52] = (250, 250, 250)
+        frames.append(fr)
+
+    elem_offsets = [None] + [float(offsets[i] - offsets[i - 1])
+                             for i in range(1, len(offsets))]
+    res = vs.stitch_frames(
+        frames,
+        element_offsets=elem_offsets,
+        system_top_h=sys_top,
+        system_bot_h=sys_bot,
+        debug=True,
+    )
+    assert res is not None
+    failures = []
+
+    if res.system_top_h != sys_top or res.system_bot_h != sys_bot:
+        failures.append(
+            f"system metadata {(res.system_top_h, res.system_bot_h)} != "
+            f"{(sys_top, sys_bot)}")
+    if not (sys_top + app_top - 2 <= res.sticky_top_h
+            <= sys_top + app_top + 2):
+        failures.append(
+            f"sticky top {res.sticky_top_h} did not extend over adjacent app "
+            f"toolbar (~{sys_top + app_top})")
+    if not (sys_bot <= res.sticky_bot_h <= sys_bot + 2):
+        failures.append(f"sticky bottom {res.sticky_bot_h} != ~{sys_bot}")
+
+    expected_h = sys_top + app_top + content_h + sys_bot
+    if abs(res.image.shape[0] - expected_h) > row_h:
+        failures.append(
+            f"composite height {res.image.shape[0]} != ~{expected_h}")
+
+    # The y-map is the strongest seam assertion: exactly one top system band and
+    # one bottom system band may survive. Any old repeated pill seam contributes
+    # extra rows whose source in-frame y is inside a system band.
+    sys_rows = []
+    interior_sys_rows = []
+    for cy, (_fi, in_y) in enumerate(res.y_map):
+        in_y = int(in_y)
+        is_sys = in_y < sys_top or in_y >= h - sys_bot
+        if is_sys:
+            sys_rows.append(cy)
+            if not (cy < sys_top or cy >= res.image.shape[0] - sys_bot):
+                interior_sys_rows.append(cy)
+    if len(sys_rows) != sys_top + sys_bot:
+        failures.append(
+            f"system provenance occupies {len(sys_rows)} rows, expected exactly "
+            f"{sys_top + sys_bot} (one exterior copy)")
+    if interior_sys_rows:
+        failures.append(
+            f"{len(interior_sys_rows)} system rows remain at composite seams: "
+            f"{interior_sys_rows[:8]}")
+    if not np.array_equal(res.image[:sys_top], frames[0][:sys_top]):
+        failures.append("composite top is not the first frame's single status bar")
+    if not np.array_equal(res.image[-sys_bot:], frames[-1][-sys_bot:]):
+        failures.append("composite bottom is not the last frame's single gesture bar")
+
+    if failures:
+        print("FAIL:")
+        for failure in failures:
+            print("  -", failure)
+        return 1
+    print(f"PASS: {len(frames)} dynamic system-bar frames -> one top + one "
+          f"bottom copy; 0 interior system rows; sticky app toolbar preserved.")
+    return 0
+
+
+def test_tiled_system_band_provenance_filter() -> int:
+    """Middle tiles cannot emit system UI, even for a deliberately bad composite.
+
+    This directly exercises ``VisualTraversalEngine._perceive_tiled`` with an
+    old-style composite containing three full Android frames concatenated. The
+    middle tile is told ``system_band=none`` by design, so only y-map provenance
+    can reject its repeated clock/pill candidates.
+    """
+    print("\n=== tiled perception system-row provenance filter ===")
+    from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    frame_h, w, n_frames = 500, 240, 3
+    sys_top, sys_bot = 22, 22
+    comp_h = frame_h * n_frames
+    image = np.full((comp_h, w, 3), 232, dtype=np.uint8)
+    markers = {}
+
+    def paint(name, cy, color, mode, size=32):
+        x0, y0 = 88, cy - size // 2
+        image[y0:y0 + size, x0:x0 + size] = color
+        mid = size // 2
+        if mode == "v":
+            image[y0 + 3:y0 + size - 3, x0 + mid:x0 + size - 3] = (2, 2, 2)
+        elif mode == "h":
+            image[y0 + mid:y0 + size - 3, x0 + 3:x0 + size - 3] = (2, 2, 2)
+        else:
+            image[y0 + 3:y0 + mid, x0 + 3:x0 + mid] = (2, 2, 2)
+            image[y0 + mid:y0 + size - 3, x0 + mid:x0 + size - 3] = (2, 2, 2)
+        markers[tuple(color)] = (name, [x0, y0, size, size], [x0 + 16, cy])
+
+    app_colors = [(190, 40, 40), (40, 170, 70), (40, 80, 200)]
+    for fi in range(n_frames):
+        base = fi * frame_h
+        paint(f"system_top_{fi}", base + 8,
+              (250, 210 - 20 * fi, 30 + 30 * fi), "h", size=14)
+        paint(f"app_{fi}", base + 250, app_colors[fi], ("v", "h", "d")[fi])
+        paint(f"system_bottom_{fi}", base + frame_h - 8,
+              (210 - 20 * fi, 30 + 30 * fi, 245), "v", size=14)
+
+    ymap = np.empty((comp_h, 2), dtype=np.int32)
+    for cy in range(comp_h):
+        ymap[cy] = (cy // frame_h, cy % frame_h)
+    res = vs.StitchResult(
+        image=image,
+        y_map=ymap,
+        sticky_top_h=sys_top,
+        sticky_bot_h=sys_bot,
+        frame_h=frame_h,
+        frame_top_in_composite=[0, frame_h, 2 * frame_h],
+        system_top_h=sys_top,
+        system_bot_h=sys_bot,
+    )
+
+    class MarkerPerception:
+        def __init__(self):
+            self.last_som_image = None
+            self.calls = []
+
+        def detect_and_name(self, shot, system_band="both"):
+            from PIL import Image
+            import io
+            arr = np.asarray(Image.open(io.BytesIO(shot)).convert("RGB"))
+            self.calls.append(system_band)
+            self.last_som_image = arr
+            out = []
+            for color, (name, _bbox, _center) in markers.items():
+                mask = np.all(arr == np.asarray(color, dtype=np.uint8), axis=-1)
+                yy, xx = np.where(mask)
+                if not len(xx):
+                    continue
+                x0, x1 = int(xx.min()), int(xx.max()) + 1
+                y0, y1 = int(yy.min()), int(yy.max()) + 1
+                out.append(VisualElement(
+                    id=len(out), name=name,
+                    bbox_xywh=[x0, y0, x1 - x0, y1 - y0],
+                    center=[(x0 + x1) // 2, (y0 + y1) // 2],
+                    el_type="icon", interactive=True,
+                    category="navigation", source="synthetic"))
+            return out
+
+    engine = object.__new__(VisualTraversalEngine)
+    engine.perception = MarkerPerception()
+    engine.STITCH_TILE_OVERLAP_PX = 80
+    elements, _som, calls = engine._perceive_tiled(
+        res, vs.encode_png(image), cap=650)
+    names = {e.name for e in elements}
+    failures = []
+    leaked = sorted(name for name in names if name.startswith("system_"))
+    if leaked:
+        failures.append(f"system UI leaked from tiled perception: {leaked}")
+    missing_apps = sorted({f"app_{i}" for i in range(n_frames)} - names)
+    if missing_apps:
+        failures.append(f"real app markers were over-filtered: {missing_apps}")
+    if "none" not in engine.perception.calls:
+        failures.append(
+            f"fixture did not exercise a middle tile: {engine.perception.calls}")
+    if calls != len(engine.perception.calls) or calls < 3:
+        failures.append(
+            f"unexpected tile call accounting: returned={calls}, "
+            f"seen={engine.perception.calls}")
+
+    if failures:
+        print("FAIL:")
+        for failure in failures:
+            print("  -", failure)
+        return 1
+    print(f"PASS: calls={engine.perception.calls}; middle tile emitted 0 system "
+          f"elements and preserved {sorted(names)}.")
+    return 0
+
+
 if __name__ == "__main__":
     rc = main()
     rc |= test_element_anchored_offset()
+    rc |= test_dynamic_android_system_bands()
+    rc |= test_tiled_system_band_provenance_filter()
     sys.exit(rc)

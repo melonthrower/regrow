@@ -5,6 +5,7 @@ is it consistent? Verdicts:
   no_effect                 -> effect="no": dead click (clicked IPv4 tab but dialog
                                stayed on Identity; clicked something, nothing changed)
   transitioned_consistent   -> effect="yes" + consistent: took effect, right result
+  blocked                   -> effect="yes" + explicit same-feature environment block
   transitioned_inconsistent -> effect="yes" + not consistent: took effect, mis-click
   uncertain                 -> no agent / VLM error / unparseable
 
@@ -68,15 +69,23 @@ r = ClickEffectVerifier(ag).verify(B, "Network", A)
 check("effect=yes + inconsistent -> transitioned_inconsistent",
       r["verdict"] == "transitioned_inconsistent")
 
-# 4. unparseable / missing effect -> uncertain (fail-open)
+# 4. action reached the same feature but an explicit environment state blocked it.
+ag = FakeAgent(
+    '{"effect":"yes","consistent":false,"blocked":true,'
+    '"note":"same Bluetooth page says airplane mode prevents enabling"}')
+r = ClickEffectVerifier(ag).verify(B, "Enable Bluetooth", A)
+check("explicit same-feature environment gate -> blocked",
+      r["verdict"] == "blocked")
+
+# 5. unparseable / missing effect -> uncertain (fail-closed)
 r = ClickEffectVerifier(FakeAgent("not json")).verify(B, "X", A)
 check("unparseable -> uncertain", r["verdict"] == "uncertain")
 
-# 5. no agent -> uncertain
+# 6. no agent -> uncertain
 r = ClickEffectVerifier(None).verify(B, "X", A)
 check("no agent -> uncertain", r["verdict"] == "uncertain")
 
-# 6. agent raises -> uncertain
+# 7. agent raises -> uncertain
 class Boom:
     def predict_mm(self, p, i): raise RuntimeError("boom")
 r = ClickEffectVerifier(Boom()).verify(B, "X", A)

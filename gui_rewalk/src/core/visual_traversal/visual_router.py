@@ -34,6 +34,51 @@ def _norm(s: Optional[str]) -> str:
     return " ".join(_TOK.findall((s or "").lower()))
 
 
+def _routing_verified(edge: Dict[str, Any]) -> bool:
+    """Whether an observed transition is allowed in the replay route view.
+
+    Schema-v3 edges carry an explicit flag.  Historical graphs predate that
+    field, so only their positive landing/effect evidence is accepted; an
+    absent/uncertain verdict is never silently upgraded.
+    """
+    if "routing_verified" in edge:
+        return edge.get("routing_verified") is True
+    if edge.get("landing_verified") is True:
+        return True
+    return str(edge.get("effect_verdict") or "").strip().lower() in {
+        "success", "verified", "transitioned_consistent"
+    }
+
+
+def _replay_selector_value(edge: Dict[str, Any], key: str) -> str:
+    action = edge.get("action") if isinstance(edge.get("action"), dict) else {}
+    selector = (action.get("selector")
+                if isinstance(action.get("selector"), dict) else {})
+    return str(selector.get(key) or edge.get(key) or "")
+
+
+def _is_click_replayable(edge: Dict[str, Any]) -> bool:
+    """VisualRouter can replay one live-grounded click, never a hidden recipe."""
+    if str(edge.get("transition_kind") or "").strip().casefold() \
+            == "prerequisite_setup":
+        return False
+    try:
+        if int(edge.get("action_steps", 1) or 1) != 1:
+            return False
+    except (TypeError, ValueError):
+        return False
+    sequence = edge.get("action_sequence") or []
+    if isinstance(sequence, list) and len(sequence) > 1:
+        return False
+    action = edge.get("action") if isinstance(edge.get("action"), dict) else {}
+    action_type = str(
+        action.get("action_type") or action.get("type") or ""
+    ).strip().upper()
+    # Empty means a verified legacy topology edge.  Schema-v3 actions are
+    # explicit; any non-click primitive needs a recipe executor, not this router.
+    return not action_type or action_type == "CLICK"
+
+
 class VisualRouter:
     """Fewest-hop router over the node-region-button graph (§11 Q1/Q2/Q6).
 
@@ -76,15 +121,31 @@ class VisualRouter:
         page it opens) carry dst=None: they are the "registered but unexplored" edges
         the explorer still has to CLICK to build the button→page edge (the补点 the
         user described). Direct edges observed from THIS page override on collision."""
-        g = getattr(self.graph, "graph", None)
+        # StateGraph's compact topology can reference several semantic
+        # ActionEdges for the same source/target pair.  Its display attributes
+        # are therefore not a replay contract: the most recently observed,
+        # unverified action may coexist with an older verified one.  Route from
+        # the derived view, which selects a verified ActionEdge representative.
+        g = getattr(self.graph, "routing_graph", None)
+        if callable(g):
+            g = g()
+        if g is None:
+            # Tiny/legacy graph adapters do not expose a derived route view;
+            # retain the explicit per-edge verification filter below.
+            g = getattr(self.graph, "graph", None)
         if g is None:
             return {}
         # ③ button → dest, aggregated over ALL pages (shared region ⇒ same dest)
-        label_dst: Dict[str, str] = {}
+        label_destinations: Dict[Tuple[str, str], set[str]] = {}
         for _u, v, d in g.edges(data=True):
-            k = _norm(d.get("element_label", ""))
-            if k and k not in label_dst:
-                label_dst[k] = v
+            if not _routing_verified(d):
+                continue
+            if not _is_click_replayable(d):
+                continue
+            k = _norm(_replay_selector_value(d, "element_label"))
+            region_key = _norm(_replay_selector_value(d, "region"))
+            if k:
+                label_destinations.setdefault((region_key, k), set()).add(v)
         edges: Dict[str, Dict[str, Any]] = {}
         # ①② page → its regions (seen_on) → their buttons (names, incl. unclicked)
         for r in getattr(self.regions, "_regions", {}).values():
@@ -94,15 +155,23 @@ class VisualRouter:
                 k = _norm(btn)
                 if not k or k in edges:
                     continue
+                destinations = label_destinations.get((_norm(r.role), k), set())
                 edges[k] = {"label": btn, "region": r.role,
-                            "dst": label_dst.get(k)}   # None ⇒ registered, unexplored
+                            "dst": (next(iter(destinations))
+                                    if len(destinations) == 1 else None)}
         # direct out-edges (observed from THIS page) win
         if node_id in g:
             for _u, v, d in g.out_edges(node_id, data=True):
-                k = _norm(d.get("element_label", ""))
+                if not _routing_verified(d):
+                    continue
+                if not _is_click_replayable(d):
+                    continue
+                replay_label = _replay_selector_value(d, "element_label")
+                replay_region = _replay_selector_value(d, "region")
+                k = _norm(replay_label)
                 if k:
-                    edges[k] = {"label": d.get("element_label", ""),
-                                "region": d.get("region", ""), "dst": v}
+                    edges[k] = {"label": replay_label,
+                                "region": replay_region, "dst": v}
         return edges
 
     # ── Q1 plan ────────────────────────────────────────────────────────────

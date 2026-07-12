@@ -4,11 +4,13 @@
 
 | 当前模块 | 文档 |
 |---|---|
-| 纯视觉遍历、状态、Router、resume、region 与 modal | [visual_traversal.md](visual_traversal.md) |
-| 纯视觉图存储 | [state_graph.md](state_graph.md) |
+| 纯视觉 Page/Variant 遍历、在线能力发现、权限 gate、Router、resume、region 与 modal | [visual_traversal.md](visual_traversal.md) |
+| schema v3 Page/Variant、ActionEdge attempts 与 verified routing | [state_graph.md](state_graph.md) |
+| 只读 Page/Variant 能力图规则/VLM 质检与标注截图证据 | [graph_quality_agent.md](graph_quality_agent.md) |
 | 环境、截图-only VLM、应用生命周期与配置 | [env_and_config.md](env_and_config.md) |
-| 页面 capability synthesis | [capability_synthesizer.md](capability_synthesizer.md) |
-| 未来 screenshot-only 采集执行器契约 | [visual_collection.md](visual_collection.md) |
+| 遍历期在线 capability discovery 与可选离线归一/旧图入口 | [capability_synthesizer.md](capability_synthesizer.md) |
+| 联邦跨应用能力组合 | [crossapp_composition_design.md](crossapp_composition_design.md) |
+| M13 screenshot-only 采集执行器 | [visual_collection.md](visual_collection.md) |
 | 滚动/scroll map 设计 | [scroll_scheme.md](scroll_scheme.md) |
 | 调试记录器 | [debug_agent_divergence_recorder.md](debug_agent_divergence_recorder.md) |
 

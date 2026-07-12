@@ -9,12 +9,16 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
+import json
 import logging
 import os
+import re
 import tempfile
-from typing import Dict, List, Optional, Tuple
+import unicodedata
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import imagehash
 from PIL import Image
@@ -129,6 +133,239 @@ def normalize_button_names(names) -> set:
     return out
 
 
+def canonical_page_name(page_name: str) -> str:
+    """Return a stable semantic key for one page responsibility.
+
+    Page identity deliberately ignores variant facts such as an empty/non-empty
+    list or a feature gate's current value.  It keeps meaningful digits, so
+    distinct responsibilities such as ``IPv4`` and ``IPv6`` do not collapse.
+    Callers whose visible title contains instance data should pass a stable
+    semantic key to :func:`compute_page_id` (for example ``alarm_detail``).
+    """
+    text = unicodedata.normalize("NFKC", str(page_name or "")).casefold()
+    text = re.sub(r"[_\W]+", " ", text, flags=re.UNICODE)
+    return " ".join(text.split())
+
+
+def compute_page_id(
+    page_name: str,
+    *,
+    semantic_key: str = "",
+    namespace: str = "",
+) -> str:
+    """Compute a stable page id from semantic responsibility, never state facts.
+
+    ``semantic_key`` is the explicit parameterisation hook for homogeneous detail
+    instances whose visible titles contain object data.  Graphs are app-scoped,
+    but ``namespace`` can be supplied by callers that need globally-qualified ids.
+    """
+    key = canonical_page_name(semantic_key or page_name) or "unknown"
+    scope = canonical_page_name(namespace)
+    raw = f"{scope}|{key}" if scope else key
+    return "p" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:15]
+
+
+def semantic_page_key(page_name: str, elements=None) -> str:
+    """Combine the page label with stable primary-navigation context.
+
+    State values, list instances and inner tabs stay variant evidence.  A
+    selected primary/sidebar destination, however, disambiguates applications
+    whose VLM repeatedly emits the generic title ``Settings`` for every panel.
+    """
+    base = canonical_page_name(page_name) or "unknown"
+    primary = set()
+    for element in elements or ():
+        if isinstance(element, str):
+            continue
+        category = canonical_page_name(_element_field(element, "category", ""))
+        region = canonical_page_name(_element_field(element, "region", ""))
+        group = canonical_page_name(_element_field(element, "group", ""))
+        selected = bool(_element_field(element, "selected", False))
+        name = canonical_page_name(_element_field(element, "name", ""))
+        if (
+            selected and not group and category == "navigation" and name
+            and region in {
+                "nav sidebar", "sidebar", "primary navigation", "navigation",
+                "bottom navigation", "bottom nav",
+            }
+        ):
+            primary.add(name)
+    if not primary:
+        return base
+    return base + " / " + " / ".join(sorted(primary))
+
+
+def _element_field(element: Any, name: str, default: Any = None) -> Any:
+    if isinstance(element, Mapping):
+        return element.get(name, default)
+    return getattr(element, name, default)
+
+
+def _canonical_fact_value(value: Any) -> Any:
+    """Convert caller facts into deterministic, JSON-safe identity material."""
+    if isinstance(value, Mapping):
+        return {
+            str(key): _canonical_fact_value(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = [_canonical_fact_value(item) for item in value]
+        return sorted(
+            items,
+            key=lambda item: json.dumps(
+                item, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+        )
+    if isinstance(value, str):
+        return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return " ".join(str(value).casefold().split())
+
+
+def observed_variant_facts(
+    elements,
+    extra_facts: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Extract functional facts that distinguish variants of one semantic page.
+
+    Dynamic display values are intentionally excluded.  Repeated data rows fold
+    to group-presence, while available functions, selected navigation modes,
+    structured state values and access gates remain.  Consequently two alarm
+    detail instances with the same controls share a variant, while Alarm empty vs
+    populated and Bluetooth off vs on remain distinct variants.
+
+    ``elements`` may contain VisualElement-like objects, mappings, or the string
+    tokens produced by :func:`signature_names`.
+    """
+    functions = set()
+    groups = set()
+    selected = set()
+    states: Dict[str, str] = {}
+    availability: Dict[str, str] = {}
+
+    for element in elements or ():
+        if isinstance(element, str):
+            token = " ".join(element.strip().casefold().split())
+            if not token:
+                continue
+            if token.startswith("selected:"):
+                selected.add(token[len("selected:"):].strip())
+            elif token.startswith("state:") and "=" in token:
+                key, value = token[len("state:"):].split("=", 1)
+                if key.strip() and value.strip():
+                    states[key.strip()] = value.strip()
+            elif token.startswith("grp:"):
+                group = token[len("grp:"):].strip()
+                if group:
+                    groups.add(group)
+            elif token not in _GENERIC_BUTTONS and len(token) >= 2:
+                functions.add(token)
+            continue
+
+        name = " ".join(str(_element_field(element, "name", "") or "")
+                        .strip().casefold().split())
+        category = " ".join(str(_element_field(element, "category", "") or "")
+                            .strip().casefold().split())
+        group = " ".join(str(_element_field(element, "group", "") or "")
+                         .strip().casefold().split())
+        if group:
+            groups.add(group)
+        elif name and category != "display" and name not in _GENERIC_BUTTONS:
+            functions.add(name)
+
+        if (name and bool(_element_field(element, "selected", False))
+                and category == "navigation"):
+            selected.add(name)
+
+        state_key = " ".join(str(_element_field(element, "state_key", "") or "")
+                             .strip().casefold().split())
+        state_value = " ".join(str(_element_field(element, "state_value", "") or "")
+                               .strip().casefold().split())
+        effect_scope = " ".join(str(
+            _element_field(element, "effect_scope", "") or "")
+            .replace("_", " ").strip().casefold().split())
+        if (bool(_element_field(element, "stateful", False))
+                and effect_scope == "function set"
+                and state_key
+                and state_value in {"off", "on", "mixed", "unknown"}):
+            states[state_key] = state_value
+
+        blocked_reason = " ".join(str(
+            _element_field(element, "blocked_reason", "") or "")
+            .strip().casefold().split())
+        enabled = _element_field(element, "enabled", None)
+        requires_permission = bool(
+            _element_field(element, "requires_permission", False))
+        if name and (enabled is False or requires_permission or blocked_reason):
+            availability[name] = (
+                blocked_reason
+                or ("permission_required" if requires_permission else "disabled")
+            )
+
+    facts: Dict[str, Any] = {
+        "functions": sorted(functions),
+        "groups": sorted(groups),
+        "selected": sorted(selected),
+        "states": dict(sorted(states.items())),
+        "availability": dict(sorted(availability.items())),
+    }
+    if extra_facts:
+        facts["observed"] = _canonical_fact_value(extra_facts)
+    return facts
+
+
+def variant_signature(facts: Mapping[str, Any]) -> str:
+    """Return the canonical, human-inspectable signature for variant facts."""
+    return json.dumps(
+        _canonical_fact_value(dict(facts or {})),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def compute_variant_signature(facts: Mapping[str, Any]) -> str:
+    """Compatibility spelling for :func:`variant_signature`."""
+    return variant_signature(facts)
+
+
+def compute_variant_id(page_id: str, facts: Mapping[str, Any]) -> str:
+    """Compute a stable variant id scoped to one semantic page."""
+    raw = f"{str(page_id or '')}|{variant_signature(facts)}"
+    return "v" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:15]
+
+
+def _merge_observed_variant_facts(
+    previous: Mapping[str, Any], current: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Accumulate a richer observation of the same execution state.
+
+    Initial registration may only see the top viewport; scroll aggregation then
+    supplies the complete function set.  Missing facts in that preliminary frame
+    are not evidence that a function disappeared.  True functional changes must
+    receive a different execution state id, so enrichment is monotonic here.
+    """
+    merged = copy.deepcopy(dict(previous or {}))
+    for key in ("functions", "groups", "selected"):
+        values = set(merged.get(key) or [])
+        values.update(current.get(key) or [])
+        merged[key] = sorted(values)
+    for key in ("states", "availability", "observed"):
+        prior = merged.get(key)
+        incoming = current.get(key)
+        if isinstance(prior, Mapping) or isinstance(incoming, Mapping):
+            values = dict(prior or {})
+            values.update(copy.deepcopy(dict(incoming or {})))
+            if values or key in current or key in merged:
+                merged[key] = values
+        elif incoming is not None:
+            merged[key] = copy.deepcopy(incoming)
+    for key, value in current.items():
+        if key not in merged:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
 def signature_names(elements) -> list:
     """页面身份签名的名单 —— 把「内容重复单元(group)」折叠掉 (§1+§7).
 
@@ -150,6 +387,42 @@ def signature_names(elements) -> list:
             if n:
                 out.append(n)
             continue
+        # A selected NAVIGATION item changes which functional surface is active
+        # even when the surrounding list/region skeleton is identical (Settings
+        # Applications: Accerciser vs Calendar; tabbed editors; sidebars).  Keep
+        # this mode token even when the row belongs to a folded list group.  Data
+        # selections such as a wallpaper thumbnail are intentionally excluded:
+        # their value changes, but the page's available function set does not.
+        n = (getattr(e, "name", "") or "").strip()
+        if (n and getattr(e, "selected", False)
+                and (getattr(e, "category", "") or "").strip().lower()
+                == "navigation"):
+            out.append("selected:" + n)
+        # Functional-surface state is part of node identity.  Two values of a
+        # feature gate can share the same page/regions/control labels while
+        # exposing different reachable functions.  Value-only widget
+        # changes deliberately do not enter identity and therefore cannot create a
+        # Cartesian product of ordinary preferences.
+        if (getattr(e, "stateful", False)
+                and (getattr(e, "effect_scope", "") or "").strip().lower()
+                == "function_set"):
+            state_key = (getattr(e, "state_key", "") or "").strip().lower()
+            state_value = (getattr(e, "state_value", "") or "").strip().lower()
+            if state_key and state_value in {"off", "on", "mixed", "unknown"}:
+                out.append(f"state:{state_key}={state_value}")
+        enabled = getattr(e, "enabled", None)
+        requires_permission = bool(getattr(e, "requires_permission", False))
+        blocked_reason = " ".join(str(
+            getattr(e, "blocked_reason", "") or "")
+            .strip().lower().split())
+        if n and (enabled is not None or requires_permission or blocked_reason):
+            if enabled is False or requires_permission or blocked_reason:
+                status = "blocked:" + (
+                    blocked_reason
+                    or ("permission required" if requires_permission else "disabled"))
+            else:
+                status = "available"
+            out.append(f"availability:{n.strip().lower()}={status}")
         g = (getattr(e, "group", "") or "").strip().lower()
         if g:
             if g not in seen_groups:
@@ -302,9 +575,15 @@ class VisualStateRegistry:
         self,
         phash_threshold: int = PHASH_DISTANCE_THRESHOLD,
         ssim_threshold: float = SSIM_CONFIRM_THRESHOLD,
+        namespace: str = "",
     ):
         self.phash_threshold = phash_threshold
         self.ssim_threshold = ssim_threshold
+        # Page ids must stay in one namespace through initial registration,
+        # richer observation refinement and resume.  Letting engine call sites
+        # alternate between an empty and app-qualified namespace makes the same
+        # state oscillate between two page/variant hashes.
+        self.namespace = str(namespace or "")
         # state_id -> (phash object, screenshot_path). pHash is stored ONLY for
         # diagnostics + the dist==0 exact-identical merge; it does NOT decide
         # same-vs-different identity (region-set / button-set do — 方向1).
@@ -330,6 +609,218 @@ class VisualStateRegistry:
         # the SOLE merge discriminator — pHash NEVER merges (it false-merged similar-
         # layout pages: Privacy≈Bluetooth pHash-dist 4 -> stranded-click desync).
         self._region_sets: Dict[str, set] = {}
+        # Page labels are supporting semantic evidence, not primary identity.
+        # They are persisted in graph nodes and rebuilt on resume; the registry
+        # uses them only to prevent an unconditional same-region merge.
+        self._page_names: Dict[str, str] = {}
+        # Two-level identity projection. Existing state ids remain executable
+        # variant nodes; these maps only group them under stable semantic pages.
+        self._state_page_ids: Dict[str, str] = {}
+        self._state_variant_ids: Dict[str, str] = {}
+        self._state_page_keys: Dict[str, str] = {}
+        self._variant_facts: Dict[str, Dict[str, Any]] = {}
+        self._page_states: Dict[str, set] = {}
+        self._variant_states: Dict[str, set] = {}
+
+    def record_page_variant(
+        self,
+        state_id: str,
+        page_name: str,
+        elements=None,
+        observed_facts: Optional[Mapping[str, Any]] = None,
+        *,
+        semantic_page_key: str = "",
+        namespace: str = "",
+    ) -> Tuple[str, str]:
+        """Record the semantic page and functional variant for an execution node.
+
+        The first non-empty semantic page key wins, keeping a state stable when a
+        later VLM label fluctuates. A state first registered without a page label
+        may be upgraded once a real label becomes available. Multiple state ids may
+        map to the same variant id, which exposes historical over-splitting without
+        changing current execution-node behaviour.
+        """
+        state_id = str(state_id or "")
+        if not state_id:
+            raise ValueError("state_id is required")
+
+        supplied_key = canonical_page_name(
+            semantic_page_key or globals()["semantic_page_key"](page_name, elements)
+        )
+        page_key = supplied_key or f"state:{state_id}"
+        effective_namespace = str(namespace or self.namespace)
+        candidate_page_id = compute_page_id(
+            page_name,
+            semantic_key=page_key,
+            namespace=effective_namespace,
+        )
+        old_page_id = self._state_page_ids.get(state_id)
+        old_page_key = self._state_page_keys.get(state_id, "")
+        old_was_fallback = old_page_key.startswith("state:")
+        is_refinement = bool(
+            old_page_key
+            and supplied_key.startswith(old_page_key + " ")
+            and old_page_key == canonical_page_name(page_name)
+        )
+
+        if old_page_id and not supplied_key:
+            # A transient missing VLM page label must not erase an established
+            # semantic page assignment on a revisit.
+            page_id = old_page_id
+            page_key = old_page_key
+        elif old_page_id and supplied_key and old_page_key != supplied_key \
+                and not old_was_fallback and not is_refinement:
+            logger.debug(
+                "page label for state %s changed %r -> %r; keeping stable page %s",
+                state_id, old_page_key, supplied_key, old_page_id)
+            page_id = old_page_id
+            page_key = old_page_key
+        else:
+            page_id = candidate_page_id
+            if old_page_id and old_page_id != page_id:
+                self._page_states.get(old_page_id, set()).discard(state_id)
+            self._state_page_ids[state_id] = page_id
+            self._state_page_keys[state_id] = page_key
+            self._page_states.setdefault(page_id, set()).add(state_id)
+
+        old_variant_id = self._state_variant_ids.get(state_id)
+        facts = observed_variant_facts(elements, observed_facts)
+        if old_variant_id and old_page_id == page_id:
+            facts = _merge_observed_variant_facts(
+                self._variant_facts.get(old_variant_id, {}), facts)
+        variant_id = compute_variant_id(page_id, facts)
+        if old_variant_id and old_variant_id != variant_id:
+            self._variant_states.get(old_variant_id, set()).discard(state_id)
+        self._state_variant_ids[state_id] = variant_id
+        self._variant_states.setdefault(variant_id, set()).add(state_id)
+        self._variant_facts[variant_id] = facts
+
+        # Keep reverse maps coherent for the stable-existing branch too.
+        self._state_page_ids.setdefault(state_id, page_id)
+        self._state_page_keys.setdefault(state_id, page_key)
+        self._page_states.setdefault(page_id, set()).add(state_id)
+        self._state_variant_ids[state_id] = variant_id
+        self._variant_states.setdefault(variant_id, set()).add(state_id)
+        self._variant_facts[variant_id] = facts
+        return page_id, variant_id
+
+    def _ensure_page_variant(self, state_id: str) -> None:
+        if state_id in self._state_page_ids and state_id in self._state_variant_ids:
+            return
+        if state_id not in self._states and state_id not in self._page_names:
+            return
+        self.record_page_variant(
+            state_id,
+            self._page_names.get(state_id, ""),
+            elements=sorted(self._buttons.get(state_id, frozenset())),
+        )
+
+    def page_id_of(self, state_id: str) -> Optional[str]:
+        self._ensure_page_variant(state_id)
+        return self._state_page_ids.get(state_id)
+
+    def page_id_for_state(self, state_id: str) -> Optional[str]:
+        return self.page_id_of(state_id)
+
+    def variant_id_of(self, state_id: str) -> Optional[str]:
+        self._ensure_page_variant(state_id)
+        return self._state_variant_ids.get(state_id)
+
+    def variant_id_for_state(self, state_id: str) -> Optional[str]:
+        return self.variant_id_of(state_id)
+
+    def variant_facts_of(self, state_id: str) -> Dict[str, Any]:
+        variant_id = self.variant_id_of(state_id)
+        if not variant_id:
+            return {}
+        return _canonical_fact_value(self._variant_facts.get(variant_id, {}))
+
+    def observed_facts_of(self, state_id: str) -> Dict[str, Any]:
+        return self.variant_facts_of(state_id)
+
+    def states_for_page(self, page_id: str) -> Tuple[str, ...]:
+        return tuple(sorted(self._page_states.get(str(page_id or ""), set())))
+
+    def variants_for_page(self, page_id: str) -> Tuple[str, ...]:
+        return tuple(sorted({
+            self._state_variant_ids[state_id]
+            for state_id in self._page_states.get(str(page_id or ""), set())
+            if state_id in self._state_variant_ids
+        }))
+
+    def states_for_variant(self, variant_id: str) -> Tuple[str, ...]:
+        return tuple(sorted(self._variant_states.get(str(variant_id or ""), set())))
+
+    def unregister_state(self, state_id: str) -> bool:
+        """Remove one provisional execution state from every registry index.
+
+        Traversal registers a post-click frame before semantic verification so
+        that the verifier can inspect structured page/variant facts.  When a
+        stateful control is then *proven* to have had no effect, that provisional
+        frame can be a cursor/annotation jitter duplicate of its source.  The
+        engine may discard it only after the graph has independently confirmed
+        that the node has no committed references; this method performs the
+        registry half of that transaction.
+        """
+        state_id = str(state_id or "")
+        if not state_id:
+            return False
+        present = any(
+            state_id in mapping
+            for mapping in (
+                self._states,
+                self._buttons,
+                self._coverage,
+                self._clicked,
+                self._region_sets,
+                self._page_names,
+                self._state_page_ids,
+                self._state_variant_ids,
+                self._state_page_keys,
+            )
+        )
+        if not present:
+            return False
+
+        page_id = self._state_page_ids.pop(state_id, None)
+        variant_id = self._state_variant_ids.pop(state_id, None)
+        self._state_page_keys.pop(state_id, None)
+        for mapping in (
+            self._states,
+            self._buttons,
+            self._coverage,
+            self._clicked,
+            self._region_sets,
+            self._page_names,
+        ):
+            mapping.pop(state_id, None)
+
+        if page_id:
+            members = self._page_states.get(page_id)
+            if members is not None:
+                members.discard(state_id)
+                if not members:
+                    self._page_states.pop(page_id, None)
+        else:
+            for known_page, members in list(self._page_states.items()):
+                members.discard(state_id)
+                if not members:
+                    self._page_states.pop(known_page, None)
+
+        if variant_id:
+            members = self._variant_states.get(variant_id)
+            if members is not None:
+                members.discard(state_id)
+                if not members:
+                    self._variant_states.pop(variant_id, None)
+                    self._variant_facts.pop(variant_id, None)
+        else:
+            for known_variant, members in list(self._variant_states.items()):
+                members.discard(state_id)
+                if not members:
+                    self._variant_states.pop(known_variant, None)
+                    self._variant_facts.pop(known_variant, None)
+        return True
 
     def _ssim(self, path_a: str, path_b: str) -> float:
         try:
@@ -365,23 +856,121 @@ class VisualStateRegistry:
             return 1.0, False
         return len(_cur & _cand) / min(len(_cur), len(_cand)), True
 
+    @staticmethod
+    def _normal_page_name(value) -> str:
+        return " ".join(str(value or "").lower().split())
+
+    def _region_function_verdict(self, button_names, cand_id,
+                                 page_name: str = "") -> str:
+        """same/different/ambiguous functional surface under one region set.
+
+        Region geometry is a candidate-retrieval signal.  Identity is the
+        available function set: an identical layout with a different selected
+        navigation item or substantially different controls is a different
+        node.  A Jaccard comparison (rather than subset overlap) is deliberate:
+        one gate value is often a strict subset of the other, but a change in
+        reachable functions means the states must split.
+        """
+        common = self._common_buttons()
+        current = frozenset(normalize_button_names(button_names or [])) - common
+        known = self._buttons.get(cand_id, frozenset()) - common
+        if not current or not known:
+            return "ambiguous"
+
+        selected_current = {x for x in current if x.startswith("selected:")}
+        selected_known = {x for x in known if x.startswith("selected:")}
+        if selected_current and selected_known \
+                and selected_current != selected_known:
+            return "different"
+
+        def _state_modes(tokens):
+            modes = {}
+            for token in tokens:
+                if not token.startswith("state:") or "=" not in token:
+                    continue
+                key, value = token[len("state:"):].split("=", 1)
+                if key:
+                    modes[key] = value
+            return modes
+
+        state_current = _state_modes(current)
+        state_known = _state_modes(known)
+        shared_state_keys = set(state_current) & set(state_known)
+        if any(state_current[key] != state_known[key]
+               for key in shared_state_keys):
+            return "different"
+        # A missing state token is schema/grounding uncertainty, never enough to
+        # auto-merge a legacy node with a state-aware functional surface.
+        if bool(state_current) != bool(state_known) \
+                or set(state_current) != set(state_known):
+            return "ambiguous"
+
+        def _availability_modes(tokens):
+            modes = {}
+            for token in tokens:
+                if not token.startswith("availability:") or "=" not in token:
+                    continue
+                key, value = token[len("availability:"):].split("=", 1)
+                if key:
+                    modes[key] = value
+            return modes
+
+        availability_current = _availability_modes(current)
+        availability_known = _availability_modes(known)
+        shared_availability = set(availability_current) & set(availability_known)
+        if any(availability_current[key] != availability_known[key]
+               for key in shared_availability):
+            return "different"
+        if bool(availability_current) != bool(availability_known) \
+                or set(availability_current) != set(availability_known):
+            return "ambiguous"
+
+        # Selected mode is handled above; compare the remaining available
+        # controls/content skeleton without letting one extra token dominate.
+        current_core = current - selected_current - {
+            x for x in current
+            if x.startswith("state:") or x.startswith("availability:")}
+        known_core = known - selected_known - {
+            x for x in known
+            if x.startswith("state:") or x.startswith("availability:")}
+        if not current_core or not known_core:
+            return "ambiguous"
+        jaccard = len(current_core & known_core) / len(current_core | known_core)
+        current_page = self._normal_page_name(page_name)
+        known_page = self._normal_page_name(self._page_names.get(cand_id, ""))
+        if current_page and known_page and current_page != known_page:
+            if jaccard <= 0.70:
+                return "different"
+            return "ambiguous"
+        if jaccard >= 0.78:
+            return "same"
+        if jaccard <= 0.45:
+            return "different"
+        return "ambiguous"
+
     def region_set_of(self, sid: str) -> set:
         """[2026-07-07 用户 问题1] 某节点登记时的区块集(身份 rset)。空 = 无身份。"""
         return set(self._region_sets.get(sid, set()))
 
-    def sid_for_region_set(self, rset):
+    def sid_for_region_set(self, rset, button_names=None, page_name: str = ""):
         """[2026-07-07 用户 问题1] 用区块集反查匹配的已登记节点(verdict==same),
         找不到返回 None。串页自纠用它绕过可能出错的 replay/identify 落点,直接按当前
         帧真实区块集定位真实节点(rset-verdict 已验证可靠,fc20 0 假合并)。"""
         if not rset:
             return None
         for sid, known_rs in self._region_sets.items():
-            if region_set_verdict(rset, known_rs) == "same":
+            if region_set_verdict(rset, known_rs) != "same":
+                continue
+            if button_names is None:
+                return sid
+            if self._region_function_verdict(
+                    button_names, sid, page_name) == "same":
                 return sid
         return None
 
     def register(self, screenshot_bytes: bytes, screenshot_path: str,
-                 judge=None, button_names=None, region_set=None) -> Tuple[str, bool]:
+                 judge=None, button_names=None, region_set=None,
+                 page_name: str = "") -> Tuple[str, bool]:
         """Return (state_id, is_new).
 
         Layered identity (cheap → expensive):
@@ -403,6 +992,14 @@ class VisualStateRegistry:
         phash_hex = StateGraph.compute_visual_state_id(screenshot_bytes)
         ph = imagehash.hex_to_hash(phash_hex)
 
+        def _result(state_id: str, is_new: bool) -> Tuple[str, bool]:
+            self.record_page_variant(
+                state_id,
+                page_name,
+                elements=button_names,
+            )
+            return state_id, is_new
+
         # [2026-07-07 用户] REGION-SET IDENTITY = the SOLE merge discriminator; pHash
         # does NOT merge (it false-merged similar-layout pages — Privacy≈Bluetooth
         # pHash-dist 4 -> stranded-click desync). same set -> merge; ±1 region (seg
@@ -415,7 +1012,31 @@ class VisualStateRegistry:
             for sid, known_rs in self._region_sets.items():
                 v = region_set_verdict(rs, known_rs)
                 if v == "same":
+                    functional = self._region_function_verdict(
+                        button_names, sid, page_name)
+                    if functional == "different":
+                        logger.info(
+                            "[region-id] rset same as %s but available function "
+                            "set differs -> SPLIT", sid[:8])
+                        continue
+                    if functional == "ambiguous" and judge is not None:
+                        cand_path = self._states.get(sid, (None, None))[1]
+                        try:
+                            functional = (
+                                "same" if cand_path and os.path.exists(cand_path)
+                                and judge(sid, cand_path, screenshot_bytes)
+                                else "different")
+                        except Exception as e:
+                            logger.debug("same-rset function judge errored: %s", e)
+                            functional = "different"
+                    # Backward-compatible callers without a function signature
+                    # retain exact-region behavior; production always supplies
+                    # grounded names and a judge.
+                    if functional == "different":
+                        continue
                     self._region_sets[sid] = known_rs | rs          # grow shared regions
+                    if page_name and not self._page_names.get(sid):
+                        self._page_names[sid] = page_name
                     # [身份质检] 疑似过度合并: 判了同页, 但两帧视觉差异其实很大
                     _kp = self._states.get(sid, (None, None))[0]
                     if _kp is not None and (ph - _kp) >= 20:
@@ -423,7 +1044,7 @@ class VisualStateRegistry:
                                        "(pHash=%d) —— 区块集可能误判同页", sid[:8], ph - _kp)
                     logger.info("[region-id] register: rset=%s SAME as %s -> MERGE",
                                 sorted(rs), sid[:8])
-                    return sid, False
+                    return _result(sid, False)
                 if v == "ambiguous":
                     ambiguous_sids.append(sid)
             if judge is not None:
@@ -433,7 +1054,7 @@ class VisualStateRegistry:
                         try:
                             if judge(sid, cand_path, screenshot_bytes):
                                 self._region_sets[sid] = self._region_sets.get(sid, set()) | rs
-                                return sid, False
+                                return _result(sid, False)
                         except Exception as e:
                             logger.debug("region-set ambiguous judge errored: %s", e)
             # [2026-07-07 用户] state_id 从【区块集】派生, 不再用 pHash: 同一区块集恒
@@ -446,6 +1067,7 @@ class VisualStateRegistry:
                 n += 1
             self._states[new_id] = (ph, screenshot_path)
             self._region_sets[new_id] = rs
+            self._page_names[new_id] = str(page_name or "")
             # [身份质检] 疑似过度分裂: 判了新页, 但和某已有节点【区块集高度重叠】(共享
             # content 区块却判不同)→ 可能该合并。用【区块集重叠】而非 pHash(pHash 在同框架
             # 桌面页上恒近 → 系统性误报: 搜索 vs 屏幕设置 pHash=6 但 content 区块完全不同)。
@@ -467,7 +1089,7 @@ class VisualStateRegistry:
                                    new_id[:8], _osid[:8], _jac)
             logger.info("[region-id] register: rset=%s matched NO node -> NEW %s",
                         sorted(rs), new_id[:8])
-            return new_id, True
+            return _result(new_id, True)
 
         # [方向1 2026-07-08 用户] region_set 为空(触屏 mobile / 模态 / 稀疏 / seg 失败)。
         # pHash 不再判"异同/近似"—— 只保留【完全相同】(dist==0)这一条: 同一帧完全没变
@@ -481,14 +1103,14 @@ class VisualStateRegistry:
             if (ph - known_ph) == 0:
                 logger.info("[region-id] register: 帧与 %s 完全相同(pHash=0)-> MERGE",
                             sid[:8])
-                return sid, False
+                return _result(sid, False)
 
         # 2. 按钮集包含(内容判定, 无 VLM): 部分视口/滚动中的帧, 其按钮+标签是某节点全集
         #    的子集 -> 就是该节点。含内容标签, 稀疏页也能区分(用户: 内容标签就足够)。
         if button_names:
             bid = self.identify_by_buttons(button_names)
             if bid is not None:
-                return bid, False
+                return _result(bid, False)
 
         # 2.5 紧邻 pHash(dist<=phash_threshold)+ SSIM 确认 -> 同页(数据轻微漂移)。
         #    这【不是】被砍掉的 LOOSE 门(dist<=28 喂 VLM)—— 只认 TIGHT(<=5)近邻, 且当
@@ -517,7 +1139,7 @@ class VisualStateRegistry:
                 if not _veto:
                     logger.info("[region-id] register: 紧邻 pHash=%d + SSIM 确认 -> MERGE %s",
                                 best_dist, best_id[:8])
-                    return best_id, False
+                    return _result(best_id, False)
 
         # 3. 都不中 -> 内容集派生 id(_button_set_id, 与 _region_set_id 同法)。
         #    关键: 内容集派生的 id 若【已存在】= 同内容集 = 同页 -> MERGE(不加后缀分裂)。
@@ -530,7 +1152,7 @@ class VisualStateRegistry:
             new_id = _button_set_id(button_names)
             if new_id in self._states:
                 logger.info("[region-id] register: 内容集与 %s 全等 -> MERGE", new_id[:8])
-                return new_id, False
+                return _result(new_id, False)
         else:
             new_id = phash_hex
             n = 2
@@ -538,8 +1160,9 @@ class VisualStateRegistry:
                 new_id = f"{phash_hex}-{n}"
                 n += 1
         self._states[new_id] = (ph, screenshot_path)   # 存 pHash: 仅供诊断/全同判定, 不判身份
+        self._page_names[new_id] = str(page_name or "")
         logger.info("[region-id] register: 内容身份无匹配 -> NEW %s", new_id[:8])
-        return new_id, True
+        return _result(new_id, True)
 
     # ── button-set identity + coverage ledger ────────────────────────────
     def set_buttons(self, state_id: str, elements) -> None:
@@ -653,7 +1276,8 @@ class VisualStateRegistry:
 
     def identify(self, screenshot_bytes: bytes,
                  screenshot_path: Optional[str] = None,
-                 button_names=None, region_set=None, judge=None) -> Optional[str]:
+                 button_names=None, region_set=None, judge=None,
+                 page_name: str = "") -> Optional[str]:
         """Read-only state lookup: which EXISTING state is this frame, if any?
 
         Unlike :meth:`register`, this NEVER mutates the registry (no new id is
@@ -697,7 +1321,13 @@ class VisualStateRegistry:
             for sid, known_rs in self._region_sets.items():
                 v = region_set_verdict(rs, known_rs)
                 if v == "same":
-                    return sid
+                    functional = self._region_function_verdict(
+                        button_names, sid, page_name)
+                    if functional == "same" or button_names is None:
+                        return sid
+                    if functional == "ambiguous":
+                        ambiguous_sids.append(sid)
+                    continue
                 if v == "ambiguous":
                     ambiguous_sids.append(sid)
             # [2026-07-08 用户 根因C] ±1 区块抖动 = ambiguous:register 会交 VLM judge

@@ -88,6 +88,16 @@ _KEYBOARD_CHROME = frozenset({
 # short labels on a normal page must NOT trip this; only a real key grid does).
 _KEYBOARD_MIN_KEYS = 6
 
+# These accessibility-labelled IME affordances can be the *only* keyboard box
+# that grounding returns (Android commonly exposes the bottom-right dismiss
+# button while individual letter keys are below the detector threshold).  They
+# are unambiguously system input chrome and therefore do not need the usual
+# six-key cluster guard.
+_ALWAYS_IME_CHROME = frozenset({
+    "hidekeyboard", "showkeyboard", "dismisskeyboard", "closekeyboard",
+    "keyboardhide", "keyboarddismiss",
+})
+
 
 def _compact(label) -> str:
     return "".join(str(label or "").strip().lower().split())
@@ -125,10 +135,14 @@ def keyboard_key_indices(names) -> set:
     Returns an empty set when no keyboard is present — the common case, zero cost
     to every keyboard-free page.
     """
+    always_idx = {
+        i for i, name in enumerate(names)
+        if _compact(name) in _ALWAYS_IME_CHROME
+    }
     key_idx = {i for i, nm in enumerate(names) if is_keyboard_key_label(nm)}
     if len(key_idx) < _KEYBOARD_MIN_KEYS:
-        return set()
-    return key_idx
+        return always_idx
+    return key_idx | always_idx
 
 
 # ── Data-entry FORM suppression (visual port of the a11y form-vs-page intent) ─
@@ -357,7 +371,57 @@ def candidate_priority(category: Optional[str], name: Optional[str]) -> int:
     return _CATEGORY_PRIORITY.get(effective_category(category, name), 1)
 
 
-def is_enqueueable(category: Optional[str], name: Optional[str]) -> bool:
+_SYSTEM_SETTINGS_UNLOCK_REASON = "system_settings_unlock"
+_DISABLED_REASONS = frozenset({"disabled", "not_enabled", "unavailable"})
+
+
+def candidate_access_outcome(
+    *,
+    enabled: Optional[bool] = None,
+    requires_permission: bool = False,
+    blocked_reason: Optional[str] = "",
+    category: Optional[str] = None,
+    el_type: Optional[str] = None,
+) -> Optional[str]:
+    """Return the terminal access outcome, or ``None`` when exploration is safe.
+
+    Missing fields preserve legacy behavior.  Permission evidence is fail-closed.
+    The sole automatic exception is a VLM-confirmed, currently enabled, password-
+    free system Settings unlock control.  That exception is keyed by structured
+    semantic context plus category/type; element-name strings are never inspected.
+    Application login and unknown permission contexts are therefore never auto-run.
+    """
+    reason = " ".join(str(blocked_reason or "").strip().lower().split())
+    if enabled is False or reason in _DISABLED_REASONS:
+        return "disabled"
+
+    permission_evidence = bool(requires_permission or reason)
+    if not permission_evidence:
+        return None
+
+    category_value = effective_category(category, None)
+    type_value = " ".join(str(el_type or "").strip().lower().split())
+    system_unlock_allowed = (
+        enabled is True
+        and bool(requires_permission)
+        and reason == _SYSTEM_SETTINGS_UNLOCK_REASON
+        and category_value == NAVIGATION_CATEGORY
+        and type_value in {"button", "link"}
+    )
+    if system_unlock_allowed:
+        return None
+    return "permission_blocked"
+
+
+def is_enqueueable(
+    category: Optional[str],
+    name: Optional[str],
+    *,
+    enabled: Optional[bool] = None,
+    requires_permission: bool = False,
+    blocked_reason: Optional[str] = "",
+    el_type: Optional[str] = None,
+) -> bool:
     """True for every element the engine may hand to the ExplorerAgent.
 
     Priority-1 widening: this keeps navigation/shallow/display (the explorer
@@ -366,6 +430,13 @@ def is_enqueueable(category: Optional[str], name: Optional[str]) -> bool:
     screen didn't change). Only ``dangerous`` (truly-irreversible-on-tap) stays
     excluded from the click pool.
     """
+    if candidate_access_outcome(
+            enabled=enabled,
+            requires_permission=requires_permission,
+            blocked_reason=blocked_reason,
+            category=category,
+            el_type=el_type) is not None:
+        return False
     return effective_category(category, name) != DANGEROUS_CATEGORY
 
 

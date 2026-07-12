@@ -35,7 +35,8 @@ def main() -> int:
     ap.add_argument("--use_ark", action="store_true",
                     help="用火山ARK(Doubao,桌面);默认False走DashScope(Qwen,移动端)")
     ap.add_argument("--force", action="store_true",
-                    help="忽略已有 page_capabilities.json 缓存,强制重新合成")
+                    help="强制重新合成；若已有遍历期 capability.discovery.v1，"
+                         "保留其 verified 证据并另写 page_capabilities_enrichment.json")
     ap.add_argument("--limit", type=int, default=0,
                     help="只合成前 N 个视觉节点(0=全部),用于冒烟")
     args = ap.parse_args()
@@ -57,7 +58,8 @@ def main() -> int:
         enable_ocr=False, max_trajectory_length=0, max_retry=2,
         enable_thinking=False, use_ark=args.use_ark)
 
-    synth = CapabilitySynthesizer(args.node_dir, agent=agent)
+    synth = CapabilitySynthesizer(
+        args.node_dir, agent=agent, app_id=graph.app_name)
 
     # The active graph contract accepts visual nodes only.
     node_ids = [n for n, d in graph.graph.nodes(data=True)

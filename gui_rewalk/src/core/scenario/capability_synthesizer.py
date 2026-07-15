@@ -255,14 +255,17 @@ grounder 在同一页面识别的元素清单。**以截图为主，元素清单
 当前状态、后果、使用场景。不要写导航栏/窗口控件。
 
 【capabilities】：结构化功能列表，规则：
-1. 命名用动词短语（"调节屏幕分辨率""开启夜间模式"）。
+1. 命名用人类自然表达的简单操作（"调节系统整体音量""打开音量超限增益"），不要使用
+   函数名、代码名或“点击第几个控件”这类机械描述。控件只是执行证据，不是功能名称。
 2. 同模块内不同控件是不同功能（滑块=调值，开关=切状态，分开）。
 3. **参数化归并**：多个功能**结构相同、只是作用对象不同**（"切换Files通知/切换Clocks通知/..."）
    必须合并成一个参数化功能：name用通用动词，param.type=enum，param.slot填对象语义名，
    param.values列对象名，param.element_map给{{对象名:[element_id...]}}。
    **语义不同的功能绝不能合并**。
-4. 普通功能：param 填 type(continuous/boolean/enum/none)；boolean填current(on/off)；
-   enum选项要点开才知道填source="discover_at_runtime"，否则填values。
+4. 普通功能：boolean填current(on/off)；下拉/单选的实际选项填 enum，只有点开才知道时填
+   source="discover_at_runtime"。数值滑条不要输出模糊 continuous 值，统一离散为 enum：
+   slot="level"、values=["最小","一半","最大"]、source="fixed_semantic_anchors"。
+   只有三个位置在当前画面上都能明确执行和验收时，才把该滑条列为可执行操作。
 5. explain 要详细（当前状态、后果、场景）。
 6. **region（区块归属，三层结构）**：给每个功能标它在活跃表面里所处的**子区块**——
    - 普通页：本页主内容面板里的功能填 `content`；页内工具栏/操作条填 `toolbar`。
@@ -280,7 +283,8 @@ grounder 在同一页面识别的元素清单。**以截图为主，元素清单
    - action_steps：从当前活跃表面执行该功能预计需要的最少 GUI 动作数，至少 1。
    - execution_recipe：按最少 GUI 步数给出可执行步骤。每步只允许动作类型、视觉语义 selector
      （element_label/type/region）和参数；参数槽用 `{{slot_name}}` 占位。禁止坐标、bbox、可访问性/DOM 选择器和脚本。
-     动作限 CLICK/DOUBLE_CLICK/RIGHT_CLICK/LONG_PRESS/TYPE/PRESS/HOTKEY/BACK/SCROLL/DRAG；
+     动作限 CLICK/DOUBLE_CLICK/RIGHT_CLICK/LONG_PRESS/TYPE/PRESS/HOTKEY/BACK/SCROLL/DRAG/SET_SLIDER；
+     数值滑条使用 SET_SLIDER + 当前滑条的语义 selector + parameters.level=`{{level}}`；
      DRAG 必须用 source_selector + target_selector 描述当前截图中可见的起点/终点，仍禁止坐标。
      例如：`{{"action_type":"CLICK","selector":{{"element_label":"Save","region":"action_bar"}}}}`、
      `{{"action_type":"TYPE","parameters":{{"text":"{{{{title}}}}"}}}}`。

@@ -2,7 +2,7 @@
 
 Priority-4: per-action cost (~85s) is itself a coverage limiter — the budget
 drains before the frontier does. The four VLM roles (perception naming,
-PageIdentityJudge.same_page, AppFocusGuard.on_app, ExplorerAgent.decide) were
+PageIdentityJudge.same_page and AppFocusGuard.on_app) were
 re-invoked with NO caching, and PageIdentityJudge alone was ~38% of all VLM
 calls (355/921 in one run), fired up to 6x back-to-back against the wrong
 candidates during a single register, and on_app fired on every scroll swipe.
@@ -308,10 +308,12 @@ class VLMRoleCache:
         if key is not None:
             self.grounding.put(key, raw_response)
 
-    def lookup_regions(self, shot: bytes):
+    def lookup_regions(self, shot: bytes, element_signature=None):
         key = self._exact_key(shot)
         if key is None:
             return False, None
+        if element_signature is not None:
+            key = (key, element_signature)
         marker = object()
         value = self.regions.get(key, marker)
         if value is marker:
@@ -319,9 +321,11 @@ class VLMRoleCache:
         self._hit("region_segmentation")
         return True, copy.deepcopy(value)
 
-    def put_regions(self, shot: bytes, regions) -> None:
+    def put_regions(self, shot: bytes, regions, element_signature=None) -> None:
         key = self._exact_key(shot)
         if key is not None:
+            if element_signature is not None:
+                key = (key, element_signature)
             self.regions.put(key, copy.deepcopy(regions))
 
     def lookup_naming(self, shot: bytes):

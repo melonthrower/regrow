@@ -46,7 +46,7 @@ $runArgs = @(
     "--region_dedup",
     "--max_states", $MaxStates,
     "--max_actions", $MaxActions,
-    "--result_dir", "result_local"
+    "--result_dir", "artifacts/runs/local"
 )
 if ($RequireComplete) { $runArgs += "--require_complete" }
 if ($NoLiveMonitor) { $runArgs += "--no_live_monitor" }

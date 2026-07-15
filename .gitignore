@@ -10,6 +10,9 @@ OmniParser/
 .claude/
 .vscode/
 *.log
+*.pid
+.codex_current_*.txt
+.pytest_cache/
 *.tar.gz
 *.zip
 *.rar
@@ -55,11 +58,12 @@ graphs/
 *_diff.png
 
 # ── 监控 / 会话笔记 (本地记录,不入库) ──────────────────────
-TRAVERSAL_MONITOR_*.md
-CLOCK_TRAVERSAL_WATCH_*.md
-VSCODE_TRAVERSAL_DEBUG_*.md
-CHANGELOG_session_*.md
-NEXT_SESSION_PROMPT_*.md
+/TRAVERSAL_MONITOR_*.md
+/CLOCK_TRAVERSAL_WATCH_*.md
+/VSCODE_TRAVERSAL_DEBUG_*.md
+/MONITOR_*.md
+/CHANGELOG_session_*.md
+/NEXT_SESSION_PROMPT_*.md
 
 # ── 第三方仓库副本 / 大产物目录 ─────────────────────────────
 android_world_repo/
@@ -79,6 +83,10 @@ clock_issue_visualization_*/
 
 # scratch & one-off debug artifacts (ops/storage_convention.md)
 _scratch/
+
+# Runtime artifact boundary.  Keep only the contract document tracked.
+/artifacts/*
+!/artifacts/README.md
 
 # ── 清理补漏 (2026-07-07): _前缀目录 / js探针 / tgz快照 / 数据目录 ──
 # /_*/ 只匹配【根目录】下 _ 前缀的目录(_mobile50/_diag_nodes…),不碰子目录的

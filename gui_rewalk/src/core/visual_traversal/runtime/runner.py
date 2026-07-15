@@ -1,0 +1,96 @@
+﻿"""Thin coordinator for the staged visual traversal lifecycle."""
+from __future__ import annotations
+
+import logging
+
+from .bootstrap import bootstrap_traversal
+from .completion import finish_traversal
+from .contracts import RunCursor, StageDirective, TraversalRuntimeHost
+from .execution import execute_candidate
+from .landing import process_landing
+from .recovery import recover_attempt
+from .scheduling import plan_candidate, schedule_frontier
+
+logger = logging.getLogger(__name__)
+
+def run_traversal(host: TraversalRuntimeHost, initial_obs):
+    bootstrap = bootstrap_traversal(host, initial_obs)
+    if bootstrap.terminal is not None:
+        return bootstrap.terminal
+    cursor = RunCursor(
+        bootstrap.state_id, bootstrap.observation,
+        list(bootstrap.path or []), list(bootstrap.replay_hints or []), 0,
+    )
+
+    while host._action_count < host.max_actions:
+        host._refresh_window_crop()
+        if cursor.off_app_streak >= host.MAX_CONSECUTIVE_OFF_APP:
+            logger.error(
+                "off-app %d times in a row for %r; stopping traversal",
+                cursor.off_app_streak, host.app_name,
+            )
+            host.graph.stop_reason = "off_app"
+            break
+        if (not host._active_state_mutation
+                and host.graph.graph.number_of_nodes() >= host.max_states
+                and not host._next_unvisited(cursor.state_id)):
+            logger.info("reached max_states with current state exhausted")
+            host.graph.stop_reason = "max_states"
+            break
+
+        node_count = host.graph.graph.number_of_nodes()
+        if node_count > host._last_node_count:
+            host._last_node_count = node_count
+            host._moves_without_new = 0
+
+        state_id, path, hints = host._reconcile_position(
+            cursor.state_id, cursor.observation, cursor.path,
+            cursor.replay_hints,
+        )
+        cursor = RunCursor(
+            state_id, cursor.observation, list(path), list(hints),
+            cursor.off_app_streak,
+        )
+        host._log_progress()
+        candidates = host._unvisited_candidates(cursor.state_id)
+        if not candidates:
+            scheduled = schedule_frontier(
+                host, cursor.state_id, cursor.observation, cursor.path,
+                cursor.replay_hints, cursor.off_app_streak,
+            )
+            cursor = RunCursor(
+                scheduled.state_id, scheduled.observation, scheduled.path,
+                scheduled.replay_hints, scheduled.off_app_streak,
+            )
+            if scheduled.stop:
+                break
+            continue
+
+        planned = plan_candidate(host, cursor, candidates)
+        if planned.directive is StageDirective.STOP:
+            break
+        if planned.directive is not StageDirective.EXECUTION:
+            continue
+        if planned.candidate is None:
+            continue
+
+        executed = execute_candidate(host, cursor, planned.candidate)
+        cursor = executed.cursor
+        if executed.directive is StageDirective.STOP:
+            break
+        if executed.attempt is None:
+            continue
+
+        recovered = recover_attempt(host, cursor, executed.attempt)
+        cursor = recovered.cursor
+        if recovered.directive is StageDirective.STOP:
+            break
+        if recovered.directive is StageDirective.CONTINUE:
+            continue
+
+        landed = process_landing(host, cursor, executed.attempt)
+        cursor = landed.cursor
+        if landed.directive is StageDirective.STOP:
+            break
+
+    return finish_traversal(host)

@@ -9,13 +9,16 @@ engine behind.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import logging
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet
+from typing import Any, Callable, Dict, FrozenSet, Mapping
 
 import imagehash
+
+from .grounding.region import element_is_action, element_member_token
 
 logger = logging.getLogger(__name__)
 
@@ -75,13 +78,13 @@ def region_set_from_elements(
     identity_chrome_roles: FrozenSet[str],
     normalize_name: Callable[[str], str],
 ) -> set:
-    """Rebuild the persisted ``role:region_id`` page-identity tokens."""
+    """Rebuild role-independent ``region:<rid>`` page-identity tokens."""
     by_region: Dict[str, Dict[str, Any]] = {}
     selected_tabs: set[str] = set()
     for element in elements:
         region_id = getattr(element, "region_id", "") or ""
         role = getattr(element, "region", "") or ""
-        if not region_id or not role or role in identity_chrome_roles:
+        if not region_id or role in identity_chrome_roles:
             continue
         slot = by_region.setdefault(region_id, {"role": role, "names": set()})
         name = (element.name or "").strip()
@@ -94,9 +97,9 @@ def region_set_from_elements(
                 selected_tabs.add(f"tab_selected:{selected_name}")
     return (
         {
-            f"{facts['role']}:{region_id}"
+            f"region:{region_id}"
             for region_id, facts in by_region.items()
-            if len(facts["names"]) >= 2
+            if facts["names"]
         }
         | selected_tabs
     )
@@ -106,6 +109,8 @@ def _accumulate_region_facts(
     state_id,
     elements,
     names_by_region,
+    member_tokens_by_region,
+    action_names_by_region,
     role_by_region,
     seen_by_region,
     clicked_by_region,
@@ -120,7 +125,13 @@ def _accumulate_region_facts(
         name = (element.name or "").strip()
         if name:
             names_by_region.setdefault(region_id, set()).add(name)
-            if (getattr(element, "visited", False)
+            token = element_member_token(element)
+            if token:
+                member_tokens_by_region.setdefault(region_id, set()).add(token)
+            if element_is_action(element):
+                action_names_by_region.setdefault(region_id, set()).add(name)
+            if (element_is_action(element)
+                    and getattr(element, "visited", False)
                     and not _is_function_surface_control(element)
                     and not getattr(element, "abnormal_reason", "")):
                 clicked_by_region.setdefault(region_id, set()).add(name)
@@ -157,7 +168,7 @@ def _rebuild_registry_node(
     page_id = str(node_data.get("page_id", "") or state_id)
     variant_id = str(node_data.get("variant_id", "") or state_id)
     if hasattr(registry, "record_page_variant"):
-        page_id, variant_id = registry.record_page_variant(
+        rebuilt_page, rebuilt_variant = registry.record_page_variant(
             state_id,
             str(node_data.get("page_name", "") or ""),
             elements=elements,
@@ -172,12 +183,46 @@ def _rebuild_registry_node(
         if strict_identity and persisted_page and persisted_page != page_id:
             raise ValueError(
                 f"page identity mismatch for {state_id}: "
-                f"{persisted_page} != {page_id}"
+                f"{persisted_page} != {rebuilt_page}"
             )
-        if strict_identity and persisted_variant and persisted_variant != variant_id:
+        page_id, variant_id = rebuilt_page, rebuilt_variant
+        persisted_facts = node_data.get("observed_facts")
+        if (strict_identity and persisted_variant
+                and isinstance(persisted_facts, Mapping)):
+            # A revisit can enrich one node's persisted functional inventory
+            # without keeping every historical alias in ``elements``. Rebuilding
+            # a strict v1 variant from the final element snapshot therefore loses
+            # facts and changes its id. The graph's canonical observed_facts are
+            # the durable identity material: validate their hash, then hydrate the
+            # fresh registry with that exact identity. Corrupt graphs still fail
+            # closed; only a lossy element re-derivation is bypassed.
+            from .visual_state import compute_variant_id
+
+            expected_variant = compute_variant_id(
+                persisted_page or rebuilt_page, persisted_facts)
+            if expected_variant != persisted_variant:
+                raise ValueError(
+                    f"persisted variant facts mismatch for {state_id}: "
+                    f"{persisted_variant} != {expected_variant}"
+                )
+            if rebuilt_variant != persisted_variant:
+                rebuilt_members = registry._variant_states.get(rebuilt_variant)
+                if rebuilt_members is not None:
+                    rebuilt_members.discard(state_id)
+                    if not rebuilt_members:
+                        registry._variant_states.pop(rebuilt_variant, None)
+                        registry._variant_facts.pop(rebuilt_variant, None)
+                registry._state_variant_ids[state_id] = persisted_variant
+                registry._variant_states.setdefault(
+                    persisted_variant, set()).add(state_id)
+            registry._variant_facts[persisted_variant] = copy.deepcopy(
+                dict(persisted_facts))
+            variant_id = persisted_variant
+        elif (strict_identity and persisted_variant
+              and persisted_variant != rebuilt_variant):
             raise ValueError(
                 f"variant identity mismatch for {state_id}: "
-                f"{persisted_variant} != {variant_id}"
+                f"{persisted_variant} != {rebuilt_variant}"
             )
     registry._clicked[state_id] = {
         (element.name or "").strip()
@@ -193,6 +238,8 @@ def _rebuild_registry_node(
 def _install_regions(
     region_registry,
     names_by_region,
+    member_tokens_by_region,
+    action_names_by_region,
     role_by_region,
     seen_by_region,
     clicked_by_region,
@@ -202,6 +249,8 @@ def _install_regions(
             region_id=region_id,
             role=role_by_region.get(region_id, ""),
             names=names_by_region.get(region_id, set()),
+            member_tokens=member_tokens_by_region.get(region_id, set()),
+            action_names=action_names_by_region.get(region_id, set()),
             seen_on=seen_by_region.get(region_id, set()),
             clicked=clicked_by_region.get(region_id, set()),
         )
@@ -356,6 +405,8 @@ class VisualResumeRebuilder:
         abnormal_buttons: set[tuple[str, str, str]] = set()
 
         names_by_region: Dict[str, set] = {}
+        member_tokens_by_region: Dict[str, set] = {}
+        action_names_by_region: Dict[str, set] = {}
         role_by_region: Dict[str, str] = {}
         seen_by_region: Dict[str, set] = {}
         clicked_by_region: Dict[str, set] = {}
@@ -393,6 +444,8 @@ class VisualResumeRebuilder:
                 state_id,
                 elements,
                 names_by_region,
+                member_tokens_by_region,
+                action_names_by_region,
                 role_by_region,
                 seen_by_region,
                 clicked_by_region,
@@ -401,6 +454,8 @@ class VisualResumeRebuilder:
         _install_regions(
             region_registry,
             names_by_region,
+            member_tokens_by_region,
+            action_names_by_region,
             role_by_region,
             seen_by_region,
             clicked_by_region,

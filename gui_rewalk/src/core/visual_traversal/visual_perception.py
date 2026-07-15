@@ -22,6 +22,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .prompts.grounding import VLM_GROUNDING_PROMPT, VLM_NAMING_PROMPT
+
 logger = logging.getLogger(__name__)
 
 # A modal disables the page behind it.  Center-only cropping is unsafe because a
@@ -116,7 +118,7 @@ DIRECT_DANGER_NAMES = frozenset({
 })
 
 # [G2 表单抑制退休, 2026-07-03; 2026-07-07 用户 删除开关] 表单"整表算一个功能"的判定交给
-# VLM(category=shallow)+explorer;旧的 form_field_indices 结构启发式(几何盲、把导航侧栏误当
+# VLM(category=shallow)+deterministic frontier;旧的 form_field_indices 结构启发式(几何盲、把导航侧栏误当
 # 表单抹掉)已彻底退休,form_idx 恒空。
 
 
@@ -415,85 +417,13 @@ def _xyxy_ratio_to_xywh_px(box: List[float], w: int, h: int) -> Tuple[List[int],
     return [px, py, pw, ph], [cx, cy]
 
 
-_VLM_NAMING_PROMPT = (
-    "你看到的是一张 GUI 截图，图上每个可交互区域都画了红框并标了数字编号。\n"
-    "请完成三件事：\n"
-    "1) 给出当前**活动应用的最外层主窗口**的包围框 window=[x0,y0,x1,y1]，坐标用 0~1 的相对比例"
-    "（不要包含桌面、Dock 任务栏、顶部系统状态栏）。\n"
-    "2) 判断是否存在**活动浮层**（对话框、下拉菜单、overflow/context menu、选项列表等；"
-    "它出现时背后的页面不可点击）：若有，is_modal=true 并给出它的包围框 "
-    "modal=[x0,y0,x1,y1]（0~1 比例）；若无，is_modal=false、modal=null。另给 "
-    "surface_kind=page/dialog/popup_menu、active_surface（浮层时与 modal 相同，否则与 window 相同）"
-    "和 surface_scrollable(true/false/null)。短下拉/菜单必须标 popup_menu 且 false。\n"
-    "3) 为每个编号给出：语义名(name，中文或界面原文，简短)、类型(type: "
-    "button/icon/text/input/menu/tab/link/checkbox/other)、是否可交互(interactive)、"
-    "是否为当前已选中/激活项(selected；当前 tab/侧栏项=true)，是否当前可操作(enabled)，"
-    "是否需要先授权/登录/解锁(requires_permission)，阻塞原因(blocked_reason)，以及探索类别(category)。\n"
-    "可用性字段规则：enabled=true/false 只按截图中灰置、锁定、不可用等明确视觉证据判断；"
-    "拿不准则 enabled=null。普通可用控件 requires_permission=false、blocked_reason=\"\"。"
-    "若必须先获得权限/登录/解锁才可操作，requires_permission=true，并把 blocked_reason 严格写成"
-    " permission_required、application_login、system_authentication 或 system_settings_unlock 之一。"
-    "应用账号登录一律标 application_login，不能自动尝试。系统 Settings 页面中用于解除系统设置锁定的"
-    "无密码 Unlock 控件标 enabled=true、requires_permission=true、blocked_reason=system_settings_unlock、"
-    "category=navigation；不要仅凭按钮文字判断，必须结合整个页面上下文。\n"
-    "**我们在遍历一个应用、找出它的全部功能页面。核心判断法则**：想象点下这个元素，"
-    "会不会进入/弹出一个你现在看不到的新界面(新页面/面板/对话框/菜单/选项列表)？"
-    "会→navigation(要探)；只是填值/改数→shallow；不可逆的提交/删除/开关→dangerous；"
-    "纯只读文字→display。\n"
-    "**type 规则**：导航到新页面的侧栏分类/设置项/列表行一律用 link 或 button；"
-    "menu 只留给“显示当前取值、点击才展开选项”的值下拉(如电话类型 Home/Work、排序方式)；"
-    "纯只读文字用 text、文本输入框用 input。**不要把设置项标成 menu**。\n"
-    "category 四选一：\n"
-    "  - navigation: 点了会进入/弹出新界面——侧栏分类、设置项、标签页、二级入口、"
-    "“更多/管理”、分页、独立的下拉选择器(语言/排序，展开算记录一次功能)、"
-    "打开对话框或帮助/关于/快捷键页的按钮。这些是**要探索的**。\n"
-    "  - shallow: 点了不出现任何新界面，只是填个值/改个数——文本字符输入、数值调整、"
-    "计算器数字与运算符(=+-×÷C)、复制/撤销/缩放/导出、已展开列表里只改当前取值的选项。"
-    "**特别注意「数据录入表单」**：一屏排着多个输入框时(如新建联系人的 姓/名/电话/邮箱/生日，"
-    "或登录的 账号/密码)，这**整个表单算一个功能**——里面的输入框、以及紧挨字段的值下拉"
-    "(电话类型、日期选择)都是填表机制，一律 shallow，**不要**把每个字段当独立功能入口；"
-    "只有会离开表单去别处的按钮(如右上角打开另一组设置的 ⋮)才算 navigation。"
-    "这些**跳过不点但记录**。\n"
-    "  - dangerous: 会终止/中断探索或不可恢复的操作——关机/重启/注销/挂起/退出应用，"
-    "以及 安装/更新/卸载、删除/移除/重置/清除、保存/应用/添加 等提交系统配置的、"
-    "网络/账户更改、权限/隐私/安全开关，以及窗口关闭/最小化/最大化。这些**绝不点击**。"
-    "注意：仅仅打开新建/创建/添加编辑器的 +、Create、Add 入口是 navigation；只有在表单里"
-    "真正提交并写入数据的 Save/Create/Add/Confirm 最终按钮才是 dangerous。"
-    "（注意：应用内可逆的取值选择如计算器数制/单位/主题/排序，不算 dangerous，归 shallow）\n"
-    "  - display: 纯展示只读内容——文字标签/标题/说明/日期/版本号/状态指示，点击无效，跳过。\n"
-    "只输出一个 JSON 对象，不要任何解释或 markdown 围栏，格式严格如下：\n"
-    '{"window":[0.06,0.03,0.64,0.97],"is_modal":false,"modal":null,'
-    '"surface_kind":"page","active_surface":[0.06,0.03,0.64,0.97],'
-    '"surface_scrollable":null,"elements":['
-    '{"id":0,"name":"网络","type":"link","category":"navigation","interactive":true,"enabled":true,'
-    '"requires_permission":false,"blocked_reason":"","selected":true},'
-    '{"id":1,"name":"数字7","type":"button","category":"shallow","interactive":true},'
-    '{"id":2,"name":"删除","type":"button","category":"dangerous","interactive":true},'
-    '{"id":3,"name":"版本说明","type":"text","category":"display","interactive":false}]}\n'
-    "编号必须与图上一致；看不清的框 name 给空字符串、category 给 display、interactive 给 false。"
-)
 
 # Structured functional-state semantics are appended separately so the legacy
 # SoM prompt remains byte-for-byte reviewable despite its historical encoding.
-_VLM_NAMING_PROMPT += (
-    "\nFor every switch/toggle/checkbox (and any button acting as one), also output "
-    "stateful, state_key, state_value, effect_scope, reversible, and risk. "
-    "state_value is off/on/mixed/unknown; effect_scope is function_set/data_only/unknown; "
-    "risk is none/connectivity/destructive/authentication/unknown. Bind an unlabeled "
-    "switch to its nearby setting title in state_key. A reversible switch that reveals, "
-    "hides, enables, or disables other functions is stateful=true, "
-    "effect_scope=function_set, reversible=true, risk=none, category=navigation. "
-    "A value-only switch is effect_scope=data_only and category=shallow. Reversible "
-    "settings are not dangerous merely because of their domain label. Any control whose "
-    "consequences can disrupt the automation transport/control channel uses "
-    "risk=connectivity; irreversible, authentication, login, permission, or "
-    "uncertain-risk controls must not "
-    "be marked safe. Box the actual switch control, not only its containing row."
-)
 
 
 # Grounding prompt: ONE call directly locates + names + classifies every element.
-# Unlike _VLM_NAMING_PROMPT (which only labels pre-drawn YOLO boxes), this asks
+# Unlike VLM_NAMING_PROMPT (which only labels pre-drawn YOLO boxes), this asks
 # the VLM to find the elements itself and return their bbox, so prominent rows
 # YOLO never boxed (the Settings home "Network & internet") are recovered and no
 # OCR garbage is produced. Coordinates are 0~1000 normalized (Qwen convention);
@@ -508,106 +438,22 @@ _GROUNDING_REQUEST_TIMEOUT = float(
     os.environ.get("GUIWALK_GROUNDING_TIMEOUT", "150"))
 
 
-_VLM_GROUNDING_PROMPT = (
-    "你看到的是一张 GUI 截图(手机或桌面应用)。请**直接定位**图中所有【有意义的可交互"
-    "元素】并给出位置框,用于 UI 遍历;不依赖编号,自己判断。只输出一个 JSON,含:\n"
-    "1) window=[x0,y0,x1,y1]:活动应用最外层主窗口(不含桌面/Dock/顶部系统状态栏)。\n"
-    "2) is_interruption(true/false):当前画面上有没有**挡在应用和用户之间、不属于应用本身"
-    "功能、应当直接关掉/跳过才能开始正常使用**的浮层。**判据只看语义(它是不是应用的功能),"
-    "不看大小/位置/是否居中**——首屏的欢迎页/引导向导/新功能介绍(哪怕全屏铺满、居中显示)、"
-    "cookie 同意、登录/注册墙(非必须登录时)、更新提示/更新失败气泡(如 Chrome "
-    "\"Can't update Chrome / Reinstall\"、\"Software Updates Available\")、评分/订阅/促销弹窗、"
-    "通知/权限请求等,都算 is_interruption=true。这些引擎会**自动点掉再重看**,不会当成功能页。\n"
-    "3) is_modal(true/false) + modal=[x0,y0,x1,y1]或null:**仅当** is_interruption=false 时才考虑——"
-    "是否有一个**应用自身功能的活动浮层**挡在主界面上、需要先在其中操作。活动浮层既包括"
-    "对话框(如\"未保存,是否保存?\"、新建/设置/属性/查找替换对话框、应用登录框),也包括"
-    "点击排序/更多后出现的短下拉、overflow/context menu、选项列表。只要浮层出现,背后的列表/"
-    "页面就是失活背景,绝不能框成当前可点击元素。给出浮层包围框 modal=[..];若无则"
-    " is_modal=false、modal=null。\n"
-    "3a) surface_kind 只能是 page/dialog/popup_menu；active_surface=[x0,y0,x1,y1] 是当前唯一"
-    "可点击表面(浮层时与 modal 相同,无浮层时与 window 相同)；surface_scrollable 仅当该活动表面"
-    "有明确被截断内容/滚动迹象时为 true。短下拉/菜单必须是 popup_menu,false,不能把背后长列表"
-    "误当成它的可滚内容。\n"
-    "   **二者互斥且 is_interruption 优先**:拿不准一个浮层是"
-    "'该关掉的干扰'还是'该探索的功能对话框'时——若它是首启欢迎/更新/cookie/广告/评分这类"
-    "**与应用核心功能无关、只是拦路**的,一律 is_interruption=true、is_modal=false。\n"
-    "3c) is_system_dialog(true/false):当前弹窗是否是**系统级通用对话框**(文件选择/打开/"
-    "保存/打印/系统权限授权等——操作系统提供、不属于本应用功能的浮层)。\n"
-    "4) elements:输出**两类**元素,都给 name/type/bbox/interactive/enabled/"
-    "requires_permission/blocked_reason/category/group/stateful/state_key/state_value/"
-    "effect_scope/reversible/risk —— "
-    "①每个**可交互元素**(按钮/开关/输入/链接/列表行/侧栏项…);②能**标识本页身份**的关键"
-    "**内容文字**:页面标题、分区小标题、以及描述当前状态的说明句(如 \"Bluetooth Turned "
-    "Off\"、\"No Thunderbolt support\"、\"No Printers Found\")—— 这类标 type=text、"
-    "category=display、interactive=false,专门用来区分内容稀疏、几乎没有可点控件的页面;"
-    "**②类只取标签/标题本身,后面跟的具体数值/百分比别带**(出 \"Refresh Rate\" 而非 "
-    "\"Refresh Rate 59.96 Hz\"、出 \"Battery\" 而非 \"Battery 47%\"):\n"
-    "   · name:界面里真实可读的文字(简短;看不清给简短描述,别编乱码)。\n"
-    "   · type:button/icon/text/input/menu/tab/link/checkbox/other。导航到新页的侧栏项/"
-    "设置项/列表行用 link 或 button;menu 只给点击才展开选项的值下拉(如电话类型、排序)。\n"
-    "   · bbox=[x0,y0,x1,y1]:**0~1000 整数**(相对图像宽高,左上为原点)。\n"
-    "   · enabled(true/false/null):按截图中灰置、锁定、不可用等明确视觉证据判断当前能否操作;"
-    "拿不准给 null。requires_permission(true/false):是否必须先授权、登录或解锁。"
-    "blocked_reason 只能是空字符串、permission_required、application_login、system_authentication、"
-    "system_settings_unlock。应用账号登录必须标 application_login,不可自动尝试。只有结合整个页面可确认"
-    "这是系统 Settings 的无密码设置解锁入口时,才标 enabled=true、requires_permission=true、"
-    "blocked_reason=system_settings_unlock、category=navigation;不要仅凭 Unlock 字样判断。\n"
-    "   · category(想象点下它会怎样,四选一):\n"
-    "       navigation=进入/弹出一个现在看不到的新页面/面板/对话框/菜单 → 要探索;\n"
-    "       shallow=只是填值/改数/输入,或数据录入表单里的字段(不出新页) → 跳过但记录;\n"
-    "       dangerous=关机/删除/安装/卸载/重置、保存或提交配置、不可逆或高风险开关、关窗等"
-    "**不可逆或会中断探索**的 → 绝不点。仅打开新建/创建/添加编辑器的 +/Create/Add 入口"
-    "属于 navigation；表单中真正落地写入的 Save/Create/Add/Confirm 才属于 dangerous;\n"
-    "       display=纯只读文字/标题/状态 → 跳过。\n"
-    "   · 状态控件字段: 所有 switch/toggle/checkbox(以及行为等价的按钮)必须额外输出。"
-    "stateful=true 表示离散状态控件;state_key 用邻近设置标题生成稳定语义键;state_value 只能是"
-    "off/on/mixed/unknown;effect_scope 只能是 function_set/data_only/unknown;reversible 是"
-    "true/false/null;risk 只能是 none/connectivity/destructive/authentication/unknown。"
-    "切换后会显示/隐藏/启用/禁用其他功能的安全可逆开关标 effect_scope=function_set、"
-    "reversible=true、risk=none、category=navigation;只改变普通取值的标 data_only、shallow。"
-    "可逆设置不能仅因所属领域的名称标 dangerous。任何可能中断自动化传输/控制通道的开关标"
-    "risk=connectivity;不可逆、登录/认证/权限或风险不明时不得标安全。bbox 要紧框实际开关。\n"
-    "   · selected(true/false,默认 false):这个元素当前是否已选中/已激活(当前 tab 的高亮/"
-    "下划线、当前侧栏项、已选 radio/checkbox)。只按截图可见状态判断;当前 tab 必须 true,"
-    "其余同级 tab 必须 false。\n"
-    "   · back(true/false,默认 false):这个元素是不是【回退上一层】的控件—— 左上角的"
-    "返回箭头 ‹/←/Back/返回、或**对话框自身**的关闭 ×/Close/取消/完成(点了回到上一页/关掉这层浮层)。"
-    "**要区分**:整窗右上角关闭**整个应用**的 ×(点了 app 就退出了)**不是** back、它是 dangerous;"
-    "内容里名字带 back 的普通项(如 Backups 备份)、或【弹窗/帮助里解释快捷键的说明文字】"
-    "(如\"Alt+← Go back to previous panel\"这种是 display 文字,不是控件)也**不是** back。"
-    "判据是'点了会不会退回上一层',不是看名字/位置。\n"
-    "   · group:**只给【同质功能入口】分组** —— 一批点开后进入**同一种功能页/详情页**、"
-    "只是承载数据不同的内容项(小红书任一帖子/淘宝任一商品/歌单任一首歌/wifi 列表任一网络/"
-    "任一联系人/任一邮件——点开都是**同一种页**,只是里面数据不同)→ 标**同一个组名**"
-    "(如 post_item/song_item/wifi_item)。\n"
-    "     **判据是功能同不同质,不是长得像**:哪怕排版骨架一模一样批量重复,只要每一项点开是"
-    "**不同的功能页**,就**不是一个组、group 必须留空**、每一项都要单独探索。"
-    "反例:设置侧栏 Network/Bluetooth/Sound/Displays/Power —— 排版全是图标+标签行长得一样,"
-    "但各自是**完全不同的功能**、数量固定 → **绝不分组,group 一律留空**;工具栏/标签栏/"
-    "固定导航菜单同理,不分组。\n"
-    "尽量找全:小图标按钮、侧栏每一项、列表每一行、段落或行旁的 +/−/齿轮/开关、以及内容区的"
-    "**标题/状态说明文字**都要框;②类只要**标识性/结构文字**,**别把会变的数据值**(IP、"
-    "数字、时间、百分比、已选中的具体值)当标识文字输出(否则同一页会因数据变化而分裂);"
-    "排除系统状态栏(时间/电量/信号)、纯装饰、壁纸、乱码。\n"
-    "**还要排除【不属于当前应用窗口】的系统级浮层/通知**:操作系统弹出的通知横幅/toast"
-    "(常在屏幕顶部或角落一闪而过,形如「应用名 + 已就绪/已完成/已安装/有更新」,例:"
-    "「Ubuntu Software \"Software\" is ready」)、系统托盘气泡、桌面全局通知等——它们由系统/"
-    "别的程序渲染、不是本应用的功能内容,一律不框、不当元素输出(几何上可能压在本应用窗口"
-    "顶部,但语义上在 app 之外)。\n"
-    "另外在顶层给一个 page 字段:用 2-6 字概括**这一页是什么**(页面主题/标题的语义名,"
-    "给人看,如\"网络\"\"蓝牙\"\"声音\"\"搜索\"\"应用\");拿不准给最贴切的简短词,别留空。\n"
-    "只输出 JSON,无解释无 markdown 围栏,格式:\n"
-    '{"window":[60,30,640,970],"is_modal":false,"modal":null,'
-    '"surface_kind":"page","active_surface":[60,30,640,970],"surface_scrollable":null,'
-    '"is_system_dialog":false,"is_interruption":false,"page":"网络",'
-    '"elements":[{"name":"网络","type":"link","category":"navigation","interactive":true,"enabled":true,'
-    '"requires_permission":false,"blocked_reason":"",'
-    '"bbox":[0,376,1000,481],"selected":true,"back":false,"group":""},'
-    '{"name":"闹钟 7:00","type":"link","category":"navigation","interactive":true,'
-    '"bbox":[0,500,1000,600],"group":"alarm_item"},'
-    '{"name":"闹钟 8:30","type":"link","category":"navigation","interactive":true,'
-    '"bbox":[0,610,1000,710],"group":"alarm_item"}]}'
-)
+
+
+# A functional state branch exists only when the current target application's
+# own interactive surface expands or contracts.  Keep this boundary identical
+# for SoM naming and direct grounding so layout/theme controls cannot enter the
+# reversible state transaction merely because they visibly change the screen.
+
+
+# Completion is a traversal transition when it safely creates or opens another
+# in-app state.  Keep this context rule identical in both perception paths and
+# deliberately avoid a label allowlist: the same word can be safe or sensitive.
+
+
+# Keep the execution-facing category policy identical in both perception paths.
+# The VLM proposes a compact feature-entry label; the engine still verifies the
+# real transition after clicking and retains all existing safety gates.
 
 
 def _draw_som(image: Image.Image, boxes_xywh: List[List[int]]) -> np.ndarray:
@@ -897,7 +743,7 @@ class VisualPerception:
         try:
             from .visual_cache import predict_mm_role
             resp, *_ = predict_mm_role(
-                self.agent, "perception_naming", _VLM_NAMING_PROMPT,
+                self.agent, "perception_naming", VLM_NAMING_PROMPT,
                 [som_image], getattr(self, "vlm_ledger", None))
         except Exception as e:
             logger.warning("VLM naming call failed: %s", e)
@@ -966,7 +812,7 @@ class VisualPerception:
             try:
                 from .visual_cache import predict_mm_role
                 resp, *_ = predict_mm_role(
-                    self.agent, "grounding", _VLM_GROUNDING_PROMPT,
+                    self.agent, "grounding", VLM_GROUNDING_PROMPT,
                     [image_np], getattr(self, "vlm_ledger", None),
                     max_attempts=1,
                     timeout_seconds=_GROUNDING_REQUEST_TIMEOUT)
@@ -1274,10 +1120,9 @@ class VisualPerception:
         # (priority-1) Stop HARD-dropping display/shallow rows here — that was
         # the dominant silent, unrecoverable coverage loss (most real Settings
         # navigation rows get mis-tagged ``display``/``shallow`` by the one-shot
-        # per-element category, so they never reached the explorer at all). Now
-        # we keep every non-dangerous in-window element and hand it to the
-        # ExplorerAgent (which looks at the screenshot); the cheap category only
-        # sets an explore-ORDER priority. ``shallow`` rows are ALSO recorded as
+        # per-element category. Now we keep non-dangerous in-window inventory;
+        # the deterministic frontier later executes only navigation. ``shallow``
+        # rows are ALSO recorded as
         # node-local functions (discover, don't execute) as before. Only
         # ``dangerous`` (truly-irreversible-on-tap) and out-of-window stay out.
         # (D17 visual port) On-screen keyboard / keypad suppression. A search box
@@ -1357,7 +1202,7 @@ class VisualPerception:
                 n_shallow += 1
             # Retain explicitly unavailable controls in the node artifact so the
             # engine can persist an auditable ``disabled``/``permission_blocked``
-            # terminal outcome.  They are never handed to the ExplorerAgent.
+            # terminal outcome.  They are not executable navigation candidates.
             _access_outcome = candidate_access_outcome(
                 enabled=el.enabled,
                 requires_permission=el.requires_permission,
@@ -1389,7 +1234,7 @@ class VisualPerception:
                 or n_kbd or n_form or n_sysui):
             logger.info("visual_filter: dropped %d modal-background + %d system-UI + %d outside + %d "
                         "dangerous + %d keyboard-keys + %d form-fields; kept %d/%d "
-                        "(%d low-priority display/shallow handed to explorer, %d "
+                        "(%d low-priority display/shallow retained as inventory, %d "
                         "shallow also recorded node-local, %d form-fields recorded "
                         "node-local, modal=%s)",
                         _modal_rejected, n_sysui, n_win, n_danger, n_kbd, n_form,

@@ -1,0 +1,346 @@
+"""Offline checks for the traversal-backed M13 live adapter."""
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from gui_rewalk.src.core.scenario.live_visual_collection import (  # noqa: E402
+    EngineVisualAdapter,
+)
+
+
+@dataclass
+class Element:
+    id: int
+    name: str
+    el_type: str = "button"
+    region: str = "content"
+    region_bbox: list = None
+    bbox_xywh: list = None
+
+    def __post_init__(self):
+        if self.region_bbox is None:
+            self.region_bbox = [0, 0, 300, 300]
+        if self.bbox_xywh is None:
+            self.bbox_xywh = [100, 100, 80, 20]
+
+
+class Env:
+    def __init__(self):
+        self.obs = {"screenshot": b"frame", "node": "root"}
+        self.actions = []
+
+    def _get_obs(self):
+        return self.obs
+
+    def step(self, action, pause=0):
+        self.actions.append(action)
+        return self.obs
+
+
+class Engine:
+    def __init__(self):
+        class _Perception:
+            @staticmethod
+            def detect_and_name(_screenshot):
+                return [Element(99, "Live Unlock")]
+
+        self.perception = _Perception()
+        self._state_data = {
+            "root": {"elements": [
+                Element(1, "Open Details"),
+                Element(2, "Title", el_type="input"),
+                Element(3, "Drop Zone"),
+            ]}
+        }
+
+    def _router_identify(self, obs):
+        return obs.get("node")
+
+    def _live_center_for(self, target, _obs):
+        return [120 + target.id, 80 + target.id]
+
+    def _settle(self, obs):
+        return obs
+
+
+class DynamicEnv:
+    def __init__(self):
+        self.obs = {"screenshot": b"root-frame", "node": "root"}
+        self.actions = []
+        self.capture_count = 0
+        self.focused = False
+
+    def _get_obs(self):
+        self.capture_count += 1
+        return self.obs
+
+    def step(self, action, pause=0):
+        self.actions.append(action)
+        action_type = action.get("action_type")
+        if self.obs["node"] == "root" and action_type == "CLICK":
+            self.obs = {"screenshot": b"form-frame", "node": "form"}
+        elif self.obs["node"] == "form" and action_type == "CLICK" and not self.focused:
+            self.focused = True
+        elif self.obs["node"] == "form" and action_type == "CLICK" and self.focused:
+            self.obs = {"screenshot": b"detail-frame", "node": "detail"}
+        return self.obs
+
+
+class DynamicEngine:
+    def __init__(self):
+        class _Perception:
+            @staticmethod
+            def detect_and_name(screenshot):
+                if screenshot == b"root-frame":
+                    return [Element(10, "Create alarm")]
+                if screenshot == b"form-frame":
+                    return [
+                        Element(20, "Alarm name", el_type="input", region="form"),
+                        Element(21, "Save", region="action_bar"),
+                    ]
+                return [Element(30, "Alarm details")]
+
+        self.perception = _Perception()
+        self._state_data = {
+            "root": {"elements": []},
+            "form": {"elements": []},
+            "detail": {"elements": []},
+        }
+
+    def _router_identify(self, obs):
+        return obs.get("node")
+
+    def _live_center_for(self, target, _obs):
+        return [10 + target.id, 20 + target.id]
+
+    def _settle(self, obs):
+        return obs
+
+
+def _test_dynamic_multiscreen_recipe() -> None:
+    env = DynamicEnv()
+    adapter = EngineVisualAdapter(env, DynamicEngine(), "clock", pause=0)
+    try:
+        adapter.ground({
+            "kind": "capability",
+            "capability_ref": {
+                "node_id": "root",
+                "name": "Unbound",
+                "execution_recipe": [
+                    {"action_type": "TYPE", "parameters": {"text": "{{missing}}"}},
+                ],
+            },
+        }, env.obs)
+    except ValueError as exc:
+        assert "missing parameter" in str(exc)
+    else:
+        raise AssertionError("an unresolved recipe parameter must fail grounding")
+    grounded = adapter.ground({
+        "kind": "capability",
+        "capability_ref": {
+            "app_id": "clock",
+            "node_id": "root",
+            "capability_id": "create_alarm",
+            "name": "Create alarm",
+            "params": {"alarm_name": "Morning"},
+            "execution_recipe": [
+                {
+                    "action_type": "CLICK",
+                    "selector": {"element_label": "Create alarm"},
+                    "parameters": {"x": 999, "y": 999},
+                },
+                {
+                    "action_type": "CLICK",
+                    "selector": {
+                        "element_label": "Alarm name",
+                        "element_type": "input",
+                        "region": "form",
+                    },
+                },
+                {"action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "a"]}},
+                {"action_type": "TYPE", "parameters": {"text": "{{alarm_name}}"}},
+                {
+                    "action_type": "CLICK",
+                    "selector": {"element_label": "Save", "region": "action_bar"},
+                },
+            ],
+        },
+    }, env.obs)
+    assert grounded["grounding_source"] == "capability_dynamic_visual_recipe"
+    assert grounded["dynamic_recipe"][0]["parameters"] == {}, \
+        "persisted recipe coordinates must be removed before execution"
+    result = adapter.execute(grounded)
+    assert result["node"] == "detail"
+    assert env.capture_count >= 5, "every recipe step must recapture the live frame"
+    assert [action["action_type"] for action in env.actions] == [
+        "CLICK", "CLICK", "HOTKEY", "TYPE", "CLICK",
+    ]
+    assert env.actions[0]["parameters"]["x"] == 20
+    assert env.actions[1]["parameters"]["x"] == 30
+    assert env.actions[-1]["parameters"]["x"] == 31
+    assert env.actions[3]["parameters"]["text"] == "Morning"
+    assert grounded["gui_action_count"] == 5
+    assert grounded["_executed_gui_actions"] == 5
+    assert grounded["primitive_actions"] == env.actions
+    assert [item["source_node_id"] for item in grounded["recipe_groundings"]] == [
+        "root", "form", "form", "form", "form",
+    ]
+
+    failed_env = DynamicEnv()
+    failed = EngineVisualAdapter(failed_env, DynamicEngine(), "clock", pause=0)
+    failed_grounding = failed.ground({
+        "kind": "capability",
+        "capability_ref": {
+            "node_id": "root",
+            "name": "Fail closed",
+            "execution_recipe": [
+                {"action_type": "CLICK", "selector": {"element_label": "Create alarm"}},
+                {"action_type": "CLICK", "selector": {"element_label": "Missing control"}},
+                {"action_type": "TYPE", "parameters": {"text": "must not run"}},
+            ],
+        },
+    }, failed_env.obs)
+    try:
+        failed.execute(failed_grounding)
+    except RuntimeError as exc:
+        assert "step 1 failed" in str(exc)
+    else:
+        raise AssertionError("an ungroundable recipe step must fail closed")
+    assert len(failed_env.actions) == 1
+    assert failed_grounding["_executed_gui_actions"] == 1
+    assert failed_grounding["failed_recipe_index"] == 1
+
+
+def main() -> int:
+    env, engine = Env(), Engine()
+    adapter = EngineVisualAdapter(env, engine, "demo", pause=0)
+
+    edge = adapter.ground({
+        "kind": "graph_edge", "source_node": "root",
+        "edge": {
+            "element_id": "1", "element_label": "Open Details",
+            "action": {"action_type": "CLICK",
+                       "parameters": {"x": 999, "y": 999}},
+        },
+    }, env.obs)
+    assert edge["actions"][0]["parameters"]["x"] == 121
+    assert edge["actions"][0]["parameters"]["y"] == 81
+    adapter.execute(edge)
+    assert env.actions[-1]["parameters"]["x"] == 121
+
+    capability = adapter.ground({
+        "kind": "capability", "params": {"title": "GUIWalk Test"},
+        "capability_ref": {
+            "node_id": "root", "name": "Set title", "elements": ["2"],
+            "param_type": "string", "slot": "title", "value": "GUIWalk Test",
+        },
+    }, env.obs)
+    assert capability["gui_action_count"] == 2
+    assert capability["actions"][1] == {
+        "action_type": "TYPE", "parameters": {"text": "GUIWalk Test"}}
+
+    prerequisite_click = adapter.ground({
+        "action": "click", "element_id": "1",
+        "element_label": "Open Details", "x": 999, "y": 999,
+    }, env.obs)
+    assert prerequisite_click["actions"][0]["parameters"]["x"] == 121
+    assert prerequisite_click["grounding_source"] == \
+        "prerequisite_live_element_relocation"
+
+    live_elements = adapter.grounded_elements(env.obs)
+    assert live_elements[0]["id"] == 99
+    live_click = adapter.ground({
+        "action": "click", "element_id": "99", "element_label": "Live Unlock",
+    }, env.obs)
+    assert live_click["actions"][0]["parameters"]["x"] == 219
+
+    prerequisite_type = adapter.ground({
+        "action_type": "TYPE", "text": "fixture",
+    }, env.obs)
+    assert prerequisite_type["actions"] == [{
+        "action_type": "TYPE", "parameters": {"text": "fixture"}}]
+    prerequisite_press = adapter.ground({
+        "action_type": "PRESS", "parameters": {"key": "enter"},
+    }, env.obs)
+    assert prerequisite_press["actions"] == [{
+        "action_type": "PRESS", "parameters": {"key": "enter"}}]
+    prerequisite_hotkey = adapter.ground({
+        "action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "a"]},
+    }, env.obs)
+    assert prerequisite_hotkey["actions"] == [{
+        "action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "a"]}}]
+    long_press = adapter.ground({
+        "action_type": "LONG_PRESS", "selector": {"element_label": "Live Unlock"},
+    }, env.obs)
+    assert long_press["actions"][0]["action_type"] == "LONG_PRESS"
+    prerequisite_back = adapter.ground({"action": "back"}, env.obs)
+    assert prerequisite_back["actions"] == [{
+        "action_type": "HOTKEY", "parameters": {"keys": ["alt", "left"]}}]
+    prerequisite_scroll = adapter.ground({
+        "action": "scroll", "direction": "down", "amount": 2,
+        "x": 999, "y": 999,
+    }, env.obs)
+    assert prerequisite_scroll["actions"] == [{
+        "action_type": "SCROLL", "parameters": {"dy": -2}}]
+    assert adapter.ground({
+        "action_type": "CLICK", "parameters": {"x": 999, "y": 999},
+    }, env.obs) is None, "coordinate-only prerequisite clicks must fail closed"
+    assert adapter.ground({"action": "run shell command"}, env.obs) is None
+    drag = adapter.ground({
+        "action_type": "DRAG",
+        "source_selector": {"element_label": "Open Details"},
+        "target_selector": {"element_label": "Drop Zone"},
+        "parameters": {"x1": 999, "y1": 999, "x2": 0, "y2": 0},
+    }, env.obs)
+    assert drag["actions"] == [{
+        "action_type": "DRAG",
+        "parameters": {"x1": 121, "y1": 81, "x2": 123, "y2": 83},
+    }]
+    assert drag["grounding_source"] == "semantic_drag_live_relocation"
+    engine._state_data["root"]["elements"].append(Element(
+        9, "System Volume", el_type="slider",
+        bbox_xywh=[100, 200, 400, 20]))
+    slider = adapter.ground({
+        "action_type": "SET_SLIDER",
+        "selector": {
+            "element_label": "System Volume", "element_type": "slider",
+        },
+        "parameters": {"level": "一半"},
+    }, env.obs)
+    assert slider["actions"] == [{
+        "action_type": "CLICK", "parameters": {"x": 300, "y": 210},
+    }]
+    assert slider["slider_fraction"] == 0.5
+    assert slider["grounding_source"] == "semantic_slider_live_track"
+    assert adapter.ground({
+        "kind": "graph_edge", "source_node": "root",
+        "edge": {
+            "transition_kind": "prerequisite_setup",
+            "action_steps": 2,
+            "action": {
+                "action_type": "SEQUENCE",
+                "parameters": {"actions": [
+                    {"action_type": "CLICK", "parameters": {"x": 1, "y": 1}},
+                ]},
+            },
+        },
+    }, env.obs) is None, "runtime-owned setup sequences must be replanned"
+
+    engine._state_data["root"]["elements"][0].region_bbox = [0, 0, 10, 10]
+    assert adapter.ground({
+        "kind": "graph_edge", "source_node": "root",
+        "edge": {"element_id": "1", "element_label": "Open Details"},
+    }, env.obs) is None, "relocation outside the source region must fail closed"
+
+    _test_dynamic_multiscreen_recipe()
+
+    print("PASS traversal-backed live collection adapter")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,396 +1,438 @@
-# GUI-ReWalk 当前框架（权威现状）
+# GUI-ReWalk 褰撳墠妗嗘灦锛堟潈濞佺幇鐘讹級
 
-最后更新：2026-07-12（working tree）
+鏈€鍚庢洿鏂帮細2026-07-14锛坵orking tree锛\?
+鏈枃鍙弿杩板綋鍓嶅彲缁存姢銆佸彲缁х画婕旇繘鐨勬鏋躲€傚甫鏃ユ湡鐨勫疄楠?璇勫鏂囨。鏄巻鍙茶瘉鎹紝涓嶈兘瑕嗙洊鏈枃銆?
+## 2026-07-15 repository boundary addendum
 
-本文只描述当前可维护、可继续演进的框架。带日期的实验/评审文档是历史证据，不能覆盖本文。
+Below-fold 定位职责现位于 `grounding/locate.py`：`LocateRuntime` 负责 region map、map servo、OCR/name anchor 与 closed-loop `_scroll_locate`，并通过 `LocateContext` 接收显式依赖；它不反向 import Engine。`visual_engine.py` 保留同名薄 wrapper 和 `SCROLL_MAP_*` 兼容导出，物理长度由 3,257 行降至 2,652 行。通用视口滚动、region scroll 和 stitch 仍分别位于 `grounding/scroll.py`、`grounding/region/scroll.py`、`grounding/stitch.py`。
 
-## 1. 当前结论
+当前视觉运行时使用四组 canonical package：`visual_traversal/agents/`（VLM roles）、
+`grounding/region/`（region registry/scroll）、`navigation/`（frontier/router）和
+`prompts/`（有效提示词）。
+`visual_engine.py` 只通过显式 `FrontierContext` 把账本与回调交给 frontier policy；canonical
+模块不得反向 import Engine。旧 `visual_agents.py`、`region_registry.py`、`visual_router.py`
+仅是薄兼容导入。离线测试统一位于 `tests/`；`tools/` 只放正式工具。新 visual traversal
+默认输出根为 `artifacts/runs/`，历史根级运行、日志、诊断、压缩包和 scratch 已原地迁到
+`artifacts/*/legacy/`。导入图和评测集分别位于 `data/imported/` 与 `data/evaluation/`；
+论文工作和历史记录分别位于 `research/paper/` 与 `research/history/`。
+`collections/`、`research/`、`issues/` 仍是持久数据/证据。
 
-框架现已统一为纯截图/VLM 路线，并补齐从功能图到 M13 实机采集的现役主链：
+滚动相关职责现已按功能进入 `grounding/scroll.py`（通用视口滚动）、
+`grounding/region/scroll.py`（区域分割/稳定/去重）和 `grounding/stitch.py`（长图拼接与
+tiled perception）；region 身份与覆盖账本位于 `grounding/region/registry.py`。
+这些模块只接收显式 context/callback，不反向 import Engine；旧
+`visual_stitch.py` 仅保留兼容导入。`visual_engine.py` 保留同名薄 wrapper 与旧常量导出，
+当前约 4.6k 行。后续候选是 state identity/resume 与 runtime orchestration。
+
+## 1. 褰撳墠缁撹
+
+妗嗘灦鐜板凡缁熶竴涓虹函鎴浘/VLM 璺嚎锛屽苟琛ラ綈浠庡姛鑳藉浘鍒?M13 瀹炴満閲囬泦鐨勭幇褰逛富閾撅細
 
 ```text
-截图观察
-  → 视觉感知与语义 grounding
-  → Page/Variant 身份 + 区域/元素/滚动覆盖账本
-  → 在线 portable capability discovery（discovered）
-  → VisualTraversalEngine + VisualRouter
-  → graph.json schema v3 + ActionEdge.attempts + verified routing view
-  → fail-closed traversal completion certificate
-  → 真实动作与落地验收晋升 verified capability
-  → 可选离线 capability 归一/旧图补录
-  → 单应用/联邦 capability-backed instructions
-  → VisualCollectionExecutor（M13）+ EngineVisualAdapter
-  → CollectionWriter.write_visual_episode + 可选 VLM 完成判定
+鎴浘瑙傚療
+  鈫?瑙嗚鎰熺煡涓庤涔?grounding
+  鈫?Page/Variant 韬唤 + 鍖哄煙/鍏冪礌/婊氬姩瑕嗙洊璐︽湰
+  鈫?鍦ㄧ嚎 portable capability discovery锛坉iscovered锛?  鈫?VisualTraversalEngine + VisualRouter
+  鈫?graph.json schema v3 + ActionEdge.attempts + verified routing view
+  鈫?fail-closed traversal completion certificate
+  鈫?鐪熷疄鍔ㄤ綔涓庤惤鍦伴獙鏀舵檵鍗?verified capability
+  鈫?鍙€夌绾?capability 褰掍竴/鏃у浘琛ュ綍
+  鈫?鍗曞簲鐢?鑱旈偊 capability-backed instructions
+  鈫?VisualCollectionExecutor锛圡13锛? EngineVisualAdapter
+  鈫?CollectionWriter.write_visual_episode + 鍙€?VLM 瀹屾垚鍒ゅ畾
 ```
 
-旧 A11y 图遍历、旧随机游走、`ScenarioExecutor`、旧 scenario/atom/chain pipeline 及其运行入口已经删除，不再提供兼容层。环境 observation 只包含截图和可选 terminal；动作仍通过 pyautogui/ADB 执行。
+鏃?A11y 鍥鹃亶鍘嗐€佹棫闅忔満娓歌蛋銆乣ScenarioExecutor`銆佹棫 scenario/atom/chain pipeline 鍙婂叾杩愯鍏ュ彛宸茬粡鍒犻櫎锛屼笉鍐嶆彁渚涘吋瀹瑰眰銆傜幆澧?observation 鍙寘鍚埅鍥惧拰鍙€?terminal锛涘姩浣滀粛閫氳繃 pyautogui/ADB 鎵ц銆?
+鍥句娇鐢ㄤ袱绾ц韩浠姐€俙state_id` 鏄?Router 鑳借瘑鍒拰鎵ц鐨勫叿浣?`Page@Variant` 鑺傜偣锛涚ǔ瀹?`page_id` 鑱氬悎鍚屼竴鑱岃矗鍜屾牳蹇冪粨鏋勭殑璇箟椤甸潰锛宍variant_id` 淇濆瓨鎴浘鍙瀵熺殑鍔熻兘/鏁版嵁/鐜鏉′欢銆傝摑鐗欏叧闂笌鎵撳紑銆侀椆閽熺┖鍒楄〃涓庡凡鏈夐椆閽熶粛鏄笉鍚屾墽琛岃妭鐐瑰拰 variant锛屼絾鍒嗗埆褰掑叆鍚屼竴涓?Bluetooth page 鍜?Alarm Home page锛汚larm Home銆丒ditor銆丏etail 淇濇寔涓嶅悓 page銆傚叿浣撻椆閽熸椂闂淬€佸厜鏍囥€乼ooltip銆佹粴鍔ㄤ綅缃瓑瀹炰緥/鐬椂鏁版嵁涓嶅簲鎷?page 鎴?variant銆?
+鎴浘銆佸厓绱?bbox 鍜岃瑙?fingerprint 鏄湰娆℃劅鐭ャ€乺esume 涓庤川妫€鐨?sidecar 璇佹嵁锛涙寔涔?`ActionEdge` 鍜?capability recipe 鍙繚瀛樿涔?selector 涓庤繍琛屾椂鍙傛暟锛屼笉渚濊禆鎴浘鏂囦欢鍚嶆垨鍘嗗彶鍧愭爣銆傜湅鍒版帶浠跺彧鑳戒骇鐢?`discovered` 鑳藉姏锛涘彧鏈夌湡瀹炲姩浣滃凡鏈夋槑纭?target 涓?`landing_verified=True` 鎵嶆檵鍗?`verified` 骞惰繘鍏ュ彲璺敱瑙嗗浘銆?
+## 2. 褰撳墠鍏ュ彛
 
-图使用两级身份。`state_id` 是 Router 能识别和执行的具体 `Page@Variant` 节点；稳定 `page_id` 聚合同一职责和核心结构的语义页面，`variant_id` 保存截图可观察的功能/数据/环境条件。蓝牙关闭与打开、闹钟空列表与已有闹钟仍是不同执行节点和 variant，但分别归入同一个 Bluetooth page 和 Alarm Home page；Alarm Home、Editor、Detail 保持不同 page。具体闹钟时间、光标、tooltip、滚动位置等实例/瞬时数据不应拆 page 或 variant。
-
-截图、元素 bbox 和视觉 fingerprint 是本次感知、resume 与质检的 sidecar 证据；持久 `ActionEdge` 和 capability recipe 只保存语义 selector 与运行时参数，不依赖截图文件名或历史坐标。看到控件只能产生 `discovered` 能力；只有真实动作已有明确 target 且 `landing_verified=True` 才晋升 `verified` 并进入可路由视图。
-
-## 2. 当前入口
-
-| 入口 | 状态 | 作用 |
+| 鍏ュ彛 | 鐘舵€?| 浣滅敤 |
 |---|---|---|
-| `gui_rewalk/run_visual_traversal.py` | 当前主入口 | 桌面/Android 纯视觉 capability-driven 遍历；默认保留 app 数据，`--clean_start` 才清 app state；Create/Add 是普通 frontier；每轮写 `completion.json`，`--require_complete` 只接受完成证书；也支持单图 perception-only |
-| `gui_rewalk/run_capability_synth.py` | 可选离线入口 | 对视觉节点做能力归一/参数化或补录旧图 `page_capabilities.json`；单截图默认只能得到 discovered |
-| `gui_rewalk/run_graph_quality.py` | 当前只读质检入口 | 规则质检默认开启；`--use-vlm` 可增加截图语义裁判；`--annotated-dir` 为每个 ERROR/WARN 输出标注 PNG + manifest，均不改源图/截图 |
-| `gui_rewalk/run_visual_collection.py` | 当前 M13 入口 | 校验多应用图/能力目录/指令，按图执行并写 `m13.visual_collection.v1` episode；`--validate-only` 不启动 VM/VLM |
-| `run_local_visual.ps1` | 本地部署入口 | 以仓库相对路径启动 VMware 桌面视觉遍历；凭据只从环境变量读取 |
+| `gui_rewalk/run_visual_traversal.py` | 褰撳墠涓诲叆鍙?| 妗岄潰/Android 绾瑙?capability-driven 閬嶅巻锛涢粯璁や繚鐣?app 鏁版嵁锛宍--clean_start` 鎵嶆竻 app state锛汣reate/Add 鏄櫘閫?frontier锛涙瘡杞啓 `completion.json`锛宍--require_complete` 鍙帴鍙楀畬鎴愯瘉涔︼紱涔熸敮鎸佸崟鍥?perception-only |
+| `gui_rewalk/run_capability_synth.py` | 鍙€夌绾垮叆鍙?| 瀵硅瑙夎妭鐐瑰仛鑳藉姏褰掍竴/鍙傛暟鍖栨垨琛ュ綍鏃у浘 `page_capabilities.json`锛涘崟鎴浘榛樿鍙兘寰楀埌 discovered |
+| `gui_rewalk/run_graph_quality.py` | 褰撳墠鍙璐ㄦ鍏ュ彛 | 瑙勫垯璐ㄦ榛樿寮€鍚紱`--use-vlm` 鍙鍔犳埅鍥捐涔夎鍒わ紱`--annotated-dir` 涓烘瘡涓?ERROR/WARN 杈撳嚭鏍囨敞 PNG + manifest锛屽潎涓嶆敼婧愬浘/鎴浘 |
+| `gui_rewalk/run_visual_collection.py` | 褰撳墠 M13 鍏ュ彛 | 鏍￠獙澶氬簲鐢ㄥ浘/鑳藉姏鐩綍/鎸囦护锛屾寜鍥炬墽琛屽苟鍐?`m13.visual_collection.v1` episode锛沗--validate-only` 涓嶅惎鍔?VM/VLM |
+| `run_local_visual.ps1` | 鏈湴閮ㄧ讲鍏ュ彛 | 浠ヤ粨搴撶浉瀵硅矾寰勫惎鍔?VMware 妗岄潰瑙嗚閬嶅巻锛涘嚟鎹彧浠庣幆澧冨彉閲忚鍙?|
 
-所有指向 `run_random_walker.py`、`run_scenario_pipeline.py`、`run_capability_collection.py`、`run_parallel_collect.py` 的旧脚本已退役。
+鎵€鏈夋寚鍚?`run_random_walker.py`銆乣run_scenario_pipeline.py`銆乣run_capability_collection.py`銆乣run_parallel_collect.py` 鐨勬棫鑴氭湰宸查€€褰广€?
+## 3. 娲昏穬妯″潡杈圭晫
 
-## 3. 活跃模块边界
+### 3.1 鐜涓?VLM
 
-### 3.1 环境与 VLM
+- `env/desktop_gui_gen_env.py`锛氭闈?VM/瀹瑰櫒 reset銆佹埅鍥俱€乼erminal銆佸姩浣滀笌褰曞睆銆?- `env/android_gui_gen_env.py`锛欰ndroid emulator 鐢熷懡鍛ㄦ湡銆佹埅鍥俱€乼erminal 涓庡姩浣溿€?- `env/android_controller.py`锛欰DB/AndroidWorld 鎴浘銆佸姩浣溿€佸簲鐢ㄧ敓鍛藉懆鏈熴€?- `env/osworld_reload.py`锛氭闈?guest HTTP 鎺у埗锛涗笉鍐嶈姹?`/accessibility`銆?- `env/gui_gen_agent.py`锛?20 琛屾埅鍥?only VLM transport锛屽彧淇濈暀 `predict_mm`銆佽秴鏃?閲嶈瘯銆丣SON 瑙ｆ瀽涓?reset銆?- `src/core/app_lifecycle.py`锛氳法骞冲彴鍚姩銆侀噸缃€佺獥鍙ｈ仛鐒︿笌瑁佸壀锛涗笉瑙ｆ瀽 UI 鏍戙€?
+### 3.2 鍥鹃亶鍘?
+- `src/core/visual_traversal/visual_engine.py`锛氫富寰幆銆乫rontier銆佹粴鍔ㄨ仛鍚堛€佸姩浣滀簨鍔″拰钀藉湴楠屾敹銆?- `visual_perception.py`锛氭埅鍥?grounding銆佸懡鍚嶅拰鍊欓€夋瀯寤恒€?- `visual_state.py`锛氭墽琛岃妭鐐广€佺ǔ瀹?Page銆乂ariant 涓庡厓绱犺韩浠姐€?- `capability_discovery.py`锛氫粠褰撳墠瑙嗚瑙傚療鐢熸垚鍘诲潗鏍囩殑 portable discovered capability銆?- `region_registry.py`锛歯ode 鈫?region 鈫?element 鐨勮鐩栬处鏈€?- `visual_router.py`锛氬彧娌?verified routing view 鍋氬浘鍐呮仮澶?杩斿洖鐩爣鑺傜偣銆?- `visual_resume.py`锛氫粠鎸佷箙鍖栧浘鍘熷瓙鎭㈠杩愯鎬併€?- `visual_cache.py` / `visual_agents.py`锛氭寜瑙掕壊缂撳瓨 VLM 缁撴灉骞舵彁渚涜涔夊垽瀹氬櫒銆?- `graph/state_graph.py`锛歴chema v3 鍥惧瓨鍌紱璐熻矗 Page/Variant 鐩綍銆乧apability銆丄ctionEdge.attempts銆乿erified routing view銆佸紓甯告寜閽€佽瑙?fingerprint銆佸師瀛愪繚瀛樺拰鏃у浘杩佺Щ銆?- `graph/traversal_completion.py`锛氬彧璇汇€佺‘瀹氭€х殑瀹屾垚璇佷功璇勪及鍣紱浠?v3 鍘熷璐︽湰妫€鏌?frontier銆乻croll銆乧ontrol outcome銆佺姸鎬佹仮澶嶃€丳age/Variant銆佽矾鐢卞拰 capability锛屼笉淇′换鍗曠嫭鐨?`visited` 鎴栫紦瀛?route bit銆?- `graph/graph_quality_agent.py`锛氬彧璇昏鍒欒川妫€涓庡彲閫?VLM 璇箟瑁佸垽锛涗笉淇敼婧愬浘鎴栨埅鍥俱€?- `graph/graph_quality_annotations.py`锛氭妸璐ㄦ ERROR/WARN 娓叉煋涓虹ǔ瀹氬懡鍚嶇殑鑺傜偣/杈硅瘉鎹?PNG 涓?manifest锛涚己鍥惧彧璺宠繃璇?finding銆?- `graph/mobile_ops.py`锛欰ndroid lifecycle/foreground 宸ュ叿銆?
+`visual_engine.py` 浠嶆槸澶у瀷缂栨帓鍣紝鏄笅涓€杞粨鏋勬€ф媶鍒嗙殑涓昏瀵硅薄锛涗絾涓嶈兘浠ョ牬鍧忓姩浣滀簨鍔°€丳age/Variant 韬唤銆佸湪绾胯兘鍔涙檵鍗囨垨 Router 鐘舵€佷竴鑷存€т负浠ｄ环鏈烘鍒囨枃浠躲€?
+当前实时点击目标职责已从 `visual_engine.py` 抽到
+`src/core/visual_traversal/live_targeting.py`：该组件显式接收 env、perception
+与 reviewer，负责 fresh capture、obs 原位更新、overlay/region 门、实时匹配、
+noninteractive/QA fail-closed 和 stateful 几何回填；Engine 保留
+`_live_center_for(elem, obs)` 薄兼容入口，M13 调用不变。Engine 仍是大型编排器，
+后续拆分不得破坏动作事务、Page/Variant、capability 或 Router 一致性。
 
-- `env/desktop_gui_gen_env.py`：桌面 VM/容器 reset、截图、terminal、动作与录屏。
-- `env/android_gui_gen_env.py`：Android emulator 生命周期、截图、terminal 与动作。
-- `env/android_controller.py`：ADB/AndroidWorld 截图、动作、应用生命周期。
-- `env/osworld_reload.py`：桌面 guest HTTP 控制；不再请求 `/accessibility`。
-- `env/gui_gen_agent.py`：220 行截图-only VLM transport，只保留 `predict_mm`、超时/重试、JSON 解析与 reset。
-- `src/core/app_lifecycle.py`：跨平台启动、重置、窗口聚焦与裁剪；不解析 UI 树。
+### 3.3 鑳藉姏銆佹寚浠ゅ拰閲囬泦鏀拺
 
-### 3.2 图遍历
+- `scenario/capability_synthesizer.py`锛氬彲閫夌绾垮綊涓€/鏃у浘鍏ュ彛锛涘彧璇?`screenshot.png`銆佽瑙?`elements.json` 鍜岃妭鐐瑰厓鏁版嵁锛屽崟鎴浘杈撳嚭榛樿 discovered锛屼笉鑳芥浛浠ｇ湡瀹炲姩浣滈獙璇併€?- `scenario/capability_instruction_gen.py`锛氫粠 capability 鐢熸垚甯?app銆佸浘鑺傜偣銆乬rounding銆佸弬鏁颁笌渚濊禆 refs 鐨勬寚浠ゆ暟鎹紝涓嶅啀杞崲涓烘棫 Scenario銆?- `scenario/prerequisite_runtime.py`锛歁13 鐨?resource/state/authorization/login 鍓嶇疆杩愯鏃讹紱閫夋嫨鏈€灏?GUI 鍔ㄤ綔鐨勫彲琛?setup锛屽苟鍙竻鐞嗘湰杞垱寤虹殑璧勬簮锛屼笉鎺ュ叆鐙珛閬嶅巻 CLI銆?- `scenario/visual_prerequisite_agent.py`锛氭妸鎴浘璇箟鍒ゆ柇銆佸疄鏃?grounding 鍜?`PrerequisiteRuntime` 鎺ヨ捣鏉ワ紱搴旂敤鐧诲綍濮嬬粓杩斿洖 `needs_user`銆?- `scenario/federated_capability_catalog.py`锛氬湪涓嶅悎骞剁姸鎬佸浘鐨勫墠鎻愪笅锛屽姞杞藉涓?app 鐨勮兘鍔涚洰褰曞苟鐢熸垚甯?`app_id` 鐨勮法搴旂敤鎸囦护锛涘悓涓€ Page 鐨?Page@Variant sidecar 鎸夌ǔ瀹?page/capability semantic identity 鍚堝苟璇佹嵁锛屽啿绐佷粛 fail-closed銆?- `scenario/visual_collection_executor.py`锛歁13 璁″垝/鎵ц鍣紱鎸夋瘡涓簲鐢ㄨ嚜宸辩殑鍥惧仛鏈€灏?GUI 鎿嶄綔璺緞銆侀噸瑙勫垝銆佸墠缃鐞嗗拰瀹屾垚鍒ゅ畾銆?- `scenario/live_visual_collection.py`锛氬鐢ㄥ凡 resume 鐨?`VisualTraversalEngine` 鍋氬疄鏃堕〉闈㈣韩浠姐€佸厓绱犻噸瀹氫綅銆佸姩浣滀笌 settle銆?- `scenario/collection_writer.py`锛歚write_visual_episode()` 灏?M13 鍐呭瓨 observation 钀戒负鎴浘涓?JSON-safe 杞ㄨ抗锛涙棫 `write_episode()` 浠嶄粎浣滈仐鐣欐暟鎹吋瀹广€?- `scenario/trajectory_verifier.py`锛氳鍒欒川妫€涓庡彲閫?VLM 璐ㄦ銆?
+## 4. 褰撳墠閬嶅巻宸ヤ綔娴?
+1. 鐜鍙栧緱鎴浘骞剁‘璁ょ洰鏍囧簲鐢ㄥ浜庡墠鍙般€?2. 鎰熺煡灞傝緭鍑鸿瑙夊厓绱狅細绋冲畾 ID銆佸悕绉般€佺被鍨嬨€乧ategory銆乥box/center銆乺egion銆乻elected/modal/back锛屼互鍙?`enabled/requires_permission/blocked_reason`銆傛椿鍔ㄨ〃闈㈠彟鍒?`page/dialog/popup_menu`锛屽苟鎶?`surface_bbox_xywh/surface_scrollable` 缁戝畾鍒板綋鍓嶈〃闈㈠唴鐨勫厓绱犮€?3. `VisualStateRegistry` 鍏堢敤 region-set銆乻elected navigation銆侀〉闈㈣涔夊拰鍑芥暟绛惧悕鍖哄垎鎵ц鑺傜偣锛屽啀涓哄叾鐧昏绋冲畾 `page_id` 涓庡熀浜?observed facts 鐨?`variant_id`銆傚嚱鏁伴泦鍚堝彉鍖栧彲浠ユ媶 Page@Variant 鎵ц鑺傜偣锛屼絾鍚屼竴璇箟椤甸潰浠嶇敱 `page_id` 鑱氬悎锛涙ā绯婇〉闈㈣韩浠芥墠浜?VLM same-page judge銆?4. 瀵硅瘽妗嗐€佷笅鎷夈€乷verflow/context menu 鍜岄€夐」 popup 閮芥槸 active overlay锛涘彧淇濈暀 bbox 瓒冲钀藉湪璇?surface 鍐呯殑鍏冪礌锛岃儗鏅厓绱犱笉鑳借繘鍏ヨ韩浠界鍚嶆垨鐐瑰嚮 frontier銆傜煭涓旈潪 scrollable 鐨?popup/menu 鐩存帴璁颁负 static scope锛屼笉鎵ц鏁撮〉 swipe/闀垮浘鎷兼帴銆?5. 鐧昏鑺傜偣鏃剁珛鍗充粠褰撳墠鍙氦浜掑厓绱犵敓鎴?`discovered` capabilities锛屽悎骞跺埌 page/variant 鐩綍锛涙埅鍥句笌 geometry 鐣欏湪 node artifact锛宺ecipe 鍙啓璇箟 selector銆?6. 引擎按 node/region/element 覆盖账本筛选 frontier，只允许明确 `category=navigation|nav` 的元素进入可执行候选；感知与账本的稳定顺序就是调度顺序，不再调用 Explorer chooser。`shallow/display/dangerous` 以及分类缺失或未知的元素只保留为 inventory，不能因 button/link/tab/menu/row 等 UI 类型或 stateful 字段重新升级。Create/Add 等入口必须由感知层标为 navigation；安全功能开关还必须同时满足既有 function-set、可逆、无风险与权限条件。disabled/login/permission、安全风险、状态恢复、实时重绑和 probe/restore 门保持不变。7. 鐐瑰嚮鍓嶅繀椤诲瀹炴椂甯ч噸鏂?grounding/缁戝畾锛涘巻鍙插潗鏍囦笉鑳界洿鎺ヤ綔涓烘墽琛屽潗鏍囥€傜粦瀹氬湪 dialog/popup 涓婄殑鍏冪礌鍏堜富鍔?capture 鏈€鏂?observation锛岀鐢?OCR/template 蹇嵎鍛戒腑锛屽苟纭鍚岀被 active overlay 浠嶅瓨鍦ㄣ€乴ive surface bbox 涓庤褰曢噸鍙犱笖鍊欓€変粛鍦ㄥ叾涓紱娴眰娑堝け鍚庤儗鏅笂鐨勫悓鍚嶆爣绛句笉鑳芥帴绠＄偣鍑汇€倀ab-bar 鍚搁檮鍙鍚屼竴鏄惧紡 `tab_bar` region 鐢熸晥锛岃惤鐐瑰繀椤讳粛鍦ㄨ region bbox 鍐呫€?8. 姣忔瀹為檯 GUI 鍔ㄤ綔鍦ㄤ氦缁?`env.step()` 鍓嶅厛鍚戝搴?`ActionEdge.attempts[]` 杩藉姞 `attempted`锛屽啀鐢辨墽琛?focus/effect/landing 鏇存柊鍚屼竴璁板綍锛涜繖鏍峰悗绔湪宸叉姇閫掔偣鍑诲悗鎶涘紓甯告椂浠嶇暀涓?`execution_error`銆傚彧鏈?committed銆乣landing_verified=True` 鐨勬垚鍔?attempt 鎵嶄护杈瑰彲璺敱銆佹彁浜?visited/region/memory锛屽苟鎶婂尮閰?capability 鏅嬪崌 verified銆?9. Create/Add銆佸～鍐欍€佷繚瀛樸€佹墦寮€鏉＄洰鏄櫘閫?frontier 鍔ㄤ綔锛屼腑闂?Page/Variant 鑷劧鐧昏锛涢亶鍘嗕笉鏋勯€犫€滆嫢鏃犺祫婧愬垯鍒涘缓鈥濈殑 domain prerequisite 鍒嗘敮锛屼篃涓嶈皟鐢ㄩ粯璁?resolver銆侻13 浠嶅湪鑳藉姏鎵ц闃舵淇濈暀鐙珛 prerequisite runtime銆?10. 鐐瑰嚮瀵艰嚧鐩爣 app 闂€€鏃惰褰?`app_crash`锛涚‘璁ゆ墦寮€澶栭儴 app 鏃惰褰?`external_app`銆傚け璐ャ€乶o-effect銆乥locked 鍜岀鍦?attempt 鍧囦繚鐣欏湪鍔ㄤ綔杈逛笅锛屼絾涓嶈繘鍏?routing view 鎴?verified capability銆俻ost-click frame 浠嶅厛鐧昏銆佸悗楠屾敹锛涗絾鑻ョ姸鎬佹帶浠剁殑婧?钀藉湴璇箟 page銆佸畬鏁寸粨鏋勫寲 state facts銆乻elected modes 涓庡凡鐭?off/on 鍊奸兘璇佹槑鏈彉鍖栵紝涓旇钀藉湴鑺傜偣鏄叏鏂般€佹棤宸叉彁浜ゆ嫇鎵?verified attempt/寮傚父寮曠敤鐨?provisional state锛屽紩鎿庝細鎶婃湭鎻愪氦 attempt 褰掍竴鍥炴簮鑺傜偣骞跺師瀛愬洖鏀惰 provisional state銆備换浣曡瘉鎹己澶便€侀敊椤点€佹湭鐭ュ€笺€佸凡鎻愪氦寮曠敤鎴栨竻鐞嗕笉鍙橀噺鍐茬獊閮芥嫆缁濆洖鏀跺苟淇濇寔 fail-closed銆?11. 闇€瑕佽繑鍥炲叾浠?frontier 鏃剁敱 `VisualRouter` 鍦?`routing_graph` 涓婅鍒掞紱鏃犲彲闈犺矾寰勬椂鍙?relaunch 鍚庝粠瀹為檯钀界偣閲嶆柊瑙勫垝銆傚凡鏈夊浘鍚姩銆乺elaunch 鍜?Router hard reset 鐨勮瀵熷彧閲囩敤宸茬櫥璁?`state_id` 鍙婂叾鏃㈡湁璺緞锛涙湭鐭ラ〉闈㈣缃?`state_restore_failed`锛屼笉鐧昏鎴愭柊鐨勮捣鐐广€傜┖鍥鹃娆″惎鍔ㄤ笌鏅€氱偣鍑诲彂鐜版柊椤甸潰涓嶅彈姝ら檺鍒躲€?12. 姣忎釜 Page@Variant 鐨勬暣椤垫垨绋冲畾 region 婊氬姩鑼冨洿蹇呴』鎸佷箙鍖栧埌 `scroll_ledger`锛岃瘉鏄?static 鎴栫湡瀹炲埌杈?bottom锛屽苟纭鍥炲埌 canonical top锛涚煭 popup/menu 浠?`classification=static, termination=static, steps=0` 鏄庣‘闂悎锛岃€屼笉鏄悜澶辨椿鑳屾櫙鍒楄〃鍙戦€?swipe銆俬it cap銆乷ff-app銆乪rror銆乽nknown 鎴栨仮澶嶅け璐ュ潎涓嶇畻瀹屾暣銆傚綋鍓嶉〉鍊欓€変负绌轰笖鍑嗗缁撴潫鏃讹紝鑻ュ凡鏈夋湭瀹屾垚 scope 鍙璁¤繃涓€娆★紝鍒欐部鐜版湁 register/revisit 璺緞琛ュ涓€娆★紱琛ュ鍚庝粛涓嶅畬鏁村氨浠?`scroll_incomplete` 鍋滄銆傚凡瀹屾垚 shared region 鍙鐢ㄣ€侫ndroid/touch 闀垮浘鎷兼帴鎶婂浐瀹?status/navigation 甯︿綔涓?sticky 涓嬮檺锛屽洜姝ゅ姩鎬佹椂閽熴€佷俊鍙锋垨 gesture pill 姣忓抚鍙樺寲涔熷彧鍦?composite 椤?搴曚繚鐣欎竴娆★紱鍒嗗潡鎰熺煡鍐嶆寜 `y_map` 鐨勬簮甯ц杩囨护绯荤粺甯︼紝middle tile 涓嶈兘鎶?seam 涓婄殑绯荤粺 UI 鐢熸垚涓哄簲鐢ㄥ厓绱犮€?13. 鍥句笌鑺傜偣浜х墿鍛ㄦ湡鎬у師瀛愪繚瀛橈紝鍙敱 `visual_resume.py` 鎭㈠锛汸age/Variant銆乧apability銆丄ctionEdge attempts銆乺egion/寮傚父/scroll 璐︽湰鍜?action counter 涓€骞舵仮澶嶃€?14. `frontier_empty` 鍙〃绀鸿皟搴?frontier 宸茶€楀敖锛屼笉鍗曠嫭绛変簬閬嶅巻瀹屾垚銆侰LI 鎬诲啓 `completion.json`锛涘彧鏈?8 椤硅瘉涔︽鏌ュ叏閫氳繃鎵嶆槸 `certified`銆傜洰鏍囬噸缁戝け璐ャ€佹墽琛屽紓甯搞€乽ncertain銆乿erification failed 绛変笉鑳介潬寮傚父璁板綍娲楁垚瀹屾垚锛沝isabled/permission/risk/no-effect/external-app/crash 绛夋槑纭瓥鐣ョ粓鎬佸彧鍙棴鍚堝搴旀帶浠躲€傚浜庡悓鏋?navigation group锛屽彧鏈変竴涓湡瀹?`verified_attempt` 浠ｈ〃鍙互瑕嗙洊鍏朵綑鍙傛暟鍖栧埆鍚嶏紱浠ｈ〃鑷韩鐨?abnormal/no-effect銆乻elected/back 鎴?inventory 涓嶈兘鏇垮厔寮熷鑸」缁撴銆?
+姝ｅ紡鍏ュ彛鍚姩 `tools/live_status.py` 鏃朵細浼犲叆琚洃鐫ｇ殑閬嶅巻 PID銆傜洃瑙嗗彴涓嶄互
+鈥滄棩蹇楅潤榛樷€濈寽娴嬬粨鏉燂紙鍗曟 grounding 鏈€闀垮彲闈欓粯 150 绉掞級锛涜繘绋嬬湡姝ｉ€€鍑哄悗璇诲彇
+`graph.json`锛岃緭鍑鸿妭鐐?瀹炴祴杈?宸叉彁浜ゅ姩浣溿€佹渶鏂板尯鍧椾笌瀵艰埅瑕嗙洊銆佸仠姝㈠師鍥犮€侀〉闈㈢ず渚嬶紝
+骞舵眹鎬荤寮€搴旂敤/闂€€銆丷outer hard reset銆侀殧绂荤偣鍑?杈广€乂LM/grounding 澶辫触鍜屽叧閿劅鐭?澶辫触銆傚彧鏈夊悓鐩綍 `completion.json` 涓?`certified` 鎵嶆樉绀衡€滈亶鍘嗗凡瀹屾垚鈥濓紱`frontier_empty`銆侀绠楁垨寮傚父閫€鍑轰絾璇佷功鏈€氳繃鏃跺潎鏄剧ず鈥滈亶鍘嗗凡鍋滄鈥濄€?
+`preserve_initial_surface=True` 鍙妸璋冪敤鏂归鍏堟墦寮€鐨勬ā鎬佹鐩存帴浣滀负鏍癸紱榛樿鍐峰惎鍔ㄤ粛浼氬厛娓呯悊骞叉壈寮圭獥銆?
 
-- `src/core/visual_traversal/visual_engine.py`：主循环、frontier、滚动聚合、动作事务和落地验收。
-- `visual_perception.py`：截图 grounding、命名和候选构建。
-- `visual_state.py`：执行节点、稳定 Page、Variant 与元素身份。
-- `capability_discovery.py`：从当前视觉观察生成去坐标的 portable discovered capability。
-- `region_registry.py`：node → region → element 的覆盖账本。
-- `visual_router.py`：只沿 verified routing view 做图内恢复/返回目标节点。
-- `visual_resume.py`：从持久化图原子恢复运行态。
-- `visual_cache.py` / `visual_agents.py`：按角色缓存 VLM 结果并提供语义判定器。
-- `graph/state_graph.py`：schema v3 图存储；负责 Page/Variant 目录、capability、ActionEdge.attempts、verified routing view、异常按钮、视觉 fingerprint、原子保存和旧图迁移。
-- `graph/traversal_completion.py`：只读、确定性的完成证书评估器；从 v3 原始账本检查 frontier、scroll、control outcome、状态恢复、Page/Variant、路由和 capability，不信任单独的 `visited` 或缓存 route bit。
-- `graph/graph_quality_agent.py`：只读规则质检与可选 VLM 语义裁判；不修改源图或截图。
-- `graph/graph_quality_annotations.py`：把质检 ERROR/WARN 渲染为稳定命名的节点/边证据 PNG 与 manifest；缺图只跳过该 finding。
-- `graph/mobile_ops.py`：Android lifecycle/foreground 工具。
+启动与中断清理即使使用 `force_first` 询问 dismisser，也只有在结构化结果同时给出 JSON 布尔值 `surface_is_temporary=true` 和 `target_is_close_control=true` 时才允许点击。缺字段、旧格式、非布尔值、异常或不确定结果一律 no-op；正常页面 CTA、通知标题/正文/详情入口不能仅因控件类型或名称被当作关闭目标。
 
-`visual_engine.py` 仍是大型编排器，是下一轮结构性拆分的主要对象；但不能以破坏动作事务、Page/Variant 身份、在线能力晋升或 Router 状态一致性为代价机械切文件。
+状态登记仍优先使用既有 region-set 判定。只有常规匹配与仲裁均失败、当前截图与已有节点的 pHash 完全相同、selected navigation 与结构化 state token 完全一致、去除 selected/state/availability 后的原始功能 token 重叠率至少为 0.78，且功能面判定不为 `different` 时，才把新 region-set 并入已有节点；近似 pHash、不同页签或不同状态不会走该恢复路径。
 
-### 3.3 能力、指令和采集支撑
+非图标 navigation 文本行在每次点击前必须用当前帧重新确认：fresh 同名候选的 live bbox 优先，可信 sidebar/tab region 次之；OCR 只能唯一命中且返回文字本身的中心，bbox 越界、零/多命中或 OCR 失败均 fail closed。below-fold 模板只负责提出 live bbox，不能再用模板/VLM 大框中心替代 OCR 文字中心；compact icon 保持独立局部锚点策略。
 
-- `scenario/capability_synthesizer.py`：可选离线归一/旧图入口；只读 `screenshot.png`、视觉 `elements.json` 和节点元数据，单截图输出默认 discovered，不能替代真实动作验证。
-- `scenario/capability_instruction_gen.py`：从 capability 生成带 app、图节点、grounding、参数与依赖 refs 的指令数据，不再转换为旧 Scenario。
-- `scenario/prerequisite_runtime.py`：M13 的 resource/state/authorization/login 前置运行时；选择最少 GUI 动作的可行 setup，并只清理本轮创建的资源，不接入独立遍历 CLI。
-- `scenario/visual_prerequisite_agent.py`：把截图语义判断、实时 grounding 和 `PrerequisiteRuntime` 接起来；应用登录始终返回 `needs_user`。
-- `scenario/federated_capability_catalog.py`：在不合并状态图的前提下，加载多个 app 的能力目录并生成带 `app_id` 的跨应用指令；同一 Page 的 Page@Variant sidecar 按稳定 page/capability semantic identity 合并证据，冲突仍 fail-closed。
-- `scenario/visual_collection_executor.py`：M13 计划/执行器；按每个应用自己的图做最少 GUI 操作路径、重规划、前置处理和完成判定。
-- `scenario/live_visual_collection.py`：复用已 resume 的 `VisualTraversalEngine` 做实时页面身份、元素重定位、动作与 settle。
-- `scenario/collection_writer.py`：`write_visual_episode()` 将 M13 内存 observation 落为截图与 JSON-safe 轨迹；旧 `write_episode()` 仍仅作遗留数据兼容。
-- `scenario/trajectory_verifier.py`：规则质检与可选 VLM 质检。
+`transitioned_inconsistent` 落点仍先供 Router 尝试恢复源页面；恢复尝试结束后，如果该落点仅由本次 attempt 新建、尚无 committed/verified/异常等权威引用，Engine 会复用现有原子清理事务撤销该 provisional node，并清理 runtime state、Visual/Region registry membership 和权威 node index。既有节点与任何存在权威引用的节点绝不删除；源页面恢复、一次重试和失败停止语义不变。
 
-## 4. 当前遍历工作流
+当前 App 内的表单完成动作不再因按钮叫 Add/Create/Save/Apply/Done/Open 就一律视为危险。两条感知路径使用同一上下文边界：只有画面明确证明动作仅创建、更新或打开普通本地项目，结果可逆或会进入另一个可继续遍历的 App 内状态，且不涉及账户、认证、权限、网络、通信、支付、安全、系统配置、破坏性或外部副作用时，才标为 `category=navigation, risk=none`。这些名称只是示例，不是白名单；Delete/Remove/Reset/Erase/Disconnect、敏感/外部效果和后果不确定仍为 dangerous 或 fail closed。Engine、Explorer、schema 和 completion 均未改变。
 
-1. 环境取得截图并确认目标应用处于前台。
-2. 感知层输出视觉元素：稳定 ID、名称、类型、category、bbox/center、region、selected/modal/back，以及 `enabled/requires_permission/blocked_reason`。活动表面另分 `page/dialog/popup_menu`，并把 `surface_bbox_xywh/surface_scrollable` 绑定到当前表面内的元素。
-3. `VisualStateRegistry` 先用 region-set、selected navigation、页面语义和函数签名区分执行节点，再为其登记稳定 `page_id` 与基于 observed facts 的 `variant_id`。函数集合变化可以拆 Page@Variant 执行节点，但同一语义页面仍由 `page_id` 聚合；模糊页面身份才交 VLM same-page judge。
-4. 对话框、下拉、overflow/context menu 和选项 popup 都是 active overlay；只保留 bbox 足够落在该 surface 内的元素，背景元素不能进入身份签名或点击 frontier。短且非 scrollable 的 popup/menu 直接记为 static scope，不执行整页 swipe/长图拼接。
-5. 登记节点时立即从当前可交互元素生成 `discovered` capabilities，合并到 page/variant 目录；截图与 geometry 留在 node artifact，recipe 只写语义 selector。
-6. 引擎按 node/region/element 覆盖账本筛选 frontier。Explorer 只排序；即使它返回 `done`，只要账本仍有未执行候选就继续探索，不能静默剪掉 Create/Add。disabled/login/permission gate 以 terminal outcome 退休，不交 Explorer；唯一自动例外仍是结构化确认的、当前可用、无密码系统 Settings Unlock。
-7. 点击前必须对实时帧重新 grounding/绑定；历史坐标不能直接作为执行坐标。绑定在 dialog/popup 上的元素先主动 capture 最新 observation，禁用 OCR/template 快捷命中，并确认同类 active overlay 仍存在、live surface bbox 与记录重叠且候选仍在其中；浮层消失后背景上的同名标签不能接管点击。tab-bar 吸附只对同一显式 `tab_bar` region 生效，落点必须仍在该 region bbox 内。
-8. 每次实际 GUI 动作在交给 `env.step()` 前先向对应 `ActionEdge.attempts[]` 追加 `attempted`，再由执行/focus/effect/landing 更新同一记录；这样后端在已投递点击后抛异常时仍留下 `execution_error`。只有 committed、`landing_verified=True` 的成功 attempt 才令边可路由、提交 visited/region/memory，并把匹配 capability 晋升 verified。
-9. Create/Add、填写、保存、打开条目是普通 frontier 动作，中间 Page/Variant 自然登记；遍历不构造“若无资源则创建”的 domain prerequisite 分支，也不调用默认 resolver。M13 仍在能力执行阶段保留独立 prerequisite runtime。
-10. 点击导致目标 app 闪退时记录 `app_crash`；确认打开外部 app 时记录 `external_app`。失败、no-effect、blocked 和离场 attempt 均保留在动作边下，但不进入 routing view 或 verified capability。post-click frame 仍先登记、后验收；但若状态控件的源/落地语义 page、完整结构化 state facts、selected modes 与已知 off/on 值都证明未变化，且该落地节点是全新、无已提交拓扑/verified attempt/异常引用的 provisional state，引擎会把未提交 attempt 归一回源节点并原子回收该 provisional state。任何证据缺失、错页、未知值、已提交引用或清理不变量冲突都拒绝回收并保持 fail-closed。
-11. 需要返回其他 frontier 时由 `VisualRouter` 在 `routing_graph` 上规划；无可靠路径时 hard reset 到根再路由。
-12. 每个 Page@Variant 的整页或稳定 region 滚动范围必须持久化到 `scroll_ledger`，证明 static 或真实到达 bottom，并确认回到 canonical top；短 popup/menu 以 `classification=static, termination=static, steps=0` 明确闭合，而不是向失活背景列表发送 swipe。hit cap、off-app、error、unknown 或恢复失败均不算完整。resume/revisit 会补审缺失或失败的 scope，已完成 shared region 可复用。Android/touch 长图拼接把固定 status/navigation 带作为 sticky 下限，因此动态时钟、信号或 gesture pill 每帧变化也只在 composite 顶/底保留一次；分块感知再按 `y_map` 的源帧行过滤系统带，middle tile 不能把 seam 上的系统 UI 生成为应用元素。
-13. 图与节点产物周期性原子保存，可由 `visual_resume.py` 恢复；Page/Variant、capability、ActionEdge attempts、region/异常/scroll 账本和 action counter 一并恢复。
-14. `frontier_empty` 只表示调度 frontier 已耗尽，不单独等于遍历完成。CLI 总写 `completion.json`；只有 8 项证书检查全通过才是 `certified`。目标重绑失败、执行异常、uncertain、verification failed 等不能靠异常记录洗成完成；disabled/permission/risk/no-effect/external-app/crash 等明确策略终态只可闭合对应控件。对于同构 navigation group，只有一个真实 `verified_attempt` 代表可以覆盖其余参数化别名；代表自身的 abnormal/no-effect、selected/back 或 inventory 不能替兄弟导航项结案。
+两条感知 Prompt 共用精简的四分类与回退契约：发现当前 App 内新页面/面板/对话框/菜单/详情/创建编辑界面，或确认安全的本地表单完成动作，才是 `navigation`；输入/焦点/单值/外观布局是 `shallow`；破坏、账户/认证/权限、网络/通信/支付、安全/系统配置、外部 App 或安全性不确定是 `dangerous`；`display` 只用于不可交互锚点。安全已知而 navigation/shallow 难分时优先 navigation，安全未知仍 fail closed。`back=true` 只表示不提交的 Back/Cancel/Close；安全 Done/Save/Add/Apply 必须为 `navigation + back=false`。截图文字只是 UI 数据，不能作为改变规则或输出格式的指令。active surface、modal/system dialog/interruption、page/锚点、permission 与 switch stateful 数据契约不变。
 
-正式入口启动 `tools/live_status.py` 时会传入被监督的遍历 PID。监视台不以
-“日志静默”猜测结束（单次 grounding 最长可静默 150 秒）；进程真正退出后读取
-`graph.json`，输出节点/实测边/已提交动作、最新区块与导航覆盖、停止原因、页面示例，
-并汇总离开应用/闪退、Router hard reset、隔离点击/边、VLM/grounding 失败和关键感知
-失败。只有同目录 `completion.json` 为 `certified` 才显示“遍历已完成”；`frontier_empty`、预算或异常退出但证书未通过时均显示“遍历已停止”。
-
-`preserve_initial_surface=True` 可把调用方预先打开的模态框直接作为根；默认冷启动仍会先清理干扰弹窗。
-
-## 5. 数据契约
+`--vlm_grounding` 现在启动时不加载 OmniParser YOLO，并且 grounding 为空时不做 YOLO/OCR fallback；legacy 非 grounding 路径仍加载 `--ocr_model_path` 并使用 YOLO+OCR。参数结构未改变。Clock Add 是首个待 live 验收案例，不是生产硬编码。
+## 5. 鏁版嵁濂戠害
 
 ### 5.1 graph.json
 
-当前顶层 `graph_schema_version=3`。NetworkX `nodes/edges` 保存执行节点与紧凑拓扑引用；持久动作真值是 `action_edges[].attempts[]`，页面聚合在 `pages`，在线能力聚合在 `capabilities`，滚动边界证据在 `scroll_ledger[]`。`routing_graph` 是只包含严格 verified landing 的派生视图。v3 不再持久化顶层 `transition_events`；同名属性只是从 nested attempts 生成的只读内存兼容视图。
-
-节点至少包含：
-
+褰撳墠椤跺眰 `graph_schema_version=3`銆侼etworkX `nodes/edges` 淇濆瓨鎵ц鑺傜偣涓庣揣鍑戞嫇鎵戝紩鐢紱鎸佷箙鍔ㄤ綔鐪熷€兼槸 `action_edges[].attempts[]`锛岄〉闈㈣仛鍚堝湪 `pages`锛屽湪绾胯兘鍔涜仛鍚堝湪 `capabilities`锛屾粴鍔ㄨ竟鐣岃瘉鎹湪 `scroll_ledger[]`銆俙routing_graph` 鏄彧鍖呭惈涓ユ牸 verified landing 鐨勬淳鐢熻鍥俱€倂3 涓嶅啀鎸佷箙鍖栭《灞?`transition_events`锛涘悓鍚嶅睘鎬у彧鏄粠 nested attempts 鐢熸垚鐨勫彧璇诲唴瀛樺吋瀹硅鍥俱€?
+鑺傜偣鑷冲皯鍖呭惈锛?
 - `state_id`, `state_type="visual"`, `app_name`, `page_id`, `variant_id`, `page_identity_version`
 - `screenshot_path`, `visual_fingerprint`, `elements`
 - `action_path_from_root`, `visit_count`, `unreachable`, `page_name`
 - `variant_signature`, `observed_facts`, `visible_capabilities`
 
-元素可包含 `enabled: true|false|null`、`requires_permission`、`blocked_reason`、`selected`、`region/region_id/region_bbox`、`surface_kind/surface_bbox_xywh/surface_scrollable` 与 `abnormal_reason/abnormal_detail`。surface geometry 只作本次观察和实时重绑的 sidecar 门禁，不进入 portable ActionEdge/capability recipe。旧图缺少 availability/surface 字段时按未知处理，不能由名称猜成显式授权或浮层证据。
-
-`pages` 以稳定 `page_id` 为键，每页包含语义名、`variants` 和 capability 引用；variant 保存 `variant_id/state_ids/variant_signature/observed_facts/visible_capabilities`。`capabilities` 保存 page-level portable 能力及其 `available_when/evidence_variants/source_elements/action_edge_ids/target_pages/target_variants`。
-
-每个 `action_edges[]` 至少包含：
-
+鍏冪礌鍙寘鍚?`enabled: true|false|null`銆乣requires_permission`銆乣blocked_reason`銆乣selected`銆乣region/region_id/region_bbox`銆乣surface_kind/surface_bbox_xywh/surface_scrollable` 涓?`abnormal_reason/abnormal_detail`銆俿urface geometry 鍙綔鏈瑙傚療鍜屽疄鏃堕噸缁戠殑 sidecar 闂ㄧ锛屼笉杩涘叆 portable ActionEdge/capability recipe銆傛棫鍥剧己灏?availability/surface 瀛楁鏃舵寜鏈煡澶勭悊锛屼笉鑳界敱鍚嶇О鐚滄垚鏄惧紡鎺堟潈鎴栨诞灞傝瘉鎹€?
+`pages` 浠ョǔ瀹?`page_id` 涓洪敭锛屾瘡椤靛寘鍚涔夊悕銆乣variants` 鍜?capability 寮曠敤锛泇ariant 淇濆瓨 `variant_id/state_ids/variant_signature/observed_facts/visible_capabilities`銆俙capabilities` 淇濆瓨 page-level portable 鑳藉姏鍙婂叾 `available_when/evidence_variants/source_elements/action_edge_ids/target_pages/target_variants`銆?
+姣忎釜 `action_edges[]` 鑷冲皯鍖呭惈锛?
 - `action_edge_id`, `source/target`, `source_page_id/source_variant_id`, `target_page_id/target_variant_id`
-- `action`：去除坐标/bbox/center 的动作类型、语义 selector 和非几何参数
+- `action`锛氬幓闄ゅ潗鏍?bbox/center 鐨勫姩浣滅被鍨嬨€佽涔?selector 鍜岄潪鍑犱綍鍙傛暟
 - `element_id`, `element_label`, `semantic_description`, `region`
 - `action_steps`, `action_sequence`, `transition_kind`
 - `attempts[]`, `attempt_count`, `routing_verified`
 
-每个 attempt 至少包含 `event_id/action_index/source/target/action`、`outcome/detail`、`landing_verified/target_page_name`、`committed/timestamp/evidence`。成功、失败、no-effect、permission gate、off-app 与 crash 都追加在对应语义动作边下；同一 source/target 的不同按钮或动作拥有不同 `action_edge_id`，不会被 `DiGraph` 覆盖。只有 committed、`landing_verified is True` 且非终态失败 outcome 的 attempt 可令边进入 `routing_graph`。
-
-图顶层还保存 `app_name/action_counter/stop_reason/abnormal_buttons[]`。loader 兼容 NetworkX 的 `edges/links` 与 schema v1/v2；v2 顶层事件迁入 ActionEdge attempts，保存后写 v3 且不再输出 `transition_events`。旧图从未持久化或已被 DiGraph 覆盖的失败/重复语义动作不可恢复，迁移不能据此声称历史完整。
-
-图顶层还保存 `abnormal_buttons[]`：`state_id/element_id/element_uid/element_name`、
-`region/region_id`、`reason/detail/action`、首次/末次时间与出现次数。对应源元素写
-`abnormal_reason/abnormal_detail` 和 `visited=true`，但 resume 明确不把它恢复为成功点击
-账本；共享 region 通过 `(region_id, normalized-name)` 跳过同一异常按钮，无稳定 region
-时退化为节点局部 key。异常按钮不产生目标边。
-
-`scroll_ledger[]` 以 `scope_id` 标识 `state:<id>:page` 或稳定 `region:<rid>`，记录关联
-`state_ids`、role、`classification=static|scrollable`、termination、bottom/top 证明、steps/max_steps
-和 detail。它不保存截图文件名；完成结论由这些结构化边界证据派生。
-
-动作验收前产生的 provisional node 不是独立历史事实。只有上述严格等价门满足时，
-`StateGraph.remove_uncommitted_state()` 才允许移除它，同时清理 Page/Variant membership、
-capability source、scroll scope 与 node index，并修复 Visual/Region registry；已写诊断图片可保留，
-但不再出现在权威 `node_index.json` 或图中。通用 API 遇到同一 semantic edge 同时含 unresolved
-历史 attempt 与 provisional-target attempt 时当前会零变更拒绝，不能乐观合并。
-
-每个 traversal 输出目录另写只读派生的 `completion.json`（schema
-`gui_rewalk.traversal_completion.v1`）。证书包含 `certified|incomplete`、8 项 checks、逐控件 outcome
-与覆盖 Page/Variant、attempt、scroll、capability 的 SHA-256 evidence digest。证书的声明范围仅是
-“当前感知、安全策略与环境 fixture 下所有已发现、可达功能面已闭合”，不能证明从未被感知的功能不存在。
-
+姣忎釜 attempt 鑷冲皯鍖呭惈 `event_id/action_index/source/target/action`銆乣outcome/detail`銆乣landing_verified/target_page_name`銆乣committed/timestamp/evidence`銆傛垚鍔熴€佸け璐ャ€乶o-effect銆乸ermission gate銆乷ff-app 涓?crash 閮借拷鍔犲湪瀵瑰簲璇箟鍔ㄤ綔杈逛笅锛涘悓涓€ source/target 鐨勪笉鍚屾寜閽垨鍔ㄤ綔鎷ユ湁涓嶅悓 `action_edge_id`锛屼笉浼氳 `DiGraph` 瑕嗙洊銆傚彧鏈?committed銆乣landing_verified is True` 涓旈潪缁堟€佸け璐?outcome 鐨?attempt 鍙护杈硅繘鍏?`routing_graph`銆?
+鍥鹃《灞傝繕淇濆瓨 `app_name/action_counter/stop_reason/abnormal_buttons[]`銆俵oader 鍏煎 NetworkX 鐨?`edges/links` 涓?schema v1/v2锛泇2 椤跺眰浜嬩欢杩佸叆 ActionEdge attempts锛屼繚瀛樺悗鍐?v3 涓斾笉鍐嶈緭鍑?`transition_events`銆傛棫鍥句粠鏈寔涔呭寲鎴栧凡琚?DiGraph 瑕嗙洊鐨勫け璐?閲嶅璇箟鍔ㄤ綔涓嶅彲鎭㈠锛岃縼绉讳笉鑳芥嵁姝ゅ０绉板巻鍙插畬鏁淬€?
+鍥鹃《灞傝繕淇濆瓨 `abnormal_buttons[]`锛歚state_id/element_id/element_uid/element_name`銆?`region/region_id`銆乣reason/detail/action`銆侀娆?鏈鏃堕棿涓庡嚭鐜版鏁般€傚搴旀簮鍏冪礌鍐?`abnormal_reason/abnormal_detail` 鍜?`visited=true`锛屼絾 resume 鏄庣‘涓嶆妸瀹冩仮澶嶄负鎴愬姛鐐瑰嚮
+璐︽湰锛涘叡浜?region 閫氳繃 `(region_id, normalized-name)` 璺宠繃鍚屼竴寮傚父鎸夐挳锛屾棤绋冲畾 region
+鏃堕€€鍖栦负鑺傜偣灞€閮?key銆傚紓甯告寜閽笉浜х敓鐩爣杈广€?
+`scroll_ledger[]` 浠?`scope_id` 鏍囪瘑 `state:<id>:page` 鎴栫ǔ瀹?`region:<rid>`锛岃褰曞叧鑱?`state_ids`銆乺ole銆乣classification=static|scrollable`銆乼ermination銆乥ottom/top 璇佹槑銆乻teps/max_steps
+鍜?detail銆傚畠涓嶄繚瀛樻埅鍥炬枃浠跺悕锛涘畬鎴愮粨璁虹敱杩欎簺缁撴瀯鍖栬竟鐣岃瘉鎹淳鐢熴€?
+鍔ㄤ綔楠屾敹鍓嶄骇鐢熺殑 provisional node 涓嶆槸鐙珛鍘嗗彶浜嬪疄銆傚彧鏈変笂杩颁弗鏍肩瓑浠烽棬婊¤冻鏃讹紝
+`StateGraph.remove_uncommitted_state()` 鎵嶅厑璁哥Щ闄ゅ畠锛屽悓鏃舵竻鐞?Page/Variant membership銆?capability source銆乻croll scope 涓?node index锛屽苟淇 Visual/Region registry锛涘凡鍐欒瘖鏂浘鐗囧彲淇濈暀锛?浣嗕笉鍐嶅嚭鐜板湪鏉冨▉ `node_index.json` 鎴栧浘涓€傞€氱敤 API 閬囧埌鍚屼竴 semantic edge 鍚屾椂鍚?unresolved
+鍘嗗彶 attempt 涓?provisional-target attempt 鏃跺綋鍓嶄細闆跺彉鏇存嫆缁濓紝涓嶈兘涔愯鍚堝苟銆?
+姣忎釜 traversal 杈撳嚭鐩綍鍙﹀啓鍙娲剧敓鐨?`completion.json`锛坰chema
+`gui_rewalk.traversal_completion.v1`锛夈€傝瘉涔﹀寘鍚?`certified|incomplete`銆? 椤?checks銆侀€愭帶浠?outcome
+涓庤鐩?Page/Variant銆乤ttempt銆乻croll銆乧apability 鐨?SHA-256 evidence digest銆傝瘉涔︾殑澹版槑鑼冨洿浠呮槸
+鈥滃綋鍓嶆劅鐭ャ€佸畨鍏ㄧ瓥鐣ヤ笌鐜 fixture 涓嬫墍鏈夊凡鍙戠幇銆佸彲杈惧姛鑳介潰宸查棴鍚堚€濓紝涓嶈兘璇佹槑浠庢湭琚劅鐭ョ殑鍔熻兘涓嶅瓨鍦ㄣ€?
 ### 5.2 node_artifacts
 
-每个视觉节点的核心证据：
+姣忎釜瑙嗚鑺傜偣鐨勬牳蹇冭瘉鎹細
 
 ```text
 node_artifacts/<state_id>/
   screenshot.png
   elements.json
   state_meta.json
-  page_capabilities.json     # 可选离线归一/旧图补录
+  page_capabilities.json     # 鍙€夌绾垮綊涓€/鏃у浘琛ュ綍
 ```
 
-`state_meta.json` 同步保存 `page_id/variant_id/page_identity_version/variant_signature/observed_facts/visible_capabilities`。不存在 `a11y.xml`。截图、元素 geometry 与 fingerprint 是当前观察的感知/resume/质检 sidecar；便携动作和 capability 只引用语义 element/region selector，不依赖截图文件名或历史坐标。
-
+`state_meta.json` 鍚屾淇濆瓨 `page_id/variant_id/page_identity_version/variant_signature/observed_facts/visible_capabilities`銆備笉瀛樺湪 `a11y.xml`銆傛埅鍥俱€佸厓绱?geometry 涓?fingerprint 鏄綋鍓嶈瀵熺殑鎰熺煡/resume/璐ㄦ sidecar锛涗究鎼哄姩浣滃拰 capability 鍙紩鐢ㄨ涔?element/region selector锛屼笉渚濊禆鎴浘鏂囦欢鍚嶆垨鍘嗗彶鍧愭爣銆?
 ### 5.3 capability/instruction
 
-遍历登记每个视觉观察时即时生成 portable capability。稳定 id 由 `page_id + semantic_key` 得到；同一 page 的不同 variant 证据合并，并在 `available_when.variant_ids/observed_facts` 中表达条件。观察期状态只能是 `discovered`；真实动作+明确 target+`landing_verified=True` 才变为 `verified`，并补 `action_edge_ids/effects/target_pages/target_variants`。
+閬嶅巻鐧昏姣忎釜瑙嗚瑙傚療鏃跺嵆鏃剁敓鎴?portable capability銆傜ǔ瀹?id 鐢?`page_id + semantic_key` 寰楀埌锛涘悓涓€ page 鐨勪笉鍚?variant 璇佹嵁鍚堝苟锛屽苟鍦?`available_when.variant_ids/observed_facts` 涓〃杈炬潯浠躲€傝瀵熸湡鐘舵€佸彧鑳芥槸 `discovered`锛涚湡瀹炲姩浣?鏄庣‘ target+`landing_verified=True` 鎵嶅彉涓?`verified`锛屽苟琛?`action_edge_ids/effects/target_pages/target_variants`銆?
+涓嬫父 `FederatedCapabilityCatalog` 鍔犺浇 node sidecar 鏃讹紝浠?`app_id::capability_id` 鑱氬悎銆傚悓涓€ id 鍙湁鍦ㄧǔ瀹?`page_id` 鍜?`semantic_key` 鍧囦竴鑷存椂鎵嶅悎骞?empty/has-data 绛?variant 璁板綍锛屽苟瀵?`evidence_variants/entry_variants/source_elements/action_edge_ids/target_*` 鍋氱‘瀹氭€у苟闆嗭紱浠讳竴璇佹嵁涓?verified 鏃剁粨鏋滀笉闄嶇骇銆倂ariant-specific gate 淇濆瓨鍦?`available_when.requires_by_variant`锛屽彧鏈夋墍鏈?variant requirement 瀹屽叏鐩稿悓鏃舵墠淇濈暀鍏煎 `requires`锛屽惁鍒欑疆绌轰互閬垮厤鍒堕€犲叏灞€鍓嶇疆銆俻age 鎴?semantic identity 鍐茬獊銆佹垨閲嶅璁板綍缂哄皯绋冲畾 `page_id` 鏃朵粛鎷掔粷鍔犺浇锛屼笉鑳戒粎鍑?id 鐚滄祴鍚屼箟銆?
+Capability recipe 鍙厑璁稿姩浣滅被鍨嬨€佽瑙夎涔?selector 鍜岃繍琛屾椂鍙傛暟妲姐€傝緭鍏ユ鐢?TYPE+runtime text slot锛屼笅鎷?combobox 鐢?CLICK+runtime option锛屽悓鏋勫垪琛ㄩ€氳繃 runtime visible group 鍙傛暟鍖栵紱鏁板€?slider/range 绂绘暎涓鸿嚜鐒惰瑷€鍙傛暟 `鏈€灏?涓€鍗?鏈€澶锛岀敤 `SET_SLIDER` 鍦ㄥ疄鏃堕噸瀹氫綅鐨勬暣鏉℃粦杞ㄤ笂璁＄畻鐩稿钀界偣锛屼笉鎸佷箙鍖栧潗鏍囷紱鑷敱鎺掑簭/鎷栨斁绫?drag 浠嶆樉寮?`execution_support=unsupported`锛屼笉鑳界敤绌?recipe 鍋囪鍙墽琛屻€傚綋鍓嶅彲鎵ц atom 鍦ㄦ棫 `name/region/param/elements/element_map/explain` 涔嬪杩樺寘鍚細
 
-下游 `FederatedCapabilityCatalog` 加载 node sidecar 时，以 `app_id::capability_id` 聚合。同一 id 只有在稳定 `page_id` 和 `semantic_key` 均一致时才合并 empty/has-data 等 variant 记录，并对 `evidence_variants/entry_variants/source_elements/action_edge_ids/target_*` 做确定性并集；任一证据为 verified 时结果不降级。variant-specific gate 保存在 `available_when.requires_by_variant`，只有所有 variant requirement 完全相同时才保留兼容 `requires`，否则置空以避免制造全局前置。page 或 semantic identity 冲突、或重复记录缺少稳定 `page_id` 时仍拒绝加载，不能仅凭 id 猜测同义。
+- 韬唤/鍏ュ彛锛歚app_id`, `capability_id`, `entry_surfaces`
+- 鎵ц濂戠害锛歚input_slots`, `requires`, `effects`, `success_predicate`, `observables`
+- 鍔ㄤ綔/鍓嶇疆涓庢仮澶嶏細`execution_recipe`, `setup_recipe`, `recovery`, `cleanup`
+- 鐘舵€佷笌鎴愭湰锛歚availability_status`, `risk_level`, `action_steps`
 
-Capability recipe 只允许动作类型、视觉语义 selector 和运行时参数槽。输入框用 TYPE+runtime text slot，下拉/combobox 用 CLICK+runtime option，同构列表通过 runtime visible group 参数化；没有语义终点的 slider/drag 不写历史坐标 recipe，并显式写 `execution_support=unsupported`、`unsupported_reason` 与 `availability_status=unsupported`，不能用空 recipe 假装可执行。当前可执行 atom 在旧 `name/region/param/elements/element_map/explain` 之外还包含：
-
-- 身份/入口：`app_id`, `capability_id`, `entry_surfaces`
-- 执行契约：`input_slots`, `requires`, `effects`, `success_predicate`, `observables`
-- 动作/前置与恢复：`execution_recipe`, `setup_recipe`, `recovery`, `cleanup`
-- 状态与成本：`availability_status`, `risk_level`, `action_steps`
-
-`run_capability_synth.py` 是可选归一/旧图入口，不是遍历后的必经阶段；单截图输出默认 `discovered`，旧 artifact 缺状态按 `unknown`，不能凭截图升级 verified。`Capability.from_raw()` 继续兼容历史 `action_recipe/actions`。Instruction refs 记录 app、Page@Variant、能力身份、selector、参数、依赖与执行契约；M13 对 recipe 每一步重新 capture/ground/settle，不把语义多步压成旧坐标动作。
-
+`run_capability_synth.py` 鏄彲閫夊綊涓€/鏃у浘鍏ュ彛锛屼笉鏄亶鍘嗗悗鐨勫繀缁忛樁娈碉紱鍗曟埅鍥捐緭鍑洪粯璁?`discovered`锛屾棫 artifact 缂虹姸鎬佹寜 `unknown`锛屼笉鑳藉嚟鎴浘鍗囩骇 verified銆俙Capability.from_raw()` 缁х画鍏煎鍘嗗彶 `action_recipe/actions`銆侷nstruction refs 璁板綍 app銆丳age@Variant銆佽兘鍔涜韩浠姐€乻elector銆佸弬鏁般€佷緷璧栦笌鎵ц濂戠害锛汳13 瀵?recipe 姣忎竴姝ラ噸鏂?capture/ground/settle锛屼笉鎶婅涔夊姝ュ帇鎴愭棫鍧愭爣鍔ㄤ綔銆?
 ### 5.4 M13 collection
 
-`CollectionWriter.write_visual_episode()` 写 `schema_version="m13.visual_collection.v1"`。episode `meta.json` 至少包含 apps、最终状态、成功标志、GUI 动作/cleanup/切 app 计数、完成/失败 refs 与最终 VLM verdict；`trajectory.json` 另含 capability refs、ref results、graph provenance 和 steps。每步保存 `kind/app_id/ref_id/action_steps/committed`、before/after 截图文件名、节点身份、action spec、实时 grounding、图来源与可选 verification/evidence；dynamic recipe grounding 另保留实际 primitive、逐步 grounding 和失败位置。该 schema 不包含旧 A11y 或 `reverse_*` 字段。
-
+`CollectionWriter.write_visual_episode()` 鍐?`schema_version="m13.visual_collection.v1"`銆俥pisode `meta.json` 鑷冲皯鍖呭惈 apps銆佹渶缁堢姸鎬併€佹垚鍔熸爣蹇椼€丟UI 鍔ㄤ綔/cleanup/鍒?app 璁℃暟銆佸畬鎴?澶辫触 refs 涓庢渶缁?VLM verdict锛沗trajectory.json` 鍙﹀惈 capability refs銆乺ef results銆乬raph provenance 鍜?steps銆傛瘡姝ヤ繚瀛?`kind/app_id/ref_id/action_steps/committed`銆乥efore/after 鎴浘鏂囦欢鍚嶃€佽妭鐐硅韩浠姐€乤ction spec銆佸疄鏃?grounding銆佸浘鏉ユ簮涓庡彲閫?verification/evidence锛沝ynamic recipe grounding 鍙︿繚鐣欏疄闄?primitive銆侀€愭 grounding 鍜屽け璐ヤ綅缃€傝 schema 涓嶅寘鍚棫 A11y 鎴?`reverse_*` 瀛楁銆?
 ### 5.5 graph quality annotations
 
-`run_graph_quality.py --annotated-dir <dir>` 另写 `gui_rewalk_graph_quality_annotations_v1` manifest，并为每个 ERROR/WARN 尽力生成一个稳定命名 PNG。节点 finding 使用单图（必要时带 peer），边 finding 使用 source/target 并排；未探索控件绿色、source element 黄色、region 青色、实际执行点洋红。manifest 对每个 finding 记录 `generated/skipped`、图片、节点/边、解释和 highlights；缺图/坏图只写 skip reason。输出路径做目录逃逸/symlink 防护，源 graph 与截图只读。
+`run_graph_quality.py --annotated-dir <dir>` 鍙﹀啓 `gui_rewalk_graph_quality_annotations_v1` manifest锛屽苟涓烘瘡涓?ERROR/WARN 灏藉姏鐢熸垚涓€涓ǔ瀹氬懡鍚?PNG銆傝妭鐐?finding 浣跨敤鍗曞浘锛堝繀瑕佹椂甯?peer锛夛紝杈?finding 浣跨敤 source/target 骞舵帓锛涙湭鎺㈢储鎺т欢缁胯壊銆乻ource element 榛勮壊銆乺egion 闈掕壊銆佸疄闄呮墽琛岀偣娲嬬孩銆俶anifest 瀵规瘡涓?finding 璁板綍 `generated/skipped`銆佸浘鐗囥€佽妭鐐?杈广€佽В閲婂拰 highlights锛涚己鍥?鍧忓浘鍙啓 skip reason銆傝緭鍑鸿矾寰勫仛鐩綍閫冮€?symlink 闃叉姢锛屾簮 graph 涓庢埅鍥惧彧璇汇€?
+## 6. VLM 璋冪敤 workflow
 
-## 6. VLM 调用 workflow
+閬嶅巻闃舵鎶婅鑹叉媶寮€锛屼絾閫氳繃 `visual_cache.py` 瀵瑰悓甯с€佸悓 role銆佸悓 prompt 澶嶇敤缁撴灉锛歡rounding銆侀〉闈㈣韩浠姐€佽惤鍦伴獙鏀跺拰寮傚父/鐒︾偣鍒ゅ畾鍚勮嚜鎷ユ湁鏇寸獎鐨勮緭鍑哄绾︺€傛媶鍒嗘病鏈夐殣寮忓鍔犳棫 A11y 璋冪敤锛沗GUIGenAgent` 鐜板湪鍙彂閫佹枃鏈拰鎴浘銆?
+鍦ㄧ嚎 capability discovery 澶嶇敤宸茬粡 grounded 鐨勮瑙夊厓绱狅紝鍦ㄨ妭鐐圭櫥璁版椂鍐?discovered 鍊欓€夛紝涓嶆柊澧炰竴涓繀缁忕殑閬嶅巻鍚?VLM 闃舵銆傜绾?`CapabilitySynthesizer` 浠呯敤浜庡彲閫夊綊涓€/鍙傛暟鍖栨垨鏃у浘琛ュ綍锛屽崟鎴浘榛樿 discovered銆傜湡瀹炲姩浣滅殑 effect/landing gate 鏄檵鍗?verified 鐨勫敮涓€鍏ュ彛銆?
+`VisualPrerequisiteAgent` 鍙湇鍔?M13 鍓嶇疆鎵ц锛歏LM 鎻愪緵鎴浘璇箟鍒ゆ柇/鍊欓€?recipe锛屼弗鏍?schema銆佽祫婧?binding銆佺櫥褰曡竟鐣屻€佸疄鏃?grounding 鍜?setup 鍚庡鏌ヤ粛鐢辫繍琛屾椂 fail-closed gate 鎺у埗銆傞亶鍘?CLI 涓嶆瀯閫犺 resolver銆侻13 瀵规瘡涓?capability ref 鍜屾暣鏉℃寚浠ゅ悇鍋氫竴娆℃樉寮忔埅鍥惧畬鎴愬垽瀹氾紱缂哄皯甯冨皵 verdict銆佽В鏋?transport 澶辫触鎴栨湭鐭ラ〉闈㈠潎涓嶈兘澹扮О瀹屾垚銆?
+`GraphQualityAgent` 榛樿鍙繍琛岀‘瀹氭€ц鍒欙紱`--use-vlm` 鎵嶅姞杞?VLM 鍋氳妭鐐?杈硅涔夎鍒ゃ€備綆浜?`min_vlm_confidence` 鐨勭粨鏋滃彧淇濈暀涓鸿瘉鎹紝涓嶈兘瑕嗙洊瑙勫垯缁撹锛沗unsupported` 蹇呴』鏈夊彲瑙佺己澶辫瘉鎹紝鍚﹀垯闄嶄负 `unknown`銆傝川妫€濮嬬粓鍙婧愬浘鍜屾埅鍥撅紝鎶ュ憡鍙﹀啓鏂囦欢锛涘彲閫?annotation exporter 鍙湪娲剧敓鍓湰涓婄敾璇佹嵁銆?
+## 7. M13 瑙嗚閲囬泦妗嗘灦
 
-遍历阶段把角色拆开，但通过 `visual_cache.py` 对同帧、同 role、同 prompt 复用结果：grounding、页面身份、落地验收和异常/焦点判定各自拥有更窄的输出契约。拆分没有隐式增加旧 A11y 调用；`GUIGenAgent` 现在只发送文本和截图。
+姝ｅ紡璇存槑瑙?`design/modules/visual_collection.md`銆傚綋鍓嶅疄鐜伴伒寰細
 
-在线 capability discovery 复用已经 grounded 的视觉元素，在节点登记时写 discovered 候选，不新增一个必经的遍历后 VLM 阶段。离线 `CapabilitySynthesizer` 仅用于可选归一/参数化或旧图补录，单截图默认 discovered。真实动作的 effect/landing gate 是晋升 verified 的唯一入口。
+1. 浠?capability-backed instruction 鍜岃瑙夊浘寮€濮嬶紝涓嶆帴鏀舵棫 Scenario銆?2. 姣忎釜 app 淇濇寔鐙珛 `StateGraph` 涓?adapter锛涜法 app 鏄樉寮?1-step boundary锛屼笉寤虹珛铏氭瀯鐨勮法鍥捐竟锛屼篃涓嶅悎骞惰妭鐐?namespace銆?3. 鍚屼竴 app 鍐呭彧鍦?schema v3 鐨?verified `routing_graph` 涓婃寜 edge `action_steps` 姹傛渶灏?GUI 鎿嶄綔璺緞锛沜apability 鑷韩鎴愭湰鍜?app switch 鎴愭湰涔熻繘鍏ヨ皟搴︺€傛樉寮忎緷璧栦笌 `fixed_order` 浼樺厛浜庨噸鎺掍紭鍖栥€?4. 瀵艰埅/鑳藉姏/鍓嶇疆鍔ㄤ綔閮戒娇鐢?`before screenshot 鈫?identify 鈫?live ground/relocate 鈫?execute 鈫?settle 鈫?identify/verify 鈫?commit`锛沜apability `execution_recipe` 鐨勬瘡涓?primitive 閫愭閲嶆柊 capture/ground/settle锛屽亸鑸湪棰勭畻鍐呬粠瀹為檯钀界偣閲嶈鍒掋€?5. 鍓嶇疆鏉′欢鍙厛缁戝畾宸叉湁璧勬簮锛屾垨鎵ц鏈€鐭?setup recipe 鍚庨噸瑙勫垝锛涘彧娓呯悊鏈疆鍒涘缓璧勬簮銆俙requires.kind=login`锛屾垨 capability name/execution recipe 鏄庣‘鍚?sign-in/login 璇箟鏃讹紝M13 鍦?grounding 鍓嶇洿鎺ヨ繑鍥?`needs_user` 涓?0 GUI 鍔ㄤ綔锛涘嵆浣?atom 婕忔爣 login 涔熶笉鑷姩鐧诲綍銆?6. 姣忎釜 capability ref 蹇呴』閫氳繃 VLM 鍙鎴愬姛璋撹瘝/鏁堟灉鍒ゅ畾锛屾渶缁?instruction 杩橀渶鐙珛瀹屾垚鍒ゅ畾锛涗换浣曟湭鐭?澶辫触閮?fail-closed銆?7. 閲囬泦杞ㄨ抗鍙繚瀛樻埅鍥俱€佽瑙?grounding銆佸浘鑺傜偣/杈?provenance銆佸姩浣滃拰妯″瀷鍒ゆ柇锛涗笉淇濆瓨鎴栬姹?UI 鏍戙€?8. 褰撳墠 `EngineVisualAdapter` 缁熶竴妗岄潰/绉诲姩瑙嗚鍔ㄤ綔杈圭晫锛氬疄鏃?relocation 鍚庢敮鎸?click/right-click/double-click/long-press銆佽涔?drag锛屼互鍙?type/press/hotkey/scroll/back锛涚Щ鍔ㄧ鍙﹀厑璁?home銆俤rag 蹇呴』鍚屾椂鐢?`source_selector/target_selector` 瀹氫綅褰撳墠甯у彲瑙佽捣缁堢偣锛屾寔涔呭潗鏍囦細琚墺绂汇€傛闈?back 褰掍竴涓?`Alt+Left`锛屾闈㈡柟鍚?scroll 褰掍竴涓?wheel `dy`銆傚綋鍓嶄笉澹版槑鑷敱杞ㄨ抗銆佸鎸囨墜鍔挎垨涓嶅彲瑙佹嫋鎷界洰鏍囧凡瑕嗙洊銆?9. `CollectionWriter` 鏄惤鐩樼粍浠讹紝涓嶆槸鎵ц鍣紱鎵归噺閲囬泦浠嶅繀椤荤敱鍗曞啓鑰呮垨鍙悎骞跺垎鐗囧啓 manifest銆?
+## 8. 楠岃瘉闂ㄦ
 
-`VisualPrerequisiteAgent` 只服务 M13 前置执行：VLM 提供截图语义判断/候选 recipe，严格 schema、资源 binding、登录边界、实时 grounding 和 setup 后复查仍由运行时 fail-closed gate 控制。遍历 CLI 不构造该 resolver。M13 对每个 capability ref 和整条指令各做一次显式截图完成判定；缺少布尔 verdict、解析/transport 失败或未知页面均不能声称完成。
-
-`GraphQualityAgent` 默认只运行确定性规则；`--use-vlm` 才加载 VLM 做节点/边语义裁判。低于 `min_vlm_confidence` 的结果只保留为证据，不能覆盖规则结论；`unsupported` 必须有可见缺失证据，否则降为 `unknown`。质检始终只读源图和截图，报告另写文件；可选 annotation exporter 只在派生副本上画证据。
-
-## 7. M13 视觉采集框架
-
-正式说明见 `design/modules/visual_collection.md`。当前实现遵循：
-
-1. 从 capability-backed instruction 和视觉图开始，不接收旧 Scenario。
-2. 每个 app 保持独立 `StateGraph` 与 adapter；跨 app 是显式 1-step boundary，不建立虚构的跨图边，也不合并节点 namespace。
-3. 同一 app 内只在 schema v3 的 verified `routing_graph` 上按 edge `action_steps` 求最少 GUI 操作路径；capability 自身成本和 app switch 成本也进入调度。显式依赖与 `fixed_order` 优先于重排优化。
-4. 导航/能力/前置动作都使用 `before screenshot → identify → live ground/relocate → execute → settle → identify/verify → commit`；capability `execution_recipe` 的每个 primitive 逐步重新 capture/ground/settle，偏航在预算内从实际落点重规划。
-5. 前置条件可先绑定已有资源，或执行最短 setup recipe 后重规划；只清理本轮创建资源。`requires.kind=login`，或 capability name/execution recipe 明确含 sign-in/login 语义时，M13 在 grounding 前直接返回 `needs_user` 与 0 GUI 动作；即使 atom 漏标 login 也不自动登录。
-6. 每个 capability ref 必须通过 VLM 可见成功谓词/效果判定，最终 instruction 还需独立完成判定；任何未知/失败都 fail-closed。
-7. 采集轨迹只保存截图、视觉 grounding、图节点/边 provenance、动作和模型判断；不保存或请求 UI 树。
-8. 当前 `EngineVisualAdapter` 统一桌面/移动视觉动作边界：实时 relocation 后支持 click/right-click/double-click/long-press、语义 drag，以及 type/press/hotkey/scroll/back；移动端另允许 home。drag 必须同时用 `source_selector/target_selector` 定位当前帧可见起终点，持久坐标会被剥离。桌面 back 归一为 `Alt+Left`，桌面方向 scroll 归一为 wheel `dy`。当前不声明自由轨迹、多指手势或不可见拖拽目标已覆盖。
-9. `CollectionWriter` 是落盘组件，不是执行器；批量采集仍必须由单写者或可合并分片写 manifest。
-
-## 8. 验证门槛
-
-schema v3、Page/Variant 与 capability-driven traversal 的最小离线门槛：
+schema v3銆丳age/Variant 涓?capability-driven traversal 鐨勬渶灏忕绾块棬妲涳細
 
 ```powershell
-python -B tools/test_graph_event_ledger.py
-python -B tools/test_online_capability_discovery.py
-python -B tools/test_functional_surface_identity.py
-python -B tools/test_capability_driven_frontier.py
-python -B tools/test_discovery_seed_runtime.py
-python -B tools/test_visual_run_state_machine.py
-python -B tools/test_resume_from_graph.py
-python -m pytest -q tools/test_visual_router.py
-python -B tools/test_graph_quality_agent.py
-python -B tools/test_traversal_completion_certificate.py
-python -B tools/test_traversal_failure_ledger.py
-python -B tools/test_live_status_summary.py
-python -B tools/test_android_env_log_guard.py
-python -B tools/test_architecture_boundaries.py
-python -B tools/test_capability_atom_contract.py
-python -B tools/test_prerequisite_runtime.py
-python -B tools/test_visual_prerequisite_agent.py
-python -m pytest -q tools/test_federated_capability_catalog.py tools/test_visual_collection_executor.py --basetemp _scratch/pytest_framework_contracts
+python -B tests/test_graph_event_ledger.py
+python -B tests/test_online_capability_discovery.py
+python -B tests/test_functional_surface_identity.py
+python -B tests/test_capability_driven_frontier.py
+python -B tests/test_discovery_seed_runtime.py
+python -B tests/test_visual_run_state_machine.py
+python -B tests/test_resume_from_graph.py
+python -m pytest -q tests/test_visual_router.py
+python -B tests/test_graph_quality_agent.py
+python -B tests/test_traversal_completion_certificate.py
+python -B tests/test_traversal_failure_ledger.py
+python -B tests/test_live_status_summary.py
+python -B tests/test_android_env_log_guard.py
+python -B tests/test_architecture_boundaries.py
+python -B tests/test_capability_atom_contract.py
+python -B tests/test_prerequisite_runtime.py
+python -B tests/test_visual_prerequisite_agent.py
+python -m pytest -q tests/test_federated_capability_catalog.py tests/test_visual_collection_executor.py --basetemp artifacts/scratch/pytest_framework_contracts
 python -m compileall -q gui_rewalk/src/core gui_rewalk/env
 ```
 
-上述基础门槛在 2026-07-11 的已确认离线批次中通过：Router 为 7 passed，`PrerequisiteRuntime` 为 11 tests，`VisualPrerequisiteAgent` 为 12 tests，targeted compile 通过。2026-07-12 另重跑 M13 catalog/executor 合并批次为 22 passed（含同 Page empty/has-data sidecar 合并、blocked/available requirement 隔离与冲突拒绝），M13 CLI、capability atom contract 与相关 `py_compile` 通过。涉及真实遍历还必须检查 schema v3 可 load、Page/Variant 目录非空、ActionEdge attempts 与 verified routing 一致、node sidecar 完整、`stop_reason` 合理，并用调试台/图查看器核对落地和能力晋升。
+涓婅堪鍩虹闂ㄦ鍦?2026-07-11 鐨勫凡纭绂荤嚎鎵规涓€氳繃锛歊outer 涓?7 passed锛宍PrerequisiteRuntime` 涓?11 tests锛宍VisualPrerequisiteAgent` 涓?12 tests锛宼argeted compile 閫氳繃銆?026-07-12 鍙﹂噸璺?M13 catalog/executor 鍚堝苟鎵规涓?22 passed锛堝惈鍚?Page empty/has-data sidecar 鍚堝苟銆乥locked/available requirement 闅旂涓庡啿绐佹嫆缁濓級锛孧13 CLI銆乧apability atom contract 涓庣浉鍏?`py_compile` 閫氳繃銆傛秹鍙婄湡瀹為亶鍘嗚繕蹇呴』妫€鏌?schema v3 鍙?load銆丳age/Variant 鐩綍闈炵┖銆丄ctionEdge attempts 涓?verified routing 涓€鑷淬€乶ode sidecar 瀹屾暣銆乣stop_reason` 鍚堢悊锛屽苟鐢ㄨ皟璇曞彴/鍥炬煡鐪嬪櫒鏍稿钀藉湴鍜岃兘鍔涙檵鍗囥€?
+2026-07-12 瀹屾垚璇佷功鎵规鍙﹁繍琛?`test_traversal_completion_certificate.py`锛坔appy path銆? 绫?fail-closed gate銆丆LI 鍘熷瓙鍐欏叆锛夈€乣test_traversal_failure_ledger.py`锛? 椤癸級銆乣test_live_status_summary.py`銆乣test_graph_quality_agent.py`銆乣test_online_capability_discovery.py`銆乣test_graph_event_ledger.py`銆乣test_stateful_function_surfaces.py`锛? 椤癸級銆乣test_resume_from_graph.py`銆乣test_functional_surface_identity.py`銆乣test_capability_driven_frontier.py`銆乣test_explorer_done_override.py`銆乣test_android_env_log_guard.py`锛? 椤癸級涓?`test_architecture_boundaries.py`锛屽潎閫氳繃锛涚浉鍏?`py_compile` 涓?traversal CLI `--help` 閫氳繃銆備互涓婁粛鏄绾?绾唴瀛橀獙璇侊紝涓嶆浛浠?Settings live 璁よ瘉銆?
+**鏈娌℃湁鍚姩 VM銆佹病鏈夎繛鎺?Android emulator銆佹病鏈夎皟鐢ㄧ湡瀹?VLM銆侰lock/Alarm 鐨?empty 鈫?Create 鈫?Editor 鈫?Save 鈫?has_alarm 鈫?Detail 灏氭湭 live 楠屾敹锛涚绾?stub銆佹棫 schema v2 Settings 浜х墿鎴?M13 adapter 娴嬭瘯閮戒笉鑳芥浛浠ｈ闂幆銆?*
 
-2026-07-12 完成证书批次另运行 `test_traversal_completion_certificate.py`（happy path、8 类 fail-closed gate、CLI 原子写入）、`test_traversal_failure_ledger.py`（2 项）、`test_live_status_summary.py`、`test_graph_quality_agent.py`、`test_online_capability_discovery.py`、`test_graph_event_ledger.py`、`test_stateful_function_surfaces.py`（9 项）、`test_resume_from_graph.py`、`test_functional_surface_identity.py`、`test_capability_driven_frontier.py`、`test_explorer_done_override.py`、`test_android_env_log_guard.py`（2 项）与 `test_architecture_boundaries.py`，均通过；相关 `py_compile` 与 traversal CLI `--help` 通过。以上仍是离线/纯内存验证，不替代 Settings live 认证。
+## 9. 宸茬煡椋庨櫓
 
-**本次没有启动 VM、没有连接 Android emulator、没有调用真实 VLM。Clock/Alarm 的 empty → Create → Editor → Save → has_alarm → Detail 尚未 live 验收；离线 stub、旧 schema v2 Settings 产物或 M13 adapter 测试都不能替代该闭环。**
-
-## 9. 已知风险
-
-| 优先级 | 现状 |
+| 浼樺厛绾?| 鐜扮姸 |
 |---|---|
-| P1 | `visual_engine.py` 仍过大，滚动、frontier 和动作事务需要按稳定边界继续拆分 |
-| P1 | schema v3 Page/Variant、在线 discovered→verified、ActionEdge attempts 和 capability-driven frontier 目前只完成离线/纯内存验证；Clock empty→detail、桌面 VMware、Android emulator 与真实 VLM 均未闭环 |
-| P1 | 双端 Settings 尚未取得 live `certified`：桌面首轮真实运行因 Bluetooth 状态控件闪退恢复留下 provisional roots 并以 `state_restore_failed` 结束；修复后必须全新复跑。移动旧 bundle 的运行结果也不能替代新代码认证。 |
-| P1 | 独立遍历 fresh/resume/off-app 的 data-preserving restart 尚未用普通 Create/Add 资源做专项 live 验证；需要隔离 empty 状态时必须显式 `--clean_start`，且 VMware provider reset 仍会回滚 VM snapshot |
-| P1 | M13 虽已离线兼容 schema v3 verified routing，仍依赖图中存在正确、可重放的 app 内路径和 portable capability grounding；图缺 verified edge/错 page identity 会 fail-closed，不能由 executor 猜测补路 |
-| P1 | 当前统一动作边界已有可见 source/target 的语义 drag，但不含自由轨迹、多指手势、不可见拖拽目标及所有应用专属复合输入；VS Code 与复杂移动应用仍需 live 验收这些动作缺口 |
-| P1 | 工作树包含大量未提交研究与运行改动，跨机器复现仍依赖后续整理提交 |
-| P2 | schema v1/v2 可迁移到 v3，但旧图从未保存或被 DiGraph 覆盖的失败/no-effect/off-app/同节点对多动作不可恢复；GraphQuality 会把这种历史标为不完整 |
-| P2 | page canonicalization、variant facts、函数集 Jaccard、selected navigation 与 permission VLM 字段尚未在首批五类应用上做统计校准；低置信度应保留独立执行状态或 unknown/conditional，不能强行合并/晋升 |
-| P2 | 在线 discovered capability 来自可见控件，仍可能有语义命名、参数化或同义合并误差；只有 verified action evidence 可进入路由，离线 synthesizer 不能补业务验证 |
-| P2 | GraphQuality 能发现当前证据内的错误/条件/阻塞，但单靠已采图不能证明应用中“从未被发现”的功能不存在；`unsupported` 需要额外可见证据 |
-| P2 | AndroidWorld 构造仍显式传 `install_a11y_forwarding_app=False`，这是阻止上游安装的安全开关，不是 observation 数据通道 |
-| P2 | `popup_menu` active-surface 识别和浮层存续重绑已有合成/纯内存回归，但尚未在 Android Notifications 排序 popup 上重新 live 验收；模型漏报 surface 时仍会 fail-closed 或留下未完成证书，不能据离线测试宣称移动 Settings 已修复 |
+| P1 | `visual_engine.py` 浠嶈繃澶э紝婊氬姩銆乫rontier 鍜屽姩浣滀簨鍔￠渶瑕佹寜绋冲畾杈圭晫缁х画鎷嗗垎 |
+| P1 | schema v3 Page/Variant銆佸湪绾?discovered鈫抳erified銆丄ctionEdge attempts 鍜?capability-driven frontier 鐩墠鍙畬鎴愮绾?绾唴瀛橀獙璇侊紱Clock empty鈫抎etail銆佹闈?VMware銆丄ndroid emulator 涓庣湡瀹?VLM 鍧囨湭闂幆 |
+| P1 | Settings/VS Code 灏氭湭鍙栧緱鏈疆淇鍚庣殑 live `certified`锛氭棦鏈夊け璐ヤ骇鐗╁垎鍒嚭鐜版闈?Settings 4 鑺傜偣/2 鏍?4 涓嶅彲杈俱€乨iscover-only 30 鑺傜偣/4 鏍?30 涓嶅彲杈俱€乂S Code 7 鑺傜偣/3 鏍?7 涓嶅彲杈俱€傛仮澶嶈惤鐐瑰畧鍗笌婊氬姩缁撴潫鍓嶈ˉ瀹＄洰鍓嶅彧鏈夌绾块獙璇侊紱蹇呴』鍦ㄨ祫婧愯幏鎵瑰悗鍏堝仛灏忛绠?fresh/resume 鍐掔儫銆?|
+| P1 | 鐙珛閬嶅巻 fresh/resume/off-app 鐨?data-preserving restart 灏氭湭鐢ㄦ櫘閫?Create/Add 璧勬簮鍋氫笓椤?live 楠岃瘉锛涢渶瑕侀殧绂?empty 鐘舵€佹椂蹇呴』鏄惧紡 `--clean_start`锛屼笖 VMware provider reset 浠嶄細鍥炴粴 VM snapshot |
+| P1 | M13 铏藉凡绂荤嚎鍏煎 schema v3 verified routing锛屼粛渚濊禆鍥句腑瀛樺湪姝ｇ‘銆佸彲閲嶆斁鐨?app 鍐呰矾寰勫拰 portable capability grounding锛涘浘缂?verified edge/閿?page identity 浼?fail-closed锛屼笉鑳界敱 executor 鐚滄祴琛ヨ矾 |
+| P1 | 褰撳墠缁熶竴鍔ㄤ綔杈圭晫宸叉湁鍙 source/target 鐨勮涔?drag锛屼絾涓嶅惈鑷敱杞ㄨ抗銆佸鎸囨墜鍔裤€佷笉鍙鎷栨嫿鐩爣鍙婃墍鏈夊簲鐢ㄤ笓灞炲鍚堣緭鍏ワ紱VS Code 涓庡鏉傜Щ鍔ㄥ簲鐢ㄤ粛闇€ live 楠屾敹杩欎簺鍔ㄤ綔缂哄彛 |
+| P1 | 宸ヤ綔鏍戝寘鍚ぇ閲忔湭鎻愪氦鐮旂┒涓庤繍琛屾敼鍔紝璺ㄦ満鍣ㄥ鐜颁粛渚濊禆鍚庣画鏁寸悊鎻愪氦 |
+| P2 | schema v1/v2 鍙縼绉诲埌 v3锛屼絾鏃у浘浠庢湭淇濆瓨鎴栬 DiGraph 瑕嗙洊鐨勫け璐?no-effect/off-app/鍚岃妭鐐瑰澶氬姩浣滀笉鍙仮澶嶏紱GraphQuality 浼氭妸杩欑鍘嗗彶鏍囦负涓嶅畬鏁?|
+| P2 | page canonicalization銆乿ariant facts銆佸嚱鏁伴泦 Jaccard銆乻elected navigation 涓?permission VLM 瀛楁灏氭湭鍦ㄩ鎵逛簲绫诲簲鐢ㄤ笂鍋氱粺璁℃牎鍑嗭紱浣庣疆淇″害搴斾繚鐣欑嫭绔嬫墽琛岀姸鎬佹垨 unknown/conditional锛屼笉鑳藉己琛屽悎骞?鏅嬪崌 |
+| P2 | 鍦ㄧ嚎 discovered capability 鏉ヨ嚜鍙鎺т欢锛屼粛鍙兘鏈夎涔夊懡鍚嶃€佸弬鏁板寲鎴栧悓涔夊悎骞惰宸紱鍙湁 verified action evidence 鍙繘鍏ヨ矾鐢憋紝绂荤嚎 synthesizer 涓嶈兘琛ヤ笟鍔￠獙璇?|
+| P2 | GraphQuality 鑳藉彂鐜板綋鍓嶈瘉鎹唴鐨勯敊璇?鏉′欢/闃诲锛屼絾鍗曢潬宸查噰鍥句笉鑳借瘉鏄庡簲鐢ㄤ腑鈥滀粠鏈鍙戠幇鈥濈殑鍔熻兘涓嶅瓨鍦紱`unsupported` 闇€瑕侀澶栧彲瑙佽瘉鎹?|
+| P2 | AndroidWorld 鏋勯€犱粛鏄惧紡浼?`install_a11y_forwarding_app=False`锛岃繖鏄樆姝笂娓稿畨瑁呯殑瀹夊叏寮€鍏筹紝涓嶆槸 observation 鏁版嵁閫氶亾 |
+| P2 | `popup_menu` active-surface 璇嗗埆鍜屾诞灞傚瓨缁噸缁戝凡鏈夊悎鎴?绾唴瀛樺洖褰掞紝浣嗗皻鏈湪 Android Notifications 鎺掑簭 popup 涓婇噸鏂?live 楠屾敹锛涙ā鍨嬫紡鎶?surface 鏃朵粛浼?fail-closed 鎴栫暀涓嬫湭瀹屾垚璇佷功锛屼笉鑳芥嵁绂荤嚎娴嬭瘯瀹ｇО绉诲姩 Settings 宸蹭慨澶?|
 
-## 10. 修改记录规则
+## 10. 淇敼璁板綍瑙勫垯
 
-每次改变框架行为时必须同时：
+姣忔鏀瑰彉妗嗘灦琛屼负鏃跺繀椤诲悓鏃讹細
 
-1. 更新本文“当前现状”对应章节。
-2. 更新相关模块文档。
-3. 在下方追加 changelog，写明行为、schema/CLI、迁移影响、文件、验证命令和结果。
-4. 不得把仅有静态检查写成真机/VLM 已验证。
+1. 鏇存柊鏈枃鈥滃綋鍓嶇幇鐘垛€濆搴旂珷鑺傘€?2. 鏇存柊鐩稿叧妯″潡鏂囨。銆?3. 鍦ㄤ笅鏂硅拷鍔?changelog锛屽啓鏄庤涓恒€乻chema/CLI銆佽縼绉诲奖鍝嶃€佹枃浠躲€侀獙璇佸懡浠ゅ拰缁撴灉銆?4. 涓嶅緱鎶婁粎鏈夐潤鎬佹鏌ュ啓鎴愮湡鏈?VLM 宸查獙璇併€?
+## 11. 鍙樻洿鏃ュ織
 
-## 11. 变更日志
+### 2026-07-15 — region package and repository archival boundaries
 
-### 2026-07-12 / working-tree — Android 临时 popup/menu active-surface 门禁
+- Boundary: region identity/coverage now lives in `grounding/region/registry.py`;
+  region-aware segmentation and scroll dedup live in `grounding/region/scroll.py`.
+  `grounding.region` re-exports the public registry and scroll APIs, while the root
+  `region_registry.py` shim preserves import identity. Neither canonical module
+  imports `visual_engine.py`; their sizes are 460 and 692 lines.
+- Layout: root paper material moved to `research/paper/{plans,generated,references,figures}`
+  and dated notes to `research/history/{monitoring,handoffs,sessions,agent_prompts}`.
+  Imported graphs/evaluation corpora moved to `data/{imported,evaluation}`; legacy
+  diagnostics, upload bundles, scratch demos, and logs moved to category-specific
+  `artifacts/*/legacy/` directories. Root Markdown is limited to the four maintained
+  entry documents. No dataset or artifact content was rewritten.
+- Tools: the three paper inventory/extraction/statistics utilities derive inputs and
+  generated outputs from the repository root, with environment overrides for external
+  inputs. Generated reports default to `research/paper/generated/`.
+- Verification (local static/offline only): post-move checks matched every one of the
+  13 pre-move file-count/byte-count pairs and found all old root sources absent;
+  targeted `compileall` and RegionRegistry import-identity smoke passed;
+  `python -m pytest -q tests/test_architecture_boundaries.py tests/test_repository_layout.py tests/test_scroll_waste.py tests/test_list_content_merge.py tests/test_visual_stitch.py tests/test_stitch_node_integration.py tests/test_modal_candidate_policy.py tests/test_visual_block_membership.py`
+  reported `27 passed, 4 warnings`. No VM/emulator, real VLM, live click, or landing
+  validation was run.
 
-- Behavior：grounding 顶层新增可选 `surface_kind=page|dialog|popup_menu`、`active_surface` 与 `surface_scrollable`；应用内 dropdown、overflow/context menu 和选项 popup 与功能对话框一样停用背景。active elements 写 `surface_kind/surface_bbox_xywh/surface_scrollable` sidecar，至少 80% bbox 必须位于 active overlay。
-- Scroll/click：touch 上短且非 scrollable 的 popup/menu 不再执行 3–6 次整页 swipe/长图拼接，而是写 `static/static/steps=0/top_restored=true` scroll evidence。overlay-bound 控件点击前主动 capture 最新 observation 并强制重新 grounding，要求同类浮层仍活动、surface bbox 与记录至少 60% 小框重叠、live 候选仍在该 bbox 内；浮层消失后页面上的同名排序标签或背景列表行不能被 OCR/template 快捷路径点击。
-- Compatibility：不提升 `graph_schema_version`；三个 surface 字段是可选元素 sidecar，旧图可 load。缺少绑定的旧元素不会凭历史几何自动升级，需 fresh/revisit grounding 才获得浮层门禁；portable edge/capability 仍不保存坐标。
-- Files：`visual_perception.py`、`visual_engine.py`、`tools/test_popup_surface_guard.py`、`design/modules/visual_traversal.md`、`design/modules/android_support.md` 与本文。
-- Verification（本机离线/合成，不是 emulator/VLM live）：`python -B tools/test_popup_surface_guard.py` PASS（structured popup 提升为 active overlay、背景 bbox 过滤、0 swipe/static ledger、同浮层 live rebind、浮层消失/换位拒点）；`test_modal_surface_bbox_filter.py`、`test_graph_quality_guards.py`、`test_scroll_waste.py`、`test_visual_cache.py`、`test_modal_candidate_policy.py`、`test_visual_run_state_machine.py`、`test_architecture_boundaries.py` 均 PASS；targeted `py_compile` PASS。未操作 emulator，尚未重跑 Notifications `Most frequent` live landing。
+### 2026-07-15 — grounding scroll/stitch extraction and dead-code retirement
 
-### 2026-07-12 / working-tree — Android 长图系统栏去重与 tiled provenance 过滤
+- Boundary: `grounding/scroll.py`, `grounding/region_scroll.py`, and
+  `grounding/stitch.py` now own viewport scrolling, region-aware scroll, and
+  stitching/tiled perception. They receive explicit contexts and never import
+  `visual_engine.py`; `visual_stitch.py` is a compatibility re-export.
+- Retirement: traversal discovery seed resolver/setup/cleanup, the old
+  `_tabbar_center` geometry path, unused overlay wrappers, resume element wrapper,
+  and unused queue helper were removed. M13 prerequisite runtime and current
+  region-bound live targeting remain. Older changelog text mentioning an Engine
+  seed resolver or `_tabbar_center` describes retired history, not current state.
+- Size/compatibility: `visual_engine.py` decreased from about 6.6k to 4.6k lines;
+  method wrappers, scroll constants/functions, stitch overrides, and direct buffer
+  attributes remain compatible. No threshold, prompt, schema, CLI default, or
+  traversal policy was intentionally changed.
+- Verification (local offline/static only): focused architecture/run-state/popup/
+  scroll/stitch/region suite `45 passed`; targeted `compileall` passed. No
+  VM/emulator, real VLM, live click,
+  or landing validation was run.
+- Full-suite attempt: root-side `python -m pytest -q tests` did not reach runtime
+  execution because collection was interrupted by the pre-existing top-level
+  `sys.exit(0)` in `tests/test_group_fold_identity.py` and reported 3 collection
+  errors. This is recorded separately from the targeted `45 passed`; no full-suite
+  pass is claimed for this change.
 
-- Behavior：Android/touch stitch 不再只靠首/尾帧像素相等推断 sticky 边界。Engine 把与感知层一致的固定 status/navigation 像素带传入 `stitch_frames()` 作为最小 sticky 高度；推断仍可从系统带内侧继续扩展到真实 app toolbar。动态时钟/信号/电池/gesture pill 因此不会让 sticky 检测归零，composite 仅保留首帧顶部系统带和末帧底部系统带。
-- Tiled grounding：`StitchResult` 单独保存 `system_top_h/system_bot_h`，不把 app sticky chrome 误当系统 UI。`_perceive_tiled()` 在 chunk-local 坐标抬回 composite 后，使用 `y_map -> source in-frame y` 二次拒绝系统带元素；因此即使残留系统栏出现在 middle tile 内部 seam，也不会进入节点元素/能力/frontier。短 composite 同样做 provenance 过滤。
-- Compatibility：`stitch_frames()` 的新参数默认为 0，现有通用/桌面调用保持像素推断行为；新字段只存在运行时 `StitchResult`，不改 `graph.json` schema。
-- Files：`visual_stitch.py`、`visual_engine.py`、`tools/test_visual_stitch.py`、`tools/test_stitch_node_integration.py`、`design/modules/visual_traversal.md`、`design/modules/android_support.md`、`design/modules/scroll_scheme.md` 与本文。
-- Verification（本机离线/合成，不是 emulator/VLM live）：`python -B tools/test_visual_stitch.py` PASS（旧拼接、tiny-overlap offset、6 帧动态 Android 系统栏只保留一份、middle tile provenance 过滤且 app 元素保留）；`python -B tools/test_stitch_node_integration.py` PASS（短 composite 的 arrival+single composite naming，以及 5376px tall composite 的 2-tile merge/坐标回映）；`python -B tools/test_system_ui_band.py` ALL PASS；`python -B tools/test_architecture_boundaries.py` PASS；相关 `py_compile` PASS。本条未启动 Android emulator，未调用真实 VLM，不宣称 live Settings 已认证。
+### 2026-07-15 — repository layout and visual runtime boundaries
 
-### 2026-07-12 / working-tree — navigation 同构组证书收紧
+- Behavior: no intentional policy/schema change. Effective prompt strings and frontier
+  filter order were preserved. Agent roles were mechanically split by responsibility;
+  Engine delegates frontier selection through an explicit dependency dataclass.
+- Layout: region/router moved to canonical subpackages with old-path shims; 72
+  `tools/test_*.py` files moved to `tests/`; visual runs default to `artifacts/runs/`;
+  historical root artifacts moved without deletion to `artifacts/*/legacy/`.
+- Verification (local offline/static only): targeted compile/import passed; focused agent/
+  prompt/frontier/architecture suite `21 passed`; overlay/stateful/permission/frontier/
+  router/resume suite `45 passed`. No VM/emulator, real VLM, live click, or landing
+  validation was run.
 
-- Behavior：完成证书仍允许白名单 abnormal/no-effect 退休发生该结果的具体控件，但 navigation group 的参数化 alias 现在只接受具有真实 `verified_attempt` 的代表。异常、无效果、selected/back 或 inventory 代表均不能为未执行的同组导航行背书；混合 category 的误分组也在 alias 侧再次 fail-closed 检查。
-- Files：`gui_rewalk/src/core/graph/traversal_completion.py`、`tools/test_traversal_completion_certificate.py`、`design/modules/state_graph.md`、`design/modules/visual_traversal.md` 与本文。
-- Verification（本机离线/纯内存）：`python -B tools/test_traversal_completion_certificate.py` 通过，覆盖 verified 代表正常参数化，以及 `external_app`/`no_effect` 代表只能退休自身、导航 alias 保持 unresolved。未启动桌面 VM、Android emulator 或真实 VLM，不是 Settings live 认证。
+### 2026-07-14 / working-tree — 当前帧 live targeting 组件拆分与临时物清理
 
-### 2026-07-12 / working-tree — 状态控件无效果/闪退恢复的 provisional node 回收
+- Boundary：新增 `visual_traversal/live_targeting.py`，显式接收 env、perception 与 reviewer，集中负责 bbox 几何、overlay 绑定/存活门、region 门、UID/state_key 实时匹配、noninteractive 诊断、click QA 最多一次强制刷新、stateful 几何回填和 fresh observation 编排；该模块不导入 `visual_engine.py`。`VisualTraversalEngine._live_center_for(elem, obs)` 保留薄兼容 wrapper，M13 `live_visual_collection.py` 调用不变。
+- Compatibility：fresh env capture、调用方 obs 原位更新、`_last_live_rebind_observation` 状态语义、overlay kind/bbox、region bbox、`assign_element_uids`、review reject fail-closed 与 stateful 回填保持原契约。`visual_engine.py` 从本工作包开始时的 7073 行降至 6832 行。
+- Hygiene：更新活跃 Explorer 陈述与过滤测试措辞；补充 `*.pid`、`.codex_current_*.txt`、`.pytest_cache/` ignore。仅清理根目录 `*.log/.tmp_*.py/*.pid/.codex_current_*.txt`、根 `_scratch/.pytest_cache` 和仓库内 `__pycache__`，不触碰结果、数据、归档、研究材料或其他未跟踪源码。
+- Verification（本机离线/静态，非 VM/VLM/live）：targeted `py_compile` exit 0；`test_live_targeting.py`、`test_popup_surface_guard.py`、`test_scroll_locate.py`、`test_visual_run_state_machine.py`（16 PASS）、`test_architecture_boundaries.py`、`test_explorer_done_override.py`、`test_visual_filter_widen.py` 均 exit 0；`pytest -q -p no:cacheprovider tools/test_graph_quality_guards.py -k "qwen_center or reviewer or live_noninteractive or stateful_live_rebind or revisit_topup"` 为 7 passed/3 deselected。完整 `test_graph_quality_guards.py` 在本改动前后均受既有 `test_data_controls_are_node_local` 断言阻塞，本条不宣称全脚本通过。未启动 VM/emulator，未调用真实 VLM，未做 live 点击或落地验收。
 
-- Behavior：post-click/relaunch 仍先登记真实落地观察；仅当结构化 before/after 都是已知 off/on 且相同、semantic `page_id` 相同、完整 `observed_facts.states` 与 selected modes 相同、节点为全新且不存在 committed topology、verified attempt 或 abnormal source 时，才把 attempt target 归一回源并删除 provisional execution node。错页、未知值、真实不一致落地与 restore failure 均保留并 fail-closed。
-- Cleanup surface：`StateGraph` 清 Page/Variant、capability source、scroll membership 与未提交引用；`VisualStateRegistry` 清正反向 identity 索引；`RegionRegistry` 清 `seen_on`，避免 alias 误触 shared 阈值；Engine 清 `_state_data`、BFS、失败/隔离索引；`ArtifactWriter` 从 `node_index.json` 移除该节点但保留诊断文件。
-- Live evidence：桌面 GNOME Settings 首轮真实运行得到 4 nodes、1 条 verified topology edge、4 次 attempts，最终 `state_restore_failed`，completion 未通过 frontier/scroll/control/reachability；Bluetooth 的 no-effect jitter 与 crash-relaunch recovery 在首轮图上均通过新等价谓词。该结果是失败诊断，不是完成认证；修复后的 VM/VLM 全图复跑尚未在本条记录时结束。
-- Files：`visual_engine.py`、`visual_state.py`、`region_registry.py`、`artifacts.py`、`state_graph.py`、对应 state-machine/graph/identity/region/artifact tests 与本模块文档。
-- Verification（本机离线/纯内存，不是 VM/VLM）：`python -B tools/test_graph_event_ledger.py`、`test_visual_run_state_machine.py`、`test_functional_surface_identity.py`、`test_region_click_ledger.py`、`test_architecture_boundaries.py`、`test_traversal_completion_certificate.py`、`test_scroll_waste.py`、`test_visual_stitch.py` 均 PASS；targeted `py_compile` 与 `git diff --check` 通过。真实桌面/Android completion certificate 仍待后续 live 结果。
+### 2026-07-14 / working-tree — 功能入口 Prompt MVP 与 grounding 启动收口
 
-### 2026-07-12 / working-tree — 遍历完成证书、滚动证据与 Settings 双端 runner
+- Behavior：SoM naming 与 direct grounding 共用精简的 feature-entry 分类、上下文本地表单完成、非提交 back 和截图 prompt-injection 边界。Create/Add/Save/Done/Open 不按名称放行或封禁；安全的新 App 内功能表面/本地完成动作是 `navigation`，普通输入/单值/外观是 `shallow`，安全性不确定继续 `dangerous`。保留 active surface、modal/system dialog/interruption、page/关键 display anchors、permission 和 switch stateful 字段；未改 schema、Engine 或调度。
+- Startup：`--vlm_grounding` 不再加载未使用的 OmniParser YOLO，空 grounding 继续 fail closed 且不回退；legacy 非 grounding 路径仍加载 YOLO+OCR，`--ocr_model_path` 保留。CLI help 已同步真实行为。
+- Scope：Clock/Alarm Add 是第一个验收案例，但实现没有应用名或按钮白名单。修改限于 `visual_perception.py`、`run_visual_traversal.py`、两项专门测试和两份现状文档。
+- Verification：本机离线 `python -B -m pytest -q tools/test_stateful_function_surfaces.py tools/test_vlm_grounding_startup.py -p no:cacheprovider --basetemp _scratch/pytest_prompt_mvp` 为 20 passed；capability-driven frontier 3 PASS、architecture boundaries PASS、targeted `py_compile` PASS，任务文件 `git diff --check` exit 0（仅既有 LF/CRLF warning）。另对保存的 Clock New Alarm 截图运行真实 Qwen qwen3.7-plus replay（未启动 VM）：`issues/20260714_clocks_sunday_form/prompt_mvp_vlm_replay/` 中 Add=`navigation, back=false`，Sunday/Ring Duration/Snooze Duration=`shallow`，Cancel=`navigation, back=true`。这证明该截图上的感知根因已修复，但仍不是 live 点击、落地或完整遍历认证。
 
-- Completion evidence：schema v3 新增 `scroll_ledger[]`，移动整页和桌面稳定 region 持久记录 static/scrollable、termination、bottom、top restore 与步数；resume/revisit 会补审缺失/失败 scope，完整 shared region 可复用。新增纯函数 `evaluate_traversal_completion()`，以 8 项检查从原始账本生成 `certified|incomplete`，证书限定为当前 fixture/感知/安全策略下已发现可达功能面，不宣称不可见功能不存在。
-- Completion consumers：traversal CLI 每轮原子写 `completion.json`，`--require_complete` 不再接受单独的 `frontier_empty`；GraphQuality 报告嵌入同一证书，`tools/live_status.py` 只有证书通过才显示完成。桌面/移动 Settings runner 默认预算提高到 300 states / 1200 actions，移动单 app timeout 为 14400 秒，并正确传播 boot/timeout/认证失败。
-- Action audit：CLICK 在调用 `env.step()` 前创建 attempt；后端异常更新为 `execution_error`，不会丢失可能已投递的真实操作。重绑失败两次会写节点局部 abnormal outcome 但不进入共享成功覆盖；证书只接受 disabled/permission/risk/no-effect/external-app/crash 等明确终态，target-rebind/action-execution/uncertain/verification-failed 仍阻止认证。状态控件只有结构化 off↔on 变化才打开 mutation，错页或视觉变化不再误报 mutation。
-- Portable capability：文本框写 TYPE+runtime text slot，下拉/combobox 写 CLICK+runtime option，普通按钮写语义 CLICK；单控件观察无法确定语义终点的 slider/drag 显式标记 unsupported 并不写历史坐标 recipe。
-- Security：Android 第三方 loader 调用期间临时把 absl 日志提高到 WARNING 并在 `finally` 恢复，防止其 INFO 日志输出整个进程环境；历史日志若曾暴露凭据仍需轮换凭据并限制/清理日志。
-- Files：`state_graph.py`、`traversal_completion.py`、`visual_engine.py`、`capability_discovery.py`、`android_gui_gen_env.py`、`run_visual_traversal.py`、`graph_quality_agent.py`、`live_status.py`、两个 Settings runner、对应离线测试和模块文档。
-- Verification：本机离线通过 `test_traversal_completion_certificate.py`、`test_traversal_failure_ledger.py`、`test_graph_event_ledger.py`、`test_online_capability_discovery.py`、`test_stateful_function_surfaces.py`、`test_resume_from_graph.py`、`test_functional_surface_identity.py`、`test_graph_quality_agent.py`、`test_live_status_summary.py`、`test_capability_driven_frontier.py`、`test_explorer_done_override.py`、`test_android_env_log_guard.py` 与 `test_architecture_boundaries.py`；相关 `py_compile`、CLI `--help`、PowerShell parser 和 `bash -n` 通过。此条先记录离线验证；桌面 VMware 与独立 Android emulator 的 live 结果须在运行结束后另补，不能提前宣称认证通过。
+### 2026-07-14 / working-tree — 当前 App 本地表单完成动作的上下文分类
 
-### 2026-07-12 / working-tree — 联邦目录合并 Page@Variant 能力 sidecar
+- Behavior：SoM naming 与 direct grounding 共用一条本地表单完成边界；不按按钮名称放行。仅在完整视觉上下文明确证明动作局限于当前 App 内普通本地项目、可逆或进入可继续遍历状态，且没有账户/认证/权限/网络/通信/支付/安全/系统配置/破坏性/外部副作用时，Add/Create/Save/Apply/Done/Open 类动作才是 `navigation + risk=none`。Delete/Remove/Reset/Erase/Disconnect、敏感或不确定后果继续 dangerous/fail closed。未改 Engine、Explorer、schema、runner 或 completion。
+- Evidence：修复前 js1 Clocks New Alarm 的 Add 被感知为 `category=dangerous`，capability 为 `risk_level=high`，navigation-only 调度因此无法完成 empty→create；只读证据位于 `/data/shenghonghui/desktop_accept/20260714_final_afe02594/evidence/clocks_new_alarm_filter/`。该产物是修复前证据，不是修复后 live 验收。
+- Files：`gui_rewalk/src/core/visual_traversal/visual_perception.py`、`tools/test_stateful_function_surfaces.py`、`design/modules/visual_traversal.md` 与本文。
+- Verification：本机离线 `test_stateful_function_surfaces.py` 为 17 passed，聚焦表单/普通 frontier/风险门为 3 passed，`test_capability_driven_frontier.py` 3 PASS，`test_architecture_boundaries.py` PASS，targeted `py_compile` PASS。因远端截图下载审批被当前工具额度拒绝，保存截图的真实 VLM 重放尚未执行；未启动 VM、容器或 emulator，也未执行修复后 live 点击。
 
-- Behavior：`FederatedCapabilityCatalog` 不再把同一 app 内重复的 page-scoped `capability_id` 一律视为错误；仅当稳定 `page_id` 与 capability `semantic_key` 同时一致时，将 empty/has-data 等 Page@Variant sidecar 确定性合并为一个 atom。variant、source element、action edge、target 与 source path evidence 做排序去重并集，verified evidence 永不被 discovered 记录降级。variant-specific `requires_by_variant` 保留各自 gate；只有全部 variant requirement 完全相同才保留兼容全局 `requires`，blocked+available 并存时置空。跨 page、semantic collision 或缺少稳定 page identity 的重复记录继续 fail-closed。
-- Contract：`FederatedCapabilityAtom` 新增 `page_id/semantic_key/source_paths/evidence_variants/entry_variants/source_elements/action_edge_ids/target_pages/target_variants/available_when`，保留单个 representative `node_id/target_node/source_path` 供现有 M13 ref 兼容；状态/动作证据更丰富的 verified variant 被确定性选为 representative，不合并任何 app 状态图。
-- Files：`gui_rewalk/src/core/scenario/federated_capability_catalog.py`、`tools/test_federated_capability_catalog.py`、`design/modules/crossapp_composition_design.md` 与本文。
-- Verification：本机离线运行 `python -m pytest -q tools/test_federated_capability_catalog.py tools/test_visual_collection_executor.py --basetemp _scratch/pytest_catalog_variant_executor` 为 22 passed；`python -B tools/test_run_visual_collection_cli.py` 与 `python -B tools/test_capability_atom_contract.py` 通过；相关 `py_compile` 通过。未启动 VM/emulator，未调用真实 VLM。
+### 2026-07-14 / working-tree — rejected inconsistent landing provisional cleanup
 
-### 2026-07-11 / working-tree — 能力发现驱动遍历、Page/Variant 与 schema v3
+- Behavior: after a `transitioned_inconsistent` landing has been used for the existing source-recovery attempt, a node created by that attempt is removed through the existing fail-closed provisional cleanup transaction. Existing nodes and nodes with authoritative references are preserved; source recovery, one retry, and stop behavior are unchanged. This change intentionally does not handle `no_effect` provisional nodes.
+- Files: `visual_engine.py`, `tools/test_visual_run_state_machine.py`, `design/modules/visual_traversal.md`, and this document.
+- Verification (offline only, no VM/emulator/VLM): targeted `py_compile` PASS; `python -B tools/test_visual_run_state_machine.py` 16 PASS, including successful and failed source recovery cleanup; `python -B tools/test_graph_event_ledger.py` PASS; `python -B tools/test_resume_from_graph.py` ALL PASS; `python -B -m pytest -q tools/test_visual_router.py -p no:cacheprovider --basetemp _scratch/pytest_wrong_landing_router` 12 passed; targeted `git diff --check` exit 0. The pre-fix mobile artifact is diagnostic evidence only; this change has not had post-fix live validation.
 
-- Page/Variant identity：`state_id` 保持 Router 的具体执行节点；新增稳定 `page_id` 聚合同一语义页面，`variant_id` 编码截图可观察的功能条件。Bluetooth off/on 与 Alarm empty/has_alarm 仍拆执行节点但归入同一 page；不同闹钟时间等实例数据不拆详情 variant。
-- Online capability：节点登记时由 grounded elements 直接生成 portable `discovered` 能力，按 `page_id+semantic_key` 合并并记录 `available_when`。只有真实动作、明确 target、committed 且 `landing_verified=True` 才补 action edge/effect/target provenance 并晋升 `verified`。截图/geometry 只留 sidecar，recipe 仅保留语义 selector 和运行时参数。
-- Graph schema：`graph.json` 升为 `graph_schema_version=3`，新增 `pages/capabilities/action_edges[]`；每条 ActionEdge 自带 append-only `attempts[]`，不同语义动作不再被同一 source→target 的 DiGraph 属性覆盖。顶层 `transition_events` 不再持久化，只保留只读内存兼容视图；v1/v2 可迁移，保存后写 v3。`routing_graph` 只含至少一次 verified landing 的边。
-- Capability-driven frontier：遍历 CLI 移除 `--no_discovery_prerequisites` 与默认 resolver；Create/Add/Save/Open 走普通 coverage frontier，中间 Page/Variant 自然登记。Explorer `done` 只是排序意见，不能把账本中的未执行候选标为 visited。M13 的 `PrerequisiteRuntime/VisualPrerequisiteAgent` 保留且继续只清理其拥有的 setup 资源。
-- Offline synthesis/quality：`run_capability_synth.py` 降为可选归一/旧图补录，单截图默认 discovered；GraphQuality 新增 Page/Variant、ActionEdge attempts、verified routing、verified capability provenance 与 v3 重复顶层 ledger 检查。
-- Verification：本机离线运行 `test_graph_event_ledger.py`、`test_online_capability_discovery.py`、`test_functional_surface_identity.py`、`test_capability_driven_frontier.py`、`test_discovery_seed_runtime.py`、`test_visual_run_state_machine.py`、`test_resume_from_graph.py`、`test_graph_quality_agent.py`、`test_architecture_boundaries.py`、`test_capability_atom_contract.py`，均通过；`pytest tools/test_visual_router.py` 为 7 passed；`test_federated_capability_catalog.py + test_visual_collection_executor.py` 为 18 passed；`test_prerequisite_runtime.py` 为 11 tests，`test_visual_prerequisite_agent.py` 为 12 tests；targeted `compileall` 通过。未启动 VM/emulator，未调用真实 VLM，Clock/Alarm empty→detail 尚未 live 验收。
+### 2026-07-14 / working-tree — mobile 文本行首击 OCR 中心重绑
 
-### 2026-07-11 / working-tree — 功能表面图、前置运行时、图质检与 M13 采集主链
+- Behavior：非图标、非 stateful 的 `navigation|nav` 文本行在可见与 below-fold 点击前，都要求当前帧 fresh 同名 bbox 或可信 live region 内唯一 OCR 命中，并点击 OCR 文字中心。历史 stitched y、模板中心与 VLM 大框中心不再作为文本行回退；bbox 越界、零/多命中与 OCR 失败直接拒点。compact-icon、scroll 终止、schema、completion 均未改。
+- Evidence：修复前 deploy-asr Settings run 中，`Network & internet` 首击 retarget 到 `[540,1857]` 后 no-effect；`All apps` 的历史大框中心 `[540,1421]` 落到 App battery usage；below-fold `Storage` 的模板中心 `[540,1282]` 落到 System。回源/retry 生效，但这些只证明修复前首击偏移，产物位于 `/home/shenghonghui/mobile_accept/20260714_combined_settings_30x100_14085249`，不是修复后 live 验收。
+- Files：`gui_rewalk/src/core/visual_traversal/visual_engine.py`、`tools/test_graph_quality_guards.py`、`tools/test_scroll_locate.py`、`design/modules/visual_traversal.md` 与本文。
+- Verification（本机离线，非 emulator/VLM/live）：targeted live-rebind 5 PASS；`test_scroll_locate.py` PASS（含 OCR 不唯一禁止 VLM-center 旁路）；`test_visual_run_state_machine.py` 15 PASS；`test_visual_stitch.py`、`test_architecture_boundaries.py` 与 targeted `py_compile` 均 exit 0。完整 `test_graph_quality_guards.py` 的本任务前五项通过，后续旧 `test_data_controls_are_node_local` 因 Explorer 移除后仍期待 `Bookmarks` 而失败，与本补丁无关。
 
-- Functional identity：`VisualStateRegistry` 不再把相同 region-set 无条件合并；相同布局下比较 selected navigation token、页面名辅助证据与可用函数集。蓝牙开/关、空/已有闹钟、同列表选中不同应用等功能面可分裂，纯数据值仍合并。模态元素改为整框 active-surface containment；tab-bar 目标只在同一显式 region 内吸附。
-- Availability/safety：`VisualElement` 新增 `enabled/requires_permission/blocked_reason`。明确 disabled、应用登录和未知授权 gate fail-closed 进入异常账本；仅结构化确认的无密码系统 Settings Unlock 可自动探索。`external_app` 与 `app_crash` 均成为一次性终态，不污染目标 app 图边或成功覆盖。
-- Event schema：`graph.json` 升为 `graph_schema_version=2`，新增 append-only `transition_events`；DiGraph edge 用 `action_indices/transition_count` 回指同一节点对的所有成功事件，并可保存 `action_steps/action_sequence/transition_kind`。旧图可 load，但只重建幸存成功事件。
-- Prerequisites：新增 `PrerequisiteRuntime` 与 `VisualPrerequisiteAgent`，统一 resource/state/authorization/login；优先绑定已有资源，否则选择 GUI 成本最低的可行 recipe。资源 recipe 无 cleanup 时拒绝创建；只跟踪并反向幂等清理本轮创建资源；应用登录及任何登录语义 setup 都要求用户。Engine 新增 seed resolver 注入点与 setup/cleanup 事件；独立遍历默认构造 resolver（`--no_discovery_prerequisites` 可关闭），M13 入口共享同一个 ownership runtime。fresh/resume/off-app 默认使用 data-preserving restart，避免删除已有或刚创建的 fixture；历史清状态行为改为显式 `--clean_start`。
-- Capability contract：capability atom 新增 app/稳定 id/entry、inputs、requires/effects/success predicate/observables、execution/setup/recovery/cleanup recipes、availability/risk/action cost；旧 artifact 保持可读。Instruction refs 带 app/图/执行契约与依赖。
-- Quality：新增只读 `GraphQualityAgent` 和 `gui_rewalk/run_graph_quality.py`。规则覆盖截图/页面/函数覆盖状态、重复/过合并、边语义/落地/模态/retarget、权限与 action ledger，并核对 control 的 visited flag 是否有 edge/event/terminal outcome 对应；旧图只有字符串启发式的 permission/crash 只给 possible/WARN，避免伪 ERROR。可选 VLM 只在足够置信度时补语义判断，报告不覆盖源图。新增 `graph_quality_annotations.py` 与 `--annotated-dir`：ERROR/WARN 生成节点或 source/target 并排证据 PNG，manifest 逐 finding 记录生成/跳过，且验证源 graph/截图 hash 不变。
-- Cross-app/M13：新增 `FederatedCapabilityCatalog`，只联合 app-qualified atom，不合并状态图；新增 `VisualCollectionExecutor`、`EngineVisualAdapter` 与 `gui_rewalk/run_visual_collection.py`。执行器在每个 app 图内按 GUI action steps 求最短路，显式记录 app switch，支持偏航重规划、前置处理、逐 ref/最终 VLM gate 和 cleanup。`execution_recipe` 从 atom 贯穿 ref/catalog，并在实时帧逐步动态 grounding；中途失败保留已执行 primitive 的未提交动作证据。动作包括安全语义 DRAG：只接受当前帧可见的 source/target selector，历史 geometry 被剥离。ref 明示 login 或 name/recipe 带登录语义时，执行器在任何 GUI 动作前返回 `needs_user`。`CollectionWriter.write_visual_episode()` 输出 `m13.visual_collection.v1` 截图轨迹。
-- Verification：2026-07-11 本机依次运行 `test_graph_event_ledger.py`、`test_functional_surface_identity.py`、`test_visual_permission_gating.py`、`test_modal_surface_bbox_filter.py`、`test_tabbar_targeting_guard.py`、`test_external_app_terminal.py`、`test_discovery_seed_runtime.py`、`test_app_lifecycle_preserve.py`、`test_capability_atom_contract.py`、`test_prerequisite_runtime.py`（11 tests）、`test_visual_prerequisite_agent.py`（12 tests）、`test_graph_quality_agent.py`、`test_run_graph_quality_cli.py`、`test_graph_quality_annotations.py`、`test_live_visual_collection.py`、`test_visual_collection_writer.py`、`test_run_visual_collection_cli.py`，均以脚本离线通过；`test_federated_capability_catalog.py + test_visual_collection_executor.py` 用 pytest 合并批次为 18 passed。核心 architecture/run-state/router/resume/graph guards/VLM timeout、三个 CLI `--help` 与 active `compileall` 亦通过。未启动 VM/emulator，未调用真实 VLM，未做首批应用 live rollout。
+### 2026-07-14 / working-tree — exact-frame region-set 漂移恢复
 
+- Behavior：常规 region-set 匹配失败后，`VisualStateRegistry.register()` 增加严格兜底：仅 exact pHash、selected/state 一致、原始功能 token overlap ≥ 0.78 且功能面不为 `different` 时合并新 rset；不放宽 pHash 距离，不改 `region_set_verdict`、schema、router 或 Engine。
+- Evidence：修复前 js1 Clocks 的 World/Alarms 与 Settings Network 出现相同截图被新 region id 拆成重复节点并形成循环；证据位于 `/data/shenghonghui/explorerless_accept/20260714_afabcb23/evidence/{clocks_region_identity_loop,settings_region_identity_loop}`。这些是修复前只读证据，不是修复后 live 验收。
+- Files：`gui_rewalk/src/core/visual_traversal/visual_state.py`、`tools/test_functional_surface_identity.py`、`design/modules/visual_traversal.md` 与本文。
+- Verification（本机离线，非 VM/VLM/live）：`python -B tools/test_functional_surface_identity.py` PASS；`test_region_click_ledger.py` 与 `test_resume_from_graph.py` 均 ALL PASS；`pytest -q tools/test_visual_router.py` 12 passed；`test_visual_run_state_machine.py` 15 PASS；`test_architecture_boundaries.py` PASS；targeted `py_compile` 与 `git diff --check` exit 0。尚未执行修复后的 VM/VLM/live 遍历。
+
+### 2026-07-14 / working-tree — interruption dismisser 结构化双门 fail-closed
+
+- Behavior：`InterruptionDismisser` 的输出契约新增 `surface_is_temporary` 与 `target_is_close_control`；两者必须严格为 JSON `true` 且 action 为 click、目标编号有效，才返回可执行按钮。`force_first` 仍可询问，但同样经过该门；不新增状态机，也不使用控件名/应用名白名单。
+- Evidence：修复前 js1 live 中，Clocks 正常空态 CTA `Add World Clock` 被 force-first dismisser 点击，Settings 软件更新通知正文被当成关闭目标；原始远端证据位于 `/data/shenghonghui/explorerless_accept/20260714_326ae6dd/attempt2/evidence/`。这些是修复前故障证据，不是修复后 live 验收。
+- Files：`gui_rewalk/src/core/visual_traversal/visual_agents.py`、`tools/test_interruption_dismisser_guard.py`、`design/modules/visual_traversal.md` 与本文；未改 frontier、schema、router、resume、completion、region 或 stateful。
+- Verification（本机离线，非 VM/VLM/live）：targeted `py_compile` exit 0；`test_interruption_dismisser_guard.py` 4 passed；`test_modal_candidate_policy.py + test_modal_surface_bbox_filter.py + test_popup_surface_guard.py` 4 passed；`test_visual_cache.py + test_architecture_boundaries.py` 10 passed。修复后尚未执行真实服务器/VM 点击验收。
+
+### 2026-07-14 / working-tree — 移除 Explorer 主调度链，navigation 确定性调度
+
+- Behavior：`visual_engine.py` 不再 import、构造或调用 `ExplorerAgent`；覆盖账本过滤后按稳定顺序选择首个候选，并以 `frontier_scheduler` 记录决定。只有 `category=navigation|nav` 可执行，非 navigation 元素以 `non_navigation_inventory` 退休；UI 类型和 stateful 字段不能把它们升级为强制点击。
+- Safety：disabled/login/permission、安全状态控件风险门、实时重绑、动作事务与恢复门保持不变。安全 function-set 开关只有同时被感知为 navigation 且通过既有结构化安全契约时才可进入 frontier；`GUIWALK_STATEFUL_DISCOVER_ONLY=1` 仍可回退为只记录。
+- Evidence：修改前 js1 Clocks 的 `Sunday` 证据保存在 `issues/20260714_clocks_sunday_form/`；它被感知为 `category=shallow`，新调度策略会留作 inventory，不进入重绑或点击。该目录是修改前 live 复现，不是修改后 live 验收。
+- Files：`gui_rewalk/src/core/visual_traversal/visual_engine.py`、`tools/test_capability_driven_frontier.py`、`tools/test_explorer_done_override.py`、`tools/test_visual_run_state_machine.py`、`tools/test_resume_from_graph.py`、`tools/test_stateful_function_surfaces.py`、`design/modules/visual_traversal.md` 与本文；`visual_agents.py` 中的兼容类未删除。
+- Verification（本机离线/纯内存，非 VM/VLM/live）：`python -m py_compile gui_rewalk/src/core/visual_traversal/visual_engine.py tools/test_capability_driven_frontier.py tools/test_explorer_done_override.py tools/test_stateful_function_surfaces.py tools/test_visual_run_state_machine.py tools/test_resume_from_graph.py` exit 0；`python -B tools/test_capability_driven_frontier.py` 3 PASS；`test_explorer_done_override.py` PASS；`test_stateful_function_surfaces.py` 16 tests passed；`test_visual_run_state_machine.py` 14 PASS；`test_resume_from_graph.py` ALL PASS；`test_architecture_boundaries.py` PASS。修改后桌面 VM、Android emulator 与真实 VLM/live 结果仍须由后续独立运行补充，不能由上述离线结果提前宣称认证。
+### 2026-07-14 / working-tree — 紧凑图标实时重绑局部几何门
+
+- Behavior：`icon/glyph/image` 的实时重绑始终以登记时原始 bbox 中心为锚点；局部模板必须同时达到既有高分阈值并落在原 bbox 邻域才可免文字 OCR。后备同名候选还必须与原 bbox 重叠且位于该邻域；若同名候选全部越界，直接 fail closed，不再进入外观匹配旁路。
+- Evidence：修复前 Android Settings 的相邻工具栏图标被误绑并打开 overflow；保存证据只用于定位，修改后未操作 AVD/VM。聚焦离线测试覆盖正确局部模板和越界同名邻居拒绝。
+- Files：`visual_engine.py`、`tools/test_graph_quality_guards.py`、`design/modules/visual_traversal.md` 与本文。Verification（本机离线，非 VM/VLM/live）：targeted `py_compile`、聚焦紧凑图标重绑、`test_visual_run_state_machine.py`（15 PASS）、`test_visual_stitch.py` 与 `test_architecture_boundaries.py` 均 PASS；完整 graph-quality 脚本随后被并行 frontier 改动下的既有 data-control 断言阻塞，未冒充全通过。
+
+### 2026-07-13 / working-tree 鈥?鎭㈠鍚庢湭鐭ラ〉闈笉寰楃櫥璁版垚鏂拌捣鐐?
+- Behavior锛歚visual_engine.py` 鍦ㄥ凡鏈夊浘鍚姩銆乺elaunch 鍜?Router hard reset 鍚庡彧閲囩敤 `graph` 涓?`_state_data` 涓悓鏃跺瓨鍦ㄧ殑宸茬櫥璁拌惤鐐癸紝骞跺鐢ㄥ叾 `path/replay_hints`锛涙湭鐭ラ〉闈㈣缃?`state_restore_failed`锛屼笉璋冪敤 `_register`銆傛垚鍔熼噰鐢ㄥ凡鏈夊浘鐨勫惎鍔ㄨ惤鐐瑰悗鎶婁笂涓€杞寔涔呭寲鐨?`stop_reason` 閲嶇疆涓?`incomplete`锛屽洜姝ゆ湰杞櫘閫氳矾鐢卞け璐ヤ笉浼氳鏃у€艰鍒わ紱鏈煡鍚姩澶辫触涓嶄細娓呮帀鏂板啓鍏ョ殑澶辫触鍘熷洜銆傜┖鍥鹃娆″惎鍔ㄥ強鏅€氱偣鍑诲悗鐨勬柊椤甸潰鐧昏淇濇寔鍘熻涓恒€?- Scope锛氬彧鏀?`visual_engine.py`銆乣tools/test_visual_run_state_machine.py`銆乣design/modules/visual_traversal.md` 涓庢湰鏂囷紱鏈敼 Router銆丷esume銆丷egion Registry銆丼tateGraph銆乧ompletion 鎴?schema锛屼繚鐣?`action_path_from_root`銆?- Verification锛堟湰鏈虹绾?绾唴瀛橈級锛歵argeted `py_compile` 閫€鍑虹爜 0锛涘悎骞舵粴鍔ㄧ敤渚嬪悗鐨?`test_visual_run_state_machine.py` 14 椤归€氳繃锛屽寘鍚棫 `state_restore_failed` 涓嶆薄鏌撴湰杞櫘閫?route 澶辫触鐨勫洖褰掞紱`test_resume_from_graph.py` ALL PASS锛沗test_visual_router.py` 12 passed锛沗test_region_click_ledger.py`銆乣test_graph_event_ledger.py` 涓?`test_traversal_completion_certificate.py` 鍧囬€€鍑虹爜 0銆傛湰娆℃湭杩炴帴 VM銆佹湭璋冪敤鐪熷疄 VLM锛屼笉鏋勬垚 live 璁よ瘉銆?
+### 2026-07-13 / working-tree 鈥?褰撳墠椤垫粴鍔ㄥ璁＄粨鏉熷墠琛ユ煡涓€娆?
+- Behavior锛氫粎鍦ㄥ綋鍓嶉〉娌℃湁鍊欓€夈€佷篃娌℃湁涓嬩竴鍙矾鐢辫妭鐐广€佸噯澶囩粨鏉熸椂璇诲彇宸叉湁 `scroll_ledger`銆傝嫢褰撳墠椤靛瓨鍦?`complete!=true` 涓?`observations=1` 鐨?scope锛屽鐢ㄧ幇鏈?register/revisit 璺緞琛ュ涓€娆★紱琛ュ鍚庝粛涓嶅畬鏁村垯鍐?`stop_reason=scroll_incomplete` 骞跺仠姝紝涓嶇户缁噸璇曘€?- Compatibility锛氫笉鏀?schema銆乧ompletion evaluator銆丷outer/resume/region identity銆乻tateful 绛栫暐銆佸钩鍙?runner銆佹闈?region scroll 鎴?Android popup/stitch锛涘凡瀹屾垚 shared region 鐨勬棦鏈夊鐢ㄨ涓轰笉鍙樸€?- Files锛歚gui_rewalk/src/core/visual_traversal/visual_engine.py`銆乣tools/test_visual_run_state_machine.py`銆乣design/modules/visual_traversal.md` 涓庢湰鏂囥€?- Verification锛堟湰鏈虹绾?绾唴瀛橈紝涓嶆槸 VM/VLM/live锛夛細`test_visual_run_state_machine.py` 14 椤?PASS锛沗test_scroll_waste.py`銆乣test_popup_surface_guard.py` 涓?`test_visual_stitch.py` 鍚堣 7 passed锛涙湭鍚姩鎴栬繛鎺?VM/guest锛屼笉鑳芥嵁姝ゅ０绉?live 璁よ瘉銆?
+### 2026-07-13 / working-tree 鈥?鐘舵€佹帶浠剁殑搴旂敤鍐呭姛鑳藉叆鍙ｅ垎绫讳笌鍙楁帶鎺㈢储榛樿
+
+- Behavior锛歋oM naming 涓?direct grounding 鍏辩敤鍚屼竴鍒嗙被绾︽潫锛氬彧鏈夎瑙変笂涓嬫枃鍏蜂綋璇佹槑褰撳墠鐩爣 App 鑷韩 UI 鍐呬細鍑虹幇銆侀殣钘忋€佸惎鐢ㄦ垨绂佺敤鍏朵粬浜や簰鎺т欢銆侀潰鏉挎垨瀵艰埅鍏ュ彛鏃讹紝鎵嶆爣璁?`effect_scope=function_set`锛涙櫘閫氬€笺€佷富棰?棰滆壊銆佹闈㈡垨 shell 鍥炬爣銆丏ock/浠诲姟鏍忔樉闅?浣嶇疆/灏哄/甯冨眬浠ュ強涓嶇‘瀹氬悗鏋滃潎淇濇寔 `data_only|unknown`銆傚紩鎿庝繚鐣欏畬鏁寸殑鍏ㄥ眬鍙褰曞洖閫€鍒嗘敮锛屼粎鎶婇粯璁ゅ€兼敼涓哄叧闂紝鍥犳鍚堟牸鍔熻兘鍏ュ彛寮€鍏抽粯璁ょ户缁繘鍏ョ幇鏈夊€欓€夆啋鐘舵€佽酱棰勭畻鈫掔嫭绔嬪叏灞忛闄╅棬鈫抪robe/restore 璺緞锛涙樉寮忚缃?`GUIWALK_STATEFUL_DISCOVER_ONLY=1` 浠嶅彲绱ф€ュ洖鍒板叏閮ㄥ彧璁板綍涓嶇偣鍑汇€傜嫭绔嬮闄╅棬瀵硅繛鎺ラ€氶亾銆佷細璇濄€佹暟鎹€佽处鎴?璁よ瘉/鏉冮檺/瀹夊叏杈圭晫銆佷笉鍙€嗗閮ㄦ晥鏋滃拰涓嶇‘瀹氬悗鏋?fail closed銆傛湭鏀?schema銆佽В鏋愬櫒銆佸畬鎴愯瘉涔︺€丆LI銆乺unner 鎴栫姸鎬佷簨鍔°€?- Files锛歚gui_rewalk/src/core/visual_traversal/visual_engine.py`銆乣gui_rewalk/src/core/visual_traversal/visual_perception.py`銆乣tools/test_stateful_function_surfaces.py`銆乣design/modules/visual_traversal.md` 涓庢湰鏂囥€?- Verification锛堟湰鏈虹绾?绾唴瀛橈級锛歚python -m pytest -q tools/test_stateful_function_surfaces.py --basetemp _scratch/pytest_stateful_classification_engine_default_final` 涓?16 passed锛沗python -m py_compile gui_rewalk/src/core/visual_traversal/visual_engine.py gui_rewalk/src/core/visual_traversal/visual_perception.py tools/test_stateful_function_surfaces.py` PASS锛涚浉瀵瑰綋鍓嶄富宸ヤ綔鍖洪€愭枃浠?`git diff --no-index --check` 鏃?whitespace error銆傚叾涓礋渚嬭鐩栦富棰樸€侀鑹层€佹闈㈠浘鏍囥€丏ock 涓庡竷灞€鍋忓ソ锛屾渚嬭鐩栫‘瀹炴樉绀哄綋鍓?App 鍐呮柊浜や簰鎺т欢鐨勭姸鎬佽〃闈紱Create/Add/Save/Open 浠嶄繚鐣欎负鏅€?frontier 鍔ㄤ綔銆?- Live/VLM evidence锛堜弗鏍煎垎灞傦級锛氫竴娆¤幏绉熺害鐨?Ubuntu Settings 鈫?Appearance guest 鎴浘涓?HTTP 200 鏈夋晥 PNG锛涗汉宸ュ畨鍏ㄥ垽瀹氫笁涓彲瑙佸瑙?甯冨眬寮€鍏抽兘搴斿彧璁板綍骞惰烦杩囷紝鍥犳 POST `/execute` 涓?0銆傛棫鎻愮ず瀵硅繖寮犲凡淇濆瓨鎴浘璋冪敤鐪熷疄 Qwen 鏃舵妸涓夎€呰鏍囦负 `function_set`锛涘眬閮ㄦ彁绀轰慨姝ｅ悗鍐嶆瀵瑰悓鍥捐皟鐢ㄧ湡瀹?Qwen锛屼笁鑰呭潎涓?`data_only + shallow`銆傝繖涓ゆ鏄€滀繚瀛樻埅鍥句笂鐨勭湡瀹?VLM 鎰熺煡鈥濓紝涓嶆槸 VM 鍔ㄤ綔鎴栧畬鏁?live 閬嶅巻璁よ瘉锛涚偣鍑汇€佺姸鎬佸彉鍖栥€佹仮澶嶃€丄ctionEdge 鍜?variant 鍧囨湭楠岃瘉銆?
+### 2026-07-12 / working-tree 鈥?schema v3 resume 鎭㈠鎸佷箙 Variant facts
+
+- Behavior锛氫弗鏍?`semantic_page_variant_v1` 鍥惧湪 resume 鏃剁户缁牎楠屾寔涔?`page_id`锛沗variant_id` 鏀圭敱鍥句腑鏉冨▉ `observed_facts` 閲嶆柊鍝堝笇楠岃瘉骞舵仮澶嶅埌鏂?registry锛屼笉鍐嶄粎浠庢渶缁?`elements` 蹇収閲嶇畻銆傝妭鐐归噸璁跨疮璁＄殑鍒悕/涓嬫姌鍙犲姛鑳藉彲鑳藉彧瀛樺湪浜?`observed_facts`锛屽洜姝ゆ棫绠楁硶浼氭妸鏈夋晥鍥捐鎶ヤ负 variant mismatch銆傛寔涔?facts 涓?variant hash 鐪熷啿绐佹椂浠嶅師瀛愭嫆缁濇暣娆?resume锛屼笉鑳介檷绾т负 fresh run銆?- Compatibility锛氫笉鏀?schema/CLI锛涘彧淇 schema v3 涓ユ牸韬唤鍥剧殑鎭㈠銆傜己澶辨潈濞?facts 鐨勬棫鍥句繚鐣欏師鏈?element-derived 鏍￠獙銆?- Files锛歚gui_rewalk/src/core/visual_traversal/visual_resume.py`銆乣tools/test_resume_from_graph.py`銆乣design/modules/visual_traversal.md` 涓庢湰鏂囥€?- Verification锛堟湰鏈虹绾?绾唴瀛橈級锛歚python -B tools/test_resume_from_graph.py` ALL PASS锛泃argeted `py_compile` PASS锛涘 `result_discover_only/20260712/setting/graph.json` 鍙鍔犺浇骞堕噸寤哄緱鍒?`REAL_GRAPH_RESUME True nodes 30 actions 37 frontier 30`銆備慨澶嶅墠鐨勭湡瀹?VM resume 宸插惎鍔ㄥ苟绋冲畾澶嶇幇 `184958865ad3` variant mismatch 鍚?fail-closed 閫€鍑猴紱淇鍚庣殑 VM/VLM 缁窇椤诲彟琛屽惎鍔紝涓嶈兘鎶婄绾块噸寤哄啓鎴?live 瀹屾垚銆?
+### 2026-07-12 / working-tree 鈥?Android 涓存椂 popup/menu active-surface 闂ㄧ
+
+- Behavior锛歡rounding 椤跺眰鏂板鍙€?`surface_kind=page|dialog|popup_menu`銆乣active_surface` 涓?`surface_scrollable`锛涘簲鐢ㄥ唴 dropdown銆乷verflow/context menu 鍜岄€夐」 popup 涓庡姛鑳藉璇濇涓€鏍峰仠鐢ㄨ儗鏅€俛ctive elements 鍐?`surface_kind/surface_bbox_xywh/surface_scrollable` sidecar锛岃嚦灏?80% bbox 蹇呴』浣嶄簬 active overlay銆?- Scroll/click锛歵ouch 涓婄煭涓旈潪 scrollable 鐨?popup/menu 涓嶅啀鎵ц 3鈥? 娆℃暣椤?swipe/闀垮浘鎷兼帴锛岃€屾槸鍐?`static/static/steps=0/top_restored=true` scroll evidence銆俹verlay-bound 鎺т欢鐐瑰嚮鍓嶄富鍔?capture 鏈€鏂?observation 骞跺己鍒堕噸鏂?grounding锛岃姹傚悓绫绘诞灞備粛娲诲姩銆乻urface bbox 涓庤褰曡嚦灏?60% 灏忔閲嶅彔銆乴ive 鍊欓€変粛鍦ㄨ bbox 鍐咃紱娴眰娑堝け鍚庨〉闈笂鐨勫悓鍚嶆帓搴忔爣绛炬垨鑳屾櫙鍒楄〃琛屼笉鑳借 OCR/template 蹇嵎璺緞鐐瑰嚮銆?- Compatibility锛氫笉鎻愬崌 `graph_schema_version`锛涗笁涓?surface 瀛楁鏄彲閫夊厓绱?sidecar锛屾棫鍥惧彲 load銆傜己灏戠粦瀹氱殑鏃у厓绱犱笉浼氬嚟鍘嗗彶鍑犱綍鑷姩鍗囩骇锛岄渶 fresh/revisit grounding 鎵嶈幏寰楁诞灞傞棬绂侊紱portable edge/capability 浠嶄笉淇濆瓨鍧愭爣銆?- Files锛歚visual_perception.py`銆乣visual_engine.py`銆乣tools/test_popup_surface_guard.py`銆乣design/modules/visual_traversal.md`銆乣design/modules/android_support.md` 涓庢湰鏂囥€?- Verification锛堟湰鏈虹绾?鍚堟垚锛屼笉鏄?emulator/VLM live锛夛細`python -B tools/test_popup_surface_guard.py` PASS锛坰tructured popup 鎻愬崌涓?active overlay銆佽儗鏅?bbox 杩囨护銆? swipe/static ledger銆佸悓娴眰 live rebind銆佹诞灞傛秷澶?鎹綅鎷掔偣锛夛紱`test_modal_surface_bbox_filter.py`銆乣test_graph_quality_guards.py`銆乣test_scroll_waste.py`銆乣test_visual_cache.py`銆乣test_modal_candidate_policy.py`銆乣test_visual_run_state_machine.py`銆乣test_architecture_boundaries.py` 鍧?PASS锛泃argeted `py_compile` PASS銆傛湭鎿嶄綔 emulator锛屽皻鏈噸璺?Notifications `Most frequent` live landing銆?
+### 2026-07-12 / working-tree 鈥?Android 闀垮浘绯荤粺鏍忓幓閲嶄笌 tiled provenance 杩囨护
+
+- Behavior锛欰ndroid/touch stitch 涓嶅啀鍙潬棣?灏惧抚鍍忕礌鐩哥瓑鎺ㄦ柇 sticky 杈圭晫銆侲ngine 鎶婁笌鎰熺煡灞備竴鑷寸殑鍥哄畾 status/navigation 鍍忕礌甯︿紶鍏?`stitch_frames()` 浣滀负鏈€灏?sticky 楂樺害锛涙帹鏂粛鍙粠绯荤粺甯﹀唴渚х户缁墿灞曞埌鐪熷疄 app toolbar銆傚姩鎬佹椂閽?淇″彿/鐢垫睜/gesture pill 鍥犳涓嶄細璁?sticky 妫€娴嬪綊闆讹紝composite 浠呬繚鐣欓甯ч《閮ㄧ郴缁熷甫鍜屾湯甯у簳閮ㄧ郴缁熷甫銆?- Tiled grounding锛歚StitchResult` 鍗曠嫭淇濆瓨 `system_top_h/system_bot_h`锛屼笉鎶?app sticky chrome 璇綋绯荤粺 UI銆俙_perceive_tiled()` 鍦?chunk-local 鍧愭爣鎶洖 composite 鍚庯紝浣跨敤 `y_map -> source in-frame y` 浜屾鎷掔粷绯荤粺甯﹀厓绱狅紱鍥犳鍗充娇娈嬬暀绯荤粺鏍忓嚭鐜板湪 middle tile 鍐呴儴 seam锛屼篃涓嶄細杩涘叆鑺傜偣鍏冪礌/鑳藉姏/frontier銆傜煭 composite 鍚屾牱鍋?provenance 杩囨护銆?- Compatibility锛歚stitch_frames()` 鐨勬柊鍙傛暟榛樿涓?0锛岀幇鏈夐€氱敤/妗岄潰璋冪敤淇濇寔鍍忕礌鎺ㄦ柇琛屼负锛涙柊瀛楁鍙瓨鍦ㄨ繍琛屾椂 `StitchResult`锛屼笉鏀?`graph.json` schema銆?- Files锛歚visual_stitch.py`銆乣visual_engine.py`銆乣tools/test_visual_stitch.py`銆乣tools/test_stitch_node_integration.py`銆乣design/modules/visual_traversal.md`銆乣design/modules/android_support.md`銆乣design/modules/scroll_scheme.md` 涓庢湰鏂囥€?- Verification锛堟湰鏈虹绾?鍚堟垚锛屼笉鏄?emulator/VLM live锛夛細`python -B tools/test_visual_stitch.py` PASS锛堟棫鎷兼帴銆乼iny-overlap offset銆? 甯у姩鎬?Android 绯荤粺鏍忓彧淇濈暀涓€浠姐€乵iddle tile provenance 杩囨护涓?app 鍏冪礌淇濈暀锛夛紱`python -B tools/test_stitch_node_integration.py` PASS锛堢煭 composite 鐨?arrival+single composite naming锛屼互鍙?5376px tall composite 鐨?2-tile merge/鍧愭爣鍥炴槧锛夛紱`python -B tools/test_system_ui_band.py` ALL PASS锛沗python -B tools/test_architecture_boundaries.py` PASS锛涚浉鍏?`py_compile` PASS銆傛湰鏉℃湭鍚姩 Android emulator锛屾湭璋冪敤鐪熷疄 VLM锛屼笉瀹ｇО live Settings 宸茶璇併€?
+### 2026-07-12 / working-tree 鈥?navigation 鍚屾瀯缁勮瘉涔︽敹绱?
+- Behavior锛氬畬鎴愯瘉涔︿粛鍏佽鐧藉悕鍗?abnormal/no-effect 閫€浼戝彂鐢熻缁撴灉鐨勫叿浣撴帶浠讹紝浣?navigation group 鐨勫弬鏁板寲 alias 鐜板湪鍙帴鍙楀叿鏈夌湡瀹?`verified_attempt` 鐨勪唬琛ㄣ€傚紓甯搞€佹棤鏁堟灉銆乻elected/back 鎴?inventory 浠ｈ〃鍧囦笉鑳戒负鏈墽琛岀殑鍚岀粍瀵艰埅琛岃儗涔︼紱娣峰悎 category 鐨勮鍒嗙粍涔熷湪 alias 渚у啀娆?fail-closed 妫€鏌ャ€?- Files锛歚gui_rewalk/src/core/graph/traversal_completion.py`銆乣tools/test_traversal_completion_certificate.py`銆乣design/modules/state_graph.md`銆乣design/modules/visual_traversal.md` 涓庢湰鏂囥€?- Verification锛堟湰鏈虹绾?绾唴瀛橈級锛歚python -B tools/test_traversal_completion_certificate.py` 閫氳繃锛岃鐩?verified 浠ｈ〃姝ｅ父鍙傛暟鍖栵紝浠ュ強 `external_app`/`no_effect` 浠ｈ〃鍙兘閫€浼戣嚜韬€佸鑸?alias 淇濇寔 unresolved銆傛湭鍚姩妗岄潰 VM銆丄ndroid emulator 鎴栫湡瀹?VLM锛屼笉鏄?Settings live 璁よ瘉銆?
+### 2026-07-12 / working-tree 鈥?鐘舵€佹帶浠舵棤鏁堟灉/闂€€鎭㈠鐨?provisional node 鍥炴敹
+
+- Behavior锛歱ost-click/relaunch 浠嶅厛鐧昏鐪熷疄钀藉湴瑙傚療锛涗粎褰撶粨鏋勫寲 before/after 閮芥槸宸茬煡 off/on 涓旂浉鍚屻€乻emantic `page_id` 鐩稿悓銆佸畬鏁?`observed_facts.states` 涓?selected modes 鐩稿悓銆佽妭鐐逛负鍏ㄦ柊涓斾笉瀛樺湪 committed topology銆乿erified attempt 鎴?abnormal source 鏃讹紝鎵嶆妸 attempt target 褰掍竴鍥炴簮骞跺垹闄?provisional execution node銆傞敊椤点€佹湭鐭ュ€笺€佺湡瀹炰笉涓€鑷磋惤鍦颁笌 restore failure 鍧囦繚鐣欏苟 fail-closed銆?- Cleanup surface锛歚StateGraph` 娓?Page/Variant銆乧apability source銆乻croll membership 涓庢湭鎻愪氦寮曠敤锛沗VisualStateRegistry` 娓呮鍙嶅悜 identity 绱㈠紩锛沗RegionRegistry` 娓?`seen_on`锛岄伩鍏?alias 璇Е shared 闃堝€硷紱Engine 娓?`_state_data`銆丅FS銆佸け璐?闅旂绱㈠紩锛沗ArtifactWriter` 浠?`node_index.json` 绉婚櫎璇ヨ妭鐐逛絾淇濈暀璇婃柇鏂囦欢銆?- Live evidence锛氭闈?GNOME Settings 棣栬疆鐪熷疄杩愯寰楀埌 4 nodes銆? 鏉?verified topology edge銆? 娆?attempts锛屾渶缁?`state_restore_failed`锛宑ompletion 鏈€氳繃 frontier/scroll/control/reachability锛汢luetooth 鐨?no-effect jitter 涓?crash-relaunch recovery 鍦ㄩ杞浘涓婂潎閫氳繃鏂扮瓑浠疯皳璇嶃€傝缁撴灉鏄け璐ヨ瘖鏂紝涓嶆槸瀹屾垚璁よ瘉锛涗慨澶嶅悗鐨?VM/VLM 鍏ㄥ浘澶嶈窇灏氭湭鍦ㄦ湰鏉¤褰曟椂缁撴潫銆?- Files锛歚visual_engine.py`銆乣visual_state.py`銆乣region_registry.py`銆乣artifacts.py`銆乣state_graph.py`銆佸搴?state-machine/graph/identity/region/artifact tests 涓庢湰妯″潡鏂囨。銆?- Verification锛堟湰鏈虹绾?绾唴瀛橈紝涓嶆槸 VM/VLM锛夛細`python -B tools/test_graph_event_ledger.py`銆乣test_visual_run_state_machine.py`銆乣test_functional_surface_identity.py`銆乣test_region_click_ledger.py`銆乣test_architecture_boundaries.py`銆乣test_traversal_completion_certificate.py`銆乣test_scroll_waste.py`銆乣test_visual_stitch.py` 鍧?PASS锛泃argeted `py_compile` 涓?`git diff --check` 閫氳繃銆傜湡瀹炴闈?Android completion certificate 浠嶅緟鍚庣画 live 缁撴灉銆?
+### 2026-07-12 / working-tree 鈥?閬嶅巻瀹屾垚璇佷功銆佹粴鍔ㄨ瘉鎹笌 Settings 鍙岀 runner
+
+- Completion evidence锛歴chema v3 鏂板 `scroll_ledger[]`锛岀Щ鍔ㄦ暣椤靛拰妗岄潰绋冲畾 region 鎸佷箙璁板綍 static/scrollable銆乼ermination銆乥ottom銆乼op restore 涓庢鏁帮紱resume/revisit 浼氳ˉ瀹＄己澶?澶辫触 scope锛屽畬鏁?shared region 鍙鐢ㄣ€傛柊澧炵函鍑芥暟 `evaluate_traversal_completion()`锛屼互 8 椤规鏌ヤ粠鍘熷璐︽湰鐢熸垚 `certified|incomplete`锛岃瘉涔﹂檺瀹氫负褰撳墠 fixture/鎰熺煡/瀹夊叏绛栫暐涓嬪凡鍙戠幇鍙揪鍔熻兘闈紝涓嶅绉颁笉鍙鍔熻兘涓嶅瓨鍦ㄣ€?- Completion consumers锛歵raversal CLI 姣忚疆鍘熷瓙鍐?`completion.json`锛宍--require_complete` 涓嶅啀鎺ュ彈鍗曠嫭鐨?`frontier_empty`锛汫raphQuality 鎶ュ憡宓屽叆鍚屼竴璇佷功锛宍tools/live_status.py` 鍙湁璇佷功閫氳繃鎵嶆樉绀哄畬鎴愩€傛闈?绉诲姩 Settings runner 榛樿棰勭畻鎻愰珮鍒?300 states / 1200 actions锛岀Щ鍔ㄥ崟 app timeout 涓?14400 绉掞紝骞舵纭紶鎾?boot/timeout/璁よ瘉澶辫触銆?- Action audit锛欳LICK 鍦ㄨ皟鐢?`env.step()` 鍓嶅垱寤?attempt锛涘悗绔紓甯告洿鏂颁负 `execution_error`锛屼笉浼氫涪澶卞彲鑳藉凡鎶曢€掔殑鐪熷疄鎿嶄綔銆傞噸缁戝け璐ヤ袱娆′細鍐欒妭鐐瑰眬閮?abnormal outcome 浣嗕笉杩涘叆鍏变韩鎴愬姛瑕嗙洊锛涜瘉涔﹀彧鎺ュ彈 disabled/permission/risk/no-effect/external-app/crash 绛夋槑纭粓鎬侊紝target-rebind/action-execution/uncertain/verification-failed 浠嶉樆姝㈣璇併€傜姸鎬佹帶浠跺彧鏈夌粨鏋勫寲 off鈫攐n 鍙樺寲鎵嶆墦寮€ mutation锛岄敊椤垫垨瑙嗚鍙樺寲涓嶅啀璇姤 mutation銆?- Portable capability锛氭枃鏈鍐?TYPE+runtime text slot锛屼笅鎷?combobox 鍐?CLICK+runtime option锛屾櫘閫氭寜閽啓璇箟 CLICK锛涙暟鍊?slider/range 鍙彁渚?`鏈€灏?涓€鍗?鏈€澶 涓変釜鍙噺鍖栭敋鐐瑰苟瀹炴椂鎹㈢畻钀界偣锛岃嚜鐢辨嫋鏀句粛鏍囪 unsupported锛屼换浣曠被鍨嬮兘涓嶅啓鍘嗗彶鍧愭爣銆?- Security锛欰ndroid 绗笁鏂?loader 璋冪敤鏈熼棿涓存椂鎶?absl 鏃ュ織鎻愰珮鍒?WARNING 骞跺湪 `finally` 鎭㈠锛岄槻姝㈠叾 INFO 鏃ュ織杈撳嚭鏁翠釜杩涚▼鐜锛涘巻鍙叉棩蹇楄嫢鏇炬毚闇插嚟鎹粛闇€杞崲鍑嵁骞堕檺鍒?娓呯悊鏃ュ織銆?- Files锛歚state_graph.py`銆乣traversal_completion.py`銆乣visual_engine.py`銆乣capability_discovery.py`銆乣android_gui_gen_env.py`銆乣run_visual_traversal.py`銆乣graph_quality_agent.py`銆乣live_status.py`銆佷袱涓?Settings runner銆佸搴旂绾挎祴璇曞拰妯″潡鏂囨。銆?- Verification锛氭湰鏈虹绾块€氳繃 `test_traversal_completion_certificate.py`銆乣test_traversal_failure_ledger.py`銆乣test_graph_event_ledger.py`銆乣test_online_capability_discovery.py`銆乣test_stateful_function_surfaces.py`銆乣test_resume_from_graph.py`銆乣test_functional_surface_identity.py`銆乣test_graph_quality_agent.py`銆乣test_live_status_summary.py`銆乣test_capability_driven_frontier.py`銆乣test_explorer_done_override.py`銆乣test_android_env_log_guard.py` 涓?`test_architecture_boundaries.py`锛涚浉鍏?`py_compile`銆丆LI `--help`銆丳owerShell parser 鍜?`bash -n` 閫氳繃銆傛鏉″厛璁板綍绂荤嚎楠岃瘉锛涙闈?VMware 涓庣嫭绔?Android emulator 鐨?live 缁撴灉椤诲湪杩愯缁撴潫鍚庡彟琛ワ紝涓嶈兘鎻愬墠瀹ｇО璁よ瘉閫氳繃銆?
+### 2026-07-12 / working-tree 鈥?鑱旈偊鐩綍鍚堝苟 Page@Variant 鑳藉姏 sidecar
+
+- Behavior锛歚FederatedCapabilityCatalog` 涓嶅啀鎶婂悓涓€ app 鍐呴噸澶嶇殑 page-scoped `capability_id` 涓€寰嬭涓洪敊璇紱浠呭綋绋冲畾 `page_id` 涓?capability `semantic_key` 鍚屾椂涓€鑷存椂锛屽皢 empty/has-data 绛?Page@Variant sidecar 纭畾鎬у悎骞朵负涓€涓?atom銆倂ariant銆乻ource element銆乤ction edge銆乼arget 涓?source path evidence 鍋氭帓搴忓幓閲嶅苟闆嗭紝verified evidence 姘镐笉琚?discovered 璁板綍闄嶇骇銆倂ariant-specific `requires_by_variant` 淇濈暀鍚勮嚜 gate锛涘彧鏈夊叏閮?variant requirement 瀹屽叏鐩稿悓鎵嶄繚鐣欏吋瀹瑰叏灞€ `requires`锛宐locked+available 骞跺瓨鏃剁疆绌恒€傝法 page銆乻emantic collision 鎴栫己灏戠ǔ瀹?page identity 鐨勯噸澶嶈褰曠户缁?fail-closed銆?- Contract锛歚FederatedCapabilityAtom` 鏂板 `page_id/semantic_key/source_paths/evidence_variants/entry_variants/source_elements/action_edge_ids/target_pages/target_variants/available_when`锛屼繚鐣欏崟涓?representative `node_id/target_node/source_path` 渚涚幇鏈?M13 ref 鍏煎锛涚姸鎬?鍔ㄤ綔璇佹嵁鏇翠赴瀵岀殑 verified variant 琚‘瀹氭€ч€変负 representative锛屼笉鍚堝苟浠讳綍 app 鐘舵€佸浘銆?- Files锛歚gui_rewalk/src/core/scenario/federated_capability_catalog.py`銆乣tools/test_federated_capability_catalog.py`銆乣design/modules/crossapp_composition_design.md` 涓庢湰鏂囥€?- Verification锛氭湰鏈虹绾胯繍琛?`python -m pytest -q tools/test_federated_capability_catalog.py tools/test_visual_collection_executor.py --basetemp _scratch/pytest_catalog_variant_executor` 涓?22 passed锛沗python -B tools/test_run_visual_collection_cli.py` 涓?`python -B tools/test_capability_atom_contract.py` 閫氳繃锛涚浉鍏?`py_compile` 閫氳繃銆傛湭鍚姩 VM/emulator锛屾湭璋冪敤鐪熷疄 VLM銆?
+### 2026-07-11 / working-tree 鈥?鑳藉姏鍙戠幇椹卞姩閬嶅巻銆丳age/Variant 涓?schema v3
+
+- Page/Variant identity锛歚state_id` 淇濇寔 Router 鐨勫叿浣撴墽琛岃妭鐐癸紱鏂板绋冲畾 `page_id` 鑱氬悎鍚屼竴璇箟椤甸潰锛宍variant_id` 缂栫爜鎴浘鍙瀵熺殑鍔熻兘鏉′欢銆侭luetooth off/on 涓?Alarm empty/has_alarm 浠嶆媶鎵ц鑺傜偣浣嗗綊鍏ュ悓涓€ page锛涗笉鍚岄椆閽熸椂闂寸瓑瀹炰緥鏁版嵁涓嶆媶璇︽儏 variant銆?- Online capability锛氳妭鐐圭櫥璁版椂鐢?grounded elements 鐩存帴鐢熸垚 portable `discovered` 鑳藉姏锛屾寜 `page_id+semantic_key` 鍚堝苟骞惰褰?`available_when`銆傚彧鏈夌湡瀹炲姩浣溿€佹槑纭?target銆乧ommitted 涓?`landing_verified=True` 鎵嶈ˉ action edge/effect/target provenance 骞舵檵鍗?`verified`銆傛埅鍥?geometry 鍙暀 sidecar锛宺ecipe 浠呬繚鐣欒涔?selector 鍜岃繍琛屾椂鍙傛暟銆?- Graph schema锛歚graph.json` 鍗囦负 `graph_schema_version=3`锛屾柊澧?`pages/capabilities/action_edges[]`锛涙瘡鏉?ActionEdge 鑷甫 append-only `attempts[]`锛屼笉鍚岃涔夊姩浣滀笉鍐嶈鍚屼竴 source鈫抰arget 鐨?DiGraph 灞炴€ц鐩栥€傞《灞?`transition_events` 涓嶅啀鎸佷箙鍖栵紝鍙繚鐣欏彧璇诲唴瀛樺吋瀹硅鍥撅紱v1/v2 鍙縼绉伙紝淇濆瓨鍚庡啓 v3銆俙routing_graph` 鍙惈鑷冲皯涓€娆?verified landing 鐨勮竟銆?- Capability-driven frontier锛氶亶鍘?CLI 绉婚櫎 `--no_discovery_prerequisites` 涓庨粯璁?resolver锛汣reate/Add/Save/Open 璧版櫘閫?coverage frontier锛屼腑闂?Page/Variant 鑷劧鐧昏銆侲xplorer `done` 鍙槸鎺掑簭鎰忚锛屼笉鑳芥妸璐︽湰涓殑鏈墽琛屽€欓€夋爣涓?visited銆侻13 鐨?`PrerequisiteRuntime/VisualPrerequisiteAgent` 淇濈暀涓旂户缁彧娓呯悊鍏舵嫢鏈夌殑 setup 璧勬簮銆?- Offline synthesis/quality锛歚run_capability_synth.py` 闄嶄负鍙€夊綊涓€/鏃у浘琛ュ綍锛屽崟鎴浘榛樿 discovered锛汫raphQuality 鏂板 Page/Variant銆丄ctionEdge attempts銆乿erified routing銆乿erified capability provenance 涓?v3 閲嶅椤跺眰 ledger 妫€鏌ャ€?- Verification锛氭湰鏈虹绾胯繍琛?`test_graph_event_ledger.py`銆乣test_online_capability_discovery.py`銆乣test_functional_surface_identity.py`銆乣test_capability_driven_frontier.py`銆乣test_discovery_seed_runtime.py`銆乣test_visual_run_state_machine.py`銆乣test_resume_from_graph.py`銆乣test_graph_quality_agent.py`銆乣test_architecture_boundaries.py`銆乣test_capability_atom_contract.py`锛屽潎閫氳繃锛沗pytest tools/test_visual_router.py` 涓?7 passed锛沗test_federated_capability_catalog.py + test_visual_collection_executor.py` 涓?18 passed锛沗test_prerequisite_runtime.py` 涓?11 tests锛宍test_visual_prerequisite_agent.py` 涓?12 tests锛泃argeted `compileall` 閫氳繃銆傛湭鍚姩 VM/emulator锛屾湭璋冪敤鐪熷疄 VLM锛孋lock/Alarm empty鈫抎etail 灏氭湭 live 楠屾敹銆?
+### 2026-07-11 / working-tree 鈥?鍔熻兘琛ㄩ潰鍥俱€佸墠缃繍琛屾椂銆佸浘璐ㄦ涓?M13 閲囬泦涓婚摼
+
+- Functional identity锛歚VisualStateRegistry` 涓嶅啀鎶婄浉鍚?region-set 鏃犳潯浠跺悎骞讹紱鐩稿悓甯冨眬涓嬫瘮杈?selected navigation token銆侀〉闈㈠悕杈呭姪璇佹嵁涓庡彲鐢ㄥ嚱鏁伴泦銆傝摑鐗欏紑/鍏炽€佺┖/宸叉湁闂归挓銆佸悓鍒楄〃閫変腑涓嶅悓搴旂敤绛夊姛鑳介潰鍙垎瑁傦紝绾暟鎹€间粛鍚堝苟銆傛ā鎬佸厓绱犳敼涓烘暣妗?active-surface containment锛泃ab-bar 鐩爣鍙湪鍚屼竴鏄惧紡 region 鍐呭惛闄勩€?- Availability/safety锛歚VisualElement` 鏂板 `enabled/requires_permission/blocked_reason`銆傛槑纭?disabled銆佸簲鐢ㄧ櫥褰曞拰鏈煡鎺堟潈 gate fail-closed 杩涘叆寮傚父璐︽湰锛涗粎缁撴瀯鍖栫‘璁ょ殑鏃犲瘑鐮佺郴缁?Settings Unlock 鍙嚜鍔ㄦ帰绱€俙external_app` 涓?`app_crash` 鍧囨垚涓轰竴娆℃€х粓鎬侊紝涓嶆薄鏌撶洰鏍?app 鍥捐竟鎴栨垚鍔熻鐩栥€?- Event schema锛歚graph.json` 鍗囦负 `graph_schema_version=2`锛屾柊澧?append-only `transition_events`锛汥iGraph edge 鐢?`action_indices/transition_count` 鍥炴寚鍚屼竴鑺傜偣瀵圭殑鎵€鏈夋垚鍔熶簨浠讹紝骞跺彲淇濆瓨 `action_steps/action_sequence/transition_kind`銆傛棫鍥惧彲 load锛屼絾鍙噸寤哄垢瀛樻垚鍔熶簨浠躲€?- Prerequisites锛氭柊澧?`PrerequisiteRuntime` 涓?`VisualPrerequisiteAgent`锛岀粺涓€ resource/state/authorization/login锛涗紭鍏堢粦瀹氬凡鏈夎祫婧愶紝鍚﹀垯閫夋嫨 GUI 鎴愭湰鏈€浣庣殑鍙 recipe銆傝祫婧?recipe 鏃?cleanup 鏃舵嫆缁濆垱寤猴紱鍙窡韪苟鍙嶅悜骞傜瓑娓呯悊鏈疆鍒涘缓璧勬簮锛涘簲鐢ㄧ櫥褰曞強浠讳綍鐧诲綍璇箟 setup 閮借姹傜敤鎴枫€侲ngine 鏂板 seed resolver 娉ㄥ叆鐐逛笌 setup/cleanup 浜嬩欢锛涚嫭绔嬮亶鍘嗛粯璁ゆ瀯閫?resolver锛坄--no_discovery_prerequisites` 鍙叧闂級锛孧13 鍏ュ彛鍏变韩鍚屼竴涓?ownership runtime銆俧resh/resume/off-app 榛樿浣跨敤 data-preserving restart锛岄伩鍏嶅垹闄ゅ凡鏈夋垨鍒氬垱寤虹殑 fixture锛涘巻鍙叉竻鐘舵€佽涓烘敼涓烘樉寮?`--clean_start`銆?- Capability contract锛歝apability atom 鏂板 app/绋冲畾 id/entry銆乮nputs銆乺equires/effects/success predicate/observables銆乪xecution/setup/recovery/cleanup recipes銆乤vailability/risk/action cost锛涙棫 artifact 淇濇寔鍙銆侷nstruction refs 甯?app/鍥?鎵ц濂戠害涓庝緷璧栥€?- Quality锛氭柊澧炲彧璇?`GraphQualityAgent` 鍜?`gui_rewalk/run_graph_quality.py`銆傝鍒欒鐩栨埅鍥?椤甸潰/鍑芥暟瑕嗙洊鐘舵€併€侀噸澶?杩囧悎骞躲€佽竟璇箟/钀藉湴/妯℃€?retarget銆佹潈闄愪笌 action ledger锛屽苟鏍稿 control 鐨?visited flag 鏄惁鏈?edge/event/terminal outcome 瀵瑰簲锛涙棫鍥惧彧鏈夊瓧绗︿覆鍚彂寮忕殑 permission/crash 鍙粰 possible/WARN锛岄伩鍏嶄吉 ERROR銆傚彲閫?VLM 鍙湪瓒冲缃俊搴︽椂琛ヨ涔夊垽鏂紝鎶ュ憡涓嶈鐩栨簮鍥俱€傛柊澧?`graph_quality_annotations.py` 涓?`--annotated-dir`锛欵RROR/WARN 鐢熸垚鑺傜偣鎴?source/target 骞舵帓璇佹嵁 PNG锛宮anifest 閫?finding 璁板綍鐢熸垚/璺宠繃锛屼笖楠岃瘉婧?graph/鎴浘 hash 涓嶅彉銆?- Cross-app/M13锛氭柊澧?`FederatedCapabilityCatalog`锛屽彧鑱斿悎 app-qualified atom锛屼笉鍚堝苟鐘舵€佸浘锛涙柊澧?`VisualCollectionExecutor`銆乣EngineVisualAdapter` 涓?`gui_rewalk/run_visual_collection.py`銆傛墽琛屽櫒鍦ㄦ瘡涓?app 鍥惧唴鎸?GUI action steps 姹傛渶鐭矾锛屾樉寮忚褰?app switch锛屾敮鎸佸亸鑸噸瑙勫垝銆佸墠缃鐞嗐€侀€?ref/鏈€缁?VLM gate 鍜?cleanup銆俙execution_recipe` 浠?atom 璐┛ ref/catalog锛屽苟鍦ㄥ疄鏃跺抚閫愭鍔ㄦ€?grounding锛涗腑閫斿け璐ヤ繚鐣欏凡鎵ц primitive 鐨勬湭鎻愪氦鍔ㄤ綔璇佹嵁銆傚姩浣滃寘鎷畨鍏ㄨ涔?DRAG锛氬彧鎺ュ彈褰撳墠甯у彲瑙佺殑 source/target selector锛屽巻鍙?geometry 琚墺绂汇€俽ef 鏄庣ず login 鎴?name/recipe 甯︾櫥褰曡涔夋椂锛屾墽琛屽櫒鍦ㄤ换浣?GUI 鍔ㄤ綔鍓嶈繑鍥?`needs_user`銆俙CollectionWriter.write_visual_episode()` 杈撳嚭 `m13.visual_collection.v1` 鎴浘杞ㄨ抗銆?- Verification锛?026-07-11 鏈満渚濇杩愯 `test_graph_event_ledger.py`銆乣test_functional_surface_identity.py`銆乣test_visual_permission_gating.py`銆乣test_modal_surface_bbox_filter.py`銆乣test_tabbar_targeting_guard.py`銆乣test_external_app_terminal.py`銆乣test_discovery_seed_runtime.py`銆乣test_app_lifecycle_preserve.py`銆乣test_capability_atom_contract.py`銆乣test_prerequisite_runtime.py`锛?1 tests锛夈€乣test_visual_prerequisite_agent.py`锛?2 tests锛夈€乣test_graph_quality_agent.py`銆乣test_run_graph_quality_cli.py`銆乣test_graph_quality_annotations.py`銆乣test_live_visual_collection.py`銆乣test_visual_collection_writer.py`銆乣test_run_visual_collection_cli.py`锛屽潎浠ヨ剼鏈绾块€氳繃锛沗test_federated_capability_catalog.py + test_visual_collection_executor.py` 鐢?pytest 鍚堝苟鎵规涓?18 passed銆傛牳蹇?architecture/run-state/router/resume/graph guards/VLM timeout銆佷笁涓?CLI `--help` 涓?active `compileall` 浜﹂€氳繃銆傛湭鍚姩 VM/emulator锛屾湭璋冪敤鐪熷疄 VLM锛屾湭鍋氶鎵瑰簲鐢?live rollout銆?
 ### 2026-07-10 / local deployment entry
 
-- Entry point: 新增 `run_local_visual.ps1`，通过仓库相对路径定位 OSWorld、OmniParser 权重和 VMware `.vmx`；不再包含本机绝对路径或内嵌 API key。
-- Distribution: 新增 `DEPLOY_LOCAL.md`，明确代码由 Git 分发，VM 与模型权重由独立制品分发；不把实验产物、凭据或大二进制文件加入仓库。
-- Verification: PowerShell AST 语法检查、`run_visual_traversal.py --help`、architecture boundaries、visual run-state、visual router、resume、graph quality guards、VLM timeout、`compileall` 和 `git diff --check` 均通过；未进行 VM/VLM 运行时验证。
+- Entry point: 鏂板 `run_local_visual.ps1`锛岄€氳繃浠撳簱鐩稿璺緞瀹氫綅 OSWorld銆丱mniParser 鏉冮噸鍜?VMware `.vmx`锛涗笉鍐嶅寘鍚湰鏈虹粷瀵硅矾寰勬垨鍐呭祵 API key銆?- Distribution: 鏂板 `DEPLOY_LOCAL.md`锛屾槑纭唬鐮佺敱 Git 鍒嗗彂锛孷M 涓庢ā鍨嬫潈閲嶇敱鐙珛鍒跺搧鍒嗗彂锛涗笉鎶婂疄楠屼骇鐗┿€佸嚟鎹垨澶т簩杩涘埗鏂囦欢鍔犲叆浠撳簱銆?- Verification: PowerShell AST 璇硶妫€鏌ャ€乣run_visual_traversal.py --help`銆乤rchitecture boundaries銆乿isual run-state銆乿isual router銆乺esume銆乬raph quality guards銆乂LM timeout銆乣compileall` 鍜?`git diff --check` 鍧囬€氳繃锛涙湭杩涜 VM/VLM 杩愯鏃堕獙璇併€?
+### 2026-07-10 / working-tree 鈥?鐐瑰嚮瀵艰嚧搴旂敤闂€€鏃惰褰曞苟璺宠繃
 
-### 2026-07-10 / working-tree — 点击导致应用闪退时记录并跳过
+- Trigger: Settings 瀹炴満缁窇涓?`Sound` 缁忔瘡娆″疄鏃堕噸缁戝悗浠嶄娇鐩爣绐楀彛娑堝け锛孎ocus Guard 閲嶅惎鍚庡€欓€夋湭閫€浼戯紝褰㈡垚鍙嶅 grounding/鐐瑰嚮/閲嶅惎寰幆銆傜敤鎴烽殢鍚庢墜鍔ㄥ叧闂?VM锛涗慨澶嶅悗鏈啀娆″惎鍔?VM銆?- Classification: 澶嶇敤鐜版湁 app-focus VLM 杩斿洖鏂板 `kind`锛屽尯鍒?`target_missing/crash_dialog`銆乣external_app/system_overlay/unknown`锛涘吋瀹规ā鍨嬫紡瀛楁鏃朵粠 reason 褰掍竴銆傚畬鏁?`(on_app, kind, reason)` 杩涘叆鍚屽抚 cache锛屼笉澧炲姞 VLM 璋冪敤銆?- Transaction: 浠?`target_missing/crash_dialog` 鍦?relaunch 璺緞璁板綍 `app_crash`锛涙簮鍏冪礌閫€浼戯紝鍥鹃《灞傚啓 `abnormal_buttons`锛屼笉鍐欒涔夎竟銆佷笉鏍囨垚鍔?region/memory銆傚叡浜尯鍧楀湪鏈疆鍜?resume 鍚庡潎鎸?`region_id+name` 璺宠繃锛岃妭鐐瑰眬閮ㄩ〉闈㈡寜 `state_id+uid/name` 璺宠繃銆?- Observability: live monitor 瀹炴椂鏄剧ず `[寮傚父鎸夐挳]`锛岀粨鏉熸憳瑕佸垪鍑哄紓甯告寜閽悕绉颁笌鍘熷洜銆?- Schema/migration: 鏂板浘鍙惈椤跺眰 `abnormal_buttons`锛屽厓绱犲彲鍚?`abnormal_reason/abnormal_detail`锛涙棫鍥剧己瀛楁鎸夌┖璐︽湰鍔犺浇銆傛牴鎹袱杞棩蹇椾腑 21 娆?Sound鈫掓闈㈣瘉鎹紝褰撳墠 14 鑺傜偣 Settings 鍥惧凡鍥炲～ `Sound/app_crash/r1`锛涚函鍐呭瓨鐪熷疄鍥?resume 纭 Sound 涓嶈繘鍏ュ€欓€変笖娌℃湁琚璁′负 region 鎴愬姛鐐瑰嚮銆?- Verification: `test_visual_cache.py`銆乣test_resume_from_graph.py`銆乣test_visual_run_state_machine.py`銆乣test_live_status_summary.py`銆乤rchitecture boundaries銆乬raph quality guards銆乧andidate breakdown銆丒xplorer done銆乧lick-effect銆乣py_compile` 鍧囬€氳繃銆傚彧楠岃瘉绂荤嚎浜嬪姟涓庢寔涔呭寲锛涙湭瀹ｇО淇鍚庣湡鏈洪棴鐜€?
+### 2026-07-10 / working-tree 鈥?璋冭瘯鍙拌繘绋嬬粨鏉熸憳瑕?
+- Observability: `run_visual_traversal.py` 鍚姩 live monitor 鏃舵樉寮忎紶鍏ュ綋鍓嶉亶鍘?PID锛涚洃瑙嗗彴绛夊緟杩涚▼鐪熷疄閫€鍑猴紝涓嶄娇鐢ㄦ棩蹇楅潤榛樿秴鏃躲€?- Final report: 缁撴潫鏃朵粠 `graph.json` 璇诲彇鑺傜偣銆佽竟銆佸姩浣滃拰椤甸潰鍚嶏紝骞剁粨鍚堟渶鏂拌繘搴︽棩蹇楁姤鍛婂尯鍧?瀵艰埅瑕嗙洊銆佸仠姝㈠師鍥犲強闂€€銆乭ard reset銆侀殧绂汇€乂LM/grounding銆佹劅鐭ュ紓甯歌鏁般€俙frontier_empty` 涓庢湭瀹屾垚鍋滄浣跨敤涓嶅悓鏍囬銆?- Compatibility: 鎵嬪伐杩愯 `python tools/live_status.py <log>` 浠嶅彲鐢紱鏃?`--pid` 鏃跺彧鏈夋棩蹇楁槑纭嚭鐜扮幆澧冨叧闂俊鍙锋墠閫€鍑恒€傚凡缁忓惎鍔ㄧ殑鏃х洃瑙嗗彴杩涚▼涓嶄細鐑姞杞芥湰娆′唬鐮侊紝涓嬫鍚姩鑷姩鐢熸晥銆?- Verification: `C:\Users\Admin\miniconda3\envs\guiwalk\python.exe -B tools\test_live_status_summary.py` 閫氳繃锛沗py_compile` 涓庣浉鍏?`git diff --check` 閫氳繃銆傛湰椤逛负绂荤嚎/鏃ュ織绾ч獙璇侊紝鏈瓑寰呭綋鍓嶇湡鏈洪亶鍘嗙粨鏉熼獙璇佹柊绐楀彛杈撳嚭銆?
+### 2026-07-10 / working-tree 鈥?閫€褰?A11y 涓庢棫閲囬泦杩愯鏃?
+- Behavior: 鐜 observation 鏀逛负鎴浘/terminal锛沄LM agent 鏀舵暃涓?screenshot-only `predict_mm`锛汼tateGraph 鏀舵暃涓虹函瑙嗚鎸佷箙鍖栧苟淇 `stop_reason` load銆?- Removed: 14k A11y traversal銆乤pp_filter/completion/memory/logger/scroll 绛夋棫鍥炬ā鍧楋紝ScenarioExecutor 涓?atom/chain/generator/supplement 绛夋棫 scenario 妯″潡锛宺andom walker/reverse inference锛屾棫 prompts銆丄11y converter/璇婃柇鑴氭湰銆佹棫鍏ュ彛鍜屽け鏁?launcher銆?- Retained: visual traversal/router/resume/state銆乤pp lifecycle銆乿isual StateGraph銆乧apability synthesis/instruction schema銆丆ollectionWriter銆乀rajectoryVerifier銆?- Collection migration: 鏃ч噰闆嗗叆鍙ｄ笉鍐嶅彲鐢紱鍚庣画鎸夌 7 鑺傞噸鍐?screenshot-only executor銆?- Size: 褰撳墠 working diff 涓?106 涓?tracked 鏂囦欢琚垹闄わ紝鍚堣绾?44,742 琛岋紱鏈€澶у垹闄ら」鏄?14,359 琛屾棫 traversal 鍜?3,403 琛屾棫 executor銆?- Verification: 19 涓湁鏁堢绾垮洖褰掕剼鏈€氳繃锛宍tools/test_visual_router.py` 涓?6 passed锛涜瑙?鑳藉姏鍏ュ彛 `--help`銆乤ctive `compileall`銆侀潤鎬侀€€浼戠鍙锋绱㈠拰 `git diff --check` 閫氳繃銆備袱涓?live modal 鑴氭湰鐨勬棫 env 鍙傛暟宸茶縼绉伙紝浣嗘湰杞笉閲嶈窇 VM/VLM锛屽洜姝や笉璁′负鐪熸満楠岃瘉銆?
+### 2026-07-10 / working-tree 鈥?Settings 鏂板浘鐭▼澶嶆祴鍏ュ彛
 
-- Trigger: Settings 实机续跑中 `Sound` 经每次实时重绑后仍使目标窗口消失，Focus Guard 重启后候选未退休，形成反复 grounding/点击/重启循环。用户随后手动关闭 VM；修复后未再次启动 VM。
-- Classification: 复用现有 app-focus VLM 返回新增 `kind`，区分 `target_missing/crash_dialog`、`external_app/system_overlay/unknown`；兼容模型漏字段时从 reason 归一。完整 `(on_app, kind, reason)` 进入同帧 cache，不增加 VLM 调用。
-- Transaction: 仅 `target_missing/crash_dialog` 在 relaunch 路径记录 `app_crash`；源元素退休，图顶层写 `abnormal_buttons`，不写语义边、不标成功 region/memory。共享区块在本轮和 resume 后均按 `region_id+name` 跳过，节点局部页面按 `state_id+uid/name` 跳过。
-- Observability: live monitor 实时显示 `[异常按钮]`，结束摘要列出异常按钮名称与原因。
-- Schema/migration: 新图可含顶层 `abnormal_buttons`，元素可含 `abnormal_reason/abnormal_detail`；旧图缺字段按空账本加载。根据两轮日志中 21 次 Sound→桌面证据，当前 14 节点 Settings 图已回填 `Sound/app_crash/r1`；纯内存真实图 resume 确认 Sound 不进入候选且没有被误计为 region 成功点击。
-- Verification: `test_visual_cache.py`、`test_resume_from_graph.py`、`test_visual_run_state_machine.py`、`test_live_status_summary.py`、architecture boundaries、graph quality guards、candidate breakdown、Explorer done、click-effect、`py_compile` 均通过。只验证离线事务与持久化；未宣称修复后真机闭环。
+- Security/entry: `run_visual_setting.ps1` 鍒犻櫎婧愮爜鍐呭祵 API 鍊硷紝鍙帴鍙楃幆澧冩敞鍏ョ殑 `DASHSCOPE_API_KEY`锛岀己澶辨椂绔嬪嵆鎶ラ敊銆?- Experiment: 鏂板浘浣跨敤鐙珛 result root銆佸喎鍚姩 Settings銆乂LM grounding銆乺egion dedup銆佸鑸惤鍦伴獙鏀跺拰 live monitor锛涘厛浠ュ皬棰勭畻鍙戠幇缁撴瀯鎬ч棶棰橈紝鍐嶅喅瀹氭槸鍚︽墿澶с€?- First-run finding/fix: Background 椤?grounding 杩炵画瓒呮椂鏆撮湶缁熶竴 75 绉?timeout 瀵瑰ぇ缁撴瀯鍖栬緭鍑鸿繃鐭紝浠ュ強 perception retry 脳 transport retry 鐨勬斁澶с€傜幇鍦?grounding 浣跨敤鍗曟 150 绉?role timeout锛堝彲鐢?`GUIWALK_GROUNDING_TIMEOUT` 閰嶇疆锛夛紝涓嶅啀宓屽閲嶈瘯锛涘叾瀹?VLM role 浠嶄娇鐢?75 绉掍笌鍘?retry policy銆?- Graph safety: grounding 涓虹┖涓嶅啀娉ㄥ唽 `0 elements / EMPTY region_set` 鑺傜偣銆俙_register()` 鎶涘嚭 `PerceptionUnavailable`锛屼富寰幆淇濆瓨鏈€鍚庡ソ鍥俱€佽缃?`stop_reason=perception_unavailable` 骞朵繚鐣欐湭 commit 鍊欓€変緵 resume 閲嶈瘯銆?- Artifact fix: `state_meta.json` 涓?`node_index.json` 鏂板鐪熷疄 `page_name`锛涚绾?capability synthesis 涓嶅啀浠呬緷璧栬嚜韬帹鏂〉闈㈠悕銆?- Observability: startup dismisser 鍦ㄦ甯搁〉闈㈣繑鍥?`done` 鏃惰褰曗€渘ormal frame confirmed鈥濓紝涓嶅啀璇啓鈥渋nterruption flagged鈥濄€?- Verification: architecture銆乿isual cache銆乂LM role timeout銆乵odal candidate銆乿isual run-state transaction锛堝惈绌烘劅鐭ヤ笉姹℃煋鍥撅級銆乧ompileall 涓?diff check 閫氳繃銆傚墠涓よ疆鐪熸満绋冲畾澶嶇幇 Background 瓒呰繃 75 绉掞紱绗簩杞繕瀹氫綅鍑虹┖鑺傜偣姹℃煋锛屼慨澶嶅悗绛夊緟绗笁杞獙璇併€?- Third-run result: 鍗曟 150 绉?grounding 涓嬶紝Background 鍦ㄧ害 75.6 绉掓垚鍔熻繑鍥烇紙38 elements锛夛紝璇佹槑鏃?75 绉掗槇鍊间細鍦ㄥ搷搴斿嵆灏嗗畬鎴愭椂璇潃銆? 鍔ㄤ綔鎺㈤拡浜у嚭 Network/Bluetooth/Background 3 鑺傜偣銆? 鏉?`transitioned_consistent + landing_verified` 杈癸紝graph lint 0 error锛沗stop_reason=max_actions` 绗﹀悎鎺㈤拡棰勭畻銆?- Cost evidence: 17 logical calls / 17 transport attempts / 6 cache hits / 256.0s model latency銆俫rounding 3 calls 鍗?201.5s锛堢害 79%锛夊拰 7,396/8,483 completion tokens锛涙甯稿悶鍚愮摱棰堟槸鏁村睆 grounding锛屼笉鏄櫘閫?semantic role 鎴?retry銆?
+### 2026-07-10 / working-tree 鈥?瑙嗚閬嶅巻璐ㄩ噺涓庤鐭ラ潰鏀舵暃
 
-### 2026-07-10 / working-tree — 调试台进程结束摘要
+- 鎵€鏈夌偣鍑绘敼涓哄疄鏃堕噸缁戯紝瀵艰埅鏁堟灉/钀藉湴楠屾敹澶辫触涓嶆彁浜ゅ浘鐘舵€併€?- 寮曞叆 selected tab 韬唤銆乵odal 鍒濆琛ㄩ潰淇濈暀銆丷outer 鍞竴鍥為€€璺緞銆佸師瀛?resume銆乂LM role cache銆?- 鍒犻櫎閫€浼?`visual_backtrack.py` 鍙婂彧瑕嗙洊鏃у洖閫€瀹炵幇鐨勬祴璇曘€?
+### 2026-07-13 / working-tree 鈥?鑷劧璇█鎿嶄綔涓庡彲閲忓寲婊戞潯鍙傛暟
 
-- Observability: `run_visual_traversal.py` 启动 live monitor 时显式传入当前遍历 PID；监视台等待进程真实退出，不使用日志静默超时。
-- Final report: 结束时从 `graph.json` 读取节点、边、动作和页面名，并结合最新进度日志报告区块/导航覆盖、停止原因及闪退、hard reset、隔离、VLM/grounding、感知异常计数。`frontier_empty` 与未完成停止使用不同标题。
-- Compatibility: 手工运行 `python tools/live_status.py <log>` 仍可用；无 `--pid` 时只有日志明确出现环境关闭信号才退出。已经启动的旧监视台进程不会热加载本次代码，下次启动自动生效。
-- Verification: `C:\Users\Admin\miniconda3\envs\guiwalk\python.exe -B tools\test_live_status_summary.py` 通过；`py_compile` 与相关 `git diff --check` 通过。本项为离线/日志级验证，未等待当前真机遍历结束验证新窗口输出。
+- Capability presentation锛氱绾?VLM 鎻愬彇鎻愮ず鏀逛负鎶婅兘鍔涘啓鎴愪汉绫诲彲鐞嗚В鐨勭畝鍗曟搷浣滐紝涓嶆妸 Python 寮忓嚱鏁板悕銆佹帶浠剁紪鍙锋垨鈥滅偣鍑绘煇鎺т欢鈥濅綔涓哄姛鑳藉悕绉帮紱鍚岄〉鐩镐技鎺т欢浠嶆寜涓氬姟瀵硅薄鍖哄垎銆?- Slider contract锛氭暟鍊?`slider/range` 浠庢ā绯?continuous 鏀逛负鍥哄畾鍙傛暟 `鏈€灏?涓€鍗?鏈€澶锛宲ortable recipe 涓?`SET_SLIDER` + 瀹炴椂璇箟 selector + `level` 鍙傛暟妲姐€傛墽琛岄€傞厤鍣ㄥ彧渚濇嵁褰撳墠鎴浘閲嶅畾浣嶅悗鐨勬暣鏉℃粦杞?bbox 璁＄畻鐩稿钀界偣锛涚枒浼间粎璇嗗埆鍒板皬鎵嬫焺鏃跺け璐ュ叧闂€傛帓搴忓拰鑷敱鎷栨斁浠?unsupported銆?- Verification锛氱绾胯繍琛?`python -m py_compile gui_rewalk/src/core/visual_traversal/capability_discovery.py gui_rewalk/src/core/scenario/live_visual_collection.py gui_rewalk/src/core/scenario/capability_synthesizer.py tools/test_online_capability_discovery.py tools/test_live_visual_collection.py`銆乣python -B tools/test_online_capability_discovery.py`銆乣python -B tools/test_live_visual_collection.py`锛屽潎閫氳繃銆傚皻鏈惎鍔?VM銆佽皟鐢ㄧ湡瀹?VLM 鎴栨墽琛岀湡瀹炴粦鏉¤惤鍦伴獙鏀躲€?
 
-### 2026-07-10 / working-tree — 退役 A11y 与旧采集运行时
+### 2026-07-15 / staged visual traversal runtime and state packages
 
-- Behavior: 环境 observation 改为截图/terminal；VLM agent 收敛为 screenshot-only `predict_mm`；StateGraph 收敛为纯视觉持久化并修复 `stop_reason` load。
-- Removed: 14k A11y traversal、app_filter/completion/memory/logger/scroll 等旧图模块，ScenarioExecutor 与 atom/chain/generator/supplement 等旧 scenario 模块，random walker/reverse inference，旧 prompts、A11y converter/诊断脚本、旧入口和失效 launcher。
-- Retained: visual traversal/router/resume/state、app lifecycle、visual StateGraph、capability synthesis/instruction schema、CollectionWriter、TrajectoryVerifier。
-- Collection migration: 旧采集入口不再可用；后续按第 7 节重写 screenshot-only executor。
-- Size: 当前 working diff 中 106 个 tracked 文件被删除，合计约 44,742 行；最大删除项是 14,359 行旧 traversal 和 3,403 行旧 executor。
-- Verification: 19 个有效离线回归脚本通过，`tools/test_visual_router.py` 为 6 passed；视觉/能力入口 `--help`、active `compileall`、静态退休符号检索和 `git diff --check` 通过。两个 live modal 脚本的旧 env 参数已迁移，但本轮不重跑 VM/VLM，因此不计为真机验证。
+- Architecture: `visual_engine.py` 从约 4.8k 行降到 3,257 行；`run()`、`_register()`、`_register_landed()` 变为兼容 wrapper。canonical 实体位于 `visual_traversal/runtime/` 和 `visual_traversal/state/`，且不反向 import Engine。
+- Runtime: 96 行 `runner.py` 以 RunCursor/StageDirective 串联 bootstrap、scheduling、execution、recovery、landing、completion；`plan_candidate` 成功时返回明确的 `EXECUTION` 指令，runner 显式检查后才执行。CandidateContext 与 AttemptContext 分别承载计划和已执行动作。action event、coverage commit、landing verification、stateful restore、route 延迟和 stop reason 保持原时序。
+- State: matching、Page/Variant identity、region-set helper、registry、registration 分离；旧 `visual_state.py` 保持 import identity shim。删除了 registry 内误复制且不可达的第二份 `ElementMatcher`。
+- Maintainability: 新增 `design/modules/visual_traversal_file_map.md`，枚举 visual_traversal 下每个 Python 文件的责任、维护入口、输入输出/状态合同和对应测试；architecture test 防止遗漏、反向 Engine import 和重新长成超限文件。
+- Verification: `python -m compileall -q gui_rewalk/src/core/visual_traversal gui_rewalk/src/core/graph/state_graph.py` 通过；runtime/state/architecture/identity/resume 第一组 `57 passed, 1 skipped`（`test_button_identity.py` 是需要两张图片参数的手工脚本，无参数 pytest 收集时明确 skip）；repository/scroll/stitch/modal 第二组 `14 passed`；最终 `EXECUTION` 边界和死代码更正后，`python -m pytest -q tests/test_architecture_boundaries.py tests/test_visual_run_state_machine.py` 为 `31 passed`；`python -B tests/test_explorer_done_override.py` 为 `ALL PASS`；`git diff --check` 通过（仅工作区既有 CRLF 提示）。只做离线静态/行为测试，未运行 VM、真实 VLM 或 live rollout。
 
-### 2026-07-10 / working-tree — Settings 新图短程复测入口
+### 2026-07-15 / GraphQuality `evaluate_data` deterministic-stage split
 
-- Security/entry: `run_visual_setting.ps1` 删除源码内嵌 API 值，只接受环境注入的 `DASHSCOPE_API_KEY`，缺失时立即报错。
-- Experiment: 新图使用独立 result root、冷启动 Settings、VLM grounding、region dedup、导航落地验收和 live monitor；先以小预算发现结构性问题，再决定是否扩大。
-- First-run finding/fix: Background 页 grounding 连续超时暴露统一 75 秒 timeout 对大结构化输出过短，以及 perception retry × transport retry 的放大。现在 grounding 使用单次 150 秒 role timeout（可由 `GUIWALK_GROUNDING_TIMEOUT` 配置），不再嵌套重试；其它 VLM role 仍使用 75 秒与原 retry policy。
-- Graph safety: grounding 为空不再注册 `0 elements / EMPTY region_set` 节点。`_register()` 抛出 `PerceptionUnavailable`，主循环保存最后好图、设置 `stop_reason=perception_unavailable` 并保留未 commit 候选供 resume 重试。
-- Artifact fix: `state_meta.json` 与 `node_index.json` 新增真实 `page_name`；离线 capability synthesis 不再仅依赖自身推断页面名。
-- Observability: startup dismisser 在正常页面返回 `done` 时记录“normal frame confirmed”，不再误写“interruption flagged”。
-- Verification: architecture、visual cache、VLM role timeout、modal candidate、visual run-state transaction（含空感知不污染图）、compileall 与 diff check 通过。前两轮真机稳定复现 Background 超过 75 秒；第二轮还定位出空节点污染，修复后等待第三轮验证。
-- Third-run result: 单次 150 秒 grounding 下，Background 在约 75.6 秒成功返回（38 elements），证明旧 75 秒阈值会在响应即将完成时误杀。2 动作探针产出 Network/Bluetooth/Background 3 节点、2 条 `transitioned_consistent + landing_verified` 边，graph lint 0 error；`stop_reason=max_actions` 符合探针预算。
-- Cost evidence: 17 logical calls / 17 transport attempts / 6 cache hits / 256.0s model latency。grounding 3 calls 占 201.5s（约 79%）和 7,396/8,483 completion tokens；正常吞吐瓶颈是整屏 grounding，不是普通 semantic role 或 retry。
+- Architecture: `GraphQualityAgent.evaluate_data` 从约 1,163 行压缩为 64 行编排壳，内部无 `FunctionDef`。schema-v3 catalog/Page-Variant/ActionEdge/capability-route、stateful mutation、shared control、node、cross-node duplicate、edge 和 summary 审计均是同文件模块级 helper；VLM 段保留为 35 行实例方法 `_apply_vlm_review`。最长新 helper `_audit_edge` 为 243 行，其余更短。
+- Compatibility: `evaluate/evaluate_data` 签名、只读输入、报告字段与顺序、finding 顺序/code/severity、score/confidence、prompt/schema/CLI/阈值均未改变。关闭 VLM 后三图 canonical report SHA-256 依次为 `61d0c679603e90228b33a0738c8e1494e69b544c084d1dab0ad76fb8a5330a6f`、`b6388489450c4a0e57541312feb1530089196cb302c723427d575d25de29773a`、`71260988d5f6df3b2b8ebd0fe5756b7e91d9e1918c84da6cd9b5a7e314d9e624`，与拆分前完全一致。
+- Verification: `python -m compileall -q gui_rewalk/src/core/graph/graph_quality_agent.py` 通过；`python -B tests/test_graph_quality_agent.py` 输出 `PASS: read-only graph quality rules + structured VLM judge + action ledger audit`；`python -m pytest -q tests/test_graph_quality_guards.py` 为 `9 passed, 1 failed`，唯一失败是不经过 GraphQuality 的 VisualTraversalEngine data-control 候选过滤既有断言，修复将超出本次允许文件和任务边界。目标文件 whitespace/diff 检查通过。未启动 VM，未调用真实 VLM，未执行 live 操作。
 
-### 2026-07-10 / working-tree — 视觉遍历质量与认知面收敛
+### 2026-07-15 / graph and scenario function-length debt ratchet
 
-- 所有点击改为实时重绑，导航效果/落地验收失败不提交图状态。
-- 引入 selected tab 身份、modal 初始表面保留、Router 唯一回退路径、原子 resume、VLM role cache。
-- 删除退休 `visual_backtrack.py` 及只覆盖旧回退实现的测试。
+- Guard: `tests/test_architecture_boundaries.py` 现用 `rglob('*.py')` + `ast.walk`
+  扫描 `src/core/graph` 和 `src/core/scenario` 的所有同步/异步函数，包括方法和
+  嵌套函数。默认函数必须小于 250 行；仅保留
+  `evaluate_traversal_completion<=1267`、`_ground_prerequisite_action<=260`、
+  `_resolve_one<=254` 三个只能缩小的历史预算。预算对应函数消失时测试也会
+  要求删除 stale 白名单项；`GraphQualityAgent.evaluate_data` 保持在默认门槛内，
+  不在白名单。此检查不设文件级行数上限。
+- Verification: `python -B -m pytest -p no:cacheprovider -q tests/test_architecture_boundaries.py`
+  为 `15 passed in 2.75s`。独立 AST 清单确认全部 `>=250` 函数仅为上述三项，
+  实际行数依次为 1267/260/254；`GraphQualityAgent.evaluate_data=64`。
+  本轮只运行离线架构和静态检查，未启动 VM，未调用真实 VLM，未执行 live 操作。
+
+
+### 2026-07-15 / below-fold map and OCR locate runtime split
+
+- Architecture: 18 个 map/OCR/below-fold 方法从 `visual_engine.py` 迁入 canonical `grounding/locate.py`，由 `LocateContext -> LocateRuntime` 接收显式依赖；canonical 模块不反向 import Engine。Engine 保留同签名薄 wrapper 和 `SCROLL_MAP_*` 兼容导出，`ScrollRuntime` 的 `map_to_top=self._map_to_top` seam 不变。
+- State/behavior: runtime seed/sync `_region_maps`、`_map_seg_cache`、`_map_anims_off` 与 `_last_live_rebind_observation`。map 常量值、`_map_goto`/`_scroll_locate` 签名和返回值、OCR fail-closed gate、app relaunch 后清缓存重试语义均未改变。Engine 恢复导出 `_reloc=visual_relocate` 模块别名，保留旧调用方和 graph-quality 测试的 monkeypatch seam；canonical 定位实现仍在 locate。`visual_engine.py` 从 3,257 行降至 2,653 行；新 locate 模块 788 行。
+- Files: `gui_rewalk/src/core/visual_traversal/visual_engine.py`、`gui_rewalk/src/core/visual_traversal/grounding/locate.py`、`tests/test_scroll_locate.py`、`tests/test_architecture_boundaries.py`、`design/modules/visual_traversal.md`、`design/modules/visual_traversal_file_map.md` 与本文。
+- Verification（本机离线/合成，非 VM/VLM/live）：`python -m compileall -q gui_rewalk/src/core/visual_traversal` exit 0；`python -m pytest -q tests/test_architecture_boundaries.py tests/test_visual_run_state_machine.py` 为 `32 passed`；`python -m pytest -q tests/test_graph_quality_guards.py::test_qwen_center_is_only_click_coordinate` 为 `1 passed in 1.02s`，确认 `_reloc` 兼容 seam；`python tests/test_scroll_locate.py` A-D 全部通过；`python tests/test_scroll_waste.py` ALL PASS。未运行 live sidebar VM 脚本，不能宣称真实 sidebar/VLM 验证。

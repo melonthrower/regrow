@@ -41,8 +41,8 @@ SKIP_CATEGORIES = {SHALLOW_CATEGORY, DANGEROUS_CATEGORY, DISPLAY_CATEGORY}
 # (Redémarrer / 再起動 / Neustart). Danger is now judged SOLELY by the VLM:
 #   * perception emits category=dangerous (looks at the whole screenshot + context,
 #     and distinguishes a power-menu "Restart" from an onboarding "Restart tour"),
-#   * the _EXPLORER_PROMPT clause "never press the final irreversible confirm button
-#     inside a sub-page/dialog" is the second semantic guard.
+#   * the shared perception context contract keeps final irreversible confirms in
+#     ``dangerous``; deterministic Engine scheduling only admits navigation.
 # Residual risk (accepted): a DIRECT session-killer (Shut Down / Log Out / Factory
 # Reset that acts on the tap, no sub-page) now relies only on category=dangerous.
 
@@ -50,7 +50,7 @@ SKIP_CATEGORIES = {SHALLOW_CATEGORY, DANGEROUS_CATEGORY, DISPLAY_CATEGORY}
 # A search box, when clicked, is registered as a state (discover-only, allowed)
 # but it pops a SOFT KEYBOARD. Perception (YOLO+OCR) then boxes every key
 # ('q'..'p','a'..'l','z'..'m', ?123, space, emoji, mic, delete, ...) as a
-# "clickable" element. With the keys in the candidate pool the ExplorerAgent (or
+# "clickable" element. With the keys in the candidate pool the deterministic
 # its first-candidate fallback) clicks them — typing 'b','y','d',... into the
 # field — which spawns a PHANTOM search-results subtree (settings: "by by by…" →
 # fake Do-Not-Disturb/Wi-Fi/SIMs rows). The a11y traversal solved the same class
@@ -280,7 +280,7 @@ def center_in_window(center_px: List[int], window_xywh_px: Optional[List[int]],
 # gesture nav bar are SYSTEM UI — not part of any app. A screenshot-only pipeline
 # has no a11y "app subtree" to crop them out, and for a FULLSCREEN app (Settings,
 # most apps) the VLM reports the window as the WHOLE screen, so center_in_window
-# does NOT remove them. They then reach the explorer and get CLICKED — producing
+# does NOT remove them. They may then reach the navigation frontier and get clicked — producing
 # useless self-loop edges (the "2:13" clock, "100%" battery, "AM") that burn
 # exploration budget + a VLM judge call each, and because the clock TEXT CHANGES
 # every minute ("2:13"->"3:15"->"4:19") it also perturbs pHash/SSIM state
@@ -333,7 +333,7 @@ def effective_category(category: Optional[str], name: Optional[str]) -> str:
 
     [2026-07-05] The name-keyword danger net (_DANGER_NAMES) was removed (trust the
     VLM): a substring net mis-fired ("Restart tour" → dangerous) and broke on other
-    languages. Danger is judged by the VLM ``category=dangerous`` (+ the explorer
+    languages. Danger is judged by the VLM ``category=dangerous`` (+ the frontier
     prompt's "never press the final confirm" clause). Empty/unknown category
     defaults to ``navigation`` (explore rather than miss). ``name`` is kept for
     call-site signature compatibility but is no longer consulted here.
@@ -344,15 +344,15 @@ def effective_category(category: Optional[str], name: Optional[str]) -> str:
     return NAVIGATION_CATEGORY  # unknown -> explore
 
 
-# [2026-07-07 用户 删除] should_click 已删——被 explorer + category ORDER 提示取代,零调用。
+# [2026-07-07 用户 删除] should_click 已删；当前由 category frontier 过滤取代。
 
 
 # Priority ORDER hint (priority-1): instead of HARD-dropping display/shallow at
 # perception time (the dominant silent, unrecoverable coverage loss — Settings
 # home kept only 2/9, pages 2/10, 7/27, 1/30 because most real navigation rows
 # get mis-tagged ``display``), every non-dangerous element is now KEPT and
-# handed to the ExplorerAgent, which looks at the real screenshot. The cheap
-# per-element category survives only as an ORDER hint so the explorer sees the
+# retained as inventory before the deterministic frontier applies category.
+# The cheap per-element category is the execution boundary:
 # likely-navigation rows first and the likely-display rows last. Lower number =
 # explored first. ``dangerous`` is never enqueued (still dropped).
 _CATEGORY_PRIORITY = {
@@ -366,7 +366,7 @@ _CATEGORY_PRIORITY = {
 
 def candidate_priority(category: Optional[str], name: Optional[str]) -> int:
     """Lower = explore first. Cheap deterministic ORDER hint only — never a
-    keep/drop decision (that is the ExplorerAgent's job, looking at the screen).
+    keep/drop decision; the engine's deterministic frontier executes navigation only.
     """
     return _CATEGORY_PRIORITY.get(effective_category(category, name), 1)
 
@@ -422,9 +422,9 @@ def is_enqueueable(
     blocked_reason: Optional[str] = "",
     el_type: Optional[str] = None,
 ) -> bool:
-    """True for every element the engine may hand to the ExplorerAgent.
+    """True for every element perception may retain for inventory/frontier filtering.
 
-    Priority-1 widening: this keeps navigation/shallow/display (the explorer
+    Priority-1 widening: this keeps navigation/shallow/display (the engine
     decides from the screenshot whether a low-priority row actually does
     anything, and PageIdentityJudge.same_page retires it post-click if the
     screen didn't change). Only ``dangerous`` (truly-irreversible-on-tap) stays

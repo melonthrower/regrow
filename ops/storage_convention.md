@@ -27,8 +27,12 @@ data/
 
 ## 2. 临时文件
 
-- 所有一次性产物(日志/html dump/js 检查/repro 输出/调试页)一律放 `_scratch/` , 不进 git (`.gitignore` 收录), 定期清。
-- 命名: 调试/中间脚本前缀 `_` ; 正式工具进 `tools/`。
+- 所有一次性产物统一进入 `artifacts/`，该目录除 `artifacts/README.md` 外不进 git。
+- 运行图与截图进入 `artifacts/runs/`；日志进入 `artifacts/logs/`；诊断 HTML/JSON/PNG
+  进入 `artifacts/diagnostics/`；压缩包进入 `artifacts/archives/`；短期测试与基线进入
+  `artifacts/scratch/`。不要再在仓库根目录创建 `result_*`、`logs_*` 或 `_scratch/`。
+- `data/`、`collections/`、`research/`、`issues/` 是持久数据或证据，不按临时文件清理。
+- 正式工具进 `tools/`，离线测试进 `tests/`。
 
 ## 3. 容器开关纪律 (防孤儿)
 
@@ -39,9 +43,17 @@ data/
 - **每次 run 收尾必清**: 并行启动器结束/被中断都应回收自己起的容器 (teardown)。
 - **开关记录**: 每次起/停批量容器, 记到 `design/container_ops_log.md` (时间/机器/数量/qcow2/用途)。
 
-## 4. 迁移计划
+## 4. 当前迁移状态
 
-- 本轮 500 短指令(260630 setting)采完后, 按版式归位:
-  graph←result_setting_qwen_0603_noopfix, instructions←_instructions_short500.json,
-  trajectories←collections/OS/260630short_js1 + collections_par_*/ 合并。
-- 历史散乱数据(result_*, 旧 _instructions_*, collections/) 暂保留, 逐步迁或归档, 不强迁。
+- 2026-07-15 已把仓库根目录的历史 `result*`、`logs*`、压缩包、明确生成的诊断文件和
+  下划线临时目录原地移动到 `artifacts/*/legacy/`，未复制、未删除内容。
+- 根目录导入图已归档到 `data/imported/downloaded_graphs/`；评测集归档到
+  `data/evaluation/{desktop_done_20,desktop_impossible_samples}/`。旧截图诊断进入
+  `artifacts/diagnostics/legacy/`，上传包进入 `artifacts/archives/legacy/`，临时 demo
+  进入 `artifacts/scratch/legacy/`，成本日志进入 `artifacts/logs/legacy/`。
+- 论文计划、生成分析、参考和图片统一位于 `research/paper/`；日期化监控、交接、会话
+  和历史 agent prompt 位于 `research/history/`。仓库根 Markdown 只保留维护入口。
+- 旧采集数据合同仍按第 1 节的 `data/<date>/<app>/` 管理；`collections/` 等现有持久目录
+  未并入 artifacts。
+- 新视觉遍历默认根为 `artifacts/runs/`。需要长期保留的研究证据应显式整理到
+  `issues/`、`research/` 或约定的数据目录。

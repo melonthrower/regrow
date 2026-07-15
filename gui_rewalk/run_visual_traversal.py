@@ -3,7 +3,8 @@
 Builds the environment and agent for the active ``visual_traversal`` engine.
 Two modes:
 
-  --perception-only --image <png>   Run YOLO+VLM perception on ONE screenshot,
+  --perception-only --image <png>   Run VLM grounding or legacy YOLO+VLM
+                                     perception on ONE screenshot,
                                      write som_labeled.png + elements.json so a
                                      human can eyeball detection/naming quality.
                                      No VM is started.
@@ -83,7 +84,7 @@ def parse_args() -> argparse.Namespace:
         "--no_navigation_effect_verify", dest="verify_navigation_effect",
         action="store_false", default=True,
         help="Disable semantic before/after verification for frontier actions")
-    p.add_argument("--result_dir", default="graphs",
+    p.add_argument("--result_dir", default="artifacts/runs",
                    help="base dir for graph output; each run is saved under "
                         "<result_dir>/<YYYYMMDD>/<app_name>/ (date / app / files)")
     p.add_argument("--resume", default=None, metavar="GRAPH_JSON",
@@ -109,8 +110,9 @@ def parse_args() -> argparse.Namespace:
                    help="VLM_GROUNDING: source elements from ONE VLM call that "
                         "returns name+type+category+bbox directly (no YOLO/OCR). "
                         "Recovers prominent rows YOLO misses (Settings 'Network & "
-                        "internet') and emits no OCR garbage. YOLO+OCR stays as the "
-                        "automatic fallback when grounding yields nothing.")
+                        "internet') and emits no OCR garbage. This mode does not "
+                        "load or fall back to OmniParser; empty grounding fails "
+                        "closed. Legacy mode still uses YOLO+OCR.")
     p.add_argument("--live_monitor", dest="live_monitor", action="store_true",
                    default=True, help="Auto-open the natural-language live status "
                         "window (tools/live_status.py) in a new console at start.")
@@ -187,9 +189,12 @@ def write_completion_certificate(graph, output_root: str) -> dict:
 
 def _build_perception(args):
     from gui_rewalk.env.utils import get_yolo_model
-    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
 
-    yolo = get_yolo_model(args.ocr_model_path)
+    # Direct VLM grounding locates and names elements itself. Loading OmniParser
+    # here consumed memory/startup time but could never contribute a fallback:
+    # the grounding path deliberately fails closed on an empty response.
+    yolo = (None if getattr(args, "vlm_grounding", False)
+            else get_yolo_model(args.ocr_model_path))
     caption_mp = None
     if args.caption_weights and os.path.isdir(args.caption_weights):
         try:
@@ -298,7 +303,7 @@ def run_full(args) -> int:
     # Standard graph layout: <result_dir>/<YYYYMMDD>/<app_name>/  (date / app /
     # graph files: graph.json, node_artifacts/, screenshots/). A same-day re-run
     # of the same app gets an _HHMMSS suffix so it never clobbers the earlier
-    # graph. Override the base dir with --result_dir (default "graphs").
+    # graph. Override the base dir with --result_dir (default "artifacts/runs").
     # [2026-07-08 用户 断点续跑] --resume: write BACK into the prior graph's dir
     # (continue it) instead of minting a fresh date/app dir. The graph.json's own
     # directory IS the output_root (screenshots/ + node_artifacts/ live beside it).
@@ -335,7 +340,7 @@ def run_full(args) -> int:
     # abort, 2026-06-30). Reuse the same VLM app-focus judge the engine's focus
     # guard uses; it returns the moment the target app is on-screen. Android keeps
     # its own foreground-package check (appear_check=None).
-    from gui_rewalk.src.core.visual_traversal.visual_agents import AppFocusGuard
+    from gui_rewalk.src.core.visual_traversal.agents import AppFocusGuard
     appear_check = None if is_android else AppFocusGuard(agent, args.app_name).on_app
 
     agent.reset(logger)

@@ -1,6 +1,6 @@
 """Offline verification harness for the dead-code cleanup (spec 2026-07-07).
 
-Three check groups: compileall, per-module import, tools/test_* offline
+Three check groups: compileall, per-module import, tests/test_* offline
 tests, entry --help smokes. Results are compared against a saved baseline
 so pre-existing failures are never blamed on the cleanup.
 
@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-BASELINE = ROOT / "_scratch" / "verify_baseline.json"
+BASELINE = ROOT / "artifacts" / "scratch" / "verify_baseline.json"
 PY = sys.executable
 PYTHONPATH = os.pathsep.join([str(ROOT), str(ROOT / "OSWorld")])
 
@@ -39,6 +39,7 @@ def collect():
     results = {}
     ok = compileall.compile_dir(str(ROOT / "gui_rewalk"), quiet=2, force=True)
     ok = compileall.compile_dir(str(ROOT / "tools"), quiet=2, force=True) and ok
+    ok = compileall.compile_dir(str(ROOT / "tests"), quiet=2, force=True) and ok
     results["compileall"] = "PASS" if ok else "FAIL"
     for p in sorted((ROOT / "gui_rewalk").rglob("*.py")):
         if "__pycache__" in p.parts:
@@ -47,7 +48,7 @@ def collect():
         if mod.endswith(".__init__"):
             mod = mod[: -len(".__init__")]
         results["import:" + mod] = _run([PY, "-c", "import " + mod], 90)
-    for p in sorted((ROOT / "tools").glob("test_*.py")):
+    for p in sorted((ROOT / "tests").glob("test_*.py")):
         results["test:" + p.name] = _run([PY, str(p)], 300)
     for p in sorted((ROOT / "gui_rewalk").glob("run_*.py")):
         results["help:" + p.name] = _run([PY, str(p), "--help"], 120)

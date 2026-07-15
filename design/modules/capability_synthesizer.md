@@ -51,7 +51,7 @@ screenshot.png + elements.json + state_meta.json
 - 文本输入框生成语义 selector 的 `TYPE`，文本值写成运行时 `text` 槽（`{{text}}`），不得固化采集环境中的历史内容；
 - `dropdown/combobox` 生成语义 selector 的 `CLICK`，同时声明必需的运行时 `option` 槽；候选选项由执行环境 `discover_at_runtime`，不得固化历史选项值；
 - 普通按钮生成语义 selector 的 `CLICK`；
-- 对 `slider/drag`，若单个控件观察无法确定具有业务语义的终点，则 `execution_recipe=[]`，并显式写入 `execution_support=unsupported`、`unsupported_reason` 和 `availability_status=unsupported`。这种控件仍可作为 `status=discovered` 的已观察能力进入目录，但在获得可重绑定的语义动作与严格落地证据前不得晋升为 `verified`。
+- 数值 `slider/range` 不再暴露模糊连续值，而是离散成自然语言参数 `最小/一半/最大`。portable recipe 使用 `SET_SLIDER` + 语义 selector + `level` 参数槽；执行时必须从实时画面重新识别整条滑轨并按相对位置落点，禁止保存历史坐标。若实时 bbox 小到更像滑块手柄而非滑轨，则失败关闭。自由排序/拖放类 `drag/draggable/drag handle` 仍保持 `execution_recipe=[]`、`execution_support=unsupported`。
 
 所有 recipe 禁止持久化坐标、bbox、DOM/A11y selector 或截图文件名，只保存可重新 grounding 的视觉语义 selector。截图和元素几何仍可留在本次 node artifact 供感知、人工复核和 GraphQuality 使用。遍历中的视觉观察只产生 `discovered`；只有匹配入口发生真实动作、目标节点明确且 `landing_verified is True`，状态才晋升为 `verified`。
 
@@ -83,7 +83,8 @@ screenshot.png + elements.json + state_meta.json
 ## 2026-07-12 portable recipe 契约验证
 
 - 明确文本框 `TYPE` + runtime `text`、下拉/组合框 `CLICK` + runtime `option`、普通按钮语义 `CLICK` 的映射。
-- 明确无法从单控件观察确定语义终点的 `slider/drag` 不生成历史坐标 recipe，并以 `execution_support=unsupported`、`unsupported_reason`、`availability_status=unsupported` 显式失败关闭。
+- 数值滑条仅生成 `最小/一半/最大` 三个固定锚点，不生成任意百分比或历史坐标；自由拖放仍显式 unsupported。
+- 离线运行 `python -m py_compile gui_rewalk/src/core/visual_traversal/capability_discovery.py gui_rewalk/src/core/scenario/live_visual_collection.py gui_rewalk/src/core/scenario/capability_synthesizer.py tools/test_online_capability_discovery.py tools/test_live_visual_collection.py`、`python -B tools/test_online_capability_discovery.py`、`python -B tools/test_live_visual_collection.py`：均通过。该结果只验证离线能力契约和实时几何换算逻辑，尚未在 VM 中执行真实滑条并做截图落地验收。
 - 离线运行 `python -B tools/test_online_capability_discovery.py`：PASS（`PASS online capability discovery: discovered, portable, variant-aware`）。该结果只验证离线数据契约与状态晋升逻辑，未进行真实 GUI、VLM 或 live landing 验收。
 
 ## 2026-07-10 历史修改

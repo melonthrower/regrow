@@ -8,6 +8,28 @@ For the maintained screenshot-only visual traversal entry point, use
 [DEPLOY_LOCAL.md](DEPLOY_LOCAL.md). The Git repository intentionally excludes
 VMware images, model weights, runtime outputs, and credentials.
 
+## Maintained repository layout
+
+- `gui_rewalk/src/core/visual_traversal/` contains the runtime. Canonical agent
+  roles are under `agents/`, region registry/scroll behavior under
+  `grounding/region/`, navigation
+  policy/router code under `navigation/`, and effective VLM prompts under
+  `prompts/`. Historical root modules remain only where compatibility is needed.
+- `tests/` contains offline regression tests. `tools/` contains operator and
+  analysis utilities; it is not a test directory.
+- `artifacts/` is the ignored runtime-output boundary. New visual traversals
+  default to `artifacts/runs/`; see `artifacts/README.md`.
+- `data/imported/` and `data/evaluation/` hold imported and evaluation datasets.
+  `collections/`, `research/`, and `issues/` hold durable data or evidence and
+  are not interchangeable with disposable runtime artifacts. Paper work lives
+  under `research/paper/`; dated notes and handoffs live under `research/history/`.
+
+Run the focused structural regression suite from the repository root:
+
+```bash
+python -B -m pytest -q tests/test_prompt_catalog.py tests/test_frontier_policy.py tests/test_architecture_boundaries.py
+```
+
 Graphical User Interface (GUI) Agents, powered by large language and vision-language models, hold promise for enabling end-to-end automation in digital environments. However, their progress is fundamentally constrained by the scarcity of scalable, high-quality trajectory data. Existing data collection strategies either rely on costly and inconsistent manual annotations or on synthetic generation methods that trade off between diversity and meaningful task coverage. To bridge this gap, we present **GUI-ReWalk**—a reasoning-enhanced, multi-stage framework for synthesizing realistic and diverse GUI trajectories. GUI-ReWalk begins with a stochastic exploration phase that emulates human trial-and-error behaviors, and progressively transitions into a reasoning-guided phase where inferred goals drive coherent and purposeful interactions. Moreover, it supports multi-stride task generation, enabling the construction of long-horizon workflows across multiple applications. By combining randomness for diversity with goal-aware reasoning for structure, GUI-ReWalk produces data that better reflects the intent-aware, adaptive nature of human-computer interaction. We further train GUI-ReWalk-7B on the our dataset and evaluate it across multiple benchmarks, including Screenspot-Pro, OSWorld-G, UI-Vision, AndroidControl, and GUI-Odyssey. Results demonstrate that GUI-ReWalk enables superior coverage of diverse interaction flows, higher trajectory entropy, and more realistic user intent. These findings establish GUI-ReWalk as a scalable and data-efficient framework for advancing GUI agent research and enabling robust real-world automation.
 
 ---

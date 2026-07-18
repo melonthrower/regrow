@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
 import logging
 import os
 import tempfile
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import imagehash
 from PIL import Image
@@ -94,14 +92,15 @@ class VisualStateRegistry:
         *,
         semantic_page_key: str = "",
         namespace: str = "",
+        persisted_page_id: str = "",
     ) -> Tuple[str, str]:
         """Record the semantic page and functional variant for an execution node.
 
-        The first non-empty semantic page key wins, keeping a state stable when a
-        later VLM label fluctuates. A state first registered without a page label
-        may be upgraded once a real label becomes available. Multiple state ids may
-        map to the same variant id, which exposes historical over-splitting without
-        changing current execution-node behaviour.
+        Page identity is assigned once. A known execution state keeps its existing
+        Page id on every revisit; resume may install the already-persisted id. Page
+        observations can enrich elements and variant facts, but can never re-hash
+        the Page identity. New states still receive a deterministic initial id from
+        their first semantic decision.
         """
         state_id = str(state_id or "")
         if not state_id:
@@ -119,29 +118,15 @@ class VisualStateRegistry:
         )
         old_page_id = self._state_page_ids.get(state_id)
         old_page_key = self._state_page_keys.get(state_id, "")
-        old_was_fallback = old_page_key.startswith("state:")
-        is_refinement = bool(
-            old_page_key
-            and supplied_key.startswith(old_page_key + " ")
-            and old_page_key == canonical_page_name(page_name)
-        )
+        restored_page_id = str(persisted_page_id or "")
 
-        if old_page_id and not supplied_key:
-            # A transient missing VLM page label must not erase an established
-            # semantic page assignment on a revisit.
-            page_id = old_page_id
-            page_key = old_page_key
-        elif old_page_id and supplied_key and old_page_key != supplied_key \
-                and not old_was_fallback and not is_refinement:
-            logger.debug(
-                "page label for state %s changed %r -> %r; keeping stable page %s",
-                state_id, old_page_key, supplied_key, old_page_id)
+        if old_page_id:
+            # Revisit observations can add controls and variant evidence, but the
+            # graph/VLM identity decision for this execution state is immutable.
             page_id = old_page_id
             page_key = old_page_key
         else:
-            page_id = candidate_page_id
-            if old_page_id and old_page_id != page_id:
-                self._page_states.get(old_page_id, set()).discard(state_id)
+            page_id = restored_page_id or candidate_page_id
             self._state_page_ids[state_id] = page_id
             self._state_page_keys[state_id] = page_key
             self._page_states.setdefault(page_id, set()).add(state_id)
@@ -464,7 +449,8 @@ class VisualStateRegistry:
 
     def register(self, screenshot_bytes: bytes, screenshot_path: str,
                  judge=None, button_names=None, region_set=None,
-                 page_name: str = "") -> Tuple[str, bool]:
+                 page_name: str = "",
+                 region_set_authoritative: bool = True) -> Tuple[str, bool]:
         """Return (state_id, is_new).
 
         Layered identity (cheap → expensive):
@@ -487,6 +473,9 @@ class VisualStateRegistry:
         ph = imagehash.hex_to_hash(phash_hex)
 
         def _result(state_id: str, is_new: bool) -> Tuple[str, bool]:
+            if region_set:
+                self._region_sets[state_id] = (
+                    self._region_sets.get(state_id, set()) | set(region_set))
             self.record_page_variant(
                 state_id,
                 page_name,
@@ -500,7 +489,7 @@ class VisualStateRegistry:
         # jitter) -> VLM arbitrates; all-different -> NEW. Empty region_set (modal /
         # sparse / touch) falls through to the legacy pHash+button+VLM path below.
         # revert: delete this whole `if region_set:` block.
-        if region_set:
+        if region_set and region_set_authoritative:
             rs = set(region_set)
             ambiguous_sids = []
             for sid, known_rs in self._region_sets.items():

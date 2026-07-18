@@ -1,0 +1,553 @@
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from gui_rewalk.src.core.visual_traversal import visual_cache
+from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewer
+from gui_rewalk.src.core.visual_traversal.artifacts import ArtifactWriter
+from gui_rewalk.src.core.visual_traversal.live_targeting import LiveTargeting
+from gui_rewalk.src.core.visual_traversal.visual_perception import (
+    VisualElement,
+    VisualPerception,
+)
+
+
+def _frame(width=200, height=120):
+    stream = io.BytesIO()
+    Image.new("RGB", (width, height), "white").save(stream, "PNG")
+    return stream.getvalue()
+
+
+def test_inventory_is_bbox_free_and_region_ids_are_local(monkeypatch):
+    response = {
+        "page": "Alarm", "surface_kind": "page", "blocks": [{
+            "id": "untrusted-b0", "role": "primary_navigation",
+            "page_identity": True, "elements": [
+                {"name": "Alarm", "type": "tab", "category": "navigation",
+                 "interactive": True, "selected": True, "identity_anchor": True},
+                {"name": "Clock", "type": "tab", "category": "navigation",
+                 "interactive": True, "selected": False, "identity_anchor": True,
+                 "stateful": True, "state_key": "nav_selection",
+                 "state_value": "on", "effect_scope": "function_set",
+                 "reversible": True, "risk": "none"},
+                {"name": "Vibrate", "type": "switch", "category": "navigation",
+                 "interactive": True, "selected": False, "identity_anchor": True,
+                 "stateful": True, "state_key": "vibrate",
+                 "state_value": "off", "effect_scope": "function_set",
+                 "reversible": True, "risk": "none"},
+            ]}]
+    }
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.semantic_inventory(_frame())
+    assert [item.name for item in elements] == ["Alarm", "Clock", "Vibrate"]
+    assert all(item.bbox_xywh == [0, 0, 0, 0] for item in elements)
+    assert all(item.center == [0, 0] for item in elements)
+    assert all(item.geometry_status == "semantic_only" for item in elements)
+    block = perception.last_semantic_blocks[0]
+    assert block["local_id"] == "b0"
+    assert "bbox" not in json.dumps(block).casefold()
+    assert "region_id" not in block
+    assert all(item.region_id == "b0" for item in elements)
+    clock = elements[1]
+    assert clock.selected is False and clock.stateful is False
+    assert (clock.state_key, clock.state_value, clock.effect_scope,
+            clock.reversible, clock.risk) == ("", "unknown", "unknown", None, "unknown")
+    switch = elements[2]
+    assert switch.stateful is True and switch.state_key == "vibrate"
+    assert switch.state_value == "off" and switch.effect_scope == "function_set"
+
+
+def test_single_target_grounding_converts_normalized_1000_to_pixels(monkeypatch):
+    replies = iter([
+        {"found": True, "coordinate_space": "normalized_1000",
+         "bbox_1000": [19, 850, 177, 950],
+         "click_point_1000": [98, 900], "reason": "Alarm tab"},
+        {"found": True, "coordinate_space": "normalized_1000",
+         "bbox_1000": [20, 800, 180, 940],
+         "click_point_1000": [100, 880], "reason": "corrected"},
+    ])
+    prompts = []
+    def predict(_agent, _role, prompt, *_args, **_kwargs):
+        prompts.append(prompt)
+        return json.dumps(next(replies)), None, None
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    target = VisualElement(
+        1, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation", region="primary_navigation",
+        region_id="semantic:primary_navigation:x", geometry_status="semantic_only")
+    grounded = perception.ground_target(_frame(720, 1280), target)
+    assert grounded is not None
+    assert grounded.bbox_xywh == [14, 1088, 113, 128]
+    assert grounded.center == [71, 1152]
+    assert grounded.geometry_status == "live_target"
+    assert target.bbox_xywh == [0, 0, 0, 0]
+    assert perception.last_target_grounding["bbox_1000"] == [19, 850, 177, 950]
+    assert perception.last_target_grounding["bbox_px_xyxy"] == [14, 1088, 127, 1216]
+    assert perception.ground_target(
+        _frame(720, 1280), target, force_refresh=True,
+        correction_hint="candidate was above the bottom navigation") is not None
+    assert "candidate was above the bottom navigation" in prompts[1]
+
+
+@pytest.mark.parametrize("response, status", [
+    ({"found": True, "bbox_px": [14, 1088, 127, 1216],
+      "click_point_px": [71, 1152]}, "invalid_coordinate_space"),
+    ({"found": True, "coordinate_space": "pixels",
+      "bbox_1000": [19, 850, 177, 950], "click_point_1000": [98, 900]},
+     "invalid_coordinate_space"),
+    ({"found": True, "coordinate_space": "normalized_1000",
+      "bbox_1000": [19, 850, 1001, 950], "click_point_1000": [98, 900]},
+     "invalid_geometry"),
+])
+def test_target_grounding_rejects_wrong_coordinate_contract(
+        monkeypatch, response, status):
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    target = VisualElement(
+        1, "Alarm", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation", region="primary_navigation",
+        geometry_status="semantic_only")
+    assert perception.ground_target(_frame(720, 1280), target) is None
+    assert perception.last_target_grounding["status"] == status
+
+
+class _SemanticPerception:
+    use_semantic_inventory = True
+
+    def __init__(self):
+        self.calls = []
+        self.last_target_grounding = {}
+
+    def ground_target(self, shot, target, force_refresh=False, correction_hint=""):
+        self.calls.append((force_refresh, correction_hint))
+        self.last_target_grounding = {
+            "status": "matched", "coordinate_space": "normalized_1000",
+            "bbox_1000": [50, 167, 250, 333],
+            "click_point_1000": [150, 250], "image_size": [200, 120],
+            "bbox_px_xyxy": [10, 20, 50, 40],
+            "click_point_px": [30, 30],
+            "raw_response": "normalized grounding response",
+        }
+        return VisualElement(
+            target.id, target.name, [10, 20, 40, 20], [30, 30],
+            el_type=target.el_type, category=target.category,
+            geometry_status="live_target")
+
+
+class _Reviewer:
+    def __init__(self, verdicts):
+        self.verdicts = iter(verdicts)
+        self.targets = []
+
+    def review_target(self, shot, target, stored):
+        self.targets.append((target, stored.name, stored.region))
+        return next(self.verdicts)
+
+
+def test_live_semantic_target_retries_review_once_without_mutation():
+    perception = _SemanticPerception()
+    reviewer = _Reviewer([
+        {"accepted": False, "reason": "shifted"},
+        {"accepted": True, "reason": "correct"},
+    ])
+    env = SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()})
+    resolver = LiveTargeting(
+        env=env, perception=perception, reviewer=reviewer,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation", region="primary_navigation",
+        geometry_status="semantic_only")
+    assert resolver.live_center_for(stored, {}) == [30, 30]
+    assert perception.calls == [(False, ""), (True, "shifted")]
+    assert stored.bbox_xywh == [0, 0, 0, 0]
+    assert resolver.last_observation["status"] == "matched"
+
+
+def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
+    stored = VisualElement(
+        2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation", region="primary_navigation",
+        region_id="semantic:primary_navigation:clock",
+        geometry_status="semantic_only")
+    writer = ArtifactWriter(str(tmp_path / "run"))
+
+    first = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=_SemanticPerception(),
+        reviewer=_Reviewer([{"accepted": True, "reason": "correct"}]),
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right,
+        semantic_attempt_sink=writer.save_target_grounding_attempt)
+    assert first.live_center_for(stored, {}) == [30, 30]
+
+    retry = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=_SemanticPerception(),
+        reviewer=_Reviewer([
+            {"accepted": False, "reason": "shifted"},
+            {"accepted": True, "reason": "corrected"},
+        ]),
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right,
+        semantic_attempt_sink=writer.save_target_grounding_attempt)
+    assert retry.live_center_for(stored, {}) == [30, 30]
+
+    attempt_root = tmp_path / "run" / "target_grounding_attempts"
+    attempts = sorted(path for path in attempt_root.iterdir() if path.is_dir())
+    assert [path.name[:6] for path in attempts] == ["000001", "000002", "000003"]
+    payloads = [json.loads((path / "result.json").read_text("utf-8"))
+                for path in attempts]
+    assert [payload["outcome"] for payload in payloads] == [
+        "accepted", "rejected", "accepted"]
+    assert [payload["target_attempt"] for payload in payloads] == [1, 1, 2]
+    for path, payload in zip(attempts, payloads):
+        assert (path / "input.png").read_bytes() == _frame()
+        assert (path / "overlay.png").is_file()
+        assert payload["target"]["region_id"] == stored.region_id
+        assert payload["diagnostic"]["bbox_1000"] == [50, 167, 250, 333]
+        assert payload["diagnostic"]["bbox_px_xyxy"] == [10, 20, 50, 40]
+        assert payload["diagnostic"]["image_size"] == [200, 120]
+        assert payload["grounded_geometry"]["click_point_px"] == [30, 30]
+        overlay = Image.open(path / "overlay.png").convert("RGB")
+        assert overlay.getpixel((10, 20))[0] > 200
+        assert overlay.getpixel((30, 30))[2] > 200
+
+
+def test_target_reviewer_sees_bbox_and_actual_click_marker(monkeypatch):
+    captured = {}
+
+    def predict(_agent, _role, prompt, images, *_args, **_kwargs):
+        captured["prompt"] = prompt
+        captured["image"] = Image.fromarray(images[0]).convert("RGB")
+        return json.dumps({"accepted": True, "reason": "safe point"}), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    stored = VisualElement(
+        2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation", region="primary_navigation")
+    grounded = VisualElement(
+        2, "Clock", [10, 20, 40, 20], [30, 30], el_type="tab",
+        category="navigation", geometry_status="live_target")
+    review = AnnotationReviewer(object()).review_target(_frame(), grounded, stored)
+    assert review["accepted"] is True
+    assert captured["image"].getpixel((10, 20))[0] > 200
+    assert captured["image"].getpixel((30, 30))[2] > 200
+    assert "exact pixel" in captured["prompt"]
+    assert "safe clickable part" in captured["prompt"]
+
+
+def test_attempt_artifact_failure_does_not_change_reviewed_click():
+    def fail_sink(**_kwargs):
+        raise OSError("disk unavailable")
+
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=_SemanticPerception(),
+        reviewer=_Reviewer([{"accepted": True, "reason": "correct"}]),
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right,
+        semantic_attempt_sink=fail_sink)
+    stored = VisualElement(
+        2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation", region="primary_navigation",
+        geometry_status="semantic_only")
+    assert resolver.live_center_for(stored, {}) == [30, 30]
+    assert resolver.last_observation["status"] == "matched"
+
+
+def test_registration_flag_dispatches_before_legacy_detection(monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    host = SimpleNamespace(
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        _map_guided_inherited=None,
+    )
+    called = []
+    monkeypatch.setattr(
+        registration, "_register_semantic_observation",
+        lambda self, obs, path, replay_hints=None, arrival_elements=None:
+        called.append(True) or ("s", True))
+    assert registration.register_observation(host, {"screenshot": b"x"}, []) == ("s", True)
+    assert called == [True]
+
+
+def test_frame_identity_uses_semantic_regions_without_segmentation(tmp_path):
+    from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+
+    captured = {}
+    frame_path = tmp_path / "frame.png"
+
+    class Registry:
+        def identify(self, shot, path, **kwargs):
+            captured.update(kwargs)
+            return "known"
+
+    def write_frame(shot):
+        frame_path.write_bytes(shot)
+        return str(frame_path)
+
+    host = SimpleNamespace(
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        registry=Registry(), _judge_same_page=lambda *args: True,
+        _screenshot_to_tmp=write_frame,
+        _arrival_region_set=lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("semantic identity must not segment geometry")),
+    )
+    element = VisualElement(
+        0, "Clock", [0, 0, 0, 0], [0, 0], region="primary_navigation",
+        region_id="semantic:primary_navigation:x", geometry_status="semantic_only")
+    assert VisualTraversalEngine._frame_state_id(
+        host, {"screenshot": _frame()}, [element]) == "known"
+    assert captured["region_set"] == {"region:semantic:primary_navigation:x"}
+
+
+def test_router_semantic_click_uses_durable_target_without_legacy_detection():
+    from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+
+    target = VisualElement(
+        0, "More options", [0, 0, 0, 0], [0, 0], category="navigation",
+        region="top_app_bar", region_id="r1", geometry_status="semantic_only")
+    sent = []
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        detect_and_name=lambda _shot: (_ for _ in ()).throw(
+            AssertionError("semantic Router click must not use detect_and_name")))
+    engine._state_data = {"clock": {"elements": [target]}}
+    engine._live_center_for = lambda element, obs: (
+        [31, 42] if element is target else None)
+    engine.env = SimpleNamespace(
+        step=lambda action, pause: sent.append(action) or {"screenshot": _frame()})
+    engine._settle_enabled = False
+    engine._ensure_on_app = lambda obs: (obs, "", True)
+    engine.review_debug = None
+
+    result = engine._router_click_button(
+        "clock", "More options", "r1", "top_app_bar",
+        {"screenshot": _frame()})
+
+    assert result.status == "action_dispatched"
+    assert sent == [{"action_type": "CLICK", "parameters": {
+        "x": 31, "y": 42, "button": "left"}}]
+
+
+def test_router_semantic_identify_uses_map_candidates_without_inventory():
+    from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        semantic_inventory=lambda _shot: (_ for _ in ()).throw(
+            AssertionError("semantic identify must not rerun inventory")),
+        detect_and_name=lambda _shot: (_ for _ in ()).throw(
+            AssertionError("semantic identify must not use detect_and_name")))
+    engine._state_data = {"known": {"elements": [], "page_name": "Clock"}}
+    engine.registry = SimpleNamespace(known_path=lambda _sid: None)
+    engine._node_descriptor = lambda sid: {"title": sid}
+    engine.page_judge = SimpleNamespace(
+        which_page=lambda _shot, candidates, transition=None: candidates[0]["sid"])
+    engine.review_debug = None
+    engine._frame_state_id = lambda obs, elements=None: "fallback"
+
+    assert engine._router_identify(
+        {"screenshot": _frame()}, expected_state_id="known") == "known"
+
+
+def test_router_env_error_is_dispatch_unknown():
+    from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+
+    target = VisualElement(
+        0, "More options", [0, 0, 0, 0], [0, 0], category="navigation",
+        region="top_app_bar", region_id="r1", geometry_status="semantic_only")
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine._state_data = {"clock": {"elements": [target]}}
+    engine._live_center_for = lambda _element, _obs: [31, 42]
+    engine.env = SimpleNamespace(
+        step=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("delivery uncertain")))
+    engine.review_debug = None
+    obs = {"screenshot": _frame()}
+
+    result = engine._router_click_button(
+        "clock", "More options", "r1", "top_app_bar", obs)
+
+    assert result.status == "dispatch_unknown"
+    assert result.observation is obs
+    assert result.reason == "env_error"
+
+
+def test_router_semantic_touch_page_without_control_tries_system_back():
+    from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
+
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    perception = SimpleNamespace(
+        use_semantic_inventory=True, last_surface_kind="page")
+    perception.semantic_inventory = lambda _shot: [VisualElement(
+        0, "Clock", [0, 0, 0, 0], [0, 0], interactive=False,
+        region="top_app_bar", region_id="b0", geometry_status="semantic_only")]
+    perception.detect_and_name = lambda _shot: (_ for _ in ()).throw(
+        AssertionError("semantic Router Back must not use detect_and_name"))
+    engine.perception = perception
+    engine._is_touch = True
+    calls = []
+    next_obs = {"screenshot": _frame()}
+    engine.env = SimpleNamespace(
+        step=lambda action, **_kwargs: calls.append(action) or next_obs)
+    engine._ensure_on_app = lambda value: (value, None, True)
+    engine.review_debug = None
+    obs = {"screenshot": _frame()}
+
+    assert engine._router_back(obs) is next_obs
+    assert calls == [{"action_type": "PRESS", "parameters": {"key": "back"}}]
+
+
+@pytest.mark.parametrize("target_id, expected_path_key", [
+    ("source", "source"),
+    ("target", "new"),
+])
+def test_landing_commit_preserves_correct_cursor_for_same_and_new_state(
+        target_id, expected_path_key):
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        LandingCommitContext, commit_landing,
+    )
+
+    transitions = []
+    host = SimpleNamespace(
+        _commit_explored=lambda *_args: None,
+        _state_data={"source": {"page_name": "Alarm"},
+                     "target": {"page_name": "Clock"}},
+        graph=SimpleNamespace(
+            add_transition=lambda **kwargs: transitions.append(kwargs)),
+        _persist_online_capabilities=lambda *_args: None,
+        review_debug=SimpleNamespace(enabled=False),
+        _maybe_save=lambda: None,
+    )
+    element = SimpleNamespace(
+        id=1, name="Clock", region="primary_navigation")
+    source_obs, new_obs = {"frame": "source"}, {"frame": "new"}
+    source_path, source_hints = [{"source": 1}], [{"source_hint": 1}]
+    new_path, new_hints = [{"new": 1}], [{"new_hint": 1}]
+    committed = commit_landing(host, LandingCommitContext(
+        source_id="source", target_id=target_id, element=element,
+        is_seed=False, click_effect=None, verify_effect=False,
+        ledger_action={"type": "CLICK"}, event_index=1,
+        is_stateful=False, is_restore=False, mutation_id="",
+        after_value="", edge_label="Clock",
+        source_path=source_path, source_hints=source_hints,
+        source_observation=source_obs, new_path=new_path,
+        new_hints=new_hints, observation=new_obs))
+    if expected_path_key == "source":
+        assert committed.state_id == "source"
+        assert committed.path == source_path
+        assert committed.replay_hints == source_hints
+        assert committed.observation is source_obs
+    else:
+        assert committed.state_id == "target"
+        assert committed.path == new_path
+        assert committed.replay_hints == new_hints
+        assert committed.observation is new_obs
+    assert len(transitions) == 1
+
+
+def test_perception_only_semantic_writes_bbox_free_artifacts(tmp_path, monkeypatch):
+    import gui_rewalk.run_visual_traversal as entry
+
+    image_path = tmp_path / "shot.png"
+    image_path.write_bytes(_frame())
+    monkeypatch.setattr(
+        "gui_rewalk.env.gui_gen_agent.GUIGenAgent", lambda **kwargs: object())
+
+    def inventory(self, shot):
+        self.last_page_name = "Alarm"
+        self.last_surface_kind = "page"
+        self.last_semantic_blocks = [{"region_id": "semantic:content:x",
+                                      "role": "content", "element_ids": [0]}]
+        return [VisualElement(
+            0, "Add alarm", [0, 0, 0, 0], [0, 0], category="navigation",
+            region="content", region_id="semantic:content:x",
+            geometry_status="semantic_only")]
+
+    monkeypatch.setattr(VisualPerception, "semantic_inventory", inventory)
+    args = SimpleNamespace(
+        image=str(image_path), model="x", model_version="x", max_tokens=10,
+        temperature=0, enable_thinking=False,
+        semantic_inventory=True, vlm_grounding=True, caption_weights="",
+        ocr_model_path="unused", box_threshold=.1, iou_threshold=.5,
+        no_ocr=True, ocr_engine="easyocr", ocr_lang="en",
+        result_dir=str(tmp_path / "out"), target_element="")
+    assert entry.run_perception_only(args) == 0
+    assert (tmp_path / "out" / "semantic_inventory.json").is_file()
+    assert not (tmp_path / "out" / "som_labeled.png").exists()
+    elements = json.loads((tmp_path / "out" / "elements.json").read_text("utf-8"))
+    assert elements[0]["geometry_status"] == "semantic_only"
+
+
+def test_perception_only_retries_rejected_target_with_correction(tmp_path, monkeypatch):
+    import gui_rewalk.run_visual_traversal as entry
+    from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewer
+
+    image_path = tmp_path / "shot.png"
+    image_path.write_bytes(_frame())
+    monkeypatch.setattr(
+        "gui_rewalk.env.gui_gen_agent.GUIGenAgent", lambda **kwargs: object())
+
+    def inventory(self, shot):
+        self.last_page_name, self.last_surface_kind = "Alarm", "page"
+        self.last_semantic_blocks = [{"region_id": "semantic:content:x",
+                                      "role": "content", "element_ids": [0]}]
+        return [VisualElement(
+            0, "Add alarm", [0, 0, 0, 0], [0, 0], category="navigation",
+            region="content", region_id="semantic:content:x",
+            geometry_status="semantic_only")]
+
+    calls = []
+    def ground(self, shot, target, force_refresh=False, correction_hint=""):
+        calls.append((force_refresh, correction_hint))
+        center = [30, 30] if not force_refresh else [80, 80]
+        self.last_target_grounding = {
+            "status": "matched", "correction_hint": correction_hint,
+            "click_point_px": center}
+        return VisualElement(
+            target.id, target.name, [center[0] - 10, center[1] - 10, 20, 20], center,
+            category=target.category, geometry_status="live_target")
+
+    verdicts = iter([
+        {"accepted": False, "reason": "box is on neighbor"},
+        {"accepted": True, "reason": "correct target"},
+    ])
+    monkeypatch.setattr(VisualPerception, "semantic_inventory", inventory)
+    monkeypatch.setattr(VisualPerception, "ground_target", ground)
+    monkeypatch.setattr(
+        AnnotationReviewer, "review_target",
+        lambda self, shot, candidate, stored: next(verdicts))
+    args = SimpleNamespace(
+        image=str(image_path), model="x", model_version="x", max_tokens=10,
+        temperature=0, enable_thinking=False,
+        semantic_inventory=True, vlm_grounding=False, caption_weights="",
+        ocr_model_path="unused", box_threshold=.1, iou_threshold=.5,
+        no_ocr=True, ocr_engine="easyocr", ocr_lang="en",
+        result_dir=str(tmp_path / "out"), target_element="Add alarm")
+    assert entry.run_perception_only(args) == 0
+    evidence = json.loads(
+        (tmp_path / "out" / "target_grounding.json").read_text("utf-8"))
+    assert calls == [(False, ""), (True, "box is on neighbor")]
+    assert len(evidence["attempts"]) == 2
+    assert evidence["review"]["accepted"] is True
+    assert evidence["grounded"]["center"] == [80, 80]
+    assert (tmp_path / "out" / "target_overlay.png").is_file()

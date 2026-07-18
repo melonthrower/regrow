@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from gui_rewalk.src.core.visual_traversal.visual_router import VisualRouter
+from gui_rewalk.src.core.visual_traversal.visual_router import (
+    RouterClickResult, VisualRouter,
+)
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 
 
@@ -40,21 +42,118 @@ def _region(role: str, names, seen_on) -> SimpleNamespace:
 
 
 def _router(graph: _Graph, *, regions=None, identify=None, click=None, back=None,
-            reset=None, budget=3, quarantined=None) -> VisualRouter:
+            reset=None, budget=3, quarantined=None, state_data=None,
+            recorder=None) -> VisualRouter:
     return VisualRouter(
         graph=graph,
         region_registry=regions or _Regions(),
-        state_data={},
+        state_data=state_data or {},
         identify_fn=identify or (lambda obs: obs),
         click_button_fn=click or (lambda _name, _region, obs: obs),
         back_fn=back,
         hard_reset_root_fn=reset,
+        verified_transition_fn=recorder,
         replan_budget=budget,
         quarantined_edges=quarantined,
     )
 
 
-def test_shared_region_button_destination_is_inherited() -> None:
+def test_clock_tab_target_is_inferred_from_selected_peer_and_verified_on_use() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["bedtime", "alarm"])
+    regions = _Regions(_region(
+        "tab_bar", {"Bedtime", "Alarm"}, {"bedtime", "alarm"}))
+    state_data = {
+        "bedtime": {"elements": [
+            {"name": "Bedtime", "region_id": "r0", "selected": True}]},
+        "alarm": {"elements": [
+            {"name": "Alarm", "region_id": "r0", "selected": True}]},
+    }
+    persisted = []
+
+    router = _router(
+        graph, regions=regions, state_data=state_data,
+        identify=lambda obs: obs,
+        click=lambda *_args: RouterClickResult.action_dispatched("bedtime"),
+        recorder=lambda source, target, step: persisted.append(
+            (source, target, step)),
+    )
+
+    edge = router.node_out_edges("alarm")["bedtime"]
+    assert edge["dst"] == "bedtime"
+    assert edge["provenance"] == "peer_inferred"
+    ok, obs = router.route_to("alarm", "alarm", "bedtime")
+    assert ok is True and obs == "bedtime"
+    assert persisted[0][:2] == ("alarm", "bedtime")
+    assert persisted[0][2]["effect_kind"] == "peer_navigation"
+
+
+def test_natural_back_ascent_is_persisted_and_return_edge_replays_back() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["detail", "parent"])
+    persisted = []
+    router = _router(
+        graph,
+        identify=lambda obs: obs,
+        back=lambda _obs: "parent",
+        recorder=lambda source, target, step: persisted.append(
+            (source, target, step)),
+        budget=0,
+    )
+    ok, obs = router.route_to("detail", "detail", "parent")
+    assert ok is True and obs == "parent"
+    assert persisted == [(
+        "detail", "parent",
+        {"name": "__NAVIGATE_BACK__", "region": "", "source_region_id": "",
+         "effect_kind": "return", "provenance": "natural_return",
+         "virtual_action": True})]
+
+    graph.graph.add_edge(
+        "detail", "parent", element_label="", region="",
+        action={"action_type": "BACK"}, effect_kind="return",
+        routing_verified=True, landing_verified=True)
+    click_calls = []
+    replay = _router(
+        graph,
+        identify=lambda obs: obs,
+        click=lambda *_args: click_calls.append(True),
+        back=lambda _obs: "parent",
+    )
+    assert replay.route_to("detail", "detail", "parent") == (True, "parent")
+    assert click_calls == []
+
+
+def test_engine_persists_virtual_back_without_element_or_region() -> None:
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    graph = StateGraph("demo")
+    graph.add_state("detail", [], "detail.png", "demo")
+    graph.add_state("parent", [], "parent.png", "demo")
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.graph = graph
+    engine._state_data = {"parent": {"page_name": "Parent"}}
+    engine._maybe_save = lambda: None
+
+    engine._record_router_verified_transition(
+        "detail", "parent", {
+            "name": "__NAVIGATE_BACK__",
+            "region": "",
+            "effect_kind": "return",
+            "virtual_action": True,
+        })
+
+    edge = graph.graph["detail"]["parent"]
+    assert edge["element_label"] == ""
+    assert edge["region"] == ""
+    assert edge["action"]["action_type"] == "BACK"
+    assert edge["action"]["selector"]["virtual_action"] == "navigate_back"
+    assert edge["action"]["parameters"] == {
+        "scope": "platform_navigation", "virtual": True}
+
+
+def test_shared_region_button_destination_is_pending_and_not_routable() -> None:
     graph = _Graph()
     graph.edge("page_a", "sound", "Sound", region="sidebar")
     regions = _Regions(_region(
@@ -63,8 +162,10 @@ def test_shared_region_button_destination_is_inherited() -> None:
     inherited = _router(graph, regions=regions).node_out_edges("page_b")
 
     assert inherited["sound"] == {
-        "label": "Sound", "region": "sidebar", "dst": "sound"}
+        "label": "Sound", "region": "sidebar", "source_id": "page_b",
+        "source_region_id": "r0", "provenance": "shared_pending", "dst": None}
     assert inherited["network"]["dst"] is None
+    assert _router(graph, regions=regions).plan_route("page_b", "sound") is None
 
 
 def test_shared_button_label_is_scoped_by_region_and_ambiguity_fails_closed() -> None:
@@ -75,7 +176,8 @@ def test_shared_button_label_is_scoped_by_region_and_ambiguity_fails_closed() ->
 
     inherited = _router(graph, regions=toolbar).node_out_edges("third_page")
 
-    assert inherited["open"]["dst"] == "toolbar_target"
+    assert inherited["open"]["dst"] is None
+    assert inherited["open"]["provenance"] == "shared_pending"
 
     graph.edge("other_toolbar_page", "other_target", "Open", region="toolbar")
     ambiguous = _router(graph, regions=toolbar).node_out_edges("third_page")
@@ -98,7 +200,11 @@ def test_stable_region_id_wins_when_role_hints_are_identical() -> None:
 
     inherited = _router(graph, regions=regions).node_out_edges("page_a")
 
-    assert inherited["open"]["dst"] == "target_a"
+    assert inherited["open"]["dst"] is None
+    direct = _router(graph, regions=regions).node_out_edges("source_a")
+    assert direct["open"]["dst"] == "target_a"
+    assert direct["open"]["provenance"] == "direct_verified"
+    assert direct["open"]["source_region_id"] == "r0"
 
 
 def test_plan_route_is_fewest_hop_and_skips_quarantined_edge() -> None:
@@ -136,7 +242,42 @@ def test_router_replays_action_selector_not_semantic_display_label() -> None:
         routing_verified=True, landing_verified=True,
     )
     route = _router(graph).plan_route("a", "target")
-    assert route == [{"name": "Bluetooth", "region": "content", "dst": "target"}]
+    assert route == [{
+        "source_id": "a", "source_region_id": "", "name": "Bluetooth",
+        "region": "content", "dst": "target", "provenance": "direct_verified"}]
+
+
+def test_structured_click_receives_source_and_region_metadata() -> None:
+    graph = _Graph()
+    graph.graph.add_edge(
+        "a", "target", element_label="Open", region="toolbar",
+        source_region_id="r9", routing_verified=True, landing_verified=True)
+    calls = []
+
+    def click(source_id, name, region_id, role, obs):
+        calls.append((source_id, name, region_id, role, obs))
+        return RouterClickResult.action_dispatched("target")
+
+    ok, obs = _router(graph, click=click).route_to("a", "a", "target")
+
+    assert ok is True and obs == "target"
+    assert calls == [("a", "Open", "r9", "toolbar", "a")]
+
+
+def test_unexecuted_or_dispatch_unknown_click_never_calls_back() -> None:
+    graph = _Graph()
+    graph.edge("a", "target", "Open")
+    for result in (
+            RouterClickResult.not_attempted("a", "target_missing"),
+            RouterClickResult.dispatch_unknown("a", "env_error")):
+        back_calls = []
+        click = lambda *_args, value=result: value
+        ok, obs = _router(
+            graph, click=click,
+            back=lambda value: back_calls.append(value) or value,
+            budget=0).route_to("a", "a", "target")
+        assert ok is False and obs == "a"
+        assert back_calls == []
 
 
 def test_compact_topology_cannot_replace_verified_replay_action() -> None:
@@ -185,6 +326,25 @@ def test_multistep_prerequisite_edge_is_not_fabricated_as_one_click() -> None:
         "verified semantic edge remains evidence for recipe-aware consumers")
     assert _router(graph).plan_route("a", "target") is None, (
         "click-only router must fail closed on a multi-step semantic edge")
+
+
+def test_state_graph_return_effect_survives_route_view_and_round_trip(tmp_path) -> None:
+    graph = StateGraph("demo")
+    graph.add_state("detail", [], "detail.png", "demo")
+    graph.add_state("parent", [], "parent.png", "demo")
+    graph.add_transition(
+        "detail", "parent", {"action_type": "BACK"},
+        element_label="", region="",
+        effect_verdict="transitioned_consistent", landing_verified=True,
+        transition_kind="router_verified", effect_kind="return",
+    )
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    loaded = StateGraph.load(str(path))
+
+    route = _router(loaded).plan_route("detail", "parent")
+    assert route is not None
+    assert route[0]["effect_kind"] == "return"
 
 
 def test_route_verifies_every_hop_and_replans_from_known_derailment() -> None:

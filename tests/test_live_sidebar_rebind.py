@@ -43,7 +43,6 @@ def args() -> argparse.Namespace:
     p.add_argument("--model_version", default="qwen3.7-plus")
     p.add_argument("--max_tokens", type=int, default=1500)
     p.add_argument("--temperature", type=float, default=0.3)
-    p.add_argument("--use_ark", action="store_true")
     p.add_argument("--enable_thinking", action="store_true")
     p.add_argument("--ocr_model_path",
                    default="OmniParser/weights/icon_detect/model.pt")
@@ -162,7 +161,11 @@ def main() -> int:
     obs2 = engine._settle(obs2)
     after = obs2["screenshot"]
     (out / "after.png").write_bytes(after)
-    effect = engine.click_verifier.verify(before, cfg.target, after)
+    unchanged = (engine._frame_phash(before) - engine._frame_phash(after)) == 0
+    effect = {
+        "verdict": "no_effect" if unchanged else "transitioned_consistent",
+        "note": "derived from perceptual hash change",
+    }
     resolved_error = math.dist(resolved, actual)
     stale_error = math.dist(stale.center, actual)
     report = {

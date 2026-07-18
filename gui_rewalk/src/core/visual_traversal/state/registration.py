@@ -14,10 +14,274 @@ from .matching import assign_element_uids
 
 logger = logging.getLogger(__name__)
 
+_PAGE_IDENTITY_VERSION = "semantic_page_variant_v1"
+
 class RegistrationHost(Protocol):
     """Engine capabilities consumed by registration orchestration."""
     app_name: str
     graph_save_path: str
+
+
+def _inherit_map_guided(self, state_id: str, reason: str) -> Tuple[str, bool]:
+    """Adopt only durable identity/element data; create no new observation."""
+    data = self._state_data.get(state_id) or {}
+    elements = data.get("elements") or []
+    if not elements:
+        raise ValueError("confirmed state has no stored elements")
+    page_name = str(data.get("page_name") or "")
+    page_id, variant_id = self.registry.record_page_variant(
+        state_id, page_name, elements=elements, namespace=self.app_name,
+        persisted_page_id=str(data.get("page_id") or ""),
+    )
+    data["page_id"] = page_id
+    data["variant_id"] = variant_id
+    self._last_arrival_rset = set(self.registry.region_set_of(state_id))
+    self._last_arrival_names = list(signature_names(elements))
+    self._last_arrival_page_name = page_name
+    self._map_guided_inherited = {"state_id": state_id, "reason": reason}
+    self.review_debug.record_event(
+        "map_guided_inheritance", node=state_id, reason=reason,
+        elements=len(elements))
+    return state_id, False
+
+
+def _try_map_guided(self, shot: bytes):
+    """Return ``(registration-or-None, pregrounded-elements, names)``."""
+    if (os.environ.get("GUIWALK_MAP_GUIDED_ID", "1") != "1"
+            or getattr(self, "_map_guided_bypass_once", False)):
+        return None, None, None
+    transition = getattr(self, "_pending_transition", None)
+    router = getattr(self, "router", None)
+    judge = getattr(self, "page_judge", None)
+    if not transition or router is None or judge is None:
+        return None, None, None
+    from .map_guided import candidate_payloads, confirm_arrival
+
+    candidates = router.expected_destinations(
+        str(transition.get("source_id") or ""),
+        str(transition.get("clicked_label") or ""))
+    self.review_debug.record_event(
+        "map_guided_candidates", candidates=list(candidates),
+        source=transition.get("source_id"),
+        clicked_label=transition.get("clicked_label"))
+    try:
+        state_id, reason = confirm_arrival(
+            self._state_data, self.registry, _reloc, candidates, shot, judge,
+            self._node_descriptor, transition=transition)
+    except Exception as exc:
+        logger.warning("map-guided confirmation failed closed: %s", exc)
+        self.review_debug.record_event(
+            "map_guided_decision", verdict="error", reason=str(exc)[:200])
+        return None, None, None
+    self.review_debug.record_event(
+        "map_guided_decision", verdict=(state_id or "NEW"), reason=reason)
+    if state_id:
+        try:
+            return _inherit_map_guided(self, state_id, reason), None, None
+        except Exception as exc:
+            logger.warning("map-guided inheritance unavailable: %s", exc)
+            return None, None, None
+
+    # A multi-choice NEW unlocks one ordinary grounding.  Reuse it below if
+    # global evidence does not recover a remote old state.
+    if not reason.startswith("vlm:NEW:"):
+        return None, None, None
+    arrival_els = None
+    try:
+        if getattr(self.perception, "use_semantic_inventory", False):
+            arrival_els = self.perception.semantic_inventory(shot)
+        else:
+            arrival_els = self.perception.detect_and_name(shot)
+    except Exception as exc:
+        logger.debug("map-guided global fallback grounding failed: %s", exc)
+    arrival_names = signature_names(arrival_els) if arrival_els else None
+    known = set(candidates)
+    page_name = str(getattr(self.perception, "last_page_name", "") or "")
+    normalized_names = {" ".join(str(value).casefold().split())
+                        for value in (arrival_names or []) if str(value).strip()}
+    scored = []
+    for sid, data in self._state_data.items():
+        if sid in known:
+            continue
+        same_name = bool(
+            page_name and str(data.get("page_name") or "").strip().casefold()
+            == page_name.strip().casefold())
+        existing_names = {" ".join(str(value).casefold().split()) for value in
+                          signature_names(data.get("elements") or [])}
+        overlap = len(normalized_names & existing_names)
+        if same_name or overlap:
+            scored.append((int(same_name), overlap, str(sid)))
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    remote_candidates = [sid for _same, _overlap, sid in scored[:5]]
+    self.review_debug.record_event(
+        "map_guided_global_fallback", candidates=remote_candidates,
+        grounded=bool(arrival_els))
+    if remote_candidates:
+        payloads = candidate_payloads(remote_candidates, self.registry,
+                                      self._node_descriptor, limit=5)
+        choice = judge.which_page(shot, payloads, transition=transition) \
+            if payloads else "NEW"
+        reason2 = str(getattr(judge, "last_reason", "") or "")
+        self.review_debug.record_event(
+            "map_guided_global_rejudge", candidates=remote_candidates,
+            verdict=choice, reason=reason2)
+        if choice in remote_candidates:
+            try:
+                return _inherit_map_guided(
+                    self, choice, f"global-vlm:{reason2}"), arrival_els, arrival_names
+            except Exception as exc:
+                logger.warning("global map-guided inheritance unavailable: %s", exc)
+    return None, arrival_els, arrival_names
+
+
+def _semantic_key(element: Any) -> Tuple[str, str, str, str]:
+    norm = lambda value: " ".join(str(value or "").casefold().split())
+    return (norm(getattr(element, "region", "")),
+            norm(getattr(element, "name", "")),
+            norm(getattr(element, "category", "")),
+            norm(getattr(element, "el_type", "")))
+
+
+def _register_semantic_observation(
+        self: RegistrationHost, obs: Dict[str, Any], path: List[Dict[str, Any]],
+        replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None,
+        arrival_elements=None,
+) -> Tuple[str, bool]:
+    """Register bbox-free semantic inventory without invoking legacy perception."""
+    shot = obs["screenshot"]
+    elements = (list(arrival_elements) if arrival_elements is not None
+                else self.perception.semantic_inventory(shot))
+    blocks = list(getattr(self.perception, "last_semantic_blocks", []) or [])
+    if not elements or not blocks:
+        self.review_debug.record_event(
+            "perception_unavailable", mode="semantic_inventory",
+            step=self._action_count, path_length=len(path))
+        raise PerceptionUnavailable(
+            "semantic inventory produced no trustworthy blocks/elements")
+    tmp_path = self._screenshot_to_tmp(shot)
+    page_name = str(getattr(self.perception, "last_page_name", "") or "").strip()
+    from .block_identity import resolve_semantic_blocks, semantic_region_set
+    _identity_audit, region_crops = resolve_semantic_blocks(
+        screenshot=shot, blocks=blocks, elements=elements,
+        perception=self.perception, judge=self.block_identity_judge,
+        region_registry=self.region_registry, writer=self.writer,
+        state_data=self._state_data,
+        pending_transition=getattr(self, "_pending_transition", None),
+        page_name=page_name)
+    arrival_names = signature_names(elements)
+    region_set = semantic_region_set(blocks, elements)
+    try:
+        state_id, is_new = self.registry.register(
+            shot, tmp_path, judge=self._judge_same_page,
+            button_names=arrival_names, region_set=region_set,
+            page_name=page_name, region_set_authoritative=False)
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    self._last_arrival_rset = set(region_set)
+    self._last_arrival_names = list(arrival_names)
+    self._last_arrival_page_name = page_name
+    for block in blocks:
+        self.region_registry.mark_seen(
+            str(block.get("region_id") or ""), state_id)
+    real_path = self.writer.save_screenshot(state_id, shot)
+    self.registry._states[state_id] = (self.registry._states[state_id][0], real_path)
+    fingerprint = StateGraph.compute_visual_fingerprint(shot)
+    node_local = list(getattr(self.perception, "last_node_local_functions", []) or [])
+
+    # Semantic inventory is the element source for every viewport too.  It has
+    # no bbox/template identity, so ScrollRuntime deduplicates by semantic role
+    # and label while preserving the first viewport's resolved block concepts.
+    if is_new and getattr(self, "_scroll_aggregate_enabled", False):
+        elements = self._scroll_aggregate(obs, elements, state_id=state_id)
+
+    data = self._state_data.setdefault(
+        state_id, {"elements": [], "path": list(path),
+                   "replay_hints": list(replay_hints) if replay_hints else []})
+    if is_new:
+        final_elements = list(elements)
+        self._renumber_unique(final_elements)
+        data["elements"] = final_elements
+        self._bfs_queue.append(state_id)
+    else:
+        final_elements = data.setdefault("elements", [])
+        known = {_semantic_key(element) for element in final_elements}
+        next_id = max((int(getattr(element, "id", -1)) for element in final_elements),
+                      default=-1) + 1
+        for element in elements:
+            key = _semantic_key(element)
+            if key in known:
+                continue
+            element.id = next_id
+            next_id += 1
+            final_elements.append(element)
+            known.add(key)
+    self.registry.set_buttons(state_id, final_elements)
+    page_id, variant_id = self.registry.record_page_variant(
+        state_id, page_name, elements=final_elements, namespace=self.app_name)
+    observed_facts = self.registry.variant_facts_of(state_id)
+    variant_sig = compute_variant_signature(observed_facts)
+    capabilities = discover_capabilities(
+        page_id=page_id, variant_id=variant_id, state_id=state_id,
+        elements=final_elements, extra_functions=node_local)
+    visible_ids = [item["capability_id"] for item in capabilities
+                   if item.get("capability_id")]
+    data.update({"page_name": page_name, "page_id": page_id,
+                 "variant_id": variant_id,
+                 "observed_facts": observed_facts,
+                 "visible_capabilities": visible_ids,
+                 "semantic_blocks": blocks,
+                 "perception_mode": "semantic_inventory"})
+    elem_dicts = [element.to_dict() for element in final_elements]
+    self.graph.add_state(
+        state_id=state_id, elements=(elem_dicts if is_new else []),
+        screenshot_path=real_path, app_name=self.app_name,
+        action_path_from_root=list(path), state_type="visual",
+        visual_fingerprint=fingerprint, page_name=page_name,
+        page_id=page_id, variant_id=variant_id,
+        page_identity_version=_PAGE_IDENTITY_VERSION,
+        variant_signature=variant_sig, observed_facts=observed_facts,
+        visible_capabilities=visible_ids, semantic_blocks=blocks,
+        perception_mode="semantic_inventory")
+    visible_ids = self.graph.register_capability_candidates(state_id, capabilities)
+    data["visible_capabilities"] = list(visible_ids)
+    if is_new:
+        self.writer.save_node(
+            state_id=state_id, screenshot_bytes=shot, elements=elem_dicts,
+            visual_fingerprint=fingerprint, som_image=None,
+            action_path_from_root=list(path), node_local_functions=node_local,
+            page_name=page_name, app_id=self.app_name, page_id=page_id,
+            variant_id=variant_id, page_identity_version=_PAGE_IDENTITY_VERSION,
+            variant_signature=variant_sig,
+            observed_facts=observed_facts, visible_capabilities=visible_ids,
+            capability_records=capabilities, semantic_blocks=blocks,
+            perception_mode="semantic_inventory")
+        saved_region_ids = set()
+        for region_id, payload in region_crops.items():
+            if self.writer.save_region_image(state_id, region_id, payload):
+                saved_region_ids.add(region_id)
+        for block in blocks:
+            region_id = str(block.get("region_id") or "")
+            if region_id and region_id not in saved_region_ids:
+                logger.warning(
+                    "region image missing: state=%s region_id=%s "
+                    "(localization failed or out-of-bounds; no full-page fallback)",
+                    state_id, region_id)
+    else:
+        self.writer.update_node_observation(
+            state_id, elements=elem_dicts, page_name=page_name, page_id=page_id,
+            variant_id=variant_id, page_identity_version=_PAGE_IDENTITY_VERSION,
+            variant_signature=variant_sig,
+            observed_facts=observed_facts, visible_capabilities=visible_ids,
+            node_local_functions=node_local, semantic_blocks=blocks,
+            perception_mode="semantic_inventory")
+        self._persist_online_capabilities(state_id)
+    logger.info("registered %s semantic state %s page=%r (%d elements, %d blocks)",
+                "NEW" if is_new else "revisit", state_id, page_name,
+                len(final_elements), len(blocks))
+    return state_id, is_new
 
 def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List[Dict[str, Any]],
               replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None
@@ -30,8 +294,19 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     each step and same-page-gate it. Stored alongside the path.
     """
     from gui_rewalk.src.core.graph.state_graph import StateGraph
-
     shot = obs["screenshot"]
+    fast_result, arrival_els, arrival_names = _try_map_guided(self, shot)
+    if fast_result is not None:
+        return fast_result
+    # Any ordinary registration supersedes an earlier one-shot inheritance
+    # guard.  It must never survive into a later, unrelated target bind.
+    self._map_guided_inherited = None
+    if getattr(self.perception, "use_semantic_inventory", False):
+        return _register_semantic_observation(
+            self, obs, path, replay_hints=replay_hints,
+            arrival_elements=arrival_els)
+    # Legacy SoM/segmentation path remains isolated below.  Semantic mode must
+    # return above and must not mix bbox-based identity into its contracts.
     # Use a throwaway temp file for the SSIM comparison so we don't litter
     # the screenshots dir before the stable state_id is known.
     tmp_path = self._screenshot_to_tmp(shot)
@@ -46,9 +321,8 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     # subset of the page's full set, so register() can re-identify it (no new
     # node). Cheap on a pHash-matchable frame (perception reuse-hook returns
     # cached elements for free); only a genuinely-unseen frame pays a VLM call.
-    arrival_els = None
-    arrival_names = None
-    if getattr(self.perception, "use_vlm_grounding", False):
+    if arrival_els is None and getattr(
+            self.perception, "use_vlm_grounding", False):
         try:
             arrival_els = self.perception.detect_and_name(shot)
             arrival_names = signature_names(arrival_els)  # §1+§7 group-folded
@@ -282,7 +556,7 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
             page_name=_page_name,
             page_id=page_id,
             variant_id=variant_id,
-            page_identity_version="semantic_page_variant_v1",
+            page_identity_version=_PAGE_IDENTITY_VERSION,
             variant_signature=variant_sig,
             observed_facts=observed_facts,
             visible_capabilities=visible_capability_ids,
@@ -299,7 +573,7 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
             app_id=self.app_name,
             page_id=page_id,
             variant_id=variant_id,
-            page_identity_version="semantic_page_variant_v1",
+            page_identity_version=_PAGE_IDENTITY_VERSION,
             variant_signature=variant_sig,
             observed_facts=observed_facts,
             visible_capabilities=visible_capability_ids,
@@ -405,10 +679,11 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
             or getattr(self.perception, "last_page_name", "")
             or ""
         ).strip()
+        final_elements = live_data.get("elements") or arrival_els or []
         page_id, variant_id = self.registry.record_page_variant(
             state_id,
             _page_name,
-            elements=live_data.get("elements") or arrival_els or [],
+            elements=final_elements,
             namespace=self.app_name,
         )
         observed_facts = self.registry.variant_facts_of(state_id)
@@ -442,6 +717,7 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
             page_name=_page_name,
             page_id=page_id,
             variant_id=variant_id,
+            page_identity_version=_PAGE_IDENTITY_VERSION,
             variant_signature=variant_sig,
             observed_facts=observed_facts,
             visible_capabilities=visible_capability_ids,
@@ -457,6 +733,7 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
             page_name=_page_name,
             page_id=page_id,
             variant_id=variant_id,
+            page_identity_version=_PAGE_IDENTITY_VERSION,
             variant_signature=variant_sig,
             observed_facts=observed_facts,
             visible_capabilities=visible_capability_ids,

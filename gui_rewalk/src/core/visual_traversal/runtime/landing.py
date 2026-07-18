@@ -32,6 +32,9 @@ class LandingCommitContext:
     mutation_id: str
     after_value: str
     edge_label: str
+    source_path: List[Dict[str, object]]
+    source_hints: List[Optional[Dict[str, object]]]
+    source_observation: Dict[str, object]
     new_path: List[Dict[str, object]]
     new_hints: List[Optional[Dict[str, object]]]
     observation: Dict[str, object]
@@ -43,8 +46,35 @@ class CommittedLanding:
     replay_hints: List[Optional[Dict[str, object]]]
     observation: Dict[str, object]
 
-def register_landing(host: TraversalRuntimeHost, observation, path, replay_hints):
-    state_id, is_new = host._register(observation, path, replay_hints)
+
+def _clear_stale_inherited_marker(host, current_id: str) -> None:
+    """Keep the one-shot guard only while its inherited state is current."""
+    marker = getattr(host, "_map_guided_inherited", None)
+    if isinstance(marker, dict) and marker.get("state_id") != current_id:
+        host._map_guided_inherited = None
+
+def register_landing(host: TraversalRuntimeHost, observation, path, replay_hints,
+                     transition=None):
+    """Register with one-call post-click context and never leak that context."""
+    sentinel = object()
+    prior = getattr(host, "_pending_transition", sentinel)
+    if transition is not None:
+        host._pending_transition = dict(transition)
+    else:
+        try:
+            delattr(host, "_pending_transition")
+        except AttributeError:
+            pass
+    try:
+        state_id, is_new = host._register(observation, path, replay_hints)
+    finally:
+        if prior is sentinel:
+            try:
+                delattr(host, "_pending_transition")
+            except AttributeError:
+                pass
+        else:
+            host._pending_transition = prior
     return LandingRegistration(state_id, is_new)
 
 def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
@@ -61,6 +91,9 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
     _mutation_id = context.mutation_id
     _stateful_after_value = context.after_value
     edge_label = context.edge_label
+    source_path = context.source_path
+    source_hints = context.source_hints
+    source_obs = context.source_observation
     new_path = context.new_path
     new_hints = context.new_hints
     obs = context.observation
@@ -120,8 +153,12 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
                 prior_dst=_prev, now_dst=new_id)
     if new_id == current_id:
         logger.debug("same-state no-op on '%s'", elem.name)
+        current_path = list(source_path)
+        current_hints = list(source_hints)
+        current_obs = source_obs
     else:
-        current_id, current_path, current_hints = new_id, new_path, new_hints
+        current_id, current_path, current_hints = (
+            new_id, list(new_path), list(new_hints))
         current_obs = obs
     host._maybe_save()
     return CommittedLanding(current_id, current_path, current_hints, current_obs)
@@ -159,6 +196,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     pre_click_id = plan.pre_click_id
 
     def done(directive):
+        _clear_stale_inherited_marker(host, current_id)
         return LandingOutcome(directive, RunCursor(
             current_id, current_obs, list(current_path),
             list(current_hints), cursor.off_app_streak,
@@ -174,7 +212,11 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     new_hints = (list(current_hints)
                  + [None] * len(pre_actions) + [click_hint])
     try:
-        landing = register_landing(host, obs, new_path, new_hints)
+        landing = register_landing(
+            host, obs, new_path, new_hints,
+            transition={"source_id": current_id,
+                        "clicked_label": str(getattr(elem, "name", "") or "")},
+        )
         new_id, is_new = landing.state_id, landing.is_new
     except PerceptionUnavailable as exc:
         logger.error(
@@ -254,20 +296,23 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     _ce = None
     if (_verify_effect or host.review_debug.enabled) \
             and _before_shot and _after_shot:
-        _ce = host.click_verifier.verify(
-            _before_shot, edge_label, _after_shot)
+        try:
+            unchanged = (host._frame_phash(_before_shot)
+                         - host._frame_phash(_after_shot)) == 0
+        except Exception as exc:
+            _ce = {"verdict": "uncertain",
+                   "note": f"perceptual hash unavailable: {exc}"}
+            unchanged = None
+        if unchanged is True:
+            _ce = {"verdict": "no_effect",
+                   "note": "before/after perceptual hashes are identical"}
+        elif unchanged is False and new_id == current_id:
+            _ce = {"verdict": "transitioned_consistent",
+                   "note": "visible local change retained the same state identity"}
+        elif unchanged is False:
+            _ce = {"verdict": "transitioned_consistent",
+                   "note": "landing resolved to a different state identity"}
         _ce["same_node"] = bool(new_id == current_id)
-        _shots = None
-        if _ce["verdict"] in (
-                "no_effect", "blocked", "transitioned_inconsistent"):
-            host._click_shot_seq = getattr(host, "_click_shot_seq", 0) + 1
-            _shots = host.review_debug.save_click_shots(
-                f"{str(current_id)[:8]}_{edge_label}_{host._click_shot_seq}",
-                _before_shot, _after_shot)
-        host.review_debug.record_event(
-            "click_effect", node=current_id, elem=edge_label,
-            dst=new_id, verdict=_ce["verdict"], note=_ce.get("note", ""),
-            step=host._action_count, shots=_shots)
     _equivalent_stateful_no_effect = False
     if (_is_stateful_action
             and (_ce or {}).get("verdict") != "blocked"):
@@ -316,6 +361,17 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                     "note": (f"restore expected {_expected_restore}, "
                              f"landed {_after_value}"),
                 }
+    if _ce is not None:
+        _shots = None
+        if _ce["verdict"] in {"no_effect", "transitioned_inconsistent"}:
+            host._click_shot_seq = getattr(host, "_click_shot_seq", 0) + 1
+            _shots = host.review_debug.save_click_shots(
+                f"{str(current_id)[:8]}_{edge_label}_{host._click_shot_seq}",
+                _before_shot, _after_shot)
+        host.review_debug.record_event(
+            "click_effect", node=current_id, elem=edge_label,
+            dst=new_id, verdict=_ce["verdict"], note=_ce.get("note", ""),
+            step=host._action_count, shots=_shots)
     if _verify_effect and (
             _ce is None
             or _ce.get("verdict") in (
@@ -435,6 +491,26 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             current_obs = recovered_obs
             host._maybe_save()
             return done(StageDirective.CONTINUE)
+        if (verdict == "no_effect"
+                and not _is_stateful_action
+                and new_id != current_id
+                and not is_new):
+            landed = host._state_data.get(new_id)
+            if isinstance(landed, dict):
+                source_id = current_id
+                current_id = new_id
+                current_path = list(landed.get("path") or [])
+                current_hints = list(landed.get("replay_hints") or [])
+                current_obs = obs
+                host.review_debug.record_event(
+                    "no_effect_cursor_resync",
+                    source_state=source_id,
+                    observed_state=new_id,
+                )
+                logger.info(
+                    "resynced cursor from %s to known observed state %s "
+                    "after rejected no-effect click",
+                    source_id[:8], new_id[:8])
         if _is_stateful_action:
             host._stateful_inflight = None
             if (not _is_state_restore
@@ -457,6 +533,8 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         event_index=_event_index, is_stateful=_is_stateful_action,
         is_restore=_is_state_restore, mutation_id=_mutation_id,
         after_value=_stateful_after_value, edge_label=edge_label,
+        source_path=current_path, source_hints=current_hints,
+        source_observation=current_obs,
         new_path=new_path, new_hints=new_hints, observation=obs,
     ))
     current_id = committed.state_id

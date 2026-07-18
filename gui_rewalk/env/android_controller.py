@@ -443,6 +443,14 @@ class AndroidController:
         except Exception:
             return ""
 
+    def foreground_package(self) -> str:
+        """Return the package owning the foreground activity, if dumpsys knows it."""
+        activity = self.current_activity().strip()
+        if not activity:
+            return ""
+        component = activity.split()[-1]
+        return component.split("/", 1)[0] if "/" in component else component
+
     # ── Recording & misc PythonController API compatibility ─────────────
 
     def start_recording(self):

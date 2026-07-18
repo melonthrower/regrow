@@ -23,12 +23,14 @@ from collections import deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..app_lifecycle import _get_app_window_bbox, _surface_app_window
+from ..graph.mobile_ops import is_app_foreground
 from .navigation.frontier import (
     FrontierContext,
     is_data_control as frontier_is_data_control,
     is_navigation_frontier_candidate as frontier_is_navigation_candidate,
     unvisited_candidates as frontier_unvisited_candidates,
 )
+from .navigation.router import is_peer_navigation_role
 from .visual_perception import VisualPerception, VisualElement
 from .visual_state import (VisualStateRegistry, ElementMatcher,
                            assign_element_uids, compute_variant_signature,
@@ -318,20 +320,18 @@ class VisualTraversalEngine:
         # cross-page explored-function memory. Frontier scheduling itself is
         # deterministic and category-driven; it does not call a chooser VLM.
         from .agents import (
-            PageIdentityJudge, ExplorationMemory, AppFocusGuard,
+            BlockIdentityJudge, PageIdentityJudge, ExplorationMemory, AppFocusGuard,
             InterruptionDismisser, AnnotationReviewer, ReviewDebugSink,
-            classify_edge_consistency, classify_scroll_waste, ClickEffectVerifier,
+            classify_edge_consistency, classify_scroll_waste,
             StatefulRiskGuard)
         self._classify_edge_consistency = classify_edge_consistency
         self._classify_scroll_waste = classify_scroll_waste
-        # Production semantic click-effect gate: one before/after call for each
-        # navigation click; no-effect and wrong landings are quarantined.
-        self.click_verifier = ClickEffectVerifier(
-            agent, ledger=self.vlm_ledger)
         self.stateful_risk_guard = StatefulRiskGuard(
             agent, ledger=self.vlm_ledger)
         self.page_judge = PageIdentityJudge(
             agent, cache=self.vlm_cache, ledger=self.vlm_ledger)
+        self.block_identity_judge = BlockIdentityJudge(
+            agent, ledger=self.vlm_ledger)
         self.mem = ExplorationMemory()
         # Resume rehydration is built entirely on fresh temporary objects.  The
         # factories clone the live registry configuration so a later resume does
@@ -458,6 +458,8 @@ class VisualTraversalEngine:
             0, int(os.environ.get("GUIWALK_MAX_STATEFUL_PROBES_PER_NODE", "0")))
         self._stateful_budget_blocked = False
         self._action_count = 0
+        self._map_guided_inherited = None
+        self._map_guided_bypass_once = False
         # [M1 graph router, §11] ALWAYS ON (2026-07-05 用户决定: sole backtrack
         # mechanism; the GUIWALK_GRAPH_ROUTER flag + its off-path were removed). A
         # frontier backtrack routes by GRAPH PATH (region-inherited edges, Q2) —
@@ -473,6 +475,7 @@ class VisualTraversalEngine:
             click_button_fn=self._router_click_button,
             back_fn=self._router_back,
             hard_reset_root_fn=self._router_hard_reset_root,
+            verified_transition_fn=self._record_router_verified_transition,
             quarantined_edges=self._quarantined_edges)   # [问题1] 绕开串页隔离边
         logger.info("[M1] graph router ACTIVE (sole backtrack mechanism)")
         # Global failed-backtrack budget. The contacts run looped ~60min with 56
@@ -567,7 +570,16 @@ class VisualTraversalEngine:
         # els) and hand it to identify() as the SOLE signal — so the router no longer
         # false-confirms a pHash-near sibling (Privacy≈Bluetooth) as the target.
         # Empty (touch/modal/sparse) -> identify falls back to its legacy pHash+veto.
-        _rset = self._arrival_region_set(obs, elements) if elements else set()
+        if (elements
+                and bool(getattr(self.perception, "use_semantic_inventory", False))):
+            from .state.block_identity import semantic_region_set
+            _blocks = list(getattr(self.perception, "last_semantic_blocks", []) or [])
+            if not _blocks:
+                _blocks = [{"region_id": getattr(element, "region_id", "")}
+                           for element in elements]
+            _rset = semantic_region_set(_blocks, elements)
+        else:
+            _rset = self._arrival_region_set(obs, elements) if elements else set()
         try:
             # [2026-07-08 用户 根因C] 传 judge:region_set 判 ambiguous(±1 区块抖动)时,
             # identify 交同一个 VLM judge 仲裁而非直接 None —— back 落到抖了一格的已知页
@@ -665,7 +677,14 @@ class VisualTraversalEngine:
             if not shot:
                 return obs
             try:
-                els = self.perception.detect_and_name(shot)
+                if getattr(self.perception, "use_semantic_inventory", False):
+                    cached_shot = getattr(self.perception, "_cur_frame_bytes", None)
+                    cached = list(getattr(
+                        self.perception, "last_all_elements", []) or [])
+                    els = (cached if cached_shot == shot and cached
+                           else self.perception.semantic_inventory(shot))
+                else:
+                    els = self.perception.detect_and_name(shot)
             except Exception as e:
                 logger.debug("dismiss: perception failed (%s)", e)
                 return obs
@@ -1123,6 +1142,14 @@ class VisualTraversalEngine:
             template = getattr(fresh, "_template", None)
             if template is not None:
                 stored._template = template
+        # Region/context visual memory is runtime evidence.  Preserve it across
+        # an identity merge even when the stored semantic ledger entry wins.
+        for attr in (
+                "region_bbox", "_region_template", "_region_map",
+                "_context_template", "_context_center_offset"):
+            value = getattr(fresh, attr, None)
+            if value is not None:
+                setattr(stored, attr, value)
 
         if (not getattr(stored, "name", "")
                 or VisualTraversalEngine._is_generic_name(stored.name)):
@@ -1139,6 +1166,8 @@ class VisualTraversalEngine:
         stored.group = fresh.group or stored.group
         stored.region = fresh.region or stored.region
         stored.region_id = fresh.region_id or stored.region_id
+        if getattr(fresh, "identity_anchor", None) is not None:
+            stored.identity_anchor = fresh.identity_anchor
         if getattr(fresh, "surface_kind", ""):
             stored.surface_kind = fresh.surface_kind
         if getattr(fresh, "surface_bbox_xywh", None):
@@ -1209,6 +1238,9 @@ class VisualTraversalEngine:
             reviewer=getattr(self, "reviewer", None),
             normalize_name=_norm_name,
             name_matches=_name_match,
+            semantic_attempt_sink=getattr(
+                getattr(self, "writer", None),
+                "save_target_grounding_attempt", None),
         )
         center = targeting.live_center_for(elem, obs)
         self._last_live_rebind_observation = targeting.last_observation
@@ -1291,6 +1323,8 @@ class VisualTraversalEngine:
                     page_name=str(data.get("page_name") or ""),
                     page_id=str(data.get("page_id") or ""),
                     variant_id=str(data.get("variant_id") or state_id),
+                    page_identity_version=str(
+                        node.get("page_identity_version") or ""),
                     variant_signature=node.get("variant_signature"),
                     observed_facts=dict(data.get("observed_facts") or {}),
                     visible_capabilities=list(
@@ -1583,7 +1617,8 @@ class VisualTraversalEngine:
         if rid and self.region_registry and not is_seed:
             self.region_registry.mark_clicked(rid, elem.name)
         group = (getattr(elem, "group", "") or "").strip()
-        if group:
+        if group and not is_peer_navigation_role(
+                getattr(elem, "region", "") or ""):
             self._explored_groups.add((state_id, group))
         if not is_seed:
             self.mem.mark_explored(
@@ -1709,40 +1744,64 @@ class VisualTraversalEngine:
             reason=reason, detail=detail,
             region_id=getattr(elem, "region_id", "") or "")
 
-    # ── bottom-tab x-targeting ─────────────────────────────────────────────
-    # A bottom tab-bar (clock: Alarm/Clock/Timer/Stopwatch; dialer/contacts/
-    # messaging: Recents/Contacts/...) is a row of >=2 elements in the bottom
-    # band, roughly evenly spaced. YOLO/OCR box centers drift horizontally so a
-    # raw-center tap lands on the wrong tab (reviewer #5: clock's Alarm tab
-    # missed). We re-derive the tap x from the bar's evenly-divided SEGMENT
-    # centers, which are far more stable than per-icon box centers.
-
-
-
     # Max consecutive relaunches before we give up guarding (avoid an infinite
     # relaunch loop if the app simply won't stay up).
     MAX_RELAUNCH_ATTEMPTS = 3
 
-    def _router_identify(self, obs):
-        """[M1] router primitive: G1 registry identity of the current frame.
+    def _router_diagnostic(self, event: str, **fields: Any) -> None:
+        logger.info("router semantic primitive: %s %s", event, fields)
+        sink = getattr(self, "review_debug", None)
+        if sink is not None:
+            try:
+                sink.record_event(event, **fields)
+            except Exception:
+                pass
 
-        Grounds the frame FIRST so identity uses the button/text SIGNATURE, not
-        bare pHash. The router verifies every hop's landing through here; the
-        names-less identify path returns None on pHash sibling ties (settings'
-        sparse panels all hash close), so the router could never confirm an
-        arrival → replan loop → give up (the unreachable spam). Detect is cheap on
-        a pHash-matchable frame (perception's reuse hook returns cached elements).
-        """
+    def _router_identify(self, obs, expected_state_id=None):
+        """Identify a Router frame from the current image and durable page text."""
         try:
             els = None
             shot = obs.get("screenshot") if isinstance(obs, dict) else None
             if shot:
                 try:
-                    els = self.perception.detect_and_name(shot)
-                except Exception:
+                    semantic = bool(getattr(
+                        self.perception, "use_semantic_inventory", False))
+                    if semantic:
+                        from .state.map_guided import candidate_payloads
+                        judge = getattr(self, "page_judge", None)
+                        expected = str(expected_state_id or "")
+                        if judge is not None and expected in self._state_data:
+                            payloads = candidate_payloads(
+                                [expected], self.registry, self._node_descriptor,
+                                limit=1)
+                            if judge.which_page(shot, payloads) == expected:
+                                return expected
+                        if judge is not None:
+                            global_ids = [
+                                str(state_id) for state_id in self._state_data
+                                if str(state_id) != expected
+                            ]
+                            payloads = candidate_payloads(
+                                global_ids, self.registry, self._node_descriptor,
+                                limit=5)
+                            choice = judge.which_page(shot, payloads) \
+                                if payloads else "NEW"
+                            if choice in {item["sid"] for item in payloads}:
+                                return choice
+                    else:
+                        els = self.perception.detect_and_name(shot)
+                except Exception as exc:
+                    self._router_diagnostic(
+                        "router_identify_unknown", reason="perception_error",
+                        detail=str(exc)[:200])
+                    if semantic:
+                        return None
                     els = None
             return self._frame_state_id(obs, els)
-        except Exception:
+        except Exception as exc:
+            self._router_diagnostic(
+                "router_identify_unknown", reason="identity_error",
+                detail=str(exc)[:200])
             return None
 
     @staticmethod
@@ -1757,13 +1816,10 @@ class VisualTraversalEngine:
         return any(w in name for w in (
             "close", "×", "✕", "关闭", "dismiss", "cancel", "取消", "done", "完成"))
 
-    def _router_back(self, obs):
-        """[M1] router primitive: __BACK__ hop — dismiss the current dialog/overlay.
-        PREFER clicking the dialog's CLOSE control (× / Close / 关闭 / Cancel / Done),
-        which reliably dismisses GNOME dialogs that ignore Esc (e.g. the Backups
-        app-notification dialog). With modal-focus on, grounding sees only the
-        dialog's own elements, so the close control is right there. Falls back to
-        the Esc/BACK key when no close control is found."""
+    def _router_back(self, obs, source_id=None):
+        """Dismiss by an explicit control, with a legacy Esc/BACK fallback."""
+        if bool(getattr(self.perception, "use_semantic_inventory", False)):
+            return self._router_semantic_back(obs, source_id=source_id)
         shot = obs.get("screenshot") if obs else None
         if shot:
             try:
@@ -1800,6 +1856,64 @@ class VisualTraversalEngine:
         except Exception:
             return obs
 
+    def _router_semantic_back(self, obs, source_id=None):
+        """Execute semantic Back without inventing a visual Region element.
+
+        A visible Back/Close control is preferred when it can be grounded. On
+        touch surfaces the platform Back primitive is the regionless fallback.
+        The Router verifies the landing before recording either form as a
+        virtual navigation edge.
+        """
+        shot = obs.get("screenshot") if isinstance(obs, dict) else None
+        if not shot:
+            self._router_diagnostic("router_back_no_progress", reason="no_screenshot")
+            return obs
+        if not source_id:
+            source_id = self._frame_state_id(obs)
+        state_data = getattr(self, "_state_data", {})
+        elements = list((state_data.get(str(source_id)) or {}).get(
+            "elements") or [])
+        surface = next((
+            str(getattr(element, "surface_kind", "") or "").casefold()
+            for element in elements
+            if str(getattr(element, "surface_kind", "") or "").strip()
+        ), "page")
+        close = next((e for e in elements if getattr(e, "back", False)), None) \
+            or next((e for e in elements if self._is_close_control(e)), None)
+        if close is not None:
+            center = self._live_center_for(close, obs)
+            if center is not None:
+                try:
+                    obs2 = self.env.step(
+                        {"action_type": "CLICK",
+                         "parameters": {"x": center[0], "y": center[1],
+                                        "button": "left"}}, pause=DEFAULT_PAUSE)
+                    if self._settle_enabled:
+                        obs2 = self._settle(obs2)
+                    return self._ensure_on_app(obs2)[0]
+                except Exception as exc:
+                    self._router_diagnostic("router_back_no_progress",
+                                            reason="env_error",
+                                            detail=str(exc)[:200], surface=surface)
+                    return obs
+            self._router_diagnostic("router_back_no_progress",
+                                    reason="targeting_failed",
+                                    target=getattr(close, "name", ""), surface=surface)
+        # Android Back is a system navigation primitive, not a visually
+        # grounded page control. Fullscreen/detail pages often expose no visible
+        # Back element, so try the system primitive once and verify the landing.
+        # If a true root page exits, _ensure_on_app keeps the existing recovery.
+        key = "back" if getattr(self, "_is_touch", True) else "esc"
+        try:
+            obs2 = self.env.step(
+                {"action_type": "PRESS", "parameters": {"key": key}},
+                pause=DEFAULT_PAUSE)
+            return self._ensure_on_app(obs2)[0]
+        except Exception as exc:
+            self._router_diagnostic("router_back_no_progress", reason="key_env_error",
+                                    detail=str(exc)[:200], surface=surface)
+            return obs
+
     def _router_hard_reset_root(self):
         """[M1] router primitive: relaunch and adopt only a known landing."""
         try:
@@ -1815,44 +1929,103 @@ class VisualTraversalEngine:
             logger.warning("[M1] router hard-reset-root failed: %s", e)
             return None, None
 
-    def _router_click_button(self, name, region, obs):
-        """[M1] router primitive: resolve a button by NAME on the current page and
-        click it (region-scoped hop, §11 Q6). Perceives the live frame, matches the
-        element by normalized name, clicks its center. Returns post-click obs
-        (on-app) or None if the button isn't on this page / the click left the app."""
-        from .navigation.router import _norm as _rnorm
+    def _router_click_button(self, source_id, name, region_id, region, obs):
+        """Resolve one durable Router target and return dispatch status."""
+        from .navigation.router import RouterClickResult, _norm as _rnorm
+        def fail(reason, **extra):
+            self._router_diagnostic(
+                "router_click_not_attempted", source_id=source_id,
+                region_id=region_id, target=name, reason=reason, **extra)
+            return RouterClickResult.not_attempted(obs, reason)
         shot = obs.get("screenshot") if obs else None
         if not shot:
-            return None
-        try:
-            els = self.perception.detect_and_name(shot)
-        except Exception:
-            return None
-        want = _rnorm(name)
-        matches = [e for e in els
-                   if _rnorm(getattr(e, "name", "")) == want]
-        scoped = [e for e in matches
-                  if region and _rnorm(getattr(e, "region", "")) == _rnorm(region)]
-        if scoped:
-            matches = scoped
+            return fail("no_screenshot")
+        if bool(getattr(self.perception, "use_semantic_inventory", False)):
+            state = self._state_data.get(source_id)
+            if not isinstance(state, dict):
+                return fail("missing_state")
+            want = _rnorm(name)
+            matches = [element for element in state.get("elements", [])
+                if _rnorm(getattr(element, "name", "")) == want
+                and str(getattr(element, "region_id", "") or "")
+                == str(region_id or "")]
+        else:
+            try:
+                matches = self.perception.detect_and_name(shot)
+            except Exception as exc:
+                return fail("perception_error", detail=str(exc)[:200])
+            want = _rnorm(name)
+            matches = [element for element in matches
+                       if _rnorm(getattr(element, "name", "")) == want]
+            scoped = [element for element in matches
+                      if region and _rnorm(getattr(element, "region", "")) == _rnorm(region)]
+            if scoped:
+                matches = scoped
         if len(matches) != 1:
-            return None
+            reason = "target_missing" if not matches else "target_ambiguous"
+            return fail(reason, region_role=region, match_count=len(matches))
         target = matches[0]
         center = self._live_center_for(target, obs)
         if center is None:
-            return None
-        cx, cy = center
+            return fail("targeting_failed")
         try:
             obs2 = self.env.step(
                 {"action_type": "CLICK",
-                 "parameters": {"x": cx, "y": cy, "button": "left"}},
+                 "parameters": {"x": center[0], "y": center[1], "button": "left"}},
                 pause=DEFAULT_PAUSE)
             if self._settle_enabled:
                 obs2 = self._settle(obs2)
             obs2, _r, on_app = self._ensure_on_app(obs2)
-            return obs2 if on_app else None
-        except Exception:
-            return None
+            if not on_app:
+                self._router_diagnostic("router_click_dispatched", source_id=source_id,
+                                        region_id=region_id, target=name, reason="off_app")
+                return RouterClickResult.action_dispatched(obs2, "off_app")
+            return RouterClickResult.action_dispatched(obs2)
+        except Exception as exc:
+            self._router_diagnostic("router_click_dispatched", source_id=source_id,
+                                    region_id=region_id, target=name, reason="env_error",
+                                    detail=str(exc)[:200])
+            return RouterClickResult.dispatch_unknown(obs, "env_error")
+
+    def _record_router_verified_transition(self, source_id, target_id, step):
+        """Persist a Router hop only after live identity proved its landing."""
+        effect_kind = str(step.get("effect_kind") or "forward")
+        is_return = effect_kind in {"return", "dismiss_overlay"}
+        # Virtual Back intentionally has no element id/label/Region. Router
+        # derives its internal route key from effect_kind when reading the edge.
+        label = "" if is_return else str(step.get("name") or "")
+        # Platform Back has no visual source Region, so it cannot affect Region
+        # coverage or appear as a normal traversal candidate.
+        region = "" if is_return else str(step.get("region") or "")
+        description = (
+            "Dismiss the current overlay and reveal the verified host surface"
+            if effect_kind == "dismiss_overlay" else
+            "Leave the current surface and return to the verified parent surface"
+        ) if is_return else "verified peer-navigation route hop"
+        action = (
+            {"action_type": "BACK", "selector": {
+                "virtual_action": "navigate_back",
+                "description": description,
+            }, "parameters": {
+                "scope": "platform_navigation", "virtual": True}}
+            if is_return else
+            {"action_type": "CLICK", "selector": {
+                "element_label": label, "region": region}}
+        )
+        target_data = self._state_data.get(str(target_id)) or {}
+        self.graph.add_transition(
+            str(source_id), str(target_id), action,
+            element_label=label,
+            semantic_description=description,
+            region=region,
+            effect_verdict="transitioned_consistent",
+            effect_note="Router executed the action and verified live landing identity",
+            landing_verified=True,
+            target_page_name=str(target_data.get("page_name") or ""),
+            transition_kind="router_verified",
+            effect_kind=effect_kind,
+        )
+        self._maybe_save()
 
     def _refresh_window_crop(self) -> None:
         """[A: real-window crop] Desktop: point perception's grounding-crop at the
@@ -1911,7 +2084,7 @@ class VisualTraversalEngine:
             self._last_off_app_kind = "target_missing"
             self._last_off_app_reason = "observation has no screenshot"
             return obs, False, False
-        on_app = self.focus_guard.on_app(shot)
+        on_app = self._is_target_app_foreground(shot)
         if not on_app:
             self._last_off_app_kind = getattr(
                 self.focus_guard, "last_kind", "unknown") or "unknown"
@@ -1933,7 +2106,7 @@ class VisualTraversalEngine:
                 settled = self._settle(obs) if self._settle_enabled else obs
                 s2 = settled.get("screenshot") if settled else None
                 if s2:
-                    settled_on_app = self.focus_guard.on_app(s2)
+                    settled_on_app = self._is_target_app_foreground(s2)
                     if settled_on_app:
                         on_app = True
                         obs = settled
@@ -1959,7 +2132,7 @@ class VisualTraversalEngine:
                     {"action_type": "PRESS", "parameters": {"key": _dismiss_key}},
                     pause=DEFAULT_PAUSE)
                 shot = obs.get("screenshot")
-                if shot and self.focus_guard.on_app(shot):
+                if shot and self._is_target_app_foreground(shot):
                     logger.info("focus guard: BACK dismissed an off-app overlay "
                                 "(OS/GMS dialog) — stayed in '%s'", self.app_name)
                     on_app = True
@@ -1986,12 +2159,24 @@ class VisualTraversalEngine:
             shot = obs.get("screenshot")
             if not shot:
                 return obs, relaunched, False
-            on_app = self.focus_guard.on_app(shot)
+            on_app = self._is_target_app_foreground(shot)
         if not on_app:
             logger.warning("focus guard: still OFF-APP after %d relaunch attempts "
                            "for '%s' — refusing to register off-app screen",
                            attempts, self.app_name)
         return obs, relaunched, on_app
+
+    def _is_target_app_foreground(self, shot: bytes) -> bool:
+        """Prefer Android foreground activity; use VLM only if unavailable."""
+        if getattr(self, "_is_touch", True):
+            verdict = is_app_foreground(self.env, self.app_name)
+            if verdict is not None:
+                if self.focus_guard is not None:
+                    self.focus_guard.last_kind = (
+                        "on_app" if verdict else "different_app")
+                    self.focus_guard.last_reason = "Android foreground activity"
+                return verdict
+        return self.focus_guard.on_app(shot)
 
     # chrome / status-bar names that carry no page-specific function (so they are
     # left OUT of a node's function descriptor — every page has them).
@@ -2008,6 +2193,8 @@ class VisualTraversalEngine:
             return None
         seen: set = set()
         funcs: List[str] = []
+        selected_navigation: List[str] = []
+        content_anchors: List[str] = []
         title_cands: List[Tuple[int, str]] = []
         for e in (data.get("elements") or []):
             nm = " ".join(str(getattr(e, "name", "") or "").split())
@@ -2022,14 +2209,28 @@ class VisualTraversalEngine:
             if low not in seen:
                 seen.add(low)
                 funcs.append(nm)
+            category = str(getattr(e, "category", "") or "").casefold()
+            region = str(getattr(e, "region", "") or "").casefold()
+            if getattr(e, "selected", False) and category == "navigation":
+                selected_navigation.append(nm)
+            if (region not in {"nav_sidebar", "sidebar", "toolbar",
+                               "status_bar", "navigation_bar", "tab_bar"}
+                    and len(content_anchors) < 12):
+                content_anchors.append(nm)
             c = getattr(e, "center", None) or [0, 0]
             cy = c[1] if len(c) > 1 else 0
             if 80 < cy < 480:
                 title_cands.append((cy, nm))
         if not funcs:
             return None
-        title = min(title_cands)[1] if title_cands else funcs[0]
-        return {"title": title, "functions": funcs[:24]}
+        title = (str(data.get("page_name") or "").strip()
+                 or (min(title_cands)[1] if title_cands else funcs[0]))
+        return {
+            "title": title,
+            "functions": funcs[:24],
+            "selected_navigation": list(dict.fromkeys(selected_navigation))[:8],
+            "content_anchors": list(dict.fromkeys(content_anchors))[:12],
+        }
 
     def _arrival_region_set(self, obs, elements, *,
                             force_region_refresh: bool = False):
@@ -2089,6 +2290,9 @@ class VisualTraversalEngine:
                 if not rid:
                     continue
                 rset.add(f"region:{rid}")
+                for element in amap.get(i, []):
+                    element.region = role
+                    element.region_id = rid
                 # Any selected NAVIGATION member changes the available functional
                 # surface, even when it lives inside a content list rather than a
                 # formal tab bar (Applications: Accerciser vs Calendar).  Data
@@ -2100,7 +2304,8 @@ class VisualTraversalEngine:
                             == "navigation"):
                         selected_name = _norm_name(e.name)
                         if selected_name:
-                            rset.add(f"selected:{role}:{selected_name}")
+                            token = f"selected:{role}:{selected_name}"
+                            rset.add(token)
                 # Structurally-similar sibling tabs (notably IPv4 vs IPv6) can
                 # share the exact same region ids and form controls.  The active
                 # tab is therefore part of page identity.  Missing selection is a
@@ -2111,7 +2316,8 @@ class VisualTraversalEngine:
                         if getattr(e, "selected", False):
                             selected_name = _norm_name(e.name)
                             if selected_name:
-                                rset.add(f"tab_selected:{selected_name}")
+                                token = f"tab_selected:{selected_name}"
+                                rset.add(token)
                 self.region_registry.set_name(rid, rpx.get("note", ""))
                 dbg[role] = (self.region_registry.name_of(rid), len(names), names[:3])
             self._last_regions_desc = desc       # 合并质检用(review_with_regions)
@@ -2369,6 +2575,9 @@ class VisualTraversalEngine:
                 stateful_scope_candidates=self._stateful_scope_candidates,
                 is_generic_name=self._is_generic_name,
                 is_chrome_name=self._is_chrome_name,
+                has_direct_edge=(
+                    lambda source_id, name, region_id:
+                    self.router.has_direct_edge(source_id, name, region_id)),
             ),
         )
     def _is_shared_button(self, name: str) -> bool:

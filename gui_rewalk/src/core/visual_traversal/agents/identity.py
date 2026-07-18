@@ -12,7 +12,10 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from .common import _img_arr, _norm_fn, _parse_json
-from ..prompts.navigation import build_page_identity_prompt
+from ..prompts.navigation import (
+    build_block_identity_prompt, build_map_guided_identity_prompt,
+    build_page_identity_prompt,
+)
 logger = logging.getLogger(__name__)
 
 class PageIdentityJudge:
@@ -28,6 +31,8 @@ class PageIdentityJudge:
         self.agent = agent
         self.cache = cache
         self.ledger = ledger
+        self.last_reason = ""
+        self.last_choice = "NEW"
 
     def _judge(self, candidate_bytes: bytes, current_bytes: bytes,
                cand_meta: Optional[Dict[str, Any]] = None) -> bool:
@@ -64,6 +69,78 @@ class PageIdentityJudge:
                 candidate_bytes, current_bytes,
                 lambda: self._judge(candidate_bytes, current_bytes, cand_meta))
         return self._judge(candidate_bytes, current_bytes, cand_meta)
+
+    def which_page(self, current_bytes: bytes, candidates,
+                   transition=None) -> str:
+        """Choose one supplied candidate or fail closed to ``NEW``.
+
+        The only image is the current frame; registered candidates are text.
+        """
+        self.last_choice = "NEW"
+        self.last_reason = ""
+        if self.agent is None or not current_bytes or not candidates:
+            self.last_reason = "multi-candidate identity unavailable"
+            return "NEW"
+        normalized = []
+        allowed = set()
+        try:
+            for candidate in candidates:
+                sid = str(candidate["sid"])
+                if not sid or sid in allowed:
+                    self.last_reason = "invalid candidate payload"
+                    return "NEW"
+                allowed.add(sid)
+                normalized.append({**candidate, "sid": sid})
+            prompt = build_map_guided_identity_prompt(
+                normalized, transition=transition)
+            from ..visual_cache import predict_mm_role
+            images = [_img_arr(current_bytes)]
+            resp, *_ = predict_mm_role(
+                self.agent, "page_identity", prompt, images, self.ledger)
+        except Exception as exc:
+            logger.warning("map-guided page identity failed: %s", exc)
+            self.last_reason = f"judge failed: {exc}"[:200]
+            return "NEW"
+        parsed = _parse_json(resp)
+        if not isinstance(parsed, dict):
+            self.last_reason = "invalid judge response"
+            return "NEW"
+        choice = str(parsed.get("choice") or "").strip()
+        reason = str(parsed.get("reason") or "")[:200]
+        if choice != "NEW" and choice not in allowed:
+            self.last_reason = reason or "judge returned an unknown candidate"
+            return "NEW"
+        self.last_choice = choice
+        self.last_reason = reason
+        return choice
+
+
+class BlockIdentityJudge:
+    """One-call visual alignment of current block crops to bounded concepts."""
+
+    def __init__(self, agent, ledger=None):
+        self.agent = agent
+        self.ledger = ledger
+        self.last_raw_response = ""
+
+    def align(self, current_atlas: bytes, candidate_atlas: bytes,
+              current_blocks, candidates, allowed_candidates):
+        self.last_raw_response = ""
+        if self.agent is None or not current_atlas or not candidate_atlas:
+            return None
+        prompt = build_block_identity_prompt(
+            current_blocks, candidates, allowed_candidates)
+        try:
+            from ..visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "block_identity", prompt,
+                [_img_arr(current_atlas), _img_arr(candidate_atlas)], self.ledger)
+        except Exception as exc:
+            logger.warning("block identity alignment failed: %s", exc)
+            return None
+        self.last_raw_response = str(response or "")
+        parsed = _parse_json(response)
+        return parsed if isinstance(parsed, dict) else None
 
 
 # ── App-focus guard ───────────────────────────────────────────────────────

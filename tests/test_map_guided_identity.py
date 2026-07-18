@@ -1,0 +1,363 @@
+"""Offline contracts for flag-gated map-guided post-click identity."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import networkx as nx
+import pytest
+
+from gui_rewalk.src.core.visual_traversal.agents.identity import PageIdentityJudge
+from gui_rewalk.src.core.visual_traversal.navigation.router import VisualRouter
+from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
+    CandidateContext, RunCursor, StageDirective,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.execution import execute_candidate
+from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+    _clear_stale_inherited_marker, register_landing,
+)
+from gui_rewalk.src.core.visual_traversal.state.map_guided import confirm_arrival
+from gui_rewalk.src.core.visual_traversal.state import registration
+
+
+class _Debug:
+    enabled = False
+
+    def __init__(self):
+        self.events = []
+
+    def record_event(self, event, **payload):
+        self.events.append((event, payload))
+
+
+def _element(name, template=None):
+    return SimpleNamespace(
+        name=name, _template=template, center=[10, 10], scroll_steps=0,
+        region_bbox=None, id=1, uid=f"uid-{name}", region="content",
+    )
+
+
+class _Registry:
+    def __init__(self, paths=None):
+        self.paths = paths or {}
+        self.region_sets = {}
+
+    def known_path(self, sid):
+        return self.paths.get(sid)
+
+    def common_buttons(self):
+        return frozenset({"shared"})
+
+    def region_set_of(self, sid):
+        return set(self.region_sets.get(sid, set()))
+
+    def record_page_variant(self, sid, page_name, **kwargs):
+        return f"page-{sid}", f"variant-{sid}"
+
+
+def test_expected_destinations_orders_direct_source_and_dedupes():
+    router = object.__new__(VisualRouter)
+    router.node_out_edges = lambda _sid: {
+        "zeta": {"dst": "z"},
+        "network": {"dst": "target"},
+        "alpha": {"dst": "target"},
+        "unknown": {"dst": None},
+    }
+    assert router.expected_destinations("source", " Network ") == [
+        "target", "source", "z"]
+    assert router.expected_destinations("source", "missing") == [
+        "source", "target", "z"]
+
+
+def test_expected_destinations_excludes_unverified_real_graph_edge():
+    graph = SimpleNamespace(graph=nx.DiGraph())
+    graph.graph.add_edge(
+        "source", "verified", element_label="Network", region="content",
+        routing_verified=True, landing_verified=True)
+    graph.graph.add_edge(
+        "source", "unverified", element_label="Bluetooth", region="content",
+        routing_verified=False, landing_verified=None)
+    router = VisualRouter(
+        graph, SimpleNamespace(_regions={}), {}, lambda _obs: None,
+        lambda _name, _region, obs: obs)
+    assert router.expected_destinations("source", "Bluetooth") == [
+        "source", "verified"]
+
+
+def test_template_unique_support_skips_vlm():
+    state_data = {
+        "a": {"elements": [_element("one", "t1"), _element("two", "t2")]},
+        "b": {"elements": [_element("other", "t3")]},
+    }
+    reloc = SimpleNamespace(relocate_unique=lambda template, _shot: (
+        (1, 1, 0.95, 0.2) if template in {"t1", "t2"} else None))
+    judge = SimpleNamespace(which_page=lambda *_a, **_k: pytest.fail("VLM called"))
+    sid, reason = confirm_arrival(
+        state_data, _Registry(), reloc, ["a", "b"], b"shot", judge,
+        lambda _sid: {})
+    assert sid == "a"
+    assert reason.startswith("template:unique support")
+
+
+def test_ambiguous_template_evidence_calls_vlm(tmp_path):
+    paths = {}
+    for sid in ("a", "b"):
+        path = tmp_path / f"{sid}.png"
+        path.write_bytes(sid.encode())
+        paths[sid] = str(path)
+    state_data = {
+        "a": {"elements": [_element("one", "ta")]},
+        "b": {"elements": [_element("two", "tb")]},
+    }
+    calls = []
+    judge = SimpleNamespace(
+        last_reason="content matches b",
+        which_page=lambda shot, candidates, transition=None: (
+            calls.append((shot, candidates, transition)) or "b"),
+    )
+    sid, reason = confirm_arrival(
+        state_data, _Registry(paths),
+        SimpleNamespace(relocate_unique=lambda *_a, **_k: (1, 1, .9, .2)),
+        ["a", "b"], b"shot", judge, lambda sid: {"title": sid},
+        transition={"source_id": "s", "clicked_label": "go"})
+    assert sid == "b"
+    assert reason.startswith("vlm:b:")
+    assert [item["sid"] for item in calls[0][1]] == ["a", "b"]
+
+
+def test_which_page_is_strict_and_current_image_is_first(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+
+    def predict(_agent, role, prompt, images, _ledger):
+        captured.update(role=role, prompt=prompt, images=images)
+        return '{"choice":"b","reason":"right content"}', None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    judge = PageIdentityJudge(object())
+    candidates = [
+        {"sid": "a", "descriptor": {}},
+        {"sid": "b", "descriptor": {
+            "selected_navigation": ["Network"],
+            "content_anchors": ["Wired"]}},
+    ]
+    assert judge.which_page(b"CURRENT", candidates) == "b"
+    assert captured["images"] == [b"CURRENT"]
+    assert "selected_navigation=['Network']" in captured["prompt"]
+    assert judge.last_reason == "right content"
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_a, **_k: ('{"choice":"not-supplied","reason":"bad"}', None))
+    assert judge.which_page(b"CURRENT", candidates) == "NEW"
+    assert judge.last_choice == "NEW"
+
+
+def _map_host(registry, state_data, router, judge):
+    host = SimpleNamespace(
+        registry=registry, _state_data=state_data, router=router,
+        page_judge=judge, _pending_transition={
+            "source_id": "source", "clicked_label": "Network"},
+        _map_guided_bypass_once=False, review_debug=_Debug(),
+        _node_descriptor=lambda sid: {"title": sid}, app_name="demo",
+        perception=SimpleNamespace(use_vlm_grounding=True),
+    )
+    return host
+
+
+def test_flag_off_never_calls_map_judge(monkeypatch):
+    monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "0")
+    judge = SimpleNamespace(which_page=lambda *_a, **_k: pytest.fail("judge called"))
+    host = _map_host(_Registry(), {}, SimpleNamespace(
+        expected_destinations=lambda *_a: pytest.fail("router called")), judge)
+    assert registration._try_map_guided(host, b"shot") == (None, None, None)
+
+
+def test_semantic_unknown_action_still_uses_two_layer_candidates(monkeypatch):
+    monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
+    router = SimpleNamespace(expected_destinations=lambda *_a: ["source"])
+    host = _map_host(
+        _Registry(), {}, router,
+        SimpleNamespace(which_page=lambda *_a, **_k: "NEW", last_reason="new"))
+    host._pending_transition = {
+        "source_id": "source", "clicked_label": " More Options "}
+    host.perception.use_semantic_inventory = True
+    assert registration._try_map_guided(host, b"shot") == (None, None, None)
+    assert any(name == "map_guided_decision" for name, _ in host.review_debug.events)
+
+
+def test_semantic_known_direct_destination_keeps_fast_path(monkeypatch):
+    monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
+    from gui_rewalk.src.core.visual_traversal.state import map_guided
+
+    registry = _Registry()
+    registry.region_sets["network"] = {"semantic:content:x"}
+    data = {"network": {"elements": [_element("Wired")],
+                        "page_name": "Network"}}
+    router = SimpleNamespace(
+        node_out_edges=lambda _sid: {
+            "network": {"dst": "network", "provenance": "direct_verified"}},
+        expected_destinations=lambda *_a: ["network"])
+    host = _map_host(registry, data, router, SimpleNamespace())
+    host.perception.use_semantic_inventory = True
+    monkeypatch.setattr(
+        map_guided, "confirm_arrival",
+        lambda *_a, **_k: ("network", "verified-direct"))
+    result, arrival, names = registration._try_map_guided(host, b"shot")
+    assert result == ("network", False)
+    assert arrival is None and names is None
+    assert host._map_guided_inherited["state_id"] == "network"
+
+
+def test_fast_reuse_skips_perception(monkeypatch):
+    monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
+    old_reloc = registration._reloc
+    registration._reloc = SimpleNamespace(
+        relocate_unique=lambda template, _shot: (1, 1, .95, .2))
+    try:
+        registry = _Registry()
+        registry.region_sets["network"] = {"region:content"}
+        data = {"network": {"elements": [
+            _element("wired", "t1"), _element("proxy", "t2")],
+            "page_name": "Network"}}
+        host = _map_host(
+            registry, data,
+            SimpleNamespace(expected_destinations=lambda *_a: ["network"]),
+            SimpleNamespace(which_page=lambda *_a, **_k: pytest.fail("judge called")),
+        )
+        host.perception.detect_and_name = lambda *_a: pytest.fail("grounding called")
+        result = registration.register_observation(
+            host, {"screenshot": b"shot"}, [])
+        assert result == ("network", False)
+        assert host._map_guided_inherited["state_id"] == "network"
+        assert host._last_arrival_rset == {"region:content"}
+        assert set(host._last_arrival_names) == {"wired", "proxy"}
+    finally:
+        registration._reloc = old_reloc
+
+
+def test_global_fallback_grounds_once_and_rejudges_remote(monkeypatch, tmp_path):
+    monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
+    local = tmp_path / "local.png"; local.write_bytes(b"local")
+    remote_path = tmp_path / "remote.png"; remote_path.write_bytes(b"remote")
+    registry = _Registry({"local": str(local), "remote": str(remote_path)})
+    registry.identify_by_buttons = lambda _names: "remote"
+    calls = []
+
+    class Judge:
+        last_reason = ""
+        def which_page(self, _shot, candidates, transition=None):
+            calls.append([item["sid"] for item in candidates])
+            self.last_reason = "new locally" if len(calls) == 1 else "remote match"
+            return "NEW" if len(calls) == 1 else "remote"
+
+    data = {
+        "local": {"elements": [], "page_name": "Local"},
+        "remote": {"elements": [_element("remote action")],
+                   "page_name": "Remote"},
+    }
+    host = _map_host(registry, data, SimpleNamespace(
+        expected_destinations=lambda *_a: ["local"]), Judge())
+    ground_calls = []
+    host.perception.detect_and_name = lambda _shot: (
+        ground_calls.append(1) or [_element("remote action")])
+    result, pregrounded, names = registration._try_map_guided(host, b"shot")
+    assert result == ("remote", False)
+    assert len(ground_calls) == 1
+    assert pregrounded and names
+    assert calls == [["local"], ["remote"]]
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_pending_transition_is_scoped_and_restored(raises):
+    seen = []
+    host = SimpleNamespace(_pending_transition={"prior": True})
+    def register(*_args):
+        seen.append(dict(host._pending_transition))
+        if raises:
+            raise RuntimeError("boom")
+        return "sid", False
+    host._register = register
+    if raises:
+        with pytest.raises(RuntimeError):
+            register_landing(host, {}, [], [], {"source_id": "s"})
+    else:
+        assert register_landing(
+            host, {}, [], [], {"source_id": "s"}).state_id == "sid"
+    assert seen == [{"source_id": "s"}]
+    assert host._pending_transition == {"prior": True}
+
+
+def test_landing_outcome_clears_marker_for_noninherited_current_state():
+    host = SimpleNamespace(
+        _map_guided_inherited={"state_id": "fast-target"})
+    _clear_stale_inherited_marker(host, "source")
+    assert host._map_guided_inherited is None
+
+    host._map_guided_inherited = {"state_id": "fast-target"}
+    _clear_stale_inherited_marker(host, "fast-target")
+    assert host._map_guided_inherited == {"state_id": "fast-target"}
+
+
+@pytest.mark.parametrize("scroll_steps", [0, 1])
+def test_inherited_target_failure_recovers_before_retire(scroll_steps):
+    elem = _element("Network Proxy")
+    elem.scroll_steps = scroll_steps
+    plan = CandidateContext(
+        element=elem, decision_reason="test", is_seed=False,
+        is_stateful=False, is_restore=False, mutation_id="",
+        stateful_evidence={}, active_mutation=None, pre_click_id=None)
+    debug = _Debug(); registrations = []; failures = []
+    host = SimpleNamespace(
+        _map_guided_inherited={"state_id": "old"},
+        _map_guided_bypass_once=False,
+        _live_center_for=lambda *_a: None,
+        _retire_live_noninteractive_reclassification=lambda *_a: pytest.fail(
+            "historical inherited element retired before identity recovery"),
+        _register=lambda obs, path, hints: (
+            registrations.append((obs, path, hints)) or ("corrected", False)),
+        _state_data={"corrected": {"path": [{"fixed": 1}],
+                                   "replay_hints": [{"hint": 1}]}},
+        _record_click_failure=lambda *_a: failures.append(1),
+        _maybe_save=lambda: None, review_debug=debug, _is_touch=False,
+        _scroll_to_steps=lambda _steps: {"screenshot": b"shot"},
+    )
+    cursor = RunCursor("old", {"screenshot": b"shot"}, [{"old": 1}], [])
+    outcome = execute_candidate(host, cursor, plan)
+    assert outcome.directive == StageDirective.CONTINUE
+    assert outcome.cursor.state_id == "corrected"
+    assert outcome.cursor.path == [{"fixed": 1}]
+    assert len(registrations) == 1
+    assert failures == []
+    assert host._map_guided_inherited is None
+
+
+def test_failed_forced_registration_does_not_loop_and_keeps_old_failure_policy():
+    elem = _element("Missing")
+    plan = CandidateContext(
+        element=elem, decision_reason="test", is_seed=False,
+        is_stateful=False, is_restore=False, mutation_id="",
+        stateful_evidence={}, active_mutation=None, pre_click_id=None)
+    registrations = []; failures = []
+    def fail_register(*_args):
+        registrations.append(1)
+        raise RuntimeError("offline failure")
+    host = SimpleNamespace(
+        _map_guided_inherited={"state_id": "old"},
+        _map_guided_bypass_once=False,
+        _live_center_for=lambda *_a: None,
+        _retire_live_noninteractive_reclassification=lambda *_a: False,
+        _register=fail_register, _state_data={},
+        _record_click_failure=lambda *_a: failures.append(1),
+        _maybe_save=lambda: None, review_debug=_Debug(), _is_touch=False,
+    )
+    cursor = RunCursor("old", {"screenshot": b"shot"}, [], [])
+    first = execute_candidate(host, cursor, plan)
+    second = execute_candidate(host, first.cursor, plan)
+    assert first.directive == second.directive == StageDirective.CONTINUE
+    assert len(registrations) == 1
+    assert len(failures) == 2
+    assert host._map_guided_inherited is None

@@ -17,6 +17,31 @@ Below-fold 定位职责现位于 `grounding/locate.py`：`LocateRuntime` 负责 
 论文工作和历史记录分别位于 `research/paper/` 与 `research/history/`。
 `collections/`、`research/`、`issues/` 仍是持久数据/证据。
 
+The desktop lifecycle also supports a repository-owned deterministic Dayline
+fixture via the canonical `--app_name dayline`; `--app_name "rewalk fixture"`
+remains a compatibility alias.  The maximized Chrome app-mode window uses a
+1365x900-oriented desktop layout with sidebar navigation and ordinary document,
+activity, weekly-summary, settings, and product copy; fixture/oracle terminology
+is not shown in the application UI.  `synthetic_app/` contains the standalone app,
+machine-readable Page/Variant/block/control/transition/scroll oracle, an oracle
+inspector, current-prompt Qwen-shaped response fixtures, a fixture-specific graph
+validator, and reference long-page captures.  Launch installs only the generated
+HTML below `/tmp/gui_rewalk_fixture` and uses a dedicated Chrome profile; no
+network or host/guest shared folder is required.  This is a test environment, not
+a new traversal data contract, graph schema, or production application adapter.
+
+Android lifecycle also supports the repository-owned Mingle communication
+fixture through `--app_name mingle`, mapped to
+`com.guirewalk.mingle/.MainActivity`. The first launch in an AVD session installs
+`synthetic_mobile_app/mingle-debug.apk` with `adb install -r`; later launches in
+that session reuse the installation, normal restarts preserve data, and explicit
+`--clean_start` may clear Mingle because it is allowlisted. The fixture contains
+8 Pages, 42 page controls, 3 long scroll scopes, 3 active surfaces, an inspector,
+17 current-prompt Qwen-shaped responses, a graph validator, and reference images.
+This adds known Android fixture evidence only; graph schema, prompt, Router, and
+completion semantics are unchanged, and offline/APK checks are not live-emulator
+or real-Qwen certification.
+
 滚动相关职责现已按功能进入 `grounding/scroll.py`（通用视口滚动）、
 `grounding/region/scroll.py`（区域分割/稳定/去重）和 `grounding/stitch.py`（长图拼接与
 tiled perception）；region 身份与覆盖账本位于 `grounding/region/registry.py`。
@@ -74,6 +99,14 @@ noninteractive/QA fail-closed 和 stateful 几何回填；Engine 保留
 ### 3.3 鑳藉姏銆佹寚浠ゅ拰閲囬泦鏀拺
 
 - `scenario/capability_synthesizer.py`锛氬彲閫夌绾垮綊涓€/鏃у浘鍏ュ彛锛涘彧璇?`screenshot.png`銆佽瑙?`elements.json` 鍜岃妭鐐瑰厓鏁版嵁锛屽崟鎴浘杈撳嚭榛樿 discovered锛屼笉鑳芥浛浠ｇ湡瀹炲姩浣滈獙璇併€?- `scenario/capability_instruction_gen.py`锛氫粠 capability 鐢熸垚甯?app銆佸浘鑺傜偣銆乬rounding銆佸弬鏁颁笌渚濊禆 refs 鐨勬寚浠ゆ暟鎹紝涓嶅啀杞崲涓烘棫 Scenario銆?- `scenario/prerequisite_runtime.py`锛歁13 鐨?resource/state/authorization/login 鍓嶇疆杩愯鏃讹紱閫夋嫨鏈€灏?GUI 鍔ㄤ綔鐨勫彲琛?setup锛屽苟鍙竻鐞嗘湰杞垱寤虹殑璧勬簮锛屼笉鎺ュ叆鐙珛閬嶅巻 CLI銆?- `scenario/visual_prerequisite_agent.py`锛氭妸鎴浘璇箟鍒ゆ柇銆佸疄鏃?grounding 鍜?`PrerequisiteRuntime` 鎺ヨ捣鏉ワ紱搴旂敤鐧诲綍濮嬬粓杩斿洖 `needs_user`銆?- `scenario/federated_capability_catalog.py`锛氬湪涓嶅悎骞剁姸鎬佸浘鐨勫墠鎻愪笅锛屽姞杞藉涓?app 鐨勮兘鍔涚洰褰曞苟鐢熸垚甯?`app_id` 鐨勮法搴旂敤鎸囦护锛涘悓涓€ Page 鐨?Page@Variant sidecar 鎸夌ǔ瀹?page/capability semantic identity 鍚堝苟璇佹嵁锛屽啿绐佷粛 fail-closed銆?- `scenario/visual_collection_executor.py`锛歁13 璁″垝/鎵ц鍣紱鎸夋瘡涓簲鐢ㄨ嚜宸辩殑鍥惧仛鏈€灏?GUI 鎿嶄綔璺緞銆侀噸瑙勫垝銆佸墠缃鐞嗗拰瀹屾垚鍒ゅ畾銆?- `scenario/live_visual_collection.py`锛氬鐢ㄥ凡 resume 鐨?`VisualTraversalEngine` 鍋氬疄鏃堕〉闈㈣韩浠姐€佸厓绱犻噸瀹氫綅銆佸姩浣滀笌 settle銆?- `scenario/collection_writer.py`锛歚write_visual_episode()` 灏?M13 鍐呭瓨 observation 钀戒负鎴浘涓?JSON-safe 杞ㄨ抗锛涙棫 `write_episode()` 浠嶄粎浣滈仐鐣欐暟鎹吋瀹广€?- `scenario/trajectory_verifier.py`锛氳鍒欒川妫€涓庡彲閫?VLM 璐ㄦ銆?
+- `scenario/region_function_research.py`: standalone research reader/extractor
+  that groups existing node artifacts by stable Region, gives Region images and
+  member summaries to an injected VLM, and saves only function name,
+  description, parameters, Region id, and node locations.
+- `scenario/function_collection_research.py`: standalone research instruction,
+  shortest-function-order, arrival/completion-judge, and callback coordination
+  helpers. It performs no GUI action and is not wired into the current M13 CLI.
+
 ## 4. 褰撳墠閬嶅巻宸ヤ綔娴?
 1. 鐜鍙栧緱鎴浘骞剁‘璁ょ洰鏍囧簲鐢ㄥ浜庡墠鍙般€?2. 鎰熺煡灞傝緭鍑鸿瑙夊厓绱狅細绋冲畾 ID銆佸悕绉般€佺被鍨嬨€乧ategory銆乥box/center銆乺egion銆乻elected/modal/back锛屼互鍙?`enabled/requires_permission/blocked_reason`銆傛椿鍔ㄨ〃闈㈠彟鍒?`page/dialog/popup_menu`锛屽苟鎶?`surface_bbox_xywh/surface_scrollable` 缁戝畾鍒板綋鍓嶈〃闈㈠唴鐨勫厓绱犮€?3. `VisualStateRegistry` 鍏堢敤 region-set銆乻elected navigation銆侀〉闈㈣涔夊拰鍑芥暟绛惧悕鍖哄垎鎵ц鑺傜偣锛屽啀涓哄叾鐧昏绋冲畾 `page_id` 涓庡熀浜?observed facts 鐨?`variant_id`銆傚嚱鏁伴泦鍚堝彉鍖栧彲浠ユ媶 Page@Variant 鎵ц鑺傜偣锛屼絾鍚屼竴璇箟椤甸潰浠嶇敱 `page_id` 鑱氬悎锛涙ā绯婇〉闈㈣韩浠芥墠浜?VLM same-page judge銆?4. 瀵硅瘽妗嗐€佷笅鎷夈€乷verflow/context menu 鍜岄€夐」 popup 閮芥槸 active overlay锛涘彧淇濈暀 bbox 瓒冲钀藉湪璇?surface 鍐呯殑鍏冪礌锛岃儗鏅厓绱犱笉鑳借繘鍏ヨ韩浠界鍚嶆垨鐐瑰嚮 frontier銆傜煭涓旈潪 scrollable 鐨?popup/menu 鐩存帴璁颁负 static scope锛屼笉鎵ц鏁撮〉 swipe/闀垮浘鎷兼帴銆?5. 鐧昏鑺傜偣鏃剁珛鍗充粠褰撳墠鍙氦浜掑厓绱犵敓鎴?`discovered` capabilities锛屽悎骞跺埌 page/variant 鐩綍锛涙埅鍥句笌 geometry 鐣欏湪 node artifact锛宺ecipe 鍙啓璇箟 selector銆?6. 引擎按 node/region/element 覆盖账本筛选 frontier，只允许明确 `category=navigation|nav` 的元素进入可执行候选；感知与账本的稳定顺序就是调度顺序，不再调用 Explorer chooser。`shallow/display/dangerous` 以及分类缺失或未知的元素只保留为 inventory，不能因 button/link/tab/menu/row 等 UI 类型或 stateful 字段重新升级。Create/Add 等入口必须由感知层标为 navigation；安全功能开关还必须同时满足既有 function-set、可逆、无风险与权限条件。disabled/login/permission、安全风险、状态恢复、实时重绑和 probe/restore 门保持不变。7. 鐐瑰嚮鍓嶅繀椤诲瀹炴椂甯ч噸鏂?grounding/缁戝畾锛涘巻鍙插潗鏍囦笉鑳界洿鎺ヤ綔涓烘墽琛屽潗鏍囥€傜粦瀹氬湪 dialog/popup 涓婄殑鍏冪礌鍏堜富鍔?capture 鏈€鏂?observation锛岀鐢?OCR/template 蹇嵎鍛戒腑锛屽苟纭鍚岀被 active overlay 浠嶅瓨鍦ㄣ€乴ive surface bbox 涓庤褰曢噸鍙犱笖鍊欓€変粛鍦ㄥ叾涓紱娴眰娑堝け鍚庤儗鏅笂鐨勫悓鍚嶆爣绛句笉鑳芥帴绠＄偣鍑汇€倀ab-bar 鍚搁檮鍙鍚屼竴鏄惧紡 `tab_bar` region 鐢熸晥锛岃惤鐐瑰繀椤讳粛鍦ㄨ region bbox 鍐呫€?8. 姣忔瀹為檯 GUI 鍔ㄤ綔鍦ㄤ氦缁?`env.step()` 鍓嶅厛鍚戝搴?`ActionEdge.attempts[]` 杩藉姞 `attempted`锛屽啀鐢辨墽琛?focus/effect/landing 鏇存柊鍚屼竴璁板綍锛涜繖鏍峰悗绔湪宸叉姇閫掔偣鍑诲悗鎶涘紓甯告椂浠嶇暀涓?`execution_error`銆傚彧鏈?committed銆乣landing_verified=True` 鐨勬垚鍔?attempt 鎵嶄护杈瑰彲璺敱銆佹彁浜?visited/region/memory锛屽苟鎶婂尮閰?capability 鏅嬪崌 verified銆?9. Create/Add銆佸～鍐欍€佷繚瀛樸€佹墦寮€鏉＄洰鏄櫘閫?frontier 鍔ㄤ綔锛屼腑闂?Page/Variant 鑷劧鐧昏锛涢亶鍘嗕笉鏋勯€犫€滆嫢鏃犺祫婧愬垯鍒涘缓鈥濈殑 domain prerequisite 鍒嗘敮锛屼篃涓嶈皟鐢ㄩ粯璁?resolver銆侻13 浠嶅湪鑳藉姏鎵ц闃舵淇濈暀鐙珛 prerequisite runtime銆?10. 鐐瑰嚮瀵艰嚧鐩爣 app 闂€€鏃惰褰?`app_crash`锛涚‘璁ゆ墦寮€澶栭儴 app 鏃惰褰?`external_app`銆傚け璐ャ€乶o-effect銆乥locked 鍜岀鍦?attempt 鍧囦繚鐣欏湪鍔ㄤ綔杈逛笅锛屼絾涓嶈繘鍏?routing view 鎴?verified capability銆俻ost-click frame 浠嶅厛鐧昏銆佸悗楠屾敹锛涗絾鑻ョ姸鎬佹帶浠剁殑婧?钀藉湴璇箟 page銆佸畬鏁寸粨鏋勫寲 state facts銆乻elected modes 涓庡凡鐭?off/on 鍊奸兘璇佹槑鏈彉鍖栵紝涓旇钀藉湴鑺傜偣鏄叏鏂般€佹棤宸叉彁浜ゆ嫇鎵?verified attempt/寮傚父寮曠敤鐨?provisional state锛屽紩鎿庝細鎶婃湭鎻愪氦 attempt 褰掍竴鍥炴簮鑺傜偣骞跺師瀛愬洖鏀惰 provisional state銆備换浣曡瘉鎹己澶便€侀敊椤点€佹湭鐭ュ€笺€佸凡鎻愪氦寮曠敤鎴栨竻鐞嗕笉鍙橀噺鍐茬獊閮芥嫆缁濆洖鏀跺苟淇濇寔 fail-closed銆?11. 闇€瑕佽繑鍥炲叾浠?frontier 鏃剁敱 `VisualRouter` 鍦?`routing_graph` 涓婅鍒掞紱鏃犲彲闈犺矾寰勬椂鍙?relaunch 鍚庝粠瀹為檯钀界偣閲嶆柊瑙勫垝銆傚凡鏈夊浘鍚姩銆乺elaunch 鍜?Router hard reset 鐨勮瀵熷彧閲囩敤宸茬櫥璁?`state_id` 鍙婂叾鏃㈡湁璺緞锛涙湭鐭ラ〉闈㈣缃?`state_restore_failed`锛屼笉鐧昏鎴愭柊鐨勮捣鐐广€傜┖鍥鹃娆″惎鍔ㄤ笌鏅€氱偣鍑诲彂鐜版柊椤甸潰涓嶅彈姝ら檺鍒躲€?12. 姣忎釜 Page@Variant 鐨勬暣椤垫垨绋冲畾 region 婊氬姩鑼冨洿蹇呴』鎸佷箙鍖栧埌 `scroll_ledger`锛岃瘉鏄?static 鎴栫湡瀹炲埌杈?bottom锛屽苟纭鍥炲埌 canonical top锛涚煭 popup/menu 浠?`classification=static, termination=static, steps=0` 鏄庣‘闂悎锛岃€屼笉鏄悜澶辨椿鑳屾櫙鍒楄〃鍙戦€?swipe銆俬it cap銆乷ff-app銆乪rror銆乽nknown 鎴栨仮澶嶅け璐ュ潎涓嶇畻瀹屾暣銆傚綋鍓嶉〉鍊欓€変负绌轰笖鍑嗗缁撴潫鏃讹紝鑻ュ凡鏈夋湭瀹屾垚 scope 鍙璁¤繃涓€娆★紝鍒欐部鐜版湁 register/revisit 璺緞琛ュ涓€娆★紱琛ュ鍚庝粛涓嶅畬鏁村氨浠?`scroll_incomplete` 鍋滄銆傚凡瀹屾垚 shared region 鍙鐢ㄣ€侫ndroid/touch 闀垮浘鎷兼帴鎶婂浐瀹?status/navigation 甯︿綔涓?sticky 涓嬮檺锛屽洜姝ゅ姩鎬佹椂閽熴€佷俊鍙锋垨 gesture pill 姣忓抚鍙樺寲涔熷彧鍦?composite 椤?搴曚繚鐣欎竴娆★紱鍒嗗潡鎰熺煡鍐嶆寜 `y_map` 鐨勬簮甯ц杩囨护绯荤粺甯︼紝middle tile 涓嶈兘鎶?seam 涓婄殑绯荤粺 UI 鐢熸垚涓哄簲鐢ㄥ厓绱犮€?13. 鍥句笌鑺傜偣浜х墿鍛ㄦ湡鎬у師瀛愪繚瀛橈紝鍙敱 `visual_resume.py` 鎭㈠锛汸age/Variant銆乧apability銆丄ctionEdge attempts銆乺egion/寮傚父/scroll 璐︽湰鍜?action counter 涓€骞舵仮澶嶃€?14. `frontier_empty` 鍙〃绀鸿皟搴?frontier 宸茶€楀敖锛屼笉鍗曠嫭绛変簬閬嶅巻瀹屾垚銆侰LI 鎬诲啓 `completion.json`锛涘彧鏈?8 椤硅瘉涔︽鏌ュ叏閫氳繃鎵嶆槸 `certified`銆傜洰鏍囬噸缁戝け璐ャ€佹墽琛屽紓甯搞€乽ncertain銆乿erification failed 绛変笉鑳介潬寮傚父璁板綍娲楁垚瀹屾垚锛沝isabled/permission/risk/no-effect/external-app/crash 绛夋槑纭瓥鐣ョ粓鎬佸彧鍙棴鍚堝搴旀帶浠躲€傚浜庡悓鏋?navigation group锛屽彧鏈変竴涓湡瀹?`verified_attempt` 浠ｈ〃鍙互瑕嗙洊鍏朵綑鍙傛暟鍖栧埆鍚嶏紱浠ｈ〃鑷韩鐨?abnormal/no-effect銆乻elected/back 鎴?inventory 涓嶈兘鏇垮厔寮熷鑸」缁撴銆?
 姝ｅ紡鍏ュ彛鍚姩 `tools/live_status.py` 鏃朵細浼犲叆琚洃鐫ｇ殑閬嶅巻 PID銆傜洃瑙嗗彴涓嶄互
@@ -173,7 +206,107 @@ Capability recipe 鍙厑璁稿姩浣滅被鍨嬨€佽瑙夎涔?selecto
 1. 浠?capability-backed instruction 鍜岃瑙夊浘寮€濮嬶紝涓嶆帴鏀舵棫 Scenario銆?2. 姣忎釜 app 淇濇寔鐙珛 `StateGraph` 涓?adapter锛涜法 app 鏄樉寮?1-step boundary锛屼笉寤虹珛铏氭瀯鐨勮法鍥捐竟锛屼篃涓嶅悎骞惰妭鐐?namespace銆?3. 鍚屼竴 app 鍐呭彧鍦?schema v3 鐨?verified `routing_graph` 涓婃寜 edge `action_steps` 姹傛渶灏?GUI 鎿嶄綔璺緞锛沜apability 鑷韩鎴愭湰鍜?app switch 鎴愭湰涔熻繘鍏ヨ皟搴︺€傛樉寮忎緷璧栦笌 `fixed_order` 浼樺厛浜庨噸鎺掍紭鍖栥€?4. 瀵艰埅/鑳藉姏/鍓嶇疆鍔ㄤ綔閮戒娇鐢?`before screenshot 鈫?identify 鈫?live ground/relocate 鈫?execute 鈫?settle 鈫?identify/verify 鈫?commit`锛沜apability `execution_recipe` 鐨勬瘡涓?primitive 閫愭閲嶆柊 capture/ground/settle锛屽亸鑸湪棰勭畻鍐呬粠瀹為檯钀界偣閲嶈鍒掋€?5. 鍓嶇疆鏉′欢鍙厛缁戝畾宸叉湁璧勬簮锛屾垨鎵ц鏈€鐭?setup recipe 鍚庨噸瑙勫垝锛涘彧娓呯悊鏈疆鍒涘缓璧勬簮銆俙requires.kind=login`锛屾垨 capability name/execution recipe 鏄庣‘鍚?sign-in/login 璇箟鏃讹紝M13 鍦?grounding 鍓嶇洿鎺ヨ繑鍥?`needs_user` 涓?0 GUI 鍔ㄤ綔锛涘嵆浣?atom 婕忔爣 login 涔熶笉鑷姩鐧诲綍銆?6. 姣忎釜 capability ref 蹇呴』閫氳繃 VLM 鍙鎴愬姛璋撹瘝/鏁堟灉鍒ゅ畾锛屾渶缁?instruction 杩橀渶鐙珛瀹屾垚鍒ゅ畾锛涗换浣曟湭鐭?澶辫触閮?fail-closed銆?7. 閲囬泦杞ㄨ抗鍙繚瀛樻埅鍥俱€佽瑙?grounding銆佸浘鑺傜偣/杈?provenance銆佸姩浣滃拰妯″瀷鍒ゆ柇锛涗笉淇濆瓨鎴栬姹?UI 鏍戙€?8. 褰撳墠 `EngineVisualAdapter` 缁熶竴妗岄潰/绉诲姩瑙嗚鍔ㄤ綔杈圭晫锛氬疄鏃?relocation 鍚庢敮鎸?click/right-click/double-click/long-press銆佽涔?drag锛屼互鍙?type/press/hotkey/scroll/back锛涚Щ鍔ㄧ鍙﹀厑璁?home銆俤rag 蹇呴』鍚屾椂鐢?`source_selector/target_selector` 瀹氫綅褰撳墠甯у彲瑙佽捣缁堢偣锛屾寔涔呭潗鏍囦細琚墺绂汇€傛闈?back 褰掍竴涓?`Alt+Left`锛屾闈㈡柟鍚?scroll 褰掍竴涓?wheel `dy`銆傚綋鍓嶄笉澹版槑鑷敱杞ㄨ抗銆佸鎸囨墜鍔挎垨涓嶅彲瑙佹嫋鎷界洰鏍囧凡瑕嗙洊銆?9. `CollectionWriter` 鏄惤鐩樼粍浠讹紝涓嶆槸鎵ц鍣紱鎵归噺閲囬泦浠嶅繀椤荤敱鍗曞啓鑰呮垨鍙悎骞跺垎鐗囧啓 manifest銆?
 ## 8. 楠岃瘉闂ㄦ
 
-schema v3銆丳age/Variant 涓?capability-driven traversal 鐨勬渶灏忕绾块棬妲涳細
+### Semantic block identity current state (2026-07-17)
+
+With `--semantic_inventory`, block inventory remains bbox-free and uses only
+observation-local `b0...` ids. Before page registration and frontier scheduling,
+one transient normalized_1000 block-localization call creates crop evidence; one
+bounded batch visual judge then aligns all current blocks to prior-frame,
+likely-page-roster, and small same-surface app-local candidates. Role is only a
+ranking hint: role-label or `identity_anchor` drift cannot alone split identity.
+The RegionRegistry mints stable `rN` concepts and owns action coverage. Page
+region sets use `region:rN` plus `tab_selected:<name>`, so shared navigation can
+retain one block concept while selected pages remain distinct. No block bbox is
+persisted in elements, semantic blocks, graph data, or page identity.
+
+For every newly registered semantic state, each successfully localized block
+crop is additionally persisted as
+`node_artifacts/<state_id>/region_<region_id>.png`. This reuses the existing
+single batch localization call and does not persist bbox data. Missing or
+out-of-bounds blocks log a warning and receive no image; downstream Region
+function extraction never substitutes `screenshot.png`, preferring the stable-id
+image and retaining only the historical `region_<role>.png` read fallback.
+
+Page identity is map-guided and frozen after assignment. For a known source and
+executed action, the VLM chooses among graph-neighbor Page candidates; only an
+explicit `NEW` decision creates a new Page concept. A revisit may enrich semantic
+elements, Regions, observed facts, and Variant evidence, but it cannot recompute
+or replace the assigned `page_id`. Region screenshots and Region membership are
+therefore not Page-identity inputs. Resume installs the persisted Page ID instead
+of deriving another identity from the current observation. Legacy
+`page_anchor_tokens` are stripped when old graphs are loaded and the former
+`hierarchical_page_identity_v1` marker is normalized to
+`semantic_page_variant_v1`; new artifacts no longer emit Page-anchor fields.
+
+`block_identity_attempts/` stores optional crop atlases/crops and JSON diagnostics
+including descriptors, bounded candidates, raw response, validated mapping, and
+created concepts. Persisted concept ids/clicked coverage rehydrate from graph.
+Representative crops do not currently rehydrate into the registry, so the first
+post-resume visual alignments are intentionally limited and fail closed by
+minting concepts until fresh representatives exist. Legacy semantic hash ids
+remain loadable; seamless semantic concept matching across resume is not claimed.
+
+Landing failure and physical cursor position are tracked separately. An ordinary
+navigation `no_effect` remains an uncommitted failed attempt, but when the
+post-click frame is confidently registered as a different pre-existing state,
+the next `RunCursor` adopts that state's durable path/replay hints and the live
+observation. New/untrusted landings, missing runtime state, stateful actions,
+`uncertain`, and `transitioned_inconsistent` retain their existing fail-closed or
+source-recovery behavior.
+
+Router keeps shared coverage separate from source-local transition evidence.
+Top bars, overflow menus, and other host-relative actions remain
+`provenance=shared_pending` with `dst=None`. Explicit peer-navigation regions
+(tab bars, bottom navigation, and navigation sidebars) may expose a unique
+`peer_inferred` target learned from a verified occurrence or a selected peer.
+The inference is only a route hint: Router must execute the live semantic click,
+verify the actual landing identity, and then persist a source-local verified
+edge. Map-guided registration continues to require `direct_verified` evidence.
+The frontier does not let region/global click coverage suppress a peer-navigation
+control until that current source owns such a direct edge; a selected control
+identifies the current page but is not recorded as click coverage.
+Homogeneous `group` collapse applies only to parameterized content rows, never
+peer-navigation regions. Tabs, sidebars, bottom navigation, and navigation bars
+keep sibling destinations independently explorable; runtime commit, resume, and
+completion all exclude those roles from `_explored_groups`/`group_alias`.
+
+Successful natural Back/Close ascents are harvested as verified, regionless
+virtual navigation edges with `action_type=BACK`,
+`selector.virtual_action=navigate_back`, and
+`effect_kind=return|dismiss_overlay`. They carry no visual element id/label or
+Region, so they cannot affect Region coverage, capability promotion, grounding,
+or normal frontier selection. Router replays them only through its Back
+primitive. Normal clicks use `effect_kind=forward|peer_navigation`. Every
+inferred or return hop is persisted only after live identity verification.
+
+Router click execution distinguishes `not_attempted`, `dispatch_unknown`, and
+`action_dispatched`; compensating Back is forbidden after either of the first
+two because an `env.step()` exception cannot prove whether delivery occurred. Under
+`--semantic_inventory`, Router click reads one durable source-state element by
+stable region/name and performs only target grounding/review. Router identify
+uses fresh semantic inventory plus read-only local-`bN` to existing-`rN`
+alignment; unresolved/NEW blocks return unknown without mutating RegionRegistry
+or graph identity. Semantic touch Back prefers an explicit grounded back/close
+control. Android system Back is a special non-grounded Router primitive: when no
+visible control exists, or its grounding fails, recovery tries it once and
+verifies the landing. If it exits a true root page, existing on-app recovery
+remains the fallback. Legacy
+`detect_and_name()` still serves non-semantic and not-yet-migrated runtime paths;
+this is Router semantic-path isolation, not legacy detector removal.
+
+Verification is selected from the changed contract and its impact. Use the
+smallest sufficient tier; historical change-log evidence does not make a test
+mandatory for unrelated later work.
+
+| Tier | Trigger | Required evidence |
+|---|---|---|
+| Tier 1 — documentation or non-behavioral change | No executable behavior or runtime contract changes | Review the rendered/text change and run applicable documentation, diff, or static checks. |
+| Tier 2 — module-local behavior change | Behavior is contained within one module and does not alter a shared contract | Run focused tests for the changed behavior, directly affected adjacent-contract tests, and applicable syntax/static checks. |
+| Tier 3 — shared framework contract or release-risk change | Shared data contract, entry point, default, schema, Router, resume, completion, cross-module architecture, or release validation changes | Run the framework-contract/release regression gate below. If a command cannot run, record the omitted command, reason, and validation gap. |
+
+The commands below are the **Tier 3 framework-contract/release regression gate**
+for schema v3, Page/Variant, and capability-driven traversal. They are not the
+default gate for every small or module-local change:
 
 ```powershell
 python -B tests/test_graph_event_ledger.py
@@ -226,6 +359,317 @@ python -m compileall -q gui_rewalk/src/core gui_rewalk/env
 1. 鏇存柊鏈枃鈥滃綋鍓嶇幇鐘垛€濆搴旂珷鑺傘€?2. 鏇存柊鐩稿叧妯″潡鏂囨。銆?3. 鍦ㄤ笅鏂硅拷鍔?changelog锛屽啓鏄庤涓恒€乻chema/CLI銆佽縼绉诲奖鍝嶃€佹枃浠躲€侀獙璇佸懡浠ゅ拰缁撴灉銆?4. 涓嶅緱鎶婁粎鏈夐潤鎬佹鏌ュ啓鎴愮湡鏈?VLM 宸查獙璇併€?
 ## 11. 鍙樻洿鏃ュ織
 
+### 2026-07-18 — Mingle deterministic Android communication fixture
+
+- Fixture/UI: added `synthetic_mobile_app/`, a daily-use styled 412x915 Mingle
+  chat application with 8 semantic Pages, 42 page controls, 3 long pages, and
+  new-chat/attachment/clear-history active surfaces. Its standalone HTML,
+  Android WebView asset, inspector, oracle, 17 current-prompt Qwen-shaped
+  responses, validator, smoke flow, and reference captures describe the same
+  Page/block/control/transition/scroll contract without changing the prompt.
+- Lifecycle/config: registered `app_name="mingle"` as
+  `com.guirewalk.mingle/.MainActivity`, allowlisted clean data reset, and added a
+  first-launch `adb install -r` path for the repository APK. Installation is
+  remembered only on the current env, while existing preserve-data restart and
+  explicit clean-start semantics remain unchanged for other applications.
+- Files: `synthetic_mobile_app/*`, `gui_rewalk/src/config/config.py`,
+  `gui_rewalk/src/core/graph/mobile_ops.py`, the focused mobile fixture tests,
+  Android/environment module docs, and this current-state/changelog entry.
+- Verification: `python -m pytest -q tests/test_synthetic_mobile_fixture.py
+  tests/test_synthetic_fixture_app.py tests/test_app_lifecycle_preserve.py
+  --basetemp artifacts/scratch/pytest_mingle_mobile_final` -> `8 passed in
+  0.78s`; explicit `python -m py_compile` for the new/affected Python files and
+  targeted `git diff --check` -> exit 0 (line-ending warnings only);
+  `python synthetic_mobile_app/smoke_test.py` ->
+  `PASS Mingle mobile navigation/state/overlay/scroll smoke`; reference capture
+  regenerated 8 viewport/full-page/surface PNGs. `mingle-debug.apk` was packaged
+  successfully on the host and has SHA-256
+  `E42DFECC204E5375EA9EFABE8389FDCD7B42B08B96999E963DA2F1B4ED1253EE`.
+  `adb devices` listed no connected AVD, so no real Android click, Qwen/VLM call,
+  live traversal, or completion certificate is claimed.
+
+### 2026-07-18 — Dayline desktop presentation and canonical VM app name
+
+- Presentation: changed the visible synthetic application from a narrow
+  test-oriented surface to a 1365x900-oriented Dayline desktop workspace with a
+  persistent sidebar, top toolbar, documents, recent activity, weekly summary,
+  settings, product notes, popup, dialog, and three natural long pages.  Internal
+  Page/control/action IDs and the 8 Page / 30 block / 43 control contract remain
+  unchanged; fixture/oracle/benchmark terminology is no longer visible in the app.
+- Lifecycle: canonical launch is now `--app_name dayline`; the maximized Chrome
+  app-mode guest installation, `/tmp/gui_rewalk_fixture` path, isolated profile,
+  and clean-start boundary are unchanged.  `rewalk fixture` remains a compatible
+  alias, and both aliases install the embedded HTML before launch.
+- Prompt/oracle: updated the machine oracle, 15 generated Qwen-shaped responses,
+  Playwright flows, and reference images to the visible Dayline labels without
+  changing `SEMANTIC_INVENTORY_PROMPT`, parser fields, graph schema, Router, or
+  completion policy.  Unique identity/surface anchors avoid false merge and
+  detached-overlay findings despite repeated sidebar labels.
+- Verification: `python -m pytest -q tests/test_synthetic_fixture_app.py
+  tests/test_app_lifecycle_preserve.py --basetemp
+  artifacts/scratch/pytest_dayline_desktop_final2` -> `4 passed in 1.01s`;
+  explicit `python -m py_compile` for affected Python files -> exit 0;
+  `python synthetic_app/smoke_test.py` ->
+  `PASS Dayline navigation/state/overlay/scroll smoke`; reference capture
+  regenerated 7 desktop/full-page PNGs and Home/Documents were visually inspected.
+  These are local headless Chromium, offline parser/stub, unit, and static checks.
+  The in-app browser could not claim the existing `file://` tab because that URL
+  is blocked by its policy.  No VMware guest, real Qwen/VLM call, live traversal,
+  or completion-certificate run was performed.
+
+### 2026-07-18 — deterministic fixture app and current-prompt Qwen oracle
+
+- Environment: added repository-owned `app_name="rewalk fixture"`.  Desktop
+  launch copies the generated standalone HTML through the existing guest Python
+  channel to `/tmp/gui_rewalk_fixture/index.html`, starts Chrome app mode with a
+  dedicated `/tmp/gui_rewalk_fixture/profile`, and requires neither network nor
+  host/guest file sharing.  `--clean_start` clears only that profile;
+  data-preserving restart retains its local state.
+- Fixture contract: `synthetic_app/oracle.json` defines 8 semantic Pages, 30
+  blocks, 43 controls, 3 long scroll scopes, 2 active overlays, Page/Variant
+  expectations, and required transitions.  The inspector and 7 reference images
+  expose this truth to humans; `validate_graph.py` aligns opaque runtime Page IDs
+  and reports missing/split/merged Pages, controls, direct verified transitions,
+  detached overlays, and incomplete long-scroll evidence.
+- Prompt reuse: 15 generated Qwen-shaped observation replies use the unchanged
+  `SEMANTIC_INVENTORY_PROMPT` field contract and contain no geometry.  Long-page
+  replies list only the selected top/bottom viewport; popup/dialog replies exclude
+  the inactive background.  `QwenFixtureStub` is explicit offline parser input,
+  not screenshot recognition and not live-model evidence.
+- Files: `synthetic_app/*`, `gui_rewalk/src/config/config.py`,
+  `gui_rewalk/src/core/app_lifecycle.py`, focused tests, environment module docs,
+  and this current-state/changelog entry.  Existing graph schema, Router,
+  perception prompt, and completion policy are unchanged.
+- Verification: `python -m pytest -q tests/test_synthetic_fixture_app.py
+  tests/test_app_lifecycle_preserve.py --basetemp
+  artifacts/scratch/pytest_fixture_app_final` -> `4 passed in 1.03s`; explicit
+  `python -m py_compile` for every new/affected Python file -> exit 0;
+  `python synthetic_app/smoke_test.py` ->
+  `PASS fixture navigation/state/overlay/scroll smoke`; reference capture
+  generated 7 PNGs and Home, Library/Activity long pages, popup, dialog, and the
+  oracle inspector were visually inspected.  These are local headless Chromium,
+  offline stub, and static/unit checks.  No VMware guest, real Qwen/VLM call,
+  live traversal, or completion-certificate run was performed.
+
+### 2026-07-18 — freeze assigned Page identity and remove hierarchical Page anchors
+
+- Identity contract: the map-guided source/action/neighbor decision remains the
+  only online authority for selecting an existing Page. A newly created Page ID
+  is frozen; revisits may add elements, Regions, facts, and Variant evidence but
+  cannot rename or re-hash the Page. Resume uses the persisted Page ID.
+- Removed contract B: block `page_identity`, Region-derived Page anchors,
+  `page_anchor_tokens`, the hierarchical Page hash/version, and their prompt,
+  graph, artifact, and resume plumbing were removed. Element `identity_anchor`
+  remains only as Region-member stability evidence and does not identify Pages.
+  Loading an old graph drops Page-anchor fields and normalizes the legacy version
+  marker without changing its persisted Page ID.
+- Transition-viewer audit (read-only): the latest Clock graph has one verified
+  root and all seven States are routing-reachable. It stopped because Qwen
+  returned invalid semantic-inventory JSON after `Expand alarm`. Independent
+  incomplete evidence remains: semantic-inventory runs wrote no scroll-ledger
+  scopes, the saved run predates the peer-navigation `group_alias` correction,
+  and two `More options` capabilities reference element IDs absent from their
+  final revisited node snapshots. No device action was performed by this audit.
+- Files: `state/{registry,registration,block_identity}.py`,
+  `grounding/region/{registry,scroll,__init__}.py`, `visual_resume.py`,
+  `visual_perception.py`, `visual_engine.py`, `prompts/grounding.py`,
+  `artifacts.py`, `graph/state_graph.py`, focused tests, and current module docs.
+- Verification (offline/static only): targeted `py_compile` for the changed
+  production modules -> exit 0; `python -m pytest -q
+  tests/test_frozen_page_identity.py tests/test_semantic_block_identity.py
+  tests/test_map_guided_identity.py tests/test_resume_from_graph.py --basetemp
+  artifacts/scratch/pytest_frozen_page_identity_final` -> `29 passed in 1.05s`;
+  `python -m pytest -q tests/test_traversal_completion_certificate.py --basetemp
+  artifacts/scratch/pytest_page_completion_final` -> `9 passed in 0.10s`. These
+  checks are not live VLM, emulator, or runtime traversal validation.
+- Deploy/live smoke: archive SHA-256
+  `564f61045c993899086a8256b6af4bf609eaf1434b95510b9f9ced2d2c86ae6c`
+  was deployed to deploy-asr after creating
+  `/home/shenghonghui/deploy_backups/guiwalk_before_frozen_page_20260718_0156.tgz`.
+  The same focused suites passed remotely (`29 passed`, then `9 passed`). Two
+  read-only Android/Qwen semantic-inventory traversals were started on ports
+  5628/8628 (`android_settings`) and 5630/8630 (`android_clock`). Both completed
+  root registration and created a second Page/State (`Your info` and `Alarm`)
+  without Page-ID recomputation. Settings then stopped fail-closed with
+  `state_restore_failed` (2 States/1 verified action): after Back, both direct
+  observation and a data-preserving restart returned
+  `unresolved_semantic_block`, so its certificate is incomplete. Clock remained
+  active and reached five States; a Back ascent from `ambient_clock` was
+  recognized as `Alarm`, routed to the existing Clock node, and the Clock
+  revisit merged without changing its Page ID. This is live smoke evidence, not
+  a completed two-app certification. The Settings recovery failure is a separate
+  strict State/Region re-identification issue, not evidence that frozen Page
+  identity failed.
+
+### 2026-07-17 — Clock shared-navigation/return-edge accounting fix
+
+- Root cause: the first Clock state opened on persisted Bedtime. Frontier marked
+  its selected Bedtime tab as region-clicked even though no Bedtime click had
+  occurred. On Alarm, shared coverage could therefore prune Bedtime before
+  Alarm→Bedtime was observed. Bedtime→Alarm already existed; the missing relation
+  was the reverse host-local transition.
+- Frontier now separates shared exploration coverage from source-local direct
+  edge evidence. Selected navigation is not click coverage, and explicit peer
+  tabs/sidebars remain eligible on a source until its direct edge is verified.
+- Router may plan a unique `peer_inferred` tab/sidebar target from a selected or
+  verified occurrence. It still executes the real semantic click, verifies the
+  live landing identity, and then records the source-local edge. Host-relative
+  top-bar/overflow actions remain `shared_pending`; map-guided registration
+  continues to require `direct_verified` evidence.
+- Natural successful Back/Close ascent is harvested after identity verification
+  into the existing ActionEdge schema with `effect_kind=return` or
+  `dismiss_overlay`; replay invokes Back rather than click. Click effects are
+  `forward` or `peer_navigation`. No general transition-classification VLM call,
+  pre-emptive A→B→A→B validation loop, or separate return-edge schema was added.
+- Files: `navigation/router.py`, `navigation/frontier.py`, `visual_engine.py`,
+  `state/registration.py`, `graph/state_graph.py`, focused tests, and the current
+  visual-traversal/state-graph module documentation. Concurrent Region screenshot
+  persistence files were not edited.
+- Verification (offline/in-memory/static only): targeted `python -m py_compile`
+  on the five changed production modules exited 0;
+  `python -m pytest -q tests/test_visual_router.py tests/test_frontier_policy.py
+  tests/test_map_guided_identity.py` -> `36 passed`; `python -m pytest -q
+  tests/test_visual_run_state_machine.py` -> `19 passed`. No VM, device, real
+  Qwen/VLM, or live Clock traversal was run, so this is implementation evidence,
+  not live traversal completion.
+
+### 2026-07-17 — Peer-navigation group aliases no longer retire sibling tabs
+
+- Root cause found live: after the region/source-local fix, Clock exploration
+  still left Bedtime unclicked because Qwen emitted `group=bottom_nav`. The old
+  homogeneous-list policy treated one verified tab as representative of all
+  sibling destinations; completion then incorrectly resolved Bedtime as
+  `group_alias` of Clock.
+- Behavior: homogeneous group collapse remains for parameterized content lists
+  such as alarms/apps/songs, but explicitly excludes peer-navigation roles in
+  frontier filtering, successful coverage commit, resume reconstruction, and
+  completion certification. Alarm/Clock/Bedtime remain separate navigation
+  obligations even when they share one region and one VLM group label.
+- Files: `navigation/frontier.py`, `visual_engine.py`, `visual_resume.py`,
+  `graph/traversal_completion.py`, focused frontier/completion/resume tests,
+  `design/modules/visual_traversal.md`, and this file. No graph schema or page
+  identity contract changed.
+- Verification (offline/static): focused peer-group checks reported `2 passed`;
+  the directly affected three-file set reported `17 passed`; targeted production
+  and test `py_compile` exited 0 after the final role-set alignment. Re-evaluating
+  the live graph with the corrected completion code reports Alarm's Bedtime as
+  `outcome=unresolved`, `region=primary_navigation`, `group=bottom_nav`, rather
+  than the old false `group_alias`. The preceding live
+  Qwen Clock run reached 7 states/11 actions and proved source-local Alarm
+  More-options exploration, but stopped incomplete at `perception_unavailable`
+  after Qwen returned invalid semantic-inventory JSON for `Expand alarm`. That
+  live run exposed the Bedtime alias bug and is not validation of this subsequent
+  fix.
+
+### 2026-07-17 — Android system Back fallback for control-less pages
+
+- Recovery: semantic Router Back still prefers an explicit grounded Back/Close
+  control, but a touch surface without one now sends one Android system Back and
+  verifies the actual landing. A visible control whose live grounding fails also
+  falls back to the same system primitive. This fixes fullscreen/detail pages
+  that expose no visual return affordance; a true root-page exit remains covered
+  by the existing on-app recovery path.
+- Files: `visual_engine.py`, focused semantic-grounding test,
+  `design/modules/visual_traversal.md`, and this file. No graph schema, frontier,
+  page identity, completion, or ordinary click-grounding contract changed.
+- Verification (offline/static): `python -m pytest -q
+  tests/test_semantic_inventory_grounding.py -k "semantic_touch_page_without_control
+  or router_env_error"` -> `2 passed, 17 deselected`; targeted `py_compile` of
+  `visual_engine.py` and the focused test exited 0. Live Android Clock validation
+  is started separately and is not claimed by these checks.
+
+### 2026-07-17 — Phase-1 semantic Router safety hotfix
+
+- Routing: shared Region occurrences keep inventory and region-keyed coverage,
+  but no longer inherit a destination verified on another source. They expose
+  `shared_pending` / `dst=None`; a current-source verified direct edge overrides
+  them and remains routable with source/region/provenance metadata. This
+  temporarily disables all cross-host destination inheritance, including bottom
+  navigation and sidebars, until verified pending/absolute sharing lands.
+- Execution/recovery: Router click results distinguish `not_attempted`,
+  `dispatch_unknown`, and `action_dispatched`; no compensating Back is attempted
+  after either of the first two. An `env.step()` exception is dispatch-uncertain,
+  never treated as safely dispatched. Semantic click
+  resolves one durable source-state element by stable region id and name, then
+  uses target-only grounding/review. Semantic identify performs read-only
+  existing-concept alignment before state identity; NEW/unresolved blocks fail
+  unknown without registry/graph mutation. Semantic touch Back uses an explicit
+  grounded back/close control and does not send raw Back on a root page without
+  an overlay/control. Legacy `detect_and_name()` remains for non-semantic and
+  not-yet-migrated paths; no full removal is claimed.
+- Files: `navigation/router.py`, compatibility `visual_router.py`,
+  `visual_engine.py`, `state/block_identity.py`, three focused tests, this file,
+  and `design/modules/visual_traversal.md`. No CLI, graph schema, page identity,
+  completion, ordinary frontier landing, or click-verifier contract changed.
+- Verification (offline/static only): `python -B -m pytest -q
+  tests/test_visual_router.py tests/test_semantic_block_identity.py
+  tests/test_semantic_inventory_grounding.py tests/test_visual_run_state_machine.py
+  tests/test_map_guided_identity.py` -> `74 passed, 1 warning` after the final
+  dispatch-unknown review correction. Targeted `py_compile` and the Section 8 `compileall` command
+  exited 0. The remaining Section 8 commands passed, including catalog/executor
+  (`22 passed`), except the architecture script: its visual-engine `<2800` gate
+  now passes at 2799 lines, then it stops on a pre-existing dirty-tree
+  compatibility gap because `visual_agents.py` does not export the already-added
+  `BlockIdentityJudge`. That shim is outside this bounded package, so the gate is
+  not claimed fully green. A later bounded Android Clock run with Qwen
+  `qwen3.7-plus` at
+  `artifacts/runs/mobile_clock_qwen_router_phase1_20260717/20260717/android_clock`
+  produced 9 states / 8 actions and stopped normally at `max_states`. It
+  registered separate verified direct `More options` edges for Alarm and Clock,
+  while the reached Bedtime node had no inherited direct popup edge. Root-page
+  recovery also logged `touch_root_without_control` instead of sending raw Back;
+  the old `state_restore_failed` crash did not recur. The budget ended immediately
+  after Bedtime registration, so physically opening Bedtime's menu remains
+  outside this bounded live run.
+
+### 2026-07-17 — known-state no-effect cursor resynchronization
+
+- Behavior: a rejected ordinary navigation `no_effect` still commits no edge,
+  coverage, visited state, or capability. When its registered observation is a
+  different existing state with runtime data, the cursor now adopts that known
+  state's persisted path/replay hints plus the current observation. This fixes
+  popup/off-app recovery returning physically to a known base page while the
+  logical cursor remained on the popup.
+- Safety/scope: new provisional landings, missing runtime state, stateful actions,
+  `uncertain`, `transitioned_inconsistent`, and `blocked` behavior are unchanged.
+  Page/State identity, Router, grounding, click verification, graph schema,
+  completion, entry points, and defaults are unchanged.
+- Files: `runtime/landing.py`, `tests/test_visual_run_state_machine.py`, this
+  document, and `design/modules/visual_traversal.md`.
+- Verification: `python -B -m pytest -q tests/test_visual_run_state_machine.py
+  tests/test_map_guided_identity.py` and targeted `py_compile` cover the known
+  popup-to-base resync and the untrusted-new-state negative case. These are
+  offline in-memory/static checks (`35 passed`). A bounded Android Clock rerun at
+  `artifacts/runs/mobile_clock_cursor_resync_noclean_20260717/20260717/android_clock`
+  produced 7 states / 6 verified actions and did not repeat the old
+  popup-belief/base-frame source mismatch: after Screen saver reached the Android
+  full-screen instruction, recovery registered the relaunched Clock frame as the
+  existing `76111f90` state and then successfully traversed Alarm, Timer,
+  Stopwatch, and Bedtime. That run did not emit `no_effect_cursor_resync` because
+  Screen saver was accepted as a real transition, so it is live regression
+  evidence around the failure path, not direct live execution of the new branch.
+  It stopped incomplete at `state_restore_failed` when Router later attempted to
+  reuse the Clock-home `more options` edge directly from Bedtime and recovery
+  landed off-app; no traversal-completion claim is made.
+
+### 2026-07-17 — risk-tiered verification policy
+
+- Process only: verification now uses Tier 1 documentation/non-behavioral,
+  Tier 2 module-local behavior, and Tier 3 shared framework-contract/release-risk
+  triggers. The existing Section 8 command set is the Tier 3 gate, not a default
+  for every small edit. Test selection follows the changed contract and impact;
+  historical change-log evidence does not automatically expand later scope.
+- Sol-to-Terra review reuses complete, credible implementer evidence by default;
+  root remains responsible for the final validation judgment and reruns only for
+  missing/failed evidence, post-verification changes, important environment
+  differences, or risk-driven independent confirmation. No runtime behavior,
+  data contract, entry point, default, or schema changed.
+- Verification (documentation/static only): `git diff --check -- AGENTS.md
+  design/CURRENT_FRAMEWORK.md` passed; targeted `rg` review and `git diff --
+  AGENTS.md design/CURRENT_FRAMEWORK.md` confirmed the tier triggers, gate label,
+  evidence-reuse rule, and two-file-only implementation scope. No VM/emulator/VLM/live or Tier 3
+  regression command was run.
+
 ### 2026-07-15 — region package and repository archival boundaries
 
 - Boundary: region identity/coverage now lives in `grounding/region/registry.py`;
@@ -248,6 +692,97 @@ python -m compileall -q gui_rewalk/src/core gui_rewalk/env
   `python -m pytest -q tests/test_architecture_boundaries.py tests/test_repository_layout.py tests/test_scroll_waste.py tests/test_list_content_merge.py tests/test_visual_stitch.py tests/test_stitch_node_integration.py tests/test_modal_candidate_policy.py tests/test_visual_block_membership.py`
   reported `27 passed, 4 warnings`. No VM/emulator, real VLM, live click, or landing
   validation was run.
+
+### 2026-07-17 / online visual semantic-block concepts
+
+- Identity: semantic inventory emits anonymous local `bN` blocks. A separate
+  strict normalized_1000 batch localization creates transient crops, and at most
+  one bounded crop-atlas VLM call aligns a multi-block observation to
+  registry-minted `rN` concepts before page identity/frontier. First observations
+  localize and mint without an identity call. Same-surface candidates are ordered
+  prior frame, likely page roster, then app-local fallback; same role ranks first
+  but role/anchor drift is not identity authority. Malformed, unknown, duplicate,
+  uncertain, or failed mapping is NEW with no active click probe.
+- Page/coverage: semantic region sets contain stable `region:rN` concepts and
+  `tab_selected:<name>` state. Region coverage prunes an already clicked action
+  on later occurrences before scheduling. Base-popup-base keeps base concepts,
+  adds one popup concept, and resolves to two states in the registry test.
+- Page anchors: semantic registration projects stable background/page concepts
+  plus canonical `selected:semantic_navigation:<name>` and excludes overlay
+  concepts. It no longer consumes VLM `identity_anchor`/`page_identity`; the
+  Clock base/popup Page-ID drift found in live evidence is covered offline.
+- Audit/backcompat: `block_identity_attempts/` stores transient crops/atlases and
+  JSON with descriptors, allowed candidates, bounded raw response, validated
+  mapping/reasons, and created concepts. Geometry never enters semantic inventory,
+  elements, or graph. Legacy ids and clicked coverage rebuild, but representative
+  crops are not rehydrated; post-resume matching is fail-closed and limited until
+  new representatives are observed.
+- Live Clock evidence: the run at
+  `artifacts/runs/mobile_clock_online_block_identity_20260717/20260717/android_clock`
+  produced 7 states / 8 actions from 9 semantic observations. Its VLM ledger has
+  9 `block_localization` calls and 8 `block_identity` calls: the first observation
+  minted `r1-r4` without alignment. The first popup reused `r1-r4` and minted only
+  `r5`; the Alarm popup later reused `r5`; a Clock-base revisit mapped exactly
+  `r1-r4` and merged the original `76111f90`, so no third Clock home was created.
+  Header `r1` and bottom navigation `r4` were reused across tabs while selected
+  tokens differentiated states. All 7 `semantic_blocks.json` files had zero bbox
+  fields. The run stopped incomplete with `state_restore_failed` from an independent
+  off-app/popup cursor misattribution, not block identity; no completion is claimed.
+- Page-anchor follow-up: that live run exposed the old label-authority bug because
+  Clock base/popup had different Page IDs before the stable-concept projection.
+  Offline post-fix projection over the 7 real node artifacts now yields equal
+  Clock base/popup anchors, equal Alarm base/popup anchors, and different Clock vs
+  Alarm anchors. A post-fix short live rerun did not start because host ADB failed
+  with `fdevent interrupt socketpair: no buffer space`; this is an environment
+  blocker and is not post-fix live validation.
+- Files: `visual_perception.py`, `prompts/navigation.py`, `agents/identity.py`,
+  new `state/block_identity.py`, `state/registration.py`,
+  `grounding/region/registry.py`, `visual_engine.py`, `visual_resume.py`,
+  `artifacts.py`, focused tests, and visual traversal documentation.
+- Implementation verification (offline/static): the focused/adjacent pytest command reported
+  `65 passed, 1 warning in 5.78s`; targeted `py_compile` and `git diff --check`
+  were run after final code edits. The separate live evidence above is an
+  incomplete block-identity run; the Page-anchor correction has only the stated
+  real-artifact offline projection because the post-fix ADB launch was blocked.
+  This documentation-only evidence update was checked with `git diff --check --
+  design/CURRENT_FRAMEWORK.md design/modules/visual_traversal.md`.
+
+### 2026-07-16 — region-first visual relocation for desktop
+
+- Current behavior: region-aware registration keeps a runtime-only first-view crop
+  and, after scrolling, the stitched region composite. On a later live frame,
+  `match_region_view()` confirms the current viewport against that map with ORB
+  anchors plus a RANSAC similarity transform; a conservative edge-template path
+  covers feature-poor but pixel-stable blocks.
+- Element behavior: each runtime element may keep a row/local context patch and
+  its centre offset. Context relocation is accepted only when the best template
+  peak is separated from the next independent peak by at least `0.08`; repeated
+  bare controls therefore fail closed instead of choosing an arbitrary copy.
+- Safety/contract: large-region evidence must pass before element visual evidence
+  is considered. It supplies only an expected location to current-frame VLM
+  grounding. Overlay/region geometry, noninteractive rejection and reviewer QA
+  remain the click authority. Visual arrays are process-local and do not alter
+  graph schema, page identity, capability, CLI or resume contracts.
+- Files: `visual_relocate.py`, `grounding/region/registry.py`,
+  `grounding/region/scroll.py`, `live_targeting.py`, `visual_engine.py`, focused
+  tests, disposable offline reports, and the visual traversal design module.
+- Offline real-Settings evidence: the production matcher accepted 4/4 archived
+  views of the same Settings navigation region, rejected 3/3 different same-role
+  or wrong-app regions, and matched a real 1053px viewport into a 3212px content
+  composite. In the repeated `Unset` example the bare control margin was `0.0011`
+  while its row-context margin was `0.3787`.
+- Verification before live rollout: targeted `py_compile` passed; focused region,
+  live-targeting, popup, scroll, sidebar and ledger suite reported `19 passed`.
+  The archived-image command and structured
+  results are in `design/icon_phash_report/block_template_offline/`.
+- Bounded desktop Settings smoke: four real nodes (About, Network, Bluetooth,
+  Background) were registered and the shared navigation remained `region:r1`.
+  Three navigation targets were current-frame retargeted and their landings
+  succeeded. An unstable `Toggle Bluetooth` was rejected twice and retired with
+  `target_rebind_failed` without a click. The run was manually stopped after four
+  nodes, so no completion certificate or full-traversal claim is made. It also
+  exposed a pre-existing independent issue: incomplete scroll-ledger evidence
+  causes the shared navigation to be re-audited on each page.
 
 ### 2026-07-15 — grounding scroll/stitch extraction and dead-code retirement
 
@@ -430,9 +965,669 @@ python -m compileall -q gui_rewalk/src/core gui_rewalk/env
   本轮只运行离线架构和静态检查，未启动 VM，未调用真实 VLM，未执行 live 操作。
 
 
+### 2026-07-15 / offline Android grounding screenshot collector
+
+- Current entry point: `tools/capture_mobile_screens.py` is the read-only manual
+  Android capture tool. It selects an online device from `adb devices` (or
+  validates `--serial`) and captures unmodified bytes through
+  `adb [-s SERIAL] exec-out screencap -p`; it never clicks, swipes, resets apps,
+  changes overlays, or writes device state. The CLI supports `--adb`,
+  `--output-root` (default `data/imported/mobile_grounding`), safe `--session`,
+  `--settle-seconds`, `--prefix`, and non-interactive `--capture-once [LABEL]`.
+- Data contract: each resumable session contains `images/`, `frames/`, and an
+  atomically replaced `manifest.json` with schema
+  `gui_rewalk.mobile_grounding_capture.v1`. Frame records are ordered and include
+  a stable monotonic index, label, relative PNG/sidecar paths, UTC timestamp,
+  SHA-256, IHDR width/height, serial, and best-effort foreground
+  package/activity. Resume continues after the greatest manifest index, skips
+  existing orphan filenames, never overwrites a PNG, and rejects a device-serial
+  mismatch. Interactive undo removes only the current manifest's final frame.
+- Module documentation: `design/modules/mobile_collection_debug.md` now records
+  the official manual-capture workflow, commands, safety boundary, and artifact
+  layout.
+- Verification (offline only): `python -m pytest -q
+  tests/test_capture_mobile_screens.py` -> `15 passed`; `python -m py_compile
+  tools/capture_mobile_screens.py tests/test_capture_mobile_screens.py` -> exit
+  0; `python tools/capture_mobile_screens.py --help` -> exit 0; `git diff
+  --check -- tools/capture_mobile_screens.py tests/test_capture_mobile_screens.py
+  design/modules/mobile_collection_debug.md design/CURRENT_FRAMEWORK.md` -> exit
+  0. No emulator/physical-device capture was run, so live ADB and device behavior
+  are not claimed as validated.
+
+### 2026-07-16 / simple VMware desktop screenshot sorter
+
+- Current entry point: `python tools/simple_emulator_screenshot.py` starts a
+  standard-library browser UI on `127.0.0.1:8770`. On each explicit refresh it
+  runs argv-only `vmrun -T ws list`; one running VM is selected automatically,
+  while zero VMs fail clearly and multiple VMs require `--vmx`. An explicit VMX
+  must occur in the running list. It then validates the result of argv-only
+  `getGuestIPAddress` as an IP and reads only the canonical OSWorld guest endpoint
+  `http://<guest-ip>:5000/screenshot` with a ten-second timeout. The process never
+  uses `shell=True`, accepts no client-supplied VM path/URL, and sends no desktop
+  input or VM state-changing command.
+- Preview/save contract: refresh validates PNG/JPEG magic and dimensions, retains
+  the original bytes/content type only in memory, and writes no screenshot file.
+  `保存截图` requires that cache and atomically publishes those exact bytes—without
+  fetching again—to one radio-selected fixed directory: `正常图片` or `变体`.
+  Startup creates both below `--output-dir`; its default `./测试图片` is resolved
+  from the launch current working directory. Generated timestamp/process/sequence
+  names are collision-safe and retain `.png`/`.jpg`; there is no filename input.
+  The UI is loopback-only, has bounded JSON bodies, starts with save disabled, and
+  reports VMX/IP/dimensions plus the full saved path. `--vmrun`, `--vmx`,
+  `--output-dir`, `--host`, `--port`, and `--no-open` are the complete CLI surface.
+- Verification (offline fakes only): `python -m pytest -q
+  tests/test_simple_emulator_screenshot.py` -> `1 passed in 0.11s`;
+  `python -m py_compile tools/simple_emulator_screenshot.py` -> exit 0. The test
+  uses a fake vmrun command runner and fake screenshot fetcher; no real vmrun,
+  guest HTTP request, VM input, screenshot save in the workspace, or service
+  startup occurred.
+
+### 2026-07-15 / geometry-only mobile state graph annotation workbench
+
+- Entry point and safety: `tools/mobile_graph_annotator.py <session-dir>` serves
+  the adjacent self-contained HTML UI through a standard-library HTTP server on
+  IPv4 loopback only. Optional `--live-capture` reuses
+  `capture_mobile_screens.AdbClient/SessionStore/CaptureApp` for screenshots and
+  metadata. Neither the default nor live path taps, scrolls, resets applications,
+  changes overlays, or accepts arbitrary client filesystem paths. JSON and PNG
+  bodies are bounded; image access is state-ID/canvas-ID based.
+  Direct script startup derives trusted `TOOLS_DIR`/`REPO_ROOT` from `__file__`
+  and installs both deterministically in `sys.path`; lazy canonical scroll/stitch
+  imports therefore do not depend on cwd, `PYTHONPATH`, or environment paths.
+- Current interaction: viewport canvases support anonymous button boxes, region
+  boxes, and click points; fullpage canvases support region boxes only. The UI
+  provides exact responsive coordinate mapping, automatic IDs, selection,
+  deletion, undo, explicit autosave state, state navigation, shared-region
+  reuse, existing/live click targets, PNG fullpage upload, manual live scroll
+  sequences, and a state/edge overview. It contains no annotation text input.
+  Browser load selects the latest active state without taking a screenshot. The
+  explicit `生成状态` action always appends a capture-backed state, including on
+  an empty graph or unchanged pixels; it resolves a staged device action into its
+  typed edge or creates an isolated state, without consuming geometry pending-click
+  metadata. Empty graphs retain state generation while disabling state-only controls.
+  The state panel also creates ID-only undirected `same_page_links` between two
+  retained screenshots without inventing an action edge or merging annotations.
+  A read-only responsive SVG below the screenshot renders the current state's
+  1-hop induced subgraph with screenshot thumbnails, typed/directed action edges,
+  dashed same-page links, and keyboard/mouse state navigation. Exactly two
+  neighbors are placed left/right of the current state. A read-only relation list
+  below the SVG spells out source/type/direction/target and includes click
+  coordinates or scroll direction plus anchor, so card overlap cannot obscure the
+  transition meaning.
+- Data contract: capture manifest/PNGs/sidecars are read-only. All new artifacts
+  are below `<session>/annotations/`; atomic `graph.json` uses schema
+  `gui_rewalk.manual_grounding_graph.v1`. Capture indices deterministically map to
+  `sNNNNNN` states. The additive v1 `capture_floor_index` defaults to zero for old
+  graphs and prevents cleared capture indices from being re-imported. Additive
+  `same_page_links` canonicalize two distinct valid state IDs by frame order and
+  represent a manual same-logical-page declaration, not navigation. Additive
+  `pending_device_action` stores at most one targetless click/scroll/Back action
+  until explicit generation. Successful later tap/scroll/Back actions atomically
+  replace that single slot (latest action wins); generation consumes only that
+  final action. Viewport/fullpage metadata, anonymous annotations, click
+  edges, shared-region ledgers, and recoverable pending clicks store original
+  pixels and `[0,1000]` normalized geometry; recursive `name`/`label` keys are
+  rejected. Long-page frames do not become states. Generation calls canonical
+  `grounding/stitch.py::stitch_frames/encode_png`, records source/dimension/sticky
+  and frame-top metadata, and preserves frames plus the prior fullpage on failure.
+- Documentation: `design/modules/mobile_collection_debug.md` records the current
+  UI, CLI, graph schema, safety boundary, click/shared-region transactions, and
+  long-page workflow.
+- Follow-up hardening: `.gitignore` explicitly includes the required adjacent
+  HTML runtime asset; shared-region reuse defaults to the latest ID and disables
+  itself for an empty ledger; failed fullpage persistence restores the complete
+  graph snapshot, annotation pixel geometry, history boundary, and prior PNG.
+- Optional VM control (default off): `--live-control` implies live capture but
+  requires an explicit `--serial`; its UI checkbox is independently OFF at load.
+  Viewport click/wheel actions are serialized and call public integer-argv
+  `AdbClient.tap/swipe` and wait bounded `--action-settle-seconds`, then persist
+  one `pending_device_action`; each successful later tap/wheel/Back atomically
+  overwrites it, so pending does not lock these three device controls. The pending
+  UI keeps the VM-control checkbox and Back available and warns that only the
+  latest action will be kept. These actions do not capture, append a state, or add
+  an edge. Explicit `生成状态` captures once and atomically appends the matching
+  click/scroll/Back edge for the final staged action plus clears staging. Existing
+  v1 graphs migrate with empty typed-edge ledgers; fullpage actions and
+  disabled-control APIs fail with 409. While pending, live capture/refresh and
+  manual/automatic long-page workflows still fail with 409. If a later ADB action
+  fails, the previous pending action remains; if its staging save fails, graph and
+  history roll back to that previous pending action. Action/staging/generation
+  failures do not append success edges. Plain click-point annotation and
+  `--live-capture` remain non-mutating.
+- Android Back: `AdbClient.back()` uses the explicit argv sequence `adb -s
+  <serial> shell input keyevent 4`. The independent `虚拟机返回（Back）` button is
+  its own authorization and does not depend on the VM-control checkbox. On a
+  viewport it shares the action lock, waits the bounded settle interval, and stages
+  a coordinate-free Back action; explicit generation later captures and appends
+  the `back_edges` source/target record.
+  Empty/fullpage/unavailable/busy cases are disabled or return 409; Back/capture
+  failures add no edge, and pending-click metadata is preserved. Existing v1
+  graphs migrate with an empty `back_edges` ledger.
+- Graph reset: the confirmed `清空图` action atomically clears state annotations,
+  fullpage links, pending clicks/device actions, click/scroll/back edges, same-page links, shared regions, and scroll
+  sequence references, advances `capture_floor_index` to the highest current
+  manifest/state index, and empties active states. Source PNGs, manifest, and
+  generated fullpage/scroll files remain unchanged on disk; later sync skips the
+  hidden indices and the next higher capture becomes the first active state
+  without renumbering. A single Undo restores the complete graph/floor. Clear
+  shares the real-action lock (busy -> 409) and restores graph plus undo history
+  on save failure.
+- Automatic fullpage: confirmed `/api/scroll/auto` requires `--live-control` and
+  shares the action lock. It lazily imports the canonical touch-scroll constants
+  (0.42 fraction, 14-step cap, patience 2, pHash distance 4), captures only
+  same-size/on-app nonduplicate frames, and terminates on stability, off-app, or
+  hard cap. Every executed down action triggers bounded best-effort 2/3-screen
+  restore, including error paths; unconfirmed restore is explicit metadata/UI
+  warning. Frames create no states or edges. Versioned run/fullpage files plus
+  sequence/fullpage graph references commit as one Undo step and canonical stitch
+  remains the compositor. Before any swipe, live and selected-state viewport
+  pHashes must match within the canonical threshold; mismatch is a zero-mutation
+  409 and successful metadata records `source_match_distance`. While the shared
+  action lock is held, all other POST mutations return 409 and the UI freezes all
+  mutation/upload controls while retaining read-only navigation. No live automatic
+  scroll was executed.
+  Automatic scrolling is also rejected while a device action awaits generation
+  and never appends graph states.
+- Verification (offline fake ADB/browser-free): `python -m pytest -q
+  tests/test_capture_mobile_screens.py tests/test_mobile_graph_annotator.py` ->
+  `50 passed in 2.05s`; `python -m py_compile tools/capture_mobile_screens.py
+  tools/mobile_graph_annotator.py tests/test_mobile_graph_annotator.py` -> exit 0;
+  `python tools/mobile_graph_annotator.py --help` -> exit 0; `git diff --check --
+  tools/mobile_graph_annotator.py tools/mobile_graph_annotator.html
+  tests/test_mobile_graph_annotator.py design/modules/mobile_collection_debug.md
+  design/CURRENT_FRAMEWORK.md` -> exit 0. A separate read-only integration smoke
+  forwarded a remote ADB server over SSH, captured `emulator-5612`, started the
+  loopback UI with live capture/control enabled, and confirmed `/api/graph`
+  reported one state plus `live_enabled=true`/`control_enabled=true`; the served
+  viewport PNG SHA-256 matched the captured source. No real tap or swipe was sent,
+  so device mutation and post-action capture remain unvalidated on a live VM.
+  After the clear/automatic-long-page update, the loopback service was restarted
+  against the same remote session and reported 13 states, 6 click edges, 6 scroll
+  edges, one retained sequence, and live/control enabled; the served HTML included
+  both new controls. Neither clear nor automatic scrolling was invoked live.
+
+### 2026-07-16 / active-graph clear and explicit live refresh
+
+- Behavior: `清空图` now empties the active state graph instead of leaving capture
+  pages visible. The additive, backward-compatible v1 `capture_floor_index`
+  high-water mark prevents `sync_capture_manifest()` from repopulating cleared
+  frames while retaining the original manifest and all screenshot/fullpage/scroll
+  files. Undo restores states, relations, annotations, and the prior floor; clear
+  and undo persistence failures restore both in-memory graph and history.
+- UI/live sync: a zero-state graph clears the previous canvas/overlay/nodes/edges
+  and disables state-only actions while leaving Undo and `刷新实机画面` usable.
+  Initial GET selects the latest state but performs no screenshot. Independent
+  `POST /api/live-refresh` shares the action lock, reuses the latest same-size
+  viewport within canonical pHash distance 4, or appends a new isolated state;
+  it never completes pending-click metadata or creates an edge.
+- Verification (local offline/fake capture only): `python -m pytest
+  tests/test_mobile_graph_annotator.py -q` -> `41 passed in 2.66s`;
+  `python -m py_compile tools/mobile_graph_annotator.py` -> exit 0. These checks
+  cover v1 migration, clear/sync/next-frame/undo/save rollback, empty UI/static
+  contracts, latest-state load, and live-refresh dedup/change/empty/pending/HTTP/
+  disabled/busy behavior. No real-device clear or live-refresh was executed, so
+  this entry does not claim runtime VM validation.
+
+### 2026-07-16 / explicit Android Back transition capture
+
+- API/data: public `AdbClient.back()` invokes Android keyevent 4 through an argv
+  list. Graph v1 adds backward-compatible `back_edges`; sync prunes edges whose
+  states disappear, clear reports and removes the ledger atomically, and Undo/
+  save-failure rollback retain the existing transaction behavior.
+- Runtime/UI: `back_enabled` is independent of tap/swipe `control_enabled`.
+  `POST /api/control/back` and `虚拟机返回（Back）` share the action lock, accept
+  viewport states only, perform Back -> bounded settle -> capture -> edge save,
+  retain pending clicks, and navigate the UI to the captured viewport. The button
+  is disabled for zero states, fullpage, unavailable Back, or busy execution and
+  does not require the VM-control checkbox.
+- Verification (offline/fake callbacks only): `python -m pytest -q
+  tests/test_capture_mobile_screens.py tests/test_mobile_graph_annotator.py` ->
+  `63 passed in 3.42s`; `python -m py_compile tools/capture_mobile_screens.py
+  tools/mobile_graph_annotator.py` -> exit 0. No real Android Back event was sent.
+
+### 2026-07-16 / undirected same-page state relationship
+
+- Data/API: graph v1 adds backward-compatible `same_page_links`. Each ID-only
+  record contains exactly two different valid states, canonicalized by frame
+  order. `GraphStore.link_same_page()` is idempotent without an extra Undo entry;
+  sync prunes invalid members, clear reports/removes links, and Undo restores them.
+  `POST /api/same-page/link` exposes only the two state IDs.
+- UI/meaning: the current state can be linked to another existing state while
+  preserving both screenshots and annotation sets. Relations render separately
+  as `same-page sA ↔ sB`, never as click/scroll/back/navigation edges. Dynamic
+  content, time, or ordinary scroll positions may differ; modal/drawer/popup and
+  other distinct active surfaces must not be marked as the same page. No text
+  annotation or naming input was added.
+- Verification (offline only): `python -m pytest -q
+  tests/test_capture_mobile_screens.py tests/test_mobile_graph_annotator.py` ->
+  `65 passed in 3.76s`; `python -m py_compile tools/capture_mobile_screens.py
+  tools/mobile_graph_annotator.py` -> exit 0. No ADB operation was executed.
+
+### 2026-07-16 / standalone annotator lazy-import bootstrap
+
+- Root cause/fix: direct `python tools/mobile_graph_annotator.py ...` startup put
+  `tools/` but not the repository root on `sys.path`; delayed imports of
+  `gui_rewalk...grounding.scroll/stitch` therefore failed when cwd/PYTHONPATH did
+  not add the root incidentally. The tool now derives trusted `REPO_ROOT` from
+  `Path(__file__).resolve().parent.parent` and deterministically prepends both the
+  tools directory and repository root. It accepts no external import-path input.
+- Verification (local/offline): `python -m pytest -q
+  tests/test_capture_mobile_screens.py tests/test_mobile_graph_annotator.py` ->
+  `66 passed in 4.70s`; `python -m py_compile tools/mobile_graph_annotator.py` ->
+  exit 0. `python -m pytest -q tests/test_mobile_graph_annotator.py -k
+  lazy_grounding_imports` -> `1 passed, 49 deselected in 0.99s`; that test launches
+  isolated Python with `-I`, removes `PYTHONPATH`, uses a repository-external cwd,
+  loads the tool by absolute file path, imports real scroll/stitch, and confirms
+  canonical stable distance 4. No real ADB action or scrolling was executed.
+
+### 2026-07-16 / current-state screenshot 1-hop graph
+
+- Definition: pure frontend helpers gather all direct neighbors of the current
+  state by treating click/scroll/back/same-page endpoints as undirected for
+  membership, then induce all stored relations whose endpoints are in that node
+  set. This preserves relations between included neighbors and excludes nodes or
+  edges reachable only beyond one hop. Stored action direction/type remains
+  unchanged; same-page remains undirected.
+- Rendering/interaction: a dependency-free responsive SVG below the current
+  screenshot draws edges before nodes, uses distinct arrows/colors/labels for
+  click, scroll, and Back, and dashed same-page lines. Canonical-pair curve offsets
+  separate parallel/reverse relations, with arrow endpoints clipped to thumbnail
+  card boundaries. The highlighted center thumbnail is larger; all neighbors are
+  retained and the viewBox expands with count. Empty/isolated states are explicit,
+  and click or Enter/Space selects a thumbnail's viewport and rerenders.
+- Boundary/verification: the panel only reads the in-memory graph and existing
+  `/api/image/<state>/viewport` resources; it writes no graph data, captures no
+  screenshot, performs no device action, adds no text input, and uses no CDN.
+  `python -m pytest -q tests/test_capture_mobile_screens.py
+  tests/test_mobile_graph_annotator.py` -> `68 passed in 5.05s`;
+  `python -m py_compile tools/mobile_graph_annotator.py` -> exit 0;
+  `python -m pytest -q tests/test_mobile_graph_annotator.py -k "local_graph or
+  html_static_contract"` -> `3 passed, 49 deselected in 0.37s`. The latter runs
+  the extracted pure JS A-E induction/layout assertions with local Node.js and
+  checks the complete inline script syntax. Browser visual/interactive validation
+  was unavailable, and no ADB operation was executed.
+
+### 2026-07-16 / staged device actions and explicit state generation
+
+- Contract: graph v1 adds backward-compatible `pending_device_action` for one
+  targetless click, scroll, or Back action. Tap/wheel/Back now execute exactly one
+  device action, wait the settle interval, and persist staging without capture,
+  state, edge, or geometry-pending-click mutation. Repeated device actions and
+  live/manual/automatic capture workflows return 409 until generation or cancel.
+- Generation/UI: `POST /api/state/generate` and `生成状态` always append a new
+  capture-backed state, even for unchanged pixels or an empty graph. They atomically
+  create the staged typed edge and clear staging, or create an isolated state.
+  `取消待生成（不回退设备）` only clears metadata because a sent device action is
+  physically irreversible. The UI remains on the source after staging, shows the
+  pending action prominently, disables device/long-page controls, and keeps
+  generation/cancel available. Browser load never captures; compatibility
+  `/api/live-refresh` remains server-only and is not called by the UI. Automatic
+  long-page generation still creates no graph states.
+- Failure boundary: staging save failure restores graph/history but cannot undo
+  the already executed device action. Generation capture/edge/save failure restores
+  in-memory graph/history, staging, and success-edge absence; an immutable capture
+  frame already appended before a later failure may remain on disk and is not
+  deleted. Clear and manifest sync remove invalid staging as specified.
+- Verification (offline fake callbacks only): `python -m pytest -q
+  tests/test_capture_mobile_screens.py tests/test_mobile_graph_annotator.py` ->
+  `71 passed in 5.07s`; `python -m py_compile tools/mobile_graph_annotator.py` ->
+  exit 0; `python -m pytest -q tests/test_mobile_graph_annotator.py -k
+  "local_graph or html_static_contract"` -> `3 passed, 52 deselected in 0.15s`.
+  No real ADB action, screenshot capture, or session mutation was executed.
+
+### 2026-07-16 / latest-action-wins device staging and readable local edges
+
+- Device control: a successful tap, scroll, or Back no longer conflicts with an
+  existing `pending_device_action`. It atomically replaces the single slot, so a
+  sequence of real operations leaves only its final action for explicit state
+  generation. Generation creates exactly one typed edge for that final action.
+  The UI keeps VM control and Back available while pending and explains the
+  overwrite behavior. Live capture/refresh and manual/automatic long-page flows
+  remain blocked until generation or cancel.
+- Failure contract: a failed later ADB action preserves the earlier pending value;
+  a replacement-save failure restores the previous graph and undo history. The
+  separate geometry-only `pending_click` remains unchanged.
+- Local graph: exactly two neighbors are arranged left/right instead of vertically.
+  A read-only relation list below the SVG explicitly renders source, type,
+  direction, target, and available click/scroll geometry, so edge meaning remains
+  visible when screenshot cards crowd the drawn curves.
+- Verification (focused offline fake/static only): `python -m pytest -q
+  tests/test_mobile_graph_annotator.py -k "pending_device_action or
+  latest_device_action or local_graph"` -> `5 passed, 52 deselected in 0.36s`;
+  `python -m py_compile tools/mobile_graph_annotator.py` -> exit 0. No live ADB
+  action, screenshot, state generation, or session mutation was performed.
+  Interactive browser visual validation was unavailable.
+
+### 2026-07-16 / hierarchical element-block-Page identity projection
+
+- Grounding contract: the existing element call now returns optional
+  `identity_anchor`; only an explicit `false` removes a volatile value from the
+  Region member signature. `true`, `null`, and legacy cached elements retain the
+  previous identity behavior. Action coverage remains based on
+  `element_is_action` and is not filtered by this field.
+- Region/Page contract: the existing block-segmentation call now returns optional
+  `page_identity`, with strict optional-boolean parsing. Page identity material is
+  the sorted set of confirmed `page_identity=true` `region:<rid>` tokens plus
+  selected navigation/tab tokens. Region/state-set execution identity is unchanged;
+  bbox, role/note/free names, and runtime visual templates never enter the Page
+  hash. Without structured anchors, `semantic_page_key` remains the fallback.
+- Persistence/resume: `page_anchor_tokens` is additive on graph nodes, live state
+  data, and `state_meta.json`; new observations use
+  `hierarchical_page_identity_v1`. Resume rebuilds Page identity from those durable
+  tokens and validates the persisted page/variant ids. Old
+  `semantic_page_variant_v1` graphs remain compatible and use their existing
+  semantic reconstruction when no tokens are present.
+- Live evidence and correction: read-only inspection of
+  `artifacts/runs/local/20260716/setting` found About anchors `r2/r3/r4`, no
+  Network anchors, Bluetooth `r11 + selected Bluetooth`, and Background
+  incorrectly containing shared sidebar `r1`. Network's final elements did carry
+  selected Network in `r1` plus a selected stateful Wired toggle in `r8`; another
+  About relocation frame had two sidebar selections (About and Displays).
+  Page-region projection now excludes shared navigation/chrome roles. Such
+  regions contribute only when exactly one qualified selected navigation member
+  exists; stateful, explicitly volatile, or multiple selected observations
+  abstain. Tabs use the same single selected-token form rather than a duplicate.
+- Final-ledger backfill: optional `region_page_identity` is copied onto assigned
+  elements through arrival, scroll, below-fold and retag/heal paths and persists
+  through `to_dict`. Before the first graph/state-meta save, registration rebuilds
+  anchors from final post-scroll elements. Registry permits empty-to-nonempty and
+  strict-subset enrichment, reprojects the Page and removes empty old reverse-map
+  entries; conflicting sets remain first-wins. These changes have not yet been
+  rerun live, so the archived four-page results are failure evidence, not a claim
+  that the correction is live-validated.
+- Files: `visual_perception.py`, `prompts/grounding.py`,
+  `grounding/region/{registry,scroll}.py`, `visual_engine.py`,
+  `state/{registry,registration}.py`, `visual_resume.py`, `artifacts.py`,
+  `graph/state_graph.py`, the focused identity test, and visual traversal docs.
+- Verification (offline/static only): `python -m pytest -q
+  tests/test_hierarchical_page_identity.py tests/test_functional_surface_identity.py
+  tests/test_region_click_ledger.py tests/test_region_visual_relocation.py` ->
+  `17 passed in 2.19s`; `python tests/test_region_set_verdict.py` -> all six checks
+  passed; `python -m pytest -q tests/test_resume_from_graph.py` -> `5 passed`;
+  `python -m pytest -q tests/test_graph_event_ledger.py` -> `9 passed`;
+  `python tests/test_online_capability_discovery.py` -> PASS; `python -m pytest -q
+  tests/test_prompt_catalog.py tests/test_visual_permission_gating.py
+  tests/test_vlm_grounding_startup.py` -> `11 passed`; targeted `python -m
+  py_compile` for every changed Python module/test -> exit 0; `git diff --check
+  -- <changed files>` -> exit 0 (line-ending conversion warnings only). No VM,
+  real VLM, live Settings traversal, click, or DPI test was run for the
+  correction; the archived four-page run was inspected read-only.
+
+### 2026-07-16 / flag-gated map-guided post-click identity
+
+- Behavior: `GUIWALK_MAP_GUIDED_ID=1` enables a post-click-only fast path. The
+  landing runtime scopes `source_id/clicked_label` to exactly one `_register`
+  call; `VisualRouter.expected_destinations` returns the verified/replayable
+  direct target, source, then stable deduplicated one-hop neighbors. Shared or
+  repeated template evidence is filtered; two unique hits may confirm locally,
+  otherwise `PageIdentityJudge.which_page` receives current image first and
+  ordered candidate images/descriptors, and can explicitly return `NEW`.
+- Registration/recovery: a confirmed old state reuses durable elements and
+  existing Page/Variant bookkeeping before arrival grounding/region/scroll work.
+  A local `NEW` grounds once, reuses that result for global button/page-name
+  fallback and the ordinary registration path, and VLM-rejudges a remote
+  candidate. The immediately inherited state's first failed live rebind forces
+  one map-bypassed full registration; success updates cursor/path without a click
+  failure, while failure retains the old fail-closed retry policy and cannot loop.
+  Flag-off behavior and the `host._register` monkeypatch seam are unchanged.
+- Files: `navigation/router.py`, `agents/identity.py`,
+  `prompts/navigation.py`, new `state/map_guided.py`,
+  `state/registration.py`, `runtime/{landing,execution}.py`, `visual_engine.py`,
+  focused tests, and visual traversal module/file-map documentation.
+- Verification (offline/static only): `python -m pytest -q
+  tests/test_map_guided_identity.py tests/test_visual_router.py` -> `26 passed`;
+  `python -m pytest -q tests/test_visual_run_state_machine.py
+  tests/test_resume_from_graph.py` -> `22 passed`; `python -m pytest -q
+  tests/test_architecture_boundaries.py -k "not
+  runtime_and_state_stage_boundaries"` -> `14 passed, 1 deselected`; the excluded
+  boundary test now recognizes `state/map_guided.py` but independently fails on
+  a pre-existing dirty-tree `state/registry.py` size of 942 lines versus its
+  `<900` assertion (this package did not modify registry.py). `python -m pytest
+  -q tests/test_hierarchical_page_identity.py
+  tests/test_functional_surface_identity.py tests/test_region_visual_relocation.py`
+  -> `13 passed`; `python -m compileall -q
+  gui_rewalk/src/core/visual_traversal` -> exit 0; `git diff --check -- <changed
+  files>` -> exit 0 with line-ending warnings only. No VM, device, live click,
+  external network/API, or real VLM call was run.
+
 ### 2026-07-15 / below-fold map and OCR locate runtime split
+
+### 2026-07-17 / flag-gated bbox-free semantic inventory and target-only grounding
+
+- Entry point and precedence: `run_visual_traversal.py --semantic_inventory`
+  enables the experiment for full traversal or `--perception-only`; it takes
+  priority over `--vlm_grounding` and prevents YOLO/OmniParser loading.
+  `--target_element NAME` is perception-only evidence collection for one target.
+  Flag-off legacy YOLO/SoM and whole-page VLM grounding behavior is unchanged.
+- Perception contract: the new VLM prompt forbids all geometry and returns
+  page/surface metadata, semantic blocks, and block members. Stored elements use
+  zero geometry sentinels plus `geometry_status=semantic_only`. Blocks use local
+  `bN` occurrence ids and online registry-minted visual concepts; content hashes
+  are not identity authority.
+  `last_semantic_blocks` and `semantic_blocks.json` contain no bbox. Empty or
+  malformed inventory fails with `PerceptionUnavailable` and cannot fall back to
+  whole-page grounding.
+- Registration contract: after map-guided old-state inheritance, semantic mode
+  bypasses `detect_and_name`, arrival geometric regions, scroll/stitch, merged
+  SoM QA/self-heal, UID crops, and templates. It still builds Page/Variant,
+  frontier/capabilities, graph nodes, and artifacts. Graph/state metadata persist
+  semantic blocks and `perception_mode=semantic_inventory` /
+  `geometry_mode=target_only`; all schema/API additions are optional for old
+  graph/load compatibility.
+  The pre-click `_frame_state_id` check consumes stable semantic concept and
+  selected-navigation tokens
+  directly and cannot call geometric arrival segmentation or SoM.
+- Execution contract: `ground_target` requests only one named target and accepts
+  only `coordinate_space=normalized_1000`, xyxy `bbox_1000`, and
+  `click_point_1000`. It strictly validates integer 0..1000 coordinates,
+  positive area, and point containment, then deterministically converts to the
+  original screenshot's pixel geometry. Diagnostics retain both coordinate
+  forms. The target reviewer sees one red box, one blue marker at the exact
+  pixel click point, plus target name/category/type/block role, and must verify
+  both the enclosure and that the point is on a safe clickable part. A rejected
+  review reason is passed as a
+  correction hint to exactly one force-refresh retry; terminal diagnostics distinguish `target_not_found`,
+  `target_review_rejected`, and `matched`. Live geometry is attempt evidence and
+  is never copied back to stored semantic elements. Semantic mode does not create
+  a full-page SoM.
+- Files: `run_visual_traversal.py`, `prompts/grounding.py`,
+  `visual_perception.py`, `live_targeting.py`, `agents/review.py`,
+  `state/registration.py`, `visual_engine.py`, `artifacts.py`,
+  `graph/state_graph.py`, focused tests,
+  and visual traversal documentation.
+- Verification (offline/static only): `python -B -m pytest
+  tests/test_semantic_inventory_grounding.py tests/test_live_targeting.py
+  tests/test_map_guided_identity.py -q` -> `27 passed, 1 warning`;
+  `python -m py_compile` on all nine changed Python production files -> exit 0;
+  `python gui_rewalk/run_visual_traversal.py --help` -> exit 0 and lists both new
+  arguments; targeted `git diff --check` -> exit 0 with line-ending warnings
+  only. An additional graph/artifact/architecture run reported `23 passed, 1
+  failed`; the failure is the pre-existing dirty-tree `state/registry.py` size
+  of 942 lines versus the `<900` architecture assertion, and this change did not
+  modify that file. A pre-fix real-Qwen Clock probe returned normalized-looking
+  `[19,850,177,950]` / `[98,900]`; the old pixel interpretation drew y=850 and
+  the target reviewer rejected it, while deterministic 720x1280 conversion is
+  approximately `[14,1088,127,1216]` / `[71,1152]`. This is discovery evidence,
+  not a claim of repaired live behavior. No new VM/emulator, network, real VLM,
+  live click, Clock traversal, or mobile runtime validation was run after the fix.
+- Follow-up bounded live finding (pre-fix, incomplete): Android Clock inventory
+  labelled five bottom tabs as stateful `nav_selection`, causing
+  `stateful_risk_blocked`; the parser now clears state semantics by control type
+  for every tab and the prompt reserves stateful fields for actual
+  switch/toggle/checkbox/radio controls. A real switch remains unchanged.
+- Map-guided follow-up: in semantic mode an exact clicked action must already
+  have a verified direct destination in `node_out_edges(source)` before arrival
+  confirmation runs. Unknown More-options therefore bypasses inheritance and
+  enters bbox-free semantic registration; known direct destinations keep the
+  fast path.
+- Landing follow-up: `LandingCommitContext` now carries the source path, replay
+  hints, and observation. Same-state committed no-ops retain that source cursor;
+  different-state commits adopt the new path/hints/observation, eliminating the
+  prior uninitialized-local failure.
+- Follow-up verification (offline/static only): `python -B -m pytest
+  tests/test_semantic_inventory_grounding.py tests/test_live_targeting.py
+  tests/test_map_guided_identity.py tests/test_visual_run_state_machine.py -q`
+  -> `48 passed, 1 warning`. The bounded Clock run stopped while exposing the
+  blockers and was not rerun after these fixes; it is not a complete traversal
+  or post-fix live validation.
+
+### 2026-07-17 / minimal Region-function shortest collection prototype
+
+- Added two standalone research modules under `scenario/`. The first reads
+  existing node artifacts by stable Region, supplies Region images and element
+  summaries to an injected VLM, and saves only `name`, concise `description`,
+  `region_id`, `parameters`, and node `locations`. Elements remain prompt-only;
+  traversal artifacts and existing M13 behavior are unchanged.
+- The second validates one-to-three Region/name function references and legal
+  parameters, enumerates directed unweighted function orders and locations from
+  the application start node, honors simple before/after constraints, and asks a
+  second VLM to word the instruction only after planning. Conditional tasks plan
+  only the caller-selected true or false branch while wording the complete
+  if/else instruction. Remaining before/after constraints survive replanning
+  after a completed function.
+- Added strict arrival/completion VLM wrappers and a callback-only coordinator:
+  graph guidance stops after target-page arrival, goal checks repeat while the
+  collector acts freely, and completion replans remaining functions from the
+  caller-identified current node. No GUI action, VM, network, or existing
+  collection entry point is part of this prototype.
+- Verification (offline fake VLMs/images/graphs only): `python -B -m pytest -q
+  tests/test_region_function_research.py tests/test_function_collection_research.py`
+  -> `11 passed`; targeted `python -m py_compile` and `git diff --check` both
+  exited 0. A read-only `read_region_artifacts()` smoke check on the existing
+  Android Clock node artifacts loaded 6 Regions. No live VLM, VM, device, or GUI
+  validation was run.
+
+### 2026-07-17 / auditable semantic target-grounding attempts
+
+- Every semantic `ground_target` call now emits an independent attempt through
+  an explicit Engine-to-`LiveTargeting` artifact sink. `ArtifactWriter` stores
+  monotonically numbered, safely named directories under
+  `target_grounding_attempts/`, each with the byte-identical current-frame
+  `input.png`, `result.json`, and (when geometry exists) `overlay.png` containing
+  exactly one red bbox plus the blue actual-pixel click marker.
+- `result.json` records global sequence, per-target attempt 1/2, accepted,
+  rejected, or grounding-failed outcome, semantic target identity/context, the
+  complete grounding diagnostic (raw response, normalized coordinates, derived
+  pixel geometry, and image size), reviewer result/reason, and grounded click
+  geometry. First-pass acceptance, first rejection, retry acceptance/rejection,
+  target-not-found, and reviewer-unavailable paths are all recorded. Stored
+  semantic elements and graph JSON remain bbox-free and do not carry image
+  bytes. Artifact persistence exceptions only log a warning and cannot change
+  the grounding/reviewer decision.
+- A post-sink bounded Android Clock smoke run at
+  `artifacts/runs/mobile_clock_grounding_audit_20260717/20260717/android_clock`
+  exited 0 at `stop=max_actions` with 2 states / 1 action. It persisted
+  `target_grounding_attempts/000001_more_options/{input.png,overlay.png,result.json}`.
+  The raw `bbox_1000=[882,56,1000,117]`, `click_point_1000=[941,86]`, and
+  `image_size=[720,1280]` were deterministically converted to
+  `bbox_px_xyxy=[635,72,720,150]` and click `[678,110]`. The reviewer accepted
+  the single red bbox plus blue click point, and the actual click opened the
+  More-options popup as a new semantic state. This validates the live audit path
+  as a bounded smoke test, not traversal completion.
+- Verification (offline/static only): `python -B -m py_compile` on
+  `live_targeting.py`, `visual_engine.py`, `artifacts.py`, `agents/review.py`, and
+  `prompts/grounding.py` -> exit 0; `python -B -m pytest
+  tests/test_semantic_inventory_grounding.py tests/test_live_targeting.py
+  tests/test_map_guided_identity.py tests/test_visual_run_state_machine.py -q`
+  -> `50 passed, 1 warning in 8.07s`. These commands remain offline/static;
+  live persistence and click-marker behavior are covered separately by the
+  bounded Android Clock smoke evidence above.
 
 - Architecture: 18 个 map/OCR/below-fold 方法从 `visual_engine.py` 迁入 canonical `grounding/locate.py`，由 `LocateContext -> LocateRuntime` 接收显式依赖；canonical 模块不反向 import Engine。Engine 保留同签名薄 wrapper 和 `SCROLL_MAP_*` 兼容导出，`ScrollRuntime` 的 `map_to_top=self._map_to_top` seam 不变。
 - State/behavior: runtime seed/sync `_region_maps`、`_map_seg_cache`、`_map_anims_off` 与 `_last_live_rebind_observation`。map 常量值、`_map_goto`/`_scroll_locate` 签名和返回值、OCR fail-closed gate、app relaunch 后清缓存重试语义均未改变。Engine 恢复导出 `_reloc=visual_relocate` 模块别名，保留旧调用方和 graph-quality 测试的 monkeypatch seam；canonical 定位实现仍在 locate。`visual_engine.py` 从 3,257 行降至 2,653 行；新 locate 模块 788 行。
 - Files: `gui_rewalk/src/core/visual_traversal/visual_engine.py`、`gui_rewalk/src/core/visual_traversal/grounding/locate.py`、`tests/test_scroll_locate.py`、`tests/test_architecture_boundaries.py`、`design/modules/visual_traversal.md`、`design/modules/visual_traversal_file_map.md` 与本文。
 - Verification（本机离线/合成，非 VM/VLM/live）：`python -m compileall -q gui_rewalk/src/core/visual_traversal` exit 0；`python -m pytest -q tests/test_architecture_boundaries.py tests/test_visual_run_state_machine.py` 为 `32 passed`；`python -m pytest -q tests/test_graph_quality_guards.py::test_qwen_center_is_only_click_coordinate` 为 `1 passed in 1.02s`，确认 `_reloc` 兼容 seam；`python tests/test_scroll_locate.py` A-D 全部通过；`python tests/test_scroll_waste.py` ALL PASS。未运行 live sidebar VM 脚本，不能宣称真实 sidebar/VLM 验证。
+
+### 2026-07-17 / stable Region-image persistence for semantic traversal
+
+- New semantic states now reuse the existing one-call block-localization crops
+  and save each successful crop as
+  `node_artifacts/<state_id>/region_<region_id>.png`. The crop bbox remains
+  transient and absent from elements, semantic blocks, graph data, and click
+  geometry. Invalid or fully out-of-frame boxes create no image and log a
+  state/Region warning. Revisit behavior, identity, Router, and GUI actions are
+  unchanged; the optional legacy grounded/scroll Phase 2 was not implemented.
+- Region-function extraction now prefers the stable-id image, retains the old
+  role-named image as a read fallback, and never uses `screenshot.png` as a
+  Region image. Missing observations are omitted; a Region with no usable image
+  is skipped before any VLM call and emits a warning.
+- Files: `state/block_identity.py`, `state/registration.py`, `artifacts.py`,
+  `scenario/region_function_research.py`, focused tests, and the visual/Region
+  research module documentation.
+- Verification (offline/static only): `python -B -m pytest -q
+  tests/test_region_image_persistence.py tests/test_region_function_research.py
+  tests/test_semantic_block_identity.py tests/test_semantic_inventory_grounding.py
+  tests/test_visual_run_state_machine.py -k "not perception_only"` -> `48 passed,
+  2 deselected`; targeted `python -m py_compile` on the four changed production
+  modules and three focused test modules -> exit 0. Running the same pytest set
+  without the filter produced `48 passed, 2 failed`; both failures occurred
+  before the changed path because this environment lacks optional `torchvision`
+  while importing `gui_rewalk/env/utils.py`. No VM, device, real VLM, live
+  traversal, or Region-image visual inspection was run; the user's concurrent
+  Clock traversal was not touched.
+
+### 2026-07-17 / regionless virtual Back action
+
+- Router Back is now represented as a platform-level virtual navigation action,
+  not a special Region or fabricated visual element. Verified return edges use
+  `action_type=BACK`, `selector.virtual_action=navigate_back`, and
+  `effect_kind=return|dismiss_overlay`; element id, element label, Region, and
+  source Region id remain empty. The internal `__NAVIGATE_BACK__` key exists
+  only while Router plans/replays and is not persisted as an element selector.
+- This does not add a frontier candidate or a VLM grounding target. It cannot
+  mark Region coverage, collapse sibling controls, or promote a discovered
+  capability. The edge becomes routable only after the existing live Back
+  execution lands on a known, identity-verified state; replay still verifies
+  every landing and retains relaunch recovery for unknown/off-app results.
+- Files: `navigation/router.py`, `visual_engine.py`, the focused Router test,
+  `design/modules/visual_traversal.md`, and this file. Page/Region identity,
+  completion, resume, ordinary click grounding, and graph schema version are
+  unchanged.
+- Verification: `python -B -m pytest -q -p no:cacheprovider --basetemp
+  C:\tmp\guiwalk_virtual_back_pytest tests/test_visual_router.py` -> `18 passed`;
+  targeted `python -B -m py_compile` for `navigation/router.py` and
+  `visual_engine.py` exited 0. The first pytest attempt already had 17 passing
+  tests but could not create pytest's default Windows temp directory; it was
+  rerun with the explicit writable base temp above. No emulator, device, VLM,
+  or live traversal validation was run for this representation-only change.
+
+## 2026-07-18 semantic traversal simplification
+
+- Map-guided identity is enabled by default. The judge receives one current
+  screenshot plus at most five text descriptors; candidate screenshots are not
+  loaded. Router candidates cover the clicked destination, source, verified
+  siblings, and graph predecessors.
+- Semantic Router identify does not run inventory or read-only block alignment.
+  Router Back reuses the source state's durable elements and surface metadata.
+  Read-only block-alignment APIs were removed; online resolution remains in
+  semantic registration only.
+- A semantic NEW state can extend inventory through the bounded scroll loop,
+  deduplicating bbox-free elements by role/name/category/type. Map-confirmed
+  revisits inherit stored inventory. Region sets remain evidence but do not
+  authoritatively merge or mint semantic page states.
+- Click effect no longer uses a VLM agent/prompt. Equal before/after pHash means
+  `no_effect`; otherwise landing state identity yields
+  `transitioned_consistent`. Structured stateful checks still override it.
+  Semantic artifacts no longer write `geometry_mode`.
+- Android focus checks current foreground activity/package before the visual
+  focus judge. Semantic interruption handling reuses same-frame inventory.
+
+### Change log — 2026-07-18
+
+Implemented `issues/implementation_plan_20260718.md` at research-prototype scope:
+single-image map identity, stored-element Router behavior, semantic scrolling,
+local click-effect derivation, Android foreground priority, semantic interruption
+reuse, group prompt constraints, and obsolete API removal. No graph schema or
+deployment abstraction was added. Verification commands/results are recorded
+with the implementation handoff; live Mingle evidence is reported separately.
+
+Verification: targeted `python -m py_compile` for the changed entry points and
+modules exited 0; `python -m pytest` over map-guided identity, semantic block and
+inventory grounding, Router, run-state, prompt, Mingle fixture, and the affected
+architecture contracts reported `84 passed`; `python
+synthetic_mobile_app/smoke_test.py` reported `PASS Mingle mobile
+navigation/state/overlay/scroll smoke`. `adb devices` listed no device, so no
+emulator clicks, real VLM calls, live traversal, or completion certificate were
+run. The broader architecture suite also exposed two pre-existing unrelated
+debt-ratchet failures (graph completion function length and Engine file length);
+they were not treated as validation of this behavior change.

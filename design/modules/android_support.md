@@ -2,6 +2,13 @@
 
 Android 与桌面共享视觉遍历、视觉 StateGraph、Router、capability 和未来 collection 契约。
 
+## 2026-07-18 foreground 判定
+
+`AndroidController.foreground_package()` 提供当前 activity 对应的 package；
+`graph/mobile_ops.is_app_foreground()` 在 activity 信号存在时返回 `True/False`，
+不可用时返回 `None`。视觉遍历的初始、settle、Back-dismiss 和 relaunch 检查都先用
+这个本地信号，只有 `None` 才回退 VLM focus guard。Settings 相关子包白名单保持不变。
+
 ## 当前组件
 
 | 模块 | 职责 |
@@ -21,6 +28,20 @@ Android 与桌面共享视觉遍历、视觉 StateGraph、Router、capability �
 - 应用出现判定：foreground activity/package。
 - 系统栏：使用固定 status/navigation crop，不参与页面 hash。touch 长图拼接也把这两个 crop 作为最小 sticky 带，使每帧变化的时钟/信号/gesture pill 只在 composite 外缘出现一次；tiled grounding 按 stitch `y_map` 的源帧行再过滤，middle tile 不能产生系统 UI 元素。推断出的 app toolbar sticky 高度与固定 system band 分开保存，不会把真实 app chrome 剪掉。
 - 临时浮层：dropdown/overflow/context menu/选项 popup 使用 `surface_kind=popup_menu` 与 active surface bbox；短非滚动 popup 记 static、0 swipe。其元素点击前主动 capture 最新 observation 并确认同一 overlay 仍存在，不能在 popup 消失后点击背景列表的同名/同位置项。
+
+## Mingle 通讯应用 fixture
+
+`app_name="mingle"` 对应仓库内 Android 包 `com.guirewalk.mingle/.MainActivity`。首次 launch 前，
+`graph/mobile_ops.py` 通过当前 env 的 ADB 路径和 serial 执行
+`adb -s <serial> install -r synthetic_mobile_app/mingle-debug.apk`；成功后，同一 AVD 会话不重复安装。
+Mingle 已加入可清数据白名单，因而 `--clean_start` 清除它的本地状态，而 resume、Focus Guard 和
+Router restart 继续使用保留数据的 kill/launch 路径。
+
+fixture 的真值位于 `synthetic_mobile_app/oracle.json`：8 个 Page、42 个页面级 control、3 个长页面、
+3 个 active surface，并覆盖聊天列表、长会话、联系人、个人页、设置、新建聊天、附件和确认 dialog。
+`inspector.html` 供人工查看，`validate_graph.py` 对比实际图，17 个 Qwen-shaped observation 复用当前
+prompt/parser 字段但不含坐标。真实运行不读取 oracle；这些 fixture 工具不改变图 schema、Router、
+completion policy 或生产应用适配边界。
 
 ## Settings/批量 runner 边界
 
@@ -45,3 +66,8 @@ screenshot、grounding、动作、落地状态、attempt、commit 与完成证�
 2026-07-12 另运行 `python -B tools/test_visual_stitch.py`，合成回归证明 6 帧动态 Android 系统栏只保留一个 top 和一个 bottom copy、composite seam 中系统 provenance 行为 0，且 middle tile 的人造系统元素被全部过滤而三个 app 元素全保留；`python -B tools/test_stitch_node_integration.py` 也 PASS，覆盖 short/tall 引擎接线、tiled merge 和 viewport 坐标回映。`test_system_ui_band.py`、`test_architecture_boundaries.py` 和相关 `py_compile` 同样通过。以上均是本机离线/合成验证，未启动 emulator 或真实 VLM，不能替代 Android Settings live 认证。
 
 2026-07-12 popup 门禁离线运行 `python -B tools/test_popup_surface_guard.py` 通过，覆盖 active-surface 解析/元素绑定、0 swipe static ledger 和点击前 overlay 存续核对；相关 modal/rebind/run-state 测试亦通过。本批次没有操作 emulator，也没有调用真实 VLM，不能替代 Notifications 排序菜单的 live 复测。
+
+2026-07-18 Mingle 验证包括 Android debug APK 编译、headless Chromium 导航/状态/浮层/滚动 smoke、
+current-prompt parser fixture、安装生命周期单元测试和 8 张参考图。运行时未发现已连接 AVD，因此没有
+执行真实 Android 点击、真实 Qwen/VLM、live traversal 或 completion certificate；不能据离线结果宣称
+移动端遍历已认证。

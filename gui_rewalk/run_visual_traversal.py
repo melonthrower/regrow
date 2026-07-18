@@ -56,11 +56,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--android_grpc_port", type=int, default=8554)
     p.add_argument("--avd_name", default="")
     # models
-    p.add_argument("--model", default="Doubao")
-    p.add_argument("--model_version", default="doubao-seed-1-8-251228")
+    p.add_argument("--model", default="Qwen")
+    p.add_argument("--model_version", default="qwen3.7-plus")
     p.add_argument("--max_tokens", type=int, default=1500)
     p.add_argument("--temperature", type=float, default=0.5)
-    p.add_argument("--use_ark", action="store_true")
     p.add_argument("--enable_thinking", action="store_true")
     p.add_argument("--ocr_model_path", default="OmniParser/weights/icon_detect/model.pt")
     p.add_argument("--caption_weights", default="",
@@ -113,6 +112,14 @@ def parse_args() -> argparse.Namespace:
                         "internet') and emits no OCR garbage. This mode does not "
                         "load or fall back to OmniParser; empty grounding fails "
                         "closed. Legacy mode still uses YOLO+OCR.")
+    p.add_argument(
+        "--semantic_inventory", action="store_true",
+        help="Experimental bbox-free semantic blocks/elements; geometry is produced "
+             "only by single-target live grounding. Takes priority over --vlm_grounding "
+             "and does not load OmniParser.")
+    p.add_argument(
+        "--target_element", default="", metavar="NAME",
+        help="Perception-only semantic mode: ground and review this one inventory element.")
     p.add_argument("--live_monitor", dest="live_monitor", action="store_true",
                    default=True, help="Auto-open the natural-language live status "
                         "window (tools/live_status.py) in a new console at start.")
@@ -188,13 +195,15 @@ def write_completion_certificate(graph, output_root: str) -> dict:
 
 
 def _build_perception(args):
-    from gui_rewalk.env.utils import get_yolo_model
-
     # Direct VLM grounding locates and names elements itself. Loading OmniParser
     # here consumed memory/startup time but could never contribute a fallback:
     # the grounding path deliberately fails closed on an empty response.
-    yolo = (None if getattr(args, "vlm_grounding", False)
-            else get_yolo_model(args.ocr_model_path))
+    if (getattr(args, "semantic_inventory", False)
+            or getattr(args, "vlm_grounding", False)):
+        yolo = None
+    else:
+        from gui_rewalk.env.utils import get_yolo_model
+        yolo = get_yolo_model(args.ocr_model_path)
     caption_mp = None
     if args.caption_weights and os.path.isdir(args.caption_weights):
         try:
@@ -217,7 +226,7 @@ def run_perception_only(args) -> int:
 
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=args.max_tokens, temperature=args.temperature,
-                        use_ark=args.use_ark, enable_thinking=args.enable_thinking)
+                        enable_thinking=args.enable_thinking)
     yolo, caption_mp = _build_perception(args)
     perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
                                   box_threshold=args.box_threshold,
@@ -226,18 +235,71 @@ def run_perception_only(args) -> int:
                                   ocr_engine=args.ocr_engine,
                                   ocr_languages=[s for s in args.ocr_lang.split(",") if s])
     perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
+    perception.use_semantic_inventory = getattr(args, "semantic_inventory", False)
 
     with open(args.image, "rb") as f:
         shot = f.read()
-    elements = perception.detect_and_name(shot)
+    elements = (perception.semantic_inventory(shot)
+                if perception.use_semantic_inventory
+                else perception.detect_and_name(shot))
 
     os.makedirs(args.result_dir, exist_ok=True)
-    if perception.last_som_image is not None:
+    if not perception.use_semantic_inventory and perception.last_som_image is not None:
         Image.fromarray(perception.last_som_image).save(
             os.path.join(args.result_dir, "som_labeled.png"))
     out = [e.to_dict() for e in elements]
     with open(os.path.join(args.result_dir, "elements.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
+    if perception.use_semantic_inventory:
+        with open(os.path.join(args.result_dir, "semantic_inventory.json"),
+                  "w", encoding="utf-8") as f:
+            json.dump({"page": perception.last_page_name,
+                       "surface_kind": perception.last_surface_kind,
+                       "blocks": perception.last_semantic_blocks},
+                      f, ensure_ascii=False, indent=2)
+        target_name = str(getattr(args, "target_element", "") or "").strip().casefold()
+        if target_name:
+            candidates = [e for e in elements if e.name.strip().casefold() == target_name]
+            target = candidates[0] if len(candidates) == 1 else None
+            grounded = perception.ground_target(shot, target) if target is not None else None
+            review = {"accepted": False,
+                      "reason": "target absent or ambiguous in semantic inventory"}
+            attempts = []
+            if grounded is not None:
+                from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewer
+                reviewer = AnnotationReviewer(agent)
+                review = reviewer.review_target(shot, grounded, target)
+                attempts.append({"diagnostic": dict(perception.last_target_grounding),
+                                 "review": dict(review)})
+                if review.get("accepted") is not True:
+                    grounded = perception.ground_target(
+                        shot, target, force_refresh=True,
+                        correction_hint=str(review.get("reason") or ""))
+                    if grounded is not None:
+                        review = reviewer.review_target(shot, grounded, target)
+                    else:
+                        review = {"accepted": False,
+                                  "reason": "corrected target not found"}
+                    attempts.append({
+                        "diagnostic": dict(perception.last_target_grounding),
+                        "review": dict(review)})
+            elif target is not None:
+                attempts.append({"diagnostic": dict(perception.last_target_grounding),
+                                 "review": dict(review)})
+            if grounded is not None:
+                image = Image.open(args.image).convert("RGB")
+                from PIL import ImageDraw
+                draw = ImageDraw.Draw(image)
+                x, y, width, height = grounded.bbox_xywh
+                draw.rectangle([x, y, x + width, y + height], outline="red", width=4)
+                image.save(os.path.join(args.result_dir, "target_overlay.png"))
+            with open(os.path.join(args.result_dir, "target_grounding.json"),
+                      "w", encoding="utf-8") as f:
+                json.dump({"target": target.to_dict() if target else None,
+                           "grounded": grounded.to_dict() if grounded else None,
+                           "diagnostic": perception.last_target_grounding,
+                           "review": review,
+                           "attempts": attempts}, f, ensure_ascii=False, indent=2)
     logger.info("perception-only: %d elements -> %s/{som_labeled.png,elements.json}",
                 len(elements), args.result_dir)
     for e in elements:
@@ -260,7 +322,7 @@ def run_full(args) -> int:
 
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=args.max_tokens, temperature=args.temperature,
-                        use_ark=args.use_ark, enable_thinking=args.enable_thinking)
+                        enable_thinking=args.enable_thinking)
     is_android = args.vm_provider == "android"
     # Both environments expose screenshot observations only.
     if is_android:
@@ -299,6 +361,7 @@ def run_full(args) -> int:
                                   ocr_engine=args.ocr_engine,
                                   ocr_languages=[s for s in args.ocr_lang.split(",") if s])
     perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
+    perception.use_semantic_inventory = getattr(args, "semantic_inventory", False)
 
     # Standard graph layout: <result_dir>/<YYYYMMDD>/<app_name>/  (date / app /
     # graph files: graph.json, node_artifacts/, screenshots/). A same-day re-run

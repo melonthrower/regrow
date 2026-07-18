@@ -70,6 +70,55 @@ grounding、overlay/region 几何门、稳定 UID/state_key 匹配、noninteract
 `live_visual_collection.py` 的调用契约不变。该组件显式接收 env、perception
 和 reviewer，不依赖或反向导入 `visual_engine.py`。
 
+### 2026-07-16 区块优先的视觉重定位
+
+桌面 region-aware 路径现在为每个已登记区块保留运行时视觉证据：首帧区块裁剪，
+以及存在滚动时的长区块 composite。`visual_relocate.match_region_view()` 先用
+ORB 局部锚点、RANSAC 相似变换和保守 edge fallback，确认“当前视窗属于这个
+区块”；只有通过后，才允许元素的行/邻域 context template 为实时重绑定提供
+位置先验。重复的小按钮或图标还必须通过独立峰值 margin，撞车时放弃模板先验。
+
+这条链路不直接点击，也不替代页面身份：`live_targeting.py` 仍然进行当前帧 VLM
+grounding、region/overlay 几何门和 reviewer 复核。视觉证据只改变候选的预期位置；
+区块不匹配、上下文不唯一或证据缺失时回退到原有 live grounding。视觉数组目前
+只存在于进程内，不进入 graph schema、portable capability 或 resume 合同。
+
+### 2026-07-18 元素可稳定区块，但区块不再锚定 Page
+
+现有 grounding 调用现在为元素附带可选 `identity_anchor`。明确为 `false` 的
+时间、计数、IP、实例数据和瞬态提示不再进入区块成员身份；`true` 与旧缓存的
+`null` 仍按原有 typed member token 参与区块匹配。该过滤只影响区块身份，
+interactive action coverage、Router 候选和点击账本不受影响。
+
+Page 身份不再由区块、截图、锚点 token 或观察哈希计算。已知 source + 已执行 action
+限定图中邻居候选，VLM 只能选择已有 Page 或明确返回 `NEW`；新 Page 一旦获得
+`page_id` 就冻结。后续 revisit 仍可增加元素、Region、observed facts 和 Variant
+证据，但不能改变 Page ID。因而 Region 漏检、区块内容变化或语义 inventory 扩充不会
+再造成 Page 改名或分裂。
+
+新图不再保存 `page_anchor_tokens`，也不再输出 `hierarchical_page_identity_v1`。
+resume 直接安装图中持久化的 `page_id`，加载旧图时只清除遗留 Page-anchor 字段并把
+旧版本标记规范为 `semantic_page_variant_v1`，不会根据当前观察重算 Page 身份。
+元素 `identity_anchor` 仍可用于过滤区块中的瞬态成员，但它只影响 Region 身份。
+
+随后对 `artifacts/runs/local/20260716/setting` 的四个真实 Settings 节点做了只读
+核查：About 得到 `r2/r3/r4`，Bluetooth 得到 `r11 + selected Bluetooth`；Network
+因注册前 segmentation 为空而没有锚点，Background 又把共享侧栏 `r1` 错当成身份块。
+修订后的投影因此明确排除 `nav_sidebar/sidebar/tab_bar/toolbar/chrome` 等共享
+navigation/chrome 整块；它们只能由同一 region 中恰好一个、非 stateful、非
+`identity_anchor=false` 的 selected navigation 成员贡献 `selected:<role>:<name>`。
+多个 selected（例如 About 与 Displays 同时误标）会 abstain，tab 也只产生这一种
+selected token，不再同时生成 `tab_selected`。
+
+分块的 `page_identity` 观察现在以可选 `region_page_identity` 附着到每个元素并随
+`to_dict()` 持久化；arrival、scroll、below-fold、retag/heal 都维护该字段。完成滚动
+和最终元素合并后，registration 会在首次 graph/state_meta 保存之前从 final elements
+重建锚点。这样即使 Network 的早期 segmentation 为空，最终 `r1` 中唯一 selected
+Network 仍可把 Page 从语义 fallback 升级成结构身份，而 stateful 的 Wired toggle
+不会成为 selected Page 锚点。Registry 只允许空到非空或严格子集到超集的单调丰富，
+冲突集合仍保持 first-wins，并同步清理旧 Page reverse mapping。本修订仍需重新运行
+真实 Settings 才能确认效果，现有四页 artifact 只证明了修订前的失败模式。
+
 ## 2026-07-15 当前代码边界
 
 - `agents/` 按 identity、focus、memory、interruption、review、effects、diagnostics
@@ -189,6 +238,23 @@ Android 鐘舵€佹爮鍜?gesture/navigation 鏍忔槸鍥哄畾骞冲彴鍑犱�
 `traversal_completion.py` 鍙鍙栨寔涔?schema v3 璇佹嵁锛屽叓椤规鏌ュ叏閮ㄩ€氳繃鎵嶈繑鍥?`status=certified`锛歚schema_materials`銆乣frontier_exhaustion`銆乣scroll_exhaustion`銆乣control_coverage`銆乣state_restoration`銆乣page_variant_consistency`銆乣routing_reachability`銆乣capability_integrity`銆傛帶浠惰鐩栧繀椤昏兘褰掑洜鍒?verified attempt銆佺櫧鍚嶅崟 terminal abnormal銆乻elected/back銆佸悎鏍煎悓鏋?group 浠ｈ〃锛屾垨闈?navigation/stateful 鎺т欢鐨?grounded inventory capability锛沗visited=true` 鏈韩涓嶆槸鎵ц鎴栫粓鎬佽瘉鎹€俷avigation 鍚屾瀯缁勫彧鏈夌湡瀹?`verified_attempt` 浠ｈ〃鑳借鐩栧弬鏁板寲 aliases锛沘bnormal/no-effect 浠ｈ〃鍙€€浼戣嚜韬紝涓嶈兘鎺╃洊浠嶆湭鎵ц鐨勫厔寮熷鑸」銆?
 `stop_reason=frontier_empty` 鍙弧瓒?`frontier_exhaustion` 涓€椤癸紝**涓嶇瓑浜庡畬鏁存帰绱?*銆傛甯歌繑鍥炵殑 CLI 鏃犺鏄惁甯?`--require_complete` 閮藉師瀛愬啓 `<output_root>/completion.json`锛涘甫璇ュ弬鏁版椂鍙湁璇佷功涓?`certified` 鎵嶈繑鍥炴垚鍔燂紝鍚﹀垯閫€鍑虹爜 3銆俙GraphQualityAgent` 宓屽叆鍚屼竴涓?evaluator锛宨ncomplete 浜х敓 graph-level ERROR锛沗tools/live_status.py` 涔熷鐢ㄥ畠锛屽彧鏈?certified 鎵嶆樉绀衡€滈亶鍘嗗凡瀹屾垚鈥濄€備笁澶勪笉鍐嶇淮鎶ゅ悇鑷紓绉荤殑瀹屾垚瀹氫箟銆?
 璇佷功鐨勯檺瀹?scope 鏄細**褰撳墠 app/鐜 fixture 涓紝鍦ㄥ綋鍓嶈瑙夋劅鐭ヤ笌瀹夊叏绛栫暐涓嬪凡缁忓彂鐜颁笖鍙揪鐨勫姛鑳借〃闈?*銆傚畠涓嶈瘉鏄庝粠鏈嚭鐜板湪鎰熺煡缁撴灉涓殑鍔熻兘涓嶅瓨鍦紝涔熶笉瑕嗙洊瀹夊叏绛栫暐鎷掔粷鐨勫嵄闄╂搷浣滐紝涓嶈兘澶栨帹鍒板彟涓€鏉冮檺銆佽处鎴枫€佺‖浠躲€佹暟鎹姸鎬併€乴ocale銆佸簲鐢?OS 鐗堟湰銆傛闈?Settings 涓庣Щ鍔?Settings 鐨勨€滃畬鏁粹€濋兘蹇呴』鐩稿浜庢槑纭?fixture/matrix 闄堣堪銆?
+### Shared peer navigation and harvested returns (2026-07-17)
+
+- Selected/current navigation supplies page/target evidence only; it no longer
+  writes shared Region click coverage.
+- Region/global coverage may suppress repeated host-relative work, but an
+  explicit tab/sidebar peer remains in a source frontier until that source owns
+  a verified direct edge.
+- A unique peer target can be inferred from a selected or verified occurrence.
+  Router performs the real click, verifies the landing, and persists the local
+  edge; top-app-bar and overflow destinations remain pending.
+- Successful Back ascent is persisted as `return` or `dismiss_overlay` and is
+  replayed with the Back primitive. Map-guided semantic identity still accepts
+  only `direct_verified`, never `peer_inferred`, as direct expectation evidence.
+- Verification was focused offline only: Router/frontier/map-guided contracts
+  `36 passed`; adjacent run-state contracts `19 passed`; targeted `py_compile`
+  exit 0. No Clock VM/VLM traversal was rerun in this change.
+
 ### capability-driven frontier
 
 閬嶅巻 CLI 宸茬Щ闄?discovery prerequisite 寮€鍏冲拰榛樿 resolver銆侰reate/Add銆佸～鍐欍€佷繚瀛樸€佹墦寮€鏉＄洰閮芥槸鏅€?frontier 鍔ㄤ綔锛屼腑闂?Page/Variant 閫愬抚鐧昏锛涢亶鍘嗛樁娈典笉鏋勯€犫€滆嫢娌℃湁闂归挓鍒欏厛鍒涘缓鈥濈殑棰嗗煙鍒嗘敮銆侻13 浠嶅彲鍦ㄥ悗缁兘鍔涚粍鍚?閲囬泦闃舵浣跨敤鐙珛 prerequisite runtime銆?
@@ -457,7 +523,267 @@ cache锛岃皟鐢ㄦ暟涓嶅彉锛涙ā鍨嬫紡 kind 鏃朵粠 reason 鍏煎�
 - `runtime/runner.py`：以 RunCursor/StageDirective 串联 bootstrap、scheduling、execution、recovery、landing 和 completion；候选计划仅在返回明确的 `EXECUTION` 指令时进入执行。
 - `state/matching.py`、`identity.py`、`regions.py`、`registry.py`：分别负责元素匹配、Page/Variant、region-set 纯函数和状态账本。
 - `state/registration.py`：新节点/revisit 的登记事务、artifact 和 capability 写入。
+- `state/map_guided.py`：flag-gated post-click 一跳候选确认；从 durable elements
+  读取模板，以唯一模板证据或 current-first 多图 VLM（含显式 `NEW`）判定旧状态。
+
+`GUIWALK_MAP_GUIDED_ID=1` 时，landing 只在一次 post-click `_register` 调用期间
+传入 `source_id/clicked_label`。Router 从 verified/replayable view 依次给出直接目标、
+source 和稳定排序的一跳邻居。确认旧状态后 registration 复用其 elements 与
+Page/Variant 账本，跳过 arrival grounding、region segmentation 和 scroll aggregate；
+不确定时保持现有完整登记。局部 VLM 判 `NEW` 后只 ground 当前帧一次，并复用结果做
+全局 button/page-name 候选重判。继承后的第一个 live target 若无法重绑定，execution
+清除继承标记并强制一次 map-bypass 完整登记；恢复成功不记 click failure，且不会循环。
+未设置 flag 时上述 judge/template/transition 快速路径均不运行。
+
+Landing rejection keeps action success separate from physical position. For an
+ordinary navigation `no_effect`, no transition, coverage, visited state, or
+capability is committed. If post-click registration nevertheless identifies the
+current frame as a different state that was already registered, runtime adopts
+that known state's persisted path/replay hints and the current observation for
+the next `RunCursor`. A newly created landing, missing runtime state, stateful
+action, `uncertain`, or `transitioned_inconsistent` result does not use this
+shortcut; its existing fail-closed/recovery policy remains authoritative.
+
+Router separates shared discovery coverage from source-local transition proof.
+Host-relative top-bar/overflow actions stay `shared_pending` with `dst=None`.
+Only explicit peer-navigation regions (tabs, bottom navigation, navigation
+sidebars) may borrow a unique `peer_inferred` destination from a verified or
+selected occurrence. The route still performs the real click, verifies the live
+landing per hop, and persists a source-local `direct_verified` edge. Until that
+edge exists, region/global coverage cannot prune the peer control on that source;
+selected/current is page identity evidence, not click coverage. Semantic
+map-guided registration does not trust `peer_inferred` as a direct expectation.
+Homogeneous `group` collapse is limited to parameterized content rows. Peer
+navigation regions (`tab_bar`, `primary_navigation`, sidebars, bottom nav, and
+navigation bars) never enter `_explored_groups`: sibling destinations such as
+Alarm, Clock, and Bedtime each require their own source-local transition evidence.
+Resume preserves the same rule, and completion cannot certify one peer tab as a
+`group_alias` of another.
+
+Natural Router Back/Close ascents are persisted after identity verification as
+regionless virtual navigation actions: `action_type=BACK`,
+`selector.virtual_action=navigate_back`, and
+`effect_kind=return|dismiss_overlay`. They have no element id/label or Region,
+never enter Region coverage, capability promotion, target grounding, or normal
+frontier selection, and replay only through the injected Back primitive. Click
+edges use `forward|peer_navigation`. This harvests recovery work already
+performed and introduces no pre-emptive A→B→A→B validation loop or general VLM
+transition classifier.
+
+Router clicks return a structured result that distinguishes `not_attempted`,
+`dispatch_unknown`, and `action_dispatched`. A target-resolution failure and an
+`env.step()` exception can replan or hard reset but must never trigger
+compensating Back, because the latter cannot prove whether input was delivered.
+In semantic mode, Router click resolves
+exactly one durable element by source state, stable region id, and normalized
+name, then uses target-only grounding/reviewer. Router identify inventories the
+fresh frame and read-only-aligns every local `bN` block to existing `rN`
+concepts before state identity; NEW/unresolved blocks return unknown without
+minting, observing, marking seen, updating representatives, or writing registry
+identity. Semantic Back inventories explicit back/close controls and target-
+grounds one. Android system Back remains a special non-grounded Router primitive:
+when no visible control exists, or grounding that control fails, touch recovery
+tries system Back once and verifies the landing. If it exits a true root page,
+the existing on-app recovery remains the fallback. Legacy
+`detect_and_name()` remains available to non-semantic runtime paths; this phase
+does not claim full old-detector removal.
+
+Offline verification after the final edits: the focused Router/block/grounding/
+run-state/map-guided command reported `74 passed, 1 warning` after the final
+dispatch-unknown correction; targeted
+`py_compile`, framework `compileall`, and all other Tier-3 gate commands passed.
+The architecture script passed the updated Engine `<2800` line gate (2799) and
+then stopped on a pre-existing dirty-tree compatibility gap: `visual_agents.py`
+does not export the already-added `BlockIdentityJudge`. A later bounded Android
+Clock run with Qwen `qwen3.7-plus` at
+`artifacts/runs/mobile_clock_qwen_router_phase1_20260717/20260717/android_clock`
+produced 9 states / 8 actions and stopped normally at `max_states`. Alarm and
+Clock each retained their own verified direct `More options` popup edge; the
+reached Bedtime node had no inherited direct popup edge. Root-page recovery
+logged `touch_root_without_control` instead of sending raw Back, and the old
+`state_restore_failed` crash did not recur. The budget ended immediately after
+Bedtime registration, so physically opening Bedtime's menu remains outside this
+bounded live run.
+
+A bounded Android Clock rerun is stored at
+`artifacts/runs/mobile_clock_cursor_resync_noclean_20260717/20260717/android_clock`.
+It produced 7 states / 6 verified actions without repeating the earlier
+popup-belief/base-frame source mismatch: recovery merged the relaunched Clock
+frame into known state `76111f90`, then Alarm, Timer, Stopwatch, and Bedtime were
+traversed successfully. Screen saver was classified as a real transition to the
+Android full-screen instruction, so this run did not execute or emit the new
+`no_effect_cursor_resync` branch; the exact branch remains covered by the offline
+state-machine regression. The live run eventually stopped incomplete at
+`state_restore_failed` because Router tried to reuse the Clock-home `more options`
+edge from Bedtime and recovery landed off-app. This is a separate routing/shared-
+region replay issue and is not traversal-completion evidence.
+
+### 2026-07-17: bbox-free semantic inventory experiment
+
+`run_visual_traversal.py --semantic_inventory` selects an experimental,
+fail-closed perception contract. It takes precedence over `--vlm_grounding` and
+does not load OmniParser. A new observation is described as page/surface
+metadata plus semantic blocks and their elements. Neither block nor element
+inventory accepts geometry. Compatibility `VisualElement` objects carry
+`bbox_xywh=[0,0,0,0]`, `center=[0,0]`, and
+`geometry_status=semantic_only`. Inventory blocks receive observation-local
+`b0...` ids only; a content hash is no longer authoritative cross-frame block
+identity.
+
+Before page identity/frontier construction, semantic registration makes one
+strict `normalized_1000` batch block-localization call. The resulting boxes are
+used only to crop anonymous block images and never enter elements,
+`semantic_blocks.json`, or graph geometry. A bounded online resolver considers
+prior-frame concepts first, matching-page roster concepts when available, then
+a small app-local fallback. One batch `BlockIdentityJudge` call aligns the
+current crop atlas to a candidate atlas. SAME means the same persistent,
+visually adjacent functional cohort; selection/enabled state, badges, dynamic
+values, theme, partial overlays, and fallible role-label drift are allowed.
+Incompatible surface families or materially different visual/function cohorts
+are NEW. Unknown, duplicate, malformed, uncertain, or failed mappings fail
+closed to registry-minted new `rN` concepts. `identity_anchor` is descriptive
+metadata only and cannot mint/split identity.
+
+For each newly registered semantic state, the same already-localized crop is
+also written to `node_artifacts/<state_id>/region_<region_id>.png`. This adds no
+VLM call and does not persist the transient bbox. Missing, invalid, or fully
+out-of-bounds localizations produce no Region image and log a warning; they are
+never replaced with the whole node screenshot. Legacy role-named Region
+composites remain readable but are not rewritten by this path.
+
+Registration enters this branch after map-guided inheritance and before legacy
+whole-page detection. It skips arrival region segmentation, scroll/stitch
+aggregation, whole-page SoM review/self-heal, UID crops, and relocation
+templates. Page/Variant identity, selected-navigation facts, frontier,
+capability discovery, graph state, and node artifacts continue to be produced
+from semantic names and the semantic block set. Empty inventory raises
+`PerceptionUnavailable`; there is no fallback to bbox-producing perception.
+Revisit inventory may add new semantic elements but never creates templates.
+The pre-click `_frame_state_id` check consumes stable `region:rN` values plus
+`tab_selected:<name>` state tokens directly and therefore cannot re-enter
+geometric segmentation or SoM. This keeps a shared navigation block stable
+while selected destinations remain distinct page states. Region-keyed clicked
+coverage immediately prunes an action on later occurrences before scheduling.
+
+Page identity is independent of the semantic inventory's Region set. The
+map-guided source/action/neighbor decision selects an existing Page or creates a
+new one, after which its Page ID is immutable. A base surface and an overlay can
+still be separate executable States/Variants while sharing the already assigned
+Page; a selected peer-navigation destination reaches another Page through a
+verified transition rather than by hashing its selected token. Resume consumes
+the persisted Page ID. It does not rebuild identity from inventory or Region
+tokens.
+
+Click geometry is observation-local. `VisualPerception.ground_target()` receives
+one stored target plus its block/state/sibling context and accepts only
+`coordinate_space=normalized_1000` with a positive xyxy `bbox_1000` and an
+in-box `click_point_1000`. After strict 0..1000 validation, code deterministically
+converts that geometry to the original screenshot's pixel dimensions.
+`LiveTargeting` then uses the target-specific reviewer, whose image contains
+exactly one red box and one blue crosshair/circle at the actual pixel click
+point, and whose prompt names the intended target. Acceptance requires both the
+box to enclose the target and the point to lie on a safe clickable part. A review
+rejection reason is supplied as a correction hint to one force-refresh target
+call and one more review;
+failure is closed as `target_not_found` or `target_review_rejected`. The live
+geometry is never written back to the bbox-free stored element, including for
+stateful controls. Whole-page SoM remains unchanged for legacy modes and is not
+generated or reviewed in semantic mode.
+
+Perception-only mode writes `semantic_inventory.json` and `elements.json`.
+`--target_element NAME` additionally writes `target_grounding.json` and, when a
+candidate exists, `target_overlay.png`. Node artifacts add
+`semantic_blocks.json`; graph/state metadata record
+`perception_mode=semantic_inventory` and `geometry_mode=target_only`. New
+arguments and persisted fields are optional so old graphs and callers remain
+compatible. During live traversal, every semantic target call is also written
+to a monotonically numbered directory under `target_grounding_attempts/`.
+`input.png` is the original current frame; `overlay.png` exists when a candidate
+does and contains one red bbox plus the blue actual-click marker; `result.json`
+contains the semantic target context, local attempt number, full raw/normalized/
+pixel/image-size diagnostic, grounded geometry, and reviewer result/reason.
+Rejected, accepted, grounding-failed, and reviewer-unavailable attempts remain
+distinct. The sink is diagnostic-only: an IO failure logs a warning but cannot
+approve, reject, or otherwise change a click outcome, and no bytes are inserted
+into graph/observation JSON. A pre-fix real-Qwen Clock probe returned
+`bbox=[19,850,177,950], click=[98,900]`: interpreting it as pixels placed the
+box at y=850, while normalized conversion on 720x1280 points to the bottom bar
+near `[14,1088,127,1216]` / `[71,1152]`; the target reviewer correctly rejected
+the pixel interpretation. This is failure evidence that motivated the contract,
+not a post-fix live validation. Dense/scrolling-page recall and repaired mobile
+Clock behavior remain to be measured.
+
+Every online block resolution also writes a best-effort numbered directory
+under `block_identity_attempts/` with current/candidate atlases, current crops,
+and UTF-8 `result.json` containing descriptors, bounded allowed candidates,
+the bounded raw model response, parsed verdict, validated mapping/reasons, and
+newly minted concepts. Artifact IO failures do not change the verdict. Resume
+rehydrates persisted concept ids and clicked coverage from graph elements, so
+legacy semantic hash ids remain loadable. Representative crops are currently
+runtime/audit evidence and are not rehydrated into `RegionRegistry`; after a
+fresh resume, visual concept matching is therefore intentionally limited and
+fails closed by lazily minting concepts until new representatives exist. This
+is a known validation gap, not seamless semantic-identity resume.
+
+Live Clock evidence is available at
+`artifacts/runs/mobile_clock_online_block_identity_20260717/20260717/android_clock`.
+The incomplete run produced 7 states / 8 actions and 9 semantic observations;
+the VLM ledger records 9 block-localization calls and 8 block-identity calls,
+confirming that the first frame minted `r1-r4` without alignment. The first
+overflow popup reused `r1-r4` and minted only `r5`, the later Alarm popup reused
+`r5`, and the Clock base revisit mapped exactly `r1-r4` and merged the original
+`76111f90` rather than creating a third Clock home. Shared header `r1` and bottom
+navigation `r4` survived tab changes, with selected tokens separating states.
+All seven persisted `semantic_blocks.json` files had zero bbox hits.
+
+The run stopped incomplete at `state_restore_failed` because of an independent
+off-app/popup cursor misattribution; it is block-identity evidence, not traversal
+completion. It also exposed the pre-fix semantic Page-anchor drift: Clock base
+and popup had different Page IDs because VLM anchor labels changed. The subsequent
+stable-concept Page-anchor fix was projected offline over these seven real node
+artifacts: Clock base equals Clock popup, Alarm base equals Alarm popup, and Clock
+differs from Alarm. A short post-fix live rerun never started because host ADB
+reported `fdevent interrupt socketpair: no buffer space`; therefore no post-fix
+live Page-anchor or completion claim is made.
+
+A bounded Android Clock run then exposed three pre-fix runtime blockers. First,
+the VLM described bottom navigation tabs as `stateful=true`; the inventory
+contract now states that tab selection is represented only by `selected`, and
+the parser clears state semantics for every `type=tab` while preserving real
+switch/toggle controls. Second, semantic map-guided arrival is bypassed unless
+the exact normalized clicked label already has a verified direct destination;
+an unexplored More-options popup therefore reaches semantic NEW/merge
+registration instead of being inherited as its source page. Third, landing
+commit now receives the source cursor explicitly: a same-state committed no-op
+keeps source path/hints/observation, while a different state adopts the new
+ones. A post-sink bounded Android Clock smoke run at
+`artifacts/runs/mobile_clock_grounding_audit_20260717/20260717/android_clock`
+exited 0 at `stop=max_actions` with 2 states / 1 action and persisted
+`target_grounding_attempts/000001_more_options/{input.png,overlay.png,result.json}`.
+Its raw `bbox_1000=[882,56,1000,117]`, `click_point_1000=[941,86]`, and
+`image_size=[720,1280]` converted to `bbox_px_xyxy=[635,72,720,150]` and click
+`[678,110]`. The reviewer accepted the one red bbox plus blue actual-click
+marker, and the click opened the More-options popup as a new semantic state.
+This validates the live audit path as a bounded smoke test, not traversal
+completion.
 
 `visual_engine.py` 只保留依赖装配、共享运行能力及薄 `run/_register/_register_landed` wrapper；`visual_state.py` 是旧 import 兼容 shim。runtime/state canonical 文件不得反向 import Engine。运行阶段继续通过 `host._register`，因此离线 monkeypatch seam 不变。逐文件维护入口见 [visual_traversal_file_map.md](visual_traversal_file_map.md)。
 
-本轮没有修改 prompt、阈值、graph schema、action event 顺序、landing verification、stateful restore 或 CLI/output 合同。离线验证命令和结果记录在 `design/CURRENT_FRAMEWORK.md`；未运行 VM、真实 VLM 或 live 点击。
+上述 2026-07-15 runtime/state 模块化工作没有修改当时的 prompt、阈值、graph
+schema、action event 顺序、landing verification、stateful restore 或 CLI/output
+合同；后续 map-guided 功能已新增独立的多候选 identity prompt。离线验证命令和结果
+记录在 `design/CURRENT_FRAMEWORK.md`；未运行 VM、真实 VLM 或 live 点击。
+
+## 2026-07-18 当前语义遍历路径
+
+Map-guided identity 默认开启，VLM 只看当前截图与候选文字描述。Router identify
+不调用 inventory/block alignment；Router Back 从 source state 读取已存元素和
+surface_kind。只有进入 semantic registration 的 NEW 页面才解析 block，并可用
+现有 bounded scroll loop 补齐多屏 inventory；bbox-free 元素按
+role/name/category/type 去重。semantic region_set 仅保留为证据，不主导状态合并。
+
+点击效果由 before/after pHash 与注册后的 state identity 本地推导；已删除
+ClickEffectVerifier 及 prompt。stateful structured facts 仍可覆盖通用结论。
+interruption 在 semantic 模式只用 semantic inventory，并优先复用同帧缓存。
+Android 路径先读 foreground activity/package，信号不可用时才调用 VLM focus
+guard。legacy SoM 分支由 registration 的显式 early return 隔离。

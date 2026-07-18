@@ -15,7 +15,6 @@ from gui_rewalk.src.core.visual_traversal.prompts.grounding import (
 )
 from gui_rewalk.src.core.visual_traversal.prompts.navigation import (
     APP_FOCUS_PROMPT,
-    CLICK_EFFECT_PROMPT,
     INTERRUPTION_DISMISS_PROMPT,
     PAGE_IDENTITY_PROMPT,
     STATEFUL_RISK_PROMPT,
@@ -33,7 +32,6 @@ def test_consumers_use_catalog_objects() -> None:
         review.ANNOTATION_REVIEW_WITH_REGIONS_PROMPT
         is ANNOTATION_REVIEW_WITH_REGIONS_PROMPT
     )
-    assert effects.CLICK_EFFECT_PROMPT is CLICK_EFFECT_PROMPT
     assert effects.STATEFUL_RISK_PROMPT is STATEFUL_RISK_PROMPT
 
 

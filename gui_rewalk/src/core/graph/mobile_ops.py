@@ -27,7 +27,9 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from ...config.config import (
@@ -41,6 +43,13 @@ logger = logging.getLogger("desktopenv.graph.mobile")
 # 一次回溯里最多按几次 BACK（再多说明返回栈对不上，直接走 hard reset）
 MAX_BACK_PRESSES = 5
 BACK_SETTLE_S = 1.5
+MOBILE_FIXTURE_APP_NAME = "mingle"
+MOBILE_FIXTURE_PACKAGE = "com.guirewalk.mingle"
+MOBILE_FIXTURE_APK = (
+    Path(__file__).resolve().parents[4]
+    / "synthetic_mobile_app"
+    / "mingle-debug.apk"
+)
 
 
 def is_android_env(env) -> bool:
@@ -53,8 +62,43 @@ def is_android_app(app_name: str) -> bool:
 
 # ── App lifecycle ──────────────────────────────────────────────────────────
 
+def _install_mobile_fixture_app(env) -> bool:
+    """Install/update the repository-owned Mingle APK once per AVD session."""
+    if getattr(env, "_mingle_fixture_installed", False):
+        return True
+    if not MOBILE_FIXTURE_APK.is_file():
+        logger.error(
+            "Mingle fixture APK is missing: %s (run synthetic_mobile_app/build_apk.py)",
+            MOBILE_FIXTURE_APK,
+        )
+        return False
+    adb_path = str(getattr(env, "adb_path", "") or "")
+    serial = str(getattr(env, "serial", "") or "")
+    if not adb_path or not serial:
+        logger.error("Mingle fixture install requires Android env adb_path and serial")
+        return False
+    try:
+        result = subprocess.run(
+            [adb_path, "-s", serial, "install", "-r", str(MOBILE_FIXTURE_APK)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except Exception as exc:
+        logger.error("Mingle fixture APK install failed: %s", exc)
+        return False
+    output = f"{result.stdout or ''}\n{result.stderr or ''}"
+    if result.returncode != 0 or "success" not in output.lower():
+        logger.error("Mingle fixture APK install failed: %s", output.strip()[:500])
+        return False
+    setattr(env, "_mingle_fixture_installed", True)
+    logger.info("Installed Mingle fixture APK into %s", serial)
+    return True
+
 def launch_app(env, app_name: str) -> None:
     """am start / monkey 拉起应用（对应桌面端 Activities 搜索启动）。"""
+    if app_name == MOBILE_FIXTURE_APP_NAME and not _install_mobile_fixture_app(env):
+        return
     package = get_android_package(app_name)
     if not package:
         logger.warning("launch_app: '%s' not in APP_PACKAGE_MAP", app_name)
@@ -116,6 +160,26 @@ def _is_in_app_activity(current: str, package: str) -> bool:
         if rel in current:
             return True
     return False
+
+
+def is_app_foreground(env, app_name: str) -> Optional[bool]:
+    """Read Android foreground ownership without spending a vision call.
+
+    ``None`` means the controller/dumpsys signal is unavailable, so callers may
+    fall back to their screenshot-based focus guard.
+    """
+    if not is_android_env(env):
+        return None
+    package = get_android_package(app_name)
+    if not package:
+        return None
+    try:
+        current = env.controller.current_activity()
+    except Exception:
+        return None
+    if not current:
+        return None
+    return _is_in_app_activity(current, package)
 
 
 def focus_app_window(env, app_name: str) -> bool:

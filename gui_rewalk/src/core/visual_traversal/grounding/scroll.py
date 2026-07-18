@@ -223,7 +223,10 @@ class ScrollRuntime:
         # early-returns into `_desktop_regional_scroll`, which does NOT capture stitch
         # frames. Un-gating here is inert for desktop; desktop perceive-once needs
         # frame capture built INTO the regional path (per-panel), not this gate.
-        stitching = getattr(self, "_stitch_node_image", False) and getattr(self, "_is_touch", True)
+        semantic = bool(getattr(
+            getattr(self, "perception", None), "use_semantic_inventory", False))
+        stitching = (not semantic and getattr(self, "_stitch_node_image", False)
+                     and getattr(self, "_is_touch", True))
         ScrollRuntime._begin_node_local_accumulation(self)
         # Reset capture buffers before every exit path; otherwise a popup skipped
         # after a stitched page could accidentally reuse that page's frames.
@@ -256,7 +259,7 @@ class ScrollRuntime:
         # SCROLL rejects -> every desktop swipe silently failed. Route desktop to a
         # dedicated region-aware path; the mobile/touch swipe loop below is untouched.
         # [REGION-SCROLL CHANGE 2a — revert: delete these 2 lines]
-        if not getattr(self, "_is_touch", True):
+        if not semantic and not getattr(self, "_is_touch", True):
             return self._desktop_regional_scroll(
                 obs, first_elements, state_id=state_id)
         matcher = ElementMatcher()
@@ -270,13 +273,24 @@ class ScrollRuntime:
                     termination="error", top_restored=False,
                     detail="initial screenshot missing")
             return first_elements
+        semantic_seen = set()
+        semantic_key = lambda e: (
+            " ".join(str(getattr(e, "region", "") or "").casefold().split()),
+            " ".join(str(getattr(e, "name", "") or "").casefold().split()),
+            " ".join(str(getattr(e, "category", "") or "").casefold().split()),
+            " ".join(str(getattr(e, "el_type", "") or "").casefold().split()),
+        )
         for e in first_elements:
-            matcher.match_or_add(shot0, e.bbox_xywh)
+            if semantic:
+                semantic_seen.add(semantic_key(e))
+            else:
+                matcher.match_or_add(shot0, e.bbox_xywh)
             e.scroll_steps = 0
             # Crop the element's appearance from the frame it was seen in, for
             # later template-match relocation (fast a11y-free "where is this
             # button now"). Step-0 elements live on the top frame.
-            e._template = _reloc.save_template(shot0, e.bbox_xywh)
+            if not semantic:
+                e._template = _reloc.save_template(shot0, e.bbox_xywh)
         aggregated: List[VisualElement] = list(first_elements)
 
         # Stitch capture: frame 0 is the settled top frame; its element y-positions
@@ -358,8 +372,9 @@ class ScrollRuntime:
             # is exactly the cost we are eliminating; the whole page is named ONCE on
             # the composite afterwards. Unnamed boxes still drive scroll_steps /
             # dedup / the element-anchored offset (all geometry/appearance, no name).
-            new_elems = (self._detect_boxes_only(shot) if stitching
-                         else self.perception.detect_and_name(shot))
+            new_elems = (self.perception.semantic_inventory(shot) if semantic
+                         else (self._detect_boxes_only(shot) if stitching
+                               else self.perception.detect_and_name(shot)))
             if not stitching:
                 ScrollRuntime._accumulate_node_local_functions(self)
             # (root cause #1) BOUNDARY GUARD: a down-swipe past the end of the
@@ -398,12 +413,18 @@ class ScrollRuntime:
                 prev_frame_elems = list(new_elems)
             added = 0
             for e in new_elems:
-                _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
+                if semantic:
+                    key = semantic_key(e)
+                    is_new = key not in semantic_seen
+                    semantic_seen.add(key)
+                else:
+                    _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
                 if is_new:
                     e.scroll_steps = steps
                     # below-fold element: crop from THIS scrolled frame (its bbox
                     # is in this frame's coords, not the top frame's).
-                    e._template = _reloc.save_template(shot, e.bbox_xywh)
+                    if not semantic:
+                        e._template = _reloc.save_template(shot, e.bbox_xywh)
                     aggregated.append(e)
                     added += 1
             if added == 0:

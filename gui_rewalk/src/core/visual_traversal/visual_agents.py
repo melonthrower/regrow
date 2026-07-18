@@ -3,7 +3,7 @@
 from .agents import (
     AnnotationReviewer,
     AppFocusGuard,
-    ClickEffectVerifier,
+    BlockIdentityJudge,
     ExplorationMemory,
     InterruptionDismisser,
     PageIdentityJudge,
@@ -16,7 +16,7 @@ from .agents import (
 __all__ = [
     "AnnotationReviewer",
     "AppFocusGuard",
-    "ClickEffectVerifier",
+    "BlockIdentityJudge",
     "ExplorationMemory",
     "InterruptionDismisser",
     "PageIdentityJudge",

@@ -12,64 +12,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from .common import _img_arr, _norm_fn, _parse_json
-from ..prompts.navigation import (
-    CLICK_EFFECT_PROMPT,
-    STATEFUL_RISK_PROMPT,
-)
+from ..prompts.navigation import STATEFUL_RISK_PROMPT
 logger = logging.getLogger(__name__)
-
-class ClickEffectVerifier:
-    """Production navigation gate: did clicking element
-    ``elem_name`` on BEFORE correctly produce AFTER? Catches the geometric guard's
-    blind spot — an adjacent-row mis-click (clicked 'Network', landed on the
-    'Bluetooth' page) stays inside the sidebar region so the out-of-region guard
-    can't see it; only a semantic before+action+after judge catches it. Verdicts:
-    no_effect / transitioned_consistent / blocked /
-    transitioned_inconsistent / uncertain.
-    One before/after VLM call judges effect and semantic consistency together;
-    ``no_effect`` and inconsistent landings are quarantined by the engine.
-    Returns ``uncertain`` on any transport/parse error.  The traversal records
-    that attempt but does not expose it through the verified routing view."""
-
-    def __init__(self, agent, same_page_fn=None, ledger=None):
-        self.agent = agent
-        self.same_page_fn = same_page_fn
-        self.ledger = ledger
-
-    def verify(self, before_bytes: bytes, elem_name: str,
-               after_bytes: bytes) -> Dict[str, Any]:
-        # The VLM judges the ACTION EFFECT (did clicking `elem_name` take effect +
-        # is the result what it should be) — NOT decided by registry state-id. This
-        # is the whole point: a click can leave the same NODE yet mean two very
-        # different things — the action took effect in-page (tab switched, toggle
-        # flipped) OR the action had NO effect at all (clicked the IPv4 tab but the
-        # dialog stayed on Identity = dead click). Verdicts:
-        #   no_effect                 -> effect="no": 死点, 该变没变 (ANOMALY)
-        #   transitioned_consistent   -> effect="yes" + consistent: 生效且对
-        #   transitioned_inconsistent -> effect="yes" + not consistent: 生效但点偏
-        #   uncertain                 -> agent missing / VLM error / unparseable
-        if self.agent is None:
-            return {"verdict": "uncertain", "note": "no agent"}
-        try:
-            prompt = CLICK_EFFECT_PROMPT.replace("{elem}", str(elem_name or ""))
-            from ..visual_cache import predict_mm_role
-            resp, *_ = predict_mm_role(
-                self.agent, "click_effect", prompt,
-                [_img_arr(before_bytes), _img_arr(after_bytes)], self.ledger)
-        except Exception as e:
-            logger.debug("click-verify VLM failed: %s", e)
-            return {"verdict": "uncertain", "note": "vlm error"}
-        parsed = _parse_json(resp)
-        if not isinstance(parsed, dict) or "effect" not in parsed:
-            return {"verdict": "uncertain", "note": "unparseable"}
-        note = str(parsed.get("note", ""))[:120]
-        if str(parsed.get("effect", "")).strip().lower() == "no":
-            return {"verdict": "no_effect", "note": note}
-        if parsed.get("blocked") is True:
-            return {"verdict": "blocked", "note": note}
-        verdict = ("transitioned_consistent" if bool(parsed.get("consistent"))
-                   else "transitioned_inconsistent")
-        return {"verdict": verdict, "note": note}
 
 class StatefulRiskGuard:
     """Independent full-screen semantic gate before a function-set mutation.

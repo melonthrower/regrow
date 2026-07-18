@@ -102,19 +102,6 @@ class _Environment:
         return {"screenshot": self.after_shot}
 
 
-class _Verifier:
-    def __init__(self, engine: VisualTraversalEngine, trace: List[Event], verdict: str):
-        self.engine = engine
-        self.trace = trace
-        self.verdict = verdict
-        self.action_counts: List[int] = []
-
-    def verify(self, _before: bytes, label: str, _after: bytes) -> Dict[str, str]:
-        self.action_counts.append(self.engine._action_count)
-        self.trace.append(("verify", self.verdict, label))
-        return {"verdict": self.verdict, "note": f"stub {self.verdict}"}
-
-
 class _ReviewDebug:
     enabled = False
 
@@ -277,7 +264,9 @@ def _make_engine(
     engine._is_touch = False
 
     engine.env = _Environment(trace, after_state.encode("ascii"))
-    engine.click_verifier = _Verifier(engine, trace, verdict)
+    engine._frame_phash = lambda shot: (
+        0 if verdict == "no_effect" else
+        (0 if shot in {b"root", candidate_state.encode("ascii")} else 1))
     engine.router = _Router(engine, trace, frontier_target or "unused")
 
     engine._state_data = {}
@@ -399,10 +388,6 @@ def test_navigation_transaction_order() -> None:
 
     assert result is engine.graph
     assert engine._action_count == 1
-    assert engine.click_verifier.action_counts == [1], (
-        "action_count must be incremented immediately after the successful env.step "
-        "and before semantic verification"
-    )
     assert elem.visited
     assert elem.uid in engine._visited_uids
     assert engine.region_registry.is_clicked("r-nav", "Network")
@@ -417,7 +402,6 @@ def test_navigation_transaction_order() -> None:
     ordered = [
         "env_step",
         "register_destination",
-        "verify",
         "commit_start",
         "region_coverage",
         "memory_coverage",
@@ -427,7 +411,6 @@ def test_navigation_transaction_order() -> None:
     positions = [
         _event_index(trace, "env_step"),
         next(i for i, item in enumerate(trace) if item[:2] == ("register", "dst")),
-        _event_index(trace, "verify"),
         _event_index(trace, "commit_start"),
         _event_index(trace, "region_coverage"),
         _event_index(trace, "memory_coverage"),
@@ -438,101 +421,135 @@ def test_navigation_transaction_order() -> None:
 
 
 def test_rejected_semantic_landings_are_transactional() -> None:
-    for verdict, after_state in (
-        ("no_effect", "root"),
-        ("transitioned_inconsistent", "wrong"),
-    ):
-        elem = _element(f"Target-{verdict}")
-        engine, _trace = _make_engine(
-            elem,
-            verdict=verdict,
-            after_state=after_state,
-        )
-
-        engine.run({"screenshot": b"root"})
-
-        assert engine._action_count == 1
-        assert engine.graph.transitions == [], verdict
-        assert not elem.visited, verdict
-        assert elem.uid not in engine._visited_uids, verdict
-        assert engine.region_registry.clicked == set(), verdict
-        assert engine.mem.explored == [], verdict
-        assert engine._click_failures[("root", elem.uid)] == 1
-        if verdict == "transitioned_inconsistent":
-            assert engine._quarantined_edges == set()
-            assert "wrong" not in engine.graph.nodes
-            assert "wrong" not in engine._state_data
-            assert engine.registry.removed == ["wrong"]
-            assert ("discard_state", "wrong", "root") in _trace
-            assert ("discard_region_state", "wrong") in _trace
-        else:
-            assert engine._quarantined_edges == set()
-
-
-def test_transitioned_inconsistent_returns_to_source_before_retrying() -> None:
-    elem = _element("Network & internet")
-    engine, trace = _make_engine(
-        elem,
-        verdict="transitioned_inconsistent",
-        after_state="wrong",
-        max_actions=3,
-    )
-
-    engine.run({"screenshot": b"root"})
-
-    iteration_ids = [item[2] for item in trace if item[0] == "iteration"]
-    route_events = [item for item in trace if item[0] == "route"]
-    assert iteration_ids == ["root", "root", "root"], trace
-    assert len(route_events) == 2, trace
-    assert all(event[2] == "wrong" and event[3] == "root"
-               for event in route_events), trace
-    assert engine._click_failures[("root", elem.uid)] == 2
-    assert engine.graph.transitions == []
-    assert engine._quarantined_edges == set()
-    assert engine.graph.nodes == {"root"}
-    assert set(engine._state_data) == {"root"}
-    assert engine.registry.removed == ["wrong", "wrong"]
-    assert trace.count(("discard_state", "wrong", "root")) == 2
-    assert trace.count(("discard_region_state", "wrong")) == 2
-    assert engine.graph.stop_reason == "frontier_empty"
-
-
-def test_inconsistent_new_landing_is_discarded_when_source_restore_fails() -> None:
-    elem = _element("Storage")
-    engine, trace = _make_engine(
-        elem, verdict="transitioned_inconsistent", after_state="wrong")
-    engine.router.route_to = lambda obs, _source, _target: (False, obs)
-
-    engine.run({"screenshot": b"root"})
-
-    assert engine.graph.stop_reason == "state_restore_failed"
-    assert engine.graph.nodes == {"root"}
-    assert set(engine._state_data) == {"root"}
-    assert engine.registry.removed == ["wrong"]
-    assert ("discard_state", "wrong", "root") in trace
-    assert ("discard_region_state", "wrong") in trace
-
-
-def test_same_page_environment_block_is_terminal_not_routable() -> None:
-    elem = _element("Enable feature")
-    engine, trace = _make_engine(
-        elem,
-        verdict="blocked",
-        after_state="blocked-variant",
-    )
+    elem = _element("Target-no-effect")
+    engine, _trace = _make_engine(
+        elem, verdict="no_effect", after_state="root")
 
     engine.run({"screenshot": b"root"})
 
     assert engine._action_count == 1
     assert engine.graph.transitions == []
-    assert elem.visited is True
+    assert not elem.visited
+    assert elem.uid not in engine._visited_uids
     assert engine.region_registry.clicked == set()
     assert engine.mem.explored == []
-    assert engine._click_failures == {}
-    assert "blocked-variant" in engine.graph.nodes
-    assert len(engine.graph.abnormal_buttons) == 1
-    assert engine.graph.abnormal_buttons[0]["reason"] == "blocked"
-    assert ("abnormal_button", "Enable feature", "blocked") in trace
+    assert engine._click_failures[("root", elem.uid)] == 1
+    assert engine._quarantined_edges == set()
+
+
+def test_navigation_no_effect_resyncs_cursor_to_known_observed_state() -> None:
+    elem = _element("Dismiss Clock popup")
+    engine, trace = _make_engine(
+        elem,
+        verdict="no_effect",
+        candidate_state="clock-popup",
+        after_state="clock-base",
+        max_actions=2,
+    )
+    base_path = [{"action_type": "CLICK", "parameters": {"x": 12, "y": 34}}]
+    base_hints = [{"name": "Clock", "category": "navigation"}]
+    engine.graph.nodes.update({"clock-popup", "clock-base"})
+    engine._state_data["clock-popup"] = {
+        "path": [],
+        "replay_hints": [],
+        "elements": [elem],
+        "page_name": "Clock popup",
+    }
+    engine._state_data["clock-base"] = {
+        "path": list(base_path),
+        "replay_hints": list(base_hints),
+        "elements": [],
+        "page_name": "Clock",
+    }
+
+    real_register = engine._register
+
+    def preserve_known_base(obs, path, replay_hints=None):
+        if obs["screenshot"] == b"clock-base":
+            trace.append(("register", "clock-base", engine._action_count))
+            return "clock-base", False
+        return real_register(obs, path, replay_hints)
+
+    cursor_snapshots: List[Event] = []
+    real_reconcile = engine._reconcile_position
+
+    def capture_cursor(current_id, current_obs, current_path, current_hints):
+        cursor_snapshots.append((
+            current_id,
+            current_obs["screenshot"],
+            list(current_path),
+            list(current_hints),
+        ))
+        return real_reconcile(
+            current_id, current_obs, current_path, current_hints)
+
+    engine._register = preserve_known_base
+    engine._reconcile_position = capture_cursor
+
+    engine.run({"screenshot": b"clock-popup"})
+
+    assert engine._action_count == 1
+    assert engine.graph.transitions == []
+    assert not elem.visited
+    assert elem.uid not in engine._visited_uids
+    assert engine.region_registry.clicked == set()
+    assert engine.mem.explored == []
+    assert engine._click_failures[("clock-popup", elem.uid)] == 1
+    assert cursor_snapshots[-1] == (
+        "clock-base", b"clock-base", base_path, base_hints)
+    assert not any(
+        event == "quarantine_edge"
+        for event, _payload in engine.review_debug.events
+    )
+    assert (
+        "no_effect_cursor_resync",
+        {
+            "source_state": "clock-popup",
+            "observed_state": "clock-base",
+        },
+    ) in engine.review_debug.events
+
+
+def test_navigation_no_effect_does_not_adopt_new_observed_state() -> None:
+    elem = _element("Dismiss unknown popup")
+    engine, _trace = _make_engine(
+        elem,
+        verdict="no_effect",
+        candidate_state="popup",
+        after_state="untrusted-new-state",
+        max_actions=2,
+    )
+    cursor_snapshots: List[Event] = []
+    real_reconcile = engine._reconcile_position
+
+    def capture_cursor(current_id, current_obs, current_path, current_hints):
+        cursor_snapshots.append((
+            current_id,
+            current_obs["screenshot"],
+            list(current_path),
+            list(current_hints),
+        ))
+        return real_reconcile(
+            current_id, current_obs, current_path, current_hints)
+
+    engine._reconcile_position = capture_cursor
+    engine._unvisited_candidates = lambda state_id: (
+        [elem]
+        if state_id == "popup" and engine._action_count == 0
+        else []
+    )
+
+    engine.run({"screenshot": b"popup"})
+
+    assert engine._action_count == 1
+    assert cursor_snapshots[-1] == (
+        "popup", b"untrusted-new-state", [], [])
+    assert engine._click_failures[("popup", elem.uid)] == 1
+    assert engine.graph.transitions == []
+    assert not any(
+        event == "no_effect_cursor_resync"
+        for event, _payload in engine.review_debug.events
+    )
 
 
 def test_stranded_pre_click_source_is_quarantined_by_real_run_loop() -> None:
@@ -899,6 +916,8 @@ def main() -> int:
     tests = [
         test_navigation_transaction_order,
         test_rejected_semantic_landings_are_transactional,
+        test_navigation_no_effect_resyncs_cursor_to_known_observed_state,
+        test_navigation_no_effect_does_not_adopt_new_observed_state,
         test_transitioned_inconsistent_returns_to_source_before_retrying,
         test_inconsistent_new_landing_is_discarded_when_source_restore_fails,
         test_stranded_pre_click_source_is_quarantined_by_real_run_loop,

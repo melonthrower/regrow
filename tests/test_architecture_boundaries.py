@@ -195,7 +195,7 @@ def test_runtime_and_state_stage_boundaries() -> None:
     }
     assert {path.name for path in (base / "state").glob("*.py")} == {
         "__init__.py", "identity.py", "matching.py", "registration.py",
-        "registry.py", "regions.py",
+        "registry.py", "regions.py", "map_guided.py", "block_identity.py",
     }
     for package in (base / "runtime", base / "state"):
         for path in package.glob("*.py"):

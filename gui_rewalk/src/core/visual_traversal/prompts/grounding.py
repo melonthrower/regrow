@@ -117,7 +117,8 @@ VLM_GROUNDING_PROMPT = (
     "(如\"Alt+← Go back to previous panel\"这种是 display 文字,不是控件)也**不是** back。"
     "判据是'点了会不会在不提交的情况下退回上一层',不是看名字/位置；Done/完成、Save、Add、"
     "Apply 不能仅凭名称标 back。\n"
-    "   · group:仅同一种详情结构、只有数据实例不同的重复入口可共用组名；固定功能导航和不确定项留空。\n"
+    "   · group:仅当多个内容入口通向同一详情模板、只有数据实例不同时才共用组名；固定功能导航、"
+    "侧栏和 tab 一律留空，不确定项也留空。\n"
     "尽量找全:小图标按钮、侧栏每一项、列表每一行、段落或行旁的 +/−/齿轮/开关、以及内容区的"
     "**标题/状态说明文字**都要框;②类只要**标识性/结构文字**,**别把会变的数据值**(IP、"
     "数字、时间、百分比、已选中的具体值)当标识文字输出(否则同一页会因数据变化而分裂);"
@@ -136,10 +137,21 @@ VLM_GROUNDING_PROMPT = (
     '"elements":[{"name":"网络","type":"link","category":"navigation","interactive":true,"enabled":true,'
     '"requires_permission":false,"blocked_reason":"",'
     '"bbox":[0,376,1000,481],"selected":true,"back":false,"group":""},'
-    '{"name":"闹钟 7:00","type":"link","category":"navigation","interactive":true,'
+    '{"name":"闹钟 7:00","type":"link","category":"shallow","interactive":true,'
     '"bbox":[0,500,1000,600],"group":"alarm_item"},'
-    '{"name":"闹钟 8:30","type":"link","category":"navigation","interactive":true,'
-    '"bbox":[0,610,1000,710],"group":"alarm_item"}]}'
+    '{"name":"闹钟 8:30","type":"link","category":"shallow","interactive":true,'
+    '"bbox":[0,610,1000,710],"group":"alarm_item"},'
+    '{"name":"世界时钟","type":"tab","category":"navigation","interactive":true,'
+    '"bbox":[0,900,250,1000],"group":""}]}'
+)
+
+_HIERARCHICAL_IDENTITY_BOUNDARY = (
+    "\nFor every element also output identity_anchor as true, false, or null. "
+    "Use true only when the element is visually and semantically stable across "
+    "revisits and can help confirm its local block. Use false for time, date, "
+    "counts, percentages, IP addresses, instance data, transient messages, or "
+    "other changing values. Use null when uncertain. Identity stability is "
+    "independent of whether the element is clickable."
 )
 
 _STATEFUL_EFFECT_SCOPE_BOUNDARY = (
@@ -256,6 +268,82 @@ VLM_NAMING_PROMPT += _LOCAL_FORM_COMPLETION_BOUNDARY
 VLM_GROUNDING_PROMPT += _LOCAL_FORM_COMPLETION_BOUNDARY
 VLM_NAMING_PROMPT += _FEATURE_ENTRY_CLASSIFICATION_BOUNDARY
 VLM_GROUNDING_PROMPT += _FEATURE_ENTRY_CLASSIFICATION_BOUNDARY
+VLM_NAMING_PROMPT += _HIERARCHICAL_IDENTITY_BOUNDARY
+VLM_GROUNDING_PROMPT += _HIERARCHICAL_IDENTITY_BOUNDARY
+
+SEMANTIC_INVENTORY_PROMPT = r"""
+Inspect the raw GUI screenshot and build a semantic inventory. Do not localize
+anything. Coordinates and geometry are forbidden: do not output bbox, box,
+center, point, x, y, width, height, polygons, or normalized coordinates.
+
+Return one JSON object with page, surface_kind (page/dialog/popup_menu),
+surface_scrollable (true/false/null), is_system_dialog, is_interruption, and
+blocks. Each block has role, note, scrollable, and elements. A block is a
+semantic/functional grouping, not a geometric crop.
+Use stable roles such as top_app_bar, primary_navigation, content, alarm_list,
+floating_actions, dialog, or popup_menu. Do not emit model-local ids such as b0.
+
+Each element has name, type, interactive, category, selected, group, back,
+enabled, requires_permission, blocked_reason, stateful, state_key, state_value,
+effect_scope, reversible, risk, and identity_anchor. category must be one of
+navigation/shallow/dangerous/display. Preserve visible labels, but exclude
+system status/navigation bars and transient data that does not identify a
+function. Use identity_anchor=false for volatile values. Do not invent hidden
+or below-fold elements.
+
+Use group only for repeated data instances that open the same detail template.
+Leave group empty for fixed navigation, sidebars, navigation bars, and tabs:
+each such item may lead to a different page and must remain independently explored.
+
+Tabs and navigation selections express their state only with selected=true or
+selected=false. A tab/navigation item is never a stateful value control: for
+type=tab use stateful=false, state_key="", state_value="unknown",
+effect_scope="unknown", reversible=null, and risk="unknown". Reserve stateful
+semantics for actual switch/toggle/checkbox/radio controls.
+
+Only JSON. Never include geometry fields.
+""".strip()
+
+TARGET_GROUNDING_PROMPT = r"""
+Locate exactly one requested GUI element in the attached raw screenshot.
+The screenshot size is {width}x{height} pixels, but you MUST return coordinates
+only in a normalized 0..1000 coordinate system. Set
+coordinate_space="normalized_1000". bbox_1000 is [x0,y0,x1,y1] and
+click_point_1000 is [x,y]. Do not return pixel coordinates, bbox_px,
+click_point_px, 0..1 coordinates, or coordinates in any other space. Do not
+enumerate or locate any other element.
+
+Target semantic description:
+{target_json}
+
+Correction from the previous target verifier (empty on the first attempt):
+{correction_hint}
+
+Return only JSON. If absent or ambiguous, set found=false and give a reason.
+If uniquely found, set found=true, coordinate_space="normalized_1000", and
+return bbox_1000=[x0,y0,x1,y1], click_point_1000=[x,y], and a short reason.
+All coordinates must be integers from 0 through 1000. The bbox must have
+positive area and the click point must be inside it. If a verifier correction
+is present, use it to correct the candidate instead of repeating the same box.
+""".strip()
+
+TARGET_REVIEW_PROMPT = r"""
+Act as a fail-closed click-target verifier. The image is the original GUI frame
+with exactly one red candidate rectangle and one blue crosshair/circle marking
+the exact pixel that will be clicked. Verify both that the rectangle encloses
+the requested target (not merely a nearby real control) and that the marked
+click point lies on a safe clickable part of that target.
+
+Target name: {name}
+Target category/type: {category} / {el_type}
+Semantic block role: {block_role}
+
+Return only JSON: {{"accepted":true|false,"reason":"short explanation"}}.
+Reject a shifted, partial, neighboring, ambiguous, or semantically different
+box. Also reject when the click marker is on an adjacent control, empty space,
+an unsafe edge, or outside the target's clickable area, even if the rectangle
+itself is correct. Do not judge whether other controls are missing.
+""".strip()
 
 __all__ = [
     "ANNOTATION_REVIEW_PROMPT",
@@ -263,4 +351,7 @@ __all__ = [
     "BLOCK_SEGMENTATION_PROMPT",
     "VLM_GROUNDING_PROMPT",
     "VLM_NAMING_PROMPT",
+    "SEMANTIC_INVENTORY_PROMPT",
+    "TARGET_GROUNDING_PROMPT",
+    "TARGET_REVIEW_PROMPT",
 ]

@@ -1,5 +1,7 @@
 """Navigation and safety prompt catalog for visual traversal."""
 
+import json
+
 PAGE_IDENTITY_PROMPT = (
     "两张界面截图：A（候选已有页面）和 B（当前页面）。\n"
     "判断它们是不是【同一个可探索状态】。核心标准有两条,**满足任一即 same=false**：\n"
@@ -110,25 +112,6 @@ INTERRUPTION_DISMISS_PROMPT = (
     "不确定时两个字段都填 false 并返回 done。"
 )
 
-CLICK_EFFECT_PROMPT = (
-    "你是一个 GUI 遍历的动作核验员。图1 是点击【前】的界面, 图2 是在图1上点击了名为"
-    "『{elem}』的元素之后的界面。分两步判断:\n"
-    "**第一步 effect(动作有没有生效)**: 点『{elem}』本应产生一个可见结果(切标签/进新页/"
-    "开子面板/开关切换/展开菜单…)。图2 相对图1 出现了这个预期的变化吗?\n"
-    "· 出现了预期变化(内容区换了/进了新页/开关变了/菜单展开了)= effect=\"yes\";\n"
-    "· **图2 和图1 实质一样、该变的没变**(例: 点了 IPv4 标签, 图2 却还停在 Identity 标签;"
-    "点了某项却毫无反应)= effect=\"no\"(动作【没生效】= 死点, 这是异常);\n"
-    "  注意: 纯瞬态差异(光标/时间/tooltip)不算变化, 那也是 effect=\"no\"。\n"
-    "**第二步 consistent(生效了的话, 结果对不对)**: 仅当 effect=\"yes\" 时判——图2 是不是"
-    "点『{elem}』**应该**得到的结果(点 Network 进 Network 设置=对; 点 Network 却显示"
-    "Bluetooth 页=不对/点偏了)。看内容主题是否和元素名字/功能相符。effect=\"no\" 时 consistent 填 null。\n"
-    "**blocked(明确环境阻塞)**: 仅当图2 仍在同一功能页面，并明确显示权限、硬件、系统状态或"
-    "前置条件阻止了请求效果时填 true（例如请求开启某功能后，同页明确显示另一系统状态使其"
-    "不可用）。点偏到别的页面/控件、普通无效果或无法确定时必须填 false。\n"
-    "只输出 JSON, 无解释: {\"effect\":\"yes\"或\"no\", \"consistent\":true/false/null, "
-    "\"blocked\":true/false, \"note\":\"一句话原因\"}"
-)
-
 STATEFUL_RISK_PROMPT = (
     "You are the independent safety gate for a GUI exploration agent. The screenshot "
     "shows the full current application page. The upstream perception model proposed "
@@ -145,6 +128,74 @@ STATEFUL_RISK_PROMPT = (
     "{\"allow\":true/false,\"risk\":\"none|connectivity|destructive|authentication|"
     "permission|unknown\",\"reason\":\"one concise sentence\"}"
 )
+
+def build_map_guided_identity_prompt(candidates, transition=None) -> str:
+    """Build a single-frame identity prompt with durable text candidates."""
+    lines = [
+        "The single image is the current application frame.",
+        "Registered candidates are listed below as text in priority order.",
+        "Choose the candidate describing the same explorable application state, or NEW.",
+        "Compare content topic, selected navigation, anchors, and functions.",
+        "Ignore data values, time, animation, scroll position, and toggle values.",
+        "A new interactive overlay or different content topic is NEW; do not force a match.",
+    ]
+    if transition:
+        lines.append(
+            f"Prior transition: source={transition.get('source_id', '')}; "
+            f"clicked={transition.get('clicked_label', '')!r}.")
+    for candidate in candidates:
+        descriptor = candidate.get("descriptor") or {}
+        lines.append(
+            f"Candidate sid={candidate['sid']}; "
+            f"title={descriptor.get('title') or '(unknown)'}; "
+            f"selected_navigation={descriptor.get('selected_navigation') or []}; "
+            f"content_anchors={descriptor.get('content_anchors') or []}; "
+            f"functions={descriptor.get('functions') or []}")
+    allowed = [str(item["sid"]) for item in candidates] + ["NEW"]
+    lines.extend([
+        f"Allowed choice values are exactly: {allowed}",
+        'Output JSON only: {"choice":"<allowed value>","reason":"one concise sentence"}',
+    ])
+    return "\n".join(lines)
+
+
+def build_block_localization_prompt(blocks) -> str:
+    """Request transient geometry for anonymous semantic blocks only."""
+    compact = [
+        {
+            "local_id": str(item.get("local_id") or ""),
+            "role": str(item.get("role") or ""),
+            "members": list(item.get("element_names") or []),
+            "note": str(item.get("note") or ""),
+        }
+        for item in (blocks or [])
+    ]
+    return "\n".join([
+        "Locate each listed semantic block as one visually adjacent functional container/cohort.",
+        "Return geometry only for the supplied local_ids. Do not locate individual elements.",
+        "Coordinates are integer xyxy values in normalized 0..1000 image space.",
+        f"Blocks: {json.dumps(compact, ensure_ascii=False, sort_keys=True)}",
+        'Output JSON only: {"coordinate_space":"normalized_1000","blocks":'
+        '[{"local_id":"b0","bbox_1000":[x0,y0,x1,y1]}]}',
+    ])
+
+
+def build_block_identity_prompt(current_blocks, candidates, allowed_candidates) -> str:
+    """Build one bounded batch visual block-alignment prompt."""
+    return "\n".join([
+        "Image 1 is an atlas of CURRENT anonymous blocks. Image 2 is an atlas of registered candidate blocks.",
+        "For every current local_id choose one allowed stable concept id or NEW.",
+        "SAME means the same persistent visually adjacent functional container/cohort.",
+        "Allow selected/enabled state, badges, counts, time/dynamic values, theme, and partial overlay differences.",
+        "Role labels are fallible hints: role-name drift alone is not NEW.",
+        "Choose NEW for a visually/functionally different core cohort or container, an incompatible surface family, merely similar styling, or uncertainty.",
+        "Never use identity_anchor as authority and never invent an id.",
+        f"Current descriptors: {json.dumps(current_blocks, ensure_ascii=False, sort_keys=True)}",
+        f"Candidate descriptors: {json.dumps(candidates, ensure_ascii=False, sort_keys=True)}",
+        f"Allowed candidates by local id: {json.dumps(allowed_candidates, ensure_ascii=False, sort_keys=True)}",
+        'Output JSON only: {"mappings":[{"local_id":"b0","choice":"r1|NEW","reason":"concise visual reason"}]}',
+    ])
+
 
 def build_page_identity_prompt(candidate_meta=None) -> str:
     """Return the exact page-identity prompt, optionally with known-node context."""
@@ -169,9 +220,11 @@ def build_page_identity_prompt(candidate_meta=None) -> str:
 
 __all__ = [
     "APP_FOCUS_PROMPT",
-    "CLICK_EFFECT_PROMPT",
     "INTERRUPTION_DISMISS_PROMPT",
     "PAGE_IDENTITY_PROMPT",
     "STATEFUL_RISK_PROMPT",
     "build_page_identity_prompt",
+    "build_map_guided_identity_prompt",
+    "build_block_localization_prompt",
+    "build_block_identity_prompt",
 ]

@@ -96,3 +96,23 @@ _*.js
 *.tgz
 /collections/
 /data/
+
+# Repository scope: keep framework code, tests, formal tools, current design
+# contracts, and reproducible synthetic fixtures.  Ignore local investigation
+# records and generated fixture build products.
+/issues/
+/research/
+/docs/superpowers/
+/design/*
+!/design/CURRENT_FRAMEWORK.md
+!/design/modules/
+!/design/modules/**
+
+# Local operational notes are evidence/logs, not framework source.
+/ops/*_log.md
+
+# Android fixture build/cache products; keep Gradle files and app/src sources.
+/synthetic_mobile_app/.gradle/
+/synthetic_mobile_app/app/build/
+/synthetic_mobile_app/*.apk
+/synthetic_mobile_app/local.properties

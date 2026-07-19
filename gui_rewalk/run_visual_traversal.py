@@ -352,16 +352,9 @@ def run_perception_only(args) -> int:
                 from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewer
                 reviewer = AnnotationReviewer(agent, ledger=ledger)
                 review = reviewer.review_target(shot, grounded, target)
-                if "enabled" in review:
-                    target.enabled = review.get("enabled")
-                if isinstance(review.get("requires_permission"), bool):
-                    target.requires_permission = review["requires_permission"]
-                if isinstance(review.get("blocked_reason"), str):
-                    target.blocked_reason = review["blocked_reason"]
                 attempts.append({"diagnostic": dict(perception.last_target_grounding),
                                  "review": dict(review)})
-                if (review.get("accepted") is not True
-                        and review.get("availability_blocked") is not True):
+                if review.get("accepted") is not True:
                     grounded = perception.ground_target(
                         shot, target, force_refresh=True,
                         correction_hint=str(review.get("reason") or ""))

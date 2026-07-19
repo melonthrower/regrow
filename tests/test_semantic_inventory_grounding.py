@@ -436,15 +436,15 @@ def test_live_semantic_target_retries_review_once_without_mutation():
     assert resolver.last_observation["status"] == "matched"
 
 
-def test_live_semantic_target_stops_on_current_unavailable_evidence():
+def test_live_semantic_target_ignores_legacy_availability_review_fields():
     perception = _SemanticPerception()
-    reviewer = _Reviewer([{
-        "accepted": False, "enabled": False,
-        "requires_permission": True,
-        "blocked_reason": "application_login",
-        "availability_blocked": True,
-        "reason": "disabled until application login",
-    }])
+    reviewer = _Reviewer([
+        {"accepted": False, "availability_blocked": True,
+         "reason": "click point does not trigger target"},
+        {"accepted": True, "enabled": False,
+         "requires_permission": True, "blocked_reason": "application_login",
+         "reason": "click point triggers target"},
+    ])
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=perception, reviewer=reviewer,
@@ -453,13 +453,15 @@ def test_live_semantic_target_stops_on_current_unavailable_evidence():
     stored = VisualElement(
         2, "Cloud sync", [0, 0, 0, 0], [0, 0], el_type="button",
         category="navigation", region="content", geometry_status="semantic_only",
-        action_label="Sign in")
-    assert resolver.live_center_for(stored, {}) is None
-    assert perception.calls == [(False, "")]
-    assert stored.enabled is False
-    assert stored.requires_permission is True
-    assert stored.blocked_reason == "application_login"
-    assert resolver.last_observation["status"] == "target_unavailable"
+        action_label="Sign in", enabled=True, requires_permission=False,
+        blocked_reason="")
+    assert resolver.live_center_for(stored, {}) == [30, 30]
+    assert perception.calls == [
+        (False, ""), (True, "click point does not trigger target")]
+    assert stored.enabled is True
+    assert stored.requires_permission is False
+    assert stored.blocked_reason == ""
+    assert resolver.last_observation["status"] == "matched"
 
 
 def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
@@ -512,16 +514,14 @@ def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
         assert overlay.getpixel((30, 30))[2] > 200
 
 
-def test_target_reviewer_sees_bbox_and_actual_click_marker(monkeypatch):
+def test_target_reviewer_sees_only_actual_click_marker(monkeypatch):
     captured = {}
 
     def predict(_agent, _role, prompt, images, *_args, **_kwargs):
         captured["prompt"] = prompt
         captured["image"] = Image.fromarray(images[0]).convert("RGB")
         return json.dumps({
-            "accepted": True, "enabled": True,
-            "requires_permission": False, "blocked_reason": "",
-            "reason": "safe point",
+            "accepted": True, "reason": "click point triggers target",
         }), None, None
 
     monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
@@ -534,21 +534,23 @@ def test_target_reviewer_sees_bbox_and_actual_click_marker(monkeypatch):
         category="navigation", geometry_status="live_target")
     review = AnnotationReviewer(object()).review_target(_frame(), grounded, stored)
     assert review["accepted"] is True
-    assert captured["image"].getpixel((10, 20))[0] > 200
+    assert captured["image"].getpixel((10, 20)) == (255, 255, 255)
     assert captured["image"].getpixel((30, 30))[2] > 200
-    assert "exact pixel" in captured["prompt"]
-    assert "safe clickable part" in captured["prompt"]
-    assert "Current visible action label (may be empty): Open clock" in captured["prompt"]
-    assert "Prior inventory availability" in captured["prompt"]
+    prompt_text = " ".join(captured["prompt"].split())
+    assert "pixel that will be clicked" in prompt_text
+    assert "would trigger that target action" in prompt_text
+    assert "Current visible action label (may be empty): Open clock" in prompt_text
+    assert "Target category/type" not in prompt_text
+    assert "Prior inventory availability" not in prompt_text
 
 
-def test_target_reviewer_rejects_and_canonicalizes_login_block(monkeypatch):
+def test_target_reviewer_ignores_out_of_contract_availability_fields(monkeypatch):
     def predict(*_args, **_kwargs):
         return json.dumps({
             "accepted": True, "enabled": True,
             "requires_permission": True,
             "blocked_reason": "authentication required to enable sync",
-            "reason": "button is visibly muted",
+            "reason": "click point triggers target",
         }), None, None
 
     monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
@@ -559,11 +561,8 @@ def test_target_reviewer_rejects_and_canonicalizes_login_block(monkeypatch):
         2, "Cloud sync", [10, 20, 40, 20], [30, 30], el_type="button",
         category="dangerous", geometry_status="live_target")
     review = AnnotationReviewer(object()).review_target(_frame(), grounded, stored)
-    assert review["accepted"] is False
-    assert review["enabled"] is False
-    assert review["requires_permission"] is True
-    assert review["blocked_reason"] == "application_login"
-    assert review["availability_blocked"] is True
+    assert review["accepted"] is True
+    assert set(review) == {"accepted", "reason", "raw_response"}
 
 
 def test_attempt_artifact_failure_does_not_change_reviewed_click():

@@ -108,10 +108,10 @@ bootstrap/register
   alias 与实时状态，不因 `Sign in`、`Connected` 等文案变化而换 ID；与稳定名相同或属于纯展示
   内容的 alias 会被清理。grounding、review 与文字回退优先使用 alias，图和 capability 仍使用
   稳定功能名。
-- 单目标 reviewer 不只检查框和点击点，还独立核对实时 `enabled`、登录/授权前置条件和标准
-  `blocked_reason`。结果回写当前 canonical element；`availability_blocked` 直接终止本次定位，
-  不再以 correction hint 重试。应用登录、权限和系统认证阻塞统一收敛为当前不可执行，已有的
-  无密码 `system_settings_unlock` 仍可按特例执行。
+- 单目标 reviewer 的输入图只标记实际将点击的蓝色像素，不再绘制或判断 grounding bbox。
+  它只回答该像素是否位于目标中能够触发目标动作的区域，输出 `accepted` 和简短原因。
+  reviewer 不接收或回写类别、类型、可用性、权限和风险；首次拒绝仍允许带原因重定位一次。
+  可用性与安全继续由 inventory/frontier 处理，动作效果由 fresh landing 处理。
 
 ### 5.2 Router 落地身份
 

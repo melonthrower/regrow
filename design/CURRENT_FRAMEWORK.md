@@ -81,10 +81,10 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
   `action_label`。稳定元素 ID 和 capability 使用 `name`；grounding/review 优先使用实时
   `action_label`。`action_label`、`enabled` 与阻塞状态随当前画面刷新；灰掉的按钮仍可记为
   `interactive=true`，同时必须标为 `enabled=false`。
-- 单目标点击前 review 同时校验定位、实时可用性和登录/授权前置条件，并把标准化后的
-  `enabled`、`requires_permission`、`blocked_reason` 回写当前元素。不可用目标直接以
-  `target_unavailable` 停止，不再误当定位偏移进行第二次 grounding；应用登录、权限或系统认证
-  未满足时按当前不可执行处理，无密码 `system_settings_unlock` 保留既有可执行特例。
+- 单目标点击前 review 只检查当前完整截图上的实际点击像素，确认它位于目标中能够触发目标动作
+  的区域；不再复核或回写 `enabled`、权限、风险、类别和类型。首次拒绝仍把简短原因交给
+  grounding 重定位一次。可用性和安全由 inventory/frontier 负责，真实效果由点击后的 landing
+  证据负责。
 - naming、整页 semantic inventory、block-first inventory 和 grounding 共用同一套类别边界：
   打开或显露新的 App 内功能表面是 `navigation`；只改变当前局部值、输入、焦点或外观是
   `shallow`；有外部、不可逆或安全不确定性是 `dangerous`；无交互是 `display`。

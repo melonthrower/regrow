@@ -372,35 +372,21 @@ is present, use it to correct the candidate instead of repeating the same box.
 """.strip()
 
 TARGET_REVIEW_PROMPT = r"""
-Act as a fail-closed click-target verifier. The image is the original GUI frame
-with exactly one red candidate rectangle and one blue crosshair/circle marking
-the exact pixel that will be clicked. Verify both that the rectangle encloses
-the requested target (not merely a nearby real control) and that the marked
-click point lies on a safe clickable part of that target.
+Act as a fail-closed click-point verifier. The image is the current complete GUI
+frame with exactly one blue crosshair/circle marking the pixel that will be
+clicked.
 
 Target name: {name}
 Current visible action label (may be empty): {action_label}
-Target category/type: {category} / {el_type}
-Semantic block role: {block_role}
-Prior inventory availability (untrusted; verify against this frame):
-enabled={enabled}, requires_permission={requires_permission}, blocked_reason={blocked_reason}
 
-Return only JSON: {{"accepted":true|false,"enabled":true|false|null,
-"requires_permission":true|false,"blocked_reason":"",
-"reason":"short explanation"}}. blocked_reason must be empty or one of
-permission_required, application_login, system_authentication,
-system_settings_unlock.
-Reject a shifted, partial, neighboring, ambiguous, or semantically different
-box. Also reject when the click marker is on an adjacent control, empty space,
-an unsafe edge, or outside the target's clickable area, even if the rectangle
-itself is correct. Separately inspect the actual target's current styling and
-nearby explanatory text. Muted low-contrast text/fill compared with active
-controls is disabled evidence: return enabled=false and accepted=false. If
-login, authorization, permission, or unlocking is required first, return
-requires_permission=true with the matching blocked_reason and accepted=false,
-even when the prerequisite control itself appears clickable. accepted=true is
-allowed only for the correct, visibly enabled, policy-unblocked target. Do not
-judge whether other controls are missing.
+When the action label is not empty, it identifies the visible subordinate
+control or action entry that belongs to the stable target function.
+
+Decide only whether the marked pixel is on a visible part of the requested
+target that would trigger that target action. If this cannot be confirmed,
+return accepted=false.
+
+Return only JSON: {{"accepted":true|false,"reason":"short explanation"}}.
 """.strip()
 
 __all__ = [

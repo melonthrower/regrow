@@ -6,7 +6,6 @@ import datetime as _dt
 import json
 import logging
 import os
-import re
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -20,34 +19,6 @@ from ..prompts.grounding import (
     TARGET_REVIEW_PROMPT,
 )
 logger = logging.getLogger(__name__)
-
-_BLOCKED_REASONS = {
-    "permission_required", "application_login", "system_authentication",
-    "system_settings_unlock",
-}
-
-
-def _canonical_blocked_reason(value: Any, stored_target: Any,
-                              requires_permission: bool) -> str:
-    raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
-    if raw in _BLOCKED_REASONS:
-        return raw
-    if not requires_permission:
-        return ""
-    context = " ".join([
-        str(value or ""), str(getattr(stored_target, "blocked_reason", "") or ""),
-        str(getattr(stored_target, "action_label", "") or ""),
-    ]).casefold()
-    if any(token in context for token in ("sign in", "log in", "login", "account")):
-        return "application_login"
-    if "system" in context and "unlock" in context:
-        return "system_settings_unlock"
-    if "system" in context and any(token in context for token in
-                                   ("auth", "password", "biometric")):
-        return "system_authentication"
-    if any(token in context for token in ("permission", "authoriz", "grant access")):
-        return "permission_required"
-    return "permission_required" if requires_permission else ""
 
 class AnnotationReviewer:
     """VLM QA over grounding's annotations: catches wrong / missing / duplicate
@@ -90,16 +61,14 @@ class AnnotationReviewer:
 
     def review_target(self, screenshot_bytes: bytes, target: Any,
                       stored_target: Any) -> Dict[str, Any]:
-        """Verify one named target on a single-box overlay; fail closed."""
+        """Verify the exact click point for one named target; fail closed."""
         empty = {"accepted": False, "reason": "review_unavailable"}
         if self.agent is None or not screenshot_bytes or target is None:
             return empty
         try:
             image = Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
-            x, y, width, height = [int(v) for v in target.bbox_xywh]
             cx, cy = [int(v) for v in target.center]
             draw = ImageDraw.Draw(image)
-            draw.rectangle([x, y, x + width, y + height], outline="red", width=4)
             radius = 8
             draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
                          outline="blue", width=3)
@@ -108,13 +77,6 @@ class AnnotationReviewer:
             prompt = TARGET_REVIEW_PROMPT.format(
                 name=str(getattr(stored_target, "name", "")),
                 action_label=str(getattr(stored_target, "action_label", "")),
-                category=str(getattr(stored_target, "category", "")),
-                el_type=str(getattr(stored_target, "el_type", "")),
-                block_role=str(getattr(stored_target, "region", "")),
-                enabled=getattr(stored_target, "enabled", None),
-                requires_permission=bool(getattr(
-                    stored_target, "requires_permission", False)),
-                blocked_reason=str(getattr(stored_target, "blocked_reason", "")),
             )
             from ..visual_cache import predict_mm_role
             response, *_ = predict_mm_role(
@@ -127,25 +89,7 @@ class AnnotationReviewer:
         if not isinstance(parsed, dict) or not isinstance(parsed.get("accepted"), bool):
             return {"accepted": False, "reason": "invalid_review_response",
                     "raw_response": str(response or "")}
-        parsed_enabled = parsed.get("enabled")
-        enabled = (parsed_enabled if isinstance(parsed_enabled, bool)
-                   else getattr(stored_target, "enabled", None))
-        parsed_permission = parsed.get("requires_permission")
-        requires_permission = (
-            parsed_permission if isinstance(parsed_permission, bool)
-            else bool(getattr(stored_target, "requires_permission", False)))
-        blocked_reason = _canonical_blocked_reason(
-            parsed.get("blocked_reason"), stored_target, requires_permission)
-        if (requires_permission
-                and blocked_reason != "system_settings_unlock"):
-            enabled = False
-        availability_blocked = (
-            enabled is False or requires_permission or bool(blocked_reason))
-        return {"accepted": bool(parsed["accepted"]) and not availability_blocked,
-                "enabled": enabled,
-                "requires_permission": requires_permission,
-                "blocked_reason": blocked_reason,
-                "availability_blocked": availability_blocked,
+        return {"accepted": bool(parsed["accepted"]),
                 "reason": str(parsed.get("reason") or ""),
                 "raw_response": str(response or "")}
 

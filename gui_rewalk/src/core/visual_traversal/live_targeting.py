@@ -289,19 +289,6 @@ class LiveTargeting:
                 "semantic grounding attempt artifact failed for '%s': %s",
                 stored_target.name, exc)
 
-    @staticmethod
-    def _apply_review_availability(elem: VisualElement,
-                                   review: Dict[str, Any]) -> None:
-        """Refresh observation-local availability without changing identity."""
-        if "enabled" in review and (
-                isinstance(review.get("enabled"), bool)
-                or review.get("enabled") is None):
-            elem.enabled = review.get("enabled")
-        if isinstance(review.get("requires_permission"), bool):
-            elem.requires_permission = review["requires_permission"]
-        if isinstance(review.get("blocked_reason"), str):
-            elem.blocked_reason = review["blocked_reason"]
-
     def _fixture_oracle_center(self, elem: VisualElement) -> Optional[List[int]]:
         """Return deterministic fixture geometry without VLM grounding/review."""
         resolver = getattr(self.env, "resolve_fixture_grounding", None)
@@ -411,21 +398,12 @@ class LiveTargeting:
                 }
                 return None
             review = self.reviewer.review_target(shot, target, elem)
-            self._apply_review_availability(elem, review)
             self._record_semantic_attempt(
                 shot=shot, stored_target=elem, target_attempt=1,
                 diagnostic=diagnostic, reviewer=review,
                 grounded_target=target,
                 outcome=("accepted" if review.get("accepted") is True
                          else "rejected"))
-            if review.get("availability_blocked") is True:
-                self.last_observation = {
-                    "status": "target_unavailable",
-                    "method": "semantic_target_grounding",
-                    "review": review,
-                    "fresh": target,
-                }
-                return None
             if review.get("accepted") is not True:
                 correction_hint = str(review.get("reason") or "").strip()
                 try:
@@ -456,22 +434,12 @@ class LiveTargeting:
                     }
                     return None
                 second_review = self.reviewer.review_target(shot, target, elem)
-                self._apply_review_availability(elem, second_review)
                 self._record_semantic_attempt(
                     shot=shot, stored_target=elem, target_attempt=2,
                     diagnostic=second_diagnostic, reviewer=second_review,
                     grounded_target=target,
                     outcome=("accepted" if second_review.get("accepted") is True
                              else "rejected"))
-                if second_review.get("availability_blocked") is True:
-                    self.last_observation = {
-                        "status": "target_unavailable",
-                        "method": "semantic_target_grounding",
-                        "review": second_review,
-                        "first_review": review,
-                        "fresh": target,
-                    }
-                    return None
                 if second_review.get("accepted") is not True:
                     self.last_observation = {
                         "status": "target_review_rejected",

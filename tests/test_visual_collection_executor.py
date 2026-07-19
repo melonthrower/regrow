@@ -103,6 +103,21 @@ class _Verifier:
         return {"complete": self.final, "reason": "fake final verdict"}
 
 
+class _OutcomeVerifier(_Verifier):
+    def __init__(self, observed_outcome: Any) -> None:
+        super().__init__()
+        self.observed_outcome = observed_outcome
+
+    def verify_ref(self, ref, _before, _after, _context):
+        self.ref_order.append(ref["ref_id"])
+        return {
+            "complete": True,
+            "observed_outcome": self.observed_outcome,
+            "changed": True,
+            "reason": "fake directional verdict",
+        }
+
+
 def _graph(*edges: tuple[str, str, str, int]) -> nx.DiGraph:
     graph = nx.DiGraph()
     for source, target, action, action_steps in edges:
@@ -126,8 +141,9 @@ def _ref(
     requires=None,
     depends_on=None,
     action_steps: int = 1,
+    desired_outcome: Any = None,
 ) -> Dict[str, Any]:
-    return {
+    value = {
         "ref_id": ref_id,
         "name": ref_id,
         "app_id": app_id,
@@ -139,6 +155,104 @@ def _ref(
         "params": {"value": ref_id},
         "action_steps": action_steps,
     }
+    if desired_outcome is not None:
+        value["desired_outcome"] = desired_outcome
+    return value
+
+
+def test_directional_outcome_is_recorded_and_audited() -> None:
+    adapter = _Adapter("app", "page", {"toggle": "page"})
+    executor = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _OutcomeVerifier(True)
+    )
+
+    result = executor.execute(
+        {
+            "instruction": "enable the setting",
+            "capability_refs": [
+                _ref(
+                    "toggle",
+                    "app",
+                    "page",
+                    action="toggle",
+                    desired_outcome=True,
+                )
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert result["agent_audit"]["agent_failure"] is False
+    step = result["trajectory"][0]
+    assert step["effect"] == {
+        "desired_outcome": True,
+        "observed_outcome": True,
+        "had_effect": True,
+    }
+    assert step["verification"]["outcome_match"] is True
+
+
+def test_inverse_direction_fails_ref_and_agent_audit() -> None:
+    adapter = _Adapter("app", "page", {"toggle": "page"})
+    executor = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _OutcomeVerifier(False)
+    )
+
+    result = executor.execute(
+        {
+            "instruction": "enable the setting",
+            "capability_refs": [
+                _ref(
+                    "toggle",
+                    "app",
+                    "page",
+                    action="toggle",
+                    desired_outcome=True,
+                )
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["success"] is False
+    assert result["final_status"] == "capability_failed"
+    assert result["agent_audit"]["agent_failure"] is True
+    codes = {issue["code"] for issue in result["agent_audit"]["issues"]}
+    assert "wrong_outcome" in codes
+    assert "verification_failed" in codes
+    verification = result["trajectory"][0]["verification"]
+    assert verification["complete"] is False
+    assert verification["outcome_match"] is False
+
+
+def test_directional_verifier_must_report_observed_outcome() -> None:
+    adapter = _Adapter("app", "page", {"toggle": "page"})
+    executor = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _Verifier()
+    )
+
+    result = executor.execute(
+        {
+            "instruction": "enable the setting",
+            "capability_refs": [
+                _ref(
+                    "toggle",
+                    "app",
+                    "page",
+                    action="toggle",
+                    desired_outcome=True,
+                )
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["success"] is False
+    verification = result["trajectory"][0]["verification"]
+    assert verification["complete"] is False
+    assert verification["reason"] == \
+        "directional capability verification omitted observed_outcome"
 
 
 def test_unordered_refs_choose_minimum_actual_gui_action_count() -> None:

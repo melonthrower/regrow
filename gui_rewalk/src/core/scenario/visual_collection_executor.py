@@ -30,6 +30,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Proto
 
 import networkx as nx
 
+from .agent_trajectory_audit import audit_agent_trajectory
+
 
 class LiveVisualAdapter(Protocol):
     """Live screenshot/action boundary for one application."""
@@ -76,6 +78,7 @@ class CapabilityExecutionRef:
     requires: Tuple[Any, ...] = ()
     depends_on: Tuple[str, ...] = ()
     params: Mapping[str, Any] = field(default_factory=dict)
+    desired_outcome: Any = None
     action_steps: int = 1
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
@@ -115,6 +118,7 @@ class CapabilityExecutionRef:
             requires=tuple(requires_raw),
             depends_on=tuple(str(v).strip() for v in depends_raw if str(v).strip()),
             params=dict(params),
+            desired_outcome=raw.get("desired_outcome"),
             action_steps=_action_steps(raw, default=1, allow_zero=True),
             raw=dict(raw),
         )
@@ -134,6 +138,8 @@ class CapabilityExecutionRef:
                 "action_steps": self.action_steps,
             }
         )
+        if self.desired_outcome is not None:
+            value["desired_outcome"] = self.desired_outcome
         return value
 
 
@@ -177,10 +183,25 @@ class VLMCompletionVerifier:
         after: Any,
         context: Mapping[str, Any],
     ) -> Dict[str, Any]:
+        desired_outcome = ref.get("desired_outcome")
+        outcome_contract = ""
+        if desired_outcome is not None:
+            outcome_contract = (
+                "The requested result has an explicit direction. Return JSON "
+                "{\"complete\":true|false,\"observed_outcome\":<the visible "
+                "boolean/string/number>,\"changed\":true|false,"
+                "\"reason\":\"...\"}. The observed_outcome must describe the "
+                "after screenshot and must not be copied from the request.\n"
+                f"Desired observable outcome: {json.dumps(desired_outcome, ensure_ascii=False)}\n"
+            )
+        else:
+            outcome_contract = (
+                "Return JSON {\"complete\":true|false,\"reason\":\"...\"}.\n"
+            )
         prompt = (
             "Judge whether this GUI capability is visibly complete. "
-            "Use only the screenshots and requested capability. Return JSON "
-            "{\"complete\":true|false,\"reason\":\"...\"}.\n"
+            "Use only the screenshots and requested capability. "
+            f"{outcome_contract}"
             f"Capability: {ref.get('name') or ref.get('ref_id')}\n"
             f"Parameters: {json.dumps(ref.get('params') or {}, ensure_ascii=False)}\n"
             f"Expected page: {ref.get('target_node') or ref.get('node_id')}\n"
@@ -596,7 +617,16 @@ class VisualCollectionExecutor:
         verdict = self._verify_ref(ref, step["before"], step["after"])
         result["verification"] = verdict
         trace_step = self._trajectory[step["step"]]
+        trace_step["ref_id"] = ref.ref_id
         trace_step["verification"] = verdict
+        if ref.desired_outcome is not None:
+            effect = {
+                "desired_outcome": ref.desired_outcome,
+                "observed_outcome": verdict.get("observed_outcome"),
+            }
+            if isinstance(verdict.get("changed"), bool):
+                effect["had_effect"] = verdict["changed"]
+            trace_step["effect"] = effect
         if not verdict.get("complete"):
             trace_step["committed"] = False
             result.update(status="ref_verification_failed", reason=verdict.get("reason", ""))
@@ -1048,7 +1078,8 @@ class VisualCollectionExecutor:
             if method is None:
                 return {"complete": False, "reason": "ref verifier method is missing"}
             raw = _call_compatible(method, ref.to_dict(), before, after, context)
-            return _normalize_verdict(raw)
+            verdict = _normalize_verdict(raw)
+            return _enforce_desired_outcome(ref.desired_outcome, verdict)
         except Exception as exc:
             return {"complete": False, "reason": f"ref verifier failed: {exc}"}
 
@@ -1186,6 +1217,19 @@ class VisualCollectionExecutor:
             if status == "complete":
                 status = "complete_cleanup_failed"
         provenance = [step.get("graph_provenance", {}) for step in self._trajectory]
+        auditable_steps = [
+            step for step in self._trajectory
+            if str(step.get("kind") or "") == "capability"
+            or "effect" in step
+            or "expected_action_ids" in step
+            or "action" in step
+        ]
+        agent_audit = audit_agent_trajectory(auditable_steps)
+        if agent_audit.get("agent_failure"):
+            success = False
+            if status == "complete":
+                status = "agent_audit_failed"
+            self._errors.append("agent trajectory audit detected execution failure")
         return {
             "instruction_id": self._instruction.get("instruction_id", ""),
             "instruction": self._instruction.get("instruction") or self._instruction.get("text") or "",
@@ -1209,6 +1253,7 @@ class VisualCollectionExecutor:
             ),
             "blackboard": dict(self._blackboard),
             "final_verification": dict(final_verification or {}),
+            "agent_audit": agent_audit,
             "errors": list(self._errors),
         }
 
@@ -1458,6 +1503,52 @@ def _normalize_verdict(raw: Any) -> Dict[str, Any]:
     verdict["complete"] = value
     verdict.setdefault("reason", "")
     return verdict
+
+
+def _normalized_outcome(value: Any) -> Any:
+    if isinstance(value, str):
+        text = " ".join(value.strip().casefold().split())
+        if text in {"true", "on", "enabled", "checked", "yes", "open"}:
+            return True
+        if text in {"false", "off", "disabled", "unchecked", "no", "closed"}:
+            return False
+        return text
+    return value
+
+
+def _enforce_desired_outcome(
+    desired_outcome: Any,
+    verdict: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Fail closed when a directional result is absent or visibly inverted."""
+    result = dict(verdict)
+    if desired_outcome is None:
+        return result
+    observed_present = "observed_outcome" in result
+    if not observed_present:
+        for alias in ("actual_outcome", "outcome"):
+            if alias in result:
+                result["observed_outcome"] = result[alias]
+                observed_present = True
+                break
+    result["desired_outcome"] = desired_outcome
+    if not observed_present:
+        result["complete"] = False
+        result["outcome_match"] = False
+        result["reason"] = (
+            "directional capability verification omitted observed_outcome"
+        )
+        return result
+    matched = _normalized_outcome(result["observed_outcome"]) == \
+        _normalized_outcome(desired_outcome)
+    result["outcome_match"] = matched
+    if not matched:
+        result["complete"] = False
+        result["reason"] = (
+            f"desired outcome {desired_outcome!r}, observed "
+            f"{result['observed_outcome']!r}"
+        )
+    return result
 
 
 __all__ = [

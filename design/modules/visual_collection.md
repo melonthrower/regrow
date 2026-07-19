@@ -96,6 +96,28 @@ collections/<platform>/<date>/<collection_app>/
 
 `meta.schema_version="m13.visual_collection.v1"`。meta 保存 apps、final status/success、动作/cleanup/app-switch 计数、完成/失败 refs、final verification 与错误。trajectory 保存 refs/ref results/graph provenance，并为每步保存 kind、app/ref、动作步数、commit、before/after frame、context/arrived node、action spec、grounding 和 verification/evidence。dynamic recipe grounding 还保留 `primitive_actions/recipe_groundings/gui_action_count`；失败时保留 `failed_recipe_index/failure_reason`。没有 A11y 快照和旧 `reverse_*` 字段。
 
+## Directional outcomes without Page/Variant
+
+State-setting refs may carry an explicit `desired_outcome` boolean, string, or
+number. Instruction generation asks the model for a per-ref
+`desired_outcomes` map and serializes the selected value into the matching ref;
+pure navigation refs omit it. Federated/manual composition may provide the
+same field directly. This contract does not require a Page/Variant identity.
+
+When `desired_outcome` is present, screenshot verification must return the
+visible `observed_outcome` and may return `changed`. A missing observed value or
+a value that disagrees with the requested outcome fails the capability closed.
+The executor records both values under the capability step's `effect`, runs the
+deterministic agent-trajectory audit on capability or explicitly auditable
+steps, and exposes `agent_audit` in the in-memory result. Ordinary graph-route
+attempts are not audited merely because a successful replan left an earlier
+attempt uncommitted.
+
+`CollectionWriter` persists `effect` on each applicable step and writes
+`agent_audit` into both `meta.json` and `trajectory.json`. The observed value is
+still a screenshot/VLM judgment unless a caller supplies a stronger structured
+observer; offline tests do not establish real-device visual accuracy.
+
 ## 跨应用边界
 
 应用图始终独立。联邦 instruction 的 ref 用 `app_id` 指向对应图；切 app step 只记录逻辑 boundary provenance，不在 A 图末节点与 B 图初节点之间伪造状态边。当前跨应用目标由功能 refs 组合；任意“从 A 截图抽取值并动态注入 B 参数”的通用 observable dataflow 尚未实现，不应从现有 `blackboard` 字段推断它已经可用。

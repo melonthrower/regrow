@@ -416,6 +416,7 @@ def test_deterministic_cross_app_instruction_has_ordered_m13_refs(tmp_path: Path
                 "atom_ref": "app_a::Home::Search",
                 "ref_id": "search_step",
                 "params": {"query": "rain tomorrow"},
+                "desired_outcome": "results visible",
             },
             {
                 "capability_id": "cap_write",
@@ -449,6 +450,7 @@ def test_deterministic_cross_app_instruction_has_ordered_m13_refs(tmp_path: Path
     ]
     assert data["capability_refs"][0]["action_steps"] == 2
     assert data["capability_refs"][0]["params"] == {"query": "rain tomorrow"}
+    assert data["capability_refs"][0]["desired_outcome"] == "results visible"
     assert data["capability_refs"][0]["execution_recipe"] == [
         {
             "action_type": "CLICK",

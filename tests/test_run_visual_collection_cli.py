@@ -56,6 +56,7 @@ def _fixture(root: Path) -> tuple[Path, Path, Path]:
             "app_id": "settings",
             "capability_id": "toggle-bluetooth",
             "params": {"enabled": True},
+            "desired_outcome": True,
         }],
     }), encoding="utf-8")
     return graph_path, node_dir, instruction
@@ -92,6 +93,7 @@ def main_test() -> int:
         assert ref["target_node"] == "n1"
         assert ref["elements"] == ["7"]
         assert ref["params"] == {"enabled": True}
+        assert ref["desired_outcome"] is True
         assert ref["source_path"].endswith("page_capabilities.json")
         assert main(argv) == 0
 

@@ -46,6 +46,11 @@ def main() -> int:
                 "verification": {"complete": True},
             }],
             "final_verification": {"complete": True, "reason": "visible"},
+            "agent_audit": {
+                "agent_failure": False,
+                "quality_score": 1.0,
+                "issues": [],
+            },
             "graph_provenance": [{"graph_app_id": "settings"}],
             "trajectory": [
                 {
@@ -60,6 +65,11 @@ def main() -> int:
                     "context_node_id": "n0",
                     "arrived_node_id": "n1",
                     "committed": True,
+                    "effect": {
+                        "desired_outcome": False,
+                        "observed_outcome": False,
+                        "had_effect": True,
+                    },
                     "graph_provenance": {
                         "kind": "graph_edge", "graph_app_id": "settings",
                     },
@@ -95,12 +105,15 @@ def main() -> int:
         assert meta["schema_version"] == "m13.visual_collection.v1"
         assert meta["total_action_steps"] == 3
         assert meta["apps_involved"] == ["settings", "clock"]
+        assert meta["agent_audit"]["quality_score"] == 1.0
         payload = json.loads(
             (episode / "trajectory.json").read_text(encoding="utf-8"))
         assert payload["steps"][0]["frames"]["before"] == \
             "step000_before.png"
         assert payload["steps"][0]["action_spec"]["raw"] == \
             {"binary_bytes": 6}
+        assert payload["steps"][0]["effect"]["desired_outcome"] is False
+        assert payload["agent_audit"]["agent_failure"] is False
         assert "annotation" not in payload["steps"][0]
         assert "reverse_had_effect" not in payload["steps"][0]
         assert payload["steps"][1]["evidence"] == [{"code": "fixture_created"}]

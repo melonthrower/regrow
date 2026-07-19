@@ -631,6 +631,7 @@ class FederatedCapabilityCatalog:
                     depends_on=[str(value) for value in depends_on],
                     ref_id=ref_id,
                     params=params,
+                    desired_outcome=options.get("desired_outcome"),
                 )
             )
 
@@ -695,6 +696,7 @@ def instruction_from_dict(data: Mapping[str, Any]) -> Instruction:
                 depends_on=[str(value) for value in (raw.get("depends_on") or [])],
                 ref_id=str(raw.get("ref_id") or raw.get("capability_id") or ""),
                 params=dict(raw.get("params") or {}),
+                desired_outcome=raw.get("desired_outcome"),
             )
         )
     return Instruction(

@@ -462,7 +462,7 @@ class CollectionWriter:
             # normal action_spec. Preserve only fields actually emitted.
             for key in (
                 "requirement", "evidence", "verification", "reason",
-                "from_app", "status",
+                "from_app", "status", "effect", "expected_action_ids", "action",
             ):
                 if key in raw_step:
                     step[key] = self._json_safe(raw_step.get(key))
@@ -506,6 +506,7 @@ class CollectionWriter:
             "failed_refs": self._json_safe(result.get("failed_refs") or []),
             "final_verification": self._json_safe(
                 result.get("final_verification") or {}),
+            "agent_audit": self._json_safe(result.get("agent_audit") or {}),
             "errors": self._json_safe(result.get("errors") or []),
             "cleanup_report": self._json_safe(result.get("cleanup_report") or {}),
         }
@@ -522,6 +523,7 @@ class CollectionWriter:
             "ref_results": self._json_safe(result.get("ref_results") or []),
             "graph_provenance": self._json_safe(
                 result.get("graph_provenance") or []),
+            "agent_audit": self._json_safe(result.get("agent_audit") or {}),
             "steps": out_steps,
         }
         with open(os.path.join(ep_dir, "meta.json"), "w", encoding="utf-8") as stream:

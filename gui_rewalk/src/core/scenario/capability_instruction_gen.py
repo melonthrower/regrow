@@ -23,7 +23,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 logger = logging.getLogger("desktopenv.scenario.cap_instruction_gen")
 
@@ -77,9 +77,10 @@ class CapabilityRef:
     action_steps: int = 1
     depends_on: List[str] = field(default_factory=list)
     params: Dict[str, Any] = field(default_factory=dict)
+    desired_outcome: Any = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        value = {
             "node_id": self.node_id,
             "page_name": self.page_name,
             "name": self.name,
@@ -106,6 +107,9 @@ class CapabilityRef:
             "depends_on": self.depends_on,
             "params": self.params,
         }
+        if self.desired_outcome is not None:
+            value["desired_outcome"] = self.desired_outcome
+        return value
 
 
 @dataclass
@@ -235,6 +239,17 @@ _PROMPT_LONG = """你是 GUI 任务设计专家。下面是从一个应用状态
 
 功能清单：
 {inventory}
+"""
+
+
+_DESIRED_OUTCOME_PROMPT = """
+
+For every state-setting capability in capability_refs, explicitly state the
+requested observable result without using a page variant. Add a JSON object
+named "desired_outcomes" keyed by the exact capability_refs string. Use JSON
+booleans for on/off outcomes and a concrete string/number for other settings.
+Example: "desired_outcomes":{"Settings::Set notifications":false}.
+Do not add desired_outcomes entries for pure navigation or open-page actions.
 """
 
 
@@ -443,6 +458,7 @@ class CapabilityInstructionGenerator:
         template = _PROMPT_LONG if long_chain else _PROMPT
         prompt = template.format(
             n=n, placeholder=RUNTIME_PLACEHOLDER, inventory=self._inventory_text())
+        prompt += _DESIRED_OUTCOME_PROMPT
         try:
             resp, *_ = self.agent.predict_mm(prompt, [])
         except Exception as e:
@@ -464,8 +480,11 @@ class CapabilityInstructionGenerator:
             instr_text = str(ins.get("instruction", "") or "").strip()
             if not instr_text:
                 continue
-            refs = self._resolve_refs(ins.get("capability_refs", []) or [],
-                                      ins.get("params", {}) or {})
+            refs = self._resolve_refs(
+                ins.get("capability_refs", []) or [],
+                ins.get("params", {}) or {},
+                ins.get("desired_outcomes", {}) or {},
+            )
             runtime_slots = [str(s) for s in (ins.get("runtime_slots") or [])]
             # auto-augment runtime_slots from resolved refs (don't rely on LLM only)
             for r in refs:
@@ -526,9 +545,14 @@ class CapabilityInstructionGenerator:
                 fuzzy = tgt
         return fuzzy or ""
 
-    def _resolve_refs(self, ref_names: List[str],
-                      params: Dict[str, Any]) -> List[CapabilityRef]:
+    def _resolve_refs(
+        self,
+        ref_names: List[str],
+        params: Dict[str, Any],
+        desired_outcomes: Optional[Mapping[str, Any]] = None,
+    ) -> List[CapabilityRef]:
         """Map LLM-cited capability names back to loaded caps + grounding."""
+        desired_outcomes = desired_outcomes or {}
         refs: List[CapabilityRef] = []
         for rn in ref_names:
             key = str(rn).strip()
@@ -550,6 +574,11 @@ class CapabilityInstructionGenerator:
                 value = str(params[cap.slot])
             if runtime:
                 value = RUNTIME_PLACEHOLDER
+            desired_outcome = None
+            for desired_key in (key, cap.name, cap.capability_id):
+                if desired_key and desired_key in desired_outcomes:
+                    desired_outcome = desired_outcomes[desired_key]
+                    break
             # Navigation resolution: if this capability's value names a page
             # reachable by one click from cap.node_id, the real goal is that
             # landing page — set target_node so graph nav aims there instead of
@@ -581,6 +610,7 @@ class CapabilityInstructionGenerator:
                 risk_level=cap.risk_level,
                 action_steps=cap.action_steps,
                 params={str(k): v for k, v in params.items()},
+                desired_outcome=desired_outcome,
             ))
         return refs
 

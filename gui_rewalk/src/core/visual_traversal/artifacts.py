@@ -21,6 +21,7 @@ treats it as optional.
 from __future__ import annotations
 
 import copy
+import io
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ import tempfile
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +39,26 @@ class ArtifactWriter:
         self.root = output_root
         self.screenshots_dir = os.path.join(output_root, "screenshots")
         self.nodes_dir = os.path.join(output_root, "node_artifacts")
+        self.target_grounding_dir = os.path.join(output_root, "target_grounding_attempts")
+        self.block_identity_dir = os.path.join(output_root, "block_identity_attempts")
         os.makedirs(self.screenshots_dir, exist_ok=True)
         os.makedirs(self.nodes_dir, exist_ok=True)
+        self._target_grounding_sequence = 0
+        self._block_identity_sequence = 0
+        existing_attempts = (
+            os.listdir(self.target_grounding_dir)
+            if os.path.isdir(self.target_grounding_dir) else [])
+        for name in existing_attempts:
+            prefix = str(name).split("_", 1)[0]
+            if prefix.isdigit():
+                self._target_grounding_sequence = max(
+                    self._target_grounding_sequence, int(prefix))
+        for name in (os.listdir(self.block_identity_dir)
+                     if os.path.isdir(self.block_identity_dir) else []):
+            prefix = str(name).split("_", 1)[0]
+            if prefix.isdigit():
+                self._block_identity_sequence = max(
+                    self._block_identity_sequence, int(prefix))
         self._index: Dict[str, Dict[str, Any]] = {}
         index_path = os.path.join(self.nodes_dir, "node_index.json")
         if os.path.isfile(index_path):
@@ -82,6 +101,102 @@ class ArtifactWriter:
                 f.write(screenshot_bytes)
         return path
 
+    def save_target_grounding_attempt(
+        self, *, screenshot_bytes: bytes, stored_target: Any,
+        target_attempt: int, diagnostic: Dict[str, Any],
+        reviewer: Dict[str, Any], grounded_target: Optional[Any],
+        outcome: str,
+    ) -> str:
+        """Persist one auditable semantic target-grounding attempt."""
+        self._target_grounding_sequence += 1
+        sequence = self._target_grounding_sequence
+        os.makedirs(self.target_grounding_dir, exist_ok=True)
+        raw_name = str(getattr(stored_target, "name", "") or "target")
+        safe_name = "".join(
+            char.lower() if char.isalnum() else "_" for char in raw_name)
+        safe_name = "_".join(part for part in safe_name.split("_") if part)[:48]
+        attempt_dir = os.path.join(
+            self.target_grounding_dir,
+            f"{sequence:06d}_{safe_name or 'target'}")
+        os.makedirs(attempt_dir, exist_ok=False)
+        with open(os.path.join(attempt_dir, "input.png"), "wb") as stream:
+            stream.write(screenshot_bytes)
+
+        geometry: Optional[Dict[str, Any]] = None
+        overlay_name: Optional[str] = None
+        if grounded_target is not None:
+            bbox = [int(value) for value in grounded_target.bbox_xywh]
+            point = [int(value) for value in grounded_target.center]
+            geometry = {"bbox_px_xywh": bbox, "click_point_px": point}
+            image = Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
+            x, y, width, height = bbox
+            cx, cy = point
+            draw = ImageDraw.Draw(image)
+            draw.rectangle([x, y, x + width, y + height], outline="red", width=4)
+            radius = 8
+            draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
+                         outline="blue", width=3)
+            draw.line([cx - radius, cy, cx + radius, cy], fill="blue", width=3)
+            draw.line([cx, cy - radius, cx, cy + radius], fill="blue", width=3)
+            overlay_name = "overlay.png"
+            image.save(os.path.join(attempt_dir, overlay_name))
+
+        target_context = {
+            key: copy.deepcopy(getattr(stored_target, key, None))
+            for key in (
+                "id", "uid", "name", "el_type", "category", "group",
+                "region", "region_id", "interactive", "selected", "enabled",
+                "stateful", "state_key", "state_value", "surface_kind",
+                "geometry_status", "source",
+            )
+        }
+        self._write_json_atomic(os.path.join(attempt_dir, "result.json"), {
+            "schema_version": "semantic_target_grounding_attempt.v1",
+            "sequence": sequence,
+            "target_attempt": int(target_attempt),
+            "outcome": str(outcome or "unknown"),
+            "target": target_context,
+            "diagnostic": copy.deepcopy(diagnostic or {}),
+            "reviewer": copy.deepcopy(reviewer or {}),
+            "grounded_geometry": geometry,
+            "artifacts": {"input": "input.png", "overlay": overlay_name},
+        })
+        return attempt_dir
+
+    def save_block_identity_attempt(
+        self, *, audit: Dict[str, Any], current_atlas: Optional[bytes],
+        candidate_atlas: Optional[bytes], current_crops: Dict[str, bytes],
+    ) -> str:
+        """Persist optional transient-crop evidence for one online alignment."""
+        self._block_identity_sequence += 1
+        os.makedirs(self.block_identity_dir, exist_ok=True)
+        attempt_dir = os.path.join(
+            self.block_identity_dir, f"{self._block_identity_sequence:06d}")
+        os.makedirs(attempt_dir, exist_ok=False)
+        artifacts = {"current_atlas": None, "candidate_atlas": None, "crops": {}}
+        if current_atlas:
+            with open(os.path.join(attempt_dir, "current_atlas.png"), "wb") as stream:
+                stream.write(current_atlas)
+            artifacts["current_atlas"] = "current_atlas.png"
+        if candidate_atlas:
+            with open(os.path.join(attempt_dir, "candidate_atlas.png"), "wb") as stream:
+                stream.write(candidate_atlas)
+            artifacts["candidate_atlas"] = "candidate_atlas.png"
+        crop_dir = os.path.join(attempt_dir, "current_crops")
+        for local_id, payload in (current_crops or {}).items():
+            safe = "".join(char for char in str(local_id) if char.isalnum() or char in "_-")
+            if not safe or not payload:
+                continue
+            os.makedirs(crop_dir, exist_ok=True)
+            name = f"{safe}.png"
+            with open(os.path.join(crop_dir, name), "wb") as stream:
+                stream.write(payload)
+            artifacts["crops"][str(local_id)] = f"current_crops/{name}"
+        payload = copy.deepcopy(audit or {})
+        payload["artifacts"] = artifacts
+        self._write_json_atomic(os.path.join(attempt_dir, "result.json"), payload)
+        return attempt_dir
+
     def save_fullpage(self, state_id: str, image_bytes: bytes) -> str:
         """Save a FULL-PAGE composite (STITCH_NODE_IMAGE) to a SEPARATE file and
         return its path. Kept distinct from ``save_screenshot``'s
@@ -106,6 +221,27 @@ class ArtifactWriter:
             f.write(image_bytes)
         return path
 
+    @staticmethod
+    def _safe_region_id(region_id: str) -> str:
+        return "".join(
+            char if (char.isalnum() or char == "_") else "_"
+            for char in str(region_id or "")
+        )
+
+    def save_region_image(
+        self, state_id: str, region_id: str, image_bytes: bytes
+    ) -> Optional[str]:
+        """Save one Region crop by stable id without any full-page fallback."""
+        safe = self._safe_region_id(region_id)
+        if not safe or not image_bytes:
+            return None
+        node_dir = os.path.join(self.nodes_dir, state_id)
+        os.makedirs(node_dir, exist_ok=True)
+        path = os.path.join(node_dir, f"region_{safe}.png")
+        with open(path, "wb") as stream:
+            stream.write(image_bytes)
+        return path
+
     # ── per-node artifacts ───────────────────────────────────────────────
     def save_node(
         self,
@@ -126,6 +262,9 @@ class ArtifactWriter:
         observed_facts: Optional[Dict[str, Any]] = None,
         visible_capabilities: Optional[List[str]] = None,
         capability_records: Optional[List[Dict[str, Any]]] = None,
+        semantic_blocks: Optional[List[Dict[str, Any]]] = None,
+        perception_mode: str = "",
+        geometry_mode: str = "",
     ) -> str:
         node_dir = os.path.join(self.nodes_dir, state_id)
         os.makedirs(node_dir, exist_ok=True)
@@ -141,6 +280,9 @@ class ArtifactWriter:
 
         self._write_json_atomic(
             os.path.join(node_dir, "elements.json"), elements)
+        if semantic_blocks is not None:
+            self._write_json_atomic(
+                os.path.join(node_dir, "semantic_blocks.json"), semantic_blocks)
 
         meta = {
             "state_id": state_id,
@@ -156,6 +298,8 @@ class ArtifactWriter:
             "variant_signature": copy.deepcopy(variant_signature),
             "observed_facts": dict(observed_facts or {}),
             "visible_capabilities": list(visible_capabilities or []),
+            "perception_mode": str(perception_mode or "legacy_grounded"),
+            "geometry_mode": str(geometry_mode or "stored_bbox"),
         }
         self._write_json_atomic(
             os.path.join(node_dir, "state_meta.json"), meta)
@@ -193,7 +337,10 @@ class ArtifactWriter:
         observed_facts: Dict[str, Any],
         visible_capabilities: List[str],
         node_local_functions: Optional[List[Dict[str, Any]]] = None,
-        page_identity_version: str = "semantic_page_variant_v1",
+        page_identity_version: str = "",
+        semantic_blocks: Optional[List[Dict[str, Any]]] = None,
+        perception_mode: str = "",
+        geometry_mode: str = "",
     ) -> None:
         """Atomically refresh mutable sidecars after a revisit/top-up.
 
@@ -219,6 +366,7 @@ class ArtifactWriter:
         for function in node_local_functions or []:
             if function not in functions:
                 functions.append(copy.deepcopy(function))
+        meta.pop("page_anchor_tokens", None)
         meta.update({
             "state_id": state_id,
             "state_type": str(meta.get("state_type") or "visual"),
@@ -227,13 +375,21 @@ class ArtifactWriter:
             "page_name": str(page_name or ""),
             "page_id": str(page_id or ""),
             "variant_id": str(variant_id or state_id),
-            "page_identity_version": str(page_identity_version or ""),
+            "page_identity_version": str(
+                page_identity_version
+                or meta.get("page_identity_version")
+                or "semantic_page_variant_v1"),
             "variant_signature": copy.deepcopy(variant_signature),
             "observed_facts": copy.deepcopy(observed_facts or {}),
             "visible_capabilities": list(visible_capabilities or []),
+            "perception_mode": str(perception_mode or meta.get("perception_mode") or "legacy_grounded"),
+            "geometry_mode": str(geometry_mode or meta.get("geometry_mode") or "stored_bbox"),
         })
         self._write_json_atomic(
             os.path.join(node_dir, "elements.json"), elements)
+        if semantic_blocks is not None:
+            self._write_json_atomic(
+                os.path.join(node_dir, "semantic_blocks.json"), semantic_blocks)
         self._write_json_atomic(meta_path, meta)
         current = dict(self._index.get(state_id) or {})
         current.update({

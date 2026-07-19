@@ -97,11 +97,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--startup-wait", type=float, default=60.0,
         help="Desktop seconds to wait after env.reset (0 for an already-ready VM).")
 
-    parser.add_argument("--model", default="Doubao")
-    parser.add_argument("--model-version", default="doubao-seed-1-8-251228")
+    parser.add_argument("--model", default="Qwen")
+    parser.add_argument("--model-version", default="qwen3.7-plus")
     parser.add_argument("--max-tokens", type=int, default=2000)
     parser.add_argument("--temperature", type=float, default=0.2)
-    parser.add_argument("--use-ark", action="store_true")
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument("--ocr-model-path", default="OmniParser/weights/icon_detect/model.pt")
     parser.add_argument("--caption-weights", default="")
@@ -307,7 +306,6 @@ def build_live_runtime(
         model_version=args.model_version,
         max_tokens=args.max_tokens,
         temperature=args.temperature,
-        use_ark=args.use_ark,
         enable_thinking=args.enable_thinking,
     )
     is_android = args.vm_provider == "android"

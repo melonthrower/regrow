@@ -39,6 +39,21 @@ def _region_action_names(elements: List[VisualElement]) -> List[str]:
     return norm_names(e.name for e in elements if element_is_action(e))
 
 
+def _attach_region_visual_memory(registry, rid, shot, region_bbox, elements):
+    """Attach region-first and row-context evidence to runtime elements."""
+    region_crop = _reloc.crop_region(shot, region_bbox)
+    if region_crop is not None:
+        registry.remember_visual(rid, template=region_crop)
+    template, visual_map = registry.visual_of(rid)
+    for element in elements:
+        element._region_template = template
+        element._region_map = visual_map
+        saved = _reloc.save_context_template(
+            shot, element.bbox_xywh, list(region_bbox))
+        if saved is not None:
+            element._context_template, element._context_center_offset = saved
+
+
 
 @dataclass
 class RegionScrollContext:
@@ -495,6 +510,8 @@ class RegionScrollRuntime:
             # [2026-07-07 用户] piggyback the VLM display name on this seg pass — zero
             # extra call. First-wins (set_name no-ops if already named); cosmetic only.
             self.region_registry.set_name(rid, rpx.get("note", ""))
+            _attach_region_visual_memory(
+                self.region_registry, rid, shot0, rpx["bbox"], rel)
             _scroll_scope = f"region:{rid}"
             if not is_new:
                 # shared region already seen elsewhere -> skip RE-SCROLLING it (the
@@ -663,6 +680,9 @@ class RegionScrollRuntime:
                             e.region = rpx["role"]      # [CHANGE 14] tag below-fold too
                             e.region_id = rid           # [三层框架第2层] stable region id
                             e.region_bbox = list(rpx["bbox"])   # [2026-07-06 (c)] out-of-region click guard
+                            _attach_region_visual_memory(
+                                self.region_registry, rid, shot,
+                                rpx["bbox"], [e])
                             aggregated.append(e); new_names.append(e.name)
                             new_elements.append(e); added += 1
                 # [2026-07-06] Terminate on CROP MOVEMENT alone, not `added`: VLM
@@ -718,6 +738,11 @@ class RegionScrollRuntime:
                     from PIL import Image as _Img2
                     _buf = _io2.BytesIO(); _Img2.fromarray(comp).save(_buf, "PNG")
                     self._region_composites[rpx["role"]] = _buf.getvalue()
+                    self.region_registry.remember_visual(rid, visual_map=comp)
+                    _template, _map = self.region_registry.visual_of(rid)
+                    for _element in rel + new_elements:
+                        _element._region_template = _template
+                        _element._region_map = _map
             except Exception as _ex:
                 logger.debug("region composite stitch failed (%s)", _ex)
             logger.info("region-dedup: %s region %s NEW — scrolled %d steps, +%d below-fold, "

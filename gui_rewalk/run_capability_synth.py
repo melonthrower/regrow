@@ -32,8 +32,6 @@ def main() -> int:
     ap.add_argument("--node_dir", required=True)
     ap.add_argument("--model", default="Qwen")
     ap.add_argument("--model_version", default="qwen3.7-plus")
-    ap.add_argument("--use_ark", action="store_true",
-                    help="用火山ARK(Doubao,桌面);默认False走DashScope(Qwen,移动端)")
     ap.add_argument("--force", action="store_true",
                     help="强制重新合成；若已有遍历期 capability.discovery.v1，"
                          "保留其 verified 证据并另写 page_capabilities_enrichment.json")
@@ -49,14 +47,14 @@ def main() -> int:
     graph = StateGraph.load(args.graph_path)
     logger.info("Graph: %d nodes", graph.graph.number_of_nodes())
 
-    # Qwen via DashScope compatible-mode (use_ark=False). predict_mm provides
+    # Qwen via DashScope compatible-mode. predict_mm provides
     # the (text, [image]) -> (resp, ...) surface CapabilitySynthesizer needs.
     agent = GUIGenAgent(
         model=args.model, model_version=args.model_version,
         max_tokens=8000, top_p=0.9, temperature=0.4,
         action_space="gen_data", observation_type="screenshot",
         enable_ocr=False, max_trajectory_length=0, max_retry=2,
-        enable_thinking=False, use_ark=args.use_ark)
+        enable_thinking=False)
 
     synth = CapabilitySynthesizer(
         args.node_dir, agent=agent, app_id=graph.app_name)

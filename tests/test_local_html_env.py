@@ -1,0 +1,117 @@
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+
+from PIL import Image
+
+from gui_rewalk.env.local_html_gui_gen_env import LocalHTMLGUIGenEnv
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MINGLE = ROOT / "synthetic_mobile_app" / "index.html"
+
+
+def test_local_html_env_dispatches_pixel_actions_without_dom_perception():
+    env = LocalHTMLGUIGenEnv(
+        str(MINGLE), screen_size=(412, 915), clean_start=True)
+    try:
+        obs = env.reset()
+        assert Image.open(BytesIO(obs["screenshot"])).size == (412, 915)
+        assert env.vm_platform == "local_html"
+
+        target = env._page.locator('[data-action-id="inbox.open_weekend"]')
+        box = target.bounding_box()
+        assert box
+        env.step({
+            "action_type": "CLICK",
+            "parameters": {
+                "x": box["x"] + box["width"] / 2,
+                "y": box["y"] + box["height"] / 2,
+            },
+        }, pause=0)
+        assert env._page.url.endswith("#/conversation")
+
+        env.step({"action_type": "BACK"}, pause=0)
+        assert env._page.url.endswith("#/inbox")
+
+        before = env._page.evaluate("window.scrollY")
+        env.step({
+            "action_type": "SCROLL",
+            "parameters": {"direction": "down", "amount": 1},
+        }, pause=0.2)
+        after = env._page.evaluate("window.scrollY")
+        assert after > before
+
+        env._page.evaluate("scrollTo(0, 0)")
+        env.step({
+            "action_type": "SCROLL",
+            "parameters": {"dy": -8},
+        }, pause=0.2)
+        # The traversal's desktop contract is wheel clicks, whereas Playwright
+        # consumes pixels.  One canonical step must be materially visible.
+        assert env._page.evaluate("window.scrollY") >= 100
+    finally:
+        env.close()
+
+
+def test_fixture_oracle_supplies_visible_inventory_and_exact_grounding():
+    env = LocalHTMLGUIGenEnv(
+        str(MINGLE), screen_size=(412, 915), clean_start=True,
+        fixture_oracle_inventory=True, fixture_oracle_grounding=True)
+    try:
+        env.reset()
+        payload = env.fixture_semantic_inventory()
+        assert payload["page"] == "Chats"
+        assert payload["surface_kind"] == "page"
+        assert payload["blocks"]
+        assert all(block["fixture_oracle"] for block in payload["blocks"])
+        elements = [element for block in payload["blocks"]
+                    for element in block["elements"]]
+        names = {element["name"] for element in elements}
+        assert {"Search chats", "Open Weekend Plan", "New chat",
+                "Contacts", "Explore", "Me"} <= names
+        selected = [element for element in elements if element["selected"]]
+        assert [(element["name"], element["type"])
+                for element in selected] == [("Chats", "tab")]
+        search_inventory = next(
+            element for element in elements if element["name"] == "Search chats")
+        assert search_inventory["stateful"] is True
+        assert search_inventory["reversible"] is True
+        assert search_inventory["category"] == "navigation"
+        # Long-list filler rows exist in the HTML but are intentionally absent
+        # from the fixture contract and must not leak into oracle inventory.
+        assert "City Volunteers" not in names
+
+        assert "Recent chats" in names
+
+        search = SimpleNamespace(
+            name="Search chats", region="top_app_bar", el_type="button",
+            category="navigation", back=False, enabled=True, selected=False)
+        search_hit = env.resolve_fixture_grounding(search)
+        assert search_hit["status"] == "matched"
+        assert search_hit["action_id"] == "inbox.search"
+
+        weekend = SimpleNamespace(
+            name="Open Weekend Plan", region="conversation_list",
+            el_type="button", category="navigation", back=False,
+            enabled=True, selected=False)
+        hit = env.resolve_fixture_grounding(weekend)
+        assert hit["status"] == "matched"
+        assert hit["action_id"] == "inbox.open_weekend"
+        env.step({"action_type": "CLICK", "parameters": {
+            "x": hit["center"][0], "y": hit["center"][1]}}, pause=0)
+        assert env._page.url.endswith("#/conversation")
+
+        info = SimpleNamespace(
+            name="Chat info", region="top_app_bar", el_type="button",
+            category="navigation", back=False, enabled=True, selected=False)
+        info_hit = env.resolve_fixture_grounding(info)
+        assert info_hit["status"] == "matched"
+        assert info_hit["action_id"] == "conversation.info"
+
+        invented = SimpleNamespace(
+            name="Dark mode", region="message_thread", el_type="switch",
+            category="navigation", back=False, enabled=True, selected=False)
+        assert env.resolve_fixture_grounding(invented)["status"] == "not_found"
+    finally:
+        env.close()

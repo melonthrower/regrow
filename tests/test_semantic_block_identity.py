@@ -286,3 +286,67 @@ def test_duplicate_concept_assignment_fails_closed_for_all_blocks():
         [("content", ["A", "B"]), ("content", ["A", "B"])],
         state_data=state_data, transition={"source_id": "base"})
     assert all(block["region_id"] != rid for block in blocks)
+
+
+def test_fixture_oracle_blocks_skip_localization_and_identity_judge():
+    registry, perception, judge, writer = (
+        RegionRegistry(), _Perception(), _Judge(), _Writer())
+    blocks, elements = _observation([
+        ("top_app_bar", ["Chats", "Search chats"]),
+        ("primary_navigation", ["Contacts", "Explore", "Me"]),
+    ])
+    for block in blocks:
+        block["fixture_oracle"] = True
+
+    audit, crops = resolve_semantic_blocks(
+        screenshot=_frame(), blocks=blocks, elements=elements,
+        perception=perception, judge=judge, region_registry=registry,
+        writer=writer, state_data={}, page_name="Chats")
+
+    assert audit["method"] == "fixture_oracle_inventory"
+    assert crops == {}
+    assert perception.localization_calls == 0
+    assert judge.calls == 0
+    assert all(block.get("region_id") for block in blocks)
+    assert all(element.region_id.startswith("r") for element in elements)
+
+
+def test_shared_overlay_definition_has_host_scoped_runtime_identity(tmp_path):
+    blocks, elements = _observation([
+        ("popup_menu", ["Workspace menu", "About Dayline", "Close menu"]),
+    ], selected="", anchor=False)
+    blocks[0]["region_id"] = "shared.more_menu"
+    for element in elements:
+        element.region_id = "shared.more_menu"
+
+    home = semantic_region_set(
+        blocks, elements, surface_kind="popup_menu", page_name="Home")
+    documents = semantic_region_set(
+        blocks, elements, surface_kind="popup_menu", page_name="Documents")
+    assert "region:shared.more_menu" in home & documents
+    assert "surface_host:home" in home
+    assert "surface_host:documents" in documents
+    assert home != documents
+
+    registry = VisualStateRegistry(namespace="dayline")
+    home_path = tmp_path / "home-menu.png"
+    documents_path = tmp_path / "documents-menu.png"
+    home_path.write_bytes(_frame("gray"))
+    documents_path.write_bytes(_frame("black"))
+    home_state, home_new = registry.register(
+        home_path.read_bytes(), str(home_path), button_names=signature_names(elements),
+        region_set=home, page_name="Home", region_set_authoritative=True)
+    documents_state, documents_new = registry.register(
+        documents_path.read_bytes(), str(documents_path),
+        button_names=signature_names(elements), region_set=documents,
+        page_name="Documents", region_set_authoritative=True)
+    assert home_new is True and documents_new is True
+    assert home_state != documents_state
+
+    home_page, _ = registry.record_page_variant(
+        "home-page", "Home", elements=["Home"], namespace="dayline")
+    mounted_page, _ = registry.record_page_variant(
+        home_state, "Home", elements=elements, namespace="dayline",
+        persisted_page_id=home_page)
+    assert mounted_page == home_page, \
+        "the host-scoped runtime State must remain a Variant of its host Page"

@@ -14,7 +14,7 @@ import numpy as np
 from .common import _img_arr, _norm_fn, _parse_json
 from ..prompts.navigation import (
     build_block_identity_prompt, build_map_guided_identity_prompt,
-    build_page_identity_prompt,
+    build_page_identity_prompt, build_return_path_prompt,
 )
 logger = logging.getLogger(__name__)
 
@@ -113,6 +113,44 @@ class PageIdentityJudge:
         self.last_choice = choice
         self.last_reason = reason
         return choice
+
+    def choose_return(self, source_bytes: bytes, current_bytes: bytes, *,
+                      source_name: str, target_name: str,
+                      transition: str, candidates) -> Dict[str, str]:
+        """Choose BACK, one bounded current-page control, or DEFER."""
+        deferred = {
+            "action": "DEFER", "choice_id": "",
+            "reason": "return decision unavailable",
+        }
+        if self.agent is None or not source_bytes or not current_bytes:
+            return deferred
+        allowed = {str(item.get("choice_id") or "") for item in candidates}
+        allowed.discard("")
+        prompt = build_return_path_prompt(
+            source_name, target_name, transition, candidates)
+        try:
+            from ..visual_cache import predict_mm_role
+            resp, *_ = predict_mm_role(
+                self.agent, "return_path", prompt,
+                [_img_arr(source_bytes), _img_arr(current_bytes)], self.ledger)
+        except Exception as exc:
+            logger.warning("return-path judge failed: %s", exc)
+            return {**deferred, "reason": f"judge failed: {exc}"[:200]}
+        parsed = _parse_json(resp)
+        if not isinstance(parsed, dict):
+            return {**deferred, "reason": "invalid judge response"}
+        action = str(parsed.get("action") or "").strip().upper()
+        choice = str(parsed.get("choice_id") or "").strip()
+        reason = str(parsed.get("reason") or "")[:200]
+        if action not in {"BACK", "CLICK", "DEFER"}:
+            return {**deferred, "reason": reason or "invalid return action"}
+        if action == "CLICK" and choice not in allowed:
+            return {**deferred, "reason": reason or "invalid return control"}
+        return {
+            "action": action,
+            "choice_id": choice if action == "CLICK" else "",
+            "reason": reason,
+        }
 
 
 class BlockIdentityJudge:

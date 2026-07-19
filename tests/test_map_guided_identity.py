@@ -17,6 +17,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.landing import (
 )
 from gui_rewalk.src.core.visual_traversal.state.map_guided import confirm_arrival
 from gui_rewalk.src.core.visual_traversal.state import registration
+from gui_rewalk.src.core.visual_traversal.visual_state import VisualStateRegistry
 
 
 class _Debug:
@@ -34,6 +35,27 @@ def _element(name, template=None):
         name=name, _template=template, center=[10, 10], scroll_steps=0,
         region_bbox=None, id=1, uid=f"uid-{name}", region="content",
     )
+
+
+def test_button_containment_cannot_cross_selected_primary_tabs():
+    registry = VisualStateRegistry()
+    shared = {"chats", "contacts", "explore", "me"}
+    registry._buttons = {
+        "chats": frozenset(shared | {"selected:chats", "open chat"}),
+        "contacts": frozenset(shared | {"selected:contacts", "open alex"}),
+        "explore": frozenset(shared | {
+            "selected:explore", "saved messages", "moments", "scan"}),
+        "chat": frozenset({"back", "message", "info"}),
+        "info": frozenset({"back", "members", "clear history"}),
+        "contact": frozenset({"back", "send message", "favorite"}),
+        "sheet": frozenset({"close", "photo", "camera"}),
+    }
+    current_me = [
+        "selected:Me", "Chats", "Contacts", "Explore", "Me",
+        "Saved messages", "Settings",
+    ]
+
+    assert registry.identify_by_buttons(current_me) is None
 
 
 class _Registry:
@@ -124,6 +146,24 @@ def test_ambiguous_template_evidence_calls_vlm(tmp_path):
     assert [item["sid"] for item in calls[0][1]] == ["a", "b"]
 
 
+def test_local_identity_sends_every_neighbor_without_truncation():
+    neighbors = [f"page-{index}" for index in range(7)]
+    calls = []
+    judge = SimpleNamespace(
+        last_reason="last neighbor matches",
+        which_page=lambda _shot, candidates, transition=None: (
+            calls.append([item["sid"] for item in candidates])
+            or neighbors[-1]),
+    )
+    sid, reason = confirm_arrival(
+        {item: {"elements": []} for item in neighbors},
+        _Registry(), SimpleNamespace(relocate_unique=lambda *_a: None),
+        neighbors, b"shot", judge, lambda sid: {"title": sid})
+    assert sid == neighbors[-1]
+    assert reason.startswith(f"vlm:{neighbors[-1]}:")
+    assert calls == [neighbors]
+
+
 def test_which_page_is_strict_and_current_image_is_first(monkeypatch):
     captured = {}
     monkeypatch.setattr(
@@ -154,6 +194,45 @@ def test_which_page_is_strict_and_current_image_is_first(monkeypatch):
         lambda *_a, **_k: ('{"choice":"not-supplied","reason":"bad"}', None))
     assert judge.which_page(b"CURRENT", candidates) == "NEW"
     assert judge.last_choice == "NEW"
+
+
+def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+
+    def predict(_agent, role, prompt, images, _ledger):
+        captured.update(role=role, prompt=prompt, images=images)
+        return ('{"action":"CLICK","choice_id":"c1",'
+                '"reason":"Chats returns to the previous page"}', None)
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    judge = PageIdentityJudge(object())
+    decision = judge.choose_return(
+        b"SOURCE", b"TARGET", source_name="Chats", target_name="Contacts",
+        transition="Open Contacts", candidates=[
+            {"choice_id": "c0", "name": "Add contact"},
+            {"choice_id": "c1", "name": "Chats"},
+        ])
+
+    assert decision["action"] == "CLICK"
+    assert decision["choice_id"] == "c1"
+    assert captured["role"] == "return_path"
+    assert captured["images"] == [b"SOURCE", b"TARGET"]
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_a, **_k: (
+            '{"action":"CLICK","choice_id":"not-allowed","reason":"bad"}',
+            None))
+    rejected = judge.choose_return(
+        b"SOURCE", b"TARGET", source_name="Chats", target_name="Contacts",
+        transition="Open Contacts",
+        candidates=[{"choice_id": "c0", "name": "Chats"}])
+    assert rejected["action"] == "DEFER"
 
 
 def _map_host(registry, state_data, router, judge):
@@ -212,6 +291,33 @@ def test_semantic_known_direct_destination_keeps_fast_path(monkeypatch):
     assert host._map_guided_inherited["state_id"] == "network"
 
 
+@pytest.mark.parametrize("transition", [
+    {"source_id": "network", "clicked_label": "Bluetooth",
+     "requires_fresh_observation": True},
+    {"source_id": "network", "clicked_label": "Expand",
+     "visual_changed": True},
+])
+def test_effectful_same_page_match_requires_fresh_observation(
+        monkeypatch, transition):
+    monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
+    from gui_rewalk.src.core.visual_traversal.state import map_guided
+
+    data = {"network": {
+        "elements": [_element("Bluetooth")], "page_name": "Network"}}
+    host = _map_host(
+        _Registry(), data,
+        SimpleNamespace(expected_destinations=lambda *_a: ["network"]),
+        SimpleNamespace())
+    host._pending_transition = transition
+    monkeypatch.setattr(
+        map_guided, "confirm_arrival",
+        lambda *_a, **_k: ("network", "known-same-page"))
+
+    assert registration._try_map_guided(host, b"live-after") == \
+        (None, None, None)
+    assert getattr(host, "_map_guided_inherited", None) is None
+
+
 def test_fast_reuse_skips_perception(monkeypatch):
     monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
     old_reloc = registration._reloc
@@ -239,7 +345,7 @@ def test_fast_reuse_skips_perception(monkeypatch):
         registration._reloc = old_reloc
 
 
-def test_global_fallback_grounds_once_and_rejudges_remote(monkeypatch, tmp_path):
+def test_global_fallback_adds_every_page_before_grounding(monkeypatch, tmp_path):
     monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
     local = tmp_path / "local.png"; local.write_bytes(b"local")
     remote_path = tmp_path / "remote.png"; remote_path.write_bytes(b"remote")
@@ -261,14 +367,39 @@ def test_global_fallback_grounds_once_and_rejudges_remote(monkeypatch, tmp_path)
     }
     host = _map_host(registry, data, SimpleNamespace(
         expected_destinations=lambda *_a: ["local"]), Judge())
-    ground_calls = []
-    host.perception.detect_and_name = lambda _shot: (
-        ground_calls.append(1) or [_element("remote action")])
+    host.perception.detect_and_name = lambda _shot: pytest.fail(
+        "known all-page match must skip grounding")
     result, pregrounded, names = registration._try_map_guided(host, b"shot")
     assert result == ("remote", False)
-    assert len(ground_calls) == 1
-    assert pregrounded and names
-    assert calls == [["local"], ["remote"]]
+    assert pregrounded is None and names is None
+    assert calls == [["local"], ["local", "remote"]]
+
+
+def test_shared_overlay_candidate_cannot_inherit_a_different_host(monkeypatch):
+    monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
+    from gui_rewalk.src.core.visual_traversal.state import map_guided
+
+    data = {
+        "documents": {"elements": [], "page_name": "Documents",
+                      "surface_kind": "page"},
+        "home_menu": {"elements": [_element("Close menu")],
+                      "page_name": "Home", "surface_kind": "popup_menu"},
+    }
+    host = _map_host(
+        _Registry(), data,
+        SimpleNamespace(expected_destinations=lambda *_a: ["home_menu"]),
+        SimpleNamespace())
+    host.perception.use_semantic_inventory = True
+    host._pending_transition = {
+        "source_id": "documents", "clicked_label": "More options"}
+    monkeypatch.setattr(
+        map_guided, "confirm_arrival",
+        lambda *_a, **_k: ("home_menu", "same shared menu"))
+
+    assert registration._try_map_guided(host, b"documents-menu") == \
+        (None, None, None)
+    assert any(name == "map_guided_overlay_host_mismatch"
+               for name, _payload in host.review_debug.events)
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -289,6 +420,23 @@ def test_pending_transition_is_scoped_and_restored(raises):
             host, {}, [], [], {"source_id": "s"}).state_id == "sid"
     assert seen == [{"source_id": "s"}]
     assert host._pending_transition == {"prior": True}
+
+
+def test_landing_carries_fresh_elements_separately_from_node_history():
+    fresh = _element("Live switch")
+    fresh.state_key = "setting.enabled"
+    fresh.state_value = "on"
+    host = SimpleNamespace()
+
+    def register(*_args):
+        host._last_live_observation_elements = [fresh]
+        return "old-node", False
+
+    host._register = register
+    result = register_landing(host, {}, [], [], {"source_id": "old-node"})
+
+    assert result.observation_fresh is True
+    assert result.live_elements == [fresh]
 
 
 def test_landing_outcome_clears_marker_for_noninherited_current_state():

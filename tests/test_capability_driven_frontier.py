@@ -35,7 +35,8 @@ class _Regions:
 def _element(eid: int, name: str, category: str, *, el_type: str = "button",
              stateful: bool = False, effect_scope: str = "",
              reversible: bool | None = None, risk: str = "",
-             state_value: str = "") -> VisualElement:
+             state_value: str = "", region: str = "",
+             group: str = "") -> VisualElement:
     return VisualElement(
         eid,
         name,
@@ -44,6 +45,8 @@ def _element(eid: int, name: str, category: str, *, el_type: str = "button",
         el_type=el_type,
         interactive=True,
         category=category,
+        region=region,
+        group=group,
         uid=f"uid-{eid}",
         stateful=stateful,
         state_key="feature" if stateful else "",
@@ -62,6 +65,8 @@ def _engine(elements) -> VisualTraversalEngine:
     engine._abnormal_buttons = set()
     engine.region_registry = _Regions()
     engine.mem = _Memory()
+    engine.router = type(
+        "Router", (), {"has_direct_edge": lambda *_args: False})()
     engine.graph = type("Graph", (), {"records": []})()
     engine.review_debug = type(
         "Debug", (), {"enabled": False, "record_event": lambda *a, **k: None}
@@ -138,10 +143,34 @@ def test_stateful_function_set_is_not_promoted_without_navigation_category() -> 
     ]
 
 
+def test_peer_navigation_group_does_not_collapse_sibling_destinations() -> None:
+    alarm = _element(
+        20, "Alarm", "navigation", region="primary_navigation",
+        group="bottom_nav")
+    clock = _element(
+        21, "Clock", "navigation", region="primary_navigation",
+        group="bottom_nav")
+    bedtime = _element(
+        22, "Bedtime", "navigation", region="primary_navigation",
+        group="bottom_nav")
+    engine = _engine([alarm, clock, bedtime])
+
+    assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == [
+        alarm, clock, bedtime,
+    ]
+
+    # A persisted legacy group ledger must not prune peer destinations either.
+    engine._explored_groups.add(("settings", "bottom_nav"))
+    assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == [
+        alarm, clock, bedtime,
+    ]
+
+
 def main() -> None:
     tests = [
         test_only_navigation_categories_enter_the_frontier,
         test_stateful_function_set_is_not_promoted_without_navigation_category,
+        test_peer_navigation_group_does_not_collapse_sibling_destinations,
     ]
     for test in tests:
         test()

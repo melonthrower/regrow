@@ -1,39 +1,86 @@
 # Repository working rules
 
-Before changing framework code, read `design/CURRENT_FRAMEWORK.md`.
+Before changing framework code:
+
+1. Read `design/CURRENT_FRAMEWORK.md` (the short global index and shared
+   contracts).
+2. Read only the matching current-state document(s) listed in its module map.
+3. Read `design/changelog/` or other historical documents only when the task
+   depends on an earlier decision, experiment, or regression.
 
 For every code change under `gui_rewalk/`, or a behavior-affecting change under
 `ops/` or `tools/`:
 
-1. Append an entry to the change log in `design/CURRENT_FRAMEWORK.md`.
-2. Update the affected current-state section when an entry point, default,
-   architecture, data contract, output layout, supported platform, or known-risk
-   status changes.
-3. Update the matching `design/modules/*.md` file when module behavior changes.
-4. Record the verification command and result. Do not claim runtime validation
+1. Append an entry to `design/changelog/YYYY-MM.md`.
+2. Update `design/CURRENT_FRAMEWORK.md` only when an entry point, default,
+   cross-module architecture, shared data contract, output layout, supported
+   platform, module routing, or global known-risk status changes.
+3. Update the matching `design/modules/*.md` current-state document when module
+   behavior changes.
+4. Record the verification command and result in the monthly change log. Do not
+   claim runtime validation
    when only static or offline checks were run.
+
+## Research prototype scope
+
+This repository prioritizes rapid research iteration, testing ideas, and making
+the requested current functionality work. It is not a production-readiness
+project. Prefer the simplest readable implementation that is sufficient for the
+current experiment.
+
+Unless the user explicitly requests it or the current experiment directly
+requires it, do not add production-grade abstraction or generalization,
+comprehensive compatibility or migration layers, deployment or operations
+hardening, load/performance/scale/fault-injection testing, exhaustive edge-case
+handling, or stacked defensive layers. Verification should demonstrate that the
+requested function and directly affected paths work; it is not intended to prove
+production reliability for the whole system.
+
+Research scope does not relax the non-negotiable boundaries: never expose
+secrets, never present static or offline checks as runtime validation, and avoid
+damaging research data or artifacts. Real devices, irreversible live actions,
+and safety-sensitive work still require proportionate validation and an explicit
+account of what was and was not exercised.
+
+Choose the smallest sufficient verification tier from the changed contract and
+its impact. Test volume must be proportional to risk; a test mentioned in an old
+change-log entry does not become mandatory for later unrelated work.
+
+- **Tier 1 — documentation or non-behavioral change:** review the rendered/text
+  change and run applicable documentation, diff, or static checks. Runtime tests
+  are not required unless the edit changes an executable contract.
+- **Tier 2 — module-local behavior change:** run focused tests for the changed
+  behavior, tests for directly affected adjacent contracts, and applicable
+  syntax/static checks.
+- **Tier 3 — shared framework contract change:** for changes to shared data
+  contracts, entry points, defaults, schema, Router, resume, completion, or
+  cross-module architecture, run focused tests for the directly affected shared
+  contracts, necessary adjacent-contract tests, and applicable syntax/static
+  checks. A shared-contract change does not automatically trigger the full
+  framework regression gate.
+
+Run the explicit full framework regression gate in Section 8 of
+`design/CURRENT_FRAMEWORK.md` only when the user requests it or when preparing a
+release, baseline, certification, or formal external result. Only when that gate
+is explicitly required, record any omitted command, its reason, and the resulting
+validation gap.
 
 Never place API keys, tokens, passwords, private endpoints, or other credentials
 in documentation or source defaults. Historical documents under `research/` are
 snapshots, not the current source of truth.
 
-## Sol-to-Terra implementation workflow
+## Single-agent workflow
 
-For implementation tasks, the root agent is the planner and reviewer. It must:
+Use the root agent directly for investigation, planning, implementation, tests,
+review, and reporting. Do not spawn subagents merely to implement, review, or
+test work, and do not use them as a default cost-saving mechanism.
 
-1. Investigate the repository and produce a concrete implementation plan before
-   delegating code changes.
-2. Split the plan into work packages with an objective, dependencies, permitted
-   files, prohibited scope, contracts, acceptance criteria, and verification
-   commands.
-3. Delegate code writing and tests to the custom `terra_implementer` agent.
-4. Parallelize only work packages whose file and behavioral scopes do not
-   overlap. Prefer a single implementer when changes share contracts or files.
-5. Review the resulting diff and verification evidence. Send corrections back
-   to the same implementer instead of silently rewriting its implementation.
-6. Keep delegation one level deep: implementers must not spawn more agents.
-7. Do not use GPT-5.3 Codex Spark or GPT-5.4-mini in this workflow.
+Spawn a subagent only when the user explicitly requests one. Otherwise, keep the
+task in the root agent even when it spans multiple files or modules. Use a short
+plan when the work is genuinely complex, but do not turn small changes into work
+packages or add delegation overhead.
 
-The root agent may make only small integration edits that cannot reasonably be
-assigned as a separate work package; it remains responsible for final validation
-and reporting.
+Do not mechanically rerun a command that already has complete, credible evidence
+unless code changed after verification, the result failed or is incomplete, an
+important environment difference exists, or the user explicitly requests an
+independent rerun.

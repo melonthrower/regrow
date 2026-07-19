@@ -262,14 +262,19 @@ BLOCK_SEGMENTATION_PROMPT = (
     '"scrollable":true,"role_hint":"nav_sidebar","note":"共同滚动的左侧元素"}]}'
 )
 
-VLM_NAMING_PROMPT += _STATEFUL_EFFECT_SCOPE_BOUNDARY
-VLM_GROUNDING_PROMPT += _STATEFUL_EFFECT_SCOPE_BOUNDARY
-VLM_NAMING_PROMPT += _LOCAL_FORM_COMPLETION_BOUNDARY
-VLM_GROUNDING_PROMPT += _LOCAL_FORM_COMPLETION_BOUNDARY
-VLM_NAMING_PROMPT += _FEATURE_ENTRY_CLASSIFICATION_BOUNDARY
-VLM_GROUNDING_PROMPT += _FEATURE_ENTRY_CLASSIFICATION_BOUNDARY
-VLM_NAMING_PROMPT += _HIERARCHICAL_IDENTITY_BOUNDARY
-VLM_GROUNDING_PROMPT += _HIERARCHICAL_IDENTITY_BOUNDARY
+ELEMENT_SEMANTICS_CONTRACT = (
+    _STATEFUL_EFFECT_SCOPE_BOUNDARY
+    + _LOCAL_FORM_COMPLETION_BOUNDARY
+    + _FEATURE_ENTRY_CLASSIFICATION_BOUNDARY
+    + _HIERARCHICAL_IDENTITY_BOUNDARY
+)
+
+# Every inventory path must use the same effect/safety contract.  The model
+# supplies semantic evidence; traversal policy derives from that evidence and
+# must not change merely because the caller selected a different perception
+# pipeline.
+VLM_NAMING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
+VLM_GROUNDING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 
 SEMANTIC_INVENTORY_PROMPT = r"""
 Inspect the raw GUI screenshot and build a semantic inventory. Do not localize
@@ -302,7 +307,7 @@ effect_scope="unknown", reversible=null, and risk="unknown". Reserve stateful
 semantics for actual switch/toggle/checkbox/radio controls.
 
 Only JSON. Never include geometry fields.
-""".strip()
+""".strip() + ELEMENT_SEMANTICS_CONTRACT
 
 TARGET_GROUNDING_PROMPT = r"""
 Locate exactly one requested GUI element in the attached raw screenshot.
@@ -352,6 +357,7 @@ __all__ = [
     "VLM_GROUNDING_PROMPT",
     "VLM_NAMING_PROMPT",
     "SEMANTIC_INVENTORY_PROMPT",
+    "ELEMENT_SEMANTICS_CONTRACT",
     "TARGET_GROUNDING_PROMPT",
     "TARGET_REVIEW_PROMPT",
 ]

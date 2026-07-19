@@ -65,7 +65,7 @@ capture before
   → commit trajectory step
 ```
 
-grounding 缺失、source 不符、unknown landing、错误 target、VLM parse/transport failure 或 `complete=false` 都不提交完成。图路由偏航时，从已识别的真实落点重规划，最多 `max_replans`；不能识别或超预算即失败。capability 有 `execution_recipe` 时，每个 semantic step 都重新 capture、绑定参数槽、实时 ground、执行和 settle；某一步失败立即停止后续步骤，并把已经执行的 primitive 数量/截图作为未提交轨迹保留。每个 capability ref 通过后，整条 instruction 还要做一次截图 VLM final verification。
+grounding 缺失、source 不符、unknown landing、错误 target、VLM parse/transport failure 或 `complete=false` 都不提交完成。图路由每一跳都用动作后的新截图独立识别实际落点；偏航时记录 predicted/actual/进入上下文、修正地图并从实际落点重规划，最多 `max_replans`。该次 instruction 可以继续走完以发现同一路径上的更多失配，但整条轨迹标记为 `route_tainted`，结束后不进入数据集；执行器默认从修正后的地图完整重采一次，只返回无失配轨迹，连续失配超过 `max_route_correction_retries` 时失败关闭。verified 与共享预测边不增加额外信任权重。capability 有 `execution_recipe` 时，每个 semantic step 都重新 capture、绑定参数槽、实时 ground、执行和 settle；某一步失败立即停止后续步骤，并把已经执行的 primitive 数量/截图作为未提交轨迹保留。每个 capability ref 通过后，整条 instruction 还要做一次截图 VLM final verification。
 
 ## 统一桌面/移动视觉动作边界
 

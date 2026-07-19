@@ -4,11 +4,52 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from typing import Any, Dict, Mapping, Optional
 
 from .matching import _GENERIC_BUTTONS
+
+# ── Volatile-text filter (2026-07-14 用户) ────────────────────────────────────
+# 页面身份签名的第二道闸: 剔除【每次访问都在变】的 display 文字 —— 时间/日期/百分比/
+# 纯数字/IP/倒计时。这类值进签名 -> 同一页每分钟换个签名 -> 分裂(Clock 主页认不回)。
+# 但【稳定状态文字】("Bluetooth Turned Off"/"No Thunderbolt support")必须留——稀疏页
+# 全靠它区分(见 signature_names 上方注释)。故只砍"会变的", 不砍"不变的": 用确定性正则
+# (文档 §5.2 的最小子集), 不需要 VLM 新字段, 不需要跨帧账本。GUIWALK_VOLATILE_FILTER=0 回退。
+_VOLATILE_TIME = re.compile(
+    r"\b\d{1,2}[:：]\d{2}(?:[:：]\d{2})?\s*(?:[ap]\.?m\.?|上午|下午|早上|晚上|凌晨)?\b",
+    re.IGNORECASE)
+_VOLATILE_DATE = re.compile(
+    r"\b(?:\d{4}[-/年]\s*)?\d{1,2}[-/月]\s*\d{1,2}\s*日?\b")
+_VOLATILE_NUM = re.compile(r"[-+]?\d[\d,.]*\s*(?:%|％|kb|mb|gb|tb|kib|mib|gib)?", re.I)
+_VOLATILE_IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+_VOLATILE_CAL = re.compile(
+    r"\b(?:mon|tue|wed|thu|fri|sat|sun)(?:day|s|nes|rs|ur)?\b"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b"
+    r"|[ap]\.?m\.?|周[一二三四五六日天]|星期[一二三四五六日天]"
+    r"|上午|下午|早上|晚上|凌晨", re.IGNORECASE)
+
+
+def _is_volatile_text(name: str) -> bool:
+    """True if ``name`` is a value that changes every visit (not page identity).
+
+    Strips known volatile spans (time/date/number/percent/IP/weekday); if what
+    remains has < 2 alphabetic (incl. CJK) characters, the token was essentially
+    just a dynamic value and must NOT enter the identity signature. A label like
+    ``5 alarms`` keeps enough letters to survive, so real page content is safe.
+    """
+    if os.environ.get("GUIWALK_VOLATILE_FILTER", "1") == "0":
+        return False
+    text = unicodedata.normalize("NFKC", str(name or "")).strip()
+    if not text:
+        return False
+    for pat in (_VOLATILE_IP, _VOLATILE_TIME, _VOLATILE_DATE,
+                _VOLATILE_CAL, _VOLATILE_NUM):
+        text = pat.sub(" ", text)
+    residue = [c for c in text if c.isalpha() or unicodedata.category(c).startswith("Lo")]
+    return len(residue) < 2
+
 
 def canonical_page_name(page_name: str) -> str:
     """Return a stable semantic key for one page responsibility.
@@ -135,7 +176,8 @@ def observed_variant_facts(
                 group = token[len("grp:"):].strip()
                 if group:
                     groups.add(group)
-            elif token not in _GENERIC_BUTTONS and len(token) >= 2:
+            elif (token not in _GENERIC_BUTTONS and len(token) >= 2
+                    and not _is_volatile_text(token)):
                 functions.add(token)
             continue
 
@@ -147,7 +189,8 @@ def observed_variant_facts(
                          .strip().casefold().split())
         if group:
             groups.add(group)
-        elif name and category != "display" and name not in _GENERIC_BUTTONS:
+        elif (name and category != "display" and name not in _GENERIC_BUTTONS
+                and not _is_volatile_text(name)):
             functions.add(name)
 
         if (name and bool(_element_field(element, "selected", False))
@@ -307,7 +350,10 @@ def signature_names(elements) -> list:
                 out.append("grp:" + g)
         else:
             n = (getattr(e, "name", "") or "").strip()
-            if n:
+            # [2026-07-14 用户] 会变的 display 值(时间/日期/数字)不进身份签名, 否则同一页
+            # 每分钟换签名->分裂(Clock 主页). 稳定状态文字仍留(稀疏页区分靠它). 选中导航项、
+            # 状态/可用性 token 上面已单独收过, 这里只管普通名字的 else 分支。
+            if n and not _is_volatile_text(n):
                 out.append(n)
     return out
 

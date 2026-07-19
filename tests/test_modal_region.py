@@ -32,11 +32,10 @@ def parse_args():
     p = argparse.ArgumentParser(description="定点测试模态框区块化/滚动/去重")
     p.add_argument("--path_to_vm", default="OSWorld/vmware_vm_data/Ubuntu0/Ubuntu0.vmx")
     p.add_argument("--vm_provider", default="vmware")
-    p.add_argument("--model", default="Doubao")
-    p.add_argument("--model_version", default="doubao-seed-1-8-251228")
+    p.add_argument("--model", default="Qwen")
+    p.add_argument("--model_version", default="qwen3.7-plus")
     p.add_argument("--max_tokens", type=int, default=1500)
     p.add_argument("--temperature", type=float, default=0.5)
-    p.add_argument("--use_ark", action="store_true")
     p.add_argument("--enable_thinking", action="store_true")
     p.add_argument("--ocr_model_path", default="OmniParser/weights/icon_detect/model.pt")
     p.add_argument("--ocr_engine", default="easyocr")
@@ -84,7 +83,7 @@ def build(args):
 
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=args.max_tokens, temperature=args.temperature,
-                        use_ark=args.use_ark, enable_thinking=args.enable_thinking)
+                        enable_thinking=args.enable_thinking)
     yolo = get_yolo_model(args.ocr_model_path)
     perception = VisualPerception(yolo, agent=agent, caption_mp=None,
                                   use_ocr=not args.no_ocr, ocr_engine=args.ocr_engine,

@@ -28,7 +28,7 @@ from gui_rewalk.src.core.visual_traversal.visual_state import (  # noqa: E402
 
 PAGES_DIR = sys.argv[1]
 
-agent = GUIGenAgent(model="Qwen", model_version="qwen3.7-plus", use_ark=False,
+agent = GUIGenAgent(model="Qwen", model_version="qwen3.7-plus",
                     max_tokens=2500, temperature=0.1)
 perc = VisualPerception(None, agent=agent, use_ocr=False, ocr_languages=["en"])
 perc.use_vlm_grounding = True

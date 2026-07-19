@@ -104,21 +104,52 @@ def _load_transitions(path: Path) -> List[Transition]:
 
 
 def _load_transitions_from_graph(path: Path) -> List[Transition]:
-    """Build the transition list from a networkx node-link ``graph.json`` (visual
-    traversal), which has no transitions.ndjson. Edges carry source/target
-    state_ids + element_label + region + the CLICK action."""
+    """Build transitions from the canonical visual-traversal action ledger.
+
+    ``edges`` is a compact NetworkX view and may collapse multiple controls that
+    connect the same source/target pair.  ``action_edges`` preserves those
+    parallel controls, so the viewer must prefer it whenever it is available.
+    """
     g = _load_json(path)
-    edges = g.get("edges", g.get("links", []))
+    action_edges = g.get("action_edges")
+    if isinstance(action_edges, list):
+        edges = [
+            edge for edge in action_edges
+            if edge.get("routing_verified") is True
+            and edge.get("source")
+            and edge.get("target")
+        ]
+    else:
+        edges = g.get("edges", g.get("links", []))
     rows: List[Transition] = []
     for i, e in enumerate(edges):
+        attempts = e.get("attempts", []) if isinstance(e, dict) else []
+        verified_attempt = next(
+            (
+                attempt for attempt in reversed(attempts)
+                if attempt.get("committed") is True
+                and attempt.get("landing_verified") is True
+            ),
+            attempts[-1] if attempts else {},
+        )
+        action = e.get("action") or verified_attempt.get("action", {})
+        selector = action.get("selector", {}) if isinstance(action, dict) else {}
         rows.append(
             Transition(
                 src=str(e.get("source", e.get("src", ""))),
                 dst=str(e.get("target", e.get("dst", ""))),
-                element_id=str(e.get("element_id", "")),
-                element_label=str(e.get("element_label", "")),
-                action=e.get("action", {}),
-                action_index=int(e.get("action_index", e.get("timestamp", i)) or i),
+                element_id=str(e.get("element_id", verified_attempt.get("element_id", ""))),
+                element_label=str(
+                    e.get("element_label")
+                    or verified_attempt.get("element_label")
+                    or selector.get("element_label", "")
+                ),
+                action=action,
+                action_index=int(
+                    verified_attempt.get(
+                        "action_index", e.get("action_index", e.get("timestamp", i))
+                    ) or i
+                ),
             )
         )
     return rows
@@ -198,7 +229,6 @@ class TransitionViewerApp:
 
         self.node_index: Dict[str, Any] = _load_node_index(self.node_index_path)
         self.elements_cache: Dict[str, List[Dict[str, Any]]] = {}
-        self._label_dst_cache: Optional[Dict[str, str]] = None
         self.current_rows: List[Dict[str, Any]] = []
 
         # Transitions: prefer an explicit transitions.ndjson; else fall back to the
@@ -294,9 +324,9 @@ class TransitionViewerApp:
 
         tip = (
             "区块框(粗): 按 region 上色, 左上标 role\n"
-            "按钮框(细): 绿=直接点过 / 蓝=继承(别处点过·可跳) / 橙=待补点(navigation 该探没探) / 浅灰=跳过(shallow/dangerous 不深探)\n"
+            "按钮框(细): 绿=本页已验证 / 蓝=策略覆盖 / 橙=待补点 / 浅灰=禁用、选中或非导航\n"
             "点击=红点  输入=蓝框\n"
-            "右侧列表: 双击[直接]/[继承]跳转; [待补点]=真该补的; [跳过·shallow]=点了不出新页、不用探"
+            "右侧列表: 双击[已验证]跳转; [策略覆盖]无需重复点; [待补点]才是真缺口"
         )
         ttk.Label(right, text=tip, justify=tk.LEFT, foreground="#444").pack(fill=tk.X, padx=10, pady=(0, 10))
 
@@ -345,31 +375,15 @@ class TransitionViewerApp:
                 out.append((bb, (e.get("name") or "").strip()))
         return out
 
-    def _label_dst(self) -> Dict[str, str]:
-        """Whole-graph button-label -> a destination state (first seen). A shared
-        sidebar item clicked ANYWHERE gives every page that same reachable dest —
-        exactly the region-inheritance the router relies on."""
-        if getattr(self, "_label_dst_cache", None) is not None:
-            return self._label_dst_cache
-        m: Dict[str, str] = {}
-        for t in self.transitions:
-            k = _norm(t.element_label)
-            if k and k not in m:
-                m[k] = t.dst
-        self._label_dst_cache = m
-        return m
+    def _element_rows(self, state_id: str) -> List[Dict[str, Any]]:
+        """Classify interactive elements using source-local traversal evidence.
 
-    def _inherited_rows(self, state_id: str) -> List[Dict[str, Any]]:
-        """Region-inheritance out-edges (§11 three-part graph): every INTERACTIVE
-        element on the page is a hop, classified:
-          direct      -> an edge was recorded from THIS node          (green)
-          inherited   -> same-named button clicked on ANOTHER node,
-                         so its dest is reachable here too via the
-                         shared region                                 (blue)
-          unexplored  -> registered but never clicked anywhere         (grey, 待补点)
+        A same-named control on another State is recognition evidence only; it
+        never creates a jump from this State.  ``visited`` without a local edge
+        represents policy coverage such as ``group_once``. Disabled, selected,
+        display-only, shallow, and dangerous controls are legitimate skips.
         """
         elements = self._load_elements(state_id)
-        label_dst = self._label_dst()
         direct = {_norm(t.element_label): t.dst for t in self.outgoing.get(state_id, [])}
         seen = set()
         rows: List[Dict[str, Any]] = []
@@ -382,19 +396,29 @@ class TransitionViewerApp:
                 continue
             seen.add(k)
             bb = _elem_bbox(e)
-            cat = (e.get("category") or "").strip()
+            cat = (e.get("category") or "").strip().lower()
             if k in direct:
-                kind, dst = "direct", direct[k]
-            elif k in label_dst:
-                kind, dst = "inherited", label_dst[k]
-            elif cat in ("shallow", "dangerous"):
-                # not a page entry — clicking stays put (shallow) or is refused
-                # (dangerous). Not a 待补点; the explorer legitimately skips it.
-                kind, dst = "skip", None
+                kind, dst, reason = "direct", direct[k], "source-local verified action"
+            elif e.get("enabled") is False or e.get("abnormal_reason") or e.get("blocked_reason"):
+                kind, dst, reason = "skip", None, str(
+                    e.get("blocked_reason") or e.get("abnormal_reason") or "disabled"
+                )
+            elif e.get("selected") is True:
+                kind, dst, reason = "skip", None, "current selection"
+            elif e.get("visited") is True:
+                kind, dst, reason = "covered", None, "covered by traversal policy"
+            elif cat != "navigation":
+                kind, dst, reason = "skip", None, cat or "non-navigation"
             else:
-                # navigation (or unclassified) never clicked = the real 待补点
-                kind, dst = "unexplored", None
-            rows.append({"name": name, "dst": dst, "kind": kind, "bbox": bb, "cat": cat})
+                kind, dst, reason = "unexplored", None, "eligible navigation without coverage"
+            rows.append({
+                "name": name,
+                "dst": dst,
+                "kind": kind,
+                "bbox": bb,
+                "cat": cat,
+                "reason": reason,
+            })
         return rows
 
     def _build_annotations(self, state_id: str, transitions: List[Transition]) -> List[Dict[str, Any]]:
@@ -435,15 +459,14 @@ class TransitionViewerApp:
                 draw.rectangle((x1, y1, x1 + tw + 6, y1 + 20), fill=col)
                 draw.text((x1 + 3, y1 + 2), tag, fill=(255, 255, 255), font=self._font)
 
-        # 2) interactive buttons, coloured by REGION-INHERITANCE status:
-        #    green = direct (edge recorded from here), blue = inherited (reachable
-        #    via the shared region — same button clicked on another node), grey =
-        #    unexplored (registered but never clicked anywhere = 待补点). Name drawn
+        # 2) interactive buttons, coloured by source-local traversal status:
+        #    green = verified action edge, blue = policy-covered without a local
+        #    edge, orange = eligible navigation gap, grey = legitimate skip. Name drawn
         #    INSIDE the box on a filled bar so labels never stack/overlap.
-        KIND_COL = {"direct": (0, 190, 90), "inherited": (70, 130, 255),
+        KIND_COL = {"direct": (0, 190, 90), "covered": (70, 130, 255),
                     "unexplored": (245, 150, 30), "skip": (180, 180, 180)}
         if self.show_buttons.get():
-            for row in self._inherited_rows(state_id):
+            for row in self._element_rows(state_id):
                 bb = row["bbox"]
                 if not bb:
                     continue
@@ -502,29 +525,29 @@ class TransitionViewerApp:
         n_inter = sum(1 for e in elements if e.get("interactive"))
         n_region = len(self._region_boxes(elements))
 
-        # region-inheritance out-edges (direct / inherited / unexplored)
-        rows = self._inherited_rows(self.current_state)
-        rows.sort(key=lambda r: {"direct": 0, "inherited": 1, "unexplored": 2, "skip": 3}.get(r["kind"], 4))
+        rows = self._element_rows(self.current_state)
+        rows.sort(key=lambda r: {"direct": 0, "covered": 1, "unexplored": 2, "skip": 3}.get(r["kind"], 4))
         self.current_rows = rows
         n_d = sum(1 for r in rows if r["kind"] == "direct")
-        n_i = sum(1 for r in rows if r["kind"] == "inherited")
+        n_c = sum(1 for r in rows if r["kind"] == "covered")
         n_u = sum(1 for r in rows if r["kind"] == "unexplored")
         n_s = sum(1 for r in rows if r["kind"] == "skip")
 
         self.state_var.set(f"当前节点: {self.current_state[:10]} ({alias})")
         self.meta_var.set(
             f"元素 {len(elements)} (可交互 {n_inter}) | 区块 {n_region} | "
-            f"出边: 直接 {n_d} / 继承 {n_i} / 待补 {n_u} / 跳过 {n_s} | 历史 {len(self.history)}")
+            f"控件: 已验证 {n_d} / 策略覆盖 {n_c} / 待补 {n_u} / 跳过 {n_s} | 历史 {len(self.history)}")
 
         self.listbox.delete(0, tk.END)
         if not rows:
             self.listbox.insert(tk.END, "(该节点无可交互元素)")
         else:
-            TAG = {"direct": "[直接  ]", "inherited": "[继承·可跳]",
-                   "unexplored": "[待补点]", "skip": "[跳过·shallow]"}
+            TAG = {"direct": "[已验证]", "covered": "[策略覆盖]",
+                   "unexplored": "[待补点]", "skip": "[跳过  ]"}
             for r in rows:
                 dst = r["dst"][:8] if r["dst"] else "--------"
-                self.listbox.insert(tk.END, f"{TAG.get(r['kind'], '')}  {r['name'][:26]:28} -> {dst}")
+                suffix = f" -> {dst}" if r["dst"] else f" | {r['reason']}"
+                self.listbox.insert(tk.END, f"{TAG.get(r['kind'], '')}  {r['name'][:26]:28}{suffix}")
             self.listbox.selection_set(0)
 
         rendered = self._render_state_image(self.current_state, outgoing)
@@ -548,7 +571,10 @@ class TransitionViewerApp:
         row = rows[sel[0]]
         target = row.get("dst")
         if not target:
-            messagebox.showinfo("提示", f"'{row['name']}' 未探索(待补点),尚无目标节点")
+            messagebox.showinfo(
+                "提示",
+                f"'{row['name']}' 无可跳转的本页验证边：{row.get('reason', '尚无目标节点')}",
+            )
             return
         if target not in self.node_index:
             messagebox.showwarning("提示", f"目标节点不在 node_index: {target}")

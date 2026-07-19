@@ -80,6 +80,7 @@ clock_issue_visualization_*/
 *_capabilities.json
 *_capabilities_prompt.txt
 *.html
+!tools/mobile_graph_annotator.html
 
 # scratch & one-off debug artifacts (ops/storage_convention.md)
 _scratch/
@@ -107,12 +108,23 @@ _*.js
 !/design/CURRENT_FRAMEWORK.md
 !/design/modules/
 !/design/modules/**
+!/design/changelog/
+!/design/changelog/**
 
 # Local operational notes are evidence/logs, not framework source.
 /ops/*_log.md
+/run_synth_batch.sh
 
 # Android fixture build/cache products; keep Gradle files and app/src sources.
 /synthetic_mobile_app/.gradle/
 /synthetic_mobile_app/app/build/
 /synthetic_mobile_app/*.apk
 /synthetic_mobile_app/local.properties
+
+# Reproducible Local HTML fixture sources and oracle/model-shaped answers.
+# Reference screenshots, APKs, caches, and build outputs remain ignored above.
+!/synthetic_app/*.json
+!/synthetic_app/*.html
+!/synthetic_mobile_app/*.json
+!/synthetic_mobile_app/*.html
+!/synthetic_mobile_app/app/src/main/assets/*.html

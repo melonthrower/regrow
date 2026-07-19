@@ -22,7 +22,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .prompts.grounding import VLM_GROUNDING_PROMPT, VLM_NAMING_PROMPT
+from .prompts.grounding import (
+    SEMANTIC_INVENTORY_PROMPT,
+    TARGET_GROUNDING_PROMPT,
+    VLM_GROUNDING_PROMPT,
+    VLM_NAMING_PROMPT,
+)
+from .prompts.navigation import build_block_localization_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +204,11 @@ class VisualElement:
     surface_kind: str = ""          # page | dialog | popup_menu
     surface_bbox_xywh: Optional[List[int]] = None
     surface_scrollable: Optional[bool] = None
+    # Optional VLM stability judgement used only for local block identity.
+    # False excludes a volatile value from the block member signature; None
+    # preserves legacy/cached observations and remains eligible.
+    identity_anchor: Optional[bool] = None
+    geometry_status: str = "grounded"
 
     def is_dangerous(self) -> bool:
         normalized = " ".join((self.name or "").strip().lower().split())
@@ -595,6 +606,12 @@ class VisualPerception:
         # emits no OCR garbage. Set by the engine/run for the pure-visual path;
         # YOLO+OCR stays as the automatic fallback when grounding returns nothing.
         self.use_vlm_grounding = False
+        self.use_semantic_inventory = False
+        self.fixture_inventory_provider = None
+        self.last_semantic_blocks: List[Dict[str, Any]] = []
+        self.last_semantic_inventory_response: Optional[str] = None
+        self.last_block_localization: Dict[str, Any] = {}
+        self.last_target_grounding: Dict[str, Any] = {}
         self.last_window_xywh: Optional[List[int]] = None  # active surface px
         # [A: real-window crop] desktop engine sets this to the wmctrl window rect
         # [x,y,w,h]px so grounding is cropped to the app window (GNOME Dock + top
@@ -627,6 +644,311 @@ class VisualPerception:
         self._cur_frame_bytes: Optional[bytes] = None  # frame being named now
         self.last_grounding_response: Optional[str] = None
         # [2026-07-07 用户 删除] state-reuse hook 已删(pHash 抄近路暗坑)——每帧真感知。
+
+    @staticmethod
+    def _semantic_token(value: Any) -> str:
+        return "_".join(str(value or "").strip().casefold().replace("-", " ").split())
+
+    @staticmethod
+    def _json_object(response: Any) -> Optional[Dict[str, Any]]:
+        text = str(response or "").strip()
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I | re.S)
+        try:
+            value = json.loads(text)
+            return value if isinstance(value, dict) else None
+        except Exception:
+            match = re.search(r"\{.*\}", text, re.S)
+            if not match:
+                return None
+            try:
+                value = json.loads(match.group(0))
+                return value if isinstance(value, dict) else None
+            except Exception:
+                return None
+
+    def semantic_inventory(self, screenshot_bytes: bytes, *,
+                           force_refresh: bool = False) -> List["VisualElement"]:
+        """Return semantic blocks/elements; neither contract contains geometry."""
+        from .visual_filter import candidate_priority, effective_category
+        self._cur_frame_bytes = screenshot_bytes
+        self.last_semantic_blocks = []
+        self.last_semantic_inventory_response = None
+        self.last_block_localization = {}
+        self.last_target_grounding = {}
+        self.last_page_name = None
+        self.last_all_elements = []
+        self.last_node_local_functions = []
+        self.last_som_image = None
+        self.last_window_xywh = None
+        self.last_is_modal = False
+        self.last_surface_kind = ACTIVE_SURFACE_PAGE
+        self.last_surface_scrollable = None
+        self.last_is_system_dialog = False
+        self.last_is_interruption = False
+        provider = getattr(self, "fixture_inventory_provider", None)
+        if callable(provider):
+            try:
+                payload = provider()
+            except Exception as exc:
+                logger.warning("fixture oracle inventory failed: %s", exc)
+                return []
+            response = json.dumps(payload, ensure_ascii=False)
+        else:
+            if self.agent is None:
+                return []
+            image = _to_pil(screenshot_bytes)
+            try:
+                from .visual_cache import predict_mm_role
+                response, *_ = predict_mm_role(
+                    self.agent, "semantic_inventory", SEMANTIC_INVENTORY_PROMPT,
+                    [np.asarray(image)], getattr(self, "vlm_ledger", None),
+                    max_attempts=1, timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
+                    use_response_cache=not force_refresh)
+            except Exception as exc:
+                logger.warning("semantic inventory call failed: %s", exc)
+                return []
+            payload = self._json_object(response)
+        self.last_semantic_inventory_response = str(response or "")
+        if not payload:
+            logger.warning("semantic inventory returned invalid JSON")
+            return []
+        self.last_page_name = str(payload.get("page") or "").strip() or None
+        self.last_surface_kind = _normalize_surface_kind(payload.get("surface_kind"))
+        self.last_is_modal = self.last_surface_kind in ACTIVE_OVERLAY_SURFACE_KINDS
+        self.last_surface_scrollable = _optional_bool(payload.get("surface_scrollable"))
+        self.last_is_system_dialog = bool(payload.get("is_system_dialog", False))
+        self.last_is_interruption = bool(payload.get("is_interruption", False))
+        elements: List[VisualElement] = []
+        blocks: List[Dict[str, Any]] = []
+        node_local: List[Dict[str, Any]] = []
+        for raw_block in payload.get("blocks") or []:
+            if not isinstance(raw_block, dict):
+                continue
+            members = [v for v in (raw_block.get("elements") or []) if isinstance(v, dict)]
+            role = self._semantic_token(raw_block.get("role")) or "other"
+            local_id = f"b{len(blocks)}"
+            member_ids: List[int] = []
+            for item in members:
+                name = str(item.get("name") or "").strip()
+                if not name:
+                    continue
+                enabled, requires_permission, blocked_reason = _availability_from_item(item)
+                stateful, state_key, state_value, effect_scope, reversible, risk = \
+                    _state_semantics_from_item(item)
+                el_type = str(item.get("type") or "other").strip()
+                if el_type.casefold() == "tab":
+                    # Tabs represent selection via ``selected``. Treating that
+                    # axis as a mutable state control incorrectly routes normal
+                    # navigation through stateful risk/restore gates.
+                    stateful, state_key = False, ""
+                    state_value, effect_scope = "unknown", "unknown"
+                    reversible, risk = None, "unknown"
+                category = effective_category(
+                    str(item.get("category") or "").strip().lower(), name)
+                element = VisualElement(
+                    id=len(elements), name=name, bbox_xywh=[0, 0, 0, 0], center=[0, 0],
+                    el_type=el_type,
+                    interactive=bool(item.get("interactive", True)), category=category,
+                    back=bool(item.get("back", False)), selected=bool(item.get("selected", False)),
+                    score=1.0, source="semantic_inventory",
+                    group=str(item.get("group") or "").strip(), region=role,
+                    region_id=local_id, enabled=enabled,
+                    requires_permission=requires_permission, blocked_reason=blocked_reason,
+                    stateful=stateful, state_key=state_key, state_value=state_value,
+                    effect_scope=effect_scope, reversible=reversible, risk=risk,
+                    surface_kind=self.last_surface_kind,
+                    surface_scrollable=self.last_surface_scrollable,
+                    identity_anchor=_optional_bool(item.get("identity_anchor")),
+                    geometry_status="semantic_only")
+                element.priority = (-1 if element.is_safe_stateful_surface()
+                                    else candidate_priority(category, name))
+                member_ids.append(element.id)
+                elements.append(element)
+                if category in {"shallow", "dangerous"}:
+                    node_local.append(_function_record(element, category))
+            if member_ids:
+                blocks.append({"local_id": local_id, "role": role,
+                               "note": str(raw_block.get("note") or "").strip(),
+                               "scrollable": _optional_bool(raw_block.get("scrollable")),
+                               "fixture_oracle": bool(raw_block.get("fixture_oracle", False)),
+                               "element_ids": member_ids,
+                               "element_names": [elements[i].name for i in member_ids]})
+        self.last_semantic_blocks = blocks
+        self.last_all_elements = list(elements)
+        self.last_node_local_functions = node_local
+        return elements
+
+    def localize_semantic_blocks(
+        self, screenshot_bytes: bytes, blocks: List[Dict[str, Any]], *,
+        force_refresh: bool = False,
+    ) -> Dict[str, List[int]]:
+        """Ground anonymous blocks once for transient crops, never graph geometry."""
+        self.last_block_localization = {}
+        expected = [str(block.get("local_id") or "") for block in (blocks or [])]
+        if (self.agent is None or not expected or any(not value for value in expected)
+                or len(set(expected)) != len(expected)):
+            self.last_block_localization = {"status": "invalid_request"}
+            return {}
+        image = _to_pil(screenshot_bytes)
+        prompt = build_block_localization_prompt(blocks)
+        try:
+            from .visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "block_localization", prompt, [np.asarray(image)],
+                getattr(self, "vlm_ledger", None), max_attempts=1,
+                timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
+                use_response_cache=not force_refresh)
+        except Exception as exc:
+            self.last_block_localization = {
+                "status": "request_failed", "detail": str(exc)}
+            return {}
+        payload = self._json_object(response)
+        diagnostic: Dict[str, Any] = {
+            "raw_response": str(response or ""),
+            "force_refresh": bool(force_refresh),
+        }
+        if (not payload
+                or payload.get("coordinate_space") != "normalized_1000"
+                or not isinstance(payload.get("blocks"), list)):
+            diagnostic.update({"status": "invalid_response"})
+            self.last_block_localization = diagnostic
+            return {}
+        known = set(expected)
+        result: Dict[str, List[int]] = {}
+        for item in payload["blocks"]:
+            if not isinstance(item, dict):
+                diagnostic.update({"status": "invalid_geometry"})
+                self.last_block_localization = diagnostic
+                return {}
+            local_id = str(item.get("local_id") or "")
+            bbox = item.get("bbox_1000")
+            try:
+                if local_id not in known or local_id in result or len(bbox) != 4:
+                    raise ValueError("unknown/duplicate local id or wrong bbox length")
+                if any(isinstance(v, bool) or float(v) != int(float(v)) for v in bbox):
+                    raise ValueError("coordinates must be integers")
+                x0, y0, x1, y1 = [int(float(v)) for v in bbox]
+                if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
+                    raise ValueError("bbox outside normalized_1000")
+            except (TypeError, ValueError, IndexError):
+                diagnostic.update({"status": "invalid_geometry"})
+                self.last_block_localization = diagnostic
+                return {}
+            result[local_id] = [x0, y0, x1, y1]
+        diagnostic.update({
+            "status": "ok" if len(result) == len(expected) else "partial",
+            "coordinate_space": "normalized_1000",
+            "bboxes_1000": result,
+            "missing_local_ids": [value for value in expected if value not in result],
+        })
+        self.last_block_localization = diagnostic
+        return result
+
+    def ground_target(self, screenshot_bytes: bytes, stored_target: "VisualElement",
+                      force_refresh: bool = False,
+                      correction_hint: str = "") -> Optional["VisualElement"]:
+        """Ground one target in normalized_1000 and convert it to image pixels."""
+        self.last_target_grounding = {}
+        if self.agent is None:
+            self.last_target_grounding = {"status": "agent_unavailable"}
+            return None
+        image = _to_pil(screenshot_bytes)
+        width, height = image.size
+        siblings: List[str] = []
+        for block in self.last_semantic_blocks:
+            if block.get("region_id") == getattr(stored_target, "region_id", ""):
+                siblings = [str(v) for v in block.get("element_names") or []
+                            if str(v) != str(getattr(stored_target, "name", ""))][:8]
+                break
+        target = {"name": getattr(stored_target, "name", ""),
+                  "category": getattr(stored_target, "category", ""),
+                  "type": getattr(stored_target, "el_type", ""),
+                  "block_role": getattr(stored_target, "region", ""),
+                  "selected": bool(getattr(stored_target, "selected", False)),
+                  "state_key": getattr(stored_target, "state_key", ""),
+                  "siblings": siblings}
+        prompt = TARGET_GROUNDING_PROMPT.format(
+            width=width, height=height,
+            target_json=json.dumps(target, ensure_ascii=False, sort_keys=True),
+            correction_hint=str(correction_hint or "").strip())
+        try:
+            from .visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "target_grounding", prompt, [np.asarray(image)],
+                getattr(self, "vlm_ledger", None), max_attempts=1,
+                timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
+                use_response_cache=not force_refresh)
+        except Exception as exc:
+            self.last_target_grounding = {"status": "request_failed", "detail": str(exc)}
+            return None
+        payload = self._json_object(response)
+        diagnostic = {"raw_response": str(response or ""),
+                      "force_refresh": bool(force_refresh),
+                      "correction_hint": str(correction_hint or "")}
+        if not payload or payload.get("found") is not True:
+            diagnostic.update({"status": "target_not_found",
+                               "reason": (payload or {}).get("reason", "invalid response")})
+            self.last_target_grounding = diagnostic
+            return None
+        if payload.get("coordinate_space") != "normalized_1000":
+            diagnostic.update({"status": "invalid_coordinate_space",
+                               "reason": "coordinate_space must be normalized_1000"})
+            self.last_target_grounding = diagnostic
+            return None
+        bbox, point = payload.get("bbox_1000"), payload.get("click_point_1000")
+        try:
+            if len(bbox) != 4 or len(point) != 2:
+                raise ValueError("wrong geometry length")
+            raw_values = list(bbox) + list(point)
+            if any(isinstance(v, bool) or float(v) != int(float(v)) for v in raw_values):
+                raise ValueError("coordinates must be normalized integers")
+            x0, y0, x1, y1 = [int(float(v)) for v in bbox]
+            cx, cy = [int(float(v)) for v in point]
+        except (TypeError, ValueError, IndexError):
+            diagnostic.update({"status": "invalid_geometry",
+                               "reason": "missing/non-integer normalized coordinates"})
+            self.last_target_grounding = diagnostic
+            return None
+        if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000
+                and x0 <= cx < x1 and y0 <= cy < y1):
+            diagnostic.update({"status": "invalid_geometry",
+                               "reason": "outside normalized_1000 range or bbox",
+                               "bbox_1000": [x0, y0, x1, y1],
+                               "click_point_1000": [cx, cy]})
+            self.last_target_grounding = diagnostic
+            return None
+        px0 = max(0, min(width - 1, int(round(x0 / 1000.0 * width))))
+        py0 = max(0, min(height - 1, int(round(y0 / 1000.0 * height))))
+        px1 = max(0, min(width, int(round(x1 / 1000.0 * width))))
+        py1 = max(0, min(height, int(round(y1 / 1000.0 * height))))
+        pcx = max(0, min(width - 1, int(round(cx / 1000.0 * width))))
+        pcy = max(0, min(height - 1, int(round(cy / 1000.0 * height))))
+        if not (px0 < px1 and py0 < py1
+                and px0 <= pcx < px1 and py0 <= pcy < py1):
+            diagnostic.update({"status": "invalid_geometry",
+                               "reason": "normalized geometry collapsed after pixel conversion",
+                               "bbox_1000": [x0, y0, x1, y1],
+                               "click_point_1000": [cx, cy],
+                               "image_size": [width, height]})
+            self.last_target_grounding = diagnostic
+            return None
+        grounded = VisualElement(
+            id=int(getattr(stored_target, "id", 0)), name=str(stored_target.name),
+            bbox_xywh=[px0, py0, px1 - px0, py1 - py0], center=[pcx, pcy],
+            el_type=str(getattr(stored_target, "el_type", "other")), interactive=True,
+            category=str(getattr(stored_target, "category", "")),
+            source="vlm_target_ground", region=str(getattr(stored_target, "region", "")),
+            region_id=str(getattr(stored_target, "region_id", "")),
+            geometry_status="live_target")
+        diagnostic.update({"status": "matched", "reason": str(payload.get("reason") or ""),
+                           "coordinate_space": "normalized_1000",
+                           "bbox_1000": [x0, y0, x1, y1],
+                           "click_point_1000": [cx, cy],
+                           "image_size": [width, height],
+                           "bbox_px_xyxy": [px0, py0, px1, py1],
+                           "click_point_px": [pcx, pcy]})
+        self.last_target_grounding = diagnostic
+        return grounded
 
     def _get_ocr_reader(self):
         """Lazy OCR init, mirroring official OmniParser (which imports both
@@ -815,7 +1137,8 @@ class VisualPerception:
                     self.agent, "grounding", VLM_GROUNDING_PROMPT,
                     [image_np], getattr(self, "vlm_ledger", None),
                     max_attempts=1,
-                    timeout_seconds=_GROUNDING_REQUEST_TIMEOUT)
+                    timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
+                    use_response_cache=not force_refresh)
             except Exception as e:
                 logger.warning("VLM grounding call failed: %s", e)
                 self.last_som_image = image_np
@@ -895,6 +1218,9 @@ class VisualPerception:
                 group=str(item.get("group", "")).strip().lower(),
                 back=bool(item.get("back", False)),
                 selected=bool(item.get("selected", False)),
+                identity_anchor=(item.get("identity_anchor")
+                                 if isinstance(item.get("identity_anchor"), bool)
+                                 else None),
             ))
         self.last_som_image = (_draw_som(image, [e.bbox_xywh for e in elements])
                                if elements else image_np)
@@ -993,6 +1319,10 @@ class VisualPerception:
                 reversible=reversible, risk=risk,
                 score=round(float(e.get("_score", 0.0)), 4), source=source,
                 selected=bool(meta.get("selected", False)) if meta else False,
+                identity_anchor=(meta.get("identity_anchor")
+                                 if meta and isinstance(
+                                     meta.get("identity_anchor"), bool)
+                                 else None),
             ))
         return elements
 

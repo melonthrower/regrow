@@ -12,8 +12,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gui_rewalk.src.core.graph.traversal_completion import (  # noqa: E402
     CERTIFICATE_SCHEMA,
+    _element_id,
+    _semantic_element_match,
     evaluate_traversal_completion,
 )
+
+
+def test_numeric_zero_is_a_valid_control_identity() -> None:
+    assert _element_id({"id": 0, "name": "More options"}) == "0"
+    assert _semantic_element_match(
+        {"element_id": "0", "element_label": "More options"},
+        {"id": 0, "name": "More options"})
 
 
 def _node(
@@ -438,6 +447,28 @@ def test_navigation_group_alias_requires_verified_representative() -> None:
     )
     assert alias["outcome"] == "unresolved"
 
+    graph = _happy_graph()
+    peer_verified = next(
+        item for item in graph["nodes"][0]["elements"]
+        if item["id"] == "bluetooth"
+    )
+    peer_alias = next(
+        item for item in graph["nodes"][0]["elements"]
+        if item["id"] == "app-b"
+    )
+    peer_verified.update({
+        "group": "bottom_nav", "region": "primary_navigation"})
+    peer_alias.update({
+        "group": "bottom_nav", "region": "primary_navigation"})
+    report = evaluate_traversal_completion(graph)
+    _assert_failed(report, "control_coverage", "control_without_outcome")
+    peer_alias_outcome = next(
+        item for item in report["control_outcomes"]
+        if item["state_id"] == "network" and item["element_id"] == "app-b"
+    )
+    assert peer_alias_outcome["outcome"] == "unresolved"
+    assert peer_alias_outcome["resolved"] is False
+
 
 def test_same_page_blocked_landing_is_observed_but_not_routable() -> None:
     graph = _happy_graph()
@@ -560,6 +591,17 @@ def test_capability_references_effect_and_predicate_fail_closed() -> None:
         "capability_integrity", "unknown_capability_reference")
 
 
+def test_capability_source_id_cannot_silently_point_to_another_label() -> None:
+    graph = _happy_graph()
+    source = graph["capabilities"]["cap_open_bluetooth"]["source_elements"][0]
+    source["element_id"] = "network"
+    source["element_label"] = "Bluetooth"
+
+    report = evaluate_traversal_completion(graph)
+    _assert_failed(
+        report, "capability_integrity", "capability_source_element_missing")
+
+
 def test_retry_errors_are_not_terminal_and_drag_needs_explicit_unsupported() -> None:
     graph = _happy_graph()
     orphan = {
@@ -612,6 +654,40 @@ def test_retry_errors_are_not_terminal_and_drag_needs_explicit_unsupported() -> 
             "semantic drag destination is not observable from one control"),
     })
     assert evaluate_traversal_completion(graph)["status"] == "certified"
+
+
+def test_stateful_no_effect_requires_fresh_post_action_proof() -> None:
+    graph = _happy_graph()
+    probe = graph["action_edges"][1]["attempts"][0]
+    probe.update({
+        "outcome": "no_effect", "committed": False,
+        "landing_verified": False,
+    })
+    graph["action_edges"][1]["routing_verified"] = False
+    graph["edges"][1]["routing_verified"] = False
+    graph["nodes"][0]["elements"][1].update({
+        "abnormal_reason": "stateful_no_effect", "visited": True})
+    graph["abnormal_buttons"].append({
+        "state_id": "bt_off", "element_id": "toggle",
+        "element_name": "Bluetooth switch",
+        "reason": "stateful_no_effect",
+    })
+
+    report = evaluate_traversal_completion(graph)
+    control = next(item for item in report["control_outcomes"]
+                   if item["state_id"] == "bt_off"
+                   and item["element_id"] == "toggle")
+    assert control["outcome"] == "unresolved"
+
+    probe["evidence"].update({
+        "fresh_post_action_observation": True,
+        "post_action_phash_distance": 0,
+    })
+    report = evaluate_traversal_completion(graph)
+    control = next(item for item in report["control_outcomes"]
+                   if item["state_id"] == "bt_off"
+                   and item["element_id"] == "toggle")
+    assert control["outcome"] == "abnormal"
 
 
 def test_cli_writer_persists_current_certificate_atomically() -> None:

@@ -159,6 +159,23 @@ def build_map_guided_identity_prompt(candidates, transition=None) -> str:
     return "\n".join(lines)
 
 
+def build_return_path_prompt(source_name, target_name, transition, candidates) -> str:
+    """Ask for one explicit way to return from image 2 to image 1."""
+    return "\n".join([
+        "Image 1 is the previous application page. Image 2 is the current page.",
+        "The agent just navigated from image 1 to image 2 and must verify a safe return path.",
+        f"Previous page: {source_name or '(unknown)'}. Current page: {target_name or '(unknown)' }.",
+        f"Action that opened image 2: {transition!r}.",
+        "Choose exactly one action:",
+        "- BACK: use the platform Back/Escape action when it should return to image 1.",
+        "- CLICK: click one listed current-page control that clearly returns to image 1, such as a visible Back/Close control or the matching navigation tab.",
+        "- DEFER: returning now could lose form/input/transient state, cause an irreversible effect, or the correct return is uncertain.",
+        "Do not choose a control merely because it is clickable. CLICK must identify one supplied choice_id.",
+        f"Allowed controls: {json.dumps(candidates, ensure_ascii=False, sort_keys=True)}",
+        'Output JSON only: {"action":"BACK|CLICK|DEFER","choice_id":"c0 or empty","reason":"one concise sentence"}',
+    ])
+
+
 def build_block_localization_prompt(blocks) -> str:
     """Request transient geometry for anonymous semantic blocks only."""
     compact = [
@@ -225,6 +242,7 @@ __all__ = [
     "STATEFUL_RISK_PROMPT",
     "build_page_identity_prompt",
     "build_map_guided_identity_prompt",
+    "build_return_path_prompt",
     "build_block_localization_prompt",
     "build_block_identity_prompt",
 ]

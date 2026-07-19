@@ -87,6 +87,17 @@ _CERTIFIABLE_ABNORMAL_REASONS = frozenset({
     "external_app",
     "app_crash",
 })
+
+_PEER_NAVIGATION_ROLES = frozenset({
+    "tabbar", "tabs", "primarynavigation", "navigationsidebar",
+    "navsidebar", "sidebar", "bottomnavigation", "bottomnav",
+    "navigationbar", "navbar", "navigationrail",
+})
+
+
+def _is_peer_navigation_record(record: Mapping[str, Any]) -> bool:
+    role = _normalise(record.get("region"))
+    return role in _PEER_NAVIGATION_ROLES
 _STATIC_CATEGORIES = frozenset({"display", "static", "chrome"})
 _CONTROL_CATEGORIES = frozenset({
     "navigation", "nav", "shallow", "dangerous", "control", "input",
@@ -310,7 +321,8 @@ def _element_id(element: Mapping[str, Any]) -> str:
     value = element.get("id")
     if value is None:
         value = element.get("element_id")
-    return _text(value)
+    # Numeric zero is the first valid element id, not a missing value.
+    return "" if value is None else str(value).strip()
 
 
 def _element_uid(element: Mapping[str, Any]) -> str:
@@ -330,17 +342,19 @@ def _semantic_element_match(
 ) -> bool:
     record_id = _text(record.get("element_id") or record.get("id"))
     element_id = _element_id(element)
-    if record_id and element_id:
-        return record_id == element_id
-    record_uid = _text(record.get("element_uid") or record.get("uid"))
-    element_uid = _element_uid(element)
-    if record_uid and element_uid:
-        return record_uid == element_uid
     record_label = _normalise(
         record.get("element_label") or record.get("element_name")
         or record.get("name")
     )
     element_label = _normalise(_element_label(element))
+    if record_id and element_id:
+        return record_id == element_id and (
+            not record_label or not element_label or record_label == element_label)
+    record_uid = _text(record.get("element_uid") or record.get("uid"))
+    element_uid = _element_uid(element)
+    if record_uid and element_uid:
+        return record_uid == element_uid and (
+            not record_label or not element_label or record_label == element_label)
     if not record_label or record_label != element_label:
         return False
     record_region = _text(record.get("region_id") or record.get("region"))
@@ -1406,6 +1420,29 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                 shared_selected[key] = state_id
 
     control_outcomes: List[Dict[str, Any]] = []
+
+    def _fresh_stateful_no_effect_proof(
+            state_id: str, element: Mapping[str, Any]) -> bool:
+        for edge in action_edges:
+            if _text(edge.get("source")) != state_id \
+                    or not _semantic_element_match(edge, element):
+                continue
+            for attempt in edge.get("attempts") or []:
+                if not isinstance(attempt, Mapping):
+                    continue
+                evidence = attempt.get("evidence") or {}
+                phash_distance = evidence.get(
+                    "post_action_phash_distance") \
+                    if isinstance(evidence, Mapping) else None
+                if (_text(attempt.get("outcome")).casefold() == "no_effect"
+                        and isinstance(evidence, Mapping)
+                        and evidence.get("fresh_post_action_observation") is True
+                        and isinstance(phash_distance, (int, float))
+                        and not isinstance(phash_distance, bool)
+                        and float(phash_distance) == 0.0):
+                    return True
+        return False
+
     for state_id in sorted(node_by_id):
         node = node_by_id[state_id]
         for ordinal, element in enumerate(node_elements.get(state_id, [])):
@@ -1470,9 +1507,15 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                         abnormal_reason = _text(
                             (direct_abnormal or {}).get("reason")
                             or embedded_abnormal)
-                        if ((direct_abnormal is not None or embedded_abnormal)
-                                and _certifiable_abnormal_reason(
-                                    abnormal_reason)):
+                        abnormal_is_certifiable = (
+                            (direct_abnormal is not None or embedded_abnormal)
+                            and _certifiable_abnormal_reason(abnormal_reason)
+                        )
+                        if abnormal_reason == "stateful_no_effect" \
+                                and not _fresh_stateful_no_effect_proof(
+                                    state_id, element):
+                            abnormal_is_certifiable = False
+                        if abnormal_is_certifiable:
                             outcome = "abnormal"
                             evidence = {
                                 "scope": "direct",
@@ -1542,6 +1585,7 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                 "resolved": outcome != "unresolved",
                 "evidence": evidence,
                 "group": _text(element.get("group")),
+                "region": _text(element.get("region")),
             })
 
     # A homogeneous group is parameterized by one real representative.  Alias
@@ -1553,7 +1597,8 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
     representatives: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for record in control_outcomes:
         group = _normalise(record.get("group"))
-        if not group or not record.get("resolved"):
+        if (not group or not record.get("resolved")
+                or _is_peer_navigation_record(record)):
             continue
         navigation = record.get("category") in {"navigation", "nav"}
         strong = record.get("outcome") in {
@@ -1570,6 +1615,8 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
         if record.get("resolved"):
             continue
         group = _normalise(record.get("group"))
+        if _is_peer_navigation_record(record):
+            continue
         key = (record.get("page_id") or record.get("state_id"), group)
         representative = representatives.get(key) if group else None
         if representative is None:

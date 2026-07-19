@@ -8,7 +8,8 @@ from gui_rewalk.src.core.visual_traversal.navigation import frontier
 
 
 class _Element:
-    def __init__(self, name: str, category: str, *, selected: bool = False):
+    def __init__(self, name: str, category: str, *, selected: bool = False,
+                 region: str = "content"):
         self.name = name
         self.category = category
         self.selected = selected
@@ -22,6 +23,7 @@ class _Element:
         self.back = False
         self.group = ""
         self.region_id = "r1"
+        self.region = region
 
     def is_safe_stateful_surface(self) -> bool:
         return False
@@ -91,5 +93,70 @@ def test_frontier_keeps_navigation_and_retires_inventory_and_selected() -> None:
     assert frontier.unvisited_candidates("state", context) == [nav]
     assert inventory.visited is True
     assert selected.visited is True
-    assert regions.clicked == [("r1", "Current")]
+    assert regions.clicked == [], (
+        "being selected identifies the current page; it is not click coverage")
     assert debug.records[-1][1] == ["Network"]
+
+
+def test_shared_peer_navigation_stays_local_frontier_until_source_edge_exists() -> None:
+    bedtime = _Element("Bedtime", "navigation", region="tab_bar")
+    regions = _Regions()
+    regions.is_clicked = lambda _rid, _name: True
+    regions.shared_button_names = lambda: frozenset({"bedtime"})
+    memory = _Memory()
+    memory.is_explored = lambda _name: True
+
+    def candidates(has_direct):
+        bedtime.visited = False
+        return frontier.unvisited_candidates(
+            "alarm",
+            frontier.FrontierContext(
+                state_data={"alarm": {"elements": [bedtime]}},
+                region_registry=regions,
+                memory=memory,
+                explored_groups=set(),
+                debug_sink=_Debug(),
+                stateful_discover_only=False,
+                record_abnormal_button=lambda *args, **kwargs: None,
+                is_abnormal_button=lambda _state, _element: False,
+                stateful_scope_candidates=lambda _state, elements: elements,
+                is_generic_name=lambda _name: False,
+                is_chrome_name=lambda _name: False,
+                has_direct_edge=lambda *_args: has_direct,
+            ),
+        )
+
+    assert candidates(False) == [bedtime]
+    assert candidates(True) == []
+
+
+def test_shared_host_relative_action_stays_local_until_source_edge_exists() -> None:
+    more = _Element("More options", "navigation", region="top_app_bar")
+    regions = _Regions()
+    regions.is_clicked = lambda _rid, _name: True
+    regions.shared_button_names = lambda: frozenset({"more options"})
+    memory = _Memory()
+    memory.is_explored = lambda _name: True
+
+    def candidates(has_direct):
+        more.visited = False
+        return frontier.unvisited_candidates(
+            "documents",
+            frontier.FrontierContext(
+                state_data={"documents": {"elements": [more]}},
+                region_registry=regions,
+                memory=memory,
+                explored_groups=set(),
+                debug_sink=_Debug(),
+                stateful_discover_only=False,
+                record_abnormal_button=lambda *args, **kwargs: None,
+                is_abnormal_button=lambda _state, _element: False,
+                stateful_scope_candidates=lambda _state, elements: elements,
+                is_generic_name=lambda _name: False,
+                is_chrome_name=lambda _name: True,
+                has_direct_edge=lambda *_args: has_direct,
+            ),
+        )
+
+    assert candidates(False) == [more]
+    assert candidates(True) == []

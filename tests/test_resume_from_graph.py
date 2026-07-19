@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 from gui_rewalk.src.core.visual_traversal import visual_engine as visual_engine_module
+from gui_rewalk.src.core.visual_traversal.visual_resume import sync_live_to_graph
 from gui_rewalk.src.core.visual_traversal.visual_state import (
     compute_page_id,
     compute_variant_id,
@@ -26,6 +27,7 @@ class _Stub:
     (engine __init__ only stores refs; nothing is invoked during resume)."""
     action_space = "pyautogui"
     vm_platform = "docker"          # -> desktop (is_touch False), region path live
+    vlm_response_cache_dir = None
     def __getattr__(self, _n):
         return _Stub()
     def __call__(self, *a, **k):
@@ -92,8 +94,8 @@ def _make_graph(tmp):
     page B has 'Network' UNclicked with a DIFFERENT uid (so only the region
     ledger — not uid dedup — can catch it) plus an unclicked 'Bluetooth'."""
     sg = StateGraph("settings")
-    a = [_el(0, "Network", "uidA_net", "r1", True),
-         _el(1, "Bluetooth", "uidA_bt", "r1", False),
+    a = [_el(0, "Network", "uidA_net", "r1", False),
+         _el(1, "Bluetooth", "uidA_bt", "r1", True),
          _el(2, "Sound", "uidA_snd", "r1", True,
              abnormal_reason="app_crash")]
     b = [_el(0, "Network", "uidB_net", "r1", False),   # diff uid, same region+name
@@ -105,6 +107,10 @@ def _make_graph(tmp):
     sg.add_state("B", b, os.path.join(tmp, "B.png"), "settings",
                  action_path_from_root=[{"type": "CLICK", "element_id": 0}],
                  state_type="visual", visual_fingerprint=_fp())
+    sg.record_action_event(
+        source="A", target="B", action={"type": "CLICK"}, element_id="0",
+        element_label="Network", region="nav_sidebar",
+        outcome="transitioned_consistent", committed=True, landing_verified=True)
     sg.record_abnormal_button(
         state_id="A", element_id="2", element_uid="uidA_snd",
         element_name="Sound", region="nav_sidebar", region_id="r1",
@@ -161,6 +167,8 @@ def test_resume_rebuilds_ledgers_and_dedups():
 
         # (1) ledgers rebuilt
         assert "uidA_net" in eng._visited_uids, "clicked uid must be restored"
+        assert eng._state_data["A"]["elements"][0].visited is True, \
+            "verified source action must restore completion even if snapshot is false"
         assert eng.registry._region_sets.get("A"), "A region-set rebuilt"
         assert eng.region_registry.is_clicked("r1", "Network"), \
             "region ledger must know Network was clicked in r1"
@@ -168,19 +176,38 @@ def test_resume_rebuilds_ledgers_and_dedups():
         assert not eng.region_registry.is_clicked("r1", "Sound"), \
             "crash retirement must not masquerade as successful region coverage"
         assert len(eng._abnormal_buttons) == 1
+        assert eng._state_data["A"]["elements"][1].visited is False, \
+            "optimistic visited without a verified source action must reopen"
         # r1 shared across A and B -> seen_on>1
         assert len(eng.region_registry._regions["r1"].seen_on) == 2
 
         # (2)+(3) candidate filtering on page B (the resume payoff)
         names = [e.name for e in eng._unvisited_candidates("B")]
-        assert "Network" not in names, \
-            "Network clicked on A must be dropped on B via region ledger (diff uid!)"
+        assert "Network" in names, \
+            "shared click on A must not replace B-local peer navigation evidence"
         assert "Bluetooth" in names, "unclicked sibling still enqueues"
         assert "Sound" not in names, \
             "shared crashing button must stay skipped after resume"
         assert "Wi-Fi list" in names, "page-B own content still enqueues"
-        print("PASS: resume rebuilds ledgers; region-clicked sidebar deduped on B; "
-              "unclicked items kept")
+        print("PASS: resume rebuilds ledgers; peer-navigation coverage remains "
+              "source-local; unclicked items kept")
+
+
+def test_graph_sync_never_propagates_appearance_uid_between_sources():
+    graph = StateGraph("settings")
+    shared_uid = "same-overflow-crop"
+    graph.add_state("A", [_el(0, "More options", shared_uid, "r1", False)],
+                    "A.png", "settings", visual_fingerprint=_fp())
+    graph.add_state("B", [_el(0, "More options", shared_uid, "r1", False)],
+                    "B.png", "settings", visual_fingerprint=_fp())
+    element_type = visual_engine_module.VisualElement
+    a = element_type(**_el(0, "More options", shared_uid, "r1", True))
+    b = element_type(**_el(0, "More options", shared_uid, "r1", False))
+    sync_live_to_graph(
+        graph, {"A": {"elements": [a]}, "B": {"elements": [b]}},
+        {shared_uid})
+    assert graph.graph.nodes["A"]["elements"][0]["visited"] is True
+    assert graph.graph.nodes["B"]["elements"][0]["visited"] is False
 
 
 def test_resume_bad_graph_returns_false():
@@ -297,6 +324,7 @@ def test_explicit_resume_load_failure_never_starts_fresh():
 
 if __name__ == "__main__":
     test_resume_rebuilds_ledgers_and_dedups()
+    test_graph_sync_never_propagates_appearance_uid_between_sources()
     test_resume_bad_graph_returns_false()
     test_resume_mid_build_failure_is_atomic()
     test_resume_uses_persisted_variant_facts_after_richer_revisit()

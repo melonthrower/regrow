@@ -17,7 +17,7 @@ agent = GUIGenAgent(model="Qwen", model_version="qwen3.7-plus",
                     max_tokens=800, top_p=0.9, temperature=0.0,
                     action_space="gen_data", observation_type="screenshot",
                     enable_ocr=False, max_trajectory_length=0, max_retry=2,
-                    enable_thinking=False, use_ark=False)
+                    enable_thinking=False)
 
 # several targets to probe coordinate grounding
 TASKS = [

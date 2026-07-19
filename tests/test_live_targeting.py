@@ -122,10 +122,48 @@ def test_stateful_requires_same_state_key() -> None:
     assert bbox_iou_xywh(stored.bbox_xywh, wrong.bbox_xywh) == 1.0
 
 
+def test_fixture_oracle_grounding_bypasses_model_and_reviewer() -> None:
+    class OracleEnv(_Env):
+        fixture_oracle_grounding = True
+
+        def resolve_fixture_grounding(self, element):
+            assert element.name == "Settings"
+            return {
+                "status": "matched", "method": "fixture_oracle_grounding",
+                "action_id": "profile.settings", "center": [121, 404],
+                "bbox_xywh": [20, 380, 202, 48],
+            }
+
+    class SemanticPerception:
+        use_semantic_inventory = True
+
+        def ground_target(self, *_args, **_kwargs):
+            raise AssertionError("target grounding model must be bypassed")
+
+    class Reviewer:
+        def review_target(self, *_args, **_kwargs):
+            raise AssertionError("target reviewer must be bypassed")
+
+    env = OracleEnv({"screenshot": _frame()})
+    resolver = LiveTargeting(
+        env=env, perception=SemanticPerception(), reviewer=Reviewer(),
+        normalize_name=_norm, name_matches=_matches)
+    stored = VisualElement(
+        8, "Settings", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="navigation", region="menu_list",
+        geometry_status="semantic_only")
+
+    assert resolver.live_center_for(stored, {}) == [121, 404]
+    assert env.calls == 1
+    assert resolver.last_observation["method"] == "fixture_oracle_grounding"
+    assert resolver.last_observation["diagnostic"]["action_id"] == "profile.settings"
+
+
 def main() -> int:
     test_fresh_capture_updates_obs_and_region_filters()
     test_capture_failure_and_noninteractive_are_diagnostic()
     test_stateful_requires_same_state_key()
+    test_fixture_oracle_grounding_bypasses_model_and_reviewer()
     print("PASS live targeting fresh-capture/region/noninteractive/state-key guards")
     return 0
 

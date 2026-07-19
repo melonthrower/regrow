@@ -18,6 +18,46 @@
 - `record_abnormal_button(...)`、`mark_unreachable(...)`：保存终态异常与可达性，不伪造成功路由。
 - `save(path)` / `load(path)`：原子写入 schema v3；加载 schema v1/v2 时迁移页面身份、事件和边引用。
 
+## Router effect kinds (2026-07-17)
+
+Schema v3 keeps the existing `ActionEdge` structure and adds optional
+`effect_kind` metadata. Current values are `forward`, `peer_navigation`,
+`shared_action`, `return`, and `dismiss_overlay`. `add_transition()` writes it to the semantic
+action edge and compact topology; `routing_graph` carries the verified
+representative's value; save/load preserves it. Router uses the field to replay
+return/dismiss edges through Back and all other eligible edges through live
+semantic click grounding. No separate return-edge schema or node type was added.
+
+Verified Router/collection attempts may store `route_context`,
+`predicted_target`, `actual_target`, and `prediction_match` under `evidence`.
+`routing_graph` derives `route_contexts` from successful committed attempts.
+This keeps visually identical Page@Variant nodes stable while allowing Back or
+Close to have different verified targets for different entry sources. A shared
+prediction never becomes routing evidence until live landing identity succeeds.
+
+Focused offline verification: `tests/test_visual_router.py` includes a
+schema-v3 save/load route-view round trip for `effect_kind=return`. This is not
+VM, VLM, device, or live traversal validation.
+
+## Frozen Page identity (2026-07-18)
+
+The graph persists the Page ID assigned by map-guided registration. Re-observing
+a State may merge new elements, Regions, facts, or Variant material, but
+`add_state()` does not derive a replacement Page ID from those observations.
+Resume installs the persisted Page ID and validates the remaining Variant
+materials. New nodes and `state_meta.json` no longer contain
+`page_anchor_tokens`, and the graph no longer emits
+`hierarchical_page_identity_v1`. Loading an older graph removes that obsolete
+field and normalizes the legacy version marker to
+`semantic_page_variant_v1` without changing its persisted Page ID.
+
+Shared overlays retain one reusable Region/function definition, but each mounted
+overlay State is a Variant of its host Page. The host-qualified runtime identity
+prevents an overlay observed on one Page from being inherited as a State of a
+different Page. Resume reconstructs the same host-qualified identity. If closing
+an overlay lands on the bare State of the same host Page, the return edge records
+that actual bare-host target; it never rewrites the landing as the old overlay State.
+
 ## schema v3
 
 顶层包含：
@@ -47,7 +87,17 @@
 
 持久动作和 capability recipe 会递归剥离坐标、bbox、center 等观察期 geometry，只保留可在另一环境重新 grounding 的语义 selector。截图、元素 bbox 和视觉 fingerprint 仍保存在节点 sidecar/节点证据中，但不是便携动作契约。
 
+模型回复中的元素顺序和临时 ID 不写成图身份。元素先按 Page/surface、Region、规范化标签、group
+和 state key 映射到 framework-owned canonical ID；category/type 只作为可更新判断。capability
+的 `source_element_id/source_element_uid` 只能引用 canonical ledger。完成证书核对该引用时，
+除 ID/UID 外还要求双方已有标签一致，避免抖动回复把旧 ID 错绑到另一元素后仍通过完整性检查。
+
 `routing_graph` 只纳入同时满足以下条件的动作边：存在明确 target；至少一个 attempt 已 committed；`landing_verified is True`；outcome 不是 no-effect、blocked、off-app、crash 等非路由终态。`landing_verified=None` 不能进入最短路径。
+
+`tools/transition_viewer.py` 展示视觉图时优先读取 `action_edges[]`，而不是会压缩平行动作的 NetworkX
+`edges[]`。Viewer 仅把当前 source State 的 verified action 显示为可跳转；元素 `visited=true` 但无本地
+边时显示为策略覆盖，disabled/blocked/selected/非 navigation 显示为跳过，只有剩余可执行 navigation
+才是待补点。旧 `transitions.ndjson` 和无 `action_edges` 的旧图继续使用兼容入口。
 
 ## scroll_ledger 与补审
 
@@ -74,6 +124,10 @@ resume/重访不会因为节点已经存在就跳过滚动：移动端页级 sco
 8. `capability_integrity`：capability 的 page/variant/source/target/action-edge 引用均落地，verified capability 还必须有 verified edge、observable effect 和 success predicate。
 
 `frontier_empty` 只是第 2 项，绝不单独等于“遍历完成”。证书的限定 scope 是：**当前应用/环境 fixture 中，在当前视觉感知与安全策略下已经发现且可达的功能表面**。它不能证明从未被感知、被安全策略排除、受另一权限/账户/硬件/数据状态约束的功能不存在，也不能外推到另一 OS、应用版本、locale 或 fixture。
+
+控件 ID 允许为数值 `0`；完成证书会把它规范化为字符串 `"0"`，不会把合法的首个控件误判为
+缺少身份。恢复覆盖只认 source-local verified action attempt；element 快照中的 optimistic
+`visited` 和跨 State recurring UID 都不能代替动作证据。
 
 只有以下白名单终态 abnormal reason 可关闭控件覆盖：`disabled`、`permission_blocked`、`blocked`、`no_effect`、`stateful_no_effect`、`stateful_risk_blocked`、`external_app`/`external_app_*`、`app_crash`/`app_crash_*`。`target_rebind_failed`、`action_execution_failed`、`action_verification_failed`、`stateful_verification_failed`、`uncertain` 与 `transitioned_inconsistent` 都只是未解决失败，不能颁证。
 

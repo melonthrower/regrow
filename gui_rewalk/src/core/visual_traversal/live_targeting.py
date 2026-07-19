@@ -6,6 +6,7 @@ explicit arguments and intentionally has no dependency on ``visual_engine``.
 
 from __future__ import annotations
 
+import copy
 import io
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -21,6 +22,7 @@ from .visual_perception import (
     _normalize_surface_kind,
 )
 from .visual_state import assign_element_uids
+from . import visual_relocate as _reloc
 
 
 logger = logging.getLogger(__name__)
@@ -202,6 +204,46 @@ def review_rejects_target(review: Any, target: VisualElement) -> bool:
     )
 
 
+def region_context_prior(
+    element: VisualElement, shot: bytes,
+) -> Tuple[VisualElement, Optional[Dict[str, Any]]]:
+    """Adjust a copy's expected location only after region and context agree."""
+    region_bbox = getattr(element, "region_bbox", None)
+    stored_region = getattr(element, "_region_map", None)
+    if stored_region is None:
+        stored_region = getattr(element, "_region_template", None)
+    if not isinstance(region_bbox, (list, tuple)) or len(region_bbox) != 4 \
+            or stored_region is None:
+        return element, None
+    live_region = _reloc.crop_region(shot, list(region_bbox))
+    evidence = _reloc.match_region_view(live_region, stored_region)
+    if not evidence.get("accepted"):
+        return element, {"accepted": False, "region": evidence}
+
+    context = getattr(element, "_context_template", None)
+    offset = getattr(element, "_context_center_offset", None)
+    match = _reloc.relocate_unique(context, live_region) \
+        if context is not None and offset is not None else None
+    if match is None:
+        return element, {"accepted": True, "region": evidence,
+                         "context": "not_unique_or_missing"}
+    x, y, score, margin = match
+    rx0, ry0 = int(region_bbox[0]), int(region_bbox[1])
+    px = rx0 + int(x) + int(offset[0])
+    py = ry0 + int(y) + int(offset[1])
+    prior = copy.copy(element)
+    try:
+        width, height = int(element.bbox_xywh[2]), int(element.bbox_xywh[3])
+        prior.center = [px, py]
+        prior.bbox_xywh = [px - width // 2, py - height // 2, width, height]
+    except Exception:
+        return element, {"accepted": True, "region": evidence,
+                         "context": "invalid_stored_geometry"}
+    return prior, {"accepted": True, "region": evidence,
+                   "context_score": score, "context_margin": margin,
+                   "predicted_center": [px, py]}
+
+
 class LiveTargeting:
     """Resolve one stored element to a reviewed center on a fresh frame."""
 
@@ -213,13 +255,69 @@ class LiveTargeting:
         reviewer: Any = None,
         normalize_name: Callable[[str], str],
         name_matches: Callable[[str, str], bool],
+        semantic_attempt_sink: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.env = env
         self.perception = perception
         self.reviewer = reviewer
         self.normalize_name = normalize_name
         self.name_matches = name_matches
+        self.semantic_attempt_sink = semantic_attempt_sink
         self.last_observation: Optional[Dict[str, Any]] = None
+
+    def _record_semantic_attempt(
+        self, *, shot: bytes, stored_target: VisualElement,
+        target_attempt: int, diagnostic: Dict[str, Any],
+        reviewer: Dict[str, Any], grounded_target: Optional[VisualElement],
+        outcome: str,
+    ) -> None:
+        if not callable(self.semantic_attempt_sink):
+            return
+        try:
+            self.semantic_attempt_sink(
+                screenshot_bytes=shot,
+                stored_target=stored_target,
+                target_attempt=target_attempt,
+                diagnostic=diagnostic,
+                reviewer=reviewer,
+                grounded_target=grounded_target,
+                outcome=outcome,
+            )
+        except Exception as exc:
+            # Artifact IO is diagnostic only. It cannot approve or veto a click.
+            logger.warning(
+                "semantic grounding attempt artifact failed for '%s': %s",
+                stored_target.name, exc)
+
+    def _fixture_oracle_center(self, elem: VisualElement) -> Optional[List[int]]:
+        """Return deterministic fixture geometry without VLM grounding/review."""
+        resolver = getattr(self.env, "resolve_fixture_grounding", None)
+        try:
+            diagnostic = dict(resolver(elem) or {}) if callable(resolver) else {
+                "status": "unavailable", "reason": "fixture resolver unavailable"}
+        except Exception as exc:
+            diagnostic = {"status": "unavailable", "reason": str(exc)}
+        center = diagnostic.get("center")
+        if (diagnostic.get("status") != "matched"
+                or not isinstance(center, (list, tuple)) or len(center) != 2):
+            self.last_observation = {
+                "status": "target_not_found",
+                "method": "fixture_oracle_grounding",
+                "diagnostic": diagnostic,
+            }
+            return None
+        try:
+            result = [int(center[0]), int(center[1])]
+        except (TypeError, ValueError):
+            return None
+        self.last_observation = {
+            "status": "matched",
+            "method": "fixture_oracle_grounding",
+            "diagnostic": diagnostic,
+        }
+        logger.info("fixture oracle grounded '%s' -> %s (%s)",
+                    elem.name, result, diagnostic.get("action_id", ""))
+        return result
 
     def live_center_for(
         self,
@@ -261,6 +359,116 @@ class LiveTargeting:
         shot = obs.get("screenshot") if isinstance(obs, dict) else None
         if not shot:
             return None
+
+        if bool(getattr(self.env, "fixture_oracle_grounding", False)):
+            return self._fixture_oracle_center(elem)
+
+        if bool(getattr(self.perception, "use_semantic_inventory", False)):
+            target = self.perception.ground_target(shot, elem, force_refresh=False)
+            diagnostic = dict(getattr(
+                self.perception, "last_target_grounding", {}) or {})
+            if target is None:
+                failed_review = {
+                    "accepted": False, "status": "not_run",
+                    "reason": "grounding_failed",
+                }
+                self._record_semantic_attempt(
+                    shot=shot, stored_target=elem, target_attempt=1,
+                    diagnostic=diagnostic, reviewer=failed_review,
+                    grounded_target=None, outcome="grounding_failed")
+                self.last_observation = {
+                    "status": "target_not_found",
+                    "method": "semantic_target_grounding",
+                    "diagnostic": diagnostic,
+                }
+                return None
+            if self.reviewer is None or not hasattr(self.reviewer, "review_target"):
+                unavailable_review = {
+                    "accepted": False, "status": "unavailable",
+                    "reason": "target reviewer unavailable",
+                }
+                self._record_semantic_attempt(
+                    shot=shot, stored_target=elem, target_attempt=1,
+                    diagnostic=diagnostic, reviewer=unavailable_review,
+                    grounded_target=target, outcome="rejected")
+                self.last_observation = {
+                    "status": "target_review_rejected",
+                    "method": "semantic_target_grounding",
+                    "review": unavailable_review,
+                }
+                return None
+            review = self.reviewer.review_target(shot, target, elem)
+            self._record_semantic_attempt(
+                shot=shot, stored_target=elem, target_attempt=1,
+                diagnostic=diagnostic, reviewer=review,
+                grounded_target=target,
+                outcome=("accepted" if review.get("accepted") is True
+                         else "rejected"))
+            if review.get("accepted") is not True:
+                correction_hint = str(review.get("reason") or "").strip()
+                try:
+                    target = self.perception.ground_target(
+                        shot, elem, force_refresh=True,
+                        correction_hint=correction_hint)
+                except TypeError:
+                    # Compatibility for pre-contract test doubles/custom
+                    # perception adapters; production supports correction_hint.
+                    target = self.perception.ground_target(
+                        shot, elem, force_refresh=True)
+                second_diagnostic = dict(getattr(
+                    self.perception, "last_target_grounding", {}) or {})
+                if target is None:
+                    failed_review = {
+                        "accepted": False, "status": "not_run",
+                        "reason": "grounding_failed_after_retry",
+                    }
+                    self._record_semantic_attempt(
+                        shot=shot, stored_target=elem, target_attempt=2,
+                        diagnostic=second_diagnostic, reviewer=failed_review,
+                        grounded_target=None, outcome="grounding_failed")
+                    self.last_observation = {
+                        "status": "target_not_found",
+                        "method": "semantic_target_grounding",
+                        "diagnostic": second_diagnostic,
+                        "first_review": review,
+                    }
+                    return None
+                second_review = self.reviewer.review_target(shot, target, elem)
+                self._record_semantic_attempt(
+                    shot=shot, stored_target=elem, target_attempt=2,
+                    diagnostic=second_diagnostic, reviewer=second_review,
+                    grounded_target=target,
+                    outcome=("accepted" if second_review.get("accepted") is True
+                             else "rejected"))
+                if second_review.get("accepted") is not True:
+                    self.last_observation = {
+                        "status": "target_review_rejected",
+                        "method": "semantic_target_grounding",
+                        "review": second_review,
+                        "first_review": review,
+                        "fresh": target,
+                    }
+                    return None
+                review = second_review
+                diagnostic = second_diagnostic
+            self.last_observation = {
+                "status": "matched", "method": "semantic_target_grounding",
+                "fresh": target, "review": review,
+                "diagnostic": diagnostic,
+            }
+            return [int(target.center[0]), int(target.center[1])]
+
+        # Visual memory is a prior, never click authority.  Large-region
+        # confirmation must pass before context can influence the VLM rebind.
+        rebind_source, visual_evidence = region_context_prior(elem, shot)
+        if visual_evidence is not None:
+            logger.info(
+                "region-visual prior '%s': region=%s context=%s predicted=%s",
+                elem.name,
+                bool(visual_evidence.get("accepted")),
+                visual_evidence.get("context", "matched"),
+                visual_evidence.get("predicted_center"),
+            )
 
         for attempt in range(2):
             try:
@@ -330,7 +538,7 @@ class LiveTargeting:
                     return None
 
             target = best_live_rebind_match(
-                elem,
+                rebind_source,
                 live,
                 shot,
                 normalize_name=self.normalize_name,
@@ -371,5 +579,13 @@ class LiveTargeting:
                 elem.center = [int(target.center[0]), int(target.center[1])]
                 elem.el_type = target.el_type or elem.el_type
                 elem.state_value = target.state_value or elem.state_value
+            if visual_evidence is not None:
+                self.last_observation = {
+                    "status": "matched", "fresh": target,
+                    "method": ("region_context_grounding"
+                               if visual_evidence.get("accepted")
+                               else "live_grounding"),
+                    "visual_evidence": visual_evidence,
+                }
             return [int(target.center[0]), int(target.center[1])]
         return None

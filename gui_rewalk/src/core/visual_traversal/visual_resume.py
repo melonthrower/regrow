@@ -19,6 +19,11 @@ from typing import Any, Callable, Dict, FrozenSet, Mapping
 import imagehash
 
 from .grounding.region import element_is_action, element_member_token
+from .navigation.router import is_peer_navigation_role
+from .state.block_identity import (
+    semantic_surface_host_token,
+    semantic_surface_kind,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,14 +89,19 @@ def region_set_from_elements(
     for element in elements:
         region_id = getattr(element, "region_id", "") or ""
         role = getattr(element, "region", "") or ""
-        if not region_id or role in identity_chrome_roles:
+        semantic = (
+            str(getattr(element, "geometry_status", "") or "") == "semantic_only"
+            or str(getattr(element, "source", "") or "") == "semantic_inventory")
+        if not region_id or (role in identity_chrome_roles and not semantic):
             continue
         slot = by_region.setdefault(region_id, {"role": role, "names": set()})
         name = (element.name or "").strip()
         if not name:
             continue
         slot["names"].add(name)
-        if role == "tab_bar" and getattr(element, "selected", False):
+        category = str(getattr(element, "category", "") or "").casefold().strip()
+        if ((semantic and category in {"navigation", "nav"})
+                or role == "tab_bar") and getattr(element, "selected", False):
             selected_name = normalize_name(name)
             if selected_name:
                 selected_tabs.add(f"tab_selected:{selected_name}")
@@ -160,31 +170,37 @@ def _rebuild_registry_node(
             # does not discard otherwise usable button/region identity.
             logger.debug("bad phash hex for %s; skipping pHash tuple", state_id)
     registry.set_buttons(state_id, elements)
-    registry._region_sets[state_id] = region_set_from_elements(
+    rebuilt_region_set = region_set_from_elements(
         elements, identity_chrome_roles, normalize_name
     )
+    surface_kind = semantic_surface_kind(
+        node_data.get("semantic_blocks") or [],
+        node_data.get("surface_kind") or "",
+    )
+    host_token = semantic_surface_host_token(
+        node_data.get("semantic_blocks") or [],
+        surface_kind=surface_kind,
+        page_name=node_data.get("page_name") or "",
+    )
+    if host_token:
+        rebuilt_region_set.add(host_token)
+    registry._region_sets[state_id] = rebuilt_region_set
     if hasattr(registry, "_page_names"):
         registry._page_names[state_id] = str(node_data.get("page_name", "") or "")
     page_id = str(node_data.get("page_id", "") or state_id)
     variant_id = str(node_data.get("variant_id", "") or state_id)
     if hasattr(registry, "record_page_variant"):
+        persisted_page = str(node_data.get("page_id", "") or "")
+        persisted_variant = str(node_data.get("variant_id", "") or "")
         rebuilt_page, rebuilt_variant = registry.record_page_variant(
             state_id,
             str(node_data.get("page_name", "") or ""),
             elements=elements,
             namespace=str(node_data.get("app_name", "") or ""),
+            persisted_page_id=persisted_page,
         )
-        persisted_page = str(node_data.get("page_id", "") or "")
-        persisted_variant = str(node_data.get("variant_id", "") or "")
-        strict_identity = (
-            str(node_data.get("page_identity_version") or "")
-            == "semantic_page_variant_v1"
-        )
-        if strict_identity and persisted_page and persisted_page != page_id:
-            raise ValueError(
-                f"page identity mismatch for {state_id}: "
-                f"{persisted_page} != {rebuilt_page}"
-            )
+        strict_identity = str(node_data.get("page_identity_version") or "") in {
+            "semantic_page_variant_v1", "hierarchical_page_identity_v1"}
         page_id, variant_id = rebuilt_page, rebuilt_variant
         persisted_facts = node_data.get("observed_facts")
         if (strict_identity and persisted_variant
@@ -261,8 +277,58 @@ def _is_shared_button(name: str, region_registry) -> bool:
     return bool(normalized) and normalized in region_registry.shared_button_names()
 
 
+def _verified_source_action_keys(action_edges, normalize_name):
+    """Return source-local element ids/labels backed by committed landings."""
+    result: Dict[str, Dict[str, set[str]]] = {}
+    for edge in action_edges or []:
+        attempts = list(edge.get("attempts") or [])
+        verified = any(
+            attempt.get("committed") is True
+            and attempt.get("landing_verified") is True
+            for attempt in attempts
+        )
+        if not verified and not (not attempts and edge.get("routing_verified") is True):
+            continue
+        source = str(edge.get("source") or "")
+        if not source:
+            continue
+        slot = result.setdefault(source, {"ids": set(), "labels": set()})
+        element_id = str(edge.get("element_id") or "")
+        if element_id:
+            slot["ids"].add(element_id)
+        label = str(edge.get("element_label") or "")
+        action = edge.get("action") if isinstance(edge.get("action"), dict) else {}
+        selector = action.get("selector") if isinstance(action.get("selector"), dict) else {}
+        label = label or str(selector.get("element_label") or "")
+        normalized = normalize_name(label)
+        if normalized:
+            slot["labels"].add(normalized)
+    return result
+
+
+def _reopen_unverified_persisted_control(
+    state_id, element, verified_keys, normalize_name
+) -> None:
+    """Derive executable-control completion from source-local action evidence."""
+    if not element_is_action(element):
+        return
+    source = verified_keys.get(str(state_id), {})
+    element_id = str(getattr(element, "id", "") or "")
+    label = normalize_name(getattr(element, "name", "") or "")
+    if element_id in source.get("ids", set()) or label in source.get("labels", set()):
+        element.visited = True
+        return
+    if not getattr(element, "visited", False):
+        return
+    if (getattr(element, "selected", False)
+            or getattr(element, "back", False)
+            or getattr(element, "abnormal_reason", "")):
+        return
+    element.visited = False
+
+
 def _rebuild_cross_node_ledgers(
-    graph_data,
+    state_data,
     node_ids,
     region_registry,
     memory,
@@ -271,14 +337,14 @@ def _rebuild_cross_node_ledgers(
     is_chrome_name,
 ) -> None:
     for state_id in node_ids:
-        for element in graph_data.nodes[state_id].get("elements", []) or []:
-            if not element.get("visited"):
+        for element in state_data[state_id].get("elements", []) or []:
+            if not getattr(element, "visited", False):
                 continue
             is_function_surface = _is_function_surface_control(element)
-            uid = element.get("uid")
+            uid = getattr(element, "uid", "")
             if uid and not is_function_surface:
                 visited_uids.add(uid)
-            if element.get("abnormal_reason"):
+            if getattr(element, "abnormal_reason", ""):
                 # Terminal failure is not successful functional/region coverage.
                 continue
             if is_function_surface:
@@ -286,10 +352,11 @@ def _rebuild_cross_node_ledgers(
                 # source element's own visited flag is sufficient; rebuilding a
                 # global/share ledger here would erase the inverse transition.
                 continue
-            group = (element.get("group") or "").strip()
-            if group:
+            group = (getattr(element, "group", "") or "").strip()
+            if group and not is_peer_navigation_role(
+                    getattr(element, "region", "") or ""):
                 explored_groups.add((state_id, group))
-            name = element.get("name") or ""
+            name = getattr(element, "name", "") or ""
             if name.strip():
                 memory.mark_explored(
                     state_id,
@@ -303,7 +370,9 @@ def _rebuild_cross_node_ledgers(
 
 def sync_live_to_graph(graph, state_data, visited_uids) -> None:
     """Backfill live element mutations into graph-node element dictionaries."""
-    visited_uids = visited_uids or set()
+    # ``visited_uids`` is retained in the callback signature for compatibility
+    # and diagnostics only.  Appearance UIDs can recur on unrelated hosts and
+    # must never propagate action coverage across source states.
     for state_id, data in state_data.items():
         if state_id not in graph.graph:
             continue
@@ -319,7 +388,7 @@ def sync_live_to_graph(graph, state_data, visited_uids) -> None:
             if live_element is not None:
                 element_dict["visited"] = bool(
                     getattr(live_element, "visited", False)
-                ) or (uid in visited_uids)
+                )
                 region = getattr(live_element, "region", "") or ""
                 if region:
                     element_dict["region"] = region
@@ -329,8 +398,6 @@ def sync_live_to_graph(graph, state_data, visited_uids) -> None:
                 element_dict["abnormal_detail"] = (
                     getattr(live_element, "abnormal_detail", "") or ""
                 )
-            elif uid in visited_uids:
-                element_dict["visited"] = True
         # Revisit top-ups can reveal a control that was below the fold or absent
         # in the first observation of this variant.  Persist those new controls;
         # otherwise they would enter the live frontier but disappear on resume.
@@ -410,6 +477,8 @@ class VisualResumeRebuilder:
         role_by_region: Dict[str, str] = {}
         seen_by_region: Dict[str, set] = {}
         clicked_by_region: Dict[str, set] = {}
+        verified_keys = _verified_source_action_keys(
+            getattr(graph, "action_edges", []) or [], self._normalize_name)
 
         for state_id in node_ids:
             node_data = graph_data.nodes[state_id]
@@ -418,11 +487,17 @@ class VisualResumeRebuilder:
                 element_from_dict(element, self._element_type)
                 for element in element_dicts
             ]
+            for element in elements:
+                _reopen_unverified_persisted_control(
+                    state_id, element, verified_keys, self._normalize_name)
             state_data[state_id] = {
                 "elements": elements,
                 "path": list(node_data.get("action_path_from_root", []) or []),
                 "replay_hints": [],
                 "page_name": str(node_data.get("page_name", "") or ""),
+                "surface_kind": semantic_surface_kind(
+                    node_data.get("semantic_blocks") or [],
+                    node_data.get("surface_kind") or ""),
                 "page_id": str(node_data.get("page_id", "") or ""),
                 "variant_id": str(node_data.get("variant_id", "") or state_id),
                 "observed_facts": dict(node_data.get("observed_facts") or {}),
@@ -461,7 +536,7 @@ class VisualResumeRebuilder:
             clicked_by_region,
         )
         _rebuild_cross_node_ledgers(
-            graph_data,
+            state_data,
             node_ids,
             region_registry,
             memory,

@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 _PAGE_IDENTITY_VERSION = "semantic_page_variant_v1"
 
+
 class RegistrationHost(Protocol):
     """Engine capabilities consumed by registration orchestration."""
     app_name: str
@@ -55,7 +56,7 @@ def _try_map_guided(self, shot: bytes):
     judge = getattr(self, "page_judge", None)
     if not transition or router is None or judge is None:
         return None, None, None
-    from .map_guided import candidate_payloads, confirm_arrival
+    from .map_guided import confirm_arrival
 
     candidates = router.expected_destinations(
         str(transition.get("source_id") or ""),
@@ -67,7 +68,8 @@ def _try_map_guided(self, shot: bytes):
     try:
         state_id, reason = confirm_arrival(
             self._state_data, self.registry, _reloc, candidates, shot, judge,
-            self._node_descriptor, transition=transition)
+            self._node_descriptor, transition=transition,
+            fallback_candidate_ids=self._state_data.keys())
     except Exception as exc:
         logger.warning("map-guided confirmation failed closed: %s", exc)
         self.review_debug.record_event(
@@ -76,6 +78,43 @@ def _try_map_guided(self, shot: bytes):
     self.review_debug.record_event(
         "map_guided_decision", verdict=(state_id or "NEW"), reason=reason)
     if state_id:
+        source_id = str(transition.get("source_id") or "")
+        candidate_data = self._state_data.get(state_id) or {}
+        source_data = self._state_data.get(source_id) or {}
+        from .block_identity import semantic_surface_kind
+        candidate_surface = semantic_surface_kind(
+            candidate_data.get("semantic_blocks") or [],
+            candidate_data.get("surface_kind") or "",
+        )
+        candidate_page = str(candidate_data.get("page_name") or "").strip().casefold()
+        source_page = str(source_data.get("page_name") or "").strip().casefold()
+        if (candidate_surface != "page" and candidate_page and source_page
+                and candidate_page != source_page):
+            # One shared overlay definition can be mounted on many Pages.  The
+            # old host occurrence is an identity candidate, not a reusable live
+            # State: Close/Back must return to the current source host.
+            self.review_debug.record_event(
+                "map_guided_overlay_host_mismatch",
+                candidate=state_id,
+                candidate_page=candidate_page,
+                source=source_id,
+                source_page=source_page,
+            )
+            return None, None, None
+        requires_fresh = bool(
+            transition.get("requires_fresh_observation")
+            or (transition.get("visual_changed") and state_id == source_id)
+        )
+        if requires_fresh:
+            self.review_debug.record_event(
+                "map_guided_fresh_observation_required",
+                node=state_id,
+                source=source_id,
+                reason=("effect_verification"
+                        if transition.get("requires_fresh_observation")
+                        else "same_page_visual_change"),
+            )
+            return None, None, None
         try:
             return _inherit_map_guided(self, state_id, reason), None, None
         except Exception as exc:
@@ -95,51 +134,86 @@ def _try_map_guided(self, shot: bytes):
     except Exception as exc:
         logger.debug("map-guided global fallback grounding failed: %s", exc)
     arrival_names = signature_names(arrival_els) if arrival_els else None
-    known = set(candidates)
-    page_name = str(getattr(self.perception, "last_page_name", "") or "")
-    normalized_names = {" ".join(str(value).casefold().split())
-                        for value in (arrival_names or []) if str(value).strip()}
-    scored = []
-    for sid, data in self._state_data.items():
-        if sid in known:
-            continue
-        same_name = bool(
-            page_name and str(data.get("page_name") or "").strip().casefold()
-            == page_name.strip().casefold())
-        existing_names = {" ".join(str(value).casefold().split()) for value in
-                          signature_names(data.get("elements") or [])}
-        overlap = len(normalized_names & existing_names)
-        if same_name or overlap:
-            scored.append((int(same_name), overlap, str(sid)))
-    scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
-    remote_candidates = [sid for _same, _overlap, sid in scored[:5]]
-    self.review_debug.record_event(
-        "map_guided_global_fallback", candidates=remote_candidates,
-        grounded=bool(arrival_els))
-    if remote_candidates:
-        payloads = candidate_payloads(remote_candidates, self.registry,
-                                      self._node_descriptor, limit=5)
-        choice = judge.which_page(shot, payloads, transition=transition) \
-            if payloads else "NEW"
-        reason2 = str(getattr(judge, "last_reason", "") or "")
-        self.review_debug.record_event(
-            "map_guided_global_rejudge", candidates=remote_candidates,
-            verdict=choice, reason=reason2)
-        if choice in remote_candidates:
-            try:
-                return _inherit_map_guided(
-                    self, choice, f"global-vlm:{reason2}"), arrival_els, arrival_names
-            except Exception as exc:
-                logger.warning("global map-guided inheritance unavailable: %s", exc)
     return None, arrival_els, arrival_names
 
 
 def _semantic_key(element: Any) -> Tuple[str, str, str, str]:
+    """Return observation-order-independent evidence for one durable control.
+
+    Category and widget type are deliberately excluded: both are model
+    judgments that may change across identical screenshots.  They are mutable
+    properties of an element, never its persistent identity.
+    """
     norm = lambda value: " ".join(str(value or "").casefold().split())
     return (norm(getattr(element, "region", "")),
             norm(getattr(element, "name", "")),
-            norm(getattr(element, "category", "")),
-            norm(getattr(element, "el_type", "")))
+            norm(getattr(element, "group", "")),
+            norm(getattr(element, "state_key", "")))
+
+
+def _merge_semantic_revisit(stored: Any, fresh: Any) -> None:
+    """Fold fresh semantic evidence into a durable element without changing ID."""
+    stable_id = getattr(stored, "id", None)
+    visited = bool(getattr(stored, "visited", False))
+    abnormal_reason = str(getattr(stored, "abnormal_reason", "") or "")
+    abnormal_detail = str(getattr(stored, "abnormal_detail", "") or "")
+
+    stored_category = str(getattr(stored, "category", "") or "").casefold()
+    fresh_category = str(getattr(fresh, "category", "") or "").casefold()
+    categories = {stored_category, fresh_category}
+    if "dangerous" in categories:
+        category = "dangerous"
+    elif "navigation" in categories:
+        # When safety is established but the model jitters between a surface
+        # entry and a local value action, retain the explorable interpretation.
+        category = "navigation"
+    elif "shallow" in categories:
+        category = "shallow"
+    else:
+        category = "display"
+
+    stored.category = category
+    stored.interactive = bool(
+        getattr(stored, "interactive", False)
+        or getattr(fresh, "interactive", False))
+    stored.selected = bool(getattr(fresh, "selected", False))
+    stored.enabled = getattr(fresh, "enabled", None)
+    stored.requires_permission = bool(
+        getattr(fresh, "requires_permission", False))
+    stored.blocked_reason = str(
+        getattr(fresh, "blocked_reason", "") or "")
+    stored.back = bool(getattr(fresh, "back", False))
+    stored.group = str(getattr(stored, "group", "")
+                       or getattr(fresh, "group", "") or "")
+    stored.region = str(getattr(stored, "region", "")
+                        or getattr(fresh, "region", "") or "")
+    stored.region_id = str(getattr(stored, "region_id", "")
+                           or getattr(fresh, "region_id", "") or "")
+    if not str(getattr(stored, "el_type", "") or "").strip() \
+            or str(getattr(stored, "el_type", "") or "").casefold() == "other":
+        stored.el_type = getattr(fresh, "el_type", "") or stored.el_type
+    stored.stateful = bool(
+        getattr(stored, "stateful", False)
+        or getattr(fresh, "stateful", False))
+    stored.state_key = str(getattr(stored, "state_key", "")
+                           or getattr(fresh, "state_key", "") or "")
+    stored.state_value = str(getattr(fresh, "state_value", "")
+                             or getattr(stored, "state_value", "") or "")
+    stored.effect_scope = str(getattr(fresh, "effect_scope", "")
+                              or getattr(stored, "effect_scope", "") or "")
+    stored.reversible = getattr(fresh, "reversible", None)
+    stored.risk = str(getattr(fresh, "risk", "")
+                      or getattr(stored, "risk", "") or "")
+    fresh_anchor = getattr(fresh, "identity_anchor", None)
+    if fresh_anchor is not None:
+        stored.identity_anchor = fresh_anchor
+
+    # Scheduling and audit evidence belongs to the durable element, not to a
+    # model response's transient array position.
+    stored.id = stable_id
+    stored.visited = visited
+    stored.abnormal_reason = abnormal_reason
+    stored.abnormal_detail = abnormal_detail
 
 
 def _register_semantic_observation(
@@ -151,6 +225,11 @@ def _register_semantic_observation(
     shot = obs["screenshot"]
     elements = (list(arrival_elements) if arrival_elements is not None
                 else self.perception.semantic_inventory(shot))
+    # This is the physical landing inventory.  Keep it separate from the
+    # durable node ledger: revisit top-up deliberately preserves historical
+    # identity, while action verification must read current state values and
+    # current function visibility from this exact frame.
+    self._last_live_observation_elements = list(elements or [])
     blocks = list(getattr(self.perception, "last_semantic_blocks", []) or [])
     if not elements or not blocks:
         self.review_debug.record_event(
@@ -160,7 +239,11 @@ def _register_semantic_observation(
             "semantic inventory produced no trustworthy blocks/elements")
     tmp_path = self._screenshot_to_tmp(shot)
     page_name = str(getattr(self.perception, "last_page_name", "") or "").strip()
-    from .block_identity import resolve_semantic_blocks, semantic_region_set
+    from .block_identity import (
+        resolve_semantic_blocks,
+        semantic_region_set,
+        semantic_surface_host_token,
+    )
     _identity_audit, region_crops = resolve_semantic_blocks(
         screenshot=shot, blocks=blocks, elements=elements,
         perception=self.perception, judge=self.block_identity_judge,
@@ -169,12 +252,19 @@ def _register_semantic_observation(
         pending_transition=getattr(self, "_pending_transition", None),
         page_name=page_name)
     arrival_names = signature_names(elements)
-    region_set = semantic_region_set(blocks, elements)
+    surface_kind = str(
+        getattr(self.perception, "last_surface_kind", "") or "page"
+    ).strip()
+    region_set = semantic_region_set(
+        blocks, elements, surface_kind=surface_kind, page_name=page_name)
+    host_scoped_surface = bool(semantic_surface_host_token(
+        blocks, surface_kind=surface_kind, page_name=page_name))
     try:
         state_id, is_new = self.registry.register(
             shot, tmp_path, judge=self._judge_same_page,
             button_names=arrival_names, region_set=region_set,
-            page_name=page_name, region_set_authoritative=False)
+            page_name=page_name,
+            region_set_authoritative=host_scoped_surface)
     finally:
         try:
             os.unlink(tmp_path)
@@ -207,29 +297,38 @@ def _register_semantic_observation(
         self._bfs_queue.append(state_id)
     else:
         final_elements = data.setdefault("elements", [])
-        known = {_semantic_key(element) for element in final_elements}
+        known = {_semantic_key(element): element for element in final_elements}
         next_id = max((int(getattr(element, "id", -1)) for element in final_elements),
                       default=-1) + 1
         for element in elements:
             key = _semantic_key(element)
             if key in known:
+                _merge_semantic_revisit(known[key], element)
                 continue
             element.id = next_id
             next_id += 1
             final_elements.append(element)
-            known.add(key)
+            known[key] = element
     self.registry.set_buttons(state_id, final_elements)
+    overlay_host_page_id = ""
+    if host_scoped_surface:
+        transition = getattr(self, "_pending_transition", None) or {}
+        host_state = self._state_data.get(
+            str(transition.get("source_id") or "")) or {}
+        overlay_host_page_id = str(host_state.get("page_id") or "")
     page_id, variant_id = self.registry.record_page_variant(
-        state_id, page_name, elements=final_elements, namespace=self.app_name)
+        state_id, page_name, elements=final_elements, namespace=self.app_name,
+        persisted_page_id=overlay_host_page_id)
     observed_facts = self.registry.variant_facts_of(state_id)
     variant_sig = compute_variant_signature(observed_facts)
     capabilities = discover_capabilities(
         page_id=page_id, variant_id=variant_id, state_id=state_id,
-        elements=final_elements, extra_functions=node_local)
+        elements=final_elements)
     visible_ids = [item["capability_id"] for item in capabilities
                    if item.get("capability_id")]
     data.update({"page_name": page_name, "page_id": page_id,
-                 "variant_id": variant_id,
+                  "variant_id": variant_id,
+                  "surface_kind": surface_kind,
                  "observed_facts": observed_facts,
                  "visible_capabilities": visible_ids,
                  "semantic_blocks": blocks,
@@ -338,6 +437,7 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
             path_length=len(path), screenshot_bytes=len(shot or b""))
         raise PerceptionUnavailable(
             "live frame produced no trustworthy visual elements")
+    self._last_live_observation_elements = list(arrival_els)
     # [2026-07-07 用户] REGION-SET IDENTITY: compute the arrival frame's region
     # structure (geometric, no VLM) and hand it to register() as the SOLE merge
     # discriminator — pHash no longer merges pHash-near/content-different siblings

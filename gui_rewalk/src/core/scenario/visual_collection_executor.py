@@ -284,6 +284,7 @@ class VisualCollectionExecutor:
         precondition_resolver: Optional[Callable[..., Any]] = None,
         app_switcher: Optional[Callable[..., Any]] = None,
         max_replans: int = 3,
+        max_route_correction_retries: int = 1,
         stop_on_failure: bool = True,
         cleanup_run_resources: bool = True,
     ) -> None:
@@ -293,11 +294,44 @@ class VisualCollectionExecutor:
         self.precondition_resolver = precondition_resolver
         self.app_switcher = app_switcher
         self.max_replans = max(0, int(max_replans))
+        self.max_route_correction_retries = max(
+            0, int(max_route_correction_retries))
         self.stop_on_failure = bool(stop_on_failure)
         self.cleanup_run_resources = bool(cleanup_run_resources)
         self._reset_run_state()
 
     def execute(
+        self,
+        instruction: Mapping[str, Any],
+        *,
+        initial_app_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Discard and recollect a trajectory after any corrected route edge."""
+        discarded: List[Dict[str, Any]] = []
+        for attempt in range(self.max_route_correction_retries + 1):
+            result = self._execute_once(
+                instruction, initial_app_id=initial_app_id)
+            if not result.get("route_tainted"):
+                result["route_collection_attempt"] = attempt + 1
+                result["discarded_route_attempts"] = discarded
+                return result
+            discarded.append({
+                "attempt": attempt + 1,
+                "final_status": result.get("final_status"),
+                "action_steps": result.get("total_action_steps", 0),
+                "route_corrections": list(result.get("route_corrections") or []),
+            })
+        result["success"] = False
+        result["scenario_success"] = False
+        result["final_status"] = "route_correction_retry_exhausted"
+        result["discarded"] = True
+        result["trajectory"] = []
+        result["graph_provenance"] = []
+        result["num_action_events"] = 0
+        result["discarded_route_attempts"] = discarded
+        return result
+
+    def _execute_once(
         self,
         instruction: Mapping[str, Any],
         *,
@@ -905,6 +939,11 @@ class VisualCollectionExecutor:
                 deviations += 1
                 if not landed:
                     return False, "route landing identity is unknown", provenance
+                self._route_tainted = True
+                correction = self._record_route_correction(
+                    app_id, hop, str(landed),
+                    str(step.get("source_arrival_context") or ""))
+                self._route_corrections.append(correction)
                 if deviations > self.max_replans:
                     return False, f"route replan budget exhausted at {landed!r}", provenance
                 self._nodes[app_id] = landed
@@ -944,6 +983,7 @@ class VisualCollectionExecutor:
                 "arrived_node": source,
             }
 
+        source_arrival_context = self._arrival_sources.get(app_id, "")
         try:
             grounded = _call_compatible(adapter.ground, action_spec, before)
         except Exception as exc:
@@ -1034,6 +1074,8 @@ class VisualCollectionExecutor:
         self._observations[app_id] = after
         if arrived:
             self._nodes[app_id] = arrived
+            if arrived != source:
+                self._arrival_sources[app_id] = source
         step_index = len(self._trajectory)
         self._trajectory.append(
             {
@@ -1049,6 +1091,7 @@ class VisualCollectionExecutor:
                 "arrived_node_id": arrived,
                 "committed": False,
                 "graph_provenance": dict(provenance),
+                "source_arrival_context": source_arrival_context,
             }
         )
         return {
@@ -1059,7 +1102,72 @@ class VisualCollectionExecutor:
             "after": after,
             "source_node": source,
             "arrived_node": arrived,
+            "source_arrival_context": source_arrival_context,
         }
+
+    def _record_route_correction(
+        self, app_id: str, hop: _RouteHop, actual_target: str,
+        route_context: str,
+    ) -> Dict[str, Any]:
+        """Keep map evidence while the containing collection is discarded."""
+        correction = {
+            "app_id": app_id,
+            "source": hop.source,
+            "predicted_target": hop.target,
+            "actual_target": actual_target,
+            "route_context": route_context,
+            "edge_key": hop.edge_key,
+            "persisted": False,
+        }
+        owner = self.app_graphs.get(app_id)
+        graph = owner if isinstance(owner, nx.Graph) else getattr(owner, "graph", owner)
+        if graph is None or hop.source not in graph or actual_target not in graph:
+            return correction
+        attrs = dict(hop.edge)
+        attrs.update({
+            "routing_verified": True,
+            "landing_verified": True,
+            "transition_kind": "collection_route_corrected",
+            "route_contexts": ([route_context] if route_context else []),
+            "predicted_target": hop.target,
+            "prediction_match": False,
+        })
+        if hasattr(owner, "record_action_event") and hasattr(owner, "add_transition"):
+            action = attrs.get("action") or {
+                "action_type": "CLICK",
+                "selector": {"element_label": attrs.get("element_label", "")},
+            }
+            event_index = owner.record_action_event(
+                source=hop.source, target=actual_target, action=action,
+                element_id=str(attrs.get("element_id") or ""),
+                element_label=str(attrs.get("element_label") or ""),
+                semantic_description=str(attrs.get("semantic_description") or ""),
+                region=str(attrs.get("region") or ""),
+                outcome="transitioned_consistent",
+                detail="collection corrected predicted route landing",
+                landing_verified=True, committed=False,
+                evidence={
+                    "route_context": route_context,
+                    "predicted_target": hop.target,
+                    "actual_target": actual_target,
+                    "prediction_match": False,
+                },
+            )
+            owner.add_transition(
+                hop.source, actual_target, action,
+                element_id=str(attrs.get("element_id") or ""),
+                element_label=str(attrs.get("element_label") or ""),
+                semantic_description=str(attrs.get("semantic_description") or ""),
+                region=str(attrs.get("region") or ""),
+                effect_verdict="transitioned_consistent",
+                effect_note="collection corrected predicted route landing",
+                landing_verified=True, event_index=event_index,
+                transition_kind="collection_route_corrected",
+            )
+        else:
+            graph.add_edge(hop.source, actual_target, **attrs)
+        correction["persisted"] = True
+        return correction
 
     # -- verifier -----------------------------------------------------------
 
@@ -1140,6 +1248,9 @@ class VisualCollectionExecutor:
         self._total_action_steps = 0
         self._app_switches = 0
         self._cleanup_action_steps = 0
+        self._arrival_sources: Dict[str, str] = {}
+        self._route_tainted = False
+        self._route_corrections: List[Dict[str, Any]] = []
         self._cleanup_result: Dict[str, Any] = {
             "status": "not_required", "gui_action_count": 0, "results": []
         }
@@ -1255,6 +1366,8 @@ class VisualCollectionExecutor:
             "final_verification": dict(final_verification or {}),
             "agent_audit": agent_audit,
             "errors": list(self._errors),
+            "route_tainted": bool(self._route_tainted),
+            "route_corrections": list(self._route_corrections),
         }
 
 

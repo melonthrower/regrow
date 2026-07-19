@@ -3,7 +3,7 @@ import os
 from PIL import Image
 
 # v3 stored screenshot
-v3_path = "result_libre_calc_0412_v3/gen_data/Doubao/0/nodes/ea243525d1f6e8df/screenshot.png"
+v3_path = "result_libre_calc_0412_v3/gen_data/Qwen/0/nodes/ea243525d1f6e8df/screenshot.png"
 img_v3 = Image.open(v3_path)
 
 # Live screenshot

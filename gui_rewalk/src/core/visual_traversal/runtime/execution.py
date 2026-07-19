@@ -45,12 +45,42 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     _stateful_evidence = dict(plan.stateful_evidence)
     current_id = cursor.state_id
     current_obs = cursor.observation
+    current_path = list(cursor.path)
+    current_hints = list(cursor.replay_hints)
 
     def done(directive):
         return ExecutionOutcome(directive, RunCursor(
-            current_id, current_obs, list(cursor.path),
-            list(cursor.replay_hints), cursor.off_app_streak,
+            current_id, current_obs, list(current_path),
+            list(current_hints), cursor.off_app_streak,
         ))
+
+    def recover_inherited_target() -> bool:
+        """Force one full registration after an inherited target misbind."""
+        nonlocal current_id, current_path, current_hints
+        marker = getattr(host, "_map_guided_inherited", None)
+        if not isinstance(marker, dict) or marker.get("state_id") != current_id:
+            return False
+        host._map_guided_inherited = None
+        host._map_guided_bypass_once = True
+        try:
+            corrected_id, _is_new = host._register(
+                current_obs, current_path, current_hints)
+        except Exception as exc:
+            logger.warning("map-guided forced registration failed: %s", exc)
+            host.review_debug.record_event(
+                "map_guided_forced_registration", node=current_id,
+                verdict="failed", reason=str(exc)[:200])
+            return False
+        finally:
+            host._map_guided_bypass_once = False
+        corrected = host._state_data.get(corrected_id) or {}
+        current_id = corrected_id
+        current_path = list(corrected.get("path", current_path))
+        current_hints = list(corrected.get("replay_hints", current_hints) or [])
+        host.review_debug.record_event(
+            "map_guided_forced_registration", node=corrected_id,
+            verdict="recovered", failed_target=getattr(elem, "name", ""))
+        return True
 
     pre_actions: List[Dict[str, Any]] = []
     live_center: Optional[List[int]] = None
@@ -93,6 +123,8 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
                 scroll_steps=getattr(elem, "scroll_steps", 0))
             live_center = None
         if live_center is None:
+            if recover_inherited_target():
+                return done(StageDirective.CONTINUE)
             if host._retire_live_noninteractive_reclassification(
                     current_id, elem):
                 host._maybe_save()
@@ -115,6 +147,8 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
                            getattr(elem, "region_bbox", None))
             live_center = None
         if live_center is None:
+            if recover_inherited_target():
+                return done(StageDirective.CONTINUE)
             if host._retire_live_noninteractive_reclassification(
                     current_id, elem):
                 host._maybe_save()
@@ -126,6 +160,11 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
             logger.info("visible live retarget '%s' %s -> %s",
                         elem.name, elem.center, live_center)
             elem.center = live_center
+    marker = getattr(host, "_map_guided_inherited", None)
+    if isinstance(marker, dict) and marker.get("state_id") == current_id:
+        # The one immediate target was successfully rebound.  Later failures
+        # must use the ordinary retry/retirement policy, not this safety guard.
+        host._map_guided_inherited = None
     action = _click_action(elem)
     _verify_effect = bool(host._verify_navigation_effect)
     _before_shot = ((current_obs or {}).get("screenshot")

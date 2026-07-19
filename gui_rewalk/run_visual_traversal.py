@@ -42,6 +42,10 @@ def parse_args() -> argparse.Namespace:
     # VM / app
     p.add_argument("--vm_provider", default="vmware")
     p.add_argument("--path_to_vm", default="")
+    p.add_argument(
+        "--html_path", default="",
+        help="Standalone HTML file for --vm_provider local_html. Defaults to "
+             "synthetic_mobile_app/index.html when --app_name mingle.")
     p.add_argument("--screen_width", type=int, default=1920)
     p.add_argument("--screen_height", type=int, default=1080)
     p.add_argument("--headless", action="store_true")
@@ -61,6 +65,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max_tokens", type=int, default=1500)
     p.add_argument("--temperature", type=float, default=0.5)
     p.add_argument("--enable_thinking", action="store_true")
+    p.add_argument(
+        "--vlm_response_cache", default="", metavar="DIR",
+        help="Optional persistent exact-request cache for raw VLM replies. A "
+             "reply is reused only when role, model/settings, full prompt and "
+             "all screenshot pixels match; prompt edits invalidate it automatically.")
     p.add_argument("--ocr_model_path", default="OmniParser/weights/icon_detect/model.pt")
     p.add_argument("--caption_weights", default="",
                    help="Florence-2 dir for caption fallback (optional)")
@@ -83,6 +92,10 @@ def parse_args() -> argparse.Namespace:
         "--no_navigation_effect_verify", dest="verify_navigation_effect",
         action="store_false", default=True,
         help="Disable semantic before/after verification for frontier actions")
+    p.add_argument(
+        "--no_return_path_verify", dest="verify_return_paths",
+        action="store_false", default=True,
+        help="Disable proactive Back-and-restore verification on safe new pages")
     p.add_argument("--result_dir", default="artifacts/runs",
                    help="base dir for graph output; each run is saved under "
                         "<result_dir>/<YYYYMMDD>/<app_name>/ (date / app / files)")
@@ -117,6 +130,31 @@ def parse_args() -> argparse.Namespace:
         help="Experimental bbox-free semantic blocks/elements; geometry is produced "
              "only by single-target live grounding. Takes priority over --vlm_grounding "
              "and does not load OmniParser.")
+    p.add_argument(
+        "--fixture_oracle_inventory", choices=["on", "off"], default="off",
+        help="Fixture-only local_html diagnostic: on bypasses the element/block "
+             "recognition model and supplies exact current-viewport inventory.")
+    p.add_argument(
+        "--fixture_oracle_grounding", choices=["on", "off"], default="off",
+        help="Fixture-only local_html diagnostic: on bypasses target grounding "
+             "and reviewer calls and supplies exact current-frame click geometry.")
+    p.add_argument(
+        "--block_first_inventory", action="store_true",
+        help="Perception-only experiment: first discover block crops for the full "
+             "screen, then optionally enumerate elements for one --target_block. "
+             "Does not change the default traversal pipeline.")
+    p.add_argument(
+        "--target_block", default="", metavar="LOCAL_ID_OR_ROLE",
+        help="With --block_first_inventory, analyze this unique discovered block "
+             "by local_id (for example b1) or role. Empty runs discovery only.")
+    p.add_argument(
+        "--block_image_mode", default="crop",
+        choices=["crop", "full", "context_crop"],
+        help="Second-stage block input: crop sends only the selected crop; full "
+             "keeps the complete screenshot as context and constrains output by "
+             "the discovered bbox; context_crop sends full context followed by "
+             "the crop and permits output only from the crop. Used only with "
+             "--block_first_inventory.")
     p.add_argument(
         "--target_element", default="", metavar="NAME",
         help="Perception-only semantic mode: ground and review this one inventory element.")
@@ -198,7 +236,8 @@ def _build_perception(args):
     # Direct VLM grounding locates and names elements itself. Loading OmniParser
     # here consumed memory/startup time but could never contribute a fallback:
     # the grounding path deliberately fails closed on an empty response.
-    if (getattr(args, "semantic_inventory", False)
+    if (getattr(args, "block_first_inventory", False)
+            or getattr(args, "semantic_inventory", False)
             or getattr(args, "vlm_grounding", False)):
         yolo = None
     else:
@@ -227,6 +266,17 @@ def run_perception_only(args) -> int:
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=args.max_tokens, temperature=args.temperature,
                         enable_thinking=args.enable_thinking)
+    response_cache_dir = (
+        os.path.abspath(args.vlm_response_cache)
+        if str(getattr(args, "vlm_response_cache", "") or "").strip()
+        else None
+    )
+    try:
+        agent.vlm_response_cache_dir = response_cache_dir
+    except AttributeError:
+        # Lightweight test/custom agents may deliberately expose no writable
+        # instance dictionary. Perception-only can still wire the ledger directly.
+        pass
     yolo, caption_mp = _build_perception(args)
     perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
                                   box_threshold=args.box_threshold,
@@ -237,13 +287,72 @@ def run_perception_only(args) -> int:
     perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
     perception.use_semantic_inventory = getattr(args, "semantic_inventory", False)
 
+    os.makedirs(args.result_dir, exist_ok=True)
+    from gui_rewalk.src.core.visual_traversal.visual_cache import (
+        VLMCallLedger, VLMRoleCache,
+    )
+    ledger = VLMCallLedger(
+        os.path.join(args.result_dir, "vlm_calls.json"),
+        response_cache_dir=response_cache_dir,
+    )
+    perception.vlm_ledger = ledger
+    perception.cache = VLMRoleCache(ledger=ledger)
+
     with open(args.image, "rb") as f:
         shot = f.read()
+    if getattr(args, "block_first_inventory", False):
+        from gui_rewalk.src.core.visual_traversal.block_first_inventory import (
+            BlockFirstInventoryExperiment,
+        )
+        experiment = BlockFirstInventoryExperiment(agent, ledger=ledger)
+        discovery = experiment.discover(shot)
+        with open(os.path.join(args.result_dir, "block_discovery.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(discovery, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        selector = str(getattr(args, "target_block", "") or "").strip()
+        if selector:
+            selected = experiment.choose(discovery.get("blocks") or [], selector)
+            if selected is None:
+                logger.error(
+                    "--target_block %r is absent or ambiguous; discovered=%s",
+                    selector,
+                    [(block.get("local_id"), block.get("role"))
+                     for block in discovery.get("blocks") or []],
+                )
+                ledger.save()
+                return 2
+            image_mode = str(getattr(args, "block_image_mode", "crop") or "crop")
+            inventory, model_input = experiment.inventory(
+                shot, discovery, selected, image_mode=image_mode)
+            input_name = ("selected_block_full.png" if image_mode == "full"
+                          else "selected_block_crop.png")
+            model_input.save(os.path.join(args.result_dir, input_name))
+            if image_mode == "context_crop":
+                Image.open(args.image).convert("RGB").save(
+                    os.path.join(args.result_dir, "selected_block_context_full.png"))
+            with open(os.path.join(args.result_dir, "block_inventory.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump(inventory, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            logger.info(
+                "block-first inventory: page=%s block=%s/%s elements=%d",
+                discovery.get("page"), selected.get("local_id"),
+                selected.get("role"), len(inventory.get("elements") or []),
+            )
+        else:
+            logger.info(
+                "block-first discovery: page=%s blocks=%s",
+                discovery.get("page"),
+                [(block.get("local_id"), block.get("role"))
+                 for block in discovery.get("blocks") or []],
+            )
+        ledger.save()
+        return 0 if discovery.get("status") == "ok" else 2
     elements = (perception.semantic_inventory(shot)
                 if perception.use_semantic_inventory
                 else perception.detect_and_name(shot))
 
-    os.makedirs(args.result_dir, exist_ok=True)
     if not perception.use_semantic_inventory and perception.last_som_image is not None:
         Image.fromarray(perception.last_som_image).save(
             os.path.join(args.result_dir, "som_labeled.png"))
@@ -267,7 +376,7 @@ def run_perception_only(args) -> int:
             attempts = []
             if grounded is not None:
                 from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewer
-                reviewer = AnnotationReviewer(agent)
+                reviewer = AnnotationReviewer(agent, ledger=ledger)
                 review = reviewer.review_target(shot, grounded, target)
                 attempts.append({"diagnostic": dict(perception.last_target_grounding),
                                  "review": dict(review)})
@@ -305,12 +414,12 @@ def run_perception_only(args) -> int:
     for e in elements:
         logger.info("  [%2d] %-20s %-8s %s int=%s", e.id, e.name, e.el_type,
                     e.center, e.interactive)
+    ledger.save()
     return 0
 
 
 def run_full(args) -> int:
     from gui_rewalk.env.gui_gen_agent import GUIGenAgent
-    from gui_rewalk.env.desktop_gui_gen_env import DesktopGUIGenEnv
     from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
     from gui_rewalk.src.core.visual_traversal import visual_engine
 
@@ -323,7 +432,17 @@ def run_full(args) -> int:
     agent = GUIGenAgent(model=args.model, model_version=args.model_version,
                         max_tokens=args.max_tokens, temperature=args.temperature,
                         enable_thinking=args.enable_thinking)
+    response_cache_dir = (
+        os.path.abspath(args.vlm_response_cache)
+        if str(getattr(args, "vlm_response_cache", "") or "").strip()
+        else None
+    )
+    try:
+        agent.vlm_response_cache_dir = response_cache_dir
+    except AttributeError:
+        pass
     is_android = args.vm_provider == "android"
+    is_local_html = args.vm_provider == "local_html"
     # Both environments expose screenshot observations only.
     if is_android:
         from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
@@ -341,7 +460,31 @@ def run_full(args) -> int:
             action_space=agent.action_space,
             headless=True,
         )
+    elif is_local_html:
+        from pathlib import Path
+        from gui_rewalk.env.local_html_gui_gen_env import LocalHTMLGUIGenEnv
+        from gui_rewalk.src.core.visual_traversal import visual_filter as _vf
+        _vf.SYSTEM_UI_BAND_ENABLED = False
+        html_path = str(getattr(args, "html_path", "") or "").strip()
+        if not html_path and args.app_name == "mingle":
+            html_path = str(
+                Path(__file__).resolve().parents[1]
+                / "synthetic_mobile_app" / "index.html")
+        if not html_path:
+            logger.error("--vm_provider local_html requires --html_path")
+            return 2
+        env = LocalHTMLGUIGenEnv(
+            html_path=html_path,
+            action_space=agent.action_space,
+            screen_size=(args.screen_width, args.screen_height),
+            clean_start=bool(getattr(args, "clean_start", False)),
+            fixture_oracle_inventory=(getattr(
+                args, "fixture_oracle_inventory", "off") == "on"),
+            fixture_oracle_grounding=(getattr(
+                args, "fixture_oracle_grounding", "off") == "on"),
+        )
     else:
+        from gui_rewalk.env.desktop_gui_gen_env import DesktopGUIGenEnv
         # The Android status/nav-bar band crop is platform geometry (a fixed system
         # strip at top/bottom). On desktop the top is the app MENU BAR (File/Edit/…,
         # real UI), so disable the band for desktop or it would amputate menus.
@@ -362,6 +505,8 @@ def run_full(args) -> int:
                                   ocr_languages=[s for s in args.ocr_lang.split(",") if s])
     perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
     perception.use_semantic_inventory = getattr(args, "semantic_inventory", False)
+    if bool(getattr(env, "fixture_oracle_inventory", False)):
+        perception.fixture_inventory_provider = env.fixture_semantic_inventory
 
     # Standard graph layout: <result_dir>/<YYYYMMDD>/<app_name>/  (date / app /
     # graph files: graph.json, node_artifacts/, screenshots/). A same-day re-run
@@ -404,16 +549,18 @@ def run_full(args) -> int:
     # guard uses; it returns the moment the target app is on-screen. Android keeps
     # its own foreground-package check (appear_check=None).
     from gui_rewalk.src.core.visual_traversal.agents import AppFocusGuard
-    appear_check = None if is_android else AppFocusGuard(agent, args.app_name).on_app
+    appear_check = (
+        None if (is_android or is_local_html)
+        else AppFocusGuard(agent, args.app_name).on_app)
 
     agent.reset(logger)
     env.reset()
-    if not is_android:
+    if not is_android and not is_local_html:
         time.sleep(60)
     # Preserve application data by default so existing prerequisite resources
     # can be bound instead of deleted. A caller may request the historical clean
     # reset explicitly with --clean_start for an isolated reproducibility run.
-    if args.app_name:
+    if args.app_name and not is_local_html:
         clean_reset = bool(getattr(args, "clean_start", False)) \
             and not resume_graph_path
         logger.info(
@@ -437,6 +584,8 @@ def run_full(args) -> int:
         # Recover by relaunching the TARGET app (not just env.reset, which for a
         # crashed/off-app state would land on home). Visual engine calls this when
         # the focus guard sees an off-app screen or backtracking fails.
+        if is_local_html:
+            return env.relaunch(preserve_data=True)
         if args.app_name:
             if not restart_app_preserving_data(
                     env, args.app_name, appear_check=appear_check):
@@ -448,7 +597,7 @@ def run_full(args) -> int:
                                args.app_name)
         else:
             env.reset()
-            if not is_android:
+            if not is_android and not is_local_html:
                 time.sleep(60)
         return env._get_obs()
 
@@ -463,6 +612,7 @@ def run_full(args) -> int:
             resume_path=resume_graph_path,
             verify_navigation_effect=getattr(
                 args, "verify_navigation_effect", True),
+            verify_return_paths=getattr(args, "verify_return_paths", True),
         )
         certificate = write_completion_certificate(graph, output_root)
         if (getattr(args, "require_complete", False)
@@ -491,7 +641,23 @@ def run_full(args) -> int:
 
 def main() -> int:
     args = parse_args()
+    fixture_inventory = args.fixture_oracle_inventory == "on"
+    fixture_grounding = args.fixture_oracle_grounding == "on"
+    if fixture_inventory:
+        args.semantic_inventory = True
     setup_live_monitor(args)
+    if ((fixture_inventory or fixture_grounding)
+            and args.vm_provider != "local_html"):
+        logger.error("fixture oracle switches require --vm_provider local_html")
+        return 2
+    if fixture_grounding and not args.semantic_inventory:
+        logger.error(
+            "--fixture_oracle_grounding on requires --semantic_inventory or "
+            "--fixture_oracle_inventory on")
+        return 2
+    if args.block_first_inventory and not args.perception_only:
+        logger.error("--block_first_inventory currently requires --perception-only")
+        return 2
     if args.perception_only:
         return run_perception_only(args)
     return run_full(args)

@@ -66,6 +66,125 @@ def test_inventory_is_bbox_free_and_region_ids_are_local(monkeypatch):
     assert switch.state_value == "off" and switch.effect_scope == "function_set"
 
 
+def test_fixture_inventory_provider_bypasses_semantic_model(monkeypatch):
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("semantic inventory model must be bypassed")))
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    perception.fixture_inventory_provider = lambda: {
+        "page": "Chats", "surface_kind": "page", "blocks": [{
+            "role": "top_app_bar", "fixture_oracle": True,
+            "scrollable": False, "elements": [{
+                "name": "Search chats", "type": "button",
+                "category": "navigation", "interactive": True,
+                "enabled": True, "identity_anchor": True,
+            }],
+        }],
+    }
+    elements = perception.semantic_inventory(_frame())
+    assert [element.name for element in elements] == ["Search chats"]
+    assert perception.last_page_name == "Chats"
+    assert perception.last_semantic_blocks[0]["fixture_oracle"] is True
+    assert elements[0].geometry_status == "semantic_only"
+
+
+def test_all_inventory_prompts_share_effect_and_safety_classification():
+    from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
+        build_block_inventory_prompt,
+    )
+    from gui_rewalk.src.core.visual_traversal.prompts.grounding import (
+        SEMANTIC_INVENTORY_PROMPT,
+        VLM_GROUNDING_PROMPT,
+        VLM_NAMING_PROMPT,
+    )
+
+    block_prompt = build_block_inventory_prompt({
+        "page": "Workspace", "local_id": "b0", "role": "content",
+    })
+    marker = "Shared feature-entry classification"
+    for prompt in (
+            VLM_NAMING_PROMPT, VLM_GROUNDING_PROMPT,
+            SEMANTIC_INVENTORY_PROMPT, block_prompt):
+        assert marker in prompt
+        assert "previously unseen page, panel, dialog, menu, detail" in prompt
+        assert "safety itself is uncertain, use dangerous" in prompt
+
+
+def test_semantic_revisit_identity_ignores_order_type_and_category_jitter():
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        _merge_semantic_revisit,
+        _semantic_key,
+    )
+
+    stored = VisualElement(
+        8, "View recent activity", [0, 0, 0, 0], [0, 0],
+        el_type="card_action", category="navigation", region="content",
+        region_id="stable-content", geometry_status="semantic_only")
+    stored.visited = True
+    fresh = VisualElement(
+        0, "View recent activity", [0, 0, 0, 0], [0, 0],
+        el_type="link", category="shallow", region="content",
+        region_id="response-b2", geometry_status="semantic_only")
+
+    assert _semantic_key(stored) == _semantic_key(fresh)
+    _merge_semantic_revisit(stored, fresh)
+    assert stored.id == 8
+    assert stored.visited is True
+    assert stored.category == "navigation"
+    assert stored.el_type == "card_action"
+
+
+def test_semantic_capabilities_reference_only_canonical_element_ids():
+    from gui_rewalk.src.core.visual_traversal.capability_discovery import (
+        discover_capabilities,
+    )
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        _merge_semantic_revisit,
+        _semantic_key,
+    )
+
+    canonical = [
+        VisualElement(
+            7, "Browse documents", [0, 0, 0, 0], [0, 0],
+            el_type="button", category="navigation", region="content",
+            geometry_status="semantic_only"),
+        VisualElement(
+            8, "View recent activity", [0, 0, 0, 0], [0, 0],
+            el_type="link", category="navigation", region="content",
+            geometry_status="semantic_only"),
+    ]
+    replay = [
+        VisualElement(
+            14, "View recent activity", [0, 0, 0, 0], [0, 0],
+            el_type="button", category="shallow", region="content",
+            geometry_status="semantic_only"),
+        VisualElement(
+            13, "Browse documents", [0, 0, 0, 0], [0, 0],
+            el_type="link", category="shallow", region="content",
+            geometry_status="semantic_only"),
+    ]
+    by_key = {_semantic_key(element): element for element in canonical}
+    for fresh in replay:
+        _merge_semantic_revisit(by_key[_semantic_key(fresh)], fresh)
+
+    capabilities = discover_capabilities(
+        page_id="home", variant_id="default", state_id="home-state",
+        elements=canonical)
+    refs = {
+        source["element_label"]: source["element_id"]
+        for capability in capabilities
+        for source in capability["source_elements"]
+    }
+    assert refs == {
+        "Browse documents": "7",
+        "View recent activity": "8",
+    }
+    assert {capability["semantic_key"] for capability in capabilities} == {
+        "open browse documents", "open view recent activity",
+    }
+
+
 def test_single_target_grounding_converts_normalized_1000_to_pixels(monkeypatch):
     replies = iter([
         {"found": True, "coordinate_space": "normalized_1000",
@@ -346,7 +465,7 @@ def test_router_semantic_click_uses_durable_target_without_legacy_detection():
         "x": 31, "y": 42, "button": "left"}}]
 
 
-def test_router_semantic_identify_uses_map_candidates_without_inventory():
+def test_router_semantic_identify_uses_all_neighbors_then_all_pages():
     from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
@@ -356,16 +475,27 @@ def test_router_semantic_identify_uses_map_candidates_without_inventory():
             AssertionError("semantic identify must not rerun inventory")),
         detect_and_name=lambda _shot: (_ for _ in ()).throw(
             AssertionError("semantic identify must not use detect_and_name")))
-    engine._state_data = {"known": {"elements": [], "page_name": "Clock"}}
+    neighbors = ["source", *[f"neighbor-{index}" for index in range(6)]]
+    engine._state_data = {
+        **{sid: {"elements": [], "page_name": sid} for sid in neighbors},
+        "actual": {"elements": [], "page_name": "Weekend Plan"},
+        "remote": {"elements": [], "page_name": "Remote"},
+    }
+    engine.router = SimpleNamespace(
+        expected_destinations=lambda _source, _label: list(neighbors))
     engine.registry = SimpleNamespace(known_path=lambda _sid: None)
     engine._node_descriptor = lambda sid: {"title": sid}
-    engine.page_judge = SimpleNamespace(
-        which_page=lambda _shot, candidates, transition=None: candidates[0]["sid"])
+    seen = []
+    def which_page(_shot, candidates, transition=None):
+        seen.append([item["sid"] for item in candidates])
+        return "NEW" if len(seen) == 1 else "actual"
+    engine.page_judge = SimpleNamespace(which_page=which_page)
     engine.review_debug = None
     engine._frame_state_id = lambda obs, elements=None: "fallback"
 
     assert engine._router_identify(
-        {"screenshot": _frame()}, expected_state_id="known") == "known"
+        {"screenshot": _frame()}, "source") == "actual"
+    assert seen == [neighbors, [*neighbors, "actual", "remote"]]
 
 
 def test_router_env_error_is_dispatch_unknown():

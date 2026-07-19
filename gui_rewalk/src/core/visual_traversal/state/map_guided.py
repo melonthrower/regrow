@@ -22,10 +22,13 @@ def _template(element: Any):
 
 def candidate_payloads(candidate_ids: Iterable[str], registry,
                        descriptor_fn: Callable[[str], Optional[Dict[str, Any]]],
-                       *, limit: int = 5) -> List[Dict[str, Any]]:
-    """Build a bounded current-order candidate list from durable text only."""
+                       *, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Build a current-order candidate list from durable text only."""
     payloads = []
-    for sid in list(dict.fromkeys(str(item) for item in candidate_ids))[:limit]:
+    candidate_ids = list(dict.fromkeys(str(item) for item in candidate_ids))
+    if limit is not None:
+        candidate_ids = candidate_ids[:max(0, int(limit))]
+    for sid in candidate_ids:
         descriptor = descriptor_fn(sid) or {}
         payloads.append({"sid": sid, "descriptor": descriptor})
     return payloads
@@ -34,11 +37,17 @@ def candidate_payloads(candidate_ids: Iterable[str], registry,
 def confirm_arrival(state_data: Dict[str, Dict[str, Any]], registry, reloc,
                     candidate_ids: Iterable[str], shot: bytes, judge,
                     descriptor_fn: Callable[[str], Optional[Dict[str, Any]]],
-                    transition=None, *, max_candidates: int = 5
+                    transition=None, *,
+                    fallback_candidate_ids: Optional[Iterable[str]] = None
                     ) -> Tuple[Optional[str], str]:
-    """Return a uniquely confirmed old state, or an explicit abstention reason."""
+    """Judge every local candidate, then expand to all supplied pages on NEW."""
     candidate_ids = list(dict.fromkeys(
-        str(item) for item in candidate_ids))[:max_candidates]
+        str(item) for item in candidate_ids))
+    fallback_ids = list(dict.fromkeys(
+        [*candidate_ids, *(str(item) for item in
+                           (fallback_candidate_ids or []))]))
+    if not candidate_ids:
+        candidate_ids = list(fallback_ids)
     if not shot or not candidate_ids:
         return None, "no-decision:empty candidate set or screenshot"
 
@@ -78,15 +87,20 @@ def confirm_arrival(state_data: Dict[str, Dict[str, Any]], registry, reloc,
             names = ", ".join(name for name, _score in scores[0][3][:4])
             return sid, f"template:unique support ({scores[0][0]}: {names})"
 
-    payloads = candidate_payloads(
-        candidate_ids, registry, descriptor_fn, limit=max_candidates)
+    payloads = candidate_payloads(candidate_ids, registry, descriptor_fn)
     choice = judge.which_page(shot, payloads, transition=transition)
     reason = str(getattr(judge, "last_reason", "") or "")
-    if choice == "NEW":
-        return None, f"vlm:NEW:{reason}"
-    if choice not in {item["sid"] for item in payloads}:
-        return None, "vlm:NEW:invalid candidate choice"
-    return choice, f"vlm:{choice}:{reason}"
+    if choice in {item["sid"] for item in payloads}:
+        return choice, f"vlm:{choice}:{reason}"
+
+    if fallback_ids != candidate_ids:
+        expanded = candidate_payloads(fallback_ids, registry, descriptor_fn)
+        choice = judge.which_page(shot, expanded, transition=transition)
+        reason = str(getattr(judge, "last_reason", "") or "")
+        if choice in {item["sid"] for item in expanded}:
+            return choice, f"global-vlm:{choice}:{reason}"
+        return None, f"vlm:NEW:all-pages:{reason}"
+    return None, f"vlm:NEW:{reason or 'invalid candidate choice'}"
 
 
 __all__ = ["candidate_payloads", "confirm_arrival"]

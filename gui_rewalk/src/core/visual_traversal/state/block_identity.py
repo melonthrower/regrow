@@ -33,8 +33,33 @@ def _surface_for_role(role_value: Any) -> str:
     return "page"
 
 
-def semantic_region_set(blocks, elements) -> set[str]:
-    """Stable concept tokens plus selected-navigation state tokens."""
+def semantic_surface_kind(blocks, explicit: Any = "") -> str:
+    """Return the active top-level surface kind from perception or block roles."""
+    normalized = _norm(explicit).replace(" ", "_")
+    if normalized in {"popup_menu", "dialog", "drawer", "bottom_sheet", "popover"}:
+        return normalized
+    for block in blocks or []:
+        inferred = _surface_for_role(block.get("role"))
+        if inferred != "page":
+            return inferred
+    return "page"
+
+
+def semantic_surface_host_token(
+    blocks, *, surface_kind: Any = "", page_name: Any = ""
+) -> str:
+    """Identity token for one shared overlay mounted on a concrete host Page."""
+    kind = semantic_surface_kind(blocks, surface_kind)
+    host = _norm(page_name)
+    if kind == "page" or not host:
+        return ""
+    return f"surface_host:{host}"
+
+
+def semantic_region_set(
+    blocks, elements, *, surface_kind: Any = "", page_name: Any = ""
+) -> set[str]:
+    """Stable concept tokens, selected navigation, and overlay host occurrence."""
     result = {
         f"region:{block.get('region_id')}"
         for block in (blocks or []) if block.get("region_id")
@@ -46,6 +71,10 @@ def semantic_region_set(blocks, elements) -> set[str]:
             name = _norm(getattr(element, "name", ""))
             if name:
                 result.add(f"tab_selected:{name}")
+    host_token = semantic_surface_host_token(
+        blocks, surface_kind=surface_kind, page_name=page_name)
+    if host_token:
+        result.add(host_token)
     return result
 
 
@@ -187,6 +216,29 @@ def resolve_semantic_blocks(
 ) -> Tuple[Dict[str, Any], Dict[str, bytes]]:
     """Bind local ``bN`` occurrences to stable concepts before page identity."""
     surface_kind = str(getattr(perception, "last_surface_kind", "page") or "page")
+    if blocks and all(bool(block.get("fixture_oracle")) for block in blocks):
+        mapping = {}
+        for block in blocks:
+            local_id = str(block.get("local_id") or "")
+            members = [element for element in elements
+                       if str(getattr(element, "region_id", "") or "") == local_id]
+            names = [getattr(element, "name", "") for element in members]
+            actions = [getattr(element, "name", "") for element in members
+                       if element_is_action(element)]
+            region_id, _is_new = region_registry.register(
+                role=str(block.get("role") or "other"), names=names,
+                scrollable=bool(block.get("scrollable")),
+                member_tokens=names, action_names=actions)
+            block["region_id"] = region_id
+            mapping[local_id] = region_id
+            for element in members:
+                element.region_id = region_id
+        return {
+            "schema_version": "semantic_block_identity_attempt.v1",
+            "method": "fixture_oracle_inventory",
+            "validated_mapping": mapping,
+            "created_concepts": [],
+        }, {}
     descriptors = {
         str(block.get("local_id") or ""): _block_descriptor(block, surface_kind)
         for block in blocks

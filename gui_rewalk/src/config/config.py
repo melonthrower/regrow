@@ -64,6 +64,18 @@ ANCHOR_TAGS = {"frame", "heading", "tabelement"}
 
 # D5: Mapping from EXC_INIT_APP names to launch commands for action replay
 APP_BINARY_MAP: Dict[str, str] = {
+    # Deterministic, repository-owned visual traversal fixture.  app_lifecycle
+    # installs the generated standalone HTML into the guest before launch.
+    "dayline": (
+        "google-chrome --app=file:///tmp/gui_rewalk_fixture/index.html "
+        "--user-data-dir=/tmp/gui_rewalk_fixture/profile --no-first-run "
+        "--disable-default-apps --disable-features=Translate --class=dayline"
+    ),
+    "rewalk fixture": (
+        "google-chrome --app=file:///tmp/gui_rewalk_fixture/index.html "
+        "--user-data-dir=/tmp/gui_rewalk_fixture/profile --no-first-run "
+        "--disable-default-apps --disable-features=Translate --class=dayline"
+    ),
     "Chrome": "google-chrome",
     "LibreOffice writer": "libreoffice --writer --norestore",
     "LibreOffice calc": "libreoffice --calc --norestore",
@@ -143,6 +155,16 @@ APP_SEED_FILE: Dict[str, tuple] = {
 
 # Known desktop process/window-title aliases used by wmctrl.
 APP_WINDOW_NAME_MAP: Dict[str, List[str]] = {
+    "dayline": [
+        "Dayline",
+        "dayline",
+    ],
+    "rewalk fixture": [
+        "Dayline",
+        "ReWalk Fixture App",
+        "ReWalk Fixture",
+        "rewalk-fixture",
+    ],
     "setting": ["gnome-control-center", "Settings"],
     "Chrome": ["google-chrome", "Google Chrome", "Chrome"],
     "terminal": ["gnome-terminal", "Terminal"],
@@ -186,6 +208,12 @@ APP_WINDOW_NAME_MAP: Dict[str, List[str]] = {
 # D11: Per-app commands to clear cached UI state before relaunch.
 # Solves the "Settings remembers last sub-page" problem.
 APP_CACHE_CLEAR_CMDS: Dict[str, List[str]] = {
+    "dayline": [
+        "rm -rf /tmp/gui_rewalk_fixture/profile",
+    ],
+    "rewalk fixture": [
+        "rm -rf /tmp/gui_rewalk_fixture/profile",
+    ],
     "setting": [
         "dconf reset -f /org/gnome/control-center/",
     ],
@@ -321,6 +349,9 @@ def setup_environment():
 # app_name → (package, launch activity).  Activity 为空时用 monkey 拉起默认
 # LAUNCHER activity。
 APP_PACKAGE_MAP: Dict[str, tuple] = {
+    # Repository-owned deterministic communication fixture. mobile_ops installs
+    # the generated debug APK into the active AVD before first launch.
+    "mingle": ("com.guirewalk.mingle", ".MainActivity"),
     # ── AOSP / Google built-ins (烟囱测试用) ──
     "android_settings": ("com.android.settings", ".Settings"),
     "android_clock": ("com.google.android.deskclock", ""),
@@ -367,6 +398,7 @@ APP_PACKAGE_MAP: Dict[str, tuple] = {
 # 国内 App（淘宝/微信等）清数据会丢登录态，绝不能加入这里；
 # 它们的 hard-reset 只做 am force-stop + 重启。
 ANDROID_CLEAR_DATA_APPS = {
+    "mingle",
     "android_settings",
     "android_clock",
     "android_calculator",

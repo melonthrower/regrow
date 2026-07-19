@@ -6,10 +6,12 @@ visual traversal needs app launch/reset/window control without UI-tree parsing.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Any, Dict, List
 
 import requests
@@ -31,12 +33,17 @@ APP_LAUNCH_TIMEOUT_S = 30.0
 VISUAL_APPEAR_POLL_S = 3.0
 VISUAL_LAUNCH_TIMEOUT_S = 45.0
 HARD_RESET_SETTLE_S = 1.5
+FIXTURE_APP_NAME = "dayline"
+FIXTURE_APP_NAMES = frozenset({FIXTURE_APP_NAME, "rewalk fixture"})
+FIXTURE_GUEST_DIR = "/tmp/gui_rewalk_fixture"
 
 # Window titles to keep alive during _close_all_windows().
 PROTECTED_WINDOW_TITLES = {"desktop", "panel", "dock", "nautilus-desktop"}
 
 
 _APP_SEARCH_NAME: Dict[str, str] = {
+    "dayline": "Dayline",
+    "rewalk fixture": "ReWalk Fixture",
     "setting": "Settings",
     "Chrome": "Chrome",
     "LibreOffice writer": "LibreOffice Writer",
@@ -67,6 +74,51 @@ _APP_SEARCH_NAME: Dict[str, str] = {
     "scanner": "Document Scanner",
     "vs_code": "Visual Studio Code",
 }
+
+
+def _fixture_asset_path() -> Path:
+    """Return the generated standalone fixture owned by this repository."""
+    return Path(__file__).resolve().parents[3] / "synthetic_app" / "index.html"
+
+
+def _install_embedded_fixture_app(env) -> bool:
+    """Copy the deterministic HTML fixture into a desktop guest.
+
+    The transfer uses the existing guest Python execution channel, requires no
+    network service, and writes only below ``/tmp/gui_rewalk_fixture``.  The
+    dedicated Chrome profile lives beside the asset so ``--clean_start`` can
+    clear fixture state without touching a user's normal browser profile.
+    """
+    asset = _fixture_asset_path()
+    try:
+        payload = asset.read_bytes()
+    except OSError as exc:
+        logger.error("Fixture app asset is unavailable at %s: %s", asset, exc)
+        return False
+    encoded = base64.b64encode(payload).decode("ascii")
+    script = (
+        "import base64, os\n"
+        f"root = {FIXTURE_GUEST_DIR!r}\n"
+        "os.makedirs(root, exist_ok=True)\n"
+        f"data = base64.b64decode({encoded!r})\n"
+        "path = os.path.join(root, 'index.html')\n"
+        "current = open(path, 'rb').read() if os.path.exists(path) else b''\n"
+        "if current != data:\n"
+        "    tmp = path + '.tmp'\n"
+        "    open(tmp, 'wb').write(data)\n"
+        "    os.replace(tmp, path)\n"
+        "print('fixture_ready', len(data))\n"
+    )
+    try:
+        result = env.controller.execute_python_command("exec(%r)" % script)
+    except Exception as exc:
+        logger.error("Fixture app guest install failed: %s", exc)
+        return False
+    if result is None:
+        logger.error("Fixture app guest install returned no result")
+        return False
+    logger.info("Fixture app installed into guest at %s/index.html", FIXTURE_GUEST_DIR)
+    return True
 
 
 def _get_process_name(app_name: str) -> str:
@@ -362,6 +414,8 @@ def launch_app(env, app_name: str, appear_check=None) -> None:
     """Launch an application directly, with Activities search as fallback."""
     if mobile_ops.is_android_env(env):
         mobile_ops.launch_app(env, app_name)
+        return
+    if app_name in FIXTURE_APP_NAMES and not _install_embedded_fixture_app(env):
         return
     search_name = _APP_SEARCH_NAME.get(app_name, app_name)
     binary = APP_BINARY_MAP.get(app_name, "")

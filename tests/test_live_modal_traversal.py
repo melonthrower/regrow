@@ -48,7 +48,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--model_version", default="qwen3.7-plus")
     p.add_argument("--max_tokens", type=int, default=1500)
     p.add_argument("--temperature", type=float, default=0.3)
-    p.add_argument("--use_ark", action="store_true")
     p.add_argument("--enable_thinking", action="store_true")
     p.add_argument("--ocr_model_path",
                    default="OmniParser/weights/icon_detect/model.pt")
@@ -114,7 +113,7 @@ def build(args: argparse.Namespace, out_dir: Path):
     agent = GUIGenAgent(
         model=args.model, model_version=args.model_version,
         max_tokens=args.max_tokens, temperature=args.temperature,
-        use_ark=args.use_ark, enable_thinking=args.enable_thinking)
+        enable_thinking=args.enable_thinking)
     yolo = get_yolo_model(args.ocr_model_path)
     perception = VisualPerception(
         yolo, agent=agent, caption_mp=None, use_ocr=not args.no_ocr,

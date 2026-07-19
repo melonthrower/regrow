@@ -12,12 +12,12 @@ Two-phase process:
 
 Usage:
     python gui_rewalk/tools/generate_app_map.py \
-        --result_dir result_calculator_test/gen_data/Doubao \
+        --result_dir result_calculator_test/gen_data/Qwen \
         --task_id 0
 
     # Skip LLM refinement (raw output only):
     python gui_rewalk/tools/generate_app_map.py \
-        --result_dir result_calculator_test/gen_data/Doubao \
+        --result_dir result_calculator_test/gen_data/Qwen \
         --task_id 0 --no_refine
 """
 
@@ -352,16 +352,16 @@ def _refine_with_llm(raw_map: Dict, api_key: str, base_url: str, model: str) -> 
 
 def main():
     parser = argparse.ArgumentParser(description="Generate app map from exploration results")
-    parser.add_argument("--result_dir", required=True, help="Path to result dir (e.g. result_xxx/gen_data/Doubao)")
+    parser.add_argument("--result_dir", required=True, help="Path to result dir (e.g. result_xxx/gen_data/Qwen)")
     parser.add_argument("--task_id", default="0", help="Task ID (default: 0)")
     parser.add_argument("--output", default=None, help="Output path (default: result_dir/app_map.json)")
     parser.add_argument("--no_refine", action="store_true", help="Skip LLM refinement")
-    parser.add_argument("--model", default="doubao-seed-1-8-251228", help="LLM model for refinement")
+    parser.add_argument("--model", default="qwen3.7-plus", help="Qwen model for refinement")
     args = parser.parse_args()
 
     # Load API config from environment
-    api_key = os.environ.get("API_KEY", "")
-    base_url = os.environ.get("API_BASE_URL", "")
+    api_key = os.environ.get("DASHSCOPE_API_KEY", "")
+    base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
     raw_map = generate_app_map(args.result_dir, args.task_id)
 
@@ -382,7 +382,7 @@ def main():
             app_map = raw_map
     else:
         if not args.no_refine:
-            print("No API_KEY/API_BASE_URL set, skipping LLM refinement.")
+            print("No DASHSCOPE_API_KEY set, skipping LLM refinement.")
         app_map = raw_map
 
     output_path = args.output or os.path.join(args.result_dir, "app_map.json")

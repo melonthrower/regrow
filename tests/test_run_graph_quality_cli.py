@@ -65,8 +65,6 @@ class _FakeAgent:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
-        self.api_key_seen = os.environ.get("API_KEY")
-        self.api_base_url_seen = os.environ.get("API_BASE_URL")
         self.prompts: list[str] = []
         self.image_counts: list[int] = []
         self.__class__.instances.append(self)
@@ -153,7 +151,7 @@ def test_vlm_mode_uses_injected_agent_and_environment_configuration() -> None:
         fake = _FakeAgent.instances[0]
         assert fake.kwargs["model"] == "TestModel"
         assert fake.kwargs["model_version"] == "test-version"
-        assert fake.kwargs["use_ark"] is False
+        assert "use_ark" not in fake.kwargs
         assert fake.kwargs["temperature"] == 0.1
         assert fake.image_counts == [1]
         assert "response_schema" in fake.prompts[0]
@@ -183,47 +181,6 @@ def test_invalid_json_fails_but_still_writes_report() -> None:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         assert report["findings"][0]["code"] == "invalid_graph_json"
         assert graph.read_text(encoding="utf-8") == "{invalid"
-
-
-def test_ark_parameters_bridge_environment_without_persisting_secret() -> None:
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        graph = _graph(root)
-        report_path = root / "ark-quality.json"
-        secret = "temporary-test-secret"
-        base_url = "https://ark.example.invalid/api/v3"
-        prior_key = os.environ.get("API_KEY")
-        prior_base = os.environ.get("API_BASE_URL")
-        _FakeAgent.instances.clear()
-        code = main(
-            [
-                str(graph),
-                "--json-out",
-                str(report_path),
-                "--use-vlm",
-                "--model",
-                "ArkModel",
-                "--model-version",
-                "ark-version",
-                "--use-ark",
-                "--ark-api-key-env",
-                "ARK_TEST_KEY",
-                "--ark-api-base-url",
-                base_url,
-            ],
-            agent_factory=_FakeAgent,
-            environ={"ARK_TEST_KEY": secret},
-        )
-        assert code == 0
-        fake = _FakeAgent.instances[0]
-        assert fake.kwargs["use_ark"] is True
-        assert fake.api_key_seen == secret
-        assert fake.api_base_url_seen == base_url
-        assert os.environ.get("API_KEY") == prior_key
-        assert os.environ.get("API_BASE_URL") == prior_base
-        report_text = report_path.read_text(encoding="utf-8")
-        assert secret not in report_text
-        assert json.loads(report_text)["evaluation"]["use_ark"] is True
 
 
 def test_vlm_mode_refuses_to_construct_client_without_credentials() -> None:
@@ -266,7 +223,6 @@ def main_test() -> int:
     test_default_report_path_and_fail_on()
     test_vlm_mode_uses_injected_agent_and_environment_configuration()
     test_invalid_json_fails_but_still_writes_report()
-    test_ark_parameters_bridge_environment_without_persisting_secret()
     test_vlm_mode_refuses_to_construct_client_without_credentials()
     test_source_graph_cannot_be_report_destination()
     print("PASS: graph quality CLI rules-only/VLM injection/fail-on/read-only")

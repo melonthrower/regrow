@@ -35,6 +35,106 @@ from typing import Any, Callable, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
+class PersistentVLMResponseCache:
+    """Optional exact-request cache for replaying raw VLM responses.
+
+    The cache is deliberately stricter than the per-run pHash LRUs below.  A
+    hit requires the exact prompt, exact image pixels, model identity, and
+    response-affecting generation settings.  Prompt edits therefore invalidate
+    old replies automatically.  Files contain hashes plus the raw response;
+    screenshot bytes and prompt text are never copied into the cache.
+    """
+
+    SCHEMA = "gui_rewalk.vlm_response_cache.v1"
+
+    def __init__(self, root: Optional[str] = None):
+        self.root = os.path.abspath(root) if root else None
+
+    @staticmethod
+    def _image_hash(image: Any) -> str:
+        digest = hashlib.sha256()
+        if isinstance(image, (bytes, bytearray, memoryview)):
+            digest.update(b"bytes\0")
+            digest.update(bytes(image))
+            return digest.hexdigest()
+        shape = tuple(int(value) for value in getattr(image, "shape", ()) or ())
+        dtype = str(getattr(image, "dtype", type(image).__name__))
+        digest.update(json.dumps(
+            {"shape": shape, "dtype": dtype},
+            ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8"))
+        digest.update(b"\0")
+        tobytes = getattr(image, "tobytes", None)
+        if callable(tobytes):
+            digest.update(tobytes())
+        else:
+            digest.update(repr(image).encode("utf-8"))
+        return digest.hexdigest()
+
+    def request(self, role: str, agent, prompt: str, images) -> tuple[str, Dict[str, Any]]:
+        prompt_hash = hashlib.sha256(str(prompt).encode("utf-8")).hexdigest()
+        metadata = {
+            "schema": self.SCHEMA,
+            "role": str(role),
+            "agent_class": (
+                f"{agent.__class__.__module__}.{agent.__class__.__qualname__}"
+            ),
+            "model": getattr(agent, "model", None),
+            "model_version": getattr(agent, "model_version", None),
+            "max_tokens": getattr(agent, "max_tokens", None),
+            "top_p": getattr(agent, "top_p", None),
+            "temperature": getattr(agent, "temperature", None),
+            "enable_thinking": bool(getattr(agent, "enable_thinking", False)),
+            "prompt_sha256": prompt_hash,
+            "image_sha256": [self._image_hash(image) for image in (images or [])],
+        }
+        canonical = json.dumps(
+            metadata, ensure_ascii=True, sort_keys=True,
+            separators=(",", ":"), default=str,
+        ).encode("utf-8")
+        return hashlib.sha256(canonical).hexdigest(), metadata
+
+    def _path(self, key: str) -> Optional[str]:
+        if not self.root:
+            return None
+        return os.path.join(self.root, key[:2], f"{key}.json")
+
+    def get(self, key: str) -> Optional[str]:
+        path = self._path(key)
+        if not path:
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as stream:
+                payload = json.load(stream)
+            if (payload.get("schema") != self.SCHEMA
+                    or payload.get("request_key") != key
+                    or not isinstance(payload.get("response"), str)):
+                return None
+            return payload["response"]
+        except (FileNotFoundError, OSError, ValueError, TypeError):
+            return None
+
+    def put(self, key: str, metadata: Dict[str, Any], response: str) -> None:
+        path = self._path(key)
+        if not path or not isinstance(response, str):
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            payload = dict(metadata)
+            payload.update({
+                "request_key": key,
+                "response": response,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            })
+            temporary = f"{path}.{os.getpid()}.tmp"
+            with open(temporary, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+            os.replace(temporary, path)
+        except OSError as exc:
+            logger.warning("persistent VLM response cache write skipped: %s", exc)
+
+
 class VLMCallLedger:
     """Per-run accounting for semantic VLM roles.
 
@@ -45,15 +145,18 @@ class VLMCallLedger:
     value produced by ``agent.predict_mm`` and never changes fallback semantics.
     """
 
-    def __init__(self, output_path: Optional[str] = None):
+    def __init__(self, output_path: Optional[str] = None,
+                 response_cache_dir: Optional[str] = None):
         self.output_path = output_path
         self._roles: Dict[str, Dict[str, Any]] = {}
+        self.response_cache = PersistentVLMResponseCache(response_cache_dir)
 
     def _role(self, role: str) -> Dict[str, Any]:
         return self._roles.setdefault(str(role), {
             "calls": 0,
             "attempts": 0,
             "cache_hits": 0,
+            "persistent_cache_hits": 0,
             "errors": 0,
             "latency_seconds": 0.0,
             "prompt_tokens": 0,
@@ -62,10 +165,25 @@ class VLMCallLedger:
 
     def predict(self, role: str, agent, prompt: str, images,
                 max_attempts: Optional[int] = None,
-                timeout_seconds: Optional[float] = None):
+                timeout_seconds: Optional[float] = None,
+                use_response_cache: bool = True):
         rec = self._role(role)
         rec["calls"] += 1
         started = time.monotonic()
+        cache_key = None
+        cache_metadata = None
+        if self.response_cache.root and use_response_cache:
+            try:
+                cache_key, cache_metadata = self.response_cache.request(
+                    role, agent, prompt, images)
+                cached_response = self.response_cache.get(cache_key)
+                if cached_response is not None:
+                    rec["cache_hits"] += 1
+                    rec["persistent_cache_hits"] += 1
+                    rec["latency_seconds"] += time.monotonic() - started
+                    return cached_response, 0, 0, 0
+            except Exception as exc:
+                logger.warning("persistent VLM response cache lookup skipped: %s", exc)
         try:
             if max_attempts is not None and hasattr(agent, "predict_mm_with_policy"):
                 result = agent.predict_mm_with_policy(
@@ -95,6 +213,8 @@ class VLMCallLedger:
             rec["attempts"] += min(max_retry, max(1, int(attempts or 1)))
             if str(response or "").strip().lower() == "error calling llm":
                 rec["errors"] += 1
+            elif cache_key and cache_metadata and isinstance(response, str):
+                self.response_cache.put(cache_key, cache_metadata, response)
         except Exception:
             rec["attempts"] += 1
         return result
@@ -108,6 +228,8 @@ class VLMCallLedger:
             "logical_calls": sum(v["calls"] for v in roles.values()),
             "transport_attempts": sum(v["attempts"] for v in roles.values()),
             "cache_hits": sum(v["cache_hits"] for v in roles.values()),
+            "persistent_cache_hits": sum(
+                v["persistent_cache_hits"] for v in roles.values()),
             "errors": sum(v["errors"] for v in roles.values()),
             "latency_seconds": round(
                 sum(v["latency_seconds"] for v in roles.values()), 3),
@@ -128,12 +250,14 @@ class VLMCallLedger:
 
 def predict_mm_role(agent, role: str, prompt: str, images, ledger=None,
                     max_attempts: Optional[int] = None,
-                    timeout_seconds: Optional[float] = None):
+                    timeout_seconds: Optional[float] = None,
+                    use_response_cache: bool = True):
     """Call ``predict_mm`` with optional role-owned transport budget."""
     if ledger is not None:
         return ledger.predict(
             role, agent, prompt, images, max_attempts=max_attempts,
-            timeout_seconds=timeout_seconds)
+            timeout_seconds=timeout_seconds,
+            use_response_cache=use_response_cache)
     if max_attempts is not None and hasattr(agent, "predict_mm_with_policy"):
         return agent.predict_mm_with_policy(
             prompt, images, max_attempts=max_attempts,

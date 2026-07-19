@@ -42,6 +42,8 @@ def run_traversal(host: TraversalRuntimeHost, initial_obs):
         if node_count > host._last_node_count:
             host._last_node_count = node_count
             host._moves_without_new = 0
+            # New graph evidence can make an earlier failed route viable.
+            host._route_blocked_targets.clear()
 
         state_id, path, hints = host._reconcile_position(
             cursor.state_id, cursor.observation, cursor.path,

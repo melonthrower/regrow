@@ -79,6 +79,20 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
                 "scroll audit still incomplete for %s", current_id[:8])
             host.graph.stop_reason = "scroll_incomplete"
             return outcome(True)
+        blocked_work = [
+            state for state in getattr(host, "_route_blocked_targets", set())
+            if state in getattr(host, "_state_data", {})
+            and host._unvisited_candidates(state)
+        ]
+        if blocked_work:
+            logger.error(
+                "frontier still has %d temporarily route-blocked target(s)",
+                len(blocked_work))
+            host.graph.stop_reason = "routing_incomplete"
+            host.review_debug.record_event(
+                "routing_incomplete", targets=sorted(blocked_work),
+                fail_count=host._backtrack_fail_count)
+            return outcome(True)
         logger.info("BFS frontier empty; traversal complete")
         host.graph.stop_reason = "frontier_empty"  # clean, fully explored
         host.review_debug.record_event(
@@ -105,7 +119,18 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
         pass
     target_path = host._state_data[nxt]["path"]
     target_hints = host._state_data[nxt].get("replay_hints") or None
-    ok, obs = host.router.route_to(current_obs, current_id, nxt)
+    route_result = host.router.route_to(current_obs, current_id, nxt)
+    if hasattr(route_result, "arrived"):
+        ok = route_result.arrived
+        obs = route_result.observation
+        route_status = route_result.status
+        failure_kind = route_result.failure_kind
+        landed_hint = route_result.landed_id
+    else:
+        ok, obs = route_result
+        route_status = "arrived" if ok else "retryable"
+        failure_kind = "legacy_route_failure"
+        landed_hint = None
     if not ok or obs is None:
         if host.graph.stop_reason == "state_restore_failed":
             logger.error(
@@ -113,10 +138,22 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
                 "without changing the persisted nodes or paths")
             return outcome(True)
         host._backtrack_fail_count += 1
-        logger.warning("backtrack to %s failed (%d/%d); marking "
-                       "unreachable", nxt, host._backtrack_fail_count,
-                       host.MAX_BACKTRACK_FAILS)
-        host.graph.mark_unreachable(nxt)
+        host._route_blocked_targets.add(nxt)
+        host._route_failures[(current_id, nxt)] = {
+            "status": route_status,
+            "failure_kind": failure_kind,
+            "landed_id": landed_hint,
+            "count": host._backtrack_fail_count,
+        }
+        host.review_debug.record_event(
+            "route_target_cooled_down", source=current_id, target=nxt,
+            status=route_status, failure_kind=failure_kind,
+            landed=landed_hint, fail_count=host._backtrack_fail_count)
+        logger.warning(
+            "route to %s failed (%d/%d, %s:%s); cooling it down for "
+            "this run without marking it unreachable",
+            nxt, host._backtrack_fail_count, host.MAX_BACKTRACK_FAILS,
+            route_status, failure_kind)
         if (host._active_state_mutation
                 and nxt == host._active_state_mutation.get("mutated_state")):
             logger.error("cannot route back to stateful mutation node %s; "
@@ -125,21 +162,19 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
             host.graph.stop_reason = "state_restore_failed"
             host.graph.save(host.graph_save_path)
             return outcome(True)
-        if host._bfs_queue and host._bfs_queue[-1] == nxt:
-            host._bfs_queue.pop()
-        else:
-            try:
-                host._bfs_queue.remove(nxt)
-            except ValueError:
-                pass
+        if landed_hint in host._state_data:
+            landed = host._state_data[landed_hint]
+            current_id = landed_hint
+            current_path = list(landed.get("path", []))
+            current_hints = list(landed.get("replay_hints", []) or [])
+            current_obs = obs
         host.graph.save(host.graph_save_path)
         if host._backtrack_fail_count >= host.MAX_BACKTRACK_FAILS:
-            logger.error("%d total backtrack failures for '%s' — "
-                         "frontier unreachable here; ending cleanly "
-                         "with %d states collected",
+            logger.error("%d total route failures for '%s'; unresolved "
+                         "frontier remains after %d states",
                          host._backtrack_fail_count, host.app_name,
                          host.graph.graph.number_of_nodes())
-            host.graph.stop_reason = "backtrack_unreachable"
+            host.graph.stop_reason = "routing_incomplete"
             return outcome(True)
         return outcome(False)
     recovered = recover_route_observation(host, obs)
@@ -168,20 +203,16 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
         host.review_debug.record_event(
             "backtrack_false_arrival", target=nxt, landed=landed_id,
             fail_count=host._backtrack_fail_count)
+        host._route_blocked_targets.add(nxt)
+        host._route_failures[(current_id, nxt)] = {
+            "status": "false_arrival", "failure_kind": "identity_mismatch",
+            "landed_id": landed_id, "count": host._backtrack_fail_count,
+        }
         logger.warning(
-            "backtrack to %s reported success but landed on %s "
-            "(false arrival on a sibling page) — marking %s unreachable "
-            "and evicting from frontier (%d/%d)",
+            "route to %s reported success but landed on %s; cooling %s "
+            "down for this run without deleting it from the frontier (%d/%d)",
             nxt, landed_id, nxt, host._backtrack_fail_count,
             host.MAX_BACKTRACK_FAILS)
-        host.graph.mark_unreachable(nxt)
-        if host._bfs_queue and host._bfs_queue[-1] == nxt:
-            host._bfs_queue.pop()
-        else:
-            try:
-                host._bfs_queue.remove(nxt)
-            except ValueError:
-                pass
         landed = host._state_data.get(landed_id)
         current_id = landed_id
         current_path = list(landed.get("path", [])) if landed else []
@@ -189,14 +220,14 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
         current_obs = obs
         host.graph.save(host.graph_save_path)
         if host._backtrack_fail_count >= host.MAX_BACKTRACK_FAILS:
-            logger.error("%d total backtrack failures for '%s' — "
-                         "frontier unreachable here; ending cleanly "
-                         "with %d states collected",
+            logger.error("%d total route failures for '%s'; unresolved "
+                         "frontier remains after %d states",
                          host._backtrack_fail_count, host.app_name,
                          host.graph.graph.number_of_nodes())
-            host.graph.stop_reason = "backtrack_unreachable"
+            host.graph.stop_reason = "routing_incomplete"
             return outcome(True)
         return outcome(False)
+    host._route_blocked_targets.discard(nxt)
     current_id = landed_id
     current_path = list(target_path)
     current_hints = list(target_hints or [])

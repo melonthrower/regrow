@@ -35,19 +35,6 @@ from gui_rewalk.src.core.graph.graph_quality_annotations import export_annotated
 
 QUALITY_MODEL_ENV = "GUIWALK_GRAPH_QUALITY_MODEL"
 QUALITY_MODEL_VERSION_ENV = "GUIWALK_GRAPH_QUALITY_MODEL_VERSION"
-QUALITY_USE_ARK_ENV = "GUIWALK_GRAPH_QUALITY_USE_ARK"
-QUALITY_ARK_BASE_URL_ENV = "GUIWALK_GRAPH_QUALITY_ARK_BASE_URL"
-
-
-def _env_bool(value: Any, default: bool = False) -> bool:
-    if value is None:
-        return default
-    normalised = str(value).strip().casefold()
-    if normalised in {"1", "true", "yes", "on"}:
-        return True
-    if normalised in {"0", "false", "no", "off", ""}:
-        return False
-    raise ValueError(f"invalid boolean environment value: {value!r}")
 
 
 def _default_report_path(graph_path: Path) -> Path:
@@ -208,26 +195,6 @@ def build_parser(environ: Optional[Mapping[str, str]] = None) -> argparse.Argume
         dest="model_version",
         default=env.get(QUALITY_MODEL_VERSION_ENV),
     )
-    try:
-        use_ark_default = _env_bool(env.get(QUALITY_USE_ARK_ENV), False)
-    except ValueError as exc:
-        parser.error(str(exc))
-    parser.add_argument(
-        "--use-ark",
-        action=argparse.BooleanOptionalAction,
-        default=use_ark_default,
-        help=f"use Volcengine ARK (env: {QUALITY_USE_ARK_ENV})",
-    )
-    parser.add_argument(
-        "--ark-api-base-url",
-        default=env.get(QUALITY_ARK_BASE_URL_ENV) or env.get("API_BASE_URL"),
-        help=f"ARK endpoint (env: {QUALITY_ARK_BASE_URL_ENV} or API_BASE_URL)",
-    )
-    parser.add_argument(
-        "--ark-api-key-env",
-        default="API_KEY",
-        help="name of the environment variable containing the ARK key",
-    )
     parser.add_argument(
         "--dashscope-api-key-env",
         default="DASHSCOPE_API_KEY",
@@ -251,25 +218,12 @@ def _temporary_agent_environment(
     client is constructed.  Secret values are never copied into reports or
     command defaults.
     """
-    if args.use_ark:
-        key = environ.get(args.ark_api_key_env)
-        if not key:
-            raise ValueError(
-                f"--use-vlm --use-ark requires environment variable {args.ark_api_key_env}"
-            )
-        if not args.ark_api_base_url:
-            raise ValueError(
-                "--use-vlm --use-ark requires --ark-api-base-url or "
-                f"{QUALITY_ARK_BASE_URL_ENV}/API_BASE_URL"
-            )
-        temporary = {"API_KEY": key, "API_BASE_URL": str(args.ark_api_base_url)}
-    else:
-        key = environ.get(args.dashscope_api_key_env)
-        if not key:
-            raise ValueError(
-                f"--use-vlm requires environment variable {args.dashscope_api_key_env}"
-            )
-        temporary = {"DASHSCOPE_API_KEY": key}
+    key = environ.get(args.dashscope_api_key_env)
+    if not key:
+        raise ValueError(
+            f"--use-vlm requires environment variable {args.dashscope_api_key_env}"
+        )
+    temporary = {"DASHSCOPE_API_KEY": key}
     old = {name: os.environ.get(name) for name in temporary}
     return old, temporary
 
@@ -311,7 +265,6 @@ def _build_vlm_judge(
             max_retry=args.max_retry,
             enable_ocr=False,
             enable_thinking=False,
-            use_ark=args.use_ark,
         )
     finally:
         for name, previous in old_environment.items():
@@ -370,7 +323,6 @@ def main(
         "mode": "rules+vlm" if judge else "rules-only",
         "model": str(args.model or "") if judge else None,
         "model_version": str(args.model_version or "") if judge else None,
-        "use_ark": bool(args.use_ark) if judge else None,
         "min_vlm_confidence": args.min_vlm_confidence,
     }
     if judge:

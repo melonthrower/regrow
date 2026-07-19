@@ -55,11 +55,72 @@
 
 M13 app switch 也只 launch/foreground，不清应用数据。M13 仍保留独立的 `PrerequisiteRuntime`/`VisualPrerequisiteAgent`，可为待执行 capability 绑定或创建前置资源并只清理本轮拥有的资源；这不是遍历 CLI 的默认行为。
 
+### Dayline desktop fixture
+
+桌面环境提供仓库自带的确定性应用，推荐入口为 `app_name="dayline"`，旧名
+`app_name="rewalk fixture"` 仅作兼容。它不是生产应用适配，
+而是纯视觉框架的已知真值 fixture：8 个语义 Page、30 个 block、43 个 control、3 个长页、
+共享桌面 sidebar、参数化列表、可逆状态、popup 与 dialog 都有机器可读 oracle。面向用户的
+Dayline UI 使用 1365×900 宽屏工作区、左侧导航和日常文档/活动/周报/设置文案，不显示测试术语。
+Oracle 的 block ID 必须与页面运行时 `data-block` 完全一致；当前详情页和周报页 app bar 分别为
+`record_detail.app_bar` 与 `coverage_report.app_bar`。fixture 构建器会把这组真值同步到单文件应用、
+inspector 和 Qwen-shaped 回复，图验证器再独立核对页面、控件与跳转覆盖。
+
+`launch_app()` 在启动前读取 `synthetic_app/index.html`，经现有 guest Python 执行通道写入
+`/tmp/gui_rewalk_fixture/index.html`，然后用最大化的 Chrome app mode 和独立
+`/tmp/gui_rewalk_fixture/profile` 启动。该路径不依赖公网或 host→guest 文件共享。
+`--clean_start` 只删除 fixture profile；同一 run 的 data-preserving restart 保留其 localStorage
+状态。普通 Chrome profile 和其他应用数据不在此清理范围内。
+
+`synthetic_app/qwen_responses.json` 是当前 `SEMANTIC_INVENTORY_PROMPT` 的 15 个几何无关预期
+回复，字段、block/element 结构和 active-surface 排除规则与现有 Qwen parser 相同；长页只列当前
+viewport 可见元素。真实运行仍调用原 prompt/模型，不读取 oracle。`QwenFixtureStub` 只供显式选择
+已知 observation 的离线 parser 测试，不做截图识别，不能冒充 live Qwen 验证。
+
+### Mingle Android fixture
+
+Android 环境另提供仓库自带的通讯应用 `app_name="mingle"`，包名
+`com.guirewalk.mingle`，入口 `.MainActivity`。`synthetic_mobile_app/mingle-debug.apk` 是 WebView
+包装的离线 APK；`mobile_ops.launch_app()` 在当前 AVD 会话第一次启动 Mingle 前执行
+`adb install -r`，成功后在该 env 上记忆已安装状态。普通 restart 保留应用数据；由于 Mingle 在
+`ANDROID_CLEAR_DATA_APPS` 白名单内，显式 `--clean_start` 可执行 `pm clear`。
+
+`synthetic_mobile_app/` 同时保存 8 Page、42 个页面控件、3 个长滚动范围、3 个 active surface 的
+oracle、人工 inspector、17 个 current-prompt Qwen-shaped 预期回复、graph validator、Playwright
+smoke/reference capture 与 Android 工程。真实遍历继续调用原 prompt/模型，不读取 oracle；APK 编译、
+headless 浏览器和离线 parser 测试不能替代已连接 emulator 上的真实 Qwen、点击与完成证书验证。
+
+### Local HTML visual backend
+
+`--vm_provider local_html --html_path <file>` 使用 `LocalHTMLGUIGenEnv` 在 headless Chromium 中直接
+承载仓库内 HTML fixture。该环境只向引擎提供固定视口 PNG、像素 click/type/press/scroll/drag/back、
+重载和关闭；Playwright 不参与 DOM 感知、元素定位、Page 身份、Router 或 oracle 比较。Mingle 推荐
+显式传 `--screen_width 412 --screen_height 915`，未传 `--html_path` 且 `app_name=mingle` 时使用
+`synthetic_mobile_app/index.html`。
+
+此后端不构造 Desktop/OSWorld 或 AndroidWorld 环境，不启动 VM/AVD，也跳过桌面 60 秒启动等待和
+应用生命周期安装。它用于快速隔离验证 screenshot/VLM、像素 grounding、StateGraph、Router、滚动
+账本与 completion；不验证 Android 系统栏、ADB、触控惯性、权限弹窗或平台生命周期，因此不能替代
+最终移动平台 smoke。`env.close()` 会关闭 page、context、browser 和 Playwright driver，不留后台实例。
+
+Local HTML 默认仍是 screenshot/pixel-only。调试时可独立设置
+`--fixture_oracle_inventory on|off` 与
+`--fixture_oracle_grounding on|off`（默认均为 `off`）。前者提供当前可见的
+fixture 真值区块/元素并跳过 semantic inventory、block localization、block
+identity；后者提供当前帧真值点击坐标并跳过 target grounding 与 target
+reviewer。Page/Variant、Router、frontier、scroll ledger 和 completion 仍走框架
+原逻辑。两个开关用于其他 provider 时 fail closed。Local HTML 将框架 `dx/dy`
+滚轮格数按每格 100 Playwright 像素换算，避免 8px 小位移被误判为 static。
+
 ### VMware provider 生命周期边界
 
 应用级 `data-preserving restart` 与 VM provider reset 是两层语义。当前正式桌面入口每次 fresh/resume
 都会执行 `env.reset()`；VMware provider 对已使用环境先回滚 `init_state` 快照，然后才做保留 app data 的
 kill/launch。入口 `finally` 调用 `env.close()` 并停止 VM。`--clean_start` 只决定回滚后的 app cache/data
+
+视觉入口可选 `--vlm_response_cache <directory>`。该目录属于模型调用层，不属于
+Local HTML、Android 或桌面环境状态；默认关闭。开启后仅精确复用角色、模型参数、完整
+prompt 和截图像素全部一致的原始回复，因此 prompt 修改会自然失效，不需要手工清缓存。
 是否清理，不控制快照回滚；当前没有 `--no-revert` 或 `--keep-vm-running` CLI。因此不能把“保留 app data”
 描述成跨独立 CLI 调用保留 VM 当前 delta。Router/focus 在同一 run 内的 restart 才共享该 run 的状态。
 
@@ -74,6 +135,23 @@ visual traversal. It derives the repository, OSWorld, OmniParser, and VM paths
 relative to itself; it requires `DASHSCOPE_API_KEY` from the current process
 environment and has no credential or machine-specific path default. The VM and
 model weights remain external artifacts; see `DEPLOY_LOCAL.md`.
+
+`run_visual_traversal.py` also exposes the opt-in, perception-only experiment
+`--block_first_inventory [--target_block <id-or-role>]`. With no target it writes
+`block_discovery.json`; with a unique target it additionally writes
+`selected_block_crop.png` and `block_inventory.json`. It is not accepted as a
+full-traversal mode and does not change desktop, Android, Local HTML, lifecycle,
+graph, or completion behavior.
+
+The optional `--block_image_mode full` sends the complete screenshot for the
+second stage and writes `selected_block_full.png`; `crop` is the default. This is
+an input experiment, not an environment capture mode or production traversal
+default.
+
+`--block_image_mode context_crop` sends the complete screenshot followed by the
+selected crop and writes both `selected_block_context_full.png` and
+`selected_block_crop.png`. The mode affects only the experimental model request;
+it does not change environment screenshots or graph artifacts.
 
 ## 2026-07-10 修改
 
@@ -103,3 +181,33 @@ model weights remain external artifacts; see `DEPLOY_LOCAL.md`.
   完成静态语法验证并通过。
 - 本轮没有启动 Android emulator、真实 Android Settings 或 VLM，以上结果不是 live/runtime 验收；
   历史日志若曾暴露凭据，仍需轮换凭据并限制访问、清理日志副本。
+
+## 2026-07-18 修改
+
+- 新增 `rewalk fixture` 桌面应用生命周期配置与 guest 内单文件安装；新增独立 profile 清理边界，
+  不改变现有应用 launch/reset/restart 语义。
+- 新增 `synthetic_app/`：App、oracle inspector、Qwen-shaped expected responses、离线 stub、
+  graph validator、Playwright smoke/reference capture 与使用说明。
+- 验证：`python -m pytest -q tests/test_synthetic_fixture_app.py
+  tests/test_app_lifecycle_preserve.py --basetemp artifacts/scratch/pytest_fixture_app_qwen`
+  -> `4 passed in 1.03s`；对新增/受影响 Python 文件的显式 `python -m py_compile ...` -> exit 0；
+  `python synthetic_app/smoke_test.py` ->
+  `PASS fixture navigation/state/overlay/scroll smoke`；`capture_reference.py` 成功生成 7 张参考图，
+  并人工检查 Home、Library/Activity 长图、popup、dialog 与 oracle inspector。
+- 以上是本机 headless Chromium、离线 stub 与静态/单元验证；未启动 VMware、未执行真实 Qwen/VLM、
+  未跑 live traversal，也未宣称 fixture graph 已通过 completion certificate。
+
+## 2026-07-18 修改（Dayline 桌面外观）
+
+- 将应用可见层改为 Dayline 日常桌面工作区：宽屏 sidebar、顶部工具栏、文档列表、活动流、周报、
+  设置和产品说明；内部 Page/control/action ID、数量和覆盖结构保持不变。
+- 新增推荐生命周期入口 `app_name="dayline"`，窗口识别使用 `Dayline`；旧
+  `rewalk fixture` 入口、相同 guest 安装目录与独立 profile 清理边界继续兼容。
+- oracle、15 份 Qwen-shaped 回复、Playwright 流程和参考图同步到新的可见文字，未修改
+  `SEMANTIC_INVENTORY_PROMPT` 或 parser contract。
+- 验证：`python -m pytest -q tests/test_synthetic_fixture_app.py
+  tests/test_app_lifecycle_preserve.py --basetemp artifacts/scratch/pytest_dayline_desktop_final2`
+  -> `4 passed in 1.01s`；受影响 Python 文件显式 `py_compile` -> exit 0；
+  `python synthetic_app/smoke_test.py` -> `PASS Dayline navigation/state/overlay/scroll smoke`；
+  `capture_reference.py` 重新生成 7 张 1365×900/全页参考图并人工检查 Home 和 Documents 长页。
+  未启动 VMware，未调用真实 Qwen/VLM，也未执行 live traversal/completion certificate。

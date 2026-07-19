@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, List, Mapping, MutableSet, Protocol, Sequence, Tuple
 
 from ..visual_filter import candidate_access_outcome
+from .router import is_peer_navigation_role
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,8 @@ class FrontierContext:
     stateful_scope_candidates: Callable[[str, List[Any]], List[Any]]
     is_generic_name: Callable[[str], bool]
     is_chrome_name: Callable[[str], bool]
+    has_direct_edge: Callable[[str, str, str], bool] = (
+        lambda _state_id, _name, _region_id: False)
 
 
 def is_data_control(elem: Any) -> bool:
@@ -225,9 +228,9 @@ def unvisited_candidates(state_id: str, context: FrontierContext) -> List[Any]:
         # highlight: on parse/timeout failure the fallback picks candidate[0].
         if getattr(e, "selected", False) and not _safe_stateful:
             e.visited = True
-            _rid = getattr(e, "region_id", "") or ""
-            if _rid and context.region_registry:
-                context.region_registry.mark_clicked(_rid, e.name)
+            # Selection is target evidence ("Bedtime" identifies this page),
+            # not evidence that this control was clicked from every shared host.
+            # Marking it region-clicked here amputated Alarm -> Bedtime.
             _drop(e, "selected_current")
             continue
         # [2026-07-08 用户 三层框架第2层] REGION-KEYED coverage ledger — the
@@ -239,8 +242,15 @@ def unvisited_candidates(state_id: str, context: FrontierContext) -> List[Any]:
         # page (the click was recorded per-state before the region became
         # shared). No-op when region_id is empty (mobile / desktop no-dedup).
         _rid = getattr(e, "region_id", "") or ""
+        # Region identity and functional coverage are separate ledgers.  A shared
+        # block may reuse its visual/function definition globally, but an action
+        # occurrence is covered only after THIS source state owns a verified edge.
+        # This is essential for host-relative controls such as More/Close/Back.
+        _source_needs_direct_edge = not context.has_direct_edge(
+            state_id, e.name, _rid)
         if not _safe_stateful and _rid and context.region_registry \
-                and context.region_registry.is_clicked(_rid, e.name):
+                and context.region_registry.is_clicked(_rid, e.name) \
+                and not _source_needs_direct_edge:
             e.visited = True
             _drop(e, "region_clicked")
             continue
@@ -248,7 +258,13 @@ def unvisited_candidates(state_id: str, context: FrontierContext) -> List[Any]:
         # already explored on THIS state drops the rest AND survives re-detection
         # (stale uid/name that live-dedup misses — the backups/files app-list
         # spin). This is what makes the per-frame "one representative" persist.
+        # ``group`` collapses parameterized content rows (alarms, songs, apps),
+        # never sibling navigation destinations.  A VLM may legitimately tag
+        # every bottom-nav tab as ``group=bottom_nav``; treating that as a
+        # homogeneous list makes one verified tab silently retire Bedtime, etc.
         _g = (getattr(e, "group", "") or "").strip()
+        if is_peer_navigation_role(getattr(e, "region", "") or ""):
+            _g = ""
         if _g and (state_id, _g) in context.explored_groups:
             _drop(e, "group_explored")
             continue
@@ -281,9 +297,11 @@ def unvisited_candidates(state_id: str, context: FrontierContext) -> List[Any]:
         if not _safe_stateful:
             if context.is_chrome_name(e.name) or \
                     " ".join((e.name or "").lower().split()) in shared:
-                # chrome (Back/Home/Close) OR a shared sidebar/tab entry:
-                # exploring it once ANYWHERE covers all pages -> global dedup.
-                if context.memory.is_explored(e.name):
+                # Shared definition reuse is global, but source action coverage is
+                # not.  A prior global hit can retire this occurrence only after
+                # its own source has a verified direct edge.
+                if context.memory.is_explored(e.name) \
+                        and not _source_needs_direct_edge:
                     e.visited = True
                     _drop(e, "shared_global_explored")
                     continue
@@ -305,6 +323,8 @@ def unvisited_candidates(state_id: str, context: FrontierContext) -> List[Any]:
         collapsed: List[Any] = []
         for e in out:
             g = (getattr(e, "group", "") or "").strip()
+            if is_peer_navigation_role(getattr(e, "region", "") or ""):
+                g = ""
             if g and g in seen_groups:
                 e.visited = True
                 _drop(e, "group_collapsed")

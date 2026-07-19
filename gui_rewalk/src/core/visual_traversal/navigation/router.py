@@ -184,11 +184,48 @@ class RouterClickResult:
         return cls("dispatch_unknown", observation, reason)
 
 
+@dataclass(frozen=True)
+class RouteResult:
+    """Verified route outcome with enough evidence for safe scheduling."""
+
+    status: str
+    observation: Any
+    landed_id: Optional[str] = None
+    failure_kind: str = ""
+    failed_edge: Optional[Dict[str, Any]] = None
+    action_dispatched: bool = False
+    attempts_used: int = 0
+
+    @property
+    def arrived(self) -> bool:
+        return self.status == "arrived"
+
+    def __iter__(self):
+        """Keep legacy two-value unpacking while callers adopt the contract."""
+        yield self.arrived
+        yield self.observation
+
+    def __eq__(self, other):
+        if isinstance(other, tuple) and len(other) == 2:
+            return (self.arrived, self.observation) == other
+        if not isinstance(other, RouteResult):
+            return NotImplemented
+        return (
+            self.status, self.observation, self.landed_id,
+            self.failure_kind, self.failed_edge, self.action_dispatched,
+            self.attempts_used,
+        ) == (
+            other.status, other.observation, other.landed_id,
+            other.failure_kind, other.failed_edge, other.action_dispatched,
+            other.attempts_used,
+        )
+
+
 class VisualRouter:
     """Fewest-hop router over the node-region-button graph (§11 Q1/Q2/Q6).
 
     Injected primitives (engine-provided, platform-agnostic):
-      identify_fn(obs, expected_state_id=None) -> state_id | None
+      identify_fn(obs, source_id=None) -> state_id | None
       click_button_fn(source_id, name, region_id, region_role, obs)
           -> RouterClickResult
       back_fn(obs, source_id=None) -> obs | None      # regionless platform Back
@@ -247,10 +284,11 @@ class VisualRouter:
             Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD}]
         return len(positional) <= 1
 
-    def _invoke_identify(self, obs: Any, expected_state_id: str = ""):
+    def _invoke_identify(self, obs: Any, source_id: str = ""):
+        """Identify from source-local context without exposing the final target."""
         if self._legacy_identify_callback:
             return self._identify(obs)
-        return self._identify(obs, expected_state_id or None)
+        return self._identify(obs, source_id or None)
 
     def _invoke_back(self, obs: Any, source_id: str = ""):
         if self._back is None:
@@ -292,9 +330,13 @@ class VisualRouter:
                     candidates.add(str(state_id))
         return next(iter(candidates)) if len(candidates) == 1 else None
 
-    def _verified_peer_target(self, graph, region_id: str,
-                              label: str) -> Optional[str]:
-        """Find a unique target verified for this button on another host."""
+    def _verified_shared_target(self, graph, region_id: str,
+                                label: str) -> Optional[str]:
+        """Find one unambiguous target observed for a shared control elsewhere.
+
+        This remains a prediction for the current host until a live click and
+        independent landing identity confirm it in that context.
+        """
         wanted = _norm(label)
         candidates = set()
         region = getattr(self.regions, "_regions", {}).get(region_id)
@@ -323,7 +365,18 @@ class VisualRouter:
         return not region_id or str(edge.get("source_region_id") or "") == str(region_id)
 
     # ── Q2 edge model ──────────────────────────────────────────────────────
-    def node_out_edges(self, node_id: str) -> Dict[str, Dict[str, Any]]:
+    def note_arrival(self, target_id: Optional[str], source_id: Optional[str]) -> None:
+        """Remember how the currently visible State was entered."""
+        if target_id:
+            self._live_arrival = (str(target_id), str(source_id or ""))
+
+    def _arrival_source(self, node_id: str) -> str:
+        live = getattr(self, "_live_arrival", None)
+        return live[1] if live and live[0] == str(node_id) else ""
+
+    def node_out_edges(self, node_id: str,
+                       arrival_source_id: Optional[str] = None
+                       ) -> Dict[str, Dict[str, Any]]:
         """[§11 Q2 — three-part graph: page → region → button → page]
         A page's out-edges = for every REGION the page contains (region.seen_on ∋
         page, ①), every BUTTON that region contains (region.names, ② — INCLUDING
@@ -363,18 +416,22 @@ class VisualRouter:
                     "source_id": node_id, "source_region_id": region_id,
                     "provenance": "shared_pending", "dst": None,
                 }
-                if is_peer_navigation_role(getattr(r, "role", "")):
-                    inferred = (
-                        self._verified_peer_target(g, region_id, btn)
-                        or self._selected_peer_target(region_id, btn)
-                    )
-                    if inferred is not None and inferred != node_id:
-                        edges[k].update({
-                            "dst": inferred,
-                            "provenance": "peer_inferred",
-                            "effect_kind": "peer_navigation",
-                        })
-        # direct out-edges (observed from THIS page) win
+                peer = is_peer_navigation_role(getattr(r, "role", ""))
+                inferred = self._verified_shared_target(g, region_id, btn)
+                if peer:
+                    inferred = inferred or self._selected_peer_target(region_id, btn)
+                if inferred is not None and inferred != node_id:
+                    edges[k].update({
+                        "dst": inferred,
+                        "provenance": ("peer_inferred" if peer
+                                       else "shared_predicted"),
+                        "effect_kind": ("peer_navigation" if peer
+                                        else "shared_action"),
+                        "probe_required": True,
+                    })
+        # Direct observations from this State override shared predictions.  One
+        # selector can have several targets when Back depends on entry history.
+        direct_by_key: Dict[str, List[Dict[str, Any]]] = {}
         if node_id in g:
             for _u, v, d in g.out_edges(node_id, data=True):
                 if not _routing_verified(d):
@@ -391,13 +448,47 @@ class VisualRouter:
                     "" if is_return else _replay_selector_value(d, "region"))
                 k = _norm(replay_label)
                 if k:
-                    edges[k] = {
+                    direct_by_key.setdefault(k, []).append({
                         "label": replay_label, "region": replay_region, "dst": v,
                         "source_id": node_id,
                         "source_region_id": _edge_source_region_id(g, node_id, d),
                         "provenance": "direct_verified",
                         "effect_kind": effect_kind,
-                    }
+                        "route_contexts": list(d.get("route_contexts") or []),
+                    })
+        context = str(arrival_source_id or "")
+        for key, candidates in direct_by_key.items():
+            selected: Optional[Dict[str, Any]] = None
+            if context:
+                exact = [candidate for candidate in candidates
+                         if context in candidate.get("route_contexts", [])]
+                exact_targets = {str(candidate["dst"]) for candidate in exact}
+                if len(exact_targets) == 1:
+                    selected = exact[0]
+                else:
+                    global_candidates = [candidate for candidate in candidates
+                                         if not candidate.get("route_contexts")]
+                    global_targets = {str(candidate["dst"])
+                                      for candidate in global_candidates}
+                    if len(global_targets) == 1:
+                        selected = global_candidates[0]
+                    else:
+                        all_targets = {str(candidate["dst"])
+                                       for candidate in candidates}
+                        if len(all_targets) == 1:
+                            selected = dict(candidates[0])
+                            selected.update({
+                                "provenance": "context_predicted",
+                                "probe_required": True,
+                            })
+            else:
+                targets = {str(candidate["dst"]) for candidate in candidates}
+                if len(targets) == 1:
+                    selected = candidates[0]
+            if selected is not None:
+                selected = dict(selected)
+                selected["route_context"] = context
+                edges[key] = selected
         return edges
 
     def expected_destinations(self, source_id: str,
@@ -436,8 +527,10 @@ class VisualRouter:
         return list(dict.fromkeys(ordered))
 
     # ── Q1 plan ────────────────────────────────────────────────────────────
-    def plan_route(self, current: str, target: str) -> Optional[List[Dict[str, Any]]]:
-        """BFS fewest-hops over direct verified destinations.
+    def plan_route(self, current: str, target: str,
+                   arrival_source_id: Optional[str] = None
+                   ) -> Optional[List[Dict[str, Any]]]:
+        """Use equal-hop planning for verified edges and predicted shared edges.
 
         Shared/pending and registered-but-unexplored buttons (dst=None) are
         skipped. Steps retain source, region, and provenance for the semantic
@@ -445,11 +538,12 @@ class VisualRouter:
         """
         if current == target:
             return []
-        seen = {current}
-        q: deque = deque([(current, [])])
+        start_context = str(arrival_source_id or self._arrival_source(current))
+        q: deque = deque([(current, start_context, [])])
+        seen = {(current, start_context)}
         while q:
-            node, path = q.popleft()
-            for _k, e in self.node_out_edges(node).items():
+            node, context, path = q.popleft()
+            for _k, e in self.node_out_edges(node, context).items():
                 dst = e["dst"]
                 if dst is None:            # registered but unexplored → not routable
                     continue
@@ -461,19 +555,241 @@ class VisualRouter:
                     "name": e["label"], "region": e["region"], "dst": dst,
                     "provenance": e.get("provenance", "direct_verified"),
                 }
+                if e.get("probe_required"):
+                    step["probe_required"] = True
+                if context:
+                    step["route_context"] = context
                 effect_kind = str(e.get("effect_kind") or "forward")
                 if effect_kind != "forward":
                     step["effect_kind"] = effect_kind
                 if dst == target:
                     return path + [step]
-                if dst not in seen:
-                    seen.add(dst)
-                    q.append((dst, path + [step]))
+                next_context = str(node)
+                next_key = (str(dst), next_context)
+                if next_key not in seen:
+                    seen.add(next_key)
+                    q.append((str(dst), next_context, path + [step]))
         return None
 
     # ── Q6 execute ─────────────────────────────────────────────────────────
     def route_to(self, current_obs: Any, current_id: str,
-                 target_id: str) -> Tuple[bool, Any]:
+                 target_id: str,
+                 arrival_source_id: Optional[str] = None) -> RouteResult:
+        """Navigate to a target and return verified, diagnostic evidence."""
+        obs = current_obs
+        if current_id == target_id:
+            return RouteResult("arrived", obs, current_id)
+        cur = current_id
+        cur_context = str(arrival_source_id or self._arrival_source(cur))
+        last_failure = "no_verified_path"
+        action_dispatched = False
+        attempts_used = 0
+        for attempt in range(self._replan_budget + 1):
+            attempts_used = attempt + 1
+            route = self.plan_route(cur, target_id, cur_context)
+            if route is None:
+                if self._back is not None:
+                    back_source = cur
+                    value = self._invoke_back(obs, back_source)
+                    if value is not None:
+                        obs = value
+                        action_dispatched = True
+                    back_cur = self._invoke_identify(obs, back_source)
+                    if back_cur and back_cur != back_source:
+                        self._persist_verified_hop(
+                            back_source, back_cur,
+                            _virtual_back_step(
+                                back_source,
+                                self._back_effect_kind(back_source)))
+                    if back_cur == target_id:
+                        return RouteResult(
+                            "arrived", obs, target_id,
+                            action_dispatched=action_dispatched,
+                            attempts_used=attempts_used)
+                    if back_cur and back_cur != cur:
+                        self.note_arrival(back_cur, back_source)
+                        cur = back_cur
+                        cur_context = back_source
+                        continue
+                last_failure = "no_verified_path"
+                break
+            if not route:
+                return RouteResult(
+                    "arrived", obs, cur,
+                    action_dispatched=action_dispatched,
+                    attempts_used=attempts_used)
+            ok, obs, new_cur, click_status = self._run_route(route, obs)
+            action_dispatched = action_dispatched or click_status in {
+                "action_dispatched", "dispatch_unknown"}
+            if ok:
+                return RouteResult(
+                    "arrived", obs, new_cur,
+                    action_dispatched=action_dispatched,
+                    attempts_used=attempts_used)
+            if click_status == "dispatch_unknown":
+                last_failure = "dispatch_unknown"
+            elif click_status == "not_attempted":
+                last_failure = "not_attempted"
+            elif new_cur is None:
+                last_failure = "identity_unknown"
+            else:
+                last_failure = "identity_mismatch"
+            if new_cur is not None and new_cur != cur:
+                cur_context = self._arrival_source(new_cur)
+                cur = new_cur
+                continue
+            if click_status in {"not_attempted", "dispatch_unknown"}:
+                break
+            if self._back is not None:
+                back_source = cur
+                value = self._invoke_back(obs, back_source)
+                if value is not None:
+                    obs = value
+                    action_dispatched = True
+                back_cur = self._invoke_identify(obs, back_source)
+                if back_cur and back_cur != back_source:
+                    self._persist_verified_hop(
+                        back_source, back_cur,
+                        _virtual_back_step(
+                            back_source,
+                            self._back_effect_kind(back_source)))
+                if back_cur == target_id:
+                    return RouteResult(
+                        "arrived", obs, target_id,
+                        action_dispatched=action_dispatched,
+                        attempts_used=attempts_used)
+                if back_cur and back_cur != cur:
+                    self.note_arrival(back_cur, back_source)
+                    cur = back_cur
+                    cur_context = back_source
+                    continue
+            break
+        if self._hard_reset_root is None:
+            status = "dispatch_unknown" if last_failure == "dispatch_unknown" \
+                else ("blocked" if last_failure == "no_verified_path" else "retryable")
+            return RouteResult(
+                status, obs, cur, last_failure,
+                action_dispatched=action_dispatched,
+                attempts_used=attempts_used)
+        root_id, obs = self._hard_reset_root()
+        if root_id is None:
+            return RouteResult(
+                "retryable", obs, None, "reset_identity_unknown",
+                action_dispatched=action_dispatched,
+                attempts_used=attempts_used)
+        if root_id == target_id:
+            return RouteResult(
+                "arrived", obs, target_id,
+                action_dispatched=True, attempts_used=attempts_used)
+        route = self.plan_route(
+            root_id, target_id, self._arrival_source(root_id))
+        if not route:
+            return RouteResult(
+                "blocked", obs, root_id, "no_verified_path",
+                action_dispatched=True, attempts_used=attempts_used)
+        ok, obs, landed, click_status = self._run_route(route, obs)
+        if ok:
+            return RouteResult(
+                "arrived", obs, landed,
+                action_dispatched=True, attempts_used=attempts_used)
+        return RouteResult(
+            "dispatch_unknown" if click_status == "dispatch_unknown"
+            else "retryable",
+            obs, landed,
+            ("identity_unknown" if landed is None else click_status),
+            action_dispatched=click_status in {
+                "action_dispatched", "dispatch_unknown"},
+            attempts_used=attempts_used)
+
+    def verify_return_path(self, target_obs: Any, source_id: str,
+                           target_id: str,
+                           return_step: Optional[Dict[str, Any]] = None
+                           ) -> RouteResult:
+        """Execute the chosen return control or platform Back, then restore."""
+        if return_step is not None:
+            return_step = dict(return_step)
+            return_step.setdefault("route_context", str(source_id))
+            return_step.setdefault("probe_required", True)
+            ok, return_obs, landed, click_status = self._run_route(
+                [return_step], target_obs)
+            if (not ok and click_status == "action_dispatched"
+                    and self._is_overlay_host_return(source_id, landed)):
+                # A page opened from a menu/dialog may correctly return to the
+                # overlay's bare host Page, not recreate the exact open-overlay
+                # State.  Persist the observed landing and restore from there.
+                actual_step = dict(return_step)
+                actual_step["dst"] = landed
+                self._persist_verified_hop(target_id, landed, actual_step)
+                ok = True
+            if not ok:
+                return RouteResult(
+                    "dispatch_unknown" if click_status == "dispatch_unknown"
+                    else "retryable",
+                    return_obs, landed, "return_control_failed",
+                    dict(return_step),
+                    click_status in {"action_dispatched", "dispatch_unknown"},
+                    1)
+            return_attempts = 1
+        else:
+            if self._back is None:
+                return RouteResult(
+                    "blocked", target_obs, target_id, "back_unavailable")
+            back_value = self._invoke_back(target_obs, target_id)
+            if back_value is None:
+                return RouteResult(
+                    "retryable", target_obs, target_id, "back_not_dispatched")
+            return_obs = back_value
+            return_attempts = 1
+            landed = self._invoke_identify(return_obs, target_id)
+            if landed and landed != target_id:
+                self._persist_verified_hop(
+                    target_id, landed,
+                    _virtual_back_step(
+                        target_id, self._back_effect_kind(target_id)))
+            if landed is None:
+                return RouteResult(
+                    "retryable", return_obs, None, "return_identity_unknown",
+                    action_dispatched=True, attempts_used=1)
+            if (landed != source_id
+                    and not self._is_overlay_host_return(source_id, landed)):
+                return RouteResult(
+                    "retryable", return_obs, landed,
+                    "return_landed_elsewhere",
+                    action_dispatched=True, attempts_used=1)
+        restore_source = landed or source_id
+        restored = self.route_to(
+            return_obs, restore_source, target_id,
+            arrival_source_id=str(target_id))
+        if not restored.arrived:
+            return RouteResult(
+                restored.status, restored.observation, restored.landed_id,
+                "target_restore_failed", restored.failed_edge,
+                True, restored.attempts_used + return_attempts)
+        return RouteResult(
+            "arrived", restored.observation, target_id,
+            action_dispatched=True,
+            attempts_used=restored.attempts_used + return_attempts)
+
+    def _is_overlay_host_return(self, source_id: str,
+                                landed_id: Optional[str]) -> bool:
+        """Whether ``landed_id`` is the bare host Page of an overlay source."""
+        if not landed_id or landed_id == source_id:
+            return False
+        source = self.state_data.get(str(source_id)) or {}
+        landed = self.state_data.get(str(landed_id)) or {}
+        surface_kind = " ".join(str(
+            source.get("surface_kind") or "").replace("_", " ")
+            .replace("-", " ").casefold().split())
+        if surface_kind not in {
+                "dialog", "popup", "popup menu", "menu", "overlay",
+                "drawer", "bottom sheet"}:
+            return False
+        source_page = str(source.get("page_id") or "")
+        landed_page = str(landed.get("page_id") or "")
+        return bool(source_page and source_page == landed_page)
+
+    def _route_to_legacy(self, current_obs: Any, current_id: str,
+                         target_id: str) -> Tuple[bool, Any]:
         """Navigate to ``target_id`` from ``current_id``. Returns (arrived, obs)."""
         obs = current_obs
         if current_id == target_id:
@@ -491,7 +807,7 @@ class VisualRouter:
                 if self._back is not None:
                     back_source = cur
                     obs = self._invoke_back(obs, back_source) or obs
-                    back_cur = self._invoke_identify(obs, target_id)
+                    back_cur = self._invoke_identify(obs, back_source)
                     if back_cur and back_cur != back_source:
                         self._persist_verified_hop(
                             back_source, back_cur,
@@ -531,7 +847,7 @@ class VisualRouter:
             if self._back is not None:
                 back_source = cur
                 obs = self._invoke_back(obs, back_source) or obs
-                back_cur = self._invoke_identify(obs, target_id)
+                back_cur = self._invoke_identify(obs, back_source)
                 if back_cur and back_cur != back_source:
                     self._persist_verified_hop(
                         back_source, back_cur,
@@ -614,7 +930,10 @@ class VisualRouter:
                             step["name"], result.status)
                 return False, result.observation or obs, cur, "not_attempted"
             obs = result.observation if result.observation is not None else obs
-            landed = self._invoke_identify(obs, str(step.get("dst") or ""))
+            landed = self._invoke_identify(
+                obs, str(step.get("source_id") or ""))
+            if landed is not None:
+                self.note_arrival(landed, str(step.get("source_id") or ""))
             if landed != step["dst"]:
                 # [2026-07-07 用户: 去掉乐观拐杖] NO optimism — report the ACTUAL
                 # region-set identity (None = "don't know where I am"), NEVER assume
@@ -624,8 +943,25 @@ class VisualRouter:
                 # desync. Region-set identity is reliable now, so require real proof.
                 logger.info("router: hop '%s' expected %s got %s — replan",
                             step["name"], step["dst"], landed)
+                if landed is not None:
+                    actual_step = dict(step)
+                    actual_step.update({
+                        "dst": landed,
+                        "predicted_target": step.get("dst"),
+                        "prediction_match": False,
+                        "provenance": "live_corrected",
+                    })
+                    self._persist_verified_hop(
+                        str(step.get("source_id") or ""), landed, actual_step)
                 return False, obs, landed, result.status
             cur = landed
-            if step.get("provenance") != "direct_verified":
-                self._persist_verified_hop(step["source_id"], landed, step)
+            if (step.get("provenance") != "direct_verified"
+                    or step.get("probe_required")):
+                verified_step = dict(step)
+                verified_step.update({
+                    "predicted_target": step.get("dst"),
+                    "prediction_match": True,
+                })
+                self._persist_verified_hop(
+                    step["source_id"], landed, verified_step)
         return True, obs, cur, "action_dispatched"  # all hops VERIFIED -> cur == dst

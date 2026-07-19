@@ -1,5 +1,5 @@
 """Compatibility import for the canonical navigation router module."""
 
-from .navigation.router import VisualRouter, _norm
+from .navigation.router import RouteResult, RouterClickResult, VisualRouter, _norm
 
-__all__ = ["VisualRouter"]
+__all__ = ["RouteResult", "RouterClickResult", "VisualRouter"]

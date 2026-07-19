@@ -731,9 +731,16 @@ class VisualStateRegistry:
         vp = normalize_button_names(names) - common
         if len(vp) < min_hits:
             return None  # only shared chrome visible -> cannot disambiguate
+        selected_vp = {token for token in vp
+                       if token.startswith("selected:")}
         scored = []
         for sid, node_set in self._buttons.items():
             node_disc = node_set - common
+            selected_node = {token for token in node_disc
+                             if token.startswith("selected:")}
+            if (selected_vp and selected_node
+                    and selected_vp != selected_node):
+                continue
             hits = len(vp & node_disc)
             if hits >= min_hits and hits / len(vp) >= min_overlap:
                 scored.append((hits, hits / len(vp), sid))

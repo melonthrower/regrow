@@ -197,6 +197,9 @@ class StateGraph:
         variant_signature: Optional[Any] = None,
         observed_facts: Optional[Dict[str, Any]] = None,
         visible_capabilities: Optional[List[Any]] = None,
+        semantic_blocks: Optional[List[Dict[str, Any]]] = None,
+        perception_mode: str = "",
+        geometry_mode: str = "",
     ) -> bool:
         """Add a visual node; return ``True`` only when it is new."""
         if state_id in self.graph:
@@ -215,6 +218,7 @@ class StateGraph:
             node["variant_id"] = resolved_variant
             if page_identity_version:
                 node["page_identity_version"] = str(page_identity_version)
+            node.pop("page_anchor_tokens", None)
             if variant_signature is not None:
                 node["variant_signature"] = copy.deepcopy(variant_signature)
             if observed_facts:
@@ -227,6 +231,12 @@ class StateGraph:
                     if capability not in visible:
                         visible.append(copy.deepcopy(capability))
                 node["visible_capabilities"] = visible
+            if semantic_blocks is not None:
+                node["semantic_blocks"] = copy.deepcopy(semantic_blocks)
+            if perception_mode:
+                node["perception_mode"] = str(perception_mode)
+            if geometry_mode:
+                node["geometry_mode"] = str(geometry_mode)
             self._register_page_variant(
                 state_id=state_id,
                 page_id=resolved_page,
@@ -269,6 +279,9 @@ class StateGraph:
             variant_signature=copy.deepcopy(variant_signature),
             observed_facts=copy.deepcopy(observed_facts or {}),
             visible_capabilities=copy.deepcopy(visible_capabilities or []),
+            semantic_blocks=copy.deepcopy(semantic_blocks or []),
+            perception_mode=str(perception_mode or "legacy_grounded"),
+            geometry_mode=str(geometry_mode or "stored_bbox"),
         )
         self._register_page_variant(
             state_id=state_id,
@@ -1131,6 +1144,7 @@ class StateGraph:
         action_steps: int = 1,
         action_sequence: Optional[List[Any]] = None,
         transition_kind: str = "",
+        effect_kind: str = "",
     ) -> int:
         """Commit a topology relation while retaining every semantic action."""
         if src not in self.graph or dst not in self.graph:
@@ -1186,6 +1200,7 @@ class StateGraph:
             linked_edge["action_sequence"] = [
                 _semantic_action(step) for step in (action_sequence or [])]
             linked_edge["transition_kind"] = str(transition_kind or "")
+            linked_edge["effect_kind"] = str(effect_kind or "")
             self._refresh_action_edge(linked_edge)
 
         previous = self.graph.get_edge_data(src, dst, default={}) or {}
@@ -1224,6 +1239,7 @@ class StateGraph:
             action_steps=max(0, int(action_steps or 0)),
             action_sequence=[_semantic_action(step) for step in (action_sequence or [])],
             transition_kind=str(transition_kind or ""),
+            effect_kind=str(effect_kind or ""),
             routing_verified=any(
                 edge.get("routing_verified") is True
                 for edge in self.action_edges
@@ -1758,6 +1774,10 @@ class StateGraph:
 
         graph = cls(app_name)
         graph.graph = nx.node_link_graph(data, edges=edges_key)
+        for _state_id, node in graph.graph.nodes(data=True):
+            node.pop("page_anchor_tokens", None)
+            if node.get("page_identity_version") == "hierarchical_page_identity_v1":
+                node["page_identity_version"] = "semantic_page_variant_v1"
         graph.pages = graph._normal_container(raw_pages, "page_id")
         graph.capabilities = graph._normal_container(
             raw_capabilities, "capability_id")
@@ -1895,6 +1915,11 @@ class StateGraph:
                 key=lambda attempt: int(attempt.get("action_index", 0) or 0),
             )
             attrs = copy.deepcopy(topology)
+            route_contexts = sorted({
+                str((attempt.get("evidence") or {}).get("route_context") or "")
+                for attempt in attempts
+                if str((attempt.get("evidence") or {}).get("route_context") or "")
+            })
             attrs.update({
                 "action": copy.deepcopy(representative.get("action") or {}),
                 "element_id": str(representative.get("element_id") or ""),
@@ -1910,6 +1935,7 @@ class StateGraph:
                 "action_edge_ids": [
                     str(edge.get("action_edge_id")) for edge in verified],
                 "routing_verified": True,
+                "route_contexts": route_contexts,
                 "action_steps": int(
                     representative.get("action_steps", attrs.get("action_steps", 1))
                     or 1),
@@ -1917,6 +1943,9 @@ class StateGraph:
                     representative.get("action_sequence") or []),
                 "transition_kind": str(
                     representative.get("transition_kind") or ""),
+                "effect_kind": str(
+                    representative.get("effect_kind")
+                    or attrs.get("effect_kind") or ""),
             })
             route.add_edge(source, target, **attrs)
         return route

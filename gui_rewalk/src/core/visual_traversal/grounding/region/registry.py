@@ -18,7 +18,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 # [2026-07-08] 区块匹配逐条打点(新块全名集/候选重叠分/命中者全名集/交集)—— 诊断
@@ -26,7 +26,6 @@ _log = logging.getLogger(__name__)
 _MATCH_DEBUG = os.environ.get("GUIWALK_REGION_MATCH_DEBUG", "0") not in ("0", "", "false", "False")
 
 _TOK = re.compile(r"[0-9a-z一-鿿]+")
-
 
 def _norm(s: str) -> str:
     return " ".join(_TOK.findall((s or "").lower()))
@@ -47,6 +46,8 @@ def element_member_token(element) -> str:
     The action/display prefix distinguishes a page title from a same-named button
     without depending on the VLM's noisier ``button`` versus ``link`` type label.
     """
+    if getattr(element, "identity_anchor", None) is False:
+        return ""
     name = _norm(getattr(element, "name", "") or "")
     if not name:
         return ""
@@ -154,6 +155,16 @@ class Region:
     observations: int = 1
     confirmed: bool = True
     pending_names: Dict[str, int] = field(default_factory=dict)
+    # Runtime-only visual evidence.  It is not part of semantic region identity
+    # and is not serialized into the graph contract.
+    visual_template: Any = None
+    visual_map: Any = None
+    # Semantic-inventory concepts are minted explicitly after a visual batch
+    # alignment. Their crop/descriptor are runtime evidence, never graph geometry.
+    semantic_concept: bool = False
+    surface_kind: str = ""
+    semantic_descriptor: Dict[str, Any] = field(default_factory=dict)
+    semantic_representative: Optional[bytes] = None
 
 
 class RegionRegistry:
@@ -230,6 +241,71 @@ class RegionRegistry:
                     identity & (hit.member_tokens or hit.names)))) if hit else "",
             )
         return best
+
+    def mint_semantic_concept(
+        self, *, role: str, names, action_names=None, surface_kind: str = "",
+        descriptor=None, representative: Optional[bytes] = None,
+    ) -> str:
+        """Mint a stable concept id without content-hash/overlap authority."""
+        self._n += 1
+        rid = f"r{self._n}"
+        ns = norm_names(names)
+        self._regions[rid] = Region(
+            id=rid, role=str(role or "other"), names=set(ns),
+            member_tokens=set(ns),
+            action_names=norm_names(action_names if action_names is not None else names),
+            confirmed=True, semantic_concept=True,
+            surface_kind=str(surface_kind or ""),
+            semantic_descriptor=dict(descriptor or {}),
+            semantic_representative=(bytes(representative)
+                                     if isinstance(representative, (bytes, bytearray))
+                                     else None),
+        )
+        return rid
+
+    def observe_semantic_concept(
+        self, region_id: str, *, names, action_names=None,
+        descriptor=None, representative: Optional[bytes] = None,
+    ) -> bool:
+        """Accumulate one visually-confirmed occurrence on an existing concept."""
+        region = self._regions.get(str(region_id or ""))
+        if region is None:
+            return False
+        region.semantic_concept = True
+        region.observations += 1
+        region.names |= norm_names(names)
+        region.member_tokens |= norm_names(names)
+        region.action_names |= norm_names(
+            action_names if action_names is not None else names)
+        if descriptor and not region.semantic_descriptor:
+            region.semantic_descriptor = dict(descriptor)
+        if (isinstance(representative, (bytes, bytearray))
+                and region.semantic_representative is None):
+            region.semantic_representative = bytes(representative)
+        return True
+
+    def mark_seen(self, region_id: str, node_id: str) -> None:
+        region = self._regions.get(str(region_id or ""))
+        if region is not None and node_id:
+            region.seen_on.add(str(node_id))
+
+    def semantic_candidate(self, region_id: str) -> Optional[Dict[str, Any]]:
+        region = self._regions.get(str(region_id or ""))
+        if region is None or not region.semantic_concept:
+            return None
+        return {
+            "concept_id": region.id,
+            "role": region.role,
+            "surface_kind": region.surface_kind,
+            "names": sorted(region.names),
+            "descriptor": dict(region.semantic_descriptor or {}),
+            "representative": region.semantic_representative,
+            "seen_on": sorted(region.seen_on),
+        }
+
+    def semantic_candidates(self) -> List[Dict[str, Any]]:
+        return [candidate for rid in self._regions
+                if (candidate := self.semantic_candidate(rid)) is not None]
 
     def register(self, role: str, names, scrollable: bool = False,
                  node_id: str = "", bbox=None, member_tokens=None,
@@ -329,6 +405,22 @@ class RegionRegistry:
     def name_of(self, region_id: str) -> str:
         r = self._regions.get(region_id)
         return r.name if r else ""
+
+    def remember_visual(self, region_id: str, *, template=None, visual_map=None) -> None:
+        """Attach a first-view crop and/or tall composite to a known region."""
+        r = self._regions.get(region_id)
+        if r is None:
+            return
+        if template is not None and r.visual_template is None:
+            r.visual_template = template
+        if visual_map is not None:
+            r.visual_map = visual_map
+
+    def visual_of(self, region_id: str) -> Tuple[Any, Any]:
+        r = self._regions.get(region_id)
+        if r is None:
+            return None, None
+        return r.visual_template, r.visual_map
 
     def regions_of(self, node_id: str) -> Set[str]:
         """The node's role-independent structural tokens: ``region:<rid>``.

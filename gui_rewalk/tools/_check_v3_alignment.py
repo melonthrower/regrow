@@ -2,7 +2,7 @@
 import json, os
 from PIL import Image, ImageDraw
 
-nodes_dir = "result_libre_calc_0412_v3/gen_data/Doubao/0/nodes"
+nodes_dir = "result_libre_calc_0412_v3/gen_data/Qwen/0/nodes"
 root_id = "ea243525d1f6e8df"
 
 # Load screenshot

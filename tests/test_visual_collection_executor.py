@@ -765,10 +765,23 @@ def test_navigation_derailment_replans_from_actual_identified_node() -> None:
     )
 
     assert result["success"] is True
-    assert adapter.executed == ["planned_direct", "recover_from_detour", "finish"]
+    assert adapter.executed == [
+        "planned_direct", "recover_from_detour", "finish", "finish"]
+    assert result["route_collection_attempt"] == 2
+    assert result["discarded_route_attempts"] == [{
+        "attempt": 1,
+        "final_status": "complete",
+        "action_steps": 3,
+        "route_corrections": [{
+            "app_id": "app", "source": "root",
+            "predicted_target": "target", "actual_target": "detour",
+            "route_context": "", "edge_key": None, "persisted": True,
+        }],
+    }]
     route = result["ref_results"][0]["route_provenance"]
-    assert [hop["committed"] for hop in route] == [False, True]
-    assert result["total_action_steps"] == 3
+    assert route == []
+    assert result["total_action_steps"] == 1
+    assert [step["kind"] for step in result["trajectory"]] == ["capability"]
 
 
 def test_vlm_ref_failure_never_commits_capability_or_success() -> None:

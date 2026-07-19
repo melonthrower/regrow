@@ -15,7 +15,6 @@ import httpx
 import numpy as np
 import openai
 from PIL import Image
-from volcenginesdkarkruntime import Ark
 
 
 logger = logging.getLogger("desktopenv.agent")
@@ -64,7 +63,7 @@ def encode_image(image: Any) -> str:
 
 
 class GUIGenAgent:
-    """Backend-neutral VLM transport for screenshot and text prompts.
+    """DashScope-compatible Qwen transport for screenshot and text prompts.
 
     The constructor keeps the historical keyword surface so existing visual
     tools remain callable, but only ``observation_type='screenshot'`` is valid.
@@ -85,7 +84,6 @@ class GUIGenAgent:
         max_retry: int = 3,
         enable_ocr: bool = False,
         enable_thinking: bool = False,
-        use_ark: bool = False,
         **_: Any,
     ):
         if observation_type != "screenshot":
@@ -103,26 +101,17 @@ class GUIGenAgent:
         self.max_retry = max_retry
         self.enable_ocr = enable_ocr
         self.enable_thinking = enable_thinking
-        self.use_ark = use_ark
         self.thoughts: list[Any] = []
         self.actions: list[Any] = []
         self.observations: list[Any] = []
 
-        if use_ark:
-            self.model_client = Ark(
-                api_key=os.environ.get("API_KEY"),
-                base_url=os.environ.get("API_BASE_URL"),
-                timeout=_vlm_timeout(),
-                max_retries=_VLM_CLIENT_MAX_RETRIES,
-            )
-        else:
-            self.model_client = openai.OpenAI(
-                api_key=os.environ.get("DASHSCOPE_API_KEY") or "sk-not-configured",
-                base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-                http_client=httpx.Client(timeout=_vlm_timeout()),
-                timeout=_vlm_timeout(),
-                max_retries=_VLM_CLIENT_MAX_RETRIES,
-            )
+        self.model_client = openai.OpenAI(
+            api_key=os.environ.get("DASHSCOPE_API_KEY") or "sk-not-configured",
+            base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            http_client=httpx.Client(timeout=_vlm_timeout()),
+            timeout=_vlm_timeout(),
+            max_retries=_VLM_CLIENT_MAX_RETRIES,
+        )
 
     def predict_mm(
         self, text_prompt: str, images: list[np.ndarray]
@@ -199,12 +188,7 @@ class GUIGenAgent:
         model: str,
         timeout_seconds: Optional[float] = None,
     ):
-        if self.use_ark:
-            extra_body = {
-                "chat_template_kwargs": {"enable_thinking": self.enable_thinking}
-            }
-        else:
-            extra_body = {"enable_thinking": self.enable_thinking}
+        extra_body = {"enable_thinking": self.enable_thinking}
         client = self.model_client
         try:
             client = client.with_options(timeout=_vlm_timeout(timeout_seconds))

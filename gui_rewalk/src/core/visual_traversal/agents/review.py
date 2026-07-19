@@ -10,11 +10,14 @@ import re
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+from PIL import Image, ImageDraw
+import io
 
 from .common import _img_arr, _norm_fn, _parse_json
 from ..prompts.grounding import (
     ANNOTATION_REVIEW_PROMPT,
     ANNOTATION_REVIEW_WITH_REGIONS_PROMPT,
+    TARGET_REVIEW_PROMPT,
 )
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,44 @@ class AnnotationReviewer:
             logger.info("review: %d wrong, %d missing, %d duplicate-group(s)",
                         len(wrong), len(missing), len(dup))
         return {"wrong": wrong, "missing": missing, "duplicate": dup, "ok": ok}
+
+    def review_target(self, screenshot_bytes: bytes, target: Any,
+                      stored_target: Any) -> Dict[str, Any]:
+        """Verify one named target on a single-box overlay; fail closed."""
+        empty = {"accepted": False, "reason": "review_unavailable"}
+        if self.agent is None or not screenshot_bytes or target is None:
+            return empty
+        try:
+            image = Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
+            x, y, width, height = [int(v) for v in target.bbox_xywh]
+            cx, cy = [int(v) for v in target.center]
+            draw = ImageDraw.Draw(image)
+            draw.rectangle([x, y, x + width, y + height], outline="red", width=4)
+            radius = 8
+            draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
+                         outline="blue", width=3)
+            draw.line([cx - radius, cy, cx + radius, cy], fill="blue", width=3)
+            draw.line([cx, cy - radius, cx, cy + radius], fill="blue", width=3)
+            prompt = TARGET_REVIEW_PROMPT.format(
+                name=str(getattr(stored_target, "name", "")),
+                category=str(getattr(stored_target, "category", "")),
+                el_type=str(getattr(stored_target, "el_type", "")),
+                block_role=str(getattr(stored_target, "region", "")),
+            )
+            from ..visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "target_review", prompt, [np.asarray(image)], self.ledger,
+                max_attempts=1)
+        except Exception as exc:
+            logger.warning("target reviewer failed: %s", exc)
+            return {"accepted": False, "reason": f"review_error:{exc}"}
+        parsed = _parse_json(response)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("accepted"), bool):
+            return {"accepted": False, "reason": "invalid_review_response",
+                    "raw_response": str(response or "")}
+        return {"accepted": parsed["accepted"],
+                "reason": str(parsed.get("reason") or ""),
+                "raw_response": str(response or "")}
 
     def review_with_regions(self, som_image, elements, regions) -> Dict[str, Any]:
         """[2026-07-08 用户] 合并质检:一次 VLM 调用同时核 元素框(wrong/missing/duplicate)

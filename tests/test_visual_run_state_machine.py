@@ -256,11 +256,15 @@ def _make_engine(
     engine._edge_dsts = {}
     engine._bfs_queue = deque()
     engine._backtrack_fail_count = 0
+    engine._route_blocked_targets = set()
+    engine._route_failures = {}
+    engine._return_probe_status = {}
     engine._moves_without_new = 0
     engine._last_node_count = 0
     engine._preserve_initial_surface = True
     engine._settle_enabled = False
     engine._verify_navigation_effect = True
+    engine._proactive_return_verification = False
     engine._is_touch = False
 
     engine.env = _Environment(trace, after_state.encode("ascii"))
@@ -297,6 +301,10 @@ def _make_engine(
         path: List[Dict[str, Any]],
         replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None,
     ) -> tuple[str, bool]:
+        # The real registration boundary exposes the just-observed inventory
+        # separately from durable node history.  This deterministic fake must
+        # model the same contract.
+        engine._last_live_observation_elements = [elem]
         state_id = _shot_state_id(obs["screenshot"])
         is_new = state_id not in engine.graph.nodes
         engine.graph.nodes.add(state_id)
@@ -773,6 +781,48 @@ def test_stateful_no_effect_discards_new_jitter_state_and_retries() -> None:
     )
 
 
+def test_stateful_function_delta_ignores_inverse_but_detects_new_control() -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _state_value_from_elements, _stateful_function_delta,
+    )
+
+    off = _element("Mute notifications")
+    off.stateful = True
+    off.state_key = "chat.mute"
+    off.state_value = "off"
+    on = _element("Mute notifications")
+    on.stateful = True
+    on.state_key = "chat.mute"
+    on.state_value = "on"
+    extra = _element("Muted contacts")
+    host = type("Host", (), {"_state_data": {
+        "off": {"elements": [off]},
+        "on": {"elements": [on]},
+        "on-extra": {"elements": [on, extra]},
+    }})()
+
+    changed, added, removed, inverse = _stateful_function_delta(
+        host, "off", "on", "chat.mute")
+    assert changed is False
+    assert added == removed == []
+    assert inverse is on
+
+    changed, added, removed, inverse = _stateful_function_delta(
+        host, "off", "on-extra", "chat.mute")
+    assert changed is True
+    assert added and removed == []
+    assert inverse is on
+
+    # A fresh landing may intentionally reuse the durable node identity.  Its
+    # live value and functions must still win over that node's historical list.
+    changed, added, removed, inverse = _stateful_function_delta(
+        host, "off", "off", "chat.mute", target_elements=[on, extra])
+    assert changed is True
+    assert added and removed == []
+    assert inverse is on
+    assert _state_value_from_elements([on], "chat.mute") == "on"
+
+
 def test_known_relaunch_landing_adopts_persisted_path() -> None:
     elem = _element("Bluetooth Toggle")
     elem.el_type = "checkbox"
@@ -903,13 +953,15 @@ def test_successful_resume_clears_stale_restore_failure_before_route_failure() -
     engine.run({"screenshot": b"root"})
 
     assert engine._backtrack_fail_count == 1
-    assert ("unreachable", "target") in trace
+    assert ("unreachable", "target") not in trace
+    assert engine._route_blocked_targets == {"target"}
+    assert engine._route_failures[("root", "target")]["status"] == "retryable"
     assert engine.graph.nodes == before_nodes
     assert {
         state_id: list(data.get("path") or [])
         for state_id, data in engine._state_data.items()
     } == before_paths
-    assert engine.graph.stop_reason == "frontier_empty"
+    assert engine.graph.stop_reason == "routing_incomplete"
 
 
 def main() -> int:

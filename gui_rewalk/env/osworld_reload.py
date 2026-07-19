@@ -480,7 +480,7 @@ class PythonController:
             else:
                 raise Exception(f"Unknown parameters: {parameters}")
 
-        elif action_type == "RIGHT_SINGLE":
+        elif action_type in ("RIGHT_SINGLE", "RIGHT_CLICK"):
             if parameters == {} or None:
                 self.execute_python_command("pyautogui.rightClick()")
             elif "x" in parameters and "y" in parameters:
@@ -490,7 +490,7 @@ class PythonController:
             else:
                 raise Exception(f"Unknown parameters: {parameters}")
 
-        elif action_type == "LEFT_DOUBLE":
+        elif action_type in ("LEFT_DOUBLE", "DOUBLE_CLICK"):
             if parameters == {} or None:
                 self.execute_python_command("pyautogui.doubleClick()")
             elif "x" in parameters and "y" in parameters:
@@ -527,6 +527,13 @@ class PythonController:
                 self.execute_python_command(
                     f"pyautogui.dragTo({x2}, {y2}, duration=1.0, button='left', mouseDownUp=True)")
 
+        elif action_type == "DRAG_TO":
+            if "x" not in parameters or "y" not in parameters:
+                raise Exception(f"Unknown parameters: {parameters}")
+            self.execute_python_command(
+                f"pyautogui.dragTo({parameters['x']}, {parameters['y']}, "
+                "duration=1.0, button='left', mouseDownUp=True)")
+
         elif action_type == "SCROLL":
             # todo: check if it is related to the operating system, as https://github.com/TheDuckAI/DuckTrack/blob/main/ducktrack/playback.py pointed out
             if "x" in parameters and "y" in parameters:
@@ -535,7 +542,14 @@ class PythonController:
                 self.execute_python_command(f"pyautogui.moveTo({x}, {y})")
             time.sleep(2)
             
-            if "direction" in parameters and "amount" in parameters:
+            if "dx" in parameters or "dy" in parameters:
+                if parameters.get("dx"):
+                    self.execute_python_command(
+                        f"pyautogui.hscroll({int(parameters['dx'])})")
+                if parameters.get("dy"):
+                    self.execute_python_command(
+                        f"pyautogui.vscroll({int(parameters['dy'])})")
+            elif "direction" in parameters and "amount" in parameters:
                 direction = parameters["direction"]
                 amount = parameters["amount"]
                 if direction == "up":
@@ -551,7 +565,7 @@ class PythonController:
             else:
                 raise Exception(f"Excute {action_type}, Unknown parameters: {parameters}")
 
-        elif action_type == "TYPE":
+        elif action_type in ("TYPE", "TYPING"):
             if "text" not in parameters:
                 raise Exception(f"Unknown parameters: {parameters}")
             # deal with special ' and \ characters

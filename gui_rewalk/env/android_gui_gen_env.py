@@ -180,6 +180,57 @@ class AndroidGUIGenEnv(gym.Env):
             pass
         return False
 
+    def _restart_adb_server(
+        self, *, wait_for_target: bool = False, timeout: float = 30.0
+    ) -> bool:
+        """Restart the host ADB daemon without touching host networking."""
+        logger.warning("Restarting ADB server for target %s", self.serial)
+        try:
+            subprocess.run(
+                [self.adb_path, "kill-server"],
+                capture_output=True, text=True, timeout=15,
+            )
+            started = subprocess.run(
+                [self.adb_path, "start-server"],
+                capture_output=True, text=True, timeout=20,
+            )
+            if started.returncode != 0:
+                logger.warning(
+                    "ADB server restart failed: %s",
+                    ((started.stdout or "") + (started.stderr or "")).strip()[:300],
+                )
+                return False
+        except Exception as exc:
+            logger.warning("ADB server restart failed: %s", exc)
+            return False
+
+        if not wait_for_target:
+            return True
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self._device_online():
+                return True
+            time.sleep(1)
+        logger.warning("ADB restarted but target %s did not reconnect", self.serial)
+        return False
+
+    def _recover_adb_transport(self) -> bool:
+        """Perform one bounded controller recovery after a capture failure."""
+        if not self._restart_adb_server(wait_for_target=True):
+            return False
+        try:
+            if self._aw_env is not None:
+                self._aw_env.close()
+        except Exception:
+            pass
+        self._aw_env = None
+        try:
+            self._connect_controller()
+            return True
+        except Exception as exc:
+            logger.warning("Failed to reconnect Android controller: %s", exc)
+            return False
+
     def _boot_completed(self) -> bool:
         try:
             return self._adb(
@@ -189,9 +240,14 @@ class AndroidGUIGenEnv(gym.Env):
             return False
 
     def _start_emulator(self):
-        if self._device_online() and self._boot_completed():
+        device_online = self._device_online()
+        if device_online and self._boot_completed():
             logger.info("Emulator %s already running", self.serial)
             return
+        if not device_online:
+            # Rebuild only the local ADB control daemon. Never reset the host
+            # network stack, DNS, adapter, or proxy.
+            self._restart_adb_server()
 
         cmd = [
             self.emulator_path,
@@ -349,6 +405,13 @@ class AndroidGUIGenEnv(gym.Env):
             screenshot = self.controller.get_screenshot()
         except Exception as e:
             logger.warning("Failed to fetch screenshot: %s", e)
+        if screenshot is None:
+            logger.warning("Screenshot unavailable; attempting one ADB recovery")
+            if self._recover_adb_transport():
+                try:
+                    screenshot = self.controller.get_screenshot()
+                except Exception as e:
+                    logger.warning("Screenshot retry failed after ADB recovery: %s", e)
         return {
             "screenshot": screenshot,
             "terminal": None,

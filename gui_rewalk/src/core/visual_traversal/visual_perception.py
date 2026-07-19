@@ -84,6 +84,21 @@ def _normalize_surface_kind(value: Any, *, is_modal: bool = False) -> str:
     return kind
 
 
+def _semantic_surface_conflict(payload: Dict[str, Any]) -> bool:
+    """Whether one inventory contradicts its own top-level active surface.
+
+    Block roles may expose an inconsistent response, but they must never select
+    or repair the active surface. The complete screenshot must be judged again.
+    """
+    if _normalize_surface_kind(payload.get("surface_kind")) != ACTIVE_SURFACE_PAGE:
+        return False
+    return any(
+        _normalize_surface_kind(block.get("role")) in ACTIVE_OVERLAY_SURFACE_KINDS
+        for block in (payload.get("blocks") or [])
+        if isinstance(block, dict)
+    )
+
+
 def _bbox_sufficiently_inside_surface(
     bbox_xywh: List[int],
     surface_xywh: Optional[List[int]],
@@ -209,6 +224,10 @@ class VisualElement:
     # preserves legacy/cached observations and remains eligible.
     identity_anchor: Optional[bool] = None
     geometry_status: str = "grounded"
+    # Stable identity remains ``name``.  This optional current-frame alias is
+    # the exact text on a subordinate button/value affordance inside a labeled
+    # compound control and is used only for live rebinding.
+    action_label: str = ""
 
     def is_dangerous(self) -> bool:
         normalized = " ".join((self.name or "").strip().lower().split())
@@ -246,6 +265,7 @@ def _function_record(element: VisualElement, category: str) -> Dict[str, Any]:
     return {
         "id": element.id,
         "name": element.name,
+        "action_label": element.action_label,
         "el_type": element.el_type,
         "interactive": element.interactive,
         "enabled": element.enabled,
@@ -288,6 +308,17 @@ def _availability_from_item(item: Optional[Dict[str, Any]]) -> Tuple[Optional[bo
     requires_permission = _optional_bool(item.get("requires_permission"))
     blocked_reason = str(item.get("blocked_reason") or "").strip().lower()
     return enabled, bool(requires_permission), blocked_reason
+
+
+def _action_label_from_item(item: Optional[Dict[str, Any]], *, name: str,
+                            interactive: bool, category: str) -> str:
+    """Keep only a distinct live affordance label for an interactive control."""
+    item = item if isinstance(item, dict) else {}
+    label = str(item.get("action_label") or "").strip()
+    if not interactive or category == "display":
+        return ""
+    normalize = lambda value: " ".join(str(value or "").casefold().split())
+    return "" if normalize(label) == normalize(name) else label
 
 
 _STATE_VALUES = frozenset({"off", "on", "mixed", "unknown"})
@@ -667,7 +698,8 @@ class VisualPerception:
                 return None
 
     def semantic_inventory(self, screenshot_bytes: bytes, *,
-                           force_refresh: bool = False) -> List["VisualElement"]:
+                           force_refresh: bool = False,
+                           navigation_context: str = "") -> List["VisualElement"]:
         """Return semantic blocks/elements; neither contract contains geometry."""
         from .visual_filter import candidate_priority, effective_category
         self._cur_frame_bytes = screenshot_bytes
@@ -697,10 +729,20 @@ class VisualPerception:
             if self.agent is None:
                 return []
             image = _to_pil(screenshot_bytes)
+            inventory_prompt = SEMANTIC_INVENTORY_PROMPT
+            if str(navigation_context or "").strip():
+                inventory_prompt += (
+                    "\n\nNAVIGATION CONTEXT (factual supporting evidence):\n"
+                    + str(navigation_context).strip()
+                    + "\nUse this context to disambiguate visually sparse destinations "
+                      "such as a screen saver, preview, or lock screen. The "
+                      "screenshot remains primary, but do not discard a clear "
+                      "source/action chain when naming an ambiguous frame."
+                )
             try:
                 from .visual_cache import predict_mm_role
                 response, *_ = predict_mm_role(
-                    self.agent, "semantic_inventory", SEMANTIC_INVENTORY_PROMPT,
+                    self.agent, "semantic_inventory", inventory_prompt,
                     [np.asarray(image)], getattr(self, "vlm_ledger", None),
                     max_attempts=1, timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
                     use_response_cache=not force_refresh)
@@ -708,10 +750,37 @@ class VisualPerception:
                 logger.warning("semantic inventory call failed: %s", exc)
                 return []
             payload = self._json_object(response)
-        self.last_semantic_inventory_response = str(response or "")
         if not payload:
             logger.warning("semantic inventory returned invalid JSON")
             return []
+        if _semantic_surface_conflict(payload):
+            # Do not promote an overlay from its block label. Rejudge the same
+            # complete frame so foreground selection stays a whole-image task.
+            if callable(provider):
+                logger.warning("fixture semantic inventory has a surface conflict")
+                return []
+            correction = (
+                inventory_prompt
+                + "\n\nCORRECTION: The previous answer contradicted its own "
+                  "top-level active surface. Reinspect the complete screenshot "
+                  "and decide the single frontmost interactive surface directly "
+                  "from the image before producing blocks. Do not repair or "
+                  "select the surface from a block role."
+            )
+            try:
+                response, *_ = predict_mm_role(
+                    self.agent, "semantic_inventory", correction,
+                    [np.asarray(image)], getattr(self, "vlm_ledger", None),
+                    max_attempts=1, timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
+                    use_response_cache=False)
+                payload = self._json_object(response)
+            except Exception as exc:
+                logger.warning("semantic active-surface correction failed: %s", exc)
+                return []
+            if not payload or _semantic_surface_conflict(payload):
+                logger.warning("semantic active-surface conflict persisted; discarding frame")
+                return []
+        self.last_semantic_inventory_response = str(response or "")
         self.last_page_name = str(payload.get("page") or "").strip() or None
         self.last_surface_kind = _normalize_surface_kind(payload.get("surface_kind"))
         self.last_is_modal = self.last_surface_kind in ACTIVE_OVERLAY_SURFACE_KINDS
@@ -759,7 +828,11 @@ class VisualPerception:
                     surface_kind=self.last_surface_kind,
                     surface_scrollable=self.last_surface_scrollable,
                     identity_anchor=_optional_bool(item.get("identity_anchor")),
-                    geometry_status="semantic_only")
+                    geometry_status="semantic_only",
+                    action_label=_action_label_from_item(
+                        item, name=name,
+                        interactive=bool(item.get("interactive", True)),
+                        category=category))
                 element.priority = (-1 if element.is_safe_stateful_surface()
                                     else candidate_priority(category, name))
                 member_ids.append(element.id)
@@ -861,6 +934,7 @@ class VisualPerception:
                             if str(v) != str(getattr(stored_target, "name", ""))][:8]
                 break
         target = {"name": getattr(stored_target, "name", ""),
+                  "action_label": getattr(stored_target, "action_label", ""),
                   "category": getattr(stored_target, "category", ""),
                   "type": getattr(stored_target, "el_type", ""),
                   "block_role": getattr(stored_target, "region", ""),
@@ -939,7 +1013,8 @@ class VisualPerception:
             category=str(getattr(stored_target, "category", "")),
             source="vlm_target_ground", region=str(getattr(stored_target, "region", "")),
             region_id=str(getattr(stored_target, "region_id", "")),
-            geometry_status="live_target")
+            geometry_status="live_target",
+            action_label=str(getattr(stored_target, "action_label", "") or ""))
         diagnostic.update({"status": "matched", "reason": str(payload.get("reason") or ""),
                            "coordinate_space": "normalized_1000",
                            "bbox_1000": [x0, y0, x1, y1],
@@ -1221,6 +1296,9 @@ class VisualPerception:
                 identity_anchor=(item.get("identity_anchor")
                                  if isinstance(item.get("identity_anchor"), bool)
                                  else None),
+                action_label=_action_label_from_item(
+                    item, name=name, interactive=bool(item.get("interactive", True)),
+                    category=str(item.get("category") or "display").strip().lower()),
             ))
         self.last_som_image = (_draw_som(image, [e.bbox_xywh for e in elements])
                                if elements else image_np)
@@ -1323,6 +1401,8 @@ class VisualPerception:
                                  if meta and isinstance(
                                      meta.get("identity_anchor"), bool)
                                  else None),
+                action_label=_action_label_from_item(
+                    meta, name=name, interactive=interactive, category=category),
             ))
         return elements
 

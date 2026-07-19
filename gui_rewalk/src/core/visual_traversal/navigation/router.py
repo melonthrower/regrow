@@ -20,6 +20,7 @@ real traversal is still identity-verified and then persisted source-locally.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import deque
@@ -46,6 +47,7 @@ _PEER_NAVIGATION_ROLES = frozenset({
 # Region member.  The sentinel only gives the verified graph edge a stable key;
 # it must never enter element coverage or target grounding.
 VIRTUAL_BACK_LABEL = "__NAVIGATE_BACK__"
+VIRTUAL_ACTION_PREFIX = "__NATIVE_ACTION__"
 
 
 def _virtual_back_step(source_id: str, effect_kind: str) -> Dict[str, Any]:
@@ -58,6 +60,17 @@ def _virtual_back_step(source_id: str, effect_kind: str) -> Dict[str, Any]:
         "provenance": "natural_return",
         "virtual_action": True,
     }
+
+
+def _native_action_label(action: Dict[str, Any]) -> str:
+    """Stable internal route key for a non-visual native platform action."""
+    action_type = str((action or {}).get("action_type") or "UNKNOWN")
+    payload = {
+        key: value for key, value in (action or {}).items()
+        if key not in {"x", "y"}
+    }
+    return (f"{VIRTUAL_ACTION_PREFIX}:{action_type}:"
+            f"{json.dumps(payload, ensure_ascii=False, sort_keys=True)}")
 
 
 def is_peer_navigation_role(role: Optional[str]) -> bool:
@@ -96,7 +109,7 @@ def _replay_selector_value(edge: Dict[str, Any], key: str) -> str:
 
 
 def _is_router_replayable(edge: Dict[str, Any]) -> bool:
-    """VisualRouter can replay one semantic click or one return primitive."""
+    """VisualRouter can replay one atomic native action."""
     if str(edge.get("transition_kind") or "").strip().casefold() \
             == "prerequisite_setup":
         return False
@@ -112,12 +125,19 @@ def _is_router_replayable(edge: Dict[str, Any]) -> bool:
     action_type = str(
         action.get("action_type") or action.get("type") or ""
     ).strip().upper()
-    effect_kind = str(edge.get("effect_kind") or "").strip().casefold()
-    if effect_kind in {"return", "dismiss_overlay"}:
-        return action_type in {"BACK", "PRESS"}
-    # Empty means a verified legacy topology edge. Other non-click primitives
-    # still need a recipe executor and remain unavailable to this router.
-    return not action_type or action_type == "CLICK"
+    native_types = {
+        # OSWorld computer_13.
+        "MOVE_TO", "CLICK", "MOUSE_DOWN", "MOUSE_UP", "RIGHT_CLICK",
+        "DOUBLE_CLICK", "DRAG_TO", "SCROLL", "TYPING", "PRESS",
+        "KEY_DOWN", "KEY_UP", "HOTKEY", "WAIT",
+        # AndroidWorld JSONAction.
+        "DOUBLE_TAP", "INPUT_TEXT", "KEYBOARD_ENTER", "LONG_PRESS",
+        "NAVIGATE_BACK", "NAVIGATE_HOME", "OPEN_APP", "SWIPE",
+        # Historical common adapter aliases.
+        "BACK", "HOME", "TYPE", "DRAG",
+    }
+    # Empty means a verified legacy semantic-click topology edge.
+    return not action_type or action_type in native_types
 
 
 def _edge_source_region_id(graph, source: str, edge: Dict[str, Any]) -> str:
@@ -234,6 +254,7 @@ class VisualRouter:
 
     def __init__(self, graph, region_registry, state_data,
                  identify_fn: Callable, click_button_fn: Callable,
+                 execute_action_fn: Optional[Callable] = None,
                  back_fn: Optional[Callable] = None,
                  hard_reset_root_fn: Optional[Callable] = None,
                  verified_transition_fn: Optional[Callable] = None,
@@ -248,6 +269,7 @@ class VisualRouter:
         self._click_button = click_button_fn
         self._legacy_click_callback = self._uses_legacy_click_signature(
             click_button_fn)
+        self._execute_action = execute_action_fn
         self._back = back_fn
         self._legacy_back_callback = (
             back_fn is not None and self._uses_legacy_context_signature(back_fn))
@@ -309,6 +331,16 @@ class VisualRouter:
         if value is None:
             return RouterClickResult.not_attempted(obs, "legacy_callback_none")
         return RouterClickResult.action_dispatched(value, "legacy_callback_observation")
+
+    def _invoke_action(self, step: Dict[str, Any], obs: Any) -> RouterClickResult:
+        if self._execute_action is None:
+            return RouterClickResult.not_attempted(obs, "native_action_unavailable")
+        value = self._execute_action(step, obs)
+        if isinstance(value, RouterClickResult):
+            return value
+        if value is None:
+            return RouterClickResult.not_attempted(obs, "native_action_none")
+        return RouterClickResult.action_dispatched(value, "native_action_observation")
 
     @staticmethod
     def _element_value(element: Any, key: str, default: Any = "") -> Any:
@@ -439,23 +471,34 @@ class VisualRouter:
                 if not _is_router_replayable(d):
                     continue
                 effect_kind = str(d.get("effect_kind") or "forward")
-                is_return = effect_kind.casefold() in {
-                    "return", "dismiss_overlay"}
-                replay_label = (
-                    VIRTUAL_BACK_LABEL if is_return else
-                    _replay_selector_value(d, "element_label"))
-                replay_region = (
-                    "" if is_return else _replay_selector_value(d, "region"))
+                action = d.get("action") if isinstance(d.get("action"), dict) else {}
+                action_type = str(
+                    action.get("action_type") or "").strip().upper()
+                visual_label = _replay_selector_value(d, "element_label")
+                if visual_label:
+                    replay_label = visual_label
+                    replay_region = _replay_selector_value(d, "region")
+                elif action_type in {"BACK", "NAVIGATE_BACK"}:
+                    replay_label = VIRTUAL_BACK_LABEL
+                    replay_region = ""
+                else:
+                    replay_label = _native_action_label(action)
+                    replay_region = ""
                 k = _norm(replay_label)
                 if k:
-                    direct_by_key.setdefault(k, []).append({
+                    candidate = {
                         "label": replay_label, "region": replay_region, "dst": v,
                         "source_id": node_id,
                         "source_region_id": _edge_source_region_id(g, node_id, d),
                         "provenance": "direct_verified",
                         "effect_kind": effect_kind,
                         "route_contexts": list(d.get("route_contexts") or []),
-                    })
+                    }
+                    # Stable semantic clicks retain the existing live element
+                    # executor. Native non-click actions need their full recipe.
+                    if action_type != "CLICK" or not visual_label:
+                        candidate["action"] = dict(action)
+                    direct_by_key.setdefault(k, []).append(candidate)
         context = str(arrival_source_id or "")
         for key, candidates in direct_by_key.items():
             selected: Optional[Dict[str, Any]] = None
@@ -555,6 +598,8 @@ class VisualRouter:
                     "name": e["label"], "region": e["region"], "dst": dst,
                     "provenance": e.get("provenance", "direct_verified"),
                 }
+                if isinstance(e.get("action"), dict) and e.get("action"):
+                    step["action"] = dict(e["action"])
                 if e.get("probe_required"):
                     step["probe_required"] = True
                 if context:
@@ -620,7 +665,8 @@ class VisualRouter:
                     attempts_used=attempts_used)
             ok, obs, new_cur, click_status = self._run_route(route, obs)
             action_dispatched = action_dispatched or click_status in {
-                "action_dispatched", "dispatch_unknown"}
+                "action_dispatched", "dispatch_unknown", "no_effect",
+                "identity_unknown"}
             if ok:
                 return RouteResult(
                     "arrived", obs, new_cur,
@@ -630,6 +676,8 @@ class VisualRouter:
                 last_failure = "dispatch_unknown"
             elif click_status == "not_attempted":
                 last_failure = "not_attempted"
+            elif click_status == "no_effect":
+                last_failure = "no_effect"
             elif new_cur is None:
                 last_failure = "identity_unknown"
             else:
@@ -638,7 +686,9 @@ class VisualRouter:
                 cur_context = self._arrival_source(new_cur)
                 cur = new_cur
                 continue
-            if click_status in {"not_attempted", "dispatch_unknown"}:
+            if click_status in {
+                    "not_attempted", "dispatch_unknown", "no_effect",
+                    "identity_unknown"}:
                 break
             if self._back is not None:
                 back_source = cur
@@ -698,14 +748,23 @@ class VisualRouter:
             obs, landed,
             ("identity_unknown" if landed is None else click_status),
             action_dispatched=click_status in {
-                "action_dispatched", "dispatch_unknown"},
+                "action_dispatched", "dispatch_unknown", "no_effect",
+                "identity_unknown"},
             attempts_used=attempts_used)
 
     def verify_return_path(self, target_obs: Any, source_id: str,
                            target_id: str,
-                           return_step: Optional[Dict[str, Any]] = None
+                           return_step: Optional[Dict[str, Any]] = None,
+                           fallback_step: Optional[Dict[str, Any]] = None,
                            ) -> RouteResult:
-        """Execute the chosen return control or platform Back, then restore."""
+        """Execute the chosen return control or platform Back, then restore.
+
+        A model-selected platform Back may be unsupported by a particular
+        driver even though the live page exposes one unambiguous return
+        control.  ``fallback_step`` is tried only after Back was dispatched,
+        produced no semantic movement, and identity confirms that we remain on
+        ``target_id``.  It is never used after landing on a different page.
+        """
         if return_step is not None:
             return_step = dict(return_step)
             return_step.setdefault("route_context", str(source_id))
@@ -713,13 +772,14 @@ class VisualRouter:
             ok, return_obs, landed, click_status = self._run_route(
                 [return_step], target_obs)
             if (not ok and click_status == "action_dispatched"
-                    and self._is_overlay_host_return(source_id, landed)):
-                # A page opened from a menu/dialog may correctly return to the
-                # overlay's bare host Page, not recreate the exact open-overlay
-                # State.  Persist the observed landing and restore from there.
-                actual_step = dict(return_step)
-                actual_step["dst"] = landed
-                self._persist_verified_hop(target_id, landed, actual_step)
+                    and landed is not None and landed != target_id):
+                # A confirmed return action defines its edge by the live landing,
+                # not by the page that happened to open the target.  _run_route
+                # has already persisted the corrected target->landed hop. Restore
+                # the probed target from that real page and keep traversing.
+                logger.info(
+                    "return probe: expected %s but landed on %s; accepting "
+                    "the verified live destination", source_id, landed)
                 ok = True
             if not ok:
                 return RouteResult(
@@ -741,21 +801,39 @@ class VisualRouter:
             return_obs = back_value
             return_attempts = 1
             landed = self._invoke_identify(return_obs, target_id)
-            if landed and landed != target_id:
-                self._persist_verified_hop(
-                    target_id, landed,
-                    _virtual_back_step(
-                        target_id, self._back_effect_kind(target_id)))
-            if landed is None:
+            back_step = _virtual_back_step(
+                target_id, self._back_effect_kind(target_id))
+            back_step.update({"source_id": target_id, "dst": source_id})
+            landing_status = self._classify_dispatched_landing(
+                back_step, landed)
+            if landing_status == "identity_unknown":
                 return RouteResult(
                     "retryable", return_obs, None, "return_identity_unknown",
                     action_dispatched=True, attempts_used=1)
-            if (landed != source_id
-                    and not self._is_overlay_host_return(source_id, landed)):
+            if landing_status == "no_effect":
+                if fallback_step is not None:
+                    logger.info(
+                        "return probe: platform Back stayed on %s; trying "
+                        "verified visible control %s",
+                        target_id, fallback_step.get("name", ""))
+                    fallback = self.verify_return_path(
+                        return_obs, source_id, target_id,
+                        return_step=fallback_step)
+                    return RouteResult(
+                        fallback.status, fallback.observation,
+                        fallback.landed_id, fallback.failure_kind,
+                        fallback.failed_edge,
+                        True,
+                        fallback.attempts_used + 1)
                 return RouteResult(
                     "retryable", return_obs, landed,
-                    "return_landed_elsewhere",
+                    "return_no_effect",
                     action_dispatched=True, attempts_used=1)
+            if landing_status == "prediction_corrected":
+                logger.info(
+                    "return probe: expected %s but Back landed on %s; "
+                    "accepting the verified live destination",
+                    source_id, landed)
         restore_source = landed or source_id
         restored = self.route_to(
             return_obs, restore_source, target_id,
@@ -899,6 +977,33 @@ class VisualRouter:
             logger.warning("router: failed to persist verified hop %s -> %s: %s",
                            source_id, target_id, exc)
 
+    def _classify_dispatched_landing(
+            self, step: Dict[str, Any], landed: Optional[str], *,
+            persist_match: bool = True) -> str:
+        """Separate an execution failure from a wrong destination prediction."""
+        source_id = str(step.get("source_id") or "")
+        expected_id = str(step.get("dst") or "")
+        actual_id = str(landed or "")
+        if not actual_id:
+            return "identity_unknown"
+        if actual_id == source_id and expected_id != source_id:
+            return "no_effect"
+        verified_step = dict(step)
+        verified_step.update({
+            "predicted_target": expected_id,
+            "prediction_match": actual_id == expected_id,
+        })
+        if actual_id != expected_id:
+            verified_step.update({
+                "dst": actual_id,
+                "provenance": "live_corrected",
+            })
+            self._persist_verified_hop(source_id, actual_id, verified_step)
+            return "prediction_corrected"
+        if persist_match:
+            self._persist_verified_hop(source_id, actual_id, verified_step)
+        return "prediction_match"
+
     def _run_route(self, route: List[Dict[str, Any]], obs: Any
                    ) -> Tuple[bool, Any, Optional[str], str]:
         """Execute a planned route hop-by-hop, verifying arrival each hop. Returns
@@ -908,8 +1013,14 @@ class VisualRouter:
             return True, obs, None, "not_attempted"
         cur = None
         for step in route:
-            if str(step.get("effect_kind") or "").casefold() in {
-                    "return", "dismiss_overlay"}:
+            action_type = str((step.get("action") or {}).get(
+                "action_type") or "").strip().upper()
+            if (isinstance(step.get("action"), dict) and step.get("action")
+                    and self._execute_action is not None):
+                result = self._invoke_action(step, obs)
+            elif (action_type in {"BACK", "NAVIGATE_BACK"}
+                  or str(step.get("effect_kind") or "").casefold() in {
+                    "return", "dismiss_overlay"}):
                 if self._back is None:
                     return False, obs, cur, "not_attempted"
                 value = self._invoke_back(obs, str(step.get("source_id") or ""))
@@ -934,6 +1045,17 @@ class VisualRouter:
                 obs, str(step.get("source_id") or ""))
             if landed is not None:
                 self.note_arrival(landed, str(step.get("source_id") or ""))
+            landing_status = self._classify_dispatched_landing(
+                step, landed, persist_match=False)
+            if landing_status != "prediction_match":
+                logger.info(
+                    "router: hop '%s' expected %s got %s (%s) — replan",
+                    step["name"], step["dst"], landed, landing_status)
+                post_status = (
+                    "action_dispatched"
+                    if landing_status == "prediction_corrected"
+                    else landing_status)
+                return False, obs, landed, post_status
             if landed != step["dst"]:
                 # [2026-07-07 用户: 去掉乐观拐杖] NO optimism — report the ACTUAL
                 # region-set identity (None = "don't know where I am"), NEVER assume

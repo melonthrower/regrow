@@ -42,7 +42,8 @@ def _region(role: str, names, seen_on) -> SimpleNamespace:
     return SimpleNamespace(role=role, names=set(names), seen_on=set(seen_on))
 
 
-def _router(graph: _Graph, *, regions=None, identify=None, click=None, back=None,
+def _router(graph: _Graph, *, regions=None, identify=None, click=None,
+            execute=None, back=None,
             reset=None, budget=3, quarantined=None, state_data=None,
             recorder=None) -> VisualRouter:
     return VisualRouter(
@@ -51,6 +52,7 @@ def _router(graph: _Graph, *, regions=None, identify=None, click=None, back=None
         state_data=state_data or {},
         identify_fn=identify or (lambda obs: obs),
         click_button_fn=click or (lambda _name, _region, obs: obs),
+        execute_action_fn=execute,
         back_fn=back,
         hard_reset_root_fn=reset,
         verified_transition_fn=recorder,
@@ -433,6 +435,29 @@ def test_predicted_shared_edge_is_executable_but_live_mismatch_is_corrected() ->
     assert persisted[0][2]["provenance"] == "live_corrected"
 
 
+def test_dispatched_click_that_stays_on_source_is_no_effect_not_correction() -> None:
+    graph = _Graph()
+    graph.edge("source", "expected", "Open")
+    persisted = []
+    backs = []
+    router = _router(
+        graph, budget=0,
+        identify=lambda _obs, _source=None: "source",
+        click=lambda *_args: RouterClickResult.action_dispatched("same_obs"),
+        back=lambda *_args: backs.append(True) or "unexpected_obs",
+        recorder=lambda source, target, step: persisted.append(
+            (source, target, step)),
+    )
+
+    result = router.route_to("source_obs", "source", "expected")
+
+    assert result.arrived is False
+    assert result.failure_kind == "no_effect"
+    assert result.action_dispatched is True
+    assert persisted == []
+    assert backs == []
+
+
 def test_same_visual_state_selects_back_target_by_arrival_context() -> None:
     graph = _Graph()
     graph.graph.add_edge(
@@ -799,6 +824,42 @@ def test_new_page_return_probe_persists_back_and_restores_target() -> None:
     assert persisted[0][2]["effect_kind"] == "return"
 
 
+def test_return_probe_falls_back_to_unique_control_when_back_has_no_effect() -> None:
+    graph = _Graph()
+    graph.edge("source", "target", "Open")
+    clicks = []
+    backs = []
+
+    def identify(obs, _source=None):
+        return {"source_obs": "source", "target_obs": "target"}.get(obs)
+
+    def click(source_id, name, _region_id, _role, _obs):
+        clicks.append((source_id, name))
+        return RouterClickResult.action_dispatched(
+            "source_obs" if source_id == "target" else "target_obs")
+
+    router = _router(
+        graph,
+        identify=identify,
+        click=click,
+        back=lambda _obs, _source=None: backs.append("back") or "target_obs",
+        budget=0,
+    )
+    result = router.verify_return_path(
+        "target_obs", "source", "target",
+        fallback_step={
+            "source_id": "target", "source_region_id": "app-bar",
+            "name": "Back to source", "region": "top_app_bar",
+            "dst": "source", "provenance": "return_probe_back_fallback",
+            "effect_kind": "return_via_control", "element_id": "1",
+        })
+
+    assert result.arrived is True
+    assert backs == ["back"]
+    assert clicks == [("target", "Back to source"), ("source", "Open")]
+    assert result.attempts_used == 3
+
+
 def test_return_probe_clicks_selected_control_then_restores_target() -> None:
     graph = _Graph()
     graph.edge("source", "target", "Open")
@@ -833,6 +894,85 @@ def test_return_probe_clicks_selected_control_then_restores_target() -> None:
     assert clicks == [("target", "Chats"), ("source", "Open")]
     assert persisted[0][0:2] == ("target", "source")
     assert persisted[0][2]["explore_on_verify"] is True
+
+
+def test_return_probe_executes_native_swipe_then_restores_target() -> None:
+    graph = _Graph()
+    graph.edge("source", "target", "Open")
+    actions = []
+    clicks = []
+
+    router = _router(
+        graph,
+        identify=lambda obs, _source=None: {
+            "source_obs": "source", "target_obs": "target"}.get(obs),
+        click=lambda source_id, *_args: clicks.append(source_id)
+        or RouterClickResult.action_dispatched("target_obs"),
+        execute=lambda step, _obs: actions.append(step["action"])
+        or RouterClickResult.action_dispatched("source_obs"),
+        budget=0,
+    )
+    result = router.verify_return_path(
+        "target_obs", "source", "target", return_step={
+            "source_id": "target", "source_region_id": "", "name": "",
+            "region": "", "dst": "source", "provenance": "return_probe",
+            "effect_kind": "return_native_action", "element_id": "",
+            "action": {"action_type": "swipe", "direction": "down"},
+        })
+
+    assert result.arrived is True
+    assert actions == [{"action_type": "swipe", "direction": "down"}]
+    assert clicks == ["source"]
+
+
+def test_return_probe_policy_skips_same_page_variant() -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _return_probe_policy,
+    )
+
+    host = SimpleNamespace(
+        _proactive_return_verification=True,
+        _state_data={
+            "with-banner": {"page_id": "p-clock"},
+            "without-banner": {"page_id": "p-clock"},
+        },
+        _is_data_control=lambda _element: False,
+    )
+    element = SimpleNamespace(risk="none")
+
+    enabled, reason = _return_probe_policy(
+        host, is_new=True, source_id="with-banner",
+        target_id="without-banner", element=element,
+        action={"action_type": "CLICK"}, pre_actions=[],
+        is_stateful=False, is_restore=False)
+
+    assert enabled is False
+    assert reason == "same_page_variant"
+
+
+def test_return_probe_policy_verifies_same_page_overlay_transition() -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _return_probe_policy,
+    )
+
+    host = SimpleNamespace(
+        _proactive_return_verification=True,
+        _state_data={
+            "clock": {"page_id": "p-clock", "surface_kind": "page"},
+            "more-menu": {
+                "page_id": "p-clock", "surface_kind": "popup_menu"},
+        },
+        _is_data_control=lambda _element: False,
+    )
+    element = SimpleNamespace(risk="none")
+
+    enabled, reason = _return_probe_policy(
+        host, is_new=True, source_id="clock", target_id="more-menu",
+        element=element, action={"action_type": "CLICK"}, pre_actions=[],
+        is_stateful=False, is_restore=False)
+
+    assert enabled is True
+    assert reason == "ordinary_navigation"
 
 
 def test_return_probe_accepts_bare_host_of_overlay_source() -> None:
@@ -874,13 +1014,18 @@ def test_return_probe_accepts_bare_host_of_overlay_source() -> None:
     assert persisted[0][0:2] == ("about", "home")
 
 
-def test_return_probe_records_actual_wrong_landing_without_fake_source_edge() -> None:
+def test_return_probe_accepts_actual_landing_and_restores_from_it() -> None:
     graph = _Graph()
     graph.graph.add_nodes_from(["source", "target", "other"])
+    graph.edge("other", "target", "Open target")
     persisted = []
+    clicks = []
     router = _router(
         graph,
-        identify=lambda obs, _source=None: "other",
+        identify=lambda obs, _source=None: {
+            "other_obs": "other", "target_obs": "target"}.get(obs),
+        click=lambda source_id, *_args: clicks.append(source_id)
+        or RouterClickResult.action_dispatched("target_obs"),
         back=lambda _obs, _source=None: "other_obs",
         recorder=lambda source, target, step: persisted.append(
             (source, target, step)),
@@ -888,8 +1033,12 @@ def test_return_probe_records_actual_wrong_landing_without_fake_source_edge() ->
     )
     result = router.verify_return_path("target_obs", "source", "target")
 
-    assert result.arrived is False
-    assert result.failure_kind == "return_landed_elsewhere"
-    assert result.landed_id == "other"
+    assert result.arrived is True
+    assert result.observation == "target_obs"
+    assert clicks == ["other"]
     assert [(source, target) for source, target, _step in persisted] == [
         ("target", "other")]
+    corrected = persisted[0][2]
+    assert corrected["predicted_target"] == "source"
+    assert corrected["prediction_match"] is False
+    assert corrected["provenance"] == "live_corrected"

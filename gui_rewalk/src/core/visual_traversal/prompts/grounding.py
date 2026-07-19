@@ -154,6 +154,28 @@ _HIERARCHICAL_IDENTITY_BOUNDARY = (
     "independent of whether the element is clickable."
 )
 
+_COMPOUND_CONTROL_IDENTITY_BOUNDARY = (
+    "\nCompound-control identity boundary: for a labeled setting/form/property "
+    "row whose persistent label defines one function and whose subordinate button "
+    "shows a changing value, status, or prerequisite action, use the persistent "
+    "functional label as name and output the exact current subordinate control text "
+    "as action_label (empty when there is no distinct text). Judge enabled from the "
+    "actual subordinate affordance: a visibly greyed, locked, or disabled button is "
+    "enabled=false even though its surrounding row and label are visible. Keep "
+    "interactive=true for such a disabled control and provide blocked_reason when "
+    "the visible context supports it. Do not apply this rule to repeated content/list "
+    "cards with a distinct action button: there the button's own stable label remains "
+    "name. action_label is observation-local and must never replace stable identity. "
+    "Before emitting a compound control, check four fields independently: stable "
+    "function name, literal current action_label, prerequisite state, and current "
+    "visual availability. If the subordinate action or nearby explanation says that "
+    "login, authorization, permission, or unlocking is required first, set "
+    "requires_permission=true and the matching blocked_reason. This prerequisite "
+    "action may itself be clickable, so do not infer enabled from permission state; "
+    "instead compare its actual styling with active controls. Muted low-contrast text "
+    "and fill are explicit disabled evidence and require enabled=false."
+)
+
 _STATEFUL_EFFECT_SCOPE_BOUNDARY = (
     "\nStrict effect-scope boundary for switches/toggles/checkboxes: use "
     "effect_scope=function_set only when the visible context gives concrete "
@@ -267,6 +289,7 @@ ELEMENT_SEMANTICS_CONTRACT = (
     + _LOCAL_FORM_COMPLETION_BOUNDARY
     + _FEATURE_ENTRY_CLASSIFICATION_BOUNDARY
     + _HIERARCHICAL_IDENTITY_BOUNDARY
+    + _COMPOUND_CONTROL_IDENTITY_BOUNDARY
 )
 
 # Every inventory path must use the same effect/safety contract.  The model
@@ -277,18 +300,34 @@ VLM_NAMING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 VLM_GROUNDING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 
 SEMANTIC_INVENTORY_PROMPT = r"""
-Inspect the raw GUI screenshot and build a semantic inventory. Do not localize
-anything. Coordinates and geometry are forbidden: do not output bbox, box,
-center, point, x, y, width, height, polygons, or normalized coordinates.
+Inspect the raw GUI screenshot and build a semantic inventory. First determine
+the single frontmost surface that is currently available for interaction. This
+active-surface decision happens before block discovery or element enumeration.
+If a dialog, popup menu, permission sheet, drawer, or other overlay is visible,
+it is the active surface even when it occupies only a small part of the screen;
+the underlying page is inactive context. Set surface_kind from this foreground
+surface, not from the larger background page. Inventory only controls and stable
+labels that belong to the active surface. The inactive background may help name
+the host page, but its blocks and elements MUST NOT be returned. Only when no
+overlay is present is the full page the active surface. Blocks partition the
+already-selected active surface; never use block discovery as the way to decide
+whether an overlay exists.
+
+Do not localize anything. Coordinates and geometry are forbidden: do not output
+bbox, box, center, point, x, y, width, height, polygons, or normalized coordinates.
 
 Return one JSON object with page, surface_kind (page/dialog/popup_menu),
 surface_scrollable (true/false/null), is_system_dialog, is_interruption, and
 blocks. Each block has role, note, scrollable, and elements. A block is a
 semantic/functional grouping, not a geometric crop.
+Splash screens, loading/progress-only screens, and other temporary startup
+frames with no usable application controls are interruptions: set
+is_interruption=true and do not describe them as functional application pages.
+They must be waited out rather than added to the navigation graph.
 Use stable roles such as top_app_bar, primary_navigation, content, alarm_list,
 floating_actions, dialog, or popup_menu. Do not emit model-local ids such as b0.
 
-Each element has name, type, interactive, category, selected, group, back,
+Each element has name, action_label, type, interactive, category, selected, group, back,
 enabled, requires_permission, blocked_reason, stateful, state_key, state_value,
 effect_scope, reversible, risk, and identity_anchor. category must be one of
 navigation/shallow/dangerous/display. Preserve visible labels, but exclude
@@ -340,14 +379,28 @@ the requested target (not merely a nearby real control) and that the marked
 click point lies on a safe clickable part of that target.
 
 Target name: {name}
+Current visible action label (may be empty): {action_label}
 Target category/type: {category} / {el_type}
 Semantic block role: {block_role}
+Prior inventory availability (untrusted; verify against this frame):
+enabled={enabled}, requires_permission={requires_permission}, blocked_reason={blocked_reason}
 
-Return only JSON: {{"accepted":true|false,"reason":"short explanation"}}.
+Return only JSON: {{"accepted":true|false,"enabled":true|false|null,
+"requires_permission":true|false,"blocked_reason":"",
+"reason":"short explanation"}}. blocked_reason must be empty or one of
+permission_required, application_login, system_authentication,
+system_settings_unlock.
 Reject a shifted, partial, neighboring, ambiguous, or semantically different
 box. Also reject when the click marker is on an adjacent control, empty space,
 an unsafe edge, or outside the target's clickable area, even if the rectangle
-itself is correct. Do not judge whether other controls are missing.
+itself is correct. Separately inspect the actual target's current styling and
+nearby explanatory text. Muted low-contrast text/fill compared with active
+controls is disabled evidence: return enabled=false and accepted=false. If
+login, authorization, permission, or unlocking is required first, return
+requires_permission=true with the matching blocked_reason and accepted=false,
+even when the prerequisite control itself appears clickable. accepted=true is
+allowed only for the correct, visibly enabled, policy-unblocked target. Do not
+judge whether other controls are missing.
 """.strip()
 
 __all__ = [

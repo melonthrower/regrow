@@ -164,6 +164,7 @@ def _portable_recipe(element: Any) -> List[Dict[str, Any]]:
     label = str(_get(element, "name", "") or "")
     selector = {
         "element_label": label,
+        "visible_action_label": str(_get(element, "action_label", "") or ""),
         "element_type": str(_get(element, "el_type", "") or ""),
         "region": str(_get(element, "region", "") or ""),
         "group": str(_get(element, "group", "") or ""),

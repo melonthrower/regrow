@@ -48,6 +48,15 @@ def _png_bytes() -> bytes:
     return buf.getvalue()
 
 
+def _changed_png_bytes() -> bytes:
+    rng = np.random.RandomState(42)
+    pixels = rng.randint(0, 256, (SCREEN[1], SCREEN[0], 3), dtype=np.uint8)
+    image = Image.fromarray(pixels, mode="RGB")
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def _element(name: str, bbox: list[int], *, surface: bool = False) -> VisualElement:
     x, y, width, height = bbox
     return VisualElement(
@@ -177,6 +186,112 @@ def test_short_popup_is_static_and_receives_zero_swipes() -> None:
     assert scope["top_restored"] is True
     assert scope["steps"] == 0
     assert scope["complete"] is True
+
+
+def test_explicit_non_scrollable_page_receives_zero_swipes() -> None:
+    engine = object.__new__(VisualTraversalEngine)
+    engine._is_touch = True
+    engine._stitch_node_image = False
+    engine._scroll_node_local_functions = []
+    engine.perception = type("P", (), {
+        "use_semantic_inventory": True,
+        "last_is_modal": False,
+        "last_surface_kind": ACTIVE_SURFACE_PAGE,
+        "last_surface_scrollable": False,
+        "last_page_name": "screen saver",
+        "last_node_local_functions": [],
+    })()
+    engine.env = _NoScrollEnv()
+    engine.graph = StateGraph("clock")
+    time_display = _element("09:46", [240, 600, 600, 240])
+    time_display.surface_kind = ACTIVE_SURFACE_PAGE
+    time_display.surface_scrollable = False
+
+    result = engine._scroll_aggregate(
+        {"screenshot": _png_bytes()}, [time_display], state_id="screen-saver")
+
+    assert result == [time_display]
+    assert engine.env.steps == 0
+    scope = engine.graph.scroll_ledger["state:screen-saver:page"]
+    assert scope["classification"] == "static"
+    assert scope["termination"] == "static"
+    assert scope["top_restored"] is True
+
+
+def test_explicit_non_scrollable_desktop_page_receives_zero_wheel_events() -> None:
+    engine = object.__new__(VisualTraversalEngine)
+    engine._is_touch = False
+    engine._stitch_node_image = False
+    engine._scroll_node_local_functions = []
+    engine.perception = type("P", (), {
+        "use_semantic_inventory": True,
+        "last_is_modal": False,
+        "last_surface_kind": ACTIVE_SURFACE_PAGE,
+        "last_surface_scrollable": False,
+        "last_page_name": "Timer",
+        "last_node_local_functions": [],
+    })()
+    engine.env = _NoScrollEnv()
+    engine.graph = StateGraph("clocks")
+    timer = _element("Timer", [240, 100, 600, 240])
+    timer.surface_kind = ACTIVE_SURFACE_PAGE
+    timer.surface_scrollable = False
+
+    result = engine._scroll_aggregate(
+        {"screenshot": _png_bytes()}, [timer], state_id="timer")
+
+    assert result == [timer]
+    assert engine.env.steps == 0
+    scope = engine.graph.scroll_ledger["state:timer:page"]
+    assert scope["classification"] == "static"
+    assert scope["termination"] == "static"
+    assert scope["top_restored"] is True
+
+
+def test_scroll_discards_frame_when_semantic_page_identity_changes() -> None:
+    class ShiftEnv:
+        def __init__(self) -> None:
+            self.steps = []
+
+        def step(self, action, pause=0.0):
+            del pause
+            self.steps.append(action)
+            return {"screenshot": _changed_png_bytes()}
+
+    class ShiftPerception:
+        use_semantic_inventory = True
+        last_is_modal = False
+        last_surface_kind = ACTIVE_SURFACE_PAGE
+        last_surface_scrollable = True
+        last_page_name = "screen saver"
+        last_node_local_functions = []
+
+        def semantic_inventory(self, _shot):
+            self.last_page_name = "Clock"
+            return [_element("Add alarm", [900, 1500, 120, 120])]
+
+    engine = object.__new__(VisualTraversalEngine)
+    engine._is_touch = True
+    engine._stitch_node_image = False
+    engine._scroll_node_local_functions = []
+    engine.perception = ShiftPerception()
+    engine.env = ShiftEnv()
+    engine.focus_guard = None
+    engine.graph = StateGraph("clock")
+    source = _element("09:46", [240, 600, 600, 240])
+    source.surface_kind = ACTIVE_SURFACE_PAGE
+    source.surface_scrollable = True
+
+    result = engine._scroll_aggregate(
+        {"screenshot": _png_bytes()}, [source], state_id="screen-saver")
+
+    assert result == [source]
+    assert len(engine.env.steps) == 1, "must not swipe the destination page"
+    scope = engine.graph.scroll_ledger["state:screen-saver:page"]
+    assert scope["termination"] == "surface_changed"
+    assert scope["top_restored"] is False
+    assert scope["complete"] is False
+    assert "screen saver" in scope["detail"] and "clock" in scope["detail"]
 
 
 def test_click_requires_same_live_overlay_not_background_label() -> None:

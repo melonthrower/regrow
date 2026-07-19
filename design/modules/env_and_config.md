@@ -211,3 +211,11 @@ it does not change environment screenshots or graph artifacts.
   `python synthetic_app/smoke_test.py` -> `PASS Dayline navigation/state/overlay/scroll smoke`；
   `capture_reference.py` 重新生成 7 张 1365×900/全页参考图并人工检查 Home 和 Documents 长页。
   未启动 VMware，未调用真实 Qwen/VLM，也未执行 live traversal/completion certificate。
+
+## OSWorld-native return actions (2026-07-19)
+
+The desktop `gen_data` controller accepts native OSWorld `computer_13`
+spellings used by return verification, including `RIGHT_CLICK`, `DOUBLE_CLICK`,
+`DRAG_TO`, `TYPING`, and `SCROLL` with `dx/dy`, while retaining older aliases.
+Native recipes are stored on verified graph edges and translated only by the
+environment adapter at execution time.

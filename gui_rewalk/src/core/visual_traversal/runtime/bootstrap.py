@@ -48,6 +48,19 @@ def bootstrap_traversal(host: TraversalRuntimeHost, initial_obs):
         )
     else:
         initial_obs = host._dismiss_interruptions(initial_obs, force_first=True)
+        if getattr(host, "_startup_surface_unresolved", False):
+            logger.error(
+                "startup surface is still a transient/interruption; "
+                "refusing to register it as an application state"
+            )
+            host.graph.stop_reason = "startup_interruption_unresolved"
+            host.graph.save(host.graph_save_path)
+            try:
+                host.vlm_ledger.save()
+            except Exception:
+                pass
+            host.review_debug.close()
+            return BootstrapOutcome(host.graph)
     resuming = bool(host.graph.graph.number_of_nodes())
     try:
         if resuming:

@@ -80,6 +80,10 @@ bootstrap/register
 
 ## 5. 页面身份
 
+- semantic inventory 先从整张实时截图判断唯一最前景可操作 surface，再在该 surface 内分 block；
+  overlay 即使只占小区域也优先，背景只作宿主页语义上下文且不得输出。顶层标签和 block 自相
+  矛盾时，同一整图最多重判一次；仍冲突就丢弃，不允许从 block 角色推导或修补 active surface。
+
 ### 5.1 普通点击后的登记
 
 `registration._try_map_guided()` 只在存在本次点击上下文时启用：
@@ -100,6 +104,14 @@ bootstrap/register
   state key 组成，不包含回复顺序、模型临时 ID、`category` 或 UI `type`。重访时先映射到既有
   元素，再合并实时状态；`dangerous` 不会被降级，已知 `navigation` 也不会因单次浅层分类抖动
   消失。capability discovery 只读取合并后的 canonical element ledger。
+- 复合控件把稳定功能名放在 `name`，把当前子按钮/值/状态放在可选 `action_label`。重访只刷新
+  alias 与实时状态，不因 `Sign in`、`Connected` 等文案变化而换 ID；与稳定名相同或属于纯展示
+  内容的 alias 会被清理。grounding、review 与文字回退优先使用 alias，图和 capability 仍使用
+  稳定功能名。
+- 单目标 reviewer 不只检查框和点击点，还独立核对实时 `enabled`、登录/授权前置条件和标准
+  `blocked_reason`。结果回写当前 canonical element；`availability_blocked` 直接终止本次定位，
+  不再以 correction hint 重试。应用登录、权限和系统认证阻塞统一收敛为当前不可执行，已有的
+  无密码 `system_settings_unlock` 仍可按特例执行。
 
 ### 5.2 Router 落地身份
 
@@ -142,6 +154,9 @@ Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observa
   动作和当前页有界安全控件，请页面身份模型选择平台 `BACK`、某个候选 `CLICK` 或 `DEFER`。
   Router 识别真实落点、只持久化身份验证通过的 return 边，再沿 verified 图恢复目标页；落到
   第三页时绝不伪造返回源页的边。模型选择的返回控件仅在返回验证成功后计入探索覆盖。
+- 模型选择平台 `BACK` 后，若身份验证证明动作无效且仍停在目标页，Router 只在存在唯一、
+  enabled、非危险且名称与来源页一致的可见返回控件时执行一次 control fallback。Back 已落到
+  第三页、候选不唯一或目的语义冲突时不使用 fallback。
 - 若返回来源本身是 overlay，关闭后真实落到相同 `page_id` 的裸宿主页属于有效的实际落点；
   Router 记录 overlay→裸宿主页，再从该宿主页重放动作恢复原 overlay，而不是把两张截图当同一 State。
 - 若模型选择的专用控件显式指向其他页面（例如 `Back to home`，但本次来源是 Activity），
@@ -158,6 +173,9 @@ Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observa
 - 登记边界同时返回本次 landing 的 live element inventory。节点重访可以继续保留 durable
   element ledger 的历史身份，但 state value、当前功能差异和 inverse selector 只能读取这份
   live inventory；旧节点字段不得覆盖实时截图证据。
+- stateful 事务在登记 landing 前冻结点击前 `before_value`。revisit merge 可以把 canonical
+  element 更新为实时 after 值，但效果判断、mutation 记录和 restore 仍使用冻结的 before，
+  防止引用同一可变元素对象时把 `off→on` 错算成 `on→on`。
 - 可逆 stateful 变化若未增加或移除功能，不创建持久 Variant：未提交的临时观察会被压回源
   节点，并用 live inventory 中的 inverse selector 立即恢复。只有功能集合真实变化时才探索
   新 surface。`stateful_no_effect` 只有在 fresh landing 且 pHash=0 时才能成为完成证据。
@@ -183,15 +201,25 @@ Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observa
   map/OCR/below-fold 定位。
 - 每个页面或稳定 Region scope 必须在 `scroll_ledger` 中证明 static，或证明到达 bottom 并
   回到 canonical top。
-- 短且不可滚动的 dialog/menu 记录为 static，不对背景页面发送滚动。
+- active surface 明确标为不可滚动时直接记录 static；短且不可滚动的 dialog/menu 也不对背景
+  页面发送滚动。
+- 每次滚动后的新截图必须先通过实时 surface 连续性检查，再参与元素聚合或长图。page、surface
+  kind 或选中主导航发生冲突时丢弃该帧，以 `surface_changed` 结束审计，并禁止在错误页面反向
+  滚动或把其元素写入旧节点。
 - 当前页候选耗尽但首次滚动审计不完整时只补审一次；仍不完整则以 `scroll_incomplete` 停止。
 
 ## 10. 调试隔离
+
+- 正式入口只走 Qwen semantic inventory；旧 YOLO/OCR/SoM 和 Qwen 一次性名称+坐标 inventory
+  参数已移除。semantic inventory 空回复会失败关闭，不存在隐式旧管线回退。
 
 - Local HTML 可以在后台运行相同状态机，无需 VM/AVD。
 - fixture oracle inventory/grounding 可以分别跳过元素识别和目标定位，专门验证调度、Router、
   登记、图和 completion。
 - exact VLM response cache 可以复用完全相同的模型请求；force-refresh 会绕过缓存。
+- `--inventory_repair_from` 是隔离的 saved-frame 实验：它读取第一次 `elements.json`，用同一
+  整图只补审遗漏、或仅被瞬时状态/动作文字表示的控件，结果写 `inventory_repair.json`。它不
+  自动并入 canonical ledger，也不改变正式遍历；先用 oracle 对新增真控件和新增误报分别计数。
 - Local HTML oracle inventory 会保留带 `aria-current=page` 的当前主导航项作为身份事实，但
   frontier 仍按 selected 状态过滤，不会把当前 tab 当成待点击动作。fixture 中已知可逆的状态
   控件可作为 navigation 类候选用于遍历逻辑实验；不可逆或高风险控件仍保持浅探测/延期。
@@ -219,3 +247,24 @@ Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observa
   稳定元素 ID、canonical capability 引用和 frontier 候选仍应一致。
 
 本轮最新行为和验证结果记录在 `design/changelog/2026-07.md`。
+
+## 12. Native return actions and transition-aware naming (2026-07-19)
+
+- `PageIdentityJudge.choose_return()` returns `decision=EXECUTE|DEFER` plus one
+  native action dictionary. Android uses AndroidWorld JSONAction names; desktop
+  uses OSWorld `computer_13` atomic actions.
+- Listed-control actions carry `choice_id`; Router resolves the stable element
+  on the live frame before attaching coordinates. Non-pointer actions retain
+  their native recipe. The generic executor deliberately does not run focus
+  recovery before landing identity, because recovery would hide the action's
+  real destination.
+- Router route derivation and replay retain verified native action dictionaries.
+  Historical semantic click and platform Back edges remain compatible.
+- New-frame semantic inventory is supplemented with the source page, opening
+  control, and up to three verified predecessor descriptions. The context is
+  evidence for ambiguous sparse frames, not a replacement for image evidence.
+- `_return_probe_policy` rejects a State/Variant transition only when both its
+  stable `page_id` and `surface_kind` match the source. A transient banner or
+  local content change cannot trigger an automatic return, while a page,
+  popup-menu, or dialog boundary still receives its own live return check even
+  when those surfaces share one host-page identity.

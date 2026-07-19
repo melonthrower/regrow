@@ -129,11 +129,32 @@ class AndroidController:
         from android_world.env import adb_utils
 
         action_type = action_json_dict.get("action_type")
-        if action_type in ("WAIT", "FAIL", "FINISHED", "DONE"):
+        if action_type in ("WAIT", "FAIL", "FINISHED", "DONE", "wait"):
             return
         params = action_json_dict.get("parameters") or {
             k: v for k, v in action_json_dict.items() if k != "action_type"
         }
+
+        # Accept AndroidWorld JSONAction names directly.  The traversal graph
+        # stores the native action; this adapter only translates execution to
+        # the pre-existing desktop-shaped primitives below.
+        native_aliases = {
+            "click": "CLICK",
+            "double_tap": "DOUBLE_CLICK",
+            "input_text": "TYPE",
+            "keyboard_enter": "PRESS",
+            "long_press": "LONG_PRESS",
+            "navigate_back": "BACK",
+            "navigate_home": "HOME",
+            "open_app": "OPEN_APP",
+            "scroll": "SCROLL",
+            "swipe": "SWIPE",
+        }
+        native_type = str(action_type or "").strip().casefold()
+        if native_type in native_aliases:
+            action_type = native_aliases[native_type]
+            if native_type == "keyboard_enter":
+                params = {**params, "key": "enter"}
 
         env = self._ctrl.env
 
@@ -158,6 +179,12 @@ class AndroidController:
         elif action_type == "TYPE":
             text = params.get("text", "")
             if text:
+                if (native_type == "input_text"
+                        and params.get("x") is not None
+                        and params.get("y") is not None):
+                    adb_utils.tap_screen(
+                        int(params["x"]), int(params["y"]), env)
+                    time.sleep(1.0)
                 adb_utils.type_text(text, env)
 
         elif action_type == "PRESS":
@@ -184,6 +211,26 @@ class AndroidController:
         elif action_type == "SCROLL":
             self._scroll(params)
 
+        elif action_type == "SWIPE":
+            # AndroidWorld SWIPE direction is the finger direction (the inverse
+            # of its SCROLL/content direction).
+            w, h = self.screen_size
+            mx, my = max(1, w // 12), max(1, h // 12)
+            cx, cy = w // 2, h // 2
+            direction = str(params.get("direction") or "").casefold()
+            endpoints = {
+                "down": ((cx, my), (cx, h - my)),
+                "up": ((cx, h - my), (cx, my)),
+                "right": ((mx, cy), (w - mx, cy)),
+                "left": ((w - mx, cy), (mx, cy)),
+            }
+            if direction not in endpoints:
+                raise ValueError(f"Invalid AndroidWorld swipe direction: {direction}")
+            (x1, y1), (x2, y2) = endpoints[direction]
+            cmd = adb_utils.generate_swipe_command(
+                x1, y1, x2, y2, duration_ms=500)
+            adb_utils.issue_generic_request(cmd, env)
+
         elif action_type == "DRAG":
             # Pixel-grounded drag with absolute endpoints (sliders/handles).
             # Swipe start->end as a slow press-drag; clamp on-screen so an edge
@@ -209,6 +256,12 @@ class AndroidController:
 
         elif action_type == "HOME":
             adb_utils.press_home_button(env)
+
+        elif action_type == "OPEN_APP":
+            app_name = str(params.get("app_name") or "").strip()
+            if not app_name:
+                raise ValueError("AndroidWorld open_app requires app_name")
+            adb_utils.launch_app(app_name, env)
 
         elif action_type in ("MOUSE_DOWN", "MOUSE_UP", "KEY_DOWN", "KEY_UP"):
             logger.debug("Ignoring desktop-only action on Android: %s", action_type)

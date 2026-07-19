@@ -154,6 +154,48 @@ class AndroidEnvLogGuardTest(unittest.TestCase):
         self.assertIsNotNone(env._aw_env)
         self.assertEqual(env.controller[0], "wrapped")
 
+
+class AndroidAdbRecoveryTest(unittest.TestCase):
+    def _env(self):
+        env = object.__new__(android_gui_gen_env.AndroidGUIGenEnv)
+        env.adb_path = "adb"
+        env.serial = "emulator-5554"
+        env._aw_env = None
+        return env
+
+    def test_restart_adb_server_waits_for_target_without_touching_network(self):
+        env = self._env()
+        results = [
+            SimpleNamespace(returncode=0, stdout="", stderr=""),
+            SimpleNamespace(returncode=0, stdout="daemon started", stderr=""),
+        ]
+        with mock.patch.object(
+            android_gui_gen_env.subprocess, "run", side_effect=results
+        ) as run, mock.patch.object(
+            env, "_device_online", side_effect=[False, True]
+        ), mock.patch.object(android_gui_gen_env.time, "sleep"):
+            self.assertTrue(env._restart_adb_server(wait_for_target=True))
+
+        self.assertEqual(run.call_args_list[0].args[0], ["adb", "kill-server"])
+        self.assertEqual(run.call_args_list[1].args[0], ["adb", "start-server"])
+        self.assertEqual(run.call_count, 2)
+
+    def test_get_obs_recovers_once_and_retries_current_screenshot(self):
+        env = self._env()
+        expected = object()
+        env.controller = mock.Mock()
+        env.controller.get_screenshot.side_effect = [
+            RuntimeError("no buffer space"), expected,
+        ]
+        with mock.patch.object(
+            env, "_recover_adb_transport", return_value=True
+        ) as recover:
+            observation = env._get_obs()
+
+        self.assertIs(observation["screenshot"], expected)
+        recover.assert_called_once_with()
+        self.assertEqual(env.controller.get_screenshot.call_count, 2)
+
     def test_loader_exception_still_restores_verbosity(self):
         error = LoaderFailure("fake loader failure")
         modules, absl_logging, events, emitted_info = _fake_runtime(

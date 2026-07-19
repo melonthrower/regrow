@@ -204,7 +204,8 @@ def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
 
     def predict(_agent, role, prompt, images, _ledger):
         captured.update(role=role, prompt=prompt, images=images)
-        return ('{"action":"CLICK","choice_id":"c1",'
+        return ('{"decision":"EXECUTE","action":{"action_type":"CLICK"},'
+                '"choice_id":"c1",'
                 '"reason":"Chats returns to the previous page"}', None)
 
     monkeypatch.setattr(
@@ -218,7 +219,8 @@ def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
             {"choice_id": "c1", "name": "Chats"},
         ])
 
-    assert decision["action"] == "CLICK"
+    assert decision["decision"] == "EXECUTE"
+    assert decision["action"] == {"action_type": "CLICK"}
     assert decision["choice_id"] == "c1"
     assert captured["role"] == "return_path"
     assert captured["images"] == [b"SOURCE", b"TARGET"]
@@ -226,13 +228,36 @@ def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
         lambda *_a, **_k: (
-            '{"action":"CLICK","choice_id":"not-allowed","reason":"bad"}',
+            '{"decision":"EXECUTE","action":{"action_type":"CLICK"},'
+            '"choice_id":"not-allowed","reason":"bad"}',
             None))
     rejected = judge.choose_return(
         b"SOURCE", b"TARGET", source_name="Chats", target_name="Contacts",
         transition="Open Contacts",
         candidates=[{"choice_id": "c0", "name": "Chats"}])
-    assert rejected["action"] == "DEFER"
+    assert rejected["decision"] == "DEFER"
+
+
+def test_return_path_judge_accepts_androidworld_swipe(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_a, **_k: (
+            '{"decision":"EXECUTE","action":'
+            '{"action_type":"swipe","direction":"down"},'
+            '"choice_id":"","reason":"The screen says swipe down to exit"}',
+            None))
+
+    decision = PageIdentityJudge(object()).choose_return(
+        b"SOURCE", b"TARGET", source_name="Fullscreen Mode Instruction",
+        target_name="Screen saver", transition="Got it", candidates=[],
+        platform="android")
+
+    assert decision["decision"] == "EXECUTE"
+    assert decision["action"] == {
+        "action_type": "swipe", "direction": "down"}
 
 
 def _map_host(registry, state_data, router, judge):

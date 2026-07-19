@@ -3,10 +3,8 @@
 Builds the environment and agent for the active ``visual_traversal`` engine.
 Two modes:
 
-  --perception-only --image <png>   Run VLM grounding or legacy YOLO+VLM
-                                     perception on ONE screenshot,
-                                     write som_labeled.png + elements.json so a
-                                     human can eyeball detection/naming quality.
+  --perception-only --image <png>   Run semantic Qwen perception on one
+                                     screenshot and write structured artifacts.
                                      No VM is started.
 
   (default)                          Full BFS visual traversal on the VM.
@@ -33,7 +31,7 @@ logger = logging.getLogger("visual_traversal.entry")
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Visual-driven (VLM+OmniParser) traversal")
+    p = argparse.ArgumentParser(description="Screenshot-driven semantic VLM traversal")
     # perception-only mode
     p.add_argument("--perception-only", action="store_true",
                    help="Run perception on a single image and exit (no VM)")
@@ -70,15 +68,6 @@ def parse_args() -> argparse.Namespace:
         help="Optional persistent exact-request cache for raw VLM replies. A "
              "reply is reused only when role, model/settings, full prompt and "
              "all screenshot pixels match; prompt edits invalidate it automatically.")
-    p.add_argument("--ocr_model_path", default="OmniParser/weights/icon_detect/model.pt")
-    p.add_argument("--caption_weights", default="",
-                   help="Florence-2 dir for caption fallback (optional)")
-    p.add_argument("--no_ocr", action="store_true",
-                   help="Disable OCR text recovery (YOLO-only detection)")
-    p.add_argument("--ocr_engine", default="easyocr", choices=["easyocr", "paddleocr"],
-                   help="OCR engine (OmniParser default = easyocr)")
-    p.add_argument("--ocr_lang", default="en,ch_sim",
-                   help="Comma-separated easyocr languages (e.g. 'en' for English-only)")
     # traversal limits / output
     p.add_argument("--max_states", type=int, default=30)
     p.add_argument("--max_actions", type=int, default=100)
@@ -107,29 +96,11 @@ def parse_args() -> argparse.Namespace:
                          "stopped (already-clicked buttons/sidebars are not re-"
                          "explored). Invalid, missing, or incompatible graphs fail "
                          "closed and are never replaced by a fresh run.")
-    p.add_argument("--box_threshold", type=float, default=0.05)
-    p.add_argument("--iou_threshold", type=float, default=0.7)
-    p.add_argument("--region_dedup", action="store_true",
-                   help="Desktop: VLM region segmentation + region tagging + "
-                        "cross-node region dedup (node-region-button data for "
-                        "the graph router; G2 round)")
-    p.add_argument("--stitch_node_image", action="store_true",
-                   help="STITCH_NODE_IMAGE: stitch a scrollable page's frames into "
-                        "one full-page composite, name it ONCE (fewer VLM calls), "
-                        "and use it as the node image. Android-only; identity is "
-                        "unchanged (element-set). Default off = per-viewport.")
-    p.add_argument("--vlm_grounding", action="store_true",
-                   help="VLM_GROUNDING: source elements from ONE VLM call that "
-                        "returns name+type+category+bbox directly (no YOLO/OCR). "
-                        "Recovers prominent rows YOLO misses (Settings 'Network & "
-                        "internet') and emits no OCR garbage. This mode does not "
-                        "load or fall back to OmniParser; empty grounding fails "
-                        "closed. Legacy mode still uses YOLO+OCR.")
     p.add_argument(
         "--semantic_inventory", action="store_true",
-        help="Experimental bbox-free semantic blocks/elements; geometry is produced "
-             "only by single-target live grounding. Takes priority over --vlm_grounding "
-             "and does not load OmniParser.")
+        help="BBox-free Qwen semantic blocks/elements; geometry is produced only "
+             "by single-target live grounding. This is the only traversal "
+             "inventory mode and is enabled by default.")
     p.add_argument(
         "--fixture_oracle_inventory", choices=["on", "off"], default="off",
         help="Fixture-only local_html diagnostic: on bypasses the element/block "
@@ -143,6 +114,11 @@ def parse_args() -> argparse.Namespace:
         help="Perception-only experiment: first discover block crops for the full "
              "screen, then optionally enumerate elements for one --target_block. "
              "Does not change the default traversal pipeline.")
+    p.add_argument(
+        "--inventory_repair_from", default="", metavar="ELEMENTS_JSON",
+        help="Perception-only experiment: review a saved first-pass elements.json "
+             "against --image and return only missing or materially misnamed "
+             "visible controls. Does not change the default traversal pipeline.")
     p.add_argument(
         "--target_block", default="", metavar="LOCAL_ID_OR_ROLE",
         help="With --block_first_inventory, analyze this unique discovered block "
@@ -232,27 +208,6 @@ def write_completion_certificate(graph, output_root: str) -> dict:
     return certificate
 
 
-def _build_perception(args):
-    # Direct VLM grounding locates and names elements itself. Loading OmniParser
-    # here consumed memory/startup time but could never contribute a fallback:
-    # the grounding path deliberately fails closed on an empty response.
-    if (getattr(args, "block_first_inventory", False)
-            or getattr(args, "semantic_inventory", False)
-            or getattr(args, "vlm_grounding", False)):
-        yolo = None
-    else:
-        from gui_rewalk.env.utils import get_yolo_model
-        yolo = get_yolo_model(args.ocr_model_path)
-    caption_mp = None
-    if args.caption_weights and os.path.isdir(args.caption_weights):
-        try:
-            from gui_rewalk.env.utils import get_caption_model_processor
-            caption_mp = get_caption_model_processor(model_path=args.caption_weights)
-        except Exception as e:
-            logger.warning("caption model load failed (%s); proceeding VLM-only", e)
-    return yolo, caption_mp
-
-
 def run_perception_only(args) -> int:
     import numpy as np
     from PIL import Image
@@ -277,15 +232,8 @@ def run_perception_only(args) -> int:
         # Lightweight test/custom agents may deliberately expose no writable
         # instance dictionary. Perception-only can still wire the ledger directly.
         pass
-    yolo, caption_mp = _build_perception(args)
-    perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
-                                  box_threshold=args.box_threshold,
-                                  iou_threshold=args.iou_threshold,
-                                  use_ocr=not args.no_ocr,
-                                  ocr_engine=args.ocr_engine,
-                                  ocr_languages=[s for s in args.ocr_lang.split(",") if s])
-    perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
-    perception.use_semantic_inventory = getattr(args, "semantic_inventory", False)
+    perception = VisualPerception(None, agent=agent)
+    perception.use_semantic_inventory = True
 
     os.makedirs(args.result_dir, exist_ok=True)
     from gui_rewalk.src.core.visual_traversal.visual_cache import (
@@ -300,6 +248,39 @@ def run_perception_only(args) -> int:
 
     with open(args.image, "rb") as f:
         shot = f.read()
+    repair_source = str(getattr(args, "inventory_repair_from", "") or "").strip()
+    if repair_source:
+        if not os.path.exists(repair_source):
+            logger.error("--inventory_repair_from does not exist: %s", repair_source)
+            ledger.save()
+            return 2
+        try:
+            with open(repair_source, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+            if isinstance(existing, dict):
+                existing = existing.get("elements")
+            if not isinstance(existing, list):
+                raise ValueError("expected a JSON list or an object with elements")
+        except Exception as exc:
+            logger.error("invalid --inventory_repair_from: %s", exc)
+            ledger.save()
+            return 2
+        from gui_rewalk.src.core.visual_traversal.inventory_repair import (
+            InventoryRepairExperiment,
+        )
+        result = InventoryRepairExperiment(agent, ledger=ledger).review(
+            shot, existing)
+        with open(os.path.join(args.result_dir, "inventory_repair.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        logger.info(
+            "inventory repair: existing=%d candidates=%d status=%s",
+            len(existing), len(result.get("candidates") or []),
+            result.get("status"),
+        )
+        ledger.save()
+        return 0 if result.get("status") == "ok" else 2
     if getattr(args, "block_first_inventory", False):
         from gui_rewalk.src.core.visual_traversal.block_first_inventory import (
             BlockFirstInventoryExperiment,
@@ -349,25 +330,18 @@ def run_perception_only(args) -> int:
             )
         ledger.save()
         return 0 if discovery.get("status") == "ok" else 2
-    elements = (perception.semantic_inventory(shot)
-                if perception.use_semantic_inventory
-                else perception.detect_and_name(shot))
-
-    if not perception.use_semantic_inventory and perception.last_som_image is not None:
-        Image.fromarray(perception.last_som_image).save(
-            os.path.join(args.result_dir, "som_labeled.png"))
+    elements = perception.semantic_inventory(shot)
     out = [e.to_dict() for e in elements]
     with open(os.path.join(args.result_dir, "elements.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
-    if perception.use_semantic_inventory:
-        with open(os.path.join(args.result_dir, "semantic_inventory.json"),
-                  "w", encoding="utf-8") as f:
-            json.dump({"page": perception.last_page_name,
-                       "surface_kind": perception.last_surface_kind,
-                       "blocks": perception.last_semantic_blocks},
-                      f, ensure_ascii=False, indent=2)
-        target_name = str(getattr(args, "target_element", "") or "").strip().casefold()
-        if target_name:
+    with open(os.path.join(args.result_dir, "semantic_inventory.json"),
+              "w", encoding="utf-8") as f:
+        json.dump({"page": perception.last_page_name,
+                   "surface_kind": perception.last_surface_kind,
+                   "blocks": perception.last_semantic_blocks},
+                  f, ensure_ascii=False, indent=2)
+    target_name = str(getattr(args, "target_element", "") or "").strip().casefold()
+    if target_name:
             candidates = [e for e in elements if e.name.strip().casefold() == target_name]
             target = candidates[0] if len(candidates) == 1 else None
             grounded = perception.ground_target(shot, target) if target is not None else None
@@ -378,9 +352,16 @@ def run_perception_only(args) -> int:
                 from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewer
                 reviewer = AnnotationReviewer(agent, ledger=ledger)
                 review = reviewer.review_target(shot, grounded, target)
+                if "enabled" in review:
+                    target.enabled = review.get("enabled")
+                if isinstance(review.get("requires_permission"), bool):
+                    target.requires_permission = review["requires_permission"]
+                if isinstance(review.get("blocked_reason"), str):
+                    target.blocked_reason = review["blocked_reason"]
                 attempts.append({"diagnostic": dict(perception.last_target_grounding),
                                  "review": dict(review)})
-                if review.get("accepted") is not True:
+                if (review.get("accepted") is not True
+                        and review.get("availability_blocked") is not True):
                     grounded = perception.ground_target(
                         shot, target, force_refresh=True,
                         correction_hint=str(review.get("reason") or ""))
@@ -496,15 +477,8 @@ def run_full(args) -> int:
             screen_size=(args.screen_width, args.screen_height),
             headless=args.headless, os_type="Ubuntu",
         )
-    yolo, caption_mp = _build_perception(args)
-    perception = VisualPerception(yolo, agent=agent, caption_mp=caption_mp,
-                                  box_threshold=args.box_threshold,
-                                  iou_threshold=args.iou_threshold,
-                                  use_ocr=not args.no_ocr,
-                                  ocr_engine=args.ocr_engine,
-                                  ocr_languages=[s for s in args.ocr_lang.split(",") if s])
-    perception.use_vlm_grounding = getattr(args, "vlm_grounding", False)
-    perception.use_semantic_inventory = getattr(args, "semantic_inventory", False)
+    perception = VisualPerception(None, agent=agent)
+    perception.use_semantic_inventory = True
     if bool(getattr(env, "fixture_oracle_inventory", False)):
         perception.fixture_inventory_provider = env.fixture_semantic_inventory
 
@@ -607,8 +581,8 @@ def run_full(args) -> int:
             output_root=output_root, initial_obs=obs,
             max_states=args.max_states, max_actions=args.max_actions,
             relaunch_fn=relaunch_fn,
-            stitch_node_image=getattr(args, "stitch_node_image", False),
-            region_dedup=getattr(args, "region_dedup", False),
+            stitch_node_image=False,
+            region_dedup=False,
             resume_path=resume_graph_path,
             verify_navigation_effect=getattr(
                 args, "verify_navigation_effect", True),
@@ -641,6 +615,7 @@ def run_full(args) -> int:
 
 def main() -> int:
     args = parse_args()
+    args.semantic_inventory = True
     fixture_inventory = args.fixture_oracle_inventory == "on"
     fixture_grounding = args.fixture_oracle_grounding == "on"
     if fixture_inventory:
@@ -650,13 +625,11 @@ def main() -> int:
             and args.vm_provider != "local_html"):
         logger.error("fixture oracle switches require --vm_provider local_html")
         return 2
-    if fixture_grounding and not args.semantic_inventory:
-        logger.error(
-            "--fixture_oracle_grounding on requires --semantic_inventory or "
-            "--fixture_oracle_inventory on")
-        return 2
     if args.block_first_inventory and not args.perception_only:
         logger.error("--block_first_inventory currently requires --perception-only")
+        return 2
+    if args.inventory_repair_from and not args.perception_only:
+        logger.error("--inventory_repair_from currently requires --perception-only")
         return 2
     if args.perception_only:
         return run_perception_only(args)

@@ -9,9 +9,18 @@ from .grounding import ELEMENT_SEMANTICS_CONTRACT
 
 
 BLOCK_DISCOVERY_PROMPT = r"""
-Inspect the raw GUI screenshot and divide only the currently active application
-surface into visible functional/visual blocks. This first stage discovers blocks
-only: do not list, name, classify, or count any elements or controls.
+Inspect the raw GUI screenshot. Before discovering any blocks, determine the
+single frontmost surface that is currently available for interaction. If a
+dialog, popup menu, permission sheet, drawer, or other overlay is visible, it is
+the active surface even when it occupies only a small part of the screen. The
+underlying page is inactive context: it may help identify the host page, but it
+must not contribute blocks. Only when no overlay is present is the full page the
+active surface. This active-surface decision must come directly from the complete
+screenshot and must not depend on first finding a block with an overlay role.
+
+Divide only that active application surface into visible functional/visual
+blocks. This first stage discovers blocks only: do not list, name, classify, or
+count any elements or controls.
 
 Return one JSON object with page, surface_kind (page/dialog/popup_menu),
 surface_scrollable (true/false/null), is_system_dialog, is_interruption, and
@@ -33,7 +42,7 @@ an elements, controls, members, labels, or items field.
 
 
 _ELEMENT_CONTRACT = r"""
-Each element must have name, visual_evidence, type, interactive, category,
+Each element must have name, action_label, visual_evidence, type, interactive, category,
 selected, group, back, enabled, requires_permission, blocked_reason, stateful,
 state_key, state_value, effect_scope, reversible, risk, and identity_anchor.
 category must be one of navigation/shallow/dangerous/display.

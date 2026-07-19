@@ -39,6 +39,10 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
 当前支持 VMware/桌面、Android/ADB、Docker/OSWorld 相关桌面路径，以及用于快速诊断的
 `local_html`。Dayline 与 Mingle 是仓库自带确定性 fixture，不是生产 App adapter。
 
+Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实时截图失败时只执行一次有界的
+`kill-server -> start-server -> 等目标重连 -> 重连 controller -> 重试截图`。该恢复不重置宿主机
+网卡、DNS、代理或模型 HTTP 连接；目标已经在线时启动阶段不会例行重启 ADB。
+
 ## 3. 模块文档地图
 
 | 改动范围 | 修改前必须读取 |
@@ -73,12 +77,25 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
   持久身份。稳定元素 ID 由框架按 Page/surface、Region、规范化名称、group 和 state key
   对齐后分配；重访时分类或类型抖动只能更新同一个元素，不能制造新元素。capability 只引用
   对齐后的 canonical element ledger，不能引用模型本轮的临时编号。
+- 对复合设置/表单控件，`name` 保存稳定的功能身份，当前子按钮、状态或取值文字保存在可选的
+  `action_label`。稳定元素 ID 和 capability 使用 `name`；grounding/review 优先使用实时
+  `action_label`。`action_label`、`enabled` 与阻塞状态随当前画面刷新；灰掉的按钮仍可记为
+  `interactive=true`，同时必须标为 `enabled=false`。
+- 单目标点击前 review 同时校验定位、实时可用性和登录/授权前置条件，并把标准化后的
+  `enabled`、`requires_permission`、`blocked_reason` 回写当前元素。不可用目标直接以
+  `target_unavailable` 停止，不再误当定位偏移进行第二次 grounding；应用登录、权限或系统认证
+  未满足时按当前不可执行处理，无密码 `system_settings_unlock` 保留既有可执行特例。
 - naming、整页 semantic inventory、block-first inventory 和 grounding 共用同一套类别边界：
   打开或显露新的 App 内功能表面是 `navigation`；只改变当前局部值、输入、焦点或外观是
   `shallow`；有外部、不可逆或安全不确定性是 `dangerous`；无交互是 `display`。
 - 共享菜单、对话框等 surface 可以复用同一个 Region/功能定义，但每次挂载都是宿主页下的
   独立 Page@Variant 状态。surface 状态身份包含宿主；它不能被另一宿主页的旧 surface 状态
   提前继承，也不能成为脱离宿主页的独立 Page。
+- semantic inventory 必须先直接从整张实时截图确定最前景、当前可操作的 active surface，再在
+  该 surface 内划分 block 和枚举元素；小面积 popup/dialog 也优先于大面积背景页。背景只可用于
+  理解宿主页，不得进入本轮 block/元素清单。若回复仍出现顶层 surface 与 block 内容自相矛盾，
+  框架用同一整图要求模型重新作一次 active-surface-first 判断；仍矛盾则丢弃本帧，不根据 block
+  角色提升、裁剪或登记 surface。
 - 只有真实动作、明确 target、`committed=True` 且 `landing_verified=True` 的 attempt
   才能进入 verified routing view，并把 capability 从 `discovered` 晋升为 `verified`。
 
@@ -103,6 +120,9 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
   Router 只在实际落点通过身份确认后记录 return 边，再沿 verified 图恢复到新页。被选中的返回
   控件也只有在返回验证成功后才计入覆盖。表单、输入、拖拽、状态开关、restore 和高风险动作
   延期验证。
+- 若模型选择平台 `BACK`，但动作已投递、身份确认仍停在当前目标页，且候选清单中只有一个
+  与来源页语义一致的可见返回控件，Router 可改用该控件再验证一次。若 Back 落到第三页、候选
+  不唯一或目标语义冲突，则不得盲点回退控件。
 - 按钮集合的快速页面匹配会尊重显式 `selected:*` 主导航状态；两个候选同时存在选中态且值
   不同时不得仅凭共享导航按钮合并，避免 Explore/Me 一类页面串页。
 - relaunch/hard reset 只能采用实际识别出的已知落点；未知或 off-app 画面不能登记为新的
@@ -118,6 +138,12 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
   overlay；不能伪装成返回到了原 overlay State。模型选择的专用
   返回控件若命名了别的目标页（例如当前来源不是 Home 却选择 `Back to home`），必须延期而
   不能伪造返回边；通用 Back/Close/Cancel 仍可正常验证。
+- active surface 明确报告 `surface_scrollable=false` 时不得发送探测滚动。允许滚动的 surface
+  每次滑动后必须先用新截图重新确认 page、surface kind 和选中主导航仍属于原 surface，再合并
+  元素或长图帧；身份变化的帧立即丢弃，记录 `surface_changed` 且不得在新页面执行反向滚动。
+- stateful 动作的 `before_value` 在点击前冻结为本次事务快照；落地登记可以用实时观察刷新
+  canonical element 的当前值，但不能反向覆盖该事务的 before 基线。效果判断、mutation ledger
+  和 restore 必须比较冻结的 before 与 fresh landing 的 after。
 
 ### 4.3 数据与输出
 
@@ -126,7 +152,7 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
 - 节点证据位于 `node_artifacts/<state_id>/`，核心文件为 `screenshot.png`、
   `elements.json`、`state_meta.json`，可带 capability 和 Region 图像 sidecar。
 - 滚动完整性由 `scroll_ledger` 的 static/bottom/top 证据表达；预算耗尽、unknown、
-  off-app 或恢复失败不能算完整。
+  off-app、`surface_changed` 或恢复失败不能算完整。
 - 每轮遍历写 `completion.json`。它只证明当前感知、安全策略和环境范围内的已发现功能
   已闭合，不证明从未被感知的功能不存在。
 - completion 检查 capability 的来源元素时，稳定 ID/UID 命中仍必须与持久标签一致；同一 ID
@@ -150,6 +176,9 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
 
 ## 5. 当前调试开关
 
+- 正式遍历只使用 Qwen bbox-free semantic inventory，点击时再做单目标 grounding；入口不再
+  暴露 YOLO/OmniParser、SoM 或一次性名称+坐标 inventory 模式，也不会向它们回退。
+
 - `--vm_provider local_html --html_path <file>`：无 VM/AVD 的固定视口截图与像素动作后端。
 - `--fixture_oracle_inventory on|off`：仅限 Local HTML，跳过 inventory/block 相关模型步骤。
 - `--fixture_oracle_grounding on|off`：仅限 Local HTML，跳过目标 grounding/review。
@@ -158,6 +187,8 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
 - `--no_return_path_verify`：调试时关闭安全新页面的模型引导 return-and-restore 返回路径验证；
   默认开启。
 - block-first inventory 仍是 perception-only、显式启用的研究实验，不改变默认遍历。
+- `--inventory_repair_from <elements.json>`：perception-only 漏项补审实验；把保存的首次清单和
+  同一截图交给模型，只输出缺失或被次要状态文字错误命名的可见控件，不改变默认遍历。
 
 这些开关可以隔离遍历逻辑、感知和 grounding，但 fixture/offline 结果不能写成 Android、
 真实设备或真实 VLM 的 live 验收。
@@ -195,3 +226,25 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
 - 每次行为改动把变更范围、文件、验证命令与结果追加到
   `design/changelog/YYYY-MM.md`。
 - 历史快照只作证据，不覆盖当前文档；不需要为普通模块改动完整读取。
+
+## 9. Current native return-action contract (2026-07-19)
+
+- Proactive return verification is no longer limited to framework-local
+  `BACK|CLICK|DEFER`. The VLM chooses one atomic native platform action or
+  defers: Android uses AndroidWorld JSONAction names, while desktop uses
+  OSWorld `computer_13` names.
+- Control-targeted native actions still bind through the durable semantic
+  element and are relocated against the current screenshot. Gesture, keyboard,
+  scroll, and other non-control actions are sent as native recipes. Every result
+  is identified from a fresh post-action screenshot before an edge is trusted.
+- Verified native return recipes are persisted on the edge and are replayable by
+  Router. A predicted source mismatch updates the edge to the recognized actual
+  landing; an unrecognized or no-effect landing does not invent a return edge.
+- Semantic inventory for a new landing receives the factual source page,
+  opening control, and bounded predecessor transition chain. This context only
+  disambiguates sparse frames; the current screenshot remains primary.
+- Proactive return verification skips a newly registered State only when both
+  `page_id` and `surface_kind` match the source. Same-page banners, filters, and
+  local content variants receive no automatic return action; page-to-popup or
+  page-to-dialog transitions remain independently verified even when the
+  overlay inherits its host `page_id`.

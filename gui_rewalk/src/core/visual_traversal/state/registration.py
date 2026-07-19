@@ -23,6 +23,47 @@ class RegistrationHost(Protocol):
     graph_save_path: str
 
 
+def _landing_navigation_context(self) -> str:
+    """Describe the semantic source/action chain for sparse landing frames."""
+    transition = getattr(self, "_pending_transition", None) or {}
+    source_id = str(transition.get("source_id") or "")
+    if not source_id:
+        return ""
+    source = self._state_data.get(source_id) or {}
+    lines = [
+        f"Previous page: {str(source.get('page_name') or '(unknown)')}",
+        f"Action/control that opened the current frame: "
+        f"{str(transition.get('clicked_label') or '(unknown)')}",
+    ]
+    graph = getattr(getattr(self, "graph", None), "graph", None)
+    if graph is not None and source_id in graph:
+        incoming = []
+        for parent, _target, data in graph.in_edges(source_id, data=True):
+            label = str((data or {}).get("element_label") or "").strip()
+            parent_name = str(
+                (self._state_data.get(str(parent)) or {}).get("page_name") or "")
+            if label:
+                incoming.append(
+                    f"The previous page itself was reached from "
+                    f"{parent_name or parent} via {label}.")
+        lines.extend(sorted(set(incoming))[:3])
+    return "\n".join(lines)
+
+
+def _semantic_inventory_for_landing(self, shot: bytes):
+    """Call the current perception contract with transition context."""
+    context = _landing_navigation_context(self)
+    try:
+        return self.perception.semantic_inventory(
+            shot, navigation_context=context)
+    except TypeError as exc:
+        # Small test/fixture perceptions may still implement the historical
+        # one-argument method. Do not hide unrelated TypeErrors.
+        if "navigation_context" not in str(exc):
+            raise
+        return self.perception.semantic_inventory(shot)
+
+
 def _inherit_map_guided(self, state_id: str, reason: str) -> Tuple[str, bool]:
     """Adopt only durable identity/element data; create no new observation."""
     data = self._state_data.get(state_id) or {}
@@ -128,7 +169,7 @@ def _try_map_guided(self, shot: bytes):
     arrival_els = None
     try:
         if getattr(self.perception, "use_semantic_inventory", False):
-            arrival_els = self.perception.semantic_inventory(shot)
+            arrival_els = _semantic_inventory_for_landing(self, shot)
         else:
             arrival_els = self.perception.detect_and_name(shot)
     except Exception as exc:
@@ -178,6 +219,7 @@ def _merge_semantic_revisit(stored: Any, fresh: Any) -> None:
         or getattr(fresh, "interactive", False))
     stored.selected = bool(getattr(fresh, "selected", False))
     stored.enabled = getattr(fresh, "enabled", None)
+    stored.action_label = str(getattr(fresh, "action_label", "") or "")
     stored.requires_permission = bool(
         getattr(fresh, "requires_permission", False))
     stored.blocked_reason = str(
@@ -224,7 +266,7 @@ def _register_semantic_observation(
     """Register bbox-free semantic inventory without invoking legacy perception."""
     shot = obs["screenshot"]
     elements = (list(arrival_elements) if arrival_elements is not None
-                else self.perception.semantic_inventory(shot))
+                else _semantic_inventory_for_landing(self, shot))
     # This is the physical landing inventory.  Keep it separate from the
     # durable node ledger: revisit top-up deliberately preserves historical
     # identity, while action verification must read current state values and

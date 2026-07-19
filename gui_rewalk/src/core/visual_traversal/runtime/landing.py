@@ -55,6 +55,7 @@ class LandingCommitContext:
     is_stateful: bool
     is_restore: bool
     mutation_id: str
+    before_value: str
     after_value: str
     edge_label: str
     source_path: List[Dict[str, object]]
@@ -144,6 +145,24 @@ def _return_probe_policy(host, *, is_new: bool, source_id: str,
         return False, "disabled"
     if not is_new or source_id == target_id:
         return False, "not_new_transition"
+    source_page_id = str(
+        (host._state_data.get(source_id) or {}).get("page_id") or "")
+    target_page_id = str(
+        (host._state_data.get(target_id) or {}).get("page_id") or "")
+    source_surface = str(
+        (host._state_data.get(source_id) or {}).get("surface_kind") or "page"
+    ).strip().casefold()
+    target_surface = str(
+        (host._state_data.get(target_id) or {}).get("surface_kind") or "page"
+    ).strip().casefold()
+    if (source_page_id and source_page_id == target_page_id
+            and source_surface == target_surface):
+        # A new State/Variant is not necessarily a new Page. Transient banners,
+        # filters, selection, and local content changes must never trigger an
+        # automatic Back/swipe merely because registration created a new node.
+        # A page-to-popup/dialog transition remains independently verifiable
+        # even when the overlay deliberately inherits its host page identity.
+        return False, "same_page_variant"
     if is_stateful or is_restore:
         return False, "stateful_transaction"
     action_type = str((action or {}).get("action_type") or "").upper()
@@ -263,6 +282,7 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
     _is_stateful_action = context.is_stateful
     _is_state_restore = context.is_restore
     _mutation_id = context.mutation_id
+    _stateful_before_value = context.before_value
     _stateful_after_value = context.after_value
     edge_label = context.edge_label
     source_path = context.source_path
@@ -305,13 +325,13 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
         else:
             host._stateful_probe_count += 1
             host._stateful_probe_sources.add(
-                (current_id, elem.state_key, elem.state_value))
+                (current_id, elem.state_key, _stateful_before_value))
             host._active_state_mutation = {
                 "mutation_id": _mutation_id,
                 "source_state": current_id,
                 "mutated_state": new_id,
                 "state_key": elem.state_key,
-                "before_value": elem.state_value,
+                "before_value": _stateful_before_value,
                 "after_value": _stateful_after_value or "unknown",
                 "explore_local_functions": bool(
                     context.explore_local_functions),
@@ -319,7 +339,7 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
             }
             logger.info("stateful mutation %s active: %s %s->%s; "
                         "explore gated local functions before restore",
-                        _mutation_id, elem.state_key, elem.state_value,
+                        _mutation_id, elem.state_key, _stateful_before_value,
                         _stateful_after_value or "unknown")
     if host.review_debug.enabled:
         _prev = host._classify_edge_consistency(
@@ -373,6 +393,10 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     _active_mutation = plan.active_mutation
     _mutation_id = plan.mutation_id
     _stateful_evidence = dict(plan.stateful_evidence)
+    _stateful_before_value = str(
+        _stateful_evidence.get("before_value")
+        or getattr(elem, "state_value", "") or "unknown"
+    ).strip().lower()
     pre_click_id = plan.pre_click_id
 
     def done(directive):
@@ -469,13 +493,13 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             edge_label, pre_click_id, current_id, current_id, new_id)
         if (_is_stateful_action
                 and host._verified_state_value_changed(
-                    elem.state_value, _stateful_after_value)):
+                    _stateful_before_value, _stateful_after_value)):
             host._active_state_mutation = {
                 "mutation_id": _mutation_id,
                 "source_state": current_id,
                 "mutated_state": new_id,
                 "state_key": elem.state_key,
-                "before_value": elem.state_value,
+                "before_value": _stateful_before_value,
                 "after_value": _stateful_after_value or "unknown",
             }
             host._stateful_inflight = None
@@ -511,7 +535,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     _equivalent_stateful_no_effect = False
     if (_is_stateful_action
             and (_ce or {}).get("verdict") != "blocked"):
-        _before_value = (elem.state_value or "unknown").strip().lower()
+        _before_value = _stateful_before_value
         _after_value = (_stateful_after_value or "unknown").strip().lower()
         _known_values = {"off", "on"}
         if _before_value in _known_values and _after_value in _known_values:
@@ -579,7 +603,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     if (_is_stateful_action and not _is_state_restore
             and landing.observation_fresh
             and host._verified_state_value_changed(
-                elem.state_value, _stateful_after_value)):
+                _stateful_before_value, _stateful_after_value)):
         (_stateful_function_changed,
          _stateful_added_functions,
          _stateful_removed_functions,
@@ -687,7 +711,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         _stateful_value_changed = (
             _is_stateful_action
             and host._verified_state_value_changed(
-                elem.state_value, _stateful_after_value)
+                _stateful_before_value, _stateful_after_value)
         )
         _discard_rejected_provisional = (
             is_new and new_id != current_id
@@ -785,13 +809,13 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             host._stateful_inflight = None
             if (not _is_state_restore
                     and host._verified_state_value_changed(
-                        elem.state_value, _stateful_after_value)):
+                        _stateful_before_value, _stateful_after_value)):
                 host._active_state_mutation = {
                     "mutation_id": _mutation_id,
                     "source_state": current_id,
                     "mutated_state": new_id,
                     "state_key": elem.state_key,
-                    "before_value": elem.state_value,
+                    "before_value": _stateful_before_value,
                     "after_value": _stateful_after_value or "unknown",
                 }
         host._maybe_save()
@@ -803,6 +827,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         ledger_action=_ledger_action,
         event_index=_event_index, is_stateful=_is_stateful_action,
         is_restore=_is_state_restore, mutation_id=_mutation_id,
+        before_value=_stateful_before_value,
         after_value=_stateful_after_value, edge_label=edge_label,
         source_path=current_path, source_hints=current_hints,
         source_observation=current_obs,
@@ -848,7 +873,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                    if isinstance(current_obs, dict) else None)
     if judge is None or not hasattr(judge, "choose_return"):
         decision = {
-            "action": "DEFER", "choice_id": "",
+            "decision": "DEFER", "action": {}, "choice_id": "",
             "reason": "return-path judge unavailable",
         }
     else:
@@ -860,60 +885,81 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                 "page_name") or ""),
             transition=edge_label,
             candidates=payloads,
+            platform=("android" if getattr(host, "_is_touch", False)
+                      else "desktop"),
         )
-    return_action = str(decision.get("action") or "DEFER").upper()
+    return_decision = str(decision.get("decision") or "DEFER").upper()
+    native_action = (dict(decision.get("action") or {})
+                     if isinstance(decision.get("action"), dict) else {})
+    native_action_type = str(native_action.get("action_type") or "")
     choice_id = str(decision.get("choice_id") or "")
     return_element = by_choice.get(choice_id)
-    if return_action == "CLICK" and return_element is None:
-        return_action = "DEFER"
+    target_types = {
+        "click", "double_tap", "long_press", "input_text",
+        "MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK", "DRAG_TO",
+    }
+    if (return_decision == "EXECUTE" and choice_id
+            and return_element is None):
+        return_decision = "DEFER"
         decision["reason"] = "return judge selected an invalid control"
-    elif return_action == "CLICK" and not _return_control_matches_source(
+    elif (return_decision == "EXECUTE" and choice_id
+          and native_action_type in target_types
+          and not _return_control_matches_source(
             return_element,
-            str((host._state_data.get(source_id) or {}).get("page_name") or "")):
-        return_action = "DEFER"
+            str((host._state_data.get(source_id) or {}).get("page_name") or ""))):
+        return_decision = "DEFER"
         decision["reason"] = (
             "selected control names a different destination than the source page")
     host.review_debug.record_agent(
         "return_path_judge", node=new_id, step=host._action_count,
-        verdict=return_action, reason=str(decision.get("reason") or "")[:200],
+        verdict=return_decision, reason=str(decision.get("reason") or "")[:200],
         source=source_id, choice_id=choice_id,
+        action_type=native_action_type,
         target=(getattr(return_element, "name", "")
                 if return_element is not None else ""))
     logger.info(
         "Return-path decision %s -> %s: action=%s control=%s reason=%s",
-        source_id, new_id, return_action,
+        source_id, new_id,
+        (native_action_type if return_decision == "EXECUTE" else "DEFER"),
         (getattr(return_element, "name", "")
          if return_element is not None else ""),
         str(decision.get("reason") or "")[:200])
-    if return_action == "DEFER":
+    if return_decision == "DEFER":
         host._return_probe_status[(source_id, new_id)] = {
             "status": "deferred",
             "reason": str(decision.get("reason") or "vlm_deferred"),
         }
         return done(StageDirective.CONTINUE)
     return_step = None
-    if return_action == "CLICK":
+    fallback_step = None
+    fallback_element = None
+    if return_decision == "EXECUTE":
         return_step = {
             "source_id": new_id,
-            "source_region_id": str(
-                getattr(return_element, "region_id", "") or ""),
+            "source_region_id": str(getattr(
+                return_element, "region_id", "") or ""),
             "name": str(getattr(return_element, "name", "") or ""),
             "region": str(getattr(return_element, "region", "") or ""),
             "dst": source_id,
             "provenance": "return_probe",
-            "effect_kind": "return_via_control",
+            "effect_kind": "return_native_action",
             "element_id": str(getattr(return_element, "id", "") or ""),
-            "explore_on_verify": True,
+            "explore_on_verify": return_element is not None,
+            "action": native_action,
         }
     result = host.router.verify_return_path(
-        current_obs, source_id, new_id, return_step=return_step)
+        current_obs, source_id, new_id, return_step=return_step,
+        fallback_step=fallback_step)
     host._return_probe_status[(source_id, new_id)] = {
         "status": result.status,
         "reason": result.failure_kind,
         "landed_id": result.landed_id,
-        "decision": return_action,
+        "decision": return_decision,
+        "action_type": native_action_type,
         "control": (getattr(return_element, "name", "")
                     if return_element is not None else ""),
+        "fallback_control": (getattr(fallback_element, "name", "")
+                             if fallback_element is not None else ""),
     }
     host.review_debug.record_event(
         "return_probe", source=source_id, target=new_id,

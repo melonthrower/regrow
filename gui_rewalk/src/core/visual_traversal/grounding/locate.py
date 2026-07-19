@@ -586,7 +586,8 @@ class LocateRuntime:
                 _fr, shot = self._map_frame()
                 sx, sy = rect[0] + int(xg), rect[1] + int(rel)
                 got = self._ocr_text_at(shot, (sx, sy), (34, 200)) if shot else ""
-                if not _name_match(_norm_name(elem.name or ""), got):
+                visible_label = getattr(elem, "action_label", "") or elem.name or ""
+                if not _name_match(_norm_name(visible_label), got):
                     logger.warning("scroll-map: row-OCR gate failed for '%s' "
                                    "(read '%s') — fail-closed", elem.name, got[:40])
                     return None, down
@@ -633,7 +634,8 @@ class LocateRuntime:
         # the template score. If nothing is confirmed within budget, fall back to a
         # single VLM re-ground that picks the element literally NAMED the target.
         # revert: restore the simple loop returning on the first _reloc.relocate hit.
-        target = _norm_name(getattr(elem, "name", ""))
+        target = _norm_name(
+            getattr(elem, "action_label", "") or getattr(elem, "name", ""))
         want_text = len(target) >= 2
         text_navigation = (want_text
                            and str(getattr(elem, "category", "") or "").casefold()
@@ -743,7 +745,8 @@ class LocateRuntime:
         semantic/geometry responsibilities separate and avoids full-screen OCR
         boxes becoming traversal candidates.
         """
-        target = _norm_name(getattr(elem, "name", ""))
+        target = _norm_name(
+            getattr(elem, "action_label", "") or getattr(elem, "name", ""))
         role = (getattr(elem, "region", "") or "").lower()
         rb = getattr(elem, "region_bbox", None)
         if len(target) < 2:

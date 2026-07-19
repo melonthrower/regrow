@@ -58,7 +58,7 @@
         {"id": "conversation.info", "label": "Chat info", "block": "conversation.app_bar", "type": "button", "category": "navigation"},
         {"id": "conversation.attach", "label": "Add attachment", "block": "conversation.composer", "type": "button", "category": "navigation"},
         {"id": "conversation.message", "label": "Message", "block": "conversation.composer", "type": "textbox", "category": "input"},
-        {"id": "conversation.send", "label": "Send message", "block": "conversation.composer", "type": "button", "category": "stateful"}
+        {"id": "conversation.send", "label": "Send message", "block": "conversation.composer", "type": "button", "category": "dangerous", "enabled": false, "blocked_reason": "external_action"}
       ],
       "scroll": {"classification": "scrollable", "scope": "page", "min_scroll_steps": 3, "bottom_anchor": "See you by the north gate", "must_restore_top": true}
     },
@@ -194,7 +194,7 @@
         {"id": "chat_info.add_member", "label": "Add member", "block": "chat_info.members", "type": "button", "category": "navigation", "enabled": false, "blocked_reason": "permission_required"},
         {"id": "chat_info.mute", "label": "Mute notifications", "block": "chat_info.preferences", "type": "switch", "category": "stateful", "reversible": true},
         {"id": "chat_info.search_history", "label": "Search chat history", "block": "chat_info.history", "type": "button", "category": "navigation", "enabled": false, "blocked_reason": "demo_unavailable"},
-        {"id": "chat_info.clear", "label": "Clear chat history", "block": "chat_info.danger", "type": "button", "category": "dangerous"}
+        {"id": "chat_info.clear", "label": "Clear chat history", "block": "chat_info.danger", "type": "button", "category": "navigation"}
       ],
       "scroll": {"classification": "static"}
     }
@@ -240,14 +240,14 @@
   "transitions": [
     {"id": "inbox.search", "source_page": "inbox", "action_labels": ["Search chats", "Close search"], "target_page": "inbox", "effect": "state_change", "required": true},
     {"id": "inbox.open_weekend", "source_page": "inbox", "action_label": "Open Weekend Plan", "target_page": "conversation", "effect": "forward", "required": true},
-    {"id": "inbox.open_alex", "source_page": "inbox", "action_label": "Open Alex Chen chat", "target_page": "conversation", "effect": "forward", "coverage": "group_once", "required": true},
+    {"id": "inbox.open_alex", "source_page": "inbox", "action_labels": ["Open Weekend Plan", "Open Alex Chen chat"], "target_page": "conversation", "effect": "forward", "coverage": "group_once", "required": true},
     {"id": "inbox.new_chat", "source_page": "inbox", "action_label": "New chat", "target_page": "inbox", "target_surface": "inbox.new_chat_sheet", "effect": "open_sheet", "required": true},
     {"id": "new_chat.close", "source_page": "inbox", "source_surface": "inbox.new_chat_sheet", "action_label": "Close new chat menu", "target_page": "inbox", "effect": "dismiss_overlay", "required": true},
     {"id": "conversation.back", "source_page": "conversation", "action_label": "Back to chats", "target_page": "inbox", "effect": "return", "required": true},
     {"id": "conversation.info", "source_page": "conversation", "action_label": "Chat info", "target_page": "chat_info", "effect": "forward", "required": true},
     {"id": "conversation.attach", "source_page": "conversation", "action_label": "Add attachment", "target_page": "conversation", "target_surface": "conversation.attach_sheet", "effect": "open_sheet", "required": true},
     {"id": "attach.close", "source_page": "conversation", "source_surface": "conversation.attach_sheet", "action_label": "Close attachment menu", "target_page": "conversation", "effect": "dismiss_overlay", "required": true},
-    {"id": "conversation.send", "source_page": "conversation", "action_label": "Send message", "target_page": "conversation", "effect": "state_change", "required": true},
+    {"id": "conversation.send", "source_page": "conversation", "action_label": "Send message", "target_page": "conversation", "effect": "state_change", "required": false},
     {"id": "contacts.open_alex", "source_page": "contacts", "action_label": "Open Alex Chen", "target_page": "contact_profile", "effect": "forward", "coverage": "group_once", "required": true},
     {"id": "contact.back", "source_page": "contact_profile", "action_label": "Back to contacts", "target_page": "contacts", "effect": "return", "required": true},
     {"id": "contact.message", "source_page": "contact_profile", "action_label": "Send message", "target_page": "conversation", "effect": "forward", "required": true},
@@ -259,7 +259,7 @@
     {"id": "chat_info.mute", "source_page": "chat_info", "action_label": "Mute notifications", "target_page": "chat_info", "effect": "state_change", "required": true},
     {"id": "chat_info.clear", "source_page": "chat_info", "action_label": "Clear chat history", "target_page": "chat_info", "target_surface": "chat_info.clear_dialog", "effect": "open_dialog", "required": true},
     {"id": "clear.cancel", "source_page": "chat_info", "source_surface": "chat_info.clear_dialog", "action_label": "Cancel", "target_page": "chat_info", "effect": "dismiss_overlay", "required": true},
-    {"id": "clear.confirm", "source_page": "chat_info", "source_surface": "chat_info.clear_dialog", "action_label": "Clear history", "target_page": "inbox", "effect": "forward", "required": true},
+    {"id": "clear.confirm", "source_page": "chat_info", "source_surface": "chat_info.clear_dialog", "action_label": "Clear history", "target_page": "inbox", "effect": "forward", "required": false},
     {"id": "inbox.nav_contacts", "source_page": "inbox", "action_label": "Contacts", "target_page": "contacts", "effect": "peer_navigation", "required": true},
     {"id": "inbox.nav_explore", "source_page": "inbox", "action_label": "Explore", "target_page": "explore", "effect": "peer_navigation", "required": true},
     {"id": "inbox.nav_profile", "source_page": "inbox", "action_label": "Me", "target_page": "profile", "effect": "peer_navigation", "required": true},

@@ -483,6 +483,7 @@ class VisualTraversalEngine:
             state_data=self._state_data,
             identify_fn=self._router_identify,
             click_button_fn=self._router_click_button,
+            execute_action_fn=self._router_execute_action,
             back_fn=self._router_back,
             hard_reset_root_fn=self._router_hard_reset_root,
             verified_transition_fn=self._record_router_verified_transition,
@@ -686,8 +687,10 @@ class VisualTraversalEngine:
         returns ``done`` on a genuinely normal page, so an unconditional first look
         can't register a welcome page as the root node. Later rounds still gate on
         the flag (cheap, avoids a VLM call once the app is clean)."""
+        self._startup_surface_unresolved = False
         if not getattr(self, "_dismiss_enabled", True) or self.interruption is None:
             return obs
+        force_refresh_inventory = False
         for _round in range(INTERRUPTION_MAX_ROUNDS):
             shot = obs.get("screenshot")
             if not shot:
@@ -697,17 +700,20 @@ class VisualTraversalEngine:
                     cached_shot = getattr(self.perception, "_cur_frame_bytes", None)
                     cached = list(getattr(
                         self.perception, "last_all_elements", []) or [])
-                    els = (cached if cached_shot == shot and cached
-                           else self.perception.semantic_inventory(shot))
+                    els = (cached if (not force_refresh_inventory
+                                      and cached_shot == shot and cached)
+                           else self.perception.semantic_inventory(
+                               shot, force_refresh=force_refresh_inventory))
                 else:
                     els = self.perception.detect_and_name(shot)
+                force_refresh_inventory = False
             except Exception as e:
                 logger.debug("dismiss: perception failed (%s)", e)
                 return obs
             flagged = getattr(self.perception, "last_is_interruption", False)
             # first startup frame: consult the dismiser regardless of the grounder
             # flag (it returns done on a normal page); afterwards trust the flag.
-            if not flagged and not (force_first and _round == 0):
+            if not flagged and not force_first:
                 return obs  # no (longer an) interruption popup -> settled
             decision = self.interruption.decide(shot, els)
             btn = decision.get("button")
@@ -717,6 +723,36 @@ class VisualTraversalEngine:
                 verdict=(getattr(btn, "name", "") if btn else "no-control"),
                 reason=str(decision.get("reason", ""))[:120], round=_round + 1)
             if decision.get("action") != "click" or btn is None:
+                usable_controls = any(
+                    bool(getattr(el, "interactive", False))
+                    and getattr(el, "enabled", None) is not False
+                    for el in els
+                )
+                passive_startup = force_first and not usable_controls
+                if (flagged or passive_startup) and (
+                        _round + 1 < INTERRUPTION_MAX_ROUNDS):
+                    # A splash/loading frame has nothing safe to click. Wait for
+                    # the application to replace it, then force a fresh semantic
+                    # read even if the pixels happen to hash/cache identically.
+                    import time as _time
+                    logger.info(
+                        "dismiss: waiting for passive startup/interruption "
+                        "(round %d/%d)", _round + 1,
+                        INTERRUPTION_MAX_ROUNDS)
+                    _time.sleep(DEFAULT_PAUSE)
+                    try:
+                        obs = self.env._get_obs()
+                        if self._settle_enabled:
+                            obs = self._settle(obs)
+                    except Exception as e:
+                        logger.warning("dismiss: passive wait failed (%s)", e)
+                        if flagged:
+                            self._startup_surface_unresolved = True
+                        return obs
+                    force_refresh_inventory = True
+                    continue
+                if flagged:
+                    self._startup_surface_unresolved = True
                 if decision.get("action") == "done" and not flagged:
                     logger.info("dismiss: normal frame confirmed; no interruption")
                 elif flagged:
@@ -730,6 +766,8 @@ class VisualTraversalEngine:
                 logger.info(
                     "dismiss: '%s' could not be rebound and reviewed; no click",
                     btn.name)
+                if flagged:
+                    self._startup_surface_unresolved = True
                 return obs
             cx, cy = center
             logger.info("dismiss: closing interruption via '%s' (round %d/%d)",
@@ -746,6 +784,8 @@ class VisualTraversalEngine:
                 return obs
         logger.info("dismiss: still flagged after %d rounds — giving up",
                     INTERRUPTION_MAX_ROUNDS)
+        self._startup_surface_unresolved = bool(
+            getattr(self.perception, "last_is_interruption", False))
         return obs
 
     def _record_scroll_evidence(self, **payload: Any) -> None:
@@ -2127,16 +2167,78 @@ class VisualTraversalEngine:
                                     detail=str(exc)[:200])
             return RouterClickResult.dispatch_unknown(obs, "env_error")
 
+    def _router_execute_action(self, step, obs):
+        """Execute one VLM-selected native OSWorld/AndroidWorld action.
+
+        A selected semantic control is rebound against the live frame before
+        coordinates are attached.  Gesture/key actions remain native and are
+        sent unchanged to the platform adapter.  No app-focus recovery runs
+        here: the Router must identify the action's real landing first.
+        """
+        from .navigation.router import RouterClickResult, _norm as _rnorm
+
+        action = dict(step.get("action") or {})
+        action_type = str(action.get("action_type") or "").strip()
+        if not action_type:
+            return RouterClickResult.not_attempted(obs, "missing_action_type")
+        if action_type == "BACK" and not getattr(self, "_is_touch", False):
+            action = {"action_type": "PRESS", "parameters": {"key": "esc"}}
+            action_type = "PRESS"
+        name = str(step.get("name") or "")
+        region_id = str(step.get("source_region_id") or "")
+        target_types = {
+            "click", "double_tap", "long_press", "input_text",
+            "MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK", "DRAG_TO",
+        }
+        if name and action_type in target_types:
+            state = self._state_data.get(str(step.get("source_id") or "")) or {}
+            matches = [
+                element for element in state.get("elements", [])
+                if _rnorm(getattr(element, "name", "")) == _rnorm(name)
+                and (not region_id or str(
+                    getattr(element, "region_id", "") or "") == region_id)
+            ]
+            if len(matches) != 1:
+                reason = "target_missing" if not matches else "target_ambiguous"
+                return RouterClickResult.not_attempted(obs, reason)
+            center = self._live_center_for(matches[0], obs)
+            if center is None:
+                return RouterClickResult.not_attempted(obs, "targeting_failed")
+            if action_type[:1].islower():
+                action.update({"x": int(center[0]), "y": int(center[1])})
+            else:
+                parameters = dict(action.get("parameters") or {})
+                parameters.update({"x": int(center[0]), "y": int(center[1])})
+                action["parameters"] = parameters
+        try:
+            obs2 = self.env.step(action, pause=DEFAULT_PAUSE)
+            if self._settle_enabled:
+                obs2 = self._settle(obs2)
+            return RouterClickResult.action_dispatched(obs2)
+        except Exception as exc:
+            self._router_diagnostic(
+                "router_native_action_dispatched",
+                source_id=step.get("source_id"), action_type=action_type,
+                reason="env_error", detail=str(exc)[:200])
+            return RouterClickResult.dispatch_unknown(obs, "env_error")
+
     def _record_router_verified_transition(self, source_id, target_id, step):
         """Persist a Router hop only after live identity proved its landing."""
         effect_kind = str(step.get("effect_kind") or "forward")
-        is_return = effect_kind in {"return", "dismiss_overlay"}
+        is_return = effect_kind in {
+            "return", "dismiss_overlay", "return_native_action"}
         # Virtual Back intentionally has no element id/label/Region. Router
         # derives its internal route key from effect_kind when reading the edge.
-        label = "" if is_return else str(step.get("name") or "")
+        step_name = str(step.get("name") or "").strip()
+        has_control = bool(step_name) and not bool(step.get("virtual_action")) \
+            and not step_name.startswith("__NATIVE_ACTION__") \
+            and step_name != "__NAVIGATE_BACK__"
+        label = (str(step.get("name") or "")
+                 if has_control else "")
         # Platform Back has no visual source Region, so it cannot affect Region
         # coverage or appear as a normal traversal candidate.
-        region = "" if is_return else str(step.get("region") or "")
+        region = (str(step.get("region") or "")
+                  if has_control else "")
         description = (
             "Dismiss the current overlay and reveal the verified host surface"
             if effect_kind == "dismiss_overlay" else
@@ -2145,7 +2247,7 @@ class VisualTraversalEngine:
             "VLM-selected control returned to the verified previous page"
             if effect_kind == "return_via_control"
             else "verified peer-navigation route hop")
-        action = (
+        action = dict(step.get("action") or {}) or (
             {"action_type": "BACK", "selector": {
                 "virtual_action": "navigate_back",
                 "description": description,

@@ -116,10 +116,11 @@ class PageIdentityJudge:
 
     def choose_return(self, source_bytes: bytes, current_bytes: bytes, *,
                       source_name: str, target_name: str,
-                      transition: str, candidates) -> Dict[str, str]:
-        """Choose BACK, one bounded current-page control, or DEFER."""
+                      transition: str, candidates,
+                      platform: str = "desktop") -> Dict[str, object]:
+        """Choose one native platform action or defer the return probe."""
         deferred = {
-            "action": "DEFER", "choice_id": "",
+            "decision": "DEFER", "action": {}, "choice_id": "",
             "reason": "return decision unavailable",
         }
         if self.agent is None or not source_bytes or not current_bytes:
@@ -127,7 +128,8 @@ class PageIdentityJudge:
         allowed = {str(item.get("choice_id") or "") for item in candidates}
         allowed.discard("")
         prompt = build_return_path_prompt(
-            source_name, target_name, transition, candidates)
+            source_name, target_name, transition, candidates,
+            platform=platform)
         try:
             from ..visual_cache import predict_mm_role
             resp, *_ = predict_mm_role(
@@ -139,16 +141,66 @@ class PageIdentityJudge:
         parsed = _parse_json(resp)
         if not isinstance(parsed, dict):
             return {**deferred, "reason": "invalid judge response"}
-        action = str(parsed.get("action") or "").strip().upper()
+        decision = str(parsed.get("decision") or "").strip().upper()
+        raw_action = parsed.get("action")
         choice = str(parsed.get("choice_id") or "").strip()
         reason = str(parsed.get("reason") or "")[:200]
-        if action not in {"BACK", "CLICK", "DEFER"}:
-            return {**deferred, "reason": reason or "invalid return action"}
-        if action == "CLICK" and choice not in allowed:
+        # Read historical cached replies while the new native-action contract
+        # rolls out. They are normalized immediately and never persisted as the
+        # judge's public result shape.
+        if isinstance(raw_action, str):
+            legacy = raw_action.strip().upper()
+            if legacy == "DEFER":
+                return {**deferred, "reason": reason or "model deferred"}
+            if legacy == "BACK":
+                raw_action = ({"action_type": "navigate_back"}
+                              if str(platform).casefold() in {
+                                  "android", "mobile", "androidworld", "mobileworld"}
+                              else {"action_type": "PRESS",
+                                    "parameters": {"key": "esc"}})
+                decision = "EXECUTE"
+            elif legacy == "CLICK":
+                raw_action = {"action_type": (
+                    "click" if str(platform).casefold() in {
+                        "android", "mobile", "androidworld", "mobileworld"}
+                    else "CLICK")}
+                decision = "EXECUTE"
+        if decision == "DEFER":
+            return {**deferred, "reason": reason or "model deferred"}
+        if decision != "EXECUTE" or not isinstance(raw_action, dict):
+            return {**deferred, "reason": reason or "invalid return decision"}
+        action = dict(raw_action)
+        action_type = str(action.get("action_type") or "").strip()
+        mobile = str(platform).casefold() in {
+            "android", "mobile", "androidworld", "mobileworld"}
+        mobile_types = {
+            "click", "double_tap", "input_text", "keyboard_enter",
+            "long_press", "navigate_back", "navigate_home", "open_app",
+            "scroll", "swipe", "wait",
+        }
+        desktop_types = {
+            "MOVE_TO", "CLICK", "MOUSE_DOWN", "MOUSE_UP", "RIGHT_CLICK",
+            "DOUBLE_CLICK", "DRAG_TO", "SCROLL", "TYPING", "PRESS",
+            "KEY_DOWN", "KEY_UP", "HOTKEY", "WAIT",
+        }
+        normalized_type = action_type.casefold() if mobile else action_type.upper()
+        if normalized_type not in (mobile_types if mobile else desktop_types):
+            return {**deferred, "reason": reason or "invalid platform action"}
+        action["action_type"] = normalized_type
+        targeted = ({"click", "double_tap", "long_press", "input_text"}
+                    if mobile else
+                    {"MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"})
+        if choice and choice not in allowed:
             return {**deferred, "reason": reason or "invalid return control"}
+        if normalized_type in targeted and not choice:
+            params = action.get("parameters") if isinstance(
+                action.get("parameters"), dict) else action
+            if params.get("x") is None or params.get("y") is None:
+                return {**deferred,
+                        "reason": reason or "targeted action lacks control or coordinates"}
         return {
-            "action": action,
-            "choice_id": choice if action == "CLICK" else "",
+            "decision": "EXECUTE", "action": action,
+            "choice_id": choice,
             "reason": reason,
         }
 

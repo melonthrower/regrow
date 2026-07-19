@@ -13,6 +13,7 @@ from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewe
 from gui_rewalk.src.core.visual_traversal.artifacts import ArtifactWriter
 from gui_rewalk.src.core.visual_traversal.live_targeting import LiveTargeting
 from gui_rewalk.src.core.visual_traversal.visual_perception import (
+    ACTIVE_SURFACE_POPUP_MENU,
     VisualElement,
     VisualPerception,
 )
@@ -89,6 +90,126 @@ def test_fixture_inventory_provider_bypasses_semantic_model(monkeypatch):
     assert elements[0].geometry_status == "semantic_only"
 
 
+def test_semantic_inventory_receives_navigation_context(monkeypatch):
+    captured = {}
+    response = {
+        "page": "Screen saver", "surface_kind": "page", "blocks": [{
+            "role": "content", "elements": [{
+                "name": "12:30", "type": "text", "category": "display",
+                "interactive": False,
+            }],
+        }],
+    }
+
+    def predict(_agent, _role, prompt, *_args, **_kwargs):
+        captured["prompt"] = prompt
+        return json.dumps(response), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    VisualPerception(None, agent=object(), use_ocr=False).semantic_inventory(
+        _frame(), navigation_context=(
+            "Previous page: Fullscreen Mode Instruction\n"
+            "Action/control that opened the current frame: Got it\n"
+            "The previous page itself was reached via Screen saver."))
+
+    assert "NAVIGATION CONTEXT" in captured["prompt"]
+    assert "Screen saver" in captured["prompt"]
+    assert "do not discard a clear source/action chain" in captured["prompt"]
+
+
+def test_popup_surface_conflict_retries_whole_frame_instead_of_selecting_block(
+    monkeypatch,
+):
+    inconsistent = {
+        "page": "Clock", "surface_kind": "page", "surface_scrollable": False,
+        "blocks": [{
+            "role": "popup_menu", "scrollable": False,
+            "elements": [
+                {"name": "Screen saver", "type": "menu_item",
+                 "category": "navigation", "interactive": True},
+                {"name": "Settings", "type": "menu_item",
+                 "category": "navigation", "interactive": True},
+            ],
+        }, {
+            "role": "primary_navigation", "scrollable": False,
+            "elements": [{"name": "Clock", "type": "tab",
+                          "category": "navigation", "interactive": True,
+                          "selected": True}],
+        }],
+    }
+    corrected = {
+        "page": "Clock", "surface_kind": "popup_menu",
+        "surface_scrollable": False,
+        "blocks": [{
+            "role": "popup_menu", "scrollable": False,
+            "elements": [
+                {"name": "Screen saver", "type": "menu_item",
+                 "category": "navigation", "interactive": True},
+                {"name": "Settings", "type": "menu_item",
+                 "category": "navigation", "interactive": True},
+            ],
+        }],
+    }
+    responses = iter([inconsistent, corrected])
+    prompts = []
+
+    def predict(_agent, _role, prompt, *_args, **_kwargs):
+        prompts.append(prompt)
+        return json.dumps(next(responses)), None, None
+
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+
+    elements = perception.semantic_inventory(_frame())
+
+    assert [element.name for element in elements] == ["Screen saver", "Settings"]
+    assert perception.last_surface_kind == ACTIVE_SURFACE_POPUP_MENU
+    assert perception.last_is_modal is True
+    assert [block["role"] for block in perception.last_semantic_blocks] == [
+        "popup_menu"]
+    assert all(element.surface_kind == ACTIVE_SURFACE_POPUP_MENU
+               for element in elements)
+    assert len(prompts) == 2
+    assert "Do not repair or select the surface from a block role" in prompts[1]
+
+
+def test_compound_control_keeps_stable_name_and_live_action_alias(monkeypatch):
+    response = {
+        "page": "Settings", "surface_kind": "page", "blocks": [{
+            "role": "content", "elements": [{
+                "name": "Cloud sync", "action_label": "Sign in",
+                "type": "button", "category": "navigation",
+                "interactive": True, "enabled": False,
+                "requires_permission": True,
+                "blocked_reason": "application_login",
+                "identity_anchor": True,
+            }, {
+                "name": "About Dayline", "action_label": "About Dayline",
+                "type": "button", "category": "navigation",
+                "interactive": True, "enabled": True,
+            }, {
+                "name": "Alex Lee", "action_label": "Personal workspace",
+                "type": "text", "category": "display",
+                "interactive": False,
+            }],
+        }],
+    }
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+    elements = VisualPerception(
+        None, agent=object(), use_ocr=False).semantic_inventory(_frame())
+    element = elements[0]
+    assert element.name == "Cloud sync"
+    assert element.action_label == "Sign in"
+    assert element.enabled is False
+    assert element.requires_permission is True
+    assert element.blocked_reason == "application_login"
+    assert elements[1].action_label == ""
+    assert elements[2].action_label == ""
+
+
 def test_all_inventory_prompts_share_effect_and_safety_classification():
     from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
         build_block_inventory_prompt,
@@ -109,6 +230,21 @@ def test_all_inventory_prompts_share_effect_and_safety_classification():
         assert marker in prompt
         assert "previously unseen page, panel, dialog, menu, detail" in prompt
         assert "safety itself is uncertain, use dangerous" in prompt
+
+
+def test_inventory_prompts_choose_active_surface_before_blocks():
+    from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
+        BLOCK_DISCOVERY_PROMPT,
+    )
+    from gui_rewalk.src.core.visual_traversal.prompts.grounding import (
+        SEMANTIC_INVENTORY_PROMPT,
+    )
+
+    for prompt in (SEMANTIC_INVENTORY_PROMPT, BLOCK_DISCOVERY_PROMPT):
+        lowered = prompt.casefold()
+        assert "before" in lowered and "block" in lowered
+        assert "frontmost surface" in lowered
+        assert "underlying page is inactive context" in lowered
 
 
 def test_semantic_revisit_identity_ignores_order_type_and_category_jitter():
@@ -204,12 +340,15 @@ def test_single_target_grounding_converts_normalized_1000_to_pixels(monkeypatch)
     target = VisualElement(
         1, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
         category="navigation", region="primary_navigation",
-        region_id="semantic:primary_navigation:x", geometry_status="semantic_only")
+        region_id="semantic:primary_navigation:x", geometry_status="semantic_only",
+        action_label="Open clock")
     grounded = perception.ground_target(_frame(720, 1280), target)
     assert grounded is not None
     assert grounded.bbox_xywh == [14, 1088, 113, 128]
     assert grounded.center == [71, 1152]
     assert grounded.geometry_status == "live_target"
+    assert grounded.action_label == "Open clock"
+    assert '"action_label": "Open clock"' in prompts[0]
     assert target.bbox_xywh == [0, 0, 0, 0]
     assert perception.last_target_grounding["bbox_1000"] == [19, 850, 177, 950]
     assert perception.last_target_grounding["bbox_px_xyxy"] == [14, 1088, 127, 1216]
@@ -297,6 +436,32 @@ def test_live_semantic_target_retries_review_once_without_mutation():
     assert resolver.last_observation["status"] == "matched"
 
 
+def test_live_semantic_target_stops_on_current_unavailable_evidence():
+    perception = _SemanticPerception()
+    reviewer = _Reviewer([{
+        "accepted": False, "enabled": False,
+        "requires_permission": True,
+        "blocked_reason": "application_login",
+        "availability_blocked": True,
+        "reason": "disabled until application login",
+    }])
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=reviewer,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Cloud sync", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="navigation", region="content", geometry_status="semantic_only",
+        action_label="Sign in")
+    assert resolver.live_center_for(stored, {}) is None
+    assert perception.calls == [(False, "")]
+    assert stored.enabled is False
+    assert stored.requires_permission is True
+    assert stored.blocked_reason == "application_login"
+    assert resolver.last_observation["status"] == "target_unavailable"
+
+
 def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
     stored = VisualElement(
         2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
@@ -353,12 +518,17 @@ def test_target_reviewer_sees_bbox_and_actual_click_marker(monkeypatch):
     def predict(_agent, _role, prompt, images, *_args, **_kwargs):
         captured["prompt"] = prompt
         captured["image"] = Image.fromarray(images[0]).convert("RGB")
-        return json.dumps({"accepted": True, "reason": "safe point"}), None, None
+        return json.dumps({
+            "accepted": True, "enabled": True,
+            "requires_permission": False, "blocked_reason": "",
+            "reason": "safe point",
+        }), None, None
 
     monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
     stored = VisualElement(
         2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
-        category="navigation", region="primary_navigation")
+        category="navigation", region="primary_navigation",
+        action_label="Open clock")
     grounded = VisualElement(
         2, "Clock", [10, 20, 40, 20], [30, 30], el_type="tab",
         category="navigation", geometry_status="live_target")
@@ -368,6 +538,32 @@ def test_target_reviewer_sees_bbox_and_actual_click_marker(monkeypatch):
     assert captured["image"].getpixel((30, 30))[2] > 200
     assert "exact pixel" in captured["prompt"]
     assert "safe clickable part" in captured["prompt"]
+    assert "Current visible action label (may be empty): Open clock" in captured["prompt"]
+    assert "Prior inventory availability" in captured["prompt"]
+
+
+def test_target_reviewer_rejects_and_canonicalizes_login_block(monkeypatch):
+    def predict(*_args, **_kwargs):
+        return json.dumps({
+            "accepted": True, "enabled": True,
+            "requires_permission": True,
+            "blocked_reason": "authentication required to enable sync",
+            "reason": "button is visibly muted",
+        }), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    stored = VisualElement(
+        2, "Cloud sync", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="dangerous", region="content", action_label="Sign in")
+    grounded = VisualElement(
+        2, "Cloud sync", [10, 20, 40, 20], [30, 30], el_type="button",
+        category="dangerous", geometry_status="live_target")
+    review = AnnotationReviewer(object()).review_target(_frame(), grounded, stored)
+    assert review["accepted"] is False
+    assert review["enabled"] is False
+    assert review["requires_permission"] is True
+    assert review["blocked_reason"] == "application_login"
+    assert review["availability_blocked"] is True
 
 
 def test_attempt_artifact_failure_does_not_change_reviewed_click():
@@ -471,8 +667,8 @@ def test_router_semantic_identify_uses_all_neighbors_then_all_pages():
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
     engine.perception = SimpleNamespace(
         use_semantic_inventory=True,
-        semantic_inventory=lambda _shot: (_ for _ in ()).throw(
-            AssertionError("semantic identify must not rerun inventory")),
+        semantic_inventory=lambda _shot: [],
+        last_surface_kind="page", last_page_name="",
         detect_and_name=lambda _shot: (_ for _ in ()).throw(
             AssertionError("semantic identify must not use detect_and_name")))
     neighbors = ["source", *[f"neighbor-{index}" for index in range(6)]]
@@ -578,7 +774,7 @@ def test_landing_commit_preserves_correct_cursor_for_same_and_new_state(
         is_seed=False, click_effect=None, verify_effect=False,
         ledger_action={"type": "CLICK"}, event_index=1,
         is_stateful=False, is_restore=False, mutation_id="",
-        after_value="", edge_label="Clock",
+        before_value="", after_value="", edge_label="Clock",
         source_path=source_path, source_hints=source_hints,
         source_observation=source_obs, new_path=new_path,
         new_hints=new_hints, observation=new_obs))
@@ -593,6 +789,40 @@ def test_landing_commit_preserves_correct_cursor_for_same_and_new_state(
         assert committed.replay_hints == new_hints
         assert committed.observation is new_obs
     assert len(transitions) == 1
+
+
+def test_landing_commit_keeps_pre_click_state_snapshot_after_live_merge():
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        LandingCommitContext, commit_landing,
+    )
+
+    host = SimpleNamespace(
+        _commit_explored=lambda *_args: None,
+        _state_data={"source": {"page_name": "Settings"}},
+        graph=SimpleNamespace(add_transition=lambda **_kwargs: None),
+        _persist_online_capabilities=lambda *_args: None,
+        review_debug=SimpleNamespace(enabled=False),
+        _maybe_save=lambda: None,
+        _stateful_inflight=object(), _active_state_mutation=None,
+        _stateful_probe_count=0, _stateful_probe_sources=set(),
+    )
+    # Registration already refreshed the canonical object to the live value.
+    element = SimpleNamespace(
+        id=1, name="Daily digest", region="settings_list",
+        state_key="settings.daily_tips", state_value="on")
+    committed = commit_landing(host, LandingCommitContext(
+        source_id="source", target_id="source", element=element,
+        is_seed=False,
+        click_effect={"verdict": "transitioned_consistent", "note": "off->on"},
+        verify_effect=True, ledger_action={"type": "CLICK"}, event_index=1,
+        is_stateful=True, is_restore=False, mutation_id="m1",
+        before_value="off", after_value="on", edge_label="Daily digest",
+        source_path=[], source_hints=[], source_observation={"frame": "before"},
+        new_path=[], new_hints=[], observation={"frame": "after"}))
+    assert committed.observation == {"frame": "after"}
+    assert host._active_state_mutation["before_value"] == "off"
+    assert host._active_state_mutation["after_value"] == "on"
+    assert ("source", "settings.daily_tips", "off") in host._stateful_probe_sources
 
 
 def test_perception_only_semantic_writes_bbox_free_artifacts(tmp_path, monkeypatch):

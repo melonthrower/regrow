@@ -174,6 +174,12 @@ class ScrollRuntime:
                 if getattr(element, "surface_scrollable", None) is not None:
                     scrollable = element.surface_scrollable
                 break
+        # ``surface_scrollable=false`` is an active-surface contract, not an
+        # overlay-only hint.  Touching a static full-screen surface (for example
+        # a clock screen saver) can dismiss it, so forcing a probe swipe here can
+        # navigate away and contaminate this node with the next page's elements.
+        if scrollable is False:
+            return True
         if not is_modal or kind not in ACTIVE_OVERLAY_SURFACE_KINDS:
             return False
         if scrollable is True:
@@ -189,6 +195,46 @@ class ScrollRuntime:
         except Exception:
             return scrollable is False
         return surface_height <= max(1.0, float(sh) * 0.55)
+
+    def _semantic_surface_signature(
+        self, elements: List[VisualElement],
+    ) -> Dict[str, Any]:
+        """Small live identity used only to guard an in-page scroll sequence."""
+        perception = getattr(self, "perception", None)
+        norm = lambda value: " ".join(
+            str(value or "").strip().casefold().split())
+        selected_navigation = {
+            norm(getattr(element, "name", ""))
+            for element in (elements or [])
+            if bool(getattr(element, "selected", False))
+            and str(getattr(element, "category", "") or "").casefold()
+            == "navigation"
+            and norm(getattr(element, "name", ""))
+        }
+        return {
+            "page": norm(getattr(perception, "last_page_name", "")),
+            "kind": _normalize_surface_kind(
+                getattr(perception, "last_surface_kind", ""),
+                is_modal=bool(getattr(perception, "last_is_modal", False))),
+            "selected_navigation": selected_navigation,
+        }
+
+    @staticmethod
+    def _semantic_surface_change(
+        before: Dict[str, Any], after: Dict[str, Any],
+    ) -> str:
+        """Return a reason when a scroll landed on a different live surface."""
+        if before.get("kind") != after.get("kind"):
+            return "active surface kind changed"
+        if (before.get("page") and after.get("page")
+                and before["page"] != after["page"]):
+            return (f"page identity changed from {before['page']!r} "
+                    f"to {after['page']!r}")
+        old_selected = set(before.get("selected_navigation") or ())
+        new_selected = set(after.get("selected_navigation") or ())
+        if old_selected and new_selected and old_selected != new_selected:
+            return "selected primary navigation changed"
+        return ""
 
     def _scroll_aggregate(self, obs: Dict[str, Any],
                           first_elements: List[VisualElement],
@@ -232,26 +278,26 @@ class ScrollRuntime:
         # after a stitched page could accidentally reuse that page's frames.
         self._last_scroll_frames = []
         self._last_scroll_offsets = []
-        if (getattr(self, "_is_touch", True)
-                and self._is_short_non_scrollable_overlay(obs, first_elements)):
+        if self._is_short_non_scrollable_overlay(obs, first_elements):
             for element in first_elements:
                 element.scroll_steps = 0
             if state_id:
                 self._record_scroll_evidence(
                     scope_id=f"state:{state_id}:page",
                     state_id=state_id,
-                    role="active_overlay",
+                    role=("active_overlay" if bool(getattr(
+                        self.perception, "last_is_modal", False)) else "page"),
                     classification="static",
                     termination="static",
                     bottom_reached=False,
                     top_restored=True,
                     steps=0,
                     max_steps=0,
-                    detail="short active popup/menu; page scroll aggregation skipped",
+                    detail=("active surface is explicitly non-scrollable, or is a "
+                            "short popup/menu; touch scroll skipped"),
                 )
             logger.info(
-                "scroll-aggregate: active popup/menu is a static short surface; "
-                "skipping touch swipes")
+                "scroll-aggregate: active touch surface is static; skipping swipes")
             return list(first_elements)
         # DESKTOP: panels scroll INDEPENDENTLY (Settings sidebar vs content). The
         # single center-parked wheel loop below only ever scrolled the content pane
@@ -292,6 +338,8 @@ class ScrollRuntime:
             if not semantic:
                 e._template = _reloc.save_template(shot0, e.bbox_xywh)
         aggregated: List[VisualElement] = list(first_elements)
+        initial_surface = (
+            self._semantic_surface_signature(first_elements) if semantic else {})
 
         # Stitch capture: frame 0 is the settled top frame; its element y-positions
         # seed the element-anchored offset chain. (Offsets index 0 = the seed, so
@@ -340,6 +388,7 @@ class ScrollRuntime:
         hit_cap = False
         moved_any = False
         termination = "unknown"
+        surface_change_detail = ""
         while steps < max_steps and stale < SCROLL_PATIENCE:
             try:
                 obs = self.env.step(scroll_step_action, pause=DEFAULT_PAUSE)
@@ -375,6 +424,17 @@ class ScrollRuntime:
             new_elems = (self.perception.semantic_inventory(shot) if semantic
                          else (self._detect_boxes_only(shot) if stitching
                                else self.perception.detect_and_name(shot)))
+            if semantic:
+                surface_change_detail = self._semantic_surface_change(
+                    initial_surface,
+                    self._semantic_surface_signature(new_elems))
+                if surface_change_detail:
+                    termination = "surface_changed"
+                    logger.warning(
+                        "scroll-aggregate: swipe crossed into another live surface "
+                        "at step %d (%s); discarding that frame", steps,
+                        surface_change_detail)
+                    break
             if not stitching:
                 ScrollRuntime._accumulate_node_local_functions(self)
             # (root cause #1) BOUNDARY GUARD: a down-swipe past the end of the
@@ -442,7 +502,11 @@ class ScrollRuntime:
         # wrong row. A blind ``steps`` up-swipes is unreliable (down/up swipe
         # distances differ → incomplete restore). Instead swipe up until the live
         # frame pHash-matches the registered top frame, with a bounded budget.
-        if getattr(self, "_is_touch", True):
+        if termination == "surface_changed":
+            # We are no longer on the source surface.  An inverse swipe would act
+            # on the wrong page and cannot prove canonical-top restoration.
+            top_restored = False
+        elif getattr(self, "_is_touch", True):
             top_restored = self._scroll_back_to_top(top_view, steps)
         else:
             # desktop: wheel back UP (positive vscroll) to restore the canonical top
@@ -470,7 +534,8 @@ class ScrollRuntime:
                 bottom_reached=(termination == "viewport_stable"),
                 top_restored=bool(top_restored), steps=steps,
                 max_steps=max_steps,
-                detail=("hard scroll cap reached" if hit_cap else ""),
+                detail=("hard scroll cap reached" if hit_cap
+                        else surface_change_detail),
             )
         if hit_cap:
             # Non-terminating list: drop the runaway tail so the element set is

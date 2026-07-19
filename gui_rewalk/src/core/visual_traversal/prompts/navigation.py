@@ -159,20 +159,41 @@ def build_map_guided_identity_prompt(candidates, transition=None) -> str:
     return "\n".join(lines)
 
 
-def build_return_path_prompt(source_name, target_name, transition, candidates) -> str:
-    """Ask for one explicit way to return from image 2 to image 1."""
+def build_return_path_prompt(source_name, target_name, transition, candidates,
+                             *, platform: str = "desktop") -> str:
+    """Ask for one native platform action that may return image 2 to image 1."""
+    mobile = str(platform or "").strip().casefold() in {
+        "android", "mobile", "androidworld", "mobileworld"
+    }
+    if mobile:
+        action_space = [
+            "AndroidWorld action types (use these exact lowercase names):",
+            "- click / double_tap / long_press: select a supplied choice_id when acting on a listed control; otherwise provide x and y.",
+            "- input_text: provide text (and optionally choice_id for the target field).",
+            "- keyboard_enter, navigate_back, navigate_home, wait: no parameters.",
+            "- scroll: provide direction left/right/down/up; direction describes content movement.",
+            "- swipe: provide direction left/right/down/up; direction describes the finger gesture. Read on-screen gesture instructions literally.",
+            "- open_app: provide app_name.",
+        ]
+    else:
+        action_space = [
+            "OSWorld computer_13 action types (use these exact uppercase names):",
+            "- MOVE_TO, CLICK, RIGHT_CLICK, DOUBLE_CLICK: select a supplied choice_id when acting on a listed control; otherwise provide coordinates in parameters.",
+            "- MOUSE_DOWN, MOUSE_UP, DRAG_TO, SCROLL, TYPING, PRESS, KEY_DOWN, KEY_UP, HOTKEY, WAIT.",
+            "- Put OSWorld arguments in parameters, following the native computer_13 shape.",
+        ]
     return "\n".join([
         "Image 1 is the previous application page. Image 2 is the current page.",
         "The agent just navigated from image 1 to image 2 and must verify a safe return path.",
         f"Previous page: {source_name or '(unknown)'}. Current page: {target_name or '(unknown)' }.",
         f"Action that opened image 2: {transition!r}.",
-        "Choose exactly one action:",
-        "- BACK: use the platform Back/Escape action when it should return to image 1.",
-        "- CLICK: click one listed current-page control that clearly returns to image 1, such as a visible Back/Close control or the matching navigation tab.",
-        "- DEFER: returning now could lose form/input/transient state, cause an irreversible effect, or the correct return is uncertain.",
-        "Do not choose a control merely because it is clickable. CLICK must identify one supplied choice_id.",
+        "Choose exactly one atomic action from the current platform's native action space, or DEFER.",
+        *action_space,
+        "Use the screenshot as primary evidence. Explicit on-screen exit instructions such as swipe/drag/key gestures take precedence over generic Back conventions.",
+        "DEFER only when returning could lose form/input/transient state, cause an irreversible effect, or the correct return is uncertain.",
+        "Do not choose a control merely because it is actionable. Any control-targeted action must identify one supplied choice_id.",
         f"Allowed controls: {json.dumps(candidates, ensure_ascii=False, sort_keys=True)}",
-        'Output JSON only: {"action":"BACK|CLICK|DEFER","choice_id":"c0 or empty","reason":"one concise sentence"}',
+        'Output JSON only: {"decision":"EXECUTE|DEFER","action":{"action_type":"native platform action","parameters":{}},"choice_id":"c0 or empty","reason":"one concise sentence"}',
     ])
 
 

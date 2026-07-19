@@ -20,6 +20,10 @@ Android 与桌面共享视觉遍历、视觉 StateGraph、Router、capability �
 
 不再存在 Android UI-tree converter 或 tree observation。`AndroidWorldController(..., install_a11y_forwarding_app=False)` 是显式禁止上游安装辅助 app 的构造开关。
 
+ADB daemon 是本机模拟器控制通道，不是宿主机互联网连接。目标 serial 不在线时，环境启动前会
+重建一次 ADB daemon；截图异常时只进行一次有界恢复并重连 controller。该流程不操作网卡、DNS、
+代理或模型 HTTP 连接，在线目标也不会在每次启动时被无条件重启。
+
 ## 状态与动作
 
 - 状态：截图 fingerprint + visual region-set/selected tab。
@@ -71,3 +75,16 @@ screenshot、grounding、动作、落地状态、attempt、commit 与完成证�
 current-prompt parser fixture、安装生命周期单元测试和 8 张参考图。运行时未发现已连接 AVD，因此没有
 执行真实 Android 点击、真实 Qwen/VLM、live traversal 或 completion certificate；不能据离线结果宣称
 移动端遍历已认证。
+
+2026-07-19 本机可见 `Small_Phone` AVD 验证了新的 ADB 恢复路径：目标在 daemon 重建后重新上线，
+`AndroidGUIGenEnv` 随后取得实时截图；同一时刻模型服务 443 仍可连接。这证明控制通道恢复不会重置
+宿主机网络，但不等同于新的完整遍历或真实 VLM 弹窗识别验收。
+
+## AndroidWorld-native traversal actions (2026-07-19)
+
+`AndroidController.execute_gui_action()` now accepts AndroidWorld JSONAction
+names directly in addition to the historical common aliases. In particular,
+`swipe` preserves AndroidWorld finger-direction semantics, while `scroll`
+preserves content-direction semantics. `keyboard_enter`, `navigate_back`,
+`navigate_home`, and `open_app` translate to the existing ADB primitives. The
+graph keeps the original native action; translation occurs only at dispatch.

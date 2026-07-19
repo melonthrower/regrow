@@ -115,6 +115,21 @@ def _label_matches(transition: dict[str, Any], label: str) -> bool:
     return bool(prefix) and normalized.startswith(_norm(prefix))
 
 
+def _is_semantic_back(transition: dict[str, Any], edge: dict[str, Any]) -> bool:
+    """Accept a verified platform Back for an expected return/dismiss edge.
+
+    The traversal may legitimately choose the operating-system Back action
+    instead of clicking a visible back/cancel control.  Source and target Page
+    checks still run below, so this does not turn an arbitrary Back into a
+    matching transition.
+    """
+    action = edge.get("action") or {}
+    return (
+        str(action.get("action_type") or "").upper() == "BACK"
+        and transition.get("effect") in {"return", "dismiss_overlay"}
+    )
+
+
 def _page_alignment(
     oracle: dict[str, Any], nodes: list[dict[str, Any]]
 ) -> tuple[dict[str, str], dict[str, list[str]], list[dict[str, Any]]]:
@@ -275,7 +290,8 @@ def validate(oracle: dict[str, Any], graph: dict[str, Any]) -> dict[str, Any]:
                     continue
                 if required_source is None and source not in sources:
                     continue
-                if not _label_matches(transition, _edge_label(edge)):
+                if (not _label_matches(transition, _edge_label(edge))
+                        and not _is_semantic_back(transition, edge)):
                     continue
                 expected_target = transition.get("target_page")
                 if expected_target == "$source":

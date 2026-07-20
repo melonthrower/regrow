@@ -32,21 +32,37 @@ def adopt_relaunch_landing(
     List[Optional[Dict[str, Any]]],
     bool,
 ]:
-    """Adopt a relaunch landing only when it matches a persisted state.
+    """Adopt the real on-app landing after a relaunch.
 
-    Recovery is not discovery: an unknown frame stops the run without
-    calling ``_register`` or changing the node paths. A known frame adopts
-    its stored path and replay hints.
+    Candidate matching may recognize a persisted state directly. If it cannot,
+    register the fresh screenshot normally: registration may still merge it by
+    visual/functional evidence, or create the genuinely new landing. Relaunch
+    is a root observation, so a newly registered landing starts with an empty
+    replay path.
     """
     landed_id = host._router_identify(obs)
+    landed_is_new = False
     if (not landed_id
             or landed_id not in host.graph.graph
             or landed_id not in host._state_data):
-        logger.error(
-            "recovery landed on an unknown page; preserving graph and "
-            "stopping without registering a new start state")
-        host.graph.stop_reason = "state_restore_failed"
-        return None, [], [], False
+        try:
+            landed_id, landed_is_new = host._register(obs, [], [])
+        except Exception as exc:
+            logger.error(
+                "recovery could not register the live relaunch landing: %s",
+                exc)
+            host.graph.stop_reason = "state_restore_failed"
+            return None, [], [], False
+        if (not landed_id
+                or landed_id not in host.graph.graph
+                or landed_id not in host._state_data):
+            logger.error(
+                "recovery registration returned no usable live landing")
+            host.graph.stop_reason = "state_restore_failed"
+            return None, [], [], False
+        logger.info(
+            "recovery adopted actual relaunch landing %s (%s)",
+            landed_id, "new" if landed_is_new else "revisit")
     data = host._state_data[landed_id]
     path = list(data.get("path") or [])
     hints = list(data.get("replay_hints") or [])
@@ -60,7 +76,7 @@ def adopt_relaunch_landing(
         )
         logger.info("relaunch: reconnected edge %s -> %s (preserved in-flight "
                     "transition)", parent_id, landed_id)
-    return landed_id, path, hints, False
+    return landed_id, path, hints, landed_is_new
 
 
 

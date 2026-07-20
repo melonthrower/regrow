@@ -148,12 +148,18 @@ Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observa
 - 共享预测边只是 `can_execute`，不是 `can_trust`。当前来源/进入上下文没有真实点击证据时不得
   标为 verified；预测与实时身份不一致时记录原预测和实际落点，只修正当前上下文并重规划。
 - 每个 hop 都重新定位并执行 selector，然后独立识别实际落地；不得用计划目标兜底。
+- 当前 State 刚经过实时 registration 时，Router 只从该次实时元素集合选择重放目标，不从包含
+  历史观察的节点累计集合执行。稳定 Region 优先；若 Region 映射抖动，只接受当前帧唯一同名
+  元素，并继续通过单目标 grounding 获得实时点击位置。
 - below-fold selector 会先把落点恢复到 canonical top，再把持久 `scroll_steps` 当作深度提示
   重放，并在每个当前帧重新 grounding；若目标仍未出现，只允许有界追加实时滚动，最终找不到
   就 fail closed，不使用历史坐标点击。
 - 桌面发现、恢复和回放统一使用相同 OSWorld wheel step；移动端统一使用触摸 swipe。
   `scroll_steps` 只能按发现它的平台原语解释，不能混用两种滚动距离。
 - 实际落到另一个已知页面，或未知画面被普通登记为实际 State 时，都从该 State 重规划。
+- relaunch/hard reset 后的 on-app 截图同样遵循实际落点规则：候选未命中不终止，而是普通登记为
+  重访或新恢复起点；只有 off-app、截图缺失或登记感知失败才停止。状态型动作结果未知仍保持
+  fail closed。
 - 对视觉相同但返回目标依赖进入路径的页面，attempt evidence 保存 `route_context`；派生路由视图
   暴露 `route_contexts`，Router 优先选当前进入来源已验证的目标。无上下文且同一 selector 有多个
   verified 目标时 fail closed，不把其中一个目标当全局真值。

@@ -233,6 +233,7 @@ def register_landing(host: TraversalRuntimeHost, observation, path, replay_hints
         except AttributeError:
             pass
     host._last_live_observation_elements = None
+    host._last_live_observation_state_id = None
     try:
         state_id, is_new = host._register(observation, path, replay_hints)
     finally:

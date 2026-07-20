@@ -885,7 +885,7 @@ def test_stateful_crash_with_unknown_value_stops_fail_closed() -> None:
     assert engine.graph.stop_reason == "state_restore_failed"
 
 
-def test_unknown_relaunch_landing_does_not_add_node() -> None:
+def test_unknown_relaunch_landing_registers_actual_node_before_fail_closed() -> None:
     elem = _element("Bluetooth Toggle")
     elem.el_type = "checkbox"
     elem.stateful = True
@@ -910,12 +910,12 @@ def test_unknown_relaunch_landing_does_not_add_node() -> None:
 
     engine.run({"screenshot": b"root"})
 
-    assert engine.graph.nodes == {"root", "bluetooth"}
-    assert "recovered-unknown" not in engine._state_data
+    assert engine.graph.nodes == {"root", "bluetooth", "recovered-unknown"}
+    assert engine._state_data["recovered-unknown"]["path"] == []
     assert engine._state_data["root"]["path"] == []
     assert engine._state_data["bluetooth"]["path"] == [
         {"action_type": "CLICK", "parameters": {}}]
-    assert engine._active_state_mutation is None
+    assert engine._active_state_mutation is not None
     assert engine.graph.transitions == []
     assert engine.region_registry.clicked == set()
     assert engine.mem.explored == []

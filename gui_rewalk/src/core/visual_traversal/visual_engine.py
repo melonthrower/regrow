@@ -2174,10 +2174,22 @@ class VisualTraversalEngine:
             if not isinstance(state, dict):
                 return fail("missing_state")
             want = _rnorm(name)
-            matches = [element for element in state.get("elements", [])
-                if _rnorm(getattr(element, "name", "")) == want
-                and str(getattr(element, "region_id", "") or "")
-                == str(region_id or "")]
+            live_state_id = str(getattr(
+                self, "_last_live_observation_state_id", "") or "")
+            live_elements = list(getattr(
+                self, "_last_live_observation_elements", None) or [])
+            candidates = (live_elements if live_state_id == str(source_id)
+                          and live_elements else
+                          list(state.get("elements", []) or []))
+            named = [element for element in candidates
+                     if _rnorm(getattr(element, "name", "")) == want]
+            scoped = [element for element in named
+                      if str(getattr(element, "region_id", "") or "")
+                      == str(region_id or "")]
+            # Region identity is the strongest selector. A unique current-frame
+            # semantic label remains executable when block alignment jittered;
+            # grounding below still proves its live click point.
+            matches = scoped if scoped else (named if len(named) == 1 else [])
         else:
             try:
                 matches = self.perception.detect_and_name(shot)

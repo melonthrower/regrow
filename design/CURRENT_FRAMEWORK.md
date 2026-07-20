@@ -104,6 +104,9 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
   occurrence、终止失败项和明确不可逆/会话破坏项；其余目标交给 Explorer VLM 选择。
 - 每次 pointer action 都必须在当前帧重新绑定目标；缺失、歧义、越界或复核失败时
   fail closed。
+- Router 重放语义控件时，若当前 State 刚完成实时登记，必须从该帧的元素集合选目标而不是
+  节点累计的历史元素集合；稳定 Region 命中优先，Region 映射抖动时只允许使用当前帧唯一同名
+  控件，再由 grounding 证明实时点击位置。
 - Router 沿 verified 边和从同一共享 Region 得到的唯一目标预测做等步数规划；预测边可执行，
   但在当前来源/进入上下文真实点击并验收前不算 verified。每一跳都独立识别实际落地页面。页面身份回调接收
   当前 observation 和 source 上下文，但不接收最终导航目标；先判断 source 本身及其全部
@@ -137,8 +140,9 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
   不唯一或目标语义冲突，则不得盲点回退控件。
 - 按钮集合的快速页面匹配会尊重显式 `selected:*` 主导航状态；两个候选同时存在选中态且值
   不同时不得仅凭共享导航按钮合并，避免 Explore/Me 一类页面串页。
-- relaunch/hard reset 只能采用实际识别出的已知落点；未知或 off-app 画面不能登记为新的
- 恢复起点。
+- relaunch/hard reset 必须采用实际 on-app 截图：候选身份未命中时走普通实时登记，能合并则采用
+  旧 State，不能合并则建立真实恢复起点。off-app、画面缺失或实时登记失败仍然失败关闭；状态型
+  动作的变更结果未知时继续使用独立的 fail-closed 事务约束。
 - `frontier_empty` 只是调度停止原因，不等于完成。只有 `completion.json` 的全部检查通过
   才能称为 `certified`。
 - Region、元素 UID 和全局 memory 只用于识别“这是同一种控件”，不能替代来源状态上的动作

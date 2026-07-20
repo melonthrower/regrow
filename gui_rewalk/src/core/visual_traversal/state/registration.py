@@ -488,6 +488,7 @@ def _register_semantic_observation(
     self._last_arrival_rset = set(region_set)
     self._last_arrival_names = list(arrival_names)
     self._last_arrival_page_name = page_name
+    self._last_live_observation_state_id = state_id
     for block in blocks:
         self.region_registry.mark_seen(
             str(block.get("region_id") or ""), state_id)
@@ -711,6 +712,7 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
             os.unlink(tmp_path)
         except OSError:
             pass
+    self._last_live_observation_state_id = state_id
     # [2026-07-07 用户 取证] on a MERGE (identity matched an EXISTING node), save the
     # EXACT frame register grounded + log its rset — so a false-match (a clean
     # Privacy frame identified as a main page) is caught RED-HANDED with the image.

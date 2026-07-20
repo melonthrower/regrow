@@ -255,6 +255,40 @@ def test_router_replay_treats_discovery_depth_as_bounded_hint() -> None:
     assert scrolled == [2, 1]
 
 
+def test_router_replay_prefers_fresh_elements_and_tolerates_region_jitter() -> None:
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    stale = SimpleNamespace(
+        name="More options", region_id="old-header", region="top_bar",
+        scroll_steps=0)
+    fresh = SimpleNamespace(
+        name="More options", region_id="new-header", region="header",
+        scroll_steps=0)
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine._state_data = {"clock": {"elements": [stale]}}
+    engine._last_live_observation_state_id = "clock"
+    engine._last_live_observation_elements = [fresh]
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    selected = []
+    engine._live_center_for = lambda target, _obs: (
+        selected.append(target) or [90, 40])
+    engine.env = SimpleNamespace(step=lambda action, pause=0: {
+        "screenshot": b"menu", "action": action})
+    engine._settle_enabled = False
+    engine._ensure_on_app = lambda obs: (obs, False, True)
+
+    result = engine._router_click_button(
+        "clock", "More options", "old-header", "top_bar",
+        {"screenshot": b"clock"})
+
+    assert result.status == "action_dispatched"
+    assert selected == [fresh]
+    assert result.observation["action"]["parameters"]["x"] == 90
+
+
 def test_router_replay_restores_back_preserved_scroll_before_discovery_depth() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,

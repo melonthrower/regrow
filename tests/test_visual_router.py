@@ -772,6 +772,25 @@ def test_hard_reset_and_unknown_arrival_fail_closed() -> None:
         False, "unidentified_obs")
 
 
+def test_hard_reset_preserves_known_root_when_live_target_is_missing() -> None:
+    graph = _Graph()
+    graph.edge("root", "target", "More options")
+    router = _router(
+        graph,
+        click=lambda *_args: RouterClickResult.not_attempted(
+            "root_obs", "target_missing"),
+        reset=lambda: ("root", "reset_root_obs"),
+        budget=0,
+    )
+
+    result = router.route_to("root_obs", "root", "target")
+
+    assert result.arrived is False
+    assert result.landed_id == "root"
+    assert result.failure_kind == "not_attempted"
+    assert result.action_dispatched is True
+
+
 def test_no_forward_path_can_ascend_with_back_and_replan() -> None:
     graph = _Graph()
     graph.edge("parent", "target", "parent to target")

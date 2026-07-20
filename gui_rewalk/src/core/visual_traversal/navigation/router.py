@@ -773,9 +773,10 @@ class VisualRouter:
             else "retryable",
             obs, landed,
             ("identity_unknown" if landed is None else click_status),
-            action_dispatched=click_status in {
-                "action_dispatched", "dispatch_unknown", "no_effect",
-                "identity_unknown"},
+            # The hard reset itself was dispatched even when the following
+            # selector was not. Preserve that fact so callers may continue from
+            # the verified reset landing.
+            action_dispatched=True,
             attempts_used=attempts_used)
 
     def verify_return_path(self, target_obs: Any, source_id: str,
@@ -1044,7 +1045,10 @@ class VisualRouter:
         where we ACTUALLY landed so the caller can replan from there."""
         if not route:                       # defensive: empty route = nothing to do
             return True, obs, None, "not_attempted"
-        cur = None
+        # A planned route always starts from a verified source node. If the
+        # first live target cannot be executed, no action changed the screen;
+        # preserve that known actual landing instead of degrading it to None.
+        cur = str(route[0].get("source_id") or "") or None
         for step in route:
             action_type = str((step.get("action") or {}).get(
                 "action_type") or "").strip().upper()

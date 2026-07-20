@@ -15,8 +15,8 @@ from gui_rewalk.src.core.visual_traversal.state.block_identity import (
 )
 from gui_rewalk.src.core.visual_traversal.state.registry import VisualStateRegistry
 from gui_rewalk.src.core.visual_traversal.state.identity import signature_names
-from gui_rewalk.src.core.visual_traversal.prompts.navigation import (
-    build_block_identity_prompt,
+from gui_rewalk.src.core.visual_traversal.prompts.identity_candidates import (
+    build_candidate_block_identity_prompt,
 )
 from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
 
@@ -78,6 +78,7 @@ class _Perception:
 class _Judge:
     def __init__(self, responses=None):
         self.responses = list(responses or [])
+        self.pending = {}
         self.calls = 0
         self.last_raw_response = ""
 
@@ -97,6 +98,23 @@ class _Judge:
              "reason": "same persistent cohort"}
             for block in current
         ]}
+
+    def which_block(self, _screenshot, _crop, _atlas, current, candidates):
+        self.calls += 1
+        local_id = current["local_id"]
+        if not self.pending and self.responses:
+            response = self.responses.pop(0)
+            self.last_raw_response = json.dumps(response)
+            self.pending = {
+                item["local_id"]: item["choice"]
+                for item in response.get("mappings", [])
+            }
+        if local_id in self.pending:
+            choice = self.pending.pop(local_id)
+            return None if choice == "NEW" else choice
+        by_role = {candidate["role"]: candidate["concept_id"]
+                   for candidate in candidates}
+        return by_role.get(current["role"])
 
 
 class _Writer:
@@ -152,7 +170,7 @@ def test_base_popup_base_reuses_visual_concepts_and_popup_is_new(tmp_path):
     assert {f"region:{value}" for value in first_ids} != {
         f"region:{value}" for value in first_ids + [popup_id]}
     assert perception.localization_calls == 3
-    assert judge.calls == 2
+    assert judge.calls == 6
     assert all("bbox" not in json.dumps(block).casefold()
                for block in final_blocks)
 
@@ -212,8 +230,11 @@ def test_role_label_drift_is_soft_and_selected_tab_is_page_state():
     assert "tab_selected:clock" in old_set
     assert "tab_selected:timer" in new_set
     assert old_set != new_set
-    prompt = build_block_identity_prompt([], [], {})
-    assert "role-name drift alone is not NEW" in prompt
+    prompt = build_candidate_block_identity_prompt(
+        current_observation={"role": "toolbar", "members": ["Clock"]},
+        candidates=[{"choice": "b0", "role": "top_app_bar"}],
+    )
+    assert "functional and visual organization unit" in prompt
 
 
 def test_materially_different_and_invalid_mapping_fail_closed_to_new():

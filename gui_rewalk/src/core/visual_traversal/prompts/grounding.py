@@ -300,53 +300,27 @@ VLM_NAMING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 VLM_GROUNDING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 
 SEMANTIC_INVENTORY_PROMPT = r"""
-Inspect the raw GUI screenshot and build a semantic inventory. First determine
-the single frontmost surface that is currently available for interaction. This
-active-surface decision happens before block discovery or element enumeration.
-If a dialog, popup menu, permission sheet, drawer, or other overlay is visible,
-it is the active surface even when it occupies only a small part of the screen;
-the underlying page is inactive context. Set surface_kind from this foreground
-surface, not from the larger background page. Inventory only controls and stable
-labels that belong to the active surface. The inactive background may help name
-the host page, but its blocks and elements MUST NOT be returned. Only when no
-overlay is present is the full page the active surface. Blocks partition the
-already-selected active surface; never use block discovery as the way to decide
-whether an overlay exists.
+Inspect the current live GUI screenshot.
 
-Do not localize anything. Coordinates and geometry are forbidden: do not output
-bbox, box, center, point, x, y, width, height, polygons, or normalized coordinates.
+First identify the single frontmost application interface that currently
+receives user interaction and give it a short human-readable name. Then divide
+that active interface into blocks according to visible functional and visual
+organization. Give each block a short, stable role name.
 
-Return one JSON object with page, surface_kind (page/dialog/popup_menu),
-surface_scrollable (true/false/null), is_system_dialog, is_interruption, and
-blocks. Each block has role, note, scrollable, and elements. A block is a
-semantic/functional grouping, not a geometric crop.
-Splash screens, loading/progress-only screens, and other temporary startup
-frames with no usable application controls are interruptions: set
-is_interruption=true and do not describe them as functional application pages.
-They must be waited out rather than added to the navigation graph.
-Use stable roles such as top_app_bar, primary_navigation, content, alarm_list,
-floating_actions, dialog, or popup_menu. Do not emit model-local ids such as b0.
+For every block, list every currently visible target that a user can operate.
+Each target contains only a name. Prefer its visible label. When it has no label,
+use a short semantic description. When the same label occurs more than once,
+add only enough nearby context to distinguish the occurrences. Return each
+physical target once.
 
-Each element has name, action_label, type, interactive, category, selected, group, back,
-enabled, requires_permission, blocked_reason, stateful, state_key, state_value,
-effect_scope, reversible, risk, and identity_anchor. category must be one of
-navigation/shallow/dangerous/display. Preserve visible labels, but exclude
-system status/navigation bars and transient data that does not identify a
-function. Use identity_anchor=false for volatile values. Do not invent hidden
-or below-fold elements.
+Do not include inactive content behind the frontmost surface. Do not invent
+hidden or below-fold targets. Do not return coordinates, geometry, persistent
+ids, widget types, categories, availability, risk, selection, or predicted
+destinations.
 
-Use group only for repeated data instances that open the same detail template.
-Leave group empty for fixed navigation, sidebars, navigation bars, and tabs:
-each such item may lead to a different page and must remain independently explored.
-
-Tabs and navigation selections express their state only with selected=true or
-selected=false. A tab/navigation item is never a stateful value control: for
-type=tab use stateful=false, state_key="", state_value="unknown",
-effect_scope="unknown", reversible=null, and risk="unknown". Reserve stateful
-semantics for actual switch/toggle/checkbox/radio controls.
-
-Only JSON. Never include geometry fields.
-""".strip() + ELEMENT_SEMANTICS_CONTRACT
+Return JSON only:
+{"page":"...","surface_kind":"page|dialog|popup_menu","blocks":[{"role":"...","elements":[{"name":"..."}]}]}
+""".strip()
 
 TARGET_GROUNDING_PROMPT = r"""
 Locate exactly one requested GUI element in the attached raw screenshot.

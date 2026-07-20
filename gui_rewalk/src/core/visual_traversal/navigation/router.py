@@ -154,7 +154,8 @@ def _edge_source_region_id(graph, source: str, edge: Dict[str, Any]) -> str:
         return ""
     node = graph.nodes[source]
     elements = node.get("elements", []) if isinstance(node, dict) else []
-    wanted_id = str(edge.get("element_id") or "").strip()
+    raw_id = edge.get("element_id")
+    wanted_id = ("" if raw_id is None else str(raw_id)).strip()
     wanted_name = _norm(_replay_selector_value(edge, "element_label"))
     wanted_role = _norm(_replay_selector_value(edge, "region"))
     exact = []
@@ -165,7 +166,11 @@ def _edge_source_region_id(graph, source: str, edge: Dict[str, Any]) -> str:
         rid = str(get("region_id", "") or "").strip()
         if not rid:
             continue
-        ids = {str(get("id", "") or ""), str(get("uid", "") or "")}
+        element_id = get("id", None)
+        ids = {
+            "" if element_id is None else str(element_id),
+            str(get("uid", "") or ""),
+        }
         if wanted_id and wanted_id in ids:
             exact.append(rid)
             continue
@@ -246,6 +251,7 @@ class VisualRouter:
 
     Injected primitives (engine-provided, platform-agnostic):
       identify_fn(obs, source_id=None) -> state_id | None
+      register_landing_fn(obs, source_id, step) -> state_id | None
       click_button_fn(source_id, name, region_id, region_role, obs)
           -> RouterClickResult
       back_fn(obs, source_id=None) -> obs | None      # regionless platform Back
@@ -259,7 +265,8 @@ class VisualRouter:
                  hard_reset_root_fn: Optional[Callable] = None,
                  verified_transition_fn: Optional[Callable] = None,
                  replan_budget: int = 3,
-                 quarantined_edges: Optional[set] = None):
+                 quarantined_edges: Optional[set] = None,
+                 register_landing_fn: Optional[Callable] = None):
         self.graph = graph                     # StateGraph (has .graph = networkx DiGraph)
         self.regions = region_registry         # RegionRegistry (._regions: id->Region)
         self.state_data = state_data           # state_id -> {"elements","path",...}
@@ -275,6 +282,7 @@ class VisualRouter:
             back_fn is not None and self._uses_legacy_context_signature(back_fn))
         self._hard_reset_root = hard_reset_root_fn
         self._record_verified_transition = verified_transition_fn
+        self._register_landing = register_landing_fn
         self._replan_budget = max(0, int(replan_budget))
         # [2026-07-07 用户 问题1] 串页自纠隔离的 (from,to) 转移集(engine 传引用, 会随
         # 震荡增长)。plan_route 规划时绕开这些反复串页的边。
@@ -311,6 +319,25 @@ class VisualRouter:
         if self._legacy_identify_callback:
             return self._identify(obs)
         return self._identify(obs, source_id or None)
+
+    def _resolve_landing(self, obs: Any, source_id: str,
+                         step: Dict[str, Any]) -> Optional[str]:
+        """Identify a fresh landing, registering it when it is genuinely new."""
+        landed = self._invoke_identify(obs, source_id)
+        if landed is not None or self._register_landing is None:
+            return landed
+        try:
+            landed = self._register_landing(obs, source_id, dict(step))
+        except Exception as exc:
+            logger.warning(
+                "router: unknown landing registration failed from %s: %s",
+                source_id, exc)
+            return None
+        if landed is not None:
+            logger.info(
+                "router: identity candidates missed the live landing; "
+                "registered actual state %s from %s", landed, source_id)
+        return landed
 
     def _invoke_back(self, obs: Any, source_id: str = ""):
         if self._back is None:
@@ -639,13 +666,13 @@ class VisualRouter:
                     if value is not None:
                         obs = value
                         action_dispatched = True
-                    back_cur = self._invoke_identify(obs, back_source)
+                    back_step = _virtual_back_step(
+                        back_source, self._back_effect_kind(back_source))
+                    back_cur = self._resolve_landing(
+                        obs, back_source, back_step)
                     if back_cur and back_cur != back_source:
                         self._persist_verified_hop(
-                            back_source, back_cur,
-                            _virtual_back_step(
-                                back_source,
-                                self._back_effect_kind(back_source)))
+                            back_source, back_cur, back_step)
                     if back_cur == target_id:
                         return RouteResult(
                             "arrived", obs, target_id,
@@ -696,13 +723,12 @@ class VisualRouter:
                 if value is not None:
                     obs = value
                     action_dispatched = True
-                back_cur = self._invoke_identify(obs, back_source)
+                back_step = _virtual_back_step(
+                    back_source, self._back_effect_kind(back_source))
+                back_cur = self._resolve_landing(obs, back_source, back_step)
                 if back_cur and back_cur != back_source:
                     self._persist_verified_hop(
-                        back_source, back_cur,
-                        _virtual_back_step(
-                            back_source,
-                            self._back_effect_kind(back_source)))
+                        back_source, back_cur, back_step)
                 if back_cur == target_id:
                     return RouteResult(
                         "arrived", obs, target_id,
@@ -782,10 +808,17 @@ class VisualRouter:
                     "the verified live destination", source_id, landed)
                 ok = True
             if not ok:
+                safe_landed = (
+                    target_id
+                    if click_status == "not_attempted" and landed is None
+                    else landed)
                 return RouteResult(
                     "dispatch_unknown" if click_status == "dispatch_unknown"
                     else "retryable",
-                    return_obs, landed, "return_control_failed",
+                    return_obs, safe_landed,
+                    ("return_control_not_attempted"
+                     if click_status == "not_attempted"
+                     else "return_control_failed"),
                     dict(return_step),
                     click_status in {"action_dispatched", "dispatch_unknown"},
                     1)
@@ -800,10 +833,10 @@ class VisualRouter:
                     "retryable", target_obs, target_id, "back_not_dispatched")
             return_obs = back_value
             return_attempts = 1
-            landed = self._invoke_identify(return_obs, target_id)
             back_step = _virtual_back_step(
                 target_id, self._back_effect_kind(target_id))
             back_step.update({"source_id": target_id, "dst": source_id})
+            landed = self._resolve_landing(return_obs, target_id, back_step)
             landing_status = self._classify_dispatched_landing(
                 back_step, landed)
             if landing_status == "identity_unknown":
@@ -1041,8 +1074,8 @@ class VisualRouter:
                             step["name"], result.status)
                 return False, result.observation or obs, cur, "not_attempted"
             obs = result.observation if result.observation is not None else obs
-            landed = self._invoke_identify(
-                obs, str(step.get("source_id") or ""))
+            landed = self._resolve_landing(
+                obs, str(step.get("source_id") or ""), step)
             if landed is not None:
                 self.note_arrival(landed, str(step.get("source_id") or ""))
             landing_status = self._classify_dispatched_landing(

@@ -56,7 +56,7 @@ from .grounding.region import (
     norm_names,
 )
 from .grounding.scroll import (
-    DESKTOP_MAX_SCROLL_STEPS, GROUND_STRIDE_DISTANCE,
+    DESKTOP_MAX_SCROLL_STEPS, DESKTOP_WHEEL_CLICKS, GROUND_STRIDE_DISTANCE,
     MAX_BELOW_FOLD_ON_RUNAWAY, MAX_SCROLL_STEPS, SCROLL_PATIENCE,
     STITCH_MAX_SCROLL_STEPS, STITCH_SCROLL_FRAC, VIEW_STABLE_DISTANCE,
     ScrollContext, ScrollRuntime, _region_scroll_moved, _scroll_action,
@@ -86,6 +86,12 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PAUSE = 2.0
 GRAPH_SAVE_INTERVAL = 10
+
+
+def _element_id_text(value) -> str:
+    """Stringify an element id without treating numeric zero as missing."""
+    return "" if value is None else str(value)
+
 
 # Scroll/stitch constants are canonical in ``grounding`` and re-exported above.
 SETTLE_MAX_POLLS = 4
@@ -330,7 +336,8 @@ class VisualTraversalEngine:
         # cross-page explored-function memory. Frontier scheduling itself is
         # deterministic and category-driven; it does not call a chooser VLM.
         from .agents import (
-            BlockIdentityJudge, PageIdentityJudge, ExplorationMemory, AppFocusGuard,
+            BlockIdentityJudge, PageIdentityJudge, ExplorerAgent,
+            ExplorationMemory, AppFocusGuard,
             InterruptionDismisser, AnnotationReviewer, ReviewDebugSink,
             classify_edge_consistency, classify_scroll_waste,
             StatefulRiskGuard)
@@ -342,6 +349,7 @@ class VisualTraversalEngine:
             agent, cache=self.vlm_cache, ledger=self.vlm_ledger)
         self.block_identity_judge = BlockIdentityJudge(
             agent, ledger=self.vlm_ledger)
+        self.explorer = ExplorerAgent(agent, ledger=self.vlm_ledger)
         self.mem = ExplorationMemory()
         # Resume rehydration is built entirely on fresh temporary objects.  The
         # factories clone the live registry configuration so a later resume does
@@ -487,6 +495,7 @@ class VisualTraversalEngine:
             back_fn=self._router_back,
             hard_reset_root_fn=self._router_hard_reset_root,
             verified_transition_fn=self._record_router_verified_transition,
+            register_landing_fn=self._router_register_actual_landing,
             quarantined_edges=self._quarantined_edges)   # [问题1] 绕开串页隔离边
         logger.info("[M1] graph router ACTIVE (sole backtrack mechanism)")
         # Global failed-backtrack budget. The contacts run looped ~60min with 56
@@ -896,10 +905,14 @@ class VisualTraversalEngine:
         current = obs
         if at_top(current):
             return current
+        up_action = (_scroll_action("up")
+                     if getattr(self, "_is_touch", True)
+                     else {"action_type": "SCROLL",
+                           "parameters": {"dy": DESKTOP_WHEEL_CLICKS}})
         for _ in range(max(4, int(target_steps or 0) + 3)):
             try:
                 next_obs = self.env.step(
-                    _scroll_action("up"), pause=DEFAULT_PAUSE)
+                    up_action, pause=DEFAULT_PAUSE)
             except Exception as exc:
                 logger.debug("router restore-to-top failed: %s", exc)
                 break
@@ -1932,7 +1945,21 @@ class VisualTraversalEngine:
                             self._router_diagnostic(
                                 "router_identity_candidates", stage="neighbors",
                                 source_id=source_id, candidates=local_ids)
-                            choice = judge.which_page(shot, payloads) \
+                            current_observation = {
+                                "page": str(getattr(
+                                    self.perception, "last_page_name", "") or ""),
+                                "surface": live_surface,
+                                "blocks": [{
+                                    "role": str(block.get("role") or ""),
+                                    "targets": list(
+                                        block.get("element_names") or []),
+                                } for block in (
+                                    getattr(self.perception,
+                                            "last_semantic_blocks", []) or [])],
+                            }
+                            choice = judge.which_page(
+                                shot, payloads,
+                                current_observation=current_observation) \
                                 if payloads else "NEW"
                             if choice in {item["sid"] for item in payloads}:
                                 return choice
@@ -1947,7 +1974,9 @@ class VisualTraversalEngine:
                                     "router_identity_candidates",
                                     stage="all_pages", source_id=source_id,
                                     candidates=expanded_ids)
-                                choice = judge.which_page(shot, expanded) \
+                                choice = judge.which_page(
+                                    shot, expanded,
+                                    current_observation=current_observation) \
                                     if expanded else "NEW"
                                 if choice in {
                                         item["sid"] for item in expanded}:
@@ -1967,6 +1996,63 @@ class VisualTraversalEngine:
                 "router_identify_unknown", reason="identity_error",
                 detail=str(exc)[:200])
             return None
+
+    def _router_register_actual_landing(self, obs, source_id, step):
+        """Adopt a fresh on-app landing that page-candidate matching missed."""
+        shot = obs.get("screenshot") if isinstance(obs, dict) else None
+        source_id = str(source_id or "")
+        if not shot or source_id not in self._state_data:
+            return None
+        if self.focus_guard is not None and not self._is_target_app_foreground(shot):
+            self._router_diagnostic(
+                "router_actual_landing_rejected", source_id=source_id,
+                reason="off_app")
+            return None
+        source = self._state_data[source_id]
+        action = dict(step.get("action") or {})
+        if not action:
+            if (step.get("virtual_action")
+                    or str(step.get("effect_kind") or "").casefold() in {
+                        "return", "dismiss_overlay", "return_native_action"}):
+                action = (
+                    {"action_type": "navigate_back"}
+                    if getattr(self, "_is_touch", True) else
+                    {"action_type": "PRESS", "parameters": {"key": "esc"}}
+                )
+            else:
+                action = {
+                    "action_type": "CLICK",
+                    "selector": {
+                        "element_label": str(step.get("name") or ""),
+                        "region": str(step.get("region") or ""),
+                    },
+                }
+        label = str(step.get("name") or "").strip()
+        if not label or label == "__NAVIGATE_BACK__":
+            label = str(action.get("action_type") or "action")
+        from .runtime.landing import register_landing
+        try:
+            landing = register_landing(
+                self, obs,
+                list(source.get("path") or []) + [action],
+                list(source.get("replay_hints") or []) + [None],
+                transition={
+                    "source_id": source_id,
+                    "clicked_label": label,
+                    "requires_fresh_observation": True,
+                },
+            )
+        except PerceptionUnavailable as exc:
+            self._router_diagnostic(
+                "router_actual_landing_rejected", source_id=source_id,
+                reason="perception_unavailable", detail=str(exc)[:200])
+            return None
+        self._router_diagnostic(
+            "router_actual_landing_registered", source_id=source_id,
+            state_id=landing.state_id, is_new=landing.is_new)
+        if landing.is_new:
+            self._route_blocked_targets.clear()
+        return landing.state_id
 
     @staticmethod
     def _is_close_control(el) -> bool:
@@ -2010,11 +2096,13 @@ class VisualTraversalEngine:
                     return obs2
             except Exception:
                 pass
-        key = "back" if getattr(self, "_is_touch", True) else "esc"
+        action = (
+            {"action_type": "navigate_back"}
+            if getattr(self, "_is_touch", True) else
+            {"action_type": "PRESS", "parameters": {"key": "esc"}}
+        )
         try:
-            obs2 = self.env.step(
-                {"action_type": "PRESS", "parameters": {"key": key}},
-                pause=DEFAULT_PAUSE)
+            obs2 = self.env.step(action, pause=DEFAULT_PAUSE)
             obs2, _r, _on = self._ensure_on_app(obs2)
             return obs2
         except Exception:
@@ -2067,11 +2155,13 @@ class VisualTraversalEngine:
         # grounded page control. Fullscreen/detail pages often expose no visible
         # Back element, so try the system primitive once and verify the landing.
         # If a true root page exits, _ensure_on_app keeps the existing recovery.
-        key = "back" if getattr(self, "_is_touch", True) else "esc"
+        action = (
+            {"action_type": "navigate_back"}
+            if getattr(self, "_is_touch", True) else
+            {"action_type": "PRESS", "parameters": {"key": "esc"}}
+        )
         try:
-            obs2 = self.env.step(
-                {"action_type": "PRESS", "parameters": {"key": key}},
-                pause=DEFAULT_PAUSE)
+            obs2 = self.env.step(action, pause=DEFAULT_PAUSE)
             return self._ensure_on_app(obs2)[0]
         except Exception as exc:
             self._router_diagnostic("router_back_no_progress", reason="key_env_error",
@@ -2276,7 +2366,7 @@ class VisualTraversalEngine:
                 f"live identity verified {target_id}")
         event_index = self.graph.record_action_event(
             source=str(source_id), target=str(target_id), action=action,
-            element_id=str(step.get("element_id") or ""),
+            element_id=_element_id_text(step.get("element_id")),
             element_label=label, semantic_description=description,
             region=region, outcome="transitioned_consistent", detail=note,
             landing_verified=True,
@@ -2285,7 +2375,7 @@ class VisualTraversalEngine:
         )
         self.graph.add_transition(
             str(source_id), str(target_id), action,
-            element_id=str(step.get("element_id") or ""),
+            element_id=_element_id_text(step.get("element_id")),
             element_label=label,
             semantic_description=description,
             region=region,
@@ -2299,12 +2389,12 @@ class VisualTraversalEngine:
             effect_kind=effect_kind,
         )
         if step.get("explore_on_verify"):
-            wanted_id = str(step.get("element_id") or "")
+            wanted_id = _element_id_text(step.get("element_id"))
             wanted_region = str(step.get("source_region_id") or "")
             matches = [
                 element for element in
                 (self._state_data.get(str(source_id)) or {}).get("elements", [])
-                if str(getattr(element, "id", "") or "") == wanted_id
+                if _element_id_text(getattr(element, "id", None)) == wanted_id
                 and str(getattr(element, "region_id", "") or "") == wanted_region
                 and _norm_name(getattr(element, "name", "") or "")
                 == _norm_name(label)
@@ -2416,12 +2506,12 @@ class VisualTraversalEngine:
         # back to relaunch if that didn't return us on-app. (reviewer #3)
         if not on_app:
             try:
-                # 'back' is Android-only; desktop has no 'back' key (pyautogui raises)
-                # — use Escape there to dismiss the topmost overlay/dialog.
-                _dismiss_key = "back" if getattr(self, "_is_touch", True) else "esc"
-                obs = self.env.step(
-                    {"action_type": "PRESS", "parameters": {"key": _dismiss_key}},
-                    pause=DEFAULT_PAUSE)
+                action = (
+                    {"action_type": "navigate_back"}
+                    if getattr(self, "_is_touch", True) else
+                    {"action_type": "PRESS", "parameters": {"key": "esc"}}
+                )
+                obs = self.env.step(action, pause=DEFAULT_PAUSE)
                 shot = obs.get("screenshot")
                 if shot and self._is_target_app_foreground(shot):
                     logger.info("focus guard: BACK dismissed an off-app overlay "
@@ -2469,58 +2559,30 @@ class VisualTraversalEngine:
                 return verdict
         return self.focus_guard.on_app(shot)
 
-    # chrome / status-bar names that carry no page-specific function (so they are
-    # left OUT of a node's function descriptor — every page has them).
-    _DESCRIPTOR_CHROME = ("back", "返回", "close", "关闭", "more options", "cancel",
-                          "dismiss", "navigate up", "go back", "上一步")
-
     def _node_descriptor(self, state_id: str) -> Optional[Dict[str, Any]]:
-        """Title + page-specific function names for an already-registered node,
-        used as TEXT context for the identity judge so it weighs FUNCTION over
-        pixel appearance. None when the node has no stored elements (e.g. a
-        relaunch-reconnect root) -> the judge falls back to image-only."""
+        """Return a compact human-readable identity candidate description."""
         data = self._state_data.get(state_id)
         if not data:
             return None
-        seen: set = set()
-        funcs: List[str] = []
-        selected_navigation: List[str] = []
-        content_anchors: List[str] = []
-        title_cands: List[Tuple[int, str]] = []
+        seen = set()
+        targets = []
         for e in (data.get("elements") or []):
             nm = " ".join(str(getattr(e, "name", "") or "").split())
-            low = nm.lower()
-            if low.endswith(" icon"):
-                nm, low = nm[:-5].strip(), low[:-5].strip()
-            if not low or low in self._DESCRIPTOR_CHROME:
-                continue
-            # drop status-bar clock/battery noise (e.g. '2:13', '100%', '4.15')
-            if low.replace(":", "").replace(".", "").replace("%", "").isdigit():
-                continue
+            low = nm.casefold()
             if low not in seen:
                 seen.add(low)
-                funcs.append(nm)
-            category = str(getattr(e, "category", "") or "").casefold()
-            region = str(getattr(e, "region", "") or "").casefold()
-            if getattr(e, "selected", False) and category == "navigation":
-                selected_navigation.append(nm)
-            if (region not in {"nav_sidebar", "sidebar", "toolbar",
-                               "status_bar", "navigation_bar", "tab_bar"}
-                    and len(content_anchors) < 12):
-                content_anchors.append(nm)
-            c = getattr(e, "center", None) or [0, 0]
-            cy = c[1] if len(c) > 1 else 0
-            if 80 < cy < 480:
-                title_cands.append((cy, nm))
-        if not funcs:
+                targets.append(nm)
+        targets = [name for name in targets if name]
+        if not targets and not data.get("semantic_blocks"):
             return None
-        title = (str(data.get("page_name") or "").strip()
-                 or (min(title_cands)[1] if title_cands else funcs[0]))
         return {
-            "title": title,
-            "functions": funcs[:24],
-            "selected_navigation": list(dict.fromkeys(selected_navigation))[:8],
-            "content_anchors": list(dict.fromkeys(content_anchors))[:12],
+            "name": str(data.get("page_name") or "").strip(),
+            "surface": str(data.get("surface_kind") or "page"),
+            "blocks": [{
+                "role": str(block.get("role") or ""),
+                "targets": list(block.get("element_names") or []),
+            } for block in (data.get("semantic_blocks") or [])],
+            "targets": targets,
         }
 
     def _arrival_region_set(self, obs, elements, *,
@@ -2868,7 +2930,9 @@ class VisualTraversalEngine:
                 is_chrome_name=self._is_chrome_name,
                 has_direct_edge=(
                     lambda source_id, name, region_id:
-                    self.router.has_direct_edge(source_id, name, region_id)),
+                    bool(getattr(self, "router", None))
+                    and self.router.has_direct_edge(
+                        source_id, name, region_id)),
             ),
         )
     def _is_shared_button(self, name: str) -> bool:

@@ -2,6 +2,7 @@
 
 import json
 
+
 PAGE_IDENTITY_PROMPT = (
     "两张界面截图：A（候选已有页面）和 B（当前页面）。\n"
     "判断它们是不是【同一个可探索状态】。核心标准有两条,**满足任一即 same=false**：\n"
@@ -129,36 +130,6 @@ STATEFUL_RISK_PROMPT = (
     "permission|unknown\",\"reason\":\"one concise sentence\"}"
 )
 
-def build_map_guided_identity_prompt(candidates, transition=None) -> str:
-    """Build a single-frame identity prompt with durable text candidates."""
-    lines = [
-        "The single image is the current application frame.",
-        "Registered candidates are listed below as text in priority order.",
-        "Choose the candidate describing the same explorable application state, or NEW.",
-        "Compare content topic, selected navigation, anchors, and functions.",
-        "Ignore data values, time, animation, scroll position, and toggle values.",
-        "A new interactive overlay or different content topic is NEW; do not force a match.",
-    ]
-    if transition:
-        lines.append(
-            f"Prior transition: source={transition.get('source_id', '')}; "
-            f"clicked={transition.get('clicked_label', '')!r}.")
-    for candidate in candidates:
-        descriptor = candidate.get("descriptor") or {}
-        lines.append(
-            f"Candidate sid={candidate['sid']}; "
-            f"title={descriptor.get('title') or '(unknown)'}; "
-            f"selected_navigation={descriptor.get('selected_navigation') or []}; "
-            f"content_anchors={descriptor.get('content_anchors') or []}; "
-            f"functions={descriptor.get('functions') or []}")
-    allowed = [str(item["sid"]) for item in candidates] + ["NEW"]
-    lines.extend([
-        f"Allowed choice values are exactly: {allowed}",
-        'Output JSON only: {"choice":"<allowed value>","reason":"one concise sentence"}',
-    ])
-    return "\n".join(lines)
-
-
 def build_return_path_prompt(source_name, target_name, transition, candidates,
                              *, platform: str = "desktop") -> str:
     """Ask for one native platform action that may return image 2 to image 1."""
@@ -218,23 +189,6 @@ def build_block_localization_prompt(blocks) -> str:
     ])
 
 
-def build_block_identity_prompt(current_blocks, candidates, allowed_candidates) -> str:
-    """Build one bounded batch visual block-alignment prompt."""
-    return "\n".join([
-        "Image 1 is an atlas of CURRENT anonymous blocks. Image 2 is an atlas of registered candidate blocks.",
-        "For every current local_id choose one allowed stable concept id or NEW.",
-        "SAME means the same persistent visually adjacent functional container/cohort.",
-        "Allow selected/enabled state, badges, counts, time/dynamic values, theme, and partial overlay differences.",
-        "Role labels are fallible hints: role-name drift alone is not NEW.",
-        "Choose NEW for a visually/functionally different core cohort or container, an incompatible surface family, merely similar styling, or uncertainty.",
-        "Never use identity_anchor as authority and never invent an id.",
-        f"Current descriptors: {json.dumps(current_blocks, ensure_ascii=False, sort_keys=True)}",
-        f"Candidate descriptors: {json.dumps(candidates, ensure_ascii=False, sort_keys=True)}",
-        f"Allowed candidates by local id: {json.dumps(allowed_candidates, ensure_ascii=False, sort_keys=True)}",
-        'Output JSON only: {"mappings":[{"local_id":"b0","choice":"r1|NEW","reason":"concise visual reason"}]}',
-    ])
-
-
 def build_page_identity_prompt(candidate_meta=None) -> str:
     """Return the exact page-identity prompt, optionally with known-node context."""
     if not candidate_meta or not candidate_meta.get("functions"):
@@ -262,8 +216,6 @@ __all__ = [
     "PAGE_IDENTITY_PROMPT",
     "STATEFUL_RISK_PROMPT",
     "build_page_identity_prompt",
-    "build_map_guided_identity_prompt",
     "build_return_path_prompt",
     "build_block_localization_prompt",
-    "build_block_identity_prompt",
 ]

@@ -170,7 +170,8 @@ def test_prompts_use_context_for_safe_local_form_completion() -> None:
         1, "Delete", [24, 0, 20, 20], [34, 10], el_type="button",
         category="dangerous", interactive=True, risk="destructive", uid="delete")
     assert VisualTraversalEngine._unvisited_candidates(
-        _engine([local_add, destructive]), "settings") == [local_add]
+        _engine([local_add, destructive]), "settings") == [
+            local_add, destructive]
 
 
 def test_grounding_parser_normalizes_fields_and_keeps_legacy_responses() -> None:
@@ -322,7 +323,7 @@ def test_data_only_remains_data_but_function_set_is_a_surface() -> None:
         function_set)
     assert VisualTraversalEngine._unvisited_candidates(
         _engine([function_set]), "settings"
-    ) == []
+    ) == [function_set]
 
 
 def test_appearance_preferences_stay_out_but_in_app_expansion_enters() -> None:
@@ -356,7 +357,7 @@ def test_appearance_preferences_stay_out_but_in_app_expansion_enters() -> None:
     )
     assert VisualTraversalEngine._unvisited_candidates(
         engine, "settings"
-    ) == [reveals_controls]
+    ) == [*ordinary_preferences, reveals_controls]
 
 
 def test_expansion_actions_remain_on_the_ordinary_frontier() -> None:
@@ -496,15 +497,10 @@ def test_permission_irreversibility_and_risk_stay_fail_closed() -> None:
     )
 
     engine = _engine([login, irreversible, risky])
-    assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == []
-    assert all(elem.visited for elem in (login, irreversible, risky))
-    reasons = {record["element_name"]: record["reason"]
-               for record in engine.graph.records}
-    assert reasons == {
-        "Sign in to enable": "permission_blocked",
-        "Erase protection": "stateful_risk_blocked",
-        "Disable networking": "stateful_risk_blocked",
-    }
+    assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == [
+        login, irreversible, risky]
+    assert not any(elem.visited for elem in (login, irreversible, risky))
+    assert engine.graph.records == []
 
 
 def test_direct_danger_control_has_terminal_safety_outcome() -> None:

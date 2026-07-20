@@ -70,7 +70,7 @@ def test_frontier_has_no_engine_back_import() -> None:
     assert "self." not in source
 
 
-def test_frontier_keeps_navigation_and_retires_inventory_and_selected() -> None:
+def test_frontier_does_not_filter_on_semantic_attributes() -> None:
     nav = _Element("Network", "navigation")
     inventory = _Element("Theme", "shallow")
     selected = _Element("Current", "navigation", selected=True)
@@ -90,12 +90,13 @@ def test_frontier_keeps_navigation_and_retires_inventory_and_selected() -> None:
         is_chrome_name=lambda name: False,
     )
 
-    assert frontier.unvisited_candidates("state", context) == [nav]
-    assert inventory.visited is True
-    assert selected.visited is True
+    assert frontier.unvisited_candidates("state", context) == [
+        nav, inventory, selected]
+    assert inventory.visited is False
+    assert selected.visited is False
     assert regions.clicked == [], (
         "being selected identifies the current page; it is not click coverage")
-    assert debug.records[-1][1] == ["Network"]
+    assert debug.records[-1][1] == ["Network", "Theme", "Current"]
 
 
 def test_shared_peer_navigation_stays_local_frontier_until_source_edge_exists() -> None:

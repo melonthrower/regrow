@@ -23,6 +23,10 @@ def test_numeric_zero_is_a_valid_control_identity() -> None:
     assert _semantic_element_match(
         {"element_id": "0", "element_label": "More options"},
         {"id": 0, "name": "More options"})
+    assert _semantic_element_match(
+        {"element_id": 0, "element_label": "Back", "region": "top_app_bar"},
+        {"id": 0, "name": "Back", "region_id": "r1",
+         "region": "top_app_bar"})
 
 
 def _node(

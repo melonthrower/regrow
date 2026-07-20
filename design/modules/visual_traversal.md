@@ -1,6 +1,6 @@
 # 视觉遍历模块当前状态
 
-最后更新：2026-07-19
+最后更新：2026-07-20
 
 本文是 `gui_rewalk/src/core/visual_traversal/` 的当前真值。历史设计、旧实验和旧版超长
 模块文档已归档到 `design/changelog/visual_traversal_history_through_2026-07-19.md`。
@@ -12,7 +12,7 @@
 ```text
 bootstrap/register
   -> reconcile current position
-  -> enumerate executable frontier
+  -> enumerate source-local pending targets -> VLM Explorer chooses one action
   -> live rebind and dispatch
   -> register actual landing
   -> verify/commit or quarantine/recover
@@ -50,7 +50,8 @@ bootstrap/register
 
 1. `bootstrap_traversal` 登记或恢复初始页面；未知/off-app 画面不能成为恢复起点。
 2. 每轮 `_reconcile_position` 把运行 cursor 与当前观察同步。
-3. `_unvisited_candidates` 从当前 Page@Variant 的可执行 frontier 中取候选。
+3. `_unvisited_candidates` 从当前 Page@Variant 中去掉已完成/已验证/明确安全 veto 项，生成
+   source-local 待选目标；Explorer 根据当前截图和简化覆盖清单选择一个平台动作。
 4. 当前页没有候选时，`schedule_frontier` 选择最近的仍有工作的节点并调用 Router。
 5. `plan_candidate` 建立候选上下文和 stateful probe/restore 约束，但不触碰环境。
 6. `execute_candidate` 在当前帧重新定位目标，先写 attempted，再调用环境动作。
@@ -60,23 +61,23 @@ bootstrap/register
 
 `frontier_empty` 只表示调度器没有更多可执行候选，不能单独解释为 certified。
 
-## 4. Frontier 合同
+## 4. Frontier 与 Explorer 合同
 
-- 所有元素 inventory/grounding 入口使用同一原则合同：产生新的 App 内功能表面才是
-  `navigation`；只改变当前局部值、输入、焦点或外观是 `shallow`；不可逆、外部或安全不确定
-  是 `dangerous`；无交互是 `display`。模型给出的数组位置和回复内 ID 不参与类别含义。
-- 只有明确 `category=navigation` 的元素可成为普通遍历候选。
-- display、shallow、dangerous、未知分类、不可用、权限受限和已被策略关闭的元素只留
-  inventory 或异常记录。
-- Create/Add/Save 等名称不是白名单；只有感知结果明确证明它是安全的 App 内导航或可逆
-  本地表单完成动作时才能执行。
-- Region、element UID、全局/节点 memory、explored group 和 ActionEdge 共同去重。
+- 正式 semantic inventory 只输出当前 Page/surface、block role 和可操作目标名称；不要求
+  `type`、`interactive`、`category`、`enabled`、风险、状态或目的地。
+- 框架维护 Page -> block -> element 的稳定身份、source-local 状态、已验证 ActionEdge 和实际
+  落地结果。它只删除已完成 occurrence、已有 verified direct edge、终止失败项和明确不可逆/
+  会话破坏项，不依据类型、类别、enabled、selected 或 group 决定普通目标是否值得探索。
+- Explorer VLM 接收完整当前截图与简化清单：当前界面、每个目标名称、pending/explored/deferred
+  状态，以及已有边的实际结果。prompt-local `cN` 只供本次选择；持久 ID 不暴露给模型。
+- Android/Mobile Explorer 使用 `click|double_tap|long_press|input_text|keyboard_enter|navigate_back|navigate_home|swipe|wait`；
+  桌面 Explorer 使用 `MOVE_TO|CLICK|RIGHT_CLICK|DOUBLE_CLICK|DRAG_TO|TYPING|PRESS|HOTKEY|SCROLL|WAIT`。
+  指向已有控件的动作先按 `choice_id` 在实时帧重定位；非控件动作保留平台原生参数。
+- Explorer 的 `DONE` 只把剩余 occurrence 记为 `agent_deferred`，不产生 verified 覆盖；完成证书
+  仍独立检查图和动作证据。
 - 共享 Region 或相同 element UID 只提供语义识别；普通共享控件只有在当前 source State 上已有
   verified direct edge 时才从该 source 的 frontier 中删除。另一宿主页的成功动作不会替当前页
   背书。
-- stateful 控件只有满足 function-set、可逆、无风险、权限和 probe 预算时才能进入受控探索，
-  并且必须在继续普通探索前恢复。
-- 候选顺序来自稳定感知与账本顺序；当前没有额外 Explorer chooser。
 
 ## 5. 页面身份
 
@@ -90,9 +91,11 @@ bootstrap/register
 
 - `Router.expected_destinations()` 构造已验证的一跳候选，顺序为点击标签的已知目标、源页面、
   其他 verified sibling 目标和图前驱；全部候选都会进入第一轮，不按数量截断。
-- `confirm_arrival()` 先尝试至少两个唯一模板的本地证明；不足时把当前截图和候选文字描述
-  交给页面裁判。第一轮配不上时，第二轮在原集合后追加所有已登记页面，再判断一次；只有
-  第二轮仍配不上才返回 `NEW`。
+- `confirm_arrival()` 先尝试至少两个唯一模板的本地证明；不足时把当前截图、去重后的局部
+  候选截图 atlas 和候选简短页面名交给页面裁判，不传区块、完整元素列表或动作预期。裁判以
+  整体布局、主要功能和导航结构为准；临时消息、动态内容、时间、数据和轻微视觉差异不影响
+  匹配，只有主要可操作界面真正改变时才判为不同。第一轮配不上时，第二轮在原集合后追加所有
+  已登记页面并再次去重；只有第二轮仍配不上才返回 `NEW`。`pN` 仅是 prompt-local 选择编号。
 - `NEW` 才进入普通感知/登记路径；确认旧页面时可复用其持久身份与稳定元素。stateful、restore
   或同页像素变化的落地禁止走纯继承，必须执行一次普通实时感知。
 - overlay/dialog/menu 的 Region 定义可以跨页面共享，但运行 State 的 region set 会加入
@@ -118,12 +121,19 @@ bootstrap/register
 Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observation 的身份函数：
 
 - 最终导航目标不会作为 expected 或单候选传入；source 只是确定局部图邻居的上下文。
-- 第一轮包含 source 本身及其全部 verified 前驱/后继邻居，不按数量截断。
+- 第一轮包含 source 本身及其全部 verified 前驱/后继邻居，按稳定身份去重且不按数量截断。
 - 第一轮配不上时，第二轮保留全部局部候选并追加所有已登记页面，同样不截断。
-- 两轮只传当前截图和简短页面文字描述，不加载候选截图。
+- 两轮只传当前截图、候选简短页面名和带 prompt-local `pN` 的候选截图 atlas；页面身份文字输入
+  不携带区块、完整元素列表或动作预期。裁判直接比较整体布局、主要功能和导航结构，只在主要
+  可操作界面真正改变时判为不同。
 - Router 先对当前帧执行实时 surface/page 感知，用 Page 与 overlay 类型过滤历史候选；只有唯一
   精确帧匹配可以跳过模型判断。关闭菜单后的裸宿主页不会再被旧菜单 State 抢先命中。
-- 返回实际页面后，Router 才与计划 `dst` 比较；不一致则从实际落点重规划，未知则失败关闭。
+- 返回实际页面后，Router 才与计划 `dst` 比较；不一致则从实际落点重规划。若局部和全局候选
+  都返回未知，同一张实时 on-app 截图进入普通登记路径；登记出的新 State 或重访 State 作为
+  实际落点。只有画面缺失/off-app 或普通感知登记也失败时才失败关闭。
+- block identity 同样先使用当前页/来源页/相邻页引用的去重候选，再扩展到所有已登记 block；
+  使用当前整图、当前 block crop 和候选 block atlas，`bN` 只在本次 prompt 内有效。共享 block
+  身份可以复用，但每个 source occurrence 的动作边必须单独真实验证。
 
 ## 6. Router 合同
 
@@ -135,7 +145,9 @@ Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observa
 - below-fold selector 会先把落点恢复到 canonical top，再把持久 `scroll_steps` 当作深度提示
   重放，并在每个当前帧重新 grounding；若目标仍未出现，只允许有界追加实时滚动，最终找不到
   就 fail closed，不使用历史坐标点击。
-- 实际落到另一个已知页面时，从该页面重规划。
+- 桌面发现、恢复和回放统一使用相同 OSWorld wheel step；移动端统一使用触摸 swipe。
+  `scroll_steps` 只能按发现它的平台原语解释，不能混用两种滚动距离。
+- 实际落到另一个已知页面，或未知画面被普通登记为实际 State 时，都从该 State 重规划。
 - 对视觉相同但返回目标依赖进入路径的页面，attempt evidence 保存 `route_context`；派生路由视图
   暴露 `route_contexts`，Router 优先选当前进入来源已验证的目标。无上下文且同一 selector 有多个
   verified 目标时 fail closed，不把其中一个目标当全局真值。
@@ -154,6 +166,11 @@ Router 每次计划内跳转、Back 或恢复后都调用只接收当前 observa
   动作和当前页有界安全控件，请页面身份模型选择平台 `BACK`、某个候选 `CLICK` 或 `DEFER`。
   Router 识别真实落点、只持久化身份验证通过的 return 边，再沿 verified 图恢复目标页；落到
   第三页时绝不伪造返回源页的边。模型选择的返回控件仅在返回验证成功后计入探索覆盖。
+- Router 恢复被探测目标成功后，调度层会用恢复后的实时截图再做一次正式 registration，刷新
+  reconcile 使用的 live Region/元素证据。若 return 边已验证但恢复目标失败，只把目标加入本轮
+  冷却并从已确认的实际落点继续遍历；实际落点未知或动作投递不确定时才停止。
+- 返回探测控件若在点击前定位失败，动作尚未投递，框架保留当前目标页、不建边并继续探索；
+  它与“动作可能已投递但落点未知”分开处理，后者仍然失败关闭。
 - 模型选择平台 `BACK` 后，若身份验证证明动作无效且仍停在目标页，Router 只在存在唯一、
   enabled、非危险且名称与来源页一致的可见返回控件时执行一次 control fallback。Back 已落到
   第三页、候选不唯一或目的语义冲突时不使用 fallback。

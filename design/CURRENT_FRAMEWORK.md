@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-07-19
+最后更新：2026-07-20
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -15,7 +15,7 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
   -> 当前 App / active surface 检查
   -> 页面区块与元素感知
   -> Page@Variant 登记与滚动覆盖
-  -> capability-driven frontier
+  -> 框架去重后的 source-local frontier -> VLM Explorer 选择平台动作
   -> 实时目标重绑定与动作执行
   -> 实际落地页面识别与 ActionEdge attempt
   -> verified routing graph / Router 恢复
@@ -77,17 +77,16 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
   持久身份。稳定元素 ID 由框架按 Page/surface、Region、规范化名称、group 和 state key
   对齐后分配；重访时分类或类型抖动只能更新同一个元素，不能制造新元素。capability 只引用
   对齐后的 canonical element ledger，不能引用模型本轮的临时编号。
-- 对复合设置/表单控件，`name` 保存稳定的功能身份，当前子按钮、状态或取值文字保存在可选的
-  `action_label`。稳定元素 ID 和 capability 使用 `name`；grounding/review 优先使用实时
-  `action_label`。`action_label`、`enabled` 与阻塞状态随当前画面刷新；灰掉的按钮仍可记为
-  `interactive=true`，同时必须标为 `enabled=false`。
+- 正式 semantic inventory 只要求当前 Page/surface、block role 和每个可操作目标的简短名称；
+  不要求模型输出持久 ID、类型、类别、enabled、风险或预测目的地。历史/fixture 可保留这些
+  可选字段，但不能让它们改变由框架冻结的元素身份。
 - 单目标点击前 review 只检查当前完整截图上的实际点击像素，确认它位于目标中能够触发目标动作
   的区域；不再复核或回写 `enabled`、权限、风险、类别和类型。首次拒绝仍把简短原因交给
-  grounding 重定位一次。可用性和安全由 inventory/frontier 负责，真实效果由点击后的 landing
-  证据负责。
-- naming、整页 semantic inventory、block-first inventory 和 grounding 共用同一套类别边界：
-  打开或显露新的 App 内功能表面是 `navigation`；只改变当前局部值、输入、焦点或外观是
-  `shallow`；有外部、不可逆或安全不确定性是 `dangerous`；无交互是 `display`。
+  grounding 重定位一次。真实效果由点击后的 fresh landing 证据负责。
+- 框架负责记录、稳定身份、source-local 覆盖、去重、Router 和完成证据；Explorer VLM 根据
+  当前截图和“已探索/待探索/实际结果”的简单清单自由选择下一步。框架不根据 `type`、
+  `category`、`enabled`、selected 或 group 猜测哪些普通目标值得点击，只保留明确的不可逆/
+  会话破坏安全 veto。
 - 共享菜单、对话框等 surface 可以复用同一个 Region/功能定义，但每次挂载都是宿主页下的
   独立 Page@Variant 状态。surface 状态身份包含宿主；它不能被另一宿主页的旧 surface 状态
   提前继承，也不能成为脱离宿主页的独立 Page。
@@ -101,16 +100,22 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 
 ### 4.2 遍历与恢复
 
-- frontier 只执行感知层明确标为 `category=navigation` 的安全候选；display、shallow、
-  dangerous、未知分类以及不满足风险/权限条件的控件不能被 UI 类型重新升级。
+- frontier 只删除框架可证明已经完成的 source-local occurrence、已有 verified direct edge 的
+  occurrence、终止失败项和明确不可逆/会话破坏项；其余目标交给 Explorer VLM 选择。
 - 每次 pointer action 都必须在当前帧重新绑定目标；缺失、歧义、越界或复核失败时
   fail closed。
 - Router 沿 verified 边和从同一共享 Region 得到的唯一目标预测做等步数规划；预测边可执行，
   但在当前来源/进入上下文真实点击并验收前不算 verified。每一跳都独立识别实际落地页面。页面身份回调接收
   当前 observation 和 source 上下文，但不接收最终导航目标；先判断 source 本身及其全部
   verified 前驱/后继，配不上再扩展为所有已登记页面。识别前会从当前帧重新感知 Page/overlay
-  surface，并排除与实时 surface 类型冲突的历史候选；唯一精确帧匹配才可直接命中。
-- Back 是平台级虚拟导航动作，不是伪造的 Region 元素；只有实际返回到已知页面后才记录
+  surface，并排除与实时 surface 类型冲突的历史候选；唯一精确帧匹配才可直接命中。若两轮
+  调用页面裁判，文字输入只保留当前/候选简短页面名，不再携带区块、完整元素列表或动作预期；
+  当前截图和候选截图 atlas 是主要证据，按整体布局、主要功能和导航结构判断，只有主要可操作
+  界面真正改变时才判为不同。临时消息、动态内容、时间、数据和轻微视觉差异不影响页面匹配。
+  候选仍未命中，Router 会把同一张实时 on-app 截图交给普通登记路径；登记成功后的实际 State
+  才是该动作的落点，并据此修正边和重规划。只有动作未投递、画面 off-app/缺失或登记感知失败
+  才保留为路由失败。
+- Back 是平台级虚拟导航动作，不是伪造的 Region 元素；只有实时落点被识别或成功登记后才记录
   return/dismiss-overlay 边。
 - Router 返回结构化的 `RouteResult`（状态、实际落点、失败类型和是否投递动作）。单次路由
   失败只把目标加入本轮临时冷却；新图证据会清空冷却。仍有冷却目标时必须以
@@ -120,6 +125,11 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
   Router 只在实际落点通过身份确认后记录 return 边，再沿 verified 图恢复到新页。被选中的返回
   控件也只有在返回验证成功后才计入覆盖。表单、输入、拖拽、状态开关、restore 和高风险动作
   延期验证。
+- 恢复到被探测页面后必须用当前截图刷新正式 registration，不能让刚才 return 落点的旧 Region
+  证据进入下一轮 reconcile。return 边已验证但目标恢复失败时，从已确认的实际 State 继续并
+  临时冷却目标；只有实际落点仍未知或动作投递不确定时才停止。
+- 返回探测在点击前定位失败属于 `not_attempted`：当前目标页没有改变，框架不建边、延期该探测
+  并继续；它不与已投递但身份未知的动作混为一类。
 - 若模型选择平台 `BACK`，但动作已投递、身份确认仍停在当前目标页，且候选清单中只有一个
   与来源页语义一致的可见返回控件，Router 可改用该控件再验证一次。若 Back 落到第三页、候选
   不唯一或目标语义冲突，则不得盲点回退控件。
@@ -138,6 +148,8 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
   overlay；不能伪装成返回到了原 overlay State。模型选择的专用
   返回控件若命名了别的目标页（例如当前来源不是 Home 却选择 `Back to home`），必须延期而
   不能伪造返回边；通用 Back/Close/Cancel 仍可正常验证。
+- 滚动深度由发现时实际使用的平台滚动原语定义；桌面发现、恢复和回放统一使用 OSWorld
+  wheel step，移动端统一使用触摸 swipe，不能用另一平台的距离解释同一个 `scroll_steps`。
 - active surface 明确报告 `surface_scrollable=false` 时不得发送探测滚动。允许滚动的 surface
   每次滑动后必须先用新截图重新确认 page、surface kind 和选中主导航仍属于原 surface，再合并
   元素或长图帧；身份变化的帧立即丢弃，记录 `surface_changed` 且不得在新页面执行反向滚动。
@@ -203,9 +215,9 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 - 当前工作树包含较多研究改动；跨机器复现仍依赖有意识的提交整理。
 - fixture、离线测试和保存截图只能验证各自范围；桌面 VM、Android、真实模型和完整遍历
   需要分别报告证据。
-- `dangerous` 当前是入口级分类。若一个危险文案按钮本身只打开确认框，而确认按钮才执行
-  不可逆动作，遍历仍会保守跳过整个入口，因而可能漏掉安全的 dialog/Cancel surface；这需要
-  后续引入“确认前安全、最终提交危险”的分阶段风险合同。
+- 最小 inventory 不提供通用风险判断；当前只保留框架已有的明确不可逆/会话破坏 veto。
+  对真实应用的高风险自由探索仍需要单独的安全策略，Local HTML fixture 的 certified 结果
+  不能替代这项 live 安全验收。
 
 ## 7. 验证策略
 
@@ -239,7 +251,10 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
   is identified from a fresh post-action screenshot before an edge is trusted.
 - Verified native return recipes are persisted on the edge and are replayable by
   Router. A predicted source mismatch updates the edge to the recognized actual
-  landing; an unrecognized or no-effect landing does not invent a return edge.
+  landing. If candidate identity returns unknown, the same fresh on-app frame is
+  passed through ordinary registration and the resulting actual State corrects
+  the edge. A no-effect, off-app, missing, or unregistrable landing does not
+  invent a return edge.
 - Semantic inventory for a new landing receives the factual source page,
   opening control, and bounded predecessor transition chain. This context only
   disambiguates sparse frames; the current screenshot remains primary.

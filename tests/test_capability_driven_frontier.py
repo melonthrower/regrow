@@ -74,7 +74,7 @@ def _engine(elements) -> VisualTraversalEngine:
     return engine
 
 
-def test_only_navigation_categories_enter_the_frontier() -> None:
+def test_frontier_leaves_category_interpretation_to_explorer() -> None:
     navigation = _element(1, "Create", "navigation")
     nav_alias = _element(2, "Open", "nav")
     shallow_button = _element(3, "Sunday", "shallow")
@@ -103,12 +103,10 @@ def test_only_navigation_categories_enter_the_frontier() -> None:
     engine = _engine([navigation, nav_alias, shallow_button, display_row,
                       unknown_stateful])
     assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == [
-        navigation,
-        nav_alias,
-    ]
+        navigation, nav_alias, shallow_button, display_row, unknown_stateful]
 
 
-def test_stateful_function_set_is_not_promoted_without_navigation_category() -> None:
+def test_frontier_does_not_promote_or_demote_stateful_targets() -> None:
     safe_toggle = _element(
         7,
         "Show advanced controls",
@@ -139,8 +137,7 @@ def test_stateful_function_set_is_not_promoted_without_navigation_category() -> 
 
     engine = _engine([safe_toggle, navigation_toggle])
     assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == [
-        navigation_toggle,
-    ]
+        safe_toggle, navigation_toggle]
 
 
 def test_peer_navigation_group_does_not_collapse_sibling_destinations() -> None:

@@ -5,15 +5,17 @@ from types import SimpleNamespace
 
 import networkx as nx
 import pytest
+from PIL import Image
 
 from gui_rewalk.src.core.visual_traversal.agents.identity import PageIdentityJudge
 from gui_rewalk.src.core.visual_traversal.navigation.router import VisualRouter
 from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
-    CandidateContext, RunCursor, StageDirective,
+    CandidateContext, PerceptionUnavailable, RunCursor, StageDirective,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.execution import execute_candidate
 from gui_rewalk.src.core.visual_traversal.runtime.landing import (
-    _clear_stale_inherited_marker, register_landing,
+    _clear_stale_inherited_marker, _known_return_failure_landing,
+    _refresh_verified_return_landing, register_landing,
 )
 from gui_rewalk.src.core.visual_traversal.state.map_guided import confirm_arrival
 from gui_rewalk.src.core.visual_traversal.state import registration
@@ -105,19 +107,21 @@ def test_expected_destinations_excludes_unverified_real_graph_edge():
         "source", "verified"]
 
 
-def test_template_unique_support_skips_vlm():
+def test_template_support_does_not_bypass_page_identity_vlm():
     state_data = {
         "a": {"elements": [_element("one", "t1"), _element("two", "t2")]},
         "b": {"elements": [_element("other", "t3")]},
     }
     reloc = SimpleNamespace(relocate_unique=lambda template, _shot: (
         (1, 1, 0.95, 0.2) if template in {"t1", "t2"} else None))
-    judge = SimpleNamespace(which_page=lambda *_a, **_k: pytest.fail("VLM called"))
+    judge = SimpleNamespace(
+        last_reason="live surface matches b",
+        which_page=lambda *_a, **_k: "b")
     sid, reason = confirm_arrival(
         state_data, _Registry(), reloc, ["a", "b"], b"shot", judge,
         lambda _sid: {})
-    assert sid == "a"
-    assert reason.startswith("template:unique support")
+    assert sid == "b"
+    assert reason.startswith("vlm:b:")
 
 
 def test_ambiguous_template_evidence_calls_vlm(tmp_path):
@@ -133,7 +137,7 @@ def test_ambiguous_template_evidence_calls_vlm(tmp_path):
     calls = []
     judge = SimpleNamespace(
         last_reason="content matches b",
-        which_page=lambda shot, candidates, transition=None: (
+        which_page=lambda shot, candidates, transition=None, **_kwargs: (
             calls.append((shot, candidates, transition)) or "b"),
     )
     sid, reason = confirm_arrival(
@@ -151,7 +155,7 @@ def test_local_identity_sends_every_neighbor_without_truncation():
     calls = []
     judge = SimpleNamespace(
         last_reason="last neighbor matches",
-        which_page=lambda _shot, candidates, transition=None: (
+        which_page=lambda _shot, candidates, transition=None, **_kwargs: (
             calls.append([item["sid"] for item in candidates])
             or neighbors[-1]),
     )
@@ -172,28 +176,74 @@ def test_which_page_is_strict_and_current_image_is_first(monkeypatch):
 
     def predict(_agent, role, prompt, images, _ledger):
         captured.update(role=role, prompt=prompt, images=images)
-        return '{"choice":"b","reason":"right content"}', None
+        return '{"choice":"p1"}', None
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
         predict)
     judge = PageIdentityJudge(object())
     candidates = [
-        {"sid": "a", "descriptor": {}},
+        {"sid": "a", "descriptor": {"name": "Clock"}},
         {"sid": "b", "descriptor": {
+            "name": "Clock",
             "selected_navigation": ["Network"],
-            "content_anchors": ["Wired"]}},
+            "content_anchors": ["Wired"],
+            "blocks": [{"role": "notification_banner",
+                        "targets": ["Transient privacy notice"]}]}},
     ]
-    assert judge.which_page(b"CURRENT", candidates) == "b"
+    assert judge.which_page(
+        b"CURRENT", candidates,
+        transition={"source_name": "Screen saver",
+                    "clicked_label": "Expected privacy destination"},
+        current_observation={
+            "page": "Clock",
+            "blocks": [{"role": "main_action_area",
+                        "targets": ["Transient bedtime notice"]}],
+        }) == "b"
     assert captured["images"] == [b"CURRENT"]
-    assert "selected_navigation=['Network']" in captured["prompt"]
-    assert judge.last_reason == "right content"
+    assert '"choice": "p1"' in captured["prompt"]
+    assert '"name": "Clock"' in captured["prompt"]
+    assert "sid=b" not in captured["prompt"]
+    assert "Transient privacy notice" not in captured["prompt"]
+    assert "Transient bedtime notice" not in captured["prompt"]
+    assert "Expected privacy destination" not in captured["prompt"]
+    assert "overall layout, main functions, and navigation structure" in captured["prompt"]
+    assert "main operable surface has actually changed" in captured["prompt"]
+    assert judge.last_reason == "matched supplied candidate"
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
-        lambda *_a, **_k: ('{"choice":"not-supplied","reason":"bad"}', None))
+        lambda *_a, **_k: ('{"choice":"not-supplied"}', None))
     assert judge.which_page(b"CURRENT", candidates) == "NEW"
     assert judge.last_choice == "NEW"
+
+
+def test_which_page_adds_prompt_local_candidate_screenshot_atlas(
+        monkeypatch, tmp_path):
+    captured = {}
+    candidate_path = tmp_path / "candidate.png"
+    Image.new("RGB", (30, 40), "navy").save(candidate_path)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+
+    def predict(_agent, role, prompt, images, _ledger):
+        captured.update(role=role, prompt=prompt, images=images)
+        return '{"choice":"p0"}', None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    judge = PageIdentityJudge(object())
+    assert judge.which_page(b"CURRENT", [{
+        "sid": "stable-secret-id",
+        "descriptor": {"name": "Settings"},
+        "screenshot_path": str(candidate_path),
+    }]) == "stable-secret-id"
+    assert len(captured["images"]) == 2
+    assert captured["images"][0] == b"CURRENT"
+    assert "atlas" in captured["prompt"]
+    assert "stable-secret-id" not in captured["prompt"]
 
 
 def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
@@ -311,9 +361,10 @@ def test_semantic_known_direct_destination_keeps_fast_path(monkeypatch):
         map_guided, "confirm_arrival",
         lambda *_a, **_k: ("network", "verified-direct"))
     result, arrival, names = registration._try_map_guided(host, b"shot")
-    assert result == ("network", False)
+    assert result is None
     assert arrival is None and names is None
-    assert host._map_guided_inherited["state_id"] == "network"
+    assert host._map_guided_preferred_state == "network"
+    assert getattr(host, "_map_guided_inherited", None) is None
 
 
 @pytest.mark.parametrize("transition", [
@@ -343,7 +394,7 @@ def test_effectful_same_page_match_requires_fresh_observation(
     assert getattr(host, "_map_guided_inherited", None) is None
 
 
-def test_fast_reuse_skips_perception(monkeypatch):
+def test_page_vlm_can_reuse_without_running_perception(monkeypatch):
     monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
     old_reloc = registration._reloc
     registration._reloc = SimpleNamespace(
@@ -357,7 +408,9 @@ def test_fast_reuse_skips_perception(monkeypatch):
         host = _map_host(
             registry, data,
             SimpleNamespace(expected_destinations=lambda *_a: ["network"]),
-            SimpleNamespace(which_page=lambda *_a, **_k: pytest.fail("judge called")),
+            SimpleNamespace(
+                last_reason="same live interface",
+                which_page=lambda *_a, **_k: "network"),
         )
         host.perception.detect_and_name = lambda *_a: pytest.fail("grounding called")
         result = registration.register_observation(
@@ -464,6 +517,89 @@ def test_landing_carries_fresh_elements_separately_from_node_history():
     assert result.live_elements == [fresh]
 
 
+def test_verified_return_refreshes_live_registration_before_reconcile():
+    calls = []
+    host = SimpleNamespace(
+        _state_data={
+            "target": {"path": [{"target": 1}], "replay_hints": [None]},
+        },
+        _register=lambda obs, path, hints: (
+            calls.append((obs, path, hints)) or ("target", False)),
+    )
+
+    state_id, path, hints = _refresh_verified_return_landing(
+        host, {"screenshot": b"restored"}, "target")
+
+    assert state_id == "target"
+    assert path == [{"target": 1}]
+    assert hints == [None]
+    assert calls == [(
+        {"screenshot": b"restored"}, [{"target": 1}], [None])]
+
+
+def test_failed_return_refresh_discards_stale_reconcile_evidence():
+    def fail_register(*_args):
+        raise PerceptionUnavailable("temporary VLM failure")
+
+    host = SimpleNamespace(
+        _state_data={"target": {"path": [], "replay_hints": []}},
+        _register=fail_register,
+        _last_arrival_rset={"stale-root"},
+        _last_arrival_names=["stale"],
+        _last_arrival_page_name="Stale root",
+    )
+
+    assert _refresh_verified_return_landing(
+        host, {"screenshot": b"restored"}, "target") == (
+            "target", [], [])
+    assert host._last_arrival_rset == set()
+    assert host._last_arrival_names == []
+    assert host._last_arrival_page_name == ""
+
+
+def test_return_restore_failure_continues_from_known_actual_landing():
+    host = SimpleNamespace(
+        _state_data={
+            "actual": {"path": [{"actual": 1}], "replay_hints": [None]},
+        },
+        _route_blocked_targets=set(),
+    )
+    result = SimpleNamespace(
+        action_dispatched=True, landed_id="actual",
+        failure_kind="target_restore_failed",
+    )
+
+    assert _known_return_failure_landing(host, result, "target") == (
+        "actual", [{"actual": 1}], [None])
+    assert host._route_blocked_targets == {"target"}
+
+
+def test_unknown_return_failure_still_fails_closed():
+    host = SimpleNamespace(_state_data={}, _route_blocked_targets=set())
+    result = SimpleNamespace(
+        action_dispatched=True, landed_id=None,
+        failure_kind="return_identity_unknown",
+    )
+
+    assert _known_return_failure_landing(host, result, "target") is None
+    assert host._route_blocked_targets == set()
+
+
+def test_unattempted_return_probe_stays_on_known_target():
+    host = SimpleNamespace(
+        _state_data={"target": {"path": [], "replay_hints": []}},
+        _route_blocked_targets=set(),
+    )
+    result = SimpleNamespace(
+        action_dispatched=False, landed_id="target",
+        failure_kind="return_control_not_attempted",
+    )
+
+    assert _known_return_failure_landing(host, result, "target") == (
+        "target", [], [])
+    assert host._route_blocked_targets == set()
+
+
 def test_landing_outcome_clears_marker_for_noninherited_current_state():
     host = SimpleNamespace(
         _map_guided_inherited={"state_id": "fast-target"})
@@ -506,6 +642,53 @@ def test_inherited_target_failure_recovers_before_retire(scroll_steps):
     assert len(registrations) == 1
     assert failures == []
     assert host._map_guided_inherited is None
+
+
+def test_below_fold_replay_starts_from_registered_top_view():
+    elem = _element("View weekly summary")
+    elem.scroll_steps = 2
+    elem.center = [0, 0]
+    plan = CandidateContext(
+        element=elem, decision_reason="test", is_seed=False,
+        is_stateful=False, is_restore=False, mutation_id="",
+        stateful_evidence={}, active_mutation=None, pre_click_id=None)
+    calls = []
+
+    class Env:
+        def step(self, action, pause=None):
+            calls.append(("env", action.get("action_type")))
+            return {"screenshot": b"clicked"}
+
+    host = SimpleNamespace(
+        _map_guided_inherited=None, _is_touch=False,
+        _screen_wh=lambda _obs: (1365, 900), env=Env(),
+        _router_restore_canonical_top=lambda state, obs, steps: (
+            calls.append(("restore", state, steps))
+            or {"screenshot": b"top"}),
+        _scroll_to_steps=lambda steps: (
+            calls.append(("scroll", steps))
+            or {"screenshot": b"scrolled"}),
+        _live_center_for=lambda _elem, obs: (
+            calls.append(("ground", obs["screenshot"])) or [700, 720]),
+        _verify_navigation_effect=False, review_debug=_Debug(),
+        _edge_label=lambda *_a: "View weekly summary",
+        _portable_graph_action=lambda action, _elem: action,
+        _stateful_edge_label=lambda _elem: "",
+        _stateful_inflight=None, _action_count=0,
+        graph=SimpleNamespace(), _settle_enabled=False,
+        _ensure_on_app=lambda obs: (obs, False, True),
+        _record_click_failure=lambda *_a: pytest.fail("unexpected failure"),
+        _retire_live_noninteractive_reclassification=lambda *_a: False,
+        _maybe_save=lambda: None,
+    )
+    cursor = RunCursor("activity", {"screenshot": b"offset"}, [], [])
+    outcome = execute_candidate(host, cursor, plan)
+
+    assert outcome.directive == StageDirective.RECOVERY
+    assert calls.index(("restore", "activity", 2)) < calls.index(("scroll", 2))
+    assert ("ground", b"scrolled") in calls
+    assert outcome.attempt.action["parameters"]["x"] == 700
+    assert outcome.attempt.action["parameters"]["y"] == 720
 
 
 def test_failed_forced_registration_does_not_loop_and_keeps_old_failure_policy():

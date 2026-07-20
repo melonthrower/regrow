@@ -64,6 +64,23 @@ def _semantic_inventory_for_landing(self, shot: bytes):
         return self.perception.semantic_inventory(shot)
 
 
+def _current_observation(self) -> Dict[str, Any]:
+    """Return only simple live facts; no framework-owned identities."""
+    return {
+        "page": str(getattr(self.perception, "last_page_name", "") or ""),
+        "surface": str(
+            getattr(self.perception, "last_surface_kind", "") or "page"),
+        "blocks": [
+            {
+                "role": str(block.get("role") or ""),
+                "targets": list(block.get("element_names") or []),
+            }
+            for block in (
+                getattr(self.perception, "last_semantic_blocks", []) or [])
+        ],
+    }
+
+
 def _inherit_map_guided(self, state_id: str, reason: str) -> Tuple[str, bool]:
     """Adopt only durable identity/element data; create no new observation."""
     data = self._state_data.get(state_id) or {}
@@ -87,7 +104,8 @@ def _inherit_map_guided(self, state_id: str, reason: str) -> Tuple[str, bool]:
     return state_id, False
 
 
-def _try_map_guided(self, shot: bytes):
+def _try_map_guided(self, shot: bytes, *, arrival_elements=None,
+                    current_observation=None):
     """Return ``(registration-or-None, pregrounded-elements, names)``."""
     if (os.environ.get("GUIWALK_MAP_GUIDED_ID", "1") != "1"
             or getattr(self, "_map_guided_bypass_once", False)):
@@ -106,10 +124,16 @@ def _try_map_guided(self, shot: bytes):
         "map_guided_candidates", candidates=list(candidates),
         source=transition.get("source_id"),
         clicked_label=transition.get("clicked_label"))
+    self._map_guided_preferred_state = None
+    identity_transition = dict(transition)
+    identity_transition["source_name"] = str(
+        (self._state_data.get(str(transition.get("source_id") or "")) or {}).get(
+            "page_name") or "")
     try:
         state_id, reason = confirm_arrival(
             self._state_data, self.registry, _reloc, candidates, shot, judge,
-            self._node_descriptor, transition=transition,
+            self._node_descriptor, transition=identity_transition,
+            current_observation=current_observation,
             fallback_candidate_ids=self._state_data.keys())
     except Exception as exc:
         logger.warning("map-guided confirmation failed closed: %s", exc)
@@ -155,7 +179,22 @@ def _try_map_guided(self, shot: bytes):
                         if transition.get("requires_fresh_observation")
                         else "same_page_visual_change"),
             )
+            if getattr(self.perception, "use_semantic_inventory", False):
+                self._map_guided_preferred_state = state_id
+                return None, arrival_elements, (
+                    signature_names(arrival_elements)
+                    if arrival_elements else None)
             return None, None, None
+        if getattr(self.perception, "use_semantic_inventory", False):
+            # Candidate identity may reuse the durable State id, never its old
+            # screenshot or element set. Ordinary semantic registration below
+            # persists this live observation against the matched identity.
+            self._map_guided_preferred_state = state_id
+            self.review_debug.record_event(
+                "map_guided_fresh_identity", node=state_id, reason=reason)
+            return None, arrival_elements, (
+                signature_names(arrival_elements)
+                if arrival_elements else None)
         try:
             return _inherit_map_guided(self, state_id, reason), None, None
         except Exception as exc:
@@ -166,9 +205,11 @@ def _try_map_guided(self, shot: bytes):
     # global evidence does not recover a remote old state.
     if not reason.startswith("vlm:NEW:"):
         return None, None, None
-    arrival_els = None
+    arrival_els = arrival_elements
     try:
-        if getattr(self.perception, "use_semantic_inventory", False):
+        if arrival_els is not None:
+            pass
+        elif getattr(self.perception, "use_semantic_inventory", False):
             arrival_els = _semantic_inventory_for_landing(self, shot)
         else:
             arrival_els = self.perception.detect_and_name(shot)
@@ -258,6 +299,30 @@ def _merge_semantic_revisit(stored: Any, fresh: Any) -> None:
     stored.abnormal_detail = abnormal_detail
 
 
+def _merge_semantic_revisit_elements(historical, fresh_elements):
+    """Keep below-fold discoveries while refreshing the live viewport facts."""
+    known = {_semantic_key(element): element for element in historical}
+    fresh_keys = {_semantic_key(element) for element in fresh_elements}
+    next_id = max((int(getattr(element, "id", -1))
+                   for element in historical), default=-1) + 1
+    merged = []
+    for element in fresh_elements:
+        key = _semantic_key(element)
+        if key in known:
+            _merge_semantic_revisit(known[key], element)
+            merged.append(known[key])
+        else:
+            element.id = next_id
+            next_id += 1
+            merged.append(element)
+            known[key] = element
+    for element in historical:
+        if (_semantic_key(element) not in fresh_keys
+                and int(getattr(element, "scroll_steps", 0) or 0) > 0):
+            merged.append(element)
+    return merged
+
+
 def _register_semantic_observation(
         self: RegistrationHost, obs: Dict[str, Any], path: List[Dict[str, Any]],
         replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None,
@@ -292,7 +357,16 @@ def _register_semantic_observation(
         region_registry=self.region_registry, writer=self.writer,
         state_data=self._state_data,
         pending_transition=getattr(self, "_pending_transition", None),
-        page_name=page_name)
+        page_name=page_name,
+        candidate_state_ids=(
+            self.router.expected_destinations(
+                str((getattr(self, "_pending_transition", None) or {}).get(
+                    "source_id") or ""),
+                str((getattr(self, "_pending_transition", None) or {}).get(
+                    "clicked_label") or ""))
+            if getattr(self, "router", None) is not None
+            and (getattr(self, "_pending_transition", None) or {}).get(
+                "source_id") else []))
     arrival_names = signature_names(elements)
     surface_kind = str(
         getattr(self.perception, "last_surface_kind", "") or "page"
@@ -302,11 +376,17 @@ def _register_semantic_observation(
     host_scoped_surface = bool(semantic_surface_host_token(
         blocks, surface_kind=surface_kind, page_name=page_name))
     try:
+        preferred_state = str(
+            getattr(self, "_map_guided_preferred_state", "") or "")
+        preferred_page_id = str(
+            self.registry.page_id_of(preferred_state) or ""
+            if preferred_state else "")
         state_id, is_new = self.registry.register(
             shot, tmp_path, judge=self._judge_same_page,
             button_names=arrival_names, region_set=region_set,
             page_name=page_name,
-            region_set_authoritative=host_scoped_surface)
+            region_set_authoritative=host_scoped_surface,
+            preferred_page_id=preferred_page_id)
     finally:
         try:
             os.unlink(tmp_path)
@@ -338,19 +418,19 @@ def _register_semantic_observation(
         data["elements"] = final_elements
         self._bfs_queue.append(state_id)
     else:
-        final_elements = data.setdefault("elements", [])
-        known = {_semantic_key(element): element for element in final_elements}
-        next_id = max((int(getattr(element, "id", -1)) for element in final_elements),
-                      default=-1) + 1
-        for element in elements:
-            key = _semantic_key(element)
-            if key in known:
-                _merge_semantic_revisit(known[key], element)
-                continue
-            element.id = next_id
-            next_id += 1
-            final_elements.append(element)
-            known[key] = element
+        historical = list(data.get("elements") or [])
+        final_elements = _merge_semantic_revisit_elements(
+            historical, elements)
+        new_evidence = (
+            {_semantic_key(element) for element in final_elements}
+            != {_semantic_key(element) for element in historical})
+        data["elements"] = final_elements
+        if new_evidence:
+            for element in final_elements:
+                if getattr(element, "abnormal_reason", "") == "agent_deferred":
+                    element.visited = False
+                    element.abnormal_reason = ""
+                    element.abnormal_detail = ""
     self.registry.set_buttons(state_id, final_elements)
     overlay_host_page_id = ""
     if host_scoped_surface:
@@ -358,9 +438,10 @@ def _register_semantic_observation(
         host_state = self._state_data.get(
             str(transition.get("source_id") or "")) or {}
         overlay_host_page_id = str(host_state.get("page_id") or "")
+    inherited_page_id = overlay_host_page_id or preferred_page_id
     page_id, variant_id = self.registry.record_page_variant(
         state_id, page_name, elements=final_elements, namespace=self.app_name,
-        persisted_page_id=overlay_host_page_id)
+        persisted_page_id=inherited_page_id)
     observed_facts = self.registry.variant_facts_of(state_id)
     variant_sig = compute_variant_signature(observed_facts)
     capabilities = discover_capabilities(
@@ -436,13 +517,20 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     """
     from gui_rewalk.src.core.graph.state_graph import StateGraph
     shot = obs["screenshot"]
-    fast_result, arrival_els, arrival_names = _try_map_guided(self, shot)
+    semantic = bool(getattr(self.perception, "use_semantic_inventory", False))
+    arrival_els = (
+        _semantic_inventory_for_landing(self, shot) if semantic else None)
+    fast_result, map_arrival_els, arrival_names = _try_map_guided(
+        self, shot, arrival_elements=arrival_els,
+        current_observation=(_current_observation(self) if semantic else None))
+    if map_arrival_els is not None:
+        arrival_els = map_arrival_els
     if fast_result is not None:
         return fast_result
     # Any ordinary registration supersedes an earlier one-shot inheritance
     # guard.  It must never survive into a later, unrelated target bind.
     self._map_guided_inherited = None
-    if getattr(self.perception, "use_semantic_inventory", False):
+    if semantic:
         return _register_semantic_observation(
             self, obs, path, replay_hints=replay_hints,
             arrival_elements=arrival_els)

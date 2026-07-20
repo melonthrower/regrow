@@ -338,6 +338,14 @@ class ScrollRuntime:
             if not semantic:
                 e._template = _reloc.save_template(shot0, e.bbox_xywh)
         aggregated: List[VisualElement] = list(first_elements)
+        semantic_regions_by_role: Dict[str, set[str]] = {}
+        if semantic:
+            for element in first_elements:
+                role = " ".join(str(
+                    getattr(element, "region", "") or "").casefold().split())
+                region_id = str(getattr(element, "region_id", "") or "")
+                if role and region_id:
+                    semantic_regions_by_role.setdefault(role, set()).add(region_id)
         initial_surface = (
             self._semantic_surface_signature(first_elements) if semantic else {})
 
@@ -474,6 +482,11 @@ class ScrollRuntime:
             added = 0
             for e in new_elems:
                 if semantic:
+                    role = " ".join(str(
+                        getattr(e, "region", "") or "").casefold().split())
+                    stable_regions = semantic_regions_by_role.get(role, set())
+                    if len(stable_regions) == 1:
+                        e.region_id = next(iter(stable_regions))
                     key = semantic_key(e)
                     is_new = key not in semantic_seen
                     semantic_seen.add(key)
@@ -921,9 +934,13 @@ class ScrollRuntime:
         element's original scroll offset, which the live page may not exactly
         reproduce — root cause #1)."""
         obs = None
+        action = (_scroll_action("down")
+                  if getattr(self, "_is_touch", True)
+                  else {"action_type": "SCROLL",
+                        "parameters": {"dy": -DESKTOP_WHEEL_CLICKS}})
         for _ in range(max(0, target_steps)):
             try:
-                obs = self.env.step(_scroll_action("down"), pause=DEFAULT_PAUSE)
+                obs = self.env.step(action, pause=DEFAULT_PAUSE)
             except Exception as ex:
                 logger.debug("scroll-to-steps failed: %s", ex)
                 break

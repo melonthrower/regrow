@@ -2,6 +2,7 @@
 
 from .diagnostics import ReviewDebugSink, classify_edge_consistency, classify_scroll_waste
 from .effects import StatefulRiskGuard
+from .explorer import ExplorerAgent
 from .focus import AppFocusGuard
 from .identity import BlockIdentityJudge, PageIdentityJudge
 from .interruption import InterruptionDismisser
@@ -12,6 +13,7 @@ __all__ = [
     "AnnotationReviewer",
     "AppFocusGuard",
     "ExplorationMemory",
+    "ExplorerAgent",
     "InterruptionDismisser",
     "PageIdentityJudge",
     "BlockIdentityJudge",

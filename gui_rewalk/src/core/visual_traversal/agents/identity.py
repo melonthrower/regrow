@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import json
 import logging
 import os
@@ -10,13 +11,47 @@ import re
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 from .common import _img_arr, _norm_fn, _parse_json
 from ..prompts.navigation import (
-    build_block_identity_prompt, build_map_guided_identity_prompt,
     build_page_identity_prompt, build_return_path_prompt,
 )
+from ..prompts.identity_candidates import (
+    build_candidate_block_identity_prompt,
+    build_candidate_page_identity_prompt,
+)
 logger = logging.getLogger(__name__)
+
+
+def _page_candidate_atlas(candidates) -> Optional[bytes]:
+    """Render prompt-local candidate labels beside registered screenshots."""
+    prepared = []
+    for index, candidate in enumerate(candidates):
+        path = str(candidate.get("screenshot_path") or "")
+        try:
+            image = Image.open(path).convert("RGB")
+        except Exception:
+            continue
+        image.thumbnail((360, 520))
+        prepared.append((f"p{index}", image.copy()))
+    if not prepared:
+        return None
+    columns = min(3, len(prepared))
+    cell_width = max(image.width for _, image in prepared) + 20
+    cell_height = max(image.height for _, image in prepared) + 42
+    rows = (len(prepared) + columns - 1) // columns
+    atlas = Image.new(
+        "RGB", (cell_width * columns, cell_height * rows), "white")
+    draw = ImageDraw.Draw(atlas)
+    for item_index, (label, image) in enumerate(prepared):
+        x = (item_index % columns) * cell_width + 10
+        y = (item_index // columns) * cell_height + 8
+        draw.text((x, y), label, fill="black")
+        atlas.paste(image, (x, y + 24))
+    output = io.BytesIO()
+    atlas.save(output, format="PNG")
+    return output.getvalue()
 
 class PageIdentityJudge:
     """VLM judge for 'same functional page, different data'.
@@ -71,11 +106,8 @@ class PageIdentityJudge:
         return self._judge(candidate_bytes, current_bytes, cand_meta)
 
     def which_page(self, current_bytes: bytes, candidates,
-                   transition=None) -> str:
-        """Choose one supplied candidate or fail closed to ``NEW``.
-
-        The only image is the current frame; registered candidates are text.
-        """
+                   transition=None, current_observation=None) -> str:
+        """Choose one supplied stable candidate through prompt-local ids."""
         self.last_choice = "NEW"
         self.last_reason = ""
         if self.agent is None or not current_bytes or not candidates:
@@ -91,10 +123,27 @@ class PageIdentityJudge:
                     return "NEW"
                 allowed.add(sid)
                 normalized.append({**candidate, "sid": sid})
-            prompt = build_map_guided_identity_prompt(
-                normalized, transition=transition)
+            prompt_candidates = []
+            by_choice = {}
+            for index, candidate in enumerate(normalized):
+                choice_id = f"p{index}"
+                by_choice[choice_id] = candidate["sid"]
+                descriptor = dict(candidate.get("descriptor") or {})
+                prompt_candidates.append({
+                    "choice": choice_id,
+                    "name": str(descriptor.get("name") or ""),
+                })
+            candidate_atlas = _page_candidate_atlas(normalized)
+            prompt = build_candidate_page_identity_prompt(
+                current_page_name=str(
+                    (current_observation or {}).get("page") or ""),
+                candidates=prompt_candidates,
+                has_candidate_atlas=bool(candidate_atlas),
+            )
             from ..visual_cache import predict_mm_role
             images = [_img_arr(current_bytes)]
+            if candidate_atlas:
+                images.append(_img_arr(candidate_atlas))
             resp, *_ = predict_mm_role(
                 self.agent, "page_identity", prompt, images, self.ledger)
         except Exception as exc:
@@ -106,13 +155,16 @@ class PageIdentityJudge:
             self.last_reason = "invalid judge response"
             return "NEW"
         choice = str(parsed.get("choice") or "").strip()
-        reason = str(parsed.get("reason") or "")[:200]
-        if choice != "NEW" and choice not in allowed:
-            self.last_reason = reason or "judge returned an unknown candidate"
+        if choice == "NO_MATCH":
+            self.last_reason = "no supplied candidate matched"
             return "NEW"
-        self.last_choice = choice
-        self.last_reason = reason
-        return choice
+        stable_choice = by_choice.get(choice)
+        if stable_choice not in allowed:
+            self.last_reason = "judge returned an unknown prompt-local candidate"
+            return "NEW"
+        self.last_choice = stable_choice
+        self.last_reason = "matched supplied candidate"
+        return stable_choice
 
     def choose_return(self, source_bytes: bytes, current_bytes: bytes, *,
                       source_name: str, target_name: str,
@@ -213,24 +265,57 @@ class BlockIdentityJudge:
         self.ledger = ledger
         self.last_raw_response = ""
 
-    def align(self, current_atlas: bytes, candidate_atlas: bytes,
-              current_blocks, candidates, allowed_candidates):
+    def which_block(self, screenshot: bytes, current_crop: bytes,
+                    candidate_atlas: bytes, current_observation,
+                    candidates) -> Optional[str]:
+        """Choose one stable block through deduplicated prompt-local ids."""
         self.last_raw_response = ""
-        if self.agent is None or not current_atlas or not candidate_atlas:
+        if (self.agent is None or not screenshot or not current_crop
+                or not candidate_atlas or not candidates):
             return None
-        prompt = build_block_identity_prompt(
-            current_blocks, candidates, allowed_candidates)
+        prompt_candidates = []
+        by_choice = {}
+        for index, candidate in enumerate(candidates):
+            stable_id = str(candidate.get("concept_id") or "")
+            if not stable_id or stable_id in by_choice.values():
+                continue
+            choice_id = f"b{index}"
+            by_choice[choice_id] = stable_id
+            prompt_candidates.append({
+                "choice": choice_id,
+                "role": str(candidate.get("role") or ""),
+                "members": list(candidate.get("names") or
+                                candidate.get("member_tokens") or []),
+            })
+        if not prompt_candidates:
+            return None
+        prompt = build_candidate_block_identity_prompt(
+            current_observation={
+                "role": str((current_observation or {}).get("role") or ""),
+                "members": list(
+                    (current_observation or {}).get("members") or []),
+                "note": str((current_observation or {}).get("note") or ""),
+            },
+            candidates=prompt_candidates,
+        )
         try:
             from ..visual_cache import predict_mm_role
             response, *_ = predict_mm_role(
                 self.agent, "block_identity", prompt,
-                [_img_arr(current_atlas), _img_arr(candidate_atlas)], self.ledger)
+                [_img_arr(screenshot), _img_arr(current_crop),
+                 _img_arr(candidate_atlas)],
+                self.ledger, max_attempts=1)
         except Exception as exc:
-            logger.warning("block identity alignment failed: %s", exc)
+            logger.warning("block identity choice failed: %s", exc)
             return None
         self.last_raw_response = str(response or "")
         parsed = _parse_json(response)
-        return parsed if isinstance(parsed, dict) else None
+        if not isinstance(parsed, dict):
+            return None
+        choice = str(parsed.get("choice") or "").strip()
+        if choice == "NO_MATCH":
+            return None
+        return by_choice.get(choice)
 
 
 # ── App-focus guard ───────────────────────────────────────────────────────

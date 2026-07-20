@@ -293,7 +293,8 @@ def _verified_source_action_keys(action_edges, normalize_name):
         if not source:
             continue
         slot = result.setdefault(source, {"ids": set(), "labels": set()})
-        element_id = str(edge.get("element_id") or "")
+        raw_id = edge.get("element_id")
+        element_id = "" if raw_id is None else str(raw_id)
         if element_id:
             slot["ids"].add(element_id)
         label = str(edge.get("element_label") or "")
@@ -313,7 +314,8 @@ def _reopen_unverified_persisted_control(
     if not element_is_action(element):
         return
     source = verified_keys.get(str(state_id), {})
-    element_id = str(getattr(element, "id", "") or "")
+    raw_id = getattr(element, "id", None)
+    element_id = "" if raw_id is None else str(raw_id)
     label = normalize_name(getattr(element, "name", "") or "")
     if element_id in source.get("ids", set()) or label in source.get("labels", set()):
         element.visited = True

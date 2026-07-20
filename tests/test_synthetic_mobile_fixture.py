@@ -184,7 +184,7 @@ def test_mobile_qwen_responses_reuse_current_prompt_parser() -> None:
     elements = perception.semantic_inventory(stream.getvalue())
     notifications = next(item for item in elements if item.name == "Message notifications")
     assert perception.last_page_name == "Settings"
-    assert notifications.stateful is True and notifications.state_value == "off"
+    assert notifications.stateful is False and notifications.state_value == ""
 
 
 def test_mingle_android_config_and_apk_install(monkeypatch) -> None:

@@ -340,7 +340,7 @@ def _element_region(element: Mapping[str, Any]) -> str:
 def _semantic_element_match(
     record: Mapping[str, Any], element: Mapping[str, Any]
 ) -> bool:
-    record_id = _text(record.get("element_id") or record.get("id"))
+    record_id = _element_id(record)
     element_id = _element_id(element)
     record_label = _normalise(
         record.get("element_label") or record.get("element_name")
@@ -357,9 +357,12 @@ def _semantic_element_match(
             not record_label or not element_label or record_label == element_label)
     if not record_label or record_label != element_label:
         return False
-    record_region = _text(record.get("region_id") or record.get("region"))
-    element_region = _element_region(element)
-    return not record_region or not element_region or record_region == element_region
+    record_region = _normalise(record.get("region_id") or record.get("region"))
+    element_regions = {
+        _normalise(element.get("region_id")),
+        _normalise(element.get("region")),
+    } - {""}
+    return not record_region or not element_regions or record_region in element_regions
 
 
 def _is_control(element: Mapping[str, Any]) -> bool:

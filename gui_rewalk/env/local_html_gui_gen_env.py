@@ -66,8 +66,23 @@ class LocalHTMLController:
         return _KEY_NAMES.get(text.lower(), text)
 
     def execute_gui_action(self, action: Dict[str, Any]):
-        action_type = str(action.get("action_type", "")).upper()
+        native_type = str(action.get("action_type", "")).strip().casefold()
+        native_aliases = {
+            "click": "CLICK",
+            "double_tap": "DOUBLE_CLICK",
+            "input_text": "TYPE",
+            "keyboard_enter": "PRESS",
+            "long_press": "LONG_PRESS",
+            "navigate_back": "BACK",
+            "navigate_home": "HOME",
+            "swipe": "SWIPE",
+            "wait": "WAIT",
+        }
+        action_type = native_aliases.get(
+            native_type, str(action.get("action_type", "")).upper())
         params = self._params(action)
+        if native_type == "keyboard_enter":
+            params = {**params, "key": "enter"}
         if action_type in {"WAIT", "FAIL", "FINISHED", "DONE", "MOVE_TO"}:
             return
         if action_type == "CLICK":
@@ -91,6 +106,8 @@ class LocalHTMLController:
             self.page.mouse.up()
             return
         if action_type == "TYPE":
+            if params.get("x") is not None and params.get("y") is not None:
+                self.page.mouse.click(float(params["x"]), float(params["y"]))
             self.page.keyboard.insert_text(str(params.get("text", "")))
             return
         if action_type == "PRESS":
@@ -103,6 +120,26 @@ class LocalHTMLController:
             return
         if action_type == "SCROLL":
             self._scroll(params)
+            return
+        if action_type == "SWIPE":
+            width, height = self.screen_size
+            margin_x, margin_y = max(1, width // 12), max(1, height // 12)
+            cx, cy = width // 2, height // 2
+            endpoints = {
+                "down": ((cx, margin_y), (cx, height - margin_y)),
+                "up": ((cx, height - margin_y), (cx, margin_y)),
+                "right": ((margin_x, cy), (width - margin_x, cy)),
+                "left": ((width - margin_x, cy), (margin_x, cy)),
+            }
+            direction = str(params.get("direction") or "").casefold()
+            if direction not in endpoints:
+                raise ValueError(
+                    f"Invalid AndroidWorld swipe direction: {direction}")
+            (x1, y1), (x2, y2) = endpoints[direction]
+            self.page.mouse.move(x1, y1)
+            self.page.mouse.down()
+            self.page.mouse.move(x2, y2, steps=10)
+            self.page.mouse.up()
             return
         if action_type in {"DRAG", "DRAG_TO"}:
             x1 = float(params.get("x1", params.get("start_x", self.screen_size[0] / 2)))
@@ -171,6 +208,7 @@ class LocalHTMLGUIGenEnv:
         start_hash: str = "#/inbox",
         fixture_oracle_inventory: bool = False,
         fixture_oracle_grounding: bool = False,
+        platform_kind: str = "",
     ):
         asset = Path(html_path).expanduser().resolve()
         if not asset.is_file():
@@ -181,6 +219,9 @@ class LocalHTMLGUIGenEnv:
         self.clean_start = bool(clean_start)
         self.fixture_oracle_inventory = bool(fixture_oracle_inventory)
         self.fixture_oracle_grounding = bool(fixture_oracle_grounding)
+        self.platform_kind = (
+            str(platform_kind or "").strip().casefold()
+            or ("android" if self.screen_size[0] <= 600 else "local_html"))
         self.start_url = asset.as_uri() + start_hash
         self.is_environment_used = False
         self.action_history = []
@@ -190,8 +231,8 @@ class LocalHTMLGUIGenEnv:
         self._context: Optional[BrowserContext] = self._browser.new_context(
             viewport={"width": self.screen_size[0], "height": self.screen_size[1]},
             device_scale_factor=1,
-            is_mobile=True,
-            has_touch=True,
+            is_mobile=self.platform_kind == "android",
+            has_touch=self.platform_kind == "android",
         )
         self._page: Optional[Page] = self._context.new_page()
         self.controller = LocalHTMLController(
@@ -491,7 +532,7 @@ class LocalHTMLGUIGenEnv:
 
     @property
     def vm_platform(self) -> str:
-        return "local_html"
+        return self.platform_kind
 
     @property
     def vm_screen_size(self) -> Tuple[int, int]:

@@ -45,7 +45,7 @@ def _region(role: str, names, seen_on) -> SimpleNamespace:
 def _router(graph: _Graph, *, regions=None, identify=None, click=None,
             execute=None, back=None,
             reset=None, budget=3, quarantined=None, state_data=None,
-            recorder=None) -> VisualRouter:
+            recorder=None, register_landing=None) -> VisualRouter:
     return VisualRouter(
         graph=graph,
         region_registry=regions or _Regions(),
@@ -56,6 +56,7 @@ def _router(graph: _Graph, *, regions=None, identify=None, click=None,
         back_fn=back,
         hard_reset_root_fn=reset,
         verified_transition_fn=recorder,
+        register_landing_fn=register_landing,
         replan_budget=budget,
         quarantined_edges=quarantined,
     )
@@ -165,7 +166,7 @@ def test_verified_return_control_commits_button_coverage() -> None:
     graph.add_state("target", [], "target.png", "demo")
     graph.add_state("source", [], "source.png", "demo")
     control = SimpleNamespace(
-        id=7, name="Chats", region_id="tabs", region="primary_navigation")
+        id=0, name="Chats", region_id="tabs", region="primary_navigation")
     committed = []
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
     engine.graph = graph
@@ -181,13 +182,14 @@ def test_verified_return_control_commits_button_coverage() -> None:
     engine._record_router_verified_transition(
         "target", "source", {
             "name": "Chats", "region": "primary_navigation",
-            "source_region_id": "tabs", "element_id": "7",
+            "source_region_id": "tabs", "element_id": 0,
             "effect_kind": "return_via_control",
             "explore_on_verify": True,
         })
 
     assert committed == [("target", control, False)]
     assert graph.graph["target"]["source"]["element_label"] == "Chats"
+    assert graph.graph["target"]["source"]["element_id"] == "0"
 
 
 def test_router_replays_discovery_scroll_for_below_fold_target() -> None:
@@ -259,6 +261,7 @@ def test_router_replay_restores_back_preserved_scroll_before_discovery_depth() -
     )
 
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine._is_touch = False
     engine.registry = SimpleNamespace(_states={"activity": (0, "top.png")})
     engine._frame_phash = lambda shot: {b"top": 0, b"middle": 10}[shot]
     observations = iter([
@@ -275,6 +278,26 @@ def test_router_replay_restores_back_preserved_scroll_before_discovery_depth() -
     assert restored["screenshot"] == b"top"
     assert len(actions) == 2
     assert all(action["action_type"] == "SCROLL" for action in actions)
+    assert all(action["parameters"]["dy"] > 0 for action in actions)
+
+
+def test_desktop_scroll_replay_uses_discovery_wheel_step() -> None:
+    from gui_rewalk.src.core.visual_traversal.grounding.scroll import (
+        DESKTOP_WHEEL_CLICKS,
+        ScrollRuntime,
+    )
+
+    runtime = ScrollRuntime.__new__(ScrollRuntime)
+    runtime._is_touch = False
+    actions = []
+    runtime.env = SimpleNamespace(step=lambda action, pause=0: (
+        actions.append(action) or {"screenshot": b"scrolled"}))
+
+    result = runtime._scroll_to_steps(2)
+
+    assert result["screenshot"] == b"scrolled"
+    assert [action["parameters"]["dy"] for action in actions] == [
+        -DESKTOP_WHEEL_CLICKS, -DESKTOP_WHEEL_CLICKS]
 
 
 def test_router_exact_frame_beats_stale_overlay_page_guess() -> None:
@@ -327,7 +350,7 @@ def test_router_live_surface_excludes_closed_overlay_candidate() -> None:
     engine.router = SimpleNamespace(
         expected_destinations=lambda *_args: ["about", "home-menu"])
 
-    def choose(_shot, candidates):
+    def choose(_shot, candidates, current_observation=None):
         ids = [item["sid"] for item in candidates]
         candidate_batches.append(ids)
         return "home" if "home" in ids else "NEW"
@@ -337,19 +360,6 @@ def test_router_live_surface_excludes_closed_overlay_candidate() -> None:
     assert engine._router_identify(
         {"screenshot": b"focused-home"}, source_id="about") == "home"
     assert candidate_batches == [["about"], ["home"]]
-
-
-def test_specific_return_control_must_name_the_source_page() -> None:
-    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
-        _return_control_matches_source,
-    )
-
-    assert _return_control_matches_source(
-        SimpleNamespace(name="Back to documents", back=True), "Documents")
-    assert not _return_control_matches_source(
-        SimpleNamespace(name="Back to home", back=True), "Weekly summary")
-    assert _return_control_matches_source(
-        SimpleNamespace(name="Close menu", back=True), "Documents")
 
 
 def test_shared_region_button_destination_is_pending_and_not_routable() -> None:
@@ -896,6 +906,30 @@ def test_return_probe_clicks_selected_control_then_restores_target() -> None:
     assert persisted[0][2]["explore_on_verify"] is True
 
 
+def test_unattempted_return_control_reports_unchanged_known_target() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "target"])
+    router = _router(
+        graph,
+        identify=lambda _obs, _source=None: pytest.fail(
+            "identity must not run when the action was not attempted"),
+        click=lambda *_args: RouterClickResult.not_attempted(
+            "target_obs", "targeting_failed"),
+    )
+
+    result = router.verify_return_path(
+        "target_obs", "source", "target", return_step={
+            "source_id": "target", "source_region_id": "content",
+            "name": "Got it", "region": "content", "dst": "source",
+            "provenance": "return_probe", "effect_kind": "return_via_control",
+        })
+
+    assert result.arrived is False
+    assert result.landed_id == "target"
+    assert result.failure_kind == "return_control_not_attempted"
+    assert result.action_dispatched is False
+
+
 def test_return_probe_executes_native_swipe_then_restores_target() -> None:
     graph = _Graph()
     graph.edge("source", "target", "Open")
@@ -1042,3 +1076,58 @@ def test_return_probe_accepts_actual_landing_and_restores_from_it() -> None:
     assert corrected["predicted_target"] == "source"
     assert corrected["prediction_match"] is False
     assert corrected["provenance"] == "live_corrected"
+
+
+def test_return_probe_registers_unknown_actual_landing_then_restores() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "target", "actual"])
+    graph.edge("actual", "target", "Open target")
+    persisted = []
+    registrations = []
+    router = _router(
+        graph,
+        identify=lambda obs, _source=None: (
+            "target" if obs == "target_obs" else None),
+        register_landing=lambda obs, source, step: (
+            registrations.append((obs, source, step)) or "actual"),
+        click=lambda source_id, *_args: RouterClickResult.action_dispatched(
+            "target_obs" if source_id == "actual" else "unknown_obs"),
+        back=lambda _obs, _source=None: "unknown_obs",
+        recorder=lambda source, target, step: persisted.append(
+            (source, target, step)),
+        budget=0,
+    )
+
+    result = router.verify_return_path("target_obs", "source", "target")
+
+    assert result.arrived is True
+    assert result.observation == "target_obs"
+    assert registrations[0][0:2] == ("unknown_obs", "target")
+    assert [(source, target) for source, target, _step in persisted] == [
+        ("target", "actual")]
+    assert persisted[0][2]["predicted_target"] == "source"
+    assert persisted[0][2]["prediction_match"] is False
+
+
+def test_forward_route_registers_unknown_actual_landing_and_corrects_edge() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "expected", "actual"])
+    graph.edge("source", "expected", "Open")
+    persisted = []
+    router = _router(
+        graph,
+        identify=lambda _obs, _source=None: None,
+        register_landing=lambda _obs, _source, _step: "actual",
+        click=lambda *_args: RouterClickResult.action_dispatched("actual_obs"),
+        recorder=lambda source, target, step: persisted.append(
+            (source, target, step)),
+        budget=0,
+    )
+
+    result = router.route_to("source_obs", "source", "expected")
+
+    assert result.arrived is False
+    assert result.landed_id == "actual"
+    assert result.failure_kind == "identity_mismatch"
+    assert [(source, target) for source, target, _step in persisted] == [
+        ("source", "actual")]

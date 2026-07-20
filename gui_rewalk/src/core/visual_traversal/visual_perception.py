@@ -701,7 +701,6 @@ class VisualPerception:
                            force_refresh: bool = False,
                            navigation_context: str = "") -> List["VisualElement"]:
         """Return semantic blocks/elements; neither contract contains geometry."""
-        from .visual_filter import candidate_priority, effective_category
         self._cur_frame_bytes = screenshot_bytes
         self.last_semantic_blocks = []
         self.last_semantic_inventory_response = None
@@ -793,7 +792,12 @@ class VisualPerception:
         for raw_block in payload.get("blocks") or []:
             if not isinstance(raw_block, dict):
                 continue
-            members = [v for v in (raw_block.get("elements") or []) if isinstance(v, dict)]
+            fixture_oracle = bool(raw_block.get("fixture_oracle", False))
+            members = [
+                value for value in (raw_block.get("elements") or [])
+                if isinstance(value, dict)
+                and (not fixture_oracle or value.get("interactive") is True)
+            ]
             role = self._semantic_token(raw_block.get("role")) or "other"
             local_id = f"b{len(blocks)}"
             member_ids: List[int] = []
@@ -801,49 +805,20 @@ class VisualPerception:
                 name = str(item.get("name") or "").strip()
                 if not name:
                     continue
-                enabled, requires_permission, blocked_reason = _availability_from_item(item)
-                stateful, state_key, state_value, effect_scope, reversible, risk = \
-                    _state_semantics_from_item(item)
-                el_type = str(item.get("type") or "other").strip()
-                if el_type.casefold() == "tab":
-                    # Tabs represent selection via ``selected``. Treating that
-                    # axis as a mutable state control incorrectly routes normal
-                    # navigation through stateful risk/restore gates.
-                    stateful, state_key = False, ""
-                    state_value, effect_scope = "unknown", "unknown"
-                    reversible, risk = None, "unknown"
-                category = effective_category(
-                    str(item.get("category") or "").strip().lower(), name)
                 element = VisualElement(
                     id=len(elements), name=name, bbox_xywh=[0, 0, 0, 0], center=[0, 0],
-                    el_type=el_type,
-                    interactive=bool(item.get("interactive", True)), category=category,
-                    back=bool(item.get("back", False)), selected=bool(item.get("selected", False)),
+                    el_type="target", interactive=True, category="navigation",
                     score=1.0, source="semantic_inventory",
-                    group=str(item.get("group") or "").strip(), region=role,
-                    region_id=local_id, enabled=enabled,
-                    requires_permission=requires_permission, blocked_reason=blocked_reason,
-                    stateful=stateful, state_key=state_key, state_value=state_value,
-                    effect_scope=effect_scope, reversible=reversible, risk=risk,
+                    region=role, region_id=local_id,
                     surface_kind=self.last_surface_kind,
-                    surface_scrollable=self.last_surface_scrollable,
-                    identity_anchor=_optional_bool(item.get("identity_anchor")),
-                    geometry_status="semantic_only",
-                    action_label=_action_label_from_item(
-                        item, name=name,
-                        interactive=bool(item.get("interactive", True)),
-                        category=category))
-                element.priority = (-1 if element.is_safe_stateful_surface()
-                                    else candidate_priority(category, name))
+                    geometry_status="semantic_only")
                 member_ids.append(element.id)
                 elements.append(element)
-                if category in {"shallow", "dangerous"}:
-                    node_local.append(_function_record(element, category))
             if member_ids:
                 blocks.append({"local_id": local_id, "role": role,
                                "note": str(raw_block.get("note") or "").strip(),
                                "scrollable": _optional_bool(raw_block.get("scrollable")),
-                               "fixture_oracle": bool(raw_block.get("fixture_oracle", False)),
+                               "fixture_oracle": fixture_oracle,
                                "element_ids": member_ids,
                                "element_names": [elements[i].name for i in member_ids]})
         self.last_semantic_blocks = blocks

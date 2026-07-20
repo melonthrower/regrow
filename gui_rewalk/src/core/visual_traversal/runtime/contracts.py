@@ -34,6 +34,8 @@ class CandidateContext:
     stateful_evidence: Dict[str, object]
     active_mutation: Optional[Dict[str, object]]
     pre_click_id: Optional[str]
+    action: Dict[str, object] = field(default_factory=dict)
+    targeted: bool = True
 
 @dataclass
 class AttemptContext:

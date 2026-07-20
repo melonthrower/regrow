@@ -82,9 +82,65 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
             verdict="recovered", failed_target=getattr(elem, "name", ""))
         return True
 
+    if not plan.targeted:
+        action = dict(plan.action or {})
+        _verify_effect = bool(host._verify_navigation_effect)
+        _before_shot = ((current_obs or {}).get("screenshot")
+                        if (_verify_effect or host.review_debug.enabled)
+                        else None)
+        _attempt_label = host._edge_label(elem, decision_reason)
+        _ledger_action = host._portable_graph_action(action, elem)
+        host._action_count += 1
+        _event_index = None
+        if hasattr(host.graph, "record_action_event"):
+            _event_index = host.graph.record_action_event(
+                source=current_id, action=_ledger_action,
+                element_id="", element_label="",
+                semantic_description=_attempt_label,
+                region="", outcome="attempted", committed=False,
+                evidence={"explorer_native_action": True},
+            )
+        def _update_event(**changes):
+            if (_event_index is not None
+                    and hasattr(host.graph, "update_action_event")):
+                host.graph.update_action_event(_event_index, **changes)
+        try:
+            obs = host.env.step(action, pause=DEFAULT_PAUSE)
+        except Exception as exc:
+            _update_event(outcome="execution_error", detail=str(exc)[:240],
+                          landing_verified=False)
+            host._maybe_save()
+            return done(StageDirective.CONTINUE)
+        _update_event(outcome="executed")
+        if host._settle_enabled:
+            obs = host._settle(obs)
+        obs, relaunched, on_app = host._ensure_on_app(obs)
+        current_obs = obs
+        attempt = AttemptContext(
+            candidate=plan, observation=obs, action=action,
+            pre_actions=[], before_shot=_before_shot,
+            verify_effect=_verify_effect, attempt_label=_attempt_label,
+            ledger_action=_ledger_action, event_index=_event_index,
+            update_event=_update_event, relaunched=relaunched, on_app=on_app,
+        )
+        return ExecutionOutcome(
+            StageDirective.RECOVERY,
+            RunCursor(current_id, current_obs, list(cursor.path),
+                      list(cursor.replay_hints), cursor.off_app_streak),
+            attempt)
+
     pre_actions: List[Dict[str, Any]] = []
     live_center: Optional[List[int]] = None
     if getattr(elem, "scroll_steps", 0) > 0:
+        # A browser may restore the scroll offset from the route used to revisit
+        # this page.  Replay depth is meaningful only from the registered top
+        # viewport, so canonicalize before applying the stored depth.
+        restore_top = getattr(host, "_router_restore_canonical_top", None)
+        if callable(restore_top):
+            restored_obs = restore_top(
+                current_id, current_obs, int(elem.scroll_steps))
+            if isinstance(restored_obs, dict) and restored_obs.get("screenshot"):
+                current_obs = restored_obs
         if not getattr(host, "_is_touch", True):
             try:
                 _sw, _sh = host._screen_wh(current_obs)
@@ -165,7 +221,17 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         # The one immediate target was successfully rebound.  Later failures
         # must use the ordinary retry/retirement policy, not this safety guard.
         host._map_guided_inherited = None
-    action = _click_action(elem)
+    action = dict(plan.action or {}) or _click_action(elem)
+    action_type = str(action.get("action_type") or "")
+    if action_type[:1].islower():
+        action.update({"x": int(elem.center[0]), "y": int(elem.center[1])})
+    else:
+        parameters = dict(action.get("parameters") or {})
+        parameters.update({"x": int(elem.center[0]),
+                           "y": int(elem.center[1])})
+        if action_type in {"CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"}:
+            parameters.setdefault("button", "left")
+        action["parameters"] = parameters
     _verify_effect = bool(host._verify_navigation_effect)
     _before_shot = ((current_obs or {}).get("screenshot")
                     if (_verify_effect or host.review_debug.enabled)

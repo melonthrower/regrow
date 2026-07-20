@@ -450,7 +450,8 @@ class VisualStateRegistry:
     def register(self, screenshot_bytes: bytes, screenshot_path: str,
                  judge=None, button_names=None, region_set=None,
                  page_name: str = "",
-                 region_set_authoritative: bool = True) -> Tuple[str, bool]:
+                 region_set_authoritative: bool = True,
+                 preferred_page_id: str = "") -> Tuple[str, bool]:
         """Return (state_id, is_new).
 
         Layered identity (cheap → expensive):
@@ -480,6 +481,7 @@ class VisualStateRegistry:
                 state_id,
                 page_name,
                 elements=button_names,
+                persisted_page_id=str(preferred_page_id or ""),
             )
             return state_id, is_new
 

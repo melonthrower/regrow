@@ -203,8 +203,16 @@ def test_qwen_shaped_responses_reuse_current_inventory_contract() -> None:
                 assert set(item) == required_element
                 assert item["category"] in {"navigation", "shallow", "dangerous", "display"}
 
-    for field in required_top | required_element:
+    # Persisted fixture answers retain the old rich oracle schema so fixture
+    # grounding can stay deterministic.  The live VLM contract is intentionally
+    # smaller: it only names the visible surface, blocks, and targets.
+    for field in {"page", "surface_kind", "blocks", "role", "elements", "name"}:
         assert field in SEMANTIC_INVENTORY_PROMPT
+    for field in {
+        "category", "enabled", "stateful", "state_value", "risk",
+        "requires_permission",
+    }:
+        assert f'"{field}"' not in SEMANTIC_INVENTORY_PROMPT
 
     stream = io.BytesIO()
     Image.new("RGB", (1365, 900), "white").save(stream, "PNG")
@@ -214,7 +222,7 @@ def test_qwen_shaped_responses_reuse_current_inventory_contract() -> None:
     daily_tips = next(item for item in elements if item.name == "Daily digest")
     assert perception.last_page_name == "Settings"
     assert perception.last_surface_kind == "page"
-    assert daily_tips.stateful is True and daily_tips.state_value == "on"
+    assert daily_tips.stateful is False and daily_tips.state_value == ""
 
 
 def test_known_node_answers_survive_reordered_category_jitter_without_stale_refs() -> None:
@@ -228,9 +236,6 @@ def test_known_node_answers_survive_reordered_category_jitter_without_stale_refs
     from gui_rewalk.src.core.visual_traversal.navigation.frontier import (
         FrontierContext,
         unvisited_candidates,
-    )
-    from gui_rewalk.src.core.visual_traversal.navigation.router import (
-        is_peer_navigation_role,
     )
 
     stream = io.BytesIO()
@@ -288,26 +293,10 @@ def test_known_node_answers_survive_reordered_category_jitter_without_stale_refs
                 assert element.name == source.get("element_label"), (
                     response_key, source, element.name)
 
-        expected_frontier = set()
-        seen_groups = set()
-        for block in payload.get("blocks") or []:
-            for item in block.get("elements") or []:
-                if not (
-                    item.get("interactive") is True
-                    and item.get("category") == "navigation"
-                    and item.get("selected") is not True
-                    and item.get("back") is not True
-                    and item.get("enabled") is not False
-                    and item.get("requires_permission") is not True
-                ):
-                    continue
-                group = ("" if is_peer_navigation_role(block.get("role") or "")
-                         else str(item.get("group") or ""))
-                if group and group in seen_groups:
-                    continue
-                if group:
-                    seen_groups.add(group)
-                expected_frontier.add(str(item.get("name") or ""))
+        expected_frontier = {
+            element.name for element in canonical
+            if not element.is_dangerous()
+        }
         context = FrontierContext(
             state_data={response_key: {"elements": canonical}},
             region_registry=None,

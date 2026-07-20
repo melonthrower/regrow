@@ -16,10 +16,6 @@ from ..grounding.region.registry import element_is_action
 
 logger = logging.getLogger(__name__)
 
-MAX_CANDIDATES_PER_BLOCK = 3
-MAX_CANDIDATES_PER_OBSERVATION = 12
-
-
 def _norm(value: Any) -> str:
     return " ".join(str(value or "").casefold().split())
 
@@ -156,7 +152,9 @@ def _region_ids_from_elements(elements) -> List[str]:
 
 
 def _ordered_candidate_ids(region_registry, state_data, pending_transition,
-                           page_name: str) -> List[str]:
+                           page_name: str, candidate_state_ids=None
+                           ) -> Tuple[List[str], List[str]]:
+    """Return deduplicated neighbor-first and all-registry concept ids."""
     ordered: List[str] = []
 
     def add(values):
@@ -165,6 +163,9 @@ def _ordered_candidate_ids(region_registry, state_data, pending_transition,
             if value and value not in ordered:
                 ordered.append(value)
 
+    for state_id in candidate_state_ids or []:
+        add(_region_ids_from_elements(
+            (state_data.get(str(state_id)) or {}).get("elements") or []))
     source_id = str((pending_transition or {}).get("source_id") or "")
     if source_id:
         add(_region_ids_from_elements(
@@ -174,45 +175,18 @@ def _ordered_candidate_ids(region_registry, state_data, pending_transition,
         for data in state_data.values():
             if _norm(data.get("page_name")) == normalized_page:
                 add(_region_ids_from_elements(data.get("elements") or []))
-    add(candidate.get("concept_id")
-        for candidate in region_registry.semantic_candidates())
-    return ordered
-
-
-def _validate_mapping(raw, current_ids, allowed) -> Tuple[Dict[str, str], Dict[str, str]]:
-    fallback = {local_id: "NEW" for local_id in current_ids}
-    reasons = {local_id: "missing or invalid verdict" for local_id in current_ids}
-    if not isinstance(raw, dict) or not isinstance(raw.get("mappings"), list):
-        return fallback, reasons
-    rows: Dict[str, Dict[str, Any]] = {}
-    for item in raw["mappings"]:
-        if not isinstance(item, dict):
-            return fallback, reasons
-        local_id = str(item.get("local_id") or "")
-        if local_id not in fallback or local_id in rows:
-            return fallback, reasons
-        rows[local_id] = item
-    chosen: Dict[str, str] = {}
-    for local_id in current_ids:
-        item = rows.get(local_id)
-        if item is None:
-            continue
-        choice = str(item.get("choice") or "").strip()
-        if choice != "NEW" and choice not in set(allowed.get(local_id) or []):
-            return fallback, reasons
-        chosen[local_id] = choice
-        reasons[local_id] = str(item.get("reason") or "")[:300]
-    stable = [value for value in chosen.values() if value != "NEW"]
-    if len(stable) != len(set(stable)):
-        return fallback, reasons
-    fallback.update(chosen)
-    return fallback, reasons
+    all_ids = list(ordered)
+    for candidate in region_registry.semantic_candidates():
+        concept_id = str(candidate.get("concept_id") or "")
+        if concept_id and concept_id not in all_ids:
+            all_ids.append(concept_id)
+    return ordered, all_ids
 
 
 def resolve_semantic_blocks(
     *, screenshot: bytes, blocks: List[Dict[str, Any]], elements,
     perception, judge, region_registry, writer, state_data,
-    pending_transition=None, page_name: str = "",
+    pending_transition=None, page_name: str = "", candidate_state_ids=None,
 ) -> Tuple[Dict[str, Any], Dict[str, bytes]]:
     """Bind local ``bN`` occurrences to stable concepts before page identity."""
     surface_kind = str(getattr(perception, "last_surface_kind", "page") or "page")
@@ -245,51 +219,90 @@ def resolve_semantic_blocks(
     }
     bboxes = perception.localize_semantic_blocks(screenshot, blocks)
     crops = _crop_blocks(screenshot, bboxes)
-    ordered_ids = _ordered_candidate_ids(
-        region_registry, state_data, pending_transition, page_name)
+    local_ids, global_ids = _ordered_candidate_ids(
+        region_registry, state_data, pending_transition, page_name,
+        candidate_state_ids=candidate_state_ids)
     allowed: Dict[str, List[str]] = {}
     candidate_rows: Dict[str, Dict[str, Any]] = {}
     used_candidates: List[str] = []
+    mapping: Dict[str, str] = {}
+    reasons: Dict[str, str] = {}
+    raw_verdict: Dict[str, Any] = {}
     for local_id, descriptor in descriptors.items():
         allowed[local_id] = []
         if local_id not in crops:
+            mapping[local_id] = "NEW"
+            reasons[local_id] = "current block could not be localized"
             continue
-        compatible = []
-        for order, concept_id in enumerate(ordered_ids):
-            candidate = region_registry.semantic_candidate(concept_id)
-            if not candidate or not candidate.get("representative"):
-                continue
-            if (_norm(candidate.get("surface_kind"))
-                    != _norm(descriptor.get("surface_kind"))):
-                continue
-            # Role is a ranking cue, never identity authority. A visual judge
-            # must be able to rescue top_bar/toolbar or nav/tab_bar label drift.
-            compatible.append((
-                int(_norm(candidate.get("role")) != _norm(descriptor.get("role"))),
-                order, concept_id, candidate))
-        for _role_drift, _order, concept_id, candidate in sorted(compatible):
-            allowed[local_id].append(concept_id)
-            candidate_rows[concept_id] = {
-                key: value for key, value in candidate.items()
-                if key != "representative"
-            }
-            if concept_id not in used_candidates:
-                used_candidates.append(concept_id)
-            if (len(allowed[local_id]) >= MAX_CANDIDATES_PER_BLOCK
-                    or len(used_candidates) >= MAX_CANDIDATES_PER_OBSERVATION):
-                break
+
+        def compatible(candidate_ids):
+            rows = []
+            for concept_id in candidate_ids:
+                candidate = region_registry.semantic_candidate(concept_id)
+                if not candidate or not candidate.get("representative"):
+                    continue
+                if (_norm(candidate.get("surface_kind"))
+                        != _norm(descriptor.get("surface_kind"))):
+                    continue
+                rows.append(candidate)
+                candidate_rows[concept_id] = {
+                    key: value for key, value in candidate.items()
+                    if key != "representative"
+                }
+                if concept_id not in used_candidates:
+                    used_candidates.append(concept_id)
+            return rows
+
+        local_rows = compatible(local_ids)
+        all_rows = compatible(global_ids)
+        allowed[local_id] = [
+            str(candidate.get("concept_id") or "") for candidate in all_rows]
+
+        def choose(rows, stage):
+            if not rows:
+                return None
+            atlas_entries = []
+            for index, candidate in enumerate(rows):
+                atlas_entries.append((
+                    f"b{index}", candidate.get("representative")))
+            candidate_atlas = _atlas(atlas_entries)
+            if not candidate_atlas:
+                return None
+            choice = judge.which_block(
+                screenshot, crops[local_id], candidate_atlas,
+                descriptor, rows)
+            raw_verdict[f"{local_id}:{stage}"] = str(
+                getattr(judge, "last_raw_response", "") or "")[:20000]
+            return choice
+
+        choice = choose(local_rows, "neighbors")
+        stage = "neighbors"
+        if choice is None and [row.get("concept_id") for row in all_rows] != [
+                row.get("concept_id") for row in local_rows]:
+            choice = choose(all_rows, "all_blocks")
+            stage = "all_blocks"
+        if choice and choice in allowed[local_id]:
+            mapping[local_id] = choice
+            reasons[local_id] = f"matched during {stage} candidate pass"
+        else:
+            mapping[local_id] = "NEW"
+            reasons[local_id] = "no registered block matched"
+
+    duplicates = {
+        concept_id for concept_id in mapping.values()
+        if concept_id != "NEW"
+        and list(mapping.values()).count(concept_id) > 1
+    }
+    for local_id, concept_id in list(mapping.items()):
+        if concept_id in duplicates:
+            mapping[local_id] = "NEW"
+            reasons[local_id] = "duplicate concept assignment"
 
     current_atlas = _atlas((local_id, crops[local_id])
                            for local_id in descriptors if local_id in crops)
     candidate_atlas = _atlas(
-        (concept_id, region_registry.semantic_candidate(concept_id)["representative"])
-        for concept_id in used_candidates)
-    raw_verdict = None
-    if current_atlas and candidate_atlas and any(allowed.values()):
-        raw_verdict = judge.align(
-            current_atlas, candidate_atlas, list(descriptors.values()),
-            [candidate_rows[value] for value in used_candidates], allowed)
-    mapping, reasons = _validate_mapping(raw_verdict, list(descriptors), allowed)
+        (f"b{index}", region_registry.semantic_candidate(concept_id)["representative"])
+        for index, concept_id in enumerate(used_candidates))
 
     created: List[str] = []
     for block in blocks:
@@ -324,7 +337,7 @@ def resolve_semantic_blocks(
         "descriptors": list(descriptors.values()),
         "allowed_candidates": allowed,
         "candidates": [candidate_rows[value] for value in used_candidates],
-        "raw_model_response": str(getattr(judge, "last_raw_response", "") or "")[:20000],
+        "raw_model_response": dict(raw_verdict),
         "raw_verdict": raw_verdict,
         "validated_mapping": {
             local_id: {

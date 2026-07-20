@@ -17,7 +17,7 @@ def test_local_html_env_dispatches_pixel_actions_without_dom_perception():
     try:
         obs = env.reset()
         assert Image.open(BytesIO(obs["screenshot"])).size == (412, 915)
-        assert env.vm_platform == "local_html"
+        assert env.vm_platform == "android"
 
         target = env._page.locator('[data-action-id="inbox.open_weekend"]')
         box = target.bounding_box()
@@ -32,6 +32,9 @@ def test_local_html_env_dispatches_pixel_actions_without_dom_perception():
         assert env._page.url.endswith("#/conversation")
 
         env.step({"action_type": "BACK"}, pause=0)
+        assert env._page.url.endswith("#/inbox")
+
+        env.step({"action_type": "navigate_home"}, pause=0)
         assert env._page.url.endswith("#/inbox")
 
         before = env._page.evaluate("window.scrollY")

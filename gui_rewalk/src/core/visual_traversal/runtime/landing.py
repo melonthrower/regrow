@@ -13,6 +13,11 @@ from .contracts import (
 logger = logging.getLogger(__name__)
 
 
+def _element_id_text(value) -> str:
+    """Stringify an element id without treating numeric zero as missing."""
+    return "" if value is None else str(value)
+
+
 def _change_evidence_from_hash(unchanged, *, same_node: bool):
     """Normalize Python/numpy boolean hash results into landing evidence."""
     if unchanged is None:
@@ -66,6 +71,7 @@ class LandingCommitContext:
     observation: Dict[str, object]
     explore_local_functions: bool = True
     transient_inverse: object = None
+    targeted: bool = True
 
 @dataclass
 class CommittedLanding:
@@ -203,7 +209,7 @@ def _return_choice_candidates(host, target_id: str):
         choice_id = f"c{len(choices)}"
         choices.append(({
             "choice_id": choice_id,
-            "element_id": str(getattr(element, "id", "") or ""),
+            "element_id": _element_id_text(getattr(element, "id", None)),
             "name": str(getattr(element, "name", "") or ""),
             "type": str(getattr(element, "el_type", "") or ""),
             "category": category,
@@ -213,28 +219,6 @@ def _return_choice_candidates(host, target_id: str):
         }, element))
     return choices
 
-
-def _return_control_matches_source(element, source_name: str) -> bool:
-    """Reject a specific return destination that contradicts the source Page."""
-    label = " ".join(str(getattr(element, "name", "") or "").casefold().split())
-    source = " ".join(str(source_name or "").casefold().split())
-    if not label or not source:
-        return True
-    generic = {"back", "close", "cancel", "dismiss", "done", "ok"}
-    if label in generic or bool(getattr(element, "back", False)) \
-            and not any(marker in label for marker in (" to ", " home")):
-        return True
-    specific = label
-    for marker in ("back to ", "return to ", "go to ", "open "):
-        if marker in specific:
-            specific = specific.split(marker, 1)[1].strip()
-            break
-    ignored = {"the", "page", "screen", "view"}
-    target_tokens = {token for token in specific.replace("-", " ").split()
-                     if token not in ignored}
-    source_tokens = {token for token in source.replace("-", " ").split()
-                     if token not in ignored}
-    return bool(target_tokens & source_tokens)
 
 def register_landing(host: TraversalRuntimeHost, observation, path, replay_hints,
                      transition=None):
@@ -270,6 +254,46 @@ def register_landing(host: TraversalRuntimeHost, observation, path, replay_hints
     return LandingRegistration(
         state_id, is_new, observation_fresh, live_elements)
 
+
+def _refresh_verified_return_landing(host, observation, target_id):
+    """Refresh live registration after Router restored a probed target."""
+    target = host._state_data.get(str(target_id)) or {}
+    path = list(target.get("path") or [])
+    hints = list(target.get("replay_hints") or [])
+    try:
+        state_id, _is_new = host._register(observation, path, hints)
+    except PerceptionUnavailable:
+        # Router already verified the live target.  Drop stale registration
+        # evidence so the next reconcile cannot overwrite it with the earlier
+        # return landing merely because this refresh failed.
+        host._last_arrival_rset = set()
+        host._last_arrival_names = []
+        host._last_arrival_page_name = ""
+        return str(target_id), path, hints
+    actual = host._state_data.get(str(state_id)) or {}
+    return (
+        str(state_id),
+        list(actual.get("path") or path),
+        list(actual.get("replay_hints") or hints),
+    )
+
+
+def _known_return_failure_landing(host, result, target_id):
+    """Keep traversing from a known actual landing after probe recovery fails."""
+    landed_id = str(result.landed_id or "")
+    if landed_id not in host._state_data:
+        return None
+    if not result.action_dispatched and landed_id != str(target_id):
+        return None
+    landed = host._state_data[landed_id]
+    if landed_id != str(target_id):
+        host._route_blocked_targets.add(str(target_id))
+    return (
+        landed_id,
+        list(landed.get("path") or []),
+        list(landed.get("replay_hints") or []),
+    )
+
 def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
     current_id = context.source_id
     new_id = context.target_id
@@ -292,7 +316,8 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
     new_hints = context.new_hints
     obs = context.observation
 
-    host._commit_explored(current_id, elem, is_seed)
+    if context.targeted:
+        host._commit_explored(current_id, elem, is_seed)
     _effect_verdict = (_ce or {}).get("verdict", "")
     _landing_verified = bool(
         _verify_effect
@@ -302,10 +327,12 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
         "page_name", "") or "")
     host.graph.add_transition(
         src=current_id, dst=new_id, action=_ledger_action,
-        element_id=str(elem.id),
-        element_label=str(elem.name or edge_label),
+        element_id=(str(elem.id) if context.targeted else ""),
+        element_label=(str(elem.name or edge_label)
+                       if context.targeted else ""),
         semantic_description=edge_label,
-        region=getattr(elem, "region", "") or "",
+        region=(getattr(elem, "region", "") or ""
+                if context.targeted else ""),
         effect_verdict=_effect_verdict,
         effect_note=(_ce or {}).get("note", ""),
         landing_verified=_landing_verified,
@@ -355,7 +382,7 @@ def commit_landing(host: TraversalRuntimeHost, context: LandingCommitContext):
         # State-changing same-page actions still have a new physical frame.
         # Reusing the source observation here made the next step operate on a
         # stale screenshot even after the action was verified.
-        current_obs = obs if _is_stateful_action else source_obs
+        current_obs = obs
     else:
         current_id, current_path, current_hints = (
             new_id, list(new_path), list(new_hints))
@@ -834,6 +861,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         new_path=new_path, new_hints=new_hints, observation=obs,
         explore_local_functions=_stateful_function_changed,
         transient_inverse=_stateful_inverse,
+        targeted=plan.targeted,
     ))
     current_id = committed.state_id
     current_path = committed.path
@@ -894,22 +922,10 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     native_action_type = str(native_action.get("action_type") or "")
     choice_id = str(decision.get("choice_id") or "")
     return_element = by_choice.get(choice_id)
-    target_types = {
-        "click", "double_tap", "long_press", "input_text",
-        "MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK", "DRAG_TO",
-    }
     if (return_decision == "EXECUTE" and choice_id
             and return_element is None):
         return_decision = "DEFER"
         decision["reason"] = "return judge selected an invalid control"
-    elif (return_decision == "EXECUTE" and choice_id
-          and native_action_type in target_types
-          and not _return_control_matches_source(
-            return_element,
-            str((host._state_data.get(source_id) or {}).get("page_name") or ""))):
-        return_decision = "DEFER"
-        decision["reason"] = (
-            "selected control names a different destination than the source page")
     host.review_debug.record_agent(
         "return_path_judge", node=new_id, step=host._action_count,
         verdict=return_decision, reason=str(decision.get("reason") or "")[:200],
@@ -943,7 +959,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             "dst": source_id,
             "provenance": "return_probe",
             "effect_kind": "return_native_action",
-            "element_id": str(getattr(return_element, "id", "") or ""),
+            "element_id": _element_id_text(getattr(return_element, "id", None)),
             "explore_on_verify": return_element is not None,
             "action": native_action,
         }
@@ -967,13 +983,20 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         landed=result.landed_id)
     if result.arrived:
         current_obs = result.observation
+        current_id, current_path, current_hints = \
+            _refresh_verified_return_landing(
+                host, current_obs, new_id)
         return done(StageDirective.CONTINUE)
-    if result.landed_id in host._state_data:
-        landed = host._state_data[result.landed_id]
-        current_id = result.landed_id
-        current_path = list(landed.get("path", []))
-        current_hints = list(landed.get("replay_hints", []) or [])
     current_obs = result.observation
+    known_actual = _known_return_failure_landing(host, result, new_id)
+    if known_actual is not None:
+        current_id, current_path, current_hints = known_actual
+        host.graph.save(host.graph_save_path)
+        logger.warning(
+            "return-path verification for %s -> %s could not restore the "
+            "probe target (%s); continuing from verified actual landing %s",
+            source_id, new_id, result.failure_kind, current_id)
+        return done(StageDirective.CONTINUE)
     host.graph.stop_reason = "routing_incomplete"
     host.graph.save(host.graph_save_path)
     logger.error(

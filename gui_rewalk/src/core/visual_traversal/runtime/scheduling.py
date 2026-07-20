@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Dict, List, Optional
 
 from .contracts import (
@@ -242,15 +243,98 @@ class CandidatePlanOutcome:
 
 def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
     """Build the next executable candidate without touching the environment."""
-    elem = candidates[0]
-    decision_reason = "coverage-ledger navigation candidate"
+    pending_ids = {id(element): f"c{index}"
+                   for index, element in enumerate(candidates)}
+    source_elements = list(
+        (host._state_data.get(cursor.state_id) or {}).get("elements") or [])
+    edge_results = {}
+    router = getattr(host, "router", None)
+    if router is not None:
+        try:
+            for edge in router.node_out_edges(cursor.state_id).values():
+                label = " ".join(str(edge.get("label") or "").casefold().split())
+                destination = str(edge.get("dst") or "")
+                if label and destination:
+                    edge_results[label] = str(
+                        (host._state_data.get(destination) or {}).get(
+                            "page_name") or "observed destination")
+        except Exception:
+            edge_results = {}
+    choices = []
+    for element in source_elements:
+        choice_id = pending_ids.get(id(element), "")
+        status = "pending" if choice_id else (
+            "deferred" if getattr(element, "abnormal_reason", "")
+            == "agent_deferred" else "explored")
+        row = {"name": str(element.name), "status": status}
+        if choice_id:
+            row["choice_id"] = choice_id
+        result = edge_results.get(
+            " ".join(str(element.name).casefold().split()))
+        if result:
+            row["actual_result"] = result
+        choices.append(row)
+    by_choice = {
+        pending_ids[id(element)]: element for element in candidates
+    }
+    platform = "android" if getattr(host, "_is_touch", False) else "desktop"
+    decision = {}
+    explorer = getattr(host, "explorer", None)
+    if explorer is not None:
+        decision = explorer.choose(
+            cursor.observation.get("screenshot"),
+            {
+                "current_interface": str(
+                    (host._state_data.get(cursor.state_id) or {}).get(
+                        "page_name") or ""),
+                "coverage": "current target list is complete",
+                "choices": choices,
+            },
+            platform=platform,
+        )
+    if str(decision.get("decision") or "").upper() == "DONE":
+        for element in candidates:
+            element.visited = True
+            element.abnormal_reason = "agent_deferred"
+            element.abnormal_detail = "Explorer ended this interface"
+        host.review_debug.record_agent(
+            "explorer", node=cursor.state_id, step=host._action_count + 1,
+            verdict="DONE", reason="remaining source-local targets deferred")
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    choice_id = str(decision.get("choice_id") or "")
+    action = (dict(decision.get("action") or {})
+              if isinstance(decision.get("action"), dict) else {})
+    action_type = str(action.get("action_type") or "")
+    mobile_targeted = {"click", "double_tap", "long_press", "input_text"}
+    desktop_targeted = {"MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"}
+    targeted = action_type in (
+        mobile_targeted if platform == "android" else desktop_targeted)
+    elem = by_choice.get(choice_id) if targeted else None
+    if not action_type or (targeted and elem is None):
+        elem = candidates[0]
+        targeted = True
+        action = ({"action_type": "click"}
+                  if platform == "android" else
+                  {"action_type": "CLICK", "parameters": {}})
+        decision_reason = "Explorer unavailable; first pending target fallback"
+    else:
+        decision_reason = "Explorer selected the next platform-native action"
+    if elem is None:
+        elem = SimpleNamespace(
+            id="", name=f"[{action_type}]", center=[0, 0], region="",
+            region_id="", scroll_steps=0, state_key="", state_value="",
+            effect_scope="", reversible=None, risk="", _template=None,
+            uid="", group="", visited=False, back=False, interactive=True,
+            enabled=None, requires_permission=False, blocked_reason="",
+            is_safe_stateful_surface=lambda: False,
+        )
     host.review_debug.record_event(
         "navigation_frontier_select", node=cursor.state_id,
         step=host._action_count + 1, element=elem.name,
         remaining=len(candidates),
     )
     is_seed = False
-    is_stateful = elem.is_safe_stateful_surface()
+    is_stateful = targeted and elem.is_safe_stateful_surface()
     active_mutation = getattr(host, "_active_state_mutation", None)
     is_restore = bool(
         is_stateful and active_mutation
@@ -303,7 +387,7 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
         "frontier_scheduler", node=cursor.state_id,
         step=host._action_count + 1,
         verdict=(getattr(elem, "name", "") or ""),
-        reason=decision_reason, action="click",
+        reason=decision_reason, action=str(action.get("action_type") or ""),
     )
     context = CandidateContext(
         element=elem, decision_reason=decision_reason, is_seed=is_seed,
@@ -311,5 +395,6 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
         mutation_id=mutation_id, stateful_evidence=evidence,
         active_mutation=active_mutation,
         pre_click_id=host._frame_state_id(cursor.observation, candidates),
+        action=action, targeted=targeted,
     )
     return CandidatePlanOutcome(StageDirective.EXECUTION, context)

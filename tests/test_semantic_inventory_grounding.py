@@ -60,11 +60,11 @@ def test_inventory_is_bbox_free_and_region_ids_are_local(monkeypatch):
     assert all(item.region_id == "b0" for item in elements)
     clock = elements[1]
     assert clock.selected is False and clock.stateful is False
+    assert clock.el_type == "target" and clock.category == "navigation"
     assert (clock.state_key, clock.state_value, clock.effect_scope,
-            clock.reversible, clock.risk) == ("", "unknown", "unknown", None, "unknown")
+            clock.reversible, clock.risk) == ("", "", "", None, "")
     switch = elements[2]
-    assert switch.stateful is True and switch.state_key == "vibrate"
-    assert switch.state_value == "off" and switch.effect_scope == "function_set"
+    assert switch.stateful is False and switch.state_key == ""
 
 
 def test_fixture_inventory_provider_bypasses_semantic_model(monkeypatch):
@@ -202,10 +202,10 @@ def test_compound_control_keeps_stable_name_and_live_action_alias(monkeypatch):
         None, agent=object(), use_ocr=False).semantic_inventory(_frame())
     element = elements[0]
     assert element.name == "Cloud sync"
-    assert element.action_label == "Sign in"
-    assert element.enabled is False
-    assert element.requires_permission is True
-    assert element.blocked_reason == "application_login"
+    assert element.action_label == ""
+    assert element.enabled is None
+    assert element.requires_permission is False
+    assert element.blocked_reason == ""
     assert elements[1].action_label == ""
     assert elements[2].action_label == ""
 
@@ -224,12 +224,12 @@ def test_all_inventory_prompts_share_effect_and_safety_classification():
         "page": "Workspace", "local_id": "b0", "role": "content",
     })
     marker = "Shared feature-entry classification"
-    for prompt in (
-            VLM_NAMING_PROMPT, VLM_GROUNDING_PROMPT,
-            SEMANTIC_INVENTORY_PROMPT, block_prompt):
+    for prompt in (VLM_NAMING_PROMPT, VLM_GROUNDING_PROMPT, block_prompt):
         assert marker in prompt
         assert "previously unseen page, panel, dialog, menu, detail" in prompt
         assert "safety itself is uncertain, use dangerous" in prompt
+    assert marker not in SEMANTIC_INVENTORY_PROMPT
+    assert "Each target contains only a name" in SEMANTIC_INVENTORY_PROMPT
 
 
 def test_inventory_prompts_choose_active_surface_before_blocks():
@@ -242,9 +242,9 @@ def test_inventory_prompts_choose_active_surface_before_blocks():
 
     for prompt in (SEMANTIC_INVENTORY_PROMPT, BLOCK_DISCOVERY_PROMPT):
         lowered = prompt.casefold()
-        assert "before" in lowered and "block" in lowered
-        assert "frontmost surface" in lowered
-        assert "underlying page is inactive context" in lowered
+        assert ("before" in lowered or "first" in lowered) and "block" in lowered
+        assert "frontmost" in lowered
+        assert "inactive" in lowered
 
 
 def test_semantic_revisit_identity_ignores_order_type_and_category_jitter():
@@ -269,6 +269,28 @@ def test_semantic_revisit_identity_ignores_order_type_and_category_jitter():
     assert stored.visited is True
     assert stored.category == "navigation"
     assert stored.el_type == "card_action"
+
+
+def test_semantic_revisit_keeps_below_fold_targets_but_not_stale_top_labels():
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        _merge_semantic_revisit_elements,
+    )
+
+    top_old = VisualElement(
+        0, "Mark reviewed", [0, 0, 0, 0], [0, 0], region="actions")
+    below_fold = VisualElement(
+        1, "View weekly summary", [0, 0, 0, 0], [0, 0],
+        region="report_cta", scroll_steps=2)
+    top_fresh = VisualElement(
+        0, "Mark unreviewed", [0, 0, 0, 0], [0, 0], region="actions")
+
+    merged = _merge_semantic_revisit_elements(
+        [top_old, below_fold], [top_fresh])
+
+    assert [element.name for element in merged] == [
+        "Mark unreviewed", "View weekly summary"]
+    assert merged[1].id == 1
+    assert merged[1].scroll_steps == 2
 
 
 def test_semantic_capabilities_reference_only_canonical_element_ids():
@@ -588,7 +610,11 @@ def test_registration_flag_dispatches_before_legacy_detection(monkeypatch):
     from gui_rewalk.src.core.visual_traversal.state import registration
 
     host = SimpleNamespace(
-        perception=SimpleNamespace(use_semantic_inventory=True),
+        perception=SimpleNamespace(
+            use_semantic_inventory=True,
+            semantic_inventory=lambda *_args, **_kwargs: [object()],
+            last_page_name="Page", last_surface_kind="page",
+            last_semantic_blocks=[]),
         _map_guided_inherited=None,
     )
     called = []
@@ -681,7 +707,7 @@ def test_router_semantic_identify_uses_all_neighbors_then_all_pages():
     engine.registry = SimpleNamespace(known_path=lambda _sid: None)
     engine._node_descriptor = lambda sid: {"title": sid}
     seen = []
-    def which_page(_shot, candidates, transition=None):
+    def which_page(_shot, candidates, transition=None, current_observation=None):
         seen.append([item["sid"] for item in candidates])
         return "NEW" if len(seen) == 1 else "actual"
     engine.page_judge = SimpleNamespace(which_page=which_page)
@@ -739,7 +765,7 @@ def test_router_semantic_touch_page_without_control_tries_system_back():
     obs = {"screenshot": _frame()}
 
     assert engine._router_back(obs) is next_obs
-    assert calls == [{"action_type": "PRESS", "parameters": {"key": "back"}}]
+    assert calls == [{"action_type": "navigate_back"}]
 
 
 @pytest.mark.parametrize("target_id, expected_path_key", [
@@ -781,7 +807,7 @@ def test_landing_commit_preserves_correct_cursor_for_same_and_new_state(
         assert committed.state_id == "source"
         assert committed.path == source_path
         assert committed.replay_hints == source_hints
-        assert committed.observation is source_obs
+        assert committed.observation is new_obs
     else:
         assert committed.state_id == "target"
         assert committed.path == new_path

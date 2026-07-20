@@ -3,60 +3,28 @@
 from __future__ import annotations
 
 import datetime as _dt
-import io
 import json
 import logging
 import os
 import re
 from typing import Any, Dict, List, Optional
 
-import numpy as np
-from PIL import Image, ImageDraw
-
 from .common import _img_arr, _norm_fn, _parse_json
 from ..prompts.navigation import (
-    build_page_identity_prompt, build_return_path_prompt,
+    build_return_path_prompt,
 )
 from ..prompts.identity_candidates import (
     build_candidate_block_identity_prompt,
-    build_candidate_page_identity_prompt,
+    build_page_name_disambiguation_prompt,
+    build_pair_page_identity_prompt,
 )
 logger = logging.getLogger(__name__)
 
 
-def _page_candidate_atlas(candidates) -> Optional[bytes]:
-    """Render prompt-local candidate labels beside registered screenshots."""
-    prepared = []
-    for index, candidate in enumerate(candidates):
-        path = str(candidate.get("screenshot_path") or "")
-        try:
-            image = Image.open(path).convert("RGB")
-        except Exception:
-            continue
-        image.thumbnail((360, 520))
-        prepared.append((f"p{index}", image.copy()))
-    if not prepared:
-        return None
-    columns = min(3, len(prepared))
-    cell_width = max(image.width for _, image in prepared) + 20
-    cell_height = max(image.height for _, image in prepared) + 42
-    rows = (len(prepared) + columns - 1) // columns
-    atlas = Image.new(
-        "RGB", (cell_width * columns, cell_height * rows), "white")
-    draw = ImageDraw.Draw(atlas)
-    for item_index, (label, image) in enumerate(prepared):
-        x = (item_index % columns) * cell_width + 10
-        y = (item_index // columns) * cell_height + 8
-        draw.text((x, y), label, fill="black")
-        atlas.paste(image, (x, y + 24))
-    output = io.BytesIO()
-    atlas.save(output, format="PNG")
-    return output.getvalue()
-
 class PageIdentityJudge:
     """VLM judge for 'same functional page, different data'.
 
-    Priority-4: a shared per-run cache (keyed by the ordered pHash pair) wraps the
+    Priority-4: a shared per-run cache (keyed by the ordered exact-frame pair) wraps the
     call so the identical (candidate, current) pair — fired up to 6x back-to-back
     during a single register, and again on every backtrack arrival check — costs
     one VLM call, not six.
@@ -73,7 +41,7 @@ class PageIdentityJudge:
                cand_meta: Optional[Dict[str, Any]] = None) -> bool:
         if self.agent is None:
             return False
-        prompt = build_page_identity_prompt(cand_meta)
+        prompt = build_pair_page_identity_prompt()
         try:
             from ..visual_cache import predict_mm_role
             resp, *_ = predict_mm_role(
@@ -96,9 +64,8 @@ class PageIdentityJudge:
 
     def same_page(self, candidate_bytes: bytes, current_bytes: bytes,
                   cand_meta: Optional[Dict[str, Any]] = None) -> bool:
-        # The cache key is the (candidate, current) pHash pair; cand_meta is a pure
-        # function of the candidate frame (its registered node), so the pair key
-        # stays correct with the descriptor folded into the judged verdict.
+        # Page identity sees only the two full screenshots, so their exact ordered
+        # pair is the complete cache key. cand_meta remains a compatibility input.
         if self.cache is not None:
             return self.cache.get_same_page(
                 candidate_bytes, current_bytes,
@@ -107,64 +74,68 @@ class PageIdentityJudge:
 
     def which_page(self, current_bytes: bytes, candidates,
                    transition=None, current_observation=None) -> str:
-        """Choose one supplied stable candidate through prompt-local ids."""
+        """Confirm the only candidate with the current observation's name."""
         self.last_choice = "NEW"
         self.last_reason = ""
         if self.agent is None or not current_bytes or not candidates:
-            self.last_reason = "multi-candidate identity unavailable"
+            self.last_reason = "same-name identity unavailable"
             return "NEW"
-        normalized = []
-        allowed = set()
+        current_name = _norm_fn(
+            (current_observation or {}).get("page") or "")
+        matching = []
+        for candidate in candidates:
+            descriptor = candidate.get("descriptor") or {}
+            if current_name and _norm_fn(descriptor.get("name") or "") \
+                    == current_name:
+                matching.append(candidate)
+        if len(matching) != 1:
+            self.last_reason = (
+                "no same-name candidate" if not matching
+                else "same-name candidate is not unique")
+            return "NEW"
+        candidate = matching[0]
+        sid = str(candidate.get("sid") or "")
+        path = str(candidate.get("screenshot_path") or "")
+        if not sid or not path:
+            self.last_reason = "same-name candidate lacks visual evidence"
+            return "NEW"
         try:
-            for candidate in candidates:
-                sid = str(candidate["sid"])
-                if not sid or sid in allowed:
-                    self.last_reason = "invalid candidate payload"
-                    return "NEW"
-                allowed.add(sid)
-                normalized.append({**candidate, "sid": sid})
-            prompt_candidates = []
-            by_choice = {}
-            for index, candidate in enumerate(normalized):
-                choice_id = f"p{index}"
-                by_choice[choice_id] = candidate["sid"]
-                descriptor = dict(candidate.get("descriptor") or {})
-                prompt_candidates.append({
-                    "choice": choice_id,
-                    "name": str(descriptor.get("name") or ""),
-                })
-            candidate_atlas = _page_candidate_atlas(normalized)
-            prompt = build_candidate_page_identity_prompt(
-                current_page_name=str(
-                    (current_observation or {}).get("page") or ""),
-                candidates=prompt_candidates,
-                has_candidate_atlas=bool(candidate_atlas),
-            )
+            with open(path, "rb") as stream:
+                candidate_bytes = stream.read()
+        except OSError as exc:
+            self.last_reason = f"candidate screenshot unavailable: {exc}"[:200]
+            return "NEW"
+        if not self.same_page(candidate_bytes, current_bytes):
+            return "NEW"
+        self.last_choice = sid
+        return sid
+
+    def distinguish_names(self, image1: bytes, image2: bytes, *,
+                          shared_name: str, reserved_names=()):
+        """Return two distinct display labels without changing stable ids."""
+        if self.agent is None or not image1 or not image2:
+            return None
+        prompt = build_page_name_disambiguation_prompt(
+            shared_name, reserved_names=reserved_names)
+        try:
             from ..visual_cache import predict_mm_role
-            images = [_img_arr(current_bytes)]
-            if candidate_atlas:
-                images.append(_img_arr(candidate_atlas))
-            resp, *_ = predict_mm_role(
-                self.agent, "page_identity", prompt, images, self.ledger)
+            response, *_ = predict_mm_role(
+                self.agent, "page_name_disambiguation", prompt,
+                [_img_arr(image1), _img_arr(image2)], self.ledger)
         except Exception as exc:
-            logger.warning("map-guided page identity failed: %s", exc)
-            self.last_reason = f"judge failed: {exc}"[:200]
-            return "NEW"
-        parsed = _parse_json(resp)
+            logger.warning("page-name disambiguation failed: %s", exc)
+            return None
+        parsed = _parse_json(response)
         if not isinstance(parsed, dict):
-            self.last_reason = "invalid judge response"
-            return "NEW"
-        choice = str(parsed.get("choice") or "").strip()
-        if choice == "NO_MATCH":
-            self.last_reason = "no supplied candidate matched"
-            return "NEW"
-        stable_choice = by_choice.get(choice)
-        if stable_choice not in allowed:
-            self.last_reason = "judge returned an unknown prompt-local candidate"
-            return "NEW"
-        self.last_choice = stable_choice
-        self.last_reason = "matched supplied candidate"
-        return stable_choice
+            return None
+        first = " ".join(str(parsed.get("image1_name") or "").split())
+        second = " ".join(str(parsed.get("image2_name") or "").split())
+        reserved = {_norm_fn(name) for name in reserved_names}
+        if (not first or not second or _norm_fn(first) == _norm_fn(second)
+                or _norm_fn(first) in reserved
+                or _norm_fn(second) in reserved):
+            return None
+        return first, second
 
     def choose_return(self, source_bytes: bytes, current_bytes: bytes, *,
                       source_name: str, target_name: str,

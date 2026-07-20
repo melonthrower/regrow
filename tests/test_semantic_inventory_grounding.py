@@ -686,37 +686,39 @@ def test_router_semantic_click_uses_durable_target_without_legacy_detection():
         "x": 31, "y": 42, "button": "left"}}]
 
 
-def test_router_semantic_identify_uses_all_neighbors_then_all_pages():
+def test_router_semantic_identify_uses_same_name_global_candidate_only():
     from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
     engine.perception = SimpleNamespace(
         use_semantic_inventory=True,
         semantic_inventory=lambda _shot: [],
-        last_surface_kind="page", last_page_name="",
+        last_surface_kind="page", last_page_name="Alarm",
         detect_and_name=lambda _shot: (_ for _ in ()).throw(
             AssertionError("semantic identify must not use detect_and_name")))
     neighbors = ["source", *[f"neighbor-{index}" for index in range(6)]]
     engine._state_data = {
         **{sid: {"elements": [], "page_name": sid} for sid in neighbors},
-        "actual": {"elements": [], "page_name": "Weekend Plan"},
+        "actual": {"elements": [], "page_name": "Alarm",
+                   "surface_kind": "popup_menu"},
         "remote": {"elements": [], "page_name": "Remote"},
     }
     engine.router = SimpleNamespace(
         expected_destinations=lambda _source, _label: list(neighbors))
     engine.registry = SimpleNamespace(known_path=lambda _sid: None)
-    engine._node_descriptor = lambda sid: {"title": sid}
+    engine._node_descriptor = lambda sid: {
+        "name": engine._state_data[sid]["page_name"]}
     seen = []
     def which_page(_shot, candidates, transition=None, current_observation=None):
         seen.append([item["sid"] for item in candidates])
-        return "NEW" if len(seen) == 1 else "actual"
+        return "actual"
     engine.page_judge = SimpleNamespace(which_page=which_page)
     engine.review_debug = None
     engine._frame_state_id = lambda obs, elements=None: "fallback"
 
     assert engine._router_identify(
         {"screenshot": _frame()}, "source") == "actual"
-    assert seen == [neighbors, [*neighbors, "actual", "remote"]]
+    assert seen == [["actual"]]
 
 
 def test_router_env_error_is_dispatch_unknown():

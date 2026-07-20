@@ -1880,52 +1880,24 @@ class VisualTraversalEngine:
                     semantic = bool(getattr(
                         self.perception, "use_semantic_inventory", False))
                     if semantic:
-                        # Exact live pixels are stronger than a semantic VLM
-                        # guess.  In particular, do not let a judge call the
-                        # bare host page an old overlay State after Back closed
-                        # that overlay.  Ambiguous duplicate hashes still fall
-                        # through to the normal candidate judgment.
-                        live_hash = self._frame_phash(shot)
-                        exact_ids = [
-                            str(state_id)
-                            for state_id, material in (
-                                getattr(self.registry, "_states", {}) or {}).items()
-                            if isinstance(material, tuple) and material
-                            and (live_hash - material[0]) == 0
-                        ]
+                        # A strict normalized-pixel hash may bypass the VLM.
+                        # Perceptual hashes are diagnostic only and must not
+                        # choose, rank, or prune semantic candidates.
+                        exact_lookup = getattr(
+                            self.registry, "exact_frame_state_ids", None)
+                        exact_ids = list(exact_lookup(shot)) \
+                            if callable(exact_lookup) else []
                         if len(exact_ids) == 1:
                             self._router_diagnostic(
                                 "router_identity_exact_frame",
                                 source_id=source_id, state_id=exact_ids[0])
                             return exact_ids[0]
-                        # Read the active surface from this live frame before
-                        # asking the page judge.  A closed menu/dialog is not a
-                        # valid candidate for a bare page, even when its host
-                        # page and stable functions are otherwise identical.
+                        # Inventory supplies the current human-readable name.
+                        # Only the unique registered candidate with that name is
+                        # eligible for the final two-full-screenshot comparison.
                         els = self.perception.semantic_inventory(shot)
                         live_surface = _normalize_surface_kind(getattr(
                             self.perception, "last_surface_kind", "page"))
-                        live_is_overlay = (
-                            live_surface in ACTIVE_OVERLAY_SURFACE_KINDS)
-                        live_page = str(getattr(
-                            self.perception, "last_page_name", "") or ""
-                        ).strip().casefold()
-
-                        def live_candidates(candidate_ids):
-                            surface_matches = []
-                            page_matches = []
-                            for candidate_id in candidate_ids:
-                                data = self._state_data.get(str(candidate_id)) or {}
-                                candidate_surface = _normalize_surface_kind(
-                                    data.get("surface_kind") or "page")
-                                if ((candidate_surface in ACTIVE_OVERLAY_SURFACE_KINDS)
-                                        != live_is_overlay):
-                                    continue
-                                surface_matches.append(str(candidate_id))
-                                if (live_page and str(data.get("page_name") or "")
-                                        .strip().casefold() == live_page):
-                                    page_matches.append(str(candidate_id))
-                            return page_matches or surface_matches
 
                         from .state.map_guided import candidate_payloads
                         judge = getattr(self, "page_judge", None)
@@ -1939,9 +1911,10 @@ class VisualTraversalEngine:
                                 else list(global_ids)
                             )
                             local_ids = list(dict.fromkeys(local_ids))
-                            local_ids = live_candidates(local_ids)
                             payloads = candidate_payloads(
-                                local_ids, self.registry, self._node_descriptor)
+                                local_ids, self.registry, self._node_descriptor,
+                                page_name=str(getattr(
+                                    self.perception, "last_page_name", "") or ""))
                             self._router_diagnostic(
                                 "router_identity_candidates", stage="neighbors",
                                 source_id=source_id, candidates=local_ids)
@@ -1965,11 +1938,13 @@ class VisualTraversalEngine:
                                 return choice
                             expanded_ids = list(dict.fromkeys(
                                 [*local_ids, *global_ids]))
-                            expanded_ids = live_candidates(expanded_ids)
-                            if expanded_ids != local_ids:
-                                expanded = candidate_payloads(
-                                    expanded_ids, self.registry,
-                                    self._node_descriptor)
+                            expanded = candidate_payloads(
+                                expanded_ids, self.registry,
+                                self._node_descriptor,
+                                page_name=str(getattr(
+                                    self.perception, "last_page_name", "") or ""))
+                            if ([item["sid"] for item in expanded]
+                                    != [item["sid"] for item in payloads]):
                                 self._router_diagnostic(
                                     "router_identity_candidates",
                                     stage="all_pages", source_id=source_id,

@@ -15,12 +15,10 @@ signature (``signature_names``):
   * pure scroll / data variation keeps the SAME control set -> SAME folded
     signature -> MERGE (the content-merge fix, preserved).
 
-The VLM judge + ``_PAGE_IDENTITY_PROMPT`` are RETAINED but now serve ONLY the
-desktop non-empty-region ±1-region "ambiguous" band (seg jitter). An overlay
-changes the region set by more than ±1, so the judge no longer arbitrates it —
-hence this file no longer asserts the prompt drives overlay-split (that would
-test a superseded path). ``test_judge_prompt_retained`` keeps a light regression
-lock on the prompt's same-vs-different direction for its remaining role.
+The VLM judge remains available for visual comparison, but this file does not
+assert that its prompt drives overlay-split; that would test a superseded path.
+``test_judge_prompt_retained`` keeps a light regression lock on the concise
+pairwise prompt's same-vs-different direction.
 
 REGISTRATION-ORDER caveat (documented, not a bug): base-page always registers
 before its own overlay (you must be ON the page to open its menu), so base ⊆
@@ -38,8 +36,8 @@ import cv2
 
 from gui_rewalk.src.core.visual_traversal.visual_state import (
     VisualStateRegistry, signature_names)
-from gui_rewalk.src.core.visual_traversal.prompts.navigation import (
-    PAGE_IDENTITY_PROMPT,
+from gui_rewalk.src.core.visual_traversal.prompts.identity_candidates import (
+    build_pair_page_identity_prompt,
 )
 
 
@@ -130,17 +128,11 @@ def test_overlay_split_and_scroll_merge(tmpdir):
 # ── (2) judge prompt regression lock (its remaining desktop-ambiguity role) ────
 
 def test_judge_prompt_retained():
-    """The VLM page-identity judge is retained ONLY for the desktop non-empty
-    region ±1 seg-jitter 'ambiguous' band. This is NOT the overlay-split path
-    anymore (button-set decides that), so we only assert the prompt still offers
-    BOTH verdict directions — a light lock so the retained prompt isn't silently
-    gutted. Overlay-specific wording is no longer required here."""
-    p = PAGE_IDENTITY_PROMPT
-    assert "same=true" in p and "same=false" in p, (
-        "judge prompt must still offer both same/different verdicts for the "
-        "desktop ±1-region ambiguous band it still arbitrates")
-    print("(2) judge prompt retained with both verdict directions (desktop "
-          "±1-region ambiguity role)")
+    """The pairwise visual judge still offers both verdict directions."""
+    p = build_pair_page_identity_prompt()
+    assert '"same":true' in p and '"same":false' in p, (
+        "judge prompt must still offer both same/different verdicts")
+    print("(2) pairwise judge prompt retains both verdict directions")
 
 
 def main():

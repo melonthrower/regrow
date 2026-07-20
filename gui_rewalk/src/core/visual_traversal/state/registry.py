@@ -27,10 +27,7 @@ from .regions import (
 )
 
 class VisualStateRegistry:
-    """Maps screenshots to stable state_ids via pHash + SSIM confirmation.
-
-    Keeps a screenshot path per known state so SSIM can re-check candidates.
-    """
+    """Stores stable states and supporting visual/semantic evidence."""
 
     def __init__(
         self,
@@ -45,9 +42,8 @@ class VisualStateRegistry:
         # alternate between an empty and app-qualified namespace makes the same
         # state oscillate between two page/variant hashes.
         self.namespace = str(namespace or "")
-        # state_id -> (phash object, screenshot_path). pHash is stored ONLY for
-        # diagnostics + the dist==0 exact-identical merge; it does NOT decide
-        # same-vs-different identity (region-set / button-set do — 方向1).
+        # state_id -> (phash object, screenshot_path). pHash is retained for
+        # diagnostics and change evidence, never for identity selection.
         self._states: Dict[str, Tuple[imagehash.ImageHash, str]] = {}
         # state_id -> the node's IDENTITY signature name-set — group members are
         # FOLDED into a single ``grp:<group>`` token by signature_names. Used for
@@ -270,40 +266,6 @@ class VisualStateRegistry:
                     self._variant_facts.pop(known_variant, None)
         return True
 
-    def _ssim(self, path_a: str, path_b: str) -> float:
-        try:
-            from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
-            return float(get_image_ssim(path_a, path_b))
-        except Exception as e:
-            logger.debug("SSIM check failed (%s); skipping confirmation", e)
-            return 1.0  # don't block merge if SSIM unavailable
-
-    # [方向1 2026-07-08] REMOVED: LOOSE_DISTANCE / LOOSE_TOPK + _loose_candidates.
-    # These drove the old pHash-LOOSE-gate (dist<=28) → VLM page-identity-judge
-    # merge path — the over-merge病灶 — now superseded by region-set (desktop) and
-    # button-set (empty-region) content identity. pHash no longer nominates loose
-    # candidates. RETAINED: the TIGHT pHash tier (dist<=phash_threshold + SSIM) is a
-    # RELIABLE same-page signal (data-drift merge; test_edge_attribution) and its
-    # content veto below. revert: restore _loose_candidates from git.
-
-    # >= this content-signature OVERLAP (coefficient |A∩B|/min(|A|,|B|), chrome
-    # deduped) = SAME page. Guards the tight pHash tier: a sparse content pane under
-    # UNCHANGED chrome (desktop Settings sidebar; empty vs code editor pHash=4) fools
-    # pHash+SSIM, but its buttons differ -> overlap < this -> DON'T blind-merge.
-    SAME_OVERLAP = 0.6
-
-    def _signature_overlap(self, button_names, cand_id):
-        """(overlap, comparable) of the current frame's discriminating button set
-        vs candidate ``cand_id``'s, shared chrome removed. comparable=False when
-        either side has no discriminating names (the veto must then abstain — a
-        buttonless frame like a Clock sibling-tab can't be content-judged)."""
-        _common = self._common_buttons()
-        _cur = frozenset(normalize_button_names(button_names or [])) - _common
-        _cand = self._buttons.get(cand_id, frozenset()) - _common
-        if not (_cur and _cand):
-            return 1.0, False
-        return len(_cur & _cand) / min(len(_cur), len(_cand)), True
-
     @staticmethod
     def _normal_page_name(value) -> str:
         return " ".join(str(value or "").lower().split())
@@ -396,36 +358,28 @@ class VisualStateRegistry:
             return "different"
         return "ambiguous"
 
-    def _exact_frame_region_recovery(self, ph, button_names, cand_id,
-                                     page_name: str = "") -> bool:
-        """Recover a known state when only its segmentation ids drifted."""
-        known_ph = self._states.get(cand_id, (None, None))[0]
-        if known_ph is None or (ph - known_ph) != 0:
-            return False
-        common = self._common_buttons()
-        current = frozenset(normalize_button_names(button_names or [])) - common
-        known = self._buttons.get(cand_id, frozenset()) - common
-        selected = lambda tokens: {
-            token for token in tokens if token.startswith("selected:")}
-        states = lambda tokens: {
-            token for token in tokens if token.startswith("state:")}
-        if selected(current) != selected(known) or states(current) != states(known):
-            return False
-        ignored = lambda token: (
-            token.startswith("selected:")
-            or token.startswith("state:")
-            or token.startswith("availability:")
-        )
-        current_core = {token for token in current if not ignored(token)}
-        known_core = {token for token in known if not ignored(token)}
-        if not current_core or not known_core:
-            return False
-        overlap = len(current_core & known_core) / min(
-            len(current_core), len(known_core))
-        if overlap < 0.78:
-            return False
-        return self._region_function_verdict(
-            button_names, cand_id, page_name) != "different"
+    def exact_frame_state_ids(self, screenshot_bytes: bytes) -> Tuple[str, ...]:
+        """Return states whose stored screenshot pixels are strictly identical."""
+        from gui_rewalk.src.core.graph.state_graph import StateGraph
+
+        try:
+            current_hash = StateGraph.compute_exact_screenshot_hash(
+                screenshot_bytes)
+        except Exception:
+            return ()
+        matches = []
+        for state_id, (_phash, screenshot_path) in self._states.items():
+            if not screenshot_path or not os.path.exists(screenshot_path):
+                continue
+            try:
+                with open(screenshot_path, "rb") as handle:
+                    known_hash = StateGraph.compute_exact_screenshot_hash(
+                        handle.read())
+            except Exception:
+                continue
+            if known_hash == current_hash:
+                matches.append(str(state_id))
+        return tuple(matches)
 
     def region_set_of(self, sid: str) -> set:
         """[2026-07-07 用户 问题1] 某节点登记时的区块集(身份 rset)。空 = 无身份。"""
@@ -451,22 +405,15 @@ class VisualStateRegistry:
                  judge=None, button_names=None, region_set=None,
                  page_name: str = "",
                  region_set_authoritative: bool = True,
-                 preferred_page_id: str = "") -> Tuple[str, bool]:
+                 preferred_page_id: str = "",
+                 preferred_state_id: str = "",
+                 force_new: bool = False) -> Tuple[str, bool]:
         """Return (state_id, is_new).
 
-        Layered identity (cheap → expensive):
-          1. Tight pHash match + SSIM confirm → merge (fast, no VLM).
-          2. BUTTON-SET containment: when ``button_names`` (the current frame's
-             grounded buttons) are a subset of a known node's full button set,
-             that node IS the match — re-identifies a partial / mid-scroll
-             viewport whose top-frame pHash differs but whose buttons ⊆ the page
-             (see ``identify_by_buttons``). No VLM.
-          3. Else, if a ``judge(candidate_state_id, candidate_path,
-             current_bytes) -> bool`` is given, ask whether the current screen is
-             the SAME FUNCTIONAL page as any loose visual candidate (ignoring
-             data/content; the state_id lets the judge fetch that node's known
-             function set and weigh FUNCTION over pixel appearance) → merge.
-          4. Else a brand-new state id (the raw pHash hex).
+        A unique strict screenshot match may return immediately. When the
+        candidate VLM already chose an old state or explicitly chose NEW, that
+        decision is authoritative. Legacy callers without that decision retain
+        the region/content compatibility path below.
         """
         from gui_rewalk.src.core.graph.state_graph import StateGraph
 
@@ -484,6 +431,30 @@ class VisualStateRegistry:
                 persisted_page_id=str(preferred_page_id or ""),
             )
             return state_id, is_new
+
+        exact_ids = self.exact_frame_state_ids(screenshot_bytes)
+        if len(exact_ids) == 1:
+            return _result(exact_ids[0], False)
+
+        preferred_state_id = str(preferred_state_id or "")
+        if preferred_state_id in self._states:
+            return _result(preferred_state_id, False)
+
+        if force_new:
+            if region_set:
+                base_id = _region_set_id(set(region_set))
+            elif button_names:
+                base_id = _button_set_id(button_names)
+            else:
+                base_id = phash_hex
+            new_id = base_id
+            suffix = 2
+            while new_id in self._states:
+                new_id = f"{base_id}-{suffix}"
+                suffix += 1
+            self._states[new_id] = (ph, screenshot_path)
+            self._page_names[new_id] = str(page_name or "")
+            return _result(new_id, True)
 
         # [2026-07-07 用户] REGION-SET IDENTITY = the SOLE merge discriminator; pHash
         # does NOT merge (it false-merged similar-layout pages — Privacy≈Bluetooth
@@ -542,18 +513,6 @@ class VisualStateRegistry:
                                 return _result(sid, False)
                         except Exception as e:
                             logger.debug("region-set ambiguous judge errored: %s", e)
-            # A repeated frame can receive entirely new segmentation ids even
-            # though its selected navigation, structured state and functions did
-            # not change. Recover only exact visual duplicates; near pHash stays
-            # excluded because sibling Settings pages can be visually similar.
-            for sid, known_rs in self._region_sets.items():
-                if self._exact_frame_region_recovery(
-                        ph, button_names, sid, page_name):
-                    self._region_sets[sid] = known_rs | rs
-                    logger.info(
-                        "[region-id] exact frame with rset drift=%s matches %s "
-                        "-> MERGE", sorted(rs), sid[:8])
-                    return _result(sid, False)
             # [2026-07-07 用户] state_id 从【区块集】派生, 不再用 pHash: 同一区块集恒
             # 同 id, 不同区块集必不同 id。修 pHash 撞车让两个【真不同页】(搜索/屏幕设置
             # pHash 近)共享 id 前缀 → 统计/质检误判。派生自 sorted(rset) 的稳定哈希。
@@ -595,48 +554,12 @@ class VisualStateRegistry:
         # 与 desktop 的区块集判据同源。都不中 -> 从内容集派生新 id(无像素参与)。
         logger.info("[region-id] register: EMPTY region_set -> 内容(按钮+标签)身份")
 
-        # 1. 完全相同帧(pHash dist==0)= 同节点。唯一允许的 pHash 判定, 只判"全同"不判"近似"。
-        for sid, (known_ph, _path) in self._states.items():
-            if (ph - known_ph) == 0:
-                logger.info("[region-id] register: 帧与 %s 完全相同(pHash=0)-> MERGE",
-                            sid[:8])
-                return _result(sid, False)
-
         # 2. 按钮集包含(内容判定, 无 VLM): 部分视口/滚动中的帧, 其按钮+标签是某节点全集
         #    的子集 -> 就是该节点。含内容标签, 稀疏页也能区分(用户: 内容标签就足够)。
         if button_names:
             bid = self.identify_by_buttons(button_names)
             if bid is not None:
                 return _result(bid, False)
-
-        # 2.5 紧邻 pHash(dist<=phash_threshold)+ SSIM 确认 -> 同页(数据轻微漂移)。
-        #    这【不是】被砍掉的 LOOSE 门(dist<=28 喂 VLM)—— 只认 TIGHT(<=5)近邻, 且当
-        #    两帧按钮集【可比且重叠< SAME_OVERLAP】时【否决】合并(内容变了, 如桌面 Settings
-        #    侧栏不变只换内容面板: 空编辑器 vs 有码编辑器 pHash=4 却按钮集不同 -> 不并)。
-        #    无按钮可比时(如 Clock 兄弟 tab、纯图形页)否决弃权, 纯靠 pHash+SSIM: 同 tab
-        #    数据漂移(pHash~4)合并, 兄弟 tab(pHash~36 远)根本进不来。修 test_edge_attribution。
-        best_id, best_dist = None, 1 << 30
-        for sid, (known_ph, _p) in self._states.items():
-            d = ph - known_ph
-            if d < best_dist:
-                best_id, best_dist = sid, d
-        if best_id is not None and best_dist <= self.phash_threshold:
-            kpath = self._states[best_id][1]
-            ssim_ok = (not (os.path.exists(kpath) and os.path.exists(screenshot_path))
-                       or self._ssim(kpath, screenshot_path) >= self.ssim_threshold)
-            if ssim_ok:
-                _veto = False
-                if button_names:
-                    _ov, _cmp = self._signature_overlap(button_names, best_id)
-                    if _cmp and _ov < self.SAME_OVERLAP:
-                        _veto = True
-                        logger.info("[region-id] register: tight pHash=%d 但内容重叠 %.2f"
-                                    "(<%.2f) vs %s —— 内容变了, 不并", best_dist, _ov,
-                                    self.SAME_OVERLAP, best_id[:8])
-                if not _veto:
-                    logger.info("[region-id] register: 紧邻 pHash=%d + SSIM 确认 -> MERGE %s",
-                                best_dist, best_id[:8])
-                    return _result(best_id, False)
 
         # 3. 都不中 -> 内容集派生 id(_button_set_id, 与 _region_set_id 同法)。
         #    关键: 内容集派生的 id 若【已存在】= 同内容集 = 同页 -> MERGE(不加后缀分裂)。
@@ -850,30 +773,11 @@ class VisualStateRegistry:
                             logger.debug("identify ambiguous judge errored: %s", e)
             return None
         # [方向1 2026-07-08 用户] region_set 为空(触屏 / 模态 / 稀疏)的只读身份查询。
-        # pHash 不再判"近似"—— 只用【完全相同】(dist==0)+【按钮/标签内容集】。
-        # 1. 完全相同帧 = 同节点(允许的 pHash 用法, 只判全同)。
-        for sid, (known_ph, _path) in self._states.items():
-            if (ph - known_ph) == 0:
-                return sid
-        # 1.5 紧邻 pHash(<=phash_threshold)+ SSIM 确认 -> 同页数据漂移。只读, 不 mint。
-        #     与 register 同一层: 兄弟 tab(pHash 远)进不来, 同 tab 漂移(pHash~4)命中。
-        #     有按钮且内容重叠不足 -> 否决(内容变了)。修 test_edge_attribution 的 identify。
-        best_id, best_dist = None, 1 << 30
-        for sid, (known_ph, _p) in self._states.items():
-            d = ph - known_ph
-            if d < best_dist:
-                best_id, best_dist = sid, d
-        if best_id is not None and best_dist <= self.phash_threshold:
-            kpath = self._states[best_id][1]
-            ssim_ok = (not (screenshot_path and os.path.exists(kpath)
-                            and os.path.exists(screenshot_path))
-                       or self._ssim(kpath, screenshot_path) >= self.ssim_threshold)
-            if ssim_ok:
-                if button_names:
-                    _ov, _cmp = self._signature_overlap(button_names, best_id)
-                    if _cmp and _ov < self.SAME_OVERLAP:
-                        return None            # content changed -> not this node
-                return best_id
+        # pHash 不判身份；严格截图哈希和内容证据仍可服务 legacy caller。
+        # 1. Only strict normalized-pixel equality may bypass the VLM.
+        exact_ids = self.exact_frame_state_ids(screenshot_bytes)
+        if len(exact_ids) == 1:
+            return exact_ids[0]
         # 2. 按钮集包含(内容判定, 含内容标签): 子集视口 -> 该节点。匹配不上 -> None
         #    (router 视 None 为"未到达", 硬回退 root —— 安全)。
         if button_names:

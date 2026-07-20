@@ -307,11 +307,8 @@ def test_router_exact_frame_beats_stale_overlay_page_guess() -> None:
 
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
     engine.perception = SimpleNamespace(use_semantic_inventory=True)
-    engine.registry = SimpleNamespace(_states={
-        "home": (0, "home.png"),
-        "home-menu": (9, "menu.png"),
-    })
-    engine._frame_phash = lambda _shot: 0
+    engine.registry = SimpleNamespace(
+        exact_frame_state_ids=lambda _shot: ("home",))
     engine._router_diagnostic = lambda *_args, **_kwargs: None
     engine.page_judge = SimpleNamespace(
         which_page=lambda *_args, **_kwargs: pytest.fail("VLM judge called"))
@@ -320,7 +317,7 @@ def test_router_exact_frame_beats_stale_overlay_page_guess() -> None:
         {"screenshot": b"exact-home"}, source_id="about") == "home"
 
 
-def test_router_live_surface_excludes_closed_overlay_candidate() -> None:
+def test_router_same_name_lookup_skips_differently_named_overlay() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
     )
@@ -343,10 +340,12 @@ def test_router_live_surface_excludes_closed_overlay_candidate() -> None:
     engine._router_diagnostic = lambda *_args, **_kwargs: None
     engine._state_data = {
         "about": {"page_name": "About Dayline", "surface_kind": "page"},
-        "home-menu": {"page_name": "Home", "surface_kind": "popup_menu"},
+        "home-menu": {"page_name": "Home options",
+                      "surface_kind": "popup_menu"},
         "home": {"page_name": "Home", "surface_kind": "page"},
     }
-    engine._node_descriptor = lambda sid: {"page_name": sid}
+    engine._node_descriptor = lambda sid: {
+        "name": engine._state_data[sid]["page_name"]}
     engine.router = SimpleNamespace(
         expected_destinations=lambda *_args: ["about", "home-menu"])
 
@@ -359,7 +358,7 @@ def test_router_live_surface_excludes_closed_overlay_candidate() -> None:
 
     assert engine._router_identify(
         {"screenshot": b"focused-home"}, source_id="about") == "home"
-    assert candidate_batches == [["about"], ["home"]]
+    assert candidate_batches == [["home"]]
 
 
 def test_shared_region_button_destination_is_pending_and_not_routable() -> None:

@@ -18,6 +18,12 @@ must not contribute blocks. Only when no overlay is present is the full page the
 active surface. This active-surface decision must come directly from the complete
 screenshot and must not depend on first finding a block with an overlay role.
 
+The `page` value must name the frontmost active operable interface itself. Base
+the name on the function exposed by that interface, not on an inactive host or
+background title. Repeated observations of the same active interface should use
+the same concise functional name even when temporary text or displayed data
+changes.
+
 Divide only that active application surface into visible functional/visual
 blocks. This first stage discovers blocks only: do not list, name, classify, or
 count any elements or controls.

@@ -378,10 +378,9 @@ class VLMRoleCache:
     """Shared, per-run cache for the visual VLM roles, keyed by frame pHash.
 
     One instance is created per engine and shared with the agents. ``on_app`` and
-    ``detect_and_name`` results are keyed by a single frame's pHash; ``same_page``
-    by the ORDERED pair of pHashes (A=candidate, B=current). A pHash of ``None``
-    (undecodable frame) short-circuits to a miss so the caller still calls the
-    VLM.
+    ``detect_and_name`` results are keyed by a single frame's pHash. Page identity
+    uses the ordered pair of exact screenshot hashes so a perceptual near-match
+    never reuses an earlier identity decision.
     """
 
     def __init__(self, capacity: int = 512,
@@ -392,7 +391,9 @@ class VLMRoleCache:
         # bucket is a few bits only (genuinely different pages are >> away), so it
         # cannot merge two different screens.
         self.on_app = LRU(capacity, bucket=bucket)
-        self.same_page = LRU(capacity, bucket=bucket)
+        # Identity choices are reusable only for the exact ordered screenshot
+        # pair. A perceptual near-match must be judged again by the VLM.
+        self.same_page = LRU(capacity, bucket=0)
         self.naming = LRU(capacity, bucket=bucket)
         # Geometry-bearing results require an EXACT frame.  A 1-bit pHash-near
         # frame may have a changed selected tab or shifted bbox, so no bucketing.
@@ -490,7 +491,7 @@ class VLMRoleCache:
     # ── same_page ───────────────────────────────────────────────────────
     def get_same_page(self, cand: bytes, cur: bytes,
                       compute: Callable[[], bool]) -> bool:
-        a, b = frame_phash(cand), frame_phash(cur)
+        a, b = self._exact_key(cand), self._exact_key(cur)
         if a is None or b is None:
             return compute()
         key = (a, b)

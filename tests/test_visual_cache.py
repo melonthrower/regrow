@@ -42,7 +42,7 @@ def _bucket_page(seed):
     return img
 
 
-def _test_phash_bucket_jitter():
+def test_phash_bucket_jitter():
     base_img = _bucket_page(3)
     jitter_img = base_img.copy()
     jitter_img[3:13, 170:190] = (255, 255, 255)
@@ -73,11 +73,20 @@ def _test_phash_bucket_jitter():
         (frame_phash(jitter), frame_phash(different))) == "verdict"
     assert pair_cache.get(
         (frame_phash(different), frame_phash(different))) is None
+    identity_cache = VLMRoleCache()
+    identity_calls = {"n": 0}
+    def judge_identity():
+        identity_calls["n"] += 1
+        return True
+    identity_cache.get_same_page(base, different, judge_identity)
+    identity_cache.get_same_page(jitter, different, judge_identity)
+    assert identity_calls["n"] == 2, (
+        "near-pHash frames must not reuse a page-identity decision")
     print("[0] pHash bucket: status jitter hits; different page and pair miss")
 
 
 def main():
-    _test_phash_bucket_jitter()
+    test_phash_bucket_jitter()
     cache = VLMRoleCache()
     A, B = _png(30), _png(200)
 

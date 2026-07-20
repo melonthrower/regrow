@@ -55,7 +55,7 @@ def semantic_surface_host_token(
 def semantic_region_set(
     blocks, elements, *, surface_kind: Any = "", page_name: Any = ""
 ) -> set[str]:
-    """Stable concept tokens, selected navigation, and overlay host occurrence."""
+    """Stable concept tokens and selected navigation for one observation."""
     result = {
         f"region:{block.get('region_id')}"
         for block in (blocks or []) if block.get("region_id")
@@ -67,10 +67,6 @@ def semantic_region_set(
             name = _norm(getattr(element, "name", ""))
             if name:
                 result.add(f"tab_selected:{name}")
-    host_token = semantic_surface_host_token(
-        blocks, surface_kind=surface_kind, page_name=page_name)
-    if host_token:
-        result.add(host_token)
     return result
 
 
@@ -240,9 +236,6 @@ def resolve_semantic_blocks(
             for concept_id in candidate_ids:
                 candidate = region_registry.semantic_candidate(concept_id)
                 if not candidate or not candidate.get("representative"):
-                    continue
-                if (_norm(candidate.get("surface_kind"))
-                        != _norm(descriptor.get("surface_kind"))):
                     continue
                 rows.append(candidate)
                 candidate_rows[concept_id] = {

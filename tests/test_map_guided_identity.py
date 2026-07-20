@@ -119,7 +119,8 @@ def test_template_support_does_not_bypass_page_identity_vlm():
         which_page=lambda *_a, **_k: "b")
     sid, reason = confirm_arrival(
         state_data, _Registry(), reloc, ["a", "b"], b"shot", judge,
-        lambda _sid: {})
+        lambda sid: {"name": "Target" if sid == "b" else "Other"},
+        current_observation={"page": "Target"})
     assert sid == "b"
     assert reason.startswith("vlm:b:")
 
@@ -143,14 +144,16 @@ def test_ambiguous_template_evidence_calls_vlm(tmp_path):
     sid, reason = confirm_arrival(
         state_data, _Registry(paths),
         SimpleNamespace(relocate_unique=lambda *_a, **_k: (1, 1, .9, .2)),
-        ["a", "b"], b"shot", judge, lambda sid: {"title": sid},
+        ["a", "b"], b"shot", judge,
+        lambda sid: {"name": "Target" if sid == "b" else "Other"},
+        current_observation={"page": "Target"},
         transition={"source_id": "s", "clicked_label": "go"})
     assert sid == "b"
     assert reason.startswith("vlm:b:")
-    assert [item["sid"] for item in calls[0][1]] == ["a", "b"]
+    assert [item["sid"] for item in calls[0][1]] == ["b"]
 
 
-def test_local_identity_sends_every_neighbor_without_truncation():
+def test_local_identity_sends_only_the_same_name_neighbor():
     neighbors = [f"page-{index}" for index in range(7)]
     calls = []
     judge = SimpleNamespace(
@@ -162,21 +165,24 @@ def test_local_identity_sends_every_neighbor_without_truncation():
     sid, reason = confirm_arrival(
         {item: {"elements": []} for item in neighbors},
         _Registry(), SimpleNamespace(relocate_unique=lambda *_a: None),
-        neighbors, b"shot", judge, lambda sid: {"title": sid})
+        neighbors, b"shot", judge, lambda sid: {"name": sid},
+        current_observation={"page": neighbors[-1]})
     assert sid == neighbors[-1]
     assert reason.startswith(f"vlm:{neighbors[-1]}:")
-    assert calls == [neighbors]
+    assert calls == [[neighbors[-1]]]
 
 
-def test_which_page_is_strict_and_current_image_is_first(monkeypatch):
+def test_which_page_compares_one_same_name_full_screenshot(monkeypatch, tmp_path):
     captured = {}
+    candidate_path = tmp_path / "candidate.png"
+    candidate_path.write_bytes(b"CANDIDATE")
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
         lambda value: value)
 
     def predict(_agent, role, prompt, images, _ledger):
         captured.update(role=role, prompt=prompt, images=images)
-        return '{"choice":"p1"}', None
+        return '{"same":true,"reason":"same active interface"}', None
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
@@ -184,41 +190,35 @@ def test_which_page_is_strict_and_current_image_is_first(monkeypatch):
     judge = PageIdentityJudge(object())
     candidates = [
         {"sid": "a", "descriptor": {"name": "Clock"}},
-        {"sid": "b", "descriptor": {
-            "name": "Clock",
-            "selected_navigation": ["Network"],
-            "content_anchors": ["Wired"],
-            "blocks": [{"role": "notification_banner",
-                        "targets": ["Transient privacy notice"]}]}},
+        {"sid": "b", "descriptor": {"name": "Clock main"},
+         "screenshot_path": str(candidate_path)},
     ]
     assert judge.which_page(
         b"CURRENT", candidates,
         transition={"source_name": "Screen saver",
                     "clicked_label": "Expected privacy destination"},
         current_observation={
-            "page": "Clock",
+            "page": "Clock main",
             "blocks": [{"role": "main_action_area",
                         "targets": ["Transient bedtime notice"]}],
         }) == "b"
-    assert captured["images"] == [b"CURRENT"]
-    assert '"choice": "p1"' in captured["prompt"]
-    assert '"name": "Clock"' in captured["prompt"]
-    assert "sid=b" not in captured["prompt"]
-    assert "Transient privacy notice" not in captured["prompt"]
-    assert "Transient bedtime notice" not in captured["prompt"]
-    assert "Expected privacy destination" not in captured["prompt"]
-    assert "overall layout, main functions, and navigation structure" in captured["prompt"]
-    assert "main operable surface has actually changed" in captured["prompt"]
-    assert judge.last_reason == "matched supplied candidate"
+    assert captured["images"] == [b"CANDIDATE", b"CURRENT"]
+    assert "atlas" not in captured["prompt"]
+    assert "registered interface" in captured["prompt"]
+    assert "frontmost interface that currently owns interaction" in captured["prompt"]
+    assert "provides its own functional entry points" in captured["prompt"]
+    assert judge.last_reason == "same active interface"
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
-        lambda *_a, **_k: ('{"choice":"not-supplied"}', None))
-    assert judge.which_page(b"CURRENT", candidates) == "NEW"
+        lambda *_a, **_k: ('{"same":false,"reason":"different"}', None))
+    assert judge.which_page(
+        b"CURRENT", candidates,
+        current_observation={"page": "Clock main"}) == "NEW"
     assert judge.last_choice == "NEW"
 
 
-def test_which_page_adds_prompt_local_candidate_screenshot_atlas(
+def test_which_page_sends_registered_and_current_full_images_without_atlas(
         monkeypatch, tmp_path):
     captured = {}
     candidate_path = tmp_path / "candidate.png"
@@ -229,7 +229,7 @@ def test_which_page_adds_prompt_local_candidate_screenshot_atlas(
 
     def predict(_agent, role, prompt, images, _ledger):
         captured.update(role=role, prompt=prompt, images=images)
-        return '{"choice":"p0"}', None
+        return '{"same":true,"reason":"same"}', None
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
@@ -239,11 +239,48 @@ def test_which_page_adds_prompt_local_candidate_screenshot_atlas(
         "sid": "stable-secret-id",
         "descriptor": {"name": "Settings"},
         "screenshot_path": str(candidate_path),
-    }]) == "stable-secret-id"
+    }], current_observation={"page": "Settings"}) == "stable-secret-id"
     assert len(captured["images"]) == 2
-    assert captured["images"][0] == b"CURRENT"
-    assert "atlas" in captured["prompt"]
+    assert captured["images"][1] == b"CURRENT"
+    assert "atlas" not in captured["prompt"]
     assert "stable-secret-id" not in captured["prompt"]
+
+
+def test_which_page_refuses_ambiguous_same_name_without_model_call(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_a, **_k: pytest.fail("ambiguous names must be repaired first"))
+    judge = PageIdentityJudge(object())
+    candidates = [
+        {"sid": "a", "descriptor": {"name": "Clock"}},
+        {"sid": "b", "descriptor": {"name": "Clock"}},
+    ]
+    assert judge.which_page(
+        b"CURRENT", candidates,
+        current_observation={"page": "Clock"}) == "NEW"
+    assert judge.last_reason == "same-name candidate is not unique"
+
+
+def test_page_name_disambiguation_uses_two_full_screenshots(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+
+    def predict(_agent, role, prompt, images, _ledger):
+        captured.update(role=role, prompt=prompt, images=images)
+        return ('{"image1_name":"Clock main",'
+                '"image2_name":"Clock options"}', None)
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    result = PageIdentityJudge(object()).distinguish_names(
+        b"OLD", b"NEW", shared_name="Clock", reserved_names=["Alarm"])
+    assert result == ("Clock main", "Clock options")
+    assert captured["role"] == "page_name_disambiguation"
+    assert captured["images"] == [b"OLD", b"NEW"]
+    assert "Clock" in captured["prompt"]
 
 
 def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
@@ -316,10 +353,48 @@ def _map_host(registry, state_data, router, judge):
         page_judge=judge, _pending_transition={
             "source_id": "source", "clicked_label": "Network"},
         _map_guided_bypass_once=False, review_debug=_Debug(),
-        _node_descriptor=lambda sid: {"title": sid}, app_name="demo",
+        _node_descriptor=lambda sid: {
+            "name": str((state_data.get(sid) or {}).get("page_name") or sid)},
+        app_name="demo",
         perception=SimpleNamespace(use_vlm_grounding=True),
     )
     return host
+
+
+def test_new_page_name_collision_repairs_labels_without_changing_ids(tmp_path):
+    old_path = tmp_path / "old.png"
+    old_path.write_bytes(b"OLD")
+    registry = SimpleNamespace(
+        _page_names={"old": "Clock"},
+        variant_id_of=lambda sid: "variant-old" if sid == "old" else None,
+        states_for_variant=lambda variant: (
+            ("old",) if variant == "variant-old" else ()),
+        known_path=lambda sid: str(old_path) if sid == "old" else None,
+    )
+    graph = nx.DiGraph()
+    graph.add_node("old", page_name="Clock", page_id="page-old",
+                   variant_id="variant-old")
+    state_data = {"old": {
+        "elements": [], "page_name": "Clock", "page_id": "page-old",
+        "variant_id": "variant-old", "observed_facts": {},
+    }}
+    host = SimpleNamespace(
+        registry=registry, graph=SimpleNamespace(graph=graph), writer=None,
+        _state_data=state_data, review_debug=_Debug(),
+        page_judge=SimpleNamespace(distinguish_names=lambda *_a, **_k: (
+            "Clock main", "Clock options")),
+    )
+
+    current_name = registration._disambiguate_new_page_name(
+        host, "new", b"NEW", "Clock")
+
+    assert current_name == "Clock options"
+    assert state_data["old"]["page_name"] == "Clock main"
+    assert state_data["old"]["page_id"] == "page-old"
+    assert state_data["old"]["variant_id"] == "variant-old"
+    assert graph.nodes["old"]["page_name"] == "Clock main"
+    assert registry._page_names == {
+        "old": "Clock main", "new": "Clock options"}
 
 
 def test_flag_off_never_calls_map_judge(monkeypatch):
@@ -413,8 +488,8 @@ def test_page_vlm_can_reuse_without_running_perception(monkeypatch):
                 which_page=lambda *_a, **_k: "network"),
         )
         host.perception.detect_and_name = lambda *_a: pytest.fail("grounding called")
-        result = registration.register_observation(
-            host, {"screenshot": b"shot"}, [])
+        result, _elements, _names = registration._try_map_guided(
+            host, b"shot", current_observation={"page": "Network"})
         assert result == ("network", False)
         assert host._map_guided_inherited["state_id"] == "network"
         assert host._last_arrival_rset == {"region:content"}
@@ -447,13 +522,14 @@ def test_global_fallback_adds_every_page_before_grounding(monkeypatch, tmp_path)
         expected_destinations=lambda *_a: ["local"]), Judge())
     host.perception.detect_and_name = lambda _shot: pytest.fail(
         "known all-page match must skip grounding")
-    result, pregrounded, names = registration._try_map_guided(host, b"shot")
+    result, pregrounded, names = registration._try_map_guided(
+        host, b"shot", current_observation={"page": "Remote"})
     assert result == ("remote", False)
     assert pregrounded is None and names is None
-    assert calls == [["local"], ["local", "remote"]]
+    assert calls == [[], ["remote"]]
 
 
-def test_shared_overlay_candidate_cannot_inherit_a_different_host(monkeypatch):
+def test_vlm_overlay_choice_is_not_rejected_by_framework_labels(monkeypatch):
     monkeypatch.setenv("GUIWALK_MAP_GUIDED_ID", "1")
     from gui_rewalk.src.core.visual_traversal.state import map_guided
 
@@ -476,8 +552,40 @@ def test_shared_overlay_candidate_cannot_inherit_a_different_host(monkeypatch):
 
     assert registration._try_map_guided(host, b"documents-menu") == \
         (None, None, None)
-    assert any(name == "map_guided_overlay_host_mismatch"
-               for name, _payload in host.review_debug.events)
+    assert host._map_guided_preferred_state == "home_menu"
+
+
+def test_candidate_payloads_deduplicate_registered_variant(tmp_path):
+    from gui_rewalk.src.core.visual_traversal.state.map_guided import \
+        candidate_payloads
+
+    registry = _Registry()
+    registry.variant_id_of = lambda sid: {
+        "a": "shared", "a-copy": "shared", "b": "other"}[sid]
+    payloads = candidate_payloads(
+        ["a", "a-copy", "b"], registry,
+        lambda sid: {"name": "Same" if sid != "b" else "Other"},
+        page_name="Same")
+    assert [item["sid"] for item in payloads] == ["a"]
+
+
+def test_global_fallback_skips_duplicate_variant_round():
+    registry = _Registry()
+    registry.variant_id_of = lambda _sid: "shared"
+    calls = []
+    judge = SimpleNamespace(
+        last_reason="no match",
+        which_page=lambda _shot, candidates, **_kwargs:
+        calls.append([item["sid"] for item in candidates]) or "NEW",
+    )
+    state_id, reason = confirm_arrival(
+        {}, registry, None, ["a"], b"shot", judge,
+        lambda _sid: {"name": "Same"},
+        current_observation={"page": "Same"},
+        fallback_candidate_ids=["a", "a-copy"])
+    assert state_id is None
+    assert calls == [["a"]]
+    assert reason.startswith("vlm:NEW:")
 
 
 @pytest.mark.parametrize("raises", [False, True])

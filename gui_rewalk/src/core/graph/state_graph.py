@@ -165,6 +165,15 @@ class StateGraph:
         return str(imagehash.phash(_cropped_image(screenshot_bytes)))
 
     @staticmethod
+    def compute_exact_screenshot_hash(screenshot_bytes: bytes) -> str:
+        """Return a strict hash of normalized cropped screenshot pixels."""
+        image = _cropped_image(screenshot_bytes).convert("RGB")
+        width, height = image.size
+        payload = width.to_bytes(4, "big") + height.to_bytes(4, "big") \
+            + image.tobytes()
+        return hashlib.sha256(payload).hexdigest()
+
+    @staticmethod
     def compute_visual_fingerprint(screenshot_bytes: bytes) -> Dict[str, Any]:
         """Return complementary hashes used as persisted visual evidence."""
         original = Image.open(BytesIO(screenshot_bytes)).convert("RGB")
@@ -172,6 +181,8 @@ class StateGraph:
         width, height = original.size
         return {
             "version": "visual_fingerprint_v1",
+            "exact_sha256": StateGraph.compute_exact_screenshot_hash(
+                screenshot_bytes),
             "phash": str(imagehash.phash(cropped)),
             "dhash": str(imagehash.dhash(cropped)),
             "ahash": str(imagehash.average_hash(cropped)),

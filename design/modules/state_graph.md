@@ -51,12 +51,18 @@ materials. New nodes and `state_meta.json` no longer contain
 field and normalizes the legacy version marker to
 `semantic_page_variant_v1` without changing its persisted Page ID.
 
-Shared overlays retain one reusable Region/function definition, but each mounted
-overlay State is a Variant of its host Page. The host-qualified runtime identity
-prevents an overlay observed on one Page from being inherited as a State of a
-different Page. Resume reconstructs the same host-qualified identity. If closing
-an overlay lands on the bare State of the same host Page, the return edge records
-that actual bare-host target; it never rewrites the landing as the old overlay State.
+Foreground interfaces retain one reusable Region/function definition and receive
+their own Page@Variant point when they expose a distinct set of functional entry
+points. Their identity is centered on the active interface rather than an inactive
+host. Path-dependent return destinations remain source-local action evidence;
+they are not encoded into the foreground interface identity.
+
+Human-readable page names are retrieval labels, not graph ids. When two different
+operable interfaces receive the same vague name, a two-full-screenshot VLM call may
+replace both labels with distinct functional names. Existing state, page, and variant
+ids remain frozen; the label change is propagated to the in-memory node, graph node,
+registry, and node metadata. Page identity then compares only the unique same-name
+candidate with the current full screenshot.
 
 ## schema v3
 

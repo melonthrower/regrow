@@ -27,26 +27,39 @@ def _landing_navigation_context(self) -> str:
     """Describe the semantic source/action chain for sparse landing frames."""
     transition = getattr(self, "_pending_transition", None) or {}
     source_id = str(transition.get("source_id") or "")
-    if not source_id:
-        return ""
-    source = self._state_data.get(source_id) or {}
-    lines = [
-        f"Previous page: {str(source.get('page_name') or '(unknown)')}",
-        f"Action/control that opened the current frame: "
-        f"{str(transition.get('clicked_label') or '(unknown)')}",
-    ]
-    graph = getattr(getattr(self, "graph", None), "graph", None)
-    if graph is not None and source_id in graph:
-        incoming = []
-        for parent, _target, data in graph.in_edges(source_id, data=True):
-            label = str((data or {}).get("element_label") or "").strip()
-            parent_name = str(
-                (self._state_data.get(str(parent)) or {}).get("page_name") or "")
-            if label:
-                incoming.append(
-                    f"The previous page itself was reached from "
-                    f"{parent_name or parent} via {label}.")
-        lines.extend(sorted(set(incoming))[:3])
+    lines = []
+    if source_id:
+        source = self._state_data.get(source_id) or {}
+        lines.extend([
+            f"Previous page: {str(source.get('page_name') or '(unknown)')}",
+            f"Action/control that opened the current frame: "
+            f"{str(transition.get('clicked_label') or '(unknown)')}",
+        ])
+        graph = getattr(getattr(self, "graph", None), "graph", None)
+        if graph is not None and source_id in graph:
+            incoming = []
+            for parent, _target, data in graph.in_edges(source_id, data=True):
+                label = str((data or {}).get("element_label") or "").strip()
+                parent_name = str(
+                    (self._state_data.get(str(parent)) or {}).get("page_name") or "")
+                if label:
+                    incoming.append(
+                        f"The previous page itself was reached from "
+                        f"{parent_name or parent} via {label}.")
+            lines.extend(sorted(set(incoming))[:3])
+    state_data = getattr(self, "_state_data", {}) or {}
+    known_names = sorted({
+        " ".join(str(data.get("page_name") or "").split())
+        for data in state_data.values()
+        if str(data.get("page_name") or "").strip()
+    }, key=str.casefold)
+    if known_names:
+        lines.append(
+            "Registered operable-interface names: " + "; ".join(known_names))
+        lines.append(
+            "If the current active interface matches one of them, reuse that "
+            "name exactly. Otherwise create a concise new name that distinguishes "
+            "the frontmost function.")
     return "\n".join(lines)
 
 
@@ -125,6 +138,7 @@ def _try_map_guided(self, shot: bytes, *, arrival_elements=None,
         source=transition.get("source_id"),
         clicked_label=transition.get("clicked_label"))
     self._map_guided_preferred_state = None
+    self._map_guided_force_new = False
     identity_transition = dict(transition)
     identity_transition["source_name"] = str(
         (self._state_data.get(str(transition.get("source_id") or "")) or {}).get(
@@ -144,28 +158,6 @@ def _try_map_guided(self, shot: bytes, *, arrival_elements=None,
         "map_guided_decision", verdict=(state_id or "NEW"), reason=reason)
     if state_id:
         source_id = str(transition.get("source_id") or "")
-        candidate_data = self._state_data.get(state_id) or {}
-        source_data = self._state_data.get(source_id) or {}
-        from .block_identity import semantic_surface_kind
-        candidate_surface = semantic_surface_kind(
-            candidate_data.get("semantic_blocks") or [],
-            candidate_data.get("surface_kind") or "",
-        )
-        candidate_page = str(candidate_data.get("page_name") or "").strip().casefold()
-        source_page = str(source_data.get("page_name") or "").strip().casefold()
-        if (candidate_surface != "page" and candidate_page and source_page
-                and candidate_page != source_page):
-            # One shared overlay definition can be mounted on many Pages.  The
-            # old host occurrence is an identity candidate, not a reusable live
-            # State: Close/Back must return to the current source host.
-            self.review_debug.record_event(
-                "map_guided_overlay_host_mismatch",
-                candidate=state_id,
-                candidate_page=candidate_page,
-                source=source_id,
-                source_page=source_page,
-            )
-            return None, None, None
         requires_fresh = bool(
             transition.get("requires_fresh_observation")
             or (transition.get("visual_changed") and state_id == source_id)
@@ -200,6 +192,9 @@ def _try_map_guided(self, shot: bytes, *, arrival_elements=None,
         except Exception as exc:
             logger.warning("map-guided inheritance unavailable: %s", exc)
             return None, None, None
+
+    if reason.startswith("vlm:NEW:"):
+        self._map_guided_force_new = True
 
     # A multi-choice NEW unlocks one ordinary grounding.  Reuse it below if
     # global evidence does not recover a remote old state.
@@ -323,6 +318,105 @@ def _merge_semantic_revisit_elements(historical, fresh_elements):
     return merged
 
 
+def _normal_page_label(value: Any) -> str:
+    return " ".join(str(value or "").casefold().split())
+
+
+def _set_registered_page_label(self, state_id: str, page_name: str) -> None:
+    """Refresh a display label while preserving every framework-owned id."""
+    data = self._state_data.get(state_id)
+    if not data:
+        return
+    data["page_name"] = page_name
+    if hasattr(self.registry, "_page_names"):
+        self.registry._page_names[state_id] = page_name
+    graph = getattr(getattr(self, "graph", None), "graph", None)
+    if graph is not None and state_id in graph:
+        graph.nodes[state_id]["page_name"] = page_name
+    writer = getattr(self, "writer", None)
+    if writer is None or not hasattr(writer, "update_node_observation"):
+        return
+    try:
+        elements = list(data.get("elements") or [])
+        writer.update_node_observation(
+            state_id,
+            elements=[element.to_dict() for element in elements],
+            page_name=page_name,
+            page_id=str(data.get("page_id") or ""),
+            variant_id=str(data.get("variant_id") or state_id),
+            page_identity_version=_PAGE_IDENTITY_VERSION,
+            variant_signature=compute_variant_signature(
+                data.get("observed_facts") or {}),
+            observed_facts=dict(data.get("observed_facts") or {}),
+            visible_capabilities=list(data.get("visible_capabilities") or []),
+            node_local_functions=list(data.get("node_local_functions") or []),
+            semantic_blocks=list(data.get("semantic_blocks") or []),
+            perception_mode=str(data.get("perception_mode") or ""),
+        )
+    except Exception as exc:
+        logger.warning("page-label sidecar refresh failed for %s: %s",
+                       state_id, exc)
+
+
+def _disambiguate_new_page_name(
+        self, state_id: str, screenshot: bytes, page_name: str) -> str:
+    """Resolve one new/old name collision with two full screenshots."""
+    normalized = _normal_page_label(page_name)
+    judge = getattr(self, "page_judge", None)
+    if not normalized or judge is None or not hasattr(judge, "distinguish_names"):
+        return page_name
+    matches = []
+    seen_variants = set()
+    for known_id, data in self._state_data.items():
+        if known_id == state_id \
+                or _normal_page_label(data.get("page_name")) != normalized:
+            continue
+        variant_id = str(self.registry.variant_id_of(known_id) or known_id)
+        if variant_id in seen_variants:
+            continue
+        seen_variants.add(variant_id)
+        matches.append(known_id)
+    if len(matches) != 1:
+        if len(matches) > 1:
+            self.review_debug.record_event(
+                "page_name_collision_ambiguous", page_name=page_name,
+                candidates=list(matches))
+        return page_name
+    known_id = matches[0]
+    known_path = self.registry.known_path(known_id)
+    try:
+        with open(known_path, "rb") as stream:
+            known_screenshot = stream.read()
+    except (OSError, TypeError):
+        return page_name
+    affected = set(self.registry.states_for_variant(
+        str(self.registry.variant_id_of(known_id) or ""))) or {known_id}
+    reserved = {
+        str(data.get("page_name") or "")
+        for sid, data in self._state_data.items()
+        if sid not in affected
+        and _normal_page_label(data.get("page_name")) != normalized
+    }
+    resolved = judge.distinguish_names(
+        known_screenshot, screenshot, shared_name=page_name,
+        reserved_names=sorted(reserved, key=str.casefold))
+    if not resolved:
+        self.review_debug.record_event(
+            "page_name_disambiguation_failed", page_name=page_name,
+            candidate=known_id)
+        return page_name
+    known_name, current_name = resolved
+    for member in affected:
+        _set_registered_page_label(self, member, known_name)
+    if hasattr(self.registry, "_page_names"):
+        self.registry._page_names[state_id] = current_name
+    self.review_debug.record_event(
+        "page_name_disambiguated", candidate=known_id,
+        previous_name=page_name, candidate_name=known_name,
+        current_name=current_name)
+    return current_name
+
+
 def _register_semantic_observation(
         self: RegistrationHost, obs: Dict[str, Any], path: List[Dict[str, Any]],
         replay_hints: Optional[List[Optional[Dict[str, Any]]]] = None,
@@ -349,7 +443,6 @@ def _register_semantic_observation(
     from .block_identity import (
         resolve_semantic_blocks,
         semantic_region_set,
-        semantic_surface_host_token,
     )
     _identity_audit, region_crops = resolve_semantic_blocks(
         screenshot=shot, blocks=blocks, elements=elements,
@@ -373,8 +466,6 @@ def _register_semantic_observation(
     ).strip()
     region_set = semantic_region_set(
         blocks, elements, surface_kind=surface_kind, page_name=page_name)
-    host_scoped_surface = bool(semantic_surface_host_token(
-        blocks, surface_kind=surface_kind, page_name=page_name))
     try:
         preferred_state = str(
             getattr(self, "_map_guided_preferred_state", "") or "")
@@ -385,8 +476,10 @@ def _register_semantic_observation(
             shot, tmp_path, judge=self._judge_same_page,
             button_names=arrival_names, region_set=region_set,
             page_name=page_name,
-            region_set_authoritative=host_scoped_surface,
-            preferred_page_id=preferred_page_id)
+            region_set_authoritative=False,
+            preferred_page_id=preferred_page_id,
+            preferred_state_id=preferred_state,
+            force_new=bool(getattr(self, "_map_guided_force_new", False)))
     finally:
         try:
             os.unlink(tmp_path)
@@ -431,17 +524,14 @@ def _register_semantic_observation(
                     element.visited = False
                     element.abnormal_reason = ""
                     element.abnormal_detail = ""
+    if is_new:
+        page_name = _disambiguate_new_page_name(
+            self, state_id, shot, page_name)
+        self.perception.last_page_name = page_name
     self.registry.set_buttons(state_id, final_elements)
-    overlay_host_page_id = ""
-    if host_scoped_surface:
-        transition = getattr(self, "_pending_transition", None) or {}
-        host_state = self._state_data.get(
-            str(transition.get("source_id") or "")) or {}
-        overlay_host_page_id = str(host_state.get("page_id") or "")
-    inherited_page_id = overlay_host_page_id or preferred_page_id
     page_id, variant_id = self.registry.record_page_variant(
         state_id, page_name, elements=final_elements, namespace=self.app_name,
-        persisted_page_id=inherited_page_id)
+        persisted_page_id=preferred_page_id)
     observed_facts = self.registry.variant_facts_of(state_id)
     variant_sig = compute_variant_signature(observed_facts)
     capabilities = discover_capabilities(

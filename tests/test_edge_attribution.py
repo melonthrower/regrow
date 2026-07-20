@@ -97,15 +97,16 @@ def test_world_reproduces_failure_shape():
     assert same_distance <= threshold
 
 
-def test_registry_identify_distinguishes_sibling_tabs_read_only():
+def test_registry_identify_uses_strict_frame_hash_not_near_phash():
     registry = VisualStateRegistry()
     alarm_id, is_new = registry.register(
         _buf(ALARM), _persist(ALARM), judge=None
     )
     assert is_new and alarm_id
+    assert registry.identify(_buf(ALARM), _persist(ALARM)) == alarm_id
     assert registry.identify(
         _buf(ALARM_DRIFT), _persist(ALARM_DRIFT)
-    ) == alarm_id
+    ) is None
     assert registry.identify(_buf(TIMER), _persist(TIMER)) is None
     assert len(registry._states) == 1, "identify must not mint a state"
 
@@ -113,7 +114,7 @@ def test_registry_identify_distinguishes_sibling_tabs_read_only():
 def main():
     try:
         test_world_reproduces_failure_shape()
-        test_registry_identify_distinguishes_sibling_tabs_read_only()
+        test_registry_identify_uses_strict_frame_hash_not_near_phash()
         print("ALL PASS - sibling tabs remain distinct and identify is read-only")
     finally:
         _cleanup()

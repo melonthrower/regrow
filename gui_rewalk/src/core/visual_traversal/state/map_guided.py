@@ -21,14 +21,35 @@ def _template(element: Any):
 
 def candidate_payloads(candidate_ids: Iterable[str], registry,
                        descriptor_fn: Callable[[str], Optional[Dict[str, Any]]],
-                       *, limit: Optional[int] = None) -> List[Dict[str, Any]]:
-    """Build ordered text candidates with separately held visual evidence."""
+                       *, page_name: str = "",
+                       limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Build candidates whose registered name equals the current page name."""
+    wanted_name = _norm(page_name)
+    if not wanted_name:
+        return []
     payloads = []
     candidate_ids = list(dict.fromkeys(str(item) for item in candidate_ids))
+    # Several execution states may already belong to one stable operable
+    # variant. Show one representative screenshot for that identity; the VLM
+    # still decides between distinct variants.
+    variant_id_of = getattr(registry, "variant_id_of", None)
+    deduped_ids = []
+    seen_identities = set()
+    for sid in candidate_ids:
+        variant_id = str(variant_id_of(sid) or "") \
+            if callable(variant_id_of) else ""
+        identity = ("variant", variant_id) if variant_id else ("state", sid)
+        if identity in seen_identities:
+            continue
+        seen_identities.add(identity)
+        deduped_ids.append(sid)
+    candidate_ids = deduped_ids
     if limit is not None:
         candidate_ids = candidate_ids[:max(0, int(limit))]
     for sid in candidate_ids:
         descriptor = descriptor_fn(sid) or {}
+        if _norm(descriptor.get("name")) != wanted_name:
+            continue
         known_path = getattr(registry, "known_path", None)
         screenshot_path = known_path(sid) if callable(known_path) else None
         payloads.append({
@@ -56,7 +77,11 @@ def confirm_arrival(state_data: Dict[str, Dict[str, Any]], registry, reloc,
     if not shot or not candidate_ids:
         return None, "no-decision:empty candidate set or screenshot"
 
-    payloads = candidate_payloads(candidate_ids, registry, descriptor_fn)
+    page_name = str((current_observation or {}).get("page") or "")
+    payloads = candidate_payloads(
+        candidate_ids, registry, descriptor_fn, page_name=page_name)
+    if not payloads and fallback_ids == candidate_ids:
+        return None, "vlm:NEW:no same-name candidate"
     try:
         choice = judge.which_page(
             shot, payloads, transition=transition,
@@ -70,7 +95,11 @@ def confirm_arrival(state_data: Dict[str, Dict[str, Any]], registry, reloc,
         return choice, f"vlm:{choice}:{reason}"
 
     if fallback_ids != candidate_ids:
-        expanded = candidate_payloads(fallback_ids, registry, descriptor_fn)
+        expanded = candidate_payloads(
+            fallback_ids, registry, descriptor_fn, page_name=page_name)
+        if ([item["sid"] for item in expanded]
+                == [item["sid"] for item in payloads]):
+            return None, f"vlm:NEW:{reason or 'no distinct global candidate'}"
         try:
             choice = judge.which_page(
                 shot, expanded, transition=transition,

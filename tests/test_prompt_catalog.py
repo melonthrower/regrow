@@ -16,9 +16,11 @@ from gui_rewalk.src.core.visual_traversal.prompts.grounding import (
 from gui_rewalk.src.core.visual_traversal.prompts.navigation import (
     APP_FOCUS_PROMPT,
     INTERRUPTION_DISMISS_PROMPT,
-    PAGE_IDENTITY_PROMPT,
     STATEFUL_RISK_PROMPT,
-    build_page_identity_prompt,
+)
+from gui_rewalk.src.core.visual_traversal.prompts.identity_candidates import (
+    build_page_name_disambiguation_prompt,
+    build_pair_page_identity_prompt,
 )
 
 
@@ -35,14 +37,28 @@ def test_consumers_use_catalog_objects() -> None:
     assert effects.STATEFUL_RISK_PROMPT is STATEFUL_RISK_PROMPT
 
 
-def test_page_identity_builder_preserves_base_and_context_contract() -> None:
-    assert build_page_identity_prompt(None) is PAGE_IDENTITY_PROMPT
-    prompt = build_page_identity_prompt(
-        {"title": "网络", "functions": ["Wi-Fi", "VPN"]}
+def test_page_identity_prompts_expose_only_the_visual_judgment() -> None:
+    prompts = (
+        build_pair_page_identity_prompt(),
+        build_page_name_disambiguation_prompt(
+            "Clock", reserved_names=("Alarm", "Timer")
+        ),
     )
-    assert prompt.endswith(PAGE_IDENTITY_PROMPT)
-    assert "页名/标题：网络" in prompt
-    assert "功能指纹（可点功能项集合）：Wi-Fi、VPN" in prompt
+    for prompt in prompts:
+        lowered = prompt.lower()
+        assert "output json only" in lowered
+        for internal_term in (
+            "page_id",
+            "state_id",
+            "variant_id",
+            "persistent id",
+            "framework-owned",
+        ):
+            assert internal_term not in lowered
+
+    pair_prompt = prompts[0]
+    assert "Image 1" in pair_prompt and "Image 2" in pair_prompt
+    assert '"same":true' in pair_prompt and '"same":false' in pair_prompt
 
 
 def test_consumers_do_not_redeclare_prompt_constants() -> None:

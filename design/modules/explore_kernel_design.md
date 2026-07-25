@@ -127,15 +127,28 @@ class Region:
     scroll_complete: bool
 ```
 
-区域身份匹配（`ledger.match_region`）是纯函数，输入一次观察的 `(role, member_names, bbox)`，
-输出已有 `region_id` 或 `None`（需新建）。匹配规则：
+**区域身份不用字符串相似度判定。** 它由 VLM 在两个界面各自**已登记的区块表**之间做一次
+成对对应（`toolbox.correspond_regions`），框架只记录映射结果。完整理由见 §4.6：名称重叠度是
+硬编码启发式，在真实 GUI 上既会假合并也会漏合并；现有框架已经明令禁止"枚举 raw inventory
+做同名匹配"。
 
-1. 成员名集合的 Jaccard 相似度 ≥ 0.6，且交集 ≥ 2 个成员 → 命中。
-2. 交集 < 2 个成员时不命中（避免小区块假合并）。
-3. bbox 不参与跨页面匹配（同一侧栏在不同页面位置可能不同）。
+对应流程（**必须在页面身份确认之后**）：
 
-新建区域时 `region_id` 由框架 mint。已分配的区域身份不因后续观察改写，只能通过
-`Recorder.extend_region` 追加成员，或通过一条显式 `merge_regions` 事实合并（需 agent 给出理由）。
+1. 当前观察的区块先得到请求内临时标签（`B1`、`B2`…）。这些标签只在本次请求内有效。
+2. 取当前 `page_id` 的**邻居页面**（候选顺序见 §4.5）中已登记的区块表。
+3. 把两边的区块表（每个区块含名称 + 其直接包含的完整目标名单）交给 VLM 做成对对应，
+   输出哪些是同一区域。**要求整个功能区与完整目标集都对应，部分词语或目标重叠不算同一区域。**
+4. 对应上的沿用已有 `region_id`；没对应上的由框架 mint 新 `region_id`。
+
+`region_id` 一经分配不因后续观察改写。只能通过 `Recorder.extend_region` 追加成员，或通过
+一条显式 `regions_merged` 事实合并（需带 VLM 对应结果作证据）。VLM 从不生成或改写 `region_id`
+—— 它只在本次请求的候选之间作映射，身份归框架。
+
+**相邻区块合并**（滚动场景，从现有框架继承）：若一个语义区块在首次滚动后失去纵向连续性，
+框架用首滑前后的像素位移检查**与它纵向相邻的上方区块**；只有当更大的合并候选框恢复出可信的
+共同位移时，才把该合并范围作为本次的物理滚动视口。这是像素运动证据，不是名称或位置规则。
+同理，若语义框把固定的顶部/底部交互框架与内部移动内容一起包住，只有去除固定边带后的内容
+恢复强纵向位移时，才把内部范围作为物理滚动视口。
 
 ### 4.3 Target（按钮 occurrence）
 
@@ -182,7 +195,49 @@ resume 时 `BUDGET_STOP` 自动重开，`UNREACHABLE` 保留但可被 agent 申�
 
 这样既省掉绝大部分重复步数，又不把"同一按钮在不同页面行为不同"这种情况变成盲区。
 
-### 4.5 Fact（事实流）
+### 4.5 身份判定：邻居比较法（页面）
+
+**页面身份不用集合相似度、不用按钮集合匹配、不用 pHash 排序。** 它是"邻居优先的候选枚举 +
+成对视觉裁判"，从现有框架继承（现有实现见 `prompts/identity_candidates.py`）：
+
+1. **候选顺序由图结构给出，先近后远。** 先取 source 页面自身及其全部 verified 前驱/后继；
+   这批都配不上，才扩展为所有已登记页面。这就是"邻居比较"——绝大多数落地页就在来源的邻居里，
+   因此正常情况下只需极少次比较。
+2. **先按文本描述挑一个可能候选。** 用各节点已登记的可分性描述让 VLM 选一个最可能项
+   （对应现有 `build_page_candidate_selection_prompt`）。这一步只是缩小范围，不是判定。
+3. **再做成对视觉裁判。** 把该候选的**登记完整截图**与**当前完整截图**两张图交给 VLM 判同否
+   （对应现有 `build_pair_page_identity_prompt`）。不匹配就取下一个候选，直到命中或全部排除。
+   不能因为名称抖动、候选不唯一或首选错误就直接返回 `NEW`。
+4. **裁判的判据**：围绕最前景、当前拥有交互的活跃界面及其功能入口。临时消息、动态内容、时间、
+   数据变化和轻微视觉差异不影响匹配。**同一页面或同一独立滚动容器的不同视口位置仍是同一界面**，
+   即使两图当前显示的条目子集不相交 —— 只有能由同一容器内滚动解释的差异适用此规则，新增前景
+   surface 或真正改变功能组织仍判为不同界面。
+5. **撞名处理**：新界面与已有界面同名时，先逐张与当前截图做上述视觉比较；命中就复用已有身份。
+   全部不同才用两张截图重写各自的功能名称（对应现有 `build_page_name_disambiguation_prompt`）。
+   名称只用于检索和可读性，`page_id` 不变。
+
+**pHash 的唯一合法用途**是节点内元素层：吸收 YOLO/OCR 框抖动、保持滚动不变的元素 uid
+（现有 `state/matching.py` 的 `ElementMatcher`，Hamming 距离 ≤12）。规范化像素严格相同且唯一的
+截图哈希可以直接命中页面，但 **pHash 不参与页面候选排序、筛选或合并**。
+
+### 4.6 为什么不用相似度阈值
+
+值得写下来，因为这是最容易被"简化"掉的一条：
+
+- 名称重叠度是硬编码启发式。真实 GUI 上它两头都错 —— 共享侧栏在不同页面显示的条目子集不同
+  （滚动位置、权限、动态内容）会**漏合并**；两个只有通用 chrome（返回/更多/搜索）的过场页会
+  **假合并**。现有框架为此专门维护了一份 `_GENERIC_BUTTONS` 黑名单来打补丁，那正是启发式失效的
+  症状。
+- 现有框架已明令禁止这条路径：*"不得先枚举当前 raw inventory 再做字符串同名匹配"*，且
+  *"未经映射的原始措辞不能参与去重、路由、页面合并或覆盖传播"*。
+- 语义判断交给 VLM、身份分配留给框架，两者职责不混：VLM 只在本次请求的候选之间作映射，
+  从不生成或改写持久 ID。这样"没预想到的情况"落在 VLM 的语义判断里（可以靠 prompt 迭代），
+  而不是落在一个需要改阈值的代码分支里。
+
+因此内核中**没有任何身份判定阈值常量**。唯一保留的数值阈值是 `ElementMatcher` 的 pHash 距离，
+它服务于像素抖动吸收，不服务于身份语义。
+
+### 4.7 Fact（事实流）
 
 账本的所有内容都由 append-only 的事实流派生。Page/Region/Target 是事实流的物化视图。
 
@@ -230,7 +285,8 @@ class ToolResult:
 | `route_to(state_key)` | 目标页面 | 是否到达、实际落点 | 新写（沿账本已验证边 BFS）；不复用旧 `router.py` |
 | `checkpoint()` | — | `checkpoint_id` | `env.save_state` / `_save_state`（desktop `desktop_gui_gen_env.py:207`，android `android_gui_gen_env.py:77`） |
 | `revert(checkpoint_id)` | — | 是否成功 | `env._revert_to_snapshot`（desktop `:156`，android `:81`）+ desktop 侧必须调 `_wait_for_ready`（`:168`） |
-| `identify_page(screenshot)` | 截图 | 命中的已有 `page_id` 或 `NEW` | 新写（两图对比 VLM 调用），逻辑参考旧 `agents/identity.py` 但不继承其候选筛选规则 |
+| `identify_page(screenshot, source_page_id)` | 当前截图 + 来源页 | 命中的已有 `page_id` 或 `NEW` | 邻居优先候选枚举 + 成对视觉裁判，见 §4.5。复用现有 prompt：`prompts/identity_candidates.py` 的 `build_page_candidate_selection_prompt` / `build_pair_page_identity_prompt` / `build_page_name_disambiguation_prompt` |
+| `correspond_regions(page_a, page_b)` | 两个界面各自已登记的区块表 | 同一区域的对应关系 | 复用现有 prompt `build_region_correspondence_prompt`（同上文件），见 §4.2 |
 
 `route_to` 与 `identify_page` 新写的原因：旧 `router.py`(1450 行) 和身份链的复杂度几乎全部来自
 为框架决策服务的候选筛选规则，在 agent 主导下这些规则不再需要。

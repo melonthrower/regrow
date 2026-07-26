@@ -85,6 +85,23 @@ gui_rewalk/src/core/explore/
   run_explore.py     # CLI 入口
 ```
 
+### 3.2 职责边界（框架 vs VLM）
+
+这是全文的第一原则，其余各节都是它的推论：**探索能力全部属于 VLM；框架只做动作映射、信息记录、上下文提供。**
+
+| 类别 | 谁做 | 具体内容 |
+|---|---|---|
+| 语义判断 | **VLM** | 页面是否同一、区域是否对应、按钮语义与类型、是否只读、是否同组备选、下一步做什么、何时结束 episode |
+| 动作映射 | 框架 | 把 VLM 的目标引用与动作意图翻译成平台原生事件：定位 → 当前帧坐标 → `env.step`；手势跨度与步数换算；归一化坐标反算 |
+| 信息记录 | 框架 | 身份 ID 分配、三元组账本、事实流 append、去重传播、覆盖报告 |
+| 上下文提供 | 框架 | 最新截图、当前页面已知区域与按钮清单、本 episode 历史摘要、工具清单与调用 schema |
+| 物理测量 | 框架 | 像素位移相关性、几何可见性、帧哈希无进展检测。这些是**仪器读数，不是语义判断**，所以不调模型（见 C1／C3／C7） |
+| 预算与安全 | 框架 | episode 轮数与 token 上限、快照 checkpoint／revert |
+
+**实现期自检规则**：框架代码里不允许出现形如"若按钮名包含 X 则…""若元素数少于 N 则判为过场页""若 `category == destructive` 则跳过"的分支。这类判断要么改为消费 VLM 输出的字段，要么根本不需要存在。旧框架的 `_GENERIC_BUTTONS` 黑名单、`category/risk` veto、`navigation/frontier.py` 的候选筛选规则全部属于此列，一律不移植。
+
+一句话判据：**框架可以问"这两个像素带位移是否一致"，不可以问"这个按钮值不值得点"。**
+
 ## 4. Ledger：三层知识模型
 
 ### 4.1 Page（页面）
@@ -176,6 +193,8 @@ class Outcome(StrEnum):
     UNREACHABLE = "unreachable"  # 点不到，reason 记具体失败类型
     BUDGET_STOP = "budget_stop"  # 预算耗尽未探，可在下轮重开
 ```
+
+`target_key` 只是**账本内的记录键**（同一 region 内唯一化），不是身份判据。它的输入必须是已经过 VLM 映射的名称；不得拿它跨 region 或跨 page 做同名匹配来推断"是同一个按钮"——那是 §4.2 区域对应的职责。规范化只吸收大小写与空白差异，不做语义合并。
 
 `UNREACHABLE` 与 `BUDGET_STOP` 的区别：前者是已尝试并留下失败证据的结论，后者只是没排上。
 resume 时 `BUDGET_STOP` 自动重开，`UNREACHABLE` 保留但可被 agent 申请重探。
@@ -327,6 +346,12 @@ while budget_remaining():
 `queries.next_target(ledger, current_state_key)` 的选取顺序：当前 `state_key` 上的未探目标优先
 （省一次路由），其次同一 `page_id` 的其他 variant，最后按发现顺序取全局第一个 `UNEXPLORED`。
 无 `UNEXPLORED` 时返回 `None`，循环结束。
+
+这是本框架里唯一一处看起来像"决策"的地方，因此明确它的性质：**它是账本上的排队顺序，不是价值判断。**
+判据只有 `outcome == UNEXPLORED` 与路由成本（同页优先），不看按钮名、类型、风险或"像不像重要功能"。
+它决定的只是**先给 agent 哪个入口**；进入 episode 后探什么、深入到哪、就地放弃还是换路，全部由 agent 决定
+（agent 在段内可以处理入口之外的任何目标，Recorder 照样落账）。因此这个函数不需要"聪明"，它只需要
+穷举完账本。按 §8 第 1 层，它必须是可离线单测的纯函数。
 
 ### 6.2 Episode
 

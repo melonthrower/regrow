@@ -273,7 +273,11 @@ class Fact:
 
 `FactKind` 至少包含：`page_observed`、`region_observed`、`region_extended`、`regions_merged`、
 `target_observed`、`action_attempted`、`landing_identified`、`target_resolved`、
-`retry_requested`、`checkpoint_taken`、`reverted`、`episode_ended`。
+`retry_requested`、`checkpoint_taken`、`reverted`、`episode_ended`、`identity_ruled_out`。
+
+`identity_ruled_out` 是 §5.3 调用短路的载体：payload 记 `(frame_hash, candidate_page_id, reason)`，
+表示这两者已被成对裁判判为不同，此后不再重判。它是"负结论也是事实"的体现 —— 把否决持久化，
+而不是让每个 episode 重新付一次否决的代价。
 
 事实流是 resume 与离线重放的唯一依据。重建账本 = 按 `seq` 重放全部事实。
 
@@ -317,7 +321,37 @@ class ToolResult:
 - `navigation/frontier.py`（候选筛选，已被账本查询取代）
 - `agents/explorer.py`、`agents/review.py`、`agents/focus.py`（窄合同 agent，已被单一探索 agent 取代）
 
-## 6. Loop 与 Episode
+### 5.3 调用预算：账本即缓存
+
+放权给 VLM 的代价是调用次数。控制手段只有一条总原则：**账本里已经有答案的问题，不再问模型。**
+所有短路都必须由账本事实驱动，不允许工具层自己维护一份私有可变缓存 —— 否则 resume 后缓存与账本
+分叉，离线重放也不再确定（违反 §4.7）。缓存键一律用内容哈希，不用计数器。
+
+单 episode 的调用点与短路手段：
+
+| 调用点 | 短路条件 | 机制 |
+|---|---|---|
+| `identify_page` | 规范化像素哈希精确命中已登记截图 | **0 次调用**直接返回该 `page_id`（§4.5 允许的唯一 pHash 用途） |
+| `identify_page` | 本次落地由账本上一条已验证边到达 | 预测页面已知 → **只做 1 次成对裁判确认**，跳过候选枚举阶段。不符则退回完整枚举，实测为准（C8 不变） |
+| `identify_page` | 同一 `(frame_hash, candidate_page_id)` 曾判为不同 | 落一条 `identity_ruled_out` 事实，此后**永不重判**（跨 episode 有效） |
+| `scroll_region` | Region 的 `scroll_complete = True` | **0 次调用**，目标清单直接取账本；只有 `locate` 走实时 |
+| `correspond_regions` | 该 `page_id` 已登记过区域表 | 重访**不再对应**。对应只在页面首次登记时对邻居页做一次（候选范围同 §4.5 邻居优先） |
+| `observe` | 帧哈希与上次相同 | 返回缓存并计一次无进展（§6.3 第 3 条，此处推广到所有感知工具） |
+| agent 推理 | 静态前缀（工具 schema + 探索指引，约 2k token） | 走 prompt caching，不随轮次重复计费 |
+
+**帧指纹缓存**是覆盖面最广的一条：`observe` / `locate` / `identify_page` 全部以规范化截图哈希为键
+记忆本 episode 内的结果。agent 常在一个无效动作后重新 `observe`，这类重复调用直接归零。
+
+估算：`identify_page` 从 6-12 次降到 2-4 次；已探区域的重访滚动从 3-14 次降到 0。整体单 episode
+模型调用约减半，agent 轮次不变（那是探索能力本身，不该省）。数量级仅供规划，需真机核实。
+
+**缓存失效的唯一情形**：C14 要求新 State 覆盖同 ID 的遗留截图文件。一旦某 `page_id` 的登记截图被
+覆盖，所有以它为对象的 `identity_ruled_out` 事实必须一并作废 —— 否决的前提图已经不存在了。这是
+实现时最容易漏的一处，§8 第 1 层须有对应单测。
+
+**明确不做的省法**：不因"页面已登记"就跳过实时 `observe` 去复用账本元素清单。C10 与 C17 都是这么
+坏的 —— 可用性（`enabled`／是否真的在场）必须实时看，历史坐标永不获得权威。省调用只能省
+**语义结论**（身份、对应、已完成的滚动清单），不能省**实时观察**。
 
 ### 6.1 主循环
 
@@ -386,7 +420,12 @@ agent 每轮返回一个工具调用，或返回 `finish_episode` 带上它的�
 
 成本量级估算（供规划参考，非承诺）：单 episode 约 36k 输入 / 1.6k 输出；一个 app 约 600 个
 按钮 occurrence、每 episode 覆盖 2-3 个目标 → 约 200 episode → 约 7M 输入 token。相对现有
-框架约贵 2-3 倍，不是一个数量级。DashScope qwen-vl 单价需在实现时按当前价目核实。
+框架约贵 2-3 倍，不是一个数量级。计入 §5.3 的账本短路后，身份与滚动这两类辅助调用约减半，
+其中重访已探区域的长图感知归零。DashScope qwen-vl 单价需在实现时按当前价目核实。
+
+注意这三个杠杆与 §5.3 的分工：**§6.3 管 agent 自己打转，§5.3 管框架重复问同一个问题。**
+前者是行为上限，后者是缓存；不要用调低 episode 上限来代替做缓存，那会牺牲探索深度去省本来
+不该花的钱。
 
 ## 7. 错误处理
 
@@ -409,7 +448,8 @@ agent 每轮返回一个工具调用，或返回 `finish_episode` 带上它的�
 三层，逐层独立：
 
 1. **Ledger 单测（无需模型、无需环境）**：身份匹配、全局去重传播、事实流重放一致性、
-   resume 后 outcome 恢复规则。这层必须有完整覆盖，它是正确性的地基。
+   resume 后 outcome 恢复规则、`identity_ruled_out` 在登记截图被覆盖时的连带作废（§5.3）。
+   这层必须有完整覆盖，它是正确性的地基。
 2. **Toolbox 契约测试（fixture）**：用 `--vm_provider local_html` 的确定性 fixture
    （现有 `local_html_gui_gen_env.py`）验证每个工具的成功与失败返回形状。
 3. **Episode 重放测试**：录制真实 episode 的工具调用序列与返回，离线重放验证 Recorder 落账

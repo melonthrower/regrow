@@ -14,6 +14,7 @@
 | graph quality | `graph_quality_agent.md` |
 | Region-function 研究 | `region_function_collection_research.md` |
 | 跨 App capability 组合 | `crossapp_composition_design.md` |
+| 探索内核重新设计（新 fork，待实现） | `explore_kernel_design.md` |
 
 其他 `design/modules/*.md` 多为专项设计、审查报告或待解决问题。只有任务直接涉及相应主题
 时才需要读取。

@@ -392,20 +392,82 @@ agent 每轮返回一个工具调用，或返回 `finish_episode` 带上它的�
 
 真机验收单独报告，fixture 结果不能替代 Android／桌面 VM 的 live 验证。
 
-## 9. 交付与迁移
+## 9. 真机故障提炼的最小约束
+
+来源：`design/changelog/2026-07.md` 第 1926–3340 行，Android Settings v1–v29 真机遍历。约 35 条
+记录。下面**不照搬那些补丁**，只提取新内核不能破坏的最小约束，每条注明对应故障。
+
+### 9.1 先说哪些故障在新架构里不存在
+
+这是读那段日志最重要的收获，避免把复杂度白搬过来：
+
+- **stateful 探测/恢复事务整族消失。** v11–v29 里约十条记录（冻结 inverse selector、
+  source-first 恢复路由、grouped 选项分别冻结 baseline、`state_key` 措辞漂移、
+  Region-role 漂移、execution-only 返回副本、baseline-return 闭合证据持久化…）全部服务于同一件事：
+  框架把开关拨过去了，必须自己拨回来并证明拨回来了。新内核 `revert_policy=always`
+  由 episode 边界的快照恢复设备状态，**没有恢复义务需要跟踪**。不移植：inverse selector 冻结、
+  mutation ledger、restore 路由、`stateful_baseline_return`、恢复副本重开机制。
+  代价明确：agent 拨动开关后当前 episode 内看到的是拨动后的状态，这是它自己的上下文，不需要
+  框架建模。
+- **Explorer 合同违规整族消失**（v-`explorer_unavailable` 系列，含 2026-07-24 "use the final
+  complete JSON"、2026-07-25 "defer one invalid Explorer Region"）。这些来自窄合同：Explorer 只能
+  回 `covered/semantic_only/next_action`，回错了就没有合法动作可选。新内核里 agent 的输出是
+  工具调用，非法输出只是一次失败的工具调用（§7），不会让整轮停住。
+- **`route_unavailable` 的全局计数与批次排空**（2026-07-24 第一条、v-606/607 那条）。这些是
+  frontier 调度器的记账 bug。新内核的调度是"从账本取一个未探三元组"，`UNREACHABLE` 就是账本上
+  一个终态，不存在跨目标累加的停机条件，也不存在"结案释放出新候选却再也调度不到"。
+
+保留的只有下面这些 —— 它们描述的是**物理现实或身份正确性**，不是策略。
+
+### 9.2 必须遵守的约束
+
+| # | 约束 | 对应故障 |
+|---|---|---|
+| C1 | **滚动视口必须由像素运动证据确定，不能信语义框。** 语义区块框可能把两个物理滚动面合成一个、或把固定 header/footer 包进来。首次滑动后若整框相关性失败，依次尝试：相邻上方容器合并、去除固定边带后的内部带；只有恢复出可信纵向位移才采用该物理视口。长图最后裁回语义边界。 | 2026-07-24 "motion-inferred physical scroll viewport"（App info 折叠标题 + 列表，整框 shift 0.353 < 0.55，合并后 0.947）；2026-07-24 "infer an inner moving viewport inside fixed Region chrome"（Edit VPN profile 固定 footer，整框 0.735 → 内带 0.99999） |
+| C2 | **滚动手势跨度按 Region 物理视口高度缩放，步数上限反向缩放。** 固定按屏高的手势在小型独立滚动容器里只剩极小重叠，纵向连续性直接断。 | 2026-07-24 "Region-relative semantic scroll distance"（Search 结果区视口 839px，旧固定手势 806px 只留 33px 重叠，停在 `surface_changed`） |
+| C3 | **"没动"要在 Region 裁图内判，不能用整屏 pHash。** 固定屏幕里一个小列表在滚动，整屏 pHash 几乎不变。 | 2026-07-24 "persist completed retry maps and verify Region-local movement"（被误判 `scroll_stalled`） |
+| C4 | **一帧不连贯不等于换页。** 先做一次等待并重新截图：回到上一稳定帧算触底证据，恢复位移就继续拼，只有持续不连贯才判 surface 变化。 | 2026-07-24 "motion-inferred..."（Android 底部 overscroll 被误判为新 surface） |
+| C5 | **长图必须分批送感知，任一批失败则整个 Region 记 `perception_unavailable`。** 不允许用部分批次的结果冒充完整清单。 | 2026-07-24 "bound long-map inventory calls"（1080×39718 合成图一次送 14 视图超时，空结果被当成完成的滚动审计） |
+| C6 | **同一滚动容器的不同视口位置是同一个界面。** 页面身份裁判必须显式接受这一点，否则长页面返回后停在下方就分裂出重复节点。 | 2026-07-25 "keep scroll-position variants in one visual Page identity"（Privacy 页从外部组件返回后停在下方视口，判 `same=false` 建了重复 State） |
+| C7 | **`visible` 必须是完整可操作几何位于视口内，仅露出文字不算。** 框触到视口上/下边界时按 `above`/`below` 继续滚，运行时独立做这个几何校验（不额外调模型）。 | 2026-07-25 "scroll clipped long-map targets into a clickable viewport"（只露标题就点，点击点落在手势区，两次点击同一帧） |
+| C8 | **落地页身份由动作后的实时截图独立判定；预测与实际不符时以实际为准并修正边。** 修正对普通前向动作全局生效，不因换了入口上下文而让旧的错目标复活。 | 2026-07-24 "split source-local execution States"（预测边与实测边并存导致 Router 认为动作歧义）；2026-07-25 "keep forward live corrections valid across entry contexts"（换入口后旧错目标又参与规划，重复一次已被否决的跳转） |
+| C9 | **返回要靠导航栈结构证据识别，不能靠控件名/元数据。** 实时维护父子栈：前向到达记父，返回到达弹出并恢复目标原有的父。落到栈上任一祖先都是返回（不只是直接父），且目标保持实际验证到的那个祖先。 | 2026-07-25 "preserve live parent context across nested returns"（People→Messages→Conversations→Messages 后父被覆盖，建了重复 People）；2026-07-25 "classify verified clicks to live stack ancestors as returns"（Cancel 跨两层关闭，落到 About 被当成新前向宿主）；2026-07-25 "preserve the parent entry context on structural returns" |
+| C10 | **同一外观页面从不同宿主进入时，页面身份共享，但执行清单必须用当前实时观察。** 复用前一个 State 的持久元素账本会让 source-local 可用性判断出错。 | 2026-07-24 "split source-local execution States without splitting Page identity"（两个视觉相同的 Search 面板，一个从 All apps 进、一个从存储排序列表进，合并后 `Android Auto` 消失） |
+| C11 | **身份候选顺序必须以来源为中心（邻居优先）。** 恢复路径（off-app Back、relaunch）也要传入最后可信的 pre-click State 作为来源上下文，否则第一阶段候选退化成整张图。 | 2026-07-25 "preserve source-local identity context after off-app recovery"（`source_id=None` 使首阶段变成全图搜索） |
+| C12 | **空截图不是崩溃。** 动作后无截图先做一次平台返回并重新观察；恢复到目标应用就把该入口记为"界面不可观察"并继续其他工作。空帧永不登记为页面。 | 2026-07-25 "recover from protected surfaces"（点 `Pattern` 进入 OS 保护窗口返回 0 字节截图，被误记 `app_crash` 并停机） |
+| C13 | **Android 应用归属按前台 task 归属判断，不按包名，不维护白名单。** 顶层 Activity 属于别的包但仍在以目标应用为 root/affinity 的当前前台 task 内，算同一功能流。 | 2026-07-25 "derive Android app flow from foreground task ownership"（Permission Controller 在 Settings task 内却被判外部应用） |
+| C14 | **图是权威，截图 sidecar 不是。** 相对权威图为新 State 时必须覆盖同 ID 的中断遗留截图文件；已知 State 的普通重访保留原截图。 | 2026-07-25 "make the graph authoritative over interrupted screenshot sidecars"（v14 中断留下孤儿截图，v15 新落地拿到同一 ID，节点的元素与截图描述两个不同界面，身份判错建重复 State） |
+| C15 | **重复备选组（group）是感知给的语义，框架不按名称/位置/列表长度推断。** 首屏已确认的组要传给长图分批感知，避免同一区域前后两段给出不一致的分组。组只在**同一 State 同一稳定 Region 内**、非 stateful/无风险/未禁用的成员之间做代表覆盖。 | 2026-07-25 "preserve repeated-alternative groups across long-map phases"（首屏 7 项归 `app_item`，8993px 长图返回的其余项 group 为空，导致 46 行待办）；2026-07-25 "fold verified non-stateful groups"（1763 个可交互 occurrence 里 611 个是同组额外成员）；2026-07-25 "pass perception group semantics to Explorer" |
+| C16 | **进度计数必须区分可交互 occurrence 与只读元素。** 2027 个命名 occurrence 里 264 个是只读的，全算成按钮会虚报。 | 2026-07-25 "fold verified non-stateful groups and report truthful counts" |
+| C17 | **已登记的首屏目标不因后续一次整页感知漏项/改名而失去资格；但折叠线下的目标仍需完整 Region 长图，且该要求对当前与远程 State 一致。** 历史坐标永不获得权威，点击前必须当前帧重新定位。 | 2026-07-25 "keep durable top-viewport targets through live inventory omission"（`Autofill service settings` 齿轮图标被整页感知漏掉，Router 在两个 State 间反复跳而不执行） |
+
+C1–C5 落在 `toolbox/scroll.py`；C6、C7、C10、C11 落在 `toolbox/observe.py` 与 `identify_page`；
+C8、C9 落在 `toolbox/navigate.py`（`route_to` 与实时栈）；C12、C13 落在 `toolbox/interact.py`
+与环境适配层；C14 落在 `recorder`；C15–C17 落在 `ledger` 与 `queries`。
+
+### 9.3 这些约束不改变架构形态
+
+值得注意：C1–C17 全部落在 Toolbox 与 Ledger 内部，**没有一条需要 Loop 增加分支**。这是对
+§3 架构的一次检验 —— 真机故障要么是物理观察问题（归 Toolbox），要么是身份/记账正确性问题
+（归 Ledger/Recorder）。旧框架把它们写成遍历循环里的规则，才导致 `visual_engine.py` 膨胀。
+
+新内核的测试策略（§8）据此加一条：**C1–C17 每条都要有一个对应的回归测试**，多数可以用旧
+框架已保存的真机帧离线复现（那段日志里几乎每条都记录了可复现的具体数值，如 C1 的
+0.353/0.947、C2 的 839px/806px/33px、C14 的具体 State id）。
+
+## 10. 交付与迁移
 
 - 新内核在**新 fork 仓库**实现，`explore/` 与现有 `visual_traversal/` 并存，互不 import。
 - 旧图数据不迁移。新账本格式独立，需要对比时用工具从旧 `graph.json` 导出只读视图。
 - 第一个里程碑：Local HTML fixture 上跑通一个完整 episode 并落账。
 - 第二个里程碑：Android Settings 上跑 20 个 episode，与现有框架的覆盖报告对比。
 
-## 10. 已知风险
+## 11. 已知风险
 
 - **agent 局部打转**：靠 §6.3 三个杠杆控制，但 fixture 上验证不了真实 app 的打转模式，
   需要真机数据调 episode 上限。
-- **区域身份跨页面假合并**：Jaccard ≥0.6 + 交集 ≥2 的阈值来自现有 `RegionRegistry` 的经验值
-  （`grounding/region/registry.py:173` 用的是 overlap 0.6 / min_names 2），但新匹配去掉了 bbox
-  维度，需要在真机数据上单独验证假合并率。
+- **区域对应的假合并/漏合并**：改用 VLM 成对对应后（§4.2），风险从"阈值调不准"变成"VLM 判错"。
+  需要在真机数据上统计对应准确率，靠 prompt 迭代而非改常数。
 - **放开破坏性动作后的基线污染**：快照 revert 是唯一防线，revert 失败必须硬停。种子基线
   （`Small_Phone_seeded`、`/tmp/System_seeded.qcow2`）应在跑之前另存一份离线备份。
 - **agent 声明"不可逆"的可靠性**：`revert_policy=on_demand` 依赖 agent 自我判断，尚无数据支撑。

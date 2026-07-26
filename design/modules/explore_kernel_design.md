@@ -95,12 +95,40 @@ gui_rewalk/src/core/explore/
 | 动作映射 | 框架 | 把 VLM 的目标引用与动作意图翻译成平台原生事件：定位 → 当前帧坐标 → `env.step`；手势跨度与步数换算；归一化坐标反算 |
 | 信息记录 | 框架 | 身份 ID 分配、三元组账本、事实流 append、去重传播、覆盖报告 |
 | 上下文提供 | 框架 | 最新截图、当前页面已知区域与按钮清单、本 episode 历史摘要、工具清单与调用 schema |
-| 物理测量 | 框架 | 像素位移相关性、几何可见性、帧哈希无进展检测。这些是**仪器读数，不是语义判断**，所以不调模型（见 C1／C3／C7） |
+| 物理测量 | 框架**测**，VLM**判** | 框架只负责算出数值（像素位移相关性、几何越界量、帧哈希是否相同）并如实呈现；"这个数值意味着什么"归 VLM。框架不得把测量值折叠成布尔结论后再喂给 VLM（见 §3.3） |
+| 信息是否入账 | **VLM** | 观察不确定时，由 VLM 决定该事实是登记、标为待定、还是不登记（见 §3.3 与 §4.8） |
 | 预算与安全 | 框架 | episode 轮数与 token 上限、快照 checkpoint／revert |
 
 **实现期自检规则**：框架代码里不允许出现形如"若按钮名包含 X 则…""若元素数少于 N 则判为过场页""若 `category == destructive` 则跳过"的分支。这类判断要么改为消费 VLM 输出的字段，要么根本不需要存在。旧框架的 `_GENERIC_BUTTONS` 黑名单、`category/risk` veto、`navigation/frontier.py` 的候选筛选规则全部属于此列，一律不移植。
 
-一句话判据：**框架可以问"这两个像素带位移是否一致"，不可以问"这个按钮值不值得点"。**
+一句话判据：**框架可以报告"这两个像素带的位移相关性是 0.353"，不可以断定"所以这不是同一个滚动面"。**
+
+### 3.3 测量呈现原则：不把数值折叠成结论
+
+C1–C17 里的数值（位移相关性、Hamming 距离、几何越界像素、批次大小）在真机上都不稳定 —— 它们是
+连续量，阈值切在哪里都会有反例。旧框架的做法是把它们折叠成布尔结论（`scroll_stalled`、
+`surface_changed`、`same=false`）再驱动控制流，于是每次遇到反例就只能改阈值或加补丁分支。这正是
+用户指出的"不稳定"的根源。
+
+新内核的做法：**框架测量，如实呈现原始数值与备选解释，由 VLM 判断。**
+
+具体规定：
+
+1. **工具返回测量值，不返回判决。** `ToolResult.data` 里给的是 `shift_px`、`correlation`、
+   `overflow_px`、`frame_hash_equal` 这类原始量，以及框架已经试过的**每一个**候选方案及其各自的
+   测量结果。不允许只返回胜出者。
+2. **多解并呈。** 以 C1 为例：整框相关性 0.353、合并上方相邻容器后 0.947、去除固定边带后 0.61 —— 
+   三个候选连同各自数值一起进 agent 上下文，由 VLM 选用哪个物理视口并说明理由。框架不预先排序，
+   也不因某个数值"够高"就替 VLM 决定。
+3. **没有隐式阈值。** 框架内不得存在"相关性 > 0.55 即视为连续"这类常数。若某个数值确实需要一条
+   参考线（例如让 VLM 知道经验上 0.9 以上很可信），把它写在 `agent/prompts.py` 的探索指引里，
+   **作为给 VLM 的提示文本**，而不是代码里的比较运算。提示可以随真机数据迭代，代码分支不能。
+4. **唯一例外**：`ElementMatcher` 的 pHash 距离（≤12）保留为代码常数。它服务于 YOLO/OCR 框的
+   像素抖动吸收，输出的是同一节点内元素 uid 的稳定性，不进入任何身份、导航或去重决策。§4.6
+   已说明这是内核中唯一的数值阈值。
+
+这条原则的代价是 agent 上下文变长（每次滚动多出几十 token 的测量表）与 VLM 判错的可能。收益是
+**遇到没预想到的情况时，出口是改 prompt 而不是改阈值** —— 这是本次重新设计的核心目标。
 
 ## 4. Ledger：三层知识模型
 
@@ -273,13 +301,57 @@ class Fact:
 
 `FactKind` 至少包含：`page_observed`、`region_observed`、`region_extended`、`regions_merged`、
 `target_observed`、`action_attempted`、`landing_identified`、`target_resolved`、
-`retry_requested`、`checkpoint_taken`、`reverted`、`episode_ended`、`identity_ruled_out`。
+`retry_requested`、`checkpoint_taken`、`reverted`、`episode_ended`、`identity_ruled_out`、
+`fact_superseded`。
 
 `identity_ruled_out` 是 §5.3 调用短路的载体：payload 记 `(frame_hash, candidate_page_id, reason)`，
 表示这两者已被成对裁判判为不同，此后不再重判。它是"负结论也是事实"的体现 —— 把否决持久化，
 而不是让每个 episode 重新付一次否决的代价。
 
 事实流是 resume 与离线重放的唯一依据。重建账本 = 按 `seq` 重放全部事实。
+
+### 4.8 观察置信度：VLM 决定信息怎样保存
+
+前面各节假定观察是确定的。真机上不是 —— 一次感知可能漏项（C17）、一帧可能不连贯（C4）、一个区域
+可能只滚了一半（C5）。旧框架此时只有两个出口：当成事实登记（于是错的东西进了图，如 C14 的重复
+State），或者 fail closed（于是节点作废）。
+
+新内核给"不确定"一个一等公民表示。每条 Fact 带一个由 **VLM 给出**的置信度：
+
+```python
+class Confidence(StrEnum):
+    CONFIRMED   = "confirmed"     # 观察充分，直接进账本
+    PROVISIONAL = "provisional"   # 记下来但不作为后续推理依据，待再次观察升级或推翻
+    REJECTED    = "rejected"      # 不登记为知识，只留证据供审计
+```
+
+```python
+@dataclass
+class Fact:
+    ...
+    confidence: Confidence
+    confidence_reason: str    # 非 CONFIRMED 时必填，VLM 的原话
+```
+
+规则：
+
+1. **置信度由 VLM 判定，不由框架推断。** 工具把测量值与候选解释交给 VLM（§3.3），VLM 在返回结论时
+   一并给出置信度与理由。框架不得根据"元素数少于 N""相关性低于 X"自行降级。
+2. **`PROVISIONAL` 事实参与呈现，不参与推理。** 它会出现在 agent 的账本摘要里（标注为待定），
+   但不被 `queries` 当作已知事实：不触发 §4.4 的 `COVERED_BY` 去重传播，不作为 `route_to` 的可用边，
+   不计入覆盖报告的分子。这保证不确定的观察不会污染下游。
+3. **升级与推翻都是新事实，不改旧事实。** 再次观察后 VLM 可以写一条指向原 `fact_id` 的
+   `fact_superseded`，把结论提为 `CONFIRMED` 或改判 `REJECTED`。事实流保持 append-only，
+   审计时能看到完整的认识变化过程。
+4. **`REJECTED` 仍然落盘。** 证据（截图、测量值）保留，只是不进物化视图。这样"框架当时看到了什么、
+   VLM 为什么不信"可离线复查 —— 这是 prompt 迭代的主要数据来源。
+
+`Outcome` 与 `Confidence` 是两个正交维度：前者说"这个按钮探没探过"，后者说"这条记录有多可信"。
+一个 `EXPLORED` 但 `PROVISIONAL` 的目标意味着动作做了、落地页身份还没确认，下轮会被重新观察。
+
+**与 §5.3 缓存的关系**：只有 `CONFIRMED` 事实能作为短路依据。`PROVISIONAL` 的
+`scroll_complete` 不允许跳过重新滚动，`PROVISIONAL` 的 `identity_ruled_out` 不允许阻止重判。
+缓存只能建立在已确认的知识上。
 
 ## 5. Toolbox：无状态工具
 
@@ -289,13 +361,19 @@ class Fact:
 @dataclass
 class ToolResult:
     ok: bool
-    data: dict          # ok=True 时的结构化结果
-    failure: str | None # ok=False 时的失败类型（枚举字符串）
-    detail: str         # 人类可读说明，进 agent 上下文
+    data: dict                  # ok=True 时的结构化结果
+    failure: str | None         # ok=False 时的失败类型（枚举字符串）
+    detail: str                 # 人类可读说明，进 agent 上下文
     artifacts: list[str]
+    measurements: dict          # 原始测量值（§3.3），如 shift_px / correlation / overflow_px
+    alternatives: list[dict]    # 框架试过的每个候选方案及其各自测量值，不排序、不筛选
 ```
 
 工具永不抛异常给 agent；失败也是一个正常返回。这是"未知情况不再 fail closed"的机制基础。
+
+`measurements` 与 `alternatives` 是 §3.3 的落地：工具把它测到的一切如实交出，包括失败时的
+（`ok=False` 也要带上测量值，"为什么判定失败"必须可由 VLM 复核）。工具**不得**在 `data` 里
+写入已经折叠好的布尔判决。
 
 ### 5.1 工具清单
 
@@ -451,7 +529,10 @@ agent 每轮返回一个工具调用，或返回 `finish_episode` 带上它的�
    resume 后 outcome 恢复规则、`identity_ruled_out` 在登记截图被覆盖时的连带作废（§5.3）。
    这层必须有完整覆盖，它是正确性的地基。
 2. **Toolbox 契约测试（fixture）**：用 `--vm_provider local_html` 的确定性 fixture
-   （现有 `local_html_gui_gen_env.py`）验证每个工具的成功与失败返回形状。
+   （现有 `local_html_gui_gen_env.py`）验证每个工具的成功与失败返回形状，包括
+   `measurements` / `alternatives` 是否如实填充（§3.3）。另加一条静态检查：Toolbox 与 Loop
+   源码中不得出现对测量值的数值比较（`correlation >`、`shift_px <` 之类），唯一豁免是
+   `ElementMatcher` 的 pHash 距离。这条防止阈值随实现悄悄回归。
 3. **Episode 重放测试**：录制真实 episode 的工具调用序列与返回，离线重放验证 Recorder 落账
    与账本状态。不需要模型和环境。
 
@@ -490,11 +571,11 @@ agent 每轮返回一个工具调用，或返回 `finish_episode` 带上它的�
 |---|---|---|
 | C1 | **滚动视口必须由像素运动证据确定，不能信语义框。** 语义区块框可能把两个物理滚动面合成一个、或把固定 header/footer 包进来。首次滑动后若整框相关性失败，依次尝试：相邻上方容器合并、去除固定边带后的内部带；只有恢复出可信纵向位移才采用该物理视口。长图最后裁回语义边界。 | 2026-07-24 "motion-inferred physical scroll viewport"（App info 折叠标题 + 列表，整框 shift 0.353 < 0.55，合并后 0.947）；2026-07-24 "infer an inner moving viewport inside fixed Region chrome"（Edit VPN profile 固定 footer，整框 0.735 → 内带 0.99999） |
 | C2 | **滚动手势跨度按 Region 物理视口高度缩放，步数上限反向缩放。** 固定按屏高的手势在小型独立滚动容器里只剩极小重叠，纵向连续性直接断。 | 2026-07-24 "Region-relative semantic scroll distance"（Search 结果区视口 839px，旧固定手势 806px 只留 33px 重叠，停在 `surface_changed`） |
-| C3 | **"没动"要在 Region 裁图内判，不能用整屏 pHash。** 固定屏幕里一个小列表在滚动，整屏 pHash 几乎不变。 | 2026-07-24 "persist completed retry maps and verify Region-local movement"（被误判 `scroll_stalled`） |
+| C3 | **"没动"要在 Region 裁图内测，不能用整屏 pHash。** 固定屏幕里一个小列表在滚动，整屏 pHash 几乎不变。框架同时给出整屏与 Region 裁图两个测量值，由 VLM 判是否真的停滚。 | 2026-07-24 "persist completed retry maps and verify Region-local movement"（被误判 `scroll_stalled`） |
 | C4 | **一帧不连贯不等于换页。** 先做一次等待并重新截图：回到上一稳定帧算触底证据，恢复位移就继续拼，只有持续不连贯才判 surface 变化。 | 2026-07-24 "motion-inferred..."（Android 底部 overscroll 被误判为新 surface） |
 | C5 | **长图必须分批送感知，任一批失败则整个 Region 记 `perception_unavailable`。** 不允许用部分批次的结果冒充完整清单。 | 2026-07-24 "bound long-map inventory calls"（1080×39718 合成图一次送 14 视图超时，空结果被当成完成的滚动审计） |
 | C6 | **同一滚动容器的不同视口位置是同一个界面。** 页面身份裁判必须显式接受这一点，否则长页面返回后停在下方就分裂出重复节点。 | 2026-07-25 "keep scroll-position variants in one visual Page identity"（Privacy 页从外部组件返回后停在下方视口，判 `same=false` 建了重复 State） |
-| C7 | **`visible` 必须是完整可操作几何位于视口内，仅露出文字不算。** 框触到视口上/下边界时按 `above`/`below` 继续滚，运行时独立做这个几何校验（不额外调模型）。 | 2026-07-25 "scroll clipped long-map targets into a clickable viewport"（只露标题就点，点击点落在手势区，两次点击同一帧） |
+| C7 | **`visible` 必须是完整可操作几何位于视口内，仅露出文字不算。** 框触到视口上/下边界时按 `above`/`below` 继续滚。框架测出越界像素与方向（`overflow_px`、`clipped_edge`）随 `locate` 结果一并返回，是否足以点击由 VLM 判；框架不因越界自行取消动作。 | 2026-07-25 "scroll clipped long-map targets into a clickable viewport"（只露标题就点，点击点落在手势区，两次点击同一帧） |
 | C8 | **落地页身份由动作后的实时截图独立判定；预测与实际不符时以实际为准并修正边。** 修正对普通前向动作全局生效，不因换了入口上下文而让旧的错目标复活。 | 2026-07-24 "split source-local execution States"（预测边与实测边并存导致 Router 认为动作歧义）；2026-07-25 "keep forward live corrections valid across entry contexts"（换入口后旧错目标又参与规划，重复一次已被否决的跳转） |
 | C9 | **返回要靠导航栈结构证据识别，不能靠控件名/元数据。** 实时维护父子栈：前向到达记父，返回到达弹出并恢复目标原有的父。落到栈上任一祖先都是返回（不只是直接父），且目标保持实际验证到的那个祖先。 | 2026-07-25 "preserve live parent context across nested returns"（People→Messages→Conversations→Messages 后父被覆盖，建了重复 People）；2026-07-25 "classify verified clicks to live stack ancestors as returns"（Cancel 跨两层关闭，落到 About 被当成新前向宿主）；2026-07-25 "preserve the parent entry context on structural returns" |
 | C10 | **同一外观页面从不同宿主进入时，页面身份共享，但执行清单必须用当前实时观察。** 复用前一个 State 的持久元素账本会让 source-local 可用性判断出错。 | 2026-07-24 "split source-local execution States without splitting Page identity"（两个视觉相同的 Search 面板，一个从 All apps 进、一个从存储排序列表进，合并后 `Android Auto` 消失） |
@@ -510,6 +591,14 @@ C1–C5 落在 `toolbox/scroll.py`；C6、C7、C10、C11 落在 `toolbox/observe
 C8、C9 落在 `toolbox/navigate.py`（`route_to` 与实时栈）；C12、C13 落在 `toolbox/interact.py`
 与环境适配层；C14 落在 `recorder`；C15–C17 落在 `ledger` 与 `queries`。
 
+**读法说明（重要）**：上表里出现的具体数值（0.353/0.947、839px/806px/33px、Hamming 12 等）是
+**故障当时的实测值，用作回归测试的输入与 prompt 指引里的经验参考，不是要写进代码的阈值**。
+按 §3.3，这些约束的实现形态是"框架把该测的量都测出来、把候选都试一遍、连同数值一起交给 VLM 判"，
+而不是"框架按某个门限自己判"。例如 C1 的落地不是 `if correlation < 0.55: merge_upward()`，而是
+`scroll_region` 同时给出整框／上方合并／去边带三个候选的相关性，由 VLM 选定物理视口并写入
+置信度（§4.8）。C4 的"一帧不连贯"同理：框架负责等待、重截、给出两帧的测量对比，是否判为
+surface 变化由 VLM 说。
+
 ### 9.3 这些约束不改变架构形态
 
 值得注意：C1–C17 全部落在 Toolbox 与 Ledger 内部，**没有一条需要 Loop 增加分支**。这是对
@@ -519,6 +608,10 @@ C8、C9 落在 `toolbox/navigate.py`（`route_to` 与实时栈）；C12、C13 �
 新内核的测试策略（§8）据此加一条：**C1–C17 每条都要有一个对应的回归测试**，多数可以用旧
 框架已保存的真机帧离线复现（那段日志里几乎每条都记录了可复现的具体数值，如 C1 的
 0.353/0.947、C2 的 839px/806px/33px、C14 的具体 State id）。
+
+由 §3.3 决定，这些回归测试断言的是**测量与呈现**而非最终判决：给定那些真机帧，`scroll_region`
+必须测出 0.353 与 0.947 并把两个候选都放进 `alternatives`。"VLM 选对了哪个"属于 prompt 质量，
+用真机数据统计准确率，不写成断言 —— 否则测试又把阈值请回来了。
 
 ## 10. 交付与迁移
 
@@ -533,6 +626,12 @@ C8、C9 落在 `toolbox/navigate.py`（`route_to` 与实时栈）；C12、C13 �
   需要真机数据调 episode 上限。
 - **区域对应的假合并/漏合并**：改用 VLM 成对对应后（§4.2），风险从"阈值调不准"变成"VLM 判错"。
   需要在真机数据上统计对应准确率，靠 prompt 迭代而非改常数。
+- **测量交由 VLM 判读的整体风险**（§3.3）：把物理测量的判决权从代码移给 VLM，好处是没预想到的
+  情况可以靠 prompt 解决，代价是 VLM 可能读不懂数值（例如面对 0.61 这种中间值选错物理视口）。
+  缓解手段是 §4.8 的 `PROVISIONAL` —— 判不准时不必赌，标待定即可，下次观察再定。这是本设计
+  最需要真机数据验证的一处；C1–C17 的回归测试只能保证测量正确，判读质量必须靠统计。
+  若真机数据表明某个量 VLM 始终判不准，正确的处理是把该量的经验参考线写进 prompt 指引，
+  而不是在代码里加回一条 if。
 - **放开破坏性动作后的基线污染**：快照 revert 是唯一防线，revert 失败必须硬停。种子基线
   （`Small_Phone_seeded`、`/tmp/System_seeded.qcow2`）应在跑之前另存一份离线备份。
 - **agent 声明"不可逆"的可靠性**：`revert_policy=on_demand` 依赖 agent 自我判断，尚无数据支撑。

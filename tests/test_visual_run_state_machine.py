@@ -5,8 +5,8 @@ every VM/VLM boundary with a deterministic in-memory stub.  It protects the run
 loop's orchestration contract while that large method is split into smaller state
 handlers:
 
-* a navigation click increments the action counter, verifies the landing, commits
-  shared coverage, and only then emits its semantic edge;
+* a navigation click increments the action counter, verifies the landing, and
+  emits its semantic edge without closing every action on that control;
 * rejected semantic landings emit neither coverage nor an intended edge;
 * a target that cannot be rebound stays eligible for one retry, then retires only
   node-locally; and
@@ -22,6 +22,7 @@ from __future__ import annotations
 import sys
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 
@@ -56,6 +57,7 @@ class _Graph:
         self.graph = _NodeView(self.nodes)
         self.trace = trace
         self.transitions: List[Dict[str, Any]] = []
+        self.transition_events: List[Dict[str, Any]] = []
         self.abnormal_buttons: List[Dict[str, Any]] = []
         self.saved = 0
         self.stop_reason = "incomplete"
@@ -63,6 +65,27 @@ class _Graph:
     def add_transition(self, **payload: Any) -> None:
         self.trace.append(("edge", payload["src"], payload["dst"]))
         self.transitions.append(payload)
+        event_index = payload.get("event_index")
+        if event_index is not None:
+            self.update_action_event(
+                event_index,
+                target=payload["dst"],
+                outcome=payload.get("effect_verdict", "transitioned"),
+                landing_verified=payload.get("landing_verified"),
+                committed=True,
+            )
+
+    def record_action_event(self, **payload: Any) -> int:
+        event_index = len(self.transition_events) + 1
+        self.transition_events.append({
+            **payload,
+            "action_index": event_index,
+            "evidence": dict(payload.get("evidence") or {}),
+        })
+        return event_index
+
+    def update_action_event(self, event_index: int, **changes: Any) -> None:
+        self.transition_events[event_index - 1].update(changes)
 
     def save(self, _path: str) -> None:
         self.saved += 1
@@ -258,6 +281,7 @@ def _make_engine(
     engine._backtrack_fail_count = 0
     engine._route_blocked_targets = set()
     engine._route_failures = {}
+    engine._route_target_failure_counts = {}
     engine._return_probe_status = {}
     engine._moves_without_new = 0
     engine._last_node_count = 0
@@ -266,6 +290,15 @@ def _make_engine(
     engine._verify_navigation_effect = True
     engine._proactive_return_verification = False
     engine._is_touch = False
+    engine.explorer = SimpleNamespace(
+        last_reason="",
+        choose=lambda *_args, **_kwargs: {
+            "semantic_only": [], "covered": [],
+            "next_action": {
+                "action": {"action_type": "CLICK", "parameters": {}},
+                "choice_id": "c0", "reason": "offline deterministic click",
+            },
+        })
 
     engine.env = _Environment(trace, after_state.encode("ascii"))
     engine._frame_phash = lambda shot: (
@@ -331,7 +364,7 @@ def _make_engine(
         return state_id, is_new
 
     engine._register = register
-    engine._router_identify = lambda obs: (
+    engine._router_identify = lambda obs, source_id=None, step=None: (
         _shot_state_id(obs["screenshot"])
         if _shot_state_id(obs["screenshot"]) in engine.graph.nodes
         else None
@@ -396,10 +429,10 @@ def test_navigation_transaction_order() -> None:
 
     assert result is engine.graph
     assert engine._action_count == 1
-    assert elem.visited
-    assert elem.uid in engine._visited_uids
-    assert engine.region_registry.is_clicked("r-nav", "Network")
-    assert engine.mem.explored == [("root", "Network", True)]
+    assert elem.visited is False
+    assert elem.uid not in engine._visited_uids
+    assert not engine.region_registry.is_clicked("r-nav", "Network")
+    assert engine.mem.explored == []
     assert len(engine.graph.transitions) == 1
     edge = engine.graph.transitions[0]
     assert (edge["src"], edge["dst"]) == ("root", "dst")
@@ -411,8 +444,6 @@ def test_navigation_transaction_order() -> None:
         "env_step",
         "register_destination",
         "commit_start",
-        "region_coverage",
-        "memory_coverage",
         "commit_end",
         "edge",
     ]
@@ -420,8 +451,6 @@ def test_navigation_transaction_order() -> None:
         _event_index(trace, "env_step"),
         next(i for i, item in enumerate(trace) if item[:2] == ("register", "dst")),
         _event_index(trace, "commit_start"),
-        _event_index(trace, "region_coverage"),
-        _event_index(trace, "memory_coverage"),
         _event_index(trace, "commit_end"),
         _event_index(trace, "edge"),
     ]
@@ -605,11 +634,9 @@ def test_failed_rebind_retries_once_then_retires_locally() -> None:
         payload for event, payload in engine.review_debug.events
         if event == "navigation_frontier_select"
     ]
-    assert len(select_events) == 2
-    assert [item["element"] for item in select_events] == [
-        "Unstable target",
-        "Unstable target",
-    ]
+    assert len(select_events) == 1
+    assert len([event for event in trace if event[0] == "rebind"]) == 2
+    assert [item["element"] for item in select_events] == ["Unstable target"]
     assert sum(item[0] == "rebind" for item in trace) == 2
     assert engine._click_failures[("root", elem.uid)] == 2
     assert elem.visited, "second failure must retire only the node-local candidate"
@@ -633,24 +660,103 @@ def test_current_page_scroll_retries_once_then_stops_incomplete() -> None:
     }
     original_register = engine._register
     root_registers = 0
+    scroll_retries = 0
 
     def register_with_failed_scroll_retry(obs, path, replay_hints=None):
         nonlocal root_registers
         state_id, is_new = original_register(obs, path, replay_hints)
         if state_id == "root":
             root_registers += 1
-            if root_registers == 2:
-                engine.graph.scroll_ledger[
-                    "region:r-content"]["observations"] = 2
         return state_id, is_new
 
+    def retry_scroll(_obs, state_id):
+        nonlocal scroll_retries
+        assert state_id == "root"
+        scroll_retries += 1
+        engine.graph.scroll_ledger[
+            "region:r-content"]["observations"] = 2
+
     engine._register = register_with_failed_scroll_retry
+    engine._retry_incomplete_scroll_audit = retry_scroll
     engine.run({"screenshot": b"root"})
 
-    assert root_registers == 2, trace
+    # A known-State scroll retry reuses its durable Region table and must not
+    # trigger a second full registration/perception pass.
+    assert root_registers == 1, trace
+    assert scroll_retries == 1
     assert engine.graph.scroll_ledger[
         "region:r-content"]["observations"] == 2
     assert engine.graph.stop_reason == "scroll_incomplete"
+
+
+def test_incomplete_current_scroll_retries_before_pending_control() -> None:
+    elem = _element("Pending target")
+    engine, trace = _make_engine(elem, max_actions=1)
+    engine.graph.scroll_ledger = {
+        "region:r-content": {
+            "scope_id": "region:r-content",
+            "state_ids": ["root"],
+            "complete": False,
+            "observations": 1,
+        },
+    }
+
+    def retry_scroll(_obs, state_id):
+        assert state_id == "root"
+        trace.append(("scroll_retry", state_id))
+        engine.graph.scroll_ledger["region:r-content"].update(
+            complete=True, observations=2)
+
+    def live_center(target, _obs):
+        complete = engine.graph.scroll_ledger[
+            "region:r-content"]["complete"]
+        trace.append(("rebind", engine._iteration, complete))
+        return list(target.center) if complete else None
+
+    engine._retry_incomplete_scroll_audit = retry_scroll
+    engine._live_center_for = live_center
+    engine.run({"screenshot": b"root"})
+
+    retry_index = _event_index(trace, "scroll_retry")
+    rebind_index = _event_index(trace, "rebind")
+    assert retry_index < rebind_index, trace
+    assert engine._action_count == 1
+    assert len(engine.env.steps) == 1
+    assert engine.graph.scroll_ledger[
+        "region:r-content"]["complete"] is True
+
+
+def test_exhausted_control_frontier_routes_to_another_incomplete_scroll_state():
+    elem = _element("Already covered")
+    elem.visited = True
+    engine, trace = _make_engine(elem, max_actions=3)
+    engine._state_data["audit"] = {
+        "path": [{"action_type": "CLICK", "parameters": {}}],
+        "replay_hints": [None],
+        "elements": [elem],
+        "page_name": "Audit",
+    }
+    engine.graph.scroll_ledger = {
+        "state:audit:page": {
+            "scope_id": "state:audit:page",
+            "state_ids": ["audit"],
+            "complete": False,
+            "observations": 1,
+        },
+    }
+    retried = []
+
+    def retry_scroll(_obs, state_id):
+        retried.append(state_id)
+        engine.graph.scroll_ledger["state:audit:page"].update(
+            complete=True, observations=2)
+
+    engine._retry_incomplete_scroll_audit = retry_scroll
+    engine.run({"screenshot": b"root"})
+
+    assert ("route", 1, "root", "audit") in trace
+    assert retried == ["audit"]
+    assert engine.graph.stop_reason == "frontier_empty"
 
 
 def test_frontier_route_defers_click_to_next_iteration() -> None:
@@ -678,9 +784,10 @@ def test_frontier_route_defers_click_to_next_iteration() -> None:
     assert engine.graph.transitions[0]["src"] == "target"
 
 
-def test_empty_post_click_grounding_stops_without_graph_pollution() -> None:
+def test_empty_post_click_grounding_retries_locally_without_graph_pollution() -> None:
     elem = _element("Background")
-    engine, _trace = _make_engine(elem, after_state="empty-grounding")
+    engine, _trace = _make_engine(
+        elem, after_state="empty-grounding", max_actions=3)
     normal_register = engine._register
 
     def fail_empty_destination(obs, path, replay_hints=None):
@@ -689,15 +796,20 @@ def test_empty_post_click_grounding_stops_without_graph_pollution() -> None:
         return normal_register(obs, path, replay_hints)
 
     engine._register = fail_empty_destination
+    engine._router_back = lambda _obs, source_id=None: {
+        "screenshot": b"root"}
     engine.run({"screenshot": b"root"})
 
     assert engine.graph.nodes == {"root"}
     assert engine.graph.transitions == []
-    assert not elem.visited
+    assert engine._action_count == 2
+    assert elem.visited
+    assert elem.abnormal_reason == "action_verification_failed"
     assert elem.uid not in engine._visited_uids
     assert engine.region_registry.clicked == set()
     assert engine.mem.explored == []
-    assert engine.graph.stop_reason == "perception_unavailable"
+    assert engine._click_failures[("root", elem.uid)] == 2
+    assert engine.graph.stop_reason == "frontier_empty"
     assert engine.graph.saved >= 1
 
 
@@ -779,6 +891,84 @@ def test_stateful_no_effect_discards_new_jitter_state_and_retries() -> None:
         item[0] == "iteration" and item[2] == "root-jitter"
         for item in trace
     )
+
+
+def test_non_stateful_deny_return_clears_pending_unknown_mutation() -> None:
+    deny = _element("Deny")
+    deny.visited = True
+    deny.exploration_status = "complete"
+    engine, _trace = _make_engine(
+        deny,
+        candidate_state="permission-dialog",
+        after_state="permission-detail",
+        max_actions=2,
+    )
+    baseline = _element("Allow Do Not Disturb")
+    baseline.stateful = True
+    baseline.state_key = "allow_do_not_disturb"
+    baseline.state_value = "off"
+    baseline.effect_scope = "function_set"
+    baseline.reversible = True
+    baseline.risk = "none"
+    restore_key = engine._stateful_candidate_key(baseline)
+    engine._active_state_mutation = {
+        "mutation_id": "m-confirm",
+        "source_state": "permission-detail",
+        "mutated_state": "permission-dialog",
+        "state_key": "allow_do_not_disturb",
+        "before_value": "off",
+        "after_value": "unknown",
+        "restore_candidate_key": restore_key,
+        "restore_before_value": "off",
+    }
+    engine._state_data["permission-dialog"] = {
+        "path": [],
+        "replay_hints": [],
+        "elements": [deny],
+        "page_name": "Permission dialog",
+    }
+    engine.router.node_out_edges = lambda node_id, arrival_source_id=None: {
+        "deny": {
+            "label": "Deny",
+            "region": deny.region,
+            "dst": "permission-detail",
+            "source_id": node_id,
+            "element_id": str(deny.id),
+            "provenance": "context_predicted",
+            "effect_kind": "return_via_control",
+            "action": {"action_type": "CLICK"},
+            "route_context": str(arrival_source_id or ""),
+        },
+    }
+    real_register = engine._register
+
+    def expose_fresh_baseline(obs, path, replay_hints=None):
+        result = real_register(obs, path, replay_hints)
+        if obs["screenshot"] == b"permission-detail":
+            engine._last_live_observation_elements = [baseline]
+            engine._last_live_observation_state_id = "permission-detail"
+        return result
+
+    engine._register = expose_fresh_baseline
+    engine.run({"screenshot": b"permission-dialog"})
+
+    assert engine._action_count == 1
+    assert engine._active_state_mutation is None
+    assert engine._stateful_inflight is None
+    assert engine.graph.stop_reason == "frontier_empty"
+    assert deny.exploration_status == "complete"
+    assert deny.visited is True
+    assert any(
+        event == "stateful_baseline_return"
+        for event, _payload in engine.review_debug.events
+    )
+    deny_attempt = next(
+        event for event in engine.graph.transition_events
+        if event.get("element_label") == "Deny")
+    assert deny_attempt["evidence"]["mutation_id"] == "m-confirm"
+    assert deny_attempt["evidence"]["purpose"] == "restore"
+    assert deny_attempt["evidence"]["restoration_kind"] == \
+        "verified_baseline_return"
 
 
 def test_stateful_function_delta_ignores_inverse_but_detects_new_control() -> None:
@@ -922,7 +1112,7 @@ def test_unknown_relaunch_landing_registers_actual_node_before_fail_closed() -> 
     assert engine.graph.stop_reason == "state_restore_failed"
 
 
-def test_successful_resume_clears_stale_restore_failure_before_route_failure() -> None:
+def test_successful_resume_clears_stale_restore_failure_and_retires_locally() -> None:
     elem = _element("Target")
     engine, trace = _make_engine(
         elem,
@@ -952,7 +1142,7 @@ def test_successful_resume_clears_stale_restore_failure_before_route_failure() -
     engine.router.route_to = fail_route
     engine.run({"screenshot": b"root"})
 
-    assert engine._backtrack_fail_count == 1
+    assert engine._backtrack_fail_count == 2
     assert ("unreachable", "target") not in trace
     assert engine._route_blocked_targets == {"target"}
     assert engine._route_failures[("root", "target")]["status"] == "retryable"
@@ -961,7 +1151,299 @@ def test_successful_resume_clears_stale_restore_failure_before_route_failure() -
         state_id: list(data.get("path") or [])
         for state_id, data in engine._state_data.items()
     } == before_paths
-    assert engine.graph.stop_reason == "routing_incomplete"
+    assert elem.exploration_status == "terminal"
+    assert elem.abnormal_reason == "route_unavailable"
+    assert engine.graph.stop_reason == "frontier_empty"
+
+
+def test_route_failures_are_bounded_per_target_not_globally() -> None:
+    first = _element("First historical target")
+    second = _element("Second historical target")
+    second.id = 8
+    second.uid = "uid-second-historical-target"
+    engine, trace = _make_engine(
+        first,
+        candidate_state="first",
+        frontier_target="first",
+        max_actions=5,
+    )
+    engine.graph.nodes.update({"root", "first", "second"})
+    engine._state_data["root"] = {
+        "path": [],
+        "replay_hints": [],
+        "elements": [],
+        "page_name": "Root",
+    }
+    engine._state_data["second"] = {
+        "path": [{"action_type": "CLICK", "parameters": {}}],
+        "replay_hints": [None],
+        "elements": [second],
+        "page_name": "Second",
+    }
+    candidates = {"first": first, "second": second}
+    engine._unvisited_candidates = lambda state_id: (
+        [candidates[state_id]]
+        if state_id in candidates and not candidates[state_id].visited
+        else []
+    )
+
+    def nearest(_current_id):
+        for target_id in ("first", "second"):
+            if (
+                target_id not in engine._route_blocked_targets
+                and engine._unvisited_candidates(target_id)
+            ):
+                return target_id
+        return None
+
+    engine._nearest_unexplored_node = nearest
+
+    def fail_on_known_live_state(obs, current_id, target_id):
+        engine.router.routed = True
+        trace.append(("per_target_route_failed", current_id, target_id))
+        return SimpleNamespace(
+            arrived=False,
+            observation=obs,
+            status="blocked",
+            failure_kind="no_verified_path",
+            landed_id="root",
+            attempts_used=1,
+            action_dispatched=False,
+        )
+
+    engine.router.route_to = fail_on_known_live_state
+    engine.run({"screenshot": b"root"})
+
+    attempts = [
+        event[2] for event in trace if event[0] == "per_target_route_failed"
+    ]
+    assert attempts == ["first", "second", "first", "second"]
+    assert first.exploration_status == "terminal"
+    assert second.exploration_status == "terminal"
+    assert engine._route_target_failure_counts == {"first": 2, "second": 2}
+    assert engine._backtrack_fail_count == 4
+    assert engine.graph.stop_reason == "frontier_empty"
+
+
+def test_bounded_route_to_known_state_retires_only_historical_target() -> None:
+    elem = _element("Historical target")
+    engine, trace = _make_engine(
+        elem,
+        candidate_state="target",
+        frontier_target="target",
+        max_actions=5,
+    )
+    engine.graph.nodes.update({"root", "target"})
+    engine._state_data["root"] = {
+        "path": [],
+        "replay_hints": [],
+        "elements": [],
+        "page_name": "Root",
+    }
+
+    route_attempts = 0
+
+    def fail_on_known_live_state(obs, current_id, target_id):
+        nonlocal route_attempts
+        route_attempts += 1
+        engine.router.routed = True
+        trace.append(("bounded_route_failed", current_id, target_id))
+        return SimpleNamespace(
+            arrived=False,
+            observation=obs,
+            status="retryable",
+            failure_kind="identity_mismatch",
+            landed_id="root",
+            attempts_used=1,
+            action_dispatched=True,
+        )
+
+    engine.router.route_to = fail_on_known_live_state
+    engine.run({"screenshot": b"root"})
+
+    assert elem.visited is True
+    assert route_attempts == 2
+    assert elem.exploration_status == "terminal"
+    assert elem.abnormal_reason == "route_unavailable"
+    assert engine.graph.abnormal_buttons == [{
+        "state_id": "target",
+        "element_id": str(elem.id),
+        "element_uid": elem.uid,
+        "element_name": elem.name,
+        "region": elem.region,
+        "region_id": elem.region_id,
+        "reason": "route_unavailable",
+        "detail": (
+            "bounded route replay landed on known state root; retired for "
+            "this run without claiming the control absent"
+        ),
+        "action": None,
+        "evidence": {
+            "kind": "route_unavailable",
+            "attempts_used": 2,
+            "failure_kind": "identity_mismatch",
+            "landed_state_id": "root",
+        },
+    }]
+    assert ("unreachable", "target") not in trace
+    assert engine.region_registry.clicked == set()
+    assert engine.mem.explored == []
+    assert engine.graph.stop_reason == "frontier_empty"
+
+
+def test_bounded_route_retires_later_exposed_source_local_candidates() -> None:
+    primary = _element("Primary historical target")
+    deferred = _element("Deferred historical target")
+    deferred.id = 8
+    deferred.uid = "uid-deferred-historical-target"
+    deferred.exploration_status = "deferred_return"
+    engine, trace = _make_engine(
+        primary,
+        candidate_state="target",
+        frontier_target="target",
+        max_actions=5,
+    )
+    engine.graph.nodes.update({"root", "target"})
+    engine._state_data["root"] = {
+        "path": [],
+        "replay_hints": [],
+        "elements": [],
+        "page_name": "Root",
+    }
+    engine._state_data["target"]["elements"] = [primary, deferred]
+
+    def candidates(state_id):
+        if state_id != "target":
+            return []
+        if not primary.visited:
+            return [primary]
+        if not deferred.visited:
+            return [deferred]
+        return []
+
+    engine._unvisited_candidates = candidates
+    engine._nearest_unexplored_node = lambda _current_id: (
+        "target"
+        if (
+            "target" not in engine._route_blocked_targets
+            and candidates("target")
+        )
+        else None
+    )
+    route_attempts = 0
+
+    def fail_on_known_live_state(obs, current_id, target_id):
+        nonlocal route_attempts
+        route_attempts += 1
+        engine.router.routed = True
+        trace.append(("deferred_route_failed", current_id, target_id))
+        return SimpleNamespace(
+            arrived=False,
+            observation=obs,
+            status="blocked",
+            failure_kind="no_verified_path",
+            landed_id="root",
+            attempts_used=1,
+            action_dispatched=False,
+        )
+
+    engine.router.route_to = fail_on_known_live_state
+    engine.run({"screenshot": b"root"})
+
+    assert route_attempts == 2
+    assert primary.exploration_status == "terminal"
+    assert deferred.exploration_status == "terminal"
+    assert [
+        item["element_name"] for item in engine.graph.abnormal_buttons
+    ] == [primary.name, deferred.name]
+    assert engine.graph.stop_reason == "frontier_empty"
+
+
+def test_failed_route_uses_recovered_known_landing_for_retirement() -> None:
+    elem = _element("Historical target")
+    engine, trace = _make_engine(
+        elem,
+        candidate_state="target",
+        frontier_target="target",
+        max_actions=5,
+    )
+    engine.graph.nodes.update({"root", "target"})
+    engine._state_data["root"] = {
+        "path": [],
+        "replay_hints": [],
+        "elements": [],
+        "page_name": "Root",
+    }
+
+    route_attempts = 0
+
+    def fail_before_identifying_landing(obs, current_id, target_id):
+        nonlocal route_attempts
+        route_attempts += 1
+        engine.router.routed = True
+        trace.append(("route_identity_unknown", current_id, target_id))
+        return SimpleNamespace(
+            arrived=False,
+            observation=obs,
+            status="retryable",
+            failure_kind="identity_unknown",
+            landed_id=None,
+            attempts_used=2,
+            action_dispatched=True,
+        )
+
+    engine.router.route_to = fail_before_identifying_landing
+    engine.run({"screenshot": b"root"})
+
+    assert route_attempts == 1
+    assert elem.exploration_status == "terminal"
+    assert elem.abnormal_reason == "route_unavailable"
+    assert engine.graph.abnormal_buttons[0]["evidence"] == {
+        "kind": "route_unavailable",
+        "attempts_used": 2,
+        "failure_kind": "identity_unknown",
+        "landed_state_id": "root",
+    }
+    assert engine._route_failures[("root", "target")]["landed_id"] == "root"
+    assert engine.graph.stop_reason == "frontier_empty"
+
+
+def test_bounded_route_retirement_never_closes_active_restore_target() -> None:
+    elem = _element("Restore target")
+    engine, trace = _make_engine(
+        elem,
+        candidate_state="target",
+        frontier_target="target",
+        max_actions=5,
+    )
+    engine.graph.nodes.update({"root", "target"})
+    engine._state_data["root"] = {
+        "path": [],
+        "replay_hints": [],
+        "elements": [],
+        "page_name": "Root",
+    }
+    engine._active_state_mutation = {"mutated_state": "target"}
+
+    def fail_restore(obs, current_id, target_id):
+        engine.router.routed = True
+        trace.append(("bounded_restore_failed", current_id, target_id))
+        return SimpleNamespace(
+            arrived=False,
+            observation=obs,
+            status="retryable",
+            failure_kind="identity_mismatch",
+            landed_id="root",
+            attempts_used=2,
+            action_dispatched=True,
+        )
+
+    engine.router.route_to = fail_restore
+    engine.run({"screenshot": b"root"})
+
+    assert elem.visited is False
+    assert engine.graph.abnormal_buttons == []
+    assert engine.graph.stop_reason == "state_restore_failed"
 
 
 def main() -> int:
@@ -975,6 +1457,7 @@ def main() -> int:
         test_stranded_pre_click_source_is_quarantined_by_real_run_loop,
         test_failed_rebind_retries_once_then_retires_locally,
         test_current_page_scroll_retries_once_then_stops_incomplete,
+        test_incomplete_current_scroll_retries_before_pending_control,
         test_frontier_route_defers_click_to_next_iteration,
         test_empty_post_click_grounding_stops_without_graph_pollution,
         test_app_crash_button_is_recorded_and_retired_without_edge,
@@ -983,7 +1466,11 @@ def main() -> int:
         test_known_relaunch_landing_adopts_persisted_path,
         test_stateful_crash_with_unknown_value_stops_fail_closed,
         test_unknown_relaunch_landing_does_not_add_node,
-        test_successful_resume_clears_stale_restore_failure_before_route_failure,
+        test_successful_resume_clears_stale_restore_failure_and_retires_locally,
+        test_route_failures_are_bounded_per_target_not_globally,
+        test_bounded_route_to_known_state_retires_only_historical_target,
+        test_bounded_route_retires_later_exposed_source_local_candidates,
+        test_bounded_route_retirement_never_closes_active_restore_target,
     ]
     for test in tests:
         test()

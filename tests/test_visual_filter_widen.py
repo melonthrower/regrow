@@ -1,10 +1,8 @@
-"""Priority-1 offline test: direct-danger guard + widened candidate categories.
+"""Priority-1 offline test: semantic danger guard + widened categories.
 
 No emulator, no VLM. Exercises the pure helpers in visual_filter that classify
 which rows survive inventory filtering. Validates:
-  1. The Engine's exact-name safety net no longer wipes Reset/Delete/Erase/
-     Remove/Uninstall/Format rows, while direct session-ending controls remain
-     blocked even if their VLM category drifts.
+  1. Element names never decide safety; only explicit category/risk evidence does.
   2. is_enqueueable keeps navigation/shallow/display and excludes only dangerous.
   3. candidate_priority orders nav < unknown < shallow < display (explore-order
      hint, not a keep/drop signal).
@@ -16,8 +14,8 @@ from gui_rewalk.src.core.visual_traversal import visual_filter as vf
 from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
 
 
-def _element(name):
-    return VisualElement(0, name, [0, 0, 10, 10], [5, 5])
+def _element(name, **kwargs):
+    return VisualElement(0, name, [0, 0, 10, 10], [5, 5], **kwargs)
 
 
 def main():
@@ -40,13 +38,12 @@ def main():
         assert vf.effective_category(cat, name) == cat
         assert vf.is_enqueueable(cat, name), f"{name!r} should be enqueueable"
         assert not _element(name).is_dangerous(), \
-            f"{name!r} wrongly hit the Engine direct-danger guard"
+            f"{name!r} wrongly changed safety without semantic evidence"
     print(f"[1a] {len(recovered)} reset/delete/remove/uninstall/format rows "
           f"recovered (no longer force-dropped)")
 
-    # 1b. Direct session-ending labels remain a deterministic Engine guard even
-    #     when the VLM category is wrong. The filter itself still trusts category.
-    still_danger = [
+    # 1b. Names alone never override the semantic category/risk contract.
+    label_only = [
         ("Shut down", "navigation"),
         ("Power off", "shallow"),
         ("Reboot", "navigation"),
@@ -58,14 +55,18 @@ def main():
         ("注销", "navigation"),
         ("恢复出厂", "navigation"),
     ]
-    for name, cat in still_danger:
+    for name, cat in label_only:
         assert vf.effective_category(cat, name) == cat
-        assert _element(name).is_dangerous(), \
-            f"{name!r} must hit the Engine direct-danger guard"
+        assert not _element(name, category=cat).is_dangerous(), \
+            f"{name!r} must not hit a name-based danger guard"
+    assert _element("Any label", category="dangerous").is_dangerous()
+    assert _element(
+        "Any label", category="navigation", risk="destructive"
+    ).is_dangerous()
     assert not _element("Restart tour").is_dangerous()
     assert not _element("Format SD card").is_dangerous()
-    print(f"[1b] {len(still_danger)} direct session-ending labels guarded; "
-          "Restart tour / Format SD card remain explorable")
+    print(f"[1b] {len(label_only)} labels do not decide safety; explicit "
+          "dangerous category/destructive risk is guarded")
 
     # 2. display/shallow are KEPT (enqueueable) — the dominant silent drop is gone.
     for cat in ("display", "shallow", "navigation", ""):
@@ -85,8 +86,8 @@ def main():
     print(f"[3] priority order nav({p_nav}) == unknown({p_unk}) < "
           f"shallow({p_sh}) < display({p_dis})")
 
-    print("ALL PASS — exact direct-danger guard blocks session killers without "
-          "substring false positives; display/shallow rows remain inventory.")
+    print("ALL PASS — danger is semantic rather than name-hardcoded; "
+          "display/shallow rows remain inventory.")
 
 
 if __name__ == "__main__":

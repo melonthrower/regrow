@@ -10,11 +10,15 @@ import re
 from typing import Any, Dict, List, Optional
 
 from .common import _img_arr, _norm_fn, _parse_json
+from ..action_space import (
+    action_is_targeted, is_android, normalize_native_action,
+)
 from ..prompts.navigation import (
     build_return_path_prompt,
 )
 from ..prompts.identity_candidates import (
-    build_candidate_block_identity_prompt,
+    build_region_correspondence_prompt,
+    build_page_candidate_selection_prompt,
     build_page_name_disambiguation_prompt,
     build_pair_page_identity_prompt,
 )
@@ -36,6 +40,9 @@ class PageIdentityJudge:
         self.ledger = ledger
         self.last_reason = ""
         self.last_choice = "NEW"
+        self.last_candidate_choice = "NEW"
+        self.last_candidate_reason = ""
+        self.last_name_disambiguation_response = ""
 
     def _judge(self, candidate_bytes: bytes, current_bytes: bytes,
                cand_meta: Optional[Dict[str, Any]] = None) -> bool:
@@ -74,45 +81,78 @@ class PageIdentityJudge:
 
     def which_page(self, current_bytes: bytes, candidates,
                    transition=None, current_observation=None) -> str:
-        """Confirm the only candidate with the current observation's name."""
+        """Shortlist by text and verify candidates one full pair at a time."""
         self.last_choice = "NEW"
         self.last_reason = ""
+        self.last_candidate_choice = "NEW"
+        self.last_candidate_reason = ""
         if self.agent is None or not current_bytes or not candidates:
-            self.last_reason = "same-name identity unavailable"
+            self.last_reason = "page identity unavailable"
             return "NEW"
-        current_name = _norm_fn(
-            (current_observation or {}).get("page") or "")
-        matching = []
-        for candidate in candidates:
-            descriptor = candidate.get("descriptor") or {}
-            if current_name and _norm_fn(descriptor.get("name") or "") \
-                    == current_name:
-                matching.append(candidate)
-        if len(matching) != 1:
-            self.last_reason = (
-                "no same-name candidate" if not matching
-                else "same-name candidate is not unique")
-            return "NEW"
-        candidate = matching[0]
-        sid = str(candidate.get("sid") or "")
-        path = str(candidate.get("screenshot_path") or "")
-        if not sid or not path:
-            self.last_reason = "same-name candidate lacks visual evidence"
-            return "NEW"
-        try:
-            with open(path, "rb") as stream:
-                candidate_bytes = stream.read()
-        except OSError as exc:
-            self.last_reason = f"candidate screenshot unavailable: {exc}"[:200]
-            return "NEW"
-        if not self.same_page(candidate_bytes, current_bytes):
-            return "NEW"
-        self.last_choice = sid
-        return sid
+        remaining = list(candidates)
+        while remaining:
+            selected = remaining[0] if len(remaining) == 1 else None
+            if selected is None:
+                labels = {}
+                descriptions = []
+                for index, candidate in enumerate(remaining, 1):
+                    label = f"C{index}"
+                    labels[label] = candidate
+                    descriptions.append({
+                        "candidate": label,
+                        "description": candidate.get("descriptor") or {},
+                    })
+                current_description = dict(current_observation or {})
+                transition = transition or {}
+                source_name = str(transition.get("source_name") or "").strip()
+                clicked_label = str(transition.get("clicked_label") or "").strip()
+                if source_name:
+                    current_description["arrived_from"] = source_name
+                if clicked_label:
+                    current_description["opening_action"] = clicked_label
+                prompt = build_page_candidate_selection_prompt(
+                    current_description, descriptions)
+                try:
+                    from ..visual_cache import predict_mm_role
+                    response, *_ = predict_mm_role(
+                        self.agent, "page_identity_candidate_selection", prompt,
+                        [], self.ledger)
+                except Exception as exc:
+                    logger.warning("page candidate selection failed: %s", exc)
+                    self.last_reason = "candidate selection failed"
+                    return "NEW"
+                parsed = _parse_json(response)
+                label = str((parsed or {}).get("candidate") or "").strip().upper() \
+                    if isinstance(parsed, dict) else ""
+                self.last_reason = str((parsed or {}).get("reason") or "")[:200] \
+                    if isinstance(parsed, dict) else "invalid candidate selection"
+                self.last_candidate_choice = label or "NEW"
+                self.last_candidate_reason = self.last_reason
+                selected = labels.get(label)
+                if selected is None:
+                    return "NEW"
+            sid = str(selected.get("sid") or "")
+            path = str(selected.get("screenshot_path") or "")
+            if not sid or not path:
+                remaining.remove(selected)
+                continue
+            try:
+                with open(path, "rb") as stream:
+                    candidate_bytes = stream.read()
+            except OSError:
+                remaining.remove(selected)
+                continue
+            if self.same_page(candidate_bytes, current_bytes):
+                self.last_choice = sid
+                return sid
+            remaining.remove(selected)
+        self.last_reason = self.last_reason or "all shortlisted screenshots differ"
+        return "NEW"
 
     def distinguish_names(self, image1: bytes, image2: bytes, *,
                           shared_name: str, reserved_names=()):
         """Return two distinct display labels without changing stable ids."""
+        self.last_name_disambiguation_response = ""
         if self.agent is None or not image1 or not image2:
             return None
         prompt = build_page_name_disambiguation_prompt(
@@ -125,15 +165,13 @@ class PageIdentityJudge:
         except Exception as exc:
             logger.warning("page-name disambiguation failed: %s", exc)
             return None
+        self.last_name_disambiguation_response = str(response or "")
         parsed = _parse_json(response)
         if not isinstance(parsed, dict):
             return None
         first = " ".join(str(parsed.get("image1_name") or "").split())
         second = " ".join(str(parsed.get("image2_name") or "").split())
-        reserved = {_norm_fn(name) for name in reserved_names}
-        if (not first or not second or _norm_fn(first) == _norm_fn(second)
-                or _norm_fn(first) in reserved
-                or _norm_fn(second) in reserved):
+        if not first or not second or _norm_fn(first) == _norm_fn(second):
             return None
         return first, second
 
@@ -168,6 +206,11 @@ class PageIdentityJudge:
         raw_action = parsed.get("action")
         choice = str(parsed.get("choice_id") or "").strip()
         reason = str(parsed.get("reason") or "")[:200]
+        if isinstance(raw_action, dict):
+            raw_action = dict(raw_action)
+            nested_choice = str(raw_action.pop("choice_id", "") or "").strip()
+            if not choice:
+                choice = nested_choice
         # Read historical cached replies while the new native-action contract
         # rolls out. They are normalized immediately and never persisted as the
         # judge's public result shape.
@@ -177,45 +220,33 @@ class PageIdentityJudge:
                 return {**deferred, "reason": reason or "model deferred"}
             if legacy == "BACK":
                 raw_action = ({"action_type": "navigate_back"}
-                              if str(platform).casefold() in {
-                                  "android", "mobile", "androidworld", "mobileworld"}
+                              if is_android(platform)
                               else {"action_type": "PRESS",
                                     "parameters": {"key": "esc"}})
                 decision = "EXECUTE"
             elif legacy == "CLICK":
                 raw_action = {"action_type": (
-                    "click" if str(platform).casefold() in {
-                        "android", "mobile", "androidworld", "mobileworld"}
+                    "click" if is_android(platform)
                     else "CLICK")}
                 decision = "EXECUTE"
         if decision == "DEFER":
             return {**deferred, "reason": reason or "model deferred"}
+        if decision == "NO_ACTION":
+            return {
+                "decision": "NO_ACTION", "action": {}, "choice_id": "",
+                "reason": reason or "the observed transition already returned",
+            }
         if decision != "EXECUTE" or not isinstance(raw_action, dict):
             return {**deferred, "reason": reason or "invalid return decision"}
-        action = dict(raw_action)
-        action_type = str(action.get("action_type") or "").strip()
-        mobile = str(platform).casefold() in {
-            "android", "mobile", "androidworld", "mobileworld"}
-        mobile_types = {
-            "click", "double_tap", "input_text", "keyboard_enter",
-            "long_press", "navigate_back", "navigate_home", "open_app",
-            "scroll", "swipe", "wait",
-        }
-        desktop_types = {
-            "MOVE_TO", "CLICK", "MOUSE_DOWN", "MOUSE_UP", "RIGHT_CLICK",
-            "DOUBLE_CLICK", "DRAG_TO", "SCROLL", "TYPING", "PRESS",
-            "KEY_DOWN", "KEY_UP", "HOTKEY", "WAIT",
-        }
-        normalized_type = action_type.casefold() if mobile else action_type.upper()
-        if normalized_type not in (mobile_types if mobile else desktop_types):
+        action, error = normalize_native_action(
+            raw_action, platform=platform)
+        if action is None:
             return {**deferred, "reason": reason or "invalid platform action"}
-        action["action_type"] = normalized_type
-        targeted = ({"click", "double_tap", "long_press", "input_text"}
-                    if mobile else
-                    {"MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"})
+        normalized_type = str(action.get("action_type") or "")
+        targeted = action_is_targeted(platform, normalized_type)
         if choice and choice not in allowed:
             return {**deferred, "reason": reason or "invalid return control"}
-        if normalized_type in targeted and not choice:
+        if targeted and not choice:
             params = action.get("parameters") if isinstance(
                 action.get("parameters"), dict) else action
             if params.get("x") is None or params.get("y") is None:
@@ -229,65 +260,73 @@ class PageIdentityJudge:
 
 
 class BlockIdentityJudge:
-    """One-call visual alignment of current block crops to bounded concepts."""
+    """Text alignment of the recorded region tables of two known interfaces."""
 
     def __init__(self, agent, ledger=None):
         self.agent = agent
         self.ledger = ledger
         self.last_raw_response = ""
 
-    def which_block(self, screenshot: bytes, current_crop: bytes,
-                    candidate_atlas: bytes, current_observation,
-                    candidates) -> Optional[str]:
-        """Choose one stable block through deduplicated prompt-local ids."""
+    def align_regions(self, interface_a: str, regions_a,
+                      interface_b: str, regions_b) -> Optional[Dict[str, Any]]:
+        """Return a validated request-local correspondence between two tables."""
         self.last_raw_response = ""
-        if (self.agent is None or not screenshot or not current_crop
-                or not candidate_atlas or not candidates):
+        if self.agent is None or not regions_a or not regions_b:
             return None
-        prompt_candidates = []
-        by_choice = {}
-        for index, candidate in enumerate(candidates):
-            stable_id = str(candidate.get("concept_id") or "")
-            if not stable_id or stable_id in by_choice.values():
-                continue
-            choice_id = f"b{index}"
-            by_choice[choice_id] = stable_id
-            prompt_candidates.append({
-                "choice": choice_id,
-                "role": str(candidate.get("role") or ""),
-                "members": list(candidate.get("names") or
-                                candidate.get("member_tokens") or []),
-            })
-        if not prompt_candidates:
-            return None
-        prompt = build_candidate_block_identity_prompt(
-            current_observation={
-                "role": str((current_observation or {}).get("role") or ""),
-                "members": list(
-                    (current_observation or {}).get("members") or []),
-                "note": str((current_observation or {}).get("note") or ""),
-            },
-            candidates=prompt_candidates,
-        )
+        prompt = build_region_correspondence_prompt(
+            interface_a, regions_a, interface_b, regions_b)
         try:
             from ..visual_cache import predict_mm_role
             response, *_ = predict_mm_role(
-                self.agent, "block_identity", prompt,
-                [_img_arr(screenshot), _img_arr(current_crop),
-                 _img_arr(candidate_atlas)],
+                self.agent, "region_identity", prompt, [],
                 self.ledger, max_attempts=1)
         except Exception as exc:
-            logger.warning("block identity choice failed: %s", exc)
+            logger.warning("region correspondence failed: %s", exc)
             return None
         self.last_raw_response = str(response or "")
         parsed = _parse_json(response)
         if not isinstance(parsed, dict):
             return None
-        choice = str(parsed.get("choice") or "").strip()
-        if choice == "NO_MATCH":
+        a_labels = {str(row.get("region") or "") for row in regions_a}
+        b_labels = {str(row.get("region") or "") for row in regions_b}
+        pairs = parsed.get("same_regions")
+        final_a = parsed.get("interface_a_final_regions")
+        final_b = parsed.get("interface_b_final_regions")
+        if not isinstance(pairs, list) or not isinstance(final_a, list) \
+                or not isinstance(final_b, list):
             return None
-        return by_choice.get(choice)
-
+        used_a, used_b, shared = set(), set(), set()
+        clean_pairs = []
+        for row in pairs:
+            if not isinstance(row, dict):
+                return None
+            shared_label = str(row.get("same_region") or "")
+            a_label = str(row.get("interface_a_region") or "")
+            b_label = str(row.get("interface_b_region") or "")
+            if (not shared_label.startswith("S") or shared_label in shared
+                    or a_label not in a_labels or b_label not in b_labels
+                    or a_label in used_a or b_label in used_b):
+                return None
+            shared.add(shared_label)
+            used_a.add(a_label)
+            used_b.add(b_label)
+            clean_pairs.append({
+                "same_region": shared_label,
+                "interface_a_region": a_label,
+                "interface_b_region": b_label,
+            })
+        expected_a = (a_labels - used_a) | shared
+        expected_b = (b_labels - used_b) | shared
+        if (len(final_a) != len(set(map(str, final_a)))
+                or len(final_b) != len(set(map(str, final_b)))
+                or set(map(str, final_a)) != expected_a
+                or set(map(str, final_b)) != expected_b):
+            return None
+        return {
+            "same_regions": clean_pairs,
+            "interface_a_final_regions": list(map(str, final_a)),
+            "interface_b_final_regions": list(map(str, final_b)),
+        }
 
 # ── App-focus guard ───────────────────────────────────────────────────────
 

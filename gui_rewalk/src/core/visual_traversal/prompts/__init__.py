@@ -11,10 +11,9 @@ from .navigation import (
     APP_FOCUS_PROMPT,
     INTERRUPTION_DISMISS_PROMPT,
     STATEFUL_RISK_PROMPT,
-    build_block_localization_prompt,
 )
 from .identity_candidates import (
-    build_candidate_block_identity_prompt,
+    build_region_correspondence_prompt,
     build_page_name_disambiguation_prompt,
     build_pair_page_identity_prompt,
 )
@@ -29,8 +28,7 @@ __all__ = [
     "STATEFUL_RISK_PROMPT",
     "VLM_GROUNDING_PROMPT",
     "VLM_NAMING_PROMPT",
-    "build_block_localization_prompt",
-    "build_candidate_block_identity_prompt",
+    "build_region_correspondence_prompt",
     "build_page_name_disambiguation_prompt",
     "build_pair_page_identity_prompt",
     "build_explorer_prompt",

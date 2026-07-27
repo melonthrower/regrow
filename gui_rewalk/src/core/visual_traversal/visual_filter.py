@@ -371,7 +371,6 @@ def candidate_priority(category: Optional[str], name: Optional[str]) -> int:
     return _CATEGORY_PRIORITY.get(effective_category(category, name), 1)
 
 
-_SYSTEM_SETTINGS_UNLOCK_REASON = "system_settings_unlock"
 _DISABLED_REASONS = frozenset({"disabled", "not_enabled", "unavailable"})
 
 
@@ -385,11 +384,8 @@ def candidate_access_outcome(
 ) -> Optional[str]:
     """Return the terminal access outcome, or ``None`` when exploration is safe.
 
-    Missing fields preserve legacy behavior.  Permission evidence is fail-closed.
-    The sole automatic exception is a VLM-confirmed, currently enabled, password-
-    free system Settings unlock control.  That exception is keyed by structured
-    semantic context plus category/type; element-name strings are never inspected.
-    Application login and unknown permission contexts are therefore never auto-run.
+    Missing fields preserve legacy behavior. Permission evidence is fail-closed
+    and has no application-, control-, or page-specific exception.
     """
     reason = " ".join(str(blocked_reason or "").strip().lower().split())
     if enabled is False or reason in _DISABLED_REASONS:
@@ -399,17 +395,6 @@ def candidate_access_outcome(
     if not permission_evidence:
         return None
 
-    category_value = effective_category(category, None)
-    type_value = " ".join(str(el_type or "").strip().lower().split())
-    system_unlock_allowed = (
-        enabled is True
-        and bool(requires_permission)
-        and reason == _SYSTEM_SETTINGS_UNLOCK_REASON
-        and category_value == NAVIGATION_CATEGORY
-        and type_value in {"button", "link"}
-    )
-    if system_unlock_allowed:
-        return None
     return "permission_blocked"
 
 

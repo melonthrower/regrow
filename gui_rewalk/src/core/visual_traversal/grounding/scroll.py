@@ -5,6 +5,7 @@ it does not import or own the traversal engine.
 """
 from __future__ import annotations
 
+import io
 import logging
 import os
 import re
@@ -33,13 +34,15 @@ MAX_BELOW_FOLD_ON_RUNAWAY = 12
 VIEW_STABLE_DISTANCE = 4
 STITCH_SCROLL_FRAC = 0.42
 STITCH_MAX_SCROLL_STEPS = 14
+REGION_SCROLL_SAFETY_MAX_STEPS = 96
 SCROLL_MAP_ENABLED = os.environ.get("GUIWALK_SCROLL_MAP", "0") == "1"
 
 _NAME_TOK = re.compile(r"[0-9a-z一-鿿]+")
 
 def _scroll_action(direction: str, amount: int = 1,
                    frac: Optional[float] = None,
-                   slow: bool = False) -> Dict[str, Any]:
+                   slow: bool = False,
+                   anchor: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
     """A SCROLL step. ``frac`` (0..1) requests a SHORTER finger swipe spanning that
     fraction of the screen instead of the default ~2/3 fling, and ``slow`` requests
     a longer-duration (low-momentum) gesture — together they give a small,
@@ -52,7 +55,27 @@ def _scroll_action(direction: str, amount: int = 1,
         params["frac"] = float(frac)
     if slow:
         params["slow"] = True
+    if anchor is not None:
+        params["x"], params["y"] = int(anchor[0]), int(anchor[1])
     return {"action_type": "SCROLL", "parameters": params}
+
+
+def _region_scroll_fraction(bbox_1000) -> float:
+    """Scale the standard swipe span to one localized vertical viewport."""
+    try:
+        height_fraction = max(
+            0.0, min(1.0, (float(bbox_1000[3])
+                           - float(bbox_1000[1])) / 1000.0))
+    except (IndexError, TypeError, ValueError):
+        height_fraction = 1.0
+    return STITCH_SCROLL_FRAC * height_fraction
+
+
+def _region_scroll_max_steps(bbox_1000) -> int:
+    """Return an emergency gesture cap; stable-boundary evidence ends normal lists."""
+    del bbox_1000
+    return REGION_SCROLL_SAFETY_MAX_STEPS
+
 
 def _region_scroll_moved(
     previous: Any,
@@ -84,15 +107,211 @@ def _norm_name(s: str) -> str:
     """Lowercase, keep alnum + CJK tokens, collapse whitespace."""
     return " ".join(_NAME_TOK.findall((s or "").lower()))
 
+
+def _crop_normalized_region(screenshot: bytes, bbox_1000) -> bytes:
+    """Crop one normalized Region bbox from a screenshot as PNG bytes."""
+    from PIL import Image
+    image = Image.open(io.BytesIO(screenshot)).convert("RGB")
+    x0, y0, x1, y1 = [int(value) for value in bbox_1000]
+    px = (
+        max(0, min(image.width, round(x0 * image.width / 1000))),
+        max(0, min(image.height, round(y0 * image.height / 1000))),
+        max(0, min(image.width, round(x1 * image.width / 1000))),
+        max(0, min(image.height, round(y1 * image.height / 1000))),
+    )
+    if px[2] <= px[0] or px[3] <= px[1]:
+        return b""
+    output = io.BytesIO()
+    image.crop(px).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _expanded_physical_scroll_bbox(
+    semantic_bbox: List[int],
+    region_bboxes: Dict[str, List[int]],
+) -> List[int]:
+    """Expand a semantic Region upward through adjacent full-width peers.
+
+    Some mobile pages split a collapsing header and its list into separate
+    functional Regions even though both move inside one physical scroll
+    container.  The first failed crop match may therefore retry against the
+    smallest vertically connected container above the declared scroll Region.
+    The candidate is accepted by the caller only when the before/after pixels
+    recover coherent vertical motion.
+    """
+    expanded = [int(value) for value in semantic_bbox]
+    changed = True
+    while changed:
+        changed = False
+        for candidate in (region_bboxes or {}).values():
+            try:
+                other = [int(value) for value in candidate]
+            except (TypeError, ValueError):
+                continue
+            if len(other) != 4 or other == expanded:
+                continue
+            overlap = max(
+                0, min(expanded[2], other[2]) - max(expanded[0], other[0]))
+            narrower = max(
+                1, min(expanded[2] - expanded[0], other[2] - other[0]))
+            horizontally_aligned = overlap / narrower >= 0.75
+            vertically_connected = (
+                other[1] < expanded[1]
+                and other[3] >= expanded[1] - 2
+            )
+            if not horizontally_aligned or not vertically_connected:
+                continue
+            expanded = [
+                min(expanded[0], other[0]),
+                min(expanded[1], other[1]),
+                max(expanded[2], other[2]),
+                max(expanded[3], other[3]),
+            ]
+            changed = True
+    return expanded
+
+
+def _trim_physical_scroll_composite(
+    composite: bytes,
+    physical_bbox: List[int],
+    semantic_bbox: List[int],
+    viewport_height_px: int,
+) -> bytes:
+    """Remove the prepended neighbouring Region from a physical long map."""
+    if not composite or list(physical_bbox) == list(semantic_bbox):
+        return composite
+    from PIL import Image
+
+    image = Image.open(io.BytesIO(composite)).convert("RGB")
+    physical_w = max(1, int(physical_bbox[2]) - int(physical_bbox[0]))
+    physical_h = max(1, int(physical_bbox[3]) - int(physical_bbox[1]))
+    left = round(
+        (int(semantic_bbox[0]) - int(physical_bbox[0]))
+        * image.width / physical_w)
+    right = round(
+        (int(semantic_bbox[2]) - int(physical_bbox[0]))
+        * image.width / physical_w)
+    top = round(
+        (int(semantic_bbox[1]) - int(physical_bbox[1]))
+        * max(1, int(viewport_height_px)) / physical_h)
+    left = max(0, min(image.width, left))
+    right = max(left + 1, min(image.width, right))
+    top = max(0, min(image.height - 1, top))
+    output = io.BytesIO()
+    image.crop((left, top, right, image.height)).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _inferred_inner_scroll_bbox(
+    previous: Any,
+    current: Any,
+    bbox_1000: List[int],
+) -> Optional[List[int]]:
+    """Shrink a declared Region past fixed top/bottom chrome when motion proves it.
+
+    A semantic block may include a form's fixed title or action footer around an
+    independently scrolling content viewport.  A full-crop shift then fails
+    because its bottom probe strip is pinned.  Reuse the stitcher's generic
+    sticky-band detector and accept a smaller viewport only when the remaining
+    band has a strong coherent vertical shift.
+    """
+    try:
+        from .stitch import (
+            MIN_SHIFT_PX, SHIFT_MATCH_MIN, detect_sticky_bands, estimate_shift,
+        )
+
+        if (previous is None or current is None
+                or previous.shape != current.shape
+                or previous.ndim != 3 or previous.shape[0] < 3):
+            return None
+        sticky_top, sticky_bottom = detect_sticky_bands([previous, current])
+        if sticky_top <= 0 and sticky_bottom <= 0:
+            return None
+        shift, score = estimate_shift(
+            previous, current, sticky_top, sticky_bottom)
+        if shift < MIN_SHIFT_PX or score < SHIFT_MATCH_MIN:
+            return None
+
+        height = int(previous.shape[0])
+        inner_bottom = height - int(sticky_bottom)
+        if inner_bottom <= int(sticky_top):
+            return None
+        x0, y0, x1, y1 = [int(value) for value in bbox_1000]
+        span = y1 - y0
+        inferred = [
+            x0,
+            y0 + int(round(sticky_top * span / height)),
+            x1,
+            y1 - int(round(sticky_bottom * span / height)),
+        ]
+        if inferred[1] >= inferred[3]:
+            return None
+        return inferred
+    except Exception:
+        return None
+
+
+def _stitch_semantic_region_frames(
+    frames_by_region: Dict[str, List[bytes]],
+    shifts_by_region: Dict[str, List[Optional[float]]],
+) -> Dict[str, bytes]:
+    """Build only Region-local long images from mapped viewport crops.
+
+    A scroll audit may still keep full frames for complete-surface inventory, but
+    those pixels are not a safe source for a Region map: fixed sidebars and other
+    non-scrolling blocks are repeated by the full-width stitch.  This helper
+    accepts only crops already mapped to one stable ``region_id``.  A scrollable
+    Region is emitted only when at least two compatible crops produce a taller
+    image; otherwise the caller leaves its map absent and target execution fails
+    closed without guessing a historical scroll depth.
+    """
+    import numpy as np
+    from PIL import Image
+    from .stitch import encode_png, stitch_region_crops
+
+    composites: Dict[str, bytes] = {}
+    for region_id, payloads in (frames_by_region or {}).items():
+        arrays = []
+        shifts = []
+        for index, payload in enumerate(payloads or []):
+            if not payload:
+                continue
+            try:
+                array = np.asarray(
+                    Image.open(io.BytesIO(payload)).convert("RGB"))
+            except Exception:
+                continue
+            if arrays and array.shape[1] != arrays[0].shape[1]:
+                continue
+            arrays.append(array)
+            source_shifts = shifts_by_region.get(region_id) or []
+            shifts.append(source_shifts[index] if index < len(source_shifts) else None)
+        if len(arrays) < 2:
+            continue
+        composite = stitch_region_crops(arrays, shifts=shifts)
+        if composite is None or composite.shape[0] <= arrays[0].shape[0]:
+            continue
+        composites[str(region_id)] = encode_png(composite)
+    return composites
+
+
 @dataclass
 class ScrollContext:
     env: Any
     perception: Any
     focus_guard: Any
+    page_judge: Any
+    block_identity_judge: Any
+    region_registry: Any
+    writer: Any
+    state_data: Dict[str, Dict[str, Any]]
+    pending_transition: Any
     is_touch: bool
     stitch_node_image: bool
     last_scroll_frames: List[bytes]
     last_scroll_offsets: List[Optional[float]]
+    semantic_scroll_seed_region_crops: Dict[str, bytes]
+    semantic_scroll_seed_region_bboxes: Dict[str, List[int]]
     frame_phash: Callable[[bytes], Any]
     screen_wh: Callable[[Dict[str, Any]], Tuple[int, int]]
     record_scroll_evidence: Callable[..., None]
@@ -100,6 +319,7 @@ class ScrollContext:
     begin_node_local_accumulation: Callable[[], None]
     accumulate_node_local_functions: Callable[[], None]
     collected_node_local_functions: Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
+    semantic_scroll_force_top: bool = False
 
 
 class ScrollRuntime:
@@ -110,10 +330,22 @@ class ScrollRuntime:
         self.env = context.env
         self.perception = context.perception
         self.focus_guard = context.focus_guard
+        self.page_judge = context.page_judge
+        self.block_identity_judge = context.block_identity_judge
+        self.region_registry = context.region_registry
+        self.writer = context.writer
+        self._state_data = context.state_data
+        self._pending_transition = context.pending_transition
         self._is_touch = bool(context.is_touch)
         self._stitch_node_image = bool(context.stitch_node_image)
         self._last_scroll_frames = context.last_scroll_frames
         self._last_scroll_offsets = context.last_scroll_offsets
+        self._semantic_scroll_seed_region_crops = dict(
+            context.semantic_scroll_seed_region_crops or {})
+        self._semantic_scroll_seed_region_bboxes = dict(
+            context.semantic_scroll_seed_region_bboxes or {})
+        self._semantic_scroll_force_top = bool(
+            context.semantic_scroll_force_top)
 
     def _frame_phash(self, shot: bytes) -> Any:
         return self.context.frame_phash(shot)
@@ -123,6 +355,100 @@ class ScrollRuntime:
 
     def _record_scroll_evidence(self, **payload: Any) -> None:
         self.context.record_scroll_evidence(**payload)
+
+    def _restore_semantic_region_to_top(
+        self,
+        current_obs: Dict[str, Any],
+        bbox: List[int],
+        up_action: Dict[str, Any],
+        *,
+        top_view: Any = None,
+        minimum_swipes: int = 0,
+        max_swipes: int,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Restore one Region using coherent reverse motion, not pixel equality.
+
+        Dynamic values may keep changing after the physical viewport has reached
+        its upper boundary.  The boundary is therefore established by consecutive
+        up gestures with no coherent reverse vertical shift.  A matching saved
+        top fingerprint remains a faster sufficient proof when available.
+        """
+        import numpy as np
+        from PIL import Image
+        from .stitch import MIN_SHIFT_PX, SHIFT_MATCH_MIN, estimate_shift
+
+        shot = (current_obs or {}).get("screenshot")
+        previous_bytes = _crop_normalized_region(shot, bbox) if shot else b""
+        if not previous_bytes:
+            return False, current_obs
+        try:
+            if top_view is not None and (
+                    self._frame_phash(previous_bytes) - top_view
+                    ) <= VIEW_STABLE_DISTANCE:
+                return True, current_obs
+            previous = np.asarray(
+                Image.open(io.BytesIO(previous_bytes)).convert("RGB"))
+        except Exception:
+            return False, current_obs
+
+        boundary_stale = 0
+        for attempt in range(max(0, int(max_swipes))):
+            try:
+                next_obs = self.env.step(up_action, pause=1.0)
+                next_shot = (next_obs or {}).get("screenshot")
+                next_bytes = (
+                    _crop_normalized_region(next_shot, bbox)
+                    if next_shot else b"")
+                if not next_bytes:
+                    return False, current_obs
+                if top_view is not None and (
+                        self._frame_phash(next_bytes) - top_view
+                        ) <= VIEW_STABLE_DISTANCE:
+                    return True, next_obs
+                current = np.asarray(
+                    Image.open(io.BytesIO(next_bytes)).convert("RGB"))
+                if current.shape != previous.shape:
+                    return False, current_obs
+                # estimate_shift reports content moving upward.  Reversing the
+                # frame order converts an upward return gesture into that same
+                # positive-motion convention.
+                comparison_current = current
+                comparison_previous = previous
+                inner_bbox = _inferred_inner_scroll_bbox(
+                    current, previous, [0, 0, 1000, 1000])
+                if inner_bbox:
+                    height, width = current.shape[:2]
+                    x0, y0, x1, y1 = inner_bbox
+                    px = (
+                        max(0, min(width, round(x0 * width / 1000))),
+                        max(0, min(height, round(y0 * height / 1000))),
+                        max(0, min(width, round(x1 * width / 1000))),
+                        max(0, min(height, round(y1 * height / 1000))),
+                    )
+                    if px[2] > px[0] and px[3] > px[1]:
+                        comparison_current = current[
+                            px[1]:px[3], px[0]:px[2]]
+                        comparison_previous = previous[
+                            px[1]:px[3], px[0]:px[2]]
+                reverse_shift, reverse_score = estimate_shift(
+                    comparison_current, comparison_previous, 0, 0)
+                coherent = _region_scroll_moved(
+                    comparison_current, comparison_previous,
+                    reverse_shift, reverse_score,
+                    min_shift=MIN_SHIFT_PX, min_score=SHIFT_MATCH_MIN)
+                if coherent:
+                    boundary_stale = 0
+                elif attempt + 1 >= max(0, int(minimum_swipes)):
+                    boundary_stale += 1
+                else:
+                    boundary_stale = 0
+                current_obs = next_obs
+                previous = current
+                if boundary_stale >= SCROLL_PATIENCE:
+                    return True, current_obs
+            except Exception:
+                return False, current_obs
+        return False, current_obs
 
     def _map_to_top(self, *args: Any, **kwargs: Any) -> Any:
         return self.context.map_to_top(*args, **kwargs)
@@ -175,9 +501,9 @@ class ScrollRuntime:
                     scrollable = element.surface_scrollable
                 break
         # ``surface_scrollable=false`` is an active-surface contract, not an
-        # overlay-only hint.  Touching a static full-screen surface (for example
-        # a clock screen saver) can dismiss it, so forcing a probe swipe here can
-        # navigate away and contaminate this node with the next page's elements.
+        # overlay-only hint.  Touching a static full-screen surface can dismiss
+        # or navigate it, so forcing a probe swipe here can contaminate this
+        # node with the next page's elements.
         if scrollable is False:
             return True
         if not is_modal or kind not in ACTIVE_OVERLAY_SURFACE_KINDS:
@@ -196,45 +522,409 @@ class ScrollRuntime:
             return scrollable is False
         return surface_height <= max(1.0, float(sh) * 0.55)
 
-    def _semantic_surface_signature(
-        self, elements: List[VisualElement],
-    ) -> Dict[str, Any]:
-        """Small live identity used only to guard an in-page scroll sequence."""
-        perception = getattr(self, "perception", None)
-        norm = lambda value: " ".join(
-            str(value or "").strip().casefold().split())
-        selected_navigation = {
-            norm(getattr(element, "name", ""))
-            for element in (elements or [])
-            if bool(getattr(element, "selected", False))
-            and str(getattr(element, "category", "") or "").casefold()
-            == "navigation"
-            and norm(getattr(element, "name", ""))
-        }
-        return {
-            "page": norm(getattr(perception, "last_page_name", "")),
-            "kind": _normalize_surface_kind(
-                getattr(perception, "last_surface_kind", ""),
-                is_modal=bool(getattr(perception, "last_is_modal", False))),
-            "selected_navigation": selected_navigation,
-        }
+    def _semantic_region_scroll_aggregate(
+        self, obs: Dict[str, Any], first_elements: List[VisualElement],
+        state_id: str = "",
+    ) -> List[VisualElement]:
+        """Capture every declared scrollable Region without per-step VLM calls."""
+        import numpy as np
+        from PIL import Image
+        from .stitch import MIN_SHIFT_PX, SHIFT_MATCH_MIN, estimate_shift
 
-    @staticmethod
-    def _semantic_surface_change(
-        before: Dict[str, Any], after: Dict[str, Any],
-    ) -> str:
-        """Return a reason when a scroll landed on a different live surface."""
-        if before.get("kind") != after.get("kind"):
-            return "active surface kind changed"
-        if (before.get("page") and after.get("page")
-                and before["page"] != after["page"]):
-            return (f"page identity changed from {before['page']!r} "
-                    f"to {after['page']!r}")
-        old_selected = set(before.get("selected_navigation") or ())
-        new_selected = set(after.get("selected_navigation") or ())
-        if old_selected and new_selected and old_selected != new_selected:
-            return "selected primary navigation changed"
-        return ""
+        shot0 = obs.get("screenshot")
+        blocks = list(getattr(
+            self.perception, "last_semantic_blocks", []) or [])
+        bboxes = dict(getattr(
+            self, "_semantic_scroll_seed_region_bboxes", {}) or {})
+        seed_crops = dict(getattr(
+            self, "_semantic_scroll_seed_region_crops", {}) or {})
+        scrollable = [
+            block for block in blocks
+            if block.get("scrollable") is True
+            and str(block.get("region_id") or "") in bboxes
+        ]
+        if (shot0 and blocks
+                and getattr(
+                    self.perception, "last_surface_scrollable", None) is not True
+                and all(block.get("scrollable") is False for block in blocks)):
+            detail = "all declared Regions are non-scrollable"
+            if state_id:
+                self._record_scroll_evidence(
+                    scope_id=f"state:{state_id}:page", state_id=state_id,
+                    role="page", classification="static",
+                    termination="static", bottom_reached=False,
+                    top_restored=True, steps=0, max_steps=0, detail=detail)
+            logger.info("scroll-aggregate: %s; skipping swipes", detail)
+            return list(first_elements)
+        if not shot0 or not scrollable:
+            detail = (
+                "no localized scrollable Region was declared "
+                f"(count={len(scrollable)})")
+            if state_id:
+                self._record_scroll_evidence(
+                    scope_id=f"state:{state_id}:page", state_id=state_id,
+                    role="page", classification="unknown",
+                    termination="perception_unavailable", bottom_reached=False,
+                    top_restored=True, steps=0, max_steps=STITCH_MAX_SCROLL_STEPS,
+                    detail=detail)
+            logger.warning("scroll-aggregate: %s", detail)
+            return list(first_elements)
+
+        screen_w, screen_h = self._screen_wh(obs)
+        aggregated = list(first_elements)
+        scrollable_ids = {
+            str(block.get("region_id") or "") for block in scrollable}
+        region_images = {
+            region_id: image for region_id, image in seed_crops.items()
+            if region_id not in scrollable_ids
+        }
+        current_top_obs = obs
+        completed_any = False
+        for block in scrollable:
+            region_id = str(block.get("region_id") or "")
+            raw_bbox = list(bboxes[region_id])
+            bbox = list(raw_bbox)
+            if str(getattr(self.env, "provider_name", "")) == "android":
+                from gui_rewalk.src.config.config import (
+                    ANDROID_NAV_BAR_CROP_PX, ANDROID_STATUS_BAR_CROP_PX,
+                )
+                top = int(round(ANDROID_STATUS_BAR_CROP_PX / screen_h * 1000))
+                bottom = int(round(
+                    (screen_h - ANDROID_NAV_BAR_CROP_PX) / screen_h * 1000))
+                bbox[1] = max(bbox[1], top)
+                bbox[3] = min(bbox[3], bottom)
+            semantic_bbox = list(bbox)
+            top_shot = current_top_obs.get("screenshot") or shot0
+            seed = (seed_crops.get(region_id) if bbox == raw_bbox else None) \
+                or _crop_normalized_region(top_shot, bbox)
+            if not seed:
+                if state_id:
+                    self._record_scroll_evidence(
+                        scope_id=f"state:{state_id}:page", state_id=state_id,
+                        region_id=region_id, role="region",
+                        classification="unknown",
+                        termination="perception_unavailable",
+                        bottom_reached=False, top_restored=True, steps=0,
+                        max_steps=STITCH_MAX_SCROLL_STEPS,
+                        detail="localized scrollable Region crop was unavailable")
+                continue
+
+            anchor = (
+                round((bbox[0] + bbox[2]) * screen_w / 2000),
+                round((bbox[1] + bbox[3]) * screen_h / 2000),
+            )
+            gesture_frac = _region_scroll_fraction(bbox)
+            region_max_steps = _region_scroll_max_steps(bbox)
+            down = _scroll_action(
+                "down", frac=gesture_frac, slow=True, anchor=anchor)
+            up = _scroll_action(
+                "up", frac=gesture_frac, slow=True, anchor=anchor)
+            if self._semantic_scroll_force_top:
+                restored, current_top_obs = (
+                    self._restore_semantic_region_to_top(
+                        current_top_obs, bbox, up,
+                        minimum_swipes=0,
+                        max_swipes=region_max_steps + SCROLL_PATIENCE))
+                if not restored:
+                    if state_id:
+                        self._record_scroll_evidence(
+                            scope_id=f"state:{state_id}:page",
+                            state_id=state_id, region_id=region_id,
+                            role="region", classification="unknown",
+                            termination="top_restore_failed",
+                            bottom_reached=False, top_restored=False,
+                            steps=0, max_steps=region_max_steps,
+                            detail=(
+                                "stable Region could not be restored to its "
+                                "physical upper boundary before retry"))
+                    break
+                top_shot = current_top_obs.get("screenshot") or shot0
+                seed = _crop_normalized_region(top_shot, bbox)
+                if not seed:
+                    break
+            frames = [seed]
+            shifts: List[Optional[float]] = [0]
+            prev_crop = np.asarray(
+                Image.open(io.BytesIO(seed)).convert("RGB"))
+            top_view = self._frame_phash(seed)
+            steps = 0
+            stale = 0
+            incoherent = 0
+            moved_any = False
+            termination = "unknown"
+            detail = ""
+            current_obs = current_top_obs
+            physical_viewport_inferred = False
+            inner_viewport_inferred = False
+
+            while steps < region_max_steps and stale < SCROLL_PATIENCE:
+                try:
+                    current_obs = self.env.step(down, pause=DEFAULT_PAUSE)
+                except Exception as exc:
+                    termination, detail = "error", str(exc)[:240]
+                    break
+                steps += 1
+                shot = current_obs.get("screenshot")
+                if not shot:
+                    termination, detail = "error", "scroll screenshot missing"
+                    break
+                crop_bytes = _crop_normalized_region(shot, bbox)
+                if not crop_bytes:
+                    termination, detail = "error", "scroll Region crop missing"
+                    break
+                crop = np.asarray(
+                    Image.open(io.BytesIO(crop_bytes)).convert("RGB"))
+                if crop.shape != prev_crop.shape:
+                    termination, detail = "error", "scroll Region crop shape changed"
+                    break
+                delta = np.max(np.abs(
+                    crop.astype(np.int16) - prev_crop.astype(np.int16)), axis=2)
+                changed_fraction = float((delta > 15).mean())
+                if changed_fraction < REGION_SCROLL_MIN_CHANGED_FRACTION:
+                    stale += 1
+                    continue
+                shift, score = estimate_shift(prev_crop, crop, 0, 0)
+                if (steps == 1 and not physical_viewport_inferred
+                        and not inner_viewport_inferred):
+                    inner_bbox = _inferred_inner_scroll_bbox(
+                        prev_crop, crop, bbox)
+                    inner_seed = (
+                        _crop_normalized_region(top_shot, inner_bbox)
+                        if inner_bbox else b"")
+                    inner_current = (
+                        _crop_normalized_region(shot, inner_bbox)
+                        if inner_seed else b"")
+                    if inner_seed and inner_current:
+                        inner_previous_pixels = np.asarray(Image.open(
+                            io.BytesIO(inner_seed)).convert("RGB"))
+                        inner_current_pixels = np.asarray(Image.open(
+                            io.BytesIO(inner_current)).convert("RGB"))
+                        inner_shift, inner_score = estimate_shift(
+                            inner_previous_pixels,
+                            inner_current_pixels, 0, 0)
+                    else:
+                        inner_previous_pixels = None
+                        inner_current_pixels = None
+                        inner_shift, inner_score = 0, 0.0
+                    if (inner_previous_pixels is not None
+                            and inner_current_pixels is not None
+                            and inner_shift >= MIN_SHIFT_PX
+                            and inner_score >= SHIFT_MATCH_MIN):
+                        bbox = list(inner_bbox)
+                        frames = [inner_seed, inner_current]
+                        shifts = [0, inner_shift]
+                        prev_crop = inner_current_pixels
+                        top_view = self._frame_phash(inner_seed)
+                        stale = 0
+                        incoherent = 0
+                        moved_any = True
+                        inner_viewport_inferred = True
+                        anchor = (
+                            round((bbox[0] + bbox[2])
+                                  * screen_w / 2000),
+                            round((bbox[1] + bbox[3])
+                                  * screen_h / 2000),
+                        )
+                        gesture_frac = _region_scroll_fraction(bbox)
+                        region_max_steps = _region_scroll_max_steps(bbox)
+                        down = _scroll_action(
+                            "down", frac=gesture_frac, slow=True,
+                            anchor=anchor)
+                        up = _scroll_action(
+                            "up", frac=gesture_frac, slow=True,
+                            anchor=anchor)
+                        detail = (
+                            "physical scroll viewport inferred by excluding "
+                            "fixed chrome inside the declared Region")
+                        continue
+                if shift < MIN_SHIFT_PX or score < SHIFT_MATCH_MIN:
+                    if steps == 1 and not physical_viewport_inferred:
+                        expanded_bbox = _expanded_physical_scroll_bbox(
+                            semantic_bbox, bboxes)
+                        if str(getattr(
+                                self.env, "provider_name", "")) == "android":
+                            expanded_bbox[1] = max(expanded_bbox[1], top)
+                            expanded_bbox[3] = min(expanded_bbox[3], bottom)
+                        expanded_seed = (
+                            _crop_normalized_region(top_shot, expanded_bbox)
+                            if expanded_bbox != bbox else b"")
+                        expanded_current = (
+                            _crop_normalized_region(shot, expanded_bbox)
+                            if expanded_seed else b"")
+                        if expanded_seed and expanded_current:
+                            expanded_previous = np.asarray(Image.open(
+                                io.BytesIO(expanded_seed)).convert("RGB"))
+                            expanded_crop = np.asarray(Image.open(
+                                io.BytesIO(expanded_current)).convert("RGB"))
+                            expanded_shift, expanded_score = estimate_shift(
+                                expanded_previous, expanded_crop, 0, 0)
+                        else:
+                            expanded_shift, expanded_score = 0, 0.0
+                        if (expanded_shift >= MIN_SHIFT_PX
+                                and expanded_score >= SHIFT_MATCH_MIN):
+                            bbox = list(expanded_bbox)
+                            frames = [expanded_seed, expanded_current]
+                            shifts = [0, expanded_shift]
+                            prev_crop = expanded_crop
+                            top_view = self._frame_phash(expanded_seed)
+                            stale = 0
+                            incoherent = 0
+                            moved_any = True
+                            physical_viewport_inferred = True
+                            detail = (
+                                "physical scroll viewport inferred from "
+                                "coherent motion across adjacent semantic "
+                                "Regions")
+                            continue
+                    try:
+                        settled_obs = self.env.step(
+                            {"action_type": "WAIT"}, pause=1.0)
+                        settled_shot = settled_obs.get("screenshot")
+                        settled_bytes = (
+                            _crop_normalized_region(settled_shot, bbox)
+                            if settled_shot else b"")
+                        settled_crop = (
+                            np.asarray(Image.open(
+                                io.BytesIO(settled_bytes)).convert("RGB"))
+                            if settled_bytes else None)
+                    except Exception:
+                        settled_obs = None
+                        settled_bytes = b""
+                        settled_crop = None
+                    if (settled_crop is not None
+                            and settled_crop.shape == prev_crop.shape):
+                        settled_delta = np.max(np.abs(
+                            settled_crop.astype(np.int16)
+                            - prev_crop.astype(np.int16)), axis=2)
+                        settled_changed = float(
+                            (settled_delta > 15).mean())
+                        if settled_changed < REGION_SCROLL_MIN_CHANGED_FRACTION:
+                            current_obs = settled_obs
+                            stale += 1
+                            continue
+                        settled_shift, settled_score = estimate_shift(
+                            prev_crop, settled_crop, 0, 0)
+                        if (settled_shift >= MIN_SHIFT_PX
+                                and settled_score >= SHIFT_MATCH_MIN):
+                            current_obs = settled_obs
+                            stale = 0
+                            incoherent = 0
+                            moved_any = True
+                            shifts.append(settled_shift)
+                            frames.append(settled_bytes)
+                            prev_crop = settled_crop
+                            continue
+                    incoherent += 1
+                    if incoherent < SCROLL_PATIENCE:
+                        continue
+                    termination = "surface_changed"
+                    detail = (
+                        "the intended Region and its adjacent physical "
+                        "viewport did not retain coherent vertical continuity")
+                    break
+                stale = 0
+                incoherent = 0
+                moved_any = True
+                shifts.append(shift)
+                frames.append(crop_bytes)
+                prev_crop = crop
+
+            if stale >= SCROLL_PATIENCE:
+                termination = "viewport_stable"
+            elif steps >= region_max_steps and termination == "unknown":
+                termination = "hard_cap"
+            elif termination == "unknown":
+                termination = "error"
+
+            top_restored = termination != "surface_changed"
+            if top_restored and moved_any:
+                # Keep the return path bounded, while reserving enough gestures
+                # to observe the stable upper boundary after the last movement.
+                restore_budget = steps + 3 + SCROLL_PATIENCE
+                top_restored, current_obs = (
+                    self._restore_semantic_region_to_top(
+                        current_obs, bbox, up, top_view=top_view,
+                        minimum_swipes=steps,
+                        max_swipes=restore_budget))
+            if top_restored:
+                current_top_obs = current_obs
+
+            if (termination == "viewport_stable" and top_restored
+                    and len(frames) >= 2):
+                composites = _stitch_semantic_region_frames(
+                    {region_id: frames}, {region_id: shifts})
+                composite = composites.get(region_id)
+                if composite:
+                    if physical_viewport_inferred:
+                        composite = _trim_physical_scroll_composite(
+                            composite, bbox, semantic_bbox,
+                            viewport_height_px=prev_crop.shape[0])
+                    inventory = getattr(
+                        self.perception, "inventory_scrollable_region", None)
+                    inventory_block = dict(block)
+                    inventory_block["_viewport_height_px"] = int(
+                        prev_crop.shape[0])
+                    known_groups: Dict[str, List[str]] = {}
+                    for element in aggregated:
+                        if str(getattr(
+                                element, "region_id", "") or "") != region_id:
+                            continue
+                        group = str(
+                            getattr(element, "group", "") or "").strip()
+                        name = str(
+                            getattr(element, "name", "") or "").strip()
+                        if not group or not name:
+                            continue
+                        examples = known_groups.setdefault(group, [])
+                        if name not in examples and len(examples) < 3:
+                            examples.append(name)
+                    inventory_block["known_groups"] = [
+                        {"group": group, "examples": examples}
+                        for group, examples in known_groups.items()
+                    ]
+                    complete = inventory(
+                        composite, inventory_block, region_id) \
+                        if callable(inventory) else []
+                    inventory_status = dict(getattr(
+                        self.perception, "last_region_long_inventory", {}) or {})
+                    if inventory_status.get("status") != "ok":
+                        termination = "perception_unavailable"
+                        detail = (
+                            "completed Region map inventory failed: "
+                            f"{inventory_status.get('status') or 'unreported'}"
+                        )
+                    else:
+                        seen = {
+                            _norm_name(element.name) for element in aggregated}
+                        for element in complete:
+                            key = _norm_name(element.name)
+                            if not key or key in seen:
+                                continue
+                            aggregated.append(element)
+                            seen.add(key)
+                        region_images[region_id] = composite
+                        completed_any = True
+                else:
+                    termination = "perception_unavailable"
+                    detail = "Region crop sequence did not produce a taller composite"
+
+            if state_id:
+                self._record_scroll_evidence(
+                    scope_id=f"state:{state_id}:page", state_id=state_id,
+                    region_id=region_id, role="region",
+                    classification=("scrollable" if moved_any else "static"),
+                    termination=termination,
+                    bottom_reached=(termination == "viewport_stable"),
+                    top_restored=bool(top_restored), steps=steps,
+                    max_steps=region_max_steps, detail=detail)
+            if not top_restored:
+                break
+
+        if completed_any:
+            state_data = self._state_data.setdefault(str(state_id), {})
+            state_data["_semantic_scroll_blocks"] = blocks
+            state_data["_semantic_scroll_region_crops"] = region_images
+        return aggregated
 
     def _scroll_aggregate(self, obs: Dict[str, Any],
                           first_elements: List[VisualElement],
@@ -259,7 +949,9 @@ class ScrollRuntime:
         delta of elements matched across consecutive frames) into
         ``self._last_scroll_frames`` / ``self._last_scroll_offsets`` for the caller
         to stitch — and uses a smaller/slower swipe for generous frame overlap.
-        Element identity / dedup / scroll_steps are unchanged.
+        Legacy geometry mode keeps its element matcher. Semantic mode instead
+        maps the changed viewport's Region table before aggregation and never
+        uses transient target wording as a deduplication key.
         """
         # getattr-guarded so a partially-constructed engine (test shim binding this
         # method onto a bare object) and the default-OFF flag both behave as the
@@ -271,14 +963,24 @@ class ScrollRuntime:
         # frame capture built INTO the regional path (per-panel), not this gate.
         semantic = bool(getattr(
             getattr(self, "perception", None), "use_semantic_inventory", False))
-        stitching = (not semantic and getattr(self, "_stitch_node_image", False)
-                     and getattr(self, "_is_touch", True))
+        # Semantic mode needs one complete visual surface for a stable target
+        # inventory. Capturing overlapping frames is therefore correctness
+        # machinery, not the optional legacy annotated-image feature.
+        stitching = bool(
+            semantic or (
+                getattr(self, "_stitch_node_image", False)
+                and getattr(self, "_is_touch", True)))
         ScrollRuntime._begin_node_local_accumulation(self)
         # Reset capture buffers before every exit path; otherwise a popup skipped
         # after a stitched page could accidentally reuse that page's frames.
         self._last_scroll_frames = []
         self._last_scroll_offsets = []
-        if self._is_short_non_scrollable_overlay(obs, first_elements):
+        semantic_blocks = list(getattr(
+            self.perception, "last_semantic_blocks", []) or [])
+        has_scrollable_block = any(
+            block.get("scrollable") is True for block in semantic_blocks)
+        if (self._is_short_non_scrollable_overlay(obs, first_elements)
+                and not (semantic and has_scrollable_block)):
             for element in first_elements:
                 element.scroll_steps = 0
             if state_id:
@@ -299,13 +1001,16 @@ class ScrollRuntime:
             logger.info(
                 "scroll-aggregate: active touch surface is static; skipping swipes")
             return list(first_elements)
+        if semantic:
+            return self._semantic_region_scroll_aggregate(
+                obs, first_elements, state_id=state_id)
         # DESKTOP: panels scroll INDEPENDENTLY (Settings sidebar vs content). The
         # single center-parked wheel loop below only ever scrolled the content pane
         # (missing below-fold sidebar rows) AND sent {"dy":..} which this env's
         # SCROLL rejects -> every desktop swipe silently failed. Route desktop to a
         # dedicated region-aware path; the mobile/touch swipe loop below is untouched.
         # [REGION-SCROLL CHANGE 2a — revert: delete these 2 lines]
-        if not semantic and not getattr(self, "_is_touch", True):
+        if not getattr(self, "_is_touch", True):
             return self._desktop_regional_scroll(
                 obs, first_elements, state_id=state_id)
         matcher = ElementMatcher()
@@ -319,36 +1024,14 @@ class ScrollRuntime:
                     termination="error", top_restored=False,
                     detail="initial screenshot missing")
             return first_elements
-        semantic_seen = set()
-        semantic_key = lambda e: (
-            " ".join(str(getattr(e, "region", "") or "").casefold().split()),
-            " ".join(str(getattr(e, "name", "") or "").casefold().split()),
-            " ".join(str(getattr(e, "category", "") or "").casefold().split()),
-            " ".join(str(getattr(e, "el_type", "") or "").casefold().split()),
-        )
         for e in first_elements:
-            if semantic:
-                semantic_seen.add(semantic_key(e))
-            else:
-                matcher.match_or_add(shot0, e.bbox_xywh)
+            matcher.match_or_add(shot0, e.bbox_xywh)
             e.scroll_steps = 0
             # Crop the element's appearance from the frame it was seen in, for
             # later template-match relocation (fast a11y-free "where is this
             # button now"). Step-0 elements live on the top frame.
-            if not semantic:
-                e._template = _reloc.save_template(shot0, e.bbox_xywh)
+            e._template = _reloc.save_template(shot0, e.bbox_xywh)
         aggregated: List[VisualElement] = list(first_elements)
-        semantic_regions_by_role: Dict[str, set[str]] = {}
-        if semantic:
-            for element in first_elements:
-                role = " ".join(str(
-                    getattr(element, "region", "") or "").casefold().split())
-                region_id = str(getattr(element, "region_id", "") or "")
-                if role and region_id:
-                    semantic_regions_by_role.setdefault(role, set()).add(region_id)
-        initial_surface = (
-            self._semantic_surface_signature(first_elements) if semantic else {})
-
         # Stitch capture: frame 0 is the settled top frame; its element y-positions
         # seed the element-anchored offset chain. (Offsets index 0 = the seed, so
         # there is no offset before it.)
@@ -376,7 +1059,8 @@ class ScrollRuntime:
                 logger.debug("desktop scroll: MOVE_TO content failed (%s)", ex)
             scroll_step_action = {"action_type": "SCROLL",
                                   "parameters": {"dy": -DESKTOP_WHEEL_CLICKS}}
-        max_steps = STITCH_MAX_SCROLL_STEPS if stitching else MAX_SCROLL_STEPS
+        max_steps = (
+            STITCH_MAX_SCROLL_STEPS if stitching else MAX_SCROLL_STEPS)
 
         try:
             prev_view = self._frame_phash(shot0)
@@ -429,20 +1113,8 @@ class ScrollRuntime:
             # is exactly the cost we are eliminating; the whole page is named ONCE on
             # the composite afterwards. Unnamed boxes still drive scroll_steps /
             # dedup / the element-anchored offset (all geometry/appearance, no name).
-            new_elems = (self.perception.semantic_inventory(shot) if semantic
-                         else (self._detect_boxes_only(shot) if stitching
-                               else self.perception.detect_and_name(shot)))
-            if semantic:
-                surface_change_detail = self._semantic_surface_change(
-                    initial_surface,
-                    self._semantic_surface_signature(new_elems))
-                if surface_change_detail:
-                    termination = "surface_changed"
-                    logger.warning(
-                        "scroll-aggregate: swipe crossed into another live surface "
-                        "at step %d (%s); discarding that frame", steps,
-                        surface_change_detail)
-                    break
+            new_elems = (self._detect_boxes_only(shot) if stitching
+                         else self.perception.detect_and_name(shot))
             if not stitching:
                 ScrollRuntime._accumulate_node_local_functions(self)
             # (root cause #1) BOUNDARY GUARD: a down-swipe past the end of the
@@ -481,23 +1153,12 @@ class ScrollRuntime:
                 prev_frame_elems = list(new_elems)
             added = 0
             for e in new_elems:
-                if semantic:
-                    role = " ".join(str(
-                        getattr(e, "region", "") or "").casefold().split())
-                    stable_regions = semantic_regions_by_role.get(role, set())
-                    if len(stable_regions) == 1:
-                        e.region_id = next(iter(stable_regions))
-                    key = semantic_key(e)
-                    is_new = key not in semantic_seen
-                    semantic_seen.add(key)
-                else:
-                    _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
+                _uid, is_new = matcher.match_or_add(shot, e.bbox_xywh)
                 if is_new:
                     e.scroll_steps = steps
                     # below-fold element: crop from THIS scrolled frame (its bbox
                     # is in this frame's coords, not the top frame's).
-                    if not semantic:
-                        e._template = _reloc.save_template(shot, e.bbox_xywh)
+                    e._template = _reloc.save_template(shot, e.bbox_xywh)
                     aggregated.append(e)
                     added += 1
             if added == 0:
@@ -925,23 +1586,3 @@ class ScrollRuntime:
         logger.debug("scroll-aggregate: could not confirm restore-to-top within "
                      "%d up-swipes; element centers may be slightly off", budget)
         return False
-
-    def _scroll_to_steps(self, target_steps: int) -> Optional[Dict[str, Any]]:
-        """Swipe down ``target_steps`` times from the top to bring a below-the-
-        fold element back into view before clicking it. Returns the obs after
-        scrolling, whose live screenshot the caller re-perceives to get a FRESH
-        center for the target element (the stored center was captured at this
-        element's original scroll offset, which the live page may not exactly
-        reproduce — root cause #1)."""
-        obs = None
-        action = (_scroll_action("down")
-                  if getattr(self, "_is_touch", True)
-                  else {"action_type": "SCROLL",
-                        "parameters": {"dy": -DESKTOP_WHEEL_CLICKS}})
-        for _ in range(max(0, target_steps)):
-            try:
-                obs = self.env.step(action, pause=DEFAULT_PAUSE)
-            except Exception as ex:
-                logger.debug("scroll-to-steps failed: %s", ex)
-                break
-        return obs

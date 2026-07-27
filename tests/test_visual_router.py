@@ -20,6 +20,9 @@ if str(ROOT) not in sys.path:
 from gui_rewalk.src.core.visual_traversal.visual_router import (
     RouterClickResult, VisualRouter,
 )
+from gui_rewalk.src.core.visual_traversal.visual_engine import (
+    VisualTraversalEngine,
+)
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 
 
@@ -127,6 +130,131 @@ def test_natural_back_ascent_is_persisted_and_return_edge_replays_back() -> None
     assert click_calls == []
 
 
+def test_legacy_back_control_edge_is_normalized_as_return() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["detail", "parent"])
+    graph.graph.add_edge(
+        "detail", "parent",
+        element_id="7", element_label="Close", region="dialog_actions",
+        action={"action_type": "CLICK"},
+        effect_kind="", routing_verified=True, landing_verified=True)
+    router = _router(
+        graph,
+        state_data={"detail": {"elements": [{
+            "id": 7, "name": "Close", "back": True,
+        }]}},
+    )
+
+    edge = router.node_out_edges("detail")["close"]
+    assert edge["effect_kind"] == "return_via_control"
+    assert router.plan_route("detail", "parent")[0][
+        "effect_kind"] == "return_via_control"
+
+
+def test_verified_click_to_live_entry_source_is_contextual_return() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["detail", "parent"])
+    graph.graph.add_edge(
+        "detail", "parent",
+        element_id="7", element_label="Unclassified control",
+        region="app_bar", action={"action_type": "CLICK"},
+        effect_kind="", routing_verified=True, landing_verified=True)
+    router = _router(
+        graph,
+        state_data={"detail": {"elements": [{
+            "id": 7, "name": "Unclassified control", "back": False,
+        }]}})
+
+    assert router.node_out_edges("detail")[
+        "unclassified control"]["effect_kind"] == "forward"
+    contextual = router.node_out_edges("detail", "parent")[
+        "unclassified control"]
+    assert contextual["dst"] == "parent"
+    assert contextual["effect_kind"] == "return_via_control"
+    assert router.plan_route(
+        "detail", "parent", arrival_source_id="parent")[0][
+            "effect_kind"] == "return_via_control"
+
+
+def test_verified_click_to_live_stack_ancestor_is_contextual_return() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["dialog", "flow", "host"])
+    graph.graph.add_edge(
+        "dialog", "host",
+        element_id="7", element_label="Unclassified control",
+        region="dialog_actions", action={"action_type": "CLICK"},
+        effect_kind="", routing_verified=True, landing_verified=True)
+    router = _router(
+        graph,
+        state_data={"dialog": {"elements": [{
+            "id": 7, "name": "Unclassified control", "back": False,
+        }]}})
+    router.note_arrival("flow", "host")
+    router.note_arrival("dialog", "flow")
+
+    contextual = router.node_out_edges("dialog", "flow")[
+        "unclassified control"]
+
+    assert contextual["dst"] == "host"
+    assert contextual["effect_kind"] == "return_via_control"
+    assert router.plan_route(
+        "dialog", "host", arrival_source_id="flow")[0][
+            "effect_kind"] == "return_via_control"
+
+
+def test_nested_return_restores_parent_context_and_reuses_verified_return() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["people", "messages", "conversations"])
+    graph.action_edges = [
+        {
+            "source": "messages", "target": "people",
+            "element_id": "7", "element_label": "Header control",
+            "region": "app_bar", "action": {"action_type": "CLICK"},
+            "effect_kind": "", "routing_verified": True,
+        },
+        {
+            "source": "messages", "target": "people",
+            "element_label": "",
+            "action": {"action_type": "NAVIGATE_BACK"},
+            "effect_kind": "return_native_action", "routing_verified": True,
+        },
+    ]
+    router = _router(
+        graph,
+        state_data={"messages": {"elements": [{
+            "id": 7, "name": "Header control", "back": False,
+        }]}})
+
+    router.note_arrival("messages", "people")
+    router.note_arrival("conversations", "messages")
+    router.note_arrival(
+        "messages", "conversations",
+        {"effect_kind": "return_native_action",
+         "action": {"action_type": "NAVIGATE_BACK"}},
+    )
+
+    assert router._arrival_source("messages") == "people"
+    edge = router.node_out_edges("messages")["header control"]
+    assert edge["dst"] == "people"
+    assert edge["effect_kind"] == "return_via_control"
+
+
+def test_live_parent_landing_is_return_even_when_control_metadata_omits_it() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["root", "host", "overlay"])
+    router = _router(graph)
+
+    router.note_arrival("host", "root")
+    router.note_arrival("overlay", "host")
+    router.note_arrival(
+        "host", "overlay",
+        {"action": {"action_type": "CLICK"}},
+    )
+
+    assert router._arrival_source("host") == "root"
+    assert "overlay" not in router._live_entry_sources
+
+
 def test_engine_persists_virtual_back_without_element_or_region() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
@@ -168,6 +296,7 @@ def test_verified_return_control_commits_button_coverage() -> None:
     control = SimpleNamespace(
         id=0, name="Chats", region_id="tabs", region="primary_navigation")
     committed = []
+    persisted = []
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
     engine.graph = graph
     engine._state_data = {
@@ -176,6 +305,7 @@ def test_verified_return_control_commits_button_coverage() -> None:
     }
     engine._commit_explored = lambda state, element, seed: committed.append(
         (state, element, seed))
+    engine._persist_exploration_state = lambda state: persisted.append(state)
     engine._router_diagnostic = lambda *_args, **_kwargs: None
     engine._maybe_save = lambda: None
 
@@ -188,60 +318,65 @@ def test_verified_return_control_commits_button_coverage() -> None:
         })
 
     assert committed == [("target", control, False)]
+    assert control.exploration_status == "complete"
+    assert persisted == ["target"]
     assert graph.graph["target"]["source"]["element_label"] == "Chats"
     assert graph.graph["target"]["source"]["element_id"] == "0"
 
 
-def test_router_replays_discovery_scroll_for_below_fold_target() -> None:
+def test_verified_native_return_closes_source_local_back_occurrence() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
     )
 
-    target = SimpleNamespace(
-        name="View weekly summary", region_id="actions", region="actions",
-        scroll_steps=2)
-    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
-    engine.perception = SimpleNamespace(use_semantic_inventory=True)
-    engine._state_data = {"activity": {"elements": [target]}}
-    engine._router_diagnostic = lambda *_args, **_kwargs: None
-    scrolled = []
-    engine._scroll_to_steps = lambda steps: (
-        scrolled.append(steps) or {"screenshot": b"bottom"})
-    engine._live_center_for = lambda _target, obs: (
-        [50, 60] if obs.get("screenshot") == b"bottom" else None)
-    engine.env = SimpleNamespace(step=lambda action, pause=0: {
-        "screenshot": b"clicked", "action": action})
-    engine._settle_enabled = False
-    engine._ensure_on_app = lambda obs: (obs, False, True)
-
-    result = engine._router_click_button(
-        "activity", "View weekly summary", "actions", "actions",
-        {"screenshot": b"top"})
-    assert result.status == "action_dispatched"
-    assert scrolled == [2]
-    assert result.observation["action"]["parameters"]["x"] == 50
-
-
-def test_router_replay_treats_discovery_depth_as_bounded_hint() -> None:
-    from gui_rewalk.src.core.visual_traversal.visual_engine import (
-        VisualTraversalEngine,
+    graph = StateGraph("demo")
+    graph.add_state("pair", [], "pair.png", "demo")
+    graph.add_state("connected", [], "connected.png", "demo")
+    back = SimpleNamespace(
+        id=0, uid="", name="Back", region_id="r6", region="",
+        exploration_status="", exploration_reason="", visited=False,
     )
-
-    target = SimpleNamespace(
-        name="View weekly summary", region_id="actions", region="actions",
-        scroll_steps=2)
+    persisted = []
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
-    engine.perception = SimpleNamespace(use_semantic_inventory=True)
-    engine._state_data = {"activity": {"elements": [target]}}
-    engine._router_diagnostic = lambda *_args, **_kwargs: None
-    engine._router_restore_canonical_top = lambda _sid, obs, _steps: obs
-    scrolled = []
-    engine._scroll_to_steps = lambda steps: {
-        "screenshot": b"extra" if scrolled else b"hint",
-        "steps": scrolled.append(steps),
+    engine.graph = graph
+    engine._state_data = {
+        "pair": {"elements": [back]},
+        "connected": {"page_name": "Connected devices"},
     }
-    engine._live_center_for = lambda _target, obs: (
-        [70, 80] if obs.get("screenshot") == b"extra" else None)
+    engine._click_failures = {}
+    engine._persist_exploration_state = lambda state: persisted.append(state)
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._maybe_save = lambda: None
+
+    engine._record_router_verified_transition(
+        "pair", "connected", {
+            "name": "Back", "region": "",
+            "source_region_id": "r6", "element_id": 0,
+            "effect_kind": "return_native_action",
+            "explore_on_verify": True,
+            "action": {"action_type": "NAVIGATE_BACK"},
+        })
+
+    assert back.exploration_status == "complete"
+    assert back.visited is True
+    assert persisted == ["pair"]
+
+
+def test_router_does_not_replay_historical_scroll_steps() -> None:
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    target = SimpleNamespace(
+        name="View weekly summary", region_id="actions", region="actions",
+        scroll_steps=2)
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine._state_data = {"activity": {"elements": [target]}}
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._scroll_to_steps = lambda _steps: (_ for _ in ()).throw(
+        AssertionError("historical scroll depth must not be replayed"))
+    engine._live_center_for = lambda _target, _obs: None
     engine.env = SimpleNamespace(step=lambda action, pause=0: {
         "screenshot": b"clicked", "action": action})
     engine._settle_enabled = False
@@ -250,12 +385,81 @@ def test_router_replay_treats_discovery_depth_as_bounded_hint() -> None:
     result = engine._router_click_button(
         "activity", "View weekly summary", "actions", "actions",
         {"screenshot": b"top"})
+    assert result.status == "not_attempted"
+    assert result.reason == "targeting_failed"
 
-    assert result.status == "action_dispatched"
-    assert scrolled == [2, 1]
+
+def test_router_external_hop_recovered_by_back_is_not_a_transition() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "target"])
+    graph.edge("source", "target", "Open companion")
+    persisted = []
+    back_calls = []
+    router = _router(
+        graph,
+        identify=lambda obs: obs,
+        click=lambda *_args: RouterClickResult(
+            "off_app_recovered", "source", "different_app"),
+        back=lambda obs: back_calls.append(obs) or obs,
+        recorder=lambda source, target, step: persisted.append(
+            (source, target, step)),
+        budget=0,
+    )
+
+    result = router.route_to("source", "source", "target")
+
+    assert result.arrived is False
+    assert result.failure_kind == "off_app_recovered"
+    assert result.action_dispatched is True
+    assert back_calls == []
+    assert persisted == []
 
 
-def test_router_replay_prefers_fresh_elements_and_tolerates_region_jitter() -> None:
+def test_router_excludes_actions_with_durable_terminal_evidence() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "target"])
+    graph.edge("source", "target", "Open companion")
+    graph.abnormal_buttons = [{
+        "state_id": "source",
+        "element_id": "",
+        "element_name": "Open companion",
+        "region_id": "",
+        "reason": "external_app",
+    }]
+    router = _router(graph)
+
+    assert "open companion" not in router.node_out_edges("source")
+
+
+def test_router_native_click_does_not_replay_historical_scroll_steps() -> None:
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    refreshed = SimpleNamespace(
+        id=5, name="View weekly summary", region_id="actions",
+        region="actions", scroll_steps=0)
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine._state_data = {"activity": {"elements": [refreshed]}}
+    engine._scroll_to_steps = lambda _steps: (_ for _ in ()).throw(
+        AssertionError("historical scroll depth must not be replayed"))
+    engine._live_center_for = lambda _target, _obs: None
+    engine.env = SimpleNamespace(step=lambda action, pause=0: {
+        "screenshot": b"clicked", "action": action})
+    engine._settle_enabled = False
+
+    result = engine._router_execute_action({
+        "source_id": "activity", "source_region_id": "actions",
+        "name": "View weekly summary",
+        "region": "actions",
+        "action": {"action_type": "CLICK", "parameters": {}},
+    }, {"screenshot": b"top"})
+
+    assert result.status == "not_attempted"
+    assert result.reason == "targeting_failed"
+
+
+def test_router_replay_uses_mapped_stable_action_not_raw_live_inventory() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
     )
@@ -285,53 +489,8 @@ def test_router_replay_prefers_fresh_elements_and_tolerates_region_jitter() -> N
         {"screenshot": b"clock"})
 
     assert result.status == "action_dispatched"
-    assert selected == [fresh]
+    assert selected == [stale]
     assert result.observation["action"]["parameters"]["x"] == 90
-
-
-def test_router_replay_restores_back_preserved_scroll_before_discovery_depth() -> None:
-    from gui_rewalk.src.core.visual_traversal.visual_engine import (
-        VisualTraversalEngine,
-    )
-
-    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
-    engine._is_touch = False
-    engine.registry = SimpleNamespace(_states={"activity": (0, "top.png")})
-    engine._frame_phash = lambda shot: {b"top": 0, b"middle": 10}[shot]
-    observations = iter([
-        {"screenshot": b"middle"},
-        {"screenshot": b"top"},
-    ])
-    actions = []
-    engine.env = SimpleNamespace(step=lambda action, pause=0: (
-        actions.append(action) or next(observations)))
-
-    restored = engine._router_restore_canonical_top(
-        "activity", {"screenshot": b"middle"}, 2)
-
-    assert restored["screenshot"] == b"top"
-    assert len(actions) == 2
-    assert all(action["action_type"] == "SCROLL" for action in actions)
-    assert all(action["parameters"]["dy"] > 0 for action in actions)
-
-
-def test_desktop_scroll_replay_uses_discovery_wheel_step() -> None:
-    from gui_rewalk.src.core.visual_traversal.grounding.scroll import (
-        DESKTOP_WHEEL_CLICKS,
-        ScrollRuntime,
-    )
-
-    runtime = ScrollRuntime.__new__(ScrollRuntime)
-    runtime._is_touch = False
-    actions = []
-    runtime.env = SimpleNamespace(step=lambda action, pause=0: (
-        actions.append(action) or {"screenshot": b"scrolled"}))
-
-    result = runtime._scroll_to_steps(2)
-
-    assert result["screenshot"] == b"scrolled"
-    assert [action["parameters"]["dy"] for action in actions] == [
-        -DESKTOP_WHEEL_CLICKS, -DESKTOP_WHEEL_CLICKS]
 
 
 def test_router_exact_frame_beats_stale_overlay_page_guess() -> None:
@@ -351,7 +510,50 @@ def test_router_exact_frame_beats_stale_overlay_page_guess() -> None:
         {"screenshot": b"exact-home"}, source_id="about") == "home"
 
 
-def test_router_same_name_lookup_skips_differently_named_overlay() -> None:
+def test_router_exact_page_match_splits_forward_execution_by_host_source() -> None:
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine.registry = SimpleNamespace(
+        exact_frame_state_ids=lambda _shot: ("search",))
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._state_data = {
+        "all-apps": {"page_id": "page-all-apps"},
+        "storage-apps": {"page_id": "page-storage-apps"},
+        "search": {
+            "page_id": "page-search",
+            "entry_source_page_id": "page-all-apps",
+        },
+    }
+    engine.graph = SimpleNamespace(action_edges=[], graph=nx.DiGraph())
+    engine.page_judge = SimpleNamespace(
+        which_page=lambda *_args, **_kwargs: pytest.fail("VLM judge called"))
+
+    assert engine._router_identify(
+        {"screenshot": b"same-search"},
+        source_id="storage-apps",
+        step={"effect_kind": "forward"},
+    ) is None
+    assert engine._router_source_local_page_match == {
+        "source_id": "storage-apps",
+        "state_id": "search",
+    }
+    assert engine._router_identify(
+        {"screenshot": b"same-search"},
+        source_id="storage-apps",
+        step={"effect_kind": "return"},
+    ) == "search"
+    assert engine._router_identify(
+        {"screenshot": b"same-search"},
+        source_id="storage-apps",
+        step={"effect_kind": "return_via_control"},
+    ) == "search"
+
+
+def test_router_text_shortlist_expands_neighbors_to_all_pages() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
     )
@@ -392,7 +594,76 @@ def test_router_same_name_lookup_skips_differently_named_overlay() -> None:
 
     assert engine._router_identify(
         {"screenshot": b"focused-home"}, source_id="about") == "home"
-    assert candidate_batches == [["home"]]
+    assert candidate_batches == [
+        ["about", "home-menu"],
+        ["about", "home-menu", "home"],
+    ]
+
+
+def test_router_disambiguates_similar_sibling_with_expected_landing() -> None:
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    class Perception:
+        use_semantic_inventory = True
+        last_page_name = ""
+
+        def semantic_inventory(self, _shot):
+            self.last_page_name = "Broccoli app info"
+            return []
+
+    candidate_batches = []
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = Perception()
+    engine.registry = SimpleNamespace(
+        exact_frame_state_ids=lambda _shot: (),
+        known_path=lambda sid: f"{sid}.png",
+    )
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._state_data = {
+        "all-apps": {"page_name": "All apps"},
+        "audio": {"page_name": "Audio Recorder app info"},
+        "broccoli": {"page_name": "Broccoli app info"},
+    }
+    engine.graph = SimpleNamespace(action_edges=[], graph=nx.DiGraph())
+    engine._node_descriptor = lambda sid: {
+        "name": engine._state_data[sid]["page_name"]}
+    engine.router = SimpleNamespace(
+        expected_destinations=lambda *_args: ["audio", "broccoli"])
+
+    accept_expected = [True]
+
+    def choose(_shot, candidates, current_observation=None):
+        ids = [item["sid"] for item in candidates]
+        candidate_batches.append(ids)
+        if ids == ["broccoli"]:
+            return "broccoli" if accept_expected[0] else "NEW"
+        return "audio"
+
+    engine.page_judge = SimpleNamespace(which_page=choose)
+
+    assert engine._router_identify(
+        {"screenshot": b"broccoli-live"},
+        source_id="all-apps",
+        step={"dst": "broccoli", "effect_kind": "forward"},
+    ) == "broccoli"
+    assert candidate_batches == [
+        ["audio", "broccoli"],
+        ["broccoli"],
+    ]
+
+    accept_expected[0] = False
+    candidate_batches.clear()
+    assert engine._router_identify(
+        {"screenshot": b"audio-live"},
+        source_id="all-apps",
+        step={"dst": "broccoli", "effect_kind": "forward"},
+    ) == "audio"
+    assert candidate_batches == [
+        ["audio", "broccoli"],
+        ["broccoli"],
+    ]
 
 
 def test_shared_region_button_destination_is_pending_and_not_routable() -> None:
@@ -405,7 +676,8 @@ def test_shared_region_button_destination_is_pending_and_not_routable() -> None:
 
     assert inherited["sound"] == {
         "label": "Sound", "region": "sidebar", "source_id": "page_b",
-        "source_region_id": "r0", "provenance": "shared_pending", "dst": None}
+        "source_region_id": "r0", "provenance": "shared_pending", "dst": None,
+        "action": {"action_type": "CLICK"}}
     assert inherited["network"]["dst"] is None
     assert _router(graph, regions=regions).plan_route("page_b", "sound") is None
 
@@ -505,10 +777,12 @@ def test_same_visual_state_selects_back_target_by_arrival_context() -> None:
     graph = _Graph()
     graph.graph.add_edge(
         "about", "home", element_label="Back", region="content",
+        action={"action_type": "BACK"}, effect_kind="return",
         route_contexts=["home_menu"], routing_verified=True,
         landing_verified=True)
     graph.graph.add_edge(
         "about", "documents", element_label="Back", region="content",
+        action={"action_type": "BACK"}, effect_kind="return",
         route_contexts=["documents_menu"], routing_verified=True,
         landing_verified=True)
     router = _router(graph)
@@ -519,6 +793,30 @@ def test_same_visual_state_selects_back_target_by_arrival_context() -> None:
         "about", "documents_menu")["back"]["dst"] == "documents"
     assert "back" not in router.node_out_edges("about"), (
         "without entry context, conflicting verified Back targets must fail closed")
+
+
+def test_first_back_from_new_entry_context_predicts_live_entry_source() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["pair", "connected", "bluetooth"])
+    graph.graph.add_edge(
+        "pair", "connected", element_id="1", element_label="Back",
+        region="header", routing_verified=True, landing_verified=True)
+    router = _router(graph, state_data={
+        "pair": {"elements": [{
+            "id": "1", "name": "Back", "back": True,
+        }]},
+        "connected": {},
+        "bluetooth": {},
+    })
+    router.note_arrival("pair", "bluetooth")
+
+    route = router.plan_route("pair", "bluetooth")
+
+    assert route is not None and len(route) == 1
+    assert route[0]["dst"] == "bluetooth"
+    assert route[0]["route_context"] == "bluetooth"
+    assert route[0]["provenance"] == "context_predicted"
+    assert route[0]["probe_required"] is True
 
 
 def test_router_persists_arrival_context_and_prediction_evidence() -> None:
@@ -569,6 +867,117 @@ def test_plan_route_is_fewest_hop_and_skips_quarantined_edge() -> None:
     assert [step["dst"] for step in detour] == ["c", "d", "target"]
 
 
+def test_nearest_reachable_target_preserves_depth_then_target_order() -> None:
+    graph = _Graph()
+    graph.edge("root", "left", "Left")
+    graph.edge("root", "right", "Right")
+    graph.edge("left", "second", "Second")
+    graph.edge("right", "first", "First")
+    router = _router(graph)
+
+    assert router.nearest_reachable_target(
+        "root", ["first", "second"]) == "first"
+
+    graph.edge("root", "second", "Direct second")
+    assert router.nearest_reachable_target(
+        "root", ["first", "second"]) == "second"
+
+
+def test_nearest_unexplored_node_batches_frontier_route_planning() -> None:
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.graph = SimpleNamespace(graph=nx.DiGraph())
+    engine.graph.graph.add_nodes_from(
+        ["current", "first", "blocked", "empty", "second"])
+    engine._route_blocked_targets = {"blocked"}
+    work = {"first", "blocked", "second"}
+    engine._unvisited_candidates = (
+        lambda state_id: [state_id] if state_id in work else [])
+    calls = []
+
+    def nearest(current, targets):
+        calls.append((current, list(targets)))
+        return "second"
+
+    engine.router = SimpleNamespace(nearest_reachable_target=nearest)
+
+    assert engine._nearest_unexplored_node("current") == "second"
+    assert calls == [("current", ["first", "second"])]
+
+
+def test_live_corrected_edge_supersedes_old_prediction_for_same_context() -> None:
+    graph = _Graph()
+    graph.edge("settings", "old-apps", "Apps")
+    graph.edge("settings", "live-apps", "Apps")
+    graph.graph["settings"]["live-apps"]["attempts"] = [{
+        "committed": True,
+        "landing_verified": True,
+        "action_index": 2,
+        "evidence": {
+            "route_context": "",
+            "predicted_target": "old-apps",
+            "actual_target": "live-apps",
+            "prediction_match": False,
+        },
+    }]
+
+    edges = _router(graph).node_out_edges("settings")
+
+    assert edges["apps"]["dst"] == "live-apps"
+    assert edges["apps"]["provenance"] == "direct_verified"
+
+
+def test_forward_live_correction_supersedes_old_prediction_across_contexts() -> None:
+    graph = _Graph()
+    graph.edge("app-permissions", "wrong-app", "Camera")
+    graph.edge("app-permissions", "actual-app", "Camera")
+    graph.graph["app-permissions"]["actual-app"]["attempts"] = [{
+        "committed": True,
+        "landing_verified": True,
+        "action_index": 2,
+        "evidence": {
+            "route_context": "first-entry",
+            "predicted_target": "wrong-app",
+            "actual_target": "actual-app",
+            "prediction_match": False,
+        },
+    }]
+
+    edges = _router(graph).node_out_edges(
+        "app-permissions", arrival_source_id="second-entry")
+
+    assert edges["camera"]["dst"] == "actual-app"
+    assert edges["camera"]["provenance"] == "direct_verified"
+
+
+def test_contextual_live_correction_does_not_hide_other_context() -> None:
+    graph = _Graph()
+    graph.edge("menu", "first-host", "Back")
+    graph.edge("menu", "second-host", "Back")
+    for target in ("first-host", "second-host"):
+        graph.graph["menu"][target].update({
+            "action": {"action_type": "BACK"},
+            "effect_kind": "return",
+        })
+    graph.graph["menu"]["second-host"]["attempts"] = [{
+        "committed": True,
+        "landing_verified": True,
+        "action_index": 2,
+        "evidence": {
+            "route_context": "second-host",
+            "predicted_target": "first-host",
+            "actual_target": "second-host",
+            "prediction_match": False,
+        },
+    }]
+
+    router = _router(graph)
+
+    assert router.node_out_edges(
+        "menu", arrival_source_id="second-host")["back"]["dst"] == "second-host"
+    assert router.node_out_edges(
+        "menu", arrival_source_id="first-host")["back"]["dst"] == "first-host"
+
+
 def test_unverified_attempt_is_not_a_route() -> None:
     graph = _Graph()
     graph.graph.add_edge(
@@ -591,7 +1000,11 @@ def test_router_replays_action_selector_not_semantic_display_label() -> None:
     route = _router(graph).plan_route("a", "target")
     assert route == [{
         "source_id": "a", "source_region_id": "", "name": "Bluetooth",
-        "region": "content", "dst": "target", "provenance": "direct_verified"}]
+        "region": "content", "dst": "target", "provenance": "direct_verified",
+        "action": {
+            "action_type": "CLICK",
+            "selector": {"element_label": "Bluetooth", "region": "content"},
+        }}]
 
 
 def test_structured_click_receives_source_and_region_metadata() -> None:
@@ -648,6 +1061,32 @@ def test_compact_topology_cannot_replace_verified_replay_action() -> None:
     assert route is not None
     assert [step["name"] for step in route] == ["Good"], (
         "router must replay the verified ActionEdge, not compact topology labels")
+
+
+def test_router_keeps_distinct_actions_on_the_same_stable_button() -> None:
+    graph = StateGraph("demo")
+    source_elements = [{
+        "id": 7, "name": "Document", "region": "content",
+        "region_id": "r1",
+    }]
+    graph.add_state("source", source_elements, "source.png", "demo")
+    graph.add_state("opened", [], "opened.png", "demo")
+    graph.add_state("menu", [], "menu.png", "demo")
+    graph.add_transition(
+        "source", "opened", {"action_type": "CLICK"},
+        element_id="7", element_label="Document", region="content",
+        effect_verdict="transitioned_consistent", landing_verified=True)
+    graph.add_transition(
+        "source", "menu", {"action_type": "RIGHT_CLICK"},
+        element_id="7", element_label="Document", region="content",
+        effect_verdict="transitioned_consistent", landing_verified=True)
+
+    edges = list(_router(graph).node_out_edges("source").values())
+    document_edges = [edge for edge in edges if edge["label"] == "Document"]
+
+    assert {edge["action"]["action_type"] for edge in document_edges} == {
+        "CLICK", "RIGHT_CLICK"}
+    assert {edge["dst"] for edge in document_edges} == {"opened", "menu"}
 
 
 def test_multistep_prerequisite_edge_is_not_fabricated_as_one_click() -> None:
@@ -737,6 +1176,11 @@ def test_failed_route_hard_resets_then_routes_from_actual_landing() -> None:
         if name == "broken click":
             return None
         return "target_obs"
+
+    def execute(step, _obs):
+        actions.append(step["action"])
+        landing = "source_obs" if step["source_id"] == "target" else "target_obs"
+        return RouterClickResult.action_dispatched(landing)
 
     router = _router(
         graph,
@@ -886,6 +1330,43 @@ def test_new_page_return_probe_persists_back_and_restores_target() -> None:
     assert persisted[0][2]["effect_kind"] == "return"
 
 
+def test_return_probe_restores_target_from_the_sources_real_entry_context() -> None:
+    graph = _Graph()
+    graph.graph.add_edge(
+        "source", "parent",
+        element_label="Back", region="app_bar",
+        action={"action_type": "CLICK"},
+        effect_kind="return_via_control",
+        routing_verified=True, landing_verified=True,
+    )
+    graph.edge("source", "target", "Open")
+    clicks = []
+
+    def click(source_id, name, _region_id, _role, _obs):
+        clicks.append((source_id, name))
+        landing = "target_obs" if name == "Open" else "parent_obs"
+        return RouterClickResult.action_dispatched(landing)
+
+    router = _router(
+        graph,
+        identify=lambda obs, _source=None: {
+            "parent_obs": "parent",
+            "source_obs": "source",
+            "target_obs": "target",
+        }.get(obs),
+        click=click,
+        back=lambda _obs, _source=None: "source_obs",
+        budget=0,
+    )
+    router.note_arrival("target", "source")
+
+    result = router.verify_return_path("target_obs", "source", "target")
+
+    assert result.arrived is True
+    assert result.observation == "target_obs"
+    assert clicks == [("source", "Open")]
+
+
 def test_return_probe_falls_back_to_unique_control_when_back_has_no_effect() -> None:
     graph = _Graph()
     graph.edge("source", "target", "Open")
@@ -988,14 +1469,19 @@ def test_return_probe_executes_native_swipe_then_restores_target() -> None:
     actions = []
     clicks = []
 
+    def execute(step, _obs):
+        actions.append(step["action"])
+        landing = ("source_obs" if step["source_id"] == "target"
+                   else "target_obs")
+        return RouterClickResult.action_dispatched(landing)
+
     router = _router(
         graph,
         identify=lambda obs, _source=None: {
             "source_obs": "source", "target_obs": "target"}.get(obs),
         click=lambda source_id, *_args: clicks.append(source_id)
         or RouterClickResult.action_dispatched("target_obs"),
-        execute=lambda step, _obs: actions.append(step["action"])
-        or RouterClickResult.action_dispatched("source_obs"),
+        execute=execute,
         budget=0,
     )
     result = router.verify_return_path(
@@ -1007,8 +1493,9 @@ def test_return_probe_executes_native_swipe_then_restores_target() -> None:
         })
 
     assert result.arrived is True
-    assert actions == [{"action_type": "swipe", "direction": "down"}]
-    assert clicks == ["source"]
+    assert actions[0] == {"action_type": "swipe", "direction": "down"}
+    assert actions[1]["action_type"] == "CLICK"
+    assert clicks == []
 
 
 def test_return_probe_policy_skips_same_page_variant() -> None:
@@ -1034,6 +1521,30 @@ def test_return_probe_policy_skips_same_page_variant() -> None:
 
     assert enabled is False
     assert reason == "same_page_variant"
+
+
+def test_return_probe_policy_does_not_press_back_twice() -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _return_probe_policy,
+    )
+
+    host = SimpleNamespace(
+        _proactive_return_verification=True,
+        _state_data={
+            "sound": {"page_id": "sound"},
+            "alarms": {"page_id": "alarms"},
+        },
+        _is_data_control=lambda _element: False,
+    )
+    element = SimpleNamespace(back=True, risk="none")
+
+    enabled, reason = _return_probe_policy(
+        host, is_new=True, source_id="sound", target_id="alarms",
+        element=element, action={"action_type": "CLICK"}, pre_actions=[],
+        is_stateful=False, is_restore=False)
+
+    assert enabled is False
+    assert reason == "opening_action_is_return"
 
 
 def test_return_probe_policy_verifies_same_page_overlay_transition() -> None:
@@ -1183,3 +1694,24 @@ def test_forward_route_registers_unknown_actual_landing_and_corrects_edge() -> N
     assert result.failure_kind == "identity_mismatch"
     assert [(source, target) for source, target, _step in persisted] == [
         ("source", "actual")]
+
+
+def test_forward_route_passes_executed_step_to_identity() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "expected"])
+    graph.edge("source", "expected", "Open")
+    observed = []
+    router = _router(
+        graph,
+        identify=lambda obs, source, step: (
+            observed.append((obs, source, dict(step))) or "expected"),
+        click=lambda *_args: RouterClickResult.action_dispatched("expected_obs"),
+        budget=0,
+    )
+
+    result = router.route_to("source_obs", "source", "expected")
+
+    assert result.arrived is True
+    assert observed[0][0:2] == ("expected_obs", "source")
+    assert observed[0][2]["name"] == "Open"
+    assert observed[0][2]["dst"] == "expected"

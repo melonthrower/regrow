@@ -34,6 +34,23 @@ Verified Router/collection attempts may store `route_context`,
 This keeps visually identical Page@Variant nodes stable while allowing Back or
 Close to have different verified targets for different entry sources. A shared
 prediction never becomes routing evidence until live landing identity succeeds.
+For ordinary forward actions, a committed live correction supersedes the old
+predicted target for that source-local canonical action across entry contexts.
+Only actions identified as Back/return semantics use `route_context` to retain
+several valid destinations.
+The live navigation stack also treats a landing on the current State's recorded
+entry parent as a return when action metadata omitted that classification. This
+pops the child and preserves the parent's previous entry source instead of
+recording the child as a new parent context.
+When the current entry source has no verified return edge yet, an explicit
+Back/return action predicts that live entry source and probes it; it does not
+fall back to an older context-free return target.
+If that verified return was explicitly bound to a visible source control with
+`explore_on_verify`, the same committed landing evidence marks the uniquely
+matched source-local occurrence `complete` and persists it. A later revisit
+therefore does not send the already verified Back/Close control to Explorer
+again. Virtual platform Back remains edge-only because it has no visual control
+occurrence.
 
 Focused offline verification: `tests/test_visual_router.py` includes a
 schema-v3 save/load route-view round trip for `effect_kind=return`. This is not
@@ -57,12 +74,14 @@ points. Their identity is centered on the active interface rather than an inacti
 host. Path-dependent return destinations remain source-local action evidence;
 they are not encoded into the foreground interface identity.
 
-Human-readable page names are retrieval labels, not graph ids. When two different
-operable interfaces receive the same vague name, a two-full-screenshot VLM call may
-replace both labels with distinct functional names. Existing state, page, and variant
-ids remain frozen; the label change is propagated to the in-memory node, graph node,
-registry, and node metadata. Page identity then compares only the unique same-name
-candidate with the current full screenshot.
+Human-readable page names are retrieval labels, not graph ids. A new observation
+that collides with an existing label is compared against every same-name canonical
+full screenshot. A visual match reuses the existing stable State; the source page
+or return destination does not split a shared foreground interface. Only when every
+candidate differs may the two-full-screenshot VLM assign distinct functional labels.
+If the proposed label collides again, the same visual-candidate loop repeats. Existing
+state, page, and variant ids remain frozen; label changes propagate to the in-memory
+node, graph node, registry, and node metadata.
 
 ## schema v3
 
@@ -87,7 +106,7 @@ candidate with the current full screenshot.
 - `action_steps/action_sequence/transition_kind`：多 primitive 动作的真实 GUI 成本与组成；
 - `attempts[]/attempt_count/routing_verified`。
 
-一个 attempt 至少记录 `action_index/source/target/outcome/detail/landing_verified/committed/timestamp/evidence`。成功、失败、no-effect、permission gate、off-app、crash 都追加到所属动作边，不维护第二份顶层日志。早期 target 未知的失败可以先挂在未解析语义边上；后续同一 selector 成功落地时，该边原地补 target，历史失败不会丢失。同一 source/target 的不同按钮或动作拥有不同 `action_edge_id`，不会再被 `DiGraph` 覆盖。
+一个 attempt 至少记录 `action_index/source/target/outcome/detail/landing_verified/committed/timestamp/evidence`。成功、失败、no-effect、permission gate、off-app、crash 都追加到所属动作边，不维护第二份顶层日志。早期 target 未知的失败可以先挂在未解析语义边上；后续同一 selector 成功落地时，该边原地补 target，历史失败不会丢失。同一 source/target 的不同按钮或动作拥有不同 `action_edge_id`；同一稳定控件上的 `CLICK`、`RIGHT_CLICK` 等不同原生动作也分别保存，不会再被 `DiGraph` 或“按钮已访问”压缩。
 
 真实 CLICK 的 attempt 必须先于 `env.step()` 入账；调用返回后先更新为 `executed`，随后再补 target、effect 和 landing。若后端抛错，即使点击可能已经送达，原 attempt 也保留并更新为 `execution_error`、`landing_verified=false`，不能因异常丢失真实操作，也不能进入路由。
 
@@ -108,6 +127,7 @@ candidate with the current full screenshot.
 ## scroll_ledger 与补审
 
 `scroll_ledger` 以稳定 `scope_id` 保存页面或 region 的滚动穷尽证据。每条记录包含 `state_ids/region_id/role/classification/termination/bottom_reached/top_restored/steps/max_steps/detail/observations/complete`。移动端页级 scope 使用 `state:<state_id>:page`；桌面稳定区块使用 `region:<region_id>`，同一共享 region 可覆盖多个 `state_id`。
+补审期间的请求局部 `bN` 必须先映射回该 State 已登记的稳定 `rN`；局部 block id 不写入 ledger。
 
 - `classification=static` 只有在 termination 为 `static` 或 `viewport_stable` 且已回到 canonical top 时完成；
 - `classification=scrollable` 必须真实到达 bottom、以稳定底部终止并恢复 canonical top；
@@ -116,6 +136,10 @@ candidate with the current full screenshot.
 
 resume/重访不会因为节点已经存在就跳过滚动：移动端页级 scope 缺失或 `complete!=true` 时重新聚合，桌面共享 region 只复用已完成记录，缺失或未完成时重新审计。证书还要求每个已登记 Page@Variant 至少被一个 scroll scope 覆盖，因此只有 frontier 为空但缺滚动证据的图仍是不完整图。
 
+恢复时 `graph.json` 的 State 集合高于截图 sidecar：权威图中没有的同 ID 截图不能把一次新登记
+变成重访。新 State 会覆盖这类中断孤儿截图；已知 State 的正常重访仍保留首次 canonical
+screenshot。
+
 ## 遍历完成证书
 
 `gui_rewalk/src/core/graph/traversal_completion.py` 的 `evaluate_traversal_completion(graph_or_data)` 是纯函数、fail-closed，并且只从持久证据得出 `certified|incomplete`。旧 schema、缺字段、容器损坏或证据含糊都返回 incomplete；不会由 `visited`、缓存的 `routing_verified` 或节点数量乐观推断。八项检查必须同时通过：
@@ -123,7 +147,7 @@ resume/重访不会因为节点已经存在就跳过滚动：移动端页级 sco
 1. `schema_materials`：原生 schema v3 的 nodes/pages/variants/capabilities/action edges/attempts/scroll ledger 等材料完整且引用、id 和类型一致，不并存旧顶层 `transition_events`；
 2. `frontier_exhaustion`：持久 `stop_reason=frontier_empty`；
 3. `scroll_exhaustion`：每个 scope 证明 static/bottom 边界和回顶，且覆盖每个节点；
-4. `control_coverage`：每个交互控件有真实 verified attempt、允许的终态、当前 selected/back、合格同构 group 代表或非导航/非 stateful 的 grounded inventory capability；单独 `visited=true` 不算证据；navigation group alias 只允许由真实 `verified_attempt` 代表覆盖，代表自身的 abnormal/no-effect、selected/back 或 inventory 只能关闭自身，不能替同组未执行导航项结案；
+4. `control_coverage`：每个交互控件有真实 verified attempt、允许的终态、显式 back、Explorer 的 `semantic_only` 结案、由真实 verified attempt 支撑的 `covered` 代表、合格同构 group 代表或非导航/非 stateful 的 grounded inventory capability；`covered` 代表可以来自当前 State，也可以由 `covered_by_state + covered_by` 指向同一稳定 Region 的另一 State，但它只证明 Explorer 覆盖关系，不成为当前来源的 verified attempt；单独 `selected=true` 或 `visited=true` 不算证据；navigation group alias 只允许由真实 `verified_attempt` 代表覆盖，代表自身的 abnormal/no-effect、back 或 inventory 只能关闭自身，不能替同组未执行导航项结案；
 5. `state_restoration`：每个 stateful probe 都有同 `mutation_id` 的真实、已验证逆操作并回到原值；
 6. `page_variant_consistency`：node、page、variant 与 ActionEdge 的身份和双向引用一致；
 7. `routing_reachability`：恰有一个根，所有节点都由 raw verified attempts 可达，且没有标记为 unreachable 的节点；
@@ -135,7 +159,16 @@ resume/重访不会因为节点已经存在就跳过滚动：移动端页级 sco
 缺少身份。恢复覆盖只认 source-local verified action attempt；element 快照中的 optimistic
 `visited` 和跨 State recurring UID 都不能代替动作证据。
 
-只有以下白名单终态 abnormal reason 可关闭控件覆盖：`disabled`、`permission_blocked`、`blocked`、`no_effect`、`stateful_no_effect`、`stateful_risk_blocked`、`external_app`/`external_app_*`、`app_crash`/`app_crash_*`。`target_rebind_failed`、`action_execution_failed`、`action_verification_failed`、`stateful_verification_failed`、`uncertain` 与 `transitioned_inconsistent` 都只是未解决失败，不能颁证。
+同一 State、同一稳定 Region 的非 stateful、可执行、无风险同组项可以引用其中一个 source-local
+committed、landing-verified CLICK 代表并保存为 `covered`；inventory 仍保留每个 occurrence。
+stateful、危险、不可用、权限受限或跨 State/Region 项不能走这条确定性 group 覆盖。
+
+若 pending mutation 通过 fresh source landing 明确观察到冻结的恢复候选基线而关闭，运行时会把
+`purpose=restore`、`restoration_kind=verified_baseline_return`、`restore_before_value` 和 fresh
+observation 证据合并到触发该落地的最新 committed、landing-verified attempt。resume 与
+`state_restoration` 都从该持久证据识别事务已经闭合；仅清理内存状态而没有 attempt 证据不算恢复。
+
+以下终态 abnormal reason 可直接关闭 source-local 控件覆盖：`disabled`、`permission_blocked`、`blocked`、`no_effect`、`stateful_no_effect`、`stateful_risk_blocked`、`external_app`/`external_app_*`、`app_crash`/`app_crash_*`。`target_rebind_failed`、`action_execution_failed`、`action_verification_failed` 只有在记录包含 `bounded_local_failure`、至少两次尝试和具体失败类型时才可结案；`route_unavailable` 还必须证明至少两次路由恢复落到图中另一个已知 State。缺少结构化证据的旧记录会在 resume 时重新开放。`stateful_verification_failed`、`uncertain` 与 `transitioned_inconsistent` 仍不能颁证。
 
 ## 兼容与迁移
 
@@ -167,6 +200,13 @@ schema v1/v2 仍可加载。v2 顶层 `transition_events[]` 会迁移为对应 `
 ## 2026-07-12 provisional execution state 回收
 
 `StateGraph.remove_uncommitted_state(state_id, alias_to=source)` 只服务于动作验收前的临时落地节点。它要求节点没有 topology 入/出边、没有 abnormal source、没有以它为 source 的 attempt，且所有指向它的 attempt 都未 committed、未 `landing_verified=True`；否则返回 `False` 且不改图。允许回收时同步处理 action attempt target、Page/Variant membership、capability source/action-edge refs、scroll scope 与目录 projection。
+
+## Source-local terminal evidence（2026-07-21）
+
+`abnormal_buttons[]` 中的每条记录由 `state_id + stable element token` 定位；Region id 和元素名只在
+该来源节点内帮助找到 occurrence，不能形成跨 State 的终止键。共享 Region 的失败结论不传播，
+completion 也只接受同一来源上的实际终态记录。旧版运行若留下没有对应来源异常记录的
+`terminal_observed_outcome`，resume 会把该 occurrence 恢复为待探索。
 
 Engine 的正常 no-effect/relaunch 路径先完成页面和结构化状态等价证明、在 attempt target 仍 unresolved 时回收节点，再把 attempt target 写成 canonical source，避免 mixed historical attempts 的重定向歧义。通用图 API 若发现一个 target edge 同时带 unresolved 与 provisional-target attempts，当前明确零变更拒绝；调用方不能据此声称节点已合并。
 

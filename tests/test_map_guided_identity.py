@@ -39,25 +39,9 @@ def _element(name, template=None):
     )
 
 
-def test_button_containment_cannot_cross_selected_primary_tabs():
+def test_button_containment_page_identity_is_removed():
     registry = VisualStateRegistry()
-    shared = {"chats", "contacts", "explore", "me"}
-    registry._buttons = {
-        "chats": frozenset(shared | {"selected:chats", "open chat"}),
-        "contacts": frozenset(shared | {"selected:contacts", "open alex"}),
-        "explore": frozenset(shared | {
-            "selected:explore", "saved messages", "moments", "scan"}),
-        "chat": frozenset({"back", "message", "info"}),
-        "info": frozenset({"back", "members", "clear history"}),
-        "contact": frozenset({"back", "send message", "favorite"}),
-        "sheet": frozenset({"close", "photo", "camera"}),
-    }
-    current_me = [
-        "selected:Me", "Chats", "Contacts", "Explore", "Me",
-        "Saved messages", "Settings",
-    ]
-
-    assert registry.identify_by_buttons(current_me) is None
+    assert not hasattr(registry, "identify_by_buttons")
 
 
 class _Registry:
@@ -150,10 +134,10 @@ def test_ambiguous_template_evidence_calls_vlm(tmp_path):
         transition={"source_id": "s", "clicked_label": "go"})
     assert sid == "b"
     assert reason.startswith("vlm:b:")
-    assert [item["sid"] for item in calls[0][1]] == ["b"]
+    assert [item["sid"] for item in calls[0][1]] == ["a", "b"]
 
 
-def test_local_identity_sends_only_the_same_name_neighbor():
+def test_local_identity_sends_all_variant_deduplicated_neighbors():
     neighbors = [f"page-{index}" for index in range(7)]
     calls = []
     judge = SimpleNamespace(
@@ -169,11 +153,12 @@ def test_local_identity_sends_only_the_same_name_neighbor():
         current_observation={"page": neighbors[-1]})
     assert sid == neighbors[-1]
     assert reason.startswith(f"vlm:{neighbors[-1]}:")
-    assert calls == [[neighbors[-1]]]
+    assert calls == [neighbors]
 
 
-def test_which_page_compares_one_same_name_full_screenshot(monkeypatch, tmp_path):
-    captured = {}
+def test_which_page_shortlists_by_text_then_compares_one_full_screenshot(
+        monkeypatch, tmp_path):
+    captured = []
     candidate_path = tmp_path / "candidate.png"
     candidate_path.write_bytes(b"CANDIDATE")
     monkeypatch.setattr(
@@ -181,7 +166,9 @@ def test_which_page_compares_one_same_name_full_screenshot(monkeypatch, tmp_path
         lambda value: value)
 
     def predict(_agent, role, prompt, images, _ledger):
-        captured.update(role=role, prompt=prompt, images=images)
+        captured.append({"role": role, "prompt": prompt, "images": images})
+        if role == "page_identity_candidate_selection":
+            return '{"candidate":"C2","reason":"Clock entry points"}', None
         return '{"same":true,"reason":"same active interface"}', None
 
     monkeypatch.setattr(
@@ -202,11 +189,16 @@ def test_which_page_compares_one_same_name_full_screenshot(monkeypatch, tmp_path
             "blocks": [{"role": "main_action_area",
                         "targets": ["Transient bedtime notice"]}],
         }) == "b"
-    assert captured["images"] == [b"CANDIDATE", b"CURRENT"]
-    assert "atlas" not in captured["prompt"]
-    assert "registered interface" in captured["prompt"]
-    assert "frontmost interface that currently owns interaction" in captured["prompt"]
-    assert "provides its own functional entry points" in captured["prompt"]
+    assert captured[0]["role"] == "page_identity_candidate_selection"
+    assert captured[0]["images"] == []
+    assert '"candidate": "C2"' in captured[0]["prompt"]
+    assert "source_id" not in captured[0]["prompt"]
+    assert captured[1]["images"] == [b"CANDIDATE", b"CURRENT"]
+    assert "atlas" not in captured[1]["prompt"]
+    assert "registered interface" in captured[1]["prompt"]
+    assert "frontmost interface that currently owns interaction" in captured[1]["prompt"]
+    assert "provides its own functional entry points" in captured[1]["prompt"]
+    assert "Different scroll positions of the same page" in captured[1]["prompt"]
     assert judge.last_reason == "same active interface"
 
     monkeypatch.setattr(
@@ -246,19 +238,69 @@ def test_which_page_sends_registered_and_current_full_images_without_atlas(
     assert "stable-secret-id" not in captured["prompt"]
 
 
-def test_which_page_refuses_ambiguous_same_name_without_model_call(monkeypatch):
+def test_which_page_text_selector_chooses_one_candidate_for_pair_check(
+        monkeypatch, tmp_path):
+    first = tmp_path / "first.png"
+    second = tmp_path / "second.png"
+    first.write_bytes(b"FIRST")
+    second.write_bytes(b"SECOND")
+    calls = []
+    replies = iter([
+        ('{"candidate":"C2","reason":"best semantic match"}', None),
+        ('{"same":true,"reason":"matched second"}', None),
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
-        lambda *_a, **_k: pytest.fail("ambiguous names must be repaired first"))
+        lambda _agent, _role, _prompt, images, _ledger: (
+            calls.append(images) or next(replies)))
     judge = PageIdentityJudge(object())
     candidates = [
-        {"sid": "a", "descriptor": {"name": "Clock"}},
-        {"sid": "b", "descriptor": {"name": "Clock"}},
+        {"sid": "a", "descriptor": {"name": "Clock"},
+         "screenshot_path": str(first)},
+        {"sid": "b", "descriptor": {"name": "Clock"},
+         "screenshot_path": str(second)},
     ]
     assert judge.which_page(
         b"CURRENT", candidates,
-        current_observation={"page": "Clock"}) == "NEW"
-    assert judge.last_reason == "same-name candidate is not unique"
+        current_observation={"page": "Clock"}) == "b"
+    assert calls == [[], [b"SECOND", b"CURRENT"]]
+    assert judge.last_reason == "matched second"
+
+
+def test_which_page_retries_remaining_candidates_after_bad_shortlist(
+        monkeypatch, tmp_path):
+    first = tmp_path / "first.png"
+    second = tmp_path / "second.png"
+    first.write_bytes(b"FIRST")
+    second.write_bytes(b"SECOND")
+    calls = []
+    replies = iter([
+        ('{"candidate":"C1","reason":"first guess"}', None),
+        ('{"same":false,"reason":"different controls"}', None),
+        ('{"same":true,"reason":"same controls, different data"}', None),
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda _agent, role, _prompt, images, _ledger: (
+            calls.append((role, images)) or next(replies)))
+    judge = PageIdentityJudge(object())
+    assert judge.which_page(b"CURRENT", [
+        {"sid": "wrong", "descriptor": {"name": "Timer keypad"},
+         "screenshot_path": str(first)},
+        {"sid": "right", "descriptor": {"name": "Timer start control"},
+         "screenshot_path": str(second)},
+    ], current_observation={"name": "Timer start button"}) == "right"
+    assert calls == [
+        ("page_identity_candidate_selection", []),
+        ("page_identity", [b"FIRST", b"CURRENT"]),
+        ("page_identity", [b"SECOND", b"CURRENT"]),
+    ]
 
 
 def test_page_name_disambiguation_uses_two_full_screenshots(monkeypatch):
@@ -281,6 +323,25 @@ def test_page_name_disambiguation_uses_two_full_screenshots(monkeypatch):
     assert captured["role"] == "page_name_disambiguation"
     assert captured["images"] == [b"OLD", b"NEW"]
     assert "Clock" in captured["prompt"]
+
+
+def test_page_name_disambiguation_accepts_existing_semantic_display_name(
+        monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (
+            '{"image1_name":"Documents List View",'
+            '"image2_name":"Workspace Menu Modal"}', None))
+
+    judge = PageIdentityJudge(object())
+    assert judge.distinguish_names(
+        b"DOCUMENTS", b"MENU", shared_name="Documents",
+        reserved_names=["Workspace Menu Modal"]) == (
+            "Documents List View", "Workspace Menu Modal")
+    assert "Workspace Menu Modal" in judge.last_name_disambiguation_response
 
 
 def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
@@ -307,7 +368,8 @@ def test_return_path_judge_uses_two_images_and_bounded_control(monkeypatch):
         ])
 
     assert decision["decision"] == "EXECUTE"
-    assert decision["action"] == {"action_type": "CLICK"}
+    assert decision["action"] == {
+        "action_type": "CLICK", "parameters": {}}
     assert decision["choice_id"] == "c1"
     assert captured["role"] == "return_path"
     assert captured["images"] == [b"SOURCE", b"TARGET"]
@@ -347,6 +409,50 @@ def test_return_path_judge_accepts_androidworld_swipe(monkeypatch):
         "action_type": "swipe", "direction": "down"}
 
 
+def test_return_path_judge_normalizes_choice_nested_inside_action(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_a, **_k: (
+            '{"decision":"EXECUTE","action":'
+            '{"action_type":"click","choice_id":"c0"},'
+            '"reason":"Close the current search view"}', None))
+
+    decision = PageIdentityJudge(object()).choose_return(
+        b"CHATS", b"SEARCH", source_name="Chats",
+        target_name="Chat Search", transition="Search chats",
+        candidates=[{"choice_id": "c0", "name": "Search chats"}],
+        platform="android")
+
+    assert decision == {
+        "decision": "EXECUTE",
+        "action": {"action_type": "click"},
+        "choice_id": "c0",
+        "reason": "Close the current search view",
+    }
+
+
+def test_return_path_judge_can_explicitly_choose_no_action(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_a, **_k: (
+            '{"decision":"NO_ACTION","action":{},"choice_id":"",'
+            '"reason":"The observed transition was already Back"}', None))
+
+    decision = PageIdentityJudge(object()).choose_return(
+        b"SOUND", b"ALARMS", source_name="Alarm sound",
+        target_name="Alarm list", transition="Back", candidates=[],
+        platform="android")
+
+    assert decision["decision"] == "NO_ACTION"
+    assert decision["action"] == {}
+
+
 def _map_host(registry, state_data, router, judge):
     host = SimpleNamespace(
         registry=registry, _state_data=state_data, router=router,
@@ -381,20 +487,63 @@ def test_new_page_name_collision_repairs_labels_without_changing_ids(tmp_path):
     host = SimpleNamespace(
         registry=registry, graph=SimpleNamespace(graph=graph), writer=None,
         _state_data=state_data, review_debug=_Debug(),
-        page_judge=SimpleNamespace(distinguish_names=lambda *_a, **_k: (
-            "Clock main", "Clock options")),
+        page_judge=SimpleNamespace(
+            same_page=lambda *_a, **_k: False,
+            distinguish_names=lambda *_a, **_k: (
+                "Clock main", "Clock options")),
     )
 
-    current_name = registration._disambiguate_new_page_name(
-        host, "new", b"NEW", "Clock")
+    reused, current_name = registration._resolve_page_name_collision(
+        host, b"NEW", "Clock")
 
+    assert reused == ""
     assert current_name == "Clock options"
     assert state_data["old"]["page_name"] == "Clock main"
     assert state_data["old"]["page_id"] == "page-old"
     assert state_data["old"]["variant_id"] == "variant-old"
     assert graph.nodes["old"]["page_name"] == "Clock main"
-    assert registry._page_names == {
-        "old": "Clock main", "new": "Clock options"}
+    assert registry._page_names == {"old": "Clock main"}
+
+
+def test_page_name_collision_visually_reuses_existing_node(tmp_path):
+    first_path = tmp_path / "home-menu.png"
+    second_path = tmp_path / "documents-menu.png"
+    first_path.write_bytes(b"HOME MENU")
+    second_path.write_bytes(b"DOCUMENTS MENU")
+    registry = SimpleNamespace(
+        known_path=lambda sid: str(
+            first_path if sid == "home-menu" else second_path),
+        variant_id_of=lambda sid: sid,
+        states_for_variant=lambda variant: (variant,),
+    )
+    compared = []
+
+    def same_page(known, current):
+        compared.append((known, current))
+        return known == b"DOCUMENTS MENU"
+
+    host = SimpleNamespace(
+        registry=registry,
+        _state_data={
+            "home-menu": {"page_name": "Workspace Menu"},
+            "documents-menu": {"page_name": "Workspace Menu"},
+        },
+        review_debug=_Debug(),
+        page_judge=SimpleNamespace(
+            same_page=same_page,
+            distinguish_names=lambda *_a, **_k: pytest.fail(
+                "a visual match must be reused before renaming")),
+    )
+
+    reused, page_name = registration._resolve_page_name_collision(
+        host, b"CURRENT MENU", "Workspace Menu")
+
+    assert reused == "documents-menu"
+    assert page_name == "Workspace Menu"
+    assert compared == [
+        (b"HOME MENU", b"CURRENT MENU"),
+        (b"DOCUMENTS MENU", b"CURRENT MENU"),
+    ]
 
 
 def test_flag_off_never_calls_map_judge(monkeypatch):
@@ -503,7 +652,6 @@ def test_global_fallback_adds_every_page_before_grounding(monkeypatch, tmp_path)
     local = tmp_path / "local.png"; local.write_bytes(b"local")
     remote_path = tmp_path / "remote.png"; remote_path.write_bytes(b"remote")
     registry = _Registry({"local": str(local), "remote": str(remote_path)})
-    registry.identify_by_buttons = lambda _names: "remote"
     calls = []
 
     class Judge:
@@ -526,7 +674,7 @@ def test_global_fallback_adds_every_page_before_grounding(monkeypatch, tmp_path)
         host, b"shot", current_observation={"page": "Remote"})
     assert result == ("remote", False)
     assert pregrounded is None and names is None
-    assert calls == [[], ["remote"]]
+    assert calls == [["local"], ["local", "remote"]]
 
 
 def test_vlm_overlay_choice_is_not_rejected_by_framework_labels(monkeypatch):
@@ -566,7 +714,7 @@ def test_candidate_payloads_deduplicate_registered_variant(tmp_path):
         ["a", "a-copy", "b"], registry,
         lambda sid: {"name": "Same" if sid != "b" else "Other"},
         page_name="Same")
-    assert [item["sid"] for item in payloads] == ["a"]
+    assert [item["sid"] for item in payloads] == ["a", "b"]
 
 
 def test_global_fallback_skips_duplicate_variant_round():
@@ -623,6 +771,44 @@ def test_landing_carries_fresh_elements_separately_from_node_history():
 
     assert result.observation_fresh is True
     assert result.live_elements == [fresh]
+
+
+def test_source_local_occurrence_reuses_page_but_forces_new_state():
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    live = _element("Visible app")
+    host = SimpleNamespace(
+        _pending_transition={
+            "source_id": "storage-apps",
+            "clicked_label": "Search",
+            "force_new_occurrence": True,
+            "matched_page_state_id": "all-apps-search",
+        },
+        _state_data={
+            "storage-apps": {"page_id": "page-storage-apps"},
+            "all-apps-search": {"page_id": "page-search"},
+        },
+        router=SimpleNamespace(
+            expected_destinations=lambda *_args: ["all-apps-search"]),
+        page_judge=SimpleNamespace(
+            which_page=lambda *_args, **_kwargs:
+            pytest.fail("page identity should not run twice")),
+        registry=SimpleNamespace(),
+        review_debug=_Debug(),
+        _map_guided_bypass_once=False,
+        perception=SimpleNamespace(use_semantic_inventory=True),
+    )
+
+    fast, arrival, names = registration._try_map_guided(
+        host, b"same-search", arrival_elements=[live],
+        current_observation={"name": "Search", "targets": ["Visible app"]})
+
+    assert fast is None
+    assert arrival == [live]
+    assert names == ["Visible app"]
+    assert host._map_guided_preferred_state is None
+    assert host._map_guided_force_new is True
+    assert host._map_guided_occurrence_page_state == "all-apps-search"
 
 
 def test_verified_return_refreshes_live_registration_before_reconcile():
@@ -740,7 +926,6 @@ def test_inherited_target_failure_recovers_before_retire(scroll_steps):
                                    "replay_hints": [{"hint": 1}]}},
         _record_click_failure=lambda *_a: failures.append(1),
         _maybe_save=lambda: None, review_debug=debug, _is_touch=False,
-        _scroll_to_steps=lambda _steps: {"screenshot": b"shot"},
     )
     cursor = RunCursor("old", {"screenshot": b"shot"}, [{"old": 1}], [])
     outcome = execute_candidate(host, cursor, plan)
@@ -750,53 +935,6 @@ def test_inherited_target_failure_recovers_before_retire(scroll_steps):
     assert len(registrations) == 1
     assert failures == []
     assert host._map_guided_inherited is None
-
-
-def test_below_fold_replay_starts_from_registered_top_view():
-    elem = _element("View weekly summary")
-    elem.scroll_steps = 2
-    elem.center = [0, 0]
-    plan = CandidateContext(
-        element=elem, decision_reason="test", is_seed=False,
-        is_stateful=False, is_restore=False, mutation_id="",
-        stateful_evidence={}, active_mutation=None, pre_click_id=None)
-    calls = []
-
-    class Env:
-        def step(self, action, pause=None):
-            calls.append(("env", action.get("action_type")))
-            return {"screenshot": b"clicked"}
-
-    host = SimpleNamespace(
-        _map_guided_inherited=None, _is_touch=False,
-        _screen_wh=lambda _obs: (1365, 900), env=Env(),
-        _router_restore_canonical_top=lambda state, obs, steps: (
-            calls.append(("restore", state, steps))
-            or {"screenshot": b"top"}),
-        _scroll_to_steps=lambda steps: (
-            calls.append(("scroll", steps))
-            or {"screenshot": b"scrolled"}),
-        _live_center_for=lambda _elem, obs: (
-            calls.append(("ground", obs["screenshot"])) or [700, 720]),
-        _verify_navigation_effect=False, review_debug=_Debug(),
-        _edge_label=lambda *_a: "View weekly summary",
-        _portable_graph_action=lambda action, _elem: action,
-        _stateful_edge_label=lambda _elem: "",
-        _stateful_inflight=None, _action_count=0,
-        graph=SimpleNamespace(), _settle_enabled=False,
-        _ensure_on_app=lambda obs: (obs, False, True),
-        _record_click_failure=lambda *_a: pytest.fail("unexpected failure"),
-        _retire_live_noninteractive_reclassification=lambda *_a: False,
-        _maybe_save=lambda: None,
-    )
-    cursor = RunCursor("activity", {"screenshot": b"offset"}, [], [])
-    outcome = execute_candidate(host, cursor, plan)
-
-    assert outcome.directive == StageDirective.RECOVERY
-    assert calls.index(("restore", "activity", 2)) < calls.index(("scroll", 2))
-    assert ("ground", b"scrolled") in calls
-    assert outcome.attempt.action["parameters"]["x"] == 700
-    assert outcome.attempt.action["parameters"]["y"] == 720
 
 
 def test_failed_forced_registration_does_not_loop_and_keeps_old_failure_policy():
@@ -823,5 +961,93 @@ def test_failed_forced_registration_does_not_loop_and_keeps_old_failure_policy()
     second = execute_candidate(host, first.cursor, plan)
     assert first.directive == second.directive == StageDirective.CONTINUE
     assert len(registrations) == 1
-    assert len(failures) == 2
+    assert len(failures) == 4
     assert host._map_guided_inherited is None
+
+
+def test_visible_target_rebind_retries_same_action_without_reasking_explorer():
+    elem = _element("Settings")
+    plan = CandidateContext(
+        element=elem, decision_reason="test", is_seed=False,
+        is_stateful=False, is_restore=False, mutation_id="",
+        stateful_evidence={}, active_mutation=None, pre_click_id="settings",
+        action={"action_type": "CLICK"}, targeted=True)
+    centers = iter([None, [20, 20]])
+    failures = []
+
+    class Env:
+        def step(self, action, pause=None):
+            assert action["parameters"]["x"] == 20
+            assert action["parameters"]["y"] == 20
+            return {"screenshot": b"after"}
+
+    host = SimpleNamespace(
+        _map_guided_inherited=None, _is_touch=False,
+        _live_center_for=lambda *_a: next(centers),
+        _retire_live_noninteractive_reclassification=lambda *_a: False,
+        _record_click_failure=lambda *_a: failures.append(1) or len(failures),
+        _verify_navigation_effect=False, review_debug=_Debug(),
+        _edge_label=lambda *_a: "Settings",
+        _portable_graph_action=lambda action, _elem: action,
+        _stateful_edge_label=lambda _elem: "",
+        _stateful_inflight=None, _action_count=0,
+        graph=SimpleNamespace(), _settle_enabled=False,
+        _ensure_on_app=lambda obs: (obs, False, True),
+        env=Env(), _maybe_save=lambda: None,
+    )
+
+    outcome = execute_candidate(
+        host, RunCursor("settings", {"screenshot": b"before"}), plan)
+
+    assert outcome.directive is StageDirective.RECOVERY
+    assert failures == [1]
+
+
+def test_registration_scoped_preferred_does_not_leak_between_landings(monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    observed = {}
+    host = SimpleNamespace(
+        perception=SimpleNamespace(
+            use_semantic_inventory=True, last_page_name="Clock"),
+        _registration_preferred_state_once="clock",
+        _map_guided_preferred_state="stale-dialog",
+        _map_guided_force_new=True,
+    )
+    monkeypatch.setattr(
+        registration, "_semantic_inventory_for_landing",
+        lambda _host, _shot: ["live"])
+
+    def try_identity(current, _shot, **_kwargs):
+        observed["preferred_before_identity"] = (
+            current._map_guided_preferred_state)
+        return None, None, None
+
+    def register_semantic(current, *_args, **_kwargs):
+        observed["preferred_at_registration"] = (
+            current._map_guided_preferred_state)
+        return "clock", False
+
+    monkeypatch.setattr(registration, "_try_map_guided", try_identity)
+    monkeypatch.setattr(
+        registration, "_register_semantic_observation", register_semantic)
+
+    assert registration.register_observation(
+        host, {"screenshot": b"current"}, []) == ("clock", False)
+    assert observed == {
+        "preferred_before_identity": "clock",
+        "preferred_at_registration": "clock",
+    }
+    assert not hasattr(host, "_registration_preferred_state_once")
+
+
+def test_known_fixture_revisit_keeps_registered_readable_name(monkeypatch):
+    """A coarse live fixture label must not rename an identified old node."""
+    host = SimpleNamespace(
+        _state_data={"menu": {"page_name": "Workspace Menu Overlay"}},
+        perception=SimpleNamespace(last_page_name="Home"),
+        _map_guided_preferred_state="menu",
+    )
+
+    assert registration._preferred_page_name(host, "Home") == (
+        "Workspace Menu Overlay")

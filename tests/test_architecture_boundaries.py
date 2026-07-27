@@ -156,8 +156,7 @@ def test_scroll_and_stitch_are_canonical_grounding_modules() -> None:
     assert EngineScrollMapWheelStep == SCROLL_MAP_WHEEL_STEP
     assert len(inspect.getsource(
         VisualTraversalEngine._map_goto).splitlines()) <= 4
-    assert len(inspect.getsource(
-        VisualTraversalEngine._scroll_locate).splitlines()) <= 4
+    assert not hasattr(VisualTraversalEngine, "_scroll_locate")
     assert len((base / "visual_engine.py").read_text(
         encoding="utf-8-sig").splitlines()) < 2800
 
@@ -367,6 +366,39 @@ def test_node_artifact_persists_page_name() -> None:
         assert (Path(directory) / "node_artifacts" / "visual-1"
                 / "state_meta.json").exists(), (
             "diagnostic files are retained outside the authoritative index")
+
+
+def test_new_state_replaces_orphan_screenshot_but_revisit_preserves_it() -> None:
+    from gui_rewalk.src.core.visual_traversal.artifacts import ArtifactWriter
+
+    with tempfile.TemporaryDirectory() as directory:
+        writer = ArtifactWriter(directory)
+        path = Path(writer.save_screenshot("visual-1", b"orphan"))
+
+        writer.save_screenshot("visual-1", b"revisit")
+        assert path.read_bytes() == b"orphan"
+
+        writer.save_screenshot("visual-1", b"new-state", replace=True)
+        assert path.read_bytes() == b"new-state"
+
+    registration = (
+        ROOT / "gui_rewalk" / "src" / "core" / "visual_traversal"
+        / "state" / "registration.py"
+    )
+    tree = ast.parse(registration.read_text(encoding="utf-8-sig"))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "save_screenshot"
+    ]
+    assert len(calls) == 2
+    assert all(
+        any(keyword.arg == "replace"
+            and isinstance(keyword.value, ast.Name)
+            and keyword.value.id == "is_new"
+            for keyword in call.keywords)
+        for call in calls)
 
 
 def test_environment_observation_sources_are_screenshot_only() -> None:

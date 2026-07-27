@@ -87,6 +87,11 @@ _CERTIFIABLE_ABNORMAL_REASONS = frozenset({
     "external_app",
     "app_crash",
 })
+_BOUNDED_LOCAL_ABNORMAL_REASONS = frozenset({
+    "target_rebind_failed",
+    "action_execution_failed",
+    "action_verification_failed",
+})
 
 _PEER_NAVIGATION_ROLES = frozenset({
     "tabbar", "tabs", "primarynavigation", "navigationsidebar",
@@ -434,13 +439,46 @@ def _nonempty_predicate(value: Any) -> bool:
     return False
 
 
-def _certifiable_abnormal_reason(value: Any) -> bool:
+def _certifiable_abnormal_reason(
+    value: Any,
+    *,
+    record: Optional[Mapping[str, Any]] = None,
+    state_id: str = "",
+    node_by_id: Optional[Mapping[str, Mapping[str, Any]]] = None,
+) -> bool:
     reason = _text(value).casefold()
-    return (
+    if (
         reason in _CERTIFIABLE_ABNORMAL_REASONS
         or reason.startswith("external_app_")
         or reason.startswith("app_crash_")
+    ):
+        return True
+    evidence = (
+        record.get("evidence")
+        if isinstance(record, Mapping)
+        and isinstance(record.get("evidence"), Mapping)
+        else {}
     )
+    attempts = _as_index(evidence.get("attempts_used"))
+    if reason in _BOUNDED_LOCAL_ABNORMAL_REASONS:
+        return (
+            evidence.get("kind") == "bounded_local_failure"
+            and attempts is not None
+            and attempts >= 2
+            and bool(_text(evidence.get("failure_kind")))
+        )
+    if reason == "route_unavailable":
+        landed = _text(evidence.get("landed_state_id"))
+        return (
+            evidence.get("kind") == "route_unavailable"
+            and attempts is not None
+            and attempts >= 2
+            and landed
+            and landed != _text(state_id)
+            and isinstance(node_by_id, Mapping)
+            and landed in node_by_id
+        )
+    return False
 
 
 def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
@@ -991,6 +1029,8 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                 "target": _text(attempt.get("target") or edge.get("target")),
                 "state_key": _text(evidence.get("state_key")),
                 "before_value": before_value,
+                "restore_before_value": _text(
+                    evidence.get("restore_before_value")).casefold(),
                 "after_value": after_value,
                 "committed": committed,
             }
@@ -1017,7 +1057,9 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                     outcome=outcome,
                     landing_verified=attempt.get("landing_verified")))
                 continue
-            expected = _text(opened.get("before_value")).casefold()
+            expected = _text(
+                opened.get("restore_before_value")
+                or opened.get("before_value")).casefold()
             if expected and expected not in {"unknown", "none"} \
                     and after_value and after_value not in {"unknown", "none"} \
                     and expected != after_value:
@@ -1378,49 +1420,14 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
     }
     verified_direct: Dict[str, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = \
         defaultdict(list)
-    shared_verified: Dict[Tuple[str, str], Tuple[str, str, int]] = {}
     for edge, attempt in verified_attempt_records:
         source = _text(edge.get("source"))
         verified_direct[source].append((edge, attempt))
-        source_element = next((
-            item for item in node_elements.get(source, [])
-            if _semantic_element_match(edge, item)
-        ), None)
-        if source_element is not None:
-            shared_key = (
-                _text(source_element.get("region_id")),
-                _normalise(_element_label(source_element)),
-            )
-            if all(shared_key):
-                shared_verified[shared_key] = (
-                    source,
-                    _text(edge.get("action_edge_id")),
-                    _as_index(attempt.get("action_index")) or 0,
-                )
 
     abnormal_direct: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    shared_abnormal: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for abnormal in abnormal_records:
         state_id = _text(abnormal.get("state_id"))
         abnormal_direct[state_id].append(abnormal)
-        key = (
-            _text(abnormal.get("region_id")),
-            _normalise(abnormal.get("element_name")),
-        )
-        if all(key):
-            shared_abnormal[key] = abnormal
-
-    shared_selected: Dict[Tuple[str, str], str] = {}
-    for state_id, elements in node_elements.items():
-        for element in elements:
-            if not element.get("selected"):
-                continue
-            key = (
-                _text(element.get("region_id")),
-                _normalise(_element_label(element)),
-            )
-            if all(key):
-                shared_selected[key] = state_id
 
     control_outcomes: List[Dict[str, Any]] = []
 
@@ -1459,12 +1466,57 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
             strong_required = navigation or stateful
             evidence: Dict[str, Any] = {}
             outcome = "unresolved"
+            exploration_status = _text(
+                element.get("exploration_status")).casefold()
             if element.get("back"):
                 outcome = "back"
                 evidence = {"reason": "explicit back control"}
-            elif element.get("selected"):
-                outcome = "selected"
-                evidence = {"reason": "control already denotes the active surface"}
+            elif exploration_status == "semantic_only":
+                outcome = "semantic_only"
+                evidence = {"reason": _text(element.get("exploration_reason"))
+                            or "Explorer resolved visible semantics"}
+            elif exploration_status == "covered":
+                representative_id = _text(element.get("covered_by"))
+                representative_state_id = _text(
+                    element.get("covered_by_state")) or state_id
+                representative = next((
+                    item for item in node_elements.get(
+                        representative_state_id, [])
+                    if _element_id(item) == representative_id
+                ), None)
+                current_region_id = _text(element.get("region_id"))
+                representative_region_id = _text(
+                    (representative or {}).get("region_id"))
+                shared_region_valid = (
+                    representative_state_id == state_id
+                    or bool(current_region_id)
+                    and current_region_id == representative_region_id
+                )
+                representative_attempt = next((
+                    attempt
+                    for edge, attempt in verified_direct.get(
+                        representative_state_id, [])
+                    if representative is not None
+                    and shared_region_valid
+                    and _semantic_element_match(edge, representative)
+                ), None)
+                if representative_attempt is not None:
+                    outcome = "explorer_covered"
+                    evidence = {
+                        "scope": ("direct" if representative_state_id == state_id
+                                  else "shared_region"),
+                        "representative_state_id": representative_state_id,
+                        "representative_element_id": representative_id,
+                        "action_index": _as_index(
+                            representative_attempt.get("action_index")),
+                        "reason": _text(element.get("exploration_reason")),
+                    }
+                else:
+                    evidence = {
+                        "reason": "covered representative lacks a verified action",
+                        "representative_state_id": representative_state_id,
+                        "representative_element_id": representative_id,
+                    }
             else:
                 matched_verified: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None
                 for candidate in verified_direct.get(state_id, []):
@@ -1472,7 +1524,12 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                     if not _semantic_element_match(edge, element):
                         continue
                     attempt_evidence = attempt.get("evidence") or {}
-                    if stateful and not (
+                    stateful_transaction = (
+                        stateful
+                        and _normalise(element.get("effect_scope"))
+                        == "functionset"
+                    )
+                    if stateful_transaction and not (
                         isinstance(attempt_evidence, Mapping)
                         and attempt_evidence.get("stateful")
                         and _text(attempt_evidence.get("mutation_id"))
@@ -1490,89 +1547,65 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                         "outcome": _text(attempt.get("outcome")),
                     }
                 else:
-                    shared_key = (
-                        _text(element.get("region_id")), _normalise(label))
-                    if all(shared_key) and shared_key in shared_verified and not stateful:
-                        peer_state, edge_id, action_index = shared_verified[shared_key]
-                        outcome = "verified_attempt"
+                    direct_abnormal = next((
+                        record for record in abnormal_direct.get(state_id, [])
+                        if _semantic_element_match(record, element)
+                    ), None)
+                    embedded_abnormal = _text(element.get("abnormal_reason"))
+                    abnormal_reason = _text(
+                        (direct_abnormal or {}).get("reason")
+                        or embedded_abnormal)
+                    abnormal_is_certifiable = (
+                        (direct_abnormal is not None or embedded_abnormal)
+                        and _certifiable_abnormal_reason(
+                            abnormal_reason,
+                            record=direct_abnormal,
+                            state_id=state_id,
+                            node_by_id=node_by_id,
+                        )
+                    )
+                    if abnormal_reason == "stateful_no_effect" \
+                            and not _fresh_stateful_no_effect_proof(
+                                state_id, element):
+                        abnormal_is_certifiable = False
+                    if abnormal_is_certifiable:
+                        outcome = "abnormal"
                         evidence = {
-                            "scope": "shared_region",
-                            "source_state_id": peer_state,
-                            "action_edge_id": edge_id,
-                            "action_index": action_index,
+                            "scope": "direct",
+                            "reason": abnormal_reason,
                         }
                     else:
-                        direct_abnormal = next((
-                            record for record in abnormal_direct.get(state_id, [])
-                            if _semantic_element_match(record, element)
-                        ), None)
-                        embedded_abnormal = _text(element.get("abnormal_reason"))
-                        abnormal_reason = _text(
-                            (direct_abnormal or {}).get("reason")
-                            or embedded_abnormal)
-                        abnormal_is_certifiable = (
-                            (direct_abnormal is not None or embedded_abnormal)
-                            and _certifiable_abnormal_reason(abnormal_reason)
-                        )
-                        if abnormal_reason == "stateful_no_effect" \
-                                and not _fresh_stateful_no_effect_proof(
-                                    state_id, element):
-                            abnormal_is_certifiable = False
-                        if abnormal_is_certifiable:
-                            outcome = "abnormal"
-                            evidence = {
-                                "scope": "direct",
-                                "reason": abnormal_reason,
-                            }
-                        elif all(shared_key) and shared_key in shared_abnormal \
-                                and not stateful \
-                                and _certifiable_abnormal_reason(
-                                    shared_abnormal[shared_key].get("reason")):
-                            outcome = "abnormal"
-                            evidence = {
-                                "scope": "shared_region",
-                                "reason": _text(
-                                    shared_abnormal[shared_key].get("reason")),
-                            }
-                        elif all(shared_key) and shared_key in shared_selected \
-                                and not stateful:
-                            outcome = "selected"
-                            evidence = {
-                                "scope": "shared_region",
-                                "source_state_id": shared_selected[shared_key],
-                            }
+                        inventory_ids = [
+                            capability_id
+                            for capability_id, capability in capability_by_id.items()
+                            if _capability_matches_control(
+                                capability,
+                                capability_id=capability_id,
+                                node=node,
+                                element=element,
+                            )
+                        ]
+                        if inventory_ids and not strong_required:
+                            outcome = "inventory_capability"
+                            evidence = {"capability_ids": sorted(inventory_ids)}
                         else:
-                            inventory_ids = [
-                                capability_id
-                                for capability_id, capability in capability_by_id.items()
-                                if _capability_matches_control(
-                                    capability,
-                                    capability_id=capability_id,
-                                    node=node,
-                                    element=element,
-                                )
+                            failed_attempts = [
+                                _text(attempt.get("outcome"))
+                                for edge, attempt in verified_direct.get(state_id, [])
+                                if _semantic_element_match(edge, element)
                             ]
-                            if inventory_ids and not strong_required:
-                                outcome = "inventory_capability"
-                                evidence = {"capability_ids": sorted(inventory_ids)}
-                            else:
-                                failed_attempts = [
-                                    _text(attempt.get("outcome"))
-                                    for edge, attempt in verified_direct.get(state_id, [])
-                                    if _semantic_element_match(edge, element)
-                                ]
-                                evidence = {
-                                    "reason": (
-                                        "visited is not execution evidence for navigation/stateful controls"
-                                        if element.get("visited") and strong_required
-                                        else "no accepted terminal outcome"
-                                    ),
-                                    "observed_attempt_outcomes": failed_attempts,
-                                    "inventory_capability_ids": sorted(inventory_ids),
-                                }
-                                if abnormal_reason:
-                                    evidence["rejected_abnormal_reason"] = (
-                                        abnormal_reason)
+                            evidence = {
+                                "reason": (
+                                    "visited is not execution evidence for navigation/stateful controls"
+                                    if element.get("visited") and strong_required
+                                    else "no accepted terminal outcome"
+                                ),
+                                "observed_attempt_outcomes": failed_attempts,
+                                "inventory_capability_ids": sorted(inventory_ids),
+                            }
+                            if abnormal_reason:
+                                evidence["rejected_abnormal_reason"] = (
+                                    abnormal_reason)
             control_outcomes.append({
                 "state_id": state_id,
                 "page_id": _text(node.get("page_id")),
@@ -1584,6 +1617,7 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                 "category": category,
                 "stateful": stateful,
                 "visited": element.get("visited") is True,
+                "exploration_status": exploration_status,
                 "outcome": outcome,
                 "resolved": outcome != "unresolved",
                 "evidence": evidence,
@@ -1605,7 +1639,7 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
             continue
         navigation = record.get("category") in {"navigation", "nav"}
         strong = record.get("outcome") in {
-            "verified_attempt", "abnormal", "selected", "back",
+            "verified_attempt", "abnormal", "back",
         }
         if navigation and record.get("outcome") != "verified_attempt":
             continue

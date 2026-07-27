@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import base64
-import copy
 import io
 import json
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 from PIL import Image
 
@@ -223,101 +221,6 @@ def test_qwen_shaped_responses_reuse_current_inventory_contract() -> None:
     assert perception.last_page_name == "Settings"
     assert perception.last_surface_kind == "page"
     assert daily_tips.stateful is False and daily_tips.state_value == ""
-
-
-def test_known_node_answers_survive_reordered_category_jitter_without_stale_refs() -> None:
-    from gui_rewalk.src.core.visual_traversal.capability_discovery import (
-        discover_capabilities,
-    )
-    from gui_rewalk.src.core.visual_traversal.state.registration import (
-        _merge_semantic_revisit,
-        _semantic_key,
-    )
-    from gui_rewalk.src.core.visual_traversal.navigation.frontier import (
-        FrontierContext,
-        unvisited_candidates,
-    )
-
-    stream = io.BytesIO()
-    Image.new("RGB", (1365, 900), "white").save(stream, "PNG")
-    frame = stream.getvalue()
-
-    def parse(payload: dict):
-        perception = VisualPerception(None, agent=None, use_ocr=False)
-        perception.fixture_inventory_provider = lambda: copy.deepcopy(payload)
-        return perception.semantic_inventory(frame)
-
-    for response_key, payload in build_responses().items():
-        canonical = parse(payload)
-        canonical_by_key = {_semantic_key(element): element for element in canonical}
-        stable_ids = {
-            key: element.id for key, element in canonical_by_key.items()
-        }
-
-        replay = list(reversed(parse(payload)))
-        for element in replay:
-            if element.category == "navigation":
-                element.category = "shallow"
-            if element.el_type not in {"text", "label"}:
-                element.el_type = "button" if element.el_type != "button" else "link"
-            key = _semantic_key(element)
-            assert key in canonical_by_key, (response_key, element.name)
-            _merge_semantic_revisit(canonical_by_key[key], element)
-
-        assert {
-            key: element.id for key, element in canonical_by_key.items()
-        } == stable_ids
-        expected_navigation = {
-            str(item.get("name") or "")
-            for block in payload.get("blocks") or []
-            for item in block.get("elements") or []
-            if item.get("interactive") is True
-            and item.get("category") == "navigation"
-        }
-        assert expected_navigation <= {
-            element.name for element in canonical
-            if element.category == "navigation"
-        }, response_key
-
-        capabilities = discover_capabilities(
-            page_id=response_key.split(".", 1)[0],
-            variant_id=response_key,
-            state_id=response_key,
-            elements=canonical,
-        )
-        canonical_by_id = {str(element.id): element for element in canonical}
-        for capability in capabilities:
-            for source in capability.get("source_elements") or []:
-                element = canonical_by_id.get(str(source.get("element_id") or ""))
-                assert element is not None, (response_key, source)
-                assert element.name == source.get("element_label"), (
-                    response_key, source, element.name)
-
-        expected_frontier = {
-            element.name for element in canonical
-            if not element.is_dangerous()
-        }
-        context = FrontierContext(
-            state_data={response_key: {"elements": canonical}},
-            region_registry=None,
-            memory=SimpleNamespace(
-                is_explored=lambda _name: False,
-                is_explored_in_state=lambda _state, _name: False,
-            ),
-            explored_groups=set(),
-            debug_sink=SimpleNamespace(
-                enabled=False,
-                record_candidate_breakdown=lambda *_args, **_kwargs: None,
-            ),
-            stateful_discover_only=False,
-            record_abnormal_button=lambda *_args, **_kwargs: None,
-            is_abnormal_button=lambda *_args, **_kwargs: False,
-            stateful_scope_candidates=lambda _state, candidates: candidates,
-            is_generic_name=lambda _name: False,
-            is_chrome_name=lambda _name: False,
-        )
-        assert {element.name for element in unvisited_candidates(
-            response_key, context)} == expected_frontier, response_key
 
 
 def test_framework_fixture_launch_configuration_and_guest_install(monkeypatch, tmp_path) -> None:

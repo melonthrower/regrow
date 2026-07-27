@@ -1,13 +1,15 @@
 ﻿"""Registration stage for visual observations."""
 from __future__ import annotations
 
+import copy
 import logging
 import os
+import time
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 from .. import visual_relocate as _reloc
-from ..capability_discovery import discover_capabilities
+from ..capability_discovery import discover_capabilities, normalize_semantic_text
 from ..runtime.contracts import PerceptionUnavailable
 from .identity import compute_variant_signature, signature_names
 from .matching import assign_element_uids
@@ -15,12 +17,201 @@ from .matching import assign_element_uids
 logger = logging.getLogger(__name__)
 
 _PAGE_IDENTITY_VERSION = "semantic_page_variant_v1"
+_PASSIVE_FEEDBACK_REFRESH_LIMIT = 2
+_PASSIVE_FEEDBACK_REFRESH_DELAY = 1.0
 
 
 class RegistrationHost(Protocol):
     """Engine capabilities consumed by registration orchestration."""
     app_name: str
     graph_save_path: str
+
+
+def retry_semantic_scroll_audit(
+        self: RegistrationHost, obs: Dict[str, Any], state_id: str) -> bool:
+    """Repeat only an incomplete semantic scroll audit on the current State.
+
+    A normal semantic revisit preserves the State's durable Region table.
+    Completion recovery reuses that same table and its observation geometry;
+    it does not ask perception to partition the known State again.
+    """
+    if (not getattr(self.perception, "use_semantic_inventory", False)
+            or not getattr(self, "_scroll_aggregate_enabled", False)):
+        return False
+    data = self._state_data.setdefault(str(state_id), {})
+    stable_blocks = copy.deepcopy(list(data.get("semantic_blocks") or []))
+    stable_elements = copy.deepcopy(list(data.get("elements") or []))
+    if not stable_blocks or not stable_elements:
+        raise PerceptionUnavailable(
+            "semantic scroll audit retry has no stable State inventory")
+
+    bboxes = {}
+    for block in stable_blocks:
+        region_id = str(block.get("region_id") or "")
+        bbox = block.get("viewport_bbox_1000")
+        if (not region_id or not isinstance(bbox, list)
+                or len(bbox) != 4):
+            raise PerceptionUnavailable(
+                "semantic scroll audit retry has no stable Region viewport")
+        bboxes[region_id] = list(bbox)
+
+    try:
+        fresh_obs = self.env.step({"action_type": "WAIT"}, pause=1.0)
+    except Exception as exc:
+        raise PerceptionUnavailable(
+            f"semantic scroll audit retry could not refresh viewport: {exc}")
+    shot = (fresh_obs or {}).get("screenshot")
+    if not shot:
+        raise PerceptionUnavailable(
+            "semantic scroll audit retry refresh has no screenshot")
+
+    from .block_identity import _crop_blocks
+    crops = _crop_blocks(shot, bboxes)
+    if len(crops) != len(stable_blocks):
+        raise PerceptionUnavailable(
+            "semantic scroll audit retry could not crop every stable Region")
+
+    sentinel = object()
+    saved_data = {
+        key: data.get(key, sentinel)
+        for key in ("_semantic_scroll_blocks", "_semantic_scroll_region_crops")
+    }
+    saved_attrs = {
+        key: self.__dict__.get(key, sentinel)
+        for key in (
+            "_semantic_scroll_seed",
+            "_semantic_scroll_seed_region_crops",
+            "_semantic_scroll_seed_region_bboxes",
+            "_semantic_scroll_force_top",
+            "_scroll_node_local_functions",
+        )
+    }
+    saved_blocks = self.perception.last_semantic_blocks
+    completed_region_crops = {}
+    completed_blocks = []
+    updated_elements = list(stable_elements)
+    try:
+        self.perception.last_semantic_blocks = stable_blocks
+        self._semantic_scroll_seed = list(stable_elements)
+        self._semantic_scroll_seed_region_crops = dict(crops)
+        self._semantic_scroll_seed_region_bboxes = dict(bboxes)
+        self._semantic_scroll_force_top = True
+        updated_elements = list(self._scroll_aggregate(
+            fresh_obs, stable_elements, state_id=str(state_id)))
+        completed_region_crops = dict(
+            data.get("_semantic_scroll_region_crops") or {})
+        completed_blocks = copy.deepcopy(list(
+            data.get("_semantic_scroll_blocks") or stable_blocks))
+    finally:
+        self.perception.last_semantic_blocks = saved_blocks
+        for key, value in saved_attrs.items():
+            if value is sentinel:
+                self.__dict__.pop(key, None)
+            else:
+                self.__dict__[key] = value
+        for key, value in saved_data.items():
+            if value is sentinel:
+                data.pop(key, None)
+            else:
+                data[key] = value
+    if completed_region_crops:
+        renumber = getattr(self, "_renumber_unique", None)
+        if callable(renumber):
+            renumber(updated_elements)
+        else:
+            for index, element in enumerate(updated_elements):
+                element.id = index
+        _refresh_semantic_block_members(completed_blocks, updated_elements)
+        data["elements"] = updated_elements
+        data["semantic_blocks"] = completed_blocks
+
+        registry = getattr(self, "registry", None)
+        set_buttons = getattr(registry, "set_buttons", None)
+        if callable(set_buttons):
+            set_buttons(str(state_id), updated_elements)
+        page_name = str(data.get("page_name") or "")
+        page_id = str(data.get("page_id") or state_id)
+        variant_id = str(data.get("variant_id") or state_id)
+        record_variant = getattr(registry, "record_page_variant", None)
+        if callable(record_variant):
+            page_id, variant_id = record_variant(
+                str(state_id), page_name, elements=updated_elements,
+                namespace=self.app_name, persisted_page_id=page_id)
+        variant_facts = getattr(registry, "variant_facts_of", None)
+        observed_facts = (
+            variant_facts(str(state_id))
+            if callable(variant_facts)
+            else dict(data.get("observed_facts") or {}))
+        variant_sig = compute_variant_signature(observed_facts)
+        capabilities = discover_capabilities(
+            page_id=page_id, variant_id=variant_id, state_id=str(state_id),
+            elements=updated_elements)
+        visible_ids = [
+            item["capability_id"] for item in capabilities
+            if item.get("capability_id")]
+        register_capabilities = getattr(
+            getattr(self, "graph", None),
+            "register_capability_candidates", None)
+        if callable(register_capabilities):
+            visible_ids = register_capabilities(
+                str(state_id), capabilities)
+        data.update({
+            "page_id": page_id,
+            "variant_id": variant_id,
+            "observed_facts": observed_facts,
+            "visible_capabilities": list(visible_ids),
+        })
+
+        elem_dicts = [element.to_dict() for element in updated_elements]
+        native_graph = getattr(getattr(self, "graph", None), "graph", None)
+        if native_graph is not None and str(state_id) in native_graph:
+            node = native_graph.nodes[str(state_id)]
+            node["elements"] = copy.deepcopy(elem_dicts)
+            node["semantic_blocks"] = copy.deepcopy(completed_blocks)
+            node["page_id"] = page_id
+            node["variant_id"] = variant_id
+            node["variant_signature"] = copy.deepcopy(variant_sig)
+            node["observed_facts"] = copy.deepcopy(observed_facts)
+            node["visible_capabilities"] = list(visible_ids)
+        update_observation = getattr(
+            self.writer, "update_node_observation", None)
+        if callable(update_observation):
+            update_observation(
+                str(state_id), elements=elem_dicts, page_name=page_name,
+                page_id=page_id, variant_id=variant_id,
+                page_identity_version=str(
+                    data.get("page_identity_version")
+                    or _PAGE_IDENTITY_VERSION),
+                variant_signature=variant_sig,
+                observed_facts=observed_facts,
+                visible_capabilities=list(visible_ids),
+                semantic_blocks=completed_blocks,
+                perception_mode=str(
+                    data.get("perception_mode") or "semantic_inventory"),
+                geometry_mode=str(data.get("geometry_mode") or ""),
+            )
+        region_registry = getattr(self, "region_registry", None)
+        record_mapped = getattr(
+            region_registry, "record_mapped_elements", None)
+        if callable(record_mapped):
+            for block in completed_blocks:
+                region_id = str(block.get("region_id") or "")
+                if region_id:
+                    record_mapped(
+                        region_id,
+                        [element.name for element in updated_elements
+                         if str(getattr(
+                             element, "region_id", "") or "") == region_id])
+        persist_capabilities = getattr(
+            self, "_persist_online_capabilities", None)
+        if callable(persist_capabilities):
+            persist_capabilities(str(state_id))
+        maybe_save = getattr(self, "_maybe_save", None)
+        if callable(maybe_save):
+            maybe_save()
+    for region_id, payload in completed_region_crops.items():
+        self.writer.save_region_image(str(state_id), str(region_id), payload)
+    return True
 
 
 def _landing_navigation_context(self) -> str:
@@ -63,35 +254,104 @@ def _landing_navigation_context(self) -> str:
     return "\n".join(lines)
 
 
-def _semantic_inventory_for_landing(self, shot: bytes):
+def _semantic_inventory_for_landing(
+        self, shot: bytes, *, force_refresh: bool = False):
     """Call the current perception contract with transition context."""
     context = _landing_navigation_context(self)
     try:
         return self.perception.semantic_inventory(
-            shot, navigation_context=context)
+            shot, navigation_context=context, force_refresh=force_refresh)
     except TypeError as exc:
-        # Small test/fixture perceptions may still implement the historical
-        # one-argument method. Do not hide unrelated TypeErrors.
-        if "navigation_context" not in str(exc):
+        # Small test/fixture perceptions may still implement an older signature.
+        # Do not hide unrelated TypeErrors.
+        message = str(exc)
+        if ("navigation_context" not in message
+                and "force_refresh" not in message):
             raise
-        return self.perception.semantic_inventory(shot)
+        try:
+            return self.perception.semantic_inventory(
+                shot, force_refresh=force_refresh)
+        except TypeError as fallback_exc:
+            if "force_refresh" not in str(fallback_exc):
+                raise
+            return self.perception.semantic_inventory(shot)
 
 
-def _current_observation(self) -> Dict[str, Any]:
-    """Return only simple live facts; no framework-owned identities."""
+def _refresh_passive_feedback_observation(self, obs, elements):
+    """Replace a passive-feedback landing with a fresh unobscured observation."""
+    if not bool(getattr(
+            self.perception, "last_passive_feedback_present", False)):
+        return obs, elements
+    latest = obs
+    latest_elements = elements
+    for attempt in range(1, _PASSIVE_FEEDBACK_REFRESH_LIMIT + 1):
+        time.sleep(_PASSIVE_FEEDBACK_REFRESH_DELAY)
+        try:
+            latest = self.env._get_obs()
+            if getattr(self, "_settle_enabled", False):
+                latest = self._settle(latest)
+        except Exception as exc:
+            raise PerceptionUnavailable(
+                f"passive feedback refresh capture failed: {exc}") from exc
+        shot = (latest or {}).get("screenshot")
+        if not shot:
+            raise PerceptionUnavailable(
+                "passive feedback refresh produced no screenshot")
+        latest_elements = _semantic_inventory_for_landing(
+            self, shot, force_refresh=True)
+        self.review_debug.record_event(
+            "passive_feedback_refresh",
+            attempt=attempt,
+            cleared=not bool(getattr(
+                self.perception, "last_passive_feedback_present", False)),
+        )
+        if not bool(getattr(
+                self.perception, "last_passive_feedback_present", False)):
+            return latest, latest_elements
+    self.review_debug.record_event(
+        "passive_feedback_ignored",
+        reason="no operable feedback control after bounded refresh",
+    )
+    logger.warning(
+        "passive feedback remained after bounded refresh; continuing with "
+        "the latest functional inventory")
+    return latest, latest_elements
+
+
+def _current_observation(self, elements=None) -> Dict[str, Any]:
+    """Return a compact current-interface description for VLM shortlisting."""
+    names = []
+    seen = set()
+    for element in elements or []:
+        name = " ".join(str(getattr(element, "name", "") or "").split())
+        key = name.casefold()
+        if name and key not in seen:
+            seen.add(key)
+            names.append(name)
     return {
-        "page": str(getattr(self.perception, "last_page_name", "") or ""),
-        "surface": str(
-            getattr(self.perception, "last_surface_kind", "") or "page"),
-        "blocks": [
-            {
-                "role": str(block.get("role") or ""),
-                "targets": list(block.get("element_names") or []),
-            }
-            for block in (
-                getattr(self.perception, "last_semantic_blocks", []) or [])
-        ],
+        "name": str(getattr(self.perception, "last_page_name", "") or ""),
+        "targets": names,
     }
+
+
+def _preferred_page_id_for_observation(
+        self, preferred_state: str, surface_kind: str) -> str:
+    """Keep an app-owned active overlay attached to its source Page."""
+    preferred_page_id = str(
+        self.registry.page_id_of(preferred_state) or ""
+        if preferred_state else "")
+    from ..visual_perception import ACTIVE_OVERLAY_SURFACE_KINDS
+    if str(surface_kind or "") not in ACTIVE_OVERLAY_SURFACE_KINDS:
+        return preferred_page_id
+    transition = getattr(self, "_pending_transition", None) or {}
+    source_id = str(transition.get("source_id") or "")
+    if not source_id:
+        return preferred_page_id
+    source_data = self._state_data.get(source_id) or {}
+    return str(
+        source_data.get("page_id")
+        or self.registry.page_id_of(source_id)
+        or preferred_page_id)
 
 
 def _inherit_map_guided(self, state_id: str, reason: str) -> Tuple[str, bool]:
@@ -139,6 +399,20 @@ def _try_map_guided(self, shot: bytes, *, arrival_elements=None,
         clicked_label=transition.get("clicked_label"))
     self._map_guided_preferred_state = None
     self._map_guided_force_new = False
+    self._map_guided_occurrence_page_state = None
+    matched_page_state = str(
+        transition.get("matched_page_state_id") or "")
+    if (transition.get("force_new_occurrence")
+            and matched_page_state in self._state_data):
+        self._map_guided_force_new = True
+        self._map_guided_occurrence_page_state = matched_page_state
+        self.review_debug.record_event(
+            "map_guided_source_occurrence_split",
+            source=transition.get("source_id"),
+            matched_page_state=matched_page_state)
+        return None, arrival_elements, (
+            signature_names(arrival_elements)
+            if arrival_elements else None)
     identity_transition = dict(transition)
     identity_transition["source_name"] = str(
         (self._state_data.get(str(transition.get("source_id") or "")) or {}).get(
@@ -214,108 +488,196 @@ def _try_map_guided(self, shot: bytes, *, arrival_elements=None,
     return None, arrival_els, arrival_names
 
 
-def _semantic_key(element: Any) -> Tuple[str, str, str, str]:
-    """Return observation-order-independent evidence for one durable control.
-
-    Category and widget type are deliberately excluded: both are model
-    judgments that may change across identical screenshots.  They are mutable
-    properties of an element, never its persistent identity.
-    """
-    norm = lambda value: " ".join(str(value or "").casefold().split())
-    return (norm(getattr(element, "region", "")),
-            norm(getattr(element, "name", "")),
-            norm(getattr(element, "group", "")),
-            norm(getattr(element, "state_key", "")))
-
-
-def _merge_semantic_revisit(stored: Any, fresh: Any) -> None:
-    """Fold fresh semantic evidence into a durable element without changing ID."""
-    stable_id = getattr(stored, "id", None)
-    visited = bool(getattr(stored, "visited", False))
-    abnormal_reason = str(getattr(stored, "abnormal_reason", "") or "")
-    abnormal_detail = str(getattr(stored, "abnormal_detail", "") or "")
-
-    stored_category = str(getattr(stored, "category", "") or "").casefold()
-    fresh_category = str(getattr(fresh, "category", "") or "").casefold()
-    categories = {stored_category, fresh_category}
-    if "dangerous" in categories:
-        category = "dangerous"
-    elif "navigation" in categories:
-        # When safety is established but the model jitters between a surface
-        # entry and a local value action, retain the explorable interpretation.
-        category = "navigation"
-    elif "shallow" in categories:
-        category = "shallow"
-    else:
-        category = "display"
-
-    stored.category = category
-    stored.interactive = bool(
-        getattr(stored, "interactive", False)
-        or getattr(fresh, "interactive", False))
-    stored.selected = bool(getattr(fresh, "selected", False))
-    stored.enabled = getattr(fresh, "enabled", None)
-    stored.action_label = str(getattr(fresh, "action_label", "") or "")
-    stored.requires_permission = bool(
-        getattr(fresh, "requires_permission", False))
-    stored.blocked_reason = str(
-        getattr(fresh, "blocked_reason", "") or "")
-    stored.back = bool(getattr(fresh, "back", False))
-    stored.group = str(getattr(stored, "group", "")
-                       or getattr(fresh, "group", "") or "")
-    stored.region = str(getattr(stored, "region", "")
-                        or getattr(fresh, "region", "") or "")
-    stored.region_id = str(getattr(stored, "region_id", "")
-                           or getattr(fresh, "region_id", "") or "")
-    if not str(getattr(stored, "el_type", "") or "").strip() \
-            or str(getattr(stored, "el_type", "") or "").casefold() == "other":
-        stored.el_type = getattr(fresh, "el_type", "") or stored.el_type
-    stored.stateful = bool(
-        getattr(stored, "stateful", False)
-        or getattr(fresh, "stateful", False))
-    stored.state_key = str(getattr(stored, "state_key", "")
-                           or getattr(fresh, "state_key", "") or "")
-    stored.state_value = str(getattr(fresh, "state_value", "")
-                             or getattr(stored, "state_value", "") or "")
-    stored.effect_scope = str(getattr(fresh, "effect_scope", "")
-                              or getattr(stored, "effect_scope", "") or "")
-    stored.reversible = getattr(fresh, "reversible", None)
-    stored.risk = str(getattr(fresh, "risk", "")
-                      or getattr(stored, "risk", "") or "")
-    fresh_anchor = getattr(fresh, "identity_anchor", None)
-    if fresh_anchor is not None:
-        stored.identity_anchor = fresh_anchor
-
-    # Scheduling and audit evidence belongs to the durable element, not to a
-    # model response's transient array position.
-    stored.id = stable_id
-    stored.visited = visited
-    stored.abnormal_reason = abnormal_reason
-    stored.abnormal_detail = abnormal_detail
+def _refresh_semantic_block_members(blocks, elements) -> None:
+    """Persist only stable block references and mapped target evidence."""
+    for block in blocks or []:
+        region_id = str(block.get("region_id") or "")
+        scrollable = block.get("scrollable")
+        viewport_bbox = (
+            block.get("viewport_bbox_1000") or block.get("bbox_1000"))
+        if not (isinstance(viewport_bbox, list)
+                and len(viewport_bbox) == 4):
+            viewport_bbox = None
+        members = [
+            element
+            for element in elements or []
+            if str(getattr(element, "region_id", "") or "") == region_id
+        ]
+        block.clear()
+        stable = {
+            "region_id": region_id,
+            "scrollable": scrollable,
+            "element_ids": [getattr(element, "id", None)
+                            for element in members],
+            "element_names": [str(getattr(element, "name", "") or "")
+                              for element in members],
+        }
+        if viewport_bbox is not None:
+            stable["viewport_bbox_1000"] = list(viewport_bbox)
+        block.update(stable)
 
 
-def _merge_semantic_revisit_elements(historical, fresh_elements):
-    """Keep below-fold discoveries while refreshing the live viewport facts."""
-    known = {_semantic_key(element): element for element in historical}
-    fresh_keys = {_semantic_key(element) for element in fresh_elements}
-    next_id = max((int(getattr(element, "id", -1))
-                   for element in historical), default=-1) + 1
-    merged = []
-    for element in fresh_elements:
-        key = _semantic_key(element)
-        if key in known:
-            _merge_semantic_revisit(known[key], element)
-            merged.append(known[key])
-        else:
-            element.id = next_id
-            next_id += 1
-            merged.append(element)
-            known[key] = element
-    for element in historical:
-        if (_semantic_key(element) not in fresh_keys
-                and int(getattr(element, "scroll_steps", 0) or 0) > 0):
-            merged.append(element)
-    return merged
+def _direct_live_actions(live_elements, live_blocks):
+    """Return actions owned by the current frontmost target-app surface."""
+    live_ids = {
+        element_id
+        for block in (live_blocks or [])
+        if str(block.get("scope") or "target_app").casefold() == "target_app"
+        and str(block.get("interaction") or "direct").casefold() == "direct"
+        for element_id in (block.get("element_ids") or [])
+    }
+    return [
+        element for element in (live_elements or [])
+        if getattr(element, "id", None) in live_ids
+        and getattr(element, "interactive", True) is not False
+    ]
+
+
+def _reconcile_known_state_live_targets(
+        historical, live_elements, live_blocks, perception):
+    """Reuse old target identity within an already verified GUI State."""
+    live_actions = _direct_live_actions(live_elements, live_blocks)
+    historical_candidates = [
+        element for element in (historical or [])
+        if getattr(element, "interactive", True) is not False
+        if str(getattr(element, "exploration_status", "") or "") != "terminal"
+    ]
+    known_historical_names = {
+        normalize_semantic_text(getattr(element, "name", ""))
+        for element in (historical or [])
+        if getattr(element, "interactive", True) is not False
+        if normalize_semantic_text(getattr(element, "name", ""))
+    }
+    unmatched = [
+        element for element in live_actions
+        if normalize_semantic_text(getattr(element, "name", ""))
+        not in known_historical_names
+    ]
+    reconcile = getattr(perception, "reconcile_semantic_targets", None)
+    if not historical_candidates or not unmatched or not callable(reconcile):
+        return []
+    mappings = reconcile(historical_candidates, unmatched)
+    historical_by_id = {
+        str(getattr(element, "id", "")): element
+        for element in historical_candidates
+    }
+    reconciled = []
+    for element in unmatched:
+        historical_element = historical_by_id.get(
+            str((mappings or {}).get(str(getattr(element, "id", ""))) or ""))
+        if historical_element is None:
+            continue
+        live_name = str(getattr(element, "name", "") or "")
+        element.name = str(getattr(historical_element, "name", "") or "")
+        element.group = str(getattr(historical_element, "group", "") or "")
+        reconciled.append({
+            "live_name": live_name,
+            "historical_name": element.name,
+            "historical_id": str(getattr(historical_element, "id", "")),
+        })
+    return reconciled
+
+
+def _rewrite_region_refs(value, aliases: Dict[str, str]) -> bool:
+    """Rewrite persisted Region-reference fields after a VLM-confirmed merge."""
+    changed = False
+    if isinstance(value, list):
+        for item in value:
+            changed = _rewrite_region_refs(item, aliases) or changed
+        return changed
+    if not isinstance(value, dict):
+        return False
+    for key, item in list(value.items()):
+        if key in {"region_id", "source_region_id"}:
+            replacement = aliases.get(str(item or ""))
+            if replacement:
+                value[key] = replacement
+                changed = True
+        elif isinstance(item, (dict, list)):
+            changed = _rewrite_region_refs(item, aliases) or changed
+    return changed
+
+
+def _apply_region_aliases(self, aliases: Dict[str, str]) -> List[str]:
+    """Apply stable Region merges to live registries and graph evidence."""
+    aliases = {
+        str(drop): str(keep) for drop, keep in (aliases or {}).items()
+        if str(drop) and str(keep) and str(drop) != str(keep)
+    }
+    if not aliases:
+        return []
+    for drop_id, keep_id in aliases.items():
+        if not self.region_registry.merge_semantic_concepts(keep_id, drop_id):
+            raise PerceptionUnavailable(
+                f"cannot merge Region {drop_id} into {keep_id}")
+    region_sets = getattr(self.registry, "_region_sets", {})
+    for state_id, values in list(region_sets.items()):
+        region_sets[state_id] = {
+            (f"region:{aliases[token[7:]]}"
+             if str(token).startswith("region:")
+             and str(token)[7:] in aliases else token)
+            for token in values
+        }
+    changed_states = []
+    for state_id, data in self._state_data.items():
+        changed = False
+        for element in data.get("elements") or []:
+            region_id = str(
+                element.get("region_id", "") if isinstance(element, dict)
+                else getattr(element, "region_id", "") or "")
+            if region_id in aliases:
+                if isinstance(element, dict):
+                    element["region_id"] = aliases[region_id]
+                else:
+                    element.region_id = aliases[region_id]
+                changed = True
+        changed = _rewrite_region_refs(
+            data.get("semantic_blocks") or [], aliases) or changed
+        if changed:
+            changed_states.append(str(state_id))
+    graph_obj = getattr(getattr(self, "graph", None), "graph", None)
+    if graph_obj is not None:
+        for _node_id, payload in graph_obj.nodes(data=True):
+            _rewrite_region_refs(payload, aliases)
+        for _source, _target, payload in graph_obj.edges(data=True):
+            _rewrite_region_refs(payload, aliases)
+    graph = getattr(self, "graph", None)
+    for attr in ("action_edges", "abnormal_buttons", "scroll_ledger"):
+        _rewrite_region_refs(getattr(graph, attr, None), aliases)
+    return changed_states
+
+
+def _persist_region_alias_nodes(self, state_ids, *, skip_state: str = "") -> None:
+    """Refresh sidecars of old nodes whose Region references were merged."""
+    for state_id in dict.fromkeys(map(str, state_ids or [])):
+        if not state_id or state_id == str(skip_state or ""):
+            continue
+        data = self._state_data.get(state_id) or {}
+        try:
+            self.writer.update_node_observation(
+                state_id,
+                elements=[
+                    dict(element) if isinstance(element, dict)
+                    else element.to_dict()
+                    for element in data.get("elements") or []
+                ],
+                page_name=str(data.get("page_name") or ""),
+                page_id=str(data.get("page_id") or ""),
+                variant_id=str(data.get("variant_id") or state_id),
+                page_identity_version=_PAGE_IDENTITY_VERSION,
+                variant_signature=compute_variant_signature(
+                    data.get("observed_facts") or {}),
+                observed_facts=dict(data.get("observed_facts") or {}),
+                visible_capabilities=list(
+                    data.get("visible_capabilities") or []),
+                node_local_functions=list(
+                    data.get("node_local_functions") or []),
+                semantic_blocks=list(data.get("semantic_blocks") or []),
+                perception_mode=str(data.get("perception_mode") or ""),
+            )
+        except Exception as exc:
+            logger.warning("Region-alias sidecar refresh failed for %s: %s",
+                           state_id, exc)
 
 
 def _normal_page_label(value: Any) -> str:
@@ -358,63 +720,82 @@ def _set_registered_page_label(self, state_id: str, page_name: str) -> None:
                        state_id, exc)
 
 
-def _disambiguate_new_page_name(
-        self, state_id: str, screenshot: bytes, page_name: str) -> str:
-    """Resolve one new/old name collision with two full screenshots."""
-    normalized = _normal_page_label(page_name)
+def _preferred_page_name(self: RegistrationHost, observed_name: str) -> str:
+    """Keep a known node's stable label after Page identity selected it."""
+    preferred_state = str(
+        getattr(self, "_map_guided_preferred_state", "") or "")
+    preferred_data = self._state_data.get(preferred_state) or {}
+    return str(preferred_data.get("page_name") or observed_name)
+
+
+def _resolve_page_name_collision(
+        self, screenshot: bytes, page_name: str) -> Tuple[str, str]:
+    """Return an existing visual match or a unique readable new label."""
     judge = getattr(self, "page_judge", None)
-    if not normalized or judge is None or not hasattr(judge, "distinguish_names"):
-        return page_name
-    matches = []
-    seen_variants = set()
-    for known_id, data in self._state_data.items():
-        if known_id == state_id \
-                or _normal_page_label(data.get("page_name")) != normalized:
-            continue
-        variant_id = str(self.registry.variant_id_of(known_id) or known_id)
-        if variant_id in seen_variants:
-            continue
-        seen_variants.add(variant_id)
-        matches.append(known_id)
-    if len(matches) != 1:
-        if len(matches) > 1:
+    if not _normal_page_label(page_name) or judge is None:
+        return "", page_name
+    current_name = page_name
+    # A VLM may rename the new interface to another already registered label.
+    # Re-enter the same collision loop so that label is visually checked rather
+    # than accepted as either an id or an automatic merge.
+    for _ in range(len(self._state_data) + 2):
+        normalized = _normal_page_label(current_name)
+        matches = [
+            known_id for known_id, data in self._state_data.items()
+            if _normal_page_label(data.get("page_name")) == normalized
+        ]
+        if not matches:
+            return "", current_name
+        screenshots = []
+        for known_id in matches:
+            try:
+                with open(self.registry.known_path(known_id), "rb") as stream:
+                    known_screenshot = stream.read()
+            except (OSError, TypeError):
+                continue
+            screenshots.append((known_id, known_screenshot))
+            if hasattr(judge, "same_page") and judge.same_page(
+                    known_screenshot, screenshot):
+                stable_name = str(
+                    (self._state_data.get(known_id) or {}).get("page_name")
+                    or current_name)
+                self.review_debug.record_event(
+                    "page_name_collision_reused", candidate=known_id,
+                    page_name=current_name, candidates=list(matches))
+                return known_id, stable_name
+        if not screenshots or not hasattr(judge, "distinguish_names"):
+            return "", current_name
+        known_id, known_screenshot = screenshots[0]
+        affected = set(self.registry.states_for_variant(
+            str(self.registry.variant_id_of(known_id) or ""))) or {known_id}
+        reserved = {
+            str(data.get("page_name") or "")
+            for sid, data in self._state_data.items()
+            if sid not in affected
+        }
+        resolved = judge.distinguish_names(
+            known_screenshot, screenshot, shared_name=current_name,
+            reserved_names=sorted(reserved, key=str.casefold))
+        if not resolved:
             self.review_debug.record_event(
-                "page_name_collision_ambiguous", page_name=page_name,
-                candidates=list(matches))
-        return page_name
-    known_id = matches[0]
-    known_path = self.registry.known_path(known_id)
-    try:
-        with open(known_path, "rb") as stream:
-            known_screenshot = stream.read()
-    except (OSError, TypeError):
-        return page_name
-    affected = set(self.registry.states_for_variant(
-        str(self.registry.variant_id_of(known_id) or ""))) or {known_id}
-    reserved = {
-        str(data.get("page_name") or "")
-        for sid, data in self._state_data.items()
-        if sid not in affected
-        and _normal_page_label(data.get("page_name")) != normalized
-    }
-    resolved = judge.distinguish_names(
-        known_screenshot, screenshot, shared_name=page_name,
-        reserved_names=sorted(reserved, key=str.casefold))
-    if not resolved:
+                "page_name_disambiguation_failed", page_name=current_name,
+                candidate=known_id,
+                raw_response=str(getattr(
+                    judge, "last_name_disambiguation_response", "") or ""))
+            return "", current_name
+        known_name, next_name = resolved
+        for member in affected:
+            _set_registered_page_label(self, member, known_name)
         self.review_debug.record_event(
-            "page_name_disambiguation_failed", page_name=page_name,
-            candidate=known_id)
-        return page_name
-    known_name, current_name = resolved
-    for member in affected:
-        _set_registered_page_label(self, member, known_name)
-    if hasattr(self.registry, "_page_names"):
-        self.registry._page_names[state_id] = current_name
-    self.review_debug.record_event(
-        "page_name_disambiguated", candidate=known_id,
-        previous_name=page_name, candidate_name=known_name,
-        current_name=current_name)
-    return current_name
+            "page_name_disambiguated", candidate=known_id,
+            previous_name=current_name, candidate_name=known_name,
+            current_name=next_name,
+            raw_response=str(getattr(
+                judge, "last_name_disambiguation_response", "") or ""))
+        if _normal_page_label(next_name) == normalized:
+            return "", current_name
+        current_name = next_name
+    return "", current_name
 
 
 def _register_semantic_observation(
@@ -430,8 +811,10 @@ def _register_semantic_observation(
     # durable node ledger: revisit top-up deliberately preserves historical
     # identity, while action verification must read current state values and
     # current function visibility from this exact frame.
-    self._last_live_observation_elements = list(elements or [])
+    live_observation_elements = list(elements or [])
+    self._last_live_observation_elements = live_observation_elements
     blocks = list(getattr(self.perception, "last_semantic_blocks", []) or [])
+    live_observation_blocks = copy.deepcopy(blocks)
     if not elements or not blocks:
         self.review_debug.record_event(
             "perception_unavailable", mode="semantic_inventory",
@@ -440,26 +823,53 @@ def _register_semantic_observation(
             "semantic inventory produced no trustworthy blocks/elements")
     tmp_path = self._screenshot_to_tmp(shot)
     page_name = str(getattr(self.perception, "last_page_name", "") or "").strip()
+    fixture_oracle = all(bool(block.get("fixture_oracle")) for block in blocks)
+    preferred_state = str(
+        getattr(self, "_map_guided_preferred_state", "") or "")
+    occurrence_page_state = str(
+        getattr(self, "_map_guided_occurrence_page_state", "") or "")
+    if occurrence_page_state:
+        preferred_state = ""
+    elif not preferred_state:
+        preferred_state, page_name = _resolve_page_name_collision(
+            self, shot, page_name)
+        if preferred_state:
+            # The full-screenshot judge recovered an old node that was absent
+            # from, or missed by, the earlier neighbour/global shortlist.
+            self._map_guided_preferred_state = preferred_state
+            self._map_guided_force_new = False
+    preferred_data = self._state_data.get(preferred_state) or {}
     from .block_identity import (
+        compare_state_regions,
         resolve_semantic_blocks,
         semantic_region_set,
     )
-    _identity_audit, region_crops = resolve_semantic_blocks(
-        screenshot=shot, blocks=blocks, elements=elements,
-        perception=self.perception, judge=self.block_identity_judge,
-        region_registry=self.region_registry, writer=self.writer,
-        state_data=self._state_data,
-        pending_transition=getattr(self, "_pending_transition", None),
-        page_name=page_name,
-        candidate_state_ids=(
-            self.router.expected_destinations(
-                str((getattr(self, "_pending_transition", None) or {}).get(
-                    "source_id") or ""),
-                str((getattr(self, "_pending_transition", None) or {}).get(
-                    "clicked_label") or ""))
-            if getattr(self, "router", None) is not None
-            and (getattr(self, "_pending_transition", None) or {}).get(
-                "source_id") else []))
+    if preferred_data:
+        # Page identity has already selected this old node. A request-local VLM
+        # label (including a fixture oracle's coarse host-page label) may be kept
+        # in the observation audit, but it must not overwrite the stable readable
+        # name previously assigned to the node.
+        page_name = _preferred_page_name(self, page_name)
+    if preferred_data and not fixture_oracle:
+        # Page identity has already selected this old node. Its Region table is
+        # stable; this live frame must not mint or rename Regions from transient
+        # inventory wording.
+        elements = list(preferred_data.get("elements") or [])
+        blocks = copy.deepcopy(preferred_data.get("semantic_blocks") or [])
+        region_crops = {}
+        _identity_audit = {
+            "schema_version": "semantic_block_identity_attempt.v1",
+            "method": "reuse_known_node_region_table",
+            "state_id": preferred_state,
+        }
+    else:
+        _identity_audit, region_crops = resolve_semantic_blocks(
+            screenshot=shot, blocks=blocks, elements=elements,
+            perception=self.perception, judge=self.block_identity_judge,
+            region_registry=self.region_registry, writer=self.writer,
+            state_data=self._state_data,
+            pending_transition=getattr(self, "_pending_transition", None),
+            page_name=page_name)
     arrival_names = signature_names(elements)
     surface_kind = str(
         getattr(self.perception, "last_surface_kind", "") or "page"
@@ -467,11 +877,8 @@ def _register_semantic_observation(
     region_set = semantic_region_set(
         blocks, elements, surface_kind=surface_kind, page_name=page_name)
     try:
-        preferred_state = str(
-            getattr(self, "_map_guided_preferred_state", "") or "")
-        preferred_page_id = str(
-            self.registry.page_id_of(preferred_state) or ""
-            if preferred_state else "")
+        preferred_page_id = _preferred_page_id_for_observation(
+            self, occurrence_page_state or preferred_state, surface_kind)
         state_id, is_new = self.registry.register(
             shot, tmp_path, judge=self._judge_same_page,
             button_names=arrival_names, region_set=region_set,
@@ -479,56 +886,137 @@ def _register_semantic_observation(
             region_set_authoritative=False,
             preferred_page_id=preferred_page_id,
             preferred_state_id=preferred_state,
-            force_new=bool(getattr(self, "_map_guided_force_new", False)))
+            # Semantic registration may reuse an old State only when the
+            # screenshot/VLM identity layer explicitly selected it. Region and
+            # element observations describe that State; they never choose it.
+            force_new=bool(
+                getattr(self, "_map_guided_force_new", False)
+                or not preferred_state))
     finally:
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
-    self._last_arrival_rset = set(region_set)
-    self._last_arrival_names = list(arrival_names)
-    self._last_arrival_page_name = page_name
     self._last_live_observation_state_id = state_id
-    for block in blocks:
-        self.region_registry.mark_seen(
-            str(block.get("region_id") or ""), state_id)
-    real_path = self.writer.save_screenshot(state_id, shot)
+    real_path = self.writer.save_screenshot(
+        state_id, shot, replace=is_new)
     self.registry._states[state_id] = (self.registry._states[state_id][0], real_path)
     fingerprint = StateGraph.compute_visual_fingerprint(shot)
     node_local = list(getattr(self.perception, "last_node_local_functions", []) or [])
 
-    # Semantic inventory is the element source for every viewport too.  It has
-    # no bbox/template identity, so ScrollRuntime deduplicates by semantic role
-    # and label while preserving the first viewport's resolved block concepts.
-    if is_new and getattr(self, "_scroll_aggregate_enabled", False):
-        elements = self._scroll_aggregate(obs, elements, state_id=state_id)
-
     data = self._state_data.setdefault(
         state_id, {"elements": [], "path": list(path),
                    "replay_hints": list(replay_hints) if replay_hints else []})
+    historical = list(data.get("elements") or [])
+
+    # Semantic inventory is the element source for every viewport too. It has
+    # no persistent identity of its own. ScrollRuntime must map its Region table
+    # to stable Regions before any changed viewport can be aggregated.
+    if is_new and getattr(self, "_scroll_aggregate_enabled", False):
+        self._semantic_scroll_seed = list(elements)
+        self._semantic_scroll_seed_region_crops = dict(region_crops)
+        localized = dict(
+            (_identity_audit.get("localization") or {}).get("bboxes_1000") or {})
+        self._semantic_scroll_seed_region_bboxes = {
+            str(block.get("region_id") or ""): list(localized[local_id])
+            for block in blocks
+            for local_id in [str(block.get("local_id") or "")]
+            if str(block.get("region_id") or "") and local_id in localized
+        }
+        try:
+            elements = self._scroll_aggregate(obs, elements, state_id=state_id)
+        finally:
+            self.__dict__.pop("_semantic_scroll_seed", None)
+            self.__dict__.pop("_semantic_scroll_seed_region_crops", None)
+            self.__dict__.pop("_semantic_scroll_seed_region_bboxes", None)
+        scroll_blocks = data.pop("_semantic_scroll_blocks", None)
+        scroll_region_crops = data.pop(
+            "_semantic_scroll_region_crops", None)
+        if scroll_blocks:
+            blocks = list(scroll_blocks)
+        if isinstance(scroll_region_crops, dict):
+            # The completed scroll audit is authoritative for Region images.
+            # Replacing instead of updating is important: a scrollable Region
+            # deliberately omitted because its crop sequence was incomplete must
+            # not retain the seed viewport and masquerade as a complete long map.
+            region_crops = dict(scroll_region_crops)
+
     if is_new:
         final_elements = list(elements)
         self._renumber_unique(final_elements)
         data["elements"] = final_elements
         self._bfs_queue.append(state_id)
     else:
-        historical = list(data.get("elements") or [])
-        final_elements = _merge_semantic_revisit_elements(
-            historical, elements)
-        new_evidence = (
-            {_semantic_key(element) for element in final_elements}
-            != {_semantic_key(element) for element in historical})
+        reconciled = _reconcile_known_state_live_targets(
+            historical, live_observation_elements, live_observation_blocks,
+            self.perception)
+        if reconciled:
+            self.review_debug.record_event(
+                "known_state_live_targets_reconciled",
+                state_id=state_id, mappings=reconciled)
+        final_elements = historical
         data["elements"] = final_elements
-        if new_evidence:
-            for element in final_elements:
-                if getattr(element, "abnormal_reason", "") == "agent_deferred":
-                    element.visited = False
-                    element.abnormal_reason = ""
-                    element.abnormal_detail = ""
     if is_new:
-        page_name = _disambiguate_new_page_name(
-            self, state_id, shot, page_name)
         self.perception.last_page_name = page_name
+    _refresh_semantic_block_members(blocks, final_elements)
+    data["page_name"] = page_name
+    data["semantic_blocks"] = blocks
+
+    alias_changed_states: List[str] = []
+    transition = getattr(self, "_pending_transition", None) or {}
+    source_id = str(transition.get("source_id") or "")
+    if is_new and source_id:
+        source_data = self._state_data.get(source_id) or {}
+        data["entry_source_page_id"] = str(
+            source_data.get("page_id")
+            or self.registry.page_id_of(source_id)
+            or source_id)
+    pair_key = tuple(sorted((source_id, str(state_id))))
+    compared_pairs = self.__dict__.setdefault(
+        "_region_pair_comparisons", set())
+    if (source_id and source_id != state_id
+            and source_id in self._state_data
+            and pair_key not in compared_pairs):
+        audit, aliases = compare_state_regions(
+            state_a=self._state_data[source_id], state_b=data,
+            judge=self.block_identity_judge)
+        if aliases:
+            alias_changed_states = _apply_region_aliases(self, aliases)
+            blocks = list(data.get("semantic_blocks") or blocks)
+            final_elements = list(data.get("elements") or final_elements)
+            region_crops = {
+                aliases.get(region_id, region_id): payload
+                for region_id, payload in region_crops.items()
+            }
+        if audit.get("status") == "mapped":
+            compared_pairs.add(pair_key)
+        try:
+            self.writer.save_block_identity_attempt(
+                audit=audit, current_atlas=None, current_crops={})
+        except Exception as exc:
+            logger.warning("Region correspondence artifact failed: %s", exc)
+
+    region_set = semantic_region_set(
+        blocks, final_elements, surface_kind=surface_kind,
+        page_name=page_name)
+    self._last_arrival_rset = set(region_set)
+    self._last_arrival_names = list(signature_names(final_elements))
+    self._last_arrival_page_name = page_name
+    # Landing verification reads the current observation, not the durable node
+    # ledger. A known-node revisit may reuse canonical Regions/actions, but it
+    # must not replace fresh state values or visibility with historical data.
+    self._last_live_observation_elements = live_observation_elements
+    for block in blocks:
+        self.region_registry.mark_seen(
+            str(block.get("region_id") or ""), state_id)
+    for region_id in {
+            str(getattr(element, "region_id", "") or "")
+            for element in final_elements}:
+        if region_id:
+            self.region_registry.record_mapped_elements(
+                region_id,
+                [element.name for element in final_elements
+                 if str(getattr(element, "region_id", "") or "") == region_id])
     self.registry.set_buttons(state_id, final_elements)
     page_id, variant_id = self.registry.record_page_variant(
         state_id, page_name, elements=final_elements, namespace=self.app_name,
@@ -591,6 +1079,8 @@ def _register_semantic_observation(
             node_local_functions=node_local, semantic_blocks=blocks,
             perception_mode="semantic_inventory")
         self._persist_online_capabilities(state_id)
+    _persist_region_alias_nodes(
+        self, alias_changed_states, skip_state=state_id)
     logger.info("registered %s semantic state %s page=%r (%d elements, %d blocks)",
                 "NEW" if is_new else "revisit", state_id, page_name,
                 len(final_elements), len(blocks))
@@ -602,18 +1092,31 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     """Register the current screenshot as a state; persist artifacts if new.
 
     ``replay_hints`` (priority-3) is a list parallel to ``path``: for each
-    CLICK action a ``{"template", "post_shot", "scroll_steps"}`` dict (None
+    CLICK action a ``{"template", "post_shot", "name"}`` dict (None
     for SCROLL/PRESS) so a later closed-loop hard-reset replay can relocate
     each step and same-page-gate it. Stored alongside the path.
     """
     from gui_rewalk.src.core.graph.state_graph import StateGraph
+    scoped_preferred = str(
+        getattr(self, "_registration_preferred_state_once", "") or "")
+    self.__dict__.pop("_registration_preferred_state_once", None)
+    # Map-guided decisions belong to exactly one registration. A previous
+    # landing must never pin a later Router refresh to the wrong node.
+    self._map_guided_preferred_state = scoped_preferred or None
+    self._map_guided_force_new = False
+    self._map_guided_occurrence_page_state = None
     shot = obs["screenshot"]
     semantic = bool(getattr(self.perception, "use_semantic_inventory", False))
     arrival_els = (
         _semantic_inventory_for_landing(self, shot) if semantic else None)
+    if semantic:
+        obs, arrival_els = _refresh_passive_feedback_observation(
+            self, obs, arrival_els)
+        shot = obs["screenshot"]
     fast_result, map_arrival_els, arrival_names = _try_map_guided(
         self, shot, arrival_elements=arrival_els,
-        current_observation=(_current_observation(self) if semantic else None))
+        current_observation=(
+            _current_observation(self, arrival_els) if semantic else None))
     if map_arrival_els is not None:
         arrival_els = map_arrival_els
     if fast_result is not None:
@@ -728,7 +1231,8 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
                         os.path.basename(_mfn), state_id[:8], sorted(_arrival_rset))
         except Exception as _me:
             logger.debug("merge-shot save failed: %s", _me)
-    real_path = self.writer.save_screenshot(state_id, shot)
+    real_path = self.writer.save_screenshot(
+        state_id, shot, replace=is_new)
     # Re-point the registry at the stable on-disk path for future SSIM checks.
     self.registry._states[state_id] = (
         self.registry._states[state_id][0], real_path

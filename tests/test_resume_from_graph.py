@@ -166,12 +166,13 @@ def test_resume_rebuilds_ledgers_and_dedups():
         assert list(eng._bfs_queue) == ["A", "B"]
 
         # (1) ledgers rebuilt
-        assert "uidA_net" in eng._visited_uids, "clicked uid must be restored"
-        assert eng._state_data["A"]["elements"][0].visited is True, \
-            "verified source action must restore completion even if snapshot is false"
+        assert "uidA_net" not in eng._visited_uids, \
+            "one verified action must not close every action on the control"
+        assert eng._state_data["A"]["elements"][0].visited is False, \
+            "resume requires an explicit exploration terminal status"
         assert eng.registry._region_sets.get("A"), "A region-set rebuilt"
-        assert eng.region_registry.is_clicked("r1", "Network"), \
-            "region ledger must know Network was clicked in r1"
+        assert not eng.region_registry.is_clicked("r1", "Network"), \
+            "action history must not become whole-control Region coverage"
         assert not eng.region_registry.is_clicked("r1", "Bluetooth")
         assert not eng.region_registry.is_clicked("r1", "Sound"), \
             "crash retirement must not masquerade as successful region coverage"
@@ -181,16 +182,182 @@ def test_resume_rebuilds_ledgers_and_dedups():
         # r1 shared across A and B -> seen_on>1
         assert len(eng.region_registry._regions["r1"].seen_on) == 2
 
+        names_a = [e.name for e in eng._unvisited_candidates("A")]
+        assert "Network" in names_a, \
+            "verified action history is Explorer context, not frontier closure"
+
         # (2)+(3) candidate filtering on page B (the resume payoff)
         names = [e.name for e in eng._unvisited_candidates("B")]
         assert "Network" in names, \
             "shared click on A must not replace B-local peer navigation evidence"
         assert "Bluetooth" in names, "unclicked sibling still enqueues"
-        assert "Sound" not in names, \
-            "shared crashing button must stay skipped after resume"
+        assert "Sound" in names, \
+            "a terminal result on page A must not retire page B's shared control"
         assert "Wi-Fi list" in names, "page-B own content still enqueues"
         print("PASS: resume rebuilds ledgers; peer-navigation coverage remains "
               "source-local; unclicked items kept")
+
+
+def test_resume_restores_semantic_region_table_and_perception_mode():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("settings")
+        graph.add_state(
+            "A", [_el(0, "Network", "uidA_net", "r1", False)],
+            os.path.join(tmp, "A.png"), "settings",
+            action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp(),
+            semantic_blocks=[{
+                "region_id": "r1", "scrollable": False,
+                "element_ids": [0], "element_names": ["Network"],
+            }],
+            perception_mode="semantic_inventory",
+        )
+
+        engine = _build_engine(tmp)
+        assert engine.resume_from_graph(graph)
+        assert engine._state_data["A"]["semantic_blocks"] == [{
+            "region_id": "r1", "scrollable": False,
+            "element_ids": [0], "element_names": ["Network"],
+        }]
+        assert engine._state_data["A"]["perception_mode"] == \
+            "semantic_inventory"
+
+
+def test_resume_reopens_legacy_shared_terminal_marker():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("settings")
+        element = _el(
+            0, "Settings", "shared-settings", "r1", True,
+            abnormal_reason="terminal_observed_outcome")
+        element["exploration_status"] = "terminal"
+        graph.add_state(
+            "activity", [element], os.path.join(tmp, "activity.png"),
+            "settings", action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp())
+        path = os.path.join(tmp, "graph.json")
+        graph.save(path)
+
+        engine = _build_engine(tmp)
+        assert engine.resume_from_graph(StateGraph.load(path))
+        restored = engine._state_data["activity"]["elements"][0]
+        assert restored.abnormal_reason == ""
+        assert restored.exploration_status == ""
+        assert restored.visited is False
+        assert [item.name for item in engine._unvisited_candidates("activity")] \
+            == ["Settings"]
+
+
+def test_resume_reopens_bounded_terminal_without_structured_evidence():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("settings")
+        element = _el(
+            0, "Retry target", "retry-target", "r1", True,
+            abnormal_reason="target_rebind_failed")
+        element["exploration_status"] = "terminal"
+        graph.add_state(
+            "activity", [element], os.path.join(tmp, "activity.png"),
+            "settings", action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp())
+        graph.record_abnormal_button(
+            state_id="activity", element_id="0",
+            element_uid="retry-target", element_name="Retry target",
+            region="content", region_id="r1",
+            reason="target_rebind_failed", detail="legacy record")
+
+        engine = _build_engine(tmp)
+        assert engine.resume_from_graph(graph)
+        restored = engine._state_data["activity"]["elements"][0]
+        assert restored.abnormal_reason == ""
+        assert restored.exploration_status == ""
+        assert restored.visited is False
+        assert engine._abnormal_buttons == set()
+        assert [item.name for item in engine._unvisited_candidates("activity")] \
+            == ["Retry target"]
+
+
+def test_resume_keeps_bounded_terminal_with_structured_evidence():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("settings")
+        element = _el(
+            0, "Retry target", "retry-target", "r1", True,
+            abnormal_reason="target_rebind_failed")
+        element["exploration_status"] = "terminal"
+        graph.add_state(
+            "activity", [element], os.path.join(tmp, "activity.png"),
+            "settings", action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp())
+        graph.record_abnormal_button(
+            state_id="activity", element_id="0",
+            element_uid="retry-target", element_name="Retry target",
+            region="content", region_id="r1",
+            reason="target_rebind_failed", detail="bounded retry",
+            evidence={
+                "kind": "bounded_local_failure",
+                "attempts_used": 2,
+                "failure_kind": "visible_target_not_confirmed",
+            })
+
+        engine = _build_engine(tmp)
+        assert engine.resume_from_graph(graph)
+        restored = engine._state_data["activity"]["elements"][0]
+        assert restored.abnormal_reason == "target_rebind_failed"
+        assert restored.exploration_status == "terminal"
+        assert restored.visited is True
+        assert len(engine._abnormal_buttons) == 1
+        assert engine._unvisited_candidates("activity") == []
+
+
+def test_resume_applies_valid_abnormal_ledger_to_stale_node_snapshot():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("settings")
+        element = _el(0, "Historical target", "", "r1", False)
+        graph.add_state(
+            "activity", [element], os.path.join(tmp, "activity.png"),
+            "settings", action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp())
+        graph.add_state(
+            "known-landing", [], os.path.join(tmp, "landing.png"),
+            "settings", action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp())
+        graph.record_abnormal_button(
+            state_id="activity", element_id="0",
+            element_uid="", element_name="Historical target",
+            region="content", region_id="r1",
+            reason="route_unavailable", detail="bounded route replay",
+            evidence={
+                "kind": "route_unavailable",
+                "attempts_used": 2,
+                "failure_kind": "identity_unknown",
+                "landed_state_id": "known-landing",
+            })
+
+        engine = _build_engine(tmp)
+        assert engine.resume_from_graph(graph)
+        restored = engine._state_data["activity"]["elements"][0]
+        assert restored.abnormal_reason == "route_unavailable"
+        assert restored.exploration_status == "terminal"
+        assert restored.visited is True
+        assert engine._unvisited_candidates("activity") == []
+
+
+def test_graph_sync_uses_source_local_element_id_when_uid_is_empty():
+    graph = StateGraph("settings")
+    graph.add_state(
+        "A", [_el(0, "Target", "", "r1", False)],
+        "A.png", "settings", visual_fingerprint=_fp())
+    element_type = visual_engine_module.VisualElement
+    live = element_type(**_el(0, "Target", "", "r1", True))
+    live.exploration_status = "terminal"
+    live.abnormal_reason = "route_unavailable"
+    live.abnormal_detail = "bounded route replay"
+
+    sync_live_to_graph(
+        graph, {"A": {"elements": [live]}}, set())
+
+    persisted = graph.graph.nodes["A"]["elements"][0]
+    assert persisted["visited"] is True
+    assert persisted["exploration_status"] == "terminal"
+    assert persisted["abnormal_reason"] == "route_unavailable"
 
 
 def test_graph_sync_never_propagates_appearance_uid_between_sources():
@@ -203,10 +370,18 @@ def test_graph_sync_never_propagates_appearance_uid_between_sources():
     element_type = visual_engine_module.VisualElement
     a = element_type(**_el(0, "More options", shared_uid, "r1", True))
     b = element_type(**_el(0, "More options", shared_uid, "r1", False))
+    a.exploration_status = "covered"
+    a.covered_by = "9"
+    a.covered_by_state = "source"
+    a.exploration_reason = "Explorer mapped a verified shared result."
     sync_live_to_graph(
         graph, {"A": {"elements": [a]}, "B": {"elements": [b]}},
         {shared_uid})
     assert graph.graph.nodes["A"]["elements"][0]["visited"] is True
+    assert graph.graph.nodes["A"]["elements"][0]["covered_by"] == "9"
+    assert graph.graph.nodes["A"]["elements"][0]["covered_by_state"] == "source"
+    assert graph.graph.nodes["A"]["elements"][0]["exploration_reason"].startswith(
+        "Explorer mapped")
     assert graph.graph.nodes["B"]["elements"][0]["visited"] is False
 
 
@@ -284,6 +459,123 @@ def test_resume_uses_persisted_variant_facts_after_richer_revisit():
         print("PASS: resume hydrates strict variant identity from persisted facts")
 
 
+def test_resume_reopens_unresolved_stateful_probe_for_restore():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("settings")
+        original = _el(0, "Original", "uid_original", "r1", False)
+        original.update({
+            "el_type": "target",
+            "category": "shallow",
+            "selected": True,
+            "group": "mode",
+            "stateful": True,
+            "state_key": "mode",
+            "state_value": "on",
+            "effect_scope": "function_set",
+            "reversible": True,
+            "risk": "none",
+        })
+        alternative = _el(1, "Alternative", "uid_alternative", "r1", False)
+        alternative.update({
+            "el_type": "target",
+            "category": "shallow",
+            "selected": False,
+            "group": "mode",
+            "stateful": True,
+            "state_key": "mode",
+            "state_value": "off",
+            "effect_scope": "function_set",
+            "reversible": True,
+            "risk": "none",
+        })
+        graph.add_state(
+            "permission", [original, alternative],
+            os.path.join(tmp, "permission.png"), "settings",
+            action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp(),
+        )
+        graph.record_action_event(
+            source="permission",
+            target="permission",
+            action={"action_type": "CLICK"},
+            element_id="1",
+            element_label="Alternative",
+            semantic_description="Set mode on",
+            outcome="uncertain",
+            detail="pixels changed but structured state did not",
+            landing_verified=False,
+            committed=False,
+            evidence={
+                "mutation_id": "m-unresolved",
+                "purpose": "probe",
+                "stateful": True,
+                "state_key": "mode",
+                "before_value": "off",
+                "after_value": "off",
+                "reversible": True,
+                "risk": "none",
+                "probe_candidate_key": "alternative||target|mode",
+                "restore_candidate_key": "original||target|mode",
+                "baseline_candidates": [
+                    "original||target|mode",
+                    "alternative||target|mode",
+                ],
+                "fresh_post_action_observation": True,
+                "post_action_phash_distance": 2,
+            },
+        )
+
+        engine = _build_engine(tmp)
+        assert engine.resume_from_graph(graph)
+        assert engine._active_state_mutation == {
+            "mutation_id": "m-unresolved",
+            "source_state": "permission",
+            "mutated_state": "permission",
+            "state_key": "mode",
+            "before_value": "off",
+            "after_value": "unknown",
+            "restore_before_value": "",
+            "baseline_frame_phash": "",
+            "probe_candidate_key": "alternative||target|mode",
+            "restore_candidate_key": "original||target|mode",
+            "baseline_candidates": [
+                "original||target|mode",
+                "alternative||target|mode",
+            ],
+            "explore_local_functions": False,
+        }
+        assert (
+            "permission", "mode", "off"
+        ) in engine._stateful_probe_sources
+
+        graph.record_action_event(
+            source="confirmation",
+            target="permission",
+            action={"action_type": "CLICK"},
+            element_id="0",
+            element_label="Cancel",
+            semantic_description="Cancel and verify original selection",
+            outcome="transitioned_consistent",
+            detail="fresh baseline verified",
+            landing_verified=True,
+            committed=True,
+            evidence={
+                "mutation_id": "m-unresolved",
+                "purpose": "restore",
+                "stateful": True,
+                "state_key": "mode",
+                "before_value": "unknown",
+                "after_value": "on",
+                "restore_before_value": "on",
+                "restoration_kind": "verified_baseline_return",
+                "fresh_post_action_observation": True,
+            },
+        )
+        restored = _build_engine(tmp)
+        assert restored.resume_from_graph(graph)
+        assert restored._active_state_mutation is None
+
+
 def test_explicit_resume_load_failure_never_starts_fresh():
     with tempfile.TemporaryDirectory() as tmp:
         graph_path = os.path.join(tmp, "graph.json")
@@ -328,5 +620,6 @@ if __name__ == "__main__":
     test_resume_bad_graph_returns_false()
     test_resume_mid_build_failure_is_atomic()
     test_resume_uses_persisted_variant_facts_after_richer_revisit()
+    test_resume_reopens_unresolved_stateful_probe_for_restore()
     test_explicit_resume_load_failure_never_starts_fresh()
     print("ALL PASS")

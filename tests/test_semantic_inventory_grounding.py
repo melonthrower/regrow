@@ -13,7 +13,7 @@ from gui_rewalk.src.core.visual_traversal.agents.review import AnnotationReviewe
 from gui_rewalk.src.core.visual_traversal.artifacts import ArtifactWriter
 from gui_rewalk.src.core.visual_traversal.live_targeting import LiveTargeting
 from gui_rewalk.src.core.visual_traversal.visual_perception import (
-    ACTIVE_SURFACE_POPUP_MENU,
+    ACTIVE_SURFACE_PAGE,
     VisualElement,
     VisualPerception,
 )
@@ -27,16 +27,19 @@ def _frame(width=200, height=120):
 
 def test_inventory_is_bbox_free_and_region_ids_are_local(monkeypatch):
     response = {
-        "page": "Alarm", "surface_kind": "page", "blocks": [{
+        "page": "Alarm", "surface_kind": "page",
+        "passive_feedback_present": True, "blocks": [{
             "id": "untrusted-b0", "role": "primary_navigation",
-            "page_identity": True, "elements": [
+            "scope": "target_app", "interaction": "direct",
+            "page_identity": True, "bbox_1000": [0, 0, 1000, 1000],
+            "elements": [
                 {"name": "Alarm", "type": "tab", "category": "navigation",
-                 "interactive": True, "selected": True, "identity_anchor": True},
+                 "risk": "none", "interactive": True, "selected": True,
+                 "enabled": True, "group": "Primary tabs",
+                 "identity_anchor": True},
                 {"name": "Clock", "type": "tab", "category": "navigation",
                  "interactive": True, "selected": False, "identity_anchor": True,
-                 "stateful": True, "state_key": "nav_selection",
-                 "state_value": "on", "effect_scope": "function_set",
-                 "reversible": True, "risk": "none"},
+                 "group": "Primary tabs", "stateful": False, "risk": "none"},
                 {"name": "Vibrate", "type": "switch", "category": "navigation",
                  "interactive": True, "selected": False, "identity_anchor": True,
                  "stateful": True, "state_key": "vibrate",
@@ -49,22 +52,292 @@ def test_inventory_is_bbox_free_and_region_ids_are_local(monkeypatch):
         lambda *args, **kwargs: (json.dumps(response), None, None))
     perception = VisualPerception(None, agent=object(), use_ocr=False)
     elements = perception.semantic_inventory(_frame())
+    assert perception.last_passive_feedback_present is True
     assert [item.name for item in elements] == ["Alarm", "Clock", "Vibrate"]
     assert all(item.bbox_xywh == [0, 0, 0, 0] for item in elements)
     assert all(item.center == [0, 0] for item in elements)
     assert all(item.geometry_status == "semantic_only" for item in elements)
     block = perception.last_semantic_blocks[0]
     assert block["local_id"] == "b0"
-    assert "bbox" not in json.dumps(block).casefold()
+    assert block["bbox_1000"] == [0, 0, 1000, 1000]
     assert "region_id" not in block
     assert all(item.region_id == "b0" for item in elements)
     clock = elements[1]
+    assert elements[0].selected is True
+    assert elements[0].enabled is True
+    assert [elements[0].group, clock.group] == [
+        "primary tabs", "primary tabs"]
     assert clock.selected is False and clock.stateful is False
     assert clock.el_type == "target" and clock.category == "navigation"
     assert (clock.state_key, clock.state_value, clock.effect_scope,
-            clock.reversible, clock.risk) == ("", "", "", None, "")
+            clock.reversible, clock.risk) == ("", "", "", None, "none")
     switch = elements[2]
-    assert switch.stateful is False and switch.state_key == ""
+    assert switch.stateful is True and switch.state_key == "vibrate"
+    assert switch.state_value == "off"
+    assert switch.effect_scope == "function_set"
+    assert switch.reversible is True
+    assert switch.is_safe_stateful_surface()
+
+
+def test_live_inventory_excludes_explicit_auxiliary_blocks(monkeypatch):
+    response = {
+        "page": "Editor", "surface_kind": "page", "blocks": [{
+            "role": "content", "scope": "target_app",
+            "interaction": "direct",
+            "bbox_1000": [0, 0, 1000, 500],
+            "elements": [{
+                "name": "Title", "category": "display", "risk": "none",
+                "selected": False,
+            }],
+        }, {
+            "role": "input_relay", "scope": "auxiliary",
+            "interaction": "direct",
+            "bbox_1000": [0, 500, 1000, 1000],
+            "elements": [{
+                "name": "Relayed input", "category": "shallow", "risk": "none",
+                "selected": False,
+            }],
+        }],
+    }
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.semantic_inventory(_frame())
+
+    assert [element.name for element in elements] == ["Title"]
+    assert [block["role"] for block in perception.last_semantic_blocks] == [
+        "content"]
+
+
+def test_live_inventory_excludes_explicit_background_blocks(monkeypatch):
+    response = {
+        "page": "Foreground actions", "surface_kind": "page", "blocks": [{
+            "role": "foreground_actions", "scope": "target_app",
+            "interaction": "direct",
+            "bbox_1000": [500, 0, 1000, 300],
+            "elements": [{
+                "name": "Help", "category": "navigation", "risk": "none",
+                "selected": False,
+            }],
+        }, {
+            "role": "underlying_content", "scope": "target_app",
+            "interaction": "background",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "elements": [{
+                "name": "Visible but blocked", "category": "navigation",
+                "risk": "none", "selected": False,
+            }],
+        }],
+    }
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.semantic_inventory(_frame())
+
+    assert [element.name for element in elements] == ["Help"]
+    assert [block["interaction"] for block in perception.last_semantic_blocks] == [
+        "direct"]
+
+
+def test_background_scrollability_does_not_trigger_foreground_scroll_review(
+        monkeypatch):
+    response = {
+        "page": "Foreground choices",
+        "surface_kind": "page",
+        "surface_scrollable": True,
+        "blocks": [{
+            "role": "choices", "scope": "target_app",
+            "interaction": "direct", "scrollable": False,
+            "bbox_1000": [200, 300, 500, 500],
+            "elements": [{
+                "name": "First choice", "category": "shallow",
+                "risk": "none", "selected": True,
+            }, {
+                "name": "Second choice", "category": "shallow",
+                "risk": "none", "selected": False,
+            }],
+        }, {
+            "role": "underlying_content", "scope": "target_app",
+            "interaction": "background", "scrollable": True,
+            "bbox_1000": [0, 0, 1000, 1000],
+            "elements": [],
+        }],
+    }
+    roles = []
+
+    def predict(_agent, role, *_args, **_kwargs):
+        roles.append(role)
+        if role != "semantic_inventory":
+            raise AssertionError("background motion must not trigger review")
+        return json.dumps(response), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.semantic_inventory(_frame())
+
+    assert roles == ["semantic_inventory"]
+    assert [element.name for element in elements] == [
+        "First choice", "Second choice"]
+    assert [block["scrollable"]
+            for block in perception.last_semantic_blocks] == [False]
+    assert perception.last_surface_scrollable is False
+    assert perception.last_scroll_viewport_review["status"] == "static"
+
+
+def test_scroll_viewport_review_adds_parent_without_merging_function_blocks(
+        monkeypatch):
+    inventory = {
+        "page": "Items",
+        "surface_kind": "page",
+        "surface_scrollable": True,
+        "blocks": [
+            {
+                "role": "frame_actions", "scope": "target_app",
+                "interaction": "direct", "scrollable": False,
+                "bbox_1000": [0, 0, 1000, 100],
+                "elements": [{
+                    "name": "Menu", "category": "navigation", "risk": "none",
+                    "selected": False,
+                }],
+            },
+            {
+                "role": "first_group", "scope": "target_app",
+                "interaction": "direct", "scrollable": False,
+                "bbox_1000": [0, 100, 1000, 500],
+                "elements": [{
+                    "name": "First item", "category": "navigation",
+                    "risk": "none", "selected": False,
+                }],
+            },
+            {
+                "role": "second_group", "scope": "target_app",
+                "interaction": "direct", "scrollable": False,
+                "bbox_1000": [0, 500, 1000, 850],
+                "elements": [{
+                    "name": "Second item", "category": "navigation",
+                    "risk": "none", "selected": False,
+                }],
+            },
+            {
+                "role": "floating_action", "scope": "target_app",
+                "interaction": "direct", "scrollable": False,
+                "bbox_1000": [400, 700, 600, 830],
+                "elements": [{
+                    "name": "Add", "category": "navigation", "risk": "none",
+                    "selected": False,
+                }],
+            },
+            {
+                "role": "fixed_navigation", "scope": "target_app",
+                "interaction": "direct", "scrollable": False,
+                "bbox_1000": [0, 850, 1000, 1000],
+                "elements": [{
+                    "name": "Home", "category": "navigation", "risk": "none",
+                    "selected": True,
+                }],
+            },
+        ],
+    }
+    review = {
+        "status": "ok",
+        "viewports": [{
+            "bbox_1000": [0, 100, 1000, 850],
+            "reason": "two child groups move together",
+        }],
+    }
+    roles = []
+
+    def predict(_agent, role, *_args, **_kwargs):
+        roles.append(role)
+        payload = inventory if role == "semantic_inventory" else review
+        return json.dumps(payload), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.semantic_inventory(_frame())
+
+    assert roles == ["semantic_inventory", "scroll_viewport_review"]
+    assert [block["role"] for block in perception.last_semantic_blocks] == [
+        "frame_actions", "first_group", "second_group", "floating_action",
+        "fixed_navigation", "scroll_viewport"]
+    parent = perception.last_semantic_blocks[-1]
+    assert parent["scrollable"] is True
+    assert parent["bbox_1000"] == [0, 100, 1000, 850]
+    assert parent["element_ids"] == []
+    assert parent["element_names"] == []
+    assert [element.region_id for element in elements] == [
+        block["local_id"] for block in perception.last_semantic_blocks[:-1]]
+    assert perception.last_scroll_viewport_review["status"] == "ok"
+
+
+def test_uncertain_scroll_viewport_review_does_not_certify_static(monkeypatch):
+    inventory = {
+        "page": "Items",
+        "surface_kind": "page",
+        "surface_scrollable": True,
+        "blocks": [{
+            "role": "content", "scope": "target_app",
+            "interaction": "direct", "scrollable": False,
+            "bbox_1000": [0, 0, 1000, 1000],
+            "elements": [{
+                "name": "Item", "category": "navigation", "risk": "none",
+                "selected": False,
+            }],
+        }],
+    }
+
+    def predict(_agent, role, *_args, **_kwargs):
+        payload = inventory if role == "semantic_inventory" else {
+            "status": "uncertain", "viewports": []}
+        return json.dumps(payload), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    perception.semantic_inventory(_frame())
+
+    assert perception.last_semantic_blocks[0]["scrollable"] is None
+    assert perception.last_scroll_viewport_review["status"] == "uncertain"
+
+
+def test_scroll_viewport_review_can_confirm_frontmost_surface_is_static(
+        monkeypatch):
+    inventory = {
+        "page": "Actions",
+        "surface_kind": "popup_menu",
+        "surface_scrollable": True,
+        "blocks": [{
+            "role": "actions", "scope": "target_app",
+            "interaction": "direct", "scrollable": False,
+            "bbox_1000": [500, 100, 950, 400],
+            "elements": [{
+                "name": "Help", "category": "navigation", "risk": "none",
+                "selected": False,
+            }],
+        }],
+    }
+
+    review_image = {}
+
+    def predict(_agent, role, *_args, **_kwargs):
+        if role == "scroll_viewport_review":
+            review_image["pixels"] = _args[1][0]
+        payload = inventory if role == "semantic_inventory" else {
+            "status": "static", "viewports": []}
+        return json.dumps(payload), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    perception.semantic_inventory(_frame())
+
+    assert perception.last_semantic_blocks[0]["scrollable"] is False
+    assert perception.last_surface_scrollable is False
+    assert perception.last_scroll_viewport_review["status"] == "static"
+    assert review_image["pixels"][10, 10].tolist() == [0, 0, 0]
+    assert review_image["pixels"][20, 110].tolist() == [255, 255, 255]
 
 
 def test_fixture_inventory_provider_bypasses_semantic_model(monkeypatch):
@@ -76,18 +349,83 @@ def test_fixture_inventory_provider_bypasses_semantic_model(monkeypatch):
     perception.fixture_inventory_provider = lambda: {
         "page": "Chats", "surface_kind": "page", "blocks": [{
             "role": "top_app_bar", "fixture_oracle": True,
+            "bbox_1000": [0, 0, 1000, 100],
             "scrollable": False, "elements": [{
+                "name": "Recent chats", "type": "text",
+                "category": "display", "interactive": False,
+            }, {
                 "name": "Search chats", "type": "button",
                 "category": "navigation", "interactive": True,
                 "enabled": True, "identity_anchor": True,
+                "stateful": True, "state_key": "inbox.search",
+                "state_value": "off", "effect_scope": "function_set",
+                "reversible": True,
             }],
+        }, {
+            "role": "message_thread", "fixture_oracle": True,
+            "bbox_1000": [0, 100, 1000, 900],
+            "scrollable": True, "elements": [],
         }],
     }
     elements = perception.semantic_inventory(_frame())
-    assert [element.name for element in elements] == ["Search chats"]
+    assert [element.name for element in elements] == [
+        "Recent chats", "Search chats"]
+    assert elements[0].interactive is False
+    assert elements[0].category == "display"
     assert perception.last_page_name == "Chats"
     assert perception.last_semantic_blocks[0]["fixture_oracle"] is True
+    assert perception.last_semantic_blocks[1]["scrollable"] is True
+    assert perception.last_semantic_blocks[1]["element_ids"] == []
     assert elements[0].geometry_status == "semantic_only"
+    assert (elements[1].category, elements[1].risk) == ("navigation", "none")
+    assert elements[1].stateful is True
+    assert elements[1].state_key == "inbox.search"
+    assert elements[1].reversible is True
+
+
+def test_live_semantic_inventory_missing_classification_fails_closed(monkeypatch):
+    response = {
+        "page": "Unknown dialog", "surface_kind": "dialog", "blocks": [{
+            "role": "dialog", "scope": "target_app",
+            "interaction": "direct",
+            "elements": [{"name": "Unclassified action"}],
+        }],
+    }
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+
+    element = VisualPerception(
+        None, agent=object(), use_ocr=False).semantic_inventory(_frame())[0]
+
+    assert (element.category, element.risk) == ("dangerous", "unknown")
+    assert element.is_dangerous() is True
+
+
+def test_fixture_full_surface_inventory_preserves_oracle_geometry():
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    calls = []
+
+    def provider(*, full_surface=False):
+        calls.append(full_surface)
+        return {
+            "page": "Documents", "surface_kind": "page",
+            "surface_scrollable": True,
+            "blocks": [{
+                "role": "content_list", "fixture_oracle": True,
+                "scrollable": True, "elements": [{
+                    "name": "Open Document 09", "interactive": True,
+                    "bbox_xywh": [100, 1160, 200, 48],
+                }],
+            }],
+        }
+
+    perception.fixture_inventory_provider = provider
+    elements = perception.semantic_inventory(_frame(), full_surface=True)
+
+    assert calls == [True]
+    assert elements[0].bbox_xywh == [100, 1160, 200, 48]
+    assert elements[0].geometry_status == "fixture_full_surface"
 
 
 def test_semantic_inventory_receives_navigation_context(monkeypatch):
@@ -117,13 +455,66 @@ def test_semantic_inventory_receives_navigation_context(monkeypatch):
     assert "do not discard a clear source/action chain" in captured["prompt"]
 
 
-def test_popup_surface_conflict_retries_whole_frame_instead_of_selecting_block(
-    monkeypatch,
-):
-    inconsistent = {
+def test_semantic_target_reconciliation_is_text_only_and_one_to_one(monkeypatch):
+    captured = {}
+
+    def predict(_agent, role, prompt, images, *_args, **_kwargs):
+        captured.update(role=role, prompt=prompt, images=images)
+        return json.dumps({"mappings": [
+            {"live_id": "10", "historical_id": "0", "reason": "same function"},
+            {"live_id": "11", "historical_id": "0", "reason": "duplicate"},
+            {"live_id": "12", "historical_id": "NEW", "reason": "new"},
+            {"live_id": "13", "historical_id": "1", "reason": "same group"},
+            {"live_id": "14", "historical_id": "2",
+             "reason": "same target with optional group omitted earlier"},
+        ]}), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    historical = [
+        VisualElement(
+            0, "Existing function", [0, 0, 0, 0], [0, 0],
+            category="navigation"),
+        VisualElement(
+            1, "First alternative", [0, 0, 0, 0], [0, 0],
+            category="shallow", group="alternatives"),
+        VisualElement(
+            2, "Minute input (00)", [0, 0, 0, 0], [0, 0],
+            category="shallow"),
+    ]
+    live = [
+        VisualElement(
+            10, "First wording", [0, 0, 0, 0], [0, 0],
+            category="navigation"),
+        VisualElement(
+            11, "Second wording", [0, 0, 0, 0], [0, 0],
+            category="navigation"),
+        VisualElement(
+            12, "New function", [0, 0, 0, 0], [0, 0],
+            category="navigation"),
+        VisualElement(
+            13, "Second alternative", [0, 0, 0, 0], [0, 0],
+            category="shallow", group="alternatives"),
+        VisualElement(
+            14, "Minute input", [0, 0, 0, 0], [0, 0],
+            category="shallow", group="time_input"),
+    ]
+
+    assert perception.reconcile_semantic_targets(historical, live) == {
+        "10": "0", "14": "2"}
+    assert captured["role"] == "semantic_target_reconciliation"
+    assert captured["images"] == []
+    assert "same GUI State" in captured["prompt"]
+    assert "block membership is not target identity evidence" in captured["prompt"]
+    assert "application-specific conventions" in captured["prompt"]
+
+
+def test_block_role_does_not_override_top_level_surface(monkeypatch):
+    response = {
         "page": "Clock", "surface_kind": "page", "surface_scrollable": False,
         "blocks": [{
             "role": "popup_menu", "scrollable": False,
+            "scope": "target_app", "interaction": "direct",
             "elements": [
                 {"name": "Screen saver", "type": "menu_item",
                  "category": "navigation", "interactive": True},
@@ -132,30 +523,17 @@ def test_popup_surface_conflict_retries_whole_frame_instead_of_selecting_block(
             ],
         }, {
             "role": "primary_navigation", "scrollable": False,
+            "scope": "target_app", "interaction": "direct",
             "elements": [{"name": "Clock", "type": "tab",
                           "category": "navigation", "interactive": True,
                           "selected": True}],
         }],
     }
-    corrected = {
-        "page": "Clock", "surface_kind": "popup_menu",
-        "surface_scrollable": False,
-        "blocks": [{
-            "role": "popup_menu", "scrollable": False,
-            "elements": [
-                {"name": "Screen saver", "type": "menu_item",
-                 "category": "navigation", "interactive": True},
-                {"name": "Settings", "type": "menu_item",
-                 "category": "navigation", "interactive": True},
-            ],
-        }],
-    }
-    responses = iter([inconsistent, corrected])
     prompts = []
 
     def predict(_agent, _role, prompt, *_args, **_kwargs):
         prompts.append(prompt)
-        return json.dumps(next(responses)), None, None
+        return json.dumps(response), None, None
 
     monkeypatch.setattr(
         visual_cache, "predict_mm_role", predict)
@@ -163,21 +541,22 @@ def test_popup_surface_conflict_retries_whole_frame_instead_of_selecting_block(
 
     elements = perception.semantic_inventory(_frame())
 
-    assert [element.name for element in elements] == ["Screen saver", "Settings"]
-    assert perception.last_surface_kind == ACTIVE_SURFACE_POPUP_MENU
-    assert perception.last_is_modal is True
+    assert [element.name for element in elements] == [
+        "Screen saver", "Settings", "Clock"]
+    assert perception.last_surface_kind == ACTIVE_SURFACE_PAGE
+    assert perception.last_is_modal is False
     assert [block["role"] for block in perception.last_semantic_blocks] == [
-        "popup_menu"]
-    assert all(element.surface_kind == ACTIVE_SURFACE_POPUP_MENU
+        "popup_menu", "primary_navigation"]
+    assert all(element.surface_kind == ACTIVE_SURFACE_PAGE
                for element in elements)
-    assert len(prompts) == 2
-    assert "Do not repair or select the surface from a block role" in prompts[1]
+    assert len(prompts) == 1
 
 
 def test_compound_control_keeps_stable_name_and_live_action_alias(monkeypatch):
     response = {
         "page": "Settings", "surface_kind": "page", "blocks": [{
-            "role": "content", "elements": [{
+            "role": "content", "scope": "target_app",
+            "interaction": "direct", "elements": [{
                 "name": "Cloud sync", "action_label": "Sign in",
                 "type": "button", "category": "navigation",
                 "interactive": True, "enabled": False,
@@ -203,16 +582,16 @@ def test_compound_control_keeps_stable_name_and_live_action_alias(monkeypatch):
     element = elements[0]
     assert element.name == "Cloud sync"
     assert element.action_label == ""
-    assert element.enabled is None
+    assert element.enabled is False
     assert element.requires_permission is False
     assert element.blocked_reason == ""
     assert elements[1].action_label == ""
     assert elements[2].action_label == ""
 
 
-def test_all_inventory_prompts_share_effect_and_safety_classification():
+def test_inventory_prompts_share_closed_category_and_risk_vocabularies():
     from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
-        build_block_inventory_prompt,
+        build_region_inventory_prompt,
     )
     from gui_rewalk.src.core.visual_traversal.prompts.grounding import (
         SEMANTIC_INVENTORY_PROMPT,
@@ -220,112 +599,340 @@ def test_all_inventory_prompts_share_effect_and_safety_classification():
         VLM_NAMING_PROMPT,
     )
 
-    block_prompt = build_block_inventory_prompt({
-        "page": "Workspace", "local_id": "b0", "role": "content",
+    block_prompt = build_region_inventory_prompt({
+        "interface_name": "Workspace", "region_id": "r0", "name": "Content",
     })
     marker = "Shared feature-entry classification"
-    for prompt in (VLM_NAMING_PROMPT, VLM_GROUNDING_PROMPT, block_prompt):
+    for prompt in (VLM_NAMING_PROMPT, VLM_GROUNDING_PROMPT):
         assert marker in prompt
         assert "previously unseen page, panel, dialog, menu, detail" in prompt
         assert "safety itself is uncertain, use dangerous" in prompt
+    for value in ("navigation", "shallow", "dangerous", "display"):
+        assert value in block_prompt
+    for value in ("none", "destructive", "authentication", "connectivity", "unknown"):
+        assert value in block_prompt
     assert marker not in SEMANTIC_INVENTORY_PROMPT
-    assert "Each target contains only a name" in SEMANTIC_INVENTORY_PROMPT
+    assert "For every element output name, category, and risk" in SEMANTIC_INVENTORY_PROMPT
+    assert "intermediate interface presented before any later effect" in (
+        SEMANTIC_INVENTORY_PROMPT)
+    assert "OS-protected or otherwise unobservable surface" in (
+        SEMANTIC_INVENTORY_PROMPT)
+    assert "OS-protected or otherwise unobservable surface" in block_prompt
+    assert "use risk=none" in SEMANTIC_INVENTORY_PROMPT
+    assert "a read-only functional label in the UI" in SEMANTIC_INVENTORY_PROMPT
+    assert "cannot reveal new functionality" in SEMANTIC_INVENTORY_PROMPT
+    assert "never from the control name alone" in SEMANTIC_INVENTORY_PROMPT
+
+
+def test_semantic_inventory_preserves_two_stage_danger_and_display(monkeypatch):
+    responses = iter([{
+        "page": "App info", "surface_kind": "page", "blocks": [{
+            "role": "actions", "scope": "target_app",
+            "interaction": "direct", "elements": [{
+                "name": "Disable", "category": "navigation", "risk": "none",
+            }],
+        }],
+    }, {
+            "page": "Disable app confirmation", "surface_kind": "dialog",
+            "blocks": [{"role": "dialog", "scope": "target_app",
+                        "interaction": "direct", "elements": [{
+            "name": "Disabling may affect other apps", "category": "display",
+            "risk": "none",
+        }, {
+            "name": "Cancel", "category": "navigation", "risk": "none",
+        }, {
+            "name": "Disable app", "category": "dangerous",
+            "risk": "destructive",
+        }]}],
+    }])
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(next(responses)), None, None))
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+
+    entry = perception.semantic_inventory(_frame())[0]
+    dialog = perception.semantic_inventory(_frame())
+
+    assert (entry.name, entry.category, entry.risk) == (
+        "Disable", "navigation", "none")
+    assert entry.is_dangerous() is False
+    assert [(item.name, item.category, item.risk, item.interactive)
+            for item in dialog] == [
+        ("Disabling may affect other apps", "display", "none", False),
+        ("Cancel", "navigation", "none", True),
+        ("Disable app", "dangerous", "destructive", True),
+    ]
+    assert dialog[-1].is_dangerous() is True
+
+
+def test_region_long_inventory_uses_same_category_and_risk_contract(monkeypatch):
+    captured = {}
+    response = {"targets": [
+        {"name": "Open item", "category": "navigation", "risk": "none",
+         "enabled": True, "group": "item_choice"},
+        {"name": "Feature gate", "category": "shallow", "risk": "none",
+         "enabled": True, "stateful": True, "state_key": "feature gate",
+         "state_value": "on", "effect_scope": "function_set",
+         "reversible": True},
+        {"name": "Section label", "category": "display", "risk": "none"},
+        {"name": "Reset now", "category": "dangerous", "risk": "destructive",
+         "enabled": False},
+    ]}
+
+    def predict(_agent, _role, prompt, *_args, **_kwargs):
+        captured["prompt"] = prompt
+        return json.dumps(response), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.inventory_scrollable_region(
+        _frame(), {"role": "content", "element_names": []}, "r1")
+
+    assert [(item.name, item.category, item.risk, item.interactive)
+            for item in elements] == [
+        ("Open item", "navigation", "none", True),
+        ("Feature gate", "shallow", "none", True),
+        ("Section label", "display", "none", False),
+        ("Reset now", "dangerous", "destructive", True),
+    ]
+    assert [item.enabled for item in elements] == [True, True, None, False]
+    assert elements[1].is_safe_stateful_surface()
+    assert elements[0].group == "item_choice"
+    assert "For every element output name, category, and risk" in captured["prompt"]
+    assert "a read-only functional label in the UI" in captured["prompt"]
+    assert "stable state_key based on" in captured["prompt"]
+    assert "same concise non-empty group" in captured["prompt"]
+
+
+def test_region_long_inventory_sends_tall_map_as_one_multiview_call(monkeypatch):
+    calls = []
+
+    def predict(_agent, role, prompt, images, *_args, **_kwargs):
+        calls.append((role, prompt, images))
+        return json.dumps({"targets": []}), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.inventory_scrollable_region(
+        _frame(width=200, height=700),
+        {
+            "role": "long_list",
+            "element_names": ["First row"],
+            "_viewport_height_px": 120,
+        },
+        "r1",
+    )
+
+    assert elements == []
+    assert len(calls) == 1
+    role, prompt, images = calls[0]
+    assert role == "region_long_inventory"
+    assert len(images) == 4
+    assert all(image.shape[:2] == (240, 200) for image in images)
+    assert '"view_count": 4' in prompt
+    assert '"view_range": [1, 4]' in prompt
+    assert '"total_view_count": 4' in prompt
+    assert "consecutive batch of ordered views" in prompt
+    assert perception.last_region_long_inventory["view_sizes"] == [
+        [200, 240], [200, 240], [200, 240], [200, 240],
+    ]
+    assert perception.last_region_long_inventory["batch_count"] == 1
+
+
+def test_region_long_inventory_batches_extreme_map_and_deduplicates(monkeypatch):
+    calls = []
+    responses = [
+        {"targets": [
+            {"name": "First", "category": "navigation", "risk": "none"},
+            {"name": "Overlap", "group": "option",
+             "category": "shallow", "risk": "none"},
+        ]},
+        {"targets": [
+            {"name": "Overlap", "group": "option",
+             "category": "shallow", "risk": "none"},
+            {"name": "Last", "group": "option",
+             "category": "display", "risk": "none"},
+        ]},
+    ]
+
+    def predict(_agent, role, prompt, images, *_args, **_kwargs):
+        calls.append((role, prompt, images))
+        return json.dumps(responses[len(calls) - 1]), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.inventory_scrollable_region(
+        _frame(width=200, height=1600),
+        {"role": "long_list", "_viewport_height_px": 120},
+        "r1",
+    )
+
+    assert [element.name for element in elements] == [
+        "First", "Overlap", "Last"]
+    assert [element.group for element in elements] == ["", "option", "option"]
+    assert [len(call[2]) for call in calls] == [4, 4]
+    assert '"view_range": [1, 4]' in calls[0][1]
+    assert '"view_range": [5, 8]' in calls[1][1]
+    assert '"known_groups": []' in calls[0][1]
+    assert (
+        '"known_groups": [{"examples": ["Overlap"], "group": "option"}]'
+        in calls[1][1]
+    )
+    assert "Group consistency spans batches" in " ".join(
+        calls[1][1].split())
+    assert perception.last_region_long_inventory["batch_count"] == 2
+
+
+def test_region_long_inventory_fails_closed_when_one_batch_fails(monkeypatch):
+    calls = 0
+
+    def predict(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return "not json", None, None
+        return json.dumps({"targets": [{
+            "name": "Partial", "category": "navigation", "risk": "none",
+        }]}), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+
+    assert perception.inventory_scrollable_region(
+        _frame(width=200, height=1600),
+        {"role": "long_list", "_viewport_height_px": 120},
+        "r1",
+    ) == []
+    assert calls == 2
+    assert perception.last_region_long_inventory == {
+        "status": "invalid_response",
+        "raw_response": "not json",
+        "failed_batch": 2,
+        "batch_count": 2,
+    }
+
+
+def test_fixture_region_long_inventory_reuses_full_surface_oracle(monkeypatch):
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("fixture long inventory must not call the model")))
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    calls = []
+
+    def provider(*, full_surface=False):
+        calls.append(full_surface)
+        return {
+            "page": "Chats", "surface_kind": "page",
+            "surface_scrollable": True,
+            "blocks": [{
+                "role": "top_app_bar", "fixture_oracle": True,
+                "bbox_1000": [0, 0, 1000, 100], "scrollable": False,
+                "elements": [{
+                    "name": "Search", "interactive": True,
+                    "category": "navigation", "risk": "none",
+                    "bbox_xywh": [360, 20, 36, 36],
+                }],
+            }, {
+                "role": "conversation_list", "fixture_oracle": True,
+                "bbox_1000": [0, 100, 1000, 900], "scrollable": True,
+                "elements": [{
+                    "name": "Open Alex", "interactive": True,
+                    "category": "navigation", "risk": "none",
+                    "bbox_xywh": [20, 1200, 360, 64],
+                }],
+            }],
+        }
+
+    perception.fixture_inventory_provider = provider
+    perception.last_semantic_blocks = [{"role": "original"}]
+    perception.last_page_name = "Original"
+    elements = perception.inventory_scrollable_region(
+        _frame(), {"role": "conversation_list"}, "r9")
+
+    assert calls == [True]
+    assert [element.name for element in elements] == ["Open Alex"]
+    assert elements[0].region_id == "r9"
+    assert elements[0].bbox_xywh == [20, 1200, 360, 64]
+    assert elements[0].source == "fixture_full_surface_inventory"
+    assert perception.last_semantic_blocks == [{"role": "original"}]
+    assert perception.last_page_name == "Original"
+    assert perception.last_region_long_inventory["method"] == (
+        "fixture_oracle_full_surface")
 
 
 def test_inventory_prompts_choose_active_surface_before_blocks():
     from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
-        BLOCK_DISCOVERY_PROMPT,
+        PAGE_MAP_PROMPT,
     )
     from gui_rewalk.src.core.visual_traversal.prompts.grounding import (
         SEMANTIC_INVENTORY_PROMPT,
     )
 
-    for prompt in (SEMANTIC_INVENTORY_PROMPT, BLOCK_DISCOVERY_PROMPT):
-        lowered = prompt.casefold()
-        assert ("before" in lowered or "first" in lowered) and "block" in lowered
-        assert "frontmost" in lowered
-        assert "inactive" in lowered
+    lowered = SEMANTIC_INVENTORY_PROMPT.casefold()
+    normalized = " ".join(lowered.split())
+    assert ("before" in lowered or "first" in lowered) and "block" in lowered
+    assert "frontmost" in lowered
+    assert "interaction=direct" in lowered
+    assert ("cannot be operated" in lowered
+            or "currently available for interaction" in lowered)
+    assert "gui capability auditor" in normalized
+    assert "not an inventory of every operable pixel" in normalized
+    assert '"scope":"target_app|auxiliary"' in normalized
+    assert '"interaction":"direct|background"' in normalized
+    assert "scope must be auxiliary" in normalized
+    assert "not target-application capabilities" in normalized
+    assert "independent of the block's role name, size, or position" in normalized
+    assert "whose own function can be triggered by the next action" in normalized
+    assert "one interaction level within each control hierarchy" in normalized
+    assert "if children have different results" in normalized
+    assert "name controls by their stable function" in normalized
+    assert "repeated alternatives of the same function" in normalized
+    assert 'otherwise use group=""' in normalized
+    assert '"group":"..."' in normalized
+
+    page_map = " ".join(PAGE_MAP_PROMPT.casefold().split())
+    assert "frontmost currently operable interface" in page_map
+    assert "semantic table of contents" in page_map
+    assert "do not list, count, or classify controls" in page_map
 
 
-def test_semantic_revisit_identity_ignores_order_type_and_category_jitter():
-    from gui_rewalk.src.core.visual_traversal.state.registration import (
-        _merge_semantic_revisit,
-        _semantic_key,
+def test_explorer_coverage_asks_model_for_equivalent_functional_result():
+    from gui_rewalk.src.core.visual_traversal.prompts.exploration import (
+        build_explorer_prompt,
     )
 
-    stored = VisualElement(
-        8, "View recent activity", [0, 0, 0, 0], [0, 0],
-        el_type="card_action", category="navigation", region="content",
-        region_id="stable-content", geometry_status="semantic_only")
-    stored.visited = True
-    fresh = VisualElement(
-        0, "View recent activity", [0, 0, 0, 0], [0, 0],
-        el_type="link", category="shallow", region="content",
-        region_id="response-b2", geometry_status="semantic_only")
+    prompt = build_explorer_prompt({
+        "pending_buttons": [], "verified_buttons": [],
+        "shared_verified_buttons": [],
+    }, platform="android")
 
-    assert _semantic_key(stored) == _semantic_key(fresh)
-    _merge_semantic_revisit(stored, fresh)
-    assert stored.id == 8
-    assert stored.visited is True
-    assert stored.category == "navigation"
-    assert stored.el_type == "card_action"
-
-
-def test_semantic_revisit_keeps_below_fold_targets_but_not_stale_top_labels():
-    from gui_rewalk.src.core.visual_traversal.state.registration import (
-        _merge_semantic_revisit_elements,
-    )
-
-    top_old = VisualElement(
-        0, "Mark reviewed", [0, 0, 0, 0], [0, 0], region="actions")
-    below_fold = VisualElement(
-        1, "View weekly summary", [0, 0, 0, 0], [0, 0],
-        region="report_cta", scroll_steps=2)
-    top_fresh = VisualElement(
-        0, "Mark unreviewed", [0, 0, 0, 0], [0, 0], region="actions")
-
-    merged = _merge_semantic_revisit_elements(
-        [top_old, below_fold], [top_fresh])
-
-    assert [element.name for element in merged] == [
-        "Mark unreviewed", "View weekly summary"]
-    assert merged[1].id == 1
-    assert merged[1].scroll_steps == 2
+    assert "same functional result" in prompt
+    assert "compare the actual result" in prompt
+    assert "data alternatives of the same function or detail template" in prompt
+    assert "group is evidence, not automatic proof" in prompt
+    assert "the two names match" not in prompt
+    assert "selected=true" in prompt
+    assert "merely reselect the current interface" in prompt
 
 
 def test_semantic_capabilities_reference_only_canonical_element_ids():
     from gui_rewalk.src.core.visual_traversal.capability_discovery import (
         discover_capabilities,
     )
-    from gui_rewalk.src.core.visual_traversal.state.registration import (
-        _merge_semantic_revisit,
-        _semantic_key,
-    )
 
     canonical = [
         VisualElement(
             7, "Browse documents", [0, 0, 0, 0], [0, 0],
             el_type="button", category="navigation", region="content",
+            region_id="r1",
             geometry_status="semantic_only"),
         VisualElement(
             8, "View recent activity", [0, 0, 0, 0], [0, 0],
             el_type="link", category="navigation", region="content",
+            region_id="r1",
             geometry_status="semantic_only"),
     ]
-    replay = [
-        VisualElement(
-            14, "View recent activity", [0, 0, 0, 0], [0, 0],
-            el_type="button", category="shallow", region="content",
-            geometry_status="semantic_only"),
-        VisualElement(
-            13, "Browse documents", [0, 0, 0, 0], [0, 0],
-            el_type="link", category="shallow", region="content",
-            geometry_status="semantic_only"),
-    ]
-    by_key = {_semantic_key(element): element for element in canonical}
-    for fresh in replay:
-        _merge_semantic_revisit(by_key[_semantic_key(fresh)], fresh)
-
     capabilities = discover_capabilities(
         page_id="home", variant_id="default", state_id="home-state",
         elements=canonical)
@@ -437,15 +1044,16 @@ class _Reviewer:
         return next(self.verdicts)
 
 
-def test_live_semantic_target_retries_review_once_without_mutation():
+def test_live_semantic_target_accepts_valid_grounding_without_reviewer():
     perception = _SemanticPerception()
-    reviewer = _Reviewer([
-        {"accepted": False, "reason": "shifted"},
-        {"accepted": True, "reason": "correct"},
-    ])
+
+    class Reviewer:
+        def review_target(self, *_args, **_kwargs):
+            raise AssertionError("valid grounding must not call a second VLM")
+
     env = SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()})
     resolver = LiveTargeting(
-        env=env, perception=perception, reviewer=reviewer,
+        env=env, perception=perception, reviewer=Reviewer(),
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right)
     stored = VisualElement(
@@ -453,23 +1061,43 @@ def test_live_semantic_target_retries_review_once_without_mutation():
         category="navigation", region="primary_navigation",
         geometry_status="semantic_only")
     assert resolver.live_center_for(stored, {}) == [30, 30]
-    assert perception.calls == [(False, ""), (True, "shifted")]
+    assert perception.calls == [(False, "")]
     assert stored.bbox_xywh == [0, 0, 0, 0]
     assert resolver.last_observation["status"] == "matched"
+    assert resolver.last_observation["review"]["status"] == \
+        "locator_schema_validated"
 
 
-def test_live_semantic_target_ignores_legacy_availability_review_fields():
+def test_live_semantic_target_forwards_executed_no_effect_correction():
     perception = _SemanticPerception()
-    reviewer = _Reviewer([
-        {"accepted": False, "availability_blocked": True,
-         "reason": "click point does not trigger target"},
-        {"accepted": True, "enabled": False,
-         "requires_permission": True, "blocked_reason": "application_login",
-         "reason": "click point triggers target"},
-    ])
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
-        perception=perception, reviewer=reviewer,
+        perception=perception, reviewer=None,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Mode", [0, 0, 0, 0], [0, 0], el_type="target",
+        category="shallow", region="choices",
+        geometry_status="semantic_only")
+    correction = (
+        "The previous executed point had no effect; choose a different "
+        "directly operable part.")
+
+    assert resolver.live_center_for(
+        stored, {}, correction_hint=correction) == [30, 30]
+    assert perception.calls == [(False, correction)]
+
+
+def test_live_semantic_target_does_not_reclassify_inventory_during_grounding():
+    perception = _SemanticPerception()
+
+    class Reviewer:
+        def review_target(self, *_args, **_kwargs):
+            raise AssertionError("grounding must not rerun semantic review")
+
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=Reviewer(),
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right)
     stored = VisualElement(
@@ -478,15 +1106,14 @@ def test_live_semantic_target_ignores_legacy_availability_review_fields():
         action_label="Sign in", enabled=True, requires_permission=False,
         blocked_reason="")
     assert resolver.live_center_for(stored, {}) == [30, 30]
-    assert perception.calls == [
-        (False, ""), (True, "click point does not trigger target")]
+    assert perception.calls == [(False, "")]
     assert stored.enabled is True
     assert stored.requires_permission is False
     assert stored.blocked_reason == ""
     assert resolver.last_observation["status"] == "matched"
 
 
-def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
+def test_semantic_grounding_attempt_artifacts_record_schema_acceptance(tmp_path):
     stored = VisualElement(
         2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
         category="navigation", region="primary_navigation",
@@ -497,7 +1124,7 @@ def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
     first = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=_SemanticPerception(),
-        reviewer=_Reviewer([{"accepted": True, "reason": "correct"}]),
+        reviewer=None,
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right,
         semantic_attempt_sink=writer.save_target_grounding_attempt)
@@ -506,10 +1133,7 @@ def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
     retry = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=_SemanticPerception(),
-        reviewer=_Reviewer([
-            {"accepted": False, "reason": "shifted"},
-            {"accepted": True, "reason": "corrected"},
-        ]),
+        reviewer=None,
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right,
         semantic_attempt_sink=writer.save_target_grounding_attempt)
@@ -517,12 +1141,14 @@ def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
 
     attempt_root = tmp_path / "run" / "target_grounding_attempts"
     attempts = sorted(path for path in attempt_root.iterdir() if path.is_dir())
-    assert [path.name[:6] for path in attempts] == ["000001", "000002", "000003"]
+    assert [path.name[:6] for path in attempts] == ["000001", "000002"]
     payloads = [json.loads((path / "result.json").read_text("utf-8"))
                 for path in attempts]
     assert [payload["outcome"] for payload in payloads] == [
-        "accepted", "rejected", "accepted"]
-    assert [payload["target_attempt"] for payload in payloads] == [1, 1, 2]
+        "accepted", "accepted"]
+    assert [payload["target_attempt"] for payload in payloads] == [1, 1]
+    assert all(payload["reviewer"]["status"] == "locator_schema_validated"
+               for payload in payloads)
     for path, payload in zip(attempts, payloads):
         assert (path / "input.png").read_bytes() == _frame()
         assert (path / "overlay.png").is_file()
@@ -533,10 +1159,10 @@ def test_semantic_grounding_attempt_artifacts_cover_accept_and_retry(tmp_path):
         assert payload["grounded_geometry"]["click_point_px"] == [30, 30]
         overlay = Image.open(path / "overlay.png").convert("RGB")
         assert overlay.getpixel((10, 20))[0] > 200
-        assert overlay.getpixel((30, 30))[2] > 200
+        assert max(overlay.getpixel((30, 30))) < 40
 
 
-def test_target_reviewer_sees_only_actual_click_marker(monkeypatch):
+def test_target_reviewer_sees_framework_red_box_and_black_crosshair(monkeypatch):
     captured = {}
 
     def predict(_agent, _role, prompt, images, *_args, **_kwargs):
@@ -556,12 +1182,13 @@ def test_target_reviewer_sees_only_actual_click_marker(monkeypatch):
         category="navigation", geometry_status="live_target")
     review = AnnotationReviewer(object()).review_target(_frame(), grounded, stored)
     assert review["accepted"] is True
-    assert captured["image"].getpixel((10, 20)) == (255, 255, 255)
-    assert captured["image"].getpixel((30, 30))[2] > 200
+    assert captured["image"].getpixel((10, 20))[0] > 200
+    assert max(captured["image"].getpixel((30, 30))) < 40
     prompt_text = " ".join(captured["prompt"].split())
-    assert "pixel that will be clicked" in prompt_text
-    assert "would trigger that target action" in prompt_text
-    assert "Current visible action label (may be empty): Open clock" in prompt_text
+    assert "framework has overlaid one red bounding box" in prompt_text
+    assert "marks are not native parts of the GUI" in prompt_text
+    assert "output by the locator model" in prompt_text
+    assert "Open clock" not in prompt_text
     assert "Target category/type" not in prompt_text
     assert "Prior inventory availability" not in prompt_text
 
@@ -594,7 +1221,7 @@ def test_attempt_artifact_failure_does_not_change_reviewed_click():
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=_SemanticPerception(),
-        reviewer=_Reviewer([{"accepted": True, "reason": "correct"}]),
+        reviewer=None,
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right,
         semantic_attempt_sink=fail_sink)
@@ -624,6 +1251,412 @@ def test_registration_flag_dispatches_before_legacy_detection(monkeypatch):
         called.append(True) or ("s", True))
     assert registration.register_observation(host, {"screenshot": b"x"}, []) == ("s", True)
     assert called == [True]
+
+
+def test_semantic_scroll_retry_persists_long_inventory_on_stable_regions():
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        retry_semantic_scroll_audit,
+    )
+
+    live = VisualElement(
+        7, "Current action", [0, 0, 0, 0], [0, 0],
+        category="navigation", region_id="b0")
+    durable = VisualElement(
+        3, "Durable action", [0, 0, 0, 0], [0, 0],
+        category="navigation", region_id="r7")
+    below_fold = VisualElement(
+        8, "Below-fold action", [0, 0, 0, 0], [0, 0],
+        category="navigation", region_id="r7")
+    original_blocks = [{
+        "local_id": "b0", "bbox_1000": [0, 0, 1000, 1000],
+        "scrollable": True, "element_ids": [7],
+    }]
+    calls = []
+    saved_maps = []
+    saved_observations = []
+    saved_buttons = []
+    capability_batches = []
+
+    class NativeGraph(dict):
+        @property
+        def nodes(self):
+            return self
+
+    graph_nodes = NativeGraph({"state": {}})
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_semantic_blocks=original_blocks,
+    )
+    host = SimpleNamespace(
+        env=SimpleNamespace(step=lambda action, pause=0: {
+            "screenshot": _frame()}),
+        perception=perception,
+        _scroll_aggregate_enabled=True,
+        _last_live_observation_elements=[live],
+        _state_data={"state": {
+            "durable": "unchanged",
+            "semantic_blocks": [{
+                "region_id": "r7", "scrollable": True,
+                "viewport_bbox_1000": [0, 0, 1000, 1000],
+            }],
+            "elements": [durable],
+            "page_name": "Settings list",
+            "page_id": "page",
+            "variant_id": "variant",
+        }},
+        writer=SimpleNamespace(
+            save_region_image=lambda state, region, payload:
+            saved_maps.append((state, region, payload)),
+            update_node_observation=lambda state, **kwargs:
+            saved_observations.append((state, kwargs))),
+        registry=SimpleNamespace(
+            set_buttons=lambda state, elements:
+            saved_buttons.append((state, list(elements))),
+            record_page_variant=lambda *_args, **_kwargs: ("page", "variant"),
+            variant_facts_of=lambda _state: {
+                "functions": ["Durable action", "Below-fold action"]}),
+        graph=SimpleNamespace(
+            graph=graph_nodes,
+            register_capability_candidates=lambda state, capabilities:
+            capability_batches.append((state, capabilities)) or [
+                item["capability_id"] for item in capabilities]),
+        region_registry=SimpleNamespace(
+            record_mapped_elements=lambda *_args, **_kwargs: None),
+        app_name="test_app",
+        _scroll_node_local_functions=["prior"],
+    )
+
+    def scroll(obs, elements, state_id=""):
+        calls.append((obs, elements, state_id))
+        assert perception.last_semantic_blocks[0]["region_id"] == "r7"
+        assert [element.name for element in elements] == ["Durable action"]
+        assert set(host._semantic_scroll_seed_region_crops) == {"r7"}
+        assert host._semantic_scroll_seed_region_bboxes == {
+            "r7": [0, 0, 1000, 1000]}
+        host._state_data[state_id]["_semantic_scroll_blocks"] = [{
+            "region_id": "r7", "scrollable": True,
+            "viewport_bbox_1000": [0, 0, 1000, 1000],
+        }]
+        host._state_data[state_id]["_semantic_scroll_region_crops"] = {
+            "r7": b"temporary"}
+        return [*elements, below_fold]
+
+    host._scroll_aggregate = scroll
+    obs = {"screenshot": _frame()}
+
+    assert retry_semantic_scroll_audit(host, obs, "state") is True
+    assert len(calls) == 1
+    assert perception.last_semantic_blocks is original_blocks
+    assert host._scroll_node_local_functions == ["prior"]
+    assert host._state_data["state"]["durable"] == "unchanged"
+    assert host._state_data["state"]["semantic_blocks"] == [{
+        "region_id": "r7", "scrollable": True,
+        "viewport_bbox_1000": [0, 0, 1000, 1000],
+        "element_ids": [0, 1],
+        "element_names": ["Durable action", "Below-fold action"],
+    }]
+    assert [element.name for element in host._state_data["state"]["elements"]] == [
+        "Durable action", "Below-fold action"]
+    assert [element.id for element in host._state_data["state"]["elements"]] == [
+        0, 1]
+    assert "_semantic_scroll_blocks" not in host._state_data["state"]
+    assert "_semantic_scroll_region_crops" not in host._state_data["state"]
+    assert saved_maps == [("state", "r7", b"temporary")]
+    assert [element.name for element in saved_buttons[0][1]] == [
+        "Durable action", "Below-fold action"]
+    assert saved_observations[0][0] == "state"
+    assert len(saved_observations[0][1]["elements"]) == 2
+    assert len(capability_batches) == 1
+    assert [row["name"] for row in graph_nodes["state"]["elements"]] == [
+        "Durable action", "Below-fold action"]
+    assert not hasattr(host, "_semantic_scroll_seed_region_crops")
+    assert not hasattr(host, "_semantic_scroll_force_top")
+
+
+def test_known_state_reconciles_alias_without_growing_durable_targets():
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        _reconcile_known_state_live_targets,
+    )
+
+    historical = [
+        VisualElement(
+            0, "Existing function", [0, 0, 0, 0], [0, 0],
+            category="navigation", group="stable", region="content",
+            region_id="r1"),
+        VisualElement(
+            1, "Old terminal value", [0, 0, 0, 0], [0, 0],
+            category="shallow", region="content", region_id="r1"),
+    ]
+    historical[0].exploration_status = "complete"
+    historical[1].exploration_status = "terminal"
+    live = [
+        VisualElement(
+            0, "Equivalent wording", [0, 0, 0, 0], [0, 0],
+            category="navigation", region_id="b0"),
+        VisualElement(
+            1, "Genuinely new function", [0, 0, 0, 0], [0, 0],
+            category="shallow", region_id="b0"),
+    ]
+
+    class Perception:
+        def reconcile_semantic_targets(self, old, current):
+            assert [element.name for element in old] == ["Existing function"]
+            assert [element.name for element in current] == [
+                "Equivalent wording", "Genuinely new function"]
+            return {"0": "0"}
+
+    live_blocks = [{
+        "scope": "target_app", "interaction": "direct",
+        "element_ids": [0, 1],
+    }]
+    reconciled = _reconcile_known_state_live_targets(
+        historical, live, live_blocks, Perception())
+
+    assert reconciled == [{
+        "live_name": "Equivalent wording",
+        "historical_name": "Existing function",
+        "historical_id": "0",
+    }]
+    assert live[0].name == "Existing function"
+    assert live[0].group == "stable"
+    assert live[1].name == "Genuinely new function"
+    assert [element.name for element in historical] == [
+        "Existing function", "Old terminal value"]
+
+
+def test_known_state_reconciles_alias_across_changed_block_partition():
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        _reconcile_known_state_live_targets,
+    )
+
+    historical = [
+        VisualElement(
+            0, "Create item", [0, 0, 0, 0], [0, 0],
+            category="navigation", region_id="r1"),
+        VisualElement(
+            1, "Next section", [0, 0, 0, 0], [0, 0],
+            category="navigation", region_id="r2"),
+    ]
+    historical[1].exploration_status = "covered"
+    live = [
+        VisualElement(
+            7, "Add new item", [0, 0, 0, 0], [0, 0],
+            category="navigation", region_id="b2"),
+        VisualElement(
+            8, "Next section", [0, 0, 0, 0], [0, 0],
+            category="navigation", region_id="b3"),
+    ]
+
+    class Perception:
+        def reconcile_semantic_targets(self, old, current):
+            assert [element.name for element in old] == [
+                "Create item", "Next section"]
+            assert [element.name for element in current] == ["Add new item"]
+            return {"7": "0"}
+
+    reconciled = _reconcile_known_state_live_targets(
+        historical,
+        live,
+        [
+            {"scope": "target_app", "interaction": "direct",
+             "element_ids": [7]},
+            {"scope": "target_app", "interaction": "direct",
+             "element_ids": [8]},
+        ],
+        Perception(),
+    )
+
+    assert reconciled == [{
+        "live_name": "Add new item",
+        "historical_name": "Create item",
+        "historical_id": "0",
+    }]
+    assert live[0].name == "Create item"
+
+
+def test_registration_refreshes_passive_feedback_before_identity(monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    calls = []
+
+    class Perception:
+        use_semantic_inventory = True
+        last_page_name = "Alarm"
+        last_surface_kind = "page"
+        last_passive_feedback_present = False
+
+        def semantic_inventory(self, shot, *, navigation_context="",
+                               force_refresh=False):
+            calls.append((shot, force_refresh))
+            self.last_passive_feedback_present = shot == b"feedback"
+            return [shot]
+
+    captured = {}
+    perception = Perception()
+    host = SimpleNamespace(
+        perception=perception,
+        env=SimpleNamespace(
+            _get_obs=lambda: {"screenshot": b"unobscured"}),
+        _settle_enabled=False,
+        _state_data={},
+        _map_guided_inherited=None,
+        review_debug=SimpleNamespace(record_event=lambda *args, **kwargs: None),
+    )
+    monkeypatch.setattr(registration.time, "sleep", lambda _delay: None)
+    monkeypatch.setattr(
+        registration, "_try_map_guided",
+        lambda *_args, **_kwargs: (None, None, None))
+    monkeypatch.setattr(
+        registration, "_register_semantic_observation",
+        lambda self, obs, path, replay_hints=None, arrival_elements=None:
+        captured.update(obs=obs, elements=arrival_elements) or ("s", True))
+
+    assert registration.register_observation(
+        host, {"screenshot": b"feedback"}, []) == ("s", True)
+    assert calls == [(b"feedback", False), (b"unobscured", True)]
+    assert captured["obs"]["screenshot"] == b"unobscured"
+    assert captured["elements"] == [b"unobscured"]
+
+
+def test_registration_ignores_persistent_passive_feedback_without_controls(
+        monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    calls = []
+    events = []
+
+    class Perception:
+        use_semantic_inventory = True
+        last_page_name = "Home"
+        last_surface_kind = "page"
+        last_passive_feedback_present = False
+
+        def semantic_inventory(self, shot, *, navigation_context="",
+                               force_refresh=False):
+            calls.append((shot, force_refresh))
+            self.last_passive_feedback_present = True
+            return [f"functional:{shot!r}"]
+
+    frames = iter([
+        {"screenshot": b"latest-1"},
+        {"screenshot": b"latest-2"},
+    ])
+    captured = {}
+    host = SimpleNamespace(
+        perception=Perception(),
+        env=SimpleNamespace(_get_obs=lambda: next(frames)),
+        _settle_enabled=False,
+        _state_data={},
+        _map_guided_inherited=None,
+        review_debug=SimpleNamespace(
+            record_event=lambda *args, **kwargs: events.append(
+                (args, kwargs))),
+    )
+    monkeypatch.setattr(registration.time, "sleep", lambda _delay: None)
+    monkeypatch.setattr(
+        registration, "_try_map_guided",
+        lambda *_args, **_kwargs: (None, None, None))
+    monkeypatch.setattr(
+        registration, "_register_semantic_observation",
+        lambda self, obs, path, replay_hints=None, arrival_elements=None:
+        captured.update(obs=obs, elements=arrival_elements) or ("s", True))
+
+    assert registration.register_observation(
+        host, {"screenshot": b"initial"}, []) == ("s", True)
+    assert calls == [
+        (b"initial", False),
+        (b"latest-1", True),
+        (b"latest-2", True),
+    ]
+    assert captured["obs"]["screenshot"] == b"latest-2"
+    assert captured["elements"] == ["functional:b'latest-2'"]
+    assert events[-1][0] == ("passive_feedback_ignored",)
+
+
+def test_return_choices_keep_safe_shallow_inverse_controls():
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _return_choice_candidates,
+    )
+
+    elements = [
+        VisualElement(
+            0, "Collapse details", [0, 0, 0, 0], [0, 0],
+            interactive=True, category="shallow", enabled=True),
+        VisualElement(
+            1, "Open sound picker", [0, 0, 0, 0], [0, 0],
+            interactive=True, category="navigation", enabled=True),
+        VisualElement(
+            2, "Delete", [0, 0, 0, 0], [0, 0],
+            interactive=True, category="dangerous", enabled=True),
+        VisualElement(
+            3, "Details", [0, 0, 0, 0], [0, 0],
+            interactive=False, category="display"),
+    ]
+    host = SimpleNamespace(
+        _state_data={"expanded": {"elements": elements}},
+        _is_data_control=lambda _element: False,
+    )
+
+    choices = _return_choice_candidates(host, "expanded")
+
+    assert [payload["name"] for payload, _element in choices] == [
+        "Collapse details", "Open sound picker"]
+    assert [payload["choice_id"] for payload, _element in choices] == [
+        "c0", "c1"]
+
+
+def test_return_control_is_deferred_until_other_local_work_finishes():
+    from gui_rewalk.src.core.visual_traversal.navigation.frontier import (
+        FrontierContext,
+        unvisited_candidates,
+    )
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _defer_return_while_local_work_remains,
+    )
+
+    reveal = VisualElement(
+        0, "Open provider", [0, 0, 0, 0], [0, 0],
+        interactive=True, category="navigation", enabled=True)
+    leave = VisualElement(
+        1, "Close surface", [0, 0, 0, 0], [0, 0],
+        interactive=True, category="shallow", enabled=True)
+    persisted = []
+    host = SimpleNamespace(
+        _state_data={"surface": {"elements": [reveal, leave]}},
+        _unvisited_candidates=lambda _state_id: [
+            element for element in (reveal, leave)
+            if element.exploration_status not in {
+                "complete", "covered", "semantic_only", "terminal"}],
+        _persist_exploration_state=lambda state_id: persisted.append(state_id),
+    )
+
+    assert _defer_return_while_local_work_remains(
+        host, "surface", leave) is True
+    assert leave.back is True
+    assert leave.exploration_status == "deferred_return"
+    assert persisted == ["surface"]
+
+    context = FrontierContext(
+        state_data=host._state_data,
+        region_registry=None,
+        memory=SimpleNamespace(
+            is_explored=lambda _name: False,
+            is_explored_in_state=lambda _state, _name: False),
+        explored_groups=set(),
+        debug_sink=SimpleNamespace(
+            enabled=False,
+            record_candidate_breakdown=lambda *args, **kwargs: None),
+        stateful_discover_only=False,
+        record_abnormal_button=lambda *args, **kwargs: None,
+        is_abnormal_button=lambda _state, _element: False,
+        stateful_scope_candidates=lambda _state, elements: elements,
+        is_generic_name=lambda _name: False,
+        is_chrome_name=lambda _name: False,
+    )
+    assert unvisited_candidates("surface", context) == [reveal]
+
+    reveal.exploration_status = "complete"
+    assert unvisited_candidates("surface", context) == [leave]
 
 
 def test_frame_identity_uses_semantic_regions_without_segmentation(tmp_path):
@@ -686,7 +1719,7 @@ def test_router_semantic_click_uses_durable_target_without_legacy_detection():
         "x": 31, "y": 42, "button": "left"}}]
 
 
-def test_router_semantic_identify_uses_same_name_global_candidate_only():
+def test_router_semantic_identify_expands_text_candidates_globally():
     from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
@@ -718,7 +1751,7 @@ def test_router_semantic_identify_uses_same_name_global_candidate_only():
 
     assert engine._router_identify(
         {"screenshot": _frame()}, "source") == "actual"
-    assert seen == [["actual"]]
+    assert seen == [neighbors, [*neighbors, "actual", "remote"]]
 
 
 def test_router_env_error_is_dispatch_unknown():
@@ -818,6 +1851,38 @@ def test_landing_commit_preserves_correct_cursor_for_same_and_new_state(
     assert len(transitions) == 1
 
 
+def test_landing_commit_marks_back_control_as_return_edge():
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        LandingCommitContext, commit_landing,
+    )
+
+    transitions = []
+    host = SimpleNamespace(
+        _commit_explored=lambda *_args: None,
+        _state_data={
+            "detail": {"page_name": "Detail"},
+            "parent": {"page_name": "Parent"},
+        },
+        graph=SimpleNamespace(
+            add_transition=lambda **kwargs: transitions.append(kwargs)),
+        _persist_online_capabilities=lambda *_args: None,
+        review_debug=SimpleNamespace(enabled=False),
+        _maybe_save=lambda: None,
+    )
+    back = SimpleNamespace(
+        id=0, name="Close", region="dialog_actions", back=True)
+    commit_landing(host, LandingCommitContext(
+        source_id="detail", target_id="parent", element=back,
+        is_seed=False, click_effect=None, verify_effect=False,
+        ledger_action={"action_type": "CLICK"}, event_index=1,
+        is_stateful=False, is_restore=False, mutation_id="",
+        before_value="", after_value="", edge_label="Close",
+        source_path=[], source_hints=[], source_observation={},
+        new_path=[], new_hints=[], observation={}))
+
+    assert transitions[0]["effect_kind"] == "return_via_control"
+
+
 def test_landing_commit_keeps_pre_click_state_snapshot_after_live_merge():
     from gui_rewalk.src.core.visual_traversal.runtime.landing import (
         LandingCommitContext, commit_landing,
@@ -830,6 +1895,7 @@ def test_landing_commit_keeps_pre_click_state_snapshot_after_live_merge():
         _persist_online_capabilities=lambda *_args: None,
         review_debug=SimpleNamespace(enabled=False),
         _maybe_save=lambda: None,
+        _frame_phash=lambda shot: "baseline-hash",
         _stateful_inflight=object(), _active_state_mutation=None,
         _stateful_probe_count=0, _stateful_probe_sources=set(),
     )
@@ -844,11 +1910,17 @@ def test_landing_commit_keeps_pre_click_state_snapshot_after_live_merge():
         verify_effect=True, ledger_action={"type": "CLICK"}, event_index=1,
         is_stateful=True, is_restore=False, mutation_id="m1",
         before_value="off", after_value="on", edge_label="Daily digest",
-        source_path=[], source_hints=[], source_observation={"frame": "before"},
-        new_path=[], new_hints=[], observation={"frame": "after"}))
+        source_path=[], source_hints=[],
+        source_observation={"frame": "before", "screenshot": b"before"},
+        new_path=[], new_hints=[], observation={"frame": "after"},
+        baseline_candidates=["daily digest|settings_list|switch|"]))
     assert committed.observation == {"frame": "after"}
     assert host._active_state_mutation["before_value"] == "off"
     assert host._active_state_mutation["after_value"] == "on"
+    assert host._active_state_mutation["baseline_candidates"] == [
+        "daily digest|settings_list|switch|"]
+    assert host._active_state_mutation["baseline_frame_phash"] == \
+        "baseline-hash"
     assert ("source", "settings.daily_tips", "off") in host._stateful_probe_sources
 
 

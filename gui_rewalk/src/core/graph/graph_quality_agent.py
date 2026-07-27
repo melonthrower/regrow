@@ -518,17 +518,7 @@ def _permission_blocked(node: Mapping[str, Any], element: Mapping[str, Any]) -> 
         return True
     reason = str(element.get("blocked_reason") or "").strip().casefold()
     if element.get("requires_permission") is True or reason:
-        category = str(element.get("category") or "").strip().casefold()
-        el_type = str(
-            element.get("el_type") or element.get("type") or ""
-        ).strip().casefold()
-        allowed_unlock = (
-            element.get("enabled") is True
-            and reason == "system_settings_unlock"
-            and category in {"navigation", "nav"}
-            and el_type in {"button", "link"}
-        )
-        return not allowed_unlock
+        return True
     return False
 
 

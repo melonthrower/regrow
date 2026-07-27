@@ -1379,6 +1379,7 @@ class StateGraph:
         reason: str,
         detail: str = "",
         action: Optional[Dict[str, Any]] = None,
+        evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Persist a terminal button failure without fabricating a graph edge."""
         key = (state_id, element_uid or element_id or element_name, reason)
@@ -1395,6 +1396,8 @@ class StateGraph:
                 record["last_timestamp"] = now
                 if detail:
                     record["detail"] = detail
+                if evidence:
+                    record["evidence"] = copy.deepcopy(evidence)
                 return record
         record = {
             "state_id": state_id,
@@ -1406,6 +1409,7 @@ class StateGraph:
             "reason": str(reason or "unknown"),
             "detail": str(detail or ""),
             "action": action or {},
+            "evidence": copy.deepcopy(evidence or {}),
             "occurrences": 1,
             "first_timestamp": now,
             "last_timestamp": now,

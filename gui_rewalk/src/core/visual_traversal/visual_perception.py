@@ -22,13 +22,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .capability_discovery import normalize_semantic_text
+from .stateful import normalize_state_key
 from .prompts.grounding import (
+    REGION_LONG_INVENTORY_PROMPT,
+    SCROLL_MAP_TARGET_PROMPT,
+    SCROLL_VIEWPORT_REVIEW_PROMPT,
     SEMANTIC_INVENTORY_PROMPT,
+    SEMANTIC_TARGET_RECONCILIATION_PROMPT,
     TARGET_GROUNDING_PROMPT,
     VLM_GROUNDING_PROMPT,
     VLM_NAMING_PROMPT,
 )
-from .prompts.navigation import build_block_localization_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -84,21 +89,6 @@ def _normalize_surface_kind(value: Any, *, is_modal: bool = False) -> str:
     return kind
 
 
-def _semantic_surface_conflict(payload: Dict[str, Any]) -> bool:
-    """Whether one inventory contradicts its own top-level active surface.
-
-    Block roles may expose an inconsistent response, but they must never select
-    or repair the active surface. The complete screenshot must be judged again.
-    """
-    if _normalize_surface_kind(payload.get("surface_kind")) != ACTIVE_SURFACE_PAGE:
-        return False
-    return any(
-        _normalize_surface_kind(block.get("role")) in ACTIVE_OVERLAY_SURFACE_KINDS
-        for block in (payload.get("blocks") or [])
-        if isinstance(block, dict)
-    )
-
-
 def _bbox_sufficiently_inside_surface(
     bbox_xywh: List[int],
     surface_xywh: Optional[List[int]],
@@ -128,19 +118,40 @@ def _bbox_sufficiently_inside_surface(
     intersection = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
     return intersection / (bw * bh) >= threshold
 
-# Second safety net after the VLM category: exact normalized labels for controls
-# whose tap itself can terminate the session.  Exact matching is intentional:
-# substring matching silently amputated harmless entries such as "Restart tour"
-# and "Format SD card" before the Explorer could inspect their context.
-DIRECT_DANGER_NAMES = frozenset({
-    "shut down", "shutdown", "power off", "reboot", "restart", "log out",
-    "logout", "sign out", "factory reset",
-    "关机", "重启", "注销", "登出", "恢复出厂",
-})
-
 # [G2 表单抑制退休, 2026-07-03; 2026-07-07 用户 删除开关] 表单"整表算一个功能"的判定交给
 # VLM(category=shallow)+deterministic frontier;旧的 form_field_indices 结构启发式(几何盲、把导航侧栏误当
 # 表单抹掉)已彻底退休,form_idx 恒空。
+
+
+def _long_region_inventory_views(
+    image: Image.Image,
+    viewport_height_px: Any,
+) -> List[Image.Image]:
+    """Keep text legible by slicing a very tall map into overlapping views."""
+    try:
+        viewport_height = int(viewport_height_px)
+    except (TypeError, ValueError):
+        viewport_height = image.height
+    viewport_height = max(1, min(image.height, viewport_height))
+    tile_height = min(image.height, 2 * viewport_height)
+    if image.height <= tile_height:
+        return [image]
+    overlap = max(1, viewport_height // 4)
+    views: List[Image.Image] = []
+    top = 0
+    while top < image.height:
+        bottom = min(image.height, top + tile_height)
+        views.append(image.crop((0, top, image.width, bottom)))
+        if bottom >= image.height:
+            break
+        next_top = bottom - overlap
+        if image.height - next_top < tile_height:
+            next_top = max(top + 1, image.height - tile_height)
+        top = next_top
+    return views
+
+
+REGION_LONG_INVENTORY_MAX_VIEWS_PER_CALL = 4
 
 
 @dataclass
@@ -160,9 +171,9 @@ class VisualElement:
                                   # × that quits the app (that is category=dangerous).
                                   # Consumed by _router_back; VLM labels, code doesn't
                                   # guess by position.
-    selected: bool = False        # Current/active tab, navigation item, radio, etc.
-                                  # It already represents the visible state and must
-                                  # not be clicked as an unexplored function.
+    selected: bool = False        # Observation-local active/highlighted state.
+                                  # It is context for the Explorer, not completion
+                                  # evidence by itself.
     score: float = 0.0            # YOLO confidence
     source: str = "yolo"          # yolo | caption | vlm | ocr
     uid: str = ""                 # cross-state visual identity (filled later)
@@ -197,9 +208,8 @@ class VisualElement:
     # is terminal audit evidence, never a click candidate.
     enabled: Optional[bool] = None
     requires_permission: bool = False
-    # Canonical VLM context, e.g. ``application_login``,
-    # ``permission_required`` or ``system_settings_unlock``.  It is intentionally
-    # semantic context rather than a name-keyword heuristic.
+    # Short VLM description of the visible blocking condition. It is
+    # intentionally semantic context rather than a name-keyword heuristic.
     blocked_reason: str = ""
     # Stateful controls are orthogonal to the historical four-way category.
     # Most value widgets stay node-local, but a reversible control whose value
@@ -228,10 +238,18 @@ class VisualElement:
     # the exact text on a subordinate button/value affordance inside a labeled
     # compound control and is used only for live rebinding.
     action_label: str = ""
+    # Explorer-owned completion for this stable source-local button. ``visited``
+    # remains a compatibility projection and becomes true only for a terminal
+    # exploration status, never merely because one action was executed.
+    exploration_status: str = ""  # pending | complete | covered | semantic_only | terminal
+    covered_by: str = ""           # stable representative element id
+    covered_by_state: str = ""     # representative source State; empty means local
+    exploration_reason: str = ""   # auditable Explorer/framework resolution reason
 
     def is_dangerous(self) -> bool:
-        normalized = " ".join((self.name or "").strip().lower().split())
-        return normalized in DIRECT_DANGER_NAMES
+        category = " ".join((self.category or "").strip().lower().split())
+        risk = " ".join((self.risk or "").strip().lower().split())
+        return category == "dangerous" or risk not in {"", "none"}
 
     def is_safe_stateful_surface(self) -> bool:
         """Whether this control may create a bounded functional-state branch.
@@ -326,6 +344,9 @@ _EFFECT_SCOPES = frozenset({"function_set", "data_only", "unknown"})
 _STATE_RISKS = frozenset({
     "none", "connectivity", "destructive", "authentication", "unknown",
 })
+_SEMANTIC_CATEGORIES = frozenset({
+    "navigation", "shallow", "dangerous", "display",
+})
 
 
 def _canonical_enum(value: Any, allowed, default: str = "unknown") -> str:
@@ -339,23 +360,46 @@ def _canonical_enum(value: Any, allowed, default: str = "unknown") -> str:
     return normalized if normalized in allowed else default
 
 
+def _semantic_category_and_risk(
+    item: Dict[str, Any], *, fixture_oracle: bool = False,
+) -> Tuple[str, str]:
+    """Parse the bbox-free inventory's execution semantics fail-closed."""
+    category_default = "navigation" if fixture_oracle else "dangerous"
+    category = _canonical_enum(
+        item.get("category"), _SEMANTIC_CATEGORIES, category_default)
+    if category == "display":
+        return category, "none"
+    if "risk" not in item and fixture_oracle:
+        return category, "none"
+    risk = _canonical_enum(item.get("risk"), _STATE_RISKS)
+    return category, risk
+
+
 def _state_semantics_from_item(
     item: Optional[Dict[str, Any]],
 ) -> Tuple[bool, str, str, str, Optional[bool], str]:
     """Parse structured state semantics without guessing from control names."""
     item = item if isinstance(item, dict) else {}
     state_fields = {
-        "stateful", "state_key", "state_value", "effect_scope", "reversible", "risk",
+        "stateful", "state_key", "state_value", "effect_scope", "reversible",
     }
     if not any(field in item for field in state_fields):
         # Preserve the exact old-cache/old-graph defaults.  Empty means the old
         # schema did not make a state claim; ``unknown`` means the new schema was
         # present but the model could not determine that field.
-        return False, "", "", "", None, ""
+        risk = (_canonical_enum(item.get("risk"), _STATE_RISKS)
+                if "risk" in item else "")
+        return False, "", "", "", None, risk
     effect_scope = _canonical_enum(item.get("effect_scope"), _EFFECT_SCOPES)
     stateful_raw = _optional_bool(item.get("stateful"))
+    if stateful_raw is False and not any(
+            field in item for field in (
+                "state_key", "state_value", "effect_scope", "reversible")):
+        risk = (_canonical_enum(item.get("risk"), _STATE_RISKS)
+                if "risk" in item else "")
+        return False, "", "", "", None, risk
     stateful = bool(stateful_raw) or effect_scope == "function_set"
-    state_key = " ".join(str(item.get("state_key") or "").strip().lower().split())
+    state_key = normalize_state_key(item.get("state_key"))
     state_value = _canonical_enum(item.get("state_value"), _STATE_VALUES)
     reversible = _optional_bool(item.get("reversible"))
     risk = _canonical_enum(item.get("risk"), _STATE_RISKS)
@@ -379,9 +423,7 @@ def _dedupe_stateful_aliases(
     """
     grouped: Dict[str, List[Tuple[int, VisualElement]]] = {}
     for index, element in enumerate(elements or []):
-        key = " ".join(
-            str(getattr(element, "state_key", "") or "")
-            .casefold().split())
+        key = normalize_state_key(getattr(element, "state_key", ""))
         if bool(getattr(element, "stateful", False)) and key:
             grouped.setdefault(key, []).append((index, element))
     if not any(len(items) > 1 for items in grouped.values()):
@@ -641,8 +683,10 @@ class VisualPerception:
         self.fixture_inventory_provider = None
         self.last_semantic_blocks: List[Dict[str, Any]] = []
         self.last_semantic_inventory_response: Optional[str] = None
+        self.last_scroll_viewport_review: Dict[str, Any] = {}
         self.last_block_localization: Dict[str, Any] = {}
         self.last_target_grounding: Dict[str, Any] = {}
+        self.last_scroll_map_grounding: Dict[str, Any] = {}
         self.last_window_xywh: Optional[List[int]] = None  # active surface px
         # [A: real-window crop] desktop engine sets this to the wmctrl window rect
         # [x,y,w,h]px so grounding is cropped to the app window (GNOME Dock + top
@@ -652,6 +696,7 @@ class VisualPerception:
         self.last_is_modal: bool = False
         self.last_surface_kind: str = ACTIVE_SURFACE_PAGE
         self.last_surface_scrollable: Optional[bool] = None
+        self.last_passive_feedback_present: bool = False
         # [2026-07-07 用户] 整页 VLM 语义名(grounding 顺带出的 page 字段),供注册日志/
         # 监视窗口即时显示"这是什么页"(如"网络""蓝牙""搜索")。None = 本帧未命名。
         self.last_page_name: Optional[str] = None
@@ -697,13 +742,147 @@ class VisualPerception:
             except Exception:
                 return None
 
+    def _review_scroll_viewports(
+        self,
+        screenshot_bytes: bytes,
+        blocks: List[Dict[str, Any]],
+        *,
+        force_refresh: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Resolve a contradictory surface/block scroll declaration."""
+        summary = [
+            {
+                "block_index": index,
+                "role": block.get("role"),
+                "bbox_1000": block.get("bbox_1000"),
+                "scrollable": block.get("scrollable"),
+                "elements": block.get("element_names"),
+            }
+            for index, block in enumerate(blocks)
+        ]
+        prompt = SCROLL_VIEWPORT_REVIEW_PROMPT.format(
+            blocks_json=json.dumps(summary, ensure_ascii=False))
+        image = _to_pil(screenshot_bytes).convert("RGB")
+        evidence = Image.new("RGB", image.size, "black")
+        width, height = image.size
+        copied = False
+        for block in blocks:
+            bbox = block.get("bbox_1000")
+            try:
+                x0, y0, x1, y1 = [int(value) for value in bbox]
+                box = (
+                    max(0, min(width, round(x0 * width / 1000))),
+                    max(0, min(height, round(y0 * height / 1000))),
+                    max(0, min(width, round(x1 * width / 1000))),
+                    max(0, min(height, round(y1 * height / 1000))),
+                )
+                if box[0] >= box[2] or box[1] >= box[3]:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            evidence.paste(image.crop(box), box)
+            copied = True
+        if not copied:
+            self.last_scroll_viewport_review = {
+                "status": "uncertain",
+                "reason": "active block evidence could not be cropped",
+            }
+            return []
+        try:
+            from .visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "scroll_viewport_review", prompt,
+                [np.asarray(evidence)],
+                getattr(self, "vlm_ledger", None),
+                max_attempts=1, timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
+                use_response_cache=not force_refresh)
+        except Exception as exc:
+            self.last_scroll_viewport_review = {
+                "status": "uncertain", "reason": str(exc)[:240]}
+            return []
+        payload = self._json_object(response)
+        status = str((payload or {}).get("status") or "").casefold()
+        if status == "static" and not ((payload or {}).get("viewports") or []):
+            self.last_scroll_viewport_review = {
+                "status": "static",
+                "reason": "movement review confirmed the active interface fits",
+                "raw_response": str(response or ""),
+            }
+            return []
+        if not payload or status != "ok":
+            self.last_scroll_viewport_review = {
+                "status": "uncertain",
+                "reason": "movement review returned no confirmed viewport",
+                "raw_response": str(response or ""),
+            }
+            return []
+
+        reviewed: List[Dict[str, Any]] = []
+        for raw in payload.get("viewports") or []:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                bbox = [int(float(value)) for value in raw.get("bbox_1000")]
+                if (len(bbox) != 4
+                        or not (0 <= bbox[0] < bbox[2] <= 1000)
+                        or not (0 <= bbox[1] < bbox[3] <= 1000)):
+                    raise ValueError("invalid viewport bbox")
+            except (TypeError, ValueError):
+                self.last_scroll_viewport_review = {
+                    "status": "uncertain",
+                    "reason": "movement review violated the viewport schema",
+                    "raw_response": str(response or ""),
+                }
+                return []
+            reviewed.append({
+                "bbox_1000": bbox,
+                "reason": str(raw.get("reason") or "").strip(),
+            })
+        if not reviewed:
+            self.last_scroll_viewport_review = {
+                "status": "uncertain",
+                "reason": "movement review returned an empty viewport list",
+                "raw_response": str(response or ""),
+            }
+            return []
+        self.last_scroll_viewport_review = {
+            "status": "ok",
+            "viewports": reviewed,
+            "raw_response": str(response or ""),
+        }
+        return reviewed
+
+    @staticmethod
+    def _append_reviewed_scroll_viewports(
+        blocks: List[Dict[str, Any]],
+        viewports: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Add movement-only parent Regions without rewriting function blocks."""
+        result = list(blocks)
+        for viewport in viewports:
+            result.append({
+                "local_id": f"b{len(result)}",
+                "role": "scroll_viewport",
+                "scope": "target_app",
+                "interaction": "direct",
+                "note": str(viewport.get("reason") or ""),
+                "scrollable": True,
+                "bbox_1000": list(viewport["bbox_1000"]),
+                "fixture_oracle": False,
+                "element_ids": [],
+                "element_names": [],
+            })
+        return result
+
     def semantic_inventory(self, screenshot_bytes: bytes, *,
                            force_refresh: bool = False,
-                           navigation_context: str = "") -> List["VisualElement"]:
+                           navigation_context: str = "",
+                           full_surface: bool = False) -> List["VisualElement"]:
         """Return semantic blocks/elements; neither contract contains geometry."""
         self._cur_frame_bytes = screenshot_bytes
         self.last_semantic_blocks = []
         self.last_semantic_inventory_response = None
+        self.last_scroll_viewport_review = {}
         self.last_block_localization = {}
         self.last_target_grounding = {}
         self.last_page_name = None
@@ -714,12 +893,19 @@ class VisualPerception:
         self.last_is_modal = False
         self.last_surface_kind = ACTIVE_SURFACE_PAGE
         self.last_surface_scrollable = None
+        self.last_passive_feedback_present = False
         self.last_is_system_dialog = False
         self.last_is_interruption = False
         provider = getattr(self, "fixture_inventory_provider", None)
         if callable(provider):
             try:
-                payload = provider()
+                if full_surface:
+                    try:
+                        payload = provider(full_surface=True)
+                    except TypeError:
+                        payload = provider()
+                else:
+                    payload = provider()
             except Exception as exc:
                 logger.warning("fixture oracle inventory failed: %s", exc)
                 return []
@@ -733,10 +919,10 @@ class VisualPerception:
                 inventory_prompt += (
                     "\n\nNAVIGATION CONTEXT (factual supporting evidence):\n"
                     + str(navigation_context).strip()
-                    + "\nUse this context to disambiguate visually sparse destinations "
-                      "such as a screen saver, preview, or lock screen. The "
-                      "screenshot remains primary, but do not discard a clear "
-                      "source/action chain when naming an ambiguous frame."
+                    + "\nUse this context only to disambiguate a visually sparse "
+                      "destination. The screenshot remains primary, but do not "
+                      "discard a clear source/action chain when naming an "
+                      "ambiguous frame."
                 )
             try:
                 from .visual_cache import predict_mm_role
@@ -752,145 +938,401 @@ class VisualPerception:
         if not payload:
             logger.warning("semantic inventory returned invalid JSON")
             return []
-        if _semantic_surface_conflict(payload):
-            # Do not promote an overlay from its block label. Rejudge the same
-            # complete frame so foreground selection stays a whole-image task.
-            if callable(provider):
-                logger.warning("fixture semantic inventory has a surface conflict")
-                return []
-            correction = (
-                inventory_prompt
-                + "\n\nCORRECTION: The previous answer contradicted its own "
-                  "top-level active surface. Reinspect the complete screenshot "
-                  "and decide the single frontmost interactive surface directly "
-                  "from the image before producing blocks. Do not repair or "
-                  "select the surface from a block role."
-            )
-            try:
-                response, *_ = predict_mm_role(
-                    self.agent, "semantic_inventory", correction,
-                    [np.asarray(image)], getattr(self, "vlm_ledger", None),
-                    max_attempts=1, timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
-                    use_response_cache=False)
-                payload = self._json_object(response)
-            except Exception as exc:
-                logger.warning("semantic active-surface correction failed: %s", exc)
-                return []
-            if not payload or _semantic_surface_conflict(payload):
-                logger.warning("semantic active-surface conflict persisted; discarding frame")
-                return []
         self.last_semantic_inventory_response = str(response or "")
         self.last_page_name = str(payload.get("page") or "").strip() or None
         self.last_surface_kind = _normalize_surface_kind(payload.get("surface_kind"))
         self.last_is_modal = self.last_surface_kind in ACTIVE_OVERLAY_SURFACE_KINDS
         self.last_surface_scrollable = _optional_bool(payload.get("surface_scrollable"))
+        self.last_passive_feedback_present = bool(
+            payload.get("passive_feedback_present", False))
         self.last_is_system_dialog = bool(payload.get("is_system_dialog", False))
         self.last_is_interruption = bool(payload.get("is_interruption", False))
         elements: List[VisualElement] = []
         blocks: List[Dict[str, Any]] = []
         node_local: List[Dict[str, Any]] = []
+        background_scrollable = False
         for raw_block in payload.get("blocks") or []:
             if not isinstance(raw_block, dict):
                 continue
             fixture_oracle = bool(raw_block.get("fixture_oracle", False))
+            scope = str(raw_block.get("scope") or "").strip().casefold()
+            if fixture_oracle and not scope:
+                scope = "target_app"
+            interaction = str(
+                raw_block.get("interaction") or "").strip().casefold()
+            if fixture_oracle and not interaction:
+                interaction = "direct"
+            if scope not in {"target_app", "auxiliary"}:
+                logger.warning(
+                    "semantic inventory omitted invalid block scope for role=%r",
+                    raw_block.get("role"))
+                continue
+            if interaction not in {"direct", "background"}:
+                logger.warning(
+                    "semantic inventory omitted invalid block interaction for role=%r",
+                    raw_block.get("role"))
+                continue
+            if scope == "auxiliary" or interaction == "background":
+                if (interaction == "background"
+                        and raw_block.get("scrollable") is True):
+                    background_scrollable = True
+                continue
             members = [
                 value for value in (raw_block.get("elements") or [])
                 if isinstance(value, dict)
-                and (not fixture_oracle or value.get("interactive") is True)
             ]
             role = self._semantic_token(raw_block.get("role")) or "other"
             local_id = f"b{len(blocks)}"
+            block_bbox = raw_block.get("bbox_1000")
+            try:
+                if len(block_bbox) != 4:
+                    raise ValueError("wrong bbox length")
+                block_bbox = [int(float(value)) for value in block_bbox]
+                if not (0 <= block_bbox[0] < block_bbox[2] <= 1000
+                        and 0 <= block_bbox[1] < block_bbox[3] <= 1000):
+                    raise ValueError("bbox outside normalized image")
+            except (TypeError, ValueError, IndexError):
+                block_bbox = None
             member_ids: List[int] = []
             for item in members:
                 name = str(item.get("name") or "").strip()
                 if not name:
                     continue
+                category, risk = _semantic_category_and_risk(
+                    item, fixture_oracle=fixture_oracle)
+                (stateful, state_key, state_value, effect_scope,
+                 reversible, state_risk) = _state_semantics_from_item(item)
+                if state_risk and (not fixture_oracle or "risk" in item):
+                    risk = state_risk
+                bbox = item.get("bbox_xywh")
+                fixture_full_surface = bool(
+                    fixture_oracle and full_surface
+                    and isinstance(bbox, list) and len(bbox) == 4)
+                if fixture_full_surface:
+                    bbox = [int(round(float(value))) for value in bbox]
+                    center = [bbox[0] + bbox[2] // 2,
+                              bbox[1] + bbox[3] // 2]
+                else:
+                    bbox = [0, 0, 0, 0]
+                    center = [0, 0]
                 element = VisualElement(
-                    id=len(elements), name=name, bbox_xywh=[0, 0, 0, 0], center=[0, 0],
-                    el_type="target", interactive=True, category="navigation",
+                    id=len(elements), name=name, bbox_xywh=bbox, center=center,
+                    el_type="target", interactive=category != "display",
+                    category=category, risk=risk,
+                    group=str(item.get("group") or "").strip().casefold(),
+                    back=(bool(item.get("back", False))
+                          if fixture_oracle else False),
+                    selected=bool(item.get("selected", False)),
+                    enabled=_optional_bool(item.get("enabled")),
+                    requires_permission=(
+                        bool(item.get("requires_permission", False))
+                        if fixture_oracle else False),
+                    blocked_reason=(
+                        str(item.get("blocked_reason") or "").strip()
+                        if fixture_oracle else ""),
+                    stateful=stateful,
+                    state_key=state_key,
+                    state_value=state_value,
+                    effect_scope=effect_scope,
+                    reversible=reversible,
+                    identity_anchor=(
+                        _optional_bool(item.get("identity_anchor"))
+                        if fixture_oracle else None),
                     score=1.0, source="semantic_inventory",
                     region=role, region_id=local_id,
                     surface_kind=self.last_surface_kind,
-                    geometry_status="semantic_only")
+                    geometry_status=("fixture_full_surface"
+                                     if fixture_full_surface else "semantic_only"))
                 member_ids.append(element.id)
                 elements.append(element)
-            if member_ids:
+            if member_ids or (fixture_oracle
+                              and raw_block.get("scrollable") is True):
                 blocks.append({"local_id": local_id, "role": role,
+                               "scope": scope,
+                               "interaction": interaction,
                                "note": str(raw_block.get("note") or "").strip(),
                                "scrollable": _optional_bool(raw_block.get("scrollable")),
+                               "bbox_1000": block_bbox,
                                "fixture_oracle": fixture_oracle,
                                "element_ids": member_ids,
                                "element_names": [elements[i].name for i in member_ids]})
+        scroll_contradiction = (
+            not callable(provider)
+            and self.last_surface_scrollable is True
+            and blocks
+            and all(block.get("scrollable") is False for block in blocks)
+        )
+        if scroll_contradiction and background_scrollable:
+            self.last_surface_scrollable = False
+            self.last_scroll_viewport_review = {
+                "status": "static",
+                "reason": (
+                    "top-level scrollability was attributed only to an "
+                    "explicitly background block"
+                ),
+            }
+        elif scroll_contradiction:
+            viewports = self._review_scroll_viewports(
+                screenshot_bytes, blocks, force_refresh=force_refresh)
+            if viewports:
+                blocks = self._append_reviewed_scroll_viewports(
+                    blocks, viewports)
+            elif self.last_scroll_viewport_review.get("status") == "static":
+                self.last_surface_scrollable = False
+            else:
+                # The surface and block scroll declarations contradict each
+                # other. Preserve the uncertainty so completion cannot certify
+                # the page as static.
+                for block in blocks:
+                    block["scrollable"] = None
         self.last_semantic_blocks = blocks
         self.last_all_elements = list(elements)
         self.last_node_local_functions = node_local
         return elements
 
-    def localize_semantic_blocks(
-        self, screenshot_bytes: bytes, blocks: List[Dict[str, Any]], *,
-        force_refresh: bool = False,
-    ) -> Dict[str, List[int]]:
-        """Ground anonymous blocks once for transient crops, never graph geometry."""
-        self.last_block_localization = {}
-        expected = [str(block.get("local_id") or "") for block in (blocks or [])]
-        if (self.agent is None or not expected or any(not value for value in expected)
-                or len(set(expected)) != len(expected)):
-            self.last_block_localization = {"status": "invalid_request"}
+    def reconcile_semantic_targets(
+            self, historical: List["VisualElement"],
+            live: List["VisualElement"]) -> Dict[str, str]:
+        """Map live aliases to old function targets without geometry."""
+        self.last_semantic_target_reconciliation = {}
+        if self.agent is None or not historical or not live:
             return {}
-        image = _to_pil(screenshot_bytes)
-        prompt = build_block_localization_prompt(blocks)
+        historical_payload = [{
+            "id": str(element.id),
+            "name": str(element.name),
+            "group": str(element.group or ""),
+            "category": str(element.category or ""),
+            "selected": bool(element.selected),
+        } for element in historical]
+        live_payload = [{
+            "id": str(element.id),
+            "name": str(element.name),
+            "group": str(element.group or ""),
+            "category": str(element.category or ""),
+            "selected": bool(element.selected),
+        } for element in live]
+        prompt = SEMANTIC_TARGET_RECONCILIATION_PROMPT.format(
+            historical_json=json.dumps(
+                historical_payload, ensure_ascii=False, separators=(",", ":")),
+            live_json=json.dumps(
+                live_payload, ensure_ascii=False, separators=(",", ":")),
+        )
         try:
             from .visual_cache import predict_mm_role
             response, *_ = predict_mm_role(
-                self.agent, "block_localization", prompt, [np.asarray(image)],
+                self.agent, "semantic_target_reconciliation", prompt, [],
                 getattr(self, "vlm_ledger", None), max_attempts=1,
-                timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
-                use_response_cache=not force_refresh)
+                timeout_seconds=_GROUNDING_REQUEST_TIMEOUT)
         except Exception as exc:
-            self.last_block_localization = {
-                "status": "request_failed", "detail": str(exc)}
+            logger.warning("semantic target reconciliation failed: %s", exc)
             return {}
         payload = self._json_object(response)
-        diagnostic: Dict[str, Any] = {
-            "raw_response": str(response or ""),
-            "force_refresh": bool(force_refresh),
+        self.last_semantic_target_reconciliation = {
+            "response": str(response or ""),
+            "historical": historical_payload,
+            "live": live_payload,
         }
-        if (not payload
-                or payload.get("coordinate_space") != "normalized_1000"
-                or not isinstance(payload.get("blocks"), list)):
-            diagnostic.update({"status": "invalid_response"})
-            self.last_block_localization = diagnostic
+        if not payload:
             return {}
-        known = set(expected)
-        result: Dict[str, List[int]] = {}
-        for item in payload["blocks"]:
-            if not isinstance(item, dict):
-                diagnostic.update({"status": "invalid_geometry"})
-                self.last_block_localization = diagnostic
-                return {}
-            local_id = str(item.get("local_id") or "")
-            bbox = item.get("bbox_1000")
+        historical_by_id = {
+            str(element.id): element for element in historical}
+        live_by_id = {str(element.id): element for element in live}
+        mappings: Dict[str, str] = {}
+        used_historical = set()
+        for row in payload.get("mappings") or []:
+            if not isinstance(row, dict):
+                continue
+            live_id = str(row.get("live_id") or "")
+            historical_id = str(row.get("historical_id") or "")
+            live_element = live_by_id.get(live_id)
+            historical_element = historical_by_id.get(historical_id)
+            if (live_element is None
+                    or historical_element is None
+                    or historical_id in used_historical):
+                continue
+            # Two explicitly grouped, differently named controls are repeated
+            # alternatives rather than aliases.  A group omitted by one
+            # observation is not contrary evidence: target identity must not
+            # depend on whether one inventory happened to emit optional group
+            # metadata.
+            live_group = str(live_element.group or "").strip()
+            historical_group = str(historical_element.group or "").strip()
+            if (live_group and historical_group
+                    and normalize_semantic_text(live_element.name)
+                    != normalize_semantic_text(historical_element.name)):
+                continue
+            mappings[live_id] = historical_id
+            used_historical.add(historical_id)
+        self.last_semantic_target_reconciliation["mappings"] = dict(mappings)
+        return mappings
+
+    def inventory_scrollable_region(
+        self, image_bytes: bytes, block: Dict[str, Any], region_id: str,
+    ) -> List["VisualElement"]:
+        """Inventory one completed Region composite in bounded VLM batches."""
+        self.last_region_long_inventory = {}
+        if not image_bytes or not region_id:
+            self.last_region_long_inventory = {"status": "invalid_request"}
+            return []
+        provider = getattr(self, "fixture_inventory_provider", None)
+        if callable(provider):
+            saved = {
+                name: getattr(self, name)
+                for name in (
+                    "last_semantic_blocks", "last_all_elements",
+                    "last_node_local_functions", "last_page_name",
+                    "last_surface_kind", "last_is_modal",
+                    "last_surface_scrollable", "last_is_system_dialog",
+                    "last_is_interruption", "last_passive_feedback_present",
+                    "last_semantic_inventory_response",
+                )
+            }
             try:
-                if local_id not in known or local_id in result or len(bbox) != 4:
-                    raise ValueError("unknown/duplicate local id or wrong bbox length")
-                if any(isinstance(v, bool) or float(v) != int(float(v)) for v in bbox):
-                    raise ValueError("coordinates must be integers")
-                x0, y0, x1, y1 = [int(float(v)) for v in bbox]
-                if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
-                    raise ValueError("bbox outside normalized_1000")
-            except (TypeError, ValueError, IndexError):
-                diagnostic.update({"status": "invalid_geometry"})
-                self.last_block_localization = diagnostic
-                return {}
-            result[local_id] = [x0, y0, x1, y1]
-        diagnostic.update({
-            "status": "ok" if len(result) == len(expected) else "partial",
-            "coordinate_space": "normalized_1000",
-            "bboxes_1000": result,
-            "missing_local_ids": [value for value in expected if value not in result],
-        })
-        self.last_block_localization = diagnostic
-        return result
+                all_elements = self.semantic_inventory(
+                    image_bytes, full_surface=True)
+                role = str(block.get("role") or "")
+                matches = [
+                    candidate for candidate in self.last_semantic_blocks
+                    if str(candidate.get("role") or "") == role
+                ]
+                if len(matches) != 1:
+                    self.last_region_long_inventory = {
+                        "status": "fixture_region_ambiguous",
+                        "role": role, "match_count": len(matches),
+                    }
+                    return []
+                local_id = str(matches[0].get("local_id") or "")
+                elements = [
+                    element for element in all_elements
+                    if str(getattr(element, "region_id", "") or "") == local_id
+                ]
+                for element in elements:
+                    element.region = role
+                    element.region_id = str(region_id)
+                    element.source = "fixture_full_surface_inventory"
+                    element.geometry_status = "fixture_full_surface"
+                    element.scroll_steps = 0
+                self.last_region_long_inventory = {
+                    "status": "ok", "method": "fixture_oracle_full_surface",
+                    "target_count": len(elements),
+                    "region_id": str(region_id),
+                }
+                return elements
+            finally:
+                for name, value in saved.items():
+                    setattr(self, name, value)
+        if self.agent is None:
+            self.last_region_long_inventory = {"status": "agent_unavailable"}
+            return []
+        image = _to_pil(image_bytes)
+        views = _long_region_inventory_views(
+            image, block.get("_viewport_height_px"))
+        rows: List[Dict[str, Any]] = []
+        responses: List[str] = []
+        batch_size = REGION_LONG_INVENTORY_MAX_VIEWS_PER_CALL
+        batch_count = (len(views) + batch_size - 1) // batch_size
+        from .visual_cache import predict_mm_role
+        for batch_index, start in enumerate(range(0, len(views), batch_size)):
+            batch = views[start:start + batch_size]
+            known_groups: Dict[str, List[str]] = {}
+            for known in block.get("known_groups") or []:
+                if not isinstance(known, dict):
+                    continue
+                group = str(known.get("group") or "").strip().casefold()
+                if not group:
+                    continue
+                examples = known_groups.setdefault(group, [])
+                for name in known.get("examples") or []:
+                    name = str(name or "").strip()
+                    if name and name not in examples and len(examples) < 3:
+                        examples.append(name)
+            for prior in rows:
+                group = str(prior.get("group") or "").strip().casefold()
+                name = str(prior.get("name") or "").strip()
+                if not group or not name:
+                    continue
+                examples = known_groups.setdefault(group, [])
+                if name not in examples and len(examples) < 3:
+                    examples.append(name)
+            block_payload = {
+                "role": str(block.get("role") or ""),
+                "note": str(block.get("note") or ""),
+                "first_view_targets": list(block.get("element_names") or []),
+                "view_count": len(batch),
+                "view_range": [start + 1, start + len(batch)],
+                "total_view_count": len(views),
+                "known_groups": [
+                    {"group": group, "examples": examples}
+                    for group, examples in known_groups.items()
+                ],
+            }
+            prompt = REGION_LONG_INVENTORY_PROMPT.format(
+                block_json=json.dumps(
+                    block_payload, ensure_ascii=False, sort_keys=True))
+            try:
+                response, *_ = predict_mm_role(
+                    self.agent, "region_long_inventory", prompt,
+                    [np.asarray(view) for view in batch],
+                    getattr(self, "vlm_ledger", None),
+                    max_attempts=1, timeout_seconds=_GROUNDING_REQUEST_TIMEOUT)
+            except Exception as exc:
+                self.last_region_long_inventory = {
+                    "status": "request_failed", "detail": str(exc),
+                    "failed_batch": batch_index + 1,
+                    "batch_count": batch_count,
+                }
+                return []
+            payload = self._json_object(response)
+            batch_rows = (payload or {}).get("targets")
+            if not isinstance(batch_rows, list):
+                self.last_region_long_inventory = {
+                    "status": "invalid_response",
+                    "raw_response": str(response or ""),
+                    "failed_batch": batch_index + 1,
+                    "batch_count": batch_count,
+                }
+                return []
+            rows.extend(
+                row for row in batch_rows if isinstance(row, dict))
+            responses.append(str(response or ""))
+        elements: List[VisualElement] = []
+        seen = set()
+        for row in rows:
+            name = str((row or {}).get("name") or "").strip() \
+                if isinstance(row, dict) else ""
+            key = " ".join(name.casefold().split())
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            category, risk = _semantic_category_and_risk(row)
+            (stateful, state_key, state_value, effect_scope,
+             reversible, state_risk) = _state_semantics_from_item(row)
+            if state_risk:
+                risk = state_risk
+            element = VisualElement(
+                id=len(elements), name=name, bbox_xywh=[0, 0, 0, 0],
+                center=[0, 0], el_type="target",
+                interactive=category != "display",
+                category=category, risk=risk,
+                group=str(row.get("group") or "").strip().casefold(),
+                enabled=_optional_bool(row.get("enabled")),
+                stateful=stateful, state_key=state_key,
+                state_value=state_value, effect_scope=effect_scope,
+                reversible=reversible,
+                source="region_long_inventory",
+                region=str(block.get("role") or ""), region_id=str(region_id),
+                surface_kind=self.last_surface_kind,
+                geometry_status="semantic_only")
+            element.scroll_steps = 0
+            elements.append(element)
+        self.last_region_long_inventory = {
+            "status": "ok", "raw_responses": responses,
+            "target_count": len(elements), "region_id": str(region_id),
+            "image_size": [image.width, image.height],
+            "view_sizes": [[view.width, view.height] for view in views],
+            "batch_count": batch_count,
+        }
+        return elements
 
     def ground_target(self, screenshot_bytes: bytes, stored_target: "VisualElement",
                       force_refresh: bool = False,
@@ -910,11 +1352,7 @@ class VisualPerception:
                 break
         target = {"name": getattr(stored_target, "name", ""),
                   "action_label": getattr(stored_target, "action_label", ""),
-                  "category": getattr(stored_target, "category", ""),
-                  "type": getattr(stored_target, "el_type", ""),
                   "block_role": getattr(stored_target, "region", ""),
-                  "selected": bool(getattr(stored_target, "selected", False)),
-                  "state_key": getattr(stored_target, "state_key", ""),
                   "siblings": siblings}
         prompt = TARGET_GROUNDING_PROMPT.format(
             width=width, height=height,
@@ -998,6 +1436,131 @@ class VisualPerception:
                            "bbox_px_xyxy": [px0, py0, px1, py1],
                            "click_point_px": [pcx, pcy]})
         self.last_target_grounding = diagnostic
+        return grounded
+
+    def ground_target_with_scroll_map(
+        self, screenshot_bytes: bytes, region_map_bytes: bytes,
+        stored_target: "VisualElement", *, force_refresh: bool = False,
+        correction_hint: str = "",
+    ) -> Optional["VisualElement"]:
+        """Jointly locate one target from the live frame and its Region long map."""
+        self.last_scroll_map_grounding = {}
+        if self.agent is None or not screenshot_bytes or not region_map_bytes:
+            self.last_scroll_map_grounding = {"status": "agent_unavailable"}
+            return None
+        image = _to_pil(screenshot_bytes)
+        region_map = _to_pil(region_map_bytes)
+        target = {
+            "name": str(getattr(stored_target, "name", "") or ""),
+            "block_role": str(getattr(stored_target, "region", "") or ""),
+        }
+        prompt = SCROLL_MAP_TARGET_PROMPT.format(
+            target_json=json.dumps(target, ensure_ascii=False, sort_keys=True),
+            correction_hint=str(correction_hint or "").strip())
+        try:
+            from .visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "scroll_map_target", prompt,
+                [np.asarray(image), np.asarray(region_map)],
+                getattr(self, "vlm_ledger", None), max_attempts=1,
+                timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
+                use_response_cache=not force_refresh)
+        except Exception as exc:
+            self.last_scroll_map_grounding = {
+                "status": "request_failed", "detail": str(exc)}
+            return None
+        payload = self._json_object(response)
+        status = str((payload or {}).get("status") or "").strip().casefold()
+        diagnostic: Dict[str, Any] = {
+            "status": status or "invalid_response",
+            "reason": str((payload or {}).get("reason") or ""),
+            "raw_response": str(response or ""),
+            "force_refresh": bool(force_refresh),
+            "correction_hint": str(correction_hint or ""),
+            "image_size": [image.width, image.height],
+            "region_map_size": [region_map.width, region_map.height],
+        }
+        allowed = {"visible", "above", "below", "absent", "map_mismatch", "uncertain"}
+        if status not in allowed:
+            self.last_scroll_map_grounding = diagnostic
+            return None
+        if status in {"above", "below"}:
+            anchor = (payload or {}).get("scroll_anchor_1000")
+            try:
+                if len(anchor) != 2:
+                    raise ValueError("wrong anchor length")
+                ax, ay = [int(float(value)) for value in anchor]
+                if not (0 <= ax <= 1000 and 0 <= ay <= 1000):
+                    raise ValueError("anchor outside normalized_1000")
+            except (TypeError, ValueError, IndexError):
+                diagnostic["status"] = "invalid_geometry"
+                self.last_scroll_map_grounding = diagnostic
+                return None
+            diagnostic.update({
+                "scroll_anchor_1000": [ax, ay],
+                "scroll_anchor_px": [
+                    max(0, min(image.width - 1,
+                               int(round(ax / 1000.0 * image.width)))),
+                    max(0, min(image.height - 1,
+                               int(round(ay / 1000.0 * image.height)))),
+                ],
+            })
+            self.last_scroll_map_grounding = diagnostic
+            return None
+        if status != "visible":
+            self.last_scroll_map_grounding = diagnostic
+            return None
+        if (payload or {}).get("coordinate_space") != "normalized_1000":
+            diagnostic["status"] = "invalid_coordinate_space"
+            self.last_scroll_map_grounding = diagnostic
+            return None
+        bbox = (payload or {}).get("bbox_1000")
+        point = (payload or {}).get("click_point_1000")
+        try:
+            if len(bbox) != 4 or len(point) != 2:
+                raise ValueError("wrong geometry length")
+            values = list(bbox) + list(point)
+            if any(isinstance(value, bool)
+                   or float(value) != int(float(value)) for value in values):
+                raise ValueError("coordinates must be integers")
+            x0, y0, x1, y1 = [int(float(value)) for value in bbox]
+            cx, cy = [int(float(value)) for value in point]
+            if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000
+                    and x0 <= cx < x1 and y0 <= cy < y1):
+                raise ValueError("geometry outside normalized_1000")
+        except (TypeError, ValueError, IndexError):
+            diagnostic["status"] = "invalid_geometry"
+            self.last_scroll_map_grounding = diagnostic
+            return None
+        px0 = max(0, min(image.width - 1, int(round(x0 / 1000.0 * image.width))))
+        py0 = max(0, min(image.height - 1, int(round(y0 / 1000.0 * image.height))))
+        px1 = max(0, min(image.width, int(round(x1 / 1000.0 * image.width))))
+        py1 = max(0, min(image.height, int(round(y1 / 1000.0 * image.height))))
+        pcx = max(0, min(image.width - 1, int(round(cx / 1000.0 * image.width))))
+        pcy = max(0, min(image.height - 1, int(round(cy / 1000.0 * image.height))))
+        if not (px0 < px1 and py0 < py1 and px0 <= pcx < px1 and py0 <= pcy < py1):
+            diagnostic["status"] = "invalid_geometry"
+            self.last_scroll_map_grounding = diagnostic
+            return None
+        grounded = VisualElement(
+            id=int(getattr(stored_target, "id", 0)),
+            name=str(getattr(stored_target, "name", "")),
+            bbox_xywh=[px0, py0, px1 - px0, py1 - py0],
+            center=[pcx, pcy],
+            el_type=str(getattr(stored_target, "el_type", "other")),
+            interactive=True,
+            category=str(getattr(stored_target, "category", "")),
+            source="vlm_scroll_map_target",
+            region=str(getattr(stored_target, "region", "")),
+            region_id=str(getattr(stored_target, "region_id", "")),
+            geometry_status="live_scroll_map_target")
+        diagnostic.update({
+            "bbox_1000": [x0, y0, x1, y1],
+            "click_point_1000": [cx, cy],
+            "bbox_px_xyxy": [px0, py0, px1, py1],
+            "click_point_px": [pcx, pcy],
+        })
+        self.last_scroll_map_grounding = diagnostic
         return grounded
 
     def _get_ocr_reader(self):

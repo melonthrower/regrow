@@ -9,6 +9,7 @@ from gui_rewalk.env.local_html_gui_gen_env import LocalHTMLGUIGenEnv
 
 ROOT = Path(__file__).resolve().parents[1]
 MINGLE = ROOT / "synthetic_mobile_app" / "index.html"
+DAYLINE = ROOT / "synthetic_app" / "index.html"
 
 
 def test_local_html_env_dispatches_pixel_actions_without_dom_perception():
@@ -68,6 +69,10 @@ def test_fixture_oracle_supplies_visible_inventory_and_exact_grounding():
         assert payload["surface_kind"] == "page"
         assert payload["blocks"]
         assert all(block["fixture_oracle"] for block in payload["blocks"])
+        assert all(
+            isinstance(block.get("bbox_1000"), list)
+            and len(block["bbox_1000"]) == 4
+            for block in payload["blocks"])
         elements = [element for block in payload["blocks"]
                     for element in block["elements"]]
         names = {element["name"] for element in elements}
@@ -80,7 +85,14 @@ def test_fixture_oracle_supplies_visible_inventory_and_exact_grounding():
             element for element in elements if element["name"] == "Search chats")
         assert search_inventory["stateful"] is True
         assert search_inventory["reversible"] is True
+        assert search_inventory["effect_scope"] == "function_set"
         assert search_inventory["category"] == "navigation"
+        assert search_inventory["risk"] == "none"
+        weekend_inventory = next(
+            element for element in elements
+            if element["name"] == "Open Weekend Plan")
+        assert (weekend_inventory["category"], weekend_inventory["risk"]) == (
+            "navigation", "none")
         # Long-list filler rows exist in the HTML but are intentionally absent
         # from the fixture contract and must not leak into oracle inventory.
         assert "City Volunteers" not in names
@@ -116,5 +128,92 @@ def test_fixture_oracle_supplies_visible_inventory_and_exact_grounding():
             name="Dark mode", region="message_thread", el_type="switch",
             category="navigation", back=False, enabled=True, selected=False)
         assert env.resolve_fixture_grounding(invented)["status"] == "not_found"
+
+        env._page.evaluate("location.hash = '#/contact_profile'")
+        env._page.wait_for_timeout(100)
+        profile = env.fixture_semantic_inventory()
+        favorite = next(
+            element for block in profile["blocks"]
+            for element in block["elements"]
+            if element["name"] == "Add to favorites")
+        assert favorite["stateful"] is True
+        assert favorite["effect_scope"] == "data_only"
+    finally:
+        env.close()
+
+
+def test_fixture_oracle_retains_scrollable_content_block_without_controls():
+    env = LocalHTMLGUIGenEnv(
+        str(MINGLE), screen_size=(412, 915), clean_start=True,
+        fixture_oracle_inventory=True)
+    try:
+        env.reset()
+        env._page.evaluate("location.hash = '#/conversation'")
+        env._page.wait_for_timeout(100)
+        payload = env.fixture_semantic_inventory()
+        thread = next(
+            block for block in payload["blocks"]
+            if block["role"] == "message_thread")
+        assert thread["scrollable"] is True
+        assert not any(
+            element.get("interactive") is True
+            for element in thread["elements"])
+        assert len(thread["bbox_1000"]) == 4
+    finally:
+        env.close()
+
+
+def test_fixture_oracle_full_surface_includes_below_fold_controls():
+    env = LocalHTMLGUIGenEnv(
+        str(DAYLINE), screen_size=(1365, 900), clean_start=True,
+        fixture_oracle_inventory=True)
+    try:
+        env.reset()
+        env._page.evaluate("location.hash = '#/library'")
+        env._page.wait_for_timeout(100)
+
+        visible = env.fixture_semantic_inventory()
+        complete = env.fixture_semantic_inventory(full_surface=True)
+        visible_names = {element["name"] for block in visible["blocks"]
+                         for element in block["elements"]
+                         if element.get("interactive") is True}
+        complete_elements = [element for block in complete["blocks"]
+                             for element in block["elements"]]
+        complete_names = {element["name"] for element in complete_elements}
+
+        assert "Open Document 09" not in visible_names
+        assert "Open Document 09" in complete_names
+        below_fold = next(element for element in complete_elements
+                          if element["name"] == "Open Document 09")
+        assert below_fold["bbox_xywh"][1] > 900
+    finally:
+        env.close()
+
+
+def test_fixture_grounding_accepts_selected_navigation_omitted_from_oracle_actions():
+    env = LocalHTMLGUIGenEnv(
+        str(DAYLINE), screen_size=(1365, 900), clean_start=True,
+        fixture_oracle_inventory=True, fixture_oracle_grounding=True)
+    try:
+        env.reset()
+        env._page.evaluate("location.hash = '#/settings'")
+        env._page.wait_for_timeout(100)
+        payload = env.fixture_semantic_inventory()
+        selected = [
+            element for block in payload["blocks"]
+            for element in block["elements"]
+            if element.get("selected") is True
+        ]
+        assert [element["name"] for element in selected] == ["Settings"]
+
+        hit = env.resolve_fixture_grounding(SimpleNamespace(
+            name="Settings", region="primary_navigation", el_type="target",
+            category="navigation", back=False, enabled=None, selected=True))
+        assert hit["status"] == "matched"
+        assert hit["action_id"] == "settings.nav_settings"
+        assert hit["selected"] is True
+        env.step({"action_type": "CLICK", "parameters": {
+            "x": hit["center"][0], "y": hit["center"][1]}}, pause=0)
+        assert env._page.url.endswith("#/settings")
     finally:
         env.close()

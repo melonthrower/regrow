@@ -39,7 +39,7 @@ class AppFocusGuard:
         self.last_reason = ""
 
     @staticmethod
-    def _normalize_kind(kind: str, reason: str, on_app: bool) -> str:
+    def _normalize_kind(kind: str, on_app: bool) -> str:
         if on_app:
             return "on_app"
         value = str(kind or "").strip().lower()
@@ -47,26 +47,7 @@ class AppFocusGuard:
             "target_missing", "crash_dialog", "external_app",
             "system_overlay", "unknown",
         }
-        if value in allowed:
-            return value
-        # Compatibility for models that omit the new field but explain the
-        # verdict correctly in ``reason``.
-        text = str(reason or "").lower()
-        if any(token in text for token in (
-                "chrome", "browser", "浏览器", "文件管理器", "终端",
-                "another app", "different app")):
-            return "external_app"
-        if any(token in text for token in (
-                "崩溃", "无响应", "crash", "stopped responding")):
-            return "crash_dialog"
-        if any(token in text for token in (
-                "权限", "允许", "permission", "allow", "deny", "账户弹窗")):
-            return "system_overlay"
-        if any(token in text for token in (
-                "桌面", "主屏", "壁纸", "启动器", "无任何应用窗口",
-                "no application window", "desktop", "home screen")):
-            return "target_missing"
-        return "unknown"
+        return value if value in allowed else "unknown"
 
     def _judge(self, screenshot_bytes: bytes):
         if self.agent is None:
@@ -84,7 +65,7 @@ class AppFocusGuard:
         if isinstance(parsed, dict):
             verdict = bool(parsed.get("on_app", True))
             reason = str(parsed.get("reason", ""))[:120]
-            kind = self._normalize_kind(parsed.get("kind", ""), reason, verdict)
+            kind = self._normalize_kind(parsed.get("kind", ""), verdict)
             if not verdict:
                 logger.info("app-focus: OFF-APP kind=%s (%s)", kind, reason[:60])
             return verdict, kind, reason

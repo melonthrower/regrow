@@ -71,11 +71,12 @@ def abnormal_button_key(
     region_id: str,
     normalize_name: Callable[[str], str],
 ) -> tuple[str, str, str]:
-    """Stable skip key: shared region+name when possible, else node-local id."""
+    """Stable source-local skip key for one observed terminal outcome."""
     normalized = normalize_name(name or "")
+    token = str(uid or normalized or name or "")
     if region_id and normalized:
-        return "region", str(region_id), normalized
-    return "state", str(state_id), str(uid or normalized or name or "")
+        token = f"{region_id}:{normalized}"
+    return "state", str(state_id), token
 
 
 def region_set_from_elements(
@@ -313,11 +314,22 @@ def _reopen_unverified_persisted_control(
     """Derive executable-control completion from source-local action evidence."""
     if not element_is_action(element):
         return
+    # Older frontier filtering copied a shared Region's abnormal result onto a
+    # different source element with this synthetic marker.  It is not an
+    # observed outcome and must not survive resume as source-local evidence.
+    if str(getattr(element, "abnormal_reason", "") or "") == \
+            "terminal_observed_outcome":
+        element.abnormal_reason = ""
+        element.abnormal_detail = ""
+        if str(getattr(element, "exploration_status", "") or "") == "terminal":
+            element.exploration_status = ""
+        element.visited = False
     source = verified_keys.get(str(state_id), {})
     raw_id = getattr(element, "id", None)
     element_id = "" if raw_id is None else str(raw_id)
     label = normalize_name(getattr(element, "name", "") or "")
-    if element_id in source.get("ids", set()) or label in source.get("labels", set()):
+    status = str(getattr(element, "exploration_status", "") or "")
+    if status in {"complete", "covered", "semantic_only", "terminal"}:
         element.visited = True
         return
     if not getattr(element, "visited", False):
@@ -327,6 +339,40 @@ def _reopen_unverified_persisted_control(
             or getattr(element, "abnormal_reason", "")):
         return
     element.visited = False
+
+
+_EVIDENCE_BOUNDED_ABNORMAL_REASONS = frozenset({
+    "target_rebind_failed",
+    "action_execution_failed",
+    "action_verification_failed",
+    "route_unavailable",
+})
+
+
+def _has_bounded_terminal_evidence(record) -> bool:
+    reason = str(record.get("reason", "") or "").casefold()
+    if reason not in _EVIDENCE_BOUNDED_ABNORMAL_REASONS:
+        return True
+    evidence = record.get("evidence")
+    if not isinstance(evidence, dict):
+        return False
+    try:
+        attempts = int(evidence.get("attempts_used", 0) or 0)
+    except (TypeError, ValueError):
+        return False
+    if attempts < 2:
+        return False
+    if reason == "route_unavailable":
+        landed = str(evidence.get("landed_state_id", "") or "")
+        return (
+            evidence.get("kind") == "route_unavailable"
+            and bool(landed)
+            and landed != str(record.get("state_id", "") or "")
+        )
+    return (
+        evidence.get("kind") == "bounded_local_failure"
+        and bool(str(evidence.get("failure_kind", "") or ""))
+    )
 
 
 def _rebuild_cross_node_ledgers(
@@ -378,15 +424,27 @@ def sync_live_to_graph(graph, state_data, visited_uids) -> None:
     for state_id, data in state_data.items():
         if state_id not in graph.graph:
             continue
-        live = {
+        live_by_uid = {
             getattr(element, "uid", None): element
             for element in data.get("elements", [])
             if getattr(element, "uid", None)
         }
+        live_ids: Dict[str, List[Any]] = {}
+        for element in data.get("elements", []) or []:
+            raw_id = getattr(element, "id", None)
+            if raw_id is None:
+                continue
+            live_ids.setdefault(str(raw_id), []).append(element)
         node_elements = graph.graph.nodes[state_id].get("elements", [])
         for element_dict in node_elements:
             uid = element_dict.get("uid")
-            live_element = live.get(uid)
+            live_element = live_by_uid.get(uid)
+            if live_element is None:
+                raw_id = element_dict.get("id")
+                matches = live_ids.get(str(raw_id), []) \
+                    if raw_id is not None else []
+                if len(matches) == 1:
+                    live_element = matches[0]
             if live_element is not None:
                 element_dict["visited"] = bool(
                     getattr(live_element, "visited", False)
@@ -399,6 +457,18 @@ def sync_live_to_graph(graph, state_data, visited_uids) -> None:
                 )
                 element_dict["abnormal_detail"] = (
                     getattr(live_element, "abnormal_detail", "") or ""
+                )
+                element_dict["exploration_status"] = (
+                    getattr(live_element, "exploration_status", "") or ""
+                )
+                element_dict["covered_by"] = (
+                    getattr(live_element, "covered_by", "") or ""
+                )
+                element_dict["covered_by_state"] = (
+                    getattr(live_element, "covered_by_state", "") or ""
+                )
+                element_dict["exploration_reason"] = (
+                    getattr(live_element, "exploration_reason", "") or ""
                 )
         # Revisit top-ups can reveal a control that was below the fold or absent
         # in the first observation of this variant.  Persist those new controls;
@@ -472,6 +542,25 @@ class VisualResumeRebuilder:
         visited_uids: set[str] = set()
         explored_groups: set[tuple[str, str]] = set()
         abnormal_buttons: set[tuple[str, str, str]] = set()
+        abnormal_records = list(
+            getattr(graph, "abnormal_buttons", []) or [])
+        valid_abnormal: Dict[tuple[str, str, str], Dict[str, Any]] = {}
+        invalid_bounded_abnormal = set()
+        for record in abnormal_records:
+            key = abnormal_button_key(
+                str(record.get("state_id", "") or ""),
+                str(record.get("element_name", "") or ""),
+                str(record.get("element_uid", "") or ""),
+                str(record.get("region_id", "") or ""),
+                self._normalize_name,
+            )
+            if _has_bounded_terminal_evidence(record):
+                if str(record.get("reason", "") or "") != \
+                        "terminal_observed_outcome":
+                    valid_abnormal[key] = record
+            else:
+                invalid_bounded_abnormal.add(key)
+        invalid_bounded_abnormal.difference_update(valid_abnormal)
 
         names_by_region: Dict[str, set] = {}
         member_tokens_by_region: Dict[str, set] = {}
@@ -490,6 +579,29 @@ class VisualResumeRebuilder:
                 for element in element_dicts
             ]
             for element in elements:
+                key = abnormal_button_key(
+                    str(state_id),
+                    str(getattr(element, "name", "") or ""),
+                    str(getattr(element, "uid", "") or ""),
+                    str(getattr(element, "region_id", "") or ""),
+                    self._normalize_name,
+                )
+                if key in invalid_bounded_abnormal:
+                    element.abnormal_reason = ""
+                    element.abnormal_detail = ""
+                    if str(getattr(
+                            element, "exploration_status", "") or "") \
+                            == "terminal":
+                        element.exploration_status = ""
+                    element.visited = False
+                valid_record = valid_abnormal.get(key)
+                if valid_record is not None:
+                    element.abnormal_reason = str(
+                        valid_record.get("reason", "") or "")
+                    element.abnormal_detail = str(
+                        valid_record.get("detail", "") or "")
+                    element.exploration_status = "terminal"
+                    element.visited = True
                 _reopen_unverified_persisted_control(
                     state_id, element, verified_keys, self._normalize_name)
             state_data[state_id] = {
@@ -505,6 +617,12 @@ class VisualResumeRebuilder:
                 "observed_facts": dict(node_data.get("observed_facts") or {}),
                 "visible_capabilities": list(
                     node_data.get("visible_capabilities") or []),
+                "semantic_blocks": copy.deepcopy(
+                    node_data.get("semantic_blocks") or []),
+                "perception_mode": str(
+                    node_data.get("perception_mode") or ""),
+                "node_local_functions": copy.deepcopy(
+                    node_data.get("node_local_functions") or []),
                 "is_system_dialog": False,
             }
             page_id, variant_id = _rebuild_registry_node(
@@ -546,14 +664,18 @@ class VisualResumeRebuilder:
             explored_groups,
             self._is_chrome_name,
         )
-        for record in list(getattr(graph, "abnormal_buttons", []) or []):
-            abnormal_buttons.add(abnormal_button_key(
+        for record in abnormal_records:
+            if not _has_bounded_terminal_evidence(record):
+                continue
+            key = abnormal_button_key(
                 str(record.get("state_id", "") or ""),
                 str(record.get("element_name", "") or ""),
                 str(record.get("element_uid", "") or ""),
                 str(record.get("region_id", "") or ""),
                 self._normalize_name,
-            ))
+            )
+            if key in valid_abnormal:
+                abnormal_buttons.add(key)
 
         return ResumeSnapshot(
             graph=graph,

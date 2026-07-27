@@ -23,10 +23,7 @@ def candidate_payloads(candidate_ids: Iterable[str], registry,
                        descriptor_fn: Callable[[str], Optional[Dict[str, Any]]],
                        *, page_name: str = "",
                        limit: Optional[int] = None) -> List[Dict[str, Any]]:
-    """Build candidates whose registered name equals the current page name."""
-    wanted_name = _norm(page_name)
-    if not wanted_name:
-        return []
+    """Build one text description and screenshot reference per known variant."""
     payloads = []
     candidate_ids = list(dict.fromkeys(str(item) for item in candidate_ids))
     # Several execution states may already belong to one stable operable
@@ -48,7 +45,7 @@ def candidate_payloads(candidate_ids: Iterable[str], registry,
         candidate_ids = candidate_ids[:max(0, int(limit))]
     for sid in candidate_ids:
         descriptor = descriptor_fn(sid) or {}
-        if _norm(descriptor.get("name")) != wanted_name:
+        if not descriptor:
             continue
         known_path = getattr(registry, "known_path", None)
         screenshot_path = known_path(sid) if callable(known_path) else None
@@ -81,7 +78,7 @@ def confirm_arrival(state_data: Dict[str, Dict[str, Any]], registry, reloc,
     payloads = candidate_payloads(
         candidate_ids, registry, descriptor_fn, page_name=page_name)
     if not payloads and fallback_ids == candidate_ids:
-        return None, "vlm:NEW:no same-name candidate"
+        return None, "vlm:NEW:no candidate evidence"
     try:
         choice = judge.which_page(
             shot, payloads, transition=transition,

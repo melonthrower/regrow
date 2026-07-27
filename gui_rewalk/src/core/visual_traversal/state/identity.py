@@ -10,10 +10,11 @@ import unicodedata
 from typing import Any, Dict, Mapping, Optional
 
 from .matching import _GENERIC_BUTTONS
+from ..stateful import normalize_state_key
 
 # ── Volatile-text filter (2026-07-14 用户) ────────────────────────────────────
 # 页面身份签名的第二道闸: 剔除【每次访问都在变】的 display 文字 —— 时间/日期/百分比/
-# 纯数字/IP/倒计时。这类值进签名 -> 同一页每分钟换个签名 -> 分裂(Clock 主页认不回)。
+# 纯数字/IP/倒计时。这类值进签名会让同一页随时间产生不同签名。
 # 但【稳定状态文字】("Bluetooth Turned Off"/"No Thunderbolt support")必须留——稀疏页
 # 全靠它区分(见 signature_names 上方注释)。故只砍"会变的", 不砍"不变的": 用确定性正则
 # (文档 §5.2 的最小子集), 不需要 VLM 新字段, 不需要跨帧账本。GUIWALK_VOLATILE_FILTER=0 回退。
@@ -149,8 +150,8 @@ def observed_variant_facts(
     Dynamic display values are intentionally excluded.  Repeated data rows fold
     to group-presence, while available functions, selected navigation modes,
     structured state values and access gates remain.  Consequently two alarm
-    detail instances with the same controls share a variant, while Alarm empty vs
-    populated and Bluetooth off vs on remain distinct variants.
+    detail instances with the same controls share a variant, while materially
+    different available functions or state values remain distinct variants.
 
     ``elements`` may contain VisualElement-like objects, mappings, or the string
     tokens produced by :func:`signature_names`.
@@ -326,7 +327,7 @@ def signature_names(elements) -> list:
         if (getattr(e, "stateful", False)
                 and (getattr(e, "effect_scope", "") or "").strip().lower()
                 == "function_set"):
-            state_key = (getattr(e, "state_key", "") or "").strip().lower()
+            state_key = normalize_state_key(getattr(e, "state_key", ""))
             state_value = (getattr(e, "state_value", "") or "").strip().lower()
             if state_key and state_value in {"off", "on", "mixed", "unknown"}:
                 out.append(f"state:{state_key}={state_value}")
@@ -351,7 +352,7 @@ def signature_names(elements) -> list:
         else:
             n = (getattr(e, "name", "") or "").strip()
             # [2026-07-14 用户] 会变的 display 值(时间/日期/数字)不进身份签名, 否则同一页
-            # 每分钟换签名->分裂(Clock 主页). 稳定状态文字仍留(稀疏页区分靠它). 选中导航项、
+            # 会随时间分裂。稳定状态文字仍留(稀疏页区分靠它). 选中导航项、
             # 状态/可用性 token 上面已单独收过, 这里只管普通名字的 else 分支。
             if n and not _is_volatile_text(n):
                 out.append(n)

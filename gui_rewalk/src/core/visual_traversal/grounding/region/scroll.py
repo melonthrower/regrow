@@ -363,9 +363,6 @@ class RegionScrollRuntime:
                 e.region = rpx.get("role", "other")
                 e.region_id = rid
                 e.region_bbox = list(rpx.get("bbox") or [])
-                if e.region == "tab_bar" and getattr(e, "selected", False):
-                    e.visited = True
-                    self.region_registry.mark_clicked(rid, e.name)
         logger.info("[模态] 自愈后恢复区块标签: elements=%d regions=%d",
                     len(elements), len(regions))
         return elements
@@ -497,16 +494,6 @@ class RegionScrollRuntime:
             # sidebar by region — matched back across pages with no seen_on warm-up.
             for e in rel:
                 e.region_id = rid
-                # The active tab already represents the surface currently being
-                # explored.  Persist it in the region ledger as covered so neither
-                # the frontier scheduler nor its first-candidate fallback wastes a click
-                # on the highlighted tab (a no-effect self loop observed live on
-                # the Settings Identity/IPv4/IPv6/Security modal).
-                if rpx["role"] == "tab_bar" and getattr(e, "selected", False):
-                    e.visited = True
-                    self.region_registry.mark_clicked(rid, e.name)
-                    logger.info("[模态] 当前 tab 已在位: '%s' (region=%s) — "
-                                "记为已覆盖,不重复点击", e.name, rid)
             # [2026-07-07 用户] piggyback the VLM display name on this seg pass — zero
             # extra call. First-wins (set_name no-ops if already named); cosmetic only.
             self.region_registry.set_name(rid, rpx.get("note", ""))

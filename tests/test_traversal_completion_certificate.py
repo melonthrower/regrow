@@ -125,6 +125,8 @@ def _happy_graph() -> dict:
         "id": "network", "name": "Network", "category": "navigation",
         "el_type": "link", "interactive": True, "selected": True,
         "visited": True, "region_id": "settings-sidebar",
+        "exploration_status": "semantic_only",
+        "exploration_reason": "Explorer confirmed no additional interface.",
     }
     open_bluetooth = {
         "id": "bluetooth", "name": "Bluetooth", "category": "navigation",
@@ -357,7 +359,7 @@ def test_happy_path_certifies_all_evidence_classes_and_is_pure() -> None:
     assert all(item["passed"] for item in report["checks"].values())
     outcomes = {item["outcome"] for item in report["control_outcomes"]}
     assert {
-        "verified_attempt", "inventory_capability", "selected", "back",
+        "verified_attempt", "inventory_capability", "semantic_only", "back",
         "abnormal", "group_alias",
     } <= outcomes
     assert len(report["graph_evidence_digest"]["sha256"]) == 64
@@ -571,6 +573,27 @@ def test_open_mutation_page_variant_and_routing_each_fail_closed() -> None:
         "routing_reachability", "routing_unreachable_nodes")
 
 
+def test_grouped_baseline_return_uses_the_frozen_restore_value() -> None:
+    graph = _happy_graph()
+    probe = graph["action_edges"][1]["attempts"][0]["evidence"]
+    probe.update({
+        "before_value": "off",
+        "after_value": "unknown",
+        "restore_before_value": "on",
+    })
+    restore = graph["action_edges"][2]["attempts"][0]["evidence"]
+    restore.update({
+        "before_value": "unknown",
+        "after_value": "on",
+        "restore_before_value": "on",
+        "restoration_kind": "verified_baseline_return",
+    })
+
+    report = evaluate_traversal_completion(graph)
+
+    assert report["checks"]["state_restoration"]["status"] == "passed"
+
+
 def test_capability_references_effect_and_predicate_fail_closed() -> None:
     graph = _happy_graph()
     cap = graph["capabilities"]["cap_open_bluetooth"]
@@ -625,6 +648,32 @@ def test_retry_errors_are_not_terminal_and_drag_needs_explicit_unsupported() -> 
     assert retry["outcome"] == "unresolved"
     assert retry["evidence"]["rejected_abnormal_reason"] == \
         "target_rebind_failed"
+
+    graph["abnormal_buttons"][0]["evidence"] = {
+        "kind": "bounded_local_failure",
+        "attempts_used": 2,
+        "failure_kind": "visible_target_not_confirmed",
+    }
+    assert evaluate_traversal_completion(graph)["status"] == "certified"
+
+    graph = _happy_graph()
+    graph["nodes"][0]["elements"].append({
+        "id": "historical", "name": "Historical target",
+        "category": "navigation", "el_type": "link",
+        "interactive": True, "visited": True,
+        "abnormal_reason": "route_unavailable",
+    })
+    graph["abnormal_buttons"].append({
+        "state_id": "network", "element_id": "historical",
+        "element_name": "Historical target", "reason": "route_unavailable",
+        "evidence": {
+            "kind": "route_unavailable",
+            "attempts_used": 2,
+            "failure_kind": "identity_mismatch",
+            "landed_state_id": "bt_off",
+        },
+    })
+    assert evaluate_traversal_completion(graph)["status"] == "certified"
 
     graph = _happy_graph()
     graph["nodes"][1]["elements"].append({
@@ -692,6 +741,135 @@ def test_stateful_no_effect_requires_fresh_post_action_proof() -> None:
                    if item["state_id"] == "bt_off"
                    and item["element_id"] == "toggle")
     assert control["outcome"] == "abnormal"
+
+
+def test_data_only_stateful_control_accepts_verified_local_change() -> None:
+    graph = _happy_graph()
+    off_node = next(node for node in graph["nodes"]
+                    if node["state_id"] == "bt_off")
+    toggle = next(element for element in off_node["elements"]
+                  if element["id"] == "toggle")
+    toggle["effect_scope"] = "data_only"
+    probe = graph["action_edges"][1]["attempts"][0]
+    probe["evidence"] = {
+        "fresh_post_action_observation": True,
+        "post_action_phash_distance": 2,
+    }
+
+    report = evaluate_traversal_completion(graph)
+    control = next(item for item in report["control_outcomes"]
+                   if item["state_id"] == "bt_off"
+                   and item["element_id"] == "toggle")
+    assert control["outcome"] == "verified_attempt"
+    assert control["resolved"] is True
+
+    toggle["effect_scope"] = "function_set"
+    report = evaluate_traversal_completion(graph)
+    control = next(item for item in report["control_outcomes"]
+                   if item["state_id"] == "bt_off"
+                   and item["element_id"] == "toggle")
+    assert control["outcome"] == "unresolved"
+
+
+def test_explorer_semantic_and_verified_coverage_are_terminal_evidence() -> None:
+    graph = _happy_graph()
+    graph["nodes"][0]["elements"].extend([
+        {
+            "id": "help", "name": "Help", "category": "shallow",
+            "el_type": "button", "interactive": True,
+            "exploration_status": "semantic_only", "visited": True,
+        },
+        {
+            "id": "network-copy", "name": "Network copy",
+            "category": "navigation", "el_type": "link",
+            "interactive": True, "exploration_status": "covered",
+            "covered_by": "bluetooth", "visited": True,
+        },
+    ])
+
+    report = evaluate_traversal_completion(graph)
+    outcomes = {
+        item["element_id"]: item for item in report["control_outcomes"]
+    }
+    assert outcomes["help"]["outcome"] == "semantic_only"
+    assert outcomes["network-copy"]["outcome"] == "explorer_covered"
+
+
+def test_selected_flag_alone_is_not_completion_evidence() -> None:
+    graph = _happy_graph()
+    selected = graph["nodes"][0]["elements"][0]
+    selected.pop("exploration_status")
+    selected.pop("exploration_reason")
+
+    report = evaluate_traversal_completion(graph)
+
+    control = next(item for item in report["control_outcomes"]
+                   if item["state_id"] == "network"
+                   and item["element_id"] == "network")
+    assert control["outcome"] == "unresolved"
+    assert report["status"] == "incomplete"
+
+
+def test_cross_state_covered_control_requires_verified_shared_region_source() -> None:
+    graph = _happy_graph()
+    graph["nodes"][1]["elements"].append({
+        "id": "home-copy", "name": "Home", "category": "navigation",
+        "el_type": "link", "interactive": True,
+        "region_id": "settings-sidebar", "exploration_status": "covered",
+        "covered_by": "bluetooth", "covered_by_state": "network",
+        "exploration_reason": "Explorer mapped the verified shared result.",
+        "visited": True,
+    })
+
+    report = evaluate_traversal_completion(graph)
+
+    control = next(item for item in report["control_outcomes"]
+                   if item["element_id"] == "home-copy")
+    assert control["outcome"] == "explorer_covered"
+    assert control["evidence"]["scope"] == "shared_region"
+    assert control["evidence"]["representative_state_id"] == "network"
+
+    graph["nodes"][1]["elements"][-1]["region_id"] = "different-region"
+    report = evaluate_traversal_completion(graph)
+    control = next(item for item in report["control_outcomes"]
+                   if item["element_id"] == "home-copy")
+    assert control["outcome"] == "unresolved"
+
+
+def test_covered_control_requires_verified_representative_on_same_state() -> None:
+    graph = _happy_graph()
+    graph["nodes"][0]["elements"].append({
+        "id": "network-copy", "name": "Network copy",
+        "category": "navigation", "el_type": "link", "interactive": True,
+        "exploration_status": "covered", "covered_by": "missing",
+        "visited": True,
+    })
+
+    report = evaluate_traversal_completion(graph)
+    control = next(
+        item for item in report["control_outcomes"]
+        if item["element_id"] == "network-copy")
+    assert control["resolved"] is False
+    assert control["evidence"]["reason"] == (
+        "covered representative lacks a verified action")
+
+
+def test_shared_region_attempt_does_not_verify_an_unexecuted_peer_control() -> None:
+    graph = _happy_graph()
+    graph["nodes"][1]["elements"].append({
+        "id": "bluetooth-peer", "name": "Bluetooth",
+        "category": "navigation", "el_type": "link",
+        "interactive": True, "region_id": "settings-sidebar",
+    })
+
+    report = evaluate_traversal_completion(graph)
+
+    peer = next(
+        item for item in report["control_outcomes"]
+        if item["state_id"] == "bt_off"
+        and item["element_id"] == "bluetooth-peer")
+    assert peer["outcome"] == "unresolved"
+    assert peer["resolved"] is False
 
 
 def test_cli_writer_persists_current_certificate_atomically() -> None:

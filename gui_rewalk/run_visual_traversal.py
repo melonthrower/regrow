@@ -111,9 +111,9 @@ def parse_args() -> argparse.Namespace:
              "and reviewer calls and supplies exact current-frame click geometry.")
     p.add_argument(
         "--block_first_inventory", action="store_true",
-        help="Perception-only experiment: first discover block crops for the full "
-             "screen, then optionally enumerate elements for one --target_block. "
-             "Does not change the default traversal pipeline.")
+        help="Perception-only experiment: map geometry-free semantic Regions, "
+             "locate one --target_block, then inventory its crop. Does not change "
+             "the default traversal pipeline.")
     p.add_argument(
         "--inventory_repair_from", default="", metavar="ELEMENTS_JSON",
         help="Perception-only experiment: review a saved first-pass elements.json "
@@ -121,15 +121,14 @@ def parse_args() -> argparse.Namespace:
              "visible controls. Does not change the default traversal pipeline.")
     p.add_argument(
         "--target_block", default="", metavar="LOCAL_ID_OR_ROLE",
-        help="With --block_first_inventory, analyze this unique discovered block "
-             "by local_id (for example b1) or role. Empty runs discovery only.")
+        help="With --block_first_inventory, analyze one unique discovered Region "
+             "by region_id (for example r1) or name. Empty runs page mapping only.")
     p.add_argument(
         "--block_image_mode", default="crop",
         choices=["crop", "full", "context_crop"],
-        help="Second-stage block input: crop sends only the selected crop; full "
-             "keeps the complete screenshot as context and constrains output by "
-             "the discovered bbox; context_crop sends full context followed by "
-             "the crop and permits output only from the crop. Used only with "
+        help="Region-inventory input: crop sends only the located Region crop; "
+             "full keeps the complete screenshot constrained by the located bbox; "
+             "context_crop sends full context followed by the crop. Used only with "
              "--block_first_inventory.")
     p.add_argument(
         "--target_element", default="", metavar="NAME",
@@ -287,49 +286,67 @@ def run_perception_only(args) -> int:
         )
         experiment = BlockFirstInventoryExperiment(agent, ledger=ledger)
         discovery = experiment.discover(shot)
-        with open(os.path.join(args.result_dir, "block_discovery.json"), "w",
+        with open(os.path.join(args.result_dir, "page_map.json"), "w",
                   encoding="utf-8") as f:
             json.dump(discovery, f, ensure_ascii=False, indent=2)
             f.write("\n")
         selector = str(getattr(args, "target_block", "") or "").strip()
         if selector:
-            selected = experiment.choose(discovery.get("blocks") or [], selector)
+            selected = experiment.choose(discovery.get("regions") or [], selector)
             if selected is None:
                 logger.error(
                     "--target_block %r is absent or ambiguous; discovered=%s",
                     selector,
-                    [(block.get("local_id"), block.get("role"))
-                     for block in discovery.get("blocks") or []],
+                    [(region.get("region_id"), region.get("name"))
+                     for region in discovery.get("regions") or []],
                 )
+                ledger.save()
+                return 2
+            localization = experiment.locate(shot, discovery, selected)
+            with open(os.path.join(args.result_dir, "region_localization.json"),
+                      "w", encoding="utf-8") as f:
+                json.dump(localization, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            if localization.get("status") != "ok":
+                logger.error(
+                    "selected Region %s could not be located: %s",
+                    selected.get("region_id"), localization.get("reason"))
                 ledger.save()
                 return 2
             image_mode = str(getattr(args, "block_image_mode", "crop") or "crop")
             inventory, model_input = experiment.inventory(
-                shot, discovery, selected, image_mode=image_mode)
-            input_name = ("selected_block_full.png" if image_mode == "full"
-                          else "selected_block_crop.png")
+                shot, discovery, selected, localization, image_mode=image_mode)
+            input_name = ("selected_region_full.png" if image_mode == "full"
+                          else "selected_region_crop.png")
             model_input.save(os.path.join(args.result_dir, input_name))
             if image_mode == "context_crop":
                 Image.open(args.image).convert("RGB").save(
-                    os.path.join(args.result_dir, "selected_block_context_full.png"))
-            with open(os.path.join(args.result_dir, "block_inventory.json"), "w",
+                    os.path.join(args.result_dir, "selected_region_context_full.png"))
+            with open(os.path.join(args.result_dir, "region_inventory.json"), "w",
                       encoding="utf-8") as f:
                 json.dump(inventory, f, ensure_ascii=False, indent=2)
                 f.write("\n")
             logger.info(
-                "block-first inventory: page=%s block=%s/%s elements=%d",
-                discovery.get("page"), selected.get("local_id"),
-                selected.get("role"), len(inventory.get("elements") or []),
+                "block-first inventory: interface=%s Region=%s/%s elements=%d "
+                "rejected=%d status=%s",
+                discovery.get("interface_name"), selected.get("region_id"),
+                selected.get("name"), len(inventory.get("elements") or []),
+                len(inventory.get("rejected_elements") or []),
+                inventory.get("status"),
             )
         else:
             logger.info(
-                "block-first discovery: page=%s blocks=%s",
-                discovery.get("page"),
-                [(block.get("local_id"), block.get("role"))
-                 for block in discovery.get("blocks") or []],
+                "block-first page map: interface=%s Regions=%s",
+                discovery.get("interface_name"),
+                [(region.get("region_id"), region.get("name"))
+                 for region in discovery.get("regions") or []],
             )
         ledger.save()
-        return 0 if discovery.get("status") == "ok" else 2
+        if discovery.get("status") != "ok":
+            return 2
+        if selector and inventory.get("status") != "ok":
+            return 2
+        return 0
     elements = perception.semantic_inventory(shot)
     out = [e.to_dict() for e in elements]
     with open(os.path.join(args.result_dir, "elements.json"), "w", encoding="utf-8") as f:
@@ -338,6 +355,9 @@ def run_perception_only(args) -> int:
               "w", encoding="utf-8") as f:
         json.dump({"page": perception.last_page_name,
                    "surface_kind": perception.last_surface_kind,
+                   "surface_scrollable": perception.last_surface_scrollable,
+                   "scroll_viewport_review":
+                       perception.last_scroll_viewport_review,
                    "blocks": perception.last_semantic_blocks},
                   f, ensure_ascii=False, indent=2)
     target_name = str(getattr(args, "target_element", "") or "").strip().casefold()

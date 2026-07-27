@@ -47,7 +47,25 @@ def test_second_click_failure_is_terminal_but_not_shared_coverage() -> None:
     assert terminal["element_name"] == elem.name
     assert terminal["reason"] == "target_rebind_failed"
     assert "without claiming shared coverage" in terminal["detail"]
+    assert terminal["evidence"] == {
+        "kind": "bounded_local_failure",
+        "attempts_used": 2,
+        "failure_kind": "visible_target_not_confirmed",
+    }
     assert engine._abnormal_button_key("root", elem) in engine._abnormal_buttons
+
+
+def test_scroll_map_not_confirmed_is_a_local_rebind_failure() -> None:
+    elem = _element("Below-fold target")
+    engine, _trace = _make_engine(elem, max_actions=5)
+
+    engine._record_click_failure(
+        "root", elem, "scroll_map_target_not_confirmed")
+    engine._record_click_failure(
+        "root", elem, "scroll_map_target_not_confirmed")
+
+    assert engine.graph.abnormal_buttons[0]["reason"] == "target_rebind_failed"
+    assert engine.region_registry.clicked == set()
 
 
 def test_env_step_exception_survives_in_action_edge_attempts() -> None:

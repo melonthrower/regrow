@@ -368,7 +368,7 @@ def test_unlock_edge_must_clear_permission_gate() -> None:
         report = GraphQualityAgent(workspace=root).evaluate_data(graph)
         codes = {item["code"] for item in report["findings"]}
         assert "permission_gate_not_cleared" in codes
-        assert "permission_recorded_as_success" not in codes
+        assert "permission_recorded_as_success" in codes
         assert report["edges"][0]["correctness"] == "incorrect"
 
 

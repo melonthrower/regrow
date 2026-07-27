@@ -1,8 +1,8 @@
 ﻿"""Live grounding and environment execution for one candidate."""
 from __future__ import annotations
 
+import io
 import logging
-import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -10,11 +10,14 @@ from .contracts import (
     AttemptContext, CandidateContext, RunCursor, StageDirective,
     TraversalRuntimeHost,
  )
-from ..grounding.scroll import _scroll_action
+from ..grounding.scroll import (
+    REGION_SCROLL_MIN_CHANGED_FRACTION, STITCH_MAX_SCROLL_STEPS,
+    STITCH_SCROLL_FRAC, VIEW_STABLE_DISTANCE, _crop_normalized_region,
+    _region_scroll_fraction, _scroll_action,
+)
 
 logger = logging.getLogger(__name__)
 DEFAULT_PAUSE = 2.0
-SCROLL_MAP_ENABLED = os.environ.get("GUIWALK_SCROLL_MAP", "0") == "1"
 
 def _click_action(element):
     return {
@@ -35,6 +38,249 @@ class ExecutionOutcome:
     directive: StageDirective
     cursor: RunCursor
     attempt: Optional[AttemptContext] = None
+
+
+def _semantic_scroll_map_target(
+    host, state_id, elem, obs, correction_hint: str = "",
+):
+    """Resolve a target by rechecking the live viewport after every map-guided scroll."""
+    perception = getattr(host, "perception", None)
+    resolver = getattr(perception, "ground_target_with_scroll_map", None)
+    writer = getattr(host, "writer", None)
+    loader = getattr(writer, "load_region_image", None)
+    region_id = str(getattr(elem, "region_id", "") or "")
+    blocks = list((getattr(host, "_state_data", {}).get(state_id) or {}).get(
+        "semantic_blocks") or [])
+    scroll_records = getattr(
+        getattr(host, "graph", None), "scroll_ledger", {}) or {}
+    persisted_scroll_map = any(
+        str(record.get("region_id") or "") == region_id
+        and str(record.get("classification") or "") == "scrollable"
+        and record.get("complete") is True
+        and state_id in {
+            str(value) for value in (record.get("state_ids") or [])
+        }
+        for record in scroll_records.values()
+        if isinstance(record, dict)
+    )
+    if (not callable(resolver) or not callable(loader) or not region_id
+            or not persisted_scroll_map):
+        return None
+    region_map = loader(state_id, region_id)
+    shot = obs.get("screenshot") if isinstance(obs, dict) else None
+    if not region_map or not shot:
+        return None
+
+    actions: List[Dict[str, Any]] = []
+    block = next((
+        item for item in blocks
+        if str(item.get("region_id") or "") == region_id
+        and isinstance(item.get("viewport_bbox_1000"), list)
+        and len(item["viewport_bbox_1000"]) == 4
+    ), None)
+    gesture_fraction = (
+        _region_scroll_fraction(block["viewport_bbox_1000"])
+        if block is not None else STITCH_SCROLL_FRAC
+    )
+
+    def reclassify_clipped_target(target, diagnostic):
+        """Treat a boundary-clipped scroll target as offscreen, not clickable."""
+        if target is None or block is None:
+            return target, str(diagnostic.get("status") or "")
+        try:
+            x0, y0, x1, y1 = [
+                int(value) for value in diagnostic["bbox_1000"]]
+            bx0, by0, bx1, by1 = [
+                int(value) for value in block["viewport_bbox_1000"]]
+        except (KeyError, TypeError, ValueError):
+            return target, str(diagnostic.get("status") or "")
+        touches_top = y0 <= by0
+        touches_bottom = y1 >= by1
+        if touches_top == touches_bottom:
+            return target, str(diagnostic.get("status") or "")
+        direction = "above" if touches_top else "below"
+        try:
+            image_size = list(diagnostic.get("image_size") or [])
+            if len(image_size) != 2:
+                from PIL import Image
+                image = Image.open(io.BytesIO(shot))
+                image_size = [image.width, image.height]
+            width, height = [int(value) for value in image_size]
+            anchor = [
+                round((bx0 + bx1) * width / 2000),
+                round((by0 + by1) * height / 2000),
+            ]
+        except (OSError, TypeError, ValueError):
+            return target, str(diagnostic.get("status") or "")
+        diagnostic.update({
+            "model_status": str(diagnostic.get("status") or ""),
+            "status": direction,
+            "scroll_anchor_px": anchor,
+            "geometry_reclassified": "target_bbox_touches_viewport_boundary",
+            "reason": (
+                f"target actionable bbox touches the scroll viewport "
+                f"{'top' if touches_top else 'bottom'} boundary"
+            ),
+        })
+        return None, direction
+
+    def frame_stable(before, after):
+        if block is not None:
+            try:
+                import io
+                import numpy as np
+                from PIL import Image
+
+                bbox = list(block["viewport_bbox_1000"])
+                before_crop = _crop_normalized_region(before, bbox)
+                after_crop = _crop_normalized_region(after, bbox)
+                before_pixels = np.asarray(
+                    Image.open(io.BytesIO(before_crop)).convert("RGB"))
+                after_pixels = np.asarray(
+                    Image.open(io.BytesIO(after_crop)).convert("RGB"))
+                if (before_pixels.shape == after_pixels.shape
+                        and before_pixels.size):
+                    delta = np.abs(
+                        before_pixels.astype(np.int16)
+                        - after_pixels.astype(np.int16))
+                    changed_fraction = float(
+                        (delta.max(axis=2) > 15).mean())
+                    return (
+                        changed_fraction
+                        < REGION_SCROLL_MIN_CHANGED_FRACTION
+                    )
+            except Exception:
+                pass
+        hasher = getattr(host, "_frame_phash", None)
+        if callable(hasher):
+            try:
+                return (hasher(before) - hasher(after)) <= VIEW_STABLE_DISTANCE
+            except Exception:
+                pass
+        return before == after
+
+    def record(target_attempt, diagnostic, review, grounded, outcome):
+        sink = getattr(writer, "save_target_grounding_attempt", None)
+        if not callable(sink):
+            return
+        try:
+            sink(
+                screenshot_bytes=shot, stored_target=elem,
+                target_attempt=target_attempt, diagnostic=diagnostic,
+                reviewer=review, grounded_target=grounded, outcome=outcome)
+        except Exception as exc:
+            logger.warning("scroll-map target artifact failed: %s", exc)
+
+    def accept_visible(target, diagnostic, target_attempt):
+        review = {
+            "accepted": True,
+            "status": "locator_schema_validated",
+            "reason": "scroll-map grounding passed coordinate validation",
+        }
+        record(
+            target_attempt, diagnostic, review, target, "accepted")
+        host._last_live_rebind_observation = {
+            "status": "matched", "method": "semantic_scroll_map_target",
+            "diagnostic": diagnostic, "review": review, "fresh": target,
+        }
+        return [int(target.center[0]), int(target.center[1])]
+
+    current_obs = obs
+    for target_attempt in range(1, STITCH_MAX_SCROLL_STEPS + 2):
+        resolver_kwargs = {"force_refresh": False}
+        if correction_hint:
+            resolver_kwargs["correction_hint"] = correction_hint
+        target = resolver(shot, region_map, elem, **resolver_kwargs)
+        diagnostic = dict(getattr(
+            perception, "last_scroll_map_grounding", {}) or {})
+        status = str(diagnostic.get("status") or "")
+        if status == "visible":
+            target, status = reclassify_clipped_target(target, diagnostic)
+        if target is not None and status == "visible":
+            center = accept_visible(target, diagnostic, target_attempt)
+            return {
+                "center": center, "observation": current_obs,
+                "actions": actions, "status": "matched",
+            }
+        if status == "absent":
+            review = {
+                "accepted": False, "status": "not_run",
+                "reason": "target absent from stored Region long image",
+            }
+            record(target_attempt, diagnostic, review, None, "grounding_failed")
+            host._last_live_rebind_observation = {
+                "status": "target_absent_from_scroll_map",
+                "method": "semantic_scroll_map_target",
+                "diagnostic": diagnostic,
+            }
+            return {
+                "center": None, "observation": current_obs,
+                "actions": actions, "status": "absent",
+            }
+        if status not in {"above", "below"}:
+            return None
+
+        record(target_attempt, diagnostic, {
+            "accepted": False, "status": "not_run",
+            "reason": f"target is {status} the current viewport",
+        }, None, "offscreen")
+        if len(actions) >= STITCH_MAX_SCROLL_STEPS:
+            break
+        anchor = list(diagnostic.get("scroll_anchor_px") or [])
+        if len(anchor) != 2:
+            return None
+        direction = "up" if status == "above" else "down"
+        action = _scroll_action(
+            direction, frac=gesture_fraction, slow=True)
+        action["parameters"].update({"x": int(anchor[0]), "y": int(anchor[1])})
+        try:
+            next_obs = host.env.step(action, pause=0.4)
+        except Exception as exc:
+            host._last_live_rebind_observation = {
+                "status": "scroll_failed", "method": "semantic_scroll_map_target",
+                "detail": str(exc), "diagnostic": diagnostic,
+            }
+            return {"center": None, "observation": current_obs,
+                    "actions": actions, "status": "scroll_failed"}
+        actions.append(action)
+        if getattr(host, "_settle_enabled", False):
+            next_obs = host._settle(next_obs)
+        next_obs, _relaunched, on_app = host._ensure_on_app(next_obs)
+        if (not on_app or not isinstance(next_obs, dict)
+                or not next_obs.get("screenshot")):
+            host._last_live_rebind_observation = {
+                "status": "surface_capture_failed",
+                "method": "semantic_scroll_map_target",
+            }
+            return {
+                "center": None, "observation": next_obs,
+                "actions": actions, "status": "surface_capture_failed",
+            }
+        next_shot = next_obs["screenshot"]
+        if frame_stable(shot, next_shot):
+            host._last_live_rebind_observation = {
+                "status": "scroll_stalled",
+                "method": "semantic_scroll_map_target",
+                "diagnostic": diagnostic,
+            }
+            return {
+                "center": None, "observation": next_obs,
+                "actions": actions, "status": "scroll_stalled",
+            }
+        current_obs = next_obs
+        shot = next_shot
+
+    record(STITCH_MAX_SCROLL_STEPS + 1, diagnostic, {
+        "accepted": False, "status": "not_run",
+        "reason": "target not visible before the map-guided safety limit",
+    }, None, "grounding_failed")
+    host._last_live_rebind_observation = {
+        "status": "scroll_safety_limit",
+        "method": "semantic_scroll_map_target",
+        "diagnostic": diagnostic,
+    }
+    return {"center": None, "observation": current_obs,
+            "actions": actions, "status": "scroll_safety_limit"}
 
 def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
                       plan: CandidateContext) -> ExecutionOutcome:
@@ -97,7 +343,8 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
                 source=current_id, action=_ledger_action,
                 element_id="", element_label="",
                 semantic_description=_attempt_label,
-                region="", outcome="attempted", committed=False,
+                region=str(getattr(elem, "region", "") or ""),
+                outcome="attempted", committed=False,
                 evidence={"explorer_native_action": True},
             )
         def _update_event(**changes):
@@ -131,72 +378,37 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
 
     pre_actions: List[Dict[str, Any]] = []
     live_center: Optional[List[int]] = None
-    if getattr(elem, "scroll_steps", 0) > 0:
-        # A browser may restore the scroll offset from the route used to revisit
-        # this page.  Replay depth is meaningful only from the registered top
-        # viewport, so canonicalize before applying the stored depth.
-        restore_top = getattr(host, "_router_restore_canonical_top", None)
-        if callable(restore_top):
-            restored_obs = restore_top(
-                current_id, current_obs, int(elem.scroll_steps))
-            if isinstance(restored_obs, dict) and restored_obs.get("screenshot"):
-                current_obs = restored_obs
-        if not getattr(host, "_is_touch", True):
-            try:
-                _sw, _sh = host._screen_wh(current_obs)
-                host.env.step({"action_type": "MOVE_TO",
-                               "parameters": {"x": int(elem.center[0]),
-                                              "y": int(_sh * 0.5)}}, pause=0.2)
-            except Exception:
-                pass
-        if SCROLL_MAP_ENABLED and not getattr(host, "_is_touch", True):
-            live_center, _map_down = host._map_goto(
-                elem, current_obs,
-                host._state_data.get(current_id, {}).get("elements"))
-            for _ in range(max(0, _map_down)):
-                pre_actions.append(_scroll_action("down"))
-        elif getattr(elem, "_template", None) is not None:
-            scrolled_obs, live_center, n_swipes = host._scroll_locate(elem)
-            if scrolled_obs is not None:
-                current_obs = scrolled_obs
-            for _ in range(n_swipes):
-                pre_actions.append(_scroll_action("down"))
-        else:
-            for _ in range(elem.scroll_steps):
-                pre_actions.append(_scroll_action("down"))
-            scrolled_obs = host._scroll_to_steps(elem.scroll_steps)
-            if scrolled_obs is not None:
-                current_obs = scrolled_obs
-        live_center = host._live_center_for(elem, current_obs)
+    correction_lookup = getattr(host, "_targeting_correction_for", None)
+    correction_hint = (
+        correction_lookup(current_id, elem)
+        if callable(correction_lookup) else "")
+    scroll_map_result = _semantic_scroll_map_target(
+        host, current_id, elem, current_obs,
+        correction_hint=correction_hint)
+    if scroll_map_result is not None:
+        current_obs = scroll_map_result["observation"]
+        pre_actions.extend(scroll_map_result["actions"])
+        live_center = scroll_map_result["center"]
         if _region_guard_reject(elem, live_center):
-            logger.warning("retarget '%s' -> %s is OUTSIDE its region %s — "
-                           "mis-locate, fail-closed", elem.name, live_center,
-                           getattr(elem, "region_bbox", None))
-            host.review_debug.record_event(
-                "retarget_rejected", node=current_id, elem=elem.name,
-                frm=list(elem.center), to=list(live_center),
-                region=list(getattr(elem, "region_bbox", []) or []),
-                scroll_steps=getattr(elem, "scroll_steps", 0))
             live_center = None
         if live_center is None:
             if recover_inherited_target():
                 return done(StageDirective.CONTINUE)
-            if host._retire_live_noninteractive_reclassification(
-                    current_id, elem):
-                host._maybe_save()
-                return done(StageDirective.CONTINUE)
-            logger.warning("below-fold '%s': not confirmed on live frame; "
-                           "skipping click (no blind stale-center tap)",
-                           elem.name)
-            host._record_click_failure(
-                current_id, elem, "below_fold_target_not_confirmed")
+            failure_count = host._record_click_failure(
+                current_id, elem, "scroll_map_target_not_confirmed") or 1
+            logger.warning(
+                "scroll-map target '%s' not confirmed (%s, failure %d); "
+                "continuing traversal", elem.name,
+                scroll_map_result.get("status"), failure_count)
             return done(StageDirective.CONTINUE)
-        if live_center != list(elem.center):
-            logger.info("below-fold live retarget '%s' %s -> %s",
-                        elem.name, elem.center, live_center)
-            elem.center = live_center
+        elem.center = list(live_center)
     else:
-        live_center = host._live_center_for(elem, current_obs)
+        live_center = (
+            host._live_center_for(
+                elem, current_obs, correction_hint=correction_hint)
+            if correction_hint else
+            host._live_center_for(elem, current_obs)
+        )
         if _region_guard_reject(elem, live_center):
             logger.warning("visible retarget '%s' -> %s is OUTSIDE region %s — "
                            "fail-closed", elem.name, live_center,
@@ -209,9 +421,17 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
                     current_id, elem):
                 host._maybe_save()
                 return done(StageDirective.CONTINUE)
-            host._record_click_failure(
-                current_id, elem, "visible_target_not_confirmed")
-            return done(StageDirective.CONTINUE)
+            failure_count = host._record_click_failure(
+                current_id, elem, "visible_target_not_confirmed") or 1
+            if failure_count < 2:
+                live_center = host._live_center_for(elem, current_obs)
+                if _region_guard_reject(elem, live_center):
+                    live_center = None
+                if live_center is None:
+                    host._record_click_failure(
+                        current_id, elem, "visible_target_not_confirmed")
+            if live_center is None:
+                return done(StageDirective.CONTINUE)
         if live_center != list(elem.center):
             logger.info("visible live retarget '%s' %s -> %s",
                         elem.name, elem.center, live_center)
@@ -236,7 +456,9 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     _before_shot = ((current_obs or {}).get("screenshot")
                     if (_verify_effect or host.review_debug.enabled)
                     else None)
-    _attempt_label = (host._stateful_edge_label(elem)
+    _attempt_label = (host._stateful_edge_label(
+                          elem,
+                          _stateful_evidence.get("expected_after_value", ""))
                       if _is_stateful_action
                       else host._edge_label(elem, decision_reason))
     _ledger_action = host._portable_graph_action(action, elem)

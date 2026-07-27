@@ -238,12 +238,20 @@ class LocalHTMLGUIGenEnv:
         self.controller = LocalHTMLController(
             self._page, self.screen_size, self.start_url)
 
-    def fixture_semantic_inventory(self) -> Dict[str, Any]:
-        """Return exact current-viewport fixture blocks/elements for diagnostics."""
+    def fixture_semantic_inventory(
+        self, *, full_surface: bool = False,
+    ) -> Dict[str, Any]:
+        """Return exact fixture blocks/elements for diagnostics.
+
+        The default remains current-viewport only. ``full_surface=True`` is used
+        only after a real scroll sweep has reached the bottom; it lets the
+        fixture-oracle path inventory the already captured full-page surface
+        instead of silently re-reading the restored top viewport.
+        """
         if not self.fixture_oracle_inventory:
             return {}
         return dict(self._page.evaluate(
-            """() => {
+            """(fullSurface) => {
               const oracleNode = document.getElementById("fixture-oracle");
               if (!oracleNode) return {};
               const oracle = JSON.parse(oracleNode.textContent);
@@ -261,17 +269,33 @@ class LocalHTMLGUIGenEnv:
                 const rect = node.getBoundingClientRect();
                 return style.display !== "none" && style.visibility !== "hidden"
                   && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0
-                  && rect.right > 0 && rect.bottom > 0
-                  && rect.left < innerWidth && rect.top < innerHeight;
+                  && rect.right > 0 && rect.left < innerWidth
+                  && (fullSurface || (rect.bottom > 0 && rect.top < innerHeight));
               };
               const controlRows = surface ? (surface.controls || []) : (page.controls || []);
               const controls = new Map(controlRows.map(row => [row.id, row]));
               const blockRows = surface
                 ? [{id: surface.id, role: surface.kind, scrollable: false}]
                 : (page.blocks || []);
+              const blockBox = id => {
+                const matches = [...activeRoot.querySelectorAll(`[data-block-id="${id}"]`)]
+                  .filter(visible);
+                const containers = matches.filter(node => !node.hasAttribute("data-action-id"));
+                const nodes = containers.length ? containers : matches;
+                if (!nodes.length) return null;
+                const rects = nodes.map(node => node.getBoundingClientRect());
+                const left = Math.max(0, Math.min(...rects.map(rect => rect.left)));
+                const top = Math.max(0, Math.min(...rects.map(rect => rect.top)));
+                const right = Math.min(innerWidth, Math.max(...rects.map(rect => rect.right)));
+                const bottom = Math.min(innerHeight, Math.max(...rects.map(rect => rect.bottom)));
+                if (!(left < right && top < bottom)) return null;
+                return [left, top, right, bottom].map((value, index) => Math.round(
+                  value / (index % 2 === 0 ? innerWidth : innerHeight) * 1000));
+              };
               const blocks = new Map(blockRows.map(row => [row.id, {
                 role: row.role, note: `Fixture ${row.role}`,
                 scrollable: Boolean(row.scrollable), fixture_oracle: true,
+                bbox_1000: blockBox(row.id),
                 elements: [],
               }]));
               const typeOf = node => {
@@ -326,6 +350,7 @@ class LocalHTMLGUIGenEnv:
                 const rawCategory = spec?.category || "navigation";
                 const stateful = rawCategory === "stateful";
                 const blockedReason = spec?.blocked_reason || (node.disabled ? "fixture_disabled" : "");
+                const rect = node.getBoundingClientRect();
                 blocks.get(blockId).elements.push({
                   name: spec?.label || labelOf(node), type: spec?.type || typeOf(node),
                   interactive: true,
@@ -340,9 +365,12 @@ class LocalHTMLGUIGenEnv:
                   stateful,
                   state_key: stateful ? id : "",
                   state_value: stateful ? stateValue(id, node) : "unknown",
-                  effect_scope: stateful ? "function_set" : "unknown",
+                  effect_scope: stateful ? (spec?.effect_scope || "unknown") : "unknown",
                   reversible: stateful ? spec?.reversible === true : null,
-                  risk: stateful ? "none" : "unknown",
+                  risk: spec?.risk || (rawCategory === "dangerous" ? "unknown" : "none"),
+                  bbox_xywh: fullSurface
+                    ? [rect.left, rect.top + scrollY, rect.width, rect.height]
+                    : undefined,
                   identity_anchor: true,
                 });
               }
@@ -374,9 +402,11 @@ class LocalHTMLGUIGenEnv:
                 surface_scrollable: surface ? Boolean(surface.scrollable)
                   : page.scroll?.classification === "scrollable",
                 is_system_dialog: false, is_interruption: false,
-                blocks: [...blocks.values()].filter(block => block.elements.length),
+                blocks: [...blocks.values()].filter(
+                  block => block.elements.length || block.scrollable),
               };
-            }"""
+            }""",
+            bool(full_surface),
         ) or {})
 
     def resolve_fixture_grounding(self, element: Any) -> Dict[str, Any]:
@@ -455,7 +485,12 @@ class LocalHTMLGUIGenEnv:
                 return "button";
               };
               const rows = [...document.querySelectorAll("[data-action-id]")]
-                .filter(node => visible(node) && controlsById.has(node.dataset.actionId))
+                .filter(node => {
+                  if (!visible(node)) return false;
+                  if (controlsById.has(node.dataset.actionId)) return true;
+                  return node.getAttribute("aria-current") === "page"
+                    || node.getAttribute("aria-pressed") === "true";
+                })
                 .map(node => {
                   const actionId = node.dataset.actionId;
                   const control = controlsById.get(actionId) || {};

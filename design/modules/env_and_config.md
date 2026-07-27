@@ -109,7 +109,11 @@ Local HTML 默认仍是 screenshot/pixel-only。调试时可独立设置
 fixture 真值区块/元素并跳过 semantic inventory、block localization、block
 identity；后者提供当前帧真值点击坐标并跳过 target grounding 与 target
 reviewer。Page/Variant、Router、frontier、scroll ledger 和 completion 仍走框架
-原逻辑。两个开关用于其他 provider 时 fail closed。Local HTML 将框架 `dx/dy`
+原逻辑。oracle inventory 为每个实际可见区块提供当前视口内的归一化 bbox；普通
+navigation/input/stateful 控件默认是 `risk=none`，只有显式 dangerous 且未给出
+risk 的控件保持 `unknown`。完成真实滚动 sweep 后，诊断路径可请求已扫过 surface
+的完整控件清单及文档坐标，但这不会替代滚动、截图或完成证据。两个开关用于其他
+provider 时 fail closed。Local HTML 将框架 `dx/dy`
 滚轮格数按每格 100 Playwright 像素换算，避免 8px 小位移被误判为 static。
 
 ### VMware provider 生命周期边界
@@ -219,3 +223,16 @@ spellings used by return verification, including `RIGHT_CLICK`, `DOUBLE_CLICK`,
 `DRAG_TO`, `TYPING`, and `SCROLL` with `dx/dy`, while retaining older aliases.
 Native recipes are stored on verified graph edges and translated only by the
 environment adapter at execution time.
+
+## Mingle fixture state semantics (2026-07-23)
+
+Mingle stateful controls declare `effect_scope` in the oracle. The Local HTML
+adapter passes that field through and uses `unknown` when it is absent; it does
+not classify every stateful control as `function_set`. Search is currently
+`function_set`, while favorite, message notifications, and mute are `data_only`.
+
+Fixture inventory retains read-only identity anchors, Regions that are scrollable
+but contain no interactive control, and explicit oracle group/state/effect fields.
+After a real Region sweep, the matching full-surface fixture inventory can be used
+without a VLM long-image inventory call. These behaviors are diagnostic fixture
+truth and do not change the formal screenshot/VLM inventory contract.

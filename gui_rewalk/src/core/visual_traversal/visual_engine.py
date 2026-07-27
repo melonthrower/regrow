@@ -37,6 +37,11 @@ from .visual_perception import (
     VisualPerception,
     _normalize_surface_kind,
 )
+from .stateful import (
+    is_active_restore_candidate,
+    normalize_state_key,
+    unresolved_stateful_probe_requires_restore,
+)
 from .visual_state import (VisualStateRegistry, ElementMatcher,
                            assign_element_uids, compute_variant_signature,
                            signature_names)
@@ -72,8 +77,9 @@ from .grounding.stitch import (
 )
 from .runtime.contracts import PerceptionUnavailable
 from .runtime.runner import run_traversal
+from .runtime.scheduling import available_unvisited_candidates
 from .runtime.recovery import adopt_relaunch_landing
-from .state.registration import register_observation
+from .state.registration import register_observation, retry_semantic_scroll_audit
 from .visual_resume import (
     VisualResumeRebuilder,
     abnormal_button_key as resume_abnormal_button_key,
@@ -437,11 +443,13 @@ class VisualTraversalEngine:
         # the shared region ledger), preventing an infinite retry while allowing
         # the same shared button to be resolved from another stable page.
         self._click_failures: Dict[Tuple[str, str], int] = {}
+        self._targeting_corrections: Dict[Tuple[str, str], str] = {}
         # Terminal button failures. Shared desktop regions use region_id+name;
         # pages without a stable region fall back to state_id+uid/name.
         self._abnormal_buttons: set[tuple[str, str, str]] = set()
         self._last_off_app_kind = ""
         self._last_off_app_reason = ""
+        self._last_off_app_recovered_by_back = False
         # [2026-07-07 用户 问题1] 串页自纠状态: 上一帧真实区块集(自检免费复用)、
         # 每条串页边触发计数、隔离边集(router 规划绕开)。
         self._last_arrival_rset: set = set()
@@ -498,18 +506,20 @@ class VisualTraversalEngine:
             register_landing_fn=self._router_register_actual_landing,
             quarantined_edges=self._quarantined_edges)   # [问题1] 绕开串页隔离边
         logger.info("[M1] graph router ACTIVE (sole backtrack mechanism)")
-        # Global failed-backtrack budget. The contacts run looped ~60min with 56
-        # failed backtracks (each fires a slow kill+clear+relaunch that the app
-        # increasingly didn't survive) and never even flushed graph.json. Cap the
-        # TOTAL number of failed backtracks across the whole run: once exceeded,
-        # the BFS frontier is effectively unreachable from here, so stop cleanly
-        # (and we always flush the graph) instead of burning the wall-clock cap.
+        # Diagnostic total only. Route retirement is bounded per historical
+        # target; failures from unrelated targets must not terminate the run.
         self._backtrack_fail_count = 0
         # Route failures are transient run evidence, not permanent graph truth.
         # A target is cooled down until new graph progress appears; unresolved
         # cooled work produces routing_incomplete rather than frontier_empty.
         self._route_blocked_targets: set[str] = set()
         self._route_failures: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self._route_target_failure_counts: Dict[str, int] = {}
+        # Invalid Explorer output is local to one State/Region. Keep it out of
+        # the active frontier until other work has run, without claiming any
+        # controls covered or absent.
+        self._explorer_deferred_regions: set[Tuple[str, str]] = set()
+        self._explorer_region_failure_counts: Dict[Tuple[str, str], int] = {}
         self._return_probe_status: Dict[Tuple[str, str], Dict[str, Any]] = {}
         # Thrash guard. Backtrack work (BACK presses, pm-clear relaunches, replay)
         # does NOT increment _action_count, so a run that SUCCEEDS at each
@@ -835,10 +845,23 @@ class VisualTraversalEngine:
         return ScrollRuntime(ScrollContext(
             env=self.env, perception=self.perception,
             focus_guard=getattr(self, "focus_guard", None),
+            page_judge=getattr(self, "page_judge", None),
+            block_identity_judge=getattr(
+                self, "block_identity_judge", None),
+            region_registry=getattr(self, "region_registry", None),
+            writer=getattr(self, "writer", None),
+            state_data=getattr(self, "_state_data", {}),
+            pending_transition=getattr(self, "_pending_transition", None),
             is_touch=getattr(self, "_is_touch", True),
             stitch_node_image=getattr(self, "_stitch_node_image", False),
             last_scroll_frames=list(getattr(self, "_last_scroll_frames", [])),
             last_scroll_offsets=list(getattr(self, "_last_scroll_offsets", [])),
+            semantic_scroll_seed_region_crops=dict(getattr(
+                self, "_semantic_scroll_seed_region_crops", {}) or {}),
+            semantic_scroll_seed_region_bboxes=dict(getattr(
+                self, "_semantic_scroll_seed_region_bboxes", {}) or {}),
+            semantic_scroll_force_top=bool(getattr(
+                self, "_semantic_scroll_force_top", False)),
             frame_phash=self._frame_phash, screen_wh=self._screen_wh,
             record_scroll_evidence=self._record_scroll_evidence,
             map_to_top=self._map_to_top,
@@ -876,53 +899,6 @@ class VisualTraversalEngine:
 
     def _scroll_back_to_top(self, top_view, down_steps):
         return self._new_scroll_runtime()._scroll_back_to_top(top_view, down_steps)
-
-    def _scroll_to_steps(self, target_steps):
-        return self._new_scroll_runtime()._scroll_to_steps(target_steps)
-
-    def _router_restore_canonical_top(self, source_id, obs, target_steps):
-        """Return a routed long-page landing to its registered top frame.
-
-        Browser/OS Back may restore the previous scroll offset.  Replaying the
-        discovery depth from that offset can overshoot the target, so compare
-        live frames with the source State's canonical pHash and scroll upward
-        until that top frame is reached.  Missing/corrupt evidence fails soft;
-        final live grounding still fails closed before any click.
-        """
-        states = getattr(getattr(self, "registry", None), "_states", {}) or {}
-        material = states.get(str(source_id))
-        top_hash = material[0] if isinstance(material, tuple) and material else None
-        if top_hash is None or not isinstance(obs, dict) or not obs.get("screenshot"):
-            return obs
-
-        def at_top(candidate):
-            try:
-                return (self._frame_phash(candidate["screenshot"]) - top_hash) \
-                    <= VIEW_STABLE_DISTANCE
-            except Exception:
-                return False
-
-        current = obs
-        if at_top(current):
-            return current
-        up_action = (_scroll_action("up")
-                     if getattr(self, "_is_touch", True)
-                     else {"action_type": "SCROLL",
-                           "parameters": {"dy": DESKTOP_WHEEL_CLICKS}})
-        for _ in range(max(4, int(target_steps or 0) + 3)):
-            try:
-                next_obs = self.env.step(
-                    up_action, pause=DEFAULT_PAUSE)
-            except Exception as exc:
-                logger.debug("router restore-to-top failed: %s", exc)
-                break
-            if not isinstance(next_obs, dict) or not next_obs.get("screenshot"):
-                break
-            current = next_obs
-            if at_top(current):
-                return current
-        return current
-
 
     # [REGION-SCROLL CHANGE 2b — entire method is additive; revert: delete it]
 
@@ -1106,10 +1082,6 @@ class VisualTraversalEngine:
     def _map_goto_once(self, elem, obs, node_elements=None):
         return self._call_locate_runtime(
             "_map_goto_once", elem, obs, node_elements)
-
-    def _scroll_locate(self, elem: VisualElement
-                       ) -> Tuple[Optional[Dict[str, Any]], Optional[List[int]], int]:
-        return self._call_locate_runtime("_scroll_locate", elem)
 
     def _ocr_text_at(self, shot_bytes, center, tmpl_shape):
         return self._call_locate_runtime(
@@ -1329,8 +1301,10 @@ class VisualTraversalEngine:
         )
 
 
-    def _live_center_for(self, elem: VisualElement,
-                         obs: Optional[Dict[str, Any]]) -> Optional[List[int]]:
+    def _live_center_for(
+        self, elem: VisualElement, obs: Optional[Dict[str, Any]],
+        correction_hint: str = "",
+    ) -> Optional[List[int]]:
         """Return the reviewed Qwen-grounded center on the current frame.
 
         Historical geometry, OCR, templates and scroll maps may bring a target
@@ -1350,7 +1324,8 @@ class VisualTraversalEngine:
                 getattr(self, "writer", None),
                 "save_target_grounding_attempt", None),
         )
-        center = targeting.live_center_for(elem, obs)
+        center = targeting.live_center_for(
+            elem, obs, correction_hint=correction_hint)
         self._last_live_rebind_observation = targeting.last_observation
         return center
 
@@ -1392,11 +1367,13 @@ class VisualTraversalEngine:
             candidate.blocked_reason = fresh.blocked_reason
             candidate.stateful = False
             candidate.visited = True
+            candidate.exploration_status = "terminal"
             candidate.abnormal_reason = ""
             candidate.abnormal_detail = ""
         elem.interactive = False
         elem.category = "display"
         elem.visited = True
+        elem.exploration_status = "terminal"
         self._click_failures.pop((state_id, elem.uid or elem.name), None)
 
         graph_reclassify = getattr(
@@ -1486,17 +1463,21 @@ class VisualTraversalEngine:
         return before in known and after in known and before != after
 
     @classmethod
-    def _stateful_edge_label(cls, elem: VisualElement) -> str:
+    def _stateful_edge_label(
+        cls, elem: VisualElement, target_value: str = "",
+    ) -> str:
         key = (getattr(elem, "state_key", "") or getattr(elem, "name", "")
                or "state").strip().replace("_", " ")
-        target = cls._stateful_target_value(elem)
+        target = str(target_value or "").strip().lower()
+        if target not in {"off", "on"}:
+            target = cls._stateful_target_value(elem)
         return f"Set {key} {target}" if target != "unknown" else f"Toggle {key}"
 
     def _state_value_on_state(self, state_id: str, state_key: str) -> str:
-        wanted = (state_key or "").strip().lower()
+        wanted = normalize_state_key(state_key)
         for candidate in (self._state_data.get(state_id, {}).get("elements", []) or []):
-            if ((getattr(candidate, "state_key", "") or "").strip().lower()
-                    == wanted):
+            if normalize_state_key(
+                    getattr(candidate, "state_key", "")) == wanted:
                 return (getattr(candidate, "state_value", "") or "unknown").strip().lower()
         return "unknown"
 
@@ -1622,6 +1603,11 @@ class VisualTraversalEngine:
             key: count for key, count in self._click_failures.items()
             if str(key[0]) != provisional_state
         }
+        self._targeting_corrections = {
+            key: hint for key, hint in getattr(
+                self, "_targeting_corrections", {}).items()
+            if str(key[0]) != provisional_state
+        }
         self._quarantined_edges = {
             edge for edge in self._quarantined_edges
             if provisional_state not in edge
@@ -1656,25 +1642,62 @@ class VisualTraversalEngine:
         max_actions = int(getattr(self, "max_actions", 200) or 200)
 
         if active:
-            key = str(active.get("state_key") or "").strip().lower()
+            host_states = {
+                str(active.get("source_state") or ""),
+                str(active.get("mutated_state") or ""),
+            }
+            current_is_mutated = (
+                str(state_id) == str(active.get("mutated_state") or ""))
+            key = normalize_state_key(active.get("state_key"))
+            baseline = {
+                str(item) for item in (active.get("baseline_candidates") or [])
+                if str(item)
+            }
             inverse: List[VisualElement] = []
             local: List[VisualElement] = []
+            restore_candidate_key = str(
+                active.get("restore_candidate_key") or "")
             transient_inverse = active.get("inverse_element")
-            if transient_inverse is not None:
+            if (current_is_mutated
+                    and transient_inverse is not None
+                    and self._is_active_restore_candidate(
+                        active, transient_inverse)):
                 inverse.append(transient_inverse)
+            elif current_is_mutated and restore_candidate_key:
+                for candidate in (
+                        self._state_data.get(state_id, {}).get(
+                            "elements", []) or []):
+                    if self._is_active_restore_candidate(active, candidate):
+                        inverse.append(candidate)
+                        break
             for candidate in candidates:
+                if self._is_active_restore_candidate(active, candidate):
+                    if candidate not in inverse:
+                        inverse.append(candidate)
+                    continue
                 if candidate.is_safe_stateful_surface():
-                    if ((candidate.state_key or "").strip().lower() == key):
+                    if (not restore_candidate_key
+                            and normalize_state_key(candidate.state_key) == key):
                         if candidate not in inverse:
                             inverse.append(candidate)
                     # No independent state axis while another one is active.
                     continue
-                if (getattr(candidate, "region", "") or "") in {
-                        "nav_sidebar", "tab_bar"}:
-                    # Do not leave the mutation branch through shared chrome.
-                    continue
-                if active.get("explore_local_functions", True):
+                if (current_is_mutated
+                        and active.get("explore_local_functions", True)
+                        and self._stateful_candidate_key(candidate)
+                        not in baseline):
                     local.append(candidate)
+
+            # A corrected/re-registered Variant may be the only live route back
+            # to this transaction.  It may host the exact inverse, but it must
+            # never borrow the stored element object or expose unrelated local
+            # work from a different State.
+            if str(state_id) not in host_states:
+                if inverse:
+                    for candidate in inverse:
+                        candidate.priority = -2
+                    return inverse
+                return []
 
             # The last budgeted GUI action is reserved for restoration.  Routing
             # back to the mutated state uses graph replay but not exploration
@@ -1716,29 +1739,37 @@ class VisualTraversalEngine:
         safe.sort(key=lambda e: (getattr(e, "priority", -1), e.state_key, e.name))
         return safe[:1]
 
+    @staticmethod
+    def _stateful_candidate_key(elem: VisualElement) -> str:
+        """Stable semantic key used to detect functions exposed by a mutation."""
+        return "|".join((
+            _norm_name(str(getattr(elem, "name", "") or "")),
+            str(getattr(elem, "region", "") or "").strip().lower(),
+            str(getattr(elem, "el_type", "") or "").strip().lower(),
+            str(getattr(elem, "group", "") or "").strip().lower(),
+        ))
+
+    def _is_active_restore_candidate(
+        self, active: Dict[str, Any], elem: VisualElement,
+    ) -> bool:
+        return is_active_restore_candidate(
+            active, elem, candidate_key=self._stateful_candidate_key)
+
     def _commit_explored(self, state_id: str, elem: VisualElement,
                          is_seed: bool) -> None:
-        """Commit coverage only after a click is located, executed and verified."""
-        elem.visited = True
-        if elem.is_safe_stateful_surface():
-            # Coverage is node-state-local.  OFF and ON often share the same crop
-            # UID, region, and label; global/share ledgers would erase the inverse.
-            self._click_failures.pop((state_id, elem.uid or elem.name), None)
-            return
-        self._visited_uids.add(elem.uid)
-        rid = getattr(elem, "region_id", "") or ""
-        if rid and self.region_registry and not is_seed:
-            self.region_registry.mark_clicked(rid, elem.name)
-        group = (getattr(elem, "group", "") or "").strip()
-        if group and not is_peer_navigation_role(
-                getattr(elem, "region", "") or ""):
-            self._explored_groups.add((state_id, group))
-        if not is_seed:
-            self.mem.mark_explored(
-                state_id, elem.name,
-                global_scope=(self._is_chrome_name(elem.name)
-                              or self._is_shared_button(elem.name)))
-        self._click_failures.pop((state_id, elem.uid or elem.name), None)
+        """Record one verified attempt without completing the whole button."""
+        elem.visited = str(getattr(
+            elem, "exploration_status", "") or "") in {
+                "complete", "covered", "semantic_only", "terminal"}
+        key = (state_id, elem.uid or elem.name)
+        self._click_failures.pop(key, None)
+        getattr(self, "_targeting_corrections", {}).pop(key, None)
+
+    def _targeting_correction_for(
+        self, state_id: str, elem: VisualElement,
+    ) -> str:
+        return str(getattr(self, "_targeting_corrections", {}).get(
+            (state_id, elem.uid or elem.name), "") or "")
 
     def _record_click_failure(self, state_id: str, elem: VisualElement,
                               reason: str) -> int:
@@ -1751,13 +1782,39 @@ class VisualTraversalEngine:
         key = (state_id, elem.uid or elem.name)
         count = self._click_failures.get(key, 0) + 1
         self._click_failures[key] = count
+        corrections = getattr(self, "_targeting_corrections", None)
+        if corrections is None:
+            corrections = {}
+            self._targeting_corrections = corrections
+        if reason == "no_effect" and count == 1:
+            observation = getattr(self, "_last_live_rebind_observation", None)
+            diagnostic = (
+                observation.get("diagnostic")
+                if isinstance(observation, dict) else None
+            )
+            point = (
+                diagnostic.get("click_point_1000")
+                if isinstance(diagnostic, dict) else None
+            )
+            if isinstance(point, (list, tuple)) and len(point) == 2:
+                corrections[key] = (
+                    f"The previous click at normalized point "
+                    f"[{int(point[0])},{int(point[1])}] was executed and "
+                    "produced no visible or structured effect. Do not repeat "
+                    "that point. Select a visibly different, directly "
+                    "operable part of the same target where a click would "
+                    "trigger the requested function. If no such point can be "
+                    "confirmed, return found=false."
+                )
         self.review_debug.record_event(
             "click_rejected", node=state_id, elem=elem.name,
             reason=reason, attempt=count)
         if count >= 2:
+            corrections.pop(key, None)
             if reason in {
                     "below_fold_target_not_confirmed",
-                    "visible_target_not_confirmed"}:
+                    "visible_target_not_confirmed",
+                    "scroll_map_target_not_confirmed"}:
                 terminal_reason = "target_rebind_failed"
             elif reason == "env_step_failed":
                 terminal_reason = "action_execution_failed"
@@ -1778,6 +1835,11 @@ class VisualTraversalEngine:
                 terminal_reason,
                 (f"two attempts were rejected ({reason}); the control is "
                  "retired locally without claiming shared coverage"),
+                evidence={
+                    "kind": "bounded_local_failure",
+                    "attempts_used": count,
+                    "failure_kind": reason,
+                },
             )
             logger.error("click target '%s' rejected twice (%s) — retiring on "
                          "node %s without shared-ledger coverage",
@@ -1812,7 +1874,9 @@ class VisualTraversalEngine:
         """
         if kind in {"target_missing", "crash_dialog"}:
             return "app_crash"
-        if kind == "external_app":
+        if kind == "screenshot_unavailable":
+            return "unobservable_surface"
+        if kind in {"external_app", "different_app"}:
             return "external_app"
         return None
 
@@ -1823,11 +1887,13 @@ class VisualTraversalEngine:
         reason: str,
         detail: str,
         action: Optional[Dict[str, Any]] = None,
+        evidence: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Retire and persist a terminal button without claiming coverage/edge."""
         reason = str(reason or "unknown")
         detail = str(detail or "")[:240]
         elem.visited = True
+        elem.exploration_status = "terminal"
         elem.abnormal_reason = reason
         elem.abnormal_detail = detail
         key = self._abnormal_button_key(state_id, elem)
@@ -1846,6 +1912,7 @@ class VisualTraversalEngine:
                 reason=reason,
                 detail=detail,
                 action=action,
+                evidence=evidence,
             )
         logger.error(
             "TERMINAL BUTTON '%s': reason=%s state=%s region_id=%s detail=%s "
@@ -1870,8 +1937,94 @@ class VisualTraversalEngine:
             except Exception:
                 pass
 
-    def _router_identify(self, obs, source_id=None):
+    def _state_page_or_occurrence_id(self, state_id: str) -> str:
+        data = self._state_data.get(str(state_id)) or {}
+        page_id = str(data.get("page_id") or "")
+        if page_id:
+            return page_id
+        try:
+            node = self.graph.graph.nodes.get(str(state_id), {})
+            page_id = str(node.get("page_id") or "")
+        except Exception:
+            page_id = ""
+        return page_id or str(state_id or "")
+
+    def _entry_source_page_id(self, state_id: str) -> str:
+        """Return the first verified forward host of one execution State."""
+        data = self._state_data.get(str(state_id)) or {}
+        stored = str(data.get("entry_source_page_id") or "")
+        if stored:
+            return stored
+        edges = list(getattr(self.graph, "action_edges", ()) or ())
+        indexed = list(enumerate(edges))
+        indexed.sort(key=lambda item: (
+            int(item[1].get("action_index") or 10 ** 12), item[0]))
+        non_entry_effects = {
+            "return", "dismiss_overlay", "return_native_action",
+            "return_via_control", "shared_action",
+        }
+        for _index, edge in indexed:
+            if str(edge.get("target") or "") != str(state_id):
+                continue
+            source = str(edge.get("source") or "")
+            if not source or source == str(state_id):
+                continue
+            effect_kind = str(edge.get("effect_kind") or "forward").casefold()
+            if effect_kind in non_entry_effects:
+                continue
+            return self._state_page_or_occurrence_id(source)
+        return ""
+
+    def _router_candidate_matches_source(
+            self, candidate_id: str, source_id: str,
+            step: Optional[Dict[str, Any]]) -> bool:
+        """Keep Page identity broad while execution occurrences stay host-local."""
+        if not source_id or not step:
+            return True
+        effect_kind = str(step.get("effect_kind") or "forward").casefold()
+        if effect_kind in {
+                "return", "dismiss_overlay", "return_native_action",
+                "return_via_control", "shared_action"}:
+            return True
+        entry_page = self._entry_source_page_id(candidate_id)
+        if not entry_page:
+            return True
+        source_page = self._state_page_or_occurrence_id(source_id)
+        return not source_page or source_page == entry_page
+
+    def _router_identity_candidates_for_source(
+            self, candidate_ids, source_id: str,
+            step: Optional[Dict[str, Any]]):
+        candidate_ids = list(dict.fromkeys(str(item) for item in candidate_ids))
+        compatible = [
+            state_id for state_id in candidate_ids
+            if self._router_candidate_matches_source(
+                state_id, str(source_id or ""), step)
+        ]
+        return compatible or candidate_ids
+
+    def _accept_router_identity_candidate(
+            self, candidate_id: str, source_id: str,
+            step: Optional[Dict[str, Any]]) -> bool:
+        if self._router_candidate_matches_source(
+                candidate_id, str(source_id or ""), step):
+            return True
+        self._router_source_local_page_match = {
+            "source_id": str(source_id or ""),
+            "state_id": str(candidate_id),
+        }
+        self._router_diagnostic(
+            "router_identity_source_occurrence_split",
+            source_id=source_id, matched_state_id=candidate_id,
+            entry_source_page_id=self._entry_source_page_id(candidate_id),
+            current_source_page_id=self._state_page_or_occurrence_id(
+                str(source_id or "")),
+        )
+        return False
+
+    def _router_identify(self, obs, source_id=None, step=None):
         """Judge all source neighbors, then all pages; never the final target."""
+        self._router_source_local_page_match = None
         try:
             els = None
             shot = obs.get("screenshot") if isinstance(obs, dict) else None
@@ -1888,16 +2041,18 @@ class VisualTraversalEngine:
                         exact_ids = list(exact_lookup(shot)) \
                             if callable(exact_lookup) else []
                         if len(exact_ids) == 1:
+                            if not self._accept_router_identity_candidate(
+                                    exact_ids[0], str(source_id or ""), step):
+                                return None
                             self._router_diagnostic(
                                 "router_identity_exact_frame",
                                 source_id=source_id, state_id=exact_ids[0])
                             return exact_ids[0]
-                        # Inventory supplies the current human-readable name.
-                        # Only the unique registered candidate with that name is
-                        # eligible for the final two-full-screenshot comparison.
+                        # Inventory supplies a compact text observation used only
+                        # to shortlist one plausible registered screenshot. The
+                        # final identity decision still compares the two full
+                        # screenshots and never trusts transient wording alone.
                         els = self.perception.semantic_inventory(shot)
-                        live_surface = _normalize_surface_kind(getattr(
-                            self.perception, "last_surface_kind", "page"))
 
                         from .state.map_guided import candidate_payloads
                         judge = getattr(self, "page_judge", None)
@@ -1911,35 +2066,65 @@ class VisualTraversalEngine:
                                 else list(global_ids)
                             )
                             local_ids = list(dict.fromkeys(local_ids))
+                            judged_local_ids = (
+                                self._router_identity_candidates_for_source(
+                                    local_ids, str(source_id or ""), step))
                             payloads = candidate_payloads(
-                                local_ids, self.registry, self._node_descriptor,
+                                judged_local_ids, self.registry,
+                                self._node_descriptor,
                                 page_name=str(getattr(
                                     self.perception, "last_page_name", "") or ""))
                             self._router_diagnostic(
                                 "router_identity_candidates", stage="neighbors",
                                 source_id=source_id, candidates=local_ids)
                             current_observation = {
-                                "page": str(getattr(
+                                "name": str(getattr(
                                     self.perception, "last_page_name", "") or ""),
-                                "surface": live_surface,
-                                "blocks": [{
-                                    "role": str(block.get("role") or ""),
-                                    "targets": list(
-                                        block.get("element_names") or []),
-                                } for block in (
-                                    getattr(self.perception,
-                                            "last_semantic_blocks", []) or [])],
+                                "targets": list(dict.fromkeys(
+                                    " ".join(str(getattr(element, "name", "") or "").split())
+                                    for element in (els or [])
+                                    if str(getattr(element, "name", "") or "").strip()
+                                )),
                             }
+                            expected_id = str((step or {}).get("dst") or "")
                             choice = judge.which_page(
                                 shot, payloads,
                                 current_observation=current_observation) \
                                 if payloads else "NEW"
                             if choice in {item["sid"] for item in payloads}:
-                                return choice
+                                if (expected_id
+                                        and choice != expected_id
+                                        and expected_id in judged_local_ids):
+                                    expected_payload = candidate_payloads(
+                                        [expected_id], self.registry,
+                                        self._node_descriptor,
+                                        page_name=current_observation["name"])
+                                    expected_choice = judge.which_page(
+                                        shot, expected_payload,
+                                        current_observation=current_observation) \
+                                        if expected_payload else "NEW"
+                                    if expected_choice == expected_id:
+                                        if self._accept_router_identity_candidate(
+                                                expected_id,
+                                                str(source_id or ""), step):
+                                            self._router_diagnostic(
+                                                "router_identity_ambiguous_expected",
+                                                source_id=source_id,
+                                                independent_match=choice,
+                                                state_id=expected_id)
+                                            return expected_id
+                                        return None
+                                if self._accept_router_identity_candidate(
+                                        choice, str(source_id or ""), step):
+                                    return choice
+                                return None
                             expanded_ids = list(dict.fromkeys(
                                 [*local_ids, *global_ids]))
+                            judged_expanded_ids = (
+                                self._router_identity_candidates_for_source(
+                                    expanded_ids, str(source_id or ""), step))
                             expanded = candidate_payloads(
-                                expanded_ids, self.registry,
+                                judged_expanded_ids, self.registry,
                                 self._node_descriptor,
                                 page_name=str(getattr(
                                     self.perception, "last_page_name", "") or ""))
@@ -1955,7 +2140,10 @@ class VisualTraversalEngine:
                                     if expanded else "NEW"
                                 if choice in {
                                         item["sid"] for item in expanded}:
-                                    return choice
+                                    if self._accept_router_identity_candidate(
+                                            choice, str(source_id or ""), step):
+                                        return choice
+                                    return None
                     else:
                         els = self.perception.detect_and_name(shot)
                 except Exception as exc:
@@ -1965,6 +2153,11 @@ class VisualTraversalEngine:
                     if semantic:
                         return None
                     els = None
+            if bool(getattr(self.perception, "use_semantic_inventory", False)):
+                # Semantic candidate comparison is authoritative. Region sets
+                # and transient element labels must not get a second chance to
+                # choose a different State after the VLM returned no match.
+                return None
             return self._frame_state_id(obs, els)
         except Exception as exc:
             self._router_diagnostic(
@@ -1984,11 +2177,14 @@ class VisualTraversalEngine:
                 reason="off_app")
             return None
         source = self._state_data[source_id]
+        source_local_match = getattr(
+            self, "_router_source_local_page_match", None)
         action = dict(step.get("action") or {})
         if not action:
             if (step.get("virtual_action")
                     or str(step.get("effect_kind") or "").casefold() in {
-                        "return", "dismiss_overlay", "return_native_action"}):
+                        "return", "dismiss_overlay", "return_native_action",
+                        "return_via_control"}):
                 action = (
                     {"action_type": "navigate_back"}
                     if getattr(self, "_is_touch", True) else
@@ -2015,6 +2211,14 @@ class VisualTraversalEngine:
                     "source_id": source_id,
                     "clicked_label": label,
                     "requires_fresh_observation": True,
+                    "effect_kind": str(step.get("effect_kind") or "forward"),
+                    "force_new_occurrence": bool(
+                        isinstance(source_local_match, dict)
+                        and str(source_local_match.get("source_id") or "")
+                        == source_id),
+                    "matched_page_state_id": (
+                        str(source_local_match.get("state_id") or "")
+                        if isinstance(source_local_match, dict) else ""),
                 },
             )
         except PerceptionUnavailable as exc:
@@ -2027,6 +2231,7 @@ class VisualTraversalEngine:
             state_id=landing.state_id, is_new=landing.is_new)
         if landing.is_new:
             self._route_blocked_targets.clear()
+            self._route_target_failure_counts.clear()
         return landing.state_id
 
     @staticmethod
@@ -2096,7 +2301,7 @@ class VisualTraversalEngine:
             self._router_diagnostic("router_back_no_progress", reason="no_screenshot")
             return obs
         if not source_id:
-            source_id = self._frame_state_id(obs)
+            source_id = self._router_identify(obs)
         state_data = getattr(self, "_state_data", {})
         elements = list((state_data.get(str(source_id)) or {}).get(
             "elements") or [])
@@ -2159,7 +2364,7 @@ class VisualTraversalEngine:
             return None, None
 
     def _router_click_button(self, source_id, name, region_id, region, obs):
-        """Resolve one durable Router target and return dispatch status."""
+        """Ask the live VLM to ground one graph-selected semantic action."""
         from .navigation.router import RouterClickResult, _norm as _rnorm
         def fail(reason, **extra):
             self._router_diagnostic(
@@ -2173,23 +2378,27 @@ class VisualTraversalEngine:
             state = self._state_data.get(source_id)
             if not isinstance(state, dict):
                 return fail("missing_state")
+            # The route edge already selected the stable action. Never bind it
+            # by comparing its canonical label with a fresh raw inventory.
+            # Current coordinates come from live grounding below.
             want = _rnorm(name)
-            live_state_id = str(getattr(
-                self, "_last_live_observation_state_id", "") or "")
-            live_elements = list(getattr(
-                self, "_last_live_observation_elements", None) or [])
-            candidates = (live_elements if live_state_id == str(source_id)
-                          and live_elements else
-                          list(state.get("elements", []) or []))
-            named = [element for element in candidates
-                     if _rnorm(getattr(element, "name", "")) == want]
-            scoped = [element for element in named
-                      if str(getattr(element, "region_id", "") or "")
-                      == str(region_id or "")]
-            # Region identity is the strongest selector. A unique current-frame
-            # semantic label remains executable when block alignment jittered;
-            # grounding below still proves its live click point.
-            matches = scoped if scoped else (named if len(named) == 1 else [])
+            stored = [element for element in state.get("elements", []) or []
+                      if _rnorm(getattr(element, "name", "")) == want
+                      and (not region_id or str(getattr(
+                          element, "region_id", "") or "") == str(region_id))]
+            if len(stored) == 1:
+                target = stored[0]
+            else:
+                target = VisualElement(
+                    id=-1, name=str(name or ""), bbox_xywh=[0, 0, 0, 0],
+                    center=[0, 0], el_type="target", interactive=True,
+                    category="navigation", region=str(region or ""),
+                    region_id=str(region_id or ""),
+                    geometry_status="semantic_only")
+            self._router_diagnostic(
+                "router_click_binding", source_id=source_id,
+                region_id=region_id, target=name,
+                runtime_matches=len(stored))
         else:
             try:
                 matches = self.perception.detect_and_name(shot)
@@ -2202,27 +2411,22 @@ class VisualTraversalEngine:
                       if region and _rnorm(getattr(element, "region", "")) == _rnorm(region)]
             if scoped:
                 matches = scoped
-        if len(matches) != 1:
-            reason = "target_missing" if not matches else "target_ambiguous"
-            return fail(reason, region_role=region, match_count=len(matches))
-        target = matches[0]
-        center = self._live_center_for(target, obs)
-        if center is None and int(getattr(target, "scroll_steps", 0) or 0) > 0:
-            # A verified route edge may originate below the canonical top of a
-            # long page.  Runtime elements retain the discovery scroll depth;
-            # replay it before declaring the durable semantic target missing.
-            steps = int(target.scroll_steps)
-            obs = self._router_restore_canonical_top(source_id, obs, steps)
-            # The stored discovery depth is a bounded hint, not exact geometry:
-            # wheel/touch displacement can differ after Back or relaunch.  Try
-            # the recorded depth, then at most two single-step live rebinds.
-            for replay_steps in (steps, 1, 1):
-                scrolled_obs = self._scroll_to_steps(replay_steps)
-                if isinstance(scrolled_obs, dict) and scrolled_obs.get("screenshot"):
-                    obs = scrolled_obs
-                    center = self._live_center_for(target, obs)
-                if center is not None:
-                    break
+            if len(matches) != 1:
+                reason = "target_missing" if not matches else "target_ambiguous"
+                return fail(reason, region_role=region, match_count=len(matches))
+            target = matches[0]
+        from .runtime.execution import _semantic_scroll_map_target
+        map_result = _semantic_scroll_map_target(
+            self, str(source_id), target, obs)
+        if map_result is not None:
+            obs = map_result["observation"]
+            center = map_result["center"]
+            if center is None:
+                return fail(
+                    "scroll_map_target_not_confirmed",
+                    status=map_result.get("status"))
+        else:
+            center = self._live_center_for(target, obs)
         if center is None:
             return fail("targeting_failed")
         try:
@@ -2233,6 +2437,15 @@ class VisualTraversalEngine:
             if self._settle_enabled:
                 obs2 = self._settle(obs2)
             obs2, _r, on_app = self._ensure_on_app(obs2)
+            if bool(getattr(
+                    self, "_last_off_app_recovered_by_back", False)):
+                self._router_diagnostic(
+                    "router_click_dispatched", source_id=source_id,
+                    region_id=region_id, target=name,
+                    reason="off_app_recovered")
+                return RouterClickResult(
+                    "off_app_recovered", obs2,
+                    self._last_off_app_kind or "unknown")
             if not on_app:
                 self._router_diagnostic("router_click_dispatched", source_id=source_id,
                                         region_id=region_id, target=name, reason="off_app")
@@ -2265,20 +2478,48 @@ class VisualTraversalEngine:
         region_id = str(step.get("source_region_id") or "")
         target_types = {
             "click", "double_tap", "long_press", "input_text",
-            "MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK", "DRAG_TO",
+            "MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK",
         }
         if name and action_type in target_types:
             state = self._state_data.get(str(step.get("source_id") or "")) or {}
-            matches = [
-                element for element in state.get("elements", [])
-                if _rnorm(getattr(element, "name", "")) == _rnorm(name)
-                and (not region_id or str(
-                    getattr(element, "region_id", "") or "") == region_id)
-            ]
-            if len(matches) != 1:
-                reason = "target_missing" if not matches else "target_ambiguous"
-                return RouterClickResult.not_attempted(obs, reason)
-            center = self._live_center_for(matches[0], obs)
+            stable_id = _element_id_text(step.get("element_id"))
+            matches = [element for element in state.get("elements", [])
+                       if ((stable_id and _element_id_text(
+                                getattr(element, "id", None)) == stable_id)
+                           or (not stable_id and _rnorm(getattr(
+                               element, "name", "")) == _rnorm(name)))
+                       and (not region_id or str(getattr(
+                           element, "region_id", "") or "") == region_id)]
+            if len(matches) == 1:
+                target = matches[0]
+            elif stable_id:
+                return RouterClickResult.not_attempted(
+                    obs, "stable_target_missing")
+            else:
+                # Shared predicted and legacy edges may not yet carry an element
+                # id. Keep their durable semantic target, but never enumerate a
+                # fresh raw inventory or match its transient wording here.
+                target = VisualElement(
+                    id=-1, name=name, bbox_xywh=[0, 0, 0, 0], center=[0, 0],
+                    el_type="target", interactive=True, category="navigation",
+                    region=str(step.get("region") or ""),
+                    region_id=region_id, geometry_status="semantic_only")
+            self._router_diagnostic(
+                "router_native_binding",
+                source_id=step.get("source_id"), region_id=region_id,
+                target=name, element_id=stable_id,
+                runtime_matches=len(matches))
+            from .runtime.execution import _semantic_scroll_map_target
+            map_result = _semantic_scroll_map_target(
+                self, str(step.get("source_id") or ""), target, obs)
+            if map_result is not None:
+                obs = map_result["observation"]
+                center = map_result["center"]
+                if center is None:
+                    return RouterClickResult.not_attempted(
+                        obs, "scroll_map_target_not_confirmed")
+            else:
+                center = self._live_center_for(target, obs)
             if center is None:
                 return RouterClickResult.not_attempted(obs, "targeting_failed")
             if action_type[:1].islower():
@@ -2387,7 +2628,14 @@ class VisualTraversalEngine:
                 == _norm_name(label)
             ]
             if len(matches) == 1:
-                self._commit_explored(str(source_id), matches[0], False)
+                matched = matches[0]
+                matched.exploration_status = "complete"
+                matched.exploration_reason = (
+                    "landing-verified return action")
+                self._commit_explored(str(source_id), matched, False)
+                persist = getattr(self, "_persist_exploration_state", None)
+                if callable(persist):
+                    persist(str(source_id))
             else:
                 self._router_diagnostic(
                     "return_control_coverage_not_committed",
@@ -2443,17 +2691,21 @@ class VisualTraversalEngine:
         """
         self._last_off_app_kind = ""
         self._last_off_app_reason = ""
+        self._last_off_app_recovered_by_back = False
         if self.focus_guard is None or self.relaunch_fn is None:
             return obs, False, True
         shot = obs.get("screenshot")
         if not shot:
-            # No screenshot to judge — treat as off-app so we don't register a
-            # blank/garbage node, but we have nothing to relaunch from here.
-            self._last_off_app_kind = "target_missing"
+            # A dispatched action can enter an OS-protected surface that returns
+            # no pixels while the app and device remain healthy.  Treat the frame
+            # as unobservable, then use the same bounded BACK/relaunch recovery as
+            # every other off-app result.  Never register the blank frame.
+            self._last_off_app_kind = "screenshot_unavailable"
             self._last_off_app_reason = "observation has no screenshot"
-            return obs, False, False
-        on_app = self._is_target_app_foreground(shot)
-        if not on_app:
+            on_app = False
+        else:
+            on_app = self._is_target_app_foreground(shot)
+        if not on_app and shot:
             self._last_off_app_kind = getattr(
                 self.focus_guard, "last_kind", "unknown") or "unknown"
             self._last_off_app_reason = getattr(
@@ -2504,6 +2756,7 @@ class VisualTraversalEngine:
                     logger.info("focus guard: BACK dismissed an off-app overlay "
                                 "(OS/GMS dialog) — stayed in '%s'", self.app_name)
                     on_app = True
+                    self._last_off_app_recovered_by_back = True
                 elif shot:
                     self._last_off_app_kind = getattr(
                         self.focus_guard, "last_kind", "unknown") or "unknown"
@@ -2564,11 +2817,6 @@ class VisualTraversalEngine:
             return None
         return {
             "name": str(data.get("page_name") or "").strip(),
-            "surface": str(data.get("surface_kind") or "page"),
-            "blocks": [{
-                "role": str(block.get("role") or ""),
-                "targets": list(block.get("element_names") or []),
-            } for block in (data.get("semantic_blocks") or [])],
             "targets": targets,
         }
 
@@ -2797,6 +3045,10 @@ class VisualTraversalEngine:
         """Compatibility boundary; runtime callers may monkeypatch this method."""
         return register_observation(self, obs, path, replay_hints)
 
+    def _retry_incomplete_scroll_audit(
+            self, obs: Dict[str, Any], state_id: str) -> bool:
+        return retry_semantic_scroll_audit(self, obs, state_id)
+
     def _register_landed(
         self, obs: Dict[str, Any], parent_id: Optional[str] = None,
         parent_action: Optional[Dict[str, Any]] = None, parent_label: str = "",
@@ -2806,97 +3058,81 @@ class VisualTraversalEngine:
             self, obs, parent_id, parent_action, parent_label)
 
     def _reconcile_position(self, current_id, current_obs, current_path, current_hints):
-        """[2026-07-07 用户 问题1] 原地串页自检 + 自纠(完整性优先).
+        """Keep the runtime cursor chosen by screenshot/VLM landing identity.
 
-        主循环取候选前调用。比 "当前帧真实区块集" (self._last_arrival_rset — register
-        的免费副产品, 无额外 grounding) 与 current_id 的存储身份 rset:
-          - 自洽 / 无法判定 / 无身份 -> 原样返回(放行, 不误伤)
-          - different(串页) -> 用真实区块集反查真实节点(sid_for_region_set, 绕过可能
-            出错的 replay/identify 落点), 重定位 current_id。**候选留在原页账本(不删、
-            不标死页)** — 完整性由 BFS + 按页账本保证, 原页候选以后经可信路径再点。
-          - 同一串页边反复 >= RECONCILE_THRASH_LIMIT -> 隔离这条边(是边不是页),
-            router 规划时绕开。
-        返回更新后的 (current_id, current_path, current_hints)。异常绝不影响主循环。
+        The former implementation re-guessed the page from region and button
+        sets after registration. That allowed transient inventory wording to
+        override a confirmed screenshot identity. Position correction now occurs
+        only in landing/Router verification, where the live screenshot is mapped
+        to a stable page first.
         """
-        try:
-            cur = getattr(self, "_last_arrival_rset", set())
-            believed = self.registry.region_set_of(current_id)
-            real_id = self.registry.sid_for_region_set(
-                cur,
-                button_names=getattr(self, "_last_arrival_names", None),
-                page_name=getattr(self, "_last_arrival_page_name", ""),
-            ) if cur else None
-            edge = (current_id, real_id) if real_id else None
-            cnt = self._reconcile_counts.get(edge, 0) if edge else 0
-            verdict = reconcile_verdict(cur, believed, self._region_set_verdict,
-                                        cnt, self.RECONCILE_THRASH_LIMIT)
-            if verdict == "ok" or not real_id or real_id == current_id:
-                return current_id, current_path, current_hints
-            # 串页确认 -> 计数 + (超阈值)隔离边
-            self._reconcile_counts[edge] = cnt + 1
-            if verdict == "quarantine":
-                self._quarantined_edges.add(edge)
-                logger.warning("[reconcile] QUARANTINE 串页边 %s->%s (反复 %d 次) — "
-                               "router 规划将绕开", current_id[:8], real_id[:8], cnt + 1)
-            rd = self._state_data.get(real_id) or {}
-            logger.info("[reconcile] 串页自纠: 以为在 %s 实际在 %s -> 重定位(候选留原页账本)",
-                        current_id[:8], real_id[:8])
-            self.review_debug.record_event(
-                "reconcile_resync", believed=current_id, actual=real_id,
-                verdict=verdict, count=cnt + 1, cur_rset=sorted(cur),
-                believed_rset=sorted(believed))
-            return (real_id, list(rd.get("path", []) or []),
-                    list(rd.get("replay_hints", []) or []))
-        except Exception as e:
-            logger.debug("[reconcile] self-check skipped (%s)", e)
-            return current_id, current_path, current_hints
+        return current_id, current_path, current_hints
 
     def _log_progress(self) -> None:
-        """[2026-07-07 用户; 2026-07-08 改口径] 探索进度快照 -> 日志([进度])。只统计
-        【navigation 入口】(跳转新页的按钮),按名字全局去重(共享侧栏算一批)。已探判定
-        走【全局账本】(点击即刻入账 _visited_uids / region.clicked / mem,零时差)——与
-        _unvisited_candidates、落盘 _sync_live_to_graph 同一真相源,消除旧'读节点级
-        visited'的滞后突跳。display/shallow/chrome 非 navigation 天然不计。异常静默跳过。"""
+        """Report interactive occurrences separately from grouped function slots."""
         try:
-            reg = getattr(self, "region_registry", None)
-            mem = getattr(self, "mem", None)
-            vus = getattr(self, "_visited_uids", set()) or set()
-
             def _explored(e, sid) -> bool:
-                # 与 _unvisited_candidates 的 nav 丢弃判据一致(全局账本为准),
-                # 而非节点级 e.visited(那份没融账本、会滞后 -> 计数突跳)。
-                if getattr(e, "visited", False) or getattr(e, "uid", "") in vus:
-                    return True
-                _rid = getattr(e, "region_id", "") or ""
-                if _rid and reg and reg.is_clicked(_rid, getattr(e, "name", "")):
-                    return True
-                nm = getattr(e, "name", "")
-                return bool(mem and (mem.is_explored(nm)
-                                     or mem.is_explored_in_state(sid, nm)))
+                return str(getattr(e, "exploration_status", "") or "") in {
+                    "complete", "covered", "semantic_only", "terminal",
+                }
 
-            uniq: dict = {}                    # norm_name -> explored(跨节点取 OR)
+            total = 0
+            done = 0
             pend_nodes = 0
+            function_slots: Dict[tuple, bool] = {}
             for _sid, d in self._state_data.items():
                 npend = 0
                 for e in (d.get("elements") or []):
-                    if (getattr(e, "category", "") or "") != "navigation":
+                    name = str(getattr(e, "name", "") or "").strip()
+                    if (
+                        not name
+                        or getattr(e, "interactive", None) is False
+                    ):
                         continue
-                    key = " ".join((getattr(e, "name", "") or "").lower().split())
-                    if not key:
-                        continue
+                    total += 1
                     done_e = _explored(e, _sid)
-                    uniq[key] = uniq.get(key, False) or done_e
-                    if not done_e:
+                    if done_e:
+                        done += 1
+                    else:
                         npend += 1
+                    group = " ".join(
+                        str(getattr(e, "group", "") or "")
+                        .casefold().split())
+                    if group:
+                        function_key = (
+                            str(_sid),
+                            str(getattr(e, "region_id", "") or ""),
+                            "group",
+                            group,
+                        )
+                    else:
+                        function_key = (
+                            str(_sid),
+                            str(getattr(e, "region_id", "") or ""),
+                            "control",
+                            _norm_name(name),
+                            str(getattr(e, "category", "") or "").casefold(),
+                        )
+                    function_slots[function_key] = (
+                        function_slots.get(function_key, True) and done_e)
                 if npend:
                     pend_nodes += 1
-            tot = len(uniq)
-            done = sum(1 for v in uniq.values() if v)
             nb = self.graph.graph.number_of_nodes()
             nr = len(getattr(self.region_registry, "_regions", {}))
-            pct = int(100 * done / tot) if tot else 0
-            logger.info("[进度] 节点 %d(%d待探) · 区块 %d · 导航按钮 %d/%d已探(%d%%)",
-                        nb, pend_nodes, nr, done, tot, pct)
+            pct = int(100 * done / total) if total else 0
+            function_total = len(function_slots)
+            function_done = sum(function_slots.values())
+            function_pct = (
+                int(100 * function_done / function_total)
+                if function_total else 0
+            )
+            logger.info(
+                "[进度] 节点 %d(%d待探) · 区块 %d · "
+                "可交互记录 %d/%d完成(%d%%) · "
+                "页面内功能位 %d/%d完成(%d%%)",
+                nb, pend_nodes, nr, done, total, pct,
+                function_done, function_total, function_pct,
+            )
         except Exception as e:
             logger.debug("progress log failed: %s", e)
 
@@ -2920,8 +3156,41 @@ class VisualTraversalEngine:
                     bool(getattr(self, "router", None))
                     and self.router.has_direct_edge(
                         source_id, name, region_id)),
+                live_observation_state_id=str(getattr(
+                    self, "_last_live_observation_state_id", "") or ""),
+                live_observation_elements=getattr(
+                    self, "_last_live_observation_elements", None),
+                normalize_name=_norm_name,
+                has_complete_region_map=self._has_complete_region_map_target,
             ),
         )
+
+    def _has_complete_region_map_target(
+        self, state_id: str, element: VisualElement,
+    ) -> bool:
+        """Require both completed scroll evidence and its persisted image."""
+        region_id = str(getattr(element, "region_id", "") or "")
+        if not region_id:
+            return False
+        records = getattr(
+            getattr(self, "graph", None), "scroll_ledger", {}) or {}
+        complete = any(
+            str(record.get("region_id") or "") == region_id
+            and str(record.get("classification") or "") == "scrollable"
+            and record.get("complete") is True
+            and str(state_id) in {
+                str(value) for value in (record.get("state_ids") or [])
+            }
+            for record in records.values()
+            if isinstance(record, dict)
+        )
+        if not complete:
+            return False
+        loader = getattr(getattr(self, "writer", None), "load_region_image", None)
+        if not callable(loader):
+            return False
+        return bool(loader(str(state_id), region_id))
+
     def _is_shared_button(self, name: str) -> bool:
         """A name in a SHARED region — a region (sidebar / tab bar) that recurs
         across >1 node (RegionRegistry seen_on>1, overlap≥0.6, NO node-count
@@ -2972,10 +3241,8 @@ class VisualTraversalEngine:
         selector = dict(result.get("selector") or {})
         for key, value in (
             ("element_label", getattr(elem, "name", "")),
-            ("element_type", getattr(elem, "el_type", "")),
             ("region", getattr(elem, "region", "")),
-            ("group", getattr(elem, "group", "")),
-            ("category", getattr(elem, "category", "")),
+            ("region_id", getattr(elem, "region_id", "")),
         ):
             if value:
                 selector.setdefault(key, str(value))
@@ -3033,7 +3300,13 @@ class VisualTraversalEngine:
         probe_sources: set[tuple[str, str, str]] = set()
         for event in list(getattr(graph, "transition_events", []) or []):
             evidence = event.get("evidence") or {}
-            if not event.get("committed") or not evidence.get("stateful"):
+            unresolved_probe = unresolved_stateful_probe_requires_restore(
+                evidence,
+                outcome=event.get("outcome"),
+                committed=bool(event.get("committed")),
+            )
+            if ((not event.get("committed") and not unresolved_probe)
+                    or not evidence.get("stateful")):
                 continue
             mutation_id = str(evidence.get("mutation_id") or "")
             if not mutation_id:
@@ -3050,7 +3323,22 @@ class VisualTraversalEngine:
                     "mutated_state": str(event.get("target") or ""),
                     "state_key": state_key,
                     "before_value": before_value,
-                    "after_value": str(evidence.get("after_value") or "unknown"),
+                    "after_value": (
+                        "unknown" if unresolved_probe else
+                        str(evidence.get("after_value") or "unknown")),
+                    "baseline_frame_phash": str(
+                        evidence.get("baseline_frame_phash") or ""),
+                    "probe_candidate_key": str(
+                        evidence.get("probe_candidate_key") or ""),
+                    "restore_candidate_key": str(
+                        evidence.get("restore_candidate_key") or ""),
+                    "restore_before_value": str(
+                        evidence.get("restore_before_value") or ""),
+                    "baseline_candidates": list(
+                        evidence.get("baseline_candidates") or []),
+                    "explore_local_functions": bool(
+                        False if unresolved_probe else
+                        evidence.get("explore_local_functions", True)),
                 }
             elif purpose == "restore":
                 open_mutations.pop(mutation_id, None)
@@ -3059,8 +3347,12 @@ class VisualTraversalEngine:
         self._active_state_mutation = (
             list(open_mutations.values())[-1] if open_mutations else None)
         self._stateful_inflight = None
+        getattr(self, "_targeting_corrections", {}).clear()
         self._route_blocked_targets.clear()
         self._route_failures.clear()
+        self._route_target_failure_counts.clear()
+        self._explorer_deferred_regions.clear()
+        self._explorer_region_failure_counts.clear()
         self._return_probe_status.clear()
 
         self.router.graph = self.graph
@@ -3098,6 +3390,49 @@ class VisualTraversalEngine:
             except Exception as exc:
                 logger.debug("vlm ledger save failed (%s)", exc)
 
+    def _persist_exploration_state(self, state_id: str) -> None:
+        """Persist Explorer-only outcomes even when no action increments the run."""
+        data = self._state_data.get(str(state_id)) or {}
+        elements = list(data.get("elements") or [])
+        serialized = [
+            dict(element) if isinstance(element, dict) else element.to_dict()
+            for element in elements
+        ]
+        graph_node = self.graph.graph.nodes.get(str(state_id), {})
+        graph_node["elements"] = copy.deepcopy(serialized)
+        self.graph.save(self.graph_save_path)
+        try:
+            self.writer.update_node_observation(
+                str(state_id), elements=serialized,
+                page_name=str(data.get("page_name")
+                              or graph_node.get("page_name") or ""),
+                page_id=str(data.get("page_id")
+                            or graph_node.get("page_id") or ""),
+                variant_id=str(data.get("variant_id")
+                               or graph_node.get("variant_id") or state_id),
+                page_identity_version=str(
+                    graph_node.get("page_identity_version") or ""),
+                variant_signature=copy.deepcopy(
+                    graph_node.get("variant_signature")),
+                observed_facts=dict(data.get("observed_facts")
+                                    or graph_node.get("observed_facts") or {}),
+                visible_capabilities=list(
+                    data.get("visible_capabilities")
+                    or graph_node.get("visible_capabilities") or []),
+                node_local_functions=list(
+                    data.get("node_local_functions")
+                    or graph_node.get("node_local_functions") or []),
+                semantic_blocks=list(data.get("semantic_blocks")
+                                     or graph_node.get("semantic_blocks") or []),
+                perception_mode=str(data.get("perception_mode")
+                                    or graph_node.get("perception_mode") or ""),
+                geometry_mode=str(graph_node.get("geometry_mode") or ""),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Explorer status sidecar update failed for %s: %s",
+                state_id, exc)
+
     def _persist_online_capabilities(self, state_id: str) -> None:
         """Refresh one variant's portable capability sidecar from graph truth."""
         data = self._state_data.get(state_id) or {}
@@ -3126,13 +3461,6 @@ class VisualTraversalEngine:
     # abort instead of looping forever registering / refusing junk screens.
     MAX_CONSECUTIVE_OFF_APP = 3
 
-    # Stop the whole run after this many TOTAL failed backtracks. Each failure
-    # already evicts its node, so the BFS does advance, but a device whose app
-    # won't relaunch produces an unbounded run of slow failures (contacts: 56
-    # fails / ~60min, no graph written). Past this many we conclude the frontier
-    # is unreachable here and end cleanly with whatever was collected.
-    MAX_BACKTRACK_FAILS = 12
-
     def run(self, initial_obs: Dict[str, Any]) -> "Any":
         """Run the canonical staged traversal state machine."""
         return run_traversal(self, initial_obs)
@@ -3146,27 +3474,24 @@ class VisualTraversalEngine:
         reachable node has work left (traversal complete)."""
         if self.router is None:
             return None
-        best, best_hops = None, None
-        any_work = None
+        work_nodes = []
         for nid in list(self.graph.graph.nodes()):
             if nid == current_id:
                 continue
             if nid in self._route_blocked_targets:
                 continue
-            if not self._unvisited_candidates(nid):
+            if not available_unvisited_candidates(self, nid):
                 continue
-            any_work = any_work or nid
-            route = self.router.plan_route(current_id, nid)
-            if route is None:
-                continue
-            hops = len(route)
-            if best_hops is None or hops < best_hops:
-                best, best_hops = nid, hops
+            work_nodes.append(nid)
+        if not work_nodes:
+            return None
+        nearest = self.router.nearest_reachable_target(
+            current_id, work_nodes)
         # Graph-shortest wins when a path exists; otherwise fall back to ANY node
         # with work (early graph is incomplete; route_to's BACK/reset recovery may
         # still reach it). NEVER return None just because the graph has no path yet —
         # that mis-signals "frontier empty" and terminates the traversal early.
-        return best or any_work
+        return nearest or work_nodes[0]
 
 
 

@@ -1,9 +1,4 @@
-"""Opt-in block-first semantic inventory experiment.
-
-The default traversal is intentionally unchanged. This module lets a saved frame
-run the proposed two-stage contract: discover all block crops, then enumerate
-elements for one explicitly selected block.
-"""
+"""Opt-in page-map -> Region localization -> crop inventory experiment."""
 
 from __future__ import annotations
 
@@ -17,10 +12,16 @@ import numpy as np
 from PIL import Image
 
 from .prompts.block_inventory import (
-    BLOCK_DISCOVERY_PROMPT,
-    build_block_inventory_prompt,
+    PAGE_MAP_PROMPT,
+    build_region_inventory_prompt,
+    build_region_inventory_repair_prompt,
+    build_region_localization_prompt,
 )
 from .visual_cache import predict_mm_role
+
+
+_CATEGORIES = {"navigation", "shallow", "dangerous", "display"}
+_RISKS = {"none", "destructive", "authentication", "connectivity", "unknown"}
 
 
 def _json_object(response: Any) -> Optional[Dict[str, Any]]:
@@ -43,8 +44,23 @@ def _optional_bool(value: Any) -> Optional[bool]:
     return value if isinstance(value, bool) else None
 
 
+def _normalized_bbox(value: Any) -> Optional[List[int]]:
+    try:
+        if not isinstance(value, list) or len(value) != 4:
+            return None
+        if any(isinstance(item, bool) or float(item) != int(float(item))
+               for item in value):
+            return None
+        x0, y0, x1, y1 = [int(float(item)) for item in value]
+        if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
+            return None
+        return [x0, y0, x1, y1]
+    except (TypeError, ValueError):
+        return None
+
+
 class BlockFirstInventoryExperiment:
-    """Run block discovery followed by one selected-block inventory call."""
+    """Run the isolated three-call perception experiment on one saved frame."""
 
     def __init__(self, agent, ledger=None):
         self.agent = agent
@@ -56,126 +72,257 @@ class BlockFirstInventoryExperiment:
 
     def discover(self, screenshot_bytes: bytes, *,
                  force_refresh: bool = False) -> Dict[str, Any]:
+        """Build a geometry-free semantic page map."""
         image = self._image(screenshot_bytes)
         response, *_ = predict_mm_role(
-            self.agent, "semantic_block_discovery", BLOCK_DISCOVERY_PROMPT,
+            self.agent, "semantic_page_map", PAGE_MAP_PROMPT,
             [np.asarray(image)], self.ledger, max_attempts=1,
             timeout_seconds=150, use_response_cache=not force_refresh)
         payload = _json_object(response)
         result: Dict[str, Any] = {
             "status": "invalid_response",
             "raw_response": str(response or ""),
-            "page": "",
-            "surface_kind": "page",
-            "surface_scrollable": None,
-            "is_system_dialog": False,
-            "is_interruption": False,
-            "blocks": [],
+            "interface_name": "",
+            "regions": [],
         }
-        if not payload or not isinstance(payload.get("blocks"), list):
+        if not payload or not isinstance(payload.get("regions"), list):
             return result
-        blocks: List[Dict[str, Any]] = []
+        regions: List[Dict[str, Any]] = []
         seen = set()
-        for raw in payload["blocks"]:
+        for raw in payload["regions"]:
             if not isinstance(raw, dict):
                 continue
-            local_id = str(raw.get("local_id") or "").strip()
-            role = str(raw.get("role") or "").strip()
-            bbox = raw.get("bbox_1000")
-            try:
-                if (not local_id or local_id in seen or not role
-                        or not isinstance(bbox, list) or len(bbox) != 4):
-                    raise ValueError
-                if any(isinstance(v, bool) or float(v) != int(float(v)) for v in bbox):
-                    raise ValueError
-                x0, y0, x1, y1 = [int(float(v)) for v in bbox]
-                if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
-                    raise ValueError
-            except (TypeError, ValueError):
+            region_id = str(raw.get("region_id") or "").strip()
+            name = str(raw.get("name") or "").strip()
+            description = str(raw.get("description") or "").strip()
+            if not region_id or region_id in seen or not name or not description:
                 continue
-            seen.add(local_id)
-            blocks.append({
-                "local_id": local_id,
-                "role": role,
-                "note": str(raw.get("note") or "").strip(),
-                "scrollable": _optional_bool(raw.get("scrollable")),
-                "bbox_1000": [x0, y0, x1, y1],
+            seen.add(region_id)
+            regions.append({
+                "region_id": region_id,
+                "name": name,
+                "description": description,
             })
         result.update({
-            "status": "ok" if blocks else "no_valid_blocks",
-            "page": str(payload.get("page") or "").strip(),
-            "surface_kind": str(payload.get("surface_kind") or "page").strip(),
-            "surface_scrollable": _optional_bool(payload.get("surface_scrollable")),
-            "is_system_dialog": bool(payload.get("is_system_dialog", False)),
-            "is_interruption": bool(payload.get("is_interruption", False)),
-            "blocks": blocks,
+            "status": "ok" if regions else "no_valid_regions",
+            "interface_name": str(payload.get("interface_name") or "").strip(),
+            "regions": regions,
         })
         return result
 
     @staticmethod
-    def choose(blocks: List[Dict[str, Any]], selector: str) -> Optional[Dict[str, Any]]:
+    def choose(regions: List[Dict[str, Any]], selector: str) -> Optional[Dict[str, Any]]:
         wanted = str(selector or "").strip().casefold()
         if not wanted:
             return None
-        exact_id = [block for block in blocks
-                    if str(block.get("local_id") or "").casefold() == wanted]
-        if len(exact_id) == 1:
-            return exact_id[0]
-        exact_role = [block for block in blocks
-                      if str(block.get("role") or "").casefold() == wanted]
-        return exact_role[0] if len(exact_role) == 1 else None
+        by_id = [region for region in regions
+                 if str(region.get("region_id") or "").casefold() == wanted]
+        if len(by_id) == 1:
+            return by_id[0]
+        by_name = [region for region in regions
+                   if str(region.get("name") or "").casefold() == wanted]
+        return by_name[0] if len(by_name) == 1 else None
+
+    def locate(self, screenshot_bytes: bytes, discovery: Dict[str, Any],
+               region: Dict[str, Any], *,
+               force_refresh: bool = False) -> Dict[str, Any]:
+        """Locate one selected Region without asking for any elements."""
+        image = self._image(screenshot_bytes)
+        context = dict(region)
+        context["interface_name"] = discovery.get("interface_name")
+        prompt = build_region_localization_prompt(context)
+        response, *_ = predict_mm_role(
+            self.agent, "semantic_region_localization", prompt,
+            [np.asarray(image)], self.ledger, max_attempts=1,
+            timeout_seconds=150, use_response_cache=not force_refresh)
+        payload = _json_object(response)
+        expected = str(region.get("region_id") or "")
+        bbox = _normalized_bbox((payload or {}).get("bbox_1000"))
+        valid = bool(
+            payload and payload.get("found") is True and bbox
+            and str(payload.get("region_id") or "") == expected)
+        return {
+            "status": "ok" if valid else "not_found",
+            "region_id": expected,
+            "found": bool(valid),
+            "bbox_1000": bbox,
+            "scrollable": _optional_bool((payload or {}).get("scrollable")),
+            "reason": str((payload or {}).get("reason") or "").strip(),
+            "raw_response": str(response or ""),
+        }
 
     @staticmethod
-    def crop(image: Image.Image, block: Dict[str, Any]) -> Image.Image:
-        x0, y0, x1, y1 = block["bbox_1000"]
+    def crop(image: Image.Image, localization: Dict[str, Any]) -> Image.Image:
+        x0, y0, x1, y1 = localization["bbox_1000"]
         left = max(0, int(math.floor(x0 * image.width / 1000)))
         top = max(0, int(math.floor(y0 * image.height / 1000)))
         right = min(image.width, int(math.ceil(x1 * image.width / 1000)))
         bottom = min(image.height, int(math.ceil(y1 * image.height / 1000)))
         return image.crop((left, top, right, bottom))
 
+    @staticmethod
+    def _validate_elements(rows: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        accepted: List[Dict[str, Any]] = []
+        rejected: List[Dict[str, Any]] = []
+        seen = set()
+        if not isinstance(rows, list):
+            return accepted, [{"reason": "elements is not a list", "item": rows}]
+        for raw in rows:
+            reason = ""
+            if not isinstance(raw, dict):
+                reason = "element is not an object"
+            else:
+                element_id = str(raw.get("id") or "").strip()
+                name = str(raw.get("name") or "").strip()
+                category = str(raw.get("category") or "").strip().casefold()
+                risk = str(raw.get("risk") or "").strip().casefold()
+                enabled = raw.get("enabled")
+                state = raw.get("state")
+                if not element_id or element_id in seen:
+                    reason = "missing or duplicate id"
+                elif not name:
+                    reason = "missing name"
+                elif category not in _CATEGORIES:
+                    reason = f"invalid category: {category or '(missing)'}"
+                elif risk not in _RISKS:
+                    reason = f"invalid risk: {risk or '(missing)'}"
+                elif ((category == "dangerous") != (risk != "none")):
+                    reason = "category/risk consequence mismatch"
+                elif enabled is not None and not isinstance(enabled, bool):
+                    reason = "enabled must be true, false, or null"
+                elif state is not None and not isinstance(state, dict):
+                    reason = "state must be an object or null"
+            if reason:
+                rejected.append({"reason": reason, "item": raw})
+                continue
+            seen.add(element_id)
+            accepted.append({
+                "id": element_id,
+                "name": name,
+                "description": str(raw.get("description") or "").strip(),
+                "category": category,
+                "risk": risk,
+                "enabled": enabled,
+                "state": state,
+            })
+        return accepted, rejected
+
+    def _repair_rejected_elements(
+            self, context: Dict[str, Any], rejected: List[Dict[str, Any]], *,
+            force_refresh: bool = False,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
+        raw_rows = [entry.get("item") for entry in rejected
+                    if isinstance(entry.get("item"), dict)]
+        expected_ids = {
+            str(row.get("id") or "").strip() for row in raw_rows
+            if str(row.get("id") or "").strip()
+        }
+        if not raw_rows or not expected_ids:
+            return [], rejected, ""
+        prompt = build_region_inventory_repair_prompt(context, raw_rows)
+        response, *_ = predict_mm_role(
+            self.agent, "semantic_region_inventory_repair", prompt, [],
+            self.ledger, max_attempts=1, timeout_seconds=150,
+            use_response_cache=not force_refresh)
+        payload = _json_object(response)
+        proposed, _ = self._validate_elements(
+            payload.get("elements") if isinstance(payload, dict) else None)
+        original_by_id = {
+            str(row.get("id") or "").strip(): row for row in raw_rows
+        }
+        repaired: List[Dict[str, Any]] = []
+        for candidate in proposed:
+            original = original_by_id.get(candidate["id"])
+            if original is None:
+                continue
+            merged = dict(original)
+            merged["category"] = candidate["category"]
+            merged["risk"] = candidate["risk"]
+            accepted, _ = self._validate_elements([merged])
+            repaired.extend(accepted)
+        repaired_by_id = {
+            item["id"]: item for item in repaired if item["id"] in expected_ids
+        }
+        remaining = [
+            entry for entry in rejected
+            if str((entry.get("item") or {}).get("id") or "").strip()
+            not in repaired_by_id
+        ]
+        ordered_repaired = [
+            repaired_by_id[element_id]
+            for element_id in [str(row.get("id") or "").strip()
+                               for row in raw_rows]
+            if element_id in repaired_by_id
+        ]
+        return ordered_repaired, remaining, str(response or "")
+
     def inventory(self, screenshot_bytes: bytes, discovery: Dict[str, Any],
-                  block: Dict[str, Any], *,
+                  region: Dict[str, Any], localization: Dict[str, Any], *,
                   force_refresh: bool = False,
                   image_mode: str = "crop") -> Tuple[Dict[str, Any], Image.Image]:
+        """Inventory one located Region from its crop or diagnostic context."""
         image = self._image(screenshot_bytes)
-        crop = self.crop(image, block)
+        crop = self.crop(image, localization)
         if image_mode not in {"crop", "full", "context_crop"}:
             raise ValueError(
                 "image_mode must be 'crop', 'full', or 'context_crop'")
-        request_images = ([image, crop] if image_mode == "context_crop"
-                          else [image if image_mode == "full" else crop])
+        request_images = (
+            [image, crop]
+            if image_mode == "context_crop"
+            else ([image] if image_mode == "full"
+                  else [crop])
+        )
         saved_input = image if image_mode == "full" else crop
-        context = dict(block)
+        context = dict(region)
         context.update({
-            "page": discovery.get("page"),
-            "surface_kind": discovery.get("surface_kind"),
+            "interface_name": discovery.get("interface_name"),
+            "bbox_1000": localization.get("bbox_1000"),
+            "scrollable": localization.get("scrollable"),
         })
-        prompt = build_block_inventory_prompt(context, image_mode=image_mode)
+        prompt = build_region_inventory_prompt(context, image_mode=image_mode)
         response, *_ = predict_mm_role(
-            self.agent, "semantic_block_inventory", prompt,
+            self.agent, "semantic_region_inventory", prompt,
             [np.asarray(value) for value in request_images],
             self.ledger, max_attempts=1, timeout_seconds=150,
             use_response_cache=not force_refresh)
         payload = _json_object(response)
-        expected_id = str(block.get("local_id") or "")
-        expected_role = str(block.get("role") or "")
-        valid = bool(
-            payload
-            and str(payload.get("local_id") or "") == expected_id
-            and str(payload.get("role") or "") == expected_role
-            and isinstance(payload.get("elements"), list)
-        )
-        elements = ([item for item in payload["elements"] if isinstance(item, dict)]
-                    if valid else [])
+        expected = str(region.get("region_id") or "")
+        structurally_valid = bool(
+            payload and str(payload.get("region_id") or "") == expected
+            and isinstance(payload.get("elements"), list))
+        elements, rejected = self._validate_elements(
+            payload.get("elements") if structurally_valid else None)
+        repair_response = ""
+        repair_attempted = bool(structurally_valid and rejected)
+        if repair_attempted:
+            repaired, rejected, repair_response = self._repair_rejected_elements(
+                context, rejected, force_refresh=force_refresh)
+            accepted_by_id = {
+                item["id"]: item for item in [*elements, *repaired]
+            }
+            elements = [
+                accepted_by_id[element_id]
+                for element_id in [
+                    str(row.get("id") or "").strip()
+                    for row in payload.get("elements") or []
+                    if isinstance(row, dict)
+                ]
+                if element_id in accepted_by_id
+            ]
+        status = "invalid_response"
+        if structurally_valid:
+            status = "partial" if rejected else "ok"
         return ({
-            "status": "ok" if valid else "invalid_response",
-            "page": discovery.get("page"),
-            "surface_kind": discovery.get("surface_kind"),
-            "block": dict(block),
+            "status": status,
+            "interface_name": discovery.get("interface_name"),
+            "region": dict(region),
+            "localization": dict(localization),
             "image_mode": image_mode,
             "input_image_count": len(request_images),
             "elements": elements,
+            "rejected_elements": rejected,
+            "repair_attempted": repair_attempted,
+            "repair_raw_response": repair_response,
             "raw_response": str(response or ""),
         }, saved_input)
 

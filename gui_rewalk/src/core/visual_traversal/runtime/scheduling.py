@@ -1,18 +1,86 @@
 ﻿"""Frontier scheduling, routing, and no-candidate recovery."""
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
+
+from ..action_space import action_is_targeted, normalize_native_action
 
 from .contracts import (
     CandidateContext, PerceptionUnavailable, RunCursor, StageDirective,
     TraversalRuntimeHost,
 )
+from .landing import (
+    _clear_mutation_on_verified_baseline_return,
+    _record_restore_on_latest_verified_landing,
+    _refresh_verified_return_landing,
+)
 from .recovery import recover_route_observation
+from ..stateful import normalize_state_key
 
 logger = logging.getLogger(__name__)
+
+MAX_TARGET_ROUTE_FAILURES = 2
+MAX_EXPLORER_REGION_FAILURES = 2
+
+
+def _active_restore_candidate(host, active, element) -> bool:
+    matcher = getattr(host, "_is_active_restore_candidate", None)
+    if callable(matcher):
+        return bool(matcher(active, element))
+    return (
+        bool(getattr(element, "is_safe_stateful_surface", lambda: False)())
+        and normalize_state_key(getattr(element, "state_key", ""))
+        == normalize_state_key((active or {}).get("state_key", ""))
+    )
+
+
+def _adopt_stateful_restore_landing(host, state_id: str):
+    """Keep restoration local when Router reaches an equivalent live variant."""
+    active = getattr(host, "_active_state_mutation", None)
+    if not active or state_id not in getattr(host, "_state_data", {}):
+        return None
+    source_state = str(active.get("source_state") or "")
+    mutated_state = str(active.get("mutated_state") or "")
+    if state_id == source_state and source_state != mutated_state:
+        return None
+    live_elements = (
+        list(getattr(host, "_last_live_observation_elements", None) or [])
+        if str(getattr(
+            host, "_last_live_observation_state_id", "") or "") == str(state_id)
+        else []
+    )
+    candidates = live_elements + list(
+        (host._state_data.get(state_id) or {}).get("elements", []))
+    inverse = next((
+        element
+        for element in candidates
+        if _active_restore_candidate(host, active, element)
+    ), None)
+    if inverse is None:
+        return None
+    previous = str(active.get("mutated_state") or "")
+    active["mutated_state"] = str(state_id)
+    active["inverse_element"] = inverse
+    getattr(host, "_route_blocked_targets", set()).discard(str(state_id))
+    host.review_debug.record_event(
+        "stateful_restore_landing_adopted",
+        previous_state=previous,
+        live_state=str(state_id),
+        element=str(getattr(inverse, "name", "") or ""),
+        mutation_id=str(active.get("mutation_id") or ""),
+    )
+    logger.info(
+        "stateful mutation %s adopted live inverse on %s instead of routing "
+        "back to stale variant %s",
+        active.get("mutation_id", "?"), str(state_id)[:8],
+        previous[:8],
+    )
+    return inverse
+
 
 @dataclass
 class SchedulingOutcome:
@@ -22,6 +90,284 @@ class SchedulingOutcome:
     replay_hints: List[Optional[Dict[str, object]]]
     observation: Dict[str, object]
     off_app_streak: int
+
+
+def _incomplete_scroll_records(host: TraversalRuntimeHost, target_state=None):
+    records = [
+        record for record in getattr(host.graph, "scroll_ledger", {}).values()
+        if isinstance(record, dict) and record.get("complete") is not True
+    ]
+    if target_state is None:
+        return records
+    return [
+        record for record in records
+        if str(target_state) in {
+            str(item) for item in (record.get("state_ids") or [])
+        }
+    ]
+
+
+def _explorer_region_failure_key(state_id: str, element) -> tuple[str, str]:
+    return str(state_id), _region_key(element)
+
+
+def _verified_pending_mutation_return(
+        host: TraversalRuntimeHost, state_id: str):
+    """Reopen one verified return control solely for pending restoration.
+
+    A reusable confirmation surface can already have every control marked
+    complete.  Completion remains durable coverage, but an unresolved mutation
+    still needs a previously verified dismiss/return action to restore its
+    source.  Reopen a copy so canonical exploration status is not changed.
+    """
+    active = getattr(host, "_active_state_mutation", None)
+    router = getattr(host, "router", None)
+    if (
+        not active
+        or str(active.get("mutated_state") or "") != str(state_id)
+        or str(active.get("after_value") or "").strip().lower() != "unknown"
+        or router is None
+        or not callable(getattr(router, "node_out_edges", None))
+    ):
+        return None
+    source_id = str(active.get("source_state") or "")
+    if not source_id:
+        return None
+    edges = router.node_out_edges(
+        str(state_id), arrival_source_id=source_id)
+    elements = list(
+        (getattr(host, "_state_data", {}).get(str(state_id)) or {}).get(
+            "elements") or [])
+    for edge in edges.values():
+        action = edge.get("action") if isinstance(
+            edge.get("action"), dict) else {}
+        destination = str(edge.get("dst") or "")
+        is_live_ancestor = (
+            callable(getattr(router, "_is_live_stack_ancestor", None))
+            and router._is_live_stack_ancestor(source_id, destination)
+        )
+        if (
+            str(action.get("action_type") or "").strip().upper() != "CLICK"
+            or not (destination == source_id or is_live_ancestor)
+            or str(edge.get("provenance") or "") not in {
+                "direct_verified", "context_predicted",
+            }
+            or str(edge.get("effect_kind") or "").casefold() not in {
+                "return", "return_via_control", "return_native_action",
+                "dismiss_overlay",
+            }
+        ):
+            continue
+        edge_id = str(edge.get("element_id") or "")
+        edge_label = " ".join(
+            str(edge.get("label") or "").casefold().split())
+        edge_region = str(edge.get("region") or "")
+        for element in elements:
+            element_id = str(getattr(element, "id", ""))
+            element_label = " ".join(
+                str(getattr(element, "name", "") or "").casefold().split())
+            id_matches = bool(edge_id and element_id == edge_id)
+            label_matches = bool(
+                not edge_id and edge_label and element_label == edge_label
+                and (
+                    not edge_region
+                    or str(getattr(element, "region", "") or "") == edge_region
+                )
+            )
+            if not (id_matches or label_matches):
+                continue
+            dangerous = getattr(element, "is_dangerous", None)
+            if (
+                getattr(element, "interactive", True) is False
+                or getattr(element, "enabled", None) is False
+                or getattr(element, "requires_permission", False)
+                or bool(getattr(element, "blocked_reason", ""))
+                or (callable(dangerous) and dangerous())
+            ):
+                continue
+            reopened = copy.copy(element)
+            reopened.visited = False
+            reopened.back = True
+            reopened.exploration_status = "deferred_return"
+            reopened.exploration_reason = (
+                "reused landing-verified return for pending state restoration")
+            reopened._pending_restore_execution = True
+            return reopened
+    return None
+
+
+def available_unvisited_candidates(
+        host: TraversalRuntimeHost, state_id: str):
+    """Return pending controls outside regions deferred after an invalid decision."""
+    if _apply_verified_group_coverage(host, state_id):
+        persist_status = getattr(host, "_persist_exploration_state", None)
+        if callable(persist_status):
+            persist_status(state_id)
+    active = getattr(host, "_active_state_mutation", None)
+    if (
+        active
+        and str(getattr(
+            host, "_last_live_observation_state_id", "") or "") == str(state_id)
+    ):
+        _clear_mutation_on_verified_baseline_return(
+            host,
+            str(state_id),
+            list(getattr(host, "_last_live_observation_elements", None) or []),
+            observation_fresh=True,
+            record_restore=lambda evidence: (
+                _record_restore_on_latest_verified_landing(
+                    host, str(state_id), evidence)),
+        )
+        active = getattr(host, "_active_state_mutation", None)
+    if (
+        active
+        and str(state_id) == str(active.get("source_state") or "")
+        and str(active.get("source_state") or "")
+        != str(active.get("mutated_state") or "")
+    ):
+        return []
+    deferred = getattr(host, "_explorer_deferred_regions", set())
+    pending = [
+        element for element in host._unvisited_candidates(state_id)
+        if _explorer_region_failure_key(state_id, element) not in deferred
+    ]
+    if pending:
+        return pending
+    verified_return = _verified_pending_mutation_return(host, state_id)
+    return [verified_return] if verified_return is not None else []
+
+
+def _deferred_explorer_work(host: TraversalRuntimeHost):
+    work = []
+    deferred = getattr(host, "_explorer_deferred_regions", set())
+    for state_id, region_key in sorted(deferred):
+        if state_id not in getattr(host, "_state_data", {}):
+            continue
+        if any(
+                _region_key(element) == region_key
+                for element in host._unvisited_candidates(state_id)):
+            work.append((state_id, region_key))
+    return work
+
+
+def _retire_currently_unreachable_target(
+    host: TraversalRuntimeHost,
+    target_id: str,
+    route_result,
+) -> bool:
+    """Close one historical State after bounded, known live route failures."""
+    attempts = int(getattr(route_result, "attempts_used", 0) or 0)
+    landed_id = str(getattr(route_result, "landed_id", "") or "")
+    failure_kind = str(getattr(route_result, "failure_kind", "") or "")
+    if (
+        not landed_id
+        or landed_id == str(target_id)
+        or landed_id not in getattr(host, "_state_data", {})
+        or (
+            getattr(host, "_active_state_mutation", None)
+            and str(target_id) in {
+                str(host._active_state_mutation.get("source_state") or ""),
+                str(host._active_state_mutation.get("mutated_state") or ""),
+            }
+        )
+    ):
+        return False
+    failure_counts = getattr(host, "_route_target_failure_counts", None)
+    if failure_counts is None:
+        failure_counts = {}
+        host._route_target_failure_counts = failure_counts
+    failure_counts[target_id] = int(failure_counts.get(target_id, 0)) + 1
+    attempts = max(attempts, failure_counts[target_id])
+    if attempts < MAX_TARGET_ROUTE_FAILURES:
+        return False
+    evidence = {
+        "kind": "route_unavailable",
+        "attempts_used": attempts,
+        "failure_kind": failure_kind,
+        "landed_state_id": landed_id,
+    }
+    retired = 0
+    seen = set()
+    while True:
+        candidates = []
+        for element in host._unvisited_candidates(target_id):
+            key = (
+                str(getattr(element, "uid", "") or ""),
+                str(getattr(element, "id", "") or ""),
+                str(getattr(element, "region_id", "") or ""),
+                str(getattr(element, "name", "") or ""),
+            )
+            if key not in seen:
+                seen.add(key)
+                candidates.append(element)
+        if not candidates:
+            break
+        for element in candidates:
+            host._record_abnormal_button(
+                target_id,
+                element,
+                "route_unavailable",
+                (
+                    f"bounded route replay landed on known state {landed_id}; "
+                    "retired for this run without claiming the control absent"
+                ),
+                evidence=evidence,
+            )
+            retired += 1
+    if not retired:
+        return False
+    host.review_debug.record_event(
+        "route_target_retired_for_run",
+        target=target_id,
+        landed=landed_id,
+        attempts_used=attempts,
+        failure_kind=failure_kind,
+        controls=retired,
+    )
+    logger.warning(
+        "route to %s repeatedly landed on known state %s; retired %d "
+        "source-local target(s) for this run",
+        target_id, landed_id, retired,
+    )
+    return True
+
+
+def prepare_current_scroll_audit(
+        host: TraversalRuntimeHost, state_id, observation,
+        path, replay_hints, off_app_streak):
+    """Finish the current state's first scroll audit before its controls run."""
+    incomplete = _incomplete_scroll_records(host, state_id)
+    if not incomplete:
+        return None
+
+    if any(
+            int(record.get("observations", 0) or 0) == 1
+            for record in incomplete):
+        logger.warning(
+            "retrying incomplete first scroll audit for %s",
+            state_id[:8])
+        try:
+            retry_scroll = getattr(
+                host, "_retry_incomplete_scroll_audit", None)
+            if callable(retry_scroll):
+                retry_scroll(observation, state_id)
+        except PerceptionUnavailable as exc:
+            logger.warning("scroll audit retry failed: %s", exc)
+        incomplete = _incomplete_scroll_records(host, state_id)
+        if not incomplete:
+            return SchedulingOutcome(
+                False, state_id, list(path), list(replay_hints),
+                observation, off_app_streak,
+            )
+
+    logger.error(
+        "scroll audit still incomplete for %s", state_id[:8])
+    host.graph.stop_reason = "scroll_incomplete"
+    return SchedulingOutcome(
+        True, state_id, list(path), list(replay_hints),
+        observation, off_app_streak,
+    )
+
 
 def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
                       path, replay_hints, off_app_streak):
@@ -35,7 +381,51 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
             current_obs, off_app_streak,
         )
 
-    nxt = host._nearest_unexplored_node(current_id)
+    active = getattr(host, "_active_state_mutation", None)
+    if (
+        active
+        and str(current_id) == str(active.get("source_state") or "")
+        and str(getattr(
+            host, "_last_live_observation_state_id", "") or "")
+        == str(current_id)
+    ):
+        _clear_mutation_on_verified_baseline_return(
+            host,
+            str(current_id),
+            list(getattr(
+                host, "_last_live_observation_elements", None) or []),
+            observation_fresh=True,
+            record_restore=lambda evidence: (
+                _record_restore_on_latest_verified_landing(
+                    host, str(current_id), evidence)),
+        )
+        active = getattr(host, "_active_state_mutation", None)
+    source_target = str((active or {}).get("source_state") or "")
+    mutation_target = str((active or {}).get("mutated_state") or "")
+    if active:
+        if mutation_target == str(current_id):
+            if _adopt_stateful_restore_landing(host, current_id) is not None:
+                return outcome(False)
+            nxt = None
+        elif str(current_id) != source_target:
+            if (
+                source_target in getattr(host, "_state_data", {})
+                and source_target not in getattr(
+                    host, "_route_blocked_targets", set())
+            ):
+                nxt = source_target
+            else:
+                nxt = None
+        elif (
+            mutation_target in getattr(host, "_state_data", {})
+            and mutation_target not in getattr(
+                host, "_route_blocked_targets", set())
+        ):
+            nxt = mutation_target
+        else:
+            nxt = None
+    else:
+        nxt = host._nearest_unexplored_node(current_id)
     if nxt is None:
         if host._active_state_mutation:
             logger.error(
@@ -50,57 +440,124 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
                 "probe/action budget is exhausted")
             host.graph.stop_reason = "stateful_probe_budget"
             return outcome(True)
-        def _current_incomplete_scroll():
-            return [record for record in getattr(
-                    host.graph, "scroll_ledger", {}).values()
-                if isinstance(record, dict)
-                and current_id in {
-                    str(item) for item in
-                    (record.get("state_ids") or [])
-                }
-                and record.get("complete") is not True
-            ]
-        incomplete_scroll = _current_incomplete_scroll()
-        if any(
-                int(record.get("observations", 0) or 0) == 1
-                for record in incomplete_scroll):
-            logger.warning(
-                "retrying incomplete first scroll audit for %s",
-                current_id[:8])
-            try:
-                host._register(
-                    current_obs, current_path, current_hints)
-            except PerceptionUnavailable as exc:
-                logger.warning("scroll audit retry failed: %s", exc)
-            incomplete_scroll = _current_incomplete_scroll()
-            if not incomplete_scroll:
-                return outcome(False)
+        incomplete_scroll = _incomplete_scroll_records(host, current_id)
         if incomplete_scroll:
             logger.error(
                 "scroll audit still incomplete for %s", current_id[:8])
             host.graph.stop_reason = "scroll_incomplete"
             return outcome(True)
-        blocked_work = [
-            state for state in getattr(host, "_route_blocked_targets", set())
-            if state in getattr(host, "_state_data", {})
-            and host._unvisited_candidates(state)
-        ]
-        if blocked_work:
-            logger.error(
-                "frontier still has %d temporarily route-blocked target(s)",
-                len(blocked_work))
-            host.graph.stop_reason = "routing_incomplete"
-            host.review_debug.record_event(
-                "routing_incomplete", targets=sorted(blocked_work),
-                fail_count=host._backtrack_fail_count)
-            return outcome(True)
-        logger.info("BFS frontier empty; traversal complete")
-        host.graph.stop_reason = "frontier_empty"  # clean, fully explored
-        host.review_debug.record_event(
-            "frontier_empty",
-            n_nodes=host.graph.graph.number_of_nodes(),
-            n_actions=host._action_count)
-        return outcome(True)
+        retryable_scroll_states = sorted({
+            str(state)
+            for record in _incomplete_scroll_records(host)
+            if int(record.get("observations", 0) or 0) == 1
+            for state in (record.get("state_ids") or [])
+            if str(state) != current_id
+            and str(state) in getattr(host, "_state_data", {})
+            and str(state) not in getattr(host, "_route_blocked_targets", set())
+        }, key=lambda state: (
+            len((host._state_data.get(state) or {}).get("path") or []),
+            state,
+        ))
+        if retryable_scroll_states:
+            nxt = retryable_scroll_states[0]
+            logger.warning(
+                "routing to %s for its incomplete first scroll audit",
+                nxt[:8])
+        else:
+            remaining_scroll = _incomplete_scroll_records(host)
+            if remaining_scroll:
+                logger.error(
+                    "%d scroll audit scope(s) remain incomplete",
+                    len(remaining_scroll))
+                host.graph.stop_reason = "scroll_incomplete"
+                return outcome(True)
+            blocked_work = [
+                state for state in getattr(host, "_route_blocked_targets", set())
+                if state in getattr(host, "_state_data", {})
+                and host._unvisited_candidates(state)
+            ]
+            if blocked_work:
+                retryable = [
+                    state for state in blocked_work
+                    if 0 < int(getattr(
+                        host, "_route_target_failure_counts", {}
+                    ).get(state, 0)) < MAX_TARGET_ROUTE_FAILURES
+                ]
+                if retryable:
+                    nxt = sorted(retryable, key=lambda state: (
+                        len((host._state_data.get(state) or {}).get(
+                            "path") or []),
+                        state,
+                    ))[0]
+                    host._route_blocked_targets.discard(nxt)
+                    logger.warning(
+                        "retrying route to temporarily unavailable target %s "
+                        "once before retiring its source-local controls",
+                        nxt[:8])
+                else:
+                    logger.error(
+                        "frontier still has %d temporarily route-blocked "
+                        "target(s)", len(blocked_work))
+                    host.graph.stop_reason = "routing_incomplete"
+                    host.review_debug.record_event(
+                        "routing_incomplete", targets=sorted(blocked_work),
+                        fail_count=host._backtrack_fail_count)
+                    return outcome(True)
+            else:
+                deferred_work = _deferred_explorer_work(host)
+                if deferred_work:
+                    failure_counts = getattr(
+                        host, "_explorer_region_failure_counts", {})
+                    retryable = [
+                        key for key in deferred_work
+                        if int(failure_counts.get(key, 0))
+                        < MAX_EXPLORER_REGION_FAILURES
+                    ]
+                    if retryable:
+                        state_key = sorted(retryable, key=lambda key: (
+                            len((host._state_data.get(key[0]) or {}).get(
+                                "path") or []),
+                            key,
+                        ))[0]
+                        host._explorer_deferred_regions.discard(state_key)
+                        nxt = state_key[0]
+                        host.review_debug.record_event(
+                            "explorer_region_retry",
+                            node=nxt,
+                            region=state_key[1],
+                            failed_rounds=int(
+                                failure_counts.get(state_key, 0)),
+                        )
+                        logger.warning(
+                            "retrying deferred Explorer region %s/%s after "
+                            "other available frontier work",
+                            nxt[:8], state_key[1])
+                        if nxt == current_id:
+                            return outcome(False)
+                    else:
+                        logger.error(
+                            "%d frontier region(s) remain unresolved after "
+                            "bounded Explorer retries",
+                            len(deferred_work))
+                        host.graph.stop_reason = "explorer_unavailable"
+                        host.review_debug.record_event(
+                            "explorer_unavailable",
+                            regions=[list(key) for key in deferred_work],
+                            failed_rounds={
+                                f"{key[0]}:{key[1]}":
+                                int(failure_counts.get(key, 0))
+                                for key in deferred_work
+                            },
+                        )
+                        return outcome(True)
+                else:
+                    logger.info("BFS frontier empty; traversal complete")
+                    host.graph.stop_reason = "frontier_empty"  # clean, fully explored
+                    host.review_debug.record_event(
+                        "frontier_empty",
+                        n_nodes=host.graph.graph.number_of_nodes(),
+                        n_actions=host._action_count)
+                    return outcome(True)
     host._moves_without_new += 1
     if host._moves_without_new > host.MAX_MOVES_WITHOUT_NEW:
         logger.error(
@@ -132,6 +589,42 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
         route_status = "arrived" if ok else "retryable"
         failure_kind = "legacy_route_failure"
         landed_hint = None
+    if (
+        not ok
+        and obs is not None
+        and landed_hint not in getattr(host, "_state_data", {})
+    ):
+        recovered = recover_route_observation(host, obs)
+        if recovered.on_app and recovered.observation is not None:
+            recovered_id, _path, _hints, _is_new = \
+                host._register_landed(recovered.observation)
+            if recovered_id is not None:
+                obs = recovered.observation
+                landed_hint = recovered_id
+                route_result = SimpleNamespace(
+                    attempts_used=getattr(route_result, "attempts_used", 0),
+                    action_dispatched=getattr(
+                        route_result, "action_dispatched", False),
+                    failure_kind=failure_kind,
+                    landed_id=recovered_id,
+                )
+                logger.info(
+                    "route failure recovered actual known landing %s",
+                    recovered_id)
+    if (
+        not ok
+        and obs is not None
+        and landed_hint in getattr(host, "_state_data", {})
+        and nxt == mutation_target
+        and _adopt_stateful_restore_landing(host, str(landed_hint)) is not None
+    ):
+        landed = host._state_data[str(landed_hint)]
+        current_id = str(landed_hint)
+        current_path = list(landed.get("path", []))
+        current_hints = list(landed.get("replay_hints", []) or [])
+        current_obs = obs
+        host.graph.save(host.graph_save_path)
+        return outcome(False)
     if not ok or obs is None:
         if host.graph.stop_reason == "state_restore_failed":
             logger.error(
@@ -140,24 +633,43 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
             return outcome(True)
         host._backtrack_fail_count += 1
         host._route_blocked_targets.add(nxt)
+        retired = _retire_currently_unreachable_target(
+            host, nxt, route_result)
+        target_fail_count = int(getattr(
+            host, "_route_target_failure_counts", {}
+        ).get(nxt, 0))
         host._route_failures[(current_id, nxt)] = {
             "status": route_status,
             "failure_kind": failure_kind,
             "landed_id": landed_hint,
-            "count": host._backtrack_fail_count,
+            "count": target_fail_count,
+            "total_count": host._backtrack_fail_count,
         }
+        if retired:
+            landed = host._state_data[landed_hint]
+            current_id = landed_hint
+            current_path = list(landed.get("path", []))
+            current_hints = list(landed.get("replay_hints", []) or [])
+            current_obs = obs
+            host.graph.save(host.graph_save_path)
+            return outcome(False)
         host.review_debug.record_event(
             "route_target_cooled_down", source=current_id, target=nxt,
             status=route_status, failure_kind=failure_kind,
-            landed=landed_hint, fail_count=host._backtrack_fail_count)
+            landed=landed_hint, fail_count=target_fail_count)
         logger.warning(
             "route to %s failed (%d/%d, %s:%s); cooling it down for "
             "this run without marking it unreachable",
-            nxt, host._backtrack_fail_count, host.MAX_BACKTRACK_FAILS,
+            nxt, target_fail_count, MAX_TARGET_ROUTE_FAILURES,
             route_status, failure_kind)
-        if (host._active_state_mutation
-                and nxt == host._active_state_mutation.get("mutated_state")):
-            logger.error("cannot route back to stateful mutation node %s; "
+        if (
+            host._active_state_mutation
+            and nxt in {
+                str(host._active_state_mutation.get("source_state") or ""),
+                str(host._active_state_mutation.get("mutated_state") or ""),
+            }
+        ):
+            logger.error("cannot route through stateful restoration node %s; "
                          "stopping before collecting polluted state",
                          str(nxt)[:8])
             host.graph.stop_reason = "state_restore_failed"
@@ -170,13 +682,6 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
             current_hints = list(landed.get("replay_hints", []) or [])
             current_obs = obs
         host.graph.save(host.graph_save_path)
-        if host._backtrack_fail_count >= host.MAX_BACKTRACK_FAILS:
-            logger.error("%d total route failures for '%s'; unresolved "
-                         "frontier remains after %d states",
-                         host._backtrack_fail_count, host.app_name,
-                         host.graph.graph.number_of_nodes())
-            host.graph.stop_reason = "routing_incomplete"
-            return outcome(True)
         return outcome(False)
     recovered = recover_route_observation(host, obs)
     obs, relaunched, on_app = (
@@ -193,45 +698,71 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
             return outcome(True)
         current_obs = obs
         return outcome(False)
-    try:
-        landed_id, _ = host._register(obs, target_path, target_hints)
-    except PerceptionUnavailable as exc:
-        logger.error("frontier landing perception unavailable: %s", exc)
-        host.graph.stop_reason = "perception_unavailable"
-        return outcome(True)
+    # Router already identified this live landing. Pin that stable identity
+    # while refreshing current evidence; unconstrained registration here can
+    # split the same old page into a duplicate node.
+    confirmed_id = str(landed_hint or nxt)
+    landed_id, landed_path, landed_hints = _refresh_verified_return_landing(
+        host, obs, confirmed_id)
+    adopted_inverse = (
+        _adopt_stateful_restore_landing(host, str(landed_id))
+        if nxt == mutation_target else None
+    )
     if landed_id != nxt:
+        if adopted_inverse is not None:
+            current_id = landed_id
+            current_path = list(landed_path)
+            current_hints = list(landed_hints)
+            current_obs = obs
+            host.graph.save(host.graph_save_path)
+            return outcome(False)
         host._backtrack_fail_count += 1
+        observed_route_result = SimpleNamespace(
+            attempts_used=getattr(route_result, "attempts_used", 0),
+            action_dispatched=getattr(route_result, "action_dispatched", False),
+            failure_kind="identity_mismatch",
+            landed_id=landed_id,
+        )
+        retired = _retire_currently_unreachable_target(
+            host, nxt, observed_route_result)
+        target_fail_count = int(getattr(
+            host, "_route_target_failure_counts", {}
+        ).get(nxt, 0))
         host.review_debug.record_event(
             "backtrack_false_arrival", target=nxt, landed=landed_id,
-            fail_count=host._backtrack_fail_count)
+            fail_count=target_fail_count)
         host._route_blocked_targets.add(nxt)
         host._route_failures[(current_id, nxt)] = {
             "status": "false_arrival", "failure_kind": "identity_mismatch",
-            "landed_id": landed_id, "count": host._backtrack_fail_count,
+            "landed_id": landed_id, "count": target_fail_count,
+            "total_count": host._backtrack_fail_count,
         }
+        if retired:
+            landed = host._state_data.get(landed_id)
+            current_id = landed_id
+            current_path = list(landed.get("path", [])) if landed else []
+            current_hints = list(
+                landed.get("replay_hints", []) or []) if landed else []
+            current_obs = obs
+            host.graph.save(host.graph_save_path)
+            return outcome(False)
         logger.warning(
             "route to %s reported success but landed on %s; cooling %s "
             "down for this run without deleting it from the frontier (%d/%d)",
-            nxt, landed_id, nxt, host._backtrack_fail_count,
-            host.MAX_BACKTRACK_FAILS)
+            nxt, landed_id, nxt, target_fail_count,
+            MAX_TARGET_ROUTE_FAILURES)
         landed = host._state_data.get(landed_id)
         current_id = landed_id
         current_path = list(landed.get("path", [])) if landed else []
         current_hints = list(landed.get("replay_hints", []) or []) if landed else []
         current_obs = obs
         host.graph.save(host.graph_save_path)
-        if host._backtrack_fail_count >= host.MAX_BACKTRACK_FAILS:
-            logger.error("%d total route failures for '%s'; unresolved "
-                         "frontier remains after %d states",
-                         host._backtrack_fail_count, host.app_name,
-                         host.graph.graph.number_of_nodes())
-            host.graph.stop_reason = "routing_incomplete"
-            return outcome(True)
         return outcome(False)
     host._route_blocked_targets.discard(nxt)
+    getattr(host, "_route_target_failure_counts", {}).pop(nxt, None)
     current_id = landed_id
-    current_path = list(target_path)
-    current_hints = list(target_hints or [])
+    current_path = list(landed_path)
+    current_hints = list(landed_hints or [])
     current_obs = obs
     return outcome(False)
 
@@ -241,109 +772,525 @@ class CandidatePlanOutcome:
     directive: StageDirective
     candidate: Optional[CandidateContext] = None
 
+
+def _region_key(element) -> str:
+    return (str(getattr(element, "region_id", "") or "")
+            or f"role:{str(getattr(element, 'region', '') or 'surface')}")
+
+
+def _element_attempts(host, state_id: str, element) -> List[Dict[str, Any]]:
+    """Read action history by framework-owned source and element identity."""
+    element_id = str(getattr(element, "id", ""))
+    rows = []
+    for edge in getattr(getattr(host, "graph", None), "action_edges", []) or []:
+        if str(edge.get("source") or "") != str(state_id):
+            continue
+        if str(edge.get("element_id") or "") != element_id:
+            continue
+        action = edge.get("action") if isinstance(edge.get("action"), dict) else {}
+        for attempt in edge.get("attempts") or []:
+            target = str(attempt.get("target") or edge.get("target") or "")
+            rows.append({
+                "action": dict(action),
+                "outcome": str(attempt.get("outcome") or ""),
+                "actual_result": str(
+                    attempt.get("target_page_name")
+                    or ((host._state_data.get(target) or {}).get("page_name")
+                        if target else "")
+                    or ""),
+                "verified": bool(
+                    attempt.get("committed") is True
+                    and attempt.get("landing_verified") is True),
+            })
+    return rows
+
+
+def _region_attempts(host, state_id: str, region: str) -> List[Dict[str, Any]]:
+    rows = []
+    for edge in getattr(getattr(host, "graph", None), "action_edges", []) or []:
+        if str(edge.get("source") or "") != str(state_id):
+            continue
+        if str(edge.get("element_id") or ""):
+            continue
+        action = edge.get("action") if isinstance(edge.get("action"), dict) else {}
+        selector = action.get("selector") if isinstance(action.get("selector"), dict) else {}
+        if str(selector.get("region") or edge.get("region") or "") != str(region):
+            continue
+        rows.extend({
+            "action": dict(action),
+            "outcome": str(attempt.get("outcome") or ""),
+            "verified": bool(
+                attempt.get("committed") is True
+                and attempt.get("landing_verified") is True),
+        } for attempt in edge.get("attempts") or [])
+    return rows
+
+
+def _complete_element(
+        element, status: str, *, covered_by: str = "",
+        covered_by_state: str = "", reason: str = "") -> None:
+    element.exploration_status = status
+    element.covered_by = str(covered_by or "")
+    element.covered_by_state = str(covered_by_state or "")
+    element.exploration_reason = str(reason or "")
+    element.visited = status in {
+        "complete", "covered", "semantic_only", "terminal",
+    }
+
+
+def _apply_verified_group_coverage(
+        host: TraversalRuntimeHost, state_id: str) -> bool:
+    """Fold non-stateful data alternatives after one local verified click.
+
+    Perception's non-empty ``group`` means that controls are instances of the
+    same function/detail template.  Keep every occurrence in the inventory, but
+    do not route back and execute every instance once this State already has a
+    source-local, landing-verified representative.  Stateful groups remain
+    explicit because their alternatives can encode distinct persisted values.
+    """
+    elements = list(
+        (getattr(host, "_state_data", {}).get(str(state_id)) or {}).get(
+            "elements") or [])
+    grouped: Dict[tuple[str, str], List[Any]] = {}
+    for element in elements:
+        group = " ".join(
+            str(getattr(element, "group", "") or "").casefold().split())
+        region_id = str(getattr(element, "region_id", "") or "")
+        if (
+            group
+            and region_id
+            and getattr(element, "interactive", None) is not False
+        ):
+            grouped.setdefault((region_id, group), []).append(element)
+
+    changed = False
+    for (_region_id, group), members in grouped.items():
+        if len(members) < 2 or any(
+            any((
+                bool(getattr(member, "stateful", False)),
+                bool(getattr(member, "requires_permission", False)),
+                getattr(member, "enabled", None) is False,
+                bool(getattr(member, "blocked_reason", "")),
+                bool(getattr(member, "is_dangerous", lambda: False)()),
+            ))
+            for member in members
+        ):
+            continue
+        representative = next((
+            member for member in members
+            if any(
+                attempt.get("verified")
+                and str((attempt.get("action") or {}).get(
+                    "action_type") or "").casefold() == "click"
+                for attempt in _element_attempts(host, state_id, member))
+        ), None)
+        if representative is None:
+            continue
+        if str(getattr(
+                representative, "exploration_status", "") or "") not in {
+                    "complete", "covered",
+                }:
+            _complete_element(
+                representative,
+                "complete",
+                reason=(
+                    "source-local landing-verified CLICK exhausted the "
+                    "representative action space"),
+            )
+            changed = True
+        for member in members:
+            if member is representative:
+                continue
+            if str(getattr(member, "exploration_status", "") or "") in {
+                    "complete", "covered", "semantic_only", "terminal",
+                }:
+                continue
+            _complete_element(
+                member,
+                "covered",
+                covered_by=str(getattr(representative, "id", "")),
+                covered_by_state=str(state_id),
+                reason=(
+                    f"the verified representative establishes non-stateful "
+                    f"group '{group}' as one repeated function template"),
+            )
+            changed = True
+    return changed
+
+
 def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
     """Build the next executable candidate without touching the environment."""
+    active_region_key = _region_key(candidates[0])
+    region_candidates = [
+        element for element in candidates
+        if _region_key(element) == active_region_key
+    ]
+    platform = "android" if getattr(host, "_is_touch", False) else "desktop"
+    active_mutation = getattr(host, "_active_state_mutation", None)
+    if active_mutation:
+        inverse = next((
+            element for element in region_candidates
+            if _active_restore_candidate(host, active_mutation, element)
+        ), None)
+        if inverse is not None:
+            action = {"action_type": "CLICK", "parameters": {}}
+            mutation_id = str(active_mutation.get("mutation_id") or "")
+            restore_source_value = str(
+                active_mutation.get("after_value")
+                or inverse.state_value
+                or "unknown"
+            ).strip().lower()
+            restore_target_value = str(
+                active_mutation.get("before_value")
+                or host._stateful_target_value(inverse)
+                or "unknown"
+            ).strip().lower()
+            evidence = {
+                "mutation_id": mutation_id, "purpose": "restore",
+                "stateful": True, "state_key": inverse.state_key,
+                "before_value": restore_source_value,
+                "expected_after_value": restore_target_value,
+                "effect_scope": inverse.effect_scope,
+                "reversible": inverse.reversible, "risk": inverse.risk,
+                "probe_candidate_key": str(
+                    active_mutation.get("probe_candidate_key") or ""),
+                "restore_candidate_key": str(
+                    active_mutation.get("restore_candidate_key") or ""),
+                "restore_before_value": str(
+                    active_mutation.get("restore_before_value") or ""),
+            }
+            host.review_debug.record_event(
+                "stateful_restore_select", node=cursor.state_id,
+                step=host._action_count + 1, element=inverse.name,
+                mutation_id=mutation_id)
+            return CandidatePlanOutcome(
+                StageDirective.EXECUTION,
+                CandidateContext(
+                    element=inverse,
+                    decision_reason="restore the active stateful transaction",
+                    is_seed=False, is_stateful=True, is_restore=True,
+                    mutation_id=mutation_id, stateful_evidence=evidence,
+                    active_mutation=active_mutation,
+                    pre_click_id=(
+                        cursor.state_id
+                        if bool(getattr(
+                            getattr(host, "perception", None),
+                            "use_semantic_inventory", False))
+                        else host._frame_state_id(
+                            cursor.observation, candidates)),
+                    action=action, targeted=True,
+                ),
+            )
+    # The current Explorer contract exposes CLICK only.  A source-local,
+    # landing-verified CLICK therefore exhausts this button's complete action
+    # space and must not be sent back to the model for another decision.
+    completed_from_graph = False
+    for element in region_candidates:
+        if bool(getattr(element, "_pending_restore_execution", False)):
+            continue
+        attempts = _element_attempts(host, cursor.state_id, element)
+        if any(
+                attempt.get("verified")
+                and str((attempt.get("action") or {}).get(
+                    "action_type") or "").casefold() == "click"
+                for attempt in attempts):
+            _complete_element(
+                element, "complete",
+                reason="source-local landing-verified CLICK exhausted the action space")
+            completed_from_graph = True
+    if completed_from_graph:
+        persist_status = getattr(host, "_persist_exploration_state", None)
+        maybe_save = getattr(host, "_maybe_save", None)
+        if callable(persist_status):
+            persist_status(cursor.state_id)
+        elif callable(maybe_save):
+            maybe_save()
+    region_candidates = [
+        element for element in region_candidates
+        if str(getattr(element, "exploration_status", "") or "")
+        not in {"complete", "covered", "semantic_only", "terminal"}
+    ]
+    if not region_candidates:
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    deferred_return = next((
+        element for element in region_candidates
+        if str(getattr(element, "exploration_status", "") or "")
+        == "deferred_return"
+    ), None)
+    if deferred_return is not None and all(
+            str(getattr(element, "exploration_status", "") or "")
+            == "deferred_return"
+            for element in region_candidates):
+        action, action_error = normalize_native_action(
+            {"action_type": "click"}, platform=platform)
+        if action_error or action is None:
+            host.graph.stop_reason = "explorer_unavailable"
+            return CandidatePlanOutcome(StageDirective.STOP)
+        host.review_debug.record_event(
+            "deferred_return_select", node=cursor.state_id,
+            step=host._action_count + 1, element=deferred_return.name)
+        return CandidatePlanOutcome(
+            StageDirective.EXECUTION,
+            CandidateContext(
+                element=deferred_return,
+                decision_reason=(
+                    "execute the previously judged return control after "
+                    "source-local work is resolved"),
+                is_seed=False, is_stateful=False, is_restore=False,
+                mutation_id="", stateful_evidence={},
+                active_mutation=active_mutation,
+                pre_click_id=(
+                    cursor.state_id
+                    if bool(getattr(
+                        getattr(host, "perception", None),
+                        "use_semantic_inventory", False))
+                    else host._frame_state_id(
+                        cursor.observation, candidates)),
+                action=action, targeted=True,
+            ),
+        )
     pending_ids = {id(element): f"c{index}"
-                   for index, element in enumerate(candidates)}
+                   for index, element in enumerate(region_candidates)}
     source_elements = list(
         (host._state_data.get(cursor.state_id) or {}).get("elements") or [])
-    edge_results = {}
-    router = getattr(host, "router", None)
-    if router is not None:
-        try:
-            for edge in router.node_out_edges(cursor.state_id).values():
-                label = " ".join(str(edge.get("label") or "").casefold().split())
-                destination = str(edge.get("dst") or "")
-                if label and destination:
-                    edge_results[label] = str(
-                        (host._state_data.get(destination) or {}).get(
-                            "page_name") or "observed destination")
-        except Exception:
-            edge_results = {}
-    choices = []
-    for element in source_elements:
+    region_elements = [
+        element for element in source_elements
+        if _region_key(element) == active_region_key
+    ]
+    pending_buttons = []
+    verified_buttons = []
+    shared_verified_buttons = []
+    verified_elements = {}
+    for element in region_elements:
+        attempts = _element_attempts(host, cursor.state_id, element)
         choice_id = pending_ids.get(id(element), "")
-        status = "pending" if choice_id else (
-            "deferred" if getattr(element, "abnormal_reason", "")
-            == "agent_deferred" else "explored")
-        row = {"name": str(element.name), "status": status}
         if choice_id:
-            row["choice_id"] = choice_id
-        result = edge_results.get(
-            " ".join(str(element.name).casefold().split()))
-        if result:
-            row["actual_result"] = result
-        choices.append(row)
+            pending_buttons.append({
+                "choice_id": choice_id,
+                "name": str(element.name),
+                "category": str(getattr(element, "category", "") or ""),
+                "group": str(getattr(element, "group", "") or ""),
+                "selected": bool(getattr(element, "selected", False)),
+                "attempts": attempts,
+            })
+        if any(attempt.get("verified") for attempt in attempts):
+            verified_id = f"v{len(verified_buttons)}"
+            verified_elements[verified_id] = (cursor.state_id, element)
+            verified_buttons.append({
+                "verified_id": verified_id,
+                "choice_id": choice_id,
+                "name": str(element.name),
+                "category": str(getattr(element, "category", "") or ""),
+                "group": str(getattr(element, "group", "") or ""),
+                "attempts": attempts,
+            })
+    stable_region_id = str(
+        getattr(region_elements[0], "region_id", "") or ""
+    ) if region_elements else ""
+    if stable_region_id:
+        for source_state_id in sorted(host._state_data):
+            if str(source_state_id) == str(cursor.state_id):
+                continue
+            source_data = host._state_data.get(source_state_id) or {}
+            for element in source_data.get("elements") or []:
+                if str(getattr(element, "region_id", "") or "") != stable_region_id:
+                    continue
+                attempts = _element_attempts(host, source_state_id, element)
+                if not any(attempt.get("verified") for attempt in attempts):
+                    continue
+                verified_id = (
+                    f"v{len(verified_buttons) + len(shared_verified_buttons)}")
+                verified_elements[verified_id] = (source_state_id, element)
+                shared_verified_buttons.append({
+                    "verified_id": verified_id,
+                    "choice_id": "",
+                    "name": str(element.name),
+                    "category": str(
+                        getattr(element, "category", "") or ""),
+                    "group": str(getattr(element, "group", "") or ""),
+                    "source_interface": str(
+                        source_data.get("page_name") or "another interface"),
+                    "attempts": attempts,
+                })
     by_choice = {
-        pending_ids[id(element)]: element for element in candidates
+        pending_ids[id(element)]: element for element in region_candidates
     }
-    platform = "android" if getattr(host, "_is_touch", False) else "desktop"
     decision = {}
     explorer = getattr(host, "explorer", None)
     if explorer is not None:
         decision = explorer.choose(
             cursor.observation.get("screenshot"),
             {
+                "application_name": str(getattr(host, "app_name", "") or ""),
                 "current_interface": str(
                     (host._state_data.get(cursor.state_id) or {}).get(
                         "page_name") or ""),
-                "coverage": "current target list is complete",
-                "choices": choices,
+                "region_description": str(
+                    getattr(region_elements[0], "region", "")
+                    if region_elements else ""),
+                "pending_buttons": pending_buttons,
+                "verified_buttons": verified_buttons,
+                "shared_verified_buttons": shared_verified_buttons,
+                "region_attempts": _region_attempts(
+                    host, cursor.state_id,
+                    str(getattr(region_elements[0], "region", "")
+                        if region_elements else "")),
             },
             platform=platform,
         )
-    if str(decision.get("decision") or "").upper() == "DONE":
-        for element in candidates:
-            element.visited = True
-            element.abnormal_reason = "agent_deferred"
-            element.abnormal_detail = "Explorer ended this interface"
+    for item in decision.get("semantic_only") or []:
+        choice_id = str(item.get("choice_id") or "") \
+            if isinstance(item, dict) else ""
+        element = by_choice.get(choice_id)
+        if element is not None:
+            _complete_element(
+                element, "semantic_only", reason=str(item.get("reason") or ""))
+    for item in decision.get("covered") or []:
+        representative_ref = verified_elements.get(
+            str(item.get("by_verified") or ""))
+        if representative_ref is None:
+            continue
+        representative_state, representative = representative_ref
+        for choice_id in item.get("choice_ids") or []:
+            element = by_choice.get(str(choice_id))
+            if element is not None:
+                _complete_element(
+                    element, "covered",
+                    covered_by=str(getattr(representative, "id", "")),
+                    covered_by_state=str(representative_state),
+                    reason=str(item.get("reason") or ""))
+    maybe_save = getattr(host, "_maybe_save", None)
+    changed_status = any((
+        decision.get("semantic_only"), decision.get("covered")))
+    if changed_status:
+        persist_status = getattr(host, "_persist_exploration_state", None)
+        if callable(persist_status):
+            persist_status(cursor.state_id)
+        elif callable(maybe_save):
+            maybe_save()
+    unresolved = [
+        candidate for candidate in region_candidates
+        if str(getattr(candidate, "exploration_status", "") or "")
+        not in {"complete", "covered", "semantic_only", "terminal"}
+    ]
+    next_action = decision.get("next_action")
+    if not unresolved:
+        failure_key = (str(cursor.state_id), active_region_key)
+        getattr(host, "_explorer_deferred_regions", set()).discard(failure_key)
+        getattr(host, "_explorer_region_failure_counts", {}).pop(
+            failure_key, None)
         host.review_debug.record_agent(
             "explorer", node=cursor.state_id, step=host._action_count + 1,
-            verdict="DONE", reason="remaining source-local targets deferred")
+            verdict="DONE", reason="framework resolved the current region")
+        if callable(maybe_save):
+            maybe_save()
         return CandidatePlanOutcome(StageDirective.CONTINUE)
-    choice_id = str(decision.get("choice_id") or "")
-    action = (dict(decision.get("action") or {})
-              if isinstance(decision.get("action"), dict) else {})
+    choice_id = str((next_action or {}).get("choice_id") or "") \
+        if isinstance(next_action, dict) else ""
+    action = (dict((next_action or {}).get("action") or {})
+              if isinstance(next_action, dict) else {})
     action_type = str(action.get("action_type") or "")
-    mobile_targeted = {"click", "double_tap", "long_press", "input_text"}
-    desktop_targeted = {"MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"}
-    targeted = action_type in (
-        mobile_targeted if platform == "android" else desktop_targeted)
+    targeted = action_is_targeted(platform, action_type)
     elem = by_choice.get(choice_id) if targeted else None
     if not action_type or (targeted and elem is None):
-        elem = candidates[0]
-        targeted = True
-        action = ({"action_type": "click"}
-                  if platform == "android" else
-                  {"action_type": "CLICK", "parameters": {}})
-        decision_reason = "Explorer unavailable; first pending target fallback"
-    else:
-        decision_reason = "Explorer selected the next platform-native action"
+        reason = str(getattr(explorer, "last_reason", "") or
+                     "Explorer did not return an executable action")
+        host.review_debug.record_agent(
+            "explorer", node=cursor.state_id, step=host._action_count + 1,
+            verdict="ERROR", reason=reason[:200],
+            raw_responses=list(getattr(
+                explorer, "last_raw_responses", []) or []))
+        if getattr(host, "_active_state_mutation", None):
+            host.graph.stop_reason = "state_restore_failed"
+            if callable(maybe_save):
+                maybe_save()
+            return CandidatePlanOutcome(StageDirective.STOP)
+        deferred = getattr(host, "_explorer_deferred_regions", None)
+        if deferred is None:
+            deferred = set()
+            host._explorer_deferred_regions = deferred
+        failure_counts = getattr(
+            host, "_explorer_region_failure_counts", None)
+        if failure_counts is None:
+            failure_counts = {}
+            host._explorer_region_failure_counts = failure_counts
+        failure_key = (str(cursor.state_id), active_region_key)
+        failure_counts[failure_key] = int(
+            failure_counts.get(failure_key, 0)) + 1
+        deferred.add(failure_key)
+        host.review_debug.record_event(
+            "explorer_region_deferred",
+            node=cursor.state_id,
+            region=active_region_key,
+            failed_rounds=failure_counts[failure_key],
+            reason=reason[:200],
+        )
+        logger.warning(
+            "Explorer could not produce an executable decision for %s/%s; "
+            "deferring only this region and continuing other frontier work",
+            cursor.state_id[:8], active_region_key)
+        if callable(maybe_save):
+            maybe_save()
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    decision_reason = str((next_action or {}).get("reason") or
+                          "Explorer selected the next click")
+    failure_key = (str(cursor.state_id), active_region_key)
+    getattr(host, "_explorer_deferred_regions", set()).discard(failure_key)
+    getattr(host, "_explorer_region_failure_counts", {}).pop(
+        failure_key, None)
     if elem is None:
         elem = SimpleNamespace(
-            id="", name=f"[{action_type}]", center=[0, 0], region="",
-            region_id="", scroll_steps=0, state_key="", state_value="",
+            id="", name=f"[{action_type}]", center=[0, 0],
+            region=str(getattr(region_elements[0], "region", "")
+                       if region_elements else ""),
+            region_id=active_region_key,
+            state_key="", state_value="",
             effect_scope="", reversible=None, risk="", _template=None,
             uid="", group="", visited=False, back=False, interactive=True,
             enabled=None, requires_permission=False, blocked_reason="",
+            exploration_status="", covered_by="", covered_by_state="",
+            exploration_reason="",
             is_safe_stateful_surface=lambda: False,
         )
     host.review_debug.record_event(
         "navigation_frontier_select", node=cursor.state_id,
         step=host._action_count + 1, element=elem.name,
-        remaining=len(candidates),
+        remaining=len(region_candidates),
     )
     is_seed = False
     is_stateful = targeted and elem.is_safe_stateful_surface()
     active_mutation = getattr(host, "_active_state_mutation", None)
     is_restore = bool(
         is_stateful and active_mutation
-        and (elem.state_key or "").strip().lower()
-        == str(active_mutation.get("state_key") or "").strip().lower()
+        and _active_restore_candidate(host, active_mutation, elem)
     )
     mutation_id = ""
     evidence = {}
     if is_stateful:
+        baseline_elements = list(
+            (host._state_data.get(cursor.state_id) or {}).get(
+                "elements") or [])
+        probe_candidate_key = host._stateful_candidate_key(elem)
+        wanted_state_key = normalize_state_key(elem.state_key)
+        selected_peer = next((
+            candidate for candidate in baseline_elements
+            if candidate is not elem
+            and bool(getattr(candidate, "selected", False))
+            and normalize_state_key(getattr(candidate, "state_key", ""))
+            == wanted_state_key
+            and host._stateful_candidate_key(candidate) != probe_candidate_key
+        ), None)
+        restore_candidate_key = (
+            host._stateful_candidate_key(selected_peer)
+            if selected_peer is not None else probe_candidate_key
+        )
+        restore_before_value = str(
+            getattr(
+                selected_peer if selected_peer is not None else elem,
+                "state_value",
+                "",
+            ) or "unknown"
+        ).strip().lower()
         mutation_id = (
             str(active_mutation.get("mutation_id") or "")
             if is_restore else
@@ -358,6 +1305,14 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
             "expected_after_value": host._stateful_target_value(elem),
             "effect_scope": elem.effect_scope,
             "reversible": elem.reversible, "risk": elem.risk,
+            "probe_candidate_key": probe_candidate_key,
+            "restore_candidate_key": restore_candidate_key,
+            "restore_before_value": restore_before_value,
+            "baseline_candidates": [
+                host._stateful_candidate_key(candidate)
+                for candidate in baseline_elements
+                if bool(getattr(candidate, "interactive", True))
+            ],
         }
     if is_stateful and not is_restore:
         guard = getattr(host, "stateful_risk_guard", None)
@@ -394,7 +1349,15 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
         is_stateful=is_stateful, is_restore=is_restore,
         mutation_id=mutation_id, stateful_evidence=evidence,
         active_mutation=active_mutation,
-        pre_click_id=host._frame_state_id(cursor.observation, candidates),
+        # Semantic registration already mapped this live screenshot to the
+        # stable cursor identity. Do not re-guess it from transient block or
+        # element descriptions immediately before the click.
+        pre_click_id=(
+            cursor.state_id
+            if bool(getattr(
+                getattr(host, "perception", None),
+                "use_semantic_inventory", False))
+            else host._frame_state_id(cursor.observation, candidates)),
         action=action, targeted=targeted,
     )
     return CandidatePlanOutcome(StageDirective.EXECUTION, context)

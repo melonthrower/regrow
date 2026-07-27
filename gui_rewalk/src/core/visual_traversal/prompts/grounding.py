@@ -16,11 +16,8 @@ VLM_NAMING_PROMPT = (
     "是否需要先授权/登录/解锁(requires_permission)，阻塞原因(blocked_reason)，以及探索类别(category)。\n"
     "可用性字段规则：enabled=true/false 只按截图中灰置、锁定、不可用等明确视觉证据判断；"
     "拿不准则 enabled=null。普通可用控件 requires_permission=false、blocked_reason=\"\"。"
-    "若必须先获得权限/登录/解锁才可操作，requires_permission=true，并把 blocked_reason 严格写成"
-    " permission_required、application_login、system_authentication 或 system_settings_unlock 之一。"
-    "应用账号登录一律标 application_login，不能自动尝试。系统 Settings 页面中用于解除系统设置锁定的"
-    "无密码 Unlock 控件标 enabled=true、requires_permission=true、blocked_reason=system_settings_unlock、"
-    "category=navigation；不要仅凭按钮文字判断，必须结合整个页面上下文。\n"
+    "若必须先获得权限、登录或解锁才可操作，requires_permission=true，并用简短的 blocked_reason"
+    " 描述当前截图中可见的阻塞条件；不要仅凭按钮文字判断，必须结合整个页面上下文。\n"
     "目标是发现当前区块中会打开或显露新功能界面的入口；分类统一按下方共享规则，不按控件名称猜。\n"
     "**type 规则**：导航到新页面的侧栏分类/设置项/列表行一律用 link 或 button；"
     "menu 只留给“显示当前取值、点击才展开选项”的值下拉(如电话类型 Home/Work、排序方式)；"
@@ -94,10 +91,8 @@ VLM_GROUNDING_PROMPT = (
     "   · bbox=[x0,y0,x1,y1]:**0~1000 整数**(相对图像宽高,左上为原点)。\n"
     "   · enabled(true/false/null):按截图中灰置、锁定、不可用等明确视觉证据判断当前能否操作;"
     "拿不准给 null。requires_permission(true/false):是否必须先授权、登录或解锁。"
-    "blocked_reason 只能是空字符串、permission_required、application_login、system_authentication、"
-    "system_settings_unlock。应用账号登录必须标 application_login,不可自动尝试。只有结合整个页面可确认"
-    "这是系统 Settings 的无密码设置解锁入口时,才标 enabled=true、requires_permission=true、"
-    "blocked_reason=system_settings_unlock、category=navigation;不要仅凭 Unlock 字样判断。\n"
+    "blocked_reason 为空字符串或简短描述当前截图中可见的权限、登录或解锁阻塞条件；"
+    "不要仅凭控件文字判断。\n"
     "   · category 必须是 navigation/shallow/dangerous/display 之一，具体边界见下方共享规则。\n"
     "   · 状态控件字段: 所有 switch/toggle/checkbox(以及行为等价的按钮)必须额外输出。"
     "stateful=true 表示离散状态控件;state_key 用邻近设置标题生成稳定语义键;state_value 只能是"
@@ -269,6 +264,8 @@ ANNOTATION_REVIEW_WITH_REGIONS_PROMPT = (
 BLOCK_SEGMENTATION_PROMPT = (
     "这是一张活动应用 GUI 截图,图中所有有意义元素已经用红框编号。你的唯一主要任务是:"
     "把属于同一个局部视觉整体的元素分到同一个 block。\n"
+    "这里只划分当前状态下直接可互动的功能区:用户下一步必须能够直接对该区自身的操作目标"
+    "执行动作。背景中虽然可见、但当前不能直接互动的功能栏或面板不属于任何 block。\n"
     "区块成员既可以是按钮、链接、开关、输入框、菜单项,也可以是页面标题、分区标题、"
     "字段标签、状态说明等不可交互文字。不要只看按钮。\n"
     "分块依据:同一个可见容器/面板/卡片/列表/工具条;空间连续且有共同边界、背景、对齐或"
@@ -299,27 +296,156 @@ ELEMENT_SEMANTICS_CONTRACT = (
 VLM_NAMING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 VLM_GROUNDING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 
-SEMANTIC_INVENTORY_PROMPT = r"""
-Inspect the current live GUI screenshot.
+SEMANTIC_TARGET_CLASSIFICATION_CONTRACT = r"""
+For every element output name, category, and risk. category must be exactly one
+of navigation, shallow, dangerous, or display:
+- navigation: clicking safely opens or reveals another page, panel, dialog,
+  menu, detail, or other distinct operable interface. An intermediate interface presented before any later effect is
+  navigation only when entering it preserves
+  normal observation and control and does not itself begin a high-impact workflow;
+  use risk=none.
+- shallow: a safe local action or value interaction that does not reveal a new
+  feature surface.
+- dangerous: this click itself commits a destructive, account/authentication,
+  permission, connectivity/control-channel, security/system-configuration, or
+  external effect; begins such a workflow on an OS-protected or otherwise unobservable surface; or has an uncertain
+  immediate safety consequence.
+- display: a read-only functional label in the UI. It is not clickable and cannot reveal new functionality;
+  it is usually text or a graphic that only helps
+  the user understand the interface. Never use display for an actual clickable
+  control.
+
+risk must be exactly one of none, destructive, authentication, connectivity, or
+unknown. Safe navigation, shallow, and display elements use risk=none. A
+dangerous element uses the matching non-none risk; use unknown when its immediate
+consequence is uncertain. Judge the immediate effect of this click from the
+complete active-surface context, never from the control name alone.
+authentication includes beginning credential enrollment or entering an
+OS-protected authentication surface, even before a credential is committed.
+""".strip()
+
+
+SEMANTIC_INVENTORY_PROMPT = (r"""
+You are a GUI capability auditor. Inspect the current live screenshot to build
+an inventory of the target application's functions, not an inventory of every
+operable pixel.
 
 First identify the single frontmost application interface that currently
 receives user interaction and give it a short human-readable name. Then divide
-that active interface into blocks according to visible functional and visual
-organization. Give each block a short, stable role name.
+that active interface into blocks. A block is one visually bounded interaction
+or movement surface. Partition by container boundaries and shared movement, not
+by topic: content that belongs to one container and would move together when
+that container scrolls must remain in one block even when headings, dividers,
+or semantic subsections organize it. Separate surfaces only when their visible
+boundaries or movement are independent. Give each block a short, stable role
+name and scope. scope must be target_app when the block's controls act directly
+on the target application's own state, function, or interface. scope must be
+auxiliary when the block is a separately provided interaction surface whose
+controls only synthesize or relay input into another application control.
 
-For every block, list every currently visible target that a user can operate.
-Each target contains only a name. Prefer its visible label. When it has no label,
-use a short semantic description. When the same label occurs more than once,
-add only enough nearby context to distinguish the occurrences. Return each
-physical target once.
+For every visible block also return interaction=direct or background. Use direct
+only when the user's next action can be applied directly to one of that block's
+own targets in the current interface state. Use background when the block
+remains visible but a frontmost interface receives interaction first. This
+judgment is about the immediate interaction path, independent of the block's
+role name, size, or position. When a foreground surface is open, an underlying
+target is not directly operable if a click would first dismiss the foreground
+surface. Return only targets whose own function can be triggered by the next
+action. For a background block return elements=[].
 
-Do not include inactive content behind the frontmost surface. Do not invent
-hidden or below-fold targets. Do not return coordinates, geometry, persistent
-ids, widget types, categories, availability, risk, selection, or predicted
-destinations.
+Set surface_scrollable=true only when the active interface itself has content
+outside the current viewport. For every block also return scrollable=true,
+false, or null. A block is scrollable when its own content can move independently
+or extends beyond the current viewport. Content clipped at a viewport edge or
+visibly continuing outside the viewport is evidence for true; the absence of a
+visible scrollbar is not evidence for false. Keep this property true when
+inspecting a stitched long screenshot that shows the whole block at once. Judge
+the active interface and every block independently. The bbox of a scrollable
+block is the viewport through which its moving content is visible; do not include
+an adjacent surface or control that would remain stationary while that block
+scrolls. An interaction frame that remains stationary around a moving content
+viewport and the content viewport are independent movement surfaces and must be
+separate blocks, even when no visible border divides them. Decide membership by
+shared movement, not by screen position.
+
+For every target_app block with interaction=direct, list every currently visible
+target-application control, including a control that is visibly disabled, and
+only the stable read-only functional labels needed to understand that block.
+Prefer a visible label for name. When a control has no label, use a short
+semantic description. When the same label occurs more than once, add only enough
+nearby context to distinguish the occurrences. Return each physical element
+once. Use one interaction level within each control hierarchy: nested hit areas
+with the same result are one function target; if children have different results,
+return the children and omit their parent. Name controls by their stable function,
+never by a changing current value. Do not return changing values, decorative
+graphics, or general body text. For controls that are repeated alternatives of
+the same function and differ only by the data value they select, assign the same
+concise non-empty group; otherwise use group="". A group means that one verified
+representative establishes the functional result of the others, so never group
+controls that can reveal different interfaces or consequences.
+For an auxiliary block return elements=[] because those controls are not
+target-application capabilities even though they are visible and operable.
+
+Every returned block and target must belong to that frontmost interface. If a
+target cannot be operated until the current interface is dismissed, omit it.
+Do not invent hidden or below-fold targets. For every target return
+selected=true only when the current screenshot visibly shows that target as the
+active or chosen member of its control set; otherwise return selected=false.
+Selection is an observation, not proof that the target has been explored. For
+every target return enabled=true only when it is visibly operable, enabled=false
+only when it is visibly disabled, and enabled=null when the screenshot is
+unclear. For every block return bbox_1000 as
+integer [x0,y0,x1,y1] coordinates in normalized 0..1000 image space. For a
+scrollable block the bbox must cover its complete visible scroll viewport, not
+just tightly wrap the currently visible rows. Target elements themselves remain
+bbox-free. Ignore passive temporary feedback when it has no operable control.
+When temporary feedback contains an operable control, return that control but
+not the message body. Passive feedback does not replace the operable interface
+beneath it; a foreground interface that owns interaction does. Do not return
+target coordinates, persistent ids, widget types, or predicted destinations.
+For every discrete state control also return stateful=true, a stable state_key
+based on its functional name, its visible state_value=off|on|mixed|unknown,
+effect_scope=function_set|data_only|unknown, and reversible=true|false|null.
+Use function_set only when changing this state visibly changes which other
+functions are available on the target application's interface. For every other
+target return stateful=false and omit the other state fields. These state fields
+are independent of category and risk.
+Set passive_feedback_present=true only when temporary feedback with no operable
+control is currently visible; otherwise false. Content inside such feedback is
+never a target.
+
+""" + SEMANTIC_TARGET_CLASSIFICATION_CONTRACT + r"""
 
 Return JSON only:
-{"page":"...","surface_kind":"page|dialog|popup_menu","blocks":[{"role":"...","elements":[{"name":"..."}]}]}
+{"page":"...","surface_kind":"page|dialog|popup_menu","surface_scrollable":true|false|null,"passive_feedback_present":true|false,"blocks":[{"role":"...","scope":"target_app|auxiliary","interaction":"direct|background","scrollable":true|false|null,"bbox_1000":[x0,y0,x1,y1],"elements":[{"name":"...","group":"...","category":"navigation|shallow|dangerous|display","risk":"none|destructive|authentication|connectivity|unknown","selected":true|false,"enabled":true|false|null,"stateful":true|false,"state_key":"...","state_value":"off|on|mixed|unknown","effect_scope":"function_set|data_only|unknown","reversible":true|false|null}]}]}
+""").strip()
+
+SCROLL_VIEWPORT_REVIEW_PROMPT = r"""
+You are auditing only the movement structure of a GUI screenshot. Do not
+enumerate, rename, add, or remove controls.
+Pixels masked to black are outside the first-pass active blocks and must not be
+used as content, clipping, continuation, or scroll evidence.
+
+The first-pass inventory says the active interface is scrollable, but none of
+its blocks is marked scrollable. Given the screenshot and the existing block
+table below, identify every independently moving scroll viewport. A viewport
+may contain several visually bounded child blocks when they move together under
+one scroll gesture. The viewport bbox is the complete visible window through
+which the moving content appears, in normalized 0..1000 image coordinates.
+
+Content visibly clipped at a stationary boundary or visibly continuing beyond
+the current view is sufficient screenshot evidence for a scroll viewport. The
+absence of a scrollbar is not evidence against it. Return status="static" with
+viewports=[] only when all content of the current frontmost active interface is
+visibly complete, with no clipping or continuation. Ignore whether a background
+interface can scroll. If the screenshot does not provide enough visual evidence,
+return status="uncertain" and viewports=[].
+
+Existing blocks:
+{blocks_json}
+
+Return JSON only:
+{{"status":"ok|static|uncertain","viewports":[{{"bbox_1000":[x0,y0,x1,y1],"reason":"..."}}]}}
 """.strip()
 
 TARGET_GROUNDING_PROMPT = r"""
@@ -341,27 +467,126 @@ Return only JSON. If absent or ambiguous, set found=false and give a reason.
 If uniquely found, set found=true, coordinate_space="normalized_1000", and
 return bbox_1000=[x0,y0,x1,y1], click_point_1000=[x,y], and a short reason.
 All coordinates must be integers from 0 through 1000. The bbox must have
-positive area and the click point must be inside it. If a verifier correction
-is present, use it to correct the candidate instead of repeating the same box.
+positive area, fit the requested element rather than foreground content that
+overlaps it, and the click point must be inside it. The click point must lie on
+a currently visible, unobscured part of the requested element where a click
+would trigger that element. If no such point can be confirmed, set found=false.
+If a verifier correction is present, use it to correct the candidate instead of
+repeating the same box.
 """.strip()
 
 TARGET_REVIEW_PROMPT = r"""
-Act as a fail-closed click-point verifier. The image is the current complete GUI
-frame with exactly one blue crosshair/circle marking the pixel that will be
-clicked.
+Act as a fail-closed click-point verifier. The framework has overlaid one red
+bounding box and one black crosshair on the current complete GUI frame. They
+mark the locator model's proposed target and exact click point; these marks are
+not native parts of the GUI.
 
 Target name: {name}
-Current visible action label (may be empty): {action_label}
 
-When the action label is not empty, it identifies the visible subordinate
-control or action entry that belongs to the stable target function.
-
-Decide only whether the marked pixel is on a visible part of the requested
-target that would trigger that target action. If this cannot be confirmed,
-return accepted=false.
+Decide only whether the marked point is actually on the requested button or
+control output by the locator model, and whether clicking it would trigger that
+control. The semantic target name need not appear literally: an icon-only
+control may be accepted from its icon and surrounding GUI context. If this
+cannot be confirmed, return accepted=false.
 
 Return only JSON: {{"accepted":true|false,"reason":"short explanation"}}.
 """.strip()
+
+SEMANTIC_TARGET_RECONCILIATION_PROMPT = r"""
+You reconcile function targets from two observations that the framework has
+already verified belong to the same GUI State. Historical and live block
+partitions may differ, so block membership is not target identity evidence.
+Historical wording may be older; live targets describe the current screenshot.
+
+For each live target, map it to one historical target only when both denote the
+same physical function target at the same interaction level and have the same
+consequence. Wording, selected state, or a changing displayed value may differ.
+Return NEW when the live target is a genuinely different function, a different
+alternative, a parent/child-level mismatch, or when the evidence is ambiguous.
+
+Do not use screen position, geometry, application-specific conventions, or name
+keyword rules. Do not merge repeated alternatives merely because they share a
+group; group establishes shared functional coverage, not physical identity. A
+historical terminal target is not a mapping candidate. Each historical target
+may receive at most one live target.
+
+Historical targets:
+{historical_json}
+
+Live targets:
+{live_json}
+
+Return JSON only:
+{{"mappings":[{{"live_id":"...","historical_id":"...|NEW","reason":"..."}}]}}
+""".strip()
+
+SCROLL_MAP_TARGET_PROMPT = r"""
+You receive exactly two GUI images:
+1. the current complete screen screenshot;
+2. a previously stitched long image of the target's scrollable block.
+
+Use image 2 as the coverage map and image 1 as the current viewport. Determine
+why the requested target is or is not currently visible. "absent" is allowed
+only when the target is absent from the complete long block image, not merely
+because it is outside image 1. Use "map_mismatch" when image 1 cannot be aligned
+with image 2, and "uncertain" when evidence is insufficient.
+
+Target semantic description:
+{target_json}
+
+Correction from a previous executed click (empty on the first attempt):
+{correction_hint}
+
+Return JSON only with status equal to visible, above, below, absent,
+map_mismatch, or uncertain. If status=visible, also return
+coordinate_space="normalized_1000", bbox_1000=[x0,y0,x1,y1], and
+click_point_1000=[x,y] in IMAGE 1 coordinates. If status=above or below, return
+scroll_anchor_1000=[x,y], a safe point inside the scrollable block on IMAGE 1,
+so the framework can scroll one segment and submit a new current screenshot.
+Visible means that the complete actionable bbox lies strictly inside the
+visible vertical boundaries of its scrollable block in image 1 and contains an
+unoccluded reliable click point. If the bbox touches the block's top or bottom
+boundary, return above or below respectively. Visible text alone does not prove
+that the target is actionable.
+Always return a short reason.
+All normalized coordinates are integers from 0 through 1000.
+""".strip()
+
+REGION_LONG_INVENTORY_PROMPT = (r"""
+The attached images are one consecutive batch of ordered views from a stitched
+scrollable GUI block. The view range in the block description gives this
+batch's position within all views from top to bottom; a short block may have
+only one image, and adjacent views may overlap. Enumerate every
+distinct target-application control, including a visibly disabled control, and
+stable read-only functional label visible anywhere in this block, from top to
+bottom. Return each physical element once even when overlap between views
+makes part of it appear twice. Set enabled=true only when a control is visibly
+operable, enabled=false only when it is visibly disabled, and enabled=null when
+the image is unclear. Ignore changing values, decorative graphics, general body
+text, and informational feedback without an action.
+For repeated alternatives of the same function that differ only by the data
+value they select, assign the same concise non-empty group; otherwise use
+group="". Never group controls that can reveal different interfaces or
+consequences.
+The block description may contain known_groups confirmed in earlier batches.
+Reuse one of those exact group names only when a current control is another
+alternative of that same function. Otherwise use a new group or group="". Group
+consistency spans batches; known_groups are context, not a command to group the
+current controls.
+For a discrete state control return stateful=true, a stable state_key based on
+its functional name, visible state_value=off|on|mixed|unknown,
+effect_scope=function_set|data_only|unknown, and reversible=true|false|null.
+Use function_set only when changing this state visibly changes which other
+target-application functions are available; otherwise use data_only or unknown.
+For every other target return stateful=false and omit the other state fields.
+
+""" + SEMANTIC_TARGET_CLASSIFICATION_CONTRACT + r"""
+
+Known block description:
+{block_json}
+
+Return JSON only: {{"targets":[{{"name":"short visible or semantic name","group":"...","category":"navigation|shallow|dangerous|display","risk":"none|destructive|authentication|connectivity|unknown","enabled":true|false|null,"stateful":true|false,"state_key":"...","state_value":"off|on|mixed|unknown","effect_scope":"function_set|data_only|unknown","reversible":true|false|null}}]}}
+""").strip()
 
 __all__ = [
     "ANNOTATION_REVIEW_PROMPT",
@@ -370,7 +595,12 @@ __all__ = [
     "VLM_GROUNDING_PROMPT",
     "VLM_NAMING_PROMPT",
     "SEMANTIC_INVENTORY_PROMPT",
+    "SEMANTIC_TARGET_CLASSIFICATION_CONTRACT",
     "ELEMENT_SEMANTICS_CONTRACT",
     "TARGET_GROUNDING_PROMPT",
     "TARGET_REVIEW_PROMPT",
+    "SEMANTIC_TARGET_RECONCILIATION_PROMPT",
+    "SCROLL_MAP_TARGET_PROMPT",
+    "SCROLL_VIEWPORT_REVIEW_PROMPT",
+    "REGION_LONG_INVENTORY_PROMPT",
 ]

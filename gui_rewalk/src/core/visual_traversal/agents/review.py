@@ -69,14 +69,14 @@ class AnnotationReviewer:
             image = Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
             cx, cy = [int(v) for v in target.center]
             draw = ImageDraw.Draw(image)
+            x, y, width, height = [int(v) for v in target.bbox_xywh]
+            draw.rectangle(
+                [x, y, x + width, y + height], outline="red", width=4)
             radius = 8
-            draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
-                         outline="blue", width=3)
-            draw.line([cx - radius, cy, cx + radius, cy], fill="blue", width=3)
-            draw.line([cx, cy - radius, cx, cy + radius], fill="blue", width=3)
+            draw.line([cx - radius, cy, cx + radius, cy], fill="black", width=3)
+            draw.line([cx, cy - radius, cx, cy + radius], fill="black", width=3)
             prompt = TARGET_REVIEW_PROMPT.format(
                 name=str(getattr(stored_target, "name", "")),
-                action_label=str(getattr(stored_target, "action_label", "")),
             )
             from ..visual_cache import predict_mm_role
             response, *_ = predict_mm_role(

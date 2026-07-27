@@ -1,4 +1,4 @@
-"""VLM choice of the next exploration target."""
+"""VLM choice of one click-only exploration target."""
 
 from __future__ import annotations
 
@@ -6,80 +6,270 @@ import logging
 from typing import Any, Dict
 
 from .common import _img_arr, _parse_json
-from ..prompts.exploration import build_explorer_prompt
+from ..action_space import is_android, normalize_native_action
+from ..prompts.exploration import (
+    build_explorer_prompt,
+    build_explorer_repair_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
 
+def _choice_name(context: Dict[str, Any], choice_id: str) -> str:
+    for item in context.get("pending_buttons") or []:
+        if str(item.get("choice_id") or "") == str(choice_id or ""):
+            return str(item.get("name") or choice_id)
+    return str(choice_id or "button")
+
+
 class ExplorerAgent:
-    """Choose one prompt-local target; durable identities stay framework-owned."""
+    """Choose one prompt-local click; durable identities stay framework-owned."""
 
     def __init__(self, agent, ledger=None):
         self.agent = agent
         self.ledger = ledger
         self.last_reason = ""
+        self.last_raw_responses = []
+
+    def _call(self, screenshot_bytes: bytes, prompt: str, *, use_cache: bool):
+        try:
+            from ..visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "explorer", prompt, [_img_arr(screenshot_bytes)],
+                self.ledger, max_attempts=1, use_response_cache=use_cache)
+        except Exception as exc:
+            logger.warning("explorer decision failed: %s", exc)
+            self.last_reason = f"explorer failed: {exc}"[:200]
+            return None
+        self.last_raw_responses.append(str(response or ""))
+        parsed = _parse_json(response)
+        return parsed if isinstance(parsed, dict) else None
+
+    def _validate(
+            self, parsed: Dict[str, Any] | None, context: Dict[str, Any], *,
+            platform: str) -> tuple[Dict[str, Any], list[str]]:
+        pending = {
+            str(item.get("choice_id") or ""): item
+            for item in context.get("pending_buttons") or []
+            if isinstance(item, dict) and str(item.get("choice_id") or "")
+        }
+        verified_rows = list(context.get("verified_buttons") or []) + list(
+            context.get("shared_verified_buttons") or [])
+        verified = {
+            str(item.get("verified_id") or ""): item
+            for item in verified_rows
+            if isinstance(item, dict) and str(item.get("verified_id") or "")
+        }
+        errors: list[str] = []
+        decision: Dict[str, Any] = {
+            "covered": [], "semantic_only": [], "next_action": None,
+        }
+        if not isinstance(parsed, dict):
+            return decision, ["The response was not a valid JSON object."]
+        if "finished_buttons" in parsed:
+            errors.append(
+                "finished_buttons is unavailable in the current click-only "
+                "exploration mode.")
+        if "decision" in parsed or "next" in parsed:
+            errors.append(
+                "Do not return EXECUTE or DONE; the framework computes area "
+                "completion from the button results.")
+
+        resolved: set[str] = set()
+        for item in parsed.get("covered") or []:
+            if not isinstance(item, dict):
+                errors.append("Each covered result must be an object.")
+                continue
+            representative = str(item.get("by_verified") or "")
+            reason = str(item.get("reason") or "").strip()
+            choices = [str(value) for value in item.get("choice_ids") or []]
+            item_errors = []
+            if not reason:
+                item_errors.append("covered is missing a reason")
+            if representative not in verified:
+                item_errors.append(
+                    f"covered references unknown verified_id {representative!r}")
+            invalid = [choice for choice in choices if choice not in pending]
+            if not choices or invalid:
+                item_errors.append(
+                    f"covered contains unknown or empty choice_ids {invalid!r}")
+            representative_choice = str(
+                (verified.get(representative) or {}).get("choice_id") or "")
+            if representative_choice and representative_choice in choices:
+                item_errors.append(
+                    "covered cannot use the same button as its own representative")
+            overlap = resolved.intersection(choices)
+            if overlap:
+                item_errors.append(
+                    f"choice_ids {sorted(overlap)!r} were classified more than once")
+            if item_errors:
+                errors.extend(
+                    f"{_choice_name(context, choices[0] if choices else '')}: {error}."
+                    for error in item_errors)
+                continue
+            resolved.update(choices)
+            decision["covered"].append({
+                "choice_ids": choices,
+                "by_verified": representative,
+                "reason": reason,
+            })
+
+        for item in parsed.get("semantic_only") or []:
+            if not isinstance(item, dict):
+                errors.append(
+                    "Each semantic_only result must contain choice_id and reason.")
+                continue
+            choice = str(item.get("choice_id") or "")
+            reason = str(item.get("reason") or "").strip()
+            item_errors = []
+            if choice not in pending:
+                item_errors.append(f"unknown choice_id {choice!r}")
+            if not reason:
+                item_errors.append("semantic_only is missing a reason")
+            pending_item = pending.get(choice) or {}
+            if (str(pending_item.get("category") or "").casefold()
+                    == "navigation" and pending_item.get("selected") is not True):
+                item_errors.append(
+                    "navigation can be semantic_only only when selected=true")
+            if choice in resolved:
+                item_errors.append("the button was classified more than once")
+            if item_errors:
+                errors.extend(
+                    f"{_choice_name(context, choice)}: {error}."
+                    for error in item_errors)
+                continue
+            resolved.add(choice)
+            decision["semantic_only"].append({
+                "choice_id": choice, "reason": reason,
+            })
+
+        raw_action = parsed.get("next_action")
+        remaining = set(pending) - resolved
+        if raw_action is None:
+            if remaining:
+                errors.append(
+                    "next_action is null but unresolved buttons remain: "
+                    + ", ".join(
+                        f"{choice} ({_choice_name(context, choice)})"
+                        for choice in sorted(remaining)))
+            return decision, errors
+        if not isinstance(raw_action, dict):
+            errors.append("next_action must be an object or null.")
+            return decision, errors
+        choice = str(raw_action.get("choice_id") or "")
+        reason = str(raw_action.get("reason") or "").strip()
+        expected = "click" if is_android(platform) else "CLICK"
+        action_type = str(raw_action.get("action_type") or "")
+        action_errors: list[str] = []
+        if not reason:
+            action_errors.append(
+                f"{_choice_name(context, choice)}: next_action is missing a reason.")
+        if action_type != expected:
+            action_errors.append(
+                f"next_action must use the only available action {expected}.")
+        if choice not in pending:
+            action_errors.append(
+                f"next_action references unknown choice_id {choice!r}.")
+        elif choice in resolved:
+            action_errors.append(
+                f"{_choice_name(context, choice)} was classified and selected again.")
+        normalized, action_error = normalize_native_action(
+            {"action_type": expected}, platform=platform)
+        if action_error:
+            action_errors.append(action_error)
+        errors.extend(action_errors)
+        if action_errors:
+            return decision, errors
+        decision["next_action"] = {
+            "action": normalized,
+            "choice_id": choice,
+            "reason": reason,
+        }
+        return decision, errors
+
+    @staticmethod
+    def _combine(first: Dict[str, Any], repair: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "covered": list(first.get("covered") or [])
+            + list(repair.get("covered") or []),
+            "semantic_only": list(first.get("semantic_only") or [])
+            + list(repair.get("semantic_only") or []),
+            "next_action": (
+                ({
+                    "action_type": str(
+                        (repair.get("next_action") or {}).get("action", {}).get(
+                            "action_type") or ""),
+                    "choice_id": str(
+                        (repair.get("next_action") or {}).get("choice_id") or ""),
+                    "reason": str(
+                        (repair.get("next_action") or {}).get("reason") or ""),
+                }) if repair.get("next_action") else None),
+        }
 
     def choose(self, screenshot_bytes: bytes, context: Dict[str, Any], *,
                platform: str) -> Dict[str, Any]:
         self.last_reason = ""
-        allowed = {
-            str(item.get("choice_id") or "")
-            for item in (context.get("choices") or [])
+        self.last_raw_responses = []
+        pending = [
+            item for item in context.get("pending_buttons") or []
             if isinstance(item, dict) and str(item.get("choice_id") or "")
-        }
-        if self.agent is None or not screenshot_bytes or not allowed:
+        ]
+        if self.agent is None or not screenshot_bytes or not pending:
             self.last_reason = "explorer unavailable"
             return {}
-        try:
-            from ..visual_cache import predict_mm_role
-            response, *_ = predict_mm_role(
-                self.agent, "explorer",
-                build_explorer_prompt(context, platform=platform),
-                [_img_arr(screenshot_bytes)], self.ledger, max_attempts=1)
-        except Exception as exc:
-            logger.warning("explorer decision failed: %s", exc)
-            self.last_reason = f"explorer failed: {exc}"[:200]
-            return {}
-        parsed = _parse_json(response)
-        if not isinstance(parsed, dict):
-            self.last_reason = "invalid explorer response"
-            return {}
-        decision = str(parsed.get("decision") or "").strip().upper()
-        choice_id = str(parsed.get("choice_id") or "").strip()
-        action = parsed.get("action")
-        if decision == "DONE":
-            return {"decision": "DONE", "action": {}, "choice_id": ""}
-        if decision != "EXECUTE" or not isinstance(action, dict):
-            self.last_reason = "explorer returned an invalid decision"
-            return {}
-        action_type = str(action.get("action_type") or "").strip()
-        mobile = str(platform or "").casefold() in {
-            "android", "mobile", "androidworld", "mobileworld",
+
+        parsed = self._call(
+            screenshot_bytes, build_explorer_prompt(context, platform=platform),
+            use_cache=True)
+        first, errors = self._validate(parsed, context, platform=platform)
+        if not errors:
+            return first
+        # A bad coverage reference must not discard an independently valid
+        # executable action. Invalid classifications were already omitted by
+        # _validate, so their buttons remain pending on the next visit.
+        if first.get("next_action"):
+            self.last_reason = "; ".join(errors)[:400]
+            return first
+
+        resolved = {
+            choice for item in first.get("covered") or []
+            for choice in item.get("choice_ids") or []
+        } | {
+            str(item.get("choice_id") or "")
+            for item in first.get("semantic_only") or []
         }
-        mobile_types = {
-            "click", "double_tap", "long_press", "input_text",
-            "navigate_back", "navigate_home", "keyboard_enter", "swipe", "wait",
-        }
-        desktop_types = {
-            "MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK", "DRAG_TO",
-            "TYPING", "PRESS", "HOTKEY", "SCROLL", "WAIT",
-        }
-        normalized_type = action_type.casefold() if mobile else action_type.upper()
-        if normalized_type not in (mobile_types if mobile else desktop_types):
-            self.last_reason = "explorer returned an invalid platform action"
+        repair_pending = [
+            item for item in pending
+            if str(item.get("choice_id") or "") not in resolved
+        ]
+        repair_context = dict(context)
+        repair_context["pending_buttons"] = repair_pending
+        repaired_raw = self._call(
+            screenshot_bytes,
+            build_explorer_repair_prompt(
+                context, platform=platform, errors=errors,
+                pending_buttons=repair_pending),
+            use_cache=False)
+        repaired, repair_errors = self._validate(
+            repaired_raw, repair_context, platform=platform)
+        if repair_errors:
+            self.last_reason = "; ".join(repair_errors)[:400]
+            # Keep independently valid classifications from the first response.
+            # They have already passed the framework validator; discarding them
+            # makes the next visit repeat resolved work merely because a separate
+            # button still lacked an executable decision.
+            if first.get("covered") or first.get("semantic_only"):
+                return first
             return {}
-        targeted = ({"click", "double_tap", "long_press", "input_text"}
-                    if mobile else
-                    {"MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"})
-        if normalized_type in targeted and choice_id not in allowed:
-            self.last_reason = "targeted action lacks a supplied choice"
+        combined_raw = self._combine(first, repaired)
+        combined, combined_errors = self._validate(
+            combined_raw, context, platform=platform)
+        if combined_errors:
+            self.last_reason = "; ".join(combined_errors)[:400]
+            if combined.get("covered") or combined.get("semantic_only"):
+                return combined
             return {}
-        if normalized_type not in targeted and choice_id:
-            self.last_reason = "non-targeted action must not select a choice"
-            return {}
-        normalized_action = dict(action)
-        normalized_action["action_type"] = normalized_type
-        return {
-            "decision": "EXECUTE", "action": normalized_action,
-            "choice_id": choice_id,
-        }
+        return combined
+
+
+__all__ = ["ExplorerAgent"]

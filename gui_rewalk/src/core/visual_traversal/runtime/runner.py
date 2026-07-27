@@ -9,7 +9,10 @@ from .contracts import RunCursor, StageDirective, TraversalRuntimeHost
 from .execution import execute_candidate
 from .landing import process_landing
 from .recovery import recover_attempt
-from .scheduling import plan_candidate, schedule_frontier
+from .scheduling import (
+    available_unvisited_candidates, plan_candidate,
+    prepare_current_scroll_audit, schedule_frontier,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +47,7 @@ def run_traversal(host: TraversalRuntimeHost, initial_obs):
             host._moves_without_new = 0
             # New graph evidence can make an earlier failed route viable.
             host._route_blocked_targets.clear()
+            host._route_target_failure_counts.clear()
 
         state_id, path, hints = host._reconcile_position(
             cursor.state_id, cursor.observation, cursor.path,
@@ -54,7 +58,20 @@ def run_traversal(host: TraversalRuntimeHost, initial_obs):
             cursor.off_app_streak,
         )
         host._log_progress()
-        candidates = host._unvisited_candidates(cursor.state_id)
+        scroll_audit = prepare_current_scroll_audit(
+            host, cursor.state_id, cursor.observation, cursor.path,
+            cursor.replay_hints, cursor.off_app_streak,
+        )
+        if scroll_audit is not None:
+            cursor = RunCursor(
+                scroll_audit.state_id, scroll_audit.observation,
+                scroll_audit.path, scroll_audit.replay_hints,
+                scroll_audit.off_app_streak,
+            )
+            if scroll_audit.stop:
+                break
+            continue
+        candidates = available_unvisited_candidates(host, cursor.state_id)
         if not candidates:
             scheduled = schedule_frontier(
                 host, cursor.state_id, cursor.observation, cursor.path,

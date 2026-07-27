@@ -284,6 +284,55 @@ class RegionRegistry:
             region.semantic_representative = bytes(representative)
         return True
 
+    def merge_semantic_concepts(self, keep_id: str, drop_id: str) -> bool:
+        """Merge one VLM-confirmed Region identity into an older stable id."""
+        keep_id, drop_id = str(keep_id or ""), str(drop_id or "")
+        if not keep_id or not drop_id or keep_id == drop_id:
+            return keep_id == drop_id and bool(keep_id)
+        keep = self._regions.get(keep_id)
+        drop = self._regions.get(drop_id)
+        if keep is None or drop is None:
+            return False
+        keep.names |= drop.names
+        keep.member_tokens |= drop.member_tokens
+        keep.action_names |= drop.action_names
+        keep.clicked |= drop.clicked
+        keep.seen_on |= drop.seen_on
+        keep.scrollable = keep.scrollable or drop.scrollable
+        keep.observations += drop.observations
+        keep.confirmed = keep.confirmed or drop.confirmed
+        keep.semantic_concept = keep.semantic_concept or drop.semantic_concept
+        if not keep.role or keep.role in {"block", "other"}:
+            keep.role = drop.role or keep.role
+        if not keep.surface_kind:
+            keep.surface_kind = drop.surface_kind
+        if not keep.semantic_descriptor:
+            keep.semantic_descriptor = dict(drop.semantic_descriptor or {})
+        if keep.semantic_representative is None:
+            keep.semantic_representative = drop.semantic_representative
+        del self._regions[drop_id]
+        return True
+
+    def discard_unobserved_semantic_concepts(self, region_ids) -> None:
+        """Discard request-local Regions that never reached a registered State."""
+        for region_id in region_ids or []:
+            key = str(region_id or "")
+            region = self._regions.get(key)
+            if (region is not None and region.semantic_concept
+                    and not region.seen_on):
+                self._regions.pop(key, None)
+
+    def record_mapped_elements(self, region_id: str, names) -> bool:
+        """Record the canonical target descriptions of a stable Region table."""
+        region = self._regions.get(str(region_id or ""))
+        if region is None:
+            return False
+        canonical = norm_names(names)
+        region.names |= canonical
+        region.member_tokens |= canonical
+        region.action_names |= canonical
+        return True
+
     def mark_seen(self, region_id: str, node_id: str) -> None:
         region = self._regions.get(str(region_id or ""))
         if region is not None and node_id:

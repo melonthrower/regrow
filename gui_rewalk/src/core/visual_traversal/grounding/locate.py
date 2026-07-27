@@ -604,87 +604,6 @@ class LocateRuntime:
                 down = max(0, down - 1)
         return None, down
 
-    def _scroll_locate(self, elem: VisualElement
-                       ) -> Tuple[Optional[Dict[str, Any]], Optional[List[int]], int]:
-        """Closed-loop scroll-down to bring a below-the-fold ``elem`` into view,
-        stopping the INSTANT its template matches the live frame.
-
-        Replaces the open-loop "swipe a FIXED ``scroll_steps`` times then trust
-        the stored center" (root cause #1): a swipe is not a fixed number of rows
-        (fling momentum is non-deterministic), so N swipes land at a different
-        offset each time and overshoot — scrolling the target past the top of the
-        viewport. Here we re-match the element's saved appearance after EVERY
-        swipe and stop the moment it appears (earliest = safely inside the
-        viewport, never overshot), returning the matched LIVE center so the click
-        lands on the element wherever it currently is.
-
-        Returns ``(obs, center, n_swipes)``; ``center`` is None if the template
-        never matched within budget (caller falls back to re-perception).
-        """
-        self._last_live_rebind_observation = None
-        tmpl = getattr(elem, "_template", None)
-        # generous budget around the recorded depth; +2 absorbs fling variance
-        budget = max(1, int(getattr(elem, "scroll_steps", 0))) + 2
-        # [REGION-SCROLL CHANGE 6] NAME-VERIFY. The pixel template alone false-
-        # matches look-alike list rows (About vs Power in the Settings sidebar
-        # share icon+font+background; matchTemplate scores overall pixels and the
-        # tiny text region loses). So a shape hit is CONFIRMED by OCR-reading that
-        # crop and checking it shows the target label; a look-alike is rejected and
-        # we keep scrolling. Icon-only elements (no real text) skip OCR and trust
-        # the template score. If nothing is confirmed within budget, fall back to a
-        # single VLM re-ground that picks the element literally NAMED the target.
-        # revert: restore the simple loop returning on the first _reloc.relocate hit.
-        target = _norm_name(
-            getattr(elem, "action_label", "") or getattr(elem, "name", ""))
-        want_text = len(target) >= 2
-        text_navigation = (want_text
-                           and str(getattr(elem, "category", "") or "").casefold()
-                           in {"navigation", "nav"}
-                           and str(getattr(elem, "el_type", "") or "").casefold()
-                           not in {"icon", "glyph", "image"})
-        obs = None
-        for i in range(budget):
-            try:
-                obs = self.env.step(_scroll_action("down"), pause=DEFAULT_PAUSE)
-            except Exception as ex:
-                logger.debug("scroll-locate swipe failed (%s); stopping", ex)
-                break
-            shot = obs.get("screenshot") if isinstance(obs, dict) else None
-            if tmpl is None or not shot:
-                continue
-            hit = None
-            expected_xy = getattr(elem, "center", None)
-            if expected_xy is not None:
-                hit = _reloc.relocate_near(tmpl, shot, expected_xy)
-            if hit is None:
-                continue
-            if want_text:
-                th, tw = getattr(tmpl, "shape", (0, 0))[:2]
-                live_box = [hit[0] - tw // 2, hit[1] - th // 2, tw, th]
-                text_center = self._ocr_live_center_by_name(
-                    shot, elem, live_bbox_xywh=live_box)
-                if text_center is None:
-                    logger.debug("scroll-locate '%s': template hit @%s lacked a "
-                                 "unique live OCR label — keep scrolling",
-                                 elem.name, (hit[0], hit[1]))
-                    continue
-                hit = (text_center[0], text_center[1], hit[2])
-            logger.info("scroll-locate '%s' confirmed after %d swipe(s) @%s "
-                        "(score %.2f)", elem.name, i + 1, (hit[0], hit[1]), hit[2])
-            return obs, [int(hit[0]), int(hit[1])], i + 1
-        # VLM fallback (last resort, once): ground the current frame and take the
-        # element literally named the target — authoritative when shape+OCR failed.
-        if text_navigation:
-            return obs, None, budget
-        if want_text and isinstance(obs, dict) and obs.get("screenshot"):
-            vc = self._vlm_locate_by_name(
-                obs["screenshot"], target, stored=elem)
-            if vc is not None:
-                logger.info("scroll-locate '%s' recovered via VLM re-ground @%s",
-                            elem.name, vc)
-                return obs, vc, budget
-        return obs, None, budget
-
     def _ocr_text_at(self, shot_bytes, center, tmpl_shape):
         """OCR a small crop around ``center`` (sized to the template + padding).
         Returns lowercased joined text ('' on any failure). Reuses the perception
@@ -710,7 +629,7 @@ class LocateRuntime:
 
     def _vlm_locate_by_name(self, shot_bytes, target, stored=None):
         """Ground the frame and return the center of the element whose name matches
-        ``target`` (normalized). None if not found. VLM fallback for _scroll_locate."""
+        ``target`` (normalized). None if not found."""
         try:
             els = self.perception.detect_and_name(shot_bytes)
         except Exception as ex:

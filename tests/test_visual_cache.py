@@ -127,26 +127,36 @@ def main():
     assert ag.n == 1, f"guard agent called {ag.n}x for identical frame (want 1)"
     print("[3] AppFocusGuard: 3 identical observations -> 1 agent call")
 
-    # Cached app-focus evidence retains the structured off-app kind. Models that
-    # omit the new field are normalized from their reason without an extra call.
+    # Cached app-focus evidence retains the structured off-app kind. Missing or
+    # invalid kinds remain unknown; reason text is never used as a hidden label
+    # classifier.
     class OffAppAgent:
-        def __init__(self, reason):
+        def __init__(self, reason, kind=None):
             self.reason = reason
+            self.kind = kind
             self.n = 0
         def predict_mm(self, prompt, images):
             self.n += 1
-            return json.dumps({"on_app": False, "reason": self.reason}), None
+            payload = {"on_app": False, "reason": self.reason}
+            if self.kind is not None:
+                payload["kind"] = self.kind
+            return json.dumps(payload), None
 
-    gone_agent = OffAppAgent("当前是桌面/主屏，仅显示壁纸，无任何应用窗口")
+    gone_agent = OffAppAgent("目标应用界面已消失", "target_missing")
     gone = AppFocusGuard(gone_agent, "settings", cache=VLMRoleCache())
     assert gone.on_app(A) is False and gone.last_kind == "target_missing"
     assert gone.on_app(A) is False and gone.last_kind == "target_missing"
     assert gone_agent.n == 1, "cached crash evidence must retain its kind"
     external = AppFocusGuard(
-        OffAppAgent("Google Chrome 浏览器占据前台"),
+        OffAppAgent("其他应用占据前台", "external_app"),
         "settings", cache=VLMRoleCache())
     assert external.on_app(B) is False
     assert external.last_kind == "external_app"
+    unknown = AppFocusGuard(
+        OffAppAgent("reason contains browser and permission words"),
+        "settings", cache=VLMRoleCache())
+    assert unknown.on_app(_png(80)) is False
+    assert unknown.last_kind == "unknown"
     print("[3b] AppFocusGuard: target-missing vs external-app evidence retained")
 
     # 4. PageIdentityJudge wired to cache calls the agent once for the same pair

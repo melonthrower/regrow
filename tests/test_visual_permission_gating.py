@@ -39,8 +39,6 @@ def test_prompts_request_structured_availability_context() -> None:
         assert "enabled" in prompt
         assert "requires_permission" in prompt
         assert "blocked_reason" in prompt
-        assert "application_login" in prompt
-        assert "system_settings_unlock" in prompt
         assert "不要仅凭" in prompt
 
 
@@ -115,7 +113,7 @@ def test_both_grounding_and_som_naming_populate_availability_fields() -> None:
     assert named[0].blocked_reason == "disabled"
 
 
-def test_access_gate_is_fail_closed_with_one_structured_system_exception() -> None:
+def test_access_gate_is_fail_closed_without_structured_exceptions() -> None:
     assert candidate_access_outcome() is None  # legacy/missing fields
     assert candidate_access_outcome(
         enabled=False, category="navigation", el_type="button"
@@ -131,26 +129,17 @@ def test_access_gate_is_fail_closed_with_one_structured_system_exception() -> No
         category="navigation", el_type="button",
     ) == "permission_blocked"
 
-    # The password-free system Settings unlock is identified only by structured
-    # context.  No element-name argument exists, so an "Unlock" string cannot
-    # accidentally broaden the exception.
-    unlock = dict(
+    protected = dict(
         enabled=True,
         requires_permission=True,
-        blocked_reason="system_settings_unlock",
+        blocked_reason="configuration_authorization",
         category="navigation",
         el_type="button",
     )
-    assert candidate_access_outcome(**unlock) is None
-    assert is_enqueueable("navigation", "Arbitrary label", **{
-        key: value for key, value in unlock.items() if key != "category"
+    assert candidate_access_outcome(**protected) == "permission_blocked"
+    assert not is_enqueueable("navigation", "Arbitrary label", **{
+        key: value for key, value in protected.items() if key != "category"
     })
-    assert candidate_access_outcome(**{**unlock, "enabled": None}) \
-        == "permission_blocked"
-    assert candidate_access_outcome(**{**unlock, "category": "shallow"}) \
-        == "permission_blocked"
-    assert candidate_access_outcome(**{**unlock, "el_type": "input"}) \
-        == "permission_blocked"
 
 
 def test_perception_retains_unavailable_controls_for_audit() -> None:
@@ -196,29 +185,15 @@ class _Debug:
         return None
 
 
-def test_engine_retires_disabled_and_login_but_allows_system_unlock() -> None:
+def test_engine_retires_visibly_disabled_control() -> None:
     disabled = VisualElement(
         0, "Unavailable feature", [0, 0, 20, 20], [10, 10],
         el_type="button", category="navigation", enabled=False,
         blocked_reason="disabled", uid="disabled",
     )
-    # Deliberately call an application-login control "Unlock": string matching
-    # must not grant the system exception.
-    login = VisualElement(
-        1, "Unlock", [20, 0, 20, 20], [30, 10],
-        el_type="button", category="navigation", enabled=True,
-        requires_permission=True, blocked_reason="application_login", uid="login",
-    )
-    system_unlock = VisualElement(
-        2, "Authorize system settings", [40, 0, 20, 20], [50, 10],
-        el_type="button", category="navigation", enabled=True,
-        requires_permission=True, blocked_reason="system_settings_unlock",
-        uid="system-unlock",
-    )
-
     engine = object.__new__(VisualTraversalEngine)
     engine._state_data = {"settings": {
-        "elements": [disabled, login, system_unlock]
+        "elements": [disabled]
     }}
     engine._visited_uids = set()
     engine._explored_groups = set()
@@ -229,19 +204,15 @@ def test_engine_retires_disabled_and_login_but_allows_system_unlock() -> None:
     engine.review_debug = _Debug()
 
     candidates = VisualTraversalEngine._unvisited_candidates(engine, "settings")
-    assert candidates == [system_unlock]
+    assert candidates == []
     assert disabled.visited and disabled.abnormal_reason == "disabled"
-    assert login.visited and login.abnormal_reason == "permission_blocked"
-    assert not system_unlock.visited
-    assert [r["reason"] for r in engine.graph.records] == [
-        "disabled", "permission_blocked"
-    ]
+    assert [r["reason"] for r in engine.graph.records] == ["disabled"]
 
     # Re-querying is idempotent: terminal controls stay retired and are not
     # duplicated in the audit ledger.
     candidates = VisualTraversalEngine._unvisited_candidates(engine, "settings")
-    assert candidates == [system_unlock]
-    assert len(engine.graph.records) == 2
+    assert candidates == []
+    assert len(engine.graph.records) == 1
 
 
 def main() -> None:
@@ -249,9 +220,9 @@ def main() -> None:
         test_prompts_request_structured_availability_context,
         test_availability_parser_is_backward_compatible_and_boolean_safe,
         test_both_grounding_and_som_naming_populate_availability_fields,
-        test_access_gate_is_fail_closed_with_one_structured_system_exception,
+        test_access_gate_is_fail_closed_without_structured_exceptions,
         test_perception_retains_unavailable_controls_for_audit,
-        test_engine_retires_disabled_and_login_but_allows_system_unlock,
+        test_engine_retires_visibly_disabled_control,
     ]
     for test in tests:
         test()

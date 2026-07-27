@@ -94,9 +94,11 @@ class ArtifactWriter:
             raise
 
     # ── screenshots ──────────────────────────────────────────────────────
-    def save_screenshot(self, state_id: str, screenshot_bytes: bytes) -> str:
+    def save_screenshot(
+            self, state_id: str, screenshot_bytes: bytes, *,
+            replace: bool = False) -> str:
         path = os.path.join(self.screenshots_dir, f"{state_id}.png")
-        if not os.path.exists(path):
+        if replace or not os.path.exists(path):
             with open(path, "wb") as f:
                 f.write(screenshot_bytes)
         return path
@@ -134,10 +136,8 @@ class ArtifactWriter:
             draw = ImageDraw.Draw(image)
             draw.rectangle([x, y, x + width, y + height], outline="red", width=4)
             radius = 8
-            draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
-                         outline="blue", width=3)
-            draw.line([cx - radius, cy, cx + radius, cy], fill="blue", width=3)
-            draw.line([cx, cy - radius, cx, cy + radius], fill="blue", width=3)
+            draw.line([cx - radius, cy, cx + radius, cy], fill="black", width=3)
+            draw.line([cx, cy - radius, cx, cy + radius], fill="black", width=3)
             overlay_name = "overlay.png"
             image.save(os.path.join(attempt_dir, overlay_name))
 
@@ -165,7 +165,7 @@ class ArtifactWriter:
 
     def save_block_identity_attempt(
         self, *, audit: Dict[str, Any], current_atlas: Optional[bytes],
-        candidate_atlas: Optional[bytes], current_crops: Dict[str, bytes],
+        current_crops: Dict[str, bytes],
     ) -> str:
         """Persist optional transient-crop evidence for one online alignment."""
         self._block_identity_sequence += 1
@@ -173,15 +173,11 @@ class ArtifactWriter:
         attempt_dir = os.path.join(
             self.block_identity_dir, f"{self._block_identity_sequence:06d}")
         os.makedirs(attempt_dir, exist_ok=False)
-        artifacts = {"current_atlas": None, "candidate_atlas": None, "crops": {}}
+        artifacts = {"current_atlas": None, "crops": {}}
         if current_atlas:
             with open(os.path.join(attempt_dir, "current_atlas.png"), "wb") as stream:
                 stream.write(current_atlas)
             artifacts["current_atlas"] = "current_atlas.png"
-        if candidate_atlas:
-            with open(os.path.join(attempt_dir, "candidate_atlas.png"), "wb") as stream:
-                stream.write(candidate_atlas)
-            artifacts["candidate_atlas"] = "candidate_atlas.png"
         crop_dir = os.path.join(attempt_dir, "current_crops")
         for local_id, payload in (current_crops or {}).items():
             safe = "".join(char for char in str(local_id) if char.isalnum() or char in "_-")
@@ -241,6 +237,18 @@ class ArtifactWriter:
         with open(path, "wb") as stream:
             stream.write(image_bytes)
         return path
+
+    def load_region_image(self, state_id: str, region_id: str) -> Optional[bytes]:
+        """Load the persisted long/cropped Region image for live map grounding."""
+        safe = self._safe_region_id(region_id)
+        if not safe:
+            return None
+        path = os.path.join(self.nodes_dir, state_id, f"region_{safe}.png")
+        try:
+            with open(path, "rb") as stream:
+                return stream.read()
+        except OSError:
+            return None
 
     # ── per-node artifacts ───────────────────────────────────────────────
     def save_node(

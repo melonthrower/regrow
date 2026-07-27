@@ -7,44 +7,56 @@ from gui_rewalk.src.core.visual_traversal.agents.identity import BlockIdentityJu
 from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
     RunCursor, StageDirective,
 )
-from gui_rewalk.src.core.visual_traversal.runtime.scheduling import plan_candidate
+from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
+    MAX_EXPLORER_REGION_FAILURES,
+    available_unvisited_candidates,
+    plan_candidate,
+    schedule_frontier,
+)
+from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+from gui_rewalk.src.core.visual_traversal.action_space import (
+    normalize_native_action,
+)
 
 
 def test_block_identity_uses_prompt_local_choice(monkeypatch):
     captured = {}
-    monkeypatch.setattr(
-        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
-        lambda value: value)
-
     def predict(_agent, role, prompt, images, _ledger, **_kwargs):
         captured.update(role=role, prompt=prompt, images=images)
-        return '{"choice":"b0"}', None
+        return ('{"same_regions":[{"same_region":"S1",'
+                '"interface_a_region":"A1","interface_b_region":"B1"}],'
+                '"interface_a_final_regions":["S1"],'
+                '"interface_b_final_regions":["S1"]}'), None
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
         predict)
-    choice = BlockIdentityJudge(object()).which_block(
-        b"screen", b"current", b"candidates",
-        {"local_id": "response-b7", "role": "toolbar",
-         "members": ["Search", "More"]},
-        [{"concept_id": "stable-region-123", "role": "top_app_bar",
-          "names": ["Search", "More"]}],
+    choice = BlockIdentityJudge(object()).align_regions(
+        "Clock", [{"region": "A1", "contains": ["More options"]}],
+        "Alarm", [{"region": "B1", "contains": ["More options"]}],
     )
-    assert choice == "stable-region-123"
-    assert captured["images"] == [b"screen", b"current", b"candidates"]
-    assert "stable-region-123" not in captured["prompt"]
-    assert "response-b7" not in captured["prompt"]
-    assert '"choice": "b0"' in captured["prompt"]
+    assert choice["same_regions"] == [{
+        "same_region": "S1",
+        "interface_a_region": "A1",
+        "interface_b_region": "B1",
+    }]
+    assert captured["role"] == "region_identity"
+    assert captured["images"] == []
+    assert "directly interactive" in captured["prompt"]
+    assert "Partial overlap in words or targets is not enough" in captured["prompt"]
+    assert "contains only one target" in captured["prompt"]
+    assert "current block" not in captured["prompt"]
 
 
-def test_explorer_validates_mobile_and_desktop_action_spaces(monkeypatch):
+def test_explorer_uses_compact_click_only_prompt_without_internal_region_id(
+        monkeypatch):
     replies = iter([
-        '{"decision":"EXECUTE","action":{"action_type":"click"},'
-        '"choice_id":"c0"}',
-        '{"decision":"EXECUTE","action":{"action_type":"PRESS",'
-        '"parameters":{"key":"esc"}},"choice_id":""}',
-        '{"decision":"EXECUTE","action":{"action_type":"MOVE_TO",'
-        '"parameters":{}},"choice_id":"c0"}',
+        '{"covered":[],"semantic_only":[],"next_action":'
+        '{"action_type":"click","choice_id":"c0",'
+        '"reason":"It may open a functional interface."}}',
+        '{"covered":[],"semantic_only":[],"next_action":'
+        '{"action_type":"CLICK","choice_id":"c0",'
+        '"reason":"It may open a functional interface."}}',
     ])
     prompts = []
     monkeypatch.setattr(
@@ -59,42 +71,914 @@ def test_explorer_validates_mobile_and_desktop_action_spaces(monkeypatch):
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
         predict)
     explorer = ExplorerAgent(object())
-    context = {"choices": [{"choice_id": "c0", "name": "Settings",
-                             "status": "pending"}]}
+    context = {
+        "application_name": "Clock",
+        "current_interface": "Alarm",
+        "region_description": "top_app_bar",
+        "pending_buttons": [{
+            "choice_id": "c0", "name": "Settings", "attempts": []}],
+        "verified_buttons": [],
+        "shared_verified_buttons": [{
+            "verified_id": "v0", "name": "Home",
+            "source_interface": "Documents",
+            "attempts": [{
+                "action": {"action_type": "CLICK"},
+                "outcome": "success", "actual_result": "Home",
+                "verified": True,
+            }],
+        }],
+    }
     mobile = explorer.choose(b"screen", context, platform="android")
     desktop = explorer.choose(b"screen", context, platform="desktop")
-    desktop_move = explorer.choose(b"screen", context, platform="desktop")
-    assert mobile == {
-        "decision": "EXECUTE", "action": {"action_type": "click"},
-        "choice_id": "c0",
+    assert mobile["next_action"]["action"] == {"action_type": "click"}
+    assert mobile["next_action"]["choice_id"] == "c0"
+    assert desktop["next_action"]["action"] == {
+        "action_type": "CLICK", "parameters": {}}
+    assert "Application: Clock" in prompts[0]
+    assert "Current functional area: top app bar" in prompts[0]
+    assert "r0" not in prompts[0]
+    assert "The only executable action" in prompts[0]
+    assert "Home on Documents; CLICK -> Home (verified)" in prompts[0]
+    assert "Other-interface results are evidence" in prompts[0]
+    assert "open_app" not in prompts[0]
+    assert "DRAG_TO" not in prompts[1]
+    assert "RIGHT_CLICK" not in prompts[1]
+    assert "{\"attempts\"" not in prompts[0]
+
+
+def test_explorer_requires_reasons_and_uses_focused_repair(monkeypatch):
+    replies = iter([
+        '{"covered":[],"semantic_only":[{"choice_id":"c1",'
+        '"reason":"Its familiar formatting semantics are sufficient."}],'
+        '"next_action":{"action_type":"CLICK","choice_id":"c0",'
+        '"reason":""}}',
+        '{"covered":[],"semantic_only":[],"next_action":'
+        '{"action_type":"CLICK","choice_id":"c0",'
+        '"reason":"It may open a separate information interface."}}',
+    ])
+    calls = []
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+
+    def predict(_agent, role, prompt, images, _ledger, **kwargs):
+        calls.append((role, prompt, images, kwargs))
+        return next(replies), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    context = {
+        "application_name": "Dayline",
+        "current_interface": "Workspace menu",
+        "pending_buttons": [
+            {"choice_id": "c0", "name": "About Dayline", "attempts": []},
+            {"choice_id": "c1", "name": "Bold", "attempts": []},
+        ],
+        "verified_buttons": [{
+            "verified_id": "v0", "choice_id": "",
+            "name": "Settings", "attempts": [{
+                "action": {"action_type": "CLICK"},
+                "outcome": "success", "actual_result": "Settings",
+                "verified": True,
+            }],
+        }],
     }
-    assert desktop["action"]["action_type"] == "PRESS"
-    assert desktop["choice_id"] == ""
-    assert desktop_move["action"]["action_type"] == "MOVE_TO"
-    assert desktop_move["choice_id"] == "c0"
-    assert "AndroidWorld/MobileWorld" in prompts[0]
-    assert "OSWorld computer_13" in prompts[1]
-    assert "DRAG_TO" in prompts[2]
+    explorer = ExplorerAgent(object())
+
+    decision = explorer.choose(
+        b"MENU", context, platform="desktop")
+
+    assert decision["semantic_only"] == [{
+        "choice_id": "c1",
+        "reason": "Its familiar formatting semantics are sufficient.",
+    }]
+    assert decision["next_action"]["choice_id"] == "c0"
+    assert decision["next_action"]["reason"].startswith("It may open")
+    assert len(calls) == 2
+    assert calls[0][1] != calls[1][1]
+    assert calls[0][2] == calls[1][2]
+    assert calls[1][3]["use_response_cache"] is False
+    assert "next_action is missing a reason" in calls[1][1]
+    assert "c0: About Dayline" in calls[1][1]
+    assert "c1: Bold" not in calls[1][1]
+    assert "v0: Settings; CLICK -> Settings (verified)" in calls[1][1]
+    assert len(explorer.last_raw_responses) == 2
 
 
-def test_explorer_done_defers_without_verifying_candidates():
+def test_explorer_rejects_done_and_finished_fields_then_repairs(monkeypatch):
+    replies = iter([
+        '{"decision":"DONE","finished_buttons":["c0"],'
+        '"covered":[],"semantic_only":[],"next_action":null}',
+        '{"covered":[],"semantic_only":[{"choice_id":"c0",'
+        '"reason":"The visible command has complete familiar semantics and '
+        'does not expose another interface."}],"next_action":null}',
+    ])
+    prompts = []
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+
+    def predict(_agent, _role, prompt, _images, _ledger, **_kwargs):
+        prompts.append(prompt)
+        return next(replies), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    decision = ExplorerAgent(object()).choose(
+        b"screen", {
+            "pending_buttons": [{
+                "choice_id": "c0", "name": "Bold", "attempts": []}],
+            "verified_buttons": [],
+        }, platform="desktop")
+
+    assert decision["semantic_only"][0]["choice_id"] == "c0"
+    assert decision["next_action"] is None
+    assert "finished_buttons is unavailable" in prompts[1]
+    assert "Do not return EXECUTE or DONE" in prompts[1]
+
+
+def test_explorer_covered_requires_a_different_verified_button(monkeypatch):
+    replies = iter([
+        '{"covered":[{"choice_ids":["c0"],"by_verified":"v0",'
+        '"reason":"Same button."}],"semantic_only":[],"next_action":null}',
+        '{"covered":[],"semantic_only":[],"next_action":'
+        '{"action_type":"CLICK","choice_id":"c0",'
+        '"reason":"It still needs a real result."}}',
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+
+    def predict(_agent, _role, _prompt, _images, _ledger, **_kwargs):
+        return next(replies), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    decision = ExplorerAgent(object()).choose(
+        b"screen", {
+            "pending_buttons": [{
+                "choice_id": "c0", "name": "Open", "attempts": []}],
+            "verified_buttons": [{
+                "verified_id": "v0", "choice_id": "c0", "name": "Open",
+                "attempts": [{"verified": True}],
+            }],
+        }, platform="desktop")
+
+    assert decision["covered"] == []
+    assert decision["next_action"]["choice_id"] == "c0"
+
+
+def test_explorer_keeps_valid_action_when_coverage_reference_is_invalid(
+        monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+
+    def predict(_agent, _role, _prompt, _images, _ledger, **_kwargs):
+        calls.append(True)
+        return (
+            '{"covered":[{"choice_ids":["c1"],'
+            '"by_verified":"v_invented","reason":"Same result."}],'
+            '"semantic_only":[],"next_action":{"action_type":"click",'
+            '"choice_id":"c0","reason":"It may reveal another interface."}}'
+        ), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    explorer = ExplorerAgent(object())
+    decision = explorer.choose(
+        b"screen", {
+            "pending_buttons": [
+                {"choice_id": "c0", "name": "Add attachment", "attempts": []},
+                {"choice_id": "c1", "name": "Message", "attempts": []},
+            ],
+            "verified_buttons": [],
+        }, platform="android")
+
+    assert decision["covered"] == []
+    assert decision["next_action"]["choice_id"] == "c0"
+    assert "unknown verified_id" in explorer.last_reason
+    assert len(calls) == 1
+
+
+def test_explorer_uses_final_json_when_model_revises_a_fenced_draft(
+        monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+
+    def predict(_agent, _role, _prompt, _images, _ledger, **_kwargs):
+        calls.append(True)
+        return (
+            '```json\n'
+            '{"covered":[{"choice_ids":["c1"],"by_verified":"v0",'
+            '"reason":"Same pattern."}],"semantic_only":[],'
+            '"next_action":{"action_type":"click","choice_id":"c1",'
+            '"reason":"Open it."}}\n'
+            '```\n'
+            'That draft was wrong because the results differ.\n'
+            '```json\n'
+            '{"covered":[],"semantic_only":[{"choice_id":"c0",'
+            '"reason":"It returns to a known interface."}],'
+            '"next_action":{"action_type":"click","choice_id":"c1",'
+            '"reason":"Open the distinct interface."}}\n'
+            '```'
+        ), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    explorer = ExplorerAgent(object())
+    decision = explorer.choose(
+        b"screen", {
+            "pending_buttons": [
+                {
+                    "choice_id": "c0", "name": "Back",
+                    "category": "navigation", "selected": False,
+                    "attempts": [],
+                },
+                {
+                    "choice_id": "c1", "name": "Screen saver",
+                    "category": "navigation", "selected": False,
+                    "attempts": [],
+                },
+            ],
+            "verified_buttons": [{
+                "verified_id": "v0", "choice_id": "", "name": "Lock screen",
+                "attempts": [{"verified": True}],
+            }],
+        }, platform="android")
+
+    assert decision["covered"] == []
+    assert decision["semantic_only"] == []
+    assert decision["next_action"]["choice_id"] == "c1"
+    assert "navigation can be semantic_only only when selected=true" \
+        in explorer.last_reason
+    assert len(calls) == 1
+
+
+def test_explorer_accepts_model_coverage_across_inventory_labels(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (
+            '{"covered":[{"choice_ids":["c0"],"by_verified":"v0",'
+            '"reason":"The verified result establishes the same function."}],'
+            '"semantic_only":[],"next_action":null}', None))
+    decision = ExplorerAgent(object()).choose(
+        b"screen", {
+            "pending_buttons": [{
+                "choice_id": "c0", "name": "Me",
+                "category": "navigation", "group": "", "attempts": [],
+            }],
+            "verified_buttons": [{
+                "verified_id": "v0", "choice_id": "", "name": "Contacts",
+                "category": "navigation", "group": "", "attempts": [{
+                    "verified": True,
+                }],
+            }],
+        }, platform="android")
+
+    assert decision["covered"][0]["choice_ids"] == ["c0"]
+    assert decision["next_action"] is None
+
+
+def test_explorer_accepts_coverage_for_same_repeated_content_group(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (
+            '{"covered":[{"choice_ids":["c0"],"by_verified":"v0",'
+            '"reason":"Both open another instance of the same detail template."}],'
+            '"semantic_only":[],"next_action":null}', None))
+    decision = ExplorerAgent(object()).choose(
+        b"screen", {
+            "pending_buttons": [{
+                "choice_id": "c0", "name": "Open Alex",
+                "category": "navigation", "group": "conversation", "attempts": [],
+            }],
+            "verified_buttons": [{
+                "verified_id": "v0", "choice_id": "", "name": "Open Mira",
+                "category": "navigation", "group": "conversation",
+                "attempts": [{"verified": True}],
+            }],
+        }, platform="android")
+
+    assert decision["covered"][0]["choice_ids"] == ["c0"]
+    assert decision["next_action"] is None
+
+
+def test_explorer_accepts_selected_navigation_as_semantic_only(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (
+            '{"covered":[],"semantic_only":[{"choice_id":"c0",'
+            '"reason":"It is visibly selected and would only reselect the current '
+            'interface."}],"next_action":null}', None))
+    decision = ExplorerAgent(object()).choose(
+        b"screen", {"pending_buttons": [{
+            "choice_id": "c0", "name": "Current", "category": "navigation",
+            "group": "", "selected": True, "attempts": [],
+        }], "verified_buttons": []}, platform="android")
+
+    assert decision["semantic_only"][0]["choice_id"] == "c0"
+    assert decision["next_action"] is None
+
+
+def test_explorer_rejects_unselected_navigation_as_semantic_only(monkeypatch):
+    replies = iter([
+        '{"covered":[],"semantic_only":[{"choice_id":"c0",'
+        '"reason":"The profile label is familiar."}],"next_action":null}',
+        '{"covered":[],"semantic_only":[],"next_action":'
+        '{"action_type":"click","choice_id":"c0",'
+        '"reason":"It may open another functional interface."}}',
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+    prompts = []
+
+    def predict(_agent, _role, prompt, _images, _ledger, **_kwargs):
+        prompts.append(prompt)
+        return next(replies), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    decision = ExplorerAgent(object()).choose(
+        b"screen", {"pending_buttons": [{
+            "choice_id": "c0", "name": "Me", "category": "navigation",
+            "group": "", "selected": False, "attempts": [],
+        }], "verified_buttons": []}, platform="android")
+
+    assert decision["semantic_only"] == []
+    assert decision["next_action"]["choice_id"] == "c0"
+    assert "navigation can be semantic_only only when selected=true" in prompts[1]
+    assert "category=navigation" in prompts[0]
+
+
+def test_native_action_contract_rejects_cross_platform_or_invalid_actions():
+    mobile, error = normalize_native_action(
+        {"action_type": "open_app", "app_name": "Clock"},
+        platform="android")
+    assert error == ""
+    assert mobile == {"action_type": "open_app", "app_name": "Clock"}
+
+    invalid_mobile, error = normalize_native_action(
+        {"action_type": "swipe", "direction": "diagonal"},
+        platform="android")
+    assert invalid_mobile is None
+    assert error == "invalid direction"
+
+    desktop, error = normalize_native_action(
+        {"action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "s"]}},
+        platform="desktop")
+    assert error == ""
+    assert desktop["action_type"] == "HOTKEY"
+
+    cross_platform, error = normalize_native_action(
+        {"action_type": "navigate_back"}, platform="desktop")
+    assert cross_platform is None
+    assert error == "invalid platform action"
+
+
+def test_framework_computes_region_completion_from_classifications():
     element = SimpleNamespace(
-        name="Settings", visited=False, abnormal_reason="",
-        abnormal_detail="")
+        id=3, name="Settings", region="toolbar", region_id="r1",
+        visited=False, abnormal_reason="", abnormal_detail="",
+        exploration_status="", covered_by="")
     records = []
+    persisted = []
     host = SimpleNamespace(
         _is_touch=False,
         explorer=SimpleNamespace(choose=lambda *_args, **_kwargs: {
-            "decision": "DONE", "action": {}, "choice_id": ""}),
-        _state_data={"state": {"page_name": "Home"}},
+            "semantic_only": [{
+                "choice_id": "c0", "reason": "Visible semantics suffice."}],
+            "covered": [], "next_action": None}),
+        graph=SimpleNamespace(action_edges=[]),
+        app_name="Clock",
+        _state_data={"state": {"page_name": "Home", "elements": [element]}},
         _action_count=0,
         review_debug=SimpleNamespace(
             record_agent=lambda *args, **kwargs: records.append((args, kwargs))),
+        _persist_exploration_state=lambda state_id: persisted.append(
+            (state_id, element.exploration_status)),
     )
     outcome = plan_candidate(
         host, RunCursor("state", {"screenshot": b"screen"}), [element])
     assert outcome.directive is StageDirective.CONTINUE
     assert outcome.candidate is None
     assert element.visited is True
-    assert element.abnormal_reason == "agent_deferred"
+    assert element.exploration_status == "semantic_only"
+    assert element.abnormal_reason == ""
     assert records
+    assert persisted == [("state", "semantic_only")]
+
+
+def test_verified_click_auto_completes_without_calling_explorer():
+    element = VisualElement(
+        1, "About Dayline", [0, 0, 1, 1], [1, 1],
+        region="menu", region_id="r1")
+    graph = SimpleNamespace(action_edges=[{
+        "source": "menu", "element_id": "1",
+        "action": {"action_type": "CLICK"},
+        "attempts": [{
+            "target": "about", "outcome": "success",
+            "committed": True, "landing_verified": True,
+        }],
+    }], stop_reason="")
+    persisted = []
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("verified click must not return to Explorer")
+
+    host = SimpleNamespace(
+        _is_touch=False, app_name="Dayline",
+        explorer=SimpleNamespace(choose=fail_if_called),
+        graph=graph,
+        _state_data={"menu": {
+            "page_name": "Workspace Menu", "elements": [element]}},
+        _action_count=0,
+        review_debug=SimpleNamespace(
+            record_agent=lambda *args, **kwargs: None),
+        _persist_exploration_state=lambda state_id: persisted.append(state_id),
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("menu", {"screenshot": b"screen"}), [element])
+
+    assert outcome.directive is StageDirective.CONTINUE
+    assert element.visited is True
+    assert element.exploration_status == "complete"
+    assert persisted == ["menu"]
+
+
+def test_verified_nonstateful_group_folds_to_one_function_template():
+    representative = VisualElement(
+        1, "Open Mira", [0, 0, 1, 1], [1, 1],
+        region="content", region_id="r1", group="conversation")
+    peer = VisualElement(
+        2, "Open Alex", [0, 0, 1, 1], [2, 2],
+        region="content", region_id="r1", group="conversation")
+    graph = SimpleNamespace(action_edges=[{
+        "source": "inbox", "element_id": "1",
+        "action": {"action_type": "CLICK"},
+        "attempts": [{
+            "target": "detail", "outcome": "success",
+            "committed": True, "landing_verified": True,
+        }],
+    }])
+    persisted = []
+    host = SimpleNamespace(
+        graph=graph,
+        _state_data={"inbox": {
+            "page_name": "Inbox", "elements": [representative, peer]}},
+        _active_state_mutation=None,
+        _explorer_deferred_regions=set(),
+        _unvisited_candidates=lambda _state_id: [
+            element for element in (representative, peer)
+            if not element.visited
+        ],
+        _persist_exploration_state=lambda state_id: persisted.append(state_id),
+    )
+
+    assert available_unvisited_candidates(host, "inbox") == []
+    assert representative.exploration_status == "complete"
+    assert peer.exploration_status == "covered"
+    assert peer.covered_by == "1"
+    assert peer.covered_by_state == "inbox"
+    assert persisted == ["inbox"]
+
+
+def test_verified_stateful_group_remains_explicit():
+    representative = VisualElement(
+        1, "30 seconds", [0, 0, 1, 1], [1, 1],
+        region="content", region_id="r1", group="timeout",
+        stateful=True, state_key="timeout", state_value="30 seconds",
+        effect_scope="function_set", reversible=True, risk="none")
+    peer = VisualElement(
+        2, "1 minute", [0, 0, 1, 1], [2, 2],
+        region="content", region_id="r1", group="timeout",
+        stateful=True, state_key="timeout", state_value="1 minute",
+        effect_scope="function_set", reversible=True, risk="none")
+    host = SimpleNamespace(
+        graph=SimpleNamespace(action_edges=[{
+            "source": "timeout", "element_id": "1",
+            "action": {"action_type": "CLICK"},
+            "attempts": [{
+                "target": "timeout-30", "outcome": "success",
+                "committed": True, "landing_verified": True,
+            }],
+        }]),
+        _state_data={"timeout": {"elements": [representative, peer]}},
+        _active_state_mutation=None,
+        _explorer_deferred_regions=set(),
+        _unvisited_candidates=lambda _state_id: [representative, peer],
+        _persist_exploration_state=lambda _state_id: (
+            (_ for _ in ()).throw(
+                AssertionError("stateful alternatives must not be folded"))),
+    )
+
+    assert available_unvisited_candidates(host, "timeout") == [
+        representative, peer]
+    assert representative.exploration_status == ""
+    assert peer.exploration_status == ""
+
+
+def test_shared_region_verified_result_is_sent_to_explorer_and_persisted():
+    current = VisualElement(
+        1, "Home", [0, 0, 1, 1], [1, 1],
+        region="sidebar", region_id="shared-nav")
+    representative = VisualElement(
+        9, "Home destination", [0, 0, 1, 1], [1, 1],
+        region="sidebar", region_id="shared-nav")
+    graph = SimpleNamespace(action_edges=[{
+        "source": "settings", "target": "home", "element_id": "9",
+        "action": {"action_type": "CLICK"},
+        "attempts": [{
+            "target": "home", "target_page_name": "Home",
+            "outcome": "success", "committed": True,
+            "landing_verified": True,
+        }],
+    }], stop_reason="")
+    captured = {}
+    persisted = []
+
+    def choose(_shot, context, **_kwargs):
+        captured.update(context)
+        return {
+            "semantic_only": [],
+            "covered": [{
+                "choice_ids": ["c0"], "by_verified": "v0",
+                "reason": "The verified result covers this current button.",
+            }],
+            "next_action": None,
+        }
+
+    host = SimpleNamespace(
+        _is_touch=False, app_name="Dayline",
+        explorer=SimpleNamespace(choose=choose), graph=graph,
+        _state_data={
+            "home": {"page_name": "Home", "elements": [current]},
+            "settings": {
+                "page_name": "Settings", "elements": [representative]},
+        },
+        _action_count=0,
+        review_debug=SimpleNamespace(
+            record_agent=lambda *args, **kwargs: None),
+        _persist_exploration_state=lambda state_id: persisted.append(state_id),
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("home", {"screenshot": b"screen"}), [current])
+
+    assert outcome.directive is StageDirective.CONTINUE
+    assert captured["verified_buttons"] == []
+    assert len(captured["shared_verified_buttons"]) == 1
+    assert captured["shared_verified_buttons"][0]["verified_id"] == "v0"
+    assert captured["shared_verified_buttons"][0]["source_interface"] == "Settings"
+    assert current.exploration_status == "covered"
+    assert current.covered_by == "9"
+    assert current.covered_by_state == "settings"
+    assert current.exploration_reason.startswith("The verified result")
+    assert persisted == ["home"]
+    assert len(graph.action_edges) == 1, "coverage must not forge a local attempt"
+
+
+def test_plan_candidate_presents_only_one_region_to_explorer():
+    toolbar = VisualElement(
+        1, "More options", [0, 0, 1, 1], [1, 1],
+        region="toolbar", region_id="r1")
+    content = VisualElement(
+        2, "Add alarm", [0, 0, 1, 1], [2, 2],
+        region="content", region_id="r2")
+    captured = {}
+
+    def choose(_shot, context, **_kwargs):
+        captured.update(context)
+        return {
+            "semantic_only": [], "covered": [],
+            "next_action": {
+                "action": {"action_type": "CLICK", "parameters": {}},
+                "choice_id": "c0", "reason": "It may open a menu.",
+            },
+        }
+
+    host = SimpleNamespace(
+        _is_touch=False, app_name="Clock",
+        explorer=SimpleNamespace(choose=choose),
+        graph=SimpleNamespace(action_edges=[]),
+        _state_data={"state": {
+            "page_name": "Alarm", "elements": [toolbar, content]}},
+        _action_count=0, _active_state_mutation=None,
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        review_debug=SimpleNamespace(
+            record_event=lambda *args, **kwargs: None,
+            record_agent=lambda *args, **kwargs: None),
+    )
+    outcome = plan_candidate(
+        host, RunCursor("state", {"screenshot": b"screen"}),
+        [toolbar, content])
+
+    assert outcome.directive is StageDirective.EXECUTION
+    assert outcome.candidate.element is toolbar
+    assert [row["name"] for row in captured["pending_buttons"]] == [
+        "More options"]
+    assert "current_region" not in captured
+    assert captured["region_description"] == "toolbar"
+
+
+def test_plan_candidate_executes_deferred_return_without_explorer():
+    leave = VisualElement(
+        1, "Back", [0, 0, 1, 1], [1, 1],
+        region="toolbar", region_id="r1")
+    leave.back = True
+    leave.exploration_status = "deferred_return"
+
+    def unexpected_choose(*_args, **_kwargs):
+        raise AssertionError("a judged deferred return must bypass Explorer")
+
+    host = SimpleNamespace(
+        _is_touch=True, app_name="Settings",
+        explorer=SimpleNamespace(choose=unexpected_choose),
+        graph=SimpleNamespace(action_edges=[], stop_reason=""),
+        _state_data={"state": {
+            "page_name": "Notifications", "elements": [leave]}},
+        _action_count=0, _active_state_mutation=None,
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        review_debug=SimpleNamespace(
+            record_event=lambda *args, **kwargs: None),
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("state", {"screenshot": b"screen"}), [leave])
+
+    assert outcome.directive is StageDirective.EXECUTION
+    assert outcome.candidate.element is leave
+    assert outcome.candidate.action == {"action_type": "click"}
+    assert outcome.candidate.targeted is True
+    assert outcome.candidate.pre_click_id == "state"
+
+
+def test_verified_return_copy_executes_for_pending_mutation():
+    leave = VisualElement(
+        1, "Cancel", [0, 0, 1, 1], [1, 1],
+        region="dialog", region_id="r1")
+    leave.back = True
+    leave.visited = True
+    leave.exploration_status = "complete"
+    graph = SimpleNamespace(action_edges=[{
+        "source": "dialog", "target": "source", "element_id": "1",
+        "action": {"action_type": "CLICK"},
+        "attempts": [{
+            "target": "source", "outcome": "success",
+            "committed": True, "landing_verified": True,
+        }],
+    }], stop_reason="")
+
+    def unexpected_choose(*_args, **_kwargs):
+        raise AssertionError("the restoration return copy must bypass Explorer")
+
+    host = SimpleNamespace(
+        _is_touch=True, app_name="Settings",
+        _active_state_mutation={
+            "mutation_id": "m1",
+            "source_state": "source",
+            "mutated_state": "dialog",
+            "after_value": "unknown",
+            "state_key": "permission mode",
+        },
+        _last_live_observation_state_id="",
+        _explorer_deferred_regions=set(),
+        _unvisited_candidates=lambda _state: [],
+        router=SimpleNamespace(node_out_edges=lambda *_args, **_kwargs: {
+            "return": {
+                "action": {"action_type": "CLICK"},
+                "dst": "source",
+                "provenance": "direct_verified",
+                "effect_kind": "return_native_action",
+                "element_id": "1",
+                "label": "Cancel",
+                "region": "dialog",
+            },
+        }),
+        explorer=SimpleNamespace(choose=unexpected_choose),
+        graph=graph,
+        _state_data={"dialog": {
+            "page_name": "Confirmation", "elements": [leave]}},
+        _action_count=0,
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        review_debug=SimpleNamespace(
+            record_event=lambda *args, **kwargs: None),
+    )
+
+    candidates = available_unvisited_candidates(host, "dialog")
+    outcome = plan_candidate(
+        host, RunCursor("dialog", {"screenshot": b"screen"}), candidates)
+
+    assert len(candidates) == 1
+    assert candidates[0] is not leave
+    assert candidates[0]._pending_restore_execution is True
+    assert leave.exploration_status == "complete"
+    assert outcome.directive is StageDirective.EXECUTION
+    assert outcome.candidate.element is candidates[0]
+    assert outcome.candidate.action == {"action_type": "click"}
+
+
+def test_verified_return_to_live_ancestor_reopens_for_pending_mutation():
+    leave = VisualElement(
+        1, "Dismiss", [0, 0, 1, 1], [1, 1],
+        region="dialog", region_id="r1")
+    leave.visited = True
+    leave.exploration_status = "complete"
+    router = SimpleNamespace(
+        node_out_edges=lambda *_args, **_kwargs: {
+            "return": {
+                "action": {"action_type": "CLICK"},
+                "dst": "older-parent",
+                "provenance": "direct_verified",
+                "effect_kind": "return_via_control",
+                "element_id": "1",
+                "label": "Dismiss",
+                "region": "dialog",
+            },
+        },
+        _is_live_stack_ancestor=lambda context, destination: (
+            context == "current-parent" and destination == "older-parent"),
+    )
+    host = SimpleNamespace(
+        _active_state_mutation={
+            "mutation_id": "m1",
+            "source_state": "current-parent",
+            "mutated_state": "dialog",
+            "after_value": "unknown",
+        },
+        _last_live_observation_state_id="",
+        _explorer_deferred_regions=set(),
+        _unvisited_candidates=lambda _state: [],
+        router=router,
+        _state_data={"dialog": {"elements": [leave]}},
+    )
+
+    candidates = available_unvisited_candidates(host, "dialog")
+
+    assert len(candidates) == 1
+    assert candidates[0] is not leave
+    assert candidates[0]._pending_restore_execution is True
+    assert leave.exploration_status == "complete"
+
+    router._is_live_stack_ancestor = lambda *_args: False
+    assert available_unvisited_candidates(host, "dialog") == []
+
+
+def test_plan_candidate_never_chooses_first_button_without_explorer_decision():
+    element = VisualElement(
+        1, "Delete", [0, 0, 1, 1], [1, 1],
+        region="content", region_id="r1")
+    graph = SimpleNamespace(action_edges=[], stop_reason="")
+    host = SimpleNamespace(
+        _is_touch=False, app_name="Clock",
+        explorer=SimpleNamespace(
+            last_reason="invalid explorer response",
+            choose=lambda *_args, **_kwargs: {}),
+        graph=graph,
+        _state_data={"state": {
+            "page_name": "Alarm", "elements": [element]}},
+        _action_count=0,
+        review_debug=SimpleNamespace(
+            record_agent=lambda *args, **kwargs: None,
+            record_event=lambda *args, **kwargs: None),
+        _maybe_save=lambda: None,
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("state", {"screenshot": b"screen"}), [element])
+
+    assert outcome.directive is StageDirective.CONTINUE
+    assert outcome.candidate is None
+    assert graph.stop_reason == ""
+    assert host._explorer_deferred_regions == {("state", "r1")}
+    assert host._explorer_region_failure_counts == {("state", "r1"): 1}
+
+
+def test_explorer_keeps_valid_partial_results_when_repair_still_fails(
+        monkeypatch):
+    replies = iter([
+        (
+            '{"covered":[{"choice_ids":["c1"],"by_verified":"v0",'
+            '"reason":"Same verified destination pattern."}],'
+            '"semantic_only":[{"choice_id":"c0",'
+            '"reason":"It is only navigation."}],"next_action":null}'
+        ),
+        (
+            '{"covered":[],"semantic_only":[{"choice_id":"c0",'
+            '"reason":"It is only navigation."}],"next_action":null}'
+        ),
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (next(replies), None))
+    explorer = ExplorerAgent(object())
+
+    decision = explorer.choose(
+        b"screen",
+        {
+            "pending_buttons": [
+                {
+                    "choice_id": "c0", "name": "Back",
+                    "category": "navigation", "selected": False,
+                },
+                {
+                    "choice_id": "c1", "name": "Another app",
+                    "category": "navigation", "selected": False,
+                },
+            ],
+            "verified_buttons": [{
+                "verified_id": "v0", "choice_id": "",
+                "name": "Calendar", "category": "navigation",
+            }],
+        },
+        platform="android",
+    )
+
+    assert decision["covered"] == [{
+        "choice_ids": ["c1"],
+        "by_verified": "v0",
+        "reason": "Same verified destination pattern.",
+    }]
+    assert decision["semantic_only"] == []
+    assert decision["next_action"] is None
+    assert "navigation can be semantic_only" in explorer.last_reason
+
+
+def test_explorer_failure_defers_only_its_region():
+    blocked = VisualElement(
+        1, "Back", [0, 0, 1, 1], [1, 1],
+        region="toolbar", region_id="toolbar")
+    available = VisualElement(
+        2, "Add", [0, 0, 1, 1], [2, 2],
+        region="content", region_id="content")
+    host = SimpleNamespace(
+        _explorer_deferred_regions={("state", "toolbar")},
+        _unvisited_candidates=lambda _state_id: [blocked, available],
+    )
+
+    assert available_unvisited_candidates(host, "state") == [available]
+
+
+def test_deferred_explorer_region_gets_later_retry_then_stops_incomplete():
+    element = VisualElement(
+        1, "Search", [0, 0, 1, 1], [1, 1],
+        region="toolbar", region_id="toolbar")
+    key = ("state", "toolbar")
+    events = []
+    host = SimpleNamespace(
+        _nearest_unexplored_node=lambda _current_id: None,
+        _active_state_mutation=None,
+        _stateful_budget_blocked=False,
+        _state_data={"state": {
+            "path": [], "replay_hints": [], "elements": [element]}},
+        _route_blocked_targets=set(),
+        _route_target_failure_counts={},
+        _explorer_deferred_regions={key},
+        _explorer_region_failure_counts={key: 1},
+        _unvisited_candidates=lambda _state_id: [element],
+        _backtrack_fail_count=0,
+        graph=SimpleNamespace(scroll_ledger={}, stop_reason=""),
+        review_debug=SimpleNamespace(
+            record_event=lambda event, **payload:
+            events.append((event, payload))),
+    )
+
+    retry = schedule_frontier(
+        host, "state", {"screenshot": b"screen"}, [], [], 0)
+
+    assert retry.stop is False
+    assert host._explorer_deferred_regions == set()
+    assert events[-1][0] == "explorer_region_retry"
+
+    host._explorer_deferred_regions.add(key)
+    host._explorer_region_failure_counts[key] = (
+        MAX_EXPLORER_REGION_FAILURES)
+    exhausted = schedule_frontier(
+        host, "state", {"screenshot": b"screen"}, [], [], 0)
+
+    assert exhausted.stop is True
+    assert host.graph.stop_reason == "explorer_unavailable"
+    assert events[-1][0] == "explorer_unavailable"

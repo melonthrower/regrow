@@ -674,8 +674,51 @@ class StitchRuntime:
         comp_h = res.image.shape[0]
         comp_w = res.image.shape[1]
         cap = int(getattr(self, "STITCH_VLM_MAX_H", STITCH_VLM_MAX_H))
+        semantic = bool(getattr(
+            self.perception, "use_semantic_inventory", False))
         try:
-            if comp_h <= cap:
+            if semantic:
+                # Semantic traversal already has an inventory VLM and a
+                # single-target grounding VLM. Reuse those unchanged on one
+                # complete visual surface instead of inventing a second
+                # per-viewport target-correspondence prompt. The inventory is
+                # produced once, so overlapping viewport rows cannot be
+                # registered twice. Grounding supplies composite geometry only
+                # so the framework can recover each target's scroll depth.
+                if comp_h > cap:
+                    logger.warning(
+                        "semantic stitch: composite %dpx exceeds grounded "
+                        "single-image cap %dpx; refusing partial inventory",
+                        comp_h, cap)
+                    return None
+                try:
+                    elements = self.perception.semantic_inventory(
+                        composite_png, full_surface=True)
+                except TypeError:
+                    # Test shims and older perception adapters may not expose
+                    # the fixture-only keyword. Their normal image contract is
+                    # unchanged.
+                    elements = self.perception.semantic_inventory(composite_png)
+                if not elements:
+                    logger.warning(
+                        "semantic stitch: full-surface inventory unavailable")
+                    return None
+                for element in elements:
+                    if getattr(element, "geometry_status", "") == "fixture_full_surface":
+                        continue
+                    grounded = self.perception.ground_target(
+                        composite_png, element, force_refresh=False)
+                    if grounded is None:
+                        logger.warning(
+                            "semantic stitch: target grounding unavailable for %r",
+                            getattr(element, "name", ""))
+                        return None
+                    element.bbox_xywh = list(grounded.bbox_xywh)
+                    element.center = list(grounded.center)
+                    element.geometry_status = "full_surface_target"
+                som_image = None
+                n_calls = 1 + len(elements)
+            elif comp_h <= cap:
                 # SHORT composite: one naming call, recall already equals per-viewport.
                 elements = self.perception.detect_and_name(composite_png)
                 elements = [
@@ -737,6 +780,22 @@ class StitchRuntime:
         y-map round-trip is identical regardless of how many VLM calls produced
         them."""
         for e in elements:
+            if getattr(e, "geometry_status", "") == "fixture_full_surface":
+                # Fixture-oracle full-surface geometry is expressed in document
+                # coordinates.  It is not evidence for a production click, but
+                # it can map an off-screen control to the bottom frame captured
+                # by the real sweep.  Runtime grounding will still relocate the
+                # control on that live frame before execution.
+                original_y = int(e.center[1])
+                frame_idx = 0 if original_y < int(res.frame_h) else len(frames) - 1
+                e.scroll_steps = int(max(0, frame_idx))
+                e.center = [int(e.center[0]), int(max(
+                    0, min(int(res.frame_h) - 1, e.center[1])))]
+                bx, by, bw, bh = e.bbox_xywh
+                e.bbox_xywh = [int(bx), int(max(
+                    0, min(int(res.frame_h) - max(1, int(bh)), by))),
+                    int(bw), int(bh)]
+                continue
             cy = int(max(0, min(comp_h - 1, e.center[1])))
             frame_idx, in_y = res.composite_y_to_scroll(cy)
             frame_idx = int(max(0, min(len(frames) - 1, frame_idx)))

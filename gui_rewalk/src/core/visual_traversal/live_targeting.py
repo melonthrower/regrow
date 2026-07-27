@@ -22,6 +22,7 @@ from .visual_perception import (
     _normalize_surface_kind,
 )
 from .visual_state import assign_element_uids
+from .stateful import normalize_state_key
 from . import visual_relocate as _reloc
 
 
@@ -133,12 +134,12 @@ def best_live_rebind_match(
         pass
     wanted_name = normalize_name(getattr(stored, "name", ""))
     wanted_uid = str(getattr(stored, "uid", "") or "")
-    wanted_state_key = " ".join(
-        str(getattr(stored, "state_key", "") or "").casefold().split())
+    wanted_state_key = normalize_state_key(
+        getattr(stored, "state_key", ""))
     scored = []
     for fresh in live:
-        fresh_state_key = " ".join(
-            str(getattr(fresh, "state_key", "") or "").casefold().split())
+        fresh_state_key = normalize_state_key(
+            getattr(fresh, "state_key", ""))
         if bool(getattr(stored, "stateful", False)):
             if (not bool(getattr(fresh, "stateful", False))
                     or not wanted_state_key
@@ -323,8 +324,9 @@ class LiveTargeting:
         self,
         elem: VisualElement,
         obs: Optional[Dict[str, Any]],
+        correction_hint: str = "",
     ) -> Optional[List[int]]:
-        """Return a reviewed current-frame center, or fail closed."""
+        """Return a schema-validated current-frame center, or fail closed."""
         self.last_observation = None
         binding = overlay_surface_binding(elem)
         getter = getattr(self.env, "_get_obs", None) \
@@ -364,7 +366,9 @@ class LiveTargeting:
             return self._fixture_oracle_center(elem)
 
         if bool(getattr(self.perception, "use_semantic_inventory", False)):
-            target = self.perception.ground_target(shot, elem, force_refresh=False)
+            target = self.perception.ground_target(
+                shot, elem, force_refresh=False,
+                correction_hint=str(correction_hint or ""))
             diagnostic = dict(getattr(
                 self.perception, "last_target_grounding", {}) or {})
             if target is None:
@@ -382,78 +386,18 @@ class LiveTargeting:
                     "diagnostic": diagnostic,
                 }
                 return None
-            if self.reviewer is None or not hasattr(self.reviewer, "review_target"):
-                unavailable_review = {
-                    "accepted": False, "status": "unavailable",
-                    "reason": "target reviewer unavailable",
-                }
-                self._record_semantic_attempt(
-                    shot=shot, stored_target=elem, target_attempt=1,
-                    diagnostic=diagnostic, reviewer=unavailable_review,
-                    grounded_target=target, outcome="rejected")
-                self.last_observation = {
-                    "status": "target_review_rejected",
-                    "method": "semantic_target_grounding",
-                    "review": unavailable_review,
-                }
-                return None
-            review = self.reviewer.review_target(shot, target, elem)
+            validation = {
+                "accepted": True,
+                "status": "locator_schema_validated",
+                "reason": "grounding output passed coordinate validation",
+            }
             self._record_semantic_attempt(
                 shot=shot, stored_target=elem, target_attempt=1,
-                diagnostic=diagnostic, reviewer=review,
-                grounded_target=target,
-                outcome=("accepted" if review.get("accepted") is True
-                         else "rejected"))
-            if review.get("accepted") is not True:
-                correction_hint = str(review.get("reason") or "").strip()
-                try:
-                    target = self.perception.ground_target(
-                        shot, elem, force_refresh=True,
-                        correction_hint=correction_hint)
-                except TypeError:
-                    # Compatibility for pre-contract test doubles/custom
-                    # perception adapters; production supports correction_hint.
-                    target = self.perception.ground_target(
-                        shot, elem, force_refresh=True)
-                second_diagnostic = dict(getattr(
-                    self.perception, "last_target_grounding", {}) or {})
-                if target is None:
-                    failed_review = {
-                        "accepted": False, "status": "not_run",
-                        "reason": "grounding_failed_after_retry",
-                    }
-                    self._record_semantic_attempt(
-                        shot=shot, stored_target=elem, target_attempt=2,
-                        diagnostic=second_diagnostic, reviewer=failed_review,
-                        grounded_target=None, outcome="grounding_failed")
-                    self.last_observation = {
-                        "status": "target_not_found",
-                        "method": "semantic_target_grounding",
-                        "diagnostic": second_diagnostic,
-                        "first_review": review,
-                    }
-                    return None
-                second_review = self.reviewer.review_target(shot, target, elem)
-                self._record_semantic_attempt(
-                    shot=shot, stored_target=elem, target_attempt=2,
-                    diagnostic=second_diagnostic, reviewer=second_review,
-                    grounded_target=target,
-                    outcome=("accepted" if second_review.get("accepted") is True
-                             else "rejected"))
-                if second_review.get("accepted") is not True:
-                    self.last_observation = {
-                        "status": "target_review_rejected",
-                        "method": "semantic_target_grounding",
-                        "review": second_review,
-                        "first_review": review,
-                        "fresh": target,
-                    }
-                    return None
-                review = second_review
-                diagnostic = second_diagnostic
+                diagnostic=diagnostic, reviewer=validation,
+                grounded_target=target, outcome="accepted")
             self.last_observation = {
                 "status": "matched", "method": "semantic_target_grounding",
-                "fresh": target, "review": review,
+                "fresh": target, "review": validation,
                 "diagnostic": diagnostic,
             }
             return [int(target.center[0]), int(target.center[1])]

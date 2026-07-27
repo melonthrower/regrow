@@ -17,13 +17,21 @@ def _parse_json(raw: str) -> Optional[Any]:
     if not raw:
         return None
     text = raw.strip()
-    m = re.search(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", text, re.DOTALL)
+    fenced = []
+    for match in re.finditer(
+            r"```(?:json)?\s*(.*?)\s*```", text,
+            re.DOTALL | re.IGNORECASE):
+        try:
+            fenced.append(json.loads(match.group(1)))
+        except (json.JSONDecodeError, ValueError):
+            continue
+    if fenced:
+        # Some models emit a draft JSON, reconsider it in prose, then emit the
+        # corrected answer.  The final complete fenced object is authoritative.
+        return fenced[-1]
+    m = re.search(r"(\{.*\}|\[.*\])", text, re.DOTALL)
     if m:
         text = m.group(1)
-    else:
-        m = re.search(r"(\{.*\}|\[.*\])", text, re.DOTALL)
-        if m:
-            text = m.group(1)
     try:
         return json.loads(text)
     except (json.JSONDecodeError, ValueError):

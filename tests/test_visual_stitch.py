@@ -23,12 +23,960 @@ import os
 import sys
 
 import numpy as np
+import pytest
+from PIL import Image
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from gui_rewalk.src.core.visual_traversal import visual_stitch as vs
+from gui_rewalk.src.core.visual_traversal.grounding.scroll import (
+    REGION_SCROLL_SAFETY_MAX_STEPS,
+    ScrollContext,
+    ScrollRuntime,
+    _crop_normalized_region,
+    _expanded_physical_scroll_bbox,
+    _inferred_inner_scroll_bbox,
+    _region_scroll_fraction,
+    _region_scroll_max_steps,
+    _stitch_semantic_region_frames,
+    _trim_physical_scroll_composite,
+)
+
+
+def _png_bytes(array: np.ndarray) -> bytes:
+    import io
+    output = io.BytesIO()
+    Image.fromarray(array.astype(np.uint8)).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _rgb(payload: bytes) -> np.ndarray:
+    import io
+    return np.asarray(Image.open(io.BytesIO(payload)).convert("RGB"))
+
+
+def test_region_scroll_uses_local_stride_but_boundary_driven_safety_budget():
+    compact_region = [0, 108, 1000, 545]
+
+    assert round(_region_scroll_fraction(compact_region), 5) == 0.18354
+    assert _region_scroll_max_steps(compact_region) == (
+        REGION_SCROLL_SAFETY_MAX_STEPS)
+    assert _region_scroll_max_steps([0, 0, 1000, 1000]) == (
+        REGION_SCROLL_SAFETY_MAX_STEPS)
+
+
+def test_boundary_driven_region_scroll_can_exceed_legacy_distance_budget():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    height, width, step = 100, 120, 10
+    content_h = height + 22 * step
+    rng = np.random.default_rng(23)
+    content = rng.integers(0, 255, (content_h, width, 3), dtype=np.uint8)
+
+    def frame(offset):
+        return _png_bytes(content[offset:offset + height])
+
+    class Env:
+        provider_name = "test_touch"
+        def __init__(self):
+            self.offset = 0
+        def step(self, action, pause=0):
+            del pause
+            if action["action_type"] == "WAIT":
+                return {"screenshot": frame(self.offset)}
+            if action["parameters"]["direction"] == "down":
+                self.offset = min(content_h - height, self.offset + step)
+            else:
+                self.offset = max(0, self.offset - step)
+            return {"screenshot": frame(self.offset)}
+
+    class FrameHash:
+        def __init__(self, payload):
+            self.payload = payload
+        def __sub__(self, other):
+            return 0 if self.payload == other.payload else 64
+
+    evidence = []
+    long_inventory_calls = []
+    shot0 = frame(0)
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_surface_scrollable=True,
+        last_semantic_blocks=[{
+            "local_id": "b0", "region_id": "r1", "role": "long_list",
+            "scrollable": True, "element_names": ["First row"],
+        }],
+        inventory_scrollable_region=lambda image, block, region_id: (
+            long_inventory_calls.append((image, block, region_id)) or []),
+        last_region_long_inventory={"status": "ok"},
+    )
+    runtime = ScrollRuntime(ScrollContext(
+        env=Env(), perception=perception, focus_guard=None,
+        page_judge=None, block_identity_judge=None,
+        region_registry=object(), writer=object(), state_data={},
+        pending_transition=None, is_touch=True, stitch_node_image=False,
+        last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={"r1": shot0},
+        semantic_scroll_seed_region_bboxes={"r1": [0, 0, 1000, 1000]},
+        frame_phash=lambda payload: FrameHash(payload),
+        screen_wh=lambda _obs: (width, height),
+        record_scroll_evidence=lambda **row: evidence.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+    visible = VisualElement(
+        0, "First row", [0, 0, 0, 0], [0, 0],
+        region_id="r1", geometry_status="semantic_only")
+
+    runtime._scroll_aggregate(
+        {"screenshot": shot0}, [visible], state_id="state")
+
+    assert evidence[-1]["termination"] == "viewport_stable"
+    assert evidence[-1]["steps"] > 14
+    assert evidence[-1]["bottom_reached"] is True
+    assert evidence[-1]["top_restored"] is True
+    assert runtime.env.offset == 0
+    assert len(long_inventory_calls) == 1
+    assert long_inventory_calls[0][1]["_viewport_height_px"] == height
+
+
+def test_semantic_region_map_stitches_only_the_scrollable_crop():
+    """A full-width stitch must not supply pixels to a Region long map."""
+    crop0 = np.full((80, 100, 3), (245, 245, 245), dtype=np.uint8)
+    crop0[:40] = (60, 90, 180)
+    crop0[40:] = (80, 130, 90)
+    crop1 = np.full((80, 100, 3), (245, 245, 245), dtype=np.uint8)
+    crop1[:40] = (80, 130, 90)
+    crop1[40:] = (190, 90, 70)
+    selected = _stitch_semantic_region_frames(
+        frames_by_region={
+            "r_scroll": [_png_bytes(crop0), _png_bytes(crop1)],
+        },
+        shifts_by_region={"r_scroll": [0, 40]},
+    )
+
+    scroll_map = _rgb(selected["r_scroll"])
+    assert scroll_map.shape == (120, 100, 3)
+    assert np.all(scroll_map[:40] == (60, 90, 180))
+    assert np.all(scroll_map[40:80] == (80, 130, 90))
+    assert np.all(scroll_map[80:] == (190, 90, 70))
+
+
+def test_collapsing_header_expands_physical_viewport_then_trims_to_region():
+    rng = np.random.default_rng(7)
+    content = rng.integers(0, 255, (180, 100, 3), dtype=np.uint8)
+    before = content[0:100]
+    after = content[60:160]
+    semantic_bbox = [0, 500, 1000, 1000]
+    region_bboxes = {
+        "r_header": [0, 0, 1000, 500],
+        "r_list": semantic_bbox,
+    }
+
+    physical_bbox = _expanded_physical_scroll_bbox(
+        semantic_bbox, region_bboxes)
+    lower_before = before[50:]
+    lower_after = after[50:]
+    lower_shift, lower_score = vs.estimate_shift(
+        lower_before, lower_after, 0, 0)
+    physical_shift, physical_score = vs.estimate_shift(
+        before, after, 0, 0)
+
+    assert physical_bbox == [0, 0, 1000, 1000]
+    assert lower_shift < vs.MIN_SHIFT_PX or lower_score < vs.SHIFT_MATCH_MIN
+    assert physical_shift == 60
+    assert physical_score >= vs.SHIFT_MATCH_MIN
+
+    composite = _stitch_semantic_region_frames(
+        {"r_list": [_png_bytes(before), _png_bytes(after)]},
+        {"r_list": [0, physical_shift]},
+    )["r_list"]
+    trimmed = _rgb(_trim_physical_scroll_composite(
+        composite, physical_bbox, semantic_bbox,
+        viewport_height_px=before.shape[0]))
+
+    assert trimmed.shape == (110, 100, 3)
+    assert np.array_equal(trimmed[0], content[50])
+    assert np.array_equal(trimmed[-1], content[159])
+
+
+def test_fixed_form_footer_infers_inner_scroll_viewport():
+    """A pinned action footer must not hide coherent motion or enter the map."""
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    height, width = 180, 120
+    top_h, bottom_h = 20, 45
+    viewport_h = height - top_h - bottom_h
+    content_h, step = 330, 45
+    rng = np.random.default_rng(17)
+    content = rng.integers(0, 255, (content_h, width, 3), dtype=np.uint8)
+    header_color = np.asarray((31, 47, 63), dtype=np.uint8)
+    footer_color = np.asarray((211, 219, 227), dtype=np.uint8)
+
+    def frame(offset):
+        image = np.empty((height, width, 3), dtype=np.uint8)
+        image[:top_h] = header_color
+        image[top_h:height - bottom_h] = (
+            content[offset:offset + viewport_h])
+        image[height - bottom_h:] = footer_color
+        return _png_bytes(image)
+
+    before = _rgb(frame(0))
+    after = _rgb(frame(step))
+    inferred = _inferred_inner_scroll_bbox(
+        before, after, [0, 0, 1000, 1000])
+    assert inferred == [0, 111, 1000, 750]
+
+    class Env:
+        provider_name = "test_touch"
+        def __init__(self):
+            self.offset = 0
+        def step(self, action, pause=0):
+            del pause
+            if action["action_type"] == "WAIT":
+                return {"screenshot": frame(self.offset)}
+            if action["parameters"]["direction"] == "down":
+                self.offset = min(
+                    content_h - viewport_h, self.offset + step)
+            else:
+                self.offset = max(0, self.offset - step)
+            return {"screenshot": frame(self.offset)}
+
+    class FrameHash:
+        def __init__(self, payload):
+            self.payload = payload
+        def __sub__(self, other):
+            return 0 if self.payload == other.payload else 64
+
+    long_inventory_calls = []
+    evidence = []
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_surface_scrollable=True,
+        last_semantic_blocks=[{
+            "local_id": "b0", "region_id": "r1", "role": "form",
+            "scrollable": True, "element_names": ["Visible field"],
+        }],
+        inventory_scrollable_region=lambda image, block, region_id: (
+            long_inventory_calls.append((image, block, region_id)) or [
+                VisualElement(
+                    1, "Below-fold field", [0, 0, 0, 0], [0, 0],
+                    region_id=region_id, geometry_status="semantic_only")
+            ]),
+        last_region_long_inventory={"status": "ok"},
+    )
+    shot0 = frame(0)
+    runtime = ScrollRuntime(ScrollContext(
+        env=Env(), perception=perception, focus_guard=None,
+        page_judge=None, block_identity_judge=None,
+        region_registry=object(), writer=object(), state_data={},
+        pending_transition=None, is_touch=True, stitch_node_image=False,
+        last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={"r1": shot0},
+        semantic_scroll_seed_region_bboxes={"r1": [0, 0, 1000, 1000]},
+        frame_phash=lambda payload: FrameHash(payload),
+        screen_wh=lambda _obs: (width, height),
+        record_scroll_evidence=lambda **row: evidence.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+    visible = VisualElement(
+        0, "Visible field", [0, 0, 0, 0], [0, 0],
+        region_id="r1", group="repeated_item",
+        geometry_status="semantic_only")
+    result = runtime._scroll_aggregate(
+        {"screenshot": shot0}, [visible], state_id="state")
+
+    assert [element.name for element in result] == [
+        "Visible field", "Below-fold field"]
+    assert len(long_inventory_calls) == 1
+    assert long_inventory_calls[0][1]["known_groups"] == [{
+        "group": "repeated_item", "examples": ["Visible field"],
+    }]
+    composite = _rgb(runtime._state_data["state"][
+        "_semantic_scroll_region_crops"]["r1"])
+    assert composite.shape[0] >= content_h
+    assert not np.any(np.all(composite == footer_color, axis=2))
+    assert evidence[-1]["classification"] == "scrollable"
+    assert evidence[-1]["termination"] == "viewport_stable"
+    assert evidence[-1]["top_restored"] is True
+
+    runtime.env.offset = 3 * step
+    restored, _observation = runtime._restore_semantic_region_to_top(
+        {"screenshot": frame(runtime.env.offset)},
+        [0, 0, 1000, 1000],
+        {"action_type": "SCROLL", "parameters": {"direction": "up"}},
+        minimum_swipes=0, max_swipes=10)
+    assert restored is True
+    assert runtime.env.offset == 0
+
+
+def test_incomplete_scroll_retry_rebinds_local_blocks_to_stable_regions():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        retry_semantic_scroll_audit,
+    )
+    from gui_rewalk.src.core.visual_traversal.visual_perception import (
+        VisualElement,
+    )
+
+    screenshot = _png_bytes(np.full((100, 100, 3), 220, dtype=np.uint8))
+    # A later VLM partition may merge previously separate Regions. Retry must
+    # ignore it and reuse the durable State geometry.
+    live_blocks = [{
+        "local_id": "b0", "bbox_1000": [0, 0, 1000, 1000],
+        "element_ids": ["0", "1"], "scrollable": True,
+    }]
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_semantic_blocks=live_blocks,
+    )
+    captured = {}
+    host = SimpleNamespace(
+        env=SimpleNamespace(step=lambda action, pause=0: {
+            "screenshot": screenshot}),
+        perception=perception,
+        _scroll_aggregate_enabled=True,
+        _last_live_observation_elements=[
+            VisualElement(0, "Header", [0, 0, 0, 0], [0, 0]),
+            VisualElement(1, "List row", [0, 0, 0, 0], [0, 0]),
+        ],
+        _state_data={"state": {"semantic_blocks": [
+            {"region_id": "r16", "element_names": ["Header"],
+             "scrollable": False,
+             "viewport_bbox_1000": [0, 0, 1000, 500]},
+            {"region_id": "r17", "element_names": ["List row"],
+             "scrollable": True,
+             "viewport_bbox_1000": [0, 500, 1000, 1000]},
+        ], "elements": [
+            VisualElement(
+                0, "Header", [0, 0, 0, 0], [0, 0], region_id="r16"),
+            VisualElement(
+                1, "List row", [0, 0, 0, 0], [0, 0], region_id="r17"),
+        ]}},
+    )
+
+    def aggregate(_obs, elements, state_id=""):
+        captured["state_id"] = state_id
+        captured["bboxes"] = dict(
+            host._semantic_scroll_seed_region_bboxes)
+        captured["crops"] = set(
+            host._semantic_scroll_seed_region_crops)
+        captured["blocks"] = [
+            dict(block) for block in host.perception.last_semantic_blocks]
+        captured["element_regions"] = [
+            element.region_id for element in elements]
+        captured["force_top"] = host._semantic_scroll_force_top
+        return elements
+
+    host._scroll_aggregate = aggregate
+
+    assert retry_semantic_scroll_audit(
+        host, {"screenshot": screenshot}, "state") is True
+    assert captured["state_id"] == "state"
+    assert captured["bboxes"] == {
+        "r16": [0, 0, 1000, 500],
+        "r17": [0, 500, 1000, 1000],
+    }
+    assert captured["crops"] == {"r16", "r17"}
+    assert [block["region_id"] for block in captured["blocks"]] == [
+        "r16", "r17"]
+    assert captured["element_regions"] == ["r16", "r17"]
+    assert captured["force_top"] is True
+    assert perception.last_semantic_blocks is live_blocks
+
+
+def test_registered_semantic_block_preserves_observation_viewport_geometry():
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        _refresh_semantic_block_members,
+    )
+    from gui_rewalk.src.core.visual_traversal.visual_perception import (
+        VisualElement,
+    )
+
+    blocks = [{
+        "local_id": "b0", "region_id": "r3", "scrollable": True,
+        "bbox_1000": [0, 240, 1000, 1000],
+    }]
+    elements = [
+        VisualElement(
+            0, "Action", [0, 0, 0, 0], [0, 0], region_id="r3"),
+    ]
+
+    _refresh_semantic_block_members(blocks, elements)
+
+    assert blocks == [{
+        "region_id": "r3", "scrollable": True,
+        "viewport_bbox_1000": [0, 240, 1000, 1000],
+        "element_ids": [0], "element_names": ["Action"],
+    }]
+
+
+def test_scroll_retry_scheduler_does_not_reinventory_known_state():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
+        prepare_current_scroll_audit,
+    )
+
+    record = {
+        "state_ids": ["state"], "complete": False, "observations": 1,
+    }
+    graph = SimpleNamespace(
+        scroll_ledger={"state:state:page": record}, stop_reason="")
+    host = SimpleNamespace(
+        graph=graph,
+        _register=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("known-State scroll retry must not re-inventory")),
+    )
+
+    def retry(_observation, _state_id):
+        record["complete"] = True
+        return True
+
+    host._retry_incomplete_scroll_audit = retry
+    outcome = prepare_current_scroll_audit(
+        host, "state", {"screenshot": b"frame"}, [], [], 0)
+
+    assert outcome is not None
+    assert outcome.stop is False
+
+
+def test_engine_passes_seed_region_crops_into_scroll_runtime():
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.env = engine.perception = engine.region_registry = engine.writer = object()
+    engine.focus_guard = engine.page_judge = engine.block_identity_judge = None
+    engine._state_data = {}
+    engine._pending_transition = None
+    engine._is_touch = True
+    engine._stitch_node_image = False
+    engine._last_scroll_frames = []
+    engine._last_scroll_offsets = []
+    engine._semantic_scroll_seed_region_crops = {"r2": b"seed-crop"}
+    engine._frame_phash = lambda _shot: 0
+    engine._screen_wh = lambda _obs: (100, 100)
+    engine._record_scroll_evidence = lambda **_payload: None
+    engine._map_to_top = lambda *_args, **_kwargs: None
+    engine._begin_node_local_accumulation = lambda: None
+    engine._accumulate_node_local_functions = lambda: None
+    engine._collected_node_local_functions = lambda values: values
+
+    runtime = VisualTraversalEngine._new_scroll_runtime(engine)
+    assert runtime._semantic_scroll_seed_region_crops == {"r2": b"seed-crop"}
+
+
+def test_all_declared_static_regions_complete_without_scroll_probe():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    class Env:
+        provider_name = "android"
+
+        def step(self, *_args, **_kwargs):
+            raise AssertionError("static Regions must not receive a scroll probe")
+
+    evidence = []
+    runtime = ScrollRuntime(ScrollContext(
+        env=Env(),
+        perception=SimpleNamespace(
+            use_semantic_inventory=True,
+            last_semantic_blocks=[
+                {"region_id": "r1", "scrollable": False},
+                {"region_id": "r2", "scrollable": False},
+            ],
+        ),
+        focus_guard=None, page_judge=None, block_identity_judge=None,
+        region_registry=object(), writer=object(), state_data={},
+        pending_transition=None, is_touch=True, stitch_node_image=False,
+        last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={}, semantic_scroll_seed_region_bboxes={},
+        frame_phash=lambda _shot: 0, screen_wh=lambda _obs: (100, 100),
+        record_scroll_evidence=lambda **row: evidence.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+    element = VisualElement(0, "Action", [0, 0, 0, 0], [0, 0])
+
+    assert runtime._scroll_aggregate(
+        {"screenshot": _png_bytes(np.zeros((20, 20, 3), dtype=np.uint8))},
+        [element], state_id="state",
+    ) == [element]
+    assert evidence == [{
+        "scope_id": "state:state:page",
+        "state_id": "state",
+        "role": "page",
+        "classification": "static",
+        "termination": "static",
+        "bottom_reached": False,
+        "top_restored": True,
+        "steps": 0,
+        "max_steps": 0,
+        "detail": "all declared Regions are non-scrollable",
+    }]
+
+
+def test_surface_scroll_conflict_fails_closed_instead_of_certifying_static():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    evidence = []
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_surface_scrollable=True,
+        last_semantic_blocks=[
+            {"region_id": "r1", "scrollable": False},
+            {"region_id": "r2", "scrollable": False},
+        ],
+    )
+    runtime = ScrollRuntime(ScrollContext(
+        env=SimpleNamespace(provider_name="android"),
+        perception=perception,
+        focus_guard=None, page_judge=None, block_identity_judge=None,
+        region_registry=object(), writer=object(), state_data={},
+        pending_transition=None, is_touch=True, stitch_node_image=False,
+        last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={}, semantic_scroll_seed_region_bboxes={},
+        frame_phash=lambda _shot: 0, screen_wh=lambda _obs: (100, 100),
+        record_scroll_evidence=lambda **row: evidence.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+    element = VisualElement(0, "Action", [0, 0, 0, 0], [0, 0])
+
+    assert runtime._scroll_aggregate(
+        {"screenshot": _png_bytes(np.zeros((20, 20, 3), dtype=np.uint8))},
+        [element], state_id="state",
+    ) == [element]
+    assert evidence[-1]["classification"] == "unknown"
+    assert evidence[-1]["termination"] == "perception_unavailable"
+
+
+@pytest.mark.parametrize("inventory_status", ["ok", "request_failed"])
+def test_semantic_region_scroll_uses_no_vlm_between_first_frame_and_long_map(
+        inventory_status):
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    height, fixed_w, region_w = 160, 50, 150
+    content_h, step = 340, 60
+    content = np.full((content_h, region_w, 3), 245, dtype=np.uint8)
+    for index in range(17):
+        y0 = index * 20
+        content[y0:y0 + 20] = (
+            30 + (index * 31) % 190,
+            35 + (index * 47) % 185,
+            40 + (index * 67) % 180,
+        )
+        content[y0 + 5:y0 + 15, 10 + index * 5:25 + index * 5] = 5
+
+    def frame(offset, fixed_value=22, dynamic_value=0):
+        image = np.full(
+            (height, fixed_w + region_w, 3),
+            (fixed_value, 26, 38), dtype=np.uint8)
+        image[:, fixed_w:] = content[offset:offset + height]
+        if dynamic_value:
+            # A changing status/value inside the scroll Region must not prevent
+            # physical upper-boundary detection after the content reaches top.
+            image[2:14, fixed_w + 2:fixed_w + 14] = (
+                dynamic_value % 255,
+                (dynamic_value * 3) % 255,
+                (dynamic_value * 7) % 255,
+            )
+        return _png_bytes(image)
+
+    class Env:
+        vm_platform = "android"
+        def __init__(self):
+            self.offset = 0
+            self.actions = []
+            self.bottom_bounce_emitted = False
+        def step(self, action, pause=0):
+            self.actions.append((action, pause))
+            if action["action_type"] == "WAIT":
+                return {"screenshot": frame(
+                    self.offset, fixed_value=22 + len(self.actions) * 17)}
+            direction = action["parameters"]["direction"]
+            if direction == "down":
+                was_bottom = self.offset == content_h - height
+                self.offset = min(content_h - height, self.offset + step)
+            else:
+                was_bottom = False
+                # Return gestures can travel less than collection gestures.
+                # The final bounded gesture must still be observed and checked.
+                self.offset = max(0, self.offset - 25)
+            # The fixed outer surface may legitimately react to scrolling.
+            # Region continuity, not unrelated outer pixels, owns the long map.
+            screenshot = frame(
+                self.offset, fixed_value=22 + len(self.actions) * 17,
+                dynamic_value=(
+                    31 + len(self.actions) * 19
+                    if direction == "up" else 0))
+            if (direction == "down" and was_bottom
+                    and not self.bottom_bounce_emitted):
+                transient = _rgb(screenshot).copy()
+                transient[:, fixed_w:] = np.flip(
+                    transient[:, fixed_w:], axis=0)
+                screenshot = _png_bytes(transient)
+                self.bottom_bounce_emitted = True
+            return {"screenshot": screenshot}
+
+    long_inventory_calls = []
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        # A fixed outer surface must not suppress its independently scrollable block.
+        last_surface_scrollable=False,
+        last_semantic_blocks=[{
+            "local_id": "b0", "region_id": "r2", "role": "content_list",
+            "note": "rows", "scrollable": True,
+            "element_names": ["Row 01"],
+        }],
+        semantic_inventory=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("scroll loop must not call semantic inventory")),
+        inventory_scrollable_region=lambda image, block, region_id: (
+            long_inventory_calls.append((image, block, region_id)) or [
+                VisualElement(1, "Row 17", [0, 0, 0, 0], [0, 0],
+                              region_id=region_id, geometry_status="semantic_only")
+            ]),
+        last_region_long_inventory={"status": inventory_status},
+    )
+    env = Env()
+    evidence = []
+
+    class FrameHash:
+        def __init__(self, payload): self.payload = payload
+        # Simulate transient rendering that prevents an exact match with the
+        # initial crop even after the Region physically reaches its top edge.
+        def __sub__(self, other): return 64
+
+    bbox = [250, 0, 1000, 1000]
+    shot0 = frame(0)
+    runtime = ScrollRuntime(ScrollContext(
+        env=env, perception=perception, focus_guard=None,
+        page_judge=SimpleNamespace(same_page=lambda *_args: (_ for _ in ()).throw(
+            AssertionError("scroll loop must not call page judge"))),
+        block_identity_judge=None, region_registry=object(), writer=object(),
+        state_data={}, pending_transition=None, is_touch=True,
+        stitch_node_image=False, last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={
+            "r2": _crop_normalized_region(shot0, bbox)},
+        semantic_scroll_seed_region_bboxes={"r2": bbox},
+        frame_phash=lambda payload: FrameHash(payload),
+        screen_wh=lambda _obs: (fixed_w + region_w, height),
+        record_scroll_evidence=lambda **row: evidence.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+    first = [VisualElement(
+        0, "Row 01", [0, 0, 0, 0], [0, 0], region_id="r2",
+        geometry_status="semantic_only")]
+    result = runtime._scroll_aggregate(
+        {"screenshot": shot0}, first, state_id="state")
+
+    assert [element.name for element in result] == (
+        ["Row 01", "Row 17"] if inventory_status == "ok" else ["Row 01"])
+    assert len(long_inventory_calls) == 1
+    assert env.bottom_bounce_emitted is True
+    if inventory_status == "ok":
+        composite = _rgb(runtime._state_data["state"][
+            "_semantic_scroll_region_crops"]["r2"])
+        assert composite.shape[1] == region_w
+        assert composite.shape[0] > height
+    else:
+        assert "_semantic_scroll_region_crops" not in runtime._state_data.get(
+            "state", {})
+    assert all(action["parameters"]["x"] == 125
+               for action, _pause in env.actions)
+    assert all(pause >= 1.0 for action, pause in env.actions
+               if action["parameters"]["direction"] == "up")
+    assert evidence[-1]["termination"] == (
+        "viewport_stable"
+        if inventory_status == "ok" else "perception_unavailable")
+    assert evidence[-1]["top_restored"] is True
+    assert evidence[-1]["bottom_reached"] is (inventory_status == "ok")
+
+
+def test_semantic_region_scroll_scales_gesture_to_small_viewport():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    screen_h, screen_w = 200, 120
+    region_top, region_bottom = 20, 100
+    viewport_h = region_bottom - region_top
+    # The same physical travel budget must still reach the bottom after the
+    # gesture is shortened to preserve overlap inside this small viewport.
+    content_h = 600
+    content = np.random.default_rng(41).integers(
+        0, 255, size=(content_h, screen_w, 3), dtype=np.uint8)
+
+    def frame(offset):
+        image = np.full((screen_h, screen_w, 3), 232, dtype=np.uint8)
+        image[:region_top] = (30, 34, 40)
+        image[region_top:region_bottom] = content[
+            offset:offset + viewport_h]
+        # A fixed input surface below the independently scrollable viewport.
+        image[region_bottom:] = (210, 214, 224)
+        return _png_bytes(image)
+
+    class Env:
+        vm_platform = "android"
+
+        def __init__(self):
+            self.offset = 0
+            self.actions = []
+
+        def step(self, action, pause=0):
+            self.actions.append(action)
+            if action["action_type"] == "WAIT":
+                return {"screenshot": frame(self.offset)}
+            params = action["parameters"]
+            span = max(1, round(screen_h * float(params["frac"])))
+            delta = span if params["direction"] == "down" else -span
+            self.offset = max(
+                0, min(content_h - viewport_h, self.offset + delta))
+            return {"screenshot": frame(self.offset)}
+
+    class FrameHash:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __sub__(self, other):
+            return 0 if self.payload == other.payload else 64
+
+    bbox = [0, 100, 1000, 500]
+    shot0 = frame(0)
+    calls = []
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_surface_scrollable=False,
+        last_semantic_blocks=[{
+            "region_id": "r1", "role": "results", "scrollable": True,
+        }],
+        inventory_scrollable_region=lambda image, block, region_id: (
+            calls.append((image, block, region_id)) or [VisualElement(
+                1, "Bottom result", [0, 0, 0, 0], [0, 0],
+                region_id=region_id, geometry_status="semantic_only")]),
+        last_region_long_inventory={"status": "ok"},
+    )
+    evidence = []
+    env = Env()
+    runtime = ScrollRuntime(ScrollContext(
+        env=env, perception=perception, focus_guard=None,
+        page_judge=None, block_identity_judge=None, region_registry=object(),
+        writer=object(), state_data={}, pending_transition=None, is_touch=True,
+        stitch_node_image=False, last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={
+            "r1": _crop_normalized_region(shot0, bbox)},
+        semantic_scroll_seed_region_bboxes={"r1": bbox},
+        frame_phash=lambda payload: FrameHash(payload),
+        screen_wh=lambda _obs: (screen_w, screen_h),
+        record_scroll_evidence=lambda **row: evidence.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+
+    result = runtime._scroll_aggregate(
+        {"screenshot": shot0}, [VisualElement(
+            0, "Top result", [0, 0, 0, 0], [0, 0], region_id="r1")],
+        state_id="state")
+
+    assert [element.name for element in result] == [
+        "Top result", "Bottom result"]
+    assert len(calls) == 1
+    assert evidence[-1]["termination"] == "viewport_stable"
+    assert evidence[-1]["bottom_reached"] is True
+    assert evidence[-1]["top_restored"] is True
+    scroll_fracs = [
+        action["parameters"]["frac"]
+        for action in env.actions if action["action_type"] == "SCROLL"]
+    assert scroll_fracs
+    assert all(0.16 <= frac <= 0.17 for frac in scroll_fracs)
+
+
+def test_semantic_region_scroll_captures_multiple_independent_regions():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    height, width, step = 90, 200, 30
+    content_h = 150
+
+    def content(seed):
+        image = np.full((content_h, width // 2, 3), 245, dtype=np.uint8)
+        for index, y0 in enumerate(range(0, content_h, 15)):
+            image[y0:y0 + 12] = (
+                (seed + index * 31) % 220,
+                (seed + index * 47) % 220,
+                (seed + index * 67) % 220,
+            )
+            image[y0 + 3:y0 + 9, 5 + index:15 + index] = 5
+        return image
+
+    left = content(30)
+    right = content(90)
+
+    def frame(left_offset, right_offset):
+        image = np.zeros((height, width, 3), dtype=np.uint8)
+        image[:, :100] = left[left_offset:left_offset + height]
+        image[:, 100:] = right[right_offset:right_offset + height]
+        return _png_bytes(image)
+
+    class Env:
+        vm_platform = "android"
+
+        def __init__(self):
+            self.offsets = {"r1": 0, "r2": 0}
+            self.actions = []
+
+        def step(self, action, pause=0):
+            self.actions.append(action)
+            if action["parameters"]["x"] < 10:
+                return {"screenshot": frame(
+                    self.offsets["r1"], self.offsets["r2"])}
+            region_id = "r1" if action["parameters"]["x"] < 100 else "r2"
+            delta = step if action["parameters"]["direction"] == "down" else -step
+            self.offsets[region_id] = max(
+                0, min(content_h - height, self.offsets[region_id] + delta))
+            return {"screenshot": frame(
+                self.offsets["r1"], self.offsets["r2"])}
+
+    calls = []
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_surface_scrollable=False,
+        last_semantic_blocks=[
+            {"region_id": "r1", "role": "left_list", "scrollable": True},
+            {"region_id": "r2", "role": "right_list", "scrollable": True},
+            {"region_id": "r3", "role": "static_misclassification",
+             "scrollable": True},
+        ],
+        inventory_scrollable_region=lambda image, block, region_id: (
+            calls.append(region_id) or [VisualElement(
+                len(calls) + 10, f"Bottom {region_id}", [0, 0, 0, 0], [0, 0],
+                region_id=region_id, geometry_status="semantic_only")]),
+        last_region_long_inventory={"status": "ok"},
+    )
+
+    class FrameHash:
+        def __init__(self, payload): self.payload = payload
+        def __sub__(self, other): return 0 if self.payload == other.payload else 64
+
+    env = Env()
+    evidence = []
+    shot0 = frame(0, 0)
+    bboxes = {
+        "r1": [0, 0, 500, 1000],
+        "r2": [500, 0, 1000, 1000],
+        "r3": [0, 0, 20, 1000],
+    }
+    runtime = ScrollRuntime(ScrollContext(
+        env=env, perception=perception, focus_guard=None,
+        page_judge=None, block_identity_judge=None, region_registry=object(),
+        writer=object(), state_data={}, pending_transition=None, is_touch=True,
+        stitch_node_image=False, last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={
+            region_id: _crop_normalized_region(shot0, bbox)
+            for region_id, bbox in bboxes.items()},
+        semantic_scroll_seed_region_bboxes=bboxes,
+        frame_phash=lambda payload: FrameHash(payload),
+        screen_wh=lambda _obs: (width, height),
+        record_scroll_evidence=lambda **row: evidence.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+    first = [
+        VisualElement(0, "Top r1", [0, 0, 0, 0], [0, 0], region_id="r1"),
+        VisualElement(1, "Top r2", [0, 0, 0, 0], [0, 0], region_id="r2"),
+    ]
+
+    result = runtime._scroll_aggregate(
+        {"screenshot": shot0}, first, state_id="state")
+
+    assert calls == ["r1", "r2"]
+    assert [element.name for element in result] == [
+        "Top r1", "Top r2", "Bottom r1", "Bottom r2"]
+    maps = runtime._state_data["state"]["_semantic_scroll_region_crops"]
+    assert set(maps) == {"r1", "r2"}
+    assert all(_rgb(maps[region_id]).shape[0] > height for region_id in maps)
+    assert {row["region_id"] for row in evidence} == {"r1", "r2", "r3"}
+    assert all(row["top_restored"] is True for row in evidence)
+    assert {action["parameters"]["x"] for action in env.actions} == {2, 50, 150}
+
+
+def test_android_semantic_region_excludes_known_system_bands(monkeypatch):
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.grounding import scroll as scroll_module
+    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+    height, width = 2400, 1080
+    shot = _png_bytes(np.full((height, width, 3), 240, dtype=np.uint8))
+    captured = []
+    cropped_bboxes = []
+    real_crop = scroll_module._crop_normalized_region
+    monkeypatch.setattr(
+        scroll_module, "_crop_normalized_region",
+        lambda payload, bbox: (
+            cropped_bboxes.append(list(bbox)) or real_crop(payload, bbox)))
+
+    class Env:
+        provider_name = "android"
+        vm_platform = "android"
+
+        def step(self, _action, pause=0):
+            return {"screenshot": shot}
+
+    class FrameHash:
+        def __sub__(self, _other): return 0
+
+    runtime = ScrollRuntime(ScrollContext(
+        env=Env(), perception=SimpleNamespace(
+            use_semantic_inventory=True,
+            last_surface_scrollable=True,
+            last_semantic_blocks=[{
+                "region_id": "r1", "role": "settings_list", "scrollable": True,
+            }],
+            inventory_scrollable_region=lambda *_args: []),
+        focus_guard=None, page_judge=None, block_identity_judge=None,
+        region_registry=object(), writer=object(), state_data={},
+        pending_transition=None, is_touch=True, stitch_node_image=False,
+        last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={"r1": b"unclipped-seed"},
+        semantic_scroll_seed_region_bboxes={"r1": [0, 0, 1000, 1000]},
+        frame_phash=lambda _payload: FrameHash(),
+        screen_wh=lambda _obs: (width, height),
+        record_scroll_evidence=lambda **row: captured.append(row),
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+
+    runtime._scroll_aggregate(
+        {"screenshot": shot}, [VisualElement(
+            0, "Network & internet", [0, 0, 0, 0], [0, 0], region_id="r1")],
+        state_id="state")
+
+    assert captured[-1]["termination"] == "viewport_stable"
+    assert cropped_bboxes[0] == [0, 33, 1000, 980]
 
 
 # ── synthetic page construction ─────────────────────────────────────────────

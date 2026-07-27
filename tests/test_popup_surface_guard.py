@@ -12,7 +12,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from types import MethodType
+from types import MethodType, SimpleNamespace
 
 import numpy as np
 from PIL import Image
@@ -218,6 +218,195 @@ def test_explicit_non_scrollable_page_receives_zero_swipes() -> None:
     assert scope["top_restored"] is True
 
 
+def test_unknown_semantic_scrollability_receives_zero_swipes() -> None:
+    engine = object.__new__(VisualTraversalEngine)
+    engine._is_touch = True
+    engine._stitch_node_image = False
+    engine._scroll_node_local_functions = []
+    engine.perception = type("P", (), {
+        "use_semantic_inventory": True,
+        "last_is_modal": False,
+        "last_surface_kind": ACTIVE_SURFACE_PAGE,
+        "last_surface_scrollable": None,
+        "last_page_name": "Clock",
+        "last_node_local_functions": [],
+    })()
+    engine.env = _NoScrollEnv()
+    engine.graph = StateGraph("clock")
+    clock = _element("Add clock", [240, 600, 600, 240])
+
+    result = engine._scroll_aggregate(
+        {"screenshot": _png_bytes()}, [clock], state_id="clock")
+
+    assert result == [clock]
+    assert engine.env.steps == 0
+
+
+def test_semantic_scroll_registers_one_complete_surface_after_bottom(
+        monkeypatch) -> None:
+    class Env:
+        def __init__(self):
+            self.steps = 0
+            self.actions = []
+
+        def step(self, action, pause=0.0):
+            del pause
+            self.steps += 1
+            self.actions.append(action)
+            if action.get("parameters", {}).get("direction") == "up":
+                return {"screenshot": _png_bytes()}
+            return {"screenshot": _changed_png_bytes()}
+
+    fresh = _element("More options", [240, 600, 600, 240])
+    fresh.region_id = "local-b0"
+    revealed = _element("Below-fold action", [240, 700, 600, 240])
+    revealed.region_id = "local-b0"
+
+    class Perception:
+        use_semantic_inventory = True
+        last_is_modal = False
+        last_surface_kind = ACTIVE_SURFACE_PAGE
+        last_surface_scrollable = True
+        last_page_name = "Clock"
+        last_node_local_functions = []
+        last_semantic_blocks = [{
+            "region_id": "r1", "element_names": ["More options"],
+            "scrollable": True}]
+
+        def semantic_inventory(self, _shot):
+            self.last_semantic_blocks = [{
+                "local_id": "b0", "scrollable": True}]
+            return [fresh, revealed]
+
+    calls = []
+
+    def resolve(**kwargs):
+        fresh.region_id = "r2"
+        revealed.region_id = "r2"
+        kwargs["blocks"][0]["region_id"] = "r2"
+        calls.append("block")
+        return {}, {"r2": b"current-crop"}
+
+    def compare(**kwargs):
+        assert kwargs["state_a"]["semantic_blocks"] == [{
+            "region_id": "r1", "element_names": ["More options"],
+            "scrollable": True}]
+        calls.append("region")
+        return {"status": "mapped"}, {"r2": "r1"}
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.state.block_identity."
+        "resolve_semantic_blocks", resolve)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.state.block_identity."
+        "compare_state_regions", compare)
+
+    engine = object.__new__(VisualTraversalEngine)
+    engine._is_touch = True
+    engine._stitch_node_image = False
+    engine._scroll_node_local_functions = []
+    engine.perception = Perception()
+    engine.env = Env()
+    engine.focus_guard = None
+    engine.graph = StateGraph("clock")
+    class SamePage:
+        def same_page(self, *_args):
+            calls.append("page")
+            return True
+
+    engine.page_judge = SamePage()
+    class Judge:
+        last_raw_response = "mapped"
+
+    engine.block_identity_judge = Judge()
+    engine.region_registry = type("Regions", (), {
+        "merge_semantic_concepts": lambda _self, keep, drop: (
+            keep == "r1" and drop == "r2"),
+    })()
+    engine.writer = type("Writer", (), {
+        "save_block_identity_attempt": lambda *_args, **_kwargs: None,
+        "save_fullpage": lambda *_args, **_kwargs: None,
+    })()
+    full_source = _element("More options", [240, 600, 600, 240])
+    full_source.region_id = "r2"
+    full_revealed = _element("Below-fold action", [240, 700, 600, 240])
+    full_revealed.region_id = "r2"
+
+    def build_complete_surface(runtime, _top):
+        runtime._last_scroll_frames = []
+        runtime._last_scroll_offsets = []
+        return [full_source, full_revealed], b"full-surface", None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.grounding.stitch."
+        "StitchRuntime._build_stitched_node", build_complete_surface)
+    # Initial registration has allocated the State id but has not populated its
+    # durable Region table when the first scroll audit begins.
+    engine._state_data = {"clock": {}}
+    engine._pending_transition = None
+    engine._frame_phash = lambda shot: (
+        0 if shot == _png_bytes() else 10)
+    engine._scroll_back_to_top = lambda *_args: True
+    source = _element("More options", [240, 600, 600, 240])
+    source.region_id = "r1"
+
+    result = engine._scroll_aggregate(
+        {"screenshot": _png_bytes()}, [source], state_id="clock")
+
+    assert result == [full_source, full_revealed]
+    assert calls == ["page", "block", "region", "block", "region"]
+    assert sum(
+        action.get("parameters", {}).get("direction") == "down"
+        for action in engine.env.actions) == 3
+
+
+def test_semantic_stitch_reuses_existing_inventory_and_target_grounding(
+        monkeypatch) -> None:
+    from gui_rewalk.src.core.visual_traversal.grounding.stitch import (
+        StitchContext, StitchRuntime,
+    )
+
+    calls = []
+    top = _element("Top action", [0, 0, 0, 0])
+    bottom = _element("Bottom action", [0, 0, 0, 0])
+
+    class Perception:
+        use_semantic_inventory = True
+
+        def semantic_inventory(self, _shot):
+            calls.append("inventory")
+            return [top, bottom]
+
+        def ground_target(self, _shot, target, force_refresh=False):
+            assert force_refresh is False
+            calls.append(target.name)
+            if target is top:
+                return _element(target.name, [100, 100, 200, 80])
+            return _element(target.name, [100, 850, 200, 80])
+
+    result = SimpleNamespace(
+        image=np.zeros((1200, 800, 3), dtype=np.uint8),
+        composite_y_to_scroll=lambda y: (
+            (0, y) if y < 600 else (1, y - 600)),
+    )
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.grounding.stitch.stitch_frames",
+        lambda *_args, **_kwargs: result)
+    runtime = StitchRuntime(StitchContext(
+        perception=Perception(), is_touch=False,
+        screen_wh=lambda _obs: (800, 600),
+        frames=[_png_bytes(), _changed_png_bytes()],
+        offsets=[None, None],
+    ))
+
+    built = runtime._build_stitched_node(_png_bytes())
+
+    assert built is not None
+    elements, _composite, _som = built
+    assert calls == ["inventory", "Top action", "Bottom action"]
+    assert [element.scroll_steps for element in elements] == [0, 1]
+
+
 def test_explicit_non_scrollable_desktop_page_receives_zero_wheel_events() -> None:
     engine = object.__new__(VisualTraversalEngine)
     engine._is_touch = False
@@ -278,6 +467,7 @@ def test_scroll_discards_frame_when_semantic_page_identity_changes() -> None:
     engine.env = ShiftEnv()
     engine.focus_guard = None
     engine.graph = StateGraph("clock")
+    engine.page_judge = SimpleNamespace(same_page=lambda *_args: False)
     source = _element("09:46", [240, 600, 600, 240])
     source.surface_kind = ACTIVE_SURFACE_PAGE
     source.surface_scrollable = True
@@ -291,7 +481,7 @@ def test_scroll_discards_frame_when_semantic_page_identity_changes() -> None:
     assert scope["termination"] == "surface_changed"
     assert scope["top_restored"] is False
     assert scope["complete"] is False
-    assert "screen saver" in scope["detail"] and "clock" in scope["detail"]
+    assert "full-screenshot VLM" in scope["detail"]
 
 
 def test_click_requires_same_live_overlay_not_background_label() -> None:

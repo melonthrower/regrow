@@ -5,7 +5,9 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
-from .contracts import AttemptContext, RunCursor, StageDirective
+from .contracts import (
+    AttemptContext, PerceptionUnavailable, RunCursor, StageDirective,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,58 @@ class RecoveryObservation:
 def recover_route_observation(host: RecoveryHost, observation):
     current, relaunched, on_app = host._ensure_on_app(observation)
     return RecoveryObservation(current, relaunched, on_app)
+
+
+def refresh_verified_landing(
+    host: RecoveryHost, observation, target_id: str, *, strict: bool = False,
+):
+    """Refresh live evidence after Router verified an existing landing."""
+    target_id = str(target_id)
+    target = host._state_data.get(target_id) or {}
+    path = list(target.get("path") or [])
+    hints = list(target.get("replay_hints") or [])
+    sentinel = object()
+    prior_preferred = getattr(
+        host, "_registration_preferred_state_once", sentinel)
+    prior_bypass = getattr(host, "_map_guided_bypass_once", sentinel)
+    host._registration_preferred_state_once = target_id
+    host._map_guided_bypass_once = True
+    host._last_live_observation_elements = None
+    host._last_live_observation_state_id = None
+    try:
+        state_id, _is_new = host._register(observation, path, hints)
+    except PerceptionUnavailable:
+        host._last_arrival_rset = set()
+        host._last_arrival_names = []
+        host._last_arrival_page_name = ""
+        if strict:
+            return None, [], []
+        return target_id, path, hints
+    finally:
+        if prior_preferred is sentinel:
+            try:
+                delattr(host, "_registration_preferred_state_once")
+            except AttributeError:
+                pass
+        else:
+            host._registration_preferred_state_once = prior_preferred
+        if prior_bypass is sentinel:
+            try:
+                delattr(host, "_map_guided_bypass_once")
+            except AttributeError:
+                pass
+        else:
+            host._map_guided_bypass_once = prior_bypass
+    state_id = str(state_id)
+    if strict and state_id != target_id:
+        return None, [], []
+    actual = host._state_data.get(state_id) or {}
+    return (
+        state_id,
+        list(actual.get("path") or path),
+        list(actual.get("replay_hints") or hints),
+    )
+
 
 def adopt_relaunch_landing(
     host: RecoveryHost, obs: Dict[str, Any], parent_id: Optional[str] = None,
@@ -40,11 +94,30 @@ def adopt_relaunch_landing(
     is a root observation, so a newly registered landing starts with an empty
     replay path.
     """
-    landed_id = host._router_identify(obs)
+    landed_id = host._router_identify(obs, source_id=parent_id)
     landed_is_new = False
-    if (not landed_id
-            or landed_id not in host.graph.graph
-            or landed_id not in host._state_data):
+    known_landing = bool(
+        landed_id
+        and landed_id in host.graph.graph
+        and landed_id in host._state_data
+    )
+    if known_landing:
+        try:
+            landed_id, _path, _hints = refresh_verified_landing(
+                host, obs, str(landed_id), strict=True)
+        except Exception as exc:
+            logger.error(
+                "recovery could not refresh the live known landing: %s", exc)
+            landed_id = None
+        if not landed_id:
+            logger.error(
+                "recovery could not refresh usable live evidence for the "
+                "known landing")
+            host.graph.stop_reason = "state_restore_failed"
+            return None, [], [], False
+        logger.info(
+            "recovery refreshed actual known landing %s", landed_id)
+    else:
         try:
             landed_id, landed_is_new = host._register(obs, [], [])
         except Exception as exc:
@@ -111,6 +184,77 @@ def recover_attempt(host: RecoveryHost, cursor: RunCursor,
             list(current_hints), off_app_streak,
         ))
 
+    if (on_app and not relaunched and bool(getattr(
+            host, "_last_off_app_recovered_by_back", False))):
+        _off_kind = host._last_off_app_kind or "unknown"
+        _off_reason = host._last_off_app_reason or "left target app"
+        _terminal_outcome = host._terminal_off_app_outcome(_off_kind)
+        if _terminal_outcome:
+            host._record_abnormal_button(
+                current_id, elem, _terminal_outcome, _off_reason, action)
+        if _is_stateful_action:
+            _update_event(
+                outcome=(_terminal_outcome or _off_kind),
+                detail=_off_reason,
+                evidence={
+                    "focus_kind": _off_kind,
+                    "recovered": True,
+                    "recovery_action": "navigate_back",
+                },
+            )
+            host.review_debug.record_event(
+                "off_app_click", node=current_id, elem=elem.name,
+                recovered=True, recovery_action="navigate_back",
+                kind=_off_kind, reason=_off_reason)
+            host.graph.save(host.graph_save_path)
+            host.graph.stop_reason = "state_restore_failed"
+            logger.error(
+                "stateful click left the target app before BACK recovery; "
+                "mutation outcome is unknown, stopping fail-closed")
+            return done(StageDirective.STOP)
+        recovered_id, recovered_path, recovered_hints, _recovered_is_new = \
+            host._register_landed(obs, parent_id=current_id)
+        if recovered_id is None:
+            _update_event(
+                outcome=(_terminal_outcome or _off_kind),
+                detail=_off_reason,
+                evidence={
+                    "focus_kind": _off_kind,
+                    "recovered": True,
+                    "recovery_action": "navigate_back",
+                    "landing_identified": False,
+                },
+            )
+            host.review_debug.record_event(
+                "off_app_click", node=current_id, elem=elem.name,
+                recovered=True, recovery_action="navigate_back",
+                kind=_off_kind, reason=_off_reason,
+                landing_identified=False)
+            host.graph.stop_reason = "state_restore_failed"
+            host.graph.save(host.graph_save_path)
+            return done(StageDirective.STOP)
+        current_id = recovered_id
+        current_path = list(recovered_path)
+        current_hints = list(recovered_hints)
+        _update_event(
+            outcome=(_terminal_outcome or _off_kind),
+            detail=_off_reason,
+            evidence={
+                "focus_kind": _off_kind,
+                "recovered": True,
+                "recovery_action": "navigate_back",
+                "landing_identified": True,
+                "recovered_state": current_id,
+            },
+        )
+        host.review_debug.record_event(
+            "off_app_click", node=cursor.state_id, elem=elem.name,
+            recovered=True, recovery_action="navigate_back",
+            kind=_off_kind, reason=_off_reason,
+            recovered_state=current_id)
+        host.graph.save(host.graph_save_path)
+        return done(StageDirective.CONTINUE)
+
     if not on_app:
         _off_kind = host._last_off_app_kind or "unknown"
         _off_reason = host._last_off_app_reason or "target app unavailable"
@@ -145,7 +289,7 @@ def recover_attempt(host: RecoveryHost, cursor: RunCursor,
                 current_id, elem, _terminal_outcome, _off_reason, action)
         _relaunch_source_id = current_id
         current_id, current_path, current_hints, _landed_is_new = \
-            host._register_landed(obs)
+            host._register_landed(obs, parent_id=current_id)
         if current_id is None:
             _update_event(
                 outcome="state_restore_failed",

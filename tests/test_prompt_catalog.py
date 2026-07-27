@@ -37,6 +37,15 @@ def test_consumers_use_catalog_objects() -> None:
     assert effects.STATEFUL_RISK_PROMPT is STATEFUL_RISK_PROMPT
 
 
+def test_app_focus_kind_uses_only_the_structured_enum() -> None:
+    assert focus.AppFocusGuard._normalize_kind("external_app", False) == (
+        "external_app")
+    assert focus.AppFocusGuard._normalize_kind("", False) == "unknown"
+    assert focus.AppFocusGuard._normalize_kind(
+        "browser permission desktop", False) == "unknown"
+    assert focus.AppFocusGuard._normalize_kind("external_app", True) == "on_app"
+
+
 def test_page_identity_prompts_expose_only_the_visual_judgment() -> None:
     prompts = (
         build_pair_page_identity_prompt(),
@@ -59,6 +68,8 @@ def test_page_identity_prompts_expose_only_the_visual_judgment() -> None:
     pair_prompt = prompts[0]
     assert "Image 1" in pair_prompt and "Image 2" in pair_prompt
     assert '"same":true' in pair_prompt and '"same":false' in pair_prompt
+    assert "Different scroll positions of the same page" in pair_prompt
+    assert "visible rows" in pair_prompt
 
 
 def test_consumers_do_not_redeclare_prompt_constants() -> None:

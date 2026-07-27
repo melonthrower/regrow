@@ -42,20 +42,16 @@ def test_save_region_image_uses_stable_ids_without_role_collisions(tmp_path):
                 for name in ("region_r1.png", "region_r2.png")}) == 2
     assert writer.save_region_image("state", "", _png()) is None
     assert writer.save_region_image("state", "r4", b"") is None
+    assert writer.load_region_image("state", "r2") == _png("green")
+    assert writer.load_region_image("state", "missing") is None
 
 
 class _Perception:
     last_surface_kind = "page"
 
-    def __init__(self, bboxes):
-        self.bboxes = bboxes
+    def __init__(self):
         self.calls = 0
         self.last_block_localization = {}
-
-    def localize_semantic_blocks(self, _screenshot, _blocks):
-        self.calls += 1
-        self.last_block_localization = {"bboxes_1000": self.bboxes}
-        return self.bboxes
 
 
 class _Judge:
@@ -82,6 +78,12 @@ def _semantic_inputs():
             "local_id": local_id,
             "role": "content",
             "note": f"block {index}",
+            "bbox_1000": [
+                0 if index != 1 else 500,
+                0 if index == 0 else 500,
+                500 if index != 1 else 1000,
+                500 if index == 0 else 1000,
+            ],
             "element_ids": [index],
             "element_names": [f"Action {index}"],
         })
@@ -99,13 +101,9 @@ def _semantic_inputs():
     return blocks, elements
 
 
-def test_resolve_returns_crops_by_stable_region_id_and_skips_invalid_bbox():
+def test_resolve_returns_crops_by_stable_region_id():
     blocks, elements = _semantic_inputs()
-    perception = _Perception({
-        "b0": [0, 0, 500, 500],
-        "b1": [500, 500, 1000, 1000],
-        "b2": [1200, 0, 1300, 100],
-    })
+    perception = _Perception()
     writer = _IdentityWriter()
 
     audit, region_crops = resolve_semantic_blocks(
@@ -119,11 +117,11 @@ def test_resolve_returns_crops_by_stable_region_id_and_skips_invalid_bbox():
         state_data={},
     )
 
-    assert perception.calls == 1
+    assert perception.calls == 0
     assert set(region_crops) == {
         blocks[0]["region_id"], blocks[1]["region_id"],
+        blocks[2]["region_id"],
     }
-    assert blocks[2]["region_id"] not in region_crops
     assert all(Image.open(io.BytesIO(payload)).size == (50, 50)
                for payload in region_crops.values())
     assert len(writer.rows) == 1

@@ -45,12 +45,8 @@ class VisualStateRegistry:
         # state_id -> (phash object, screenshot_path). pHash is retained for
         # diagnostics and change evidence, never for identity selection.
         self._states: Dict[str, Tuple[imagehash.ImageHash, str]] = {}
-        # state_id -> the node's IDENTITY signature name-set — group members are
-        # FOLDED into a single ``grp:<group>`` token by signature_names. Used for
-        # BUTTON-SET IDENTITY: a partial / mid-scroll viewport whose skeleton
-        # buttons are a subset of a node's set IS that node (the top-frame pHash
-        # can't see this — see identify_by_buttons). Folding keeps a list / dropdown
-        # page from splitting when its data changes (§1+§7).
+        # state_id -> group-folded coverage summary. It is retained for reporting
+        # and legacy exports only; semantic State identity never reads it.
         self._buttons: Dict[str, frozenset] = {}
         # [§1+§7] state_id -> FULL element-name set for the COVERAGE ledger (every
         # meaningful button to click). SEPARATE from _buttons because identity
@@ -385,22 +381,6 @@ class VisualStateRegistry:
         """[2026-07-07 用户 问题1] 某节点登记时的区块集(身份 rset)。空 = 无身份。"""
         return set(self._region_sets.get(sid, set()))
 
-    def sid_for_region_set(self, rset, button_names=None, page_name: str = ""):
-        """[2026-07-07 用户 问题1] 用区块集反查匹配的已登记节点(verdict==same),
-        找不到返回 None。串页自纠用它绕过可能出错的 replay/identify 落点,直接按当前
-        帧真实区块集定位真实节点(rset-verdict 已验证可靠,fc20 0 假合并)。"""
-        if not rset:
-            return None
-        for sid, known_rs in self._region_sets.items():
-            if region_set_verdict(rset, known_rs) != "same":
-                continue
-            if button_names is None:
-                return sid
-            if self._region_function_verdict(
-                    button_names, sid, page_name) == "same":
-                return sid
-        return None
-
     def register(self, screenshot_bytes: bytes, screenshot_path: str,
                  judge=None, button_names=None, region_set=None,
                  page_name: str = "",
@@ -432,10 +412,6 @@ class VisualStateRegistry:
             )
             return state_id, is_new
 
-        exact_ids = self.exact_frame_state_ids(screenshot_bytes)
-        if len(exact_ids) == 1:
-            return _result(exact_ids[0], False)
-
         preferred_state_id = str(preferred_state_id or "")
         if preferred_state_id in self._states:
             return _result(preferred_state_id, False)
@@ -455,6 +431,10 @@ class VisualStateRegistry:
             self._states[new_id] = (ph, screenshot_path)
             self._page_names[new_id] = str(page_name or "")
             return _result(new_id, True)
+
+        exact_ids = self.exact_frame_state_ids(screenshot_bytes)
+        if len(exact_ids) == 1:
+            return _result(exact_ids[0], False)
 
         # [2026-07-07 用户] REGION-SET IDENTITY = the SOLE merge discriminator; pHash
         # does NOT merge (it false-merged similar-layout pages — Privacy≈Bluetooth
@@ -554,31 +534,14 @@ class VisualStateRegistry:
         # 与 desktop 的区块集判据同源。都不中 -> 从内容集派生新 id(无像素参与)。
         logger.info("[region-id] register: EMPTY region_set -> 内容(按钮+标签)身份")
 
-        # 2. 按钮集包含(内容判定, 无 VLM): 部分视口/滚动中的帧, 其按钮+标签是某节点全集
-        #    的子集 -> 就是该节点。含内容标签, 稀疏页也能区分(用户: 内容标签就足够)。
-        if button_names:
-            bid = self.identify_by_buttons(button_names)
-            if bid is not None:
-                return _result(bid, False)
-
-        # 3. 都不中 -> 内容集派生 id(_button_set_id, 与 _region_set_id 同法)。
-        #    关键: 内容集派生的 id 若【已存在】= 同内容集 = 同页 -> MERGE(不加后缀分裂)。
-        #    这补上 identify_by_buttons 因 <4 节点门槛 / 判别按钮不足而漏判的【确定性全等】
-        #    匹配 —— 稀疏/早期 mobile 页(Calendar 翻月、同页不同列表数据)重访也能合并,
-        #    否则同一内容集会被后缀成 X / X-2 分裂(正是本次要修的 Calendar fork 病灶)。
-        #    内容集为空(纯模态/无任何名字)才回退 phash_hex: 无内容可派生的绝境, 用像素
-        #    保唯一(dist==0 已在步骤1 合并过, 这里剩下的必是不同帧)。
-        if button_names:
-            new_id = _button_set_id(button_names)
-            if new_id in self._states:
-                logger.info("[region-id] register: 内容集与 %s 全等 -> MERGE", new_id[:8])
-                return _result(new_id, False)
-        else:
-            new_id = phash_hex
-            n = 2
-            while new_id in self._states:
-                new_id = f"{phash_hex}-{n}"
-                n += 1
+        # 2. Legacy callers without a VLM decision may derive a fresh id from
+        # content, but content wording never merges into an existing State.
+        base_id = _button_set_id(button_names) if button_names else phash_hex
+        new_id = base_id
+        n = 2
+        while new_id in self._states:
+            new_id = f"{base_id}-{n}"
+            n += 1
         self._states[new_id] = (ph, screenshot_path)   # 存 pHash: 仅供诊断/全同判定, 不判身份
         self._page_names[new_id] = str(page_name or "")
         logger.info("[region-id] register: 内容身份无匹配 -> NEW %s", new_id[:8])
@@ -622,61 +585,6 @@ class VisualStateRegistry:
             for name in node_set:
                 counts[name] = counts.get(name, 0) + 1
         return frozenset(name for name, c in counts.items() if c >= thresh)
-
-    def identify_by_buttons(self, names, min_overlap: float = 0.6,
-                            min_hits: int = 2) -> Optional[str]:
-        """Identify a node by DISCRIMINATING button-set containment.
-
-        A partial / mid-scroll viewport whose page-unique buttons are a subset of a
-        node's page-unique set IS that node — the re-identification pHash on the top
-        frame can't do (a middle viewport hashes differently).
-
-        **Shared chrome is deduplicated first** (the user's desktop-Settings case):
-        buttons appearing across many nodes — the left sidebar's Network / Bluetooth
-        / Sound / … rows present on EVERY panel — carry no page identity, so they
-        are removed from BOTH the viewport and the node sets before matching.
-        Otherwise every panel (all carrying the same 22 sidebar rows) would contain
-        the viewport equally well and the ambiguity guard would refuse to decide.
-        After de-duping, only the panel content distinguishes Sound from Display.
-
-        Returns the best UNAMBIGUOUS container, or None (only shared chrome visible,
-        no confident match, or a tie)."""
-        # #43 chicken-and-egg: shared chrome (the Settings left sidebar) can only be
-        # DEDUPED once enough nodes exist for _common_buttons to see it repeat. Below
-        # that floor the common-set is empty, so the sidebar rows count as
-        # DISCRIMINATING and every panel "contains" every other -> the first sub-pages
-        # all collapse into the root, the graph never reaches the floor, and the
-        # sidebar is never learned (desktop Settings stuck at 3 nodes). Until the
-        # chrome is learnable, DON'T guess by buttons — defer to the VLM page-identity
-        # judge, which decides Sound vs Power correctly. Mobile scroll re-id is
-        # unaffected: long-list re-visits happen well after the first few nodes.
-        if len(self._buttons) < 4:  # == _common_buttons min_nodes floor
-            return None
-        common = self._common_buttons()
-        vp = normalize_button_names(names) - common
-        if len(vp) < min_hits:
-            return None  # only shared chrome visible -> cannot disambiguate
-        selected_vp = {token for token in vp
-                       if token.startswith("selected:")}
-        scored = []
-        for sid, node_set in self._buttons.items():
-            node_disc = node_set - common
-            selected_node = {token for token in node_disc
-                             if token.startswith("selected:")}
-            if (selected_vp and selected_node
-                    and selected_vp != selected_node):
-                continue
-            hits = len(vp & node_disc)
-            if hits >= min_hits and hits / len(vp) >= min_overlap:
-                scored.append((hits, hits / len(vp), sid))
-        if not scored:
-            return None
-        scored.sort(reverse=True)
-        # ambiguity guard: a tie on hit count means >1 node contains the viewport
-        # equally well -> don't guess (caller falls back to the VLM page-judge).
-        if len(scored) >= 2 and scored[1][0] == scored[0][0]:
-            return None
-        return scored[0][2]
 
     def mark_clicked(self, state_id: str, name) -> None:
         """Ledger: record that a button was clicked on this node (for coverage)."""
@@ -778,8 +686,4 @@ class VisualStateRegistry:
         exact_ids = self.exact_frame_state_ids(screenshot_bytes)
         if len(exact_ids) == 1:
             return exact_ids[0]
-        # 2. 按钮集包含(内容判定, 含内容标签): 子集视口 -> 该节点。匹配不上 -> None
-        #    (router 视 None 为"未到达", 硬回退 root —— 安全)。
-        if button_names:
-            return self.identify_by_buttons(button_names)
         return None

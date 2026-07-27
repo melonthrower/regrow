@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -141,25 +142,41 @@ def close_all_windows(env) -> None:
     return
 
 
-# In-app sub-packages that belong to the same logical app and must NOT trigger
-# a relaunch. The Settings in-app Search ("Search settings" bar) opens
-# com.google.android.settings.intelligence — a different package but the same
-# app flow. Without this, every search attempt is bounced back to Settings home,
-# trapping the agent in a click-search→relaunch loop (→ impossible episodes).
-_ANDROID_RELATED_PACKAGES = {
-    "com.android.settings": {"com.google.android.settings.intelligence"},
-}
-
-
 def _is_in_app_activity(current: str, package: str) -> bool:
-    if not current:
-        return False
-    if package in current:
+    return bool(current and package and re.search(
+        rf"(?:^|\s){re.escape(package)}/", current))
+
+
+def _foreground_task_affinity(env) -> str:
+    """Return the affinity of the task owning the resumed Android activity."""
+    try:
+        dump = env.controller.adb_shell(
+            "dumpsys activity activities", timeout=10)
+    except Exception:
+        return ""
+    resumed = re.search(
+        r"(?:mResumedActivity|topResumedActivity)="
+        r"[^\n]*\bt(?P<task>\d+)\}",
+        str(dump or ""),
+    )
+    if resumed is None:
+        return ""
+    task_id = resumed.group("task")
+    task = re.search(
+        rf"^\s*\*?\s*Task\{{[^\n]*#{re.escape(task_id)}\b"
+        r"[^\n]*\bA=\d+:(?P<affinity>[^\s\}}]+)",
+        str(dump or ""),
+        flags=re.MULTILINE,
+    )
+    return str(task.group("affinity") if task is not None else "")
+
+
+def _is_foreground_app_flow(env, current: str, package: str) -> bool:
+    """Accept the target activity or a delegated surface in its rooted task."""
+    if _is_in_app_activity(current, package):
         return True
-    for rel in _ANDROID_RELATED_PACKAGES.get(package, ()):  # in-app sub-packages
-        if rel in current:
-            return True
-    return False
+    affinity = _foreground_task_affinity(env)
+    return affinity == package or affinity.startswith(f"{package}.")
 
 
 def is_app_foreground(env, app_name: str) -> Optional[bool]:
@@ -179,18 +196,16 @@ def is_app_foreground(env, app_name: str) -> Optional[bool]:
         return None
     if not current:
         return None
-    return _is_in_app_activity(current, package)
+    return _is_foreground_app_flow(env, current, package)
 
 
 def focus_app_window(env, app_name: str) -> bool:
-    """对应桌面端 wmctrl -a：检查前台 activity，不对则重新拉起。
-    放行同一应用的内嵌子包(如 Settings 的应用内搜索 settings.intelligence)，
-    避免点搜索→被弹回主页的死循环。"""
+    """对应桌面端 wmctrl -a：检查前台任务，不对则重新拉起。"""
     package = get_android_package(app_name)
     if not package:
         return False
     current = env.controller.current_activity()
-    if _is_in_app_activity(current, package):
+    if _is_foreground_app_flow(env, current, package):
         return True
     logger.info(
         "Foreground activity '%s' is not '%s'; relaunching", current, package
@@ -199,7 +214,7 @@ def focus_app_window(env, app_name: str) -> bool:
     env.controller.launch_app_android(package, activity)
     time.sleep(2.0)
     current = env.controller.current_activity()
-    return _is_in_app_activity(current, package)
+    return _is_foreground_app_flow(env, current, package)
 
 
 def maximize_app_window(env, app_name: str) -> None:
@@ -218,7 +233,7 @@ def wait_for_app(env, app_name: str, timeout: float = 12.0) -> bool:
             current = env.controller.current_activity()
         except Exception:
             current = ""
-        if _is_in_app_activity(current, package):
+        if _is_foreground_app_flow(env, current, package):
             return True
         time.sleep(1.0)
     return False
@@ -262,7 +277,8 @@ def try_back_navigation(
         time.sleep(BACK_SETTLE_S)
 
         current = env.controller.current_activity()
-        if package and current and package not in current:
+        if package and current and not _is_foreground_app_flow(
+                env, current, package):
             # BACK 把应用退出了 → 返回栈走完，交给 hard reset
             logger.info(
                 "BACK navigation left the app after %d presses (now '%s')",

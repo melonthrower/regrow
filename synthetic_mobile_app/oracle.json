@@ -26,7 +26,7 @@
         {"id": "inbox.bottom_nav", "role": "primary_navigation", "scrollable": false, "shared": true}
       ],
       "controls": [
-        {"id": "inbox.search", "label": "Search chats", "alternate_label": "Close search", "block": "inbox.app_bar", "type": "button", "category": "stateful", "reversible": true},
+        {"id": "inbox.search", "label": "Search chats", "alternate_label": "Close search", "block": "inbox.app_bar", "type": "button", "category": "stateful", "effect_scope": "function_set", "reversible": true},
         {"id": "inbox.new_chat", "label": "New chat", "block": "inbox.fab", "type": "button", "category": "navigation"},
         {"id": "inbox.open_weekend", "label": "Open Weekend Plan", "block": "inbox.chat_list", "type": "button", "category": "navigation", "group": "conversation_item", "coverage": "group_once"},
         {"id": "inbox.open_alex", "label": "Open Alex Chen chat", "block": "inbox.chat_list", "type": "button", "category": "navigation", "group": "conversation_item", "coverage": "group_once"},
@@ -102,7 +102,7 @@
       "controls": [
         {"id": "contact.back", "label": "Back to contacts", "block": "contact.app_bar", "type": "button", "category": "navigation"},
         {"id": "contact.message", "label": "Send message", "block": "contact.actions", "type": "button", "category": "navigation"},
-        {"id": "contact.favorite", "label": "Add to favorites", "alternate_label": "Remove from favorites", "block": "contact.preferences", "type": "switch", "category": "stateful", "reversible": true}
+        {"id": "contact.favorite", "label": "Add to favorites", "alternate_label": "Remove from favorites", "block": "contact.preferences", "type": "switch", "category": "stateful", "effect_scope": "data_only", "reversible": true}
       ],
       "scroll": {"classification": "static"}
     },
@@ -166,7 +166,7 @@
       ],
       "controls": [
         {"id": "settings.back", "label": "Back to me", "block": "settings.app_bar", "type": "button", "category": "navigation"},
-        {"id": "settings.notifications_toggle", "label": "Message notifications", "block": "settings.notifications", "type": "switch", "category": "stateful", "reversible": true},
+        {"id": "settings.notifications_toggle", "label": "Message notifications", "block": "settings.notifications", "type": "switch", "category": "stateful", "effect_scope": "data_only", "reversible": true},
         {"id": "settings.privacy_open", "label": "Privacy", "block": "settings.privacy", "type": "button", "category": "navigation", "enabled": false, "blocked_reason": "demo_unavailable"},
         {"id": "settings.about_open", "label": "About Mingle", "block": "settings.about", "type": "button", "category": "navigation", "enabled": false, "blocked_reason": "demo_unavailable"}
       ],
@@ -192,7 +192,7 @@
       "controls": [
         {"id": "chat_info.back", "label": "Back to conversation", "block": "chat_info.app_bar", "type": "button", "category": "navigation"},
         {"id": "chat_info.add_member", "label": "Add member", "block": "chat_info.members", "type": "button", "category": "navigation", "enabled": false, "blocked_reason": "permission_required"},
-        {"id": "chat_info.mute", "label": "Mute notifications", "block": "chat_info.preferences", "type": "switch", "category": "stateful", "reversible": true},
+        {"id": "chat_info.mute", "label": "Mute notifications", "block": "chat_info.preferences", "type": "switch", "category": "stateful", "effect_scope": "data_only", "reversible": true},
         {"id": "chat_info.search_history", "label": "Search chat history", "block": "chat_info.history", "type": "button", "category": "navigation", "enabled": false, "blocked_reason": "demo_unavailable"},
         {"id": "chat_info.clear", "label": "Clear chat history", "block": "chat_info.danger", "type": "button", "category": "navigation"}
       ],

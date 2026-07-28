@@ -56,7 +56,7 @@
 | Grounder 定位 | 待讨论 | 在动作执行前用实时截图重新定位一个目标 |
 | 动作结果 Observer | 有实验实现，Prompt 待重新确认 | 记录真实结果；失败判断不能覆盖实际落地状态 |
 
-## 4. 已确认 Prompt：页面观察
+## 4. 已确认 Prompt：当前界面候选 Region 目录
 
 调用目的：从一张完整截图中识别当前唯一的 active interaction surface，并建立该 surface 内的候选 Region 目录。
 

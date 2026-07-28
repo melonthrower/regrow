@@ -48,7 +48,7 @@
 |---|---|---|
 | 平台前台归属 | 已有实现，非本轮 Prompt 重写 | 桌面优先使用窗口管理器证据，移动端优先使用顶层 Activity/task 证据 |
 | 页面身份判断 | 有实验实现，Prompt 待重新确认 | 只保留一个页面身份入口，比较完整截图 |
-| 当前交互界面与候选 Region 目录 | Prompt 基线已确认；active-surface 增强已做保存截图实验 | 菜单背景隔离有效；允许多报少量候选 Region |
+| 当前交互界面与候选 Region 目录 | Prompt 已确认并完成保存截图实验 | 菜单背景隔离有效；允许多报少量候选 Region |
 | 相邻页面 Region 集合映射 | 下一步 | 需要支持一对一、一对多、多对一和多对多 |
 | Region 调度与筛选 | 原则已确认，Prompt 未写 | 延后与完成必须分开；不按区块名称或控件数量硬编码 |
 | Region 内部观察 | 待讨论 | 只为选中 Region 发现当前可用目标 |
@@ -56,9 +56,9 @@
 | Grounder 定位 | 待讨论 | 在动作执行前用实时截图重新定位一个目标 |
 | 动作结果 Observer | 有实验实现，Prompt 待重新确认 | 记录真实结果；失败判断不能覆盖实际落地状态 |
 
-## 4. 已确认 Prompt：当前界面候选 Region 目录
+## 4. 已确认 Prompt：页面观察
 
-调用目的：从一张完整截图中识别当前界面，并建立同一层级的候选区块目录。
+调用目的：从一张完整截图中识别当前唯一的 active interaction surface，并建立该 surface 内的候选 Region 目录。
 
 输入：
 
@@ -74,23 +74,180 @@
 确认版本：
 
 ```text
-你是一名擅长解析 GUI 界面的语义分析专家。请为当前截图建立简洁的区块目录。
+你是一名 GUI Agent 的视觉交互分析专家。
 
-识别截图中当前承载用户下一步操作的界面范围，并以该范围作为本次区块识别对象。当前界面既可以是完整应用页面，也可以是覆盖其上的独立交互界面。
+你的任务不是分析整个屏幕的视觉布局，而是识别当前 GUI 中用户真正可以探索和操作的交互空间。
 
-在当前界面中识别同一层级的主要区块。一个区块表示一组预计在同一界面状态下共同呈现的内容，其中可以包含不同功能。根据截图中的容器、视觉边界和呈现关系进行判断：预计共同出现、共同消失的内容归入同一区块；能够独立出现、消失或被替换的部分分别识别为不同区块。
+你需要从截图中确定：
 
-为每个区块提供简短名称和一句描述。名称用于区分当前界面中的区块，描述概括该区块的可见内容范围和呈现关系。
+1. 当前唯一的 active interaction surface
+2. 该 surface 内部的功能区域 regions
 
-按照视觉阅读顺序，使用 r0、r1……作为本次识别结果中的临时编号。
+不要输出屏幕中所有可见区域。
+只输出当前交互上下文中具有功能意义的区域。
 
-只输出以下 JSON 格式：
-{"interface_name":"...","regions":[{"region_id":"r0","name":"...","description":"..."}]}
+---
+
+# Step 1: Determine active interaction surface
+
+active interaction surface 指：
+
+当前决定用户下一步可执行动作的交互上下文。
+
+判断依据：
+
+不是视觉层级。
+不是面积大小。
+不是颜色突出程度。
+不是是否覆盖在其他内容之上。
+
+判断标准：
+
+如果某个区域出现后：
+
+- 改变了用户当前可以执行的操作集合；
+- 成为了用户下一步操作的主要目标；
+- 用户需要先与该区域交互才能继续当前任务；
+
+则该区域形成新的 active interaction surface。
+
+如果不存在这种变化，则当前主要应用页面保持为 active interaction surface。
+
+---
+
+# Step 2: Distinguish active surface from passive visual information
+
+视觉上位于前景的内容不一定属于 active interaction surface。
+
+如果某个区域：
+
+- 只是解释当前页面已有功能；
+- 只是展示状态变化；
+- 只是提供辅助说明；
+- 用户忽略它后仍然可以继续完成当前页面操作；
+- 不产生新的操作路径；
+
+则它属于 passive visual information。
+
+passive visual information:
+
+- 不创建新的 active interaction surface；
+- 不作为 region 输出。
+
+不要因为某个区域：
+- 有明显背景；
+- 有边框；
+- 有文字；
+- 位于前景；
+- 视觉面积较大；
+
+就认为它是新的交互界面。
+
+---
+
+# Step 3: Active surface selection rule
+
+当前截图只能存在一个 active interaction surface。
+
+如果发现某个区域形成新的 active interaction surface：
+
+则：
+
+- 只分析该 surface；
+- 其他内容视为 inactive background；
+- inactive background 不允许出现在 regions 中。
+
+背景页面即使仍然可见，也不属于当前 region。
+
+---
+
+# Step 4: Region extraction
+
+在 active interaction surface 内划分 regions。
+
+Region 表示：
+
+一个具有稳定功能意义的交互区域。
+
+Region 是功能容器，不是单个操作目标。
+
+正确粒度：
+
+应该将：
+- 服务于同一个功能目标的多个交互元素；
+- 属于同一个视觉和语义区域的内容；
+
+组合为一个 region。
+
+不要将以下情况拆分为独立 region：
+
+- 单个按钮；
+- 单个文本；
+- 单个菜单选项；
+- 单个输入框；
+- 单个可点击对象。
+
+如果多个操作目标共同组成一个功能区域，
+应合并为一个 region。
+
+---
+
+# Step 5: Region validation
+
+输出前检查每个 region：
+
+## Check 1
+该 region 是否属于 active interaction surface？
+
+如果不是：
+删除。
+
+## Check 2
+如果 active interaction surface 消失，
+该 region 是否仍然存在？
+
+如果仍然存在：
+说明它属于背景，不输出。
+
+## Check 3
+该 region 是否只是描述、解释或提示另一个功能？
+
+如果是：
+删除。
+
+## Check 4
+该 region 是否只是一个单独 action target？
+
+如果是：
+尝试与附近相关内容合并。
+
+---
+
+# Step 6: Output
+
+按照视觉阅读顺序编号：
+
+r0, r1, r2 ...
+
+只输出 JSON。
+
+不要输出解释过程。
+
+格式：
+
+{
+  "interface_name": "...",
+  "regions": [
+    {
+      "region_id": "r0",
+      "name": "...",
+      "description": "..."
+    }
+  ]
+}
 ```
 
-## 5. Active interaction surface 实验结论
-
-在已确认的 Region 目录基础上，我们测试了一版更强的 active interaction surface 描述。该版本要求只保留当前唯一交互上下文，并把其他可见内容视为背景。
+## 5. 页面观察 Prompt 验证记录
 
 保存截图、真实 `qwen3.7-plus`、temperature 0 的结果：
 
@@ -103,12 +260,13 @@
 
 结果位于 `artifacts/user_region_prompt_eval_v2_20260728/`。
 
-当前解释：
+已确认的运行解释：
 
-- active-surface 约束解决了两张菜单图的背景污染。
-- 普通页面出现单独 Search Bar、Add Alarm 和重复闹钟卡片不是致命错误；它们可以作为高召回候选交给后续调度。
-- 实验 Prompt 中按“共同功能目的”划区的文字不替代第 4 节已经确认的“共同出现、共同消失”定义。
-- 当前尚未把该实验 Prompt 原文确认为正式版本，也未验证被动提示、状态反馈层和复杂对话框。
+- 页面观察负责选择唯一 active interaction surface，并同时给出候选 Region 目录。
+- Settings 和 Clock 的菜单背景污染在本轮保存截图中已消失。
+- 普通页面可能返回单独 Search Bar、Add Alarm 或重复闹钟卡片；这些候选允许保留，后续 Region 调度决定探索顺序和是否需要继续观察。
+- 未被调度的候选保持 pending/defer，不因本次目录粒度而自动视为 covered。
+- 当前仍需补测被动提示、状态反馈层和复杂对话框；这些验证缺口不改变 Prompt 已确认状态。
 
 ## 6. 下一步：相邻页面 Region 集合映射
 
@@ -184,8 +342,8 @@ Region 目录是高召回候选表，不是强制遍历清单。
 
 截至 2026-07-28，运行工作树仍包含未提交的历史修改和临时实验，本节只做盘点，不表示确认：
 
-- `PAGE_MAP_PROMPT` 在工作树中已改为第 4 节的中文版本，但尚未作为本轮 Prompt 映射单独提交。
-- `BlockFirstInventoryExperiment.discover()` 仍包含额外的 `semantic_active_region_filter` 调用。这是此前为修复 Settings 菜单而加入的实验，不属于已经确认的最终流程。
+- `PAGE_MAP_PROMPT` 在工作树中仍是此前的短版中文 Prompt，尚未映射为第 4 节的正式页面观察 Prompt。
+- `BlockFirstInventoryExperiment.discover()` 仍包含额外的 `semantic_active_region_filter` 调用。第 4 节正式 Prompt 已在同一次调用中负责 active surface 和候选 Region，因此该额外调用不属于目标流程。
 - `prompts/interface_scope.py` 及其在身份、Region 映射 Prompt 中的复用仍是未确认实验，其中包含我们决定不继续叠加的共享硬定义。
 - 页面身份、Region 集合映射、Region-local 观察和 Observer 的部分代码已经存在，但 Prompt 与数据契约尚未按本文逐段重新核对。
 - 当前没有一轮基于本文完整流程的 Settings、Clock 或 Calc 真实遍历结果。

@@ -378,21 +378,24 @@ unresolved_current_region_ids 只包含当前证据不足以确认来源的操�
 - `artifacts/new_region_mapping_prompt_eval_20260728/`
 - `artifacts/observed_new_region_eval_20260728/result.json`
 
-## 7. Region 调度与筛选
+## 7. Region 探索账本与确定性调度
 
-状态：原则已确认，Prompt 待写
+状态：原则已确认，不调用 VLM
 
-Region 目录是高召回候选表，不是强制遍历清单。
+页面观察得到的 Region 目录是当前界面的候选表。Region 映射将本次临时 ID 对应到稳定 Region 身份后，框架为每个稳定 Region 保存实际观察、动作尝试和结果证据。
 
-调度原则：
+调度由框架根据账本确定性完成：
 
-- 每次只选择一个当前最值得观察或探索的 Region。
-- 未选择 Region 保持 pending/defer，不自动视为 covered。
-- Region-local 观察确认没有操作入口时，可以以观察证据结束该 Region。
-- 重复结构只有在代表成员的真实结果足以支持共享时才传播覆盖。
-- 已知 State 重访时复用稳定 Region 账本，不重复执行整页观察和滚动。
-- Search Bar 可以延后，但不能因名称固定跳过。
-- Add Alarm 即使是单目标 Region，也可能引入新功能界面，应保留为高价值候选。
+1. 只保留当前 active interaction surface 中仍然可达的 Region。
+2. 有完成证据的 Region 直接跳过。
+3. 没有完成证据的 Region 保持待探索；一次观察、一次选择或一次失败都不会自动将其标记为完成。
+4. 动作或模型调用因临时故障失败时，按调用所属步骤的重试预算处理；预算耗尽后暂时跳过该 Region，继续其他候选，但保留未完成事实。
+5. 从剩余候选中优先选择从当前状态可达距离最近的 Region；距离相同时使用稳定的视觉阅读顺序。
+6. 已知 State 重访时复用稳定 Region 账本，不重复执行整页观察和滚动。
+
+Region 内部观察确认其中没有可探索入口时，可以把该观察结果作为完成证据。重复结构的结果只有在代表成员的真实探索结果足以支持共享时才传播，不能仅凭名称或外观相似跳过其他成员。
+
+只有当前页面的全部可达 Region 都具有完成证据时，才能判定该页面的 Region 探索完成。因持续故障而暂时不可用的 Region 不计为完成，应在运行结果中保留未完成原因。
 
 ## 8. Region 内部观察
 

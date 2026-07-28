@@ -268,32 +268,115 @@ r0, r1, r2 ...
 - 未被调度的候选保持 pending/defer，不因本次目录粒度而自动视为 covered。
 - 当前仍需补测被动提示、状态反馈层和复杂对话框；这些验证缺口不改变 Prompt 已确认状态。
 
-## 6. 下一步：相邻页面 Region 集合映射
+## 6. 已确认 Prompt：相邻页面 Region 集合映射
 
-状态：待逐段确认
+状态：已确认
 
-调用目的：动作产生新截图后，比较前后两个界面各自的 Region 目录，吸收同一页面相邻状态中的区块划分抖动，并区分复用、新增、消失和暂时无法确认的 Region。
+调用目的：动作产生新截图后，比较前后两个界面各自经页面观察得到的 Region 目录，吸收相邻状态中的区块划分抖动，并区分延续、新增和暂时无法确认的 Region。
 
-预期输入：
+职责边界：
 
-- 操作前完整截图
-- 操作后完整截图
-- 引起页面变化的动作
-- 两张截图各自的区块目录
+- 页面观察负责发现截图中实际存在的 Region。
+- Region 映射只处理输入目录中已经存在的临时 ID，不补造 Region。
+- 操作后未进入任何 `match` 的旧 Region 可由框架根据集合差值推导为当前不可见；Prompt 不重复输出该派生集合。
 
-预期能力：
+输入：
 
-- 一对一、一对多、多对一和多对多集合对应
-- 区分同一稳定 Region 的重新划分与真实新增 Region
-- 记录由动作引入的新 Region，例如创建闹钟后出现的新闹钟详情
-- 证据不足时保留 unresolved，不强行合并或创建稳定身份
+- 图 1：操作前完整截图
+- 图 2：操作后完整截图
+- 实际执行的动作
+- 图 1 的 Region 目录
+- 图 2 的 Region 目录
 
-尚未确认：
+```text
+你是一名擅长分析 GUI 界面内容组织变化的视觉分析专家。
 
-- Prompt 正文
-- 最小输出 JSON
-- 页面身份为相同页面、同页变体或不同页面时分别是否调用
-- 动作信息在对应判断中的表达方式
+图 1 是执行动作前的完整截图。
+图 2 是执行动作后的完整截图。
+
+你的任务是结合两张截图、实际执行的动作以及两张截图各自的候选 Region 目录，判断操作前后 Region 集合之间的对应关系。
+
+对应关系表示同一界面内容在两次观察中的延续。请根据容器边界、相对位置、内容身份和呈现关系建立对应。
+
+实际执行的动作帮助理解界面为何发生变化。由同一个动作引起的多个视觉变化仍然分别按照各自的内容身份判断对应关系。
+
+一次对应可以包含：
+
+- 一对一；
+- 一对多；
+- 多对一；
+- 多对多。
+
+如果多个操作前 Region 与多个操作后 Region 共同表达同一组完整内容，则把它们放入同一个 match。
+
+操作后出现、并且不属于任何操作前 Region 延续的内容，属于新增 Region。
+
+现有截图和目录不足以确认来源的操作后 Region，属于 unresolved Region。
+
+## 输入
+
+实际执行的动作：
+
+{action_json}
+
+操作前界面：
+
+{known_region_catalog_json}
+
+操作后界面：
+
+{current_region_catalog_json}
+
+## 输出要求
+
+输出中的 Region 只使用输入目录提供的临时 ID，不重复输出 Region 的名称和描述。
+
+matches 表示已经确认的对应关系：
+
+- known_region_ids：对应的操作前 Region ID 数组；
+- current_region_ids：对应的操作后 Region ID 数组；
+- reason：建立该对应关系的简短视觉依据。
+
+new_current_region_ids 只包含操作后真正新增的 Region ID。
+
+unresolved_current_region_ids 只包含当前证据不足以确认来源的操作后 Region ID。
+
+每个操作前 Region ID 最多出现在一个 match 中。
+
+每个操作后 Region ID 必须且只能出现在以下一个位置：
+
+- 一个 match 的 current_region_ids；
+- new_current_region_ids；
+- unresolved_current_region_ids。
+
+只输出 JSON，不输出分析过程或其他文字。
+
+输出格式：
+
+{
+  "matches": [
+    {
+      "known_region_ids": ["A1"],
+      "current_region_ids": ["B1", "B2"],
+      "reason": "简短的视觉依据"
+    }
+  ],
+  "new_current_region_ids": ["B3"],
+  "unresolved_current_region_ids": ["B4"]
+}
+```
+
+已完成的真实 `qwen3.7-plus`、temperature 0 验证：
+
+- Clock 闹钟卡片展开：四组 Region 均正确一对一延续，无新增或 unresolved。
+- Settings 标题栏菜单展开：菜单 Region 被判为新增，没有错误映射到背景页面。
+- Ubuntu Clocks 空 Alarms 页面点击 `Add Alarm`：前后截图分别独立执行页面观察；后图观察产生三个 `New Alarm` 对话框 Region，映射结果将三个 ID 全部判为新增，没有补造 ID，也没有错误匹配旧的 Add Alarm 区域。
+- 三组结果均满足“每个操作后 ID 恰好归类一次”的输出契约。
+
+验证结果位于：
+
+- `artifacts/new_region_mapping_prompt_eval_20260728/`
+- `artifacts/observed_new_region_eval_20260728/result.json`
 
 ## 7. Region 调度与筛选
 

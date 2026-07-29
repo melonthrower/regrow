@@ -272,6 +272,7 @@ def _make_engine(
     engine._visited_uids = set()
     engine._explored_groups = set()
     engine._click_failures = {}
+    engine._observer_unresolved_controls = set()
     engine._abnormal_buttons = set()
     engine._last_off_app_kind = ""
     engine._last_off_app_reason = ""
@@ -474,6 +475,54 @@ def test_rejected_semantic_landings_are_transactional() -> None:
     assert engine._quarantined_edges == set()
 
 
+def test_transition_observer_rejects_unrelated_changed_landing() -> None:
+    elem = _element("Add an alarm")
+    engine, _trace = _make_engine(elem, after_state="world")
+    engine.observer = SimpleNamespace(observe_transition=lambda *_args, **_kwargs: {
+        "verdict": "mismatched",
+        "observed_result": "World clock tab is selected",
+        "reason": "The alarm creation surface did not open",
+    })
+    engine.router.target = "root"
+
+    engine.run({"screenshot": b"root"})
+
+    assert engine.graph.transitions == []
+    event = engine.graph.transition_events[0]
+    assert event["outcome"] == "transitioned_inconsistent"
+    assert event["landing_verified"] is False
+    assert event["evidence"]["transition_observer"]["verdict"] == "mismatched"
+    assert not elem.visited
+
+
+def test_uncertain_transition_observation_keeps_actual_landing_pending() -> None:
+    elem = _element("Keyboard Shortcuts")
+    engine, trace = _make_engine(
+        elem, after_state="shortcuts", max_actions=2)
+    engine.observer = SimpleNamespace(observe_transition=lambda *_args, **_kwargs: {
+        "verdict": "uncertain",
+        "observed_result": "A shortcuts dialog is visible",
+        "reason": "The requested destination cannot be confirmed",
+    })
+
+    engine.run({"screenshot": b"root"})
+
+    assert engine._action_count == 1
+    assert ("iteration", 2, "shortcuts") in trace
+    assert "shortcuts" in engine.graph.nodes
+    assert "shortcuts" in engine._state_data
+    assert engine.graph.transitions == []
+    assert engine.graph.stop_reason == "observer_unresolved"
+    assert ("root", elem.uid) in engine._observer_unresolved_controls
+    assert ("root", elem.uid) not in engine._click_failures
+    assert engine.graph.abnormal_buttons == []
+    event = engine.graph.transition_events[0]
+    assert event["target"] == "shortcuts"
+    assert event["outcome"] == "uncertain"
+    assert event["landing_verified"] is False
+    assert event["committed"] is False
+
+
 def test_navigation_no_effect_resyncs_cursor_to_known_observed_state() -> None:
     elem = _element("Dismiss Clock popup")
     engine, trace = _make_engine(
@@ -618,7 +667,7 @@ def test_stranded_pre_click_source_is_quarantined_by_real_run_loop() -> None:
     assert events[0]["dst"] == "sibling-result"
 
 
-def test_failed_rebind_retries_once_then_retires_locally() -> None:
+def test_failed_rebind_retries_to_three_then_retires_locally() -> None:
     elem = _element("Unstable target")
     engine, trace = _make_engine(
         elem,
@@ -634,12 +683,14 @@ def test_failed_rebind_retries_once_then_retires_locally() -> None:
         payload for event, payload in engine.review_debug.events
         if event == "navigation_frontier_select"
     ]
-    assert len(select_events) == 1
-    assert len([event for event in trace if event[0] == "rebind"]) == 2
-    assert [item["element"] for item in select_events] == ["Unstable target"]
-    assert sum(item[0] == "rebind" for item in trace) == 2
-    assert engine._click_failures[("root", elem.uid)] == 2
-    assert elem.visited, "second failure must retire only the node-local candidate"
+    assert len(select_events) == 3
+    rebind_events = [event for event in trace if event[0] == "rebind"]
+    assert [item["element"] for item in select_events] == [
+        "Unstable target", "Unstable target", "Unstable target",
+    ]
+    assert [event[1] for event in rebind_events] == [1, 2, 3]
+    assert engine._click_failures[("root", elem.uid)] == 3
+    assert elem.visited, "third failure must retire only the node-local candidate"
     assert engine.region_registry.clicked == set()
     assert engine.mem.explored == []
     assert engine.graph.transitions == []
@@ -787,7 +838,7 @@ def test_frontier_route_defers_click_to_next_iteration() -> None:
 def test_empty_post_click_grounding_retries_locally_without_graph_pollution() -> None:
     elem = _element("Background")
     engine, _trace = _make_engine(
-        elem, after_state="empty-grounding", max_actions=3)
+        elem, after_state="empty-grounding", max_actions=4)
     normal_register = engine._register
 
     def fail_empty_destination(obs, path, replay_hints=None):
@@ -802,13 +853,13 @@ def test_empty_post_click_grounding_retries_locally_without_graph_pollution() ->
 
     assert engine.graph.nodes == {"root"}
     assert engine.graph.transitions == []
-    assert engine._action_count == 2
+    assert engine._action_count == 3
     assert elem.visited
     assert elem.abnormal_reason == "action_verification_failed"
     assert elem.uid not in engine._visited_uids
     assert engine.region_registry.clicked == set()
     assert engine.mem.explored == []
-    assert engine._click_failures[("root", elem.uid)] == 2
+    assert engine._click_failures[("root", elem.uid)] == 3
     assert engine.graph.stop_reason == "frontier_empty"
     assert engine.graph.saved >= 1
 
@@ -871,7 +922,7 @@ def test_stateful_no_effect_discards_new_jitter_state_and_retries() -> None:
     elem.reversible = True
     elem.risk = "none"
     engine, trace = _make_engine(
-        elem, after_state="root-jitter", max_actions=3)
+        elem, after_state="root-jitter", max_actions=4)
     engine.stateful_risk_guard = type(
         "AllowRisk", (), {"assess": lambda self, shot, target: {
             "allow": True, "risk": "none", "reason": "offline safe"}})()
@@ -879,7 +930,7 @@ def test_stateful_no_effect_discards_new_jitter_state_and_retries() -> None:
 
     engine.run({"screenshot": b"root"})
 
-    assert engine._action_count == 2
+    assert engine._action_count == 3
     assert elem.abnormal_reason == "stateful_no_effect"
     assert engine.graph.nodes == {"root"}
     assert "root-jitter" not in engine._state_data

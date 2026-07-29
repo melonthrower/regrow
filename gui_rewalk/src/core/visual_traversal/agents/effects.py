@@ -34,7 +34,10 @@ class StatefulRiskGuard:
             return denied
         description = {
             "name": getattr(element, "name", ""),
-            "type": getattr(element, "el_type", ""),
+            "purpose": getattr(element, "purpose", ""),
+            "expected_immediate_effect": getattr(
+                element, "expected_immediate_effect", ""),
+            "visible_state": getattr(element, "visible_state", ""),
             "state_key": getattr(element, "state_key", ""),
             "state_value": getattr(element, "state_value", ""),
             "effect_scope": getattr(element, "effect_scope", ""),

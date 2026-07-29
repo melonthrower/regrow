@@ -265,8 +265,9 @@ def test_data_controls_are_node_local() -> None:
         category="navigation", uid="tab")
     eng._state_data = {"s": {"elements": [toggle, tab],
                               "is_system_dialog": False}}
-    assert [e.name for e in eng._unvisited_candidates("s")] == ["Bookmarks"]
-    assert toggle.visited
+    assert [e.name for e in eng._unvisited_candidates("s")] == [
+        "Videos", "Bookmarks"]
+    assert not toggle.visited
 
 
 def test_failed_click_is_not_shared_coverage() -> None:
@@ -280,6 +281,9 @@ def test_failed_click_is_not_shared_coverage() -> None:
     assert not elem.visited
     assert not eng.region_registry.is_clicked(rid, "Displays")
     assert eng._record_click_failure("s", elem, "not_confirmed") == 2
+    assert not elem.visited
+    assert not eng.region_registry.is_clicked(rid, "Displays")
+    assert eng._record_click_failure("s", elem, "not_confirmed") == 3
     assert elem.visited
     assert not eng.region_registry.is_clicked(rid, "Displays")
 

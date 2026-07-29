@@ -402,6 +402,185 @@ def test_live_semantic_inventory_missing_classification_fails_closed(monkeypatch
     assert element.is_dangerous() is True
 
 
+def test_live_description_contract_maps_fields_and_safety(monkeypatch):
+    response = {
+        "interface_summary": "Settings with the Network section selected",
+        "surface_kind": "page",
+        "surface_scrollable": False,
+        "areas": [{
+            "name": "Sidebar",
+            "bbox_1000": [0, 0, 300, 1000],
+            "scrollable": True,
+            "context_labels": ["Settings categories"],
+            "controls": [{
+                "name": "Bluetooth",
+                "purpose": "Open Bluetooth settings",
+                "expected_immediate_effect": "Show Bluetooth controls",
+                "visible_state": "unselected",
+                "enabled": True,
+                "selected": False,
+                "evidence": "Bluetooth row in the category list",
+                "execution_safety": "safe",
+                "changes_available_controls": True,
+            }, {
+                "name": "Maximize",
+                "purpose": "Maximize the application window",
+                "expected_immediate_effect": "Change only the window layout",
+                "visible_state": "available",
+                "enabled": True,
+                "selected": False,
+                "evidence": "Window title-bar maximize icon",
+                "execution_safety": "safe",
+                "changes_available_controls": False,
+                "state_axis": None,
+                "state": None,
+                "state_effect": None,
+            }, {
+                "name": "Airplane mode",
+                "purpose": "Change connectivity outside this application",
+                "expected_immediate_effect": "Disable wireless radios",
+                "visible_state": "off",
+                "enabled": True,
+                "selected": False,
+                "evidence": "Off switch",
+                "execution_safety": "safe",
+                "changes_available_controls": False,
+                "state_axis": "network connectivity",
+                "state": "off",
+                "state_effect": "outside",
+            }],
+        }],
+    }
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    elements = perception.semantic_inventory(_frame())
+
+    assert perception.last_page_name == (
+        "Settings with the Network section selected")
+    assert perception.last_semantic_blocks[0]["role"] == "sidebar"
+    assert perception.last_semantic_blocks[0]["context_labels"] == [
+        "Settings categories"]
+    bluetooth, maximize, airplane = elements
+    assert (bluetooth.category, bluetooth.risk) == ("navigation", "none")
+    assert bluetooth.purpose == "Open Bluetooth settings"
+    assert bluetooth.expected_immediate_effect == "Show Bluetooth controls"
+    assert bluetooth.visible_state == "unselected"
+    assert bluetooth.semantic_evidence == (
+        "Bluetooth row in the category list")
+    assert bluetooth.execution_safety == "safe"
+    assert bluetooth.changes_available_controls is True
+    assert (maximize.category, maximize.risk) == ("shallow", "none")
+    assert maximize.stateful is False
+    assert (airplane.category, airplane.risk) == ("dangerous", "unknown")
+    assert airplane.is_dangerous() is True
+
+
+def test_live_result_contract_maps_to_execution_fields_and_validates_groups(
+        monkeypatch):
+    response = {
+        "page": "Choices", "surface_kind": "page", "blocks": [{
+            "role": "choices", "scope": "target_app",
+            "interaction": "direct", "elements": [
+                {"name": "Open other", "result": "opens"},
+                {"name": "Current mode", "result": "opens",
+                 "selected": True, "group": "mode"},
+                {"name": "Other mode", "result": "opens",
+                 "selected": False, "group": "mode"},
+                {"name": "Current record", "result": "acts",
+                 "selected": True, "group": "record"},
+                {"name": "Other record", "result": "acts",
+                 "selected": False, "group": "record"},
+                {"name": "Status", "result": "read_only"},
+                {"name": "External toggle", "result": "avoid",
+                 "state": "on", "state_effect": "outside"},
+            ],
+        }],
+    }
+    def predict(_agent, role, *_args, **_kwargs):
+        payload = (
+            {"groups": [{
+                "region_id": "b0", "group": "record", "keep": True,
+                "reason": "same repeated record template",
+            }]}
+            if role == "semantic_group_review" else response
+        )
+        return json.dumps(payload), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+
+    elements = VisualPerception(
+        None, agent=object(), use_ocr=False).semantic_inventory(_frame())
+
+    assert [(item.name, item.category, item.risk) for item in elements] == [
+        ("Open other", "navigation", "none"),
+        ("Current mode", "shallow", "none"),
+        ("Other mode", "navigation", "none"),
+        ("Current record", "shallow", "none"),
+        ("Other record", "shallow", "none"),
+        ("Status", "display", "none"),
+        ("External toggle", "dangerous", "unknown"),
+    ]
+    assert [item.group for item in elements[1:5]] == [
+        "", "", "record", "record"]
+    toggle = elements[-1]
+    assert toggle.stateful is True
+    assert toggle.state_key == "external toggle"
+    assert toggle.state_value == "on"
+    assert toggle.effect_scope == "unknown"
+    assert toggle.reversible is None
+
+
+def test_description_contract_maps_shared_state_axis(monkeypatch):
+    response = {
+        "interface_summary": "Proxy mode chooser",
+        "surface_kind": "dialog",
+        "areas": [{
+            "name": "Proxy mode",
+            "controls": [{
+                "name": "Automatic",
+                "purpose": "Use automatic proxy configuration",
+                "expected_immediate_effect": "Selects automatic proxy mode",
+                "visible_state": "unselected",
+                "enabled": True,
+                "selected": False,
+                "evidence": "Unselected radio option",
+                "execution_safety": "safe",
+                "changes_available_controls": True,
+                "state_axis": "proxy mode",
+                "state": "off",
+                "state_effect": "controls",
+            }, {
+                "name": "Manual",
+                "purpose": "Use manual proxy configuration",
+                "expected_immediate_effect": "Keeps manual proxy fields enabled",
+                "visible_state": "selected",
+                "enabled": True,
+                "selected": True,
+                "evidence": "Selected radio option",
+                "execution_safety": "safe",
+                "changes_available_controls": True,
+                "state_axis": "proxy mode",
+                "state": "on",
+                "state_effect": "controls",
+            }],
+        }],
+    }
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *args, **kwargs: (json.dumps(response), None, None))
+
+    elements = VisualPerception(
+        None, agent=object(), use_ocr=False).semantic_inventory(_frame())
+
+    assert [element.state_key for element in elements] == [
+        "proxy mode", "proxy mode"]
+    assert [element.state_value for element in elements] == ["off", "on"]
+    assert all(element.is_safe_stateful_surface() for element in elements)
+
+
 def test_fixture_full_surface_inventory_preserves_oracle_geometry():
     perception = VisualPerception(None, agent=object(), use_ocr=False)
     calls = []
@@ -501,7 +680,7 @@ def test_semantic_target_reconciliation_is_text_only_and_one_to_one(monkeypatch)
     ]
 
     assert perception.reconcile_semantic_targets(historical, live) == {
-        "10": "0", "14": "2"}
+        "10": "0", "13": "1", "14": "2"}
     assert captured["role"] == "semantic_target_reconciliation"
     assert captured["images"] == []
     assert "same GUI State" in captured["prompt"]
@@ -589,7 +768,7 @@ def test_compound_control_keeps_stable_name_and_live_action_alias(monkeypatch):
     assert elements[2].action_label == ""
 
 
-def test_inventory_prompts_share_closed_category_and_risk_vocabularies():
+def test_inventory_prompt_uses_factual_control_description_contract():
     from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
         build_region_inventory_prompt,
     )
@@ -607,21 +786,51 @@ def test_inventory_prompts_share_closed_category_and_risk_vocabularies():
         assert marker in prompt
         assert "previously unseen page, panel, dialog, menu, detail" in prompt
         assert "safety itself is uncertain, use dangerous" in prompt
-    for value in ("navigation", "shallow", "dangerous", "display"):
+    for value in (
+        "activate", "text_input", "value_select", "value_adjust",
+        "safe", "do_not_execute", "uncertain",
+    ):
         assert value in block_prompt
-    for value in ("none", "destructive", "authentication", "connectivity", "unknown"):
-        assert value in block_prompt
+    for value in (
+        '"category"', '"risk"', '"group"', '"priority"', '"navigation"',
+        '"shallow"', '"bbox"', '"coordinates"',
+    ):
+        assert value not in block_prompt
+    assert "具有独立操作意义的可见 entry" in block_prompt
+    assert "Region 的名称和描述定义语义归属" in block_prompt
+    assert "同页其他 Region 只作为归属参照" in block_prompt
+    assert "仅以坐标或连续序号作为身份" in block_prompt
+    assert "用一个代表 entry 概括" in block_prompt
+    assert "不同对象、内容或目的地" in block_prompt
+    assert "鼠标悬停区域" in block_prompt
+    assert "普通文本、状态数字、背景" in block_prompt
     assert marker not in SEMANTIC_INVENTORY_PROMPT
-    assert "For every element output name, category, and risk" in SEMANTIC_INVENTORY_PROMPT
-    assert "intermediate interface presented before any later effect" in (
+    assert "侧栏和 tab 一律留空" not in VLM_GROUNDING_PROMPT
+    assert "同一重复交互模板的不同数据实例" in VLM_GROUNDING_PROMPT
+    assert "purpose" in SEMANTIC_INVENTORY_PROMPT
+    assert "expected_immediate_effect" in SEMANTIC_INVENTORY_PROMPT
+    assert "visible_state" in SEMANTIC_INVENTORY_PROMPT
+    assert '"execution_safety":"safe|do_not_execute|uncertain"' in (
         SEMANTIC_INVENTORY_PROMPT)
-    assert "OS-protected or otherwise unobservable surface" in (
+    assert '"changes_available_controls":true|false|null' in (
         SEMANTIC_INVENTORY_PROMPT)
-    assert "OS-protected or otherwise unobservable surface" in block_prompt
-    assert "use risk=none" in SEMANTIC_INVENTORY_PROMPT
-    assert "a read-only functional label in the UI" in SEMANTIC_INVENTORY_PROMPT
-    assert "cannot reveal new functionality" in SEMANTIC_INVENTORY_PROMPT
-    assert "never from the control name alone" in SEMANTIC_INVENTORY_PROMPT
+    assert "Do not output opens, acts, shallow, navigation" in (
+        SEMANTIC_INVENTORY_PROMPT)
+    assert "Do not decide which" in SEMANTIC_INVENTORY_PROMPT
+    assert "Derive the last two fields from expected_immediate_effect" in (
+        SEMANTIC_INVENTORY_PROMPT)
+    assert "mutate user content or configuration" in (
+        SEMANTIC_INVENTORY_PROMPT)
+    assert "different panel" in SEMANTIC_INVENTORY_PROMPT
+    assert "dense repeated data view" in SEMANTIC_INVENTORY_PROMPT
+    assert "only inventory compression" in SEMANTIC_INVENTORY_PROMPT
+    assert "Shared placement, visual similarity" in SEMANTIC_INVENTORY_PROMPT
+    assert "distinct purposes or immediate" in SEMANTIC_INVENTORY_PROMPT
+    assert "same state_axis" in SEMANTIC_INVENTORY_PROMPT
+    assert "结果仍可观察和控制" in block_prompt
+    assert "不可逆外部影响" in block_prompt
+    assert '"group"' not in SEMANTIC_INVENTORY_PROMPT
+    assert '"result"' not in SEMANTIC_INVENTORY_PROMPT
 
 
 def test_semantic_inventory_preserves_two_stage_danger_and_display(monkeypatch):
@@ -665,18 +874,21 @@ def test_semantic_inventory_preserves_two_stage_danger_and_display(monkeypatch):
     assert dialog[-1].is_dangerous() is True
 
 
-def test_region_long_inventory_uses_same_category_and_risk_contract(monkeypatch):
+def test_region_long_inventory_uses_same_description_contract(monkeypatch):
     captured = {}
-    response = {"targets": [
-        {"name": "Open item", "category": "navigation", "risk": "none",
-         "enabled": True, "group": "item_choice"},
-        {"name": "Feature gate", "category": "shallow", "risk": "none",
-         "enabled": True, "stateful": True, "state_key": "feature gate",
-         "state_value": "on", "effect_scope": "function_set",
-         "reversible": True},
-        {"name": "Section label", "category": "display", "risk": "none"},
-        {"name": "Reset now", "category": "dangerous", "risk": "destructive",
-         "enabled": False},
+    response = {"controls": [
+        {"name": "Open item", "purpose": "Open the item",
+         "expected_immediate_effect": "Shows item details",
+         "execution_safety": "safe", "changes_available_controls": True,
+         "enabled": True},
+        {"name": "Feature gate", "purpose": "Enable the feature",
+         "expected_immediate_effect": "Reveals feature controls",
+         "execution_safety": "safe", "changes_available_controls": True,
+         "enabled": True, "state": "on", "state_effect": "controls"},
+        {"name": "Reset now", "purpose": "Reset the current data",
+         "expected_immediate_effect": "Deletes current configuration",
+         "execution_safety": "do_not_execute",
+         "changes_available_controls": False, "enabled": False},
     ]}
 
     def predict(_agent, _role, prompt, *_args, **_kwargs):
@@ -691,17 +903,19 @@ def test_region_long_inventory_uses_same_category_and_risk_contract(monkeypatch)
     assert [(item.name, item.category, item.risk, item.interactive)
             for item in elements] == [
         ("Open item", "navigation", "none", True),
-        ("Feature gate", "shallow", "none", True),
-        ("Section label", "display", "none", False),
-        ("Reset now", "dangerous", "destructive", True),
+        ("Feature gate", "navigation", "none", True),
+        ("Reset now", "dangerous", "unknown", True),
     ]
-    assert [item.enabled for item in elements] == [True, True, None, False]
+    assert [item.enabled for item in elements] == [True, True, False]
     assert elements[1].is_safe_stateful_surface()
-    assert elements[0].group == "item_choice"
-    assert "For every element output name, category, and risk" in captured["prompt"]
-    assert "a read-only functional label in the UI" in captured["prompt"]
-    assert "stable state_key based on" in captured["prompt"]
-    assert "same concise non-empty group" in captured["prompt"]
+    assert elements[0].purpose == "Open the item"
+    assert elements[0].expected_immediate_effect == "Shows item details"
+    assert "purpose" in captured["prompt"]
+    assert "expected_immediate_effect" in captured["prompt"]
+    assert '"execution_safety":"safe|do_not_execute|uncertain"' in (
+        captured["prompt"])
+    assert '"result"' not in captured["prompt"]
+    assert '"group"' not in captured["prompt"]
 
 
 def test_region_long_inventory_sends_tall_map_as_one_multiview_call(monkeypatch):
@@ -732,7 +946,7 @@ def test_region_long_inventory_sends_tall_map_as_one_multiview_call(monkeypatch)
     assert '"view_count": 4' in prompt
     assert '"view_range": [1, 4]' in prompt
     assert '"total_view_count": 4' in prompt
-    assert "consecutive batch of ordered views" in prompt
+    assert "consecutive ordered views" in prompt
     assert perception.last_region_long_inventory["view_sizes"] == [
         [200, 240], [200, 240], [200, 240], [200, 240],
     ]
@@ -769,17 +983,13 @@ def test_region_long_inventory_batches_extreme_map_and_deduplicates(monkeypatch)
 
     assert [element.name for element in elements] == [
         "First", "Overlap", "Last"]
-    assert [element.group for element in elements] == ["", "option", "option"]
+    assert [element.group for element in elements] == ["", "", ""]
     assert [len(call[2]) for call in calls] == [4, 4]
     assert '"view_range": [1, 4]' in calls[0][1]
     assert '"view_range": [5, 8]' in calls[1][1]
-    assert '"known_groups": []' in calls[0][1]
-    assert (
-        '"known_groups": [{"examples": ["Overlap"], "group": "option"}]'
-        in calls[1][1]
-    )
-    assert "Group consistency spans batches" in " ".join(
-        calls[1][1].split())
+    assert "known_groups" not in calls[0][1]
+    assert "known_groups" not in calls[1][1]
+    assert '"group"' not in calls[1][1]
     assert perception.last_region_long_inventory["batch_count"] == 2
 
 
@@ -861,7 +1071,7 @@ def test_fixture_region_long_inventory_reuses_full_surface_oracle(monkeypatch):
         "fixture_oracle_full_surface")
 
 
-def test_inventory_prompts_choose_active_surface_before_blocks():
+def test_inventory_prompt_describes_frontmost_triggerable_controls():
     from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
         PAGE_MAP_PROMPT,
     )
@@ -871,30 +1081,28 @@ def test_inventory_prompts_choose_active_surface_before_blocks():
 
     lowered = SEMANTIC_INVENTORY_PROMPT.casefold()
     normalized = " ".join(lowered.split())
-    assert ("before" in lowered or "first" in lowered) and "block" in lowered
     assert "frontmost" in lowered
-    assert "interaction=direct" in lowered
-    assert ("cannot be operated" in lowered
-            or "currently available for interaction" in lowered)
-    assert "gui capability auditor" in normalized
-    assert "not an inventory of every operable pixel" in normalized
-    assert '"scope":"target_app|auxiliary"' in normalized
-    assert '"interaction":"direct|background"' in normalized
-    assert "scope must be auxiliary" in normalized
-    assert "not target-application capabilities" in normalized
-    assert "independent of the block's role name, size, or position" in normalized
-    assert "whose own function can be triggered by the next action" in normalized
-    assert "one interaction level within each control hierarchy" in normalized
-    assert "if children have different results" in normalized
-    assert "name controls by their stable function" in normalized
-    assert "repeated alternatives of the same function" in normalized
-    assert 'otherwise use group=""' in normalized
-    assert '"group":"..."' in normalized
+    assert "frontmost interactive situation" in normalized
+    assert "whose own action can be triggered by the user's next click" in normalized
+    assert "use one interaction level" in normalized
+    assert "when children trigger different results" in normalized
+    assert "name a control by its stable function" in normalized
+    assert "context_labels" in normalized
+    assert '"areas"' in normalized
+    assert '"controls"' in normalized
+    assert '"group"' not in normalized
 
     page_map = " ".join(PAGE_MAP_PROMPT.casefold().split())
-    assert "frontmost currently operable interface" in page_map
-    assert "semantic table of contents" in page_map
-    assert "do not list, count, or classify controls" in page_map
+    assert "当前承载用户下一步操作的界面范围" in page_map
+    assert "以该范围作为本次区块识别对象" in page_map
+    assert "完整应用页面，也可以是覆盖其上的独立交互界面" in page_map
+    assert "同一层级的主要区块" in page_map
+    assert "共同出现、共同消失" in page_map
+    assert "能够独立出现、消失或被替换" in page_map
+    assert "其中可以包含不同功能" in page_map
+    assert "可见内容范围和呈现关系" in page_map
+    assert "本次识别结果中的临时编号" in page_map
+    assert "功能目的" not in page_map
 
 
 def test_explorer_coverage_asks_model_for_equivalent_functional_result():
@@ -907,13 +1115,15 @@ def test_explorer_coverage_asks_model_for_equivalent_functional_result():
         "shared_verified_buttons": [],
     }, platform="android")
 
-    assert "same functional result" in prompt
-    assert "compare the actual result" in prompt
-    assert "data alternatives of the same function or detail template" in prompt
-    assert "group is evidence, not automatic proof" in prompt
-    assert "the two names match" not in prompt
-    assert "selected=true" in prompt
-    assert "merely reselect the current interface" in prompt
+    assert "相同功能结果" in prompt
+    assert "比较动作产生的界面或状态变化以及后续可用功能" in prompt
+    assert "所有其他参数值或数据实例统一归入 covered" in prompt
+    assert "文字、位置或同属一个 Region 只提供上下文" in prompt
+    assert "Inventory 描述、历史尝试和失败记录是辅助事实" in prompt
+    assert "当前界面的 verified 控件与实际结果" in prompt
+    assert "同一稳定 Region 的其他 verified 结果" in prompt
+    assert "同一 Page 同名 Region" not in prompt
+    assert "这些结果都可作为 covered 的代表" in prompt
 
 
 def test_semantic_capabilities_reference_only_canonical_element_ids():
@@ -985,6 +1195,96 @@ def test_single_target_grounding_converts_normalized_1000_to_pixels(monkeypatch)
         _frame(720, 1280), target, force_refresh=True,
         correction_hint="candidate was above the bottom navigation") is not None
     assert "candidate was above the bottom navigation" in prompts[1]
+
+
+def test_single_target_grounding_uses_region_crop_and_restores_full_coordinates(
+        monkeypatch):
+    captured = {}
+
+    def predict(_agent, _role, prompt, images, *_args, **_kwargs):
+        captured.update(prompt=prompt, shape=images[0].shape)
+        return json.dumps({
+            "found": True,
+            "coordinate_space": "normalized_1000",
+            "bbox_1000": [100, 200, 300, 400],
+            "click_point_1000": [200, 300],
+            "reason": "target inside Region",
+        }), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    perception.last_semantic_blocks = [{
+        "region_id": "region:header",
+        "element_names": ["Cancel", "Add"],
+        "bbox_1000": [250, 250, 750, 750],
+    }]
+    target = VisualElement(
+        1, "Cancel", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="control", region="Dialog Header",
+        region_id="region:header", geometry_status="semantic_only")
+
+    grounded = perception.ground_target(_frame(200, 120), target)
+
+    assert grounded is not None
+    assert captured["shape"] == (76, 116, 3)
+    assert '"region_bbox_1000": [69, 105, 931, 895]' in captured["prompt"]
+    assert "Search within that boundary" in captured["prompt"]
+    assert grounded.bbox_xywh == [54, 37, 23, 15]
+    assert grounded.center == [65, 45]
+    assert perception.last_target_grounding["grounding_crop_px_xyxy"] == [
+        42, 22, 158, 98,
+    ]
+    assert perception.last_target_grounding["bbox_px_xyxy"] == [
+        54, 37, 77, 52,
+    ]
+
+
+def test_single_target_grounding_retries_full_frame_after_crop_region_mismatch(
+        monkeypatch):
+    calls = []
+    responses = iter([
+        {
+            "found": True,
+            "coordinate_space": "normalized_1000",
+            "bbox_1000": [100, 20, 300, 100],
+            "click_point_1000": [200, 50],
+            "reason": "outside the target Region",
+        },
+        {
+            "found": True,
+            "coordinate_space": "normalized_1000",
+            "bbox_1000": [300, 300, 400, 400],
+            "click_point_1000": [350, 350],
+            "reason": "inside the target Region",
+        },
+    ])
+
+    def predict(_agent, _role, prompt, images, *_args, **_kwargs):
+        calls.append((prompt, images[0].shape))
+        return json.dumps(next(responses)), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    perception.last_semantic_blocks = [{
+        "region_id": "region:header",
+        "element_names": ["Cancel", "Add"],
+        "bbox_1000": [250, 250, 750, 750],
+    }]
+    target = VisualElement(
+        1, "Cancel", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="control", region="Dialog Header",
+        region_id="region:header", geometry_status="semantic_only")
+
+    grounded = perception.ground_target(_frame(200, 120), target)
+
+    assert grounded is not None
+    assert [shape for _prompt, shape in calls] == [
+        (76, 116, 3), (120, 200, 3)]
+    assert '"region_bbox_1000": [250, 250, 750, 750]' in calls[1][0]
+    assert "cropped attempt placed the click outside" in calls[1][0]
+    assert grounded.center == [70, 42]
+    assert perception.last_target_grounding["cropped_attempt"]["status"] == (
+        "region_mismatch")
 
 
 @pytest.mark.parametrize("response, status", [
@@ -1066,6 +1366,81 @@ def test_live_semantic_target_accepts_valid_grounding_without_reviewer():
     assert resolver.last_observation["status"] == "matched"
     assert resolver.last_observation["review"]["status"] == \
         "locator_schema_validated"
+
+
+def test_live_semantic_target_rejects_click_outside_registered_region():
+    perception = _SemanticPerception()
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=None,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Add", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="control", region="Dialog Header",
+        geometry_status="semantic_only")
+    stored.region_bbox = [0, 0, 20, 20]
+
+    assert resolver.live_center_for(stored, {}) is None
+    assert resolver.last_observation["status"] == "region_mismatch"
+
+
+def test_live_semantic_target_repairs_truncated_region_after_full_frame_retry():
+    perception = _SemanticPerception()
+    perception.last_target_grounding = {}
+
+    def ground_target(shot, target, force_refresh=False, correction_hint=""):
+        grounded = _SemanticPerception.ground_target(
+            perception, shot, target, force_refresh, correction_hint)
+        perception.last_target_grounding["cropped_attempt"] = {
+            "status": "region_mismatch"}
+        return grounded
+
+    perception.ground_target = ground_target
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=None,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Add", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="control", region="Dialog Header",
+        geometry_status="semantic_only")
+    stored.region_bbox = [0, 0, 20, 35]
+
+    assert resolver.live_center_for(stored, {}) == [30, 30]
+    assert stored.region_bbox == [0, 0, 50, 40]
+    assert resolver.last_observation["status"] == "matched"
+    assert resolver.last_observation["review"]["status"] == \
+        "region_boundary_repaired"
+
+
+def test_live_semantic_region_repair_cannot_escape_active_surface():
+    perception = _SemanticPerception()
+
+    def ground_target(shot, target, force_refresh=False, correction_hint=""):
+        grounded = _SemanticPerception.ground_target(
+            perception, shot, target, force_refresh, correction_hint)
+        perception.last_target_grounding["cropped_attempt"] = {
+            "status": "region_mismatch"}
+        return grounded
+
+    perception.ground_target = ground_target
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=None,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Add", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="control", region="Dialog Header",
+        geometry_status="semantic_only", surface_kind="dialog",
+        surface_bbox_xywh=[0, 0, 20, 20])
+    stored.region_bbox = [0, 0, 20, 35]
+
+    assert resolver.live_center_for(stored, {}) is None
+    assert stored.region_bbox == [0, 0, 20, 35]
+    assert resolver.last_observation["status"] == "surface_mismatch"
 
 
 def test_live_semantic_target_forwards_executed_no_effect_correction():
@@ -1603,6 +1978,8 @@ def test_return_choices_keep_safe_shallow_inverse_controls():
         "Collapse details", "Open sound picker"]
     assert [payload["choice_id"] for payload, _element in choices] == [
         "c0", "c1"]
+    assert all("category" not in payload and "element_id" not in payload
+               for payload, _element in choices)
 
 
 def test_return_control_is_deferred_until_other_local_work_finishes():
@@ -1719,6 +2096,39 @@ def test_router_semantic_click_uses_durable_target_without_legacy_detection():
         "x": 31, "y": 42, "button": "left"}}]
 
 
+def test_live_merge_refreshes_factual_control_description():
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    stored = VisualElement(
+        0, "Bluetooth", [0, 0, 0, 0], [0, 0],
+        category="navigation", purpose="Open old settings",
+        expected_immediate_effect="Show old controls",
+        visible_state="unselected", semantic_evidence="old row",
+        execution_safety="safe", changes_available_controls=True,
+    )
+    stored.visited = True
+    fresh = VisualElement(
+        9, "Bluetooth", [10, 20, 30, 40], [25, 40],
+        category="navigation", purpose="Open Bluetooth settings",
+        expected_immediate_effect="Show Bluetooth device controls",
+        visible_state="selected", semantic_evidence="selected sidebar row",
+        execution_safety="safe", changes_available_controls=True,
+    )
+
+    downgraded = VisualTraversalEngine._merge_topup_observation(stored, fresh)
+
+    assert downgraded is False
+    assert stored.visited is True
+    assert stored.purpose == "Open Bluetooth settings"
+    assert stored.expected_immediate_effect == "Show Bluetooth device controls"
+    assert stored.visible_state == "selected"
+    assert stored.semantic_evidence == "selected sidebar row"
+    assert stored.execution_safety == "safe"
+    assert stored.changes_available_controls is True
+
+
 def test_router_semantic_identify_expands_text_candidates_globally():
     from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 
@@ -1751,7 +2161,7 @@ def test_router_semantic_identify_expands_text_candidates_globally():
 
     assert engine._router_identify(
         {"screenshot": _frame()}, "source") == "actual"
-    assert seen == [neighbors, [*neighbors, "actual", "remote"]]
+    assert seen == [neighbors, ["actual", "remote"]]
 
 
 def test_router_env_error_is_dispatch_unknown():
@@ -1935,6 +2345,7 @@ def test_perception_only_semantic_writes_bbox_free_artifacts(tmp_path, monkeypat
     def inventory(self, shot):
         self.last_page_name = "Alarm"
         self.last_surface_kind = "page"
+        self.last_semantic_inventory_response = '{"interface_summary":"Alarm"}'
         self.last_semantic_blocks = [{"region_id": "semantic:content:x",
                                       "role": "content", "element_ids": [0]}]
         return [VisualElement(
@@ -1952,6 +2363,8 @@ def test_perception_only_semantic_writes_bbox_free_artifacts(tmp_path, monkeypat
         result_dir=str(tmp_path / "out"), target_element="")
     assert entry.run_perception_only(args) == 0
     assert (tmp_path / "out" / "semantic_inventory.json").is_file()
+    assert (tmp_path / "out" / "semantic_inventory_raw.txt").read_text(
+        "utf-8") == '{"interface_summary":"Alarm"}'
     assert not (tmp_path / "out" / "som_labeled.png").exists()
     elements = json.loads((tmp_path / "out" / "elements.json").read_text("utf-8"))
     assert elements[0]["geometry_status"] == "semantic_only"

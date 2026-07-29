@@ -231,6 +231,22 @@ def test_failed_attempt_is_adopted_by_later_verified_edge() -> None:
     assert graph.action_edges[0]["routing_verified"] is True
 
 
+def test_action_attempt_evidence_merges_independent_observers() -> None:
+    graph = StateGraph("demo")
+    graph.add_state("a", [], "a.png", "demo", page_id="p", variant_id="v")
+    event = graph.record_action_event(
+        source="a", action={"action_type": "CLICK"},
+        evidence={"execution": {"dispatched": True}},
+    )
+
+    graph.merge_action_event_evidence(
+        event, {"region_transition": {"introduced_regions": ["r-new"]}})
+
+    evidence = graph.action_attempt(event)["evidence"]
+    assert evidence["execution"]["dispatched"] is True
+    assert evidence["region_transition"]["introduced_regions"] == ["r-new"]
+
+
 def test_page_variant_refinement_removes_stale_membership() -> None:
     graph = StateGraph("demo")
     graph.add_state(
@@ -275,6 +291,52 @@ def test_verified_action_promotes_only_its_grounded_element() -> None:
 
     assert graph.capabilities["edit_one"]["status"] == "verified"
     assert graph.capabilities["edit_two"]["status"] == "discovered"
+
+
+def test_verified_creation_exposes_the_introduced_region_as_an_observable():
+    graph = StateGraph("clock")
+    graph.add_state(
+        "empty", [], "empty.png", "clock",
+        page_id="alarm", variant_id="empty")
+    graph.add_state(
+        "populated", [], "populated.png", "clock",
+        page_id="alarm", variant_id="populated",
+        region_transition={
+            "relationship": "same_page_variant",
+            "introduced_regions": [{
+                "region_id": "new-alarm",
+                "name": "New alarm details",
+                "introduced_by_attempt_id": "clock:1",
+            }],
+            "result_binding": {
+                "kind": "introduced_region",
+                "status": "bound",
+                "attempt_id": "clock:1",
+                "region_ids": ["new-alarm"],
+            },
+        },
+    )
+    graph.register_capability_candidates("empty", [{
+        "capability_id": "create_alarm",
+        "status": "discovered",
+        "source_elements": [{
+            "variant_id": "empty",
+            "element_id": "create",
+            "element_label": "Create alarm",
+        }],
+    }])
+
+    graph.add_transition(
+        "empty", "populated", {"action_type": "CLICK"},
+        element_id="create", element_label="Create alarm",
+        effect_verdict="transitioned_consistent", landing_verified=True,
+    )
+
+    capability = graph.capabilities["create_alarm"]
+    effect = capability["effects"][0]
+    assert effect["kind"] == "region_introduction"
+    assert effect["result_binding"]["region_ids"] == ["new-alarm"]
+    assert capability["observables"][0]["type"] == "region_ref"
 
 
 def test_portable_selector_disambiguates_same_label_actions() -> None:

@@ -7,6 +7,7 @@ from .focus import AppFocusGuard
 from .identity import BlockIdentityJudge, PageIdentityJudge
 from .interruption import InterruptionDismisser
 from .memory import ExplorationMemory
+from .observer import ObserverAgent
 from .review import AnnotationReviewer
 
 __all__ = [
@@ -15,6 +16,7 @@ __all__ = [
     "ExplorationMemory",
     "ExplorerAgent",
     "InterruptionDismisser",
+    "ObserverAgent",
     "PageIdentityJudge",
     "BlockIdentityJudge",
     "ReviewDebugSink",

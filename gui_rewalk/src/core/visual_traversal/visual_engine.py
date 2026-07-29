@@ -22,7 +22,10 @@ import os
 from collections import deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ..app_lifecycle import _get_app_window_bbox, _surface_app_window
+from ..app_lifecycle import (
+    DesktopWindowOwner,
+    _get_app_window_bbox,
+)
 from ..graph.mobile_ops import is_app_foreground
 from .navigation.frontier import (
     FrontierContext,
@@ -265,6 +268,7 @@ class VisualTraversalEngine:
         preserve_initial_surface: bool = False,
         verify_navigation_effect: bool = True,
         verify_return_paths: bool = True,
+        desktop_window_owner: Optional[DesktopWindowOwner] = None,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
         from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
@@ -273,6 +277,7 @@ class VisualTraversalEngine:
         self.agent = agent
         self.perception = perception
         self.app_name = app_name
+        self.desktop_window_owner = desktop_window_owner
         self.max_states = max_states
         self.max_actions = max_actions
         # Scroll-aggregate reveals below-the-fold elements. Touch (Android) uses a
@@ -343,7 +348,7 @@ class VisualTraversalEngine:
         # deterministic and category-driven; it does not call a chooser VLM.
         from .agents import (
             BlockIdentityJudge, PageIdentityJudge, ExplorerAgent,
-            ExplorationMemory, AppFocusGuard,
+            ExplorationMemory, AppFocusGuard, ObserverAgent,
             InterruptionDismisser, AnnotationReviewer, ReviewDebugSink,
             classify_edge_consistency, classify_scroll_waste,
             StatefulRiskGuard)
@@ -355,7 +360,10 @@ class VisualTraversalEngine:
             agent, cache=self.vlm_cache, ledger=self.vlm_ledger)
         self.block_identity_judge = BlockIdentityJudge(
             agent, ledger=self.vlm_ledger)
-        self.explorer = ExplorerAgent(agent, ledger=self.vlm_ledger)
+        self.observer = ObserverAgent(agent, ledger=self.vlm_ledger)
+        self.explorer = ExplorerAgent(
+            agent, ledger=self.vlm_ledger,
+            coverage_reviewer=self.observer.compare_coverage)
         self.mem = ExplorationMemory()
         # Resume rehydration is built entirely on fresh temporary objects.  The
         # factories clone the live registry configuration so a later resume does
@@ -443,6 +451,10 @@ class VisualTraversalEngine:
         # the shared region ledger), preventing an infinite retry while allowing
         # the same shared button to be resolved from another stable page.
         self._click_failures: Dict[Tuple[str, str], int] = {}
+        # An unresolved read-only transition judgment must not cause the source
+        # control to be clicked again immediately. Keep it pending but out of
+        # this run's frontier; the observed landing remains available for work.
+        self._observer_unresolved_controls: set[Tuple[str, str]] = set()
         self._targeting_corrections: Dict[Tuple[str, str], str] = {}
         # Terminal button failures. Shared desktop regions use region_id+name;
         # pages without a stable region fall back to state_id+uid/name.
@@ -505,6 +517,17 @@ class VisualTraversalEngine:
             verified_transition_fn=self._record_router_verified_transition,
             register_landing_fn=self._router_register_actual_landing,
             quarantined_edges=self._quarantined_edges)   # [问题1] 绕开串页隔离边
+        from .state.resolver import IdentityResolver
+        self.identity_resolver = IdentityResolver(
+            registry=self.registry,
+            state_data=self._state_data,
+            judge=self.page_judge,
+            descriptor_fn=self._node_descriptor,
+            local_candidates_fn=lambda source_id, clicked_label: (
+                self.router.expected_destinations(
+                    source_id, clicked_label)
+            ),
+        )
         logger.info("[M1] graph router ACTIVE (sole backtrack mechanism)")
         # Diagnostic total only. Route retirement is bounded per historical
         # target; failures from unrelated targets must not terminate the run.
@@ -707,6 +730,15 @@ class VisualTraversalEngine:
         can't register a welcome page as the root node. Later rounds still gate on
         the flag (cheap, avoids a VLM call once the app is clean)."""
         self._startup_surface_unresolved = False
+        if (
+            bool(getattr(self.perception, "use_semantic_inventory", False))
+            and os.environ.get("GUIWALK_REGION_LAZY_INVENTORY", "1") == "1"
+        ):
+            # Region-lazy traversal registers the frontmost operable surface as
+            # observed.  A welcome/dialog surface is therefore handled through
+            # its own Region controls instead of paying for the legacy all-in-one
+            # semantic inventory before State identity is even known.
+            return obs
         if not getattr(self, "_dismiss_enabled", True) or self.interruption is None:
             return obs
         force_refresh_inventory = False
@@ -1244,6 +1276,20 @@ class VisualTraversalEngine:
         stored.back = bool(fresh.back)
         stored.selected = bool(fresh.selected)
         stored.group = fresh.group or stored.group
+        stored.purpose = fresh.purpose or stored.purpose
+        stored.expected_immediate_effect = (
+            fresh.expected_immediate_effect
+            or stored.expected_immediate_effect
+        )
+        stored.visible_state = fresh.visible_state or ""
+        stored.semantic_evidence = fresh.semantic_evidence or ""
+        stored.execution_safety = (
+            fresh.execution_safety or stored.execution_safety
+        )
+        if fresh.changes_available_controls is not None:
+            stored.changes_available_controls = (
+                fresh.changes_available_controls
+            )
         stored.region = fresh.region or stored.region
         stored.region_id = fresh.region_id or stored.region_id
         if getattr(fresh, "identity_anchor", None) is not None:
@@ -1763,6 +1809,7 @@ class VisualTraversalEngine:
                 "complete", "covered", "semantic_only", "terminal"}
         key = (state_id, elem.uid or elem.name)
         self._click_failures.pop(key, None)
+        getattr(self, "_observer_unresolved_controls", set()).discard(key)
         getattr(self, "_targeting_corrections", {}).pop(key, None)
 
     def _targeting_correction_for(
@@ -1773,15 +1820,21 @@ class VisualTraversalEngine:
 
     def _record_click_failure(self, state_id: str, elem: VisualElement,
                               reason: str) -> int:
-        """Retry once, then persist a terminal local outcome.
+        """Allow three total attempts, then persist a terminal local outcome.
 
-        ``visited`` is only a scheduling bit.  A twice-rejected control needs a
+        ``visited`` is only a scheduling bit.  A repeatedly rejected control needs a
         durable abnormal outcome so frontier exhaustion cannot masquerade as
         verified coverage.
         """
         key = (state_id, elem.uid or elem.name)
         count = self._click_failures.get(key, 0) + 1
         self._click_failures[key] = count
+        failure_history = getattr(self, "_click_failure_history", None)
+        if failure_history is None:
+            failure_history = {}
+            self._click_failure_history = failure_history
+        reason_counts = failure_history.setdefault(key, {})
+        reason_counts[reason] = int(reason_counts.get(reason, 0)) + 1
         corrections = getattr(self, "_targeting_corrections", None)
         if corrections is None:
             corrections = {}
@@ -1809,7 +1862,7 @@ class VisualTraversalEngine:
         self.review_debug.record_event(
             "click_rejected", node=state_id, elem=elem.name,
             reason=reason, attempt=count)
-        if count >= 2:
+        if count >= 3:
             corrections.pop(key, None)
             if reason in {
                     "below_fold_target_not_confirmed",
@@ -1833,7 +1886,7 @@ class VisualTraversalEngine:
                 state_id,
                 elem,
                 terminal_reason,
-                (f"two attempts were rejected ({reason}); the control is "
+                (f"three attempts were rejected ({reason}); the control is "
                  "retired locally without claiming shared coverage"),
                 evidence={
                     "kind": "bounded_local_failure",
@@ -1841,12 +1894,13 @@ class VisualTraversalEngine:
                     "failure_kind": reason,
                 },
             )
-            logger.error("click target '%s' rejected twice (%s) — retiring on "
+            logger.error("click target '%s' rejected three times (%s) — retiring on "
                          "node %s without shared-ledger coverage",
                          elem.name, reason, state_id[:8])
         else:
-            logger.warning("click target '%s' rejected (%s) — will retry once",
-                           elem.name, reason)
+            logger.warning(
+                "click target '%s' rejected (%s) — attempt %d/3",
+                elem.name, reason, count)
         return count
 
     @staticmethod
@@ -2023,141 +2077,66 @@ class VisualTraversalEngine:
         return False
 
     def _router_identify(self, obs, source_id=None, step=None):
-        """Judge all source neighbors, then all pages; never the final target."""
+        """Use the same identity service as ordinary landing registration."""
         self._router_source_local_page_match = None
         try:
-            els = None
             shot = obs.get("screenshot") if isinstance(obs, dict) else None
-            if shot:
-                try:
-                    semantic = bool(getattr(
-                        self.perception, "use_semantic_inventory", False))
-                    if semantic:
-                        # A strict normalized-pixel hash may bypass the VLM.
-                        # Perceptual hashes are diagnostic only and must not
-                        # choose, rank, or prune semantic candidates.
-                        exact_lookup = getattr(
-                            self.registry, "exact_frame_state_ids", None)
-                        exact_ids = list(exact_lookup(shot)) \
-                            if callable(exact_lookup) else []
-                        if len(exact_ids) == 1:
-                            if not self._accept_router_identity_candidate(
-                                    exact_ids[0], str(source_id or ""), step):
-                                return None
-                            self._router_diagnostic(
-                                "router_identity_exact_frame",
-                                source_id=source_id, state_id=exact_ids[0])
-                            return exact_ids[0]
-                        # Inventory supplies a compact text observation used only
-                        # to shortlist one plausible registered screenshot. The
-                        # final identity decision still compares the two full
-                        # screenshots and never trusts transient wording alone.
-                        els = self.perception.semantic_inventory(shot)
-
-                        from .state.map_guided import candidate_payloads
-                        judge = getattr(self, "page_judge", None)
-                        if judge is not None:
-                            global_ids = [str(state_id)
-                                          for state_id in self._state_data]
-                            local_ids = (
-                                self.router.expected_destinations(
-                                    str(source_id), "")
-                                if source_id and getattr(self, "router", None)
-                                else list(global_ids)
-                            )
-                            local_ids = list(dict.fromkeys(local_ids))
-                            judged_local_ids = (
-                                self._router_identity_candidates_for_source(
-                                    local_ids, str(source_id or ""), step))
-                            payloads = candidate_payloads(
-                                judged_local_ids, self.registry,
-                                self._node_descriptor,
-                                page_name=str(getattr(
-                                    self.perception, "last_page_name", "") or ""))
-                            self._router_diagnostic(
-                                "router_identity_candidates", stage="neighbors",
-                                source_id=source_id, candidates=local_ids)
-                            current_observation = {
-                                "name": str(getattr(
-                                    self.perception, "last_page_name", "") or ""),
-                                "targets": list(dict.fromkeys(
-                                    " ".join(str(getattr(element, "name", "") or "").split())
-                                    for element in (els or [])
-                                    if str(getattr(element, "name", "") or "").strip()
-                                )),
-                            }
-                            expected_id = str((step or {}).get("dst") or "")
-                            choice = judge.which_page(
-                                shot, payloads,
-                                current_observation=current_observation) \
-                                if payloads else "NEW"
-                            if choice in {item["sid"] for item in payloads}:
-                                if (expected_id
-                                        and choice != expected_id
-                                        and expected_id in judged_local_ids):
-                                    expected_payload = candidate_payloads(
-                                        [expected_id], self.registry,
-                                        self._node_descriptor,
-                                        page_name=current_observation["name"])
-                                    expected_choice = judge.which_page(
-                                        shot, expected_payload,
-                                        current_observation=current_observation) \
-                                        if expected_payload else "NEW"
-                                    if expected_choice == expected_id:
-                                        if self._accept_router_identity_candidate(
-                                                expected_id,
-                                                str(source_id or ""), step):
-                                            self._router_diagnostic(
-                                                "router_identity_ambiguous_expected",
-                                                source_id=source_id,
-                                                independent_match=choice,
-                                                state_id=expected_id)
-                                            return expected_id
-                                        return None
-                                if self._accept_router_identity_candidate(
-                                        choice, str(source_id or ""), step):
-                                    return choice
-                                return None
-                            expanded_ids = list(dict.fromkeys(
-                                [*local_ids, *global_ids]))
-                            judged_expanded_ids = (
-                                self._router_identity_candidates_for_source(
-                                    expanded_ids, str(source_id or ""), step))
-                            expanded = candidate_payloads(
-                                judged_expanded_ids, self.registry,
-                                self._node_descriptor,
-                                page_name=str(getattr(
-                                    self.perception, "last_page_name", "") or ""))
-                            if ([item["sid"] for item in expanded]
-                                    != [item["sid"] for item in payloads]):
-                                self._router_diagnostic(
-                                    "router_identity_candidates",
-                                    stage="all_pages", source_id=source_id,
-                                    candidates=expanded_ids)
-                                choice = judge.which_page(
-                                    shot, expanded,
-                                    current_observation=current_observation) \
-                                    if expanded else "NEW"
-                                if choice in {
-                                        item["sid"] for item in expanded}:
-                                    if self._accept_router_identity_candidate(
-                                            choice, str(source_id or ""), step):
-                                        return choice
-                                    return None
-                    else:
-                        els = self.perception.detect_and_name(shot)
-                except Exception as exc:
-                    self._router_diagnostic(
-                        "router_identify_unknown", reason="perception_error",
-                        detail=str(exc)[:200])
-                    if semantic:
-                        return None
-                    els = None
-            if bool(getattr(self.perception, "use_semantic_inventory", False)):
-                # Semantic candidate comparison is authoritative. Region sets
-                # and transient element labels must not get a second chance to
-                # choose a different State after the VLM returned no match.
-                return None
+            if (shot and bool(getattr(
+                    self.perception, "use_semantic_inventory", False))):
+                resolver = getattr(self, "identity_resolver", None)
+                if resolver is None:
+                    from .state.resolver import IdentityResolver
+                    resolver = IdentityResolver(
+                        registry=self.registry,
+                        state_data=getattr(self, "_state_data", {}),
+                        judge=getattr(self, "page_judge", None),
+                        descriptor_fn=self._node_descriptor,
+                        local_candidates_fn=lambda source, label: (
+                            self.router.expected_destinations(source, label)
+                            if getattr(self, "router", None) else []),
+                    )
+                    self.identity_resolver = resolver
+                resolution = resolver.resolve(
+                    shot,
+                    source_id=str(source_id or ""),
+                    clicked_label=str((step or {}).get("name") or ""),
+                )
+                self._router_diagnostic(
+                    "router_identity_resolution",
+                    source_id=source_id,
+                    verdict=resolution.verdict,
+                    state_id=resolution.state_id,
+                    reason=resolution.reason,
+                    exact=resolution.exact,
+                )
+                if not resolution.known:
+                    return None
+                expected_id = str((step or {}).get("dst") or "")
+                if (
+                    expected_id
+                    and resolution.state_id != expected_id
+                    and expected_id in self._state_data
+                ):
+                    from .state.map_guided import candidate_payloads
+                    expected = candidate_payloads(
+                        [expected_id], self.registry, self._node_descriptor)
+                    expected_choice = (
+                        self.page_judge.which_page(
+                            shot, expected, current_observation=None)
+                        if expected else "UNRESOLVED"
+                    )
+                    if expected_choice == expected_id:
+                        resolution = type(resolution)(
+                            "known", expected_id,
+                            str(getattr(
+                                self.page_judge, "last_reason", "") or ""),
+                            False,
+                        )
+                if not self._accept_router_identity_candidate(
+                        resolution.state_id, str(source_id or ""), step):
+                    return None
+                return resolution.state_id
+            els = self.perception.detect_and_name(shot) if shot else None
             return self._frame_state_id(obs, els)
         except Exception as exc:
             self._router_diagnostic(
@@ -2644,29 +2623,37 @@ class VisualTraversalEngine:
         self._maybe_save()
 
     def _refresh_window_crop(self) -> None:
-        """[A: real-window crop] Desktop: point perception's grounding-crop at the
-        REAL app window (wmctrl rect) so the GNOME Dock (left) + top bar (time /
-        Activities) are dropped instead of clicked — clicking them opens other apps
-        and leaves the target, the dominant off-app/relaunch source (28 resets in a
-        run, 2026-07-03). No-op on mobile (touch): keep the VLM window bbox."""
+        """Refresh the real desktop app-window crop without changing the window."""
         if getattr(self, "_is_touch", True):
             return
         try:
             bbox = _get_app_window_bbox(self.env, self.app_name)
-            # A click can tile/resize the window to a half-screen (w~1032 vs the
-            # ~1850 full work-area) — then Dock/wallpaper re-enter the frame and
-            # app-focus/grounding degrade. If it shrank, re-maximize (a11y-free
-            # surface) and re-read the rect (2026-07-03: 4 half-screen frames).
-            if bbox and bbox[2] < 1400:
-                logger.info("[A] window shrank to w=%d — re-maximizing", bbox[2])
-                _surface_app_window(self.env, self.app_name)
-                bbox = _get_app_window_bbox(self.env, self.app_name) or bbox
             self.perception.window_px_override = bbox
         except Exception as exc:
             logger.debug("window-crop refresh failed: %s", exc)
 
+    def _ensure_on_app_after_action(
+        self, obs: Dict[str, Any], before_shot: Optional[bytes],
+        element, source_id: str,
+    ) -> Tuple[Dict[str, Any], bool, bool]:
+        """Judge focus with the source screen and dispatched target as context."""
+        if getattr(self, "focus_guard", None) is None or not before_shot:
+            return self._ensure_on_app(obs)
+        source_data = self._state_data.get(source_id) or {}
+        return self._ensure_on_app(obs, focus_context={
+            "previous_screenshot": before_shot,
+            "source_interface": str(
+                source_data.get("page_name") or "(unknown)"),
+            "activated_control": str(
+                getattr(element, "name", "") or "(unknown)"),
+            "control_purpose": str(
+                getattr(element, "purpose", "") or "(unknown)"),
+            "expected_immediate_effect": str(getattr(
+                element, "expected_immediate_effect", "") or "(unknown)"),
+        })
+
     def _ensure_on_app(
-        self, obs: Dict[str, Any]
+        self, obs: Dict[str, Any], *, focus_context=None,
     ) -> Tuple[Dict[str, Any], bool, bool]:
         """Guarantee ``obs`` is a screen INSIDE the target app.
 
@@ -2704,7 +2691,8 @@ class VisualTraversalEngine:
             self._last_off_app_reason = "observation has no screenshot"
             on_app = False
         else:
-            on_app = self._is_target_app_foreground(shot)
+            on_app = self._is_target_app_foreground(
+                shot, focus_context=focus_context)
         if not on_app and shot:
             self._last_off_app_kind = getattr(
                 self.focus_guard, "last_kind", "unknown") or "unknown"
@@ -2726,7 +2714,8 @@ class VisualTraversalEngine:
                 settled = self._settle(obs) if self._settle_enabled else obs
                 s2 = settled.get("screenshot") if settled else None
                 if s2:
-                    settled_on_app = self._is_target_app_foreground(s2)
+                    settled_on_app = self._is_target_app_foreground(
+                        s2, focus_context=focus_context)
                     if settled_on_app:
                         on_app = True
                         obs = settled
@@ -2787,8 +2776,10 @@ class VisualTraversalEngine:
                            attempts, self.app_name)
         return obs, relaunched, on_app
 
-    def _is_target_app_foreground(self, shot: bytes) -> bool:
-        """Prefer Android foreground activity; use VLM only if unavailable."""
+    def _is_target_app_foreground(
+        self, shot: bytes, *, focus_context=None,
+    ) -> bool:
+        """Prefer platform window/task ownership; use VLM only if unavailable."""
         if getattr(self, "_is_touch", True):
             verdict = is_app_foreground(self.env, self.app_name)
             if verdict is not None:
@@ -2797,7 +2788,16 @@ class VisualTraversalEngine:
                         "on_app" if verdict else "different_app")
                     self.focus_guard.last_reason = "Android foreground activity"
                 return verdict
-        return self.focus_guard.on_app(shot)
+        elif self.desktop_window_owner is not None:
+            verdict = self.desktop_window_owner.is_foreground()
+            if verdict is not None:
+                if self.focus_guard is not None:
+                    self.focus_guard.last_kind = (
+                        "on_app" if verdict else "external_app")
+                    self.focus_guard.last_reason = (
+                        self.desktop_window_owner.last_reason)
+                return verdict
+        return self.focus_guard.on_app(shot, context=focus_context)
 
     def _node_descriptor(self, state_id: str) -> Optional[Dict[str, Any]]:
         """Return a compact human-readable identity candidate description."""
@@ -3351,6 +3351,7 @@ class VisualTraversalEngine:
         self._route_blocked_targets.clear()
         self._route_failures.clear()
         self._route_target_failure_counts.clear()
+        self._observer_unresolved_controls.clear()
         self._explorer_deferred_regions.clear()
         self._explorer_region_failure_counts.clear()
         self._return_probe_status.clear()
@@ -3358,6 +3359,8 @@ class VisualTraversalEngine:
         self.router.graph = self.graph
         self.router.regions = self.region_registry
         self.router.state_data = self._state_data
+        self.identity_resolver.registry = self.registry
+        self.identity_resolver.state_data = self._state_data
         self.graph._live_sync = self._sync_live_to_graph
 
         logger.info("resumed from graph: %d nodes, %d regions, %d visited-uids, "
@@ -3475,12 +3478,16 @@ class VisualTraversalEngine:
         if self.router is None:
             return None
         work_nodes = []
+        from .runtime.region_observation import pending_region_ids
         for nid in list(self.graph.graph.nodes()):
             if nid == current_id:
                 continue
             if nid in self._route_blocked_targets:
                 continue
-            if not available_unvisited_candidates(self, nid):
+            if (
+                not pending_region_ids(self, nid)
+                and not available_unvisited_candidates(self, nid)
+            ):
                 continue
             work_nodes.append(nid)
         if not work_nodes:
@@ -3500,7 +3507,7 @@ def run(env, agent, perception, app_name, output_root, initial_obs,
         focus_guard_enabled=True, scroll_aggregate=True, settle=True,
         stitch_node_image=False, region_dedup=False, resume_path=None,
         preserve_initial_surface=False, verify_navigation_effect=True,
-        verify_return_paths=True):
+        verify_return_paths=True, desktop_window_owner=None):
     """Convenience entry: build the engine and run it.
 
     ``resume_path`` (optional): a prior graph.json to CONTINUE. When given and it
@@ -3517,6 +3524,7 @@ def run(env, agent, perception, app_name, output_root, initial_obs,
         preserve_initial_surface=preserve_initial_surface,
         verify_navigation_effect=verify_navigation_effect,
         verify_return_paths=verify_return_paths,
+        desktop_window_owner=desktop_window_owner,
     )
     if resume_path:
         from gui_rewalk.src.core.graph.state_graph import StateGraph

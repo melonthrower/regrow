@@ -49,6 +49,75 @@ def _change_evidence_from_hash(unchanged, *, same_node: bool):
     evidence["same_node"] = bool(same_node)
     return evidence
 
+
+def _bounded_control_names(elements, *, region: str = "", limit: int = 12):
+    """Keep prompt-local semantic context small and free of graph identities."""
+    names = []
+    seen = set()
+    for element in elements or []:
+        if region and str(getattr(element, "region", "") or "") != region:
+            continue
+        name = " ".join(str(getattr(element, "name", "") or "").split())
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        names.append(name)
+        if len(names) >= limit:
+            break
+    return names
+
+
+def _observe_navigation_effect(
+        host, *, source_id: str, target_id: str, element,
+        before_shot: bytes, after_shot: bytes, live_elements):
+    """Ask the read-only Observer whether a visually changed landing fits."""
+    observer = getattr(host, "observer", None)
+    observe = getattr(observer, "observe_transition", None)
+    if not callable(observe):
+        return None
+    source = host._state_data.get(source_id) or {}
+    target = host._state_data.get(target_id) or {}
+    source_elements = list(source.get("elements") or [])
+    target_elements = (
+        list(live_elements or [])
+        or list(target.get("elements") or [])
+    )
+    region = str(getattr(element, "region", "") or "")
+    return observe(before_shot, after_shot, {
+        "activated_control": str(getattr(element, "name", "") or ""),
+        "control_purpose": str(getattr(element, "purpose", "") or ""),
+        "expected_immediate_effect": str(getattr(
+            element, "expected_immediate_effect", "") or ""),
+        "source_page": str(source.get("page_name") or ""),
+        "source_region_controls": _bounded_control_names(
+            source_elements, region=region),
+        "landing_page": str(target.get("page_name") or ""),
+        "landing_visible_controls": _bounded_control_names(target_elements),
+    })
+
+
+def _observer_effect_evidence(result):
+    if not isinstance(result, dict):
+        return None
+    mapping = {
+        "matched": "transitioned_consistent",
+        "mismatched": "transitioned_inconsistent",
+        "blocked": "blocked",
+        "no_effect": "no_effect",
+        "uncertain": "uncertain",
+    }
+    verdict = mapping.get(str(result.get("verdict") or "").lower())
+    if not verdict:
+        return None
+    observed = str(result.get("observed_result") or "").strip()
+    reason = str(result.get("reason") or "").strip()
+    note = reason
+    if observed:
+        note = f"{observed}; {reason}" if reason else observed
+    return {"verdict": verdict, "note": note}
+
+
 @dataclass
 class LandingRegistration:
     state_id: str
@@ -448,12 +517,13 @@ def _return_choice_candidates(host, target_id: str):
         choice_id = f"c{len(choices)}"
         choices.append(({
             "choice_id": choice_id,
-            "element_id": _element_id_text(getattr(element, "id", None)),
             "name": str(getattr(element, "name", "") or ""),
             "type": str(getattr(element, "el_type", "") or ""),
-            "category": category,
-            "region": str(getattr(element, "region", "") or ""),
-            "back": bool(getattr(element, "back", False)),
+            "purpose": str(getattr(element, "purpose", "") or ""),
+            "expected_immediate_effect": str(getattr(
+                element, "expected_immediate_effect", "") or ""),
+            "visible_state": str(getattr(
+                element, "visible_state", "") or ""),
             "selected": bool(getattr(element, "selected", False)),
         }, element))
     return choices
@@ -712,12 +782,20 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             host, obs, new_path, new_hints,
             transition={"source_id": current_id,
                         "clicked_label": str(getattr(elem, "name", "") or ""),
+                        "event_index": _event_index,
                         "requires_fresh_observation": bool(
                             _is_stateful_action or _is_state_restore),
                         "visual_changed": _visual_unchanged is False,
                         "effect_verification": bool(_verify_effect)},
         )
         new_id, is_new = landing.state_id, landing.is_new
+        region_transition = dict(
+            (host._state_data.get(new_id) or {}).get(
+                "region_transition") or {})
+        if region_transition:
+            _update_event(evidence={
+                "region_transition": region_transition,
+            })
     except PerceptionUnavailable as exc:
         logger.error(
             "post-click perception unavailable for '%s'; preserving "
@@ -894,6 +972,29 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         _ce = {"verdict": "uncertain",
                "note": "perceptual hash unavailable",
                "same_node": bool(new_id == current_id)}
+    _observer_result = None
+    if (
+        _verify_effect
+        and not _is_stateful_action
+        and _visual_unchanged is False
+        and _before_shot
+        and _after_shot
+    ):
+        _observer_result = _observe_navigation_effect(
+            host,
+            source_id=current_id,
+            target_id=new_id,
+            element=elem,
+            before_shot=_before_shot,
+            after_shot=_after_shot,
+            live_elements=landing.live_elements,
+        )
+        _observer_effect = _observer_effect_evidence(_observer_result)
+        if _observer_effect is not None:
+            _ce = _observer_effect
+            _update_event(evidence={
+                "transition_observer": dict(_observer_result),
+            })
     _equivalent_stateful_no_effect = False
     if (_is_stateful_action
             and (_ce or {}).get("verdict") != "blocked"):
@@ -1056,6 +1157,9 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             else:
                 terminal_evidence = dict(
                     _stateful_evidence if _is_stateful_action else {})
+                if isinstance(_observer_result, dict):
+                    terminal_evidence["transition_observer"] = dict(
+                        _observer_result)
                 terminal_evidence.update({
                     "terminal_landing": True,
                     "terminal_reason": "blocked",
@@ -1089,6 +1193,49 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                     current_obs = obs
                 host._maybe_save()
                 return done(StageDirective.CONTINUE)
+        if verdict == "uncertain" and isinstance(_observer_result, dict):
+            source_id = current_id
+            unresolved = getattr(
+                host, "_observer_unresolved_controls", None)
+            if unresolved is None:
+                unresolved = set()
+                host._observer_unresolved_controls = unresolved
+            unresolved.add((source_id, elem.uid or elem.name))
+            result_evidence = dict(_stateful_evidence)
+            result_evidence["transition_observer"] = dict(_observer_result)
+            _update_event(
+                target=new_id,
+                outcome="uncertain",
+                detail=(_ce or {}).get(
+                    "note", "transition observation remained uncertain"),
+                landing_verified=False,
+                evidence=result_evidence,
+            )
+            landed = host._state_data.get(new_id)
+            if landed is not None:
+                current_id = new_id
+                current_path = list(landed.get("path", new_path))
+                current_hints = list(
+                    landed.get("replay_hints", []) or new_hints)
+            else:
+                current_id = new_id
+                current_path = list(new_path)
+                current_hints = list(new_hints)
+            current_obs = obs
+            host.review_debug.record_event(
+                "observer_unresolved_landing",
+                source_state=source_id,
+                observed_state=new_id,
+                control=edge_label,
+            )
+            logger.warning(
+                "transition observation remained uncertain for '%s'; "
+                "keeping the actual landing %s and deferring the source "
+                "control for this run",
+                edge_label, new_id[:8],
+            )
+            host._maybe_save()
+            return done(StageDirective.CONTINUE)
         _stateful_value_changed = (
             _is_stateful_action
             and host._verified_state_value_changed(
@@ -1116,13 +1263,16 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             # The graph node remains canonical, but the runtime frame must stay
             # live so a retry rebinds against what is physically on screen.
             current_obs = obs
+        result_evidence = dict(
+            _stateful_evidence if _is_stateful_action else {})
+        if isinstance(_observer_result, dict):
+            result_evidence["transition_observer"] = dict(_observer_result)
         _update_event(
             target=new_id,
             outcome=verdict,
             detail=(_ce or {}).get("note", "verification unavailable"),
             landing_verified=False,
-            evidence=(_stateful_evidence
-                      if _is_stateful_action else {}),
+            evidence=result_evidence,
         )
         logger.error("QUARANTINE navigation click '%s': %s (%s)",
                      edge_label, verdict, (_ce or {}).get("note", ""))

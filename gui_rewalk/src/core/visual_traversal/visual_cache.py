@@ -394,6 +394,7 @@ class VLMRoleCache:
         # Identity choices are reusable only for the exact ordered screenshot
         # pair. A perceptual near-match must be judged again by the VLM.
         self.same_page = LRU(capacity, bucket=0)
+        self.page_relationship = LRU(capacity, bucket=0)
         self.naming = LRU(capacity, bucket=bucket)
         # Geometry-bearing results require an EXACT frame.  A 1-bit pHash-near
         # frame may have a changed selected tab or shifted bbox, so no bucketing.
@@ -404,6 +405,7 @@ class VLMRoleCache:
     def clear(self) -> None:
         self.on_app.clear()
         self.same_page.clear()
+        self.page_relationship.clear()
         self.naming.clear()
         self.grounding.clear()
         self.regions.clear()
@@ -502,3 +504,43 @@ class VLMRoleCache:
         v = bool(compute())
         self.same_page.put(key, v)
         return v
+
+    def get_same_page_result(self, cand: bytes, cur: bytes,
+                             compute: Callable[[], Any]):
+        """Cache only resolved page-identity comparisons.
+
+        ``None`` means the judge was unavailable or returned an invalid
+        contract.  It must not be cached as ``False`` because that would turn a
+        transient model failure into durable evidence that two pages differ.
+        """
+        a, b = self._exact_key(cand), self._exact_key(cur)
+        if a is None or b is None:
+            return compute()
+        key = (a, b)
+        marker = object()
+        cached = self.same_page.get(key, marker)
+        if cached is not marker:
+            self._hit("page_identity")
+            return bool(cached)
+        value = compute()
+        if value is not None:
+            self.same_page.put(key, bool(value))
+        return value
+
+    def get_page_relationship_result(
+        self, cand: bytes, cur: bytes, compute: Callable[[], Any],
+    ):
+        """Cache one resolved three-way page relationship by exact frame pair."""
+        a, b = self._exact_key(cand), self._exact_key(cur)
+        if a is None or b is None:
+            return compute()
+        key = (a, b)
+        marker = object()
+        cached = self.page_relationship.get(key, marker)
+        if cached is not marker:
+            self._hit("page_identity")
+            return cached
+        value = compute()
+        if value is not None:
+            self.page_relationship.put(key, value)
+        return value

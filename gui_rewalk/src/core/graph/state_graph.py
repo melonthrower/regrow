@@ -209,6 +209,8 @@ class StateGraph:
         observed_facts: Optional[Dict[str, Any]] = None,
         visible_capabilities: Optional[List[Any]] = None,
         semantic_blocks: Optional[List[Dict[str, Any]]] = None,
+        region_partition_mapping: Optional[Dict[str, Any]] = None,
+        region_transition: Optional[Dict[str, Any]] = None,
         perception_mode: str = "",
         geometry_mode: str = "",
     ) -> bool:
@@ -244,6 +246,11 @@ class StateGraph:
                 node["visible_capabilities"] = visible
             if semantic_blocks is not None:
                 node["semantic_blocks"] = copy.deepcopy(semantic_blocks)
+            if region_partition_mapping is not None:
+                node["region_partition_mapping"] = copy.deepcopy(
+                    region_partition_mapping)
+            if region_transition is not None:
+                node["region_transition"] = copy.deepcopy(region_transition)
             if perception_mode:
                 node["perception_mode"] = str(perception_mode)
             if geometry_mode:
@@ -291,6 +298,9 @@ class StateGraph:
             observed_facts=copy.deepcopy(observed_facts or {}),
             visible_capabilities=copy.deepcopy(visible_capabilities or []),
             semantic_blocks=copy.deepcopy(semantic_blocks or []),
+            region_partition_mapping=copy.deepcopy(
+                region_partition_mapping or {}),
+            region_transition=copy.deepcopy(region_transition or {}),
             perception_mode=str(perception_mode or "legacy_grounded"),
             geometry_mode=str(geometry_mode or "stored_bbox"),
         )
@@ -573,6 +583,21 @@ class StateGraph:
         source_variant = str(source_node.get("variant_id") or source)
         target_variant = str(target_node.get("variant_id") or target)
         target_page = str(target_node.get("page_id") or target)
+        region_transition = (
+            target_node.get("region_transition")
+            if isinstance(target_node.get("region_transition"), dict)
+            else {}
+        )
+        introduced_regions = [
+            copy.deepcopy(item)
+            for item in region_transition.get("introduced_regions") or []
+            if isinstance(item, dict)
+        ]
+        action_result_regions = introduced_regions if (
+            region_transition.get("relationship") == "same_page_variant"
+            and str((region_transition.get("result_binding") or {}).get(
+                "status") or "") in {"bound", "candidate_set"}
+        ) else []
         wanted_id = str(element_id or "")
         wanted_label = self._normal_label(element_label)
         wanted_region = self._normal_label(region)
@@ -612,17 +637,38 @@ class StateGraph:
             ):
                 self._merge_unique(capability, {key: value}, key)
             effect = {
-                "kind": "navigation" if target != source else "observable_change",
+                "kind": (
+                    "region_introduction"
+                    if action_result_regions
+                    else "navigation" if target != source
+                    else "observable_change"
+                ),
                 "target_page_id": target_page,
                 "target_variant_id": target_variant,
                 "verdict": str(effect_verdict or "verified"),
             }
+            if action_result_regions:
+                effect["introduced_regions"] = action_result_regions
+                effect["result_binding"] = copy.deepcopy(
+                    region_transition.get("result_binding") or {})
             if effect_note:
                 effect["description"] = str(effect_note)
             effects = list(capability.get("effects") or [])
             if effect not in effects:
                 effects.append(effect)
             capability["effects"] = effects
+            if action_result_regions:
+                observable = {
+                    "name": "introduced_region",
+                    "type": "region_ref",
+                    "source": "verified_action_result",
+                    "binding": copy.deepcopy(
+                        region_transition.get("result_binding") or {}),
+                }
+                observables = list(capability.get("observables") or [])
+                if observable not in observables:
+                    observables.append(observable)
+                capability["observables"] = observables
             capability["success_predicate"] = (
                 f"live page identity resolves to {target_page}@{target_variant}"
             )
@@ -1367,6 +1413,22 @@ class StateGraph:
         self._refresh_action_edge(edge)
         return attempt
 
+    def action_attempt(self, event_index: int) -> Dict[str, Any]:
+        """Return one attempt record by its stable action index."""
+        _edge, attempt = self._find_attempt(event_index)
+        return attempt
+
+    def merge_action_event_evidence(
+        self, event_index: int, evidence: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Merge independent observer facts without erasing prior evidence."""
+        edge, attempt = self._find_attempt(event_index)
+        merged = copy.deepcopy(attempt.get("evidence") or {})
+        merged.update(copy.deepcopy(evidence or {}))
+        attempt["evidence"] = merged
+        self._refresh_action_edge(edge)
+        return attempt
+
     def record_abnormal_button(
         self,
         *,
@@ -1765,6 +1827,48 @@ class StateGraph:
                     node.get("visible_capabilities") or []),
             })
 
+    def _repair_capability_variant_membership(self) -> None:
+        """Rebuild capability availability from its grounded source States."""
+        for capability in self.capabilities.values():
+            if not isinstance(capability, dict):
+                continue
+            source_variants: set[str] = set()
+            facts_by_variant: Dict[str, Dict[str, Any]] = {}
+            for source_ref in capability.get("source_elements") or []:
+                if not isinstance(source_ref, dict):
+                    continue
+                state_id = str(source_ref.get("state_id") or "")
+                if state_id not in self.graph:
+                    continue
+                node = self.graph.nodes[state_id]
+                variant_id = str(node.get("variant_id") or state_id)
+                source_ref["variant_id"] = variant_id
+                source_variants.add(variant_id)
+                facts_by_variant.setdefault(
+                    variant_id,
+                    copy.deepcopy(dict(node.get("observed_facts") or {})),
+                )
+            if not source_variants:
+                continue
+            ordered_variants = sorted(source_variants)
+            capability["entry_variants"] = list(ordered_variants)
+            capability["evidence_variants"] = list(ordered_variants)
+            available = capability.setdefault("available_when", {})
+            available["variant_ids"] = list(ordered_variants)
+            available["facts_by_variant"] = facts_by_variant
+            fallback_status = str(
+                capability.get("availability_status") or "discovered")
+            fallback_requires = copy.deepcopy(
+                list(capability.get("requires") or []))
+            available["availability_by_variant"] = {
+                variant_id: fallback_status
+                for variant_id in ordered_variants
+            }
+            available["requires_by_variant"] = {
+                variant_id: copy.deepcopy(fallback_requires)
+                for variant_id in ordered_variants
+            }
+
     @classmethod
     def load(cls, path: str) -> "StateGraph":
         """Load schema v3 and migrate v1/v2 node-link graphs."""
@@ -1869,6 +1973,7 @@ class StateGraph:
         if schema_version < 3:
             graph._migrate_legacy_page_identity()
         graph._rebuild_page_catalog()
+        graph._repair_capability_variant_membership()
         max_event = max(
             (int(item.get("action_index", 0) or 0)
              for item in graph.transition_events),

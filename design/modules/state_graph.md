@@ -12,6 +12,8 @@
 - `register_capability_candidates(state_id, candidates)`：把当前视觉观察得到的 `discovered` 能力合并到页面、变体和全局能力目录。
 - `record_action_event(...) -> action_index`：在真实 GUI 动作交给环境前，把 `outcome=attempted` 的 attempt 追加到对应语义 `ActionEdge`；环境返回、抛错和落地验收只更新这一条 attempt。名称为 schema v2 API 兼容，不再创建顶层事件账本。
 - `update_action_event(action_index, ...)`：补充同一 attempt 的 target、outcome、landing、evidence 与 committed 状态。
+- `merge_action_event_evidence(action_index, evidence)`：把 Region transition、Observer
+  等独立事实合并进同一 attempt，不覆盖此前已经记录的执行或状态证据。
 - `add_transition(...) -> action_index`：提交真实落地动作，更新对应 `ActionEdge`，并在 `landing_verified is True` 时允许能力晋升和路由引用。
 - `routing_graph` / `routing_view()`：派生只含 `routing_verified=true` 动作边的 NetworkX `DiGraph`，供 Router 与 M13 使用。
 - `transition_events`：从 `action_edges[].attempts` 生成的只读 schema v2 兼容视图；不能赋值，也不会写入 v3 JSON。
@@ -108,6 +110,11 @@ node, graph node, registry, and node metadata.
 
 一个 attempt 至少记录 `action_index/source/target/outcome/detail/landing_verified/committed/timestamp/evidence`。成功、失败、no-effect、permission gate、off-app、crash 都追加到所属动作边，不维护第二份顶层日志。早期 target 未知的失败可以先挂在未解析语义边上；后续同一 selector 成功落地时，该边原地补 target，历史失败不会丢失。同一 source/target 的不同按钮或动作拥有不同 `action_edge_id`；同一稳定控件上的 `CLICK`、`RIGHT_CLICK` 等不同原生动作也分别保存，不会再被 `DiGraph` 或“按钮已访问”压缩。
 
+同页新变体的节点可保存 `region_partition_mapping` 与 `region_transition`。后者的
+`introduced_regions[].introduced_by_attempt_id` 是“哪个真实动作引入了哪个 Region”
+的审计事实；同一结构也合并到该 attempt 的 `evidence.region_transition`。验证通过的
+capability 将可用的 `introduced_region` 暴露为 `region_ref` observable，供后续采集引用。
+
 真实 CLICK 的 attempt 必须先于 `env.step()` 入账；调用返回后先更新为 `executed`，随后再补 target、effect 和 landing。若后端抛错，即使点击可能已经送达，原 attempt 也保留并更新为 `execution_error`、`landing_verified=false`，不能因异常丢失真实操作，也不能进入路由。
 
 持久动作和 capability recipe 会递归剥离坐标、bbox、center 等观察期 geometry，只保留可在另一环境重新 grounding 的语义 selector。截图、元素 bbox 和视觉 fingerprint 仍保存在节点 sidecar/节点证据中，但不是便携动作契约。
@@ -134,7 +141,10 @@ node, graph node, registry, and node metadata.
 - hard cap、error、off-app、budget、timeout 或未知终止都不是完成证据；
 - 已完成的共享 region 不会被后续 reuse/skip 记录降级；失败或截断记录则保留到一次新的真实滚动补齐 bottom 与 top 证据。
 
-resume/重访不会因为节点已经存在就跳过滚动：移动端页级 scope 缺失或 `complete!=true` 时重新聚合，桌面共享 region 只复用已完成记录，缺失或未完成时重新审计。证书还要求每个已登记 Page@Variant 至少被一个 scroll scope 覆盖，因此只有 frontier 为空但缺滚动证据的图仍是不完整图。
+新 Region 首次观察后建立一次有界行为审计；移动端显式页级 scope 与桌面稳定 Region scope
+若已开始但 `complete!=true`，仍须补齐。桌面共享 Region 复用已完成记录，普通重访与历史
+静态 State 不因 ledger 缺失而逐节点重滚。证书要求所有已开始的 scope 完整，并要求
+`scrollable=true` 的 Region 有完整证据；它不再要求每个 Page@Variant 各自拥有重复 scope。
 
 恢复时 `graph.json` 的 State 集合高于截图 sidecar：权威图中没有的同 ID 截图不能把一次新登记
 变成重访。新 State 会覆盖这类中断孤儿截图；已知 State 的正常重访仍保留首次 canonical
@@ -146,14 +156,19 @@ screenshot。
 
 1. `schema_materials`：原生 schema v3 的 nodes/pages/variants/capabilities/action edges/attempts/scroll ledger 等材料完整且引用、id 和类型一致，不并存旧顶层 `transition_events`；
 2. `frontier_exhaustion`：持久 `stop_reason=frontier_empty`；
-3. `scroll_exhaustion`：每个 scope 证明 static/bottom 边界和回顶，且覆盖每个节点；
+3. `scroll_exhaustion`：每个已开始的 scope 证明 static/bottom 边界和回顶，且所有明确
+   `scrollable=true` 的稳定 Region 均有完整 scope；同一 Region 证据可覆盖多个 Variant；
 4. `control_coverage`：每个交互控件有真实 verified attempt、允许的终态、显式 back、Explorer 的 `semantic_only` 结案、由真实 verified attempt 支撑的 `covered` 代表、合格同构 group 代表或非导航/非 stateful 的 grounded inventory capability；`covered` 代表可以来自当前 State，也可以由 `covered_by_state + covered_by` 指向同一稳定 Region 的另一 State，但它只证明 Explorer 覆盖关系，不成为当前来源的 verified attempt；单独 `selected=true` 或 `visited=true` 不算证据；navigation group alias 只允许由真实 `verified_attempt` 代表覆盖，代表自身的 abnormal/no-effect、back 或 inventory 只能关闭自身，不能替同组未执行导航项结案；
 5. `state_restoration`：每个 stateful probe 都有同 `mutation_id` 的真实、已验证逆操作并回到原值；
 6. `page_variant_consistency`：node、page、variant 与 ActionEdge 的身份和双向引用一致；
 7. `routing_reachability`：恰有一个根，所有节点都由 raw verified attempts 可达，且没有标记为 unreachable 的节点；
 8. `capability_integrity`：capability 的 page/variant/source/target/action-edge 引用均落地，verified capability 还必须有 verified edge、observable effect 和 success predicate。
 
-`frontier_empty` 只是第 2 项，绝不单独等于“遍历完成”。证书的限定 scope 是：**当前应用/环境 fixture 中，在当前视觉感知与安全策略下已经发现且可达的功能表面**。它不能证明从未被感知、被安全策略排除、受另一权限/账户/硬件/数据状态约束的功能不存在，也不能外推到另一 OS、应用版本、locale 或 fixture。
+`frontier_empty` 只是第 2 项，绝不单独等于“遍历完成”。对
+`perception_mode=region_lazy` 的节点，`control_coverage` 还要求持久化
+`region_observation` 非空且每个 Region 都是 `complete`；`pending`、`retry` 或
+`unresolved` 都产生 `region_inventory_incomplete`，即使当前没有已登记按钮也不能据此
+认证“没有功能”。证书的限定 scope 是：**当前应用/环境 fixture 中，在当前视觉感知与安全策略下已经发现且可达的功能表面**。它不能证明从未被感知、被安全策略排除、受另一权限/账户/硬件/数据状态约束的功能不存在，也不能外推到另一 OS、应用版本、locale 或 fixture。
 
 控件 ID 允许为数值 `0`；完成证书会把它规范化为字符串 `"0"`，不会把合法的首个控件误判为
 缺少身份。恢复覆盖只认 source-local verified action attempt；element 快照中的 optimistic

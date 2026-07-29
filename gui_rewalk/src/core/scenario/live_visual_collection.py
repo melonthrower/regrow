@@ -59,6 +59,7 @@ class EngineVisualAdapter:
         self.pause = max(0.0, float(pause))
         self._last_obs: Any = None
         self._last_live_elements: List[Any] = []
+        self._result_bindings: Dict[str, Dict[str, Any]] = {}
 
     @property
     def current_node_id(self) -> Optional[str]:
@@ -174,7 +175,10 @@ class EngineVisualAdapter:
                 # pointer geometry is then derived from this frame alone.
                 before = self.capture()
                 source_node = self.identify(before)
-                step_grounded = self._ground_recipe_step(raw_step, before)
+                semantic_step = self._apply_result_binding(
+                    raw_step, self._result_bindings)
+                step_grounded = self._ground_recipe_step(
+                    semantic_step, before)
                 if step_grounded is None:
                     raise RuntimeError("semantic recipe step could not be grounded")
                 actions = step_grounded.get("actions")
@@ -183,7 +187,7 @@ class EngineVisualAdapter:
                 record = {
                     "recipe_step_index": index,
                     "source_node_id": source_node,
-                    "semantic_step": copy.deepcopy(dict(raw_step)),
+                    "semantic_step": copy.deepcopy(dict(semantic_step)),
                     "grounding_source": step_grounded.get("grounding_source", ""),
                     "actions": [],
                 }
@@ -200,7 +204,17 @@ class EngineVisualAdapter:
                     if isinstance(result, Mapping):
                         self._last_obs = result
                 result = self.settle(result)
-                record["settled_node_id"] = self.identify(result)
+                settled_node = self.identify(result)
+                record["settled_node_id"] = settled_node
+                binding_name = self._binding_name(raw_step.get("bind_result"))
+                if binding_name:
+                    binding = self._introduced_region_binding(
+                        source_node, settled_node)
+                    if binding is None:
+                        raise RuntimeError(
+                            f"result binding {binding_name!r} is unresolved")
+                    self._result_bindings[binding_name] = binding
+                    record["result_binding"] = copy.deepcopy(binding)
             except Exception as exc:
                 grounding["failed_recipe_index"] = index
                 grounding["failure_reason"] = str(exc)
@@ -218,6 +232,63 @@ class EngineVisualAdapter:
         # accepts semantic selectors, ignores persisted geometry, and validates
         # every direct keyboard/scroll contract before env.step.
         return self._ground_prerequisite_action(step, observation)
+
+    @staticmethod
+    def _binding_name(raw: Any) -> str:
+        if isinstance(raw, Mapping):
+            return str(raw.get("name") or "").strip()
+        return str(raw or "").strip()
+
+    @staticmethod
+    def _apply_result_binding(
+        step: Mapping[str, Any], bindings: Mapping[str, Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        resolved = copy.deepcopy(dict(step))
+        selector = resolved.get("selector")
+        if not isinstance(selector, Mapping):
+            return resolved
+        selector = dict(selector)
+        name = str(selector.pop("region_ref", "") or "").strip()
+        if not name:
+            resolved["selector"] = selector
+            return resolved
+        binding = bindings.get(name)
+        if not isinstance(binding, Mapping):
+            raise RuntimeError(f"unknown result binding {name!r}")
+        region_ids = [
+            str(value) for value in binding.get("region_ids") or [] if value]
+        if not region_ids:
+            raise RuntimeError(f"result binding {name!r} has no Region")
+        selector["region_ids"] = region_ids
+        resolved["selector"] = selector
+        return resolved
+
+    def _introduced_region_binding(
+        self, source_node: Any, target_node: Any,
+    ) -> Optional[Dict[str, Any]]:
+        data = getattr(self.engine, "_state_data", {}).get(
+            str(target_node or "")) or {}
+        transition = data.get("region_transition")
+        if not isinstance(transition, Mapping):
+            return None
+        if str(transition.get("source_state_id") or "") != str(
+                source_node or ""):
+            return None
+        result = transition.get("result_binding")
+        if not isinstance(result, Mapping) or str(
+                result.get("status") or "") not in {"bound", "candidate_set"}:
+            return None
+        region_ids = [
+            str(value) for value in result.get("region_ids") or [] if value]
+        if not region_ids:
+            return None
+        return {
+            "kind": "introduced_region",
+            "source_node_id": str(source_node or ""),
+            "target_node_id": str(target_node or ""),
+            "attempt_id": str(result.get("attempt_id") or ""),
+            "region_ids": region_ids,
+        }
 
     def settle(self, execution_result: Any = None) -> Any:
         observation = execution_result if isinstance(execution_result, Mapping) \
@@ -387,6 +458,7 @@ class EngineVisualAdapter:
                 ("name", "name"),
                 ("text", "label"),
                 ("region", "region"),
+                ("region_ids", "region_ids"),
                 ("element_type", "element_type"),
                 ("type", "element_type"),
                 ("role", "element_type"),
@@ -429,6 +501,7 @@ class EngineVisualAdapter:
                         selector_value.get("label"),
                         selector_value.get("name")],
                 region=str(selector_value.get("region") or ""),
+                region_ids=selector_value.get("region_ids") or [],
                 element_type=str(selector_value.get("element_type")
                                  or selector_value.get("type") or "slider"),
             )
@@ -483,6 +556,7 @@ class EngineVisualAdapter:
                         selector_value.get("text"),
                     ],
                     region=str(selector_value.get("region") or ""),
+                    region_ids=selector_value.get("region_ids") or [],
                     element_type=str(
                         selector_value.get("element_type")
                         or selector_value.get("type") or ""),
@@ -539,6 +613,7 @@ class EngineVisualAdapter:
                 element_ids=[element_id],
                 labels=labels,
                 region=str(primitive.get("region") or ""),
+                region_ids=primitive.get("region_ids") or [],
                 element_type=str(primitive.get("element_type") or ""),
             )
             action = self._pointer_for(target, obs, action_type)
@@ -617,24 +692,33 @@ class EngineVisualAdapter:
         element_ids: Iterable[Any],
         labels: Iterable[Any],
         region: str = "",
+        region_ids: Iterable[Any] = (),
         element_type: str = "",
     ) -> Any:
         wanted_ids = {str(value) for value in element_ids if value not in (None, "")}
         wanted_labels = [_norm(value) for value in labels if _norm(value)]
+        wanted_region_ids = {
+            str(value) for value in region_ids if value not in (None, "")}
+        scoped_matches = []
         for element in self._last_live_elements:
-            if not _element_matches_scope(element, region, element_type):
+            if not _element_matches_scope(
+                    element, region, element_type, wanted_region_ids):
                 continue
             if wanted_ids and str(getattr(element, "id", "")) in wanted_ids:
                 return element
             name = _norm(getattr(element, "name", ""))
             if any(name == label or name in label or label in name
                    for label in wanted_labels):
-                return element
+                scoped_matches.append(element)
+        if scoped_matches:
+            return scoped_matches[0] if (
+                len(scoped_matches) == 1 or not wanted_region_ids) else None
         return self._stored_element(
             node_id,
             element_ids=element_ids,
             labels=labels,
             region=region,
+            region_ids=wanted_region_ids,
             element_type=element_type,
         )
 
@@ -645,15 +729,19 @@ class EngineVisualAdapter:
         element_ids: Iterable[Any],
         labels: Iterable[Any],
         region: str = "",
+        region_ids: Iterable[Any] = (),
         element_type: str = "",
     ) -> Any:
         data = getattr(self.engine, "_state_data", {}).get(node_id) or {}
         elements = list(data.get("elements") or [])
         wanted_ids = {str(value) for value in element_ids if value not in (None, "")}
+        wanted_region_ids = {
+            str(value) for value in region_ids if value not in (None, "")}
         if wanted_ids:
             for element in elements:
                 if str(getattr(element, "id", "")) in wanted_ids \
-                        and _element_matches_scope(element, region, element_type):
+                        and _element_matches_scope(
+                            element, region, element_type, wanted_region_ids):
                     return element
         wanted_labels = [_norm(value) for value in labels if _norm(value)]
         region = str(region or "")
@@ -661,18 +749,22 @@ class EngineVisualAdapter:
             exact = [
                 element for element in elements
                 if _norm(getattr(element, "name", "")) == wanted
-                and _element_matches_scope(element, region, element_type)
+                and _element_matches_scope(
+                    element, region, element_type, wanted_region_ids)
             ]
             if exact:
-                return exact[0]
+                return exact[0] if (
+                    len(exact) == 1 or not wanted_region_ids) else None
             fuzzy = [
                 element for element in elements
                 if (_norm(getattr(element, "name", "")) in wanted
                     or wanted in _norm(getattr(element, "name", "")))
-                and _element_matches_scope(element, region, element_type)
+                and _element_matches_scope(
+                    element, region, element_type, wanted_region_ids)
             ]
             if fuzzy:
-                return fuzzy[0]
+                return fuzzy[0] if (
+                    len(fuzzy) == 1 or not wanted_region_ids) else None
         return None
 
     def _click_for(self, target: Any, obs: Any) -> Optional[Dict[str, Any]]:
@@ -788,7 +880,15 @@ def _without_persisted_geometry(value: Any) -> Any:
     return value
 
 
-def _element_matches_scope(element: Any, region: str, element_type: str) -> bool:
+def _element_matches_scope(
+    element: Any, region: str, element_type: str,
+    region_ids: Iterable[Any] = (),
+) -> bool:
+    wanted_region_ids = {
+        str(value) for value in region_ids if value not in (None, "")}
+    if wanted_region_ids and str(
+            getattr(element, "region_id", "") or "") not in wanted_region_ids:
+        return False
     if region and _norm(getattr(element, "region", "")) != _norm(region):
         return False
     if not element_type:

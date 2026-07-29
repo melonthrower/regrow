@@ -6,25 +6,54 @@ from ..action_space import action_prompt_lines, is_android
 
 
 APP_FOCUS_PROMPT = (
-    "我正在遍历目标应用：【{app}】。判断当前前景交互界面是否仍由目标应用拥有。\n"
-    "on_app=true：目标应用拥有当前可交互界面；不接管交互的常驻系统边缘界面不改变"
-    "这个判断。\n"
-    "on_app=false：目标应用不再拥有前景交互，或者当前交互已由系统、其他应用、"
-    "异常界面接管。证据不足以确认所有权时也返回 false，kind=unknown。\n"
-    "kind 定义：on_app 表示目标应用拥有交互；target_missing 表示目标应用界面已经"
-    "消失；crash_dialog 表示异常终止界面接管交互；external_app 表示其他应用接管"
-    "交互；system_overlay 表示系统界面接管交互；无法确定用 unknown。\n"
-    "只输出 JSON：{{\"on_app\": true 或 false, \"kind\": \"on_app | "
-    "target_missing | crash_dialog | external_app | system_overlay | unknown\", "
-    "\"reason\": \"一句话\"}}"
+    "Judge whether the current foreground interactive interface is still owned "
+    "by the target application: {app}.\n"
+    "Return on_app=true when the target application owns the current interactive "
+    "surface. An ordinary page, detail view, dialog, or menu inside the target "
+    "application remains on-app even if its visual style resembles a common or "
+    "system application.\n"
+    "Return on_app=false only when visible evidence shows that the target "
+    "application is gone, crashed, or interaction has been taken over by the "
+    "system or a different application. If ownership cannot be established, use "
+    "kind=unknown.\n"
+    "Kinds: on_app, target_missing, crash_dialog, external_app, system_overlay, "
+    "unknown.\n"
+    "Output JSON only: {{\"on_app\":true|false,\"kind\":\"on_app|target_missing|"
+    "crash_dialog|external_app|system_overlay|unknown\",\"reason\":\"one concise "
+    "sentence\"}}"
 )
+
+
+def build_app_focus_prompt(app: str, context=None) -> str:
+    """Build a focus judgment with optional source-action continuity."""
+    prompt = APP_FOCUS_PROMPT.format(app=app)
+    if not context:
+        return prompt
+    source = str(context.get("source_interface") or "(unknown)")
+    control = str(context.get("activated_control") or "(unknown)")
+    purpose = str(context.get("control_purpose") or "(unknown)")
+    expected_effect = str(
+        context.get("expected_immediate_effect") or "(unknown)")
+    return "\n".join([
+        "Image 1 is a confirmed screen of the target application immediately "
+        "before an action. Image 2 is the fresh screen immediately after it.",
+        f"Source interface: {source}.",
+        f"Activated control: {control}. Purpose: {purpose}.",
+        f"Expected immediate effect: {expected_effect}.",
+        "Use the transition continuity as evidence. If image 2 is a plausible "
+        "direct destination or surface opened by that control and has no explicit "
+        "different-owner evidence, treat it as part of the target application. "
+        "Visual resemblance to another familiar application is not ownership "
+        "evidence by itself.",
+        prompt,
+    ])
 
 INTERRUPTION_DISMISS_PROMPT = (
     "判断当前前景界面是否是临时打断层，以及候选是否会直接关闭该层并返回被打断的"
     "界面。\n"
     "只有同时确认这两点时才允许 click。会继续当前流程、接受其后果、进入其他功能，"
     "或者本身不是可操作控件的候选，都不是关闭动作。\n"
-    "画面上探测到的可点元素(编号 + 名字 + 类别):\n{candidates}\n\n"
+    "画面上探测到的可点元素(编号 + 名字 + 用途 + 预期即时效果):\n{candidates}\n\n"
     "一次只判断并关闭当前最前层。若不存在临时打断层、没有能直接关闭它的候选，"
     "或者因果结果不确定，返回 done。\n"
     "只输出 JSON:{{\"action\": \"click\" 或 \"done\", "
@@ -77,6 +106,7 @@ def build_return_path_prompt(source_name, target_name, transition, candidates,
 
 __all__ = [
     "APP_FOCUS_PROMPT",
+    "build_app_focus_prompt",
     "INTERRUPTION_DISMISS_PROMPT",
     "STATEFUL_RISK_PROMPT",
     "build_return_path_prompt",

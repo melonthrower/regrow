@@ -68,6 +68,45 @@ def bbox_area_xywh(bbox: Any) -> float:
     return max(0.0, width) * max(0.0, height)
 
 
+def _point_inside_xyxy(point: Any, bbox: Any) -> bool:
+    try:
+        x, y = float(point[0]), float(point[1])
+        x0, y0, x1, y1 = [float(value) for value in bbox]
+    except (TypeError, ValueError, IndexError):
+        return False
+    return x0 <= x <= x1 and y0 <= y <= y1
+
+
+def _target_overlaps_region(target: VisualElement, region_bbox: Any) -> bool:
+    try:
+        tx, ty, tw, th = [
+            float(value) for value in target.bbox_xywh]
+        rx0, ry0, rx1, ry1 = [
+            float(value) for value in region_bbox]
+    except (TypeError, ValueError, IndexError):
+        return False
+    return (
+        min(tx + tw, rx1) > max(tx, rx0)
+        and min(ty + th, ry1) > max(ty, ry0)
+    )
+
+
+def _repair_element_region_bbox(
+    element: VisualElement, target: VisualElement,
+) -> List[int]:
+    region_bbox = list(getattr(element, "region_bbox", []) or [])
+    tx, ty, tw, th = [float(value) for value in target.bbox_xywh]
+    repaired = [
+        min(float(region_bbox[0]), tx),
+        min(float(region_bbox[1]), ty),
+        max(float(region_bbox[2]), tx + tw),
+        max(float(region_bbox[3]), ty + th),
+    ]
+    result = [int(round(value)) for value in repaired]
+    element.region_bbox = result
+    return result
+
+
 def overlay_surface_binding(
     element: VisualElement,
 ) -> Optional[Tuple[str, List[int]]]:
@@ -386,6 +425,87 @@ class LiveTargeting:
                     "diagnostic": diagnostic,
                 }
                 return None
+            if binding is not None and not _point_inside_xyxy(
+                    target.center, [
+                        binding[1][0],
+                        binding[1][1],
+                        binding[1][0] + binding[1][2],
+                        binding[1][1] + binding[1][3],
+                    ]):
+                failed_review = {
+                    "accepted": False,
+                    "status": "surface_mismatch",
+                    "reason": (
+                        "grounded click point is outside the active surface"),
+                }
+                self._record_semantic_attempt(
+                    shot=shot, stored_target=elem, target_attempt=1,
+                    diagnostic=diagnostic, reviewer=failed_review,
+                    grounded_target=target, outcome="surface_mismatch")
+                self.last_observation = {
+                    "status": "surface_mismatch",
+                    "method": "semantic_target_grounding",
+                    "fresh": target,
+                    "review": failed_review,
+                    "diagnostic": diagnostic,
+                }
+                return None
+            region_bbox = getattr(elem, "region_bbox", None)
+            if isinstance(region_bbox, (list, tuple)) and len(region_bbox) == 4:
+                inside_region = _point_inside_xyxy(
+                    target.center, region_bbox)
+                if not inside_region:
+                    cropped_attempt = diagnostic.get("cropped_attempt")
+                    boundary_repair = (
+                        isinstance(cropped_attempt, dict)
+                        and cropped_attempt.get("status") == "region_mismatch"
+                        and _target_overlaps_region(target, region_bbox)
+                    )
+                    if boundary_repair:
+                        previous_region_bbox = list(region_bbox)
+                        repaired_region_bbox = _repair_element_region_bbox(
+                            elem, target)
+                        validation = {
+                            "accepted": True,
+                            "status": "region_boundary_repaired",
+                            "reason": (
+                                "full-frame grounding found the same target "
+                                "overlapping a truncated Region boundary"),
+                            "previous_region_bbox": previous_region_bbox,
+                            "repaired_region_bbox": repaired_region_bbox,
+                        }
+                        self._record_semantic_attempt(
+                            shot=shot, stored_target=elem, target_attempt=1,
+                            diagnostic=diagnostic, reviewer=validation,
+                            grounded_target=target,
+                            outcome="region_boundary_repaired")
+                        self.last_observation = {
+                            "status": "matched",
+                            "method": "semantic_target_grounding",
+                            "fresh": target,
+                            "review": validation,
+                            "diagnostic": diagnostic,
+                        }
+                        return [
+                            int(target.center[0]), int(target.center[1])]
+                    failed_review = {
+                        "accepted": False,
+                        "status": "region_mismatch",
+                        "reason": (
+                            "grounded click point is outside the target Region"),
+                    }
+                    self._record_semantic_attempt(
+                        shot=shot, stored_target=elem, target_attempt=1,
+                        diagnostic=diagnostic, reviewer=failed_review,
+                        grounded_target=target, outcome="region_mismatch")
+                    self.last_observation = {
+                        "status": "region_mismatch",
+                        "method": "semantic_target_grounding",
+                        "fresh": target,
+                        "review": failed_review,
+                        "diagnostic": diagnostic,
+                    }
+                    return None
             validation = {
                 "accepted": True,
                 "status": "locator_schema_validated",

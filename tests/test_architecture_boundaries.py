@@ -174,6 +174,7 @@ def test_agent_roles_are_canonical_and_old_module_is_identity_shim() -> None:
         "identity.py",
         "interruption.py",
         "memory.py",
+        "observer.py",
         "review.py",
     }
     for path in agent_files:

@@ -49,6 +49,14 @@ def test_generator_preserves_per_ref_desired_outcome(tmp_path: Path) -> None:
                         "param": {"type": "none"},
                         "elements": ["toggle"],
                         "availability_status": "verified",
+                    },
+                    {
+                        "capability_id": "cap_visible_only",
+                        "name": "Visible but unverified control",
+                        "param": {"type": "none"},
+                        "elements": ["unverified"],
+                        "status": "discovered",
+                        "availability_status": "discovered",
                     }
                 ],
             }
@@ -63,6 +71,7 @@ def test_generator_preserves_per_ref_desired_outcome(tmp_path: Path) -> None:
     instructions = generator.generate(n=1)
 
     assert "desired_outcomes" in agent.prompt
+    assert "Visible but unverified control" not in agent.prompt
     assert len(instructions) == 1
     ref = instructions[0].capability_refs[0]
     assert ref.desired_outcome is False

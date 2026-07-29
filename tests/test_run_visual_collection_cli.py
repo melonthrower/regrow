@@ -184,6 +184,24 @@ def main_test() -> int:
         else:
             raise AssertionError("unknown capability must fail closed")
 
+        broken["capability_refs"][0]["capability_id"] = "toggle-bluetooth"
+        instruction.write_text(json.dumps(broken), encoding="utf-8")
+        capability_path = node_dir / "n1" / "page_capabilities.json"
+        unverified = json.loads(capability_path.read_text(encoding="utf-8"))
+        unverified["capabilities"][0].update({
+            "status": "discovered",
+            "availability_status": "discovered",
+        })
+        capability_path.write_text(
+            json.dumps(unverified), encoding="utf-8")
+        try:
+            prepare_collection(args)
+        except ValueError as exc:
+            assert "formal collection requires verified action evidence" in str(exc)
+        else:
+            raise AssertionError(
+                "discovered capability must not enter formal collection")
+
     print("PASS M13 CLI offline config")
     return 0
 

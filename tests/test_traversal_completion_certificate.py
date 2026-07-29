@@ -416,6 +416,65 @@ def test_frontier_scroll_and_controls_each_fail_closed() -> None:
     assert "visited is not execution evidence" in orphan["evidence"]["reason"]
 
 
+def test_one_completed_stable_region_scroll_scope_covers_all_mapped_variants():
+    graph = _happy_graph()
+    for node in graph["nodes"]:
+        node["semantic_blocks"] = [{
+            "region_id": "shared-region",
+            "role": "shared content",
+            "scrollable": True,
+        }]
+    graph["scroll_ledger"] = [{
+        "scope_id": "region:shared-region",
+        "state_ids": ["network"],
+        "region_id": "shared-region",
+        "classification": "static",
+        "termination": "static",
+        "bottom_reached": True,
+        "top_restored": True,
+        "complete": True,
+    }]
+
+    report = evaluate_traversal_completion(graph)
+
+    assert report["checks"]["scroll_exhaustion"]["passed"] is True
+    assert report["checks"]["scroll_exhaustion"]["evidence"][
+        "required_regions"] == 1
+    assert report["checks"]["scroll_exhaustion"]["evidence"][
+        "covered_regions"] == 1
+
+
+def test_static_regions_do_not_force_old_states_through_a_scroll_audit():
+    graph = _happy_graph()
+    for index, node in enumerate(graph["nodes"]):
+        node["semantic_blocks"] = [{
+            "region_id": f"static-region-{index}",
+            "role": "visible controls",
+            "scrollable": False,
+        }]
+    graph["scroll_ledger"] = []
+
+    report = evaluate_traversal_completion(graph)
+
+    assert report["checks"]["scroll_exhaustion"]["passed"] is True
+    assert report["checks"]["scroll_exhaustion"]["evidence"][
+        "required_regions"] == 0
+
+
+def test_region_lazy_node_cannot_certify_with_unobserved_region() -> None:
+    graph = _happy_graph()
+    graph["nodes"][0]["perception_mode"] = "region_lazy"
+    graph["nodes"][0]["region_observation"] = {
+        "network:r0": {"status": "complete", "attempts": 1},
+        "network:r1": {"status": "pending", "attempts": 0},
+    }
+
+    report = evaluate_traversal_completion(graph)
+
+    _assert_failed(
+        report, "control_coverage", "region_inventory_incomplete")
+
+
 def test_navigation_group_alias_requires_verified_representative() -> None:
     for terminal_reason in ("external_app", "no_effect"):
         graph = _happy_graph()

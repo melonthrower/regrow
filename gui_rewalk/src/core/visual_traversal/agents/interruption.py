@@ -45,7 +45,9 @@ class InterruptionDismisser:
             return done
         by_id = {pid: e for pid, e in enumerate(candidates)}
         cand_lines = "\n".join(
-            f"  [{pid}] {e.name or '(无名)'}  类别={getattr(e, 'category', '?') or '?'}"
+            f"  [{pid}] {e.name or '(无名)'}  "
+            f"用途={getattr(e, 'purpose', '') or '(未知)'}  "
+            f"预期即时效果={getattr(e, 'expected_immediate_effect', '') or '(未知)'}"
             for pid, e in enumerate(candidates))
         prompt = INTERRUPTION_DISMISS_PROMPT.format(candidates=cand_lines)
         try:

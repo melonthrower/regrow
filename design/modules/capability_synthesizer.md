@@ -38,7 +38,18 @@ screenshot.png + elements.json + state_meta.json
 - `effects/success_predicate/observables`；
 - 验证后补充的 `action_edge_ids/target_pages/target_variants`。
 
+当 verified action 的实际落地是同一 Page 的新 Variant，且 Region 映射证明它引入
+了新区块时，在线 capability 的 effect 使用 `kind=region_introduction`，并携带
+`result_binding`；`observables` 暴露 `type=region_ref`。这不是 VLM 对按钮效果的预测，
+而是动作前后 Region 差异与 attempt provenance 的投影。
+
 稳定 `capability_id` 由 `page_id + semantic_key` 生成。同一页面的多个变体观察到同一能力时合并为一条 page-level 能力，并累积 `available_when.variant_ids`；例如 `open_alarm_detail` 可以只在 `has_alarm` 变体可用。具体闹钟时间、联系人名等内容数据不会被写成页面身份或持久参数值，运行时从可见 group/参数槽重新绑定。
+
+resume/load 时，Variant 可用性以 capability 的 grounded
+`source_elements[].state_id` 为事实来源：每个来源引用改写为该 State 当前持久
+`variant_id`，`entry_variants/evidence_variants/available_when.variant_ids` 重建为这些来源
+实际覆盖的 Variant 集合。能力只在一个 Variant 出现就只标记该 Variant；多个 Variant 都有
+来源证据才同时标记，旧的悬空 Variant 引用不保留。
 
 看到控件不等于验证业务效果：
 
@@ -71,6 +82,11 @@ screenshot.png + elements.json + state_meta.json
 - `availability_status/risk_level/action_steps`
 
 `Capability.from_raw()` 继续读取历史 `action_recipe/actions`，但缺失执行字段时使用空列表或未知状态，不把描述性旧能力凭空升级为已验证能力。`bind_context(app_id,node_id,page_name)` 只补稳定 provenance。`capability_instruction_gen.py` 和联邦 catalog 继续传递上述字段给 M13；M13 的 prerequisite runtime 保留，和遍历期能力发现是不同阶段。
+
+正式 instruction 生成不会把显式标为 `discovered`、`unknown` 或其他非
+`verified` 状态的新能力作为候选。为兼容尚未写入生命周期字段的历史 artifact，只有
+`status` 和 `availability_status` 都缺失的旧记录继续进入生成器；这不把它升级为
+verified，正式 M13 加载时仍须通过更严格的 verified gate。
 
 ## 2026-07-11 修改与验证
 

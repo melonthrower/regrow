@@ -350,7 +350,16 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         def _update_event(**changes):
             if (_event_index is not None
                     and hasattr(host.graph, "update_action_event")):
-                host.graph.update_action_event(_event_index, **changes)
+                evidence = changes.pop("evidence", None)
+                if changes:
+                    host.graph.update_action_event(_event_index, **changes)
+                if evidence is not None and hasattr(
+                        host.graph, "merge_action_event_evidence"):
+                    host.graph.merge_action_event_evidence(
+                        _event_index, evidence)
+                elif evidence is not None:
+                    host.graph.update_action_event(
+                        _event_index, evidence=evidence)
         try:
             obs = host.env.step(action, pause=DEFAULT_PAUSE)
         except Exception as exc:
@@ -423,13 +432,6 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
                 return done(StageDirective.CONTINUE)
             failure_count = host._record_click_failure(
                 current_id, elem, "visible_target_not_confirmed") or 1
-            if failure_count < 2:
-                live_center = host._live_center_for(elem, current_obs)
-                if _region_guard_reject(elem, live_center):
-                    live_center = None
-                if live_center is None:
-                    host._record_click_failure(
-                        current_id, elem, "visible_target_not_confirmed")
             if live_center is None:
                 return done(StageDirective.CONTINUE)
         if live_center != list(elem.center):
@@ -454,7 +456,8 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         action["parameters"] = parameters
     _verify_effect = bool(host._verify_navigation_effect)
     _before_shot = ((current_obs or {}).get("screenshot")
-                    if (_verify_effect or host.review_debug.enabled)
+                    if (_verify_effect or host.review_debug.enabled
+                        or getattr(host, "focus_guard", None) is not None)
                     else None)
     _attempt_label = (host._stateful_edge_label(
                           elem,
@@ -481,7 +484,16 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     def _update_event(**changes):
         if _event_index is not None \
                 and hasattr(host.graph, "update_action_event"):
-            host.graph.update_action_event(_event_index, **changes)
+            evidence = changes.pop("evidence", None)
+            if changes:
+                host.graph.update_action_event(_event_index, **changes)
+            if evidence is not None and hasattr(
+                    host.graph, "merge_action_event_evidence"):
+                host.graph.merge_action_event_evidence(
+                    _event_index, evidence)
+            elif evidence is not None:
+                host.graph.update_action_event(
+                    _event_index, evidence=evidence)
     try:
         obs = host.env.step(action, pause=DEFAULT_PAUSE)
     except Exception as e:
@@ -499,7 +511,12 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     _update_event(outcome="executed")
     if host._settle_enabled:
         obs = host._settle(obs)
-    obs, relaunched, on_app = host._ensure_on_app(obs)
+    ensure_after_action = getattr(host, "_ensure_on_app_after_action", None)
+    if callable(ensure_after_action):
+        obs, relaunched, on_app = ensure_after_action(
+            obs, _before_shot, elem, current_id)
+    else:
+        obs, relaunched, on_app = host._ensure_on_app(obs)
     current_obs = obs
 
     next_cursor = RunCursor(

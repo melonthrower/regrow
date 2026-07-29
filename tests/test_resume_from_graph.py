@@ -69,6 +69,8 @@ def _runtime_refs(engine):
         "router_graph": engine.router.graph,
         "router_regions": engine.router.regions,
         "router_state_data": engine.router.state_data,
+        "identity_registry": engine.identity_resolver.registry,
+        "identity_state_data": engine.identity_resolver.state_data,
         "live_sync": engine.graph._live_sync,
     }
 
@@ -86,6 +88,8 @@ def _assert_runtime_refs_unchanged(engine, before):
     assert engine.router.graph is before["router_graph"]
     assert engine.router.regions is before["router_regions"]
     assert engine.router.state_data is before["router_state_data"]
+    assert engine.identity_resolver.registry is before["identity_registry"]
+    assert engine.identity_resolver.state_data is before["identity_state_data"]
     assert engine.graph._live_sync == before["live_sync"]
 
 
@@ -159,6 +163,8 @@ def test_resume_rebuilds_ledgers_and_dedups():
         assert eng.router.graph is eng.graph
         assert eng.router.regions is eng.region_registry
         assert eng.router.state_data is eng._state_data
+        assert eng.identity_resolver.registry is eng.registry
+        assert eng.identity_resolver.state_data is eng._state_data
         hook = eng.graph._live_sync
         assert getattr(hook, "__self__", None) is eng
         assert getattr(hook, "__func__", None) is eng._sync_live_to_graph.__func__
@@ -614,6 +620,74 @@ def test_explicit_resume_load_failure_never_starts_fresh():
         print("PASS: invalid explicit resume is fail-closed and preserves graph.json")
 
 
+def test_load_repairs_capability_membership_from_grounded_source_variants():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("clock")
+        graph.add_state(
+            state_id="empty", elements=[{
+                "id": "add", "name": "Add Alarm",
+                "interactive": True, "region_id": "alarm-actions",
+            }],
+            screenshot_path="", app_name="clock",
+            page_name="Alarms", page_id="alarms",
+            variant_id="variant-empty",
+            observed_facts={"alarm_count": 0},
+            visible_capabilities=["cap-add"],
+        )
+        graph.add_state(
+            state_id="populated", elements=[{
+                "id": "add", "name": "Add Alarm",
+                "interactive": True, "region_id": "alarm-actions",
+            }],
+            screenshot_path="", app_name="clock",
+            page_name="Alarms", page_id="alarms",
+            variant_id="variant-populated",
+            observed_facts={"alarm_count": 1},
+            visible_capabilities=["cap-add"],
+        )
+        graph.capabilities["cap-add"] = {
+            "capability_id": "cap-add",
+            "page_id": "alarms",
+            "availability_status": "discovered",
+            "requires": [],
+            "entry_variants": ["stale-variant"],
+            "evidence_variants": ["stale-variant"],
+            "available_when": {
+                "variant_ids": ["stale-variant"],
+                "facts_by_variant": {"stale-variant": {}},
+            },
+            "source_elements": [
+                {
+                    "state_id": "empty", "variant_id": "stale-variant",
+                    "element_id": "add", "element_label": "Add Alarm",
+                },
+                {
+                    "state_id": "populated", "variant_id": "stale-variant",
+                    "element_id": "add", "element_label": "Add Alarm",
+                },
+            ],
+        }
+        path = os.path.join(tmp, "graph.json")
+        graph.save(path)
+
+        loaded = StateGraph.load(path)
+        capability = loaded.capabilities["cap-add"]
+
+        assert capability["entry_variants"] == [
+            "variant-empty", "variant-populated"]
+        assert capability["evidence_variants"] == [
+            "variant-empty", "variant-populated"]
+        assert capability["available_when"]["variant_ids"] == [
+            "variant-empty", "variant-populated"]
+        assert {
+            ref["state_id"]: ref["variant_id"]
+            for ref in capability["source_elements"]
+        } == {
+            "empty": "variant-empty",
+            "populated": "variant-populated",
+        }
+
+
 if __name__ == "__main__":
     test_resume_rebuilds_ledgers_and_dedups()
     test_graph_sync_never_propagates_appearance_uid_between_sources()
@@ -622,4 +696,5 @@ if __name__ == "__main__":
     test_resume_uses_persisted_variant_facts_after_richer_revisit()
     test_resume_reopens_unresolved_stateful_probe_for_restore()
     test_explicit_resume_load_failure_never_starts_fresh()
+    test_load_repairs_capability_membership_from_grounded_source_variants()
     print("ALL PASS")

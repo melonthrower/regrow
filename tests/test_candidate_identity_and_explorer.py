@@ -9,6 +9,8 @@ from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
 )
 from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
     MAX_EXPLORER_REGION_FAILURES,
+    _apply_verified_stable_control_coverage,
+    _stable_control_binding,
     available_unvisited_candidates,
     plan_candidate,
     schedule_frontier,
@@ -42,10 +44,82 @@ def test_block_identity_uses_prompt_local_choice(monkeypatch):
     }]
     assert captured["role"] == "region_identity"
     assert captured["images"] == []
-    assert "directly interactive" in captured["prompt"]
-    assert "Partial overlap in words or targets is not enough" in captured["prompt"]
-    assert "contains only one target" in captured["prompt"]
+    assert "预计在同一界面状态下共同呈现" in captured["prompt"]
+    assert "directly interactive" not in captured["prompt"]
+    assert "局部文字或目标重合不足以建立对应" in captured["prompt"]
+    assert "即使区块只包含一个目标" in captured["prompt"]
     assert "current block" not in captured["prompt"]
+
+
+def test_region_partition_mapping_accepts_set_to_set_cardinality(monkeypatch):
+    def predict(_agent, role, prompt, images, _ledger, **_kwargs):
+        assert role == "region_partition_mapping"
+        assert images == []
+        assert "一对多、多对一或多对多" in prompt
+        return (
+            '{"matches":['
+            '{"known_regions":["A1"],"current_regions":["B1","B2"]},'
+            '{"known_regions":["A2","A3"],"current_regions":["B3"]}],'
+            '"new_current_regions":["B4"],'
+            '"unresolved_current_regions":["B5"]}',
+            None,
+        )
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    result = BlockIdentityJudge(object()).align_region_partitions(
+        "old",
+        [{"region": "A1"}, {"region": "A2"}, {"region": "A3"}],
+        "new",
+        [{"region": f"B{index}"} for index in range(1, 6)],
+    )
+
+    assert result["matches"][0]["current_regions"] == ["B1", "B2"]
+    assert result["matches"][1]["known_regions"] == ["A2", "A3"]
+    assert result["new_current_regions"] == ["B4"]
+    assert result["unresolved_current_regions"] == ["B5"]
+
+
+def test_region_partition_mapping_receives_frames_and_trigger_action(
+        monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: f"image:{value.decode()}")
+
+    def predict(_agent, role, prompt, images, _ledger, **_kwargs):
+        captured.update(role=role, prompt=prompt, images=images)
+        return (
+            '{"matches":[],"new_current_regions":["B1"],'
+            '"unresolved_current_regions":[]}',
+            None,
+        )
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    result = BlockIdentityJudge(object()).align_region_partitions(
+        "Alarms",
+        [{"region": "A1", "name": "Top Navigation"}],
+        "New Alarm",
+        [{"region": "B1", "name": "Dialog Header"}],
+        [b"before", b"after"],
+        "Add Alarm",
+    )
+
+    assert result["new_current_regions"] == ["B1"]
+    assert captured["images"] == ["image:before", "image:after"]
+    assert "图 1 对应界面 A，图 2 对应界面 B" in captured["prompt"]
+    assert "Add Alarm" in captured["prompt"]
+    assert "哪些可见容器或内容身份" in captured["prompt"]
+    assert "候选范围是本次映射的权威范围" in captured["prompt"]
+    assert "仅作为不可操作背景可见不属于持续存在" in captured["prompt"]
+    assert "只有持续存在的 A 区块才能进入 match" in captured["prompt"]
+    assert "不表示旧容器消失后由相似角色的新容器接替" in (
+        captured["prompt"])
+    assert "不单独证明容器身份延续" in captured["prompt"]
 
 
 def test_explorer_uses_compact_click_only_prompt_without_internal_region_id(
@@ -74,9 +148,15 @@ def test_explorer_uses_compact_click_only_prompt_without_internal_region_id(
     context = {
         "application_name": "Clock",
         "current_interface": "Alarm",
+        "region_name": "Top app bar",
         "region_description": "top_app_bar",
         "pending_buttons": [{
-            "choice_id": "c0", "name": "Settings", "attempts": []}],
+            "choice_id": "c0", "name": "Settings", "attempts": [],
+            "failures": [{
+                "failure_kind": "visible_target_not_confirmed",
+                "attempts": 1,
+            }],
+        }],
         "verified_buttons": [],
         "shared_verified_buttons": [{
             "verified_id": "v0", "name": "Home",
@@ -94,16 +174,121 @@ def test_explorer_uses_compact_click_only_prompt_without_internal_region_id(
     assert mobile["next_action"]["choice_id"] == "c0"
     assert desktop["next_action"]["action"] == {
         "action_type": "CLICK", "parameters": {}}
-    assert "Application: Clock" in prompts[0]
-    assert "Current functional area: top app bar" in prompts[0]
+    assert "应用：Clock" in prompts[0]
+    assert "当前 Region：Top app bar" in prompts[0]
     assert "r0" not in prompts[0]
-    assert "The only executable action" in prompts[0]
+    assert "本轮可执行动作只有 click" in prompts[0]
+    assert "只让控件准备接受后续非 click 动作" in prompts[0]
     assert "Home on Documents; CLICK -> Home (verified)" in prompts[0]
-    assert "Other-interface results are evidence" in prompts[0]
+    assert "这些结果都可作为 covered 的代表" in prompts[0]
+    assert "所有其他参数值或数据实例统一归入 covered" in prompts[0]
+    assert "next_action 只从尚无此类代表" in prompts[0]
+    assert "文字、位置或同属一个 Region 只提供上下文" in prompts[0]
+    assert "visible target not confirmed × 1" in prompts[0]
+    assert "历史失败不阻止当前截图支持的重试" in prompts[0]
     assert "open_app" not in prompts[0]
     assert "DRAG_TO" not in prompts[1]
     assert "RIGHT_CLICK" not in prompts[1]
     assert "{\"attempts\"" not in prompts[0]
+
+
+def test_explorer_accepts_reviewed_shared_region_coverage(monkeypatch):
+    replies = iter([
+        '{"covered":[{"choice_ids":["c0"],"by_verified":"v0",'
+        '"reason":"The other entry has the same verified result."}],'
+        '"semantic_only":[],"next_action":null}',
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (next(replies), None))
+    reviewer_calls = []
+
+    def review(_shot, context):
+        reviewer_calls.append(context)
+        return {"verdict": "same_result", "reason": "same verified result"}
+
+    explorer = ExplorerAgent(
+        object(), coverage_reviewer=review)
+    decision = explorer.choose(b"screen", {
+        "application_name": "Mingle",
+        "current_interface": "Contacts",
+        "region_description": "primary navigation",
+        "pending_buttons": [{
+            "choice_id": "c0", "name": "Explore",
+            "category": "navigation", "attempts": [],
+        }],
+        "verified_buttons": [],
+        "shared_verified_buttons": [{
+            "verified_id": "v0", "name": "Explore",
+            "category": "navigation", "source_interface": "Chats",
+            "attempts": [{
+                "outcome": "success", "actual_result": "Explore",
+                "verified": True,
+            }],
+        }],
+    }, platform="desktop")
+
+    assert decision["covered"] == [{
+        "choice_ids": ["c0"],
+        "by_verified": "v0",
+        "reason": "The other entry has the same verified result.",
+    }]
+    assert decision["next_action"] is None
+    assert reviewer_calls[0]["representative_actual_results"] == ["Explore"]
+
+
+def test_explorer_repairs_same_source_navigation_coverage_rejected_by_observer(
+        monkeypatch):
+    replies = iter([
+        '{"covered":[{"choice_ids":["c0"],"by_verified":"v0",'
+        '"reason":"Both controls are in the same navigation bar."}],'
+        '"semantic_only":[],"next_action":null}',
+        '{"covered":[],"semantic_only":[],"next_action":'
+        '{"action_type":"CLICK","choice_id":"c0",'
+        '"reason":"The destinations differ and this control needs execution."}}',
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (next(replies), None))
+    reviewed = []
+
+    def review(_shot, context):
+        reviewed.append(context)
+        return {
+            "verdict": "different_result",
+            "reason": "Contacts and Me identify different destinations",
+        }
+
+    explorer = ExplorerAgent(object(), coverage_reviewer=review)
+    decision = explorer.choose(b"screen", {
+        "application_name": "Mingle",
+        "current_interface": "Chats",
+        "region_description": "primary navigation",
+        "pending_buttons": [{
+            "choice_id": "c0", "name": "Me",
+            "category": "navigation", "attempts": [],
+        }],
+        "verified_buttons": [{
+            "verified_id": "v0", "choice_id": "",
+            "name": "Contacts", "category": "navigation",
+            "attempts": [{
+                "outcome": "success", "actual_result": "Contacts",
+                "verified": True,
+            }],
+        }],
+        "shared_verified_buttons": [],
+    }, platform="desktop")
+
+    assert decision["covered"] == []
+    assert decision["next_action"]["choice_id"] == "c0"
+    assert reviewed[0]["pending_control"] == "Me"
+    assert reviewed[0]["representative_actual_results"] == ["Contacts"]
 
 
 def test_explorer_requires_reasons_and_uses_focused_repair(monkeypatch):
@@ -316,10 +501,11 @@ def test_explorer_uses_final_json_when_model_revises_a_fenced_draft(
         }, platform="android")
 
     assert decision["covered"] == []
-    assert decision["semantic_only"] == []
+    assert decision["semantic_only"] == [{
+        "choice_id": "c0",
+        "reason": "It returns to a known interface.",
+    }]
     assert decision["next_action"]["choice_id"] == "c1"
-    assert "navigation can be semantic_only only when selected=true" \
-        in explorer.last_reason
     assert len(calls) == 1
 
 
@@ -398,13 +584,10 @@ def test_explorer_accepts_selected_navigation_as_semantic_only(monkeypatch):
     assert decision["next_action"] is None
 
 
-def test_explorer_rejects_unselected_navigation_as_semantic_only(monkeypatch):
+def test_explorer_can_accept_unselected_control_as_semantic_only(monkeypatch):
     replies = iter([
         '{"covered":[],"semantic_only":[{"choice_id":"c0",'
         '"reason":"The profile label is familiar."}],"next_action":null}',
-        '{"covered":[],"semantic_only":[],"next_action":'
-        '{"action_type":"click","choice_id":"c0",'
-        '"reason":"It may open another functional interface."}}',
     ])
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
@@ -424,10 +607,13 @@ def test_explorer_rejects_unselected_navigation_as_semantic_only(monkeypatch):
             "group": "", "selected": False, "attempts": [],
         }], "verified_buttons": []}, platform="android")
 
-    assert decision["semantic_only"] == []
-    assert decision["next_action"]["choice_id"] == "c0"
-    assert "navigation can be semantic_only only when selected=true" in prompts[1]
-    assert "category=navigation" in prompts[0]
+    assert decision["semantic_only"] == [{
+        "choice_id": "c0",
+        "reason": "The profile label is familiar.",
+    }]
+    assert decision["next_action"] is None
+    assert len(prompts) == 1
+    assert "category=navigation" not in prompts[0]
 
 
 def test_native_action_contract_rejects_cross_platform_or_invalid_actions():
@@ -598,7 +784,7 @@ def test_verified_stateful_group_remains_explicit():
     assert peer.exploration_status == ""
 
 
-def test_shared_region_verified_result_is_sent_to_explorer_and_persisted():
+def test_reviewed_shared_region_result_covers_without_forging_attempt():
     current = VisualElement(
         1, "Home", [0, 0, 1, 1], [1, 1],
         region="sidebar", region_id="shared-nav")
@@ -638,7 +824,8 @@ def test_shared_region_verified_result_is_sent_to_explorer_and_persisted():
         },
         _action_count=0,
         review_debug=SimpleNamespace(
-            record_agent=lambda *args, **kwargs: None),
+            record_agent=lambda *args, **kwargs: None,
+            record_event=lambda *args, **kwargs: None),
         _persist_exploration_state=lambda state_id: persisted.append(state_id),
     )
 
@@ -653,9 +840,201 @@ def test_shared_region_verified_result_is_sent_to_explorer_and_persisted():
     assert current.exploration_status == "covered"
     assert current.covered_by == "9"
     assert current.covered_by_state == "settings"
-    assert current.exploration_reason.startswith("The verified result")
+    assert current.exploration_reason == (
+        "The verified result covers this current button.")
     assert persisted == ["home"]
     assert len(graph.action_edges) == 1, "coverage must not forge a local attempt"
+
+
+def test_historical_state_work_rebinds_to_same_control_in_mapped_region():
+    target = VisualElement(
+        1, "Add Alarm", [0, 0, 1, 1], [1, 1],
+        region="old wording", region_id="stable-alarm-actions")
+    live = VisualElement(
+        9, "Add Alarm", [0, 0, 1, 1], [1, 1],
+        region="new wording", region_id="stable-alarm-actions")
+    host = SimpleNamespace(
+        _state_data={
+            "historical": {"elements": [target]},
+            "live": {"elements": [live]},
+        },
+        _unvisited_candidates=lambda state_id: (
+            [target] if state_id == "historical" else [live]),
+    )
+
+    assert _stable_control_binding(
+        host, "historical", "live") == (target, live)
+
+
+def test_historical_state_work_does_not_rebind_an_ambiguous_repeated_label():
+    target = VisualElement(
+        1, "Edit", [0, 0, 1, 1], [1, 1],
+        region="items", region_id="stable-items")
+    live_a = VisualElement(
+        9, "Edit", [0, 0, 1, 1], [1, 1],
+        region="items", region_id="stable-items")
+    live_b = VisualElement(
+        10, "Edit", [0, 0, 1, 1], [1, 1],
+        region="items", region_id="stable-items")
+    host = SimpleNamespace(
+        _state_data={
+            "historical": {"elements": [target]},
+            "live": {"elements": [live_a, live_b]},
+        },
+        _unvisited_candidates=lambda state_id: (
+            [target] if state_id == "historical" else [live_a, live_b]),
+    )
+
+    assert _stable_control_binding(host, "historical", "live") is None
+
+
+def test_verified_exact_control_covers_historical_occurrence_after_region_map():
+    target = VisualElement(
+        1, "Add Alarm", [0, 0, 1, 1], [1, 1],
+        region="old wording", region_id="stable-alarm-actions")
+    representative = VisualElement(
+        9, "Add Alarm", [0, 0, 1, 1], [1, 1],
+        region="new wording", region_id="stable-alarm-actions")
+    host = SimpleNamespace(
+        _state_data={
+            "historical": {"elements": [target]},
+            "live": {"elements": [representative]},
+        },
+        _unvisited_candidates=lambda state_id: (
+            [target] if state_id == "historical" else []),
+        graph=SimpleNamespace(action_edges=[{
+            "source": "live", "target": "dialog", "element_id": "9",
+            "action": {"action_type": "CLICK"},
+            "attempts": [{
+                "target": "dialog", "outcome": "success",
+                "committed": True, "landing_verified": True,
+            }],
+        }]),
+    )
+
+    assert _apply_verified_stable_control_coverage(
+        host, "historical") is True
+    assert target.exploration_status == "covered"
+    assert target.covered_by_state == "live"
+    assert target.covered_by == "9"
+
+
+def test_same_page_named_region_is_not_shared_without_vlm_region_mapping():
+    current = VisualElement(
+        1, "Add Button", [0, 0, 1, 1], [1, 1],
+        region="Top Navigation Bar", region_id="alarm-list:r0")
+    representative = VisualElement(
+        9, "Add Button", [0, 0, 1, 1], [1, 1],
+        region="Top Navigation Bar", region_id="empty-alarm:r0")
+    graph = SimpleNamespace(action_edges=[{
+        "source": "empty", "target": "dialog", "element_id": "9",
+        "action": {"action_type": "CLICK"},
+        "attempts": [{
+            "target": "dialog", "target_page_name": "New Alarm",
+            "outcome": "success", "committed": True,
+            "landing_verified": True,
+        }],
+    }], stop_reason="")
+    captured = {}
+
+    def choose(_shot, context, **_kwargs):
+        captured.update(context)
+        return {
+            "semantic_only": [],
+            "covered": [{
+                "choice_ids": ["c0"], "by_verified": "v0",
+                "reason": "Both buttons open the same New Alarm dialog.",
+            }],
+            "next_action": None,
+        }
+
+    host = SimpleNamespace(
+        _is_touch=False, app_name="Clock",
+        explorer=SimpleNamespace(choose=choose), graph=graph,
+        _state_data={
+            "list": {
+                "page_name": "Clocks - Alarms",
+                "page_id": "alarms-page",
+                "elements": [current],
+            },
+            "empty": {
+                "page_name": "Clocks - Alarms",
+                "page_id": "alarms-page",
+                "elements": [representative],
+            },
+        },
+        _action_count=0,
+        review_debug=SimpleNamespace(
+            record_agent=lambda *args, **kwargs: None,
+            record_event=lambda *args, **kwargs: None),
+        _persist_exploration_state=lambda _state_id: None,
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("list", {"screenshot": b"screen"}), [current])
+
+    assert outcome.directive is StageDirective.CONTINUE
+    assert captured["shared_verified_buttons"] == []
+    assert current.exploration_status == ""
+    assert current.covered_by == ""
+    assert current.covered_by_state == ""
+
+
+def test_same_region_name_from_different_page_is_not_shared_without_mapping():
+    current = VisualElement(
+        1, "Add Button", [0, 0, 1, 1], [1, 1],
+        region="Top Navigation Bar", region_id="alarm-list:r0")
+    representative = VisualElement(
+        9, "Add Button", [0, 0, 1, 1], [1, 1],
+        region="Top Navigation Bar", region_id="world:r0")
+    captured = {}
+
+    def choose(_shot, context, **_kwargs):
+        captured.update(context)
+        return {
+            "semantic_only": [],
+            "covered": [],
+            "next_action": {
+                "action": {"action_type": "CLICK", "parameters": {}},
+                "choice_id": "c0", "reason": "No relevant verified result.",
+            },
+        }
+
+    host = SimpleNamespace(
+        _is_touch=False, app_name="Clock",
+        explorer=SimpleNamespace(choose=choose),
+        graph=SimpleNamespace(action_edges=[{
+            "source": "world", "target": "world-dialog", "element_id": "9",
+            "action": {"action_type": "CLICK"},
+            "attempts": [{
+                "target": "world-dialog", "outcome": "success",
+                "committed": True, "landing_verified": True,
+            }],
+        }]),
+        _state_data={
+            "alarms": {
+                "page_name": "Clocks - Alarms",
+                "page_id": "alarms-page",
+                "elements": [current],
+            },
+            "world": {
+                "page_name": "Clocks - World",
+                "page_id": "world-page",
+                "elements": [representative],
+            },
+        },
+        _action_count=0, _active_state_mutation=None,
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        review_debug=SimpleNamespace(
+            record_agent=lambda *args, **kwargs: None,
+            record_event=lambda *args, **kwargs: None),
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("alarms", {"screenshot": b"screen"}), [current])
+
+    assert outcome.directive is StageDirective.EXECUTION
+    assert captured["shared_verified_buttons"] == []
 
 
 def test_plan_candidate_presents_only_one_region_to_explorer():
@@ -684,6 +1063,11 @@ def test_plan_candidate_presents_only_one_region_to_explorer():
         _state_data={"state": {
             "page_name": "Alarm", "elements": [toolbar, content]}},
         _action_count=0, _active_state_mutation=None,
+        _click_failure_history={
+            ("state", str(toolbar.uid or toolbar.name)): {
+                "visible_target_not_confirmed": 1,
+            },
+        },
         perception=SimpleNamespace(use_semantic_inventory=True),
         review_debug=SimpleNamespace(
             record_event=lambda *args, **kwargs: None,
@@ -697,8 +1081,74 @@ def test_plan_candidate_presents_only_one_region_to_explorer():
     assert outcome.candidate.element is toolbar
     assert [row["name"] for row in captured["pending_buttons"]] == [
         "More options"]
+    assert captured["pending_buttons"][0]["failures"] == [{
+        "failure_kind": "visible_target_not_confirmed",
+        "attempts": 1,
+    }]
     assert "current_region" not in captured
     assert captured["region_description"] == "toolbar"
+
+
+def test_plan_candidate_exposes_same_state_verified_result_across_regions():
+    toolbar_add = VisualElement(
+        1, "Add Button", [0, 0, 1, 1], [1, 1],
+        region="toolbar", region_id="r1")
+    content_add = VisualElement(
+        2, "Add Alarm", [0, 0, 1, 1], [2, 2],
+        region="content", region_id="r2")
+    captured = {}
+    persisted = []
+
+    def choose(_shot, context, **_kwargs):
+        captured.update(context)
+        return {
+            "semantic_only": [],
+            "covered": [{
+                "choice_ids": ["c0"],
+                "by_verified": "v0",
+                "reason": "Both entries open the same verified dialog.",
+            }],
+            "next_action": None,
+        }
+
+    host = SimpleNamespace(
+        _is_touch=False, app_name="Clock",
+        explorer=SimpleNamespace(choose=choose),
+        graph=SimpleNamespace(action_edges=[{
+            "source": "state", "target": "dialog", "element_id": "1",
+            "action": {"action_type": "CLICK"},
+            "attempts": [{
+                "target": "dialog", "outcome": "success",
+                "committed": True, "landing_verified": True,
+            }],
+        }]),
+        _state_data={"state": {
+            "page_name": "Alarm",
+            "elements": [toolbar_add, content_add],
+        }},
+        _action_count=0, _active_state_mutation=None,
+        _explorer_deferred_regions=set(),
+        _persist_exploration_state=lambda state_id: persisted.append(state_id),
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        review_debug=SimpleNamespace(
+            record_event=lambda *args, **kwargs: None,
+            record_agent=lambda *args, **kwargs: None),
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("state", {"screenshot": b"screen"}),
+        [content_add])
+
+    assert outcome.directive is StageDirective.CONTINUE
+    assert [row["name"] for row in captured["pending_buttons"]] == [
+        "Add Alarm"]
+    assert [(row["verified_id"], row["name"])
+            for row in captured["verified_buttons"]] == [
+        ("v0", "Add Button")]
+    assert content_add.exploration_status == "covered"
+    assert content_add.covered_by == "1"
+    assert content_add.covered_by_state == "state"
+    assert persisted == ["state"]
 
 
 def test_plan_candidate_executes_deferred_return_without_explorer():
@@ -922,9 +1372,11 @@ def test_explorer_keeps_valid_partial_results_when_repair_still_fails(
         "by_verified": "v0",
         "reason": "Same verified destination pattern.",
     }]
-    assert decision["semantic_only"] == []
+    assert decision["semantic_only"] == [{
+        "choice_id": "c0",
+        "reason": "It is only navigation.",
+    }]
     assert decision["next_action"] is None
-    assert "navigation can be semantic_only" in explorer.last_reason
 
 
 def test_explorer_failure_defers_only_its_region():

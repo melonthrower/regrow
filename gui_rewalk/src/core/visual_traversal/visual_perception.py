@@ -245,6 +245,18 @@ class VisualElement:
     covered_by: str = ""           # stable representative element id
     covered_by_state: str = ""     # representative source State; empty means local
     exploration_reason: str = ""   # auditable Explorer/framework resolution reason
+    # Model-facing semantic context.  These fields preserve what the inventory
+    # actually said instead of collapsing unlike controls into the legacy
+    # ``navigation``/``shallow`` compatibility categories.
+    purpose: str = ""
+    expected_immediate_effect: str = ""
+    visible_state: str = ""
+    semantic_evidence: str = ""
+    execution_safety: str = ""     # safe | do_not_execute | uncertain
+    changes_available_controls: Optional[bool] = None
+    # Current-frame Region boundary in pixel xyxy coordinates. It is persisted
+    # only as grounding safety evidence and never used as a portable selector.
+    region_bbox: Optional[List[int]] = None
 
     def is_dangerous(self) -> bool:
         category = " ".join((self.category or "").strip().lower().split())
@@ -301,6 +313,12 @@ def _function_record(element: VisualElement, category: str) -> Dict[str, Any]:
         "effect_scope": element.effect_scope,
         "reversible": element.reversible,
         "risk": element.risk,
+        "purpose": element.purpose,
+        "expected_immediate_effect": element.expected_immediate_effect,
+        "visible_state": element.visible_state,
+        "semantic_evidence": element.semantic_evidence,
+        "execution_safety": element.execution_safety,
+        "changes_available_controls": element.changes_available_controls,
     }
 
 
@@ -347,6 +365,13 @@ _STATE_RISKS = frozenset({
 _SEMANTIC_CATEGORIES = frozenset({
     "navigation", "shallow", "dangerous", "display",
 })
+_SEMANTIC_RESULTS = frozenset({
+    "opens", "acts", "read_only", "avoid",
+})
+_SEMANTIC_STATE_EFFECTS = frozenset({
+    "controls", "value", "outside", "unclear",
+})
+_EXECUTION_SAFETY = frozenset({"safe", "do_not_execute", "uncertain"})
 
 
 def _canonical_enum(value: Any, allowed, default: str = "unknown") -> str:
@@ -364,6 +389,37 @@ def _semantic_category_and_risk(
     item: Dict[str, Any], *, fixture_oracle: bool = False,
 ) -> Tuple[str, str]:
     """Parse the bbox-free inventory's execution semantics fail-closed."""
+    if not fixture_oracle and "execution_safety" in item:
+        safety = _canonical_enum(
+            item.get("execution_safety"), _EXECUTION_SAFETY, "uncertain")
+        if item.get("state") not in {None, ""}:
+            state_effect = _canonical_enum(
+                item.get("state_effect"), _SEMANTIC_STATE_EFFECTS, "")
+            if state_effect in {"outside", "unclear"}:
+                return "dangerous", "unknown"
+        if safety != "safe":
+            return "dangerous", "unknown"
+        changes_controls = _optional_bool(
+            item.get("changes_available_controls"))
+        return (
+            "navigation" if changes_controls is True else "shallow",
+            "none",
+        )
+    if not fixture_oracle and "result" in item:
+        result = _canonical_enum(
+            item.get("result"), _SEMANTIC_RESULTS, "avoid")
+        state_effect = _canonical_enum(
+            item.get("state_effect"), _SEMANTIC_STATE_EFFECTS, "")
+        if state_effect in {"outside", "unclear"}:
+            result = "avoid"
+        if result == "opens" and _optional_bool(item.get("selected")) is True:
+            result = "acts"
+        return {
+            "opens": ("navigation", "none"),
+            "acts": ("shallow", "none"),
+            "read_only": ("display", "none"),
+            "avoid": ("dangerous", "unknown"),
+        }[result]
     category_default = "navigation" if fixture_oracle else "dangerous"
     category = _canonical_enum(
         item.get("category"), _SEMANTIC_CATEGORIES, category_default)
@@ -380,6 +436,44 @@ def _state_semantics_from_item(
 ) -> Tuple[bool, str, str, str, Optional[bool], str]:
     """Parse structured state semantics without guessing from control names."""
     item = item if isinstance(item, dict) else {}
+    if "result" in item or "execution_safety" in item:
+        if item.get("state") in {None, ""}:
+            return False, "", "", "", None, ""
+        state_value = _canonical_enum(item.get("state"), _STATE_VALUES)
+        state_key = normalize_state_key(
+            item.get("state_axis") or item.get("state_key") or item.get("name"))
+        if "state_effect" in item:
+            state_effect = _canonical_enum(
+                item.get("state_effect"), _SEMANTIC_STATE_EFFECTS, "unclear")
+            effect_scope = {
+                "controls": "function_set",
+                "value": "data_only",
+                "outside": "unknown",
+                "unclear": "unknown",
+            }[state_effect]
+            safe = state_effect in {"controls", "value"}
+            return (
+                True,
+                state_key,
+                state_value,
+                effect_scope,
+                True if safe else None,
+                "" if safe else "unknown",
+            )
+        changes_controls = _optional_bool(item.get("changes_controls"))
+        effect_scope = (
+            "function_set" if changes_controls is True
+            else "data_only" if changes_controls is False
+            else "unknown"
+        )
+        return (
+            True,
+            state_key,
+            state_value,
+            effect_scope,
+            _optional_bool(item.get("reversible")),
+            "",
+        )
     state_fields = {
         "stateful", "state_key", "state_value", "effect_scope", "reversible",
     }
@@ -882,6 +976,7 @@ class VisualPerception:
         self._cur_frame_bytes = screenshot_bytes
         self.last_semantic_blocks = []
         self.last_semantic_inventory_response = None
+        self.last_semantic_group_review = {}
         self.last_scroll_viewport_review = {}
         self.last_block_localization = {}
         self.last_target_grounding = {}
@@ -939,7 +1034,10 @@ class VisualPerception:
             logger.warning("semantic inventory returned invalid JSON")
             return []
         self.last_semantic_inventory_response = str(response or "")
-        self.last_page_name = str(payload.get("page") or "").strip() or None
+        self.last_page_name = str(
+            payload.get("interface_summary")
+            or payload.get("page")
+            or "").strip() or None
         self.last_surface_kind = _normalize_surface_kind(payload.get("surface_kind"))
         self.last_is_modal = self.last_surface_kind in ACTIVE_OVERLAY_SURFACE_KINDS
         self.last_surface_scrollable = _optional_bool(payload.get("surface_scrollable"))
@@ -951,16 +1049,28 @@ class VisualPerception:
         blocks: List[Dict[str, Any]] = []
         node_local: List[Dict[str, Any]] = []
         background_scrollable = False
-        for raw_block in payload.get("blocks") or []:
+        formal_inventory = not callable(provider)
+        descriptive_inventory = (
+            formal_inventory and isinstance(payload.get("areas"), list))
+        raw_blocks = (
+            payload.get("areas")
+            if descriptive_inventory else payload.get("blocks")
+        ) or []
+        for raw_block in raw_blocks:
             if not isinstance(raw_block, dict):
                 continue
             fixture_oracle = bool(raw_block.get("fixture_oracle", False))
-            scope = str(raw_block.get("scope") or "").strip().casefold()
-            if fixture_oracle and not scope:
+            scope = (
+                "target_app" if descriptive_inventory else
+                str(raw_block.get("scope") or "").strip().casefold()
+            )
+            interaction = (
+                "direct" if descriptive_inventory else
+                str(raw_block.get("interaction") or "").strip().casefold()
+            )
+            if callable(provider) and not scope:
                 scope = "target_app"
-            interaction = str(
-                raw_block.get("interaction") or "").strip().casefold()
-            if fixture_oracle and not interaction:
+            if callable(provider) and not interaction:
                 interaction = "direct"
             if scope not in {"target_app", "auxiliary"}:
                 logger.warning(
@@ -978,10 +1088,15 @@ class VisualPerception:
                     background_scrollable = True
                 continue
             members = [
-                value for value in (raw_block.get("elements") or [])
+                value for value in (
+                    raw_block.get("controls")
+                    if descriptive_inventory else raw_block.get("elements")
+                ) or []
                 if isinstance(value, dict)
             ]
-            role = self._semantic_token(raw_block.get("role")) or "other"
+            role = self._semantic_token(
+                raw_block.get("name") if descriptive_inventory
+                else raw_block.get("role")) or "other"
             local_id = f"b{len(blocks)}"
             block_bbox = raw_block.get("bbox_1000")
             try:
@@ -1041,6 +1156,15 @@ class VisualPerception:
                     score=1.0, source="semantic_inventory",
                     region=role, region_id=local_id,
                     surface_kind=self.last_surface_kind,
+                    purpose=str(item.get("purpose") or "").strip(),
+                    expected_immediate_effect=str(
+                        item.get("expected_immediate_effect") or "").strip(),
+                    visible_state=str(item.get("visible_state") or "").strip(),
+                    semantic_evidence=str(item.get("evidence") or "").strip(),
+                    execution_safety=str(
+                        item.get("execution_safety") or "").strip().casefold(),
+                    changes_available_controls=_optional_bool(
+                        item.get("changes_available_controls")),
                     geometry_status=("fixture_full_surface"
                                      if fixture_full_surface else "semantic_only"))
                 member_ids.append(element.id)
@@ -1050,7 +1174,14 @@ class VisualPerception:
                 blocks.append({"local_id": local_id, "role": role,
                                "scope": scope,
                                "interaction": interaction,
-                               "note": str(raw_block.get("note") or "").strip(),
+                               "note": str(
+                                   raw_block.get("note") or "").strip(),
+                               "context_labels": [
+                                   str(value).strip()
+                                   for value in raw_block.get(
+                                       "context_labels") or []
+                                   if str(value).strip()
+                               ],
                                "scrollable": _optional_bool(raw_block.get("scrollable")),
                                "bbox_1000": block_bbox,
                                "fixture_oracle": fixture_oracle,
@@ -1085,6 +1216,7 @@ class VisualPerception:
                 # the page as static.
                 for block in blocks:
                     block["scrollable"] = None
+        elements = _drop_inconsistent_group_labels(elements)
         self.last_semantic_blocks = blocks
         self.last_all_elements = list(elements)
         self.last_node_local_functions = node_local
@@ -1100,15 +1232,19 @@ class VisualPerception:
         historical_payload = [{
             "id": str(element.id),
             "name": str(element.name),
-            "group": str(element.group or ""),
-            "category": str(element.category or ""),
+            "purpose": str(element.purpose or ""),
+            "expected_immediate_effect": str(
+                element.expected_immediate_effect or ""),
+            "visible_state": str(element.visible_state or ""),
             "selected": bool(element.selected),
         } for element in historical]
         live_payload = [{
             "id": str(element.id),
             "name": str(element.name),
-            "group": str(element.group or ""),
-            "category": str(element.category or ""),
+            "purpose": str(element.purpose or ""),
+            "expected_immediate_effect": str(
+                element.expected_immediate_effect or ""),
+            "visible_state": str(element.visible_state or ""),
             "selected": bool(element.selected),
         } for element in live]
         prompt = SEMANTIC_TARGET_RECONCILIATION_PROMPT.format(
@@ -1149,17 +1285,6 @@ class VisualPerception:
             if (live_element is None
                     or historical_element is None
                     or historical_id in used_historical):
-                continue
-            # Two explicitly grouped, differently named controls are repeated
-            # alternatives rather than aliases.  A group omitted by one
-            # observation is not contrary evidence: target identity must not
-            # depend on whether one inventory happened to emit optional group
-            # metadata.
-            live_group = str(live_element.group or "").strip()
-            historical_group = str(historical_element.group or "").strip()
-            if (live_group and historical_group
-                    and normalize_semantic_text(live_element.name)
-                    != normalize_semantic_text(historical_element.name)):
                 continue
             mappings[live_id] = historical_id
             used_historical.add(historical_id)
@@ -1234,26 +1359,6 @@ class VisualPerception:
         from .visual_cache import predict_mm_role
         for batch_index, start in enumerate(range(0, len(views), batch_size)):
             batch = views[start:start + batch_size]
-            known_groups: Dict[str, List[str]] = {}
-            for known in block.get("known_groups") or []:
-                if not isinstance(known, dict):
-                    continue
-                group = str(known.get("group") or "").strip().casefold()
-                if not group:
-                    continue
-                examples = known_groups.setdefault(group, [])
-                for name in known.get("examples") or []:
-                    name = str(name or "").strip()
-                    if name and name not in examples and len(examples) < 3:
-                        examples.append(name)
-            for prior in rows:
-                group = str(prior.get("group") or "").strip().casefold()
-                name = str(prior.get("name") or "").strip()
-                if not group or not name:
-                    continue
-                examples = known_groups.setdefault(group, [])
-                if name not in examples and len(examples) < 3:
-                    examples.append(name)
             block_payload = {
                 "role": str(block.get("role") or ""),
                 "note": str(block.get("note") or ""),
@@ -1261,10 +1366,6 @@ class VisualPerception:
                 "view_count": len(batch),
                 "view_range": [start + 1, start + len(batch)],
                 "total_view_count": len(views),
-                "known_groups": [
-                    {"group": group, "examples": examples}
-                    for group, examples in known_groups.items()
-                ],
             }
             prompt = REGION_LONG_INVENTORY_PROMPT.format(
                 block_json=json.dumps(
@@ -1283,7 +1384,10 @@ class VisualPerception:
                 }
                 return []
             payload = self._json_object(response)
-            batch_rows = (payload or {}).get("targets")
+            batch_rows = (
+                (payload or {}).get("controls")
+                or (payload or {}).get("targets")
+            )
             if not isinstance(batch_rows, list):
                 self.last_region_long_inventory = {
                     "status": "invalid_response",
@@ -1319,12 +1423,22 @@ class VisualPerception:
                 stateful=stateful, state_key=state_key,
                 state_value=state_value, effect_scope=effect_scope,
                 reversible=reversible,
+                purpose=str(row.get("purpose") or "").strip(),
+                expected_immediate_effect=str(
+                    row.get("expected_immediate_effect") or "").strip(),
+                visible_state=str(row.get("visible_state") or "").strip(),
+                semantic_evidence=str(row.get("evidence") or "").strip(),
+                execution_safety=str(
+                    row.get("execution_safety") or "").strip().casefold(),
+                changes_available_controls=_optional_bool(
+                    row.get("changes_available_controls")),
                 source="region_long_inventory",
                 region=str(block.get("role") or ""), region_id=str(region_id),
                 surface_kind=self.last_surface_kind,
                 geometry_status="semantic_only")
             element.scroll_steps = 0
             elements.append(element)
+        elements = _drop_inconsistent_group_labels(elements)
         self.last_region_long_inventory = {
             "status": "ok", "raw_responses": responses,
             "target_count": len(elements), "region_id": str(region_id),
@@ -1336,23 +1450,91 @@ class VisualPerception:
 
     def ground_target(self, screenshot_bytes: bytes, stored_target: "VisualElement",
                       force_refresh: bool = False,
-                      correction_hint: str = "") -> Optional["VisualElement"]:
+                      correction_hint: str = "",
+                      _use_region_crop: bool = True) -> Optional["VisualElement"]:
         """Ground one target in normalized_1000 and convert it to image pixels."""
         self.last_target_grounding = {}
         if self.agent is None:
             self.last_target_grounding = {"status": "agent_unavailable"}
             return None
         image = _to_pil(screenshot_bytes)
-        width, height = image.size
+        full_width, full_height = image.size
         siblings: List[str] = []
+        region_bbox_1000 = None
         for block in self.last_semantic_blocks:
             if block.get("region_id") == getattr(stored_target, "region_id", ""):
                 siblings = [str(v) for v in block.get("element_names") or []
                             if str(v) != str(getattr(stored_target, "name", ""))][:8]
+                candidate_bbox = block.get("bbox_1000")
+                if isinstance(candidate_bbox, list) and len(candidate_bbox) == 4:
+                    region_bbox_1000 = list(candidate_bbox)
                 break
+        grounding_image = image
+        crop_x0 = crop_y0 = 0
+        grounding_crop = None
+        prompt_region_bbox_1000 = None
+        region_bbox_px = None
+        if region_bbox_1000 is not None:
+            try:
+                rx0, ry0, rx1, ry1 = [
+                    int(float(value)) for value in region_bbox_1000]
+                region_x0 = max(
+                    0, min(full_width - 1,
+                           int(round(rx0 / 1000.0 * full_width))))
+                region_y0 = max(
+                    0, min(full_height - 1,
+                           int(round(ry0 / 1000.0 * full_height))))
+                region_x1 = max(
+                    0, min(full_width,
+                           int(round(rx1 / 1000.0 * full_width))))
+                region_y1 = max(
+                    0, min(full_height,
+                           int(round(ry1 / 1000.0 * full_height))))
+                if region_x0 < region_x1 and region_y0 < region_y1:
+                    region_bbox_px = [
+                        region_x0, region_y0, region_x1, region_y1]
+                    prompt_region_bbox_1000 = [
+                        max(0, min(1000, rx0)),
+                        max(0, min(1000, ry0)),
+                        max(0, min(1000, rx1)),
+                        max(0, min(1000, ry1)),
+                    ]
+                if region_bbox_px is not None and _use_region_crop:
+                    padding = max(
+                        8, int(round(max(
+                            region_x1 - region_x0,
+                            region_y1 - region_y0) * 0.08)))
+                    crop_x0 = max(0, region_x0 - padding)
+                    crop_y0 = max(0, region_y0 - padding)
+                    crop_x1 = min(full_width, region_x1 + padding)
+                    crop_y1 = min(full_height, region_y1 + padding)
+                    grounding_crop = [
+                        crop_x0, crop_y0, crop_x1, crop_y1]
+                    grounding_image = image.crop(tuple(grounding_crop))
+                    crop_width = crop_x1 - crop_x0
+                    crop_height = crop_y1 - crop_y0
+                    prompt_region_bbox_1000 = [
+                        int(round(
+                            (region_x0 - crop_x0) / crop_width * 1000)),
+                        int(round(
+                            (region_y0 - crop_y0) / crop_height * 1000)),
+                        int(round(
+                            (region_x1 - crop_x0) / crop_width * 1000)),
+                        int(round(
+                            (region_y1 - crop_y0) / crop_height * 1000)),
+                    ]
+            except (TypeError, ValueError):
+                grounding_crop = None
+                crop_x0 = crop_y0 = 0
+        width, height = grounding_image.size
         target = {"name": getattr(stored_target, "name", ""),
                   "action_label": getattr(stored_target, "action_label", ""),
+                  "purpose": getattr(stored_target, "purpose", ""),
+                  "expected_immediate_effect": getattr(
+                      stored_target, "expected_immediate_effect", ""),
+                  "visible_state": getattr(stored_target, "visible_state", ""),
                   "block_role": getattr(stored_target, "region", ""),
+                  "region_bbox_1000": prompt_region_bbox_1000,
                   "siblings": siblings}
         prompt = TARGET_GROUNDING_PROMPT.format(
             width=width, height=height,
@@ -1361,7 +1543,8 @@ class VisualPerception:
         try:
             from .visual_cache import predict_mm_role
             response, *_ = predict_mm_role(
-                self.agent, "target_grounding", prompt, [np.asarray(image)],
+                self.agent, "target_grounding", prompt,
+                [np.asarray(grounding_image)],
                 getattr(self, "vlm_ledger", None), max_attempts=1,
                 timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
                 use_response_cache=not force_refresh)
@@ -1404,12 +1587,18 @@ class VisualPerception:
                                "click_point_1000": [cx, cy]})
             self.last_target_grounding = diagnostic
             return None
-        px0 = max(0, min(width - 1, int(round(x0 / 1000.0 * width))))
-        py0 = max(0, min(height - 1, int(round(y0 / 1000.0 * height))))
-        px1 = max(0, min(width, int(round(x1 / 1000.0 * width))))
-        py1 = max(0, min(height, int(round(y1 / 1000.0 * height))))
-        pcx = max(0, min(width - 1, int(round(cx / 1000.0 * width))))
-        pcy = max(0, min(height - 1, int(round(cy / 1000.0 * height))))
+        px0 = crop_x0 + max(
+            0, min(width - 1, int(round(x0 / 1000.0 * width))))
+        py0 = crop_y0 + max(
+            0, min(height - 1, int(round(y0 / 1000.0 * height))))
+        px1 = crop_x0 + max(
+            0, min(width, int(round(x1 / 1000.0 * width))))
+        py1 = crop_y0 + max(
+            0, min(height, int(round(y1 / 1000.0 * height))))
+        pcx = crop_x0 + max(
+            0, min(width - 1, int(round(cx / 1000.0 * width))))
+        pcy = crop_y0 + max(
+            0, min(height - 1, int(round(cy / 1000.0 * height))))
         if not (px0 < px1 and py0 < py1
                 and px0 <= pcx < px1 and py0 <= pcy < py1):
             diagnostic.update({"status": "invalid_geometry",
@@ -1419,6 +1608,26 @@ class VisualPerception:
                                "image_size": [width, height]})
             self.last_target_grounding = diagnostic
             return None
+        if (grounding_crop is not None and region_bbox_px is not None
+                and not (region_bbox_px[0] <= pcx <= region_bbox_px[2]
+                         and region_bbox_px[1] <= pcy <= region_bbox_px[3])):
+            cropped_attempt = dict(diagnostic)
+            cropped_attempt.update({
+                "status": "region_mismatch",
+                "bbox_1000": [x0, y0, x1, y1],
+                "click_point_1000": [cx, cy],
+                "grounding_crop_px_xyxy": grounding_crop,
+                "click_point_px": [pcx, pcy],
+            })
+            fallback = self.ground_target(
+                screenshot_bytes, stored_target, force_refresh=True,
+                correction_hint=(
+                    "The cropped attempt placed the click outside the target "
+                    "Region. Re-locate the same target in the full screenshot "
+                    "and keep the click inside region_bbox_1000."),
+                _use_region_crop=False)
+            self.last_target_grounding["cropped_attempt"] = cropped_attempt
+            return fallback
         grounded = VisualElement(
             id=int(getattr(stored_target, "id", 0)), name=str(stored_target.name),
             bbox_xywh=[px0, py0, px1 - px0, py1 - py0], center=[pcx, pcy],
@@ -1427,12 +1636,24 @@ class VisualPerception:
             source="vlm_target_ground", region=str(getattr(stored_target, "region", "")),
             region_id=str(getattr(stored_target, "region_id", "")),
             geometry_status="live_target",
-            action_label=str(getattr(stored_target, "action_label", "") or ""))
+            action_label=str(getattr(stored_target, "action_label", "") or ""),
+            purpose=str(getattr(stored_target, "purpose", "") or ""),
+            expected_immediate_effect=str(getattr(
+                stored_target, "expected_immediate_effect", "") or ""),
+            visible_state=str(getattr(stored_target, "visible_state", "") or ""),
+            semantic_evidence=str(getattr(
+                stored_target, "semantic_evidence", "") or ""),
+            execution_safety=str(getattr(
+                stored_target, "execution_safety", "") or ""),
+            changes_available_controls=getattr(
+                stored_target, "changes_available_controls", None))
         diagnostic.update({"status": "matched", "reason": str(payload.get("reason") or ""),
                            "coordinate_space": "normalized_1000",
                            "bbox_1000": [x0, y0, x1, y1],
                            "click_point_1000": [cx, cy],
-                           "image_size": [width, height],
+                           "image_size": [full_width, full_height],
+                           "grounding_crop_px_xyxy": grounding_crop,
+                           "target_region_bbox_1000": prompt_region_bbox_1000,
                            "bbox_px_xyxy": [px0, py0, px1, py1],
                            "click_point_px": [pcx, pcy]})
         self.last_target_grounding = diagnostic
@@ -1452,6 +1673,9 @@ class VisualPerception:
         region_map = _to_pil(region_map_bytes)
         target = {
             "name": str(getattr(stored_target, "name", "") or ""),
+            "purpose": str(getattr(stored_target, "purpose", "") or ""),
+            "expected_immediate_effect": str(getattr(
+                stored_target, "expected_immediate_effect", "") or ""),
             "block_role": str(getattr(stored_target, "region", "") or ""),
         }
         prompt = SCROLL_MAP_TARGET_PROMPT.format(
@@ -1553,7 +1777,17 @@ class VisualPerception:
             source="vlm_scroll_map_target",
             region=str(getattr(stored_target, "region", "")),
             region_id=str(getattr(stored_target, "region_id", "")),
-            geometry_status="live_scroll_map_target")
+            geometry_status="live_scroll_map_target",
+            purpose=str(getattr(stored_target, "purpose", "") or ""),
+            expected_immediate_effect=str(getattr(
+                stored_target, "expected_immediate_effect", "") or ""),
+            visible_state=str(getattr(stored_target, "visible_state", "") or ""),
+            semantic_evidence=str(getattr(
+                stored_target, "semantic_evidence", "") or ""),
+            execution_safety=str(getattr(
+                stored_target, "execution_safety", "") or ""),
+            changes_available_controls=getattr(
+                stored_target, "changes_available_controls", None))
         diagnostic.update({
             "bbox_1000": [x0, y0, x1, y1],
             "click_point_1000": [cx, cy],
@@ -2192,3 +2426,33 @@ class VisualPerception:
         for new_id, el in enumerate(kept):
             el.id = new_id
         return kept
+
+
+def _drop_inconsistent_group_labels(
+    elements: List["VisualElement"],
+) -> List["VisualElement"]:
+    """Reject only group claims contradicted by the same observation.
+
+    ``group`` is allowed to collapse repeated data instances after one verified
+    result. Members that disagree about their immediate result cannot satisfy
+    that contract. Current selection may differ between equivalent instances.
+    This is a consistency check over model outputs, not a widget- or
+    application-specific grouping rule.
+    """
+    grouped: Dict[Tuple[str, str], List["VisualElement"]] = {}
+    for element in elements:
+        group = " ".join(str(element.group or "").casefold().split())
+        if group:
+            grouped.setdefault((str(element.region_id or ""), group), []).append(
+                element)
+    for members in grouped.values():
+        if len(members) < 2:
+            continue
+        categories = {
+            " ".join(str(member.category or "").casefold().split())
+            for member in members
+        }
+        if len(categories) > 1:
+            for member in members:
+                member.group = ""
+    return elements

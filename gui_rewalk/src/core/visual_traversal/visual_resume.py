@@ -619,6 +619,8 @@ class VisualResumeRebuilder:
                     node_data.get("visible_capabilities") or []),
                 "semantic_blocks": copy.deepcopy(
                     node_data.get("semantic_blocks") or []),
+                "region_observation": copy.deepcopy(
+                    node_data.get("region_observation") or {}),
                 "perception_mode": str(
                     node_data.get("perception_mode") or ""),
                 "node_local_functions": copy.deepcopy(

@@ -723,6 +723,51 @@ def test_stable_region_id_wins_when_role_hints_are_identical() -> None:
     assert direct["open"]["source_region_id"] == "r0"
 
 
+def test_stateful_shared_control_is_not_inherited_as_a_route_hop() -> None:
+    graph = _Graph()
+    graph.graph.add_edge(
+        "source", "source", element_id="2", element_label="Search chats",
+        region="search", source_region_id="r0",
+        routing_verified=True, landing_verified=True)
+    regions = _Regions(_region(
+        "search", {"Search chats"}, {"source", "duplicate"}))
+    state_data = {
+        "source": {"elements": [{
+            "id": 2, "name": "Search chats", "region_id": "r0",
+            "stateful": True,
+        }]},
+        "duplicate": {"elements": [{
+            "id": 8, "name": "Search chats", "region_id": "r0",
+            "stateful": True,
+        }]},
+    }
+
+    inherited = _router(
+        graph, regions=regions, state_data=state_data,
+    ).node_out_edges("duplicate")["search chats"]
+
+    assert inherited["dst"] is None
+    assert inherited["provenance"] == "shared_pending"
+
+
+def test_stateful_direct_control_is_not_exposed_as_a_route_hop() -> None:
+    graph = _Graph()
+    graph.graph.add_edge(
+        "settings", "settings", element_id="2",
+        element_label="Message notifications", region="settings",
+        source_region_id="r0", routing_verified=True, landing_verified=True)
+    state_data = {
+        "settings": {"elements": [{
+            "id": 2, "name": "Message notifications", "region_id": "r0",
+            "stateful": True,
+        }]},
+    }
+
+    edges = _router(graph, state_data=state_data).node_out_edges("settings")
+
+    assert "message notifications" not in edges
+
+
 def test_predicted_shared_edge_is_executable_but_live_mismatch_is_corrected() -> None:
     graph = _Graph()
     graph.graph.add_nodes_from(["host_a", "host_b", "expected", "actual"])
@@ -771,6 +816,8 @@ def test_dispatched_click_that_stays_on_source_is_no_effect_not_correction() -> 
     assert result.action_dispatched is True
     assert persisted == []
     assert backs == []
+    assert ("source", "expected") in router._quarantined
+    assert router.plan_route("source", "expected") is None
 
 
 def test_same_visual_state_selects_back_target_by_arrival_context() -> None:

@@ -732,15 +732,12 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
     scroll_issues: List[Dict[str, Any]] = []
     scroll_scope_ids: set[str] = set()
     scroll_covered_states: set[str] = set()
+    scroll_covered_regions: set[str] = set()
     completed_scroll_scopes = 0
     if not scroll_container_valid or "scroll_ledger" not in data:
         scroll_issues.append(_issue(
             "scroll_ledger_unavailable",
             "scroll completion cannot be inferred without the native ledger"))
-    elif not scroll_items:
-        scroll_issues.append(_issue(
-            "scroll_ledger_empty",
-            "at least one explicit static/scrollable scope observation is required"))
     for container_key, scope in scroll_items:
         scope_id = _text(scope.get("scope_id")) or container_key
         if not _text(scope.get("scope_id")):
@@ -756,6 +753,7 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
         if _text(scope.get("state_id")):
             state_ids.append(_text(scope.get("state_id")))
         scroll_covered_states.update(state_ids)
+        region_id = _text(scope.get("region_id"))
         classification = _text(scope.get("classification")).casefold()
         termination = _text(scope.get("termination")).casefold()
         detail = _text(scope.get("detail")).casefold()
@@ -805,11 +803,37 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                 scope_id=scope_id))
         if complete_by_evidence and ("complete" not in scope or explicit_complete):
             completed_scroll_scopes += 1
-    uncovered_scroll_states = sorted(set(node_by_id) - scroll_covered_states)
+            if region_id:
+                scroll_covered_regions.add(region_id)
+    required_scroll_regions: set[str] = set()
+    state_scoped_nodes: set[str] = set()
+    for state_id, node in node_by_id.items():
+        region_ids = {
+            _text(block.get("region_id"))
+            for block in node.get("semantic_blocks") or []
+            if (
+                isinstance(block, Mapping)
+                and _text(block.get("region_id"))
+                and block.get("scrollable") is True
+            )
+        }
+        if region_ids:
+            required_scroll_regions.update(region_ids)
+        elif node.get("surface_scrollable") is True:
+            state_scoped_nodes.add(state_id)
+    uncovered_scroll_regions = sorted(
+        required_scroll_regions - scroll_covered_regions)
+    if uncovered_scroll_regions:
+        scroll_issues.append(_issue(
+            "region_without_scroll_evidence",
+            "every stable Region requires one static/scroll boundary observation",
+            region_ids=uncovered_scroll_regions))
+    uncovered_scroll_states = sorted(
+        state_scoped_nodes - scroll_covered_states)
     if node_by_id and uncovered_scroll_states:
         scroll_issues.append(_issue(
             "node_without_scroll_evidence",
-            "every registered page variant requires a static/scroll boundary observation",
+            "nodes without stable Regions require page-scoped scroll evidence",
             state_ids=uncovered_scroll_states))
     checks["scroll_exhaustion"] = _check(
         scroll_issues,
@@ -818,6 +842,8 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
         evidence={
             "scopes": len(scroll_items),
             "completed_scopes": completed_scroll_scopes,
+            "required_regions": len(required_scroll_regions),
+            "covered_regions": len(scroll_covered_regions),
             "covered_states": sorted(scroll_covered_states),
         },
     )
@@ -1691,6 +1717,28 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
         control_issues.append(_issue(
             "control_inventory_unavailable",
             "node element inventories are required for coverage"))
+    for state_id, node in node_by_id.items():
+        if _text(node.get("perception_mode")) != "region_lazy":
+            continue
+        regions = node.get("region_observation")
+        if not isinstance(regions, Mapping) or not regions:
+            control_issues.append(_issue(
+                "region_inventory_unavailable",
+                "Region-lazy State lacks its persisted Region observation ledger",
+                state_id=state_id))
+            continue
+        incomplete = {
+            str(region_id): _text((record or {}).get("status"))
+            for region_id, record in regions.items()
+            if not isinstance(record, Mapping)
+            or _text(record.get("status")) != "complete"
+        }
+        if incomplete:
+            control_issues.append(_issue(
+                "region_inventory_incomplete",
+                "every registered Region must be observed before control "
+                "coverage can be certified",
+                state_id=state_id, regions=incomplete))
     checks["control_coverage"] = _check(
         control_issues,
         passed_summary="every interactive control has an accepted coverage outcome",

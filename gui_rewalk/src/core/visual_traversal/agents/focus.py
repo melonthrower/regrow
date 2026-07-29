@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from .common import _img_arr, _norm_fn, _parse_json
-from ..prompts.navigation import APP_FOCUS_PROMPT
+from ..prompts.navigation import APP_FOCUS_PROMPT, build_app_focus_prompt
 logger = logging.getLogger(__name__)
 
 class AppFocusGuard:
@@ -49,15 +49,19 @@ class AppFocusGuard:
         }
         return value if value in allowed else "unknown"
 
-    def _judge(self, screenshot_bytes: bytes):
+    def _judge(self, screenshot_bytes: bytes, context=None):
         if self.agent is None:
             return True, "on_app", "no agent"
-        prompt = APP_FOCUS_PROMPT  # 一套通用, 不分平台/系统(不给 VLM 错的系统前提)
+        prompt = build_app_focus_prompt(self.app_name, context)
+        images = []
+        previous = (context or {}).get("previous_screenshot")
+        if previous:
+            images.append(_img_arr(previous))
+        images.append(_img_arr(screenshot_bytes))
         try:
             from ..visual_cache import predict_mm_role
             resp, *_ = predict_mm_role(
-                self.agent, "app_focus", prompt.format(app=self.app_name),
-                [_img_arr(screenshot_bytes)], self.ledger)
+                self.agent, "app_focus", prompt, images, self.ledger)
         except Exception as e:
             logger.warning("app-focus guard failed: %s", e)
             return True, "on_app", "vlm error"  # fail open
@@ -71,13 +75,19 @@ class AppFocusGuard:
             return verdict, kind, reason
         return True, "on_app", "unparseable"  # fail open
 
-    def on_app(self, screenshot_bytes: bytes) -> bool:
+    def on_app(self, screenshot_bytes: bytes, context=None) -> bool:
         # Priority-4: cache by frame pHash. on_app fired on EVERY observation incl.
         # every scroll swipe (~296 calls/run); identical frames are the same
         # screen so a content-addressed verdict is exact, not approximate.
-        result = (self.cache.get_on_app(
-            screenshot_bytes, lambda: self._judge(screenshot_bytes))
-                  if self.cache is not None else self._judge(screenshot_bytes))
+        # A transition-aware judgment also depends on the source screenshot and
+        # action, so the frame-only pHash cache is not a valid key for that case.
+        result = (
+            self._judge(screenshot_bytes, context)
+            if context else
+            (self.cache.get_on_app(
+                screenshot_bytes, lambda: self._judge(screenshot_bytes))
+             if self.cache is not None else self._judge(screenshot_bytes))
+        )
         if isinstance(result, tuple) and len(result) == 3:
             verdict, kind, reason = result
             self.last_kind = str(kind or "unknown")

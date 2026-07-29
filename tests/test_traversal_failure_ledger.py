@@ -23,7 +23,7 @@ from gui_rewalk.src.core.graph.state_graph import StateGraph
 from tests.test_visual_run_state_machine import _element, _make_engine
 
 
-def test_second_click_failure_is_terminal_but_not_shared_coverage() -> None:
+def test_third_click_failure_is_terminal_but_not_shared_coverage() -> None:
     elem = _element("Unstable target")
     engine, _trace = _make_engine(elem, max_actions=5)
 
@@ -34,8 +34,13 @@ def test_second_click_failure_is_terminal_but_not_shared_coverage() -> None:
 
     assert engine._record_click_failure(
         "root", elem, "visible_target_not_confirmed") == 2
+    assert not elem.visited
+    assert engine.graph.abnormal_buttons == []
 
-    assert elem.visited, "the second rejected binding must retire this candidate"
+    assert engine._record_click_failure(
+        "root", elem, "visible_target_not_confirmed") == 3
+
+    assert elem.visited, "the third rejected binding must retire this candidate"
     assert elem.uid not in engine._visited_uids
     assert engine.region_registry.clicked == set()
     assert engine.mem.explored == []
@@ -49,9 +54,12 @@ def test_second_click_failure_is_terminal_but_not_shared_coverage() -> None:
     assert "without claiming shared coverage" in terminal["detail"]
     assert terminal["evidence"] == {
         "kind": "bounded_local_failure",
-        "attempts_used": 2,
+        "attempts_used": 3,
         "failure_kind": "visible_target_not_confirmed",
     }
+    assert engine._click_failure_history[
+        ("root", elem.uid or elem.name)
+    ] == {"visible_target_not_confirmed": 3}
     assert engine._abnormal_button_key("root", elem) in engine._abnormal_buttons
 
 
@@ -59,6 +67,8 @@ def test_scroll_map_not_confirmed_is_a_local_rebind_failure() -> None:
     elem = _element("Below-fold target")
     engine, _trace = _make_engine(elem, max_actions=5)
 
+    engine._record_click_failure(
+        "root", elem, "scroll_map_target_not_confirmed")
     engine._record_click_failure(
         "root", elem, "scroll_map_target_not_confirmed")
     engine._record_click_failure(
@@ -92,7 +102,7 @@ def test_env_step_exception_survives_in_action_edge_attempts() -> None:
     assert engine.graph.transitions == []
     assert engine.region_registry.clicked == set()
     assert engine.mem.explored == []
-    assert not elem.visited, "one execution error remains eligible for one retry"
+    assert not elem.visited, "one execution error remains eligible for two retries"
 
     assert len(ledger.action_edges) == 1
     action_edge = ledger.action_edges[0]

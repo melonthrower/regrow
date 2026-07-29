@@ -43,6 +43,16 @@ def _execution_recipe_from_mapping(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [dict(step) for step in recipe if isinstance(step, dict)]
 
 
+def _is_verified_capability(raw: Mapping[str, Any]) -> bool:
+    """Keep legacy artifacts, but require explicit new lifecycle facts to pass."""
+    lifecycle = str(raw.get("status") or "").strip().casefold()
+    availability = str(
+        raw.get("availability_status") or "").strip().casefold()
+    if lifecycle == "verified" or availability == "verified":
+        return True
+    return not lifecycle and not availability
+
+
 @dataclass
 class CapabilityRef:
     """A capability referenced by an instruction, with grounding."""
@@ -323,6 +333,7 @@ class CapabilityInstructionGenerator:
     def load_capabilities(self) -> int:
         """Load every page_capabilities.json under node_dir."""
         self._caps = []
+        skipped_unverified = 0
         for p in sorted(glob.glob(os.path.join(self.node_dir, "*", "page_capabilities.json"))):
             try:
                 with open(p, "r", encoding="utf-8") as f:
@@ -333,6 +344,9 @@ class CapabilityInstructionGenerator:
             page_app_id = str(d.get("app_id", "") or self.app_id)
             page_name = self._short_page_name(d.get("page_name", ""), node_id)
             for c in d.get("capabilities", []) or []:
+                if not isinstance(c, Mapping) or not _is_verified_capability(c):
+                    skipped_unverified += 1
+                    continue
                 name = str(c.get("name", "") or "").strip()
                 if not name:
                     continue
@@ -397,6 +411,10 @@ class CapabilityInstructionGenerator:
                 self._by_key[f"{c.page_name}::{c.name}"] = c
                 self._by_key[c.name] = c
         logger.info("Loaded %d capabilities from %s", len(self._caps), self.node_dir)
+        if skipped_unverified:
+            logger.info(
+                "Skipped %d capability record(s) without verified action "
+                "evidence", skipped_unverified)
         return len(self._caps)
 
     @staticmethod

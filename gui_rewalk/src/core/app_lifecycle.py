@@ -10,9 +10,11 @@ import base64
 import json
 import logging
 import os
+import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 import requests
 
@@ -32,6 +34,7 @@ logger = logging.getLogger("desktopenv.graph.traversal")
 APP_LAUNCH_TIMEOUT_S = 30.0
 VISUAL_APPEAR_POLL_S = 3.0
 VISUAL_LAUNCH_TIMEOUT_S = 45.0
+DESKTOP_WINDOW_BIND_ATTEMPTS = 3
 HARD_RESET_SETTLE_S = 1.5
 FIXTURE_APP_NAME = "dayline"
 FIXTURE_APP_NAMES = frozenset({FIXTURE_APP_NAME, "rewalk fixture"})
@@ -283,6 +286,141 @@ def _active_window_wm_class(env) -> str:
         return ""
 
 
+@dataclass(frozen=True)
+class DesktopWindowIdentity:
+    window_id: int
+    wm_classes: frozenset[str]
+    title: str
+    pid: Optional[int]
+    transient_for: Optional[int]
+
+
+def _parse_window_id(value: str) -> Optional[int]:
+    try:
+        return int(str(value or "").strip(), 16)
+    except (TypeError, ValueError):
+        return None
+
+
+def _active_desktop_window(env) -> Optional[DesktopWindowIdentity]:
+    """Read the active X11 window identity without consulting A11y or pixels."""
+    if mobile_ops.is_android_env(env):
+        return None
+    script = (
+        "wid=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | "
+        "grep -o '0x[0-9a-fA-F]*' | head -n1); "
+        "[ -n \"$wid\" ] && [ \"$wid\" != \"0x0\" ] || exit 0; "
+        "printf 'WINDOW_ID=%s\\n' \"$wid\"; "
+        "xprop -id \"$wid\" WM_CLASS _NET_WM_NAME WM_NAME _NET_WM_PID "
+        "WM_TRANSIENT_FOR 2>/dev/null"
+    )
+    try:
+        output = _run_vm_command(
+            env, ["bash", "-lc", script], timeout=10)
+    except Exception as exc:
+        logger.debug("active desktop window query failed: %s", exc)
+        return None
+    window_match = re.search(
+        r"^WINDOW_ID=(0x[0-9a-fA-F]+)$", output, re.MULTILINE)
+    window_id = _parse_window_id(
+        window_match.group(1) if window_match else "")
+    if window_id is None:
+        return None
+    class_match = re.search(
+        r'^WM_CLASS\([^)]*\)\s*=\s*(.+)$', output, re.MULTILINE)
+    classes = frozenset(
+        value.lower()
+        for value in re.findall(r'"([^"]+)"',
+                                class_match.group(1) if class_match else "")
+        if value.strip()
+    )
+    title = ""
+    for key in ("_NET_WM_NAME", "WM_NAME"):
+        title_match = re.search(
+            rf'^{key}\([^)]*\)\s*=\s*"([^"]*)"$',
+            output, re.MULTILINE)
+        if title_match:
+            title = title_match.group(1).strip()
+            break
+    pid_match = re.search(
+        r"^_NET_WM_PID\([^)]*\)\s*=\s*(\d+)$", output, re.MULTILINE)
+    transient_match = re.search(
+        r"^WM_TRANSIENT_FOR\([^)]*\).*#\s*(0x[0-9a-fA-F]+)$",
+        output, re.MULTILINE)
+    return DesktopWindowIdentity(
+        window_id=window_id,
+        wm_classes=classes,
+        title=title,
+        pid=int(pid_match.group(1)) if pid_match else None,
+        transient_for=_parse_window_id(
+            transient_match.group(1) if transient_match else ""),
+    )
+
+
+def _identity_matches_app(
+    identity: DesktopWindowIdentity, app_name: str,
+) -> bool:
+    """Use the existing launch registry only to verify the first window bind."""
+    candidates = {
+        value.lower() for value in _window_focus_candidates(app_name) if value}
+    if not candidates:
+        return False
+    for wm_class in identity.wm_classes:
+        if any(candidate == wm_class or candidate in wm_class
+               or wm_class in candidate for candidate in candidates):
+            return True
+    title = identity.title.lower()
+    return bool(title) and any(candidate in title for candidate in candidates)
+
+
+class DesktopWindowOwner:
+    """Run-local target-window ownership learned at application launch."""
+
+    def __init__(self, env):
+        self.env = env
+        self.window_ids: Set[int] = set()
+        self.pids: Set[int] = set()
+        self.last_reason = ""
+
+    def bind_active(self, app_name: str = "", *, verified: bool = False) -> bool:
+        identity = _active_desktop_window(self.env)
+        if identity is None:
+            self.last_reason = "desktop active window unavailable"
+            return False
+        if (not verified and app_name
+                and not _identity_matches_app(identity, app_name)):
+            self.last_reason = "active window does not match launch identity"
+            return False
+        self.window_ids.add(identity.window_id)
+        if identity.pid is not None:
+            self.pids.add(identity.pid)
+        self.last_reason = "desktop active window bound at launch"
+        return True
+
+    def is_foreground(self) -> Optional[bool]:
+        if not self.window_ids:
+            self.last_reason = "desktop target window is not bound"
+            return None
+        identity = _active_desktop_window(self.env)
+        if identity is None:
+            self.last_reason = "desktop active window unavailable"
+            return None
+        owned = (
+            identity.window_id in self.window_ids
+            or (identity.pid is not None and identity.pid in self.pids)
+            or (identity.transient_for is not None
+                and identity.transient_for in self.window_ids)
+        )
+        if owned:
+            self.window_ids.add(identity.window_id)
+            if identity.pid is not None:
+                self.pids.add(identity.pid)
+            self.last_reason = "desktop active window belongs to target"
+            return True
+        self.last_reason = "desktop active window belongs to another owner"
+        return False
+
+
 def _close_all_windows(env) -> None:
     """Close every visible desktop window except desktop/panel/dock."""
     if mobile_ops.is_android_env(env):
@@ -410,7 +548,10 @@ def _ensure_seed_file(env, vm_path: str, kind: str) -> bool:
         return False
 
 
-def launch_app(env, app_name: str, appear_check=None) -> None:
+def launch_app(
+    env, app_name: str, appear_check=None,
+    desktop_window_owner: Optional[DesktopWindowOwner] = None,
+) -> None:
     """Launch an application directly, with Activities search as fallback."""
     if mobile_ops.is_android_env(env):
         mobile_ops.launch_app(env, app_name)
@@ -436,7 +577,13 @@ def launch_app(env, app_name: str, appear_check=None) -> None:
         try:
             env.controller.execute_python_command("exec(%r)" % script)
             _direct_to = VISUAL_LAUNCH_TIMEOUT_S if appear_check is not None else 12
-            if wait_for_app(env, app_name, timeout=_direct_to, appear_check=appear_check):
+            wait_kwargs = {
+                "timeout": _direct_to,
+                "appear_check": appear_check,
+            }
+            if desktop_window_owner is not None:
+                wait_kwargs["desktop_window_owner"] = desktop_window_owner
+            if wait_for_app(env, app_name, **wait_kwargs):
                 logger.debug("Launched app directly: %s (%s)", app_name, binary)
                 return
             logger.warning(
@@ -475,14 +622,24 @@ def wait_for_app(
     app_name: str,
     timeout: float = APP_LAUNCH_TIMEOUT_S,
     appear_check=None,
+    desktop_window_owner: Optional[DesktopWindowOwner] = None,
 ) -> bool:
     """Poll until the target app appears via Android or screenshot checks."""
     if mobile_ops.is_android_env(env):
         return mobile_ops.wait_for_app(env, app_name, timeout=timeout)
     start = time.time()
+    owner_bind_failures = 0
     while time.time() - start < timeout:
         try:
             surfaced = _surface_app_window(env, app_name)
+            if desktop_window_owner is not None:
+                if (surfaced
+                        and desktop_window_owner.bind_active(app_name)):
+                    return True
+                owner_bind_failures += 1
+                if owner_bind_failures < DESKTOP_WINDOW_BIND_ATTEMPTS:
+                    time.sleep(VISUAL_APPEAR_POLL_S)
+                    continue
             if appear_check is None:
                 if surfaced:
                     return True
@@ -490,6 +647,8 @@ def wait_for_app(
                 obs = env._get_obs()
                 screenshot = obs.get("screenshot")
                 if screenshot and appear_check(screenshot):
+                    if desktop_window_owner is not None:
+                        desktop_window_owner.bind_active(verified=True)
                     return True
         except Exception as exc:
             logger.debug("wait_for_app screenshot check error: %s", exc)
@@ -497,7 +656,10 @@ def wait_for_app(
     return False
 
 
-def restart_app_preserving_data(env, app_name: str, appear_check=None) -> bool:
+def restart_app_preserving_data(
+    env, app_name: str, appear_check=None,
+    desktop_window_owner: Optional[DesktopWindowOwner] = None,
+) -> bool:
     """Restart at the app entry surface without clearing persistent resources.
 
     Traversal uses this after a crash/off-app handoff and for router hard-reset.
@@ -510,8 +672,11 @@ def restart_app_preserving_data(env, app_name: str, appear_check=None) -> bool:
     logger.info("Data-preserving restart: killing '%s' (if running)", app_name)
     _kill_app(env, process_name)
     time.sleep(HARD_RESET_SETTLE_S)
-    launch_app(env, app_name, appear_check=appear_check)
-    ready = wait_for_app(env, app_name, appear_check=appear_check)
+    lifecycle_kwargs = {"appear_check": appear_check}
+    if desktop_window_owner is not None:
+        lifecycle_kwargs["desktop_window_owner"] = desktop_window_owner
+    launch_app(env, app_name, **lifecycle_kwargs)
+    ready = wait_for_app(env, app_name, **lifecycle_kwargs)
     if ready:
         _maximize_app_window(env, app_name)
         logger.info("Data-preserving restart: '%s' is ready", app_name)
@@ -522,7 +687,10 @@ def restart_app_preserving_data(env, app_name: str, appear_check=None) -> bool:
     return ready
 
 
-def startup_reset_app(env, app_name: str, appear_check=None) -> bool:
+def startup_reset_app(
+    env, app_name: str, appear_check=None,
+    desktop_window_owner: Optional[DesktopWindowOwner] = None,
+) -> bool:
     """Kill, clear, relaunch, wait for, and maximize an application."""
     process_name = _get_process_name(app_name)
     logger.info("Startup reset: killing '%s' (if running)", app_name)
@@ -536,9 +704,12 @@ def startup_reset_app(env, app_name: str, appear_check=None) -> bool:
     _clear_app_cache(env, app_name)
 
     logger.info("Startup reset: launching '%s'", app_name)
-    launch_app(env, app_name, appear_check=appear_check)
+    lifecycle_kwargs = {"appear_check": appear_check}
+    if desktop_window_owner is not None:
+        lifecycle_kwargs["desktop_window_owner"] = desktop_window_owner
+    launch_app(env, app_name, **lifecycle_kwargs)
 
-    ready = wait_for_app(env, app_name, appear_check=appear_check)
+    ready = wait_for_app(env, app_name, **lifecycle_kwargs)
     if ready:
         _maximize_app_window(env, app_name)
         logger.info("Startup reset: '%s' is ready", app_name)

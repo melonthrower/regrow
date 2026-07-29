@@ -271,6 +271,8 @@ class ArtifactWriter:
         visible_capabilities: Optional[List[str]] = None,
         capability_records: Optional[List[Dict[str, Any]]] = None,
         semantic_blocks: Optional[List[Dict[str, Any]]] = None,
+        region_partition_mapping: Optional[Dict[str, Any]] = None,
+        region_transition: Optional[Dict[str, Any]] = None,
         perception_mode: str = "",
         geometry_mode: str = "",
     ) -> str:
@@ -306,6 +308,9 @@ class ArtifactWriter:
             "variant_signature": copy.deepcopy(variant_signature),
             "observed_facts": dict(observed_facts or {}),
             "visible_capabilities": list(visible_capabilities or []),
+            "region_partition_mapping": copy.deepcopy(
+                region_partition_mapping or {}),
+            "region_transition": copy.deepcopy(region_transition or {}),
             "perception_mode": str(perception_mode or "legacy_grounded"),
             "geometry_mode": str(geometry_mode or "stored_bbox"),
         }

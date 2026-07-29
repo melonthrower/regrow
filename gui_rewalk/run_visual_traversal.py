@@ -351,6 +351,9 @@ def run_perception_only(args) -> int:
     out = [e.to_dict() for e in elements]
     with open(os.path.join(args.result_dir, "elements.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
+    with open(os.path.join(args.result_dir, "semantic_inventory_raw.txt"),
+              "w", encoding="utf-8") as f:
+        f.write(str(perception.last_semantic_inventory_response or ""))
     with open(os.path.join(args.result_dir, "semantic_inventory.json"),
               "w", encoding="utf-8") as f:
         json.dump({"page": perception.last_page_name,
@@ -525,17 +528,18 @@ def run_full(args) -> int:
     logger.info("graph output -> %s", output_root)
 
     from gui_rewalk.src.core.app_lifecycle import (
+        DesktopWindowOwner,
         restart_app_preserving_data,
         startup_reset_app,
     )
-    # #39: a11y-free desktop app-appearance must be judged VISUALLY. The a11y tree
-    # is empty in route B, so the a11y-based wait_for_app would always time out →
-    # ~90s tax per launch AND slow apps (LibreOffice cold start) declared dead →
-    # relaunch loop that kills the still-painting instance (calc/impress 0-node
-    # abort, 2026-06-30). Reuse the same VLM app-focus judge the engine's focus
-    # guard uses; it returns the moment the target app is on-screen. Android keeps
-    # its own foreground-package check (appear_check=None).
+    # Desktop binds the actual X11 window surfaced for this run. Launch and
+    # traversal then use active-window ownership without A11y or VLM; the visual
+    # guard remains the fallback when window-manager evidence is unavailable.
+    # Android keeps its own foreground-task check (appear_check=None).
     from gui_rewalk.src.core.visual_traversal.agents import AppFocusGuard
+    desktop_window_owner = (
+        DesktopWindowOwner(env)
+        if not is_android and not is_local_html else None)
     appear_check = (
         None if (is_android or is_local_html)
         else AppFocusGuard(agent, args.app_name).on_app)
@@ -557,10 +561,12 @@ def run_full(args) -> int:
             args.app_name)
         launch_ready = (
             startup_reset_app(
-                env, args.app_name, appear_check=appear_check)
+                env, args.app_name, appear_check=appear_check,
+                desktop_window_owner=desktop_window_owner)
             if clean_reset
             else restart_app_preserving_data(
-                env, args.app_name, appear_check=appear_check)
+                env, args.app_name, appear_check=appear_check,
+                desktop_window_owner=desktop_window_owner)
         )
         if not launch_ready:
             logger.warning("App '%s' did not appear within timeout — continuing",
@@ -575,7 +581,8 @@ def run_full(args) -> int:
             return env.relaunch(preserve_data=True)
         if args.app_name:
             if not restart_app_preserving_data(
-                    env, args.app_name, appear_check=appear_check):
+                    env, args.app_name, appear_check=appear_check,
+                    desktop_window_owner=desktop_window_owner):
                 # App did not appear (crashed for good / not installed / wrong
                 # package). The focus guard will see we are still off-app and,
                 # after MAX_RELAUNCH_ATTEMPTS, abort instead of recording junk.
@@ -600,6 +607,7 @@ def run_full(args) -> int:
             verify_navigation_effect=getattr(
                 args, "verify_navigation_effect", True),
             verify_return_paths=getattr(args, "verify_return_paths", True),
+            desktop_window_owner=desktop_window_owner,
         )
         certificate = write_completion_certificate(graph, output_root)
         if (getattr(args, "require_complete", False)

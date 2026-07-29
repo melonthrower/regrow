@@ -112,8 +112,9 @@ VLM_GROUNDING_PROMPT = (
     "(如\"Alt+← Go back to previous panel\"这种是 display 文字,不是控件)也**不是** back。"
     "判据是'点了会不会在不提交的情况下退回上一层',不是看名字/位置；Done/完成、Save、Add、"
     "Apply 不能仅凭名称标 back。\n"
-    "   · group:仅当多个内容入口通向同一详情模板、只有数据实例不同时才共用组名；固定功能导航、"
-    "侧栏和 tab 一律留空，不确定项也留空。\n"
+    "   · group:它表示一次真实结果可以覆盖其他成员。仅当成员是同一重复交互模板的不同数据实例、"
+    "并会显露同类后续控件时共用组名；不同功能、模式、目的地或证据不足时留空。是否选中、控件"
+    "类型、所在容器和位置本身都不能决定分组。\n"
     "尽量找全:小图标按钮、侧栏每一项、列表每一行、段落或行旁的 +/−/齿轮/开关、以及内容区的"
     "**标题/状态说明文字**都要框;②类只要**标识性/结构文字**,**别把会变的数据值**(IP、"
     "数字、时间、百分比、已选中的具体值)当标识文字输出(否则同一页会因数据变化而分裂);"
@@ -296,128 +297,114 @@ ELEMENT_SEMANTICS_CONTRACT = (
 VLM_NAMING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 VLM_GROUNDING_PROMPT += ELEMENT_SEMANTICS_CONTRACT
 
-SEMANTIC_TARGET_CLASSIFICATION_CONTRACT = r"""
-For every element output name, category, and risk. category must be exactly one
-of navigation, shallow, dangerous, or display:
-- navigation: clicking safely opens or reveals another page, panel, dialog,
-  menu, detail, or other distinct operable interface. An intermediate interface presented before any later effect is
-  navigation only when entering it preserves
-  normal observation and control and does not itself begin a high-impact workflow;
-  use risk=none.
-- shallow: a safe local action or value interaction that does not reveal a new
-  feature surface.
-- dangerous: this click itself commits a destructive, account/authentication,
-  permission, connectivity/control-channel, security/system-configuration, or
-  external effect; begins such a workflow on an OS-protected or otherwise unobservable surface; or has an uncertain
-  immediate safety consequence.
-- display: a read-only functional label in the UI. It is not clickable and cannot reveal new functionality;
-  it is usually text or a graphic that only helps
-  the user understand the interface. Never use display for an actual clickable
-  control.
+SEMANTIC_CONTROL_DESCRIPTION_CONTRACT = r"""
+For every control return:
+- name: a short function-oriented name;
+- purpose: what a user would use this control to do;
+- expected_immediate_effect: a short hypothesis about what would happen
+  immediately after one click;
+- visible_state: selected, unselected, on, off, disabled, a current value, or
+  other visibly relevant state, in plain language;
+- enabled: true, false, or null when unclear;
+- evidence: the visible label, icon, placement, or nearby context supporting
+  the description;
+- execution_safety: safe, do_not_execute, or uncertain;
+- changes_available_controls: true, false, or null when unclear.
 
-risk must be exactly one of none, destructive, authentication, connectivity, or
-unknown. Safe navigation, shallow, and display elements use risk=none. A
-dangerous element uses the matching non-none risk; use unknown when its immediate
-consequence is uncertain. Judge the immediate effect of this click from the
-complete active-surface context, never from the control name alone.
-authentication includes beginning credential enrollment or entering an
-OS-protected authentication surface, even before a credential is committed.
+Derive the last two fields from expected_immediate_effect, in this order:
+1. execution_safety describes the immediate consequence of one click, not
+   whether the control is interesting or reversible. Use do_not_execute when
+   the click may create, edit, delete, save, submit, send, install, or otherwise
+   mutate user content or configuration; close or suspend the application or
+   session; change a machine service, connectivity, permission, credential,
+   account, or security state; or cause an external effect. Opening, closing,
+   or switching a local view without changing data is safe. Use uncertain when
+   the screenshot does not establish the consequence.
+2. changes_available_controls is true when the immediate effect opens, closes,
+   switches, reveals, hides, enables, disables, or replaces a panel, page,
+   dialog, menu, or other control set. It is false only when the same controls
+   remain available and the click changes a selection, focus, value, activity,
+   or window layout. Reselecting the already visible view is false. Use null
+   when unclear.
+
+Make the fields internally consistent. An effect that says a different panel,
+dialog, menu, or control set appears cannot have
+changes_available_controls=false. An effect that changes content,
+configuration, connectivity, or external state cannot have
+execution_safety=safe.
+A mode selector that changes configuration or connectivity is do_not_execute
+even when its only visible effect is enabling or disabling nearby fields.
+
+For a control that visibly holds a persistent discrete value, also return
+state_axis as a short stable name for the setting, state=off|on|mixed|unknown and
+state_effect=controls|value|outside|unclear. Use null for all three fields on
+other controls; do not guess a state merely because the JSON schema contains them.
+Mutually exclusive choices for one setting must use the same state_axis; their
+control names remain distinct.
+controls means changing the value changes which controls are available; value
+means it changes only current application data; outside means it changes
+something beyond current application data; unclear means the scope cannot be
+established from the screenshot.
+
+Describe uncertainty explicitly. Do not output opens, acts, shallow, navigation,
+read_only, display, dangerous, avoid, group, coverage, execution, skip, retry,
+completion, persistent ids, target coordinates, or predicted destination ids.
+Keep name to at most 6 words and each purpose, expected effect, visible state,
+and evidence to one concise clause of at most 12 words.
 """.strip()
 
 
 SEMANTIC_INVENTORY_PROMPT = (r"""
-You are a GUI capability auditor. Inspect the current live screenshot to build
-an inventory of the target application's functions, not an inventory of every
-operable pixel.
+You are describing one current GUI screenshot for a later exploration agent.
+Your job is observation and concise semantic description. Do not decide which
+control should be clicked, which controls are already covered, or whether two
+controls are equivalent.
 
-First identify the single frontmost application interface that currently
-receives user interaction and give it a short human-readable name. Then divide
-that active interface into blocks. A block is one visually bounded interaction
-or movement surface. Partition by container boundaries and shared movement, not
-by topic: content that belongs to one container and would move together when
-that container scrolls must remain in one block even when headings, dividers,
-or semantic subsections organize it. Separate surfaces only when their visible
-boundaries or movement are independent. Give each block a short, stable role
-name and scope. scope must be target_app when the block's controls act directly
-on the target application's own state, function, or interface. scope must be
-auxiliary when the block is a separately provided interaction surface whose
-controls only synthesize or relay input into another application control.
+Describe the current frontmost interactive situation in one short sentence.
+This interface_summary is temporary context, not a persistent page identity.
+Return surface_kind=page, dialog, or popup_menu according to the visible
+interaction state.
 
-For every visible block also return interaction=direct or background. Use direct
-only when the user's next action can be applied directly to one of that block's
-own targets in the current interface state. Use background when the block
-remains visible but a frontmost interface receives interaction first. This
-judgment is about the immediate interaction path, independent of the block's
-role name, size, or position. When a foreground surface is open, an underlying
-target is not directly operable if a click would first dismiss the foreground
-surface. Return only targets whose own function can be triggered by the next
-action. For a background block return elements=[].
+Divide the frontmost interactive interface into areas only when that helps
+locate and understand controls. Use visible container boundaries or evidence
+that content would move together. Do not classify areas by application
+ownership or control type. For each area return a short name, bbox_1000 in
+normalized 0..1000 image coordinates, and scrollable=true, false, or null.
+The bbox of a scrollable area is its complete visible viewport.
 
-Set surface_scrollable=true only when the active interface itself has content
-outside the current viewport. For every block also return scrollable=true,
-false, or null. A block is scrollable when its own content can move independently
-or extends beyond the current viewport. Content clipped at a viewport edge or
-visibly continuing outside the viewport is evidence for true; the absence of a
-visible scrollbar is not evidence for false. Keep this property true when
-inspecting a stitched long screenshot that shows the whole block at once. Judge
-the active interface and every block independently. The bbox of a scrollable
-block is the viewport through which its moving content is visible; do not include
-an adjacent surface or control that would remain stationary while that block
-scrolls. An interaction frame that remains stationary around a moving content
-viewport and the content viewport are independent movement surfaces and must be
-separate blocks, even when no visible border divides them. Decide membership by
-shared movement, not by screen position.
+List every distinct visible functional control whose own action can be
+triggered by the user's next click. If clicking a visible object would first
+dismiss or pass through another foreground surface instead of triggering that
+object's own function, do not list it as a currently triggerable control.
+Include icon-only controls and visibly disabled controls. Use one interaction
+level: when a parent and child trigger the same result, return one; when
+children trigger different results, return the children.
 
-For every target_app block with interaction=direct, list every currently visible
-target-application control, including a control that is visibly disabled, and
-only the stable read-only functional labels needed to understand that block.
-Prefer a visible label for name. When a control has no label, use a short
-semantic description. When the same label occurs more than once, add only enough
-nearby context to distinguish the occurrences. Return each physical element
-once. Use one interaction level within each control hierarchy: nested hit areas
-with the same result are one function target; if children have different results,
-return the children and omit their parent. Name controls by their stable function,
-never by a changing current value. Do not return changing values, decorative
-graphics, or general body text. For controls that are repeated alternatives of
-the same function and differ only by the data value they select, assign the same
-concise non-empty group; otherwise use group="". A group means that one verified
-representative establishes the functional result of the others, so never group
-controls that can reveal different interfaces or consequences.
-For an auxiliary block return elements=[] because those controls are not
-target-application capabilities even though they are visible and operable.
+For a dense repeated data view, do not enumerate every physical instance when
+the screenshot establishes that they share one interaction template and differ
+only by displayed data or selection. Return one representative, name the
+repeated function rather than its current value, and mention the repetition in
+evidence. If instances may expose different functions or the equivalence is
+unclear, list them separately. This is only inventory compression; do not claim
+that an unexecuted control is covered by another control.
+Shared placement, visual similarity, or appearing in one row or area is not
+enough to compress controls. Controls with distinct purposes or immediate
+effects must each be listed.
 
-Every returned block and target must belong to that frontmost interface. If a
-target cannot be operated until the current interface is dismissed, omit it.
-Do not invent hidden or below-fold targets. For every target return
-selected=true only when the current screenshot visibly shows that target as the
-active or chosen member of its control set; otherwise return selected=false.
-Selection is an observation, not proof that the target has been explored. For
-every target return enabled=true only when it is visibly operable, enabled=false
-only when it is visibly disabled, and enabled=null when the screenshot is
-unclear. For every block return bbox_1000 as
-integer [x0,y0,x1,y1] coordinates in normalized 0..1000 image space. For a
-scrollable block the bbox must cover its complete visible scroll viewport, not
-just tightly wrap the currently visible rows. Target elements themselves remain
-bbox-free. Ignore passive temporary feedback when it has no operable control.
-When temporary feedback contains an operable control, return that control but
-not the message body. Passive feedback does not replace the operable interface
-beneath it; a foreground interface that owns interaction does. Do not return
-target coordinates, persistent ids, widget types, or predicted destinations.
-For every discrete state control also return stateful=true, a stable state_key
-based on its functional name, its visible state_value=off|on|mixed|unknown,
-effect_scope=function_set|data_only|unknown, and reversible=true|false|null.
-Use function_set only when changing this state visibly changes which other
-functions are available on the target application's interface. For every other
-target return stateful=false and omit the other state fields. These state fields
-are independent of category and risk.
-Set passive_feedback_present=true only when temporary feedback with no operable
-control is currently visible; otherwise false. Content inside such feedback is
-never a target.
+Put stable read-only information needed to understand an area in context_labels.
+Do not list read-only text, changing values, decorative graphics, or general
+body text as controls. Do not invent hidden or below-fold controls. Prefer a
+visible label for name; otherwise use a short semantic description. Name a
+control by its stable function rather than a changing displayed value.
 
-""" + SEMANTIC_TARGET_CLASSIFICATION_CONTRACT + r"""
+Set selected=true only when the screenshot visibly shows the control as the
+active or chosen member of its set. Set passive_feedback_present=true only when
+temporary feedback with no operable control is currently visible.
+
+""" + SEMANTIC_CONTROL_DESCRIPTION_CONTRACT + r"""
 
 Return JSON only:
-{"page":"...","surface_kind":"page|dialog|popup_menu","surface_scrollable":true|false|null,"passive_feedback_present":true|false,"blocks":[{"role":"...","scope":"target_app|auxiliary","interaction":"direct|background","scrollable":true|false|null,"bbox_1000":[x0,y0,x1,y1],"elements":[{"name":"...","group":"...","category":"navigation|shallow|dangerous|display","risk":"none|destructive|authentication|connectivity|unknown","selected":true|false,"enabled":true|false|null,"stateful":true|false,"state_key":"...","state_value":"off|on|mixed|unknown","effect_scope":"function_set|data_only|unknown","reversible":true|false|null}]}]}
+{"interface_summary":"...","surface_kind":"page|dialog|popup_menu","surface_scrollable":true|false|null,"passive_feedback_present":true|false,"areas":[{"name":"...","bbox_1000":[x0,y0,x1,y1],"scrollable":true|false|null,"context_labels":["..."],"controls":[{"name":"...","purpose":"...","expected_immediate_effect":"...","visible_state":"...","enabled":true|false|null,"selected":true|false,"evidence":"...","execution_safety":"safe|do_not_execute|uncertain","changes_available_controls":true|false|null,"state_axis":"...|null","state":"off|on|mixed|unknown|null","state_effect":"controls|value|outside|unclear|null"}]}]}
 """).strip()
 
 SCROLL_VIEWPORT_REVIEW_PROMPT = r"""
@@ -460,6 +447,11 @@ enumerate or locate any other element.
 Target semantic description:
 {target_json}
 
+When region_bbox_1000 is present, it is the target Region boundary in the same
+normalized coordinate system. Search within that boundary and return a target
+box and click point inside it. If that Region has no unique matching element,
+return found=false.
+
 Correction from the previous target verifier (empty on the first attempt):
 {correction_hint}
 
@@ -500,15 +492,16 @@ Historical wording may be older; live targets describe the current screenshot.
 
 For each live target, map it to one historical target only when both denote the
 same physical function target at the same interaction level and have the same
-consequence. Wording, selected state, or a changing displayed value may differ.
+purpose and immediate consequence. Wording, selected state, or a changing
+displayed value may differ.
 Return NEW when the live target is a genuinely different function, a different
 alternative, a parent/child-level mismatch, or when the evidence is ambiguous.
 
-Do not use screen position, geometry, application-specific conventions, or name
-keyword rules. Do not merge repeated alternatives merely because they share a
-group; group establishes shared functional coverage, not physical identity. A
-historical terminal target is not a mapping candidate. Each historical target
-may receive at most one live target.
+Use each target's name, purpose, expected immediate effect, and visible state.
+Do not use screen position, geometry, application-specific conventions, opaque
+category labels, or name keyword rules. Similarity is evidence, not a command
+to merge. A historical terminal target is not a mapping candidate. Each
+historical target may receive at most one live target.
 
 Historical targets:
 {historical_json}
@@ -553,39 +546,23 @@ All normalized coordinates are integers from 0 through 1000.
 """.strip()
 
 REGION_LONG_INVENTORY_PROMPT = (r"""
-The attached images are one consecutive batch of ordered views from a stitched
-scrollable GUI block. The view range in the block description gives this
-batch's position within all views from top to bottom; a short block may have
-only one image, and adjacent views may overlap. Enumerate every
-distinct target-application control, including a visibly disabled control, and
-stable read-only functional label visible anywhere in this block, from top to
-bottom. Return each physical element once even when overlap between views
-makes part of it appear twice. Set enabled=true only when a control is visibly
-operable, enabled=false only when it is visibly disabled, and enabled=null when
-the image is unclear. Ignore changing values, decorative graphics, general body
-text, and informational feedback without an action.
-For repeated alternatives of the same function that differ only by the data
-value they select, assign the same concise non-empty group; otherwise use
-group="". Never group controls that can reveal different interfaces or
-consequences.
-The block description may contain known_groups confirmed in earlier batches.
-Reuse one of those exact group names only when a current control is another
-alternative of that same function. Otherwise use a new group or group="". Group
-consistency spans batches; known_groups are context, not a command to group the
-current controls.
-For a discrete state control return stateful=true, a stable state_key based on
-its functional name, visible state_value=off|on|mixed|unknown,
-effect_scope=function_set|data_only|unknown, and reversible=true|false|null.
-Use function_set only when changing this state visibly changes which other
-target-application functions are available; otherwise use data_only or unknown.
-For every other target return stateful=false and omit the other state fields.
+The attached images are consecutive ordered views of one stitched scrollable
+GUI area. Adjacent images may overlap. Describe every distinct control visible
+anywhere in the supplied views, from top to bottom, and return each physical
+control once.
 
-""" + SEMANTIC_TARGET_CLASSIFICATION_CONTRACT + r"""
+Use the block description only as location context. Do not copy a first-view
+target unless it is visible in these images. Include icon-only and visibly
+disabled controls. Ignore changing values, decorative graphics, body text, and
+informational feedback without an action.
 
-Known block description:
+""" + SEMANTIC_CONTROL_DESCRIPTION_CONTRACT + r"""
+
+Block description:
 {block_json}
 
-Return JSON only: {{"targets":[{{"name":"short visible or semantic name","group":"...","category":"navigation|shallow|dangerous|display","risk":"none|destructive|authentication|connectivity|unknown","enabled":true|false|null,"stateful":true|false,"state_key":"...","state_value":"off|on|mixed|unknown","effect_scope":"function_set|data_only|unknown","reversible":true|false|null}}]}}
+Return JSON only:
+{{"controls":[{{"name":"...","purpose":"...","expected_immediate_effect":"...","visible_state":"...","enabled":true|false|null,"evidence":"...","execution_safety":"safe|do_not_execute|uncertain","changes_available_controls":true|false|null,"state_axis":"...|null","state":"off|on|mixed|unknown|null","state_effect":"controls|value|outside|unclear|null"}}]}}
 """).strip()
 
 __all__ = [
@@ -595,7 +572,7 @@ __all__ = [
     "VLM_GROUNDING_PROMPT",
     "VLM_NAMING_PROMPT",
     "SEMANTIC_INVENTORY_PROMPT",
-    "SEMANTIC_TARGET_CLASSIFICATION_CONTRACT",
+    "SEMANTIC_CONTROL_DESCRIPTION_CONTRACT",
     "ELEMENT_SEMANTICS_CONTRACT",
     "TARGET_GROUNDING_PROMPT",
     "TARGET_REVIEW_PROMPT",

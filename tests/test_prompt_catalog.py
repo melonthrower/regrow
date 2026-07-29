@@ -19,8 +19,14 @@ from gui_rewalk.src.core.visual_traversal.prompts.navigation import (
     STATEFUL_RISK_PROMPT,
 )
 from gui_rewalk.src.core.visual_traversal.prompts.identity_candidates import (
+    build_region_correspondence_prompt,
+    build_region_partition_mapping_prompt,
     build_page_name_disambiguation_prompt,
     build_pair_page_identity_prompt,
+)
+from gui_rewalk.src.core.visual_traversal.prompts.interface_scope import (
+    CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
+    REGION_PRESENTATION_DEFINITION_ZH,
 )
 
 
@@ -46,6 +52,40 @@ def test_app_focus_kind_uses_only_the_structured_enum() -> None:
     assert focus.AppFocusGuard._normalize_kind("external_app", True) == "on_app"
 
 
+def test_app_focus_uses_source_action_continuity_for_post_action_screen(
+        monkeypatch) -> None:
+    captured = {}
+
+    def predict(_agent, role, prompt, images, _ledger, **_kwargs):
+        captured.update(role=role, prompt=prompt, images=images)
+        return '{"on_app":true,"kind":"on_app","reason":"direct destination"}', None
+
+    monkeypatch.setattr(focus, "_img_arr", lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    guard = focus.AppFocusGuard(object(), "Mingle", cache=object())
+    verdict = guard.on_app(b"after", context={
+        "previous_screenshot": b"before",
+        "source_interface": "Contacts",
+        "activated_control": "Open Alex Chen",
+        "control_purpose": "Open Alex Chen's conversation",
+        "expected_immediate_effect": "Show the conversation view",
+    })
+
+    assert verdict is True
+    assert captured["role"] == "app_focus"
+    assert captured["images"] == [b"before", b"after"]
+    assert "Source interface: Contacts" in captured["prompt"]
+    assert "Activated control: Open Alex Chen" in captured["prompt"]
+    assert "Open Alex Chen's conversation" in captured["prompt"]
+    assert "Show the conversation view" in captured["prompt"]
+    assert "category" not in captured["prompt"].casefold()
+    assert "Visual resemblance" in captured["prompt"]
+    assert "state_id" not in captured["prompt"]
+    assert "page_id" not in captured["prompt"]
+
+
 def test_page_identity_prompts_expose_only_the_visual_judgment() -> None:
     prompts = (
         build_pair_page_identity_prompt(),
@@ -55,7 +95,7 @@ def test_page_identity_prompts_expose_only_the_visual_judgment() -> None:
     )
     for prompt in prompts:
         lowered = prompt.lower()
-        assert "output json only" in lowered
+        assert "output json only" in lowered or "只输出 json" in lowered
         for internal_term in (
             "page_id",
             "state_id",
@@ -66,10 +106,32 @@ def test_page_identity_prompts_expose_only_the_visual_judgment() -> None:
             assert internal_term not in lowered
 
     pair_prompt = prompts[0]
-    assert "Image 1" in pair_prompt and "Image 2" in pair_prompt
-    assert '"same":true' in pair_prompt and '"same":false' in pair_prompt
-    assert "Different scroll positions of the same page" in pair_prompt
-    assert "visible rows" in pair_prompt
+    assert "图 1" in pair_prompt and "图 2" in pair_prompt
+    assert all(value in pair_prompt for value in (
+        "same_state", "same_page_variant", "different_page"))
+    assert "滚动位置" in pair_prompt
+    assert "持久的数据实例、功能区块或可操作结构" in pair_prompt
+
+
+def test_interface_and_region_definitions_are_shared_across_prompts() -> None:
+    from gui_rewalk.src.core.visual_traversal.prompts.block_inventory import (
+        PAGE_MAP_PROMPT,
+    )
+
+    assert CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH not in PAGE_MAP_PROMPT
+    assert "识别截图中当前承载用户下一步操作的界面范围" in PAGE_MAP_PROMPT
+    assert "预计在同一界面状态下共同呈现" in PAGE_MAP_PROMPT
+
+    prompts = (
+        build_pair_page_identity_prompt(),
+        build_region_correspondence_prompt("A", [], "B", []),
+        build_region_partition_mapping_prompt("A", [], "B", []),
+    )
+    for prompt in prompts:
+        assert CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH in prompt
+    for prompt in prompts[1:]:
+        assert REGION_PRESENTATION_DEFINITION_ZH in prompt
+        assert "directly interactive" not in prompt.casefold()
 
 
 def test_consumers_do_not_redeclare_prompt_constants() -> None:

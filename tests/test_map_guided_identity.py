@@ -195,10 +195,13 @@ def test_which_page_shortlists_by_text_then_compares_one_full_screenshot(
     assert "source_id" not in captured[0]["prompt"]
     assert captured[1]["images"] == [b"CANDIDATE", b"CURRENT"]
     assert "atlas" not in captured[1]["prompt"]
-    assert "registered interface" in captured[1]["prompt"]
-    assert "frontmost interface that currently owns interaction" in captured[1]["prompt"]
-    assert "provides its own functional entry points" in captured[1]["prompt"]
-    assert "Different scroll positions of the same page" in captured[1]["prompt"]
+    assert "图 1 是已登记截图" in captured[1]["prompt"]
+    assert "当前操作界面是截图中最前方、实际接收用户下一步操作的界面" in (
+        captured[1]["prompt"])
+    assert "same_page_variant" in captured[1]["prompt"]
+    assert "最前方、实际接收用户下一步操作的界面" in captured[1]["prompt"]
+    assert "页面、对话框或功能入口组织已经不同" in captured[1]["prompt"]
+    assert "滚动位置" in captured[1]["prompt"]
     assert judge.last_reason == "same active interface"
 
     monkeypatch.setattr(
@@ -236,6 +239,60 @@ def test_which_page_sends_registered_and_current_full_images_without_atlas(
     assert captured["images"][1] == b"CURRENT"
     assert "atlas" not in captured["prompt"]
     assert "stable-secret-id" not in captured["prompt"]
+
+
+def test_which_page_preserves_same_page_variant_relationship(
+        monkeypatch, tmp_path):
+    candidate_path = tmp_path / "empty.png"
+    candidate_path.write_bytes(b"EMPTY")
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (
+            '{"relationship":"same_page_variant",'
+            '"reason":"a newly created item is visible"}',
+            None,
+        ))
+
+    judge = PageIdentityJudge(object())
+    result = judge.which_page(b"POPULATED", [{
+        "sid": "alarm-empty",
+        "screenshot_path": str(candidate_path),
+    }])
+
+    assert result == "VARIANT:alarm-empty"
+    assert judge.last_comparison_status == "same_page_variant"
+
+
+def test_which_page_prefers_later_same_state_over_earlier_variant(
+        monkeypatch, tmp_path):
+    variant_path = tmp_path / "variant.png"
+    same_path = tmp_path / "same.png"
+    variant_path.write_bytes(b"VARIANT")
+    same_path.write_bytes(b"SAME")
+    replies = iter([
+        ('{"relationship":"same_page_variant",'
+         '"reason":"same page with another tab active"}', None),
+        ('{"relationship":"same_state",'
+         '"reason":"this registered state is the exact interface"}', None),
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.identity._img_arr",
+        lambda value: value)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: next(replies))
+
+    judge = PageIdentityJudge(object())
+    result = judge.which_page(b"CURRENT", [
+        {"sid": "source-variant", "screenshot_path": str(variant_path)},
+        {"sid": "existing-state", "screenshot_path": str(same_path)},
+    ])
+
+    assert result == "existing-state"
+    assert judge.last_comparison_status == "same_state"
 
 
 def test_which_page_text_selector_chooses_one_candidate_for_pair_check(
@@ -937,7 +994,7 @@ def test_inherited_target_failure_recovers_before_retire(scroll_steps):
     assert host._map_guided_inherited is None
 
 
-def test_failed_forced_registration_does_not_loop_and_keeps_old_failure_policy():
+def test_failed_forced_registration_records_one_failure_per_scheduled_attempt():
     elem = _element("Missing")
     plan = CandidateContext(
         element=elem, decision_reason="test", is_seed=False,
@@ -961,29 +1018,26 @@ def test_failed_forced_registration_does_not_loop_and_keeps_old_failure_policy()
     second = execute_candidate(host, first.cursor, plan)
     assert first.directive == second.directive == StageDirective.CONTINUE
     assert len(registrations) == 1
-    assert len(failures) == 4
+    assert len(failures) == 2
     assert host._map_guided_inherited is None
 
 
-def test_visible_target_rebind_retries_same_action_without_reasking_explorer():
+def test_visible_target_rebind_failure_returns_to_scheduler_with_history():
     elem = _element("Settings")
     plan = CandidateContext(
         element=elem, decision_reason="test", is_seed=False,
         is_stateful=False, is_restore=False, mutation_id="",
         stateful_evidence={}, active_mutation=None, pre_click_id="settings",
         action={"action_type": "CLICK"}, targeted=True)
-    centers = iter([None, [20, 20]])
     failures = []
 
     class Env:
-        def step(self, action, pause=None):
-            assert action["parameters"]["x"] == 20
-            assert action["parameters"]["y"] == 20
-            return {"screenshot": b"after"}
+        def step(self, _action, pause=None):
+            pytest.fail("an ungrounded target must not be clicked")
 
     host = SimpleNamespace(
         _map_guided_inherited=None, _is_touch=False,
-        _live_center_for=lambda *_a: next(centers),
+        _live_center_for=lambda *_a: None,
         _retire_live_noninteractive_reclassification=lambda *_a: False,
         _record_click_failure=lambda *_a: failures.append(1) or len(failures),
         _verify_navigation_effect=False, review_debug=_Debug(),
@@ -999,7 +1053,7 @@ def test_visible_target_rebind_retries_same_action_without_reasking_explorer():
     outcome = execute_candidate(
         host, RunCursor("settings", {"screenshot": b"before"}), plan)
 
-    assert outcome.directive is StageDirective.RECOVERY
+    assert outcome.directive is StageDirective.CONTINUE
     assert failures == [1]
 
 

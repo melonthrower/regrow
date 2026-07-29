@@ -25,9 +25,10 @@ def _choice_name(context: Dict[str, Any], choice_id: str) -> str:
 class ExplorerAgent:
     """Choose one prompt-local click; durable identities stay framework-owned."""
 
-    def __init__(self, agent, ledger=None):
+    def __init__(self, agent, ledger=None, coverage_reviewer=None):
         self.agent = agent
         self.ledger = ledger
+        self.coverage_reviewer = coverage_reviewer
         self.last_reason = ""
         self.last_raw_responses = []
 
@@ -53,8 +54,10 @@ class ExplorerAgent:
             for item in context.get("pending_buttons") or []
             if isinstance(item, dict) and str(item.get("choice_id") or "")
         }
-        verified_rows = list(context.get("verified_buttons") or []) + list(
-            context.get("shared_verified_buttons") or [])
+        verified_rows = [
+            *(context.get("verified_buttons") or []),
+            *(context.get("shared_verified_buttons") or []),
+        ]
         verified = {
             str(item.get("verified_id") or ""): item
             for item in verified_rows
@@ -126,11 +129,6 @@ class ExplorerAgent:
                 item_errors.append(f"unknown choice_id {choice!r}")
             if not reason:
                 item_errors.append("semantic_only is missing a reason")
-            pending_item = pending.get(choice) or {}
-            if (str(pending_item.get("category") or "").casefold()
-                    == "navigation" and pending_item.get("selected") is not True):
-                item_errors.append(
-                    "navigation can be semantic_only only when selected=true")
             if choice in resolved:
                 item_errors.append("the button was classified more than once")
             if item_errors:
@@ -187,6 +185,71 @@ class ExplorerAgent:
         }
         return decision, errors
 
+    def _review_coverage(
+            self, decision: Dict[str, Any], context: Dict[str, Any],
+            screenshot_bytes: bytes) -> tuple[Dict[str, Any], list[str]]:
+        """Require independent agreement for any source-local coverage claim."""
+        pending = {
+            str(item.get("choice_id") or ""): item
+            for item in context.get("pending_buttons") or []
+            if isinstance(item, dict)
+        }
+        verified_rows = [
+            *(context.get("verified_buttons") or []),
+            *(context.get("shared_verified_buttons") or []),
+        ]
+        verified = {
+            str(item.get("verified_id") or ""): item
+            for item in verified_rows if isinstance(item, dict)
+        }
+        accepted = []
+        errors = []
+        for item in decision.get("covered") or []:
+            representative = verified.get(str(item.get("by_verified") or "")) or {}
+            accepted_choices = []
+            for choice_id in item.get("choice_ids") or []:
+                target = pending.get(str(choice_id)) or {}
+                name = _choice_name(context, str(choice_id))
+                if not callable(self.coverage_reviewer):
+                    accepted_choices.append(str(choice_id))
+                    continue
+                actual_results = []
+                for attempt in representative.get("attempts") or []:
+                    if not isinstance(attempt, dict) or not attempt.get("verified"):
+                        continue
+                    result = (
+                        attempt.get("actual_result")
+                        or attempt.get("target_page_name")
+                        or attempt.get("outcome")
+                    )
+                    if result:
+                        actual_results.append(str(result))
+                review = self.coverage_reviewer(screenshot_bytes, {
+                    "current_interface": context.get("current_interface"),
+                    "pending_control": target.get("name"),
+                    "pending_purpose": target.get("description"),
+                    "pending_expected_effect": "",
+                    "representative_control": representative.get("name"),
+                    "representative_actual_results": actual_results,
+                })
+                if str((review or {}).get("verdict") or "") == "same_result":
+                    accepted_choices.append(str(choice_id))
+                else:
+                    reason = str((review or {}).get("reason") or
+                                 "equivalence was not established")
+                    errors.append(
+                        f"{name}: independent coverage review rejected this "
+                        f"claim ({reason}).")
+            if accepted_choices:
+                accepted.append({
+                    "choice_ids": accepted_choices,
+                    "by_verified": str(item.get("by_verified") or ""),
+                    "reason": str(item.get("reason") or ""),
+                })
+        reviewed = dict(decision)
+        reviewed["covered"] = accepted
+        return reviewed, errors
+
     @staticmethod
     def _combine(first: Dict[str, Any], repair: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -222,6 +285,9 @@ class ExplorerAgent:
             screenshot_bytes, build_explorer_prompt(context, platform=platform),
             use_cache=True)
         first, errors = self._validate(parsed, context, platform=platform)
+        first, coverage_errors = self._review_coverage(
+            first, context, screenshot_bytes)
+        errors.extend(coverage_errors)
         if not errors:
             return first
         # A bad coverage reference must not discard an independently valid
@@ -252,6 +318,9 @@ class ExplorerAgent:
             use_cache=False)
         repaired, repair_errors = self._validate(
             repaired_raw, repair_context, platform=platform)
+        repaired, repaired_coverage_errors = self._review_coverage(
+            repaired, repair_context, screenshot_bytes)
+        repair_errors.extend(repaired_coverage_errors)
         if repair_errors:
             self.last_reason = "; ".join(repair_errors)[:400]
             # Keep independently valid classifications from the first response.
@@ -264,6 +333,9 @@ class ExplorerAgent:
         combined_raw = self._combine(first, repaired)
         combined, combined_errors = self._validate(
             combined_raw, context, platform=platform)
+        combined, combined_coverage_errors = self._review_coverage(
+            combined, context, screenshot_bytes)
+        combined_errors.extend(combined_coverage_errors)
         if combined_errors:
             self.last_reason = "; ".join(combined_errors)[:400]
             if combined.get("covered") or combined.get("semantic_only"):

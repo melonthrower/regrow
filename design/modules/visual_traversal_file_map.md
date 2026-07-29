@@ -12,7 +12,8 @@
 | live bind/scroll、action event、env.step | `runtime/execution.py` |
 | off-app、relaunch、unknown landing 恢复 | `runtime/recovery.py` |
 | stateful-after、effect/quarantine、落点 commit | `runtime/landing.py` 与 `state/registration.py` |
-| post-click 地图候选身份、旧状态快速继承 | `navigation/router.py`、`state/map_guided.py`、`state/registration.py` |
+| post-click/Router 统一页面身份、旧状态快速继承 | `state/resolver.py`、`navigation/router.py`、`state/registration.py` |
+| 新页面 Region 目录、单 Region 定位/清单与重试 | `block_first_inventory.py`、`runtime/region_observation.py` |
 | Page/Variant、元素 UID、状态账本 | `state/identity.py`、`state/matching.py`、`state/registry.py` |
 | region | `state/regions.py`、`grounding/region/` |
 | 通用滚动和长图 | `grounding/scroll.py`、`grounding/stitch.py` |
@@ -38,6 +39,7 @@
 | `agents/memory.py` | canonical | page summary/memory agent | screenshot/SoM/metadata → structured VLM verdict/debug record | perception/engine → agent role → runtime decision | agent 同名离线测试；test_architecture_boundaries |
 | `agents/review.py` | canonical | grounding/region reviewer | screenshot/SoM/metadata → structured VLM verdict/debug record | perception/engine → agent role → runtime decision | agent 同名离线测试；test_architecture_boundaries |
 | `artifacts.py` | canonical | ArtifactWriter：node/screenshot/index 持久化 | 见主要符号；读写显式 collaborator/graph/artifact | CLI/scenario → engine/perception → runtime/state | test_architecture_boundaries 及对应功能测试 |
+| `block_first_inventory.py` | canonical | Page map、多候选 active-region filter、单 Region 定位和 Region-local 控件清单 | 新页面完整截图或选中 Region → 当前操作界面 Region 目录/定位/局部元素 | registration/scheduling → Region observation → frontier | test_block_first_inventory；test_region_lazy_runtime |
 | `capability_discovery.py` | canonical | discover_capabilities：portable capability candidates | 见主要符号；读写显式 collaborator/graph/artifact | CLI/scenario → engine/perception → runtime/state | test_architecture_boundaries 及对应功能测试 |
 | `grounding/__init__.py` | package export | 公共符号 re-export；无业务实现 | observation/elements/frames → regions、scroll evidence、composite/mapped elements | registration/engine → grounding runtime → registry/artifact | test_scroll_waste；test_list_content_merge；test_visual_stitch；test_stitch_node_integration |
 | `grounding/locate.py` | canonical | LocateContext/LocateRuntime：region map 构建与伺服定位、OCR/name anchor、closed-loop below-fold locate；SCROLL_MAP 常量 | Engine 显式注入 env/perception 与 5 个回调；读写 region_maps/map_seg_cache/map_anims_off/live-rebind observation | runtime/execution 或 Engine wrapper → LocateRuntime → scroll helper/perception/env | test_scroll_locate；test_live_sidebar_rebind；test_architecture_boundaries |
@@ -52,6 +54,8 @@
 | `navigation/frontier.py` | canonical | FrontierContext/policy：coverage-ledger ordered candidates | state/coverage/routing graph → ordered candidate 或 verified route | runtime scheduling ↔ frontier/router ↔ graph | test_explorer_done_override；router/run-state tests |
 | `navigation/router.py` | canonical | VisualRouter：verified graph route/replay/reset、expected_destinations 与 terminal-action 排除 | state/coverage/routing graph → ordered one-hop candidates 或 verified route；外跳恢复不持久化应用内 hop | runtime scheduling/registration ↔ router ↔ graph | test_map_guided_identity；test_visual_router |
 | `prompts/__init__.py` | package export | 公共符号 re-export；无业务实现 | policy constants → effective prompt string | agent roles import；不访问 Engine state | test_architecture_boundaries 与 prompt contract tests |
+| `prompts/block_inventory.py` | canonical | Page map、active-region filter、Region locator、Region-local inventory prompt | 完整截图、候选 Region 或 Region 上下文 → 对应单阶段 JSON 合同 | block_first_inventory.py | test_block_first_inventory；test_semantic_inventory_grounding |
+| `prompts/interface_scope.py` | canonical | 身份、Page map 与 Region 映射共享的当前操作界面/共同呈现 Region 定义 | 无运行时状态 → 统一中文定义字符串 | block_inventory.py；identity_candidates.py | test_block_first_inventory；test_prompt_catalog |
 | `prompts/grounding.py` | canonical | grounding/name/block/review prompt 常量 | policy constants → effective prompt string | agent roles import；不访问 Engine state | test_architecture_boundaries 与 prompt contract tests |
 | `prompts/exploration.py` | canonical | 单 Region Explorer prompt 与平台动作 schema | app/platform/interface/Region/动作账本 → prompt | agents/explorer.py | test_candidate_identity_and_explorer |
 | `prompts/navigation.py` | canonical | identity/focus/effect/risk prompt 常量 | policy constants → effective prompt string | agent roles import；不访问 Engine state | test_architecture_boundaries 与 prompt contract tests |
@@ -63,6 +67,7 @@
 | `runtime/execution.py` | canonical | execute_candidate：live scroll/rebind、继承态一次完整登记安全恢复、action event、env.step | Engine host + observation/cursor → stage outcome；更新 graph/action/scroll ledger | visual_engine.run → runner → 本阶段/下一阶段 | test_map_guided_identity；test_visual_run_state_machine |
 | `runtime/landing.py` | canonical | process_landing：一次 post-click transition scope、path/hints、register、stateful-after、effect/quarantine 与 verified commit | Engine host + observation/cursor → stage outcome；更新 graph/action/scroll ledger | visual_engine.run → runner → 本阶段/下一阶段 | test_map_guided_identity；test_visual_run_state_machine |
 | `runtime/recovery.py` | canonical | recover_attempt、recover_route_observation、adopt_relaunch_landing：off-app/relaunch/unknown landing；Back 恢复外跳结案且不建边 | Engine host + observation/cursor → stage outcome；更新 graph/action/scroll ledger | visual_engine.run → runner → 本阶段/下一阶段 | test_visual_run_state_machine；test_stateful_function_surfaces；test_external_app_terminal |
+| `runtime/region_observation.py` | canonical | 新 State Region-only 登记、单 Region 按需观察、三次重试与 unresolved ledger | screenshot + State Region ledger → 新增该 Region 控件或持久失败状态 | registration/scheduling → block-first perception → graph/artifacts/frontier | test_region_lazy_runtime；test_traversal_completion_certificate |
 | `runtime/runner.py` | canonical | run_traversal：RunCursor/StageDirective 主循环；当前 State 首次 scroll audit preflight 先于候选 | Engine host + observation/cursor → stage outcome；更新 graph/action/scroll ledger | visual_engine.run → runner → 本阶段/下一阶段 | test_visual_run_state_machine；test_stateful_function_surfaces |
 | `runtime/scheduling.py` | canonical | prepare_current_scroll_audit / schedule_frontier / plan_candidate：scroll preflight、frontier、route/backtrack、stateful-before/risk 计划 | Engine host + observation/cursor → stage outcome；更新 graph/action/scroll ledger | visual_engine.run → runner → 本阶段/下一阶段 | test_visual_run_state_machine；test_stateful_function_surfaces |
 | `state/__init__.py` | package export | 公共符号 re-export；无业务实现 | screenshot/elements/path → UID、Page/Variant、state_id 或 registry mutation | registration/runtime/resume ↔ graph/artifacts/capability | test_functional_surface_identity；test_region_set_verdict；test_overlay_split；test_resume_from_graph |
@@ -73,6 +78,7 @@
 | `state/regions.py` | canonical | region_set_verdict、region/button set id、overlap | screenshot/elements/path → UID、Page/Variant、state_id 或 registry mutation | registration/runtime/resume ↔ graph/artifacts/capability | test_functional_surface_identity；test_region_set_verdict；test_overlay_split；test_resume_from_graph |
 | `state/registration.py` | canonical | register_observation：无入口临时提示帧刷新、页面截图选择、new-node Region mint、双节点 Region 对齐、artifact/capability transaction | screenshot + page identity + mapped Region table + path → reused or registered state | runtime → registration ↔ page/Region judges、graph/artifacts/capability | test_map_guided_identity；test_stable_semantic_mapping；test_semantic_inventory_grounding |
 | `state/registry.py` | canonical | VisualStateRegistry：稳定状态身份、严格截图命中和 identity/coverage ledger | explicit preferred/NEW decision + screenshot evidence → state_id 或 registry mutation | registration/runtime/resume ↔ graph/artifacts/capability | test_stable_semantic_mapping；test_region_set_verdict；test_resume_from_graph |
+| `state/resolver.py` | canonical | IdentityResolver：统一 KNOWN/NEW/UNRESOLVED 页面身份入口 | current full screenshot + local/global registered screenshots → structured identity result | registration/Router → pairwise PageIdentityJudge | test_identity_resolver；test_visual_router |
 | `visual_agents.py` | compatibility shim | 旧 agent import → agents/ | 旧 import → canonical object identity；无独立状态 | legacy caller → shim → canonical package | test_architecture_boundaries identity assertions |
 | `visual_cache.py` | canonical | VLM cache、ledger 与统计 | 见主要符号；读写显式 collaborator/graph/artifact | CLI/scenario → engine/perception → runtime/state | test_architecture_boundaries 及对应功能测试 |
 | `visual_engine.py` | canonical | VisualTraversalEngine：依赖装配、共享能力、薄 wrapper | 见主要符号；读写显式 collaborator/graph/artifact | CLI/scenario → engine/perception → runtime/state | test_architecture_boundaries 及对应功能测试 |
@@ -100,3 +106,25 @@
 - `navigation/router.py` passes expected/source context into identify/Back;
   Engine callbacks reuse durable state and perform no read-only block alignment.
 - `runtime/landing.py` derives click effect from pHash plus registered identity.
+## Transition Observer files
+
+- `agents/observer.py`: read-only before/after transition judgment and
+  fail-closed response parsing.
+- `prompts/observation.py`: compact mode-specific transition prompt; no graph
+  identities or global graph context.
+- `runtime/landing.py`: builds bounded local evidence, maps the Observer verdict
+  into the existing attempt outcome, and persists the Observer evidence.
+
+## 2026-07-28 prompt-contract update
+
+- `prompts/grounding.py` defines the formal factual inventory fields
+  (`purpose`, immediate effect, visible state/evidence, execution safety, and
+  whether available controls change). Formal Qwen replies use `areas/controls`;
+  legacy `blocks/result/category/group/scope/interaction` remain parser-only.
+- `visual_perception.py` projects the factual contract into internal scheduling
+  fields, preserves it through grounding/reconciliation, and fails closed on
+  missing or unsafe execution evidence.
+- `prompts/exploration.py`, `prompts/observation.py`, and
+  `prompts/navigation.py` consume factual descriptions instead of exposing
+  internal category/group labels. Return-path candidates expose only
+  request-local choice IDs and visible semantics.

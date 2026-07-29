@@ -13,15 +13,15 @@ from PIL import Image
 
 from .prompts.block_inventory import (
     PAGE_MAP_PROMPT,
+    build_active_region_filter_prompt,
     build_region_inventory_prompt,
-    build_region_inventory_repair_prompt,
     build_region_localization_prompt,
 )
 from .visual_cache import predict_mm_role
 
 
-_CATEGORIES = {"navigation", "shallow", "dangerous", "display"}
-_RISKS = {"none", "destructive", "authentication", "connectivity", "unknown"}
+_INTERACTIONS = {"activate", "text_input", "value_select", "value_adjust"}
+_EXECUTION_SAFETY = {"safe", "do_not_execute", "uncertain"}
 
 
 def _json_object(response: Any) -> Optional[Dict[str, Any]]:
@@ -82,6 +82,7 @@ class BlockFirstInventoryExperiment:
         result: Dict[str, Any] = {
             "status": "invalid_response",
             "raw_response": str(response or ""),
+            "active_surface_raw_response": "",
             "interface_name": "",
             "regions": [],
         }
@@ -103,9 +104,47 @@ class BlockFirstInventoryExperiment:
                 "name": name,
                 "description": description,
             })
+        interface_name = str(payload.get("interface_name") or "").strip()
+        if len(regions) > 1:
+            filter_prompt = build_active_region_filter_prompt({
+                "interface_name": interface_name,
+                "regions": regions,
+            })
+            filter_response, *_ = predict_mm_role(
+                self.agent, "semantic_active_region_filter", filter_prompt,
+                [np.asarray(image)], self.ledger, max_attempts=1,
+                timeout_seconds=150, use_response_cache=not force_refresh)
+            result["active_surface_raw_response"] = str(
+                filter_response or "")
+            filtered = _json_object(filter_response)
+            active_ids = (
+                filtered.get("active_region_ids")
+                if isinstance(filtered, dict) else None)
+            known_ids = {region["region_id"] for region in regions}
+            if (not isinstance(active_ids, list) or not active_ids
+                    or len(active_ids) != len(set(map(str, active_ids)))
+                    or not set(map(str, active_ids)) <= known_ids):
+                result.update({
+                    "status": "active_surface_unresolved",
+                    "interface_name": interface_name,
+                    "regions": regions,
+                })
+                return result
+            selected = set(map(str, active_ids))
+            regions = [
+                region for region in regions
+                if region["region_id"] in selected]
+            interface_name = str(
+                filtered.get("interface_name") or "").strip()
+            if not interface_name:
+                result.update({
+                    "status": "active_surface_unresolved",
+                    "regions": regions,
+                })
+                return result
         result.update({
             "status": "ok" if regions else "no_valid_regions",
-            "interface_name": str(payload.get("interface_name") or "").strip(),
+            "interface_name": interface_name,
             "regions": regions,
         })
         return result
@@ -174,87 +213,51 @@ class BlockFirstInventoryExperiment:
             else:
                 element_id = str(raw.get("id") or "").strip()
                 name = str(raw.get("name") or "").strip()
-                category = str(raw.get("category") or "").strip().casefold()
-                risk = str(raw.get("risk") or "").strip().casefold()
+                interaction = str(
+                    raw.get("interaction") or "").strip().casefold()
+                execution_safety = str(
+                    raw.get("execution_safety") or "").strip().casefold()
                 enabled = raw.get("enabled")
                 state = raw.get("state")
                 if not element_id or element_id in seen:
                     reason = "missing or duplicate id"
                 elif not name:
                     reason = "missing name"
-                elif category not in _CATEGORIES:
-                    reason = f"invalid category: {category or '(missing)'}"
-                elif risk not in _RISKS:
-                    reason = f"invalid risk: {risk or '(missing)'}"
-                elif ((category == "dangerous") != (risk != "none")):
-                    reason = "category/risk consequence mismatch"
+                elif interaction not in _INTERACTIONS:
+                    reason = (
+                        f"invalid interaction: {interaction or '(missing)'}")
+                elif execution_safety not in _EXECUTION_SAFETY:
+                    reason = (
+                        "invalid execution_safety: "
+                        f"{execution_safety or '(missing)'}")
                 elif enabled is not None and not isinstance(enabled, bool):
                     reason = "enabled must be true, false, or null"
                 elif state is not None and not isinstance(state, dict):
                     reason = "state must be an object or null"
+                elif isinstance(state, dict) and (
+                        not str(state.get("key") or "").strip()
+                        or not str(state.get("value") or "").strip()):
+                    reason = "state requires non-empty key and value"
             if reason:
                 rejected.append({"reason": reason, "item": raw})
                 continue
             seen.add(element_id)
+            normalized_state = None
+            if isinstance(state, dict):
+                normalized_state = {
+                    "key": str(state.get("key") or "").strip(),
+                    "value": str(state.get("value") or "").strip(),
+                }
             accepted.append({
                 "id": element_id,
                 "name": name,
                 "description": str(raw.get("description") or "").strip(),
-                "category": category,
-                "risk": risk,
+                "interaction": interaction,
                 "enabled": enabled,
-                "state": state,
+                "execution_safety": execution_safety,
+                "state": normalized_state,
             })
         return accepted, rejected
-
-    def _repair_rejected_elements(
-            self, context: Dict[str, Any], rejected: List[Dict[str, Any]], *,
-            force_refresh: bool = False,
-    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
-        raw_rows = [entry.get("item") for entry in rejected
-                    if isinstance(entry.get("item"), dict)]
-        expected_ids = {
-            str(row.get("id") or "").strip() for row in raw_rows
-            if str(row.get("id") or "").strip()
-        }
-        if not raw_rows or not expected_ids:
-            return [], rejected, ""
-        prompt = build_region_inventory_repair_prompt(context, raw_rows)
-        response, *_ = predict_mm_role(
-            self.agent, "semantic_region_inventory_repair", prompt, [],
-            self.ledger, max_attempts=1, timeout_seconds=150,
-            use_response_cache=not force_refresh)
-        payload = _json_object(response)
-        proposed, _ = self._validate_elements(
-            payload.get("elements") if isinstance(payload, dict) else None)
-        original_by_id = {
-            str(row.get("id") or "").strip(): row for row in raw_rows
-        }
-        repaired: List[Dict[str, Any]] = []
-        for candidate in proposed:
-            original = original_by_id.get(candidate["id"])
-            if original is None:
-                continue
-            merged = dict(original)
-            merged["category"] = candidate["category"]
-            merged["risk"] = candidate["risk"]
-            accepted, _ = self._validate_elements([merged])
-            repaired.extend(accepted)
-        repaired_by_id = {
-            item["id"]: item for item in repaired if item["id"] in expected_ids
-        }
-        remaining = [
-            entry for entry in rejected
-            if str((entry.get("item") or {}).get("id") or "").strip()
-            not in repaired_by_id
-        ]
-        ordered_repaired = [
-            repaired_by_id[element_id]
-            for element_id in [str(row.get("id") or "").strip()
-                               for row in raw_rows]
-            if element_id in repaired_by_id
-        ]
-        return ordered_repaired, remaining, str(response or "")
 
     def inventory(self, screenshot_bytes: bytes, discovery: Dict[str, Any],
                   region: Dict[str, Any], localization: Dict[str, Any], *,
@@ -278,6 +281,16 @@ class BlockFirstInventoryExperiment:
             "interface_name": discovery.get("interface_name"),
             "bbox_1000": localization.get("bbox_1000"),
             "scrollable": localization.get("scrollable"),
+            "peer_regions": [
+                {
+                    "region_id": str(candidate.get("region_id") or ""),
+                    "name": str(candidate.get("name") or ""),
+                    "description": str(candidate.get("description") or ""),
+                }
+                for candidate in discovery.get("regions") or []
+                if str(candidate.get("region_id") or "") !=
+                str(region.get("region_id") or "")
+            ],
         })
         prompt = build_region_inventory_prompt(context, image_mode=image_mode)
         response, *_ = predict_mm_role(
@@ -292,23 +305,6 @@ class BlockFirstInventoryExperiment:
             and isinstance(payload.get("elements"), list))
         elements, rejected = self._validate_elements(
             payload.get("elements") if structurally_valid else None)
-        repair_response = ""
-        repair_attempted = bool(structurally_valid and rejected)
-        if repair_attempted:
-            repaired, rejected, repair_response = self._repair_rejected_elements(
-                context, rejected, force_refresh=force_refresh)
-            accepted_by_id = {
-                item["id"]: item for item in [*elements, *repaired]
-            }
-            elements = [
-                accepted_by_id[element_id]
-                for element_id in [
-                    str(row.get("id") or "").strip()
-                    for row in payload.get("elements") or []
-                    if isinstance(row, dict)
-                ]
-                if element_id in accepted_by_id
-            ]
         status = "invalid_response"
         if structurally_valid:
             status = "partial" if rejected else "ok"
@@ -321,8 +317,6 @@ class BlockFirstInventoryExperiment:
             "input_image_count": len(request_images),
             "elements": elements,
             "rejected_elements": rejected,
-            "repair_attempted": repair_attempted,
-            "repair_raw_response": repair_response,
             "raw_response": str(response or ""),
         }, saved_input)
 

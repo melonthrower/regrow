@@ -18,6 +18,7 @@ from ..prompts.navigation import (
 )
 from ..prompts.identity_candidates import (
     build_region_correspondence_prompt,
+    build_region_partition_mapping_prompt,
     build_page_candidate_selection_prompt,
     build_page_name_disambiguation_prompt,
     build_pair_page_identity_prompt,
@@ -43,11 +44,16 @@ class PageIdentityJudge:
         self.last_candidate_choice = "NEW"
         self.last_candidate_reason = ""
         self.last_name_disambiguation_response = ""
+        self.last_comparison_status = "unresolved"
 
-    def _judge(self, candidate_bytes: bytes, current_bytes: bytes,
-               cand_meta: Optional[Dict[str, Any]] = None) -> bool:
+    def _judge_relationship(
+        self, candidate_bytes: bytes, current_bytes: bytes,
+        cand_meta: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
         if self.agent is None:
-            return False
+            self.last_comparison_status = "unresolved"
+            self.last_reason = "page identity unavailable"
+            return None
         prompt = build_pair_page_identity_prompt()
         try:
             from ..visual_cache import predict_mm_role
@@ -56,28 +62,65 @@ class PageIdentityJudge:
                 [_img_arr(candidate_bytes), _img_arr(current_bytes)], self.ledger)
         except Exception as e:
             logger.warning("page-identity judge failed: %s", e)
-            return False
+            self.last_comparison_status = "unresolved"
+            self.last_reason = f"page identity call failed: {e}"[:200]
+            return None
         parsed = _parse_json(resp)
-        if isinstance(parsed, dict):
-            verdict = bool(parsed.get("same", False))
-            # [agent transcript] expose the last verdict + reason so the engine can
-            # record WHY a frame was merged / split into the debug transcript.
-            self.last_verdict = verdict
+        allowed_relationships = {
+            "same_state", "same_page_variant", "different_page",
+        }
+        relationship = str((parsed or {}).get("relationship") or "").strip()
+        if relationship not in allowed_relationships:
+            relationship = (
+                "same_state" if parsed["same"] else "different_page"
+            ) if isinstance(parsed, dict) and isinstance(
+                parsed.get("same"), bool) else ""
+        if relationship in allowed_relationships:
+            self.last_verdict = relationship != "different_page"
             self.last_reason = str(parsed.get("reason", ""))[:200]
-            logger.info("page-identity: same=%s (%s)", verdict,
+            self.last_comparison_status = relationship
+            logger.info("page-identity: relationship=%s (%s)", relationship,
                         str(parsed.get("reason", ""))[:60])
-            return verdict
-        return False
+            return relationship
+        self.last_comparison_status = "unresolved"
+        self.last_reason = "invalid page identity response"
+        return None
+
+    def compare_relationship(
+        self, candidate_bytes: bytes, current_bytes: bytes,
+        cand_meta: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Return the three-way relationship, or None when unresolved."""
+        self.last_comparison_status = "unresolved"
+        if self.cache is not None and hasattr(
+                self.cache, "get_page_relationship_result"):
+            result = self.cache.get_page_relationship_result(
+                candidate_bytes, current_bytes,
+                lambda: self._judge_relationship(
+                    candidate_bytes, current_bytes, cand_meta))
+            if result is not None and self.last_comparison_status == "unresolved":
+                self.last_comparison_status = str(result)
+                self.last_reason = "cached page identity relationship"
+            return result
+        return self._judge_relationship(
+            candidate_bytes, current_bytes, cand_meta)
+
+    def compare_page(self, candidate_bytes: bytes, current_bytes: bytes,
+                     cand_meta: Optional[Dict[str, Any]] = None
+                     ) -> Optional[bool]:
+        """Return True/False for evidence, or None when identity is unresolved."""
+        relationship = self.compare_relationship(
+            candidate_bytes, current_bytes, cand_meta)
+        if relationship is None:
+            return None
+        return relationship != "different_page"
 
     def same_page(self, candidate_bytes: bytes, current_bytes: bytes,
                   cand_meta: Optional[Dict[str, Any]] = None) -> bool:
         # Page identity sees only the two full screenshots, so their exact ordered
         # pair is the complete cache key. cand_meta remains a compatibility input.
-        if self.cache is not None:
-            return self.cache.get_same_page(
-                candidate_bytes, current_bytes,
-                lambda: self._judge(candidate_bytes, current_bytes, cand_meta))
-        return self._judge(candidate_bytes, current_bytes, cand_meta)
+        return bool(self.compare_page(
+            candidate_bytes, current_bytes, cand_meta))
 
     def which_page(self, current_bytes: bytes, candidates,
                    transition=None, current_observation=None) -> str:
@@ -88,10 +131,21 @@ class PageIdentityJudge:
         self.last_candidate_reason = ""
         if self.agent is None or not current_bytes or not candidates:
             self.last_reason = "page identity unavailable"
-            return "NEW"
+            return "UNRESOLVED"
         remaining = list(candidates)
+        valid_comparisons = 0
+        missing_evidence = 0
+        variant_choice = ""
+        variant_reason = ""
         while remaining:
-            selected = remaining[0] if len(remaining) == 1 else None
+            # Identity-first callers intentionally provide no semantic
+            # observation: compare the supplied full screenshots directly in
+            # candidate order instead of paying for a whole-page inventory just
+            # to build a text shortlist.
+            selected = (
+                remaining[0]
+                if len(remaining) == 1 or current_observation is None
+                else None)
             if selected is None:
                 labels = {}
                 descriptions = []
@@ -135,17 +189,36 @@ class PageIdentityJudge:
             path = str(selected.get("screenshot_path") or "")
             if not sid or not path:
                 remaining.remove(selected)
+                missing_evidence += 1
                 continue
             try:
                 with open(path, "rb") as stream:
                     candidate_bytes = stream.read()
             except OSError:
                 remaining.remove(selected)
+                missing_evidence += 1
                 continue
-            if self.same_page(candidate_bytes, current_bytes):
+            relationship = self.compare_relationship(
+                candidate_bytes, current_bytes)
+            if relationship is None:
+                return "UNRESOLVED"
+            valid_comparisons += 1
+            if relationship == "same_state":
                 self.last_choice = sid
                 return sid
+            if relationship == "same_page_variant":
+                if not variant_choice:
+                    variant_choice = f"VARIANT:{sid}"
+                    variant_reason = self.last_reason
             remaining.remove(selected)
+        if variant_choice:
+            self.last_choice = variant_choice
+            self.last_reason = variant_reason
+            self.last_comparison_status = "same_page_variant"
+            return variant_choice
+        if not valid_comparisons and missing_evidence:
+            self.last_reason = "candidate screenshots unavailable"
+            return "UNRESOLVED"
         self.last_reason = self.last_reason or "all shortlisted screenshots differ"
         return "NEW"
 
@@ -326,6 +399,79 @@ class BlockIdentityJudge:
             "same_regions": clean_pairs,
             "interface_a_final_regions": list(map(str, final_a)),
             "interface_b_final_regions": list(map(str, final_b)),
+        }
+
+    def align_region_partitions(
+        self, interface_a: str, regions_a, interface_b: str, regions_b,
+        screenshots=None, triggering_action: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Return a validated set-to-set mapping for one fresh PageMap."""
+        self.last_raw_response = ""
+        if self.agent is None or not regions_b:
+            return None
+        screenshot_bytes = list(screenshots or [])
+        images = []
+        if len(screenshot_bytes) == 2 and all(screenshot_bytes):
+            images = [_img_arr(value) for value in screenshot_bytes]
+        prompt = build_region_partition_mapping_prompt(
+            interface_a, regions_a, interface_b, regions_b,
+            has_screenshots=bool(images),
+            triggering_action=triggering_action)
+        try:
+            from ..visual_cache import predict_mm_role
+            response, *_ = predict_mm_role(
+                self.agent, "region_partition_mapping", prompt, images,
+                self.ledger, max_attempts=1)
+        except Exception as exc:
+            logger.warning("region partition mapping failed: %s", exc)
+            return None
+        self.last_raw_response = str(response or "")
+        parsed = _parse_json(response)
+        if not isinstance(parsed, dict):
+            return None
+        a_labels = {str(row.get("region") or "") for row in regions_a}
+        b_labels = {str(row.get("region") or "") for row in regions_b}
+        matches = parsed.get("matches")
+        new_current = parsed.get("new_current_regions")
+        unresolved = parsed.get("unresolved_current_regions")
+        if not isinstance(matches, list) or not isinstance(new_current, list) \
+                or not isinstance(unresolved, list):
+            return None
+        used_a, used_b = set(), set()
+        clean_matches = []
+        for row in matches:
+            if not isinstance(row, dict):
+                return None
+            known = [str(value) for value in row.get("known_regions") or []]
+            current = [str(value) for value in row.get("current_regions") or []]
+            if (not known or not current or len(known) != len(set(known))
+                    or len(current) != len(set(current))
+                    or not set(known) <= a_labels
+                    or not set(current) <= b_labels
+                    or used_a.intersection(known)
+                    or used_b.intersection(current)):
+                return None
+            used_a.update(known)
+            used_b.update(current)
+            clean_matches.append({
+                "known_regions": known,
+                "current_regions": current,
+                "reason": str(row.get("reason") or "")[:240],
+            })
+        clean_new = [str(value) for value in new_current]
+        clean_unresolved = [str(value) for value in unresolved]
+        if (len(clean_new) != len(set(clean_new))
+                or len(clean_unresolved) != len(set(clean_unresolved))
+                or set(clean_new).intersection(clean_unresolved)
+                or used_b.intersection(clean_new)
+                or used_b.intersection(clean_unresolved)
+                or used_b | set(clean_new) | set(clean_unresolved) != b_labels):
+            return None
+        return {
+            "matches": clean_matches,
+            "new_current_regions": clean_new,
+            "unresolved_current_regions": clean_unresolved,
+            "unmatched_known_regions": sorted(a_labels - used_a),
         }
 
 # ── App-focus guard ───────────────────────────────────────────────────────

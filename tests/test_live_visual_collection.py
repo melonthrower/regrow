@@ -18,6 +18,7 @@ class Element:
     name: str
     el_type: str = "button"
     region: str = "content"
+    region_id: str = ""
     region_bbox: list = None
     bbox_xywh: list = None
 
@@ -96,18 +97,32 @@ class DynamicEngine:
             @staticmethod
             def detect_and_name(screenshot):
                 if screenshot == b"root-frame":
-                    return [Element(10, "Create alarm")]
+                    return [Element(10, "Create alarm", region_id="toolbar")]
                 if screenshot == b"form-frame":
                     return [
-                        Element(20, "Alarm name", el_type="input", region="form"),
-                        Element(21, "Save", region="action_bar"),
+                        Element(
+                            20, "Alarm name", el_type="input", region="form",
+                            region_id="new-alarm-detail"),
+                        Element(
+                            21, "Save", region="action_bar",
+                            region_id="new-alarm-detail"),
                     ]
                 return [Element(30, "Alarm details")]
 
         self.perception = _Perception()
         self._state_data = {
             "root": {"elements": []},
-            "form": {"elements": []},
+            "form": {
+                "elements": [],
+                "region_transition": {
+                    "source_state_id": "root",
+                    "result_binding": {
+                        "status": "bound",
+                        "attempt_id": "clock:1",
+                        "region_ids": ["new-alarm-detail"],
+                    },
+                },
+            },
             "detail": {"elements": []},
         }
 
@@ -213,6 +228,40 @@ def _test_dynamic_multiscreen_recipe() -> None:
     assert len(failed_env.actions) == 1
     assert failed_grounding["_executed_gui_actions"] == 1
     assert failed_grounding["failed_recipe_index"] == 1
+
+
+def test_dynamic_recipe_targets_the_region_created_by_an_earlier_step():
+    env = DynamicEnv()
+    adapter = EngineVisualAdapter(env, DynamicEngine(), "clock", pause=0)
+    grounded = adapter.ground({
+        "kind": "capability",
+        "capability_ref": {
+            "node_id": "root",
+            "execution_recipe": [
+                {
+                    "action_type": "CLICK",
+                    "selector": {"element_label": "Create alarm"},
+                    "bind_result": "new_alarm",
+                },
+                {
+                    "action_type": "CLICK",
+                    "selector": {
+                        "element_label": "Alarm name",
+                        "region_ref": "new_alarm",
+                    },
+                },
+            ],
+        },
+    }, env.obs)
+
+    adapter.execute(grounded)
+
+    assert grounded["recipe_groundings"][0]["result_binding"][
+        "region_ids"] == ["new-alarm-detail"]
+    assert grounded["recipe_groundings"][1]["semantic_step"]["selector"][
+        "region_ids"] == ["new-alarm-detail"]
+    assert [action["action_type"] for action in env.actions] == [
+        "CLICK", "CLICK"]
 
 
 def main() -> int:

@@ -188,6 +188,15 @@ def _hydrate_instruction(
             raise ValueError(
                 f"capability_refs[{index}] does not resolve in {app_id!r}: {exc}") from exc
 
+        availability_status = str(
+            getattr(atom, "availability_status", "") or "").strip().casefold()
+        if availability_status != "verified":
+            raise ValueError(
+                f"capability_refs[{index}] resolves to "
+                f"{availability_status or 'unknown'} capability "
+                f"{atom.capability_id!r}; formal collection requires verified "
+                "action evidence")
+
         base = atom.to_dict()
         param = dict(base.pop("param", {}) or {})
         base.update({

@@ -41,6 +41,26 @@ def retry_semantic_scroll_audit(
     data = self._state_data.setdefault(str(state_id), {})
     stable_blocks = copy.deepcopy(list(data.get("semantic_blocks") or []))
     stable_elements = copy.deepcopy(list(data.get("elements") or []))
+    incomplete_region_ids = {
+        str(record.get("region_id") or "")
+        for record in getattr(
+            getattr(self, "graph", None), "scroll_ledger", {}).values()
+        if (
+            isinstance(record, dict)
+            and record.get("complete") is not True
+            and str(record.get("region_id") or "")
+        )
+    }
+    if incomplete_region_ids:
+        stable_blocks = [
+            block for block in stable_blocks
+            if str(block.get("region_id") or "") in incomplete_region_ids
+        ]
+        stable_elements = [
+            element for element in stable_elements
+            if str(getattr(element, "region_id", "") or "")
+            in incomplete_region_ids
+        ]
     if not stable_blocks or not stable_elements:
         raise PerceptionUnavailable(
             "semantic scroll audit retry has no stable State inventory")
@@ -358,8 +378,8 @@ def _inherit_map_guided(self, state_id: str, reason: str) -> Tuple[str, bool]:
     """Adopt only durable identity/element data; create no new observation."""
     data = self._state_data.get(state_id) or {}
     elements = data.get("elements") or []
-    if not elements:
-        raise ValueError("confirmed state has no stored elements")
+    if not elements and not data.get("semantic_blocks"):
+        raise ValueError("confirmed state has no reusable Region/control ledger")
     page_name = str(data.get("page_name") or "")
     page_id, variant_id = self.registry.record_page_variant(
         state_id, page_name, elements=elements, namespace=self.app_name,
@@ -371,6 +391,11 @@ def _inherit_map_guided(self, state_id: str, reason: str) -> Tuple[str, bool]:
     self._last_arrival_names = list(signature_names(elements))
     self._last_arrival_page_name = page_name
     self._map_guided_inherited = {"state_id": state_id, "reason": reason}
+    self.perception.last_page_name = page_name
+    self.perception.last_semantic_blocks = copy.deepcopy(
+        data.get("semantic_blocks") or [])
+    self._last_live_observation_state_id = state_id
+    self._last_live_observation_elements = None
     self.review_debug.record_event(
         "map_guided_inheritance", node=state_id, reason=reason,
         elements=len(elements))
@@ -1107,6 +1132,53 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     self._map_guided_occurrence_page_state = None
     shot = obs["screenshot"]
     semantic = bool(getattr(self.perception, "use_semantic_inventory", False))
+    if semantic:
+        transition = getattr(self, "_pending_transition", None) or {}
+        resolver = getattr(self, "identity_resolver", None)
+        if resolver is not None:
+            resolution = resolver.resolve(
+                shot,
+                source_id=str(transition.get("source_id") or ""),
+                clicked_label=str(transition.get("clicked_label") or ""),
+            )
+            self.review_debug.record_event(
+                "identity_resolution",
+                verdict=resolution.verdict,
+                node=resolution.state_id,
+                reason=resolution.reason,
+                exact=resolution.exact,
+            )
+            if resolution.known:
+                try:
+                    return _inherit_map_guided(
+                        self, resolution.state_id, resolution.reason)
+                except Exception as exc:
+                    raise PerceptionUnavailable(
+                        "known State has no reusable Region/control ledger: "
+                        f"{exc}") from exc
+            if resolution.verdict == "unresolved":
+                raise PerceptionUnavailable(
+                    f"page identity unresolved: {resolution.reason}")
+            self._map_guided_force_new = True
+            if (
+                os.environ.get("GUIWALK_REGION_LAZY_INVENTORY", "1") == "1"
+                and getattr(self, "agent", None) is not None
+                and not callable(getattr(
+                    self.perception, "fixture_inventory_provider", None))
+            ):
+                from ..runtime.region_observation import register_region_map
+                try:
+                    return register_region_map(
+                        self, obs, path, replay_hints=replay_hints,
+                        variant_of_state_id=(
+                            resolution.state_id if resolution.variant else ""),
+                        variant_candidate_state_ids=(
+                            resolution.variant_candidates
+                            if resolution.variant else ()))
+                except Exception as exc:
+                    self.review_debug.record_event(
+                        "region_map_unavailable", reason=str(exc)[:240])
+                    raise PerceptionUnavailable(str(exc)) from exc
     arrival_els = (
         _semantic_inventory_for_landing(self, shot) if semantic else None)
     if semantic:

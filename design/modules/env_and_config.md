@@ -44,7 +44,13 @@
 
 ## app_lifecycle.py
 
-提供桌面/Android 统一的 launch、wait、reset、foreground、window bbox、cache clear。桌面聚焦使用 `wmctrl` 和截图 appear checker，Android 使用 foreground activity；不解析 UI 树。
+提供桌面/Android 统一的 launch、wait、reset、foreground、window bbox、cache clear。桌面启动
+先用 `wmctrl` 拉起目标窗口，再把实际 active X11 窗口 ID/PID 绑定为本次运行的
+`DesktopWindowOwner`；后续通过 `_NET_ACTIVE_WINDOW`、PID 和 `WM_TRANSIENT_FOR` 判断窗口
+归属，不解析 UI 树。只有窗口管理器证据不可用或首次绑定无法确认时才调用截图 appear checker，
+并在其确认后绑定当前窗口。首次绑定最多进行 3 次系统轮询，以覆盖窗口尚未列出或已被
+`wmctrl` 抬起但 active-window 属性尚未更新的短暂竞态。Android 使用 foreground
+activity/task ownership。
 
 启动语义必须区分：
 

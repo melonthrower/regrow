@@ -28,6 +28,11 @@ python gui_rewalk/run_visual_collection.py `
 
 每个 `app_id` 必须同时有一份可 load、非空 `graph.json` 与包含 `*/page_capabilities.json` 的 node dir。Instruction 的每个 ref 必须能在联邦 catalog 中唯一解析，且 `node_id/target_node` 必须属于相应 app 图。`--validate-only` 只验证这些静态契约，不启动 VM、模型或执行动作。CLI 不接受 credential 参数；现有模型 transport 只从环境读取凭据。
 
+正式 M13 hydration 还要求每个解析后的 capability 明确满足
+`availability_status=verified`。`discovered`、`unknown`、缺失状态或其他非 verified
+记录都会在启动 VM 和执行 GUI 动作之前失败关闭；看到入口或由单张截图生成描述不能替代
+真实动作及 landing 证据。
+
 ## Instruction / 计划语义
 
 每个 ref 至少包含 `ref_id/app_id/node_id/target_node/name`，并可带 `requires/depends_on/params/action_steps` 及 capability 的 success contract。执行器：
@@ -80,6 +85,13 @@ grounding 缺失、source 不符、unknown landing、错误 target、VLM parse/t
 - desktop：`BACK → Alt+Left`，方向 scroll 转为 wheel `dy`。
 
 没有显式 recipe 的文本 capability 可回退 ground 为 `CLICK + TYPE`，实际两步都计入 `gui_action_count`。有 `execution_recipe` 时 selector/参数槽（`{{slot_name}}`）逐步绑定；recipe 中持久化的 x/y/bbox 等 geometry 会被剔除，pointer 仍只接受实时 element id/label/region grounding。DRAG 也忽略 recipe 坐标，只从当前可见 source/target 元素生成 `x1/y1/x2/y2`。prerequisite recipe 使用同一 primitive grounder。当前未覆盖自由轨迹、多指手势、不可见拖拽目标以及所有应用专属复合控件。
+
+动态 recipe 可以在产生对象的步骤写 `bind_result: "<name>"`，随后在 selector 中写
+`region_ref: "<name>"`。M13 在前一步 settle 并识别真实落地后，只从该目标 State 的
+verified `region_transition.result_binding` 解析 Region 集合；后续实时 grounding
+被限制在该集合。单个 Region 直接绑定，多 Region 候选集只有在目标控件仍唯一时才能
+继续；缺少绑定、来源 State 不符或目标不唯一都会失败关闭。因此“创建闹钟后设置铃声”
+可指向本轮刚创建对象的 Region，而不是按名称任选一个已有闹钟。
 
 ## 输出
 

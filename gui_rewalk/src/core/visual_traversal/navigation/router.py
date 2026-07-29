@@ -446,8 +446,39 @@ class VisualRouter:
                     continue
                 if _edge_source_region_id(graph, source, edge) != region_id:
                     continue
+                if self._source_element_is_stateful(
+                        str(source), edge, region_id=region_id, label=label):
+                    # A toggle/input mutation is a bounded exploration
+                    # transaction with a mandatory restore. Replaying it as a
+                    # route hop can strand routing on its temporary variant.
+                    continue
                 candidates.add(str(target))
         return next(iter(candidates)) if len(candidates) == 1 else None
+
+    def _source_element_is_stateful(
+            self, source: str, edge: Dict[str, Any], *,
+            region_id: str = "", label: str = "") -> bool:
+        source_element_id = str(edge.get("element_id") or "")
+        wanted = _norm(label or _replay_selector_value(
+            edge, "element_label"))
+        wanted_region = str(
+            region_id or _edge_source_region_id(
+                getattr(self.graph, "graph", None), source, edge) or "")
+        for element in (
+                self.state_data.get(str(source), {}) or {}).get(
+                    "elements", []) or []:
+            element_id = str(self._element_value(element, "id", "") or "")
+            element_name = _norm(str(
+                self._element_value(element, "name", "") or ""))
+            element_region = str(
+                self._element_value(element, "region_id", "") or "")
+            id_matches = bool(source_element_id) and element_id == source_element_id
+            semantic_matches = (
+                element_name == wanted
+                and (not wanted_region or element_region == wanted_region))
+            if id_matches or semantic_matches:
+                return bool(self._element_value(element, "stateful", False))
+        return False
 
     def _is_terminal_action(
             self, source_id: str, edge: Dict[str, Any]) -> bool:
@@ -663,6 +694,8 @@ class VisualRouter:
             if not _is_router_replayable(d):
                 continue
             if self._is_terminal_action(str(node_id), d):
+                continue
+            if self._source_element_is_stateful(str(node_id), d):
                 continue
             effect_kind = str(d.get("effect_kind") or "forward")
             action = d.get("action") if isinstance(d.get("action"), dict) else {}
@@ -1409,6 +1442,15 @@ class VisualRouter:
             landing_status = self._classify_dispatched_landing(
                 step, landed, persist_match=False)
             if landing_status != "prediction_match":
+                if landing_status == "no_effect":
+                    source_id = str(step.get("source_id") or "")
+                    target_id = str(step.get("dst") or "")
+                    if source_id and target_id:
+                        self._quarantined.add((source_id, target_id))
+                        logger.warning(
+                            "router: quarantined no-effect edge %s -> %s "
+                            "for this run",
+                            source_id, target_id)
                 logger.info(
                     "router: hop '%s' expected %s got %s (%s) — replan",
                     step["name"], step["dst"], landed, landing_status)

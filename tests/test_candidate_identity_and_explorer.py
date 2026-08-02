@@ -13,6 +13,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
     MAX_EXPLORER_REGION_FAILURES,
     _apply_verified_reverse_control_coverage,
     _apply_verified_stable_control_coverage,
+    _qwen_frontier_choice,
     _stable_control_binding,
     available_unvisited_candidates,
     plan_candidate,
@@ -1086,7 +1087,7 @@ def test_same_region_name_from_different_page_is_not_shared_without_mapping():
     assert captured["shared_verified_buttons"] == []
 
 
-def test_plan_candidate_presents_only_one_region_to_explorer():
+def test_plan_candidate_presents_all_current_regions_with_feedback():
     toolbar = VisualElement(
         1, "More options", [0, 0, 1, 1], [1, 1],
         region="toolbar", region_id="r1")
@@ -1128,10 +1129,78 @@ def test_plan_candidate_presents_only_one_region_to_explorer():
 
     assert outcome.directive is StageDirective.EXECUTION
     assert outcome.candidate.element is toolbar
-    assert captured["function_entries"] == [{
-        "entry_id": "e0", "target": "More options"}]
+    assert captured["function_entries"] == [
+        {
+            "entry_id": "e0",
+            "target": "More options",
+            "region_name": "toolbar",
+            "region_description": "toolbar",
+            "previous_results": [],
+            "framework_feedback": [{
+                "failure_kind": "visible_target_not_confirmed",
+                "attempts": 1,
+            }],
+        },
+        {
+            "entry_id": "e1",
+            "target": "Add alarm",
+            "region_name": "content",
+            "region_description": "content",
+            "previous_results": [],
+            "framework_feedback": [],
+        },
+    ]
     assert "current_region" not in captured
-    assert captured["region_description"] == "toolbar"
+
+
+def test_qwen_frontier_choice_maps_prompt_local_page_to_state(monkeypatch):
+    pending = VisualElement(
+        1, "Open details", [0, 0, 1, 1], [1, 1],
+        region="content", region_id="r1")
+    captured = {}
+
+    def choose_route(_shot, context):
+        captured.update(context)
+        return {
+            "selected_page_id": "p0",
+            "reason": "This page still has a visible detail entry.",
+        }
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.runtime.scheduling."
+        "_frontier_state_candidates",
+        lambda _host, _current: [("details", ["r2"], [pending])],
+    )
+    host = SimpleNamespace(
+        app_name="Clock",
+        explorer=SimpleNamespace(choose_route=choose_route),
+        _state_data={
+            "home": {"page_name": "Home"},
+            "details": {
+                "page_name": "Details",
+                "semantic_blocks": [{
+                    "region_id": "r2", "role": "Detail content",
+                }],
+            },
+        },
+        _route_failures={},
+        _action_count=0,
+        review_debug=SimpleNamespace(
+            record_agent=lambda *_args, **_kwargs: None),
+    )
+
+    selected, stopped = _qwen_frontier_choice(
+        host, "home", {"screenshot": b"screen"})
+
+    assert selected == "details"
+    assert stopped is False
+    assert captured["candidate_pages"] == [{
+        "page_id": "p0",
+        "name": "Details",
+        "pending_entries": ["Open details"],
+        "pending_regions": ["Detail content"],
+        "previous_route_feedback": [],
+    }]
 
 
 @pytest.mark.skip(reason="Explorer no longer receives verified coverage rows")
@@ -1197,26 +1266,37 @@ def test_plan_candidate_exposes_same_state_verified_result_across_regions():
     assert persisted == ["state"]
 
 
-def test_plan_candidate_executes_deferred_return_without_explorer():
+def test_plan_candidate_lets_explorer_decide_a_normal_deferred_return():
     leave = VisualElement(
         1, "Back", [0, 0, 1, 1], [1, 1],
         region="toolbar", region_id="r1")
     leave.back = True
     leave.exploration_status = "deferred_return"
 
-    def unexpected_choose(*_args, **_kwargs):
-        raise AssertionError("a judged deferred return must bypass Explorer")
+    calls = []
+
+    def choose(_shot, context, **_kwargs):
+        calls.append(context)
+        return {
+            "selected_entry_id": "e0",
+            "next_action": {
+                "action": {"action_type": "click"},
+                "choice_id": "e0",
+                "reason": "No current work remains, so leave this interface.",
+            },
+        }
 
     host = SimpleNamespace(
         _is_touch=True, app_name="Settings",
-        explorer=SimpleNamespace(choose=unexpected_choose),
+        explorer=SimpleNamespace(choose=choose),
         graph=SimpleNamespace(action_edges=[], stop_reason=""),
         _state_data={"state": {
             "page_name": "Notifications", "elements": [leave]}},
         _action_count=0, _active_state_mutation=None,
         perception=SimpleNamespace(use_semantic_inventory=True),
         review_debug=SimpleNamespace(
-            record_event=lambda *args, **kwargs: None),
+            record_event=lambda *args, **kwargs: None,
+            record_agent=lambda *args, **kwargs: None),
     )
 
     outcome = plan_candidate(
@@ -1227,6 +1307,8 @@ def test_plan_candidate_executes_deferred_return_without_explorer():
     assert outcome.candidate.action == {"action_type": "click"}
     assert outcome.candidate.targeted is True
     assert outcome.candidate.pre_click_id == "state"
+    assert calls[0]["function_entries"][0]["target"] == "Back"
+    assert "No current work remains" in outcome.candidate.decision_reason
 
 
 def test_verified_return_copy_executes_for_pending_mutation():

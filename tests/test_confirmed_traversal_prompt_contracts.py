@@ -68,7 +68,7 @@ def test_region_mapping_accepts_set_to_set_contract(monkeypatch):
     assert result["unmatched_known_region_ids"] == []
 
 
-def test_explorer_prompt_only_selects_from_sorted_function_entries():
+def test_explorer_prompt_allows_qwen_to_choose_across_entries():
     prompt = build_explorer_prompt({
         "region_id": "stable-r0",
         "region_name": "Application menu",
@@ -80,13 +80,16 @@ def test_explorer_prompt_only_selects_from_sorted_function_entries():
     })
 
     assert "selected_entry_id" in prompt
-    assert "选择列表中的第一个入口" in prompt
+    assert "自由选择任意一个入口" in prompt
+    assert "选择列表中的第一个入口" not in prompt
+    assert "previous_results" in prompt
+    assert "framework_feedback" in prompt
     assert "covered" not in prompt
     assert "semantic_only" not in prompt
     assert "expected_immediate_effect" not in prompt
 
 
-def test_explorer_receives_full_frame_and_latest_region_crop(monkeypatch):
+def test_explorer_receives_the_latest_full_frame(monkeypatch):
     captured = {}
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
@@ -94,7 +97,8 @@ def test_explorer_receives_full_frame_and_latest_region_crop(monkeypatch):
 
     def predict(_agent, role, prompt, images, _ledger, **_kwargs):
         captured.update(role=role, prompt=prompt, images=images)
-        return '{"selected_entry_id":"e1"}', None
+        return ('{"selected_entry_id":"e1",'
+                '"reason":"Help may expose another interface."}'), None
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
@@ -114,7 +118,7 @@ def test_explorer_receives_full_frame_and_latest_region_crop(monkeypatch):
         platform="desktop",
     )
 
-    assert captured["images"] == [(200, 100), (100, 100)]
+    assert captured["images"] == [(200, 100)]
     assert decision["selected_entry_id"] == "e1"
     assert decision["next_action"]["choice_id"] == "e1"
     assert decision["next_action"]["action"]["action_type"] == "CLICK"
@@ -124,7 +128,8 @@ def test_explorer_rejects_unknown_entry_id(monkeypatch):
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
         lambda *_args, **_kwargs: (
-            '{"selected_entry_id":"not-present"}', None))
+            '{"selected_entry_id":"not-present",'
+            '"reason":"It looks useful."}', None))
     explorer = ExplorerAgent(object())
 
     result = explorer.choose(
@@ -137,7 +142,100 @@ def test_explorer_rejects_unknown_entry_id(monkeypatch):
     )
 
     assert result == {}
-    assert "unknown selected_entry_id" in explorer.last_reason
+    assert "not-present" in explorer.last_reason
+    assert "不在本次候选中" in explorer.last_reason
+
+
+def test_explorer_returns_framework_feedback_before_accepting_correction(
+        monkeypatch):
+    replies = iter([
+        ('{"selected_entry_id":"missing",'
+         '"reason":"It looks useful."}'),
+        ('{"selected_entry_id":"e1",'
+         '"reason":"The visible Help entry can open more information."}'),
+    ])
+    prompts = []
+
+    def predict(_agent, _role, prompt, _images, _ledger, **_kwargs):
+        prompts.append(prompt)
+        return next(replies), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    result = ExplorerAgent(object()).choose(
+        _png(),
+        {"function_entries": [
+            {"entry_id": "e0", "target": "Settings"},
+            {"entry_id": "e1", "target": "Help"},
+        ]},
+        platform="desktop",
+    )
+
+    assert result["selected_entry_id"] == "e1"
+    assert len(prompts) == 2
+    assert "框架对上一项意见的反馈" in prompts[1]
+    assert "missing" in prompts[1]
+
+
+def test_explorer_accepts_explicit_null_after_framework_challenge(monkeypatch):
+    replies = iter([
+        ('{"selected_entry_id":null,'
+         '"reason":"The entries are not on the foreground menu."}'),
+        ('{"selected_entry_id":null,'
+         '"reason":"The foreground dialog hides every listed entry."}'),
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (next(replies), None))
+    explorer = ExplorerAgent(object())
+
+    result = explorer.choose(
+        _png(),
+        {"function_entries": [{"entry_id": "e0", "target": "Add"}]},
+        platform="desktop",
+    )
+
+    assert result["selected_entry_id"] is None
+    assert result["next_action"] is None
+    assert "foreground dialog" in result["reason"]
+    assert len(explorer.last_raw_responses) == 2
+
+
+def test_explorer_chooses_which_known_page_to_revisit(monkeypatch):
+    captured = {}
+
+    def predict(_agent, role, prompt, images, _ledger, **_kwargs):
+        captured.update(role=role, prompt=prompt, images=images)
+        return (
+            '{"selected_page_id":"p1",'
+            '"reason":"The search page has two unexplored entries."}',
+            None,
+        )
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    result = ExplorerAgent(object()).choose_route(
+        _png(),
+        {
+            "application_name": "Calendar",
+            "current_interface": "Month view",
+            "candidate_pages": [
+                {"page_id": "p0", "name": "Settings"},
+                {
+                    "page_id": "p1",
+                    "name": "Search",
+                    "pending_entries": ["Search calendars", "Date filter"],
+                },
+            ],
+        },
+    )
+
+    assert result["selected_page_id"] == "p1"
+    assert captured["role"] == "explorer_route"
+    assert len(captured["images"]) == 1
+    assert "框架随后使用已有的真实动作边" in captured["prompt"]
 
 
 def test_plan_candidate_passes_entry_target_and_locator_bbox_to_explorer():
@@ -187,5 +285,11 @@ def test_plan_candidate_passes_entry_target_and_locator_bbox_to_explorer():
 
     assert outcome.directive is StageDirective.EXECUTION
     assert captured["function_entries"] == [{
-        "entry_id": "e0", "target": "Add Alarm"}]
-    assert captured["region_bbox_1000"] == [0, 100, 1000, 900]
+        "entry_id": "e0",
+        "target": "Add Alarm",
+        "region_name": "Alarm content",
+        "region_description": "Alarm list and add entry",
+        "previous_results": [],
+        "framework_feedback": [],
+    }]
+    assert "region_bbox_1000" not in captured

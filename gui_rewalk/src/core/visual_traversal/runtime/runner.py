@@ -76,6 +76,13 @@ def run_traversal(host: TraversalRuntimeHost, initial_obs):
             if scroll_audit.stop:
                 break
             continue
+        from .region_observation import observe_next_region, pending_region_ids
+        if pending_region_ids(host, cursor.state_id):
+            # Qwen should choose from the active surface as a whole.  Finish
+            # observing its registered Regions before asking for a target
+            # instead of letting the framework expose one Region at a time.
+            observe_next_region(host, cursor.state_id, cursor.observation)
+            continue
         candidates = available_unvisited_candidates(host, cursor.state_id)
         if not candidates:
             scheduled = schedule_frontier(

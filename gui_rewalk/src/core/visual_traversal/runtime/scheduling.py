@@ -287,6 +287,120 @@ def _unresolved_observer_work(host: TraversalRuntimeHost):
     return work
 
 
+def _frontier_state_candidates(host: TraversalRuntimeHost, current_id: str):
+    """Return known remote States that still contain factual pending work."""
+    from .region_observation import pending_region_ids
+
+    result = []
+    graph = getattr(getattr(host, "graph", None), "graph", None)
+    if graph is None:
+        return result
+    nodes = getattr(graph, "nodes", None)
+    if callable(nodes):
+        state_ids = list(nodes())
+    else:
+        state_ids = list(getattr(getattr(host, "graph", None), "nodes", []))
+    for state_id in state_ids:
+        state_id = str(state_id)
+        if (
+            state_id == str(current_id)
+            or state_id in getattr(host, "_route_blocked_targets", set())
+        ):
+            continue
+        pending_regions = pending_region_ids(host, state_id)
+        pending_entries = available_unvisited_candidates(host, state_id)
+        if not pending_regions and not pending_entries:
+            continue
+        result.append((state_id, pending_regions, pending_entries))
+    return result
+
+
+def _qwen_frontier_choice(host: TraversalRuntimeHost, current_id: str,
+                          observation):
+    """Let Qwen select the next known State; Router only realizes the route."""
+    choices = _frontier_state_candidates(host, current_id)
+    if not choices:
+        return None, False
+    explorer = getattr(host, "explorer", None)
+    choose_route = getattr(explorer, "choose_route", None)
+    if not callable(choose_route):
+        return None, False
+    state_by_prompt_id = {}
+    rows = []
+    route_failures = getattr(host, "_route_failures", {}) or {}
+    for index, (state_id, pending_regions, pending_entries) in enumerate(
+            choices):
+        prompt_id = f"p{index}"
+        state_by_prompt_id[prompt_id] = state_id
+        feedback = []
+        for (source, target), failure in route_failures.items():
+            if str(target) != state_id or not isinstance(failure, dict):
+                continue
+            feedback.append({
+                "from": str((host._state_data.get(str(source)) or {}).get(
+                    "page_name") or source),
+                "status": str(failure.get("status") or ""),
+                "failure_kind": str(failure.get("failure_kind") or ""),
+                "actual_landing": str(
+                    (host._state_data.get(str(
+                        failure.get("landed_id") or "")) or {}).get(
+                            "page_name")
+                    or failure.get("landed_id") or ""),
+            })
+        state_data = host._state_data.get(state_id) or {}
+        region_names = []
+        for region_id in pending_regions:
+            block = next((
+                item for item in state_data.get("semantic_blocks") or []
+                if str(item.get("region_id") or "") == str(region_id)
+            ), {})
+            region_names.append(str(
+                block.get("role") or block.get("description")
+                or "unobserved area"))
+        rows.append({
+            "page_id": prompt_id,
+            "name": str(state_data.get("page_name") or ""),
+            "pending_entries": [
+                str(getattr(element, "name", "") or "")
+                for element in pending_entries
+            ],
+            "pending_regions": region_names,
+            "previous_route_feedback": feedback,
+        })
+    current_data = host._state_data.get(str(current_id)) or {}
+    decision = choose_route(
+        (observation or {}).get("screenshot"),
+        {
+            "application_name": str(getattr(host, "app_name", "") or ""),
+            "current_interface": str(current_data.get("page_name") or ""),
+            "candidate_pages": rows,
+        },
+    )
+    selected = str((decision or {}).get("selected_page_id") or "")
+    target = state_by_prompt_id.get(selected)
+    if target is None:
+        reason = str(getattr(explorer, "last_reason", "") or
+                     (decision or {}).get("reason") or
+                     "Qwen did not choose a pending interface")
+        host.review_debug.record_agent(
+            "explorer_route", node=current_id,
+            step=host._action_count + 1, verdict="NO_SELECTION",
+            reason=reason[:200],
+            raw_responses=list(getattr(
+                explorer, "last_raw_responses", []) or []),
+        )
+        host.graph.stop_reason = "explorer_unavailable"
+        return None, True
+    host.review_debug.record_agent(
+        "explorer_route", node=current_id,
+        step=host._action_count + 1, verdict=target,
+        reason=str((decision or {}).get("reason") or "")[:200],
+        selected_page=str(
+            (host._state_data.get(target) or {}).get("page_name") or ""),
+    )
+    return target, False
+
+
 def _normalized_control_name(element) -> str:
     return " ".join(
         str(getattr(element, "name", "") or "").casefold().split())
@@ -514,7 +628,14 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
         else:
             nxt = None
     else:
-        nxt = host._nearest_unexplored_node(current_id)
+        nxt, qwen_stopped = _qwen_frontier_choice(
+            host, current_id, current_obs)
+        if qwen_stopped:
+            return outcome(True)
+        if nxt is None:
+            # Compatibility for deterministic fixtures or callers without a
+            # Qwen route chooser.  The normal live engine always has one.
+            nxt = host._nearest_unexplored_node(current_id)
     if nxt is None:
         if host._active_state_mutation:
             logger.error(
@@ -938,14 +1059,23 @@ def _element_attempts(host, state_id: str, element) -> List[Dict[str, Any]]:
         action = edge.get("action") if isinstance(edge.get("action"), dict) else {}
         for attempt in edge.get("attempts") or []:
             target = str(attempt.get("target") or edge.get("target") or "")
+            evidence = attempt.get("evidence") \
+                if isinstance(attempt.get("evidence"), dict) else {}
+            observer = evidence.get("transition_observer") \
+                if isinstance(evidence.get("transition_observer"), dict) else {}
             rows.append({
                 "action": dict(action),
                 "outcome": str(attempt.get("outcome") or ""),
+                "detail": str(attempt.get("detail") or ""),
                 "actual_result": str(
                     attempt.get("target_page_name")
                     or ((host._state_data.get(target) or {}).get("page_name")
                         if target else "")
                     or ""),
+                "observed_outcome": str(
+                    observer.get("observed_outcome") or ""),
+                "relation_to_target": str(
+                    observer.get("relation_to_target") or ""),
                 "verified": bool(
                     attempt.get("committed") is True
                     and attempt.get("landing_verified") is True),
@@ -961,8 +1091,16 @@ def _element_failures(host, state_id: str, element) -> List[Dict[str, Any]]:
     )
     history = getattr(host, "_click_failure_history", {}) or {}
     reason_counts = history.get(key) or {}
+    latest_feedback = str(
+        (getattr(host, "_targeting_corrections", {}) or {}).get(key, "")
+        or "")
     return [
-        {"failure_kind": str(reason), "attempts": int(count)}
+        {
+            "failure_kind": str(reason),
+            "attempts": int(count),
+            **({"latest_feedback": latest_feedback}
+               if latest_feedback else {}),
+        }
         for reason, count in sorted(reason_counts.items())
         if str(reason) and int(count) > 0
     ]
@@ -1163,11 +1301,10 @@ def _apply_verified_group_coverage(
 
 def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
     """Build the next executable candidate without touching the environment."""
-    active_region_key = _region_key(candidates[0])
-    region_candidates = [
-        element for element in candidates
-        if _region_key(element) == active_region_key
-    ]
+    region_candidates = list(candidates)
+    candidate_region_keys = list(dict.fromkeys(
+        _region_key(element) for element in region_candidates))
+    active_region_key = candidate_region_keys[0]
     platform = "android" if getattr(host, "_is_touch", False) else "desktop"
     active_mutation = getattr(host, "_active_state_mutation", None)
     if active_mutation:
@@ -1255,30 +1392,26 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
     ]
     if not region_candidates:
         return CandidatePlanOutcome(StageDirective.CONTINUE)
-    deferred_return = next((
+    restoration_return = next((
         element for element in region_candidates
-        if str(getattr(element, "exploration_status", "") or "")
-        == "deferred_return"
+        if bool(getattr(element, "_pending_restore_execution", False))
     ), None)
-    if deferred_return is not None and all(
-            str(getattr(element, "exploration_status", "") or "")
-            == "deferred_return"
-            for element in region_candidates):
+    if restoration_return is not None:
         action, action_error = normalize_native_action(
             {"action_type": "click"}, platform=platform)
         if action_error or action is None:
-            host.graph.stop_reason = "explorer_unavailable"
+            host.graph.stop_reason = "state_restore_failed"
             return CandidatePlanOutcome(StageDirective.STOP)
         host.review_debug.record_event(
-            "deferred_return_select", node=cursor.state_id,
-            step=host._action_count + 1, element=deferred_return.name)
+            "stateful_restore_return_select", node=cursor.state_id,
+            step=host._action_count + 1, element=restoration_return.name)
         return CandidatePlanOutcome(
             StageDirective.EXECUTION,
             CandidateContext(
-                element=deferred_return,
+                element=restoration_return,
                 decision_reason=(
-                    "execute the previously judged return control after "
-                    "source-local work is resolved"),
+                    "execute the verified return required to restore the "
+                    "active stateful transaction"),
                 is_seed=False, is_stateful=False, is_restore=False,
                 mutation_id="", stateful_evidence={},
                 active_mutation=active_mutation,
@@ -1293,145 +1426,62 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
             ),
         )
     pending_ids = {
-        id(element): (
-            str(getattr(element, "action_label", "") or "")
-            or f"e{index}"
-        )
+        id(element): f"e{index}"
         for index, element in enumerate(region_candidates)
     }
-    source_elements = list(
-        (host._state_data.get(cursor.state_id) or {}).get("elements") or [])
-    region_elements = [
-        element for element in source_elements
-        if _region_key(element) == active_region_key
-    ]
     pending_buttons = []
-    verified_buttons = []
-    shared_verified_buttons = []
-    verified_elements = {}
-    for element in region_elements:
+    state_data = host._state_data.get(cursor.state_id) or {}
+    for element in region_candidates:
         attempts = _element_attempts(host, cursor.state_id, element)
         choice_id = pending_ids.get(id(element), "")
         if choice_id:
+            element_region_id = str(
+                getattr(element, "region_id", "") or "")
+            element_region_role = str(
+                getattr(element, "region", "") or "")
+            region_block = next((
+                block for block in (
+                    state_data.get("semantic_blocks") or [])
+                if (
+                    element_region_id
+                    and str(block.get("region_id") or "")
+                    == element_region_id
+                ) or (
+                    not element_region_id
+                    and element_region_role
+                    and str(block.get("role") or "")
+                    == element_region_role
+                )
+            ), {})
             pending_buttons.append({
                 "entry_id": choice_id,
                 "target": str(element.name),
+                "region_name": str(
+                    region_block.get("role") or element_region_role),
+                "region_description": str(
+                    region_block.get("description")
+                    or element_region_role),
+                "previous_results": attempts[-4:],
+                "framework_feedback": _element_failures(
+                    host, cursor.state_id, element),
             })
-    for element in source_elements:
-        attempts = _element_attempts(host, cursor.state_id, element)
-        if any(attempt.get("verified") for attempt in attempts):
-            verified_id = f"v{len(verified_buttons)}"
-            verified_elements[verified_id] = (cursor.state_id, element)
-            verified_buttons.append({
-                "verified_id": verified_id,
-                "choice_id": pending_ids.get(id(element), ""),
-                "name": str(element.name),
-                "attempts": attempts,
-            })
-    stable_region_id = str(
-        getattr(region_elements[0], "region_id", "") or ""
-    ) if region_elements else ""
-    if stable_region_id:
-        for source_state_id in sorted(host._state_data):
-            if str(source_state_id) == str(cursor.state_id):
-                continue
-            source_data = host._state_data.get(source_state_id) or {}
-            for element in source_data.get("elements") or []:
-                same_stable_region = (
-                    str(getattr(element, "region_id", "") or "")
-                    == stable_region_id
-                )
-                if not same_stable_region:
-                    continue
-                attempts = _element_attempts(host, source_state_id, element)
-                if not any(attempt.get("verified") for attempt in attempts):
-                    continue
-                verified_id = (
-                    f"v{len(verified_buttons) + len(shared_verified_buttons)}")
-                verified_elements[verified_id] = (source_state_id, element)
-                shared_verified_buttons.append({
-                    "verified_id": verified_id,
-                    "choice_id": "",
-                    "name": str(element.name),
-                    "source_interface": str(
-                        source_data.get("page_name") or "another interface"),
-                    "source_region": str(
-                        getattr(element, "region", "") or ""),
-                    "evidence_scope": "same_stable_region",
-                    "attempts": attempts,
-                })
     by_choice = {
         pending_ids[id(element)]: element for element in region_candidates
     }
     decision = {}
     explorer = getattr(host, "explorer", None)
     if explorer is not None:
-        state_data = host._state_data.get(cursor.state_id) or {}
-        stable_region_id = str(
-            getattr(region_elements[0], "region_id", "") or ""
-        ) if region_elements else ""
-        region_role = str(
-            getattr(region_elements[0], "region", "") or ""
-        ) if region_elements else ""
-        region_block = next((
-            block for block in state_data.get("semantic_blocks") or []
-            if (
-                stable_region_id
-                and str(block.get("region_id") or "") == stable_region_id
-            ) or (
-                not stable_region_id
-                and region_role
-                and str(block.get("role") or "") == region_role
-            )
-        ), {})
         decision = explorer.choose(
             cursor.observation.get("screenshot"),
             {
                 "application_name": str(getattr(host, "app_name", "") or ""),
                 "current_interface": str(
                     state_data.get("page_name") or ""),
-                "region_name": str(
-                    region_block.get("role") or region_role),
-                "region_description": str(
-                    region_block.get("description") or region_role),
-                "region_id": stable_region_id,
-                "region_bbox_1000": list(
-                    region_block.get("bbox_1000") or []),
                 "function_entries": pending_buttons,
             },
             platform=platform,
         )
-    changed_status = False
-    for item in decision.get("semantic_only") or []:
-        choice_id = str(item.get("choice_id") or "") \
-            if isinstance(item, dict) else ""
-        element = by_choice.get(choice_id)
-        if element is not None:
-            _complete_element(
-                element, "semantic_only", reason=str(item.get("reason") or ""))
-            changed_status = True
-    for item in decision.get("covered") or []:
-        representative_ref = verified_elements.get(
-            str(item.get("by_verified") or ""))
-        if representative_ref is None:
-            continue
-        representative_state, representative = representative_ref
-        for choice_id in item.get("choice_ids") or []:
-            element = by_choice.get(str(choice_id))
-            if element is not None:
-                _complete_element(
-                    element, "covered",
-                    covered_by=str(getattr(representative, "id", "")),
-                    covered_by_state=str(representative_state),
-                    reason=str(item.get("reason") or ""))
-                changed_status = True
     maybe_save = getattr(host, "_maybe_save", None)
-    if changed_status:
-        persist_status = getattr(host, "_persist_exploration_state", None)
-        if callable(persist_status):
-            persist_status(cursor.state_id)
-        elif callable(maybe_save):
-            maybe_save()
     unresolved = [
         candidate for candidate in region_candidates
         if str(getattr(candidate, "exploration_status", "") or "")
@@ -1439,10 +1489,12 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
     ]
     next_action = decision.get("next_action")
     if not unresolved:
-        failure_key = (str(cursor.state_id), active_region_key)
-        getattr(host, "_explorer_deferred_regions", set()).discard(failure_key)
-        getattr(host, "_explorer_region_failure_counts", {}).pop(
-            failure_key, None)
+        for region_key in candidate_region_keys:
+            failure_key = (str(cursor.state_id), region_key)
+            getattr(host, "_explorer_deferred_regions", set()).discard(
+                failure_key)
+            getattr(host, "_explorer_region_failure_counts", {}).pop(
+                failure_key, None)
         host.review_debug.record_agent(
             "explorer", node=cursor.state_id, step=host._action_count + 1,
             verdict="DONE", reason="framework resolved the current region")
@@ -1456,7 +1508,7 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
     action_type = str(action.get("action_type") or "")
     targeted = action_is_targeted(platform, action_type)
     elem = by_choice.get(choice_id) if targeted else None
-    if not action_type or (targeted and elem is None):
+    if not action_type or not targeted or elem is None:
         reason = str(getattr(explorer, "last_reason", "") or
                      "Explorer did not return an executable action")
         host.review_debug.record_agent(
@@ -1478,44 +1530,36 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
         if failure_counts is None:
             failure_counts = {}
             host._explorer_region_failure_counts = failure_counts
-        failure_key = (str(cursor.state_id), active_region_key)
-        failure_counts[failure_key] = int(
-            failure_counts.get(failure_key, 0)) + 1
-        deferred.add(failure_key)
+        failure_keys = [
+            (str(cursor.state_id), region_key)
+            for region_key in candidate_region_keys
+        ]
+        for failure_key in failure_keys:
+            failure_counts[failure_key] = int(
+                failure_counts.get(failure_key, 0)) + 1
+            deferred.add(failure_key)
         host.review_debug.record_event(
-            "explorer_region_deferred",
+            "explorer_state_deferred",
             node=cursor.state_id,
-            region=active_region_key,
-            failed_rounds=failure_counts[failure_key],
+            regions=candidate_region_keys,
+            failed_rounds={
+                key[1]: failure_counts[key] for key in failure_keys},
             reason=reason[:200],
         )
         logger.warning(
-            "Explorer could not produce an executable decision for %s/%s; "
-            "deferring only this region and continuing other frontier work",
-            cursor.state_id[:8], active_region_key)
+            "Explorer could not produce an executable decision for %s; "
+            "deferring its current candidate set and continuing other work",
+            cursor.state_id[:8])
         if callable(maybe_save):
             maybe_save()
         return CandidatePlanOutcome(StageDirective.CONTINUE)
     decision_reason = str((next_action or {}).get("reason") or
                           "Explorer selected the next click")
+    active_region_key = _region_key(elem)
     failure_key = (str(cursor.state_id), active_region_key)
     getattr(host, "_explorer_deferred_regions", set()).discard(failure_key)
     getattr(host, "_explorer_region_failure_counts", {}).pop(
         failure_key, None)
-    if elem is None:
-        elem = SimpleNamespace(
-            id="", name=f"[{action_type}]", center=[0, 0],
-            region=str(getattr(region_elements[0], "region", "")
-                       if region_elements else ""),
-            region_id=active_region_key,
-            state_key="", state_value="",
-            effect_scope="", reversible=None, risk="", _template=None,
-            uid="", group="", visited=False, back=False, interactive=True,
-            enabled=None, requires_permission=False, blocked_reason="",
-            exploration_status="", covered_by="", covered_by_state="",
-            exploration_reason="",
-            is_safe_stateful_surface=lambda: False,
-        )
     host.review_debug.record_event(
         "navigation_frontier_select", node=cursor.state_id,
         step=host._action_count + 1, element=elem.name,

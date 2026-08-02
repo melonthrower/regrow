@@ -16,7 +16,7 @@ from .identity_candidates import (
     build_pair_page_identity_prompt,
     build_region_partition_mapping_prompt,
 )
-from .exploration import build_explorer_prompt
+from .exploration import build_explorer_prompt, build_route_choice_prompt
 from .interface_scope import (
     CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
     REGION_PRESENTATION_DEFINITION_ZH,
@@ -36,4 +36,5 @@ __all__ = [
     "build_pair_page_identity_prompt",
     "build_region_partition_mapping_prompt",
     "build_explorer_prompt",
+    "build_route_choice_prompt",
 ]

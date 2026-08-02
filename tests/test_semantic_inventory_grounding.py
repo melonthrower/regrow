@@ -1076,7 +1076,7 @@ def test_inventory_prompt_describes_frontmost_triggerable_controls():
     assert "region 是功能容器，不是单个操作目标" in page_map
 
 
-def test_explorer_only_selects_from_sorted_function_entries():
+def test_explorer_freely_selects_from_current_function_entries():
     from gui_rewalk.src.core.visual_traversal.prompts.exploration import (
         build_explorer_prompt,
     )
@@ -1088,8 +1088,9 @@ def test_explorer_only_selects_from_sorted_function_entries():
         ],
     }, platform="android")
 
-    assert "入口已经按照截图中的视觉顺序排列" in prompt
-    assert "选择列表中的第一个入口" in prompt
+    assert "自由选择任意一个入口" in prompt
+    assert "选择列表中的第一个入口" not in prompt
+    assert "框架会在你提出选择后独立完成" in prompt
     assert "selected_entry_id" in prompt
     assert "covered" not in prompt
 

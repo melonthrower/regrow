@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-01
+最后更新：2026-08-02
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -15,11 +15,11 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
   -> 当前 App / active surface 检查
   -> IdentityResolver: KNOWN | NEW | UNRESOLVED
   -> KNOWN 复用账本 / NEW 登记并映射 Region 目录
-  -> 单 Region 重新定位与按需 function-entry 观察
-  -> 框架去重后的 source-local frontier -> VLM Explorer 选择一个 entry_id
+  -> 当前 active surface 的 Region 逐一定位与 function-entry 观察
+  -> VLM Explorer 查看整页待选入口与框架反馈，自主选择一个 entry_id
   -> 实时目标重绑定 -> 独立 Click Reviewer -> 动作执行
   -> 实际落地页面识别、目标语义复核与 ActionEdge attempt
-  -> verified routing graph / Router 恢复
+  -> VLM Explorer 选择下一处已知待办页面 -> verified Router 执行与反馈
   -> completion.json 完成证书
   -> 可选 capability synthesis 与 M13 visual collection
 ```
@@ -56,7 +56,7 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
   Observer、Grounder 和后续 Region-local 工作；普通重访不再重做整页控件清单。
 - `NEW` 默认只运行一次 Page map；该调用选择唯一 active interaction surface，并在其中
   划分候选 Region，登记名称和描述，不枚举按钮或输出坐标。不再追加
-  `semantic_active_region_filter`。调度器一次选择一个仍待观察的 Region，每次基于最新完整
+  `semantic_active_region_filter`。调度器基于最新完整截图逐一观察当前 active surface 中仍待观察的
   截图重新定位 bbox，再用“完整截图上下文 + Region crop”只发现
   `function_entries[{entry_id,target}]`；合法空数组同样完成该 Region observation。
 - Page Identity 判定为同页后不会重新运行 Page map，也不会因为后续 Region 观察多发现一个
@@ -199,15 +199,20 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
   Reviewer 明确拒绝时带其原因强制重新 grounding 一次并再次复核；Reviewer 不可用、回复非法或
   第二次仍拒绝都停止该动作。fixture oracle 等确定性定位不调用 Reviewer。点击后的 fresh landing
   仍独立验证真实效果，不能由点击前复核替代。
-- 框架负责记录、稳定身份、覆盖来源、去重、Router 和完成证据；Explorer VLM 根据
-  当前截图和“已探索/待探索/实际结果”的简单清单自由选择下一步。除明确的
+- 框架负责记录、稳定身份、覆盖来源、去重、Router、动作核验和完成证据；Explorer VLM 根据
+  当前完整截图、当前 active surface 的全部待选入口，以及每个入口此前的定位/Reviewer/执行/落点
+  反馈自由选择下一步，不再被要求按 Region 顺序或列表首项执行。框架先校验回复合同；无效引用或
+  首次返回 null 时把具体问题反馈给同一个 Explorer 纠正一次，不替模型选择备用入口。有效选择仍须
+  经过实时 Grounder、Click Reviewer 和 Transition Observer。除明确的
   `enabled=false` 直接形成节点局部 `disabled` 终态外，框架不根据 `type`、availability 或
   selected 猜测哪些普通目标值得点击；同一 State、同一稳定 Region 的非 stateful、可执行、无风险
   同组项只有在其中已有 source-local landing-verified CLICK 后，才由框架把剩余项结案为该代表的
   `covered`。`category=display` 由框架直接结案为
   `semantic_only`，`category=dangerous` 或任何非 `none` 风险形成执行前安全 veto，不再按控件
   名称硬编码。反向边探索不从完整 element candidate 表筛选或延后某个 `deferred_return`
-  occurrence，而是直接在当前完整截图中提出一个可见目标或平台返回动作。
+  occurrence，而是直接在当前完整截图中提出一个可见目标或平台返回动作。当前页面本地入口处理完后，
+  Explorer 还会从所有仍有待办的已知页面中选择下一处；Router 只负责按 verified 图执行这项选择，
+  并把实际落点或失败事实留给后续判断。stateful 恢复、安全 veto、预算和失败关闭仍由框架强制执行。
 - 共享菜单、对话框等 surface 可以复用同一个 Region/功能定义；当最前景界面提供自己的一组
   功能入口时，以该活跃界面自身命名并登记为独立 Page@Variant 点。依赖进入路径的返回目标由
   source-local attempt/route context 保存，不把不可操作背景写入活跃界面身份。
@@ -252,18 +257,25 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
   observation-local Region role 或 VLM 本轮改写的 `state_key` 措辞当作状态控件身份；唯一 selector
   命中后仍必须从当前帧取得明确值，selector 歧义则失败关闭。resume 有未闭合事务时即使 durable ledger
   只保存 before 值，也会先路由到 mutation host、刷新 live inventory，再从当前帧取得 inverse。
-- Explorer 每次只接收最新完整截图、当前 Region crop、Region 名称/描述和已按视觉顺序排列的
-  `function_entries`，只返回输入中已有的 `selected_entry_id`。是否已执行或已有完成证据由框架
-  在调用前过滤；Explorer 不再输出 `covered`、`semantic_only`、动作类型或完成结论。
+- Explorer 每次接收最新完整截图、当前 active surface 中所有已观察 Region 的待选
+  `function_entries`、各入口所在区域，以及此前的真实动作结果和框架失败反馈；只返回输入中已有的
+  `selected_entry_id` 或明确的 null，并必须给出理由。Prompt-local `eN` 跨 Region 唯一，不复用
+  Region-local 临时编号。是否已有完成证据由框架在调用前过滤；Explorer 不再输出
+  `covered`、`semantic_only`、坐标、动作成功结论或完成结论。
 - Region function-entry 元素携带 locator 在最新完整截图上重新绑定的实时 bbox。单目标 Grounder
   始终接收最新完整截图、选中 entry 的 `target` 和整图规范化 Region bbox，并始终返回相对完整截图的
   `0..1000` 坐标；不再裁剪 Region 或回映裁图坐标。Region bbox 只作为近似搜索提示，不是点击合法性
   边界。第一次定位回复被格式、坐标、目标确认或前景 surface 检查拒绝时，框架把具体状态、原因和
   已有原坐标反馈给 Grounder，绕过缓存用新的完整截图纠正一次；坐标越出 `0..1000`
   时不会调用 Reviewer。纠正结果几何合法后仍必须通过独立 Reviewer，Region 外的合法候选不再单独拒绝。
-- Explorer 返回无效或未知 entry_id 时，框架只暂缓当前 State/Region，继续同页其他 Region 和
-  其他 State；其余 frontier 耗尽后再重试该区。重试仍失败
-  才以 `explorer_unavailable` 保留未完成证书，不能把该区按钮伪装成已覆盖、缺失或 terminal。
+- Explorer 返回无效或未知 entry_id 时，框架把允许值和具体合同错误反馈给同一截图上的第二次判断；
+  首次返回 null 时同样指出仍有待选入口，并允许模型根据前景遮挡或清单失真继续坚持 null。第二次仍
+  没有可执行意见时，框架暂缓当前 State 的这些 Region，继续其他 State；其余 frontier 耗尽后再
+  重试。重试仍失败才以 `explorer_unavailable` 保留未完成证书，不能把按钮伪装成已覆盖、缺失或 terminal。
+- 当前页面没有本地候选后，Explorer 接收所有已知待办页面的人类可读名称、待办入口/Region 和既有
+  route 失败事实，返回一个 prompt-local `pN`。Router 只执行该选择并报告真实落点；正常 live 路径
+  不再由框架的“最近节点”决定探索方向。没有 Explorer route chooser 的确定性 fixture/兼容调用才
+  回退旧 nearest 选择。
 - VLM 回复若包含多段完整 fenced JSON，公共解析边界采用最后一段可解析结果，再交给各角色原有
   合同校验；这允许模型明确推翻前面的草稿，但不放宽 choice、证据、动作或完成规则。
   首次回复结构或证据不合法时，只携带未解决按钮、已验证边和具体错误，用同一截图局部纠正一次。
@@ -586,7 +598,10 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
   Variant 自己的元素，并与事务冻结的控件身份、状态轴和安全证据一致；若 Router 纠错后只有
   另一个等价 live Variant 可达，该 Variant 可以承接恢复。对同一 toggle，当前值还必须是
   变更后的值，不能在已经回到 baseline 的历史 Variant 上再次点击。
-- 当前工作树包含较多研究改动；跨机器复现仍依赖有意识的提交整理。
+- 旧的框架主线已保存为提交 `77ea54ed`；Qwen 主导入口与目标页面选择的当前改动位于
+  `codex/qwen-led-exploration`。这一阶段仍由上游 Region 观察决定候选范围，Qwen 不能自行提出清单外
+  的可见目标；同时 Reverse Edge Explorer 仍是正向边后的独立流程。两项是否继续合并到同一个自主
+  判断循环，需要真实遍历证据，当前离线合同测试不能视为 live 验收。
 - fixture、离线测试和保存截图只能验证各自范围；桌面 VM、Android、真实模型和完整遍历
   需要分别报告证据。
 - 保存截图复测中，纯图标入口仍可能被首轮 semantic inventory 漏掉；当前 prompt 已要求每个可见
@@ -609,6 +624,11 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
   仍可能被登记为应用功能和 Router 中转边；外部 Help 窗口又会被 Clocks 的动作前聚焦/最大化覆盖，
   导致 Help 内控件无法重新绑定。`frontier_empty` 可在这些 occurrence 被失败退役后出现，因此仍须
   以 `completion.json` 的权威 outcome 覆盖检查为准。
+- 2026-08-02 Qwen 主导 Calendar 运行已验证全页入口选择、失败反馈输入和跨页方向选择进入真实主链，
+  但在 Week 长图入口合并后暴露 Variant 更新顺序问题：registration 先直接把 graph node 改成新的
+  Variant，live-sync 因而看不到 old→new 变化，既有 action edge 仍保存旧 target Variant，最终被
+  一致性断言拒绝并以退出码 `1` 停止。该错误没有造成误点，唯一运行容器已释放；修复前不能把本阶段
+  表述为完整遍历通过，证据位于 `artifacts/qwen_led_calendar_live_20260802_153821/`。
 
 ## 7. 验证策略
 

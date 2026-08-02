@@ -280,9 +280,8 @@ resume 时 `BUDGET_STOP` 自动重开，`UNREACHABLE` 保留但可被 agent 申�
    数据变化和轻微视觉差异不影响匹配。**同一页面或同一独立滚动容器的不同视口位置仍是同一界面**，
    即使两图当前显示的条目子集不相交 —— 只有能由同一容器内滚动解释的差异适用此规则，新增前景
    surface 或真正改变功能组织仍判为不同界面。
-5. **撞名处理**：新界面与已有界面同名时，先逐张与当前截图做上述视觉比较；命中就复用已有身份。
-   全部不同才用两张截图重写各自的功能名称（对应现有 `build_page_name_disambiguation_prompt`）。
-   名称只用于检索和可读性，`page_id` 不变。
+5. **名称不判身份**：Page 名称允许重复，不按同名追加截图复核、合并 Page 或重写名称。
+   候选描述与成对完整截图裁判决定是否复用已有 `page_id`。
 
 **pHash 的唯一合法用途**是节点内元素层：吸收 YOLO/OCR 框抖动、保持滚动不变的元素 uid
 （现有 `state/matching.py` 的 `ElementMatcher`，Hamming 距离 ≤12）。规范化像素严格相同且唯一的
@@ -407,7 +406,7 @@ class ToolResult:
 | `route_to(state_key)` | 目标页面 | 是否到达、实际落点 | 新写（沿账本已验证边 BFS）；不复用旧 `router.py` |
 | `checkpoint()` | — | `checkpoint_id` | `env.save_state` / `_save_state`（desktop `desktop_gui_gen_env.py:207`，android `android_gui_gen_env.py:77`） |
 | `revert(checkpoint_id)` | — | 是否成功 | `env._revert_to_snapshot`（desktop `:156`，android `:81`）+ desktop 侧必须调 `_wait_for_ready`（`:168`） |
-| `identify_page(screenshot, source_page_id)` | 当前截图 + 来源页 | 命中的已有 `page_id` 或 `NEW` | 邻居优先候选枚举 + 成对视觉裁判，见 §4.5。复用现有 prompt：`prompts/identity_candidates.py` 的 `build_page_candidate_selection_prompt` / `build_pair_page_identity_prompt` / `build_page_name_disambiguation_prompt` |
+| `identify_page(screenshot, source_page_id)` | 当前截图 + 来源页 | 命中的已有 `page_id` 或 `NEW` | 邻居优先候选枚举 + 成对视觉裁判，见 §4.5。复用现有 prompt：`prompts/identity_candidates.py` 的 `build_page_candidate_selection_prompt` / `build_pair_page_identity_prompt` |
 | `correspond_regions(page_a, page_b)` | 两个界面各自已登记的区块表 | 同一区域的对应关系 | 复用现有 prompt `build_region_correspondence_prompt`（同上文件），见 §4.2 |
 
 `route_to` 与 `identify_page` 新写的原因：旧 `router.py`(1450 行) 和身份链的复杂度几乎全部来自

@@ -568,6 +568,21 @@ class VisualStateRegistry:
                                     | frozenset(normalize_button_names(full)))
         self._clicked.setdefault(state_id, set())
 
+    def rename_button(self, state_id: str, old_name: str, new_name: str) -> None:
+        """Replace one corrected button name in this state's existing ledgers."""
+        old = " ".join(str(old_name or "").casefold().split())
+        new = " ".join(str(new_name or "").casefold().split())
+        if not old or not new or old == new:
+            return
+        for ledger in (self._buttons, self._coverage, self._clicked):
+            values = set(ledger.get(state_id, ()))
+            if old not in values:
+                continue
+            values.remove(old)
+            values.add(new)
+            ledger[state_id] = (
+                values if ledger is self._clicked else frozenset(values))
+
     def _common_buttons(self, min_frac: float = 0.5, min_nodes: int = 4) -> frozenset:
         """Button names shared across MANY nodes — app chrome that carries NO page
         identity: the desktop Settings LEFT SIDEBAR (Network / Bluetooth / Sound /

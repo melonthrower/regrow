@@ -39,6 +39,7 @@ class ArtifactWriter:
         self.root = output_root
         self.screenshots_dir = os.path.join(output_root, "screenshots")
         self.nodes_dir = os.path.join(output_root, "node_artifacts")
+        self.action_attempts_dir = os.path.join(output_root, "action_attempts")
         self.target_grounding_dir = os.path.join(output_root, "target_grounding_attempts")
         self.block_identity_dir = os.path.join(output_root, "block_identity_attempts")
         os.makedirs(self.screenshots_dir, exist_ok=True)
@@ -162,6 +163,49 @@ class ArtifactWriter:
             "artifacts": {"input": "input.png", "overlay": overlay_name},
         })
         return attempt_dir
+
+    @staticmethod
+    def _readable_slug(value: Any, fallback: str) -> str:
+        parts = []
+        separator = False
+        for char in str(value or "").strip().casefold():
+            if char.isalnum():
+                parts.append(char)
+                separator = False
+            elif not separator and parts:
+                parts.append("_")
+                separator = True
+        slug = "".join(parts).strip("_")
+        return (slug or fallback)[:80]
+
+    def save_action_attempt_screenshot(
+        self, *, source_state_id: str, page_description: str,
+        region_id: str, region_description: str,
+        element_id: str, element_description: str,
+        attempt_id: str, phase: str, screenshot_bytes: bytes,
+    ) -> Optional[str]:
+        """Persist one semantic action frame under a readable attempt path."""
+        phase = str(phase or "").strip().casefold()
+        if phase not in {"before", "after"} or not screenshot_bytes:
+            return None
+        state_token = self._readable_slug(source_state_id, "unknown")[:8]
+        region_token = self._readable_slug(region_id, "none")
+        element_token = self._readable_slug(element_id, "native")
+        attempt_token = self._readable_slug(attempt_id, "attempt")
+        directory = os.path.join(
+            self.action_attempts_dir,
+            f"{self._readable_slug(page_description, 'page')}__state_{state_token}",
+            f"{self._readable_slug(region_description, 'whole_surface')}"
+            f"__region_{region_token}",
+            f"{self._readable_slug(element_description, 'native_action')}"
+            f"__element_{element_token}",
+            attempt_token,
+        )
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, f"{phase}.png")
+        with open(path, "wb") as stream:
+            stream.write(screenshot_bytes)
+        return os.path.relpath(path, self.root).replace(os.sep, "/")
 
     def save_block_identity_attempt(
         self, *, audit: Dict[str, Any], current_atlas: Optional[bytes],

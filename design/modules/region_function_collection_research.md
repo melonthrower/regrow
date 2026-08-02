@@ -116,3 +116,213 @@ additional VLM call or persisted bbox. `tests/test_region_image_persistence.py`
 covers stable-id naming, same-role non-collision, one-call crop mapping, invalid
 bbox omission, reader precedence, legacy fallback, no full-page fallback, and
 whole-Region skip/warning.
+
+## User-confirmed trajectory attribute extension
+
+Status: design proposal confirmed on 2026-08-01, not implemented. This section
+does not change the current offline-only prototype or the live M13 contract.
+
+### Design boundary
+
+Progressive reveal belongs to trajectory generation and online collection, not
+to functional traversal enumerating dynamic content instances. Traversal may
+discover stable functions and structures such as Search, Results Region, Open
+Result, and a scrollable viewport. Posts, products, venues, prices, and other
+runtime content must not become persistent Page, State, Region, or capability
+identities.
+
+`conditional` and `progressive_reveal` are not mutually exclusive trajectory
+types:
+
+- `conditional` describes control flow;
+- `progressive_reveal` describes the observation depth required to obtain task
+  evidence;
+- one trajectory may also be multi-page or cross-app while carrying both.
+
+The current `single / cross_page / conditional` instruction type mixes
+composition scope with control flow. Do not add `progressive_reveal` as another
+value in that flat enum. The proposed orthogonal attributes are:
+
+| Attribute | Meaning | Initial values |
+|---|---|---|
+| `composition` | Capability-composition scope | `single / multi_page / cross_app` |
+| `control_flow` | Execution control flow | `linear / conditional` |
+| `evidence_access` | Observation depth | `single_view / progressive_reveal` |
+| `stop_contract` | Evidence authorizing termination | `outcome_verified / coverage_target / end_verified / budget_bound` |
+
+```json
+{
+  "trajectory_attributes": {
+    "composition": "multi_page",
+    "control_flow": "conditional",
+    "evidence_access": "progressive_reveal",
+    "stop_contract": "coverage_target"
+  }
+}
+```
+
+The legacy `type` may remain as a compatibility/display field during a later
+migration. Formal dataset statistics and experiments should use the orthogonal
+attributes. No schema migration is implemented by this proposal.
+
+### Conditional trajectory evidence
+
+The existing designer accepts caller-supplied `branch_taken`, plans only the
+selected branch, and writes the complete if/else instruction. That is an
+offline branch-planning contract, not evidence that an Agent observed a live
+condition and chose a branch.
+
+A valid live conditional trajectory must persist:
+
+- the complete if/else instruction and both branches' capability refs;
+- a condition that is observable and independently verifiable;
+- the live observation used to evaluate it;
+- `observed_condition` and its screenshot evidence;
+- runtime-produced `branch_taken`;
+- actions and verification for only the selected branch;
+- an audit conclusion that the rejected branch was not executed.
+
+Fixture setup may determine the hidden true condition for evaluation, but it
+must not inject the answer into the Agent. In a live collector, `branch_taken`
+is an output of condition observation rather than an input to planning.
+
+### Progressive-reveal trajectory evidence
+
+The instruction expresses an information requirement without exposing the GUI
+mechanism. For example:
+
+> Find at least 12 distinct wedding venues and provide a name, location or
+> price, and post evidence for each.
+
+The first research version may support only an explicit count and required
+fields:
+
+```json
+{
+  "coverage_requirement": {
+    "min_unique_items": 12,
+    "required_fields": ["name", "location_or_price", "evidence"],
+    "region_selector": "search results",
+    "max_scrolls": 20,
+    "max_seconds": 120
+  }
+}
+```
+
+Do not reinterpret an open-ended instruction such as "recommend some options"
+as an exhaustive task. A valid progressive-reveal trajectory records:
+
+- the initial visible item batch;
+- every `SCROLL` and `WAIT` action;
+- newly revealed unique items after each step;
+- each item's first-seen step, visible fields, and screenshot evidence;
+- episode-local deduplication;
+- loading, terminal, timeout, and surface-change evidence;
+- the final stop reason and coverage result.
+
+Fixture item IDs are hidden evaluator truth and must not enter Agent
+observation or deduplication. Real-platform item identity is episode-local;
+dynamic content is never promoted into the capability graph.
+
+The initial stop outcomes are:
+
+| Outcome | Meaning | Success interpretation |
+|---|---|---|
+| `target_met` | Required count, fields, and relevance are satisfied | success |
+| `end_verified` | An explicit end is visible and loading has settled | exhaustive success only when requested |
+| `budget_stop` | Time or action budget is exhausted | bounded, incomplete coverage |
+| `plateau_uncertain` | No recent additions but no real end evidence | incomplete |
+| `load_timeout` | Dynamic loading did not settle | incomplete |
+| `surface_changed` | The target Region cannot be continued | incomplete |
+
+`viewport_stable` is only pixel stability and cannot prove dynamic content
+exhaustion. An infinite feed cannot be called complete because it reached a
+scroll cap or a temporary plateau.
+
+### Conditional plus progressive reveal
+
+A combined task may first aggregate enough evidence and then branch, for
+example: search for wedding venues; if at least five distinct candidates are
+within budget, summarize the top three, otherwise expand the search area.
+
+Such a trajectory is valid only when:
+
+1. the condition is not decided from the default viewport alone;
+2. the coverage target was met, or bounded stopping is reported honestly;
+3. `branch_taken` agrees with the aggregated `observed_condition`;
+4. the rejected branch has no executed action;
+5. final claims cite items actually present in the evidence ledger.
+
+### Dataset matrix and evaluation
+
+Use a 2x2 matrix rather than a single flat type:
+
+| | `single_view` | `progressive_reveal` |
+|---|---|---|
+| `linear` | Linear-Static | Linear-Progressive |
+| `conditional` | Conditional-Static | Conditional-Progressive |
+
+The corresponding training ablation is Base, Base + Conditional, Base +
+Progressive, and Base + both. Conditional metrics include condition accuracy,
+branch accuracy, and wrong-branch execution. Progressive metrics include scroll
+initiation, reveal/relevant recall, duplicates, premature/valid stops, and
+Recall-Action AUC. The combined metric is correct branching after sufficient
+evidence acquisition. Report GUI actions, wall time, model calls, and successful
+trajectory length for all conditions.
+
+Evaluation instructions do not mention scroll mechanics. An explicit "inspect
+100 items" prompt is a strong prompt baseline, and fixed scripted scrolling is
+an action upper bound rather than the proposed method.
+
+### Codex-only controlled pilot, 2026-08-01
+
+A one-run-per-condition local pilot used 100 deterministic cards, 20-card lazy
+batches, a 1.2-second load delay, stable four-column append, and 14 qualifying
+items. The twelfth qualifying item was rank 82. Fresh Codex contexts saw only
+successive screenshots and chose `scroll`, `wait`, or `finish`; a mechanical
+environment actuator applied the same 600-pixel scroll and 1.35-second wait to
+all conditions. This is a visual-policy pilot, not a native Xiaohongshu run.
+
+| Condition | Scrolls | Rendered | Visible | Correct returned | Stop |
+|---|---:|---:|---:|---:|---|
+| Open-ended "find some" | 2 | 40/100 | 20/100 | 3/14 | self-declared sufficient |
+| Find at least 12, no scroll wording | 12 | 100/100 | 84/100 | 12/14 | `target_met` |
+| Same target plus explicit scroll/wait | 12 | 100/100 | 84/100 | 12/14 | `target_met` |
+
+All returned items were correct and unique. Therefore this pilot does not
+support the strong claim that Codex cannot initiate scrolling: even the
+open-ended condition scrolled. It supports the narrower hypothesis that an
+open-ended information request permits self-defined early stopping. It also
+suggests that the measurable coverage target, rather than mentioning the scroll
+mechanism, was the active intervention in this run: the two count-target
+conditions had identical actions and outputs.
+
+Do not generalize this single controlled run to most GUI agents or to live
+Xiaohongshu, Dianping, or Douyin. Repeated seeds, dynamic-layout variants, a
+native Browser/Computer-Use loop, live-platform checks, and downstream training
+ablations remain required. The local protocol, event log, oracle, screenshots,
+and evaluator are under
+`artifacts/experiments/progressive_reveal_codex_20260801/`.
+
+### Claim and implementation boundary
+
+Schema plus deterministic fixtures support only a design/benchmark claim. A
+live collector and matched evaluation are required before claiming automatic
+generation and verification. Only downstream training ablations on unseen
+dynamic pages without scroll instructions can support the claim that the data
+teaches autonomous progressive exploration.
+
+The minimal implementation order is:
+
+1. add a deterministic progressive-feed fixture and hidden evaluator without
+   changing traversal;
+2. add trajectory attributes plus conditional and coverage evidence schemas;
+3. make live condition observation produce `branch_taken`;
+4. extend the existing collection executor with an episode-local progressive
+   controller and item ledger rather than adding a parallel executor;
+5. persist the evidence in the existing writer and fail closed in verification;
+6. run the 2x2 fixture pilot before live-platform or training claims.
+
+This proposal does not require changes to capability-graph identity,
+Region-local function-entry inventory, or the application-level completion
+certificate.

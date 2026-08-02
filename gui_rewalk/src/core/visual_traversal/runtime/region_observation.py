@@ -7,10 +7,12 @@ import io
 import logging
 from typing import Any, Dict, List, Optional
 
-from gui_rewalk.src.core.graph.state_graph import StateGraph
+from gui_rewalk.src.core.graph.state_graph import (
+    StateGraph,
+    region_scroll_scope_id,
+)
 
 from ..block_first_inventory import BlockFirstInventoryExperiment
-from ..capability_discovery import discover_capabilities
 from ..state.identity import compute_variant_signature
 from ..visual_perception import VisualElement
 
@@ -107,8 +109,8 @@ def _region_partition(
 
     normalized = []
     for match in result.get("matches") or []:
-        known = list(match["known_regions"])
-        current = list(match["current_regions"])
+        known = list(match["known_region_ids"])
+        current = list(match["current_region_ids"])
         candidate_ids = [
             str(current_labels[label]["local_id"]) for label in current]
         for known_label in known:
@@ -129,12 +131,12 @@ def _region_partition(
             "current_region_ids": candidate_ids,
             "reason": str(match.get("reason") or ""),
         })
-    for label in result.get("new_current_regions") or []:
+    for label in result.get("new_current_region_ids") or []:
         block = dict(current_labels[label])
         block["mapping_status"] = "new"
         block["observed_candidate_ids"] = [block["local_id"]]
         normalized.append(block)
-    for label in result.get("unresolved_current_regions") or []:
+    for label in result.get("unresolved_current_region_ids") or []:
         block = dict(current_labels[label])
         block["mapping_status"] = "unresolved"
         block["observed_candidate_ids"] = [block["local_id"]]
@@ -143,15 +145,15 @@ def _region_partition(
         "status": "mapped",
         "new_current_regions": [
             str(current_labels[label]["local_id"])
-            for label in result.get("new_current_regions") or []
+            for label in result.get("new_current_region_ids") or []
         ],
         "unresolved_current_regions": [
             str(current_labels[label]["local_id"])
-            for label in result.get("unresolved_current_regions") or []
+            for label in result.get("unresolved_current_region_ids") or []
         ],
         "unmatched_known_regions": [
             str(known_labels[label].get("region_id") or "")
-            for label in result.get("unmatched_known_regions") or []
+            for label in result.get("unmatched_known_region_ids") or []
         ],
     })
     return normalized, audit
@@ -173,6 +175,7 @@ def register_region_map(
     host, obs: Dict[str, Any], path: List[Dict[str, Any]],
     replay_hints=None, *, variant_of_state_id: str = "",
     variant_candidate_state_ids=(),
+    proposed_page_name: str = "",
 ):
     """Register a confirmed-new State from a Region-only page map."""
     shot = obs["screenshot"]
@@ -194,22 +197,11 @@ def register_region_map(
             "Region map unavailable after three attempts: "
             f"{discovery.get('status') or 'unknown'}")
 
-    page_name = str(discovery.get("interface_name") or "").strip()
-    tmp_path = host._screenshot_to_tmp(shot)
-    try:
-        state_id, is_new = host.registry.register(
-            shot, tmp_path, button_names=[], region_set=set(),
-            page_name=page_name, region_set_authoritative=False,
-            force_new=True)
-    finally:
-        try:
-            import os
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-    real_path = host.writer.save_screenshot(state_id, shot, replace=is_new)
-    host.registry._states[state_id] = (
-        host.registry._states[state_id][0], real_path)
+    page_name = (
+        " ".join(str(proposed_page_name or "").split())
+        or str(discovery.get("interface_name") or "").strip()
+    )
+    fingerprint = StateGraph.compute_visual_fingerprint(shot)
 
     transition = getattr(host, "_pending_transition", None) or {}
     source_state_id = str(transition.get("source_id") or "")
@@ -252,10 +244,34 @@ def register_region_map(
             candidate_partition,
             candidate_audit,
         ))
-    _score, mapping_source_id, source_data, partition, partition_audit = max(
+    (
+        _score, mapping_source_id, source_data, partition, partition_audit,
+    ) = max(
         mapping_results, key=lambda item: item[0])
     partition_audit["mapping_source_state_id"] = mapping_source_id
     partition_audit["mapping_candidate_state_ids"] = candidate_ids
+
+    source_region_ids = {
+        str(block.get("region_id") or "")
+        for block in (source_data.get("semantic_blocks") or [])
+        if block.get("region_id")
+    }
+    tmp_path = host._screenshot_to_tmp(shot)
+    try:
+        state_id, is_new = host.registry.register(
+            shot, tmp_path, button_names=[], region_set=set(),
+            page_name=page_name, region_set_authoritative=False,
+            force_new=True)
+    finally:
+        try:
+            import os
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    real_path = host.writer.save_screenshot(state_id, shot, replace=is_new)
+    host.registry._states[state_id] = (
+        host.registry._states[state_id][0], real_path)
+
     event_index = transition.get("event_index")
     attempt_id = _attempt_id(host, event_index)
 
@@ -299,11 +315,6 @@ def register_region_map(
         namespace=host.app_name, persisted_page_id=persisted_page_id)
     observed_facts = host.registry.variant_facts_of(state_id)
     variant_signature = compute_variant_signature(observed_facts)
-    source_region_ids = {
-        str(block.get("region_id") or "")
-        for block in (source_data.get("semantic_blocks") or [])
-        if block.get("region_id")
-    }
     target_region_ids = {
         str(block.get("region_id") or "")
         for block in blocks if block.get("region_id")
@@ -342,7 +353,6 @@ def register_region_map(
             "region_ids": [item["region_id"] for item in introduced],
         },
     }
-    fingerprint = StateGraph.compute_visual_fingerprint(shot)
     data = {
         "elements": [],
         "path": list(path),
@@ -434,39 +444,25 @@ def _to_elements(rows, block, start_id: int) -> List[VisualElement]:
     result = []
     region_id = str(block.get("region_id") or "")
     role = str(block.get("role") or "")
-    element_types = {
-        "activate": "button",
-        "text_input": "input",
-        "value_select": "dropdown",
-        "value_adjust": "slider",
-    }
     for offset, row in enumerate(rows or []):
-        state = row.get("state") if isinstance(row.get("state"), dict) else {}
-        interaction = str(row.get("interaction") or "")
-        execution_safety = str(row.get("execution_safety") or "")
-        safe = execution_safety == "safe"
-        description = str(row.get("description") or "")
+        target = str(row.get("target") or "")
         result.append(VisualElement(
             id=start_id + offset,
-            name=str(row.get("name") or ""),
+            name=target,
             bbox_xywh=[0, 0, 0, 0],
             center=[0, 0],
-            el_type=element_types.get(interaction, "other"),
+            el_type="button",
             interactive=True,
-            category="control" if safe else "dangerous",
-            risk="none" if safe else "unknown",
-            enabled=row.get("enabled"),
-            stateful=bool(state),
-            state_key=str(state.get("key") or ""),
-            state_value=str(state.get("value") or "unknown") if state else "",
-            effect_scope="unknown" if state else "",
+            category="control",
+            risk="none",
+            enabled=True,
+            stateful=False,
             source="region_inventory",
             region=role,
             region_id=region_id,
             geometry_status="semantic_only",
-            purpose=description,
-            visible_state=str(state.get("value") or "") if state else "",
-            execution_safety=execution_safety,
+            action_label=str(row.get("entry_id") or ""),
+            execution_safety="safe",
         ))
     return result
 
@@ -533,7 +529,7 @@ def observe_next_region(host, state_id: str,
                 raise RuntimeError(
                     f"Region inventory {inventory.get('status')}")
             elements = _to_elements(
-                inventory.get("elements"), block,
+                inventory.get("function_entries"), block,
                 len(data.get("elements") or []))
             region_bbox = _region_bbox_px(
                 shot, localization.get("bbox_1000"))
@@ -557,7 +553,7 @@ def observe_next_region(host, state_id: str,
             recorder = getattr(
                 getattr(host, "graph", None), "record_scroll_scope", None)
             if callable(recorder):
-                scope_id = f"region:{region_id}"
+                scope_id = region_scroll_scope_id(region_id)
                 existing = getattr(
                     getattr(host, "graph", None), "scroll_ledger", {}
                 ).get(scope_id, {})
@@ -577,6 +573,19 @@ def observe_next_region(host, state_id: str,
                         steps=int(existing.get("steps", 0) or 0),
                         max_steps=int(existing.get("max_steps", 0) or 0),
                         detail="mapped Region reuses prior scroll evidence",
+                    )
+                elif localization.get("scrollable") is False:
+                    recorder(
+                        scope_id=scope_id,
+                        state_id=str(state_id),
+                        region_id=region_id,
+                        role=str(block.get("role") or "region"),
+                        classification="static",
+                        termination="static",
+                        top_restored=True,
+                        detail=(
+                            "latest Region locator explicitly classified "
+                            "the visible Region as non-scrollable"),
                     )
                 else:
                     recorder(
@@ -599,14 +608,6 @@ def observe_next_region(host, state_id: str,
             host.region_registry.mark_seen(region_id, state_id)
             host.region_registry.record_mapped_elements(
                 region_id, [element.name for element in elements])
-            page_id = str(data.get("page_id") or state_id)
-            variant_id = str(data.get("variant_id") or state_id)
-            capabilities = discover_capabilities(
-                page_id=page_id, variant_id=variant_id,
-                state_id=str(state_id), elements=data["elements"])
-            visible = host.graph.register_capability_candidates(
-                str(state_id), capabilities)
-            data["visible_capabilities"] = list(visible)
             node = host.graph.graph.nodes[str(state_id)]
             node["elements"] = [
                 element.to_dict() for element in data["elements"]]
@@ -614,7 +615,6 @@ def observe_next_region(host, state_id: str,
                 data["semantic_blocks"])
             node["region_observation"] = copy.deepcopy(
                 data["region_observation"])
-            node["visible_capabilities"] = list(visible)
             node["variant_signature"] = compute_variant_signature(
                 data.get("observed_facts") or {})
             host.perception.last_page_name = str(
@@ -624,7 +624,6 @@ def observe_next_region(host, state_id: str,
             host._last_live_observation_state_id = str(state_id)
             host._last_live_observation_elements = list(data["elements"])
             host._persist_exploration_state(str(state_id))
-            host._persist_online_capabilities(str(state_id))
             host.review_debug.record_event(
                 "region_inventory_complete", node=state_id,
                 region=region_id, controls=len(elements))

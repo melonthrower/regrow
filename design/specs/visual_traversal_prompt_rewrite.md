@@ -46,15 +46,16 @@
 
 | 调用 | 状态 | 当前结论 |
 |---|---|---|
-| 平台前台归属 | 已有实现，非本轮 Prompt 重写 | 桌面优先使用窗口管理器证据，移动端优先使用顶层 Activity/task 证据 |
-| 页面身份判断 | 有实验实现，Prompt 待重新确认 | 只保留一个页面身份入口，比较完整截图 |
+| 平台前台归属 | 已确认不调用 VLM | 桌面只使用窗口 ID/PID/transient，移动端只使用顶层 Activity/task；系统证据持续不可用时 `focus_unknown` 失败关闭 |
+| 页面身份判断 | 已确认并映射运行时代码 | Page 级候选筛选后，以开启 thinking 的两图二分类确认同页；不让 VLM 判断 State/Variant |
 | 当前交互界面与候选 Region 目录 | Prompt 已确认并完成保存截图实验 | 菜单背景隔离有效；允许多报少量候选 Region |
-| 相邻页面 Region 集合映射 | 下一步 | 需要支持一对一、一对多、多对一和多对多 |
+| 相邻页面 Region 集合映射 | Prompt 已确认并完成保存截图实验 | 对应关系只基于持续存在的同一内容容器或同一对象身份，支持集合映射 |
 | Region 调度与筛选 | 原则已确认，Prompt 未写 | 延后与完成必须分开；不按区块名称或控件数量硬编码 |
-| Region 内部观察 | 待讨论 | 只为选中 Region 发现当前可用目标 |
-| Explorer 决策 | 待讨论 | 使用当前 Region 候选和历史实际结果选择下一步 |
-| Grounder 定位 | 待讨论 | 在动作执行前用实时截图重新定位一个目标 |
-| 动作结果 Observer | 有实验实现，Prompt 待重新确认 | 记录真实结果；失败判断不能覆盖实际落地状态 |
+| Region 内部观察 | Prompt 候选已确认并完成保存截图实验 | 只输出选中 Region 中明显可用的功能入口，不枚举当前功能内部控件 |
+| Explorer 决策 | Prompt 候选已确认并完成保存截图实验 | 当前 Region 内解除明显限制的入口优先，否则按已排序入口选择第一项 |
+| Grounder 定位 | 已完成整图坐标 A/B 并映射运行时代码 | 始终使用完整截图和整图 `0..1000` 坐标；Region bbox 只作搜索提示 |
+| 动作结果 Observer | Prompt 已确认并完成保存截图实验 | 输出可见变化事实及其与实际目标的直接关系，不再输出变化类型或 matched |
+| 功能组合观察 | 移出遍历，归入 completion 后可选 enrichment | 候选发现可离线补充；真实动作、验证、恢复与 verified 晋升属于采集/M13 |
 
 ## 4. 已确认 Prompt：当前界面候选 Region 目录
 
@@ -296,7 +297,9 @@ r0, r1, r2 ...
 
 你的任务是结合两张截图、实际执行的动作以及两张截图各自的候选 Region 目录，判断操作前后 Region 集合之间的对应关系。
 
-对应关系表示同一界面内容在两次观察中的延续。请根据容器边界、相对位置、内容身份和呈现关系建立对应。
+对应关系只表示同一内容容器或同一对象身份在两次观察中持续存在。
+
+位置相近、覆盖原位置、功能相似或由同一动作触发，都不能单独证明两个 Region 是同一个 Region。
 
 实际执行的动作帮助理解界面为何发生变化。由同一个动作引起的多个视觉变化仍然分别按照各自的内容身份判断对应关系。
 
@@ -366,17 +369,25 @@ unresolved_current_region_ids 只包含当前证据不足以确认来源的操�
 }
 ```
 
-已完成的真实 `qwen3.7-plus`、temperature 0 验证：
+当前设计候选已完成真实 `qwen3.7-plus`、temperature 0 保存截图验证：
 
 - Clock 闹钟卡片展开：四组 Region 均正确一对一延续，无新增或 unresolved。
 - Settings 标题栏菜单展开：菜单 Region 被判为新增，没有错误映射到背景页面。
-- Ubuntu Clocks 空 Alarms 页面点击 `Add Alarm`：前后截图分别独立执行页面观察；后图观察产生三个 `New Alarm` 对话框 Region，映射结果将三个 ID 全部判为新增，没有补造 ID，也没有错误匹配旧的 Add Alarm 区域。
-- 三组结果均满足“每个操作后 ID 恰好归类一次”的输出契约。
+- Ubuntu Clocks 空 Alarms 页面点击 `Add Alarm`：连续三次均将 `Dialog Actions`、`Time Selection` 和 `Alarm Configuration` 判为新增，没有把旧导航栏映射到对话框动作栏。
+- 五次调用均满足“每个操作后 ID 恰好归类一次”的输出契约。
 
 验证结果位于：
 
-- `artifacts/new_region_mapping_prompt_eval_20260728/`
-- `artifacts/observed_new_region_eval_20260728/result.json`
+- `artifacts/region_mapping_prompt_candidate_20260729/result.json`
+
+上述两句替代此前宽泛的身份定义，作为后续统一映射源码时的设计真值，不再复测
+旧文档 Prompt。
+
+当前运行时 `build_region_partition_mapping_prompt()` 尚未改动。一次隔离对照发现，
+如果只把这两句加入现有运行时包装、同时保留其中额外的共享界面定义和另一套映射说明，
+New Alarm 样例连续三次仍发生错误对应。因此代码映射阶段必须用本节完整 Prompt
+替换现有运行时包装，不能只追加两句。该源码替换按当前调试顺序推迟到所有 Prompt
+逐段确认完成之后统一执行。
 
 ## 7. Region 探索账本与确定性调度
 
@@ -393,38 +404,390 @@ unresolved_current_region_ids 只包含当前证据不足以确认来源的操�
 5. 从剩余候选中优先选择从当前状态可达距离最近的 Region；距离相同时使用稳定的视觉阅读顺序。
 6. 已知 State 重访时复用稳定 Region 账本，不重复执行整页观察和滚动。
 
-Region 内部观察确认其中没有可探索入口时，可以把该观察结果作为完成证据。重复结构的结果只有在代表成员的真实探索结果足以支持共享时才传播，不能仅凭名称或外观相似跳过其他成员。
+Region 内部观察返回空 `function_entries` 只说明没有需要进入、切换、展开或解除限制的
+功能入口，不能单独作为 Region 完成证据。Region 可能已经直接呈现具体操作界面，其内部
+功能仍需由后续功能组合观察处理。重复结构的结果只有在代表成员的真实探索结果足以支持
+共享时才传播，不能仅凭名称或外观相似跳过其他成员。
 
 只有当前页面的全部可达 Region 都具有完成证据时，才能判定该页面的 Region 探索完成。因持续故障而暂时不可用的 Region 不计为完成，应在运行结果中保留未完成原因。
 
 ## 8. Region 内部观察
 
-状态：待逐段确认
+状态：Prompt 候选已确认，已完成保存截图实验，尚未映射运行时代码
 
-目标：只观察调度器选中的 Region，返回该 Region 当前真实可用的功能入口和状态。当前尚未确认是否始终使用完整截图、如何指示目标 Region，以及何时需要局部长图。
+### 8.1 调用目的
+
+只观察一个已选中的 Region，输出其中当前明显可用的功能入口。
+
+这里的功能入口只包括：
+
+- 进入或切换到另一项独立功能内容的入口；
+- 展开一组此前隐藏、可继续操作的功能内容的入口；
+- 解除一组功能当前受到的限制的入口。
+
+如果 Region 已经是某项功能的具体操作界面，其中用于执行当前功能、填写字段、选择
+参数、改变数值或切换状态的控件不在本次输出中。它们留给后续功能组合观察，不在这里
+枚举。
+
+因此本调用不再输出 `region_state`、`availability`、`access_entries` 或功能描述，也不
+建立跨 Region 前置关系。Unlock 等解除限制入口与其他功能入口统一放入
+`function_entries`。
+
+### 8.2 输入
+
+- 图 1：当前完整截图，用于保留页面上下文；
+- 图 2：目标 Region 的当前截图，用于限定观察范围；
+- 目标 Region 元数据：`region_id`、`name`、`description`。
+
+当前保存截图实验一次只观察一个 Region。批量输入未在本轮验证，不作为已确认合同。
+
+### 8.3 输出
+
+```json
+{
+  "region_id": "r0",
+  "function_entries": [
+    {
+      "entry_id": "e0",
+      "target": "Add Alarm"
+    }
+  ]
+}
+```
+
+`target` 只标识截图中的可见入口。有文字标签时使用该标签；没有文字标签时使用图形特征
+和所属对象。模型不复述证据，不描述入口打开后的功能；截图本身由框架作为原始视觉证据
+保存。
+
+空数组只表示当前 Region 没有本调用定义的功能入口。例如 Calculator 工作区和已经展开
+的 New Alarm 配置表单都应返回空数组，但这不表示它们没有功能或已经完成。
+
+### 8.4 确认 Prompt
+
+```text
+你是一名 GUI 界面观察助手。
+
+图 1 是当前完整截图，图 2 是目标 Region。
+
+请判断目标 Region 中是否存在当前可见且可使用的功能入口。
+
+如果目标 Region 已经是某项功能的具体操作界面，其中的字段、选项和操作控件共同用于完成当前功能，则返回空数组，不输出这些内部控件。
+
+只显示空状态、结果、列表或对象摘要的 Region 不属于上述具体操作界面；其中的功能入口仍需输出。
+
+其他情况下，只输出符合以下任一条件的入口：
+
+- 进入或切换到另一项独立功能内容；
+- 展开一组此前隐藏、可继续操作的功能内容；
+- 解除一组功能当前受到的限制。
+
+只在当前 Region 内执行当前功能、改变数值或切换状态的控件不是功能入口。
+
+明显灰显、禁用或是否可用无法确认的入口不输出。
+
+只根据截图中可见的信息判断。如果没有符合条件的入口，返回空数组。
+
+target 只标识截图中要操作的可见入口：有文字标签时使用该标签；没有文字标签时描述其图形特征和所在对象。
+
+只输出 JSON，不要输出解释：
+
+{
+  "region_id": "<输入中的 region_id>",
+  "function_entries": [
+    {
+      "entry_id": "e0",
+      "target": ""
+    }
+  ]
+}
+```
+
+### 8.5 保存截图实验
+
+实验使用 `qwen3.7-plus`、`temperature=0.0`，输入完整截图与目标 Region 裁图。原始 Prompt、
+裁图和逐次模型输出保存在：
+
+`artifacts/region_local_entry_prompt_eval_20260729/`
+
+确认版 `prompt_v13.txt` 的结果：
+
+| 样例 | 预期与实际结果 |
+|---|---|
+| Clock 空闹钟区 | 只输出 `Add Alarm`；5/5 一致 |
+| New Alarm 配置表单 | 返回空数组，不输出 Repeat、Name、Ring Duration、Snooze Duration；5/5 一致 |
+| Calculator 工作区 | 返回空数组，不枚举数字键和运算键；5/5 一致 |
+| Settings 打印机管理 | 输出 `Unlock...` 与 `Additional Printer Settings...`，不输出灰显的 `Add a Printer...`；5/5 一致 |
+| Settings 应用菜单 | 只输出 `Keyboard Shortcuts` 与 `Help`；5/5 一致 |
+| Android 闹钟卡片 | 只输出卡片右上角向下箭头，不输出启停开关；5/5 一致 |
+| Settings Connectivity Checking | 返回空数组，不把当前设置开关当功能入口；5/5 一致 |
+| Android Clock 底部导航 | 输出 `Clock`、`Timer`、`Stopwatch`、`Bedtime`，不输出当前已选中的 `Alarm`；5/5 一致 |
+
+以上只是保存截图 Prompt 验证，不等同于真实遍历、运行时接线或完成证明。运行时代码仍
+保留旧 Region-local 合同，待全部 Prompt 逐段确认后统一替换。
 
 ## 9. Explorer 决策
 
-状态：待逐段确认
+状态：Prompt 候选已确认，已完成保存截图实验，尚未映射运行时代码
 
-目标：根据当前 Region 的候选入口、已探索结果、待探索结果和动作历史选择下一目标。Explorer 的选择只影响调度，不直接证明其他目标已经覆盖。
+### 9.1 调用目的
+
+从当前 Region 的待探索 `function_entries` 中选择一个入口。
+
+输入数组必须已经按照目标 Region 中从上到下、从左到右的视觉顺序排列。Explorer 不再
+重新恢复视觉顺序，也不判断普通功能的重要性。只有当截图明确显示某个入口用于解除当前
+限制、并会使更多功能可用时，才允许越过顺序优先选择该入口；否则选择数组第一项。
+
+本调用只选择一个 `entry_id`，不输出坐标、动作类型、功能描述、`covered`、
+`semantic_only` 或完成结论。已经执行或已经具有完成证据的入口由框架在调用前从输入中
+移除。
+
+当前候选只覆盖一个 Region。另一个 Region 中的解除限制入口不会被本调用跨区选择；它在
+自身 Region 被调度后按同一规则处理。该设计可能推迟解锁，但不增加新的全页规划调用。
+
+### 9.2 输入
+
+- 图 1：当前完整截图；
+- 图 2：目标 Region 的当前截图；
+- 目标 Region 元数据；
+- 按视觉顺序排列的待探索 `function_entries`。
+
+### 9.3 输出
+
+```json
+{
+  "selected_entry_id": "e0"
+}
+```
+
+### 9.4 确认 Prompt
+
+```text
+你是一名 GUI 界面探索助手。
+
+图 1 是当前完整截图，图 2 是目标 Region。
+
+下面给出了目标 Region 中当前待探索的功能入口。入口已经按照截图中的视觉顺序排列。
+
+如果某个入口明显用于解除当前限制，并会使更多功能可用，选择该入口。
+
+否则选择列表中的第一个入口，不再判断功能重要性。
+
+只能返回输入中已有的 entry_id。
+
+只输出 JSON，不要输出解释：
+
+{
+  "selected_entry_id": "e0"
+}
+```
+
+### 9.5 保存截图实验
+
+实验使用 `qwen3.7-plus`、`temperature=0.0`，原始 Prompt、裁图和输出保存在：
+
+`artifacts/function_entry_explorer_prompt_eval_20260729/`
+
+确认版 `prompt_v3.txt` 的四类结果各重复十次：
+
+| 样例 | 预期与实际结果 |
+|---|---|
+| Clock 单一 `Add Alarm` | 选择唯一入口；10/10 一致 |
+| Settings 打印机管理 | 输入故意把 `Unlock...` 放在第二项，仍优先选择它；10/10 一致 |
+| Settings 应用菜单 | 选择视觉顺序第一项 `Keyboard Shortcuts`；10/10 一致 |
+| Android Clock 底部导航 | 选择视觉顺序第一项 `Clock`；10/10 一致 |
+
+一次反向实验把菜单和导航候选数组打乱，再要求模型从截图恢复视觉顺序，底部导航出现
+1/5 漂移；进一步强调视觉顺序后反而稳定地机械选择数组第一项。这说明视觉排序应由
+Region-local 输出顺序和框架共同保证，不应在 Explorer 中重复判断。
 
 ## 10. Grounder 定位
 
-状态：待逐段确认
+状态：现有 Prompt 完成保存截图复核，不需要重写；新数据合同尚未映射运行时代码
 
-目标：在动作执行前，用当前实时完整截图定位 Explorer 选中的单一目标。历史坐标只能作为诊断证据，不能直接作为本次点击真值。
+### 10.1 调用目的
+
+在当前实时截图中定位 Explorer 选中的单一 `target`，返回目标框与可点击点。一次调用只
+定位一个目标，不枚举其他控件。找不到唯一目标、目标被遮挡或无法确认可点击点时返回
+`found=false`。
+
+历史坐标只能作为诊断证据，不能直接作为本次点击真值。
+
+### 10.2 输入与输出
+
+当前运行时始终使用完整截图，并在同一个整图坐标系中提供近似
+`region_bbox_1000`。确认目标输入由 `function_entry.target` 构造，不依赖旧
+Region-local inventory 的 `name/purpose/expected_immediate_effect` 等字段。
+
+成功输出：
+
+```json
+{
+  "found": true,
+  "coordinate_space": "normalized_1000",
+  "bbox_1000": [0, 0, 1000, 1000],
+  "click_point_1000": [500, 500],
+  "reason": "..."
+}
+```
+
+失败输出：
+
+```json
+{
+  "found": false,
+  "reason": "..."
+}
+```
+
+### 10.3 保留的现有 Prompt
+
+当前源码 `gui_rewalk/src/core/visual_traversal/prompts/grounding.py` 中的
+`TARGET_GROUNDING_PROMPT` 保留。它已经明确：
+
+- 只定位一个目标；
+- 只返回 `normalized_1000` 坐标；
+- 目标框与点击点必须在目标 Region 内；
+- 目标缺失、歧义、被遮挡或没有可靠点击点时返回 `found=false`；
+- 不枚举其他控件。
+
+### 10.4 保存截图实验
+
+实验直接调用现有 `TARGET_GROUNDING_PROMPT`，使用 Region-local v13 的四类目标，原始
+输出与人工目标框保存在：
+
+`artifacts/function_entry_grounder_eval_20260729/`
+
+| 样例 | 人工验收 |
+|---|---|
+| Clock `Add Alarm` | 5/5 点击点落在按钮内 |
+| Settings `Unlock...` | 5/5 点击点落在按钮内 |
+| Settings `Keyboard Shortcuts` | 5/5 点击点落在菜单项内 |
+| Android 闹钟卡片向下箭头 | 5/5 点击点落在图标内 |
+
+上述 2026-07-29 实验只验证 Region 裁图中的当前可见目标，没有覆盖真实 GUI 点击。2026-08-02
+Calendar 真实误点后，使用同一错误截图和 `+` 目标进行正式 `qwen3.7-plus` 3+3 次 A/B：Region
+裁图为 1/3，完整截图为 3/3。当前正式路径因此改为始终使用完整截图；证据位于
+`artifacts/grounder_full_frame_ab_20260802_015459/`。
 
 ## 11. Observer 与图反馈
 
-状态：流程原则已明确，Prompt 待重新确认
+状态：Transition Observer Prompt 已确认，完成保存截图实验，尚未映射运行时代码
 
-- 动作后使用新截图记录真实可见结果。
-- 结果与预期不一致时保留实际落地状态，并让 Router/Explorer 基于事实重新规划。
-- 模型调用失败可以重试，但重试不重复 GUI 动作。
-- 持续无法判断的尝试保持 unresolved，并继续其他可探索工作；不能伪装成成功、覆盖或遍历完成。
+### 11.1 调用目的
 
-## 12. 当前代码与目标设计的差距
+比较操作前截图和操作后的最新截图，记录本次操作后实际出现的可见变化。
+
+新的 Region-local 输出不再预测入口的目的页或立即效果，因此 Observer 不再接收
+`control_purpose` 或 `expected_immediate_effect`，也不输出 `matched/mismatched` 或
+`new_surface/content_changed/state_changed` 等变化类型。它只根据两张截图与本次可见
+`target` 记录主要可见变化，并判断变化是否与目标具有直接对应关系。
+
+### 11.2 输出
+
+```json
+{
+  "observed_outcome": "",
+  "relation_to_target": "related|unrelated|no_relevant_change|uncertain"
+}
+```
+
+- `related`：变化中出现与目标本身直接对应的可见文字、控件或内容；
+- `unrelated`：明确发生变化，但变化对应其他可见内容；
+- `no_relevant_change`：没有观察到目标相关的明显变化，或只有时间、光标、动画等无关变化；
+- `uncertain`：截图证据不足。
+
+`observed_outcome` 和 `relation_to_target` 都不直接生成完成、覆盖、成功、失败或能力结论。
+
+### 11.3 确认 Prompt
+
+```text
+你是一名 GUI 操作结果观察助手。
+
+图 1 是执行操作前的完整截图，图 2 是执行操作后的最新完整截图。
+
+本次实际操作的可见目标是：
+
+{target}
+
+请比较两张截图，记录图 2 相对于图 1 出现的主要可见变化。
+
+observed_outcome 只描述截图中直接可见的事实。
+优先依据界面中可见的文字、控件、内容、提示，以及它们的出现、消失或状态变化。
+如果没有明显变化，填写“未观察到明显视觉变化”。
+
+不要判断操作是否成功，不要判断目标是否达成，不要推测截图中没有显示的原因，也不要判断 Page 或 Region identity。
+不要描述“目标被点击”等截图无法直接证明的动作过程。
+
+然后判断观察到的变化与目标之间的关系。relation_to_target 只能选择以下一种：
+
+- related：观察到的变化中出现了与目标本身直接对应的可见文字、控件或内容。
+- unrelated：截图明确显示发生了变化，但变化对应其他可见内容，与目标没有直接对应关系。
+- no_relevant_change：没有观察到与目标相关的明显变化，或者只有时间、光标、动画等无关变化。
+- uncertain：截图证据不足，无法可靠判断。
+
+不要根据 relation_to_target 推测原因。不要判断是否点错目标，也不要判断目标理解是否错误。
+
+只输出 JSON，不要输出解释或 Markdown：
+
+{
+  "observed_outcome": "",
+  "relation_to_target": "related|unrelated|no_relevant_change|uncertain"
+}
+```
+
+### 11.4 保存截图实验
+
+实验使用 `qwen3.7-plus`、`temperature=0.0`，原始 Prompt 与结果保存在：
+
+`artifacts/transition_observer_prompt_eval_20260729/`
+
+| 样例 | 预期与实际结果 |
+|---|---|
+最终确认前对严格 `related` 定义与扩展“对象/空间连续性”定义做了 A/B。两版各对四组
+图片重复三次，关系标签均为 12/12：
+
+| 样例 | 预期与严格版实际结果 |
+|---|---|
+| Clock `Add Alarm` 后出现 New Alarm 对话框 | `related`；3/3 一致 |
+| Settings 标题栏菜单展开 | `related`；3/3 一致 |
+| Android 闹钟卡片展开 | `related`；3/3 一致 |
+| `Add Alarm` 前图与 World 页面后图的合成错配负例 | `unrelated`；3/3 一致 |
+
+扩展定义没有带来可见收益，因此保留更简单的严格定义。严格版菜单样例有一次把
+“按钮被点击”写入 `observed_outcome`，最终 Prompt 已明确禁止描述截图无法证明的动作过程。
+完整 A/B 结果位于
+`artifacts/transition_observer_prompt_eval_20260729/result_relation_ab_r3.json`。
+
+本轮没有覆盖真实动作执行，也没有为 `no_relevant_change` 或 `uncertain` 新增 A/B 样例；
+此前相同截图的 `no_visible_change` 保存帧实验仅作为旧 Prompt 证据，不冒充新合同验证。
+
+动作后使用新截图记录真实可见结果。模型调用失败可以重试，但重试不重复 GUI 动作。
+持续无法判断的尝试保持 unresolved，并继续其他可探索工作；不能伪装成成功、覆盖或遍历
+完成。
+
+## 12. 功能组合观察
+
+状态：移出视觉遍历主链，归入 `completion.json` 之后的可选 capability enrichment
+
+Region-local 合法返回空 `function_entries` 后，可以把本次 `region_observation` 标记为
+complete；空数组表示该 Region 没有本调用定义的进入、切换、展开或解除限制入口，不要求
+遍历阶段继续枚举当前功能内部的字段、选项和操作控件。
+
+Calculator 工作区、New Alarm 配置表单和 Connectivity Checking 等直接呈现的具体操作界面，
+可以在遍历完成后通过可选功能组合观察发现 operation/discovered capability 候选。该候选发现
+不阻塞 `completion.json`。后续真实动作、结果验证、状态恢复以及从 discovered 晋升 verified
+全部属于采集/M13，不属于视觉遍历 Prompt 链。
+
+下一步先确认：
+
+- 本调用只发现可见操作组合，还是直接形成 Capability 候选；
+- 如何表示一组共同完成同一操作目的的控件，同时避免逐个枚举数字键等重复控件；
+- 哪些结果必须等待真实动作证据后才能写入 Capability；
+- 当 Region 既没有功能入口、也没有可组合功能时，框架如何获得完成证据。
+
+在这些边界确认前，不先冻结输出 schema。
+
+## 13. 当前代码与目标设计的差距
 
 截至 2026-07-28，运行工作树仍包含未提交的历史修改和临时实验，本节只做盘点，不表示确认：
 
@@ -436,7 +799,7 @@ Region 内部观察确认其中没有可探索入口时，可以把该观察结�
 
 代码映射阶段必须逐项对照本文，删除被新流程替代的旧调用；不能在保留旧调用的同时再追加一层补丁。
 
-## 13. 完成目标
+## 14. 完成目标
 
 本轮 Prompt 和流程重写完成时应满足：
 
@@ -448,6 +811,18 @@ Region 内部观察确认其中没有可探索入口时，可以把该观察结�
 6. Grounder 对每次动作使用实时截图，Observer 把实际结果反馈回图。
 7. Settings、Clock 和 Calc 的保存截图 Prompt 检查通过后，再进行真实 VM 遍历验证；保存截图测试不冒充真实遍历完成。
 
-## 14. 讨论顺序
+## 15. 讨论顺序
 
-下一步只讨论第 6 节“相邻页面 Region 集合映射”：先确定一次调用的目的、输入和最小输出，再逐段写 Prompt。确认并提交后，才进入 Region 调度与筛选。
+第 6 节“相邻页面 Region 集合映射”的设计候选已确认并记录，运行时代码留到全部
+Prompt 完成后统一映射。第 7 节 Region 调度是确定性框架逻辑，不调用 VLM。
+
+第 8 节“Region 内部观察”和第 9 节“Explorer 决策”已完成保存截图 Prompt 验证，第
+10 节 Grounder 现有 Prompt 已完成新目标合同的保存截图复核，第 11 节 Transition
+Observer 已完成保存截图验证。第 12 节功能组合观察已移出遍历主链。用户已经授权把截至
+第 11 节的确认结果一次性映射进运行时代码。Page Identity 的候选筛选和两图二分类此前
+已经确认并接入，因此不重复审查；至此正常 Region-lazy 遍历主链没有尚未逐段确认的 VLM
+Prompt。统一接线完成后继续审查了恢复辅助调用 `return_path`：它仍依赖旧 Region 元素的
+`purpose/expected_immediate_effect`，且历史 Android overflow-menu 试返曾把预期权限列表
+错落到更上一级 App-info 页面。正式 Region-lazy 已删除该 VLM 调用，改由框架在既有安全
+策略允许时选择 Android `navigate_back` 或桌面 `Esc`，再由 Router 与 Page Identity 验证
+真实落点；旧整页回退保留原调用。

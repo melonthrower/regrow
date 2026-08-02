@@ -12,6 +12,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ...graph.state_graph import (
+    page_scroll_scope_id,
+    region_scroll_scope_id,
+)
 from .. import visual_relocate as _reloc
 from ..visual_perception import (
     ACTIVE_OVERLAY_SURFACE_KINDS,
@@ -549,11 +553,39 @@ class ScrollRuntime:
                 and all(block.get("scrollable") is False for block in blocks)):
             detail = "all declared Regions are non-scrollable"
             if state_id:
-                self._record_scroll_evidence(
-                    scope_id=f"state:{state_id}:page", state_id=state_id,
-                    role="page", classification="static",
-                    termination="static", bottom_reached=False,
-                    top_restored=True, steps=0, max_steps=0, detail=detail)
+                region_blocks = {
+                    str(block.get("region_id") or ""): block
+                    for block in blocks
+                    if str(block.get("region_id") or "")
+                }
+                if region_blocks:
+                    for region_id, block in region_blocks.items():
+                        self._record_scroll_evidence(
+                            scope_id=region_scroll_scope_id(region_id),
+                            state_id=state_id,
+                            region_id=region_id,
+                            role=str(block.get("role") or "region"),
+                            classification="static",
+                            termination="static",
+                            bottom_reached=False,
+                            top_restored=True,
+                            steps=0,
+                            max_steps=0,
+                            detail=detail,
+                        )
+                else:
+                    self._record_scroll_evidence(
+                        scope_id=page_scroll_scope_id(state_id),
+                        state_id=state_id,
+                        role="page",
+                        classification="static",
+                        termination="static",
+                        bottom_reached=False,
+                        top_restored=True,
+                        steps=0,
+                        max_steps=0,
+                        detail=detail,
+                    )
             logger.info("scroll-aggregate: %s; skipping swipes", detail)
             return list(first_elements)
         if not shot0 or not scrollable:
@@ -561,12 +593,46 @@ class ScrollRuntime:
                 "no localized scrollable Region was declared "
                 f"(count={len(scrollable)})")
             if state_id:
-                self._record_scroll_evidence(
-                    scope_id=f"state:{state_id}:page", state_id=state_id,
-                    role="page", classification="unknown",
-                    termination="perception_unavailable", bottom_reached=False,
-                    top_restored=True, steps=0, max_steps=STITCH_MAX_SCROLL_STEPS,
-                    detail=detail)
+                unresolved = {
+                    str(block.get("region_id") or ""): block
+                    for block in blocks
+                    if str(block.get("region_id") or "")
+                    and block.get("scrollable") is not False
+                }
+                if not unresolved:
+                    unresolved = {
+                        str(block.get("region_id") or ""): block
+                        for block in blocks
+                        if str(block.get("region_id") or "")
+                    }
+                if unresolved:
+                    for region_id, block in unresolved.items():
+                        self._record_scroll_evidence(
+                            scope_id=region_scroll_scope_id(region_id),
+                            state_id=state_id,
+                            region_id=region_id,
+                            role=str(block.get("role") or "region"),
+                            classification="unknown",
+                            termination="perception_unavailable",
+                            bottom_reached=False,
+                            top_restored=True,
+                            steps=0,
+                            max_steps=STITCH_MAX_SCROLL_STEPS,
+                            detail=detail,
+                        )
+                else:
+                    self._record_scroll_evidence(
+                        scope_id=page_scroll_scope_id(state_id),
+                        state_id=state_id,
+                        role="page",
+                        classification="unknown",
+                        termination="perception_unavailable",
+                        bottom_reached=False,
+                        top_restored=True,
+                        steps=0,
+                        max_steps=STITCH_MAX_SCROLL_STEPS,
+                        detail=detail,
+                    )
             logger.warning("scroll-aggregate: %s", detail)
             return list(first_elements)
 
@@ -600,7 +666,8 @@ class ScrollRuntime:
             if not seed:
                 if state_id:
                     self._record_scroll_evidence(
-                        scope_id=f"state:{state_id}:page", state_id=state_id,
+                        scope_id=region_scroll_scope_id(region_id),
+                        state_id=state_id,
                         region_id=region_id, role="region",
                         classification="unknown",
                         termination="perception_unavailable",
@@ -628,7 +695,7 @@ class ScrollRuntime:
                 if not restored:
                     if state_id:
                         self._record_scroll_evidence(
-                            scope_id=f"state:{state_id}:page",
+                            scope_id=region_scroll_scope_id(region_id),
                             state_id=state_id, region_id=region_id,
                             role="region", classification="unknown",
                             termination="top_restore_failed",
@@ -910,7 +977,8 @@ class ScrollRuntime:
 
             if state_id:
                 self._record_scroll_evidence(
-                    scope_id=f"state:{state_id}:page", state_id=state_id,
+                    scope_id=region_scroll_scope_id(region_id),
+                    state_id=state_id,
                     region_id=region_id, role="region",
                     classification=("scrollable" if moved_any else "static"),
                     termination=termination,
@@ -984,20 +1052,40 @@ class ScrollRuntime:
             for element in first_elements:
                 element.scroll_steps = 0
             if state_id:
-                self._record_scroll_evidence(
-                    scope_id=f"state:{state_id}:page",
-                    state_id=state_id,
-                    role=("active_overlay" if bool(getattr(
+                region_blocks = {
+                    str(block.get("region_id") or ""): block
+                    for block in semantic_blocks
+                    if str(block.get("region_id") or "")
+                } if semantic else {}
+                targets = [
+                    (
+                        region_scroll_scope_id(region_id),
+                        region_id,
+                        str(block.get("role") or "region"),
+                    )
+                    for region_id, block in region_blocks.items()
+                ] or [(
+                    page_scroll_scope_id(state_id),
+                    "",
+                    ("active_overlay" if bool(getattr(
                         self.perception, "last_is_modal", False)) else "page"),
-                    classification="static",
-                    termination="static",
-                    bottom_reached=False,
-                    top_restored=True,
-                    steps=0,
-                    max_steps=0,
-                    detail=("active surface is explicitly non-scrollable, or is a "
-                            "short popup/menu; touch scroll skipped"),
-                )
+                )]
+                for scope_id, region_id, role in targets:
+                    self._record_scroll_evidence(
+                        scope_id=scope_id,
+                        state_id=state_id,
+                        region_id=region_id,
+                        role=role,
+                        classification="static",
+                        termination="static",
+                        bottom_reached=False,
+                        top_restored=True,
+                        steps=0,
+                        max_steps=0,
+                        detail=(
+                            "active surface is explicitly non-scrollable, or "
+                            "is a short popup/menu; touch scroll skipped"),
+                    )
             logger.info(
                 "scroll-aggregate: active touch surface is static; skipping swipes")
             return list(first_elements)
@@ -1130,12 +1218,12 @@ class ScrollRuntime:
             # its elements entirely.
             if new_elems and self.focus_guard is not None:
                 try:
-                    if not self.focus_guard.on_app(shot):
-                        logger.info("scroll-aggregate: swiped OFF-APP at step %d "
-                                    "(over-scrolled past list bottom) — stopping, "
-                                    "discarding off-app frame", steps)
+                    if self.focus_guard.on_app(shot) is not True:
+                        logger.info("scroll-aggregate: foreground ownership was "
+                                    "not confirmed at step %d — stopping and "
+                                    "discarding the frame", steps)
                         steps -= 1  # this frame's elements are NOT counted
-                        termination = "off_app"
+                        termination = "focus_not_confirmed"
                         break
                 except Exception as ex:
                     logger.debug("scroll-aggregate: focus check failed (%s)", ex)

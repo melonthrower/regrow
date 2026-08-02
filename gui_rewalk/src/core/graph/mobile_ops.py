@@ -182,8 +182,9 @@ def _is_foreground_app_flow(env, current: str, package: str) -> bool:
 def is_app_foreground(env, app_name: str) -> Optional[bool]:
     """Read Android foreground ownership without spending a vision call.
 
-    ``None`` means the controller/dumpsys signal is unavailable, so callers may
-    fall back to their screenshot-based focus guard.
+    ``None`` means the controller/dumpsys signal is unavailable. Visual
+    traversal retries the system query once and then fails closed; it does not
+    infer application ownership from the screenshot.
     """
     if not is_android_env(env):
         return None

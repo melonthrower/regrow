@@ -1,52 +1,5 @@
 """Navigation and safety prompt catalog for visual traversal."""
 
-import json
-
-from ..action_space import action_prompt_lines, is_android
-
-
-APP_FOCUS_PROMPT = (
-    "Judge whether the current foreground interactive interface is still owned "
-    "by the target application: {app}.\n"
-    "Return on_app=true when the target application owns the current interactive "
-    "surface. An ordinary page, detail view, dialog, or menu inside the target "
-    "application remains on-app even if its visual style resembles a common or "
-    "system application.\n"
-    "Return on_app=false only when visible evidence shows that the target "
-    "application is gone, crashed, or interaction has been taken over by the "
-    "system or a different application. If ownership cannot be established, use "
-    "kind=unknown.\n"
-    "Kinds: on_app, target_missing, crash_dialog, external_app, system_overlay, "
-    "unknown.\n"
-    "Output JSON only: {{\"on_app\":true|false,\"kind\":\"on_app|target_missing|"
-    "crash_dialog|external_app|system_overlay|unknown\",\"reason\":\"one concise "
-    "sentence\"}}"
-)
-
-
-def build_app_focus_prompt(app: str, context=None) -> str:
-    """Build a focus judgment with optional source-action continuity."""
-    prompt = APP_FOCUS_PROMPT.format(app=app)
-    if not context:
-        return prompt
-    source = str(context.get("source_interface") or "(unknown)")
-    control = str(context.get("activated_control") or "(unknown)")
-    purpose = str(context.get("control_purpose") or "(unknown)")
-    expected_effect = str(
-        context.get("expected_immediate_effect") or "(unknown)")
-    return "\n".join([
-        "Image 1 is a confirmed screen of the target application immediately "
-        "before an action. Image 2 is the fresh screen immediately after it.",
-        f"Source interface: {source}.",
-        f"Activated control: {control}. Purpose: {purpose}.",
-        f"Expected immediate effect: {expected_effect}.",
-        "Use the transition continuity as evidence. If image 2 is a plausible "
-        "direct destination or surface opened by that control and has no explicit "
-        "different-owner evidence, treat it as part of the target application. "
-        "Visual resemblance to another familiar application is not ownership "
-        "evidence by itself.",
-        prompt,
-    ])
 
 INTERRUPTION_DISMISS_PROMPT = (
     "判断当前前景界面是否是临时打断层，以及候选是否会直接关闭该层并返回被打断的"
@@ -81,32 +34,43 @@ STATEFUL_RISK_PROMPT = (
     "permission|unknown\",\"reason\":\"one concise sentence\"}"
 )
 
-def build_return_path_prompt(source_name, target_name, transition, candidates,
-                             *, platform: str = "desktop") -> str:
-    """Ask for one native platform action that may return image 2 to image 1."""
-    mobile = is_android(platform)
-    action_space = action_prompt_lines(platform)
+def build_return_path_prompt(source_name, target_name, transition, *,
+                             platform: str = "desktop") -> str:
+    """Ask for one visible or platform action that may return image 2 to image 1."""
+    platform_action = (
+        '{"action_type":"navigate_back"}'
+        if str(platform or "").strip().casefold() == "android"
+        else '{"action_type":"PRESS","parameters":{"key":"esc"}}'
+    )
     return "\n".join([
-        "Image 1 is the previous application page. Image 2 is the current page.",
-        "The agent just navigated from image 1 to image 2 and must verify a safe return path.",
-        f"Previous page: {source_name or '(unknown)'}. Current page: {target_name or '(unknown)' }.",
-        f"Action that opened image 2: {transition!r}.",
-        "Choose exactly one atomic action from the current platform's native action space, NO_ACTION, or DEFER.",
-        *action_space,
-        "Use the screenshot as primary evidence. Explicit on-screen exit instructions such as swipe/drag/key gestures take precedence over generic Back conventions.",
-        "NO_ACTION means the transition just observed was itself already a return/dismiss action, so an immediate inverse probe would be redundant.",
-        "DEFER when returning could lose form/input/transient state, cause an irreversible effect, or the correct return is uncertain.",
-        "Choose only an action that directly reverses the observed entry transition, dismisses the current frontmost interface, or performs the platform's native return behavior.",
-        "Do not choose an action that opens another feature or moves forward merely because it changes the interface.",
-        "Any control-targeted action must identify one supplied choice_id.",
-        f"Allowed controls: {json.dumps(candidates, ensure_ascii=False, sort_keys=True)}",
-        'Output JSON only: {"decision":"EXECUTE|NO_ACTION|DEFER","action":{"action_type":"native platform action","parameters":{}},"choice_id":"c0 or empty","reason":"one concise sentence"}',
+        "你是一名 GUI 反向动作探索助手。",
+        "图1是刚才执行操作前的完整界面，图2是执行操作后的当前完整界面。",
+        f"图1界面：{source_name or '未知'}。",
+        f"图2界面：{target_name or '未知'}。",
+        f"刚才执行的可见入口：{transition or '未知'}。",
+        f"当前平台：{platform or 'desktop'}。",
+        "",
+        "这不是要求一定返回的任务。",
+        "先判断图2是否应当继续作为当前操作界面遍历。",
+        "若图2是刚才入口正常产生、仍实际接收操作的界面，输出："
+        '{"action":null}；不要仅为了建立或验证返回路径而离开图2。',
+        "只有图2不应继续遍历、且必须立即恢复图1时，才选择一个原子动作尝试直接返回。",
+        "若图2中存在明确对应图1的可见入口，优先点击该可见入口。",
+        "可见点击输出："
+        '{"action":{"action_type":"CLICK","target":"图2中的自然语言可见目标"}}。',
+        "只有没有合适的可见入口时，才可以选择当前平台的返回动作："
+        f'{{"action":{platform_action}}}。',
+        "如果不能确认必须立即返回，或者动作可能提交、破坏已有状态、产生不可逆影响，"
+        "或者无法可靠判断，"
+        '输出：{"action":null}。',
+        "",
+        "不要输出坐标、候选编号、Page ID、Region ID 或其他框架内部字段。",
+        "不要判断动作是否成功；真实落点会在执行后另行验证。",
+        "只输出一个 JSON 对象，不要输出解释文字。",
     ])
 
 
 __all__ = [
-    "APP_FOCUS_PROMPT",
-    "build_app_focus_prompt",
     "INTERRUPTION_DISMISS_PROMPT",
     "STATEFUL_RISK_PROMPT",
     "build_return_path_prompt",

@@ -39,8 +39,10 @@ def retry_semantic_scroll_audit(
             or not getattr(self, "_scroll_aggregate_enabled", False)):
         return False
     data = self._state_data.setdefault(str(state_id), {})
-    stable_blocks = copy.deepcopy(list(data.get("semantic_blocks") or []))
-    stable_elements = copy.deepcopy(list(data.get("elements") or []))
+    all_blocks = copy.deepcopy(list(data.get("semantic_blocks") or []))
+    all_elements = copy.deepcopy(list(data.get("elements") or []))
+    stable_blocks = copy.deepcopy(all_blocks)
+    stable_elements = copy.deepcopy(all_elements)
     incomplete_region_ids = {
         str(record.get("region_id") or "")
         for record in getattr(
@@ -61,7 +63,7 @@ def retry_semantic_scroll_audit(
             if str(getattr(element, "region_id", "") or "")
             in incomplete_region_ids
         ]
-    if not stable_blocks or not stable_elements:
+    if not stable_blocks:
         raise PerceptionUnavailable(
             "semantic scroll audit retry has no stable State inventory")
 
@@ -135,27 +137,96 @@ def retry_semantic_scroll_audit(
             else:
                 data[key] = value
     if completed_region_crops:
+        completed_region_ids = {
+            str(region_id)
+            for region_id in completed_region_crops
+            if str(region_id)
+        }
+        completed_blocks = [
+            block for block in completed_blocks
+            if str(block.get("region_id") or "") in completed_region_ids
+        ]
+        replacement_elements = [
+            element for element in updated_elements
+            if str(getattr(element, "region_id", "") or "")
+            in completed_region_ids
+        ]
+        merged_elements = []
+        inserted_regions = set()
+        replacements_by_region = {
+            region_id: [
+                element for element in replacement_elements
+                if str(getattr(element, "region_id", "") or "") == region_id
+            ]
+            for region_id in completed_region_ids
+        }
+        for element in all_elements:
+            region_id = str(getattr(element, "region_id", "") or "")
+            if region_id not in completed_region_ids:
+                merged_elements.append(element)
+                continue
+            if region_id not in inserted_regions:
+                merged_elements.extend(replacements_by_region.get(region_id, []))
+                inserted_regions.add(region_id)
+        for block in completed_blocks:
+            region_id = str(block.get("region_id") or "")
+            if region_id not in inserted_regions:
+                merged_elements.extend(replacements_by_region.get(region_id, []))
+                inserted_regions.add(region_id)
+
         renumber = getattr(self, "_renumber_unique", None)
         if callable(renumber):
-            renumber(updated_elements)
+            renumber(merged_elements)
         else:
-            for index, element in enumerate(updated_elements):
+            for index, element in enumerate(merged_elements):
                 element.id = index
-        _refresh_semantic_block_members(completed_blocks, updated_elements)
-        data["elements"] = updated_elements
-        data["semantic_blocks"] = completed_blocks
+        _refresh_semantic_block_members(completed_blocks, merged_elements)
+
+        completed_by_region = {
+            str(block.get("region_id") or ""): block
+            for block in completed_blocks
+        }
+        merged_blocks = []
+        written_regions = set()
+        for block in all_blocks:
+            region_id = str(block.get("region_id") or "")
+            replacement = completed_by_region.get(region_id)
+            if replacement is None:
+                merged_blocks.append(block)
+                continue
+            merged = copy.deepcopy(block)
+            merged.update(copy.deepcopy(replacement))
+            merged_blocks.append(merged)
+            written_regions.add(region_id)
+        for region_id, block in completed_by_region.items():
+            if region_id not in written_regions:
+                merged_blocks.append(block)
+        for block in merged_blocks:
+            region_id = str(block.get("region_id") or "")
+            members = [
+                element for element in merged_elements
+                if str(getattr(element, "region_id", "") or "") == region_id
+            ]
+            block["element_ids"] = [
+                getattr(element, "id", None) for element in members]
+            block["element_names"] = [
+                str(getattr(element, "name", "") or "")
+                for element in members]
+
+        data["elements"] = merged_elements
+        data["semantic_blocks"] = merged_blocks
 
         registry = getattr(self, "registry", None)
         set_buttons = getattr(registry, "set_buttons", None)
         if callable(set_buttons):
-            set_buttons(str(state_id), updated_elements)
+            set_buttons(str(state_id), merged_elements)
         page_name = str(data.get("page_name") or "")
         page_id = str(data.get("page_id") or state_id)
         variant_id = str(data.get("variant_id") or state_id)
         record_variant = getattr(registry, "record_page_variant", None)
         if callable(record_variant):
             page_id, variant_id = record_variant(
-                str(state_id), page_name, elements=updated_elements,
+                str(state_id), page_name, elements=merged_elements,
                 namespace=self.app_name, persisted_page_id=page_id)
         variant_facts = getattr(registry, "variant_facts_of", None)
         observed_facts = (
@@ -165,7 +236,7 @@ def retry_semantic_scroll_audit(
         variant_sig = compute_variant_signature(observed_facts)
         capabilities = discover_capabilities(
             page_id=page_id, variant_id=variant_id, state_id=str(state_id),
-            elements=updated_elements)
+            elements=merged_elements)
         visible_ids = [
             item["capability_id"] for item in capabilities
             if item.get("capability_id")]
@@ -182,12 +253,12 @@ def retry_semantic_scroll_audit(
             "visible_capabilities": list(visible_ids),
         })
 
-        elem_dicts = [element.to_dict() for element in updated_elements]
+        elem_dicts = [element.to_dict() for element in merged_elements]
         native_graph = getattr(getattr(self, "graph", None), "graph", None)
         if native_graph is not None and str(state_id) in native_graph:
             node = native_graph.nodes[str(state_id)]
             node["elements"] = copy.deepcopy(elem_dicts)
-            node["semantic_blocks"] = copy.deepcopy(completed_blocks)
+            node["semantic_blocks"] = copy.deepcopy(merged_blocks)
             node["page_id"] = page_id
             node["variant_id"] = variant_id
             node["variant_signature"] = copy.deepcopy(variant_sig)
@@ -205,7 +276,7 @@ def retry_semantic_scroll_audit(
                 variant_signature=variant_sig,
                 observed_facts=observed_facts,
                 visible_capabilities=list(visible_ids),
-                semantic_blocks=completed_blocks,
+                semantic_blocks=merged_blocks,
                 perception_mode=str(
                     data.get("perception_mode") or "semantic_inventory"),
                 geometry_mode=str(data.get("geometry_mode") or ""),
@@ -214,12 +285,12 @@ def retry_semantic_scroll_audit(
         record_mapped = getattr(
             region_registry, "record_mapped_elements", None)
         if callable(record_mapped):
-            for block in completed_blocks:
+            for block in merged_blocks:
                 region_id = str(block.get("region_id") or "")
                 if region_id:
                     record_mapped(
                         region_id,
-                        [element.name for element in updated_elements
+                        [element.name for element in merged_elements
                          if str(getattr(
                              element, "region_id", "") or "") == region_id])
         persist_capabilities = getattr(
@@ -442,6 +513,10 @@ def _try_map_guided(self, shot: bytes, *, arrival_elements=None,
     identity_transition["source_name"] = str(
         (self._state_data.get(str(transition.get("source_id") or "")) or {}).get(
             "page_name") or "")
+    source_path = self.registry.known_path(str(
+        transition.get("source_id") or ""))
+    if source_path:
+        identity_transition["source_screenshot_path"] = str(source_path)
     try:
         state_id, reason = confirm_arrival(
             self._state_data, self.registry, _reloc, candidates, shot, judge,
@@ -705,122 +780,12 @@ def _persist_region_alias_nodes(self, state_ids, *, skip_state: str = "") -> Non
                            state_id, exc)
 
 
-def _normal_page_label(value: Any) -> str:
-    return " ".join(str(value or "").casefold().split())
-
-
-def _set_registered_page_label(self, state_id: str, page_name: str) -> None:
-    """Refresh a display label while preserving every framework-owned id."""
-    data = self._state_data.get(state_id)
-    if not data:
-        return
-    data["page_name"] = page_name
-    if hasattr(self.registry, "_page_names"):
-        self.registry._page_names[state_id] = page_name
-    graph = getattr(getattr(self, "graph", None), "graph", None)
-    if graph is not None and state_id in graph:
-        graph.nodes[state_id]["page_name"] = page_name
-    writer = getattr(self, "writer", None)
-    if writer is None or not hasattr(writer, "update_node_observation"):
-        return
-    try:
-        elements = list(data.get("elements") or [])
-        writer.update_node_observation(
-            state_id,
-            elements=[element.to_dict() for element in elements],
-            page_name=page_name,
-            page_id=str(data.get("page_id") or ""),
-            variant_id=str(data.get("variant_id") or state_id),
-            page_identity_version=_PAGE_IDENTITY_VERSION,
-            variant_signature=compute_variant_signature(
-                data.get("observed_facts") or {}),
-            observed_facts=dict(data.get("observed_facts") or {}),
-            visible_capabilities=list(data.get("visible_capabilities") or []),
-            node_local_functions=list(data.get("node_local_functions") or []),
-            semantic_blocks=list(data.get("semantic_blocks") or []),
-            perception_mode=str(data.get("perception_mode") or ""),
-        )
-    except Exception as exc:
-        logger.warning("page-label sidecar refresh failed for %s: %s",
-                       state_id, exc)
-
-
 def _preferred_page_name(self: RegistrationHost, observed_name: str) -> str:
     """Keep a known node's stable label after Page identity selected it."""
     preferred_state = str(
         getattr(self, "_map_guided_preferred_state", "") or "")
     preferred_data = self._state_data.get(preferred_state) or {}
     return str(preferred_data.get("page_name") or observed_name)
-
-
-def _resolve_page_name_collision(
-        self, screenshot: bytes, page_name: str) -> Tuple[str, str]:
-    """Return an existing visual match or a unique readable new label."""
-    judge = getattr(self, "page_judge", None)
-    if not _normal_page_label(page_name) or judge is None:
-        return "", page_name
-    current_name = page_name
-    # A VLM may rename the new interface to another already registered label.
-    # Re-enter the same collision loop so that label is visually checked rather
-    # than accepted as either an id or an automatic merge.
-    for _ in range(len(self._state_data) + 2):
-        normalized = _normal_page_label(current_name)
-        matches = [
-            known_id for known_id, data in self._state_data.items()
-            if _normal_page_label(data.get("page_name")) == normalized
-        ]
-        if not matches:
-            return "", current_name
-        screenshots = []
-        for known_id in matches:
-            try:
-                with open(self.registry.known_path(known_id), "rb") as stream:
-                    known_screenshot = stream.read()
-            except (OSError, TypeError):
-                continue
-            screenshots.append((known_id, known_screenshot))
-            if hasattr(judge, "same_page") and judge.same_page(
-                    known_screenshot, screenshot):
-                stable_name = str(
-                    (self._state_data.get(known_id) or {}).get("page_name")
-                    or current_name)
-                self.review_debug.record_event(
-                    "page_name_collision_reused", candidate=known_id,
-                    page_name=current_name, candidates=list(matches))
-                return known_id, stable_name
-        if not screenshots or not hasattr(judge, "distinguish_names"):
-            return "", current_name
-        known_id, known_screenshot = screenshots[0]
-        affected = set(self.registry.states_for_variant(
-            str(self.registry.variant_id_of(known_id) or ""))) or {known_id}
-        reserved = {
-            str(data.get("page_name") or "")
-            for sid, data in self._state_data.items()
-            if sid not in affected
-        }
-        resolved = judge.distinguish_names(
-            known_screenshot, screenshot, shared_name=current_name,
-            reserved_names=sorted(reserved, key=str.casefold))
-        if not resolved:
-            self.review_debug.record_event(
-                "page_name_disambiguation_failed", page_name=current_name,
-                candidate=known_id,
-                raw_response=str(getattr(
-                    judge, "last_name_disambiguation_response", "") or ""))
-            return "", current_name
-        known_name, next_name = resolved
-        for member in affected:
-            _set_registered_page_label(self, member, known_name)
-        self.review_debug.record_event(
-            "page_name_disambiguated", candidate=known_id,
-            previous_name=current_name, candidate_name=known_name,
-            current_name=next_name,
-            raw_response=str(getattr(
-                judge, "last_name_disambiguation_response", "") or ""))
-        if _normal_page_label(next_name) == normalized:
-            return "", current_name
-        current_name = next_name
-    return "", current_name
 
 
 def _register_semantic_observation(
@@ -855,14 +820,6 @@ def _register_semantic_observation(
         getattr(self, "_map_guided_occurrence_page_state", "") or "")
     if occurrence_page_state:
         preferred_state = ""
-    elif not preferred_state:
-        preferred_state, page_name = _resolve_page_name_collision(
-            self, shot, page_name)
-        if preferred_state:
-            # The full-screenshot judge recovered an old node that was absent
-            # from, or missed by, the earlier neighbour/global shortlist.
-            self._map_guided_preferred_state = preferred_state
-            self._map_guided_force_new = False
     preferred_data = self._state_data.get(preferred_state) or {}
     from .block_identity import (
         compare_state_regions,
@@ -1130,23 +1087,59 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     self._map_guided_preferred_state = scoped_preferred or None
     self._map_guided_force_new = False
     self._map_guided_occurrence_page_state = None
+    self._map_guided_inherited = None
     shot = obs["screenshot"]
     semantic = bool(getattr(self.perception, "use_semantic_inventory", False))
     if semantic:
         transition = getattr(self, "_pending_transition", None) or {}
         resolver = getattr(self, "identity_resolver", None)
         if resolver is not None:
-            resolution = resolver.resolve(
-                shot,
-                source_id=str(transition.get("source_id") or ""),
-                clicked_label=str(transition.get("clicked_label") or ""),
-            )
+            def resolve_page_identity():
+                return resolver.resolve(
+                    shot,
+                    source_id=str(transition.get("source_id") or ""),
+                    clicked_label=str(transition.get("clicked_label") or ""),
+                    clicked_bbox=transition.get("clicked_bbox"),
+                    clicked_point=transition.get("clicked_point"),
+                )
+
+            resolution = resolve_page_identity()
+            if resolution.is_interruption:
+                self.review_debug.record_event(
+                    "page_identity_interruption",
+                    verdict="dismiss",
+                    reason=resolution.reason,
+                )
+                dismiss = getattr(self, "_dismiss_interruptions", None)
+                if not callable(dismiss):
+                    raise PerceptionUnavailable(
+                        "page identity interruption cannot be dismissed")
+                cleaned_obs = dismiss(
+                    obs, page_identity_flagged=True)
+                cleaned_shot = (cleaned_obs or {}).get("screenshot")
+                if (getattr(self, "_startup_surface_unresolved", False)
+                        or not cleaned_shot or cleaned_shot == shot):
+                    raise PerceptionUnavailable(
+                        "page identity interruption remains unresolved")
+                if cleaned_obs is not obs:
+                    obs.clear()
+                    obs.update(cleaned_obs)
+                shot = cleaned_shot
+                resolution = resolve_page_identity()
+                if resolution.is_interruption:
+                    raise PerceptionUnavailable(
+                        "page identity interruption remains after dismissal")
             self.review_debug.record_event(
                 "identity_resolution",
                 verdict=resolution.verdict,
                 node=resolution.state_id,
                 reason=resolution.reason,
                 exact=resolution.exact,
+                proposed_new_page_name=(
+                    resolution.proposed_new_page_name or ""),
+                shortlisted_page_ids=list(getattr(
+                    getattr(self, "page_judge", None),
+                    "last_candidate_page_ids", ()) or ()),
             )
             if resolution.known:
                 try:
@@ -1167,14 +1160,14 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
                     self.perception, "fixture_inventory_provider", None))
             ):
                 from ..runtime.region_observation import register_region_map
+                proposed_page_name = (
+                    resolution.proposed_new_page_name
+                    if resolution.verdict == "new" else "")
                 try:
                     return register_region_map(
                         self, obs, path, replay_hints=replay_hints,
-                        variant_of_state_id=(
-                            resolution.state_id if resolution.variant else ""),
-                        variant_candidate_state_ids=(
-                            resolution.variant_candidates
-                            if resolution.variant else ()))
+                        proposed_page_name=proposed_page_name,
+                    )
                 except Exception as exc:
                     self.review_debug.record_event(
                         "region_map_unavailable", reason=str(exc)[:240])
@@ -1193,9 +1186,6 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
         arrival_els = map_arrival_els
     if fast_result is not None:
         return fast_result
-    # Any ordinary registration supersedes an earlier one-shot inheritance
-    # guard.  It must never survive into a later, unrelated target bind.
-    self._map_guided_inherited = None
     if semantic:
         return _register_semantic_observation(
             self, obs, path, replay_hints=replay_hints,

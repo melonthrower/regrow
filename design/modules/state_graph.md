@@ -12,6 +12,9 @@
 - `register_capability_candidates(state_id, candidates)`：把当前视觉观察得到的 `discovered` 能力合并到页面、变体和全局能力目录。
 - `record_action_event(...) -> action_index`：在真实 GUI 动作交给环境前，把 `outcome=attempted` 的 attempt 追加到对应语义 `ActionEdge`；环境返回、抛错和落地验收只更新这一条 attempt。名称为 schema v2 API 兼容，不再创建顶层事件账本。
 - `update_action_event(action_index, ...)`：补充同一 attempt 的 target、outcome、landing、evidence 与 committed 状态。
+- `correct_action_event_semantics(action_index, ...)`：只在 attempt 尚未 committed 时，用动作后截图已经
+  确认的最终 target 替换该 attempt 的 portable selector、元素标签和语义描述，并把它移到对应
+  `ActionEdge`；不会修改同一旧边上的其他历史 attempt。
 - `merge_action_event_evidence(action_index, evidence)`：把 Region transition、Observer
   等独立事实合并进同一 attempt，不覆盖此前已经记录的执行或状态证据。
 - `add_transition(...) -> action_index`：提交真实落地动作，更新对应 `ActionEdge`，并在 `landing_verified is True` 时允许能力晋升和路由引用。
@@ -53,6 +56,30 @@ matched source-local occurrence `complete` and persists it. A later revisit
 therefore does not send the already verified Back/Close control to Explorer
 again. Virtual platform Back remains edge-only because it has no visual control
 occurrence.
+
+Region-lazy discovery may register the visible control after the reverse probe.
+Before exposing frontier work, scheduling matches a committed,
+landing-verified reverse attempt to the unique source-local control label and
+marks that occurrence complete. It reuses the original ActionEdge and does not
+create a second ordinary Explorer edge.
+
+Reverse Edge Explorer does not add another edge class or top-level traversal
+ledger. A null model result is stored on the triggering forward attempt under
+`evidence.reverse_probe`. Once a concrete action on B is accepted, a separate
+`B→unknown` ActionEdge attempt is created before grounding and dispatch, with
+`trigger_forward_attempt_id` and `intended_target`. Grounding failure,
+not-attempted, dispatch-unknown, no-effect, identity failure, and the actual
+landing update that same attempt. Only a committed, landing-verified actual
+landing enters `routing_graph`; landing elsewhere changes the ordinary target
+rather than inventing the intended `B→A` edge.
+
+Each semantic action attempt may store relative
+`evidence.screenshots.before|after` paths. The image bytes live under
+`action_attempts/`, not in `graph.json`; the graph remains the audit index.
+Reverse probing links back to its triggering forward attempt and compares the
+fresh returned frame with that forward attempt's exact pre-action frame before
+ordinary Page identity fallback. Internal Region scroll gestures used for
+inventory, stitching, or target search are not semantic ActionEdge attempts.
 
 Focused offline verification: `tests/test_visual_router.py` includes a
 schema-v3 save/load route-view round trip for `effect_kind=return`. This is not
@@ -110,6 +137,18 @@ node, graph node, registry, and node metadata.
 
 一个 attempt 至少记录 `action_index/source/target/outcome/detail/landing_verified/committed/timestamp/evidence`。成功、失败、no-effect、permission gate、off-app、crash 都追加到所属动作边，不维护第二份顶层日志。早期 target 未知的失败可以先挂在未解析语义边上；后续同一 selector 成功落地时，该边原地补 target，历史失败不会丢失。同一 source/target 的不同按钮或动作拥有不同 `action_edge_id`；同一稳定控件上的 `CLICK`、`RIGHT_CLICK` 等不同原生动作也分别保存，不会再被 `DiGraph` 或“按钮已访问”压缩。
 
+动作后截图若明确纠正了本次按钮名称，框架可在 commit 前调用
+`correct_action_event_semantics`：当前 attempt 保留相同 `action_index/attempt_id` 和已有截图、执行、
+落地证据，只替换语义 action 并移动到修正后的 `ActionEdge`。旧名称写入
+`evidence.transition_observer.original_target`；旧边上更早的失败或成功 attempt 不被覆盖。
+committed attempt 的语义保持不可变。
+
+Reverse Edge Explorer 的无动作结果只更新触发它的 forward attempt；接受具体动作后则在
+grounding 前创建独立的 target-unknown attempt。两者通过
+`probe_action_attempt_id/trigger_forward_attempt_id` 互相引用，不新增顶层账本。probe 的
+`intended_target` 只是探索意图，`actual_target` 与 committed topology 始终来自 fresh landing
+identity。
+
 同页新变体的节点可保存 `region_partition_mapping` 与 `region_transition`。后者的
 `introduced_regions[].introduced_by_attempt_id` 是“哪个真实动作引入了哪个 Region”
 的审计事实；同一结构也合并到该 attempt 的 `evidence.region_transition`。验证通过的
@@ -129,7 +168,11 @@ capability 将可用的 `introduced_region` 暴露为 `region_ref` observable，
 `tools/transition_viewer.py` 展示视觉图时优先读取 `action_edges[]`，而不是会压缩平行动作的 NetworkX
 `edges[]`。Viewer 仅把当前 source State 的 verified action 显示为可跳转；元素 `visited=true` 但无本地
 边时显示为策略覆盖，disabled/blocked/selected/非 navigation 显示为跳过，只有剩余可执行 navigation
-才是待补点。旧 `transitions.ndjson` 和无 `action_edges` 的旧图继续使用兼容入口。
+才是待补点。若 Region-lazy 元素的持久 bbox 为空，Viewer 从相邻
+`target_grounding_attempts/*/result.json` 中读取 accepted grounding，并以精确输入帧或
+同名元素的持久 center 绑定实际 bbox。没有 durable element 的 label-only verified action
+仍会出现在来源 State，并使用同帧 grounding 画框；同名 source/target verified 边不会被删除，
+而是在列表中显示真实数量。旧 `transitions.ndjson` 和无 `action_edges` 的旧图继续使用兼容入口。
 
 ## scroll_ledger 与补审
 

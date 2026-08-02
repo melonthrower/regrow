@@ -146,6 +146,17 @@ relative to itself; it requires `DASHSCOPE_API_KEY` from the current process
 environment and has no credential or machine-specific path default. The VM and
 model weights remain external artifacts; see `DEPLOY_LOCAL.md`.
 
+## Remote run evidence retrieval
+
+`ops/pull_remote_run_evidence.ps1` is the Windows entry for copying completed
+remote-run evidence into local `artifacts/`. It packages only `results/` plus
+root-level `*.log`, `*.exit_code`, `*.started_at`, and `*.finished_at` files.
+Before transfer it rejects symbolic links in `results/`, enforces a default
+5 GiB uncompressed/archive limit, and checks local free-space headroom. It never
+uses recursive SCP and never includes the remote `repo/`, `OSWorld/`, or source
+archives. This prevents a remote runtime symlink from dereferencing VMware data
+or a self-referential `OSWorld/OSWorld` link during evidence collection.
+
 `run_visual_traversal.py` also exposes the opt-in, perception-only experiment
 `--block_first_inventory [--target_block <id-or-role>]`. With no target it writes
 `block_discovery.json`; with a unique target it additionally writes

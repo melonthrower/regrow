@@ -57,6 +57,48 @@ def candidate_payloads(candidate_ids: Iterable[str], registry,
     return payloads
 
 
+def page_candidate_payloads(
+    candidate_ids: Iterable[str],
+    registry,
+    descriptor_fn: Callable[[str], Optional[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Build one description and representative screenshot per stable Page."""
+    groups: Dict[str, List[str]] = {}
+    page_id_of = getattr(registry, "page_id_of", None)
+    for state_id in dict.fromkeys(str(item) for item in candidate_ids):
+        page_id = str(page_id_of(state_id) or "") \
+            if callable(page_id_of) else ""
+        groups.setdefault(page_id or state_id, []).append(state_id)
+
+    result = []
+    known_path = getattr(registry, "known_path", None)
+    for page_id, state_ids in groups.items():
+        options = []
+        for state_id in state_ids:
+            descriptor = descriptor_fn(state_id) or {}
+            if not descriptor:
+                continue
+            screenshot_path = (
+                known_path(state_id) if callable(known_path) else None)
+            payload = {
+                "page_id": page_id,
+                "state_ids": list(state_ids),
+                "sid": state_id,
+                "descriptor": descriptor,
+                "screenshot_path": str(screenshot_path or ""),
+            }
+            options.append(payload)
+        if options:
+            result.append(max(
+                options,
+                key=lambda item: (
+                    bool(item["screenshot_path"]),
+                    len((item["descriptor"] or {}).get("regions") or []),
+                ),
+            ))
+    return result
+
+
 def confirm_arrival(state_data: Dict[str, Dict[str, Any]], registry, reloc,
                     candidate_ids: Iterable[str], shot: bytes, judge,
                     descriptor_fn: Callable[[str], Optional[Dict[str, Any]]],
@@ -112,4 +154,8 @@ def confirm_arrival(state_data: Dict[str, Dict[str, Any]], registry, reloc,
     return None, f"vlm:NEW:{reason or 'invalid candidate choice'}"
 
 
-__all__ = ["candidate_payloads", "confirm_arrival"]
+__all__ = [
+    "candidate_payloads",
+    "confirm_arrival",
+    "page_candidate_payloads",
+]

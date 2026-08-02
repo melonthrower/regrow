@@ -60,9 +60,21 @@ def test_provisional_state_unregister_repairs_shared_membership():
     print("PASS: provisional state unregister repairs region membership")
 
 
+def test_observer_correction_replaces_region_action_name():
+    reg = RegionRegistry()
+    rid, _ = reg.register(
+        "toolbar", ["Date picker", "New event"], node_id="calendar")
+
+    reg.rename_action(rid, "Date picker", "Manage your calendars")
+
+    assert "date picker" not in reg.buttons(rid)
+    assert "manage your calendars" in reg.buttons(rid)
+
+
 if __name__ == "__main__":
     test_click_on_A_dedups_on_B_without_warmup()
     test_norm_is_consistent()
     test_unknown_region_is_noop()
     test_provisional_state_unregister_repairs_shared_membership()
+    test_observer_correction_replaces_region_action_name()
     print("ALL PASS")

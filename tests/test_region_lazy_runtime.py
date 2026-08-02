@@ -3,6 +3,7 @@ from collections import deque
 from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 from PIL import Image
 
 from gui_rewalk.src.core.visual_traversal.runtime.region_observation import (
@@ -13,18 +14,25 @@ from gui_rewalk.src.core.visual_traversal.runtime.region_observation import (
 )
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 from gui_rewalk.src.core.visual_traversal.artifacts import ArtifactWriter
+from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
+    PerceptionUnavailable,
+)
 from gui_rewalk.src.core.visual_traversal.state.registry import (
     VisualStateRegistry,
+)
+from gui_rewalk.src.core.visual_traversal.state.resolver import (
+    IdentityResolution,
 )
 
 
 class _Experiment:
     def __init__(self, *, fail=False, regions=None, interface_name="Demo",
-                 elements=None):
+                 elements=None, scrollable=False):
         self.fail = fail
         self.regions = regions
         self.interface_name = interface_name
         self.elements = elements
+        self.scrollable = scrollable
         self.located = []
         self.inventoried = []
 
@@ -43,7 +51,8 @@ class _Experiment:
             return {"status": "not_found", "reason": "unstable frame"}
         return {
             "status": "ok", "region_id": selected["region_id"],
-            "bbox_1000": [0, 0, 500, 1000], "scrollable": False,
+            "bbox_1000": [0, 0, 500, 1000],
+            "scrollable": self.scrollable,
         }
 
     def inventory(self, _shot, _discovery, selected, _localization,
@@ -52,12 +61,11 @@ class _Experiment:
             (selected["region_id"], force_refresh, image_mode))
         return ({
             "status": "ok",
-            "elements": self.elements or [{
-                "id": "e0", "name": "Open details",
-                "description": "Opens the visible detail surface.",
-                "interaction": "activate", "enabled": True,
-                "execution_safety": "safe", "state": None,
-            }],
+            "function_entries": (
+                self.elements if self.elements is not None else [{
+                "entry_id": "e0", "target": "Open details",
+            }]
+            ),
         }, Image.new("RGB", (20, 20), "white"))
 
 
@@ -144,15 +152,16 @@ def test_observes_only_one_selected_region_then_exposes_its_controls():
             host._state_data["s1"]["elements"]] == ["Open details"]
     element = host._state_data["s1"]["elements"][0]
     assert element.el_type == "button"
+    assert element.action_label == "e0"
     assert element.category == "control"
     assert element.execution_safety == "safe"
     assert element.semantic_evidence == ""
     assert experiment.located == [("r0", False)]
     assert experiment.inventoried == [("r0", False, "context_crop")]
     assert host.writer.saved[0][:2] == ("s1", "s1:r0")
-    assert host.graph.scroll_ledger["region:s1:r0"]["complete"] is False
+    assert host.graph.scroll_ledger["region:s1:r0"]["complete"] is True
     assert host.graph.scroll_ledger["region:s1:r0"][
-        "classification"] == "unknown"
+        "classification"] == "static"
     assert host._state_data["s1"]["semantic_blocks"][0][
         "viewport_bbox_1000"] == [0, 0, 500, 1000]
 
@@ -182,50 +191,98 @@ def test_region_inventory_elements_keep_the_localized_region_guard():
     assert restored.region_bbox == [0, 0, 100, 120]
 
 
-def test_region_affordances_reach_existing_portable_capability_recipes():
-    def row(index, name, interaction):
-        return {
-            "id": f"e{index}", "name": name,
-            "description": f"Visible {name} control.",
-            "interaction": interaction, "enabled": True,
-            "execution_safety": "safe", "state": None,
-        }
-
-    host = _host(_Experiment(elements=[
-        row(0, "Open details", "activate"),
-        row(1, "Search", "text_input"),
-        row(2, "Timezone", "value_select"),
-        row(3, "Volume", "value_adjust"),
-    ]))
+def test_empty_region_entries_complete_observation_without_capability_enrichment():
+    host = _host(_Experiment(elements=[]))
 
     assert observe_next_region(
         host, "s1", {"screenshot": b"current"}) == "updated"
 
-    elements = {
-        element.name: element
-        for element in host._state_data["s1"]["elements"]
+    assert host._state_data["s1"]["elements"] == []
+    assert host._state_data["s1"]["region_observation"]["s1:r0"][
+        "status"] == "complete"
+    assert host.graph.scroll_ledger["region:s1:r0"]["complete"] is True
+    assert host.graph.records == []
+
+
+def test_scrollable_region_inventory_remains_pending_for_scroll_audit():
+    host = _host(_Experiment(scrollable=True))
+
+    assert observe_next_region(
+        host, "s1", {"screenshot": b"current"}) == "updated"
+
+    record = host.graph.scroll_ledger["region:s1:r0"]
+    assert record["classification"] == "unknown"
+    assert record["termination"] == "pending"
+    assert record["complete"] is False
+
+
+def test_static_region_observation_scroll_and_scheduler_share_one_scope():
+    from gui_rewalk.src.core.graph.traversal_completion import (
+        evaluate_traversal_completion,
+    )
+    from gui_rewalk.src.core.visual_traversal.grounding.scroll import (
+        ScrollContext,
+        ScrollRuntime,
+    )
+    from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
+        prepare_current_scroll_audit,
+    )
+
+    host = _host(_Experiment(scrollable=False))
+    graph = StateGraph("demo")
+    graph.add_state(
+        "s1", [], "s1.png", "demo",
+        page_name="Demo", page_id="p1", variant_id="v1",
+        semantic_blocks=host._state_data["s1"]["semantic_blocks"],
+        perception_mode="region_lazy",
+    )
+    graph.graph.nodes["s1"]["region_observation"] = {
+        "s1:r0": {"status": "pending", "attempts": 0, "reason": ""},
     }
-    assert {name: element.el_type for name, element in elements.items()} == {
-        "Open details": "button",
-        "Search": "input",
-        "Timezone": "dropdown",
-        "Volume": "slider",
-    }
-    capabilities = {
-        record["source_elements"][0]["element_label"]: record
-        for record in host.graph.records
-    }
-    assert capabilities["Open details"]["execution_recipe"][0][
-        "action_type"] == "CLICK"
-    assert capabilities["Search"]["execution_recipe"][0][
-        "action_type"] == "TYPE"
-    assert capabilities["Timezone"]["execution_recipe"][0][
-        "runtime_options"]["source"] == "discover_at_runtime"
-    assert capabilities["Volume"]["execution_recipe"][0][
-        "action_type"] == "SET_SLIDER"
-    assert {
-        record["status"] for record in capabilities.values()
-    } == {"discovered"}
+    host.graph = graph
+    host._retry_incomplete_scroll_audit = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("completed static Region must not be retried"))
+
+    assert observe_next_region(
+        host, "s1", {"screenshot": b"current"}) == "updated"
+
+    runtime = ScrollRuntime(ScrollContext(
+        env=SimpleNamespace(
+            provider_name="desktop",
+            step=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("static Region must not receive a scroll probe"))),
+        perception=SimpleNamespace(
+            use_semantic_inventory=True,
+            last_surface_scrollable=False,
+            last_semantic_blocks=host.perception.last_semantic_blocks,
+        ),
+        focus_guard=None, page_judge=None, block_identity_judge=None,
+        region_registry=host.region_registry, writer=host.writer,
+        state_data=host._state_data, pending_transition=None,
+        is_touch=False, stitch_node_image=False,
+        last_scroll_frames=[], last_scroll_offsets=[],
+        semantic_scroll_seed_region_crops={},
+        semantic_scroll_seed_region_bboxes={},
+        frame_phash=lambda _shot: 0,
+        screen_wh=lambda _obs: (100, 100),
+        record_scroll_evidence=graph.record_scroll_scope,
+        map_to_top=lambda *_args, **_kwargs: None,
+        begin_node_local_accumulation=lambda: None,
+        accumulate_node_local_functions=lambda: None,
+        collected_node_local_functions=lambda rows: rows,
+    ))
+    runtime._scroll_aggregate(
+        {"screenshot": b"current"},
+        host._state_data["s1"]["elements"],
+        state_id="s1",
+    )
+
+    assert set(graph.scroll_ledger) == {"region:s1:r0"}
+    assert graph.scroll_ledger["region:s1:r0"]["complete"] is True
+    assert prepare_current_scroll_audit(
+        host, "s1", {"screenshot": b"current"}, [], [], 0) is None
+    report = evaluate_traversal_completion(graph)
+    assert report["checks"]["scroll_exhaustion"]["passed"] is True
 
 
 def test_confirmed_new_state_registers_region_directory_without_controls(
@@ -254,14 +311,130 @@ def test_confirmed_new_state_registers_region_directory_without_controls(
     )
 
     state_id, is_new = register_region_map(
-        host, {"screenshot": screenshot}, [], [])
+        host, {"screenshot": screenshot}, [], [],
+        proposed_page_name="Account security settings")
 
     assert is_new is True
     assert host._state_data[state_id]["elements"] == []
+    assert host._state_data[state_id]["page_name"] == (
+        "Account security settings")
     assert pending_region_ids(host, state_id) == [f"{state_id}:r0"]
     node = host.graph.graph.nodes[state_id]
     assert node["perception_mode"] == "region_lazy"
     assert node["region_observation"][f"{state_id}:r0"]["status"] == "pending"
+
+
+def test_new_region_map_uses_candidate_fallback_name_without_collision_probe(
+        monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.runtime import region_observation
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    captured = {}
+    host = SimpleNamespace(
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        identity_resolver=SimpleNamespace(
+            resolve=lambda *_args, **_kwargs: IdentityResolution(
+                "new", reason="shortlisted Pages differ",
+                proposed_new_page_name="Network settings")),
+        review_debug=SimpleNamespace(
+            record_event=lambda *_args, **_kwargs: None),
+        agent=object(),
+        _map_guided_preferred_state=None,
+        _map_guided_force_new=False,
+        _map_guided_occurrence_page_state=None,
+    )
+    monkeypatch.setattr(
+        region_observation, "register_region_map",
+        lambda _host, _obs, _path, replay_hints=None, **kwargs:
+        captured.update(kwargs) or ("new-state", True))
+    monkeypatch.setenv("GUIWALK_REGION_LAZY_INVENTORY", "1")
+
+    result = registration.register_observation(
+        host, {"screenshot": b"current"}, [])
+
+    assert result == ("new-state", True)
+    assert captured["proposed_page_name"] == "Network settings"
+    assert "variant_of_state_id" not in captured
+    assert "variant_candidate_state_ids" not in captured
+
+
+def test_page_identity_dismisses_interruption_before_region_map(monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.runtime import region_observation
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    screenshots = []
+    resolutions = iter([
+        IdentityResolution(
+            "unresolved", reason="external foreground notification",
+            is_interruption=True),
+        IdentityResolution(
+            "new", reason="selected Pages differ",
+            proposed_new_page_name="Calendar"),
+    ])
+
+    def dismiss(obs, *, page_identity_flagged=False):
+        assert page_identity_flagged is True
+        assert obs["screenshot"] == b"popup"
+        return {"screenshot": b"clean"}
+
+    host = SimpleNamespace(
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        identity_resolver=SimpleNamespace(
+            resolve=lambda shot, **_kwargs:
+            screenshots.append(shot) or next(resolutions)),
+        review_debug=SimpleNamespace(
+            record_event=lambda *_args, **_kwargs: None),
+        agent=object(),
+        _dismiss_interruptions=dismiss,
+        _startup_surface_unresolved=False,
+        _map_guided_preferred_state=None,
+        _map_guided_force_new=False,
+        _map_guided_occurrence_page_state=None,
+    )
+    captured = {}
+    monkeypatch.setattr(
+        region_observation, "register_region_map",
+        lambda _host, obs, _path, replay_hints=None, **_kwargs:
+        captured.update(obs) or ("new-state", True))
+    monkeypatch.setenv("GUIWALK_REGION_LAZY_INVENTORY", "1")
+    observation = {"screenshot": b"popup"}
+
+    result = registration.register_observation(host, observation, [])
+
+    assert result == ("new-state", True)
+    assert screenshots == [b"popup", b"clean"]
+    assert observation["screenshot"] == b"clean"
+    assert captured["screenshot"] == b"clean"
+
+
+def test_unremoved_page_identity_interruption_is_not_registered(monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.runtime import region_observation
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    host = SimpleNamespace(
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        identity_resolver=SimpleNamespace(
+            resolve=lambda *_args, **_kwargs: IdentityResolution(
+                "unresolved", reason="external foreground notification",
+                is_interruption=True)),
+        review_debug=SimpleNamespace(
+            record_event=lambda *_args, **_kwargs: None),
+        _dismiss_interruptions=lambda obs, **_kwargs: obs,
+        _startup_surface_unresolved=False,
+        _map_guided_preferred_state=None,
+        _map_guided_force_new=False,
+        _map_guided_occurrence_page_state=None,
+    )
+    monkeypatch.setattr(
+        region_observation, "register_region_map",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("interruption screenshot must not be registered")))
+
+    with pytest.raises(
+            PerceptionUnavailable,
+            match="interruption remains unresolved"):
+        registration.register_observation(
+            host, {"screenshot": b"popup"}, [])
 
 
 def test_region_failure_retries_three_times_then_stays_unresolved():
@@ -315,13 +488,13 @@ def test_same_page_variant_records_region_introduced_by_the_action(tmp_path):
         def align_region_partitions(*_args):
             return {
                 "matches": [{
-                    "known_regions": ["A1"],
-                    "current_regions": ["B1"],
+                    "known_region_ids": ["A1"],
+                    "current_region_ids": ["B1"],
                     "reason": "same alarm container",
                 }],
-                "new_current_regions": ["B2"],
-                "unresolved_current_regions": [],
-                "unmatched_known_regions": [],
+                "new_current_region_ids": ["B2"],
+                "unresolved_current_region_ids": [],
+                "unmatched_known_region_ids": [],
             }
 
     host.block_identity_judge = PartitionJudge()
@@ -422,19 +595,19 @@ def test_region_mapping_uses_the_vlm_candidate_with_persisted_correspondence(
             if known_rows[0]["name"] == "Top navigation":
                 return {
                     "matches": [{
-                        "known_regions": ["A1"],
-                        "current_regions": ["B1"],
+                        "known_region_ids": ["A1"],
+                        "current_region_ids": ["B1"],
                         "reason": "same stable navigation region",
                     }],
-                    "new_current_regions": [],
-                    "unresolved_current_regions": [],
-                    "unmatched_known_regions": [],
+                    "new_current_region_ids": [],
+                    "unresolved_current_region_ids": [],
+                    "unmatched_known_region_ids": [],
                 }
             return {
                 "matches": [],
-                "new_current_regions": ["B1"],
-                "unresolved_current_regions": [],
-                "unmatched_known_regions": ["A1"],
+                "new_current_region_ids": ["B1"],
+                "unresolved_current_region_ids": [],
+                "unmatched_known_region_ids": ["A1"],
             }
 
     host.block_identity_judge = CandidateJudge()

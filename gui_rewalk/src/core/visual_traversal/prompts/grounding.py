@@ -262,26 +262,6 @@ ANNOTATION_REVIEW_WITH_REGIONS_PROMPT = (
     "\"region_split\":[\"role\",...], \"region_merge\":[[\"role\",\"role\"],...]}}"
 )
 
-BLOCK_SEGMENTATION_PROMPT = (
-    "这是一张活动应用 GUI 截图,图中所有有意义元素已经用红框编号。你的唯一主要任务是:"
-    "把属于同一个局部视觉整体的元素分到同一个 block。\n"
-    "这里只划分当前状态下直接可互动的功能区:用户下一步必须能够直接对该区自身的操作目标"
-    "执行动作。背景中虽然可见、但当前不能直接互动的功能栏或面板不属于任何 block。\n"
-    "区块成员既可以是按钮、链接、开关、输入框、菜单项,也可以是页面标题、分区标题、"
-    "字段标签、状态说明等不可交互文字。不要只看按钮。\n"
-    "分块依据:同一个可见容器/面板/卡片/列表/工具条;空间连续且有共同边界、背景、对齐或"
-    "排列;通常会一起滚动、移动、显示或隐藏。不要猜点击后会进入什么功能,也不要要求成员"
-    "功能同质。仅仅出现在同一张截图里不等于同一块,不能把整个窗口无条件合成一块。\n"
-    "先按上述视觉关系确定 members,再给包围框。每个有效编号必须恰好属于一个前景 block。"
-    "只处理活动应用表面;系统 Dock/任务栏/桌面和失活的模态背景不属于任何前景 block。\n"
-    "role_hint 只是可选说明,不能反过来改变分组。只有非常明确时使用 nav_sidebar/tab_bar/"
-    "toolbar/content/dialog/chrome,否则写 other。tab_bar 仅用于至少两个同级标签组成的条。\n"
-    "每块输出:id、members(红框编号数组)、bbox=[x0,y0,x1,y1](0~1000 归一化整数)、"
-    "scrollable(true/false)、role_hint、note。只输出 JSON,无解释无 markdown:\n"
-    '{"blocks":[{"id":"b0","members":[0,1,2],"bbox":[40,80,250,1000],'
-    '"scrollable":true,"role_hint":"nav_sidebar","note":"共同滚动的左侧元素"}]}'
-)
-
 ELEMENT_SEMANTICS_CONTRACT = (
     _STATEFUL_EFFECT_SCOPE_BOUNDARY
     + _LOCAL_FORM_COMPLETION_BOUNDARY
@@ -447,12 +427,12 @@ enumerate or locate any other element.
 Target semantic description:
 {target_json}
 
-When region_bbox_1000 is present, it is the target Region boundary in the same
-normalized coordinate system. Search within that boundary and return a target
-box and click point inside it. If that Region has no unique matching element,
-return found=false.
+When region_bbox_1000 is present, use it as an approximate visual search hint in
+the same normalized coordinate system. The requested element may cross or fall
+outside that estimate; do not reject an otherwise matching element for that
+reason.
 
-Correction from the previous target verifier (empty on the first attempt):
+Correction from the previous attempt (empty on the first attempt):
 {correction_hint}
 
 Return only JSON. If absent or ambiguous, set found=false and give a reason.
@@ -463,23 +443,28 @@ positive area, fit the requested element rather than foreground content that
 overlaps it, and the click point must be inside it. The click point must lie on
 a currently visible, unobscured part of the requested element where a click
 would trigger that element. If no such point can be confirmed, set found=false.
-If a verifier correction is present, use it to correct the candidate instead of
+If a correction is present, use it to correct the candidate instead of
 repeating the same box.
 """.strip()
 
 TARGET_REVIEW_PROMPT = r"""
-Act as a fail-closed click-point verifier. The framework has overlaid one red
-bounding box and one black crosshair on the current complete GUI frame. They
-mark the locator model's proposed target and exact click point; these marks are
-not native parts of the GUI.
+Act as a fail-closed click-point verifier.
+
+IMAGE 1 is the untouched current complete GUI frame. Use IMAGE 1 to identify
+the native button or control and its original appearance.
+
+IMAGE 2 is a clean, unannotated crop from IMAGE 1. Its exact center pixel is
+the locator model's proposed click point. Neutral gray padding may appear when
+the crop reaches beyond a screen edge. Use IMAGE 1 for full-screen context and
+IMAGE 2 for local detail. IMAGE 2 contains no framework marks or overlays.
 
 Target name: {name}
 
-Decide only whether the marked point is actually on the requested button or
-control output by the locator model, and whether clicking it would trigger that
-control. The semantic target name need not appear literally: an icon-only
-control may be accepted from its icon and surrounding GUI context. If this
-cannot be confirmed, return accepted=false.
+Decide only whether the center pixel of IMAGE 2 is actually inside the requested
+button or control, and whether clicking that point would trigger the control.
+The semantic target name need not appear
+literally: an icon-only control may be accepted from its original icon and
+surrounding GUI context. If this cannot be confirmed, return accepted=false.
 
 Return only JSON: {{"accepted":true|false,"reason":"short explanation"}}.
 """.strip()
@@ -545,30 +530,9 @@ Always return a short reason.
 All normalized coordinates are integers from 0 through 1000.
 """.strip()
 
-REGION_LONG_INVENTORY_PROMPT = (r"""
-The attached images are consecutive ordered views of one stitched scrollable
-GUI area. Adjacent images may overlap. Describe every distinct control visible
-anywhere in the supplied views, from top to bottom, and return each physical
-control once.
-
-Use the block description only as location context. Do not copy a first-view
-target unless it is visible in these images. Include icon-only and visibly
-disabled controls. Ignore changing values, decorative graphics, body text, and
-informational feedback without an action.
-
-""" + SEMANTIC_CONTROL_DESCRIPTION_CONTRACT + r"""
-
-Block description:
-{block_json}
-
-Return JSON only:
-{{"controls":[{{"name":"...","purpose":"...","expected_immediate_effect":"...","visible_state":"...","enabled":true|false|null,"evidence":"...","execution_safety":"safe|do_not_execute|uncertain","changes_available_controls":true|false|null,"state_axis":"...|null","state":"off|on|mixed|unknown|null","state_effect":"controls|value|outside|unclear|null"}}]}}
-""").strip()
-
 __all__ = [
     "ANNOTATION_REVIEW_PROMPT",
     "ANNOTATION_REVIEW_WITH_REGIONS_PROMPT",
-    "BLOCK_SEGMENTATION_PROMPT",
     "VLM_GROUNDING_PROMPT",
     "VLM_NAMING_PROMPT",
     "SEMANTIC_INVENTORY_PROMPT",
@@ -579,5 +543,4 @@ __all__ = [
     "SEMANTIC_TARGET_RECONCILIATION_PROMPT",
     "SCROLL_MAP_TARGET_PROMPT",
     "SCROLL_VIEWPORT_REVIEW_PROMPT",
-    "REGION_LONG_INVENTORY_PROMPT",
 ]

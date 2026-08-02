@@ -117,10 +117,10 @@ def main() -> int:
     region_after = engine.vlm_ledger.snapshot()
     region_reused = bool(
         repeated_regions == regions
-        and role_stat(region_after, "region_segmentation", "calls")
-        == role_stat(region_before, "region_segmentation", "calls")
-        and role_stat(region_after, "region_segmentation", "cache_hits")
-        > role_stat(region_before, "region_segmentation", "cache_hits"))
+        and role_stat(region_after, "legacy_region_cache", "calls")
+        == role_stat(region_before, "legacy_region_cache", "calls")
+        and role_stat(region_after, "legacy_region_cache", "cache_hits")
+        > role_stat(region_before, "legacy_region_cache", "cache_hits"))
     regions = engine._stabilize_region_observations(regions, elements)
     amap = assign_elements_to_regions(elements, regions)
     for i, region in enumerate(regions):

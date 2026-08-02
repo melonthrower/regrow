@@ -416,95 +416,263 @@ def _rebuild_cross_node_ledgers(
                 )
 
 
+_STATE_OBSERVATION_FIELDS = (
+    "page_name",
+    "page_id",
+    "variant_id",
+    "observed_facts",
+    "visible_capabilities",
+    "semantic_blocks",
+    "region_observation",
+    "perception_mode",
+    "node_local_functions",
+)
+
+
+def _serialized_elements(elements) -> list[dict]:
+    result = []
+    for element in elements or []:
+        payload = (
+            dict(element) if isinstance(element, dict)
+            else element.to_dict() if hasattr(element, "to_dict")
+            else dataclasses.asdict(element)
+            if dataclasses.is_dataclass(element)
+            else None
+        )
+        if not isinstance(payload, dict):
+            raise TypeError(
+                f"runtime element is not serializable: {type(element).__name__}")
+        result.append(payload)
+    return result
+
+
+def runtime_state_consistency_issues(
+    graph: Any,
+    state_data: Mapping[str, Mapping[str, Any]],
+    registry: Any = None,
+) -> list[str]:
+    """Return contradictions between live, persisted, and identity ledgers."""
+    issues: list[str] = []
+    graph_nodes = {str(state_id) for state_id in graph.graph.nodes()}
+    live_nodes = {str(state_id) for state_id in state_data}
+    for state_id in sorted(graph_nodes - live_nodes):
+        issues.append(f"graph node {state_id!r} is missing from live state_data")
+    for state_id in sorted(live_nodes - graph_nodes):
+        issues.append(f"live state {state_id!r} is missing from graph nodes")
+
+    for state_id in sorted(graph_nodes & live_nodes):
+        data = state_data[state_id]
+        node = graph.graph.nodes[state_id]
+        for field in _STATE_OBSERVATION_FIELDS:
+            if field not in data:
+                continue
+            live_value = data.get(field)
+            graph_value = node.get(field)
+            if live_value != graph_value:
+                issues.append(
+                    f"state {state_id!r} field {field!r} differs between "
+                    "live state_data and graph node")
+        try:
+            live_elements = _serialized_elements(data.get("elements") or [])
+        except TypeError as exc:
+            issues.append(f"state {state_id!r} {exc}")
+            live_elements = []
+        if live_elements != list(node.get("elements") or []):
+            issues.append(
+                f"state {state_id!r} elements differ between live state_data "
+                "and graph node")
+
+        observation = data.get("region_observation") or {}
+        blocks = list(data.get("semantic_blocks") or [])
+        if str(data.get("perception_mode") or "") == "region_lazy":
+            for block in blocks:
+                region_id = str(block.get("region_id") or "")
+                if not region_id:
+                    issues.append(
+                        f"region-lazy state {state_id!r} has a Region without id")
+                    continue
+                status = observation.get(region_id)
+                if not isinstance(status, dict):
+                    issues.append(
+                        f"region-lazy state {state_id!r} Region {region_id!r} "
+                        "has no observation record")
+                    continue
+                block_status = str(
+                    block.get("observation_status") or "pending")
+                record_status = str(status.get("status") or "pending")
+                if block_status != record_status:
+                    issues.append(
+                        f"region-lazy state {state_id!r} Region {region_id!r} "
+                        "has different block and observation statuses")
+
+        page_id = str(data.get("page_id") or state_id)
+        variant_id = str(data.get("variant_id") or state_id)
+        page = (getattr(graph, "pages", {}) or {}).get(page_id)
+        variant = (
+            (page.get("variants") or {}).get(variant_id)
+            if isinstance(page, dict) else None)
+        if not isinstance(variant, dict) or state_id not in {
+                str(value) for value in variant.get("state_ids") or []}:
+            issues.append(
+                f"state {state_id!r} is absent from its Page/Variant catalog")
+        if registry is not None:
+            registered_page = str(registry.page_id_of(state_id) or "")
+            registered_variant = str(registry.variant_id_of(state_id) or "")
+            if registered_page != page_id:
+                issues.append(
+                    f"state {state_id!r} Page id differs between registry and "
+                    "live state_data")
+            if registered_variant != variant_id:
+                issues.append(
+                    f"state {state_id!r} Variant id differs between registry "
+                    "and live state_data")
+
+    for page_id, page in (getattr(graph, "pages", {}) or {}).items():
+        for variant_id, variant in (page.get("variants") or {}).items():
+            for state_id in variant.get("state_ids") or []:
+                state_id = str(state_id)
+                if state_id not in graph_nodes:
+                    issues.append(
+                        f"Page/Variant catalog references missing state "
+                        f"{state_id!r}")
+                    continue
+                node = graph.graph.nodes[state_id]
+                if str(node.get("page_id") or state_id) != str(page_id) \
+                        or str(node.get("variant_id") or state_id) != \
+                        str(variant_id):
+                    issues.append(
+                        f"Page/Variant catalog membership for state "
+                        f"{state_id!r} contradicts its graph node")
+
+    from gui_rewalk.src.core.graph.state_graph import (
+        region_scroll_scope_id,
+        scroll_evidence_complete,
+    )
+    for key, record in (getattr(graph, "scroll_ledger", {}) or {}).items():
+        scope_id = str(record.get("scope_id") or key)
+        region_id = str(record.get("region_id") or "")
+        if scope_id != str(key):
+            issues.append(
+                f"scroll ledger key {key!r} differs from scope_id {scope_id!r}")
+        if region_id and scope_id != region_scroll_scope_id(region_id):
+            issues.append(
+                f"Region {region_id!r} uses non-canonical scroll scope "
+                f"{scope_id!r}")
+        if not region_id and scope_id.startswith("region:"):
+            issues.append(
+                f"Region scroll scope {scope_id!r} has no region_id")
+        expected_complete = scroll_evidence_complete(
+            classification=record.get("classification"),
+            termination=record.get("termination"),
+            bottom_reached=record.get("bottom_reached"),
+            top_restored=record.get("top_restored"),
+        )
+        if bool(record.get("complete")) != expected_complete:
+            issues.append(
+                f"scroll scope {scope_id!r} complete flag contradicts evidence")
+
+    edge_ids: set[str] = set()
+    action_edges = list(getattr(graph, "action_edges", {}) or [])
+    for edge in action_edges:
+        edge_id = str(edge.get("action_edge_id") or "")
+        if not edge_id or edge_id in edge_ids:
+            issues.append(f"action edge id {edge_id!r} is missing or duplicated")
+        edge_ids.add(edge_id)
+        source = str(edge.get("source") or "")
+        target = str(edge.get("target") or "")
+        if source not in graph_nodes:
+            issues.append(
+                f"action edge {edge_id!r} references missing source {source!r}")
+        if target and target not in graph_nodes:
+            issues.append(
+                f"action edge {edge_id!r} references missing target {target!r}")
+        if source in graph_nodes:
+            source_node = graph.graph.nodes[source]
+            if str(edge.get("source_page_id") or "") != str(
+                    source_node.get("page_id") or source):
+                issues.append(
+                    f"action edge {edge_id!r} has stale source Page id")
+            if str(edge.get("source_variant_id") or "") != str(
+                    source_node.get("variant_id") or source):
+                issues.append(
+                    f"action edge {edge_id!r} has stale source Variant id")
+        if target in graph_nodes:
+            target_node = graph.graph.nodes[target]
+            if str(edge.get("target_page_id") or "") != str(
+                    target_node.get("page_id") or target):
+                issues.append(
+                    f"action edge {edge_id!r} has stale target Page id")
+            if str(edge.get("target_variant_id") or "") != str(
+                    target_node.get("variant_id") or target):
+                issues.append(
+                    f"action edge {edge_id!r} has stale target Variant id")
+        for attempt in edge.get("attempts") or []:
+            if str(attempt.get("action_edge_id") or "") != edge_id:
+                issues.append(
+                    f"action edge {edge_id!r} has an attempt linked elsewhere")
+            if str(attempt.get("source") or source) != source:
+                issues.append(
+                    f"action edge {edge_id!r} has an attempt from another source")
+
+    for source, target, topology in graph.graph.edges(data=True):
+        for edge_id in topology.get("action_edge_ids") or []:
+            edge_id = str(edge_id)
+            edge = next((
+                item for item in action_edges
+                if str(item.get("action_edge_id") or "") == edge_id), None)
+            if edge is None:
+                issues.append(
+                    f"topology edge {source!r}->{target!r} references missing "
+                    f"action edge {edge_id!r}")
+            elif str(edge.get("source") or "") != str(source) \
+                    or str(edge.get("target") or "") != str(target):
+                issues.append(
+                    f"topology edge {source!r}->{target!r} references action "
+                    f"edge {edge_id!r} with different endpoints")
+    return issues
+
+
+def assert_runtime_state_consistent(
+    graph: Any,
+    state_data: Mapping[str, Mapping[str, Any]],
+    registry: Any = None,
+) -> None:
+    issues = runtime_state_consistency_issues(
+        graph, state_data, registry=registry)
+    if issues:
+        preview = "; ".join(issues[:8])
+        if len(issues) > 8:
+            preview += f"; ... ({len(issues)} total)"
+        raise RuntimeError(f"runtime state consistency violation: {preview}")
+
+
 def sync_live_to_graph(graph, state_data, visited_uids) -> None:
-    """Backfill live element mutations into graph-node element dictionaries."""
+    """Project authoritative live State observations into persisted nodes."""
     # ``visited_uids`` is retained in the callback signature for compatibility
     # and diagnostics only.  Appearance UIDs can recur on unrelated hosts and
     # must never propagate action coverage across source states.
     for state_id, data in state_data.items():
         if state_id not in graph.graph:
             continue
-        live_by_uid = {
-            getattr(element, "uid", None): element
-            for element in data.get("elements", [])
-            if getattr(element, "uid", None)
-        }
-        live_ids: Dict[str, List[Any]] = {}
-        for element in data.get("elements", []) or []:
-            raw_id = getattr(element, "id", None)
-            if raw_id is None:
-                continue
-            live_ids.setdefault(str(raw_id), []).append(element)
-        node_elements = graph.graph.nodes[state_id].get("elements", [])
-        for element_dict in node_elements:
-            uid = element_dict.get("uid")
-            live_element = live_by_uid.get(uid)
-            if live_element is None:
-                raw_id = element_dict.get("id")
-                matches = live_ids.get(str(raw_id), []) \
-                    if raw_id is not None else []
-                if len(matches) == 1:
-                    live_element = matches[0]
-            if live_element is not None:
-                element_dict["visited"] = bool(
-                    getattr(live_element, "visited", False)
-                )
-                region = getattr(live_element, "region", "") or ""
-                if region:
-                    element_dict["region"] = region
-                element_dict["abnormal_reason"] = (
-                    getattr(live_element, "abnormal_reason", "") or ""
-                )
-                element_dict["abnormal_detail"] = (
-                    getattr(live_element, "abnormal_detail", "") or ""
-                )
-                element_dict["exploration_status"] = (
-                    getattr(live_element, "exploration_status", "") or ""
-                )
-                element_dict["covered_by"] = (
-                    getattr(live_element, "covered_by", "") or ""
-                )
-                element_dict["covered_by_state"] = (
-                    getattr(live_element, "covered_by_state", "") or ""
-                )
-                element_dict["exploration_reason"] = (
-                    getattr(live_element, "exploration_reason", "") or ""
-                )
-        # Revisit top-ups can reveal a control that was below the fold or absent
-        # in the first observation of this variant.  Persist those new controls;
-        # otherwise they would enter the live frontier but disappear on resume.
-        persisted_keys = {
-            (
-                str(item.get("uid") or ""),
-                str(item.get("name") or "").casefold().strip(),
-                str(item.get("group") or ""),
-                str(item.get("state_key") or ""),
-                str(item.get("state_value") or ""),
-                str(item.get("region") or ""),
+        node = graph.graph.nodes[state_id]
+        old_page_id = str(node.get("page_id") or state_id)
+        old_variant_id = str(node.get("variant_id") or state_id)
+        node["elements"] = copy.deepcopy(
+            _serialized_elements(data.get("elements") or []))
+        for field in _STATE_OBSERVATION_FIELDS:
+            if field in data:
+                node[field] = copy.deepcopy(data.get(field))
+        new_page_id = str(node.get("page_id") or state_id)
+        new_variant_id = str(node.get("variant_id") or state_id)
+        if old_page_id != new_page_id or old_variant_id != new_variant_id:
+            graph._cascade_state_identity_refinement(
+                state_id=str(state_id),
+                old_page_id=old_page_id,
+                old_variant_id=old_variant_id,
+                new_page_id=new_page_id,
+                new_variant_id=new_variant_id,
             )
-            for item in node_elements
-            if isinstance(item, dict)
-        }
-        for element in data.get("elements", []) or []:
-            key = (
-                str(getattr(element, "uid", "") or ""),
-                str(getattr(element, "name", "") or "").casefold().strip(),
-                str(getattr(element, "group", "") or ""),
-                str(getattr(element, "state_key", "") or ""),
-                str(getattr(element, "state_value", "") or ""),
-                str(getattr(element, "region", "") or ""),
-            )
-            if key in persisted_keys:
-                continue
-            payload = (
-                element.to_dict() if hasattr(element, "to_dict")
-                else dataclasses.asdict(element)
-                if dataclasses.is_dataclass(element)
-                else None
-            )
-            if isinstance(payload, dict):
-                node_elements.append(payload)
-                persisted_keys.add(key)
+    graph._rebuild_page_catalog()
 
 
 class VisualResumeRebuilder:
@@ -534,6 +702,17 @@ class VisualResumeRebuilder:
         graph_data = graph.graph
         node_ids = tuple(graph_data.nodes())
         action_count = int(getattr(graph, "_action_counter", 0) or 0)
+        persisted_state = {}
+        for state_id in node_ids:
+            node = graph_data.nodes[state_id]
+            persisted_state[str(state_id)] = {
+                field: copy.deepcopy(node.get(field))
+                for field in _STATE_OBSERVATION_FIELDS
+                if field in node
+            }
+            persisted_state[str(state_id)]["elements"] = copy.deepcopy(
+                node.get("elements") or [])
+        assert_runtime_state_consistent(graph, persisted_state)
 
         registry = self._registry_factory()
         region_registry = self._region_registry_factory()

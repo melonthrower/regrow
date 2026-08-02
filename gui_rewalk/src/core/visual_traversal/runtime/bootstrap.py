@@ -39,6 +39,7 @@ def bootstrap_traversal(host: TraversalRuntimeHost, initial_obs):
     if host._settle_enabled:
         initial_obs = host._settle(initial_obs)
     host._refresh_window_crop()
+    resuming = bool(host.graph.graph.number_of_nodes())
     if host._preserve_initial_surface:
         logger.info("startup: preserving caller-selected initial surface")
         host.review_debug.record_agent(
@@ -46,7 +47,7 @@ def bootstrap_traversal(host: TraversalRuntimeHost, initial_obs):
             verdict="preserve_initial_surface",
             reason="caller selected the current live surface as traversal root",
         )
-    else:
+    elif not resuming:
         initial_obs = host._dismiss_interruptions(initial_obs, force_first=True)
         if getattr(host, "_startup_surface_unresolved", False):
             logger.error(
@@ -61,7 +62,6 @@ def bootstrap_traversal(host: TraversalRuntimeHost, initial_obs):
                 pass
             host.review_debug.close()
             return BootstrapOutcome(host.graph)
-    resuming = bool(host.graph.graph.number_of_nodes())
     try:
         if resuming:
             current_id, _, _, _ = host._register_landed(initial_obs)

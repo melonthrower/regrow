@@ -212,6 +212,10 @@ def _verified_pending_mutation_return(
 def available_unvisited_candidates(
         host: TraversalRuntimeHost, state_id: str):
     """Return pending controls outside regions deferred after an invalid decision."""
+    if _apply_verified_reverse_control_coverage(host, state_id):
+        persist_status = getattr(host, "_persist_exploration_state", None)
+        if callable(persist_status):
+            persist_status(state_id)
     if _apply_verified_stable_control_coverage(host, state_id):
         persist_status = getattr(host, "_persist_exploration_state", None)
         if callable(persist_status):
@@ -1026,6 +1030,45 @@ def _apply_verified_stable_control_coverage(
     return changed
 
 
+def _apply_verified_reverse_control_coverage(
+        host: TraversalRuntimeHost, state_id: str) -> bool:
+    """Close a control discovered after its reverse probe was verified."""
+    pending = list(host._unvisited_candidates(str(state_id)))
+    if not pending:
+        return False
+    changed = False
+    for edge in getattr(getattr(host, "graph", None), "action_edges", []) or []:
+        if str(edge.get("source") or "") != str(state_id):
+            continue
+        action = edge.get("action") if isinstance(
+            edge.get("action"), dict) else {}
+        if str(action.get("action_type") or "").casefold() != "click":
+            continue
+        verified_reverse = any(
+            attempt.get("committed") is True
+            and attempt.get("landing_verified") is True
+            and isinstance((attempt.get("evidence") or {}).get(
+                "reverse_probe"), dict)
+            for attempt in edge.get("attempts") or []
+        )
+        if not verified_reverse:
+            continue
+        label = " ".join(
+            str(edge.get("element_label") or "").casefold().split())
+        matches = [
+            element for element in pending
+            if _normalized_control_name(element) == label
+        ]
+        if label and len(matches) == 1:
+            _complete_element(
+                matches[0], "complete",
+                reason="landing-verified reverse action",
+            )
+            pending.remove(matches[0])
+            changed = True
+    return changed
+
+
 def _complete_element(
         element, status: str, *, covered_by: str = "",
         covered_by_state: str = "", reason: str = "") -> None:
@@ -1249,8 +1292,13 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
                 action=action, targeted=True,
             ),
         )
-    pending_ids = {id(element): f"c{index}"
-                   for index, element in enumerate(region_candidates)}
+    pending_ids = {
+        id(element): (
+            str(getattr(element, "action_label", "") or "")
+            or f"e{index}"
+        )
+        for index, element in enumerate(region_candidates)
+    }
     source_elements = list(
         (host._state_data.get(cursor.state_id) or {}).get("elements") or [])
     region_elements = [
@@ -1265,22 +1313,9 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
         attempts = _element_attempts(host, cursor.state_id, element)
         choice_id = pending_ids.get(id(element), "")
         if choice_id:
-            description = str(
-                getattr(element, "purpose", "")
-                or getattr(element, "expected_immediate_effect", "")
-                or getattr(element, "semantic_evidence", "")
-                or "")
             pending_buttons.append({
-                "choice_id": choice_id,
-                "name": str(element.name),
-                "description": description,
-                "visible_state": str(getattr(
-                    element, "visible_state", "") or ""),
-                "execution_safety": str(getattr(
-                    element, "execution_safety", "") or ""),
-                "attempts": attempts,
-                "failures": _element_failures(
-                    host, cursor.state_id, element),
+                "entry_id": choice_id,
+                "target": str(element.name),
             })
     for element in source_elements:
         attempts = _element_attempts(host, cursor.state_id, element)
@@ -1359,9 +1394,10 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
                     region_block.get("role") or region_role),
                 "region_description": str(
                     region_block.get("description") or region_role),
-                "pending_buttons": pending_buttons,
-                "verified_buttons": verified_buttons,
-                "shared_verified_buttons": shared_verified_buttons,
+                "region_id": stable_region_id,
+                "region_bbox_1000": list(
+                    region_block.get("bbox_1000") or []),
+                "function_entries": pending_buttons,
             },
             platform=platform,
         )

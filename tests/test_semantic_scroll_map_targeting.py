@@ -33,14 +33,19 @@ def _target():
         geometry_status="semantic_only")
 
 
+def _accepting_reviewer():
+    return SimpleNamespace(review_target=lambda *_args: {
+        "accepted": True, "reason": "marked point is on Add alarm"})
+
+
 def test_inventory_contract_marks_scrollability_and_ignores_passive_feedback():
     prompt = " ".join(SEMANTIC_INVENTORY_PROMPT.split())
     scroll_prompt = " ".join(SCROLL_MAP_TARGET_PROMPT.split())
     assert '"surface_scrollable":true|false|null' in prompt
     assert '"scrollable":true|false|null' in prompt
-    assert "Judge the active interface and every block independently" in prompt
+    assert "For each area return a short name" in prompt
     assert '"passive_feedback_present":true|false' in prompt
-    assert "Content inside such feedback is never a target" in prompt
+    assert "temporary feedback with no operable control" in prompt
     assert "estimated_viewports" not in scroll_prompt
     assert "complete actionable bbox lies strictly inside" in scroll_prompt
     assert "Visible text alone does not prove" in scroll_prompt
@@ -124,8 +129,7 @@ def test_map_relation_rechecks_after_each_scroll_segment():
     env = Env()
     host = SimpleNamespace(
         perception=perception, env=env, writer=Writer(),
-        reviewer=SimpleNamespace(review_target=lambda *_args: (_ for _ in ()).throw(
-            AssertionError("valid scroll-map grounding must not call Reviewer"))),
+        reviewer=_accepting_reviewer(),
         _state_data={"s1": {"semantic_blocks": [{
             "region_id": "r7", "scrollable": True,
             "viewport_bbox_1000": [0, 200, 1000, 700],
@@ -151,7 +155,71 @@ def test_map_relation_rechecks_after_each_scroll_segment():
     assert [row["outcome"] for row in host.writer.attempts] == [
         "offscreen", "accepted"]
     assert host.writer.attempts[-1]["reviewer"]["status"] == \
-        "locator_schema_validated"
+        "target_review_accepted"
+    assert host.writer.attempts[-1]["diagnostic"]["local_validation"][
+        "status"] == "locator_schema_validated"
+
+
+def test_scroll_map_retries_once_after_reviewer_rejection():
+    current = {"screenshot": _png("white")}
+
+    class Perception:
+        def __init__(self):
+            self.calls = []
+            self.last_scroll_map_grounding = {}
+
+        def ground_target_with_scroll_map(
+            self, shot, region_map, stored, force_refresh=False,
+            correction_hint="",
+        ):
+            self.calls.append((force_refresh, correction_hint))
+            self.last_scroll_map_grounding = {
+                "status": "visible",
+                "reason": "target is visible",
+            }
+            x = 40 if not force_refresh else 80
+            return VisualElement(
+                stored.id, stored.name, [x - 10, 30, 20, 20], [x, 40],
+                el_type="button", category="navigation",
+                region=stored.region, region_id=stored.region_id)
+
+    verdicts = iter([
+        {"accepted": False, "reason": "marked point is on the wrong row"},
+        {"accepted": True, "reason": "corrected point is on Add alarm"},
+    ])
+    attempts = []
+    perception = Perception()
+    host = SimpleNamespace(
+        perception=perception,
+        env=SimpleNamespace(),
+        writer=SimpleNamespace(
+            load_region_image=lambda *_args: b"long-map",
+            save_target_grounding_attempt=lambda **kwargs: attempts.append(
+                kwargs)),
+        reviewer=SimpleNamespace(
+            review_target=lambda *_args: next(verdicts)),
+        _state_data={"s1": {"semantic_blocks": []}},
+        graph=SimpleNamespace(scroll_ledger={"scope": {
+            "region_id": "r7", "classification": "scrollable",
+            "complete": True, "state_ids": ["s1"],
+        }}),
+        _settle_enabled=False,
+        _ensure_on_app=lambda obs: (obs, False, True),
+        _last_live_rebind_observation=None,
+    )
+
+    result = _semantic_scroll_map_target(
+        host, "s1", _target(), current)
+
+    assert result["status"] == "matched"
+    assert result["center"] == [80, 40]
+    assert perception.calls == [
+        (False, ""),
+        (True, "marked point is on the wrong row"),
+    ]
+    assert [row["outcome"] for row in attempts] == [
+        "review_rejected", "accepted"]
+    assert attempts[-1]["reviewer"]["status"] == "target_review_accepted"
 
 
 def test_boundary_clipped_visible_target_scrolls_before_clicking():
@@ -206,6 +274,7 @@ def test_boundary_clipped_visible_target_scrolls_before_clicking():
             load_region_image=lambda *_args: b"long-map",
             save_target_grounding_attempt=lambda **kwargs: attempts.append(
                 kwargs)),
+        reviewer=_accepting_reviewer(),
         _state_data={"s1": {"semantic_blocks": [{
             "region_id": "r7", "scrollable": True,
             "viewport_bbox_1000": [0, 0, 1000, 1000],
@@ -321,6 +390,7 @@ def test_scroll_ledger_keeps_map_targeting_available_when_node_blocks_missing():
         writer=SimpleNamespace(
             load_region_image=lambda *_args: b"long-map",
             save_target_grounding_attempt=lambda **_kwargs: None),
+        reviewer=_accepting_reviewer(),
         region_registry=SimpleNamespace(_regions={}),
         graph=SimpleNamespace(scroll_ledger={"scope": {
             "region_id": "r7",
@@ -379,9 +449,7 @@ def test_router_click_uses_region_map_and_not_historical_scroll_depth():
     engine.writer = SimpleNamespace(
         load_region_image=lambda state_id, region_id: (
             b"long-map" if (state_id, region_id) == ("s1", "r7") else None))
-    engine.reviewer = SimpleNamespace(
-        review_target=lambda *_args: (_ for _ in ()).throw(
-            AssertionError("valid scroll-map grounding must not call Reviewer")))
+    engine.reviewer = _accepting_reviewer()
     engine._router_diagnostic = lambda *_args, **_kwargs: None
     engine._live_center_for = lambda *_args: (_ for _ in ()).throw(
         AssertionError("Region-map grounding must own this target"))

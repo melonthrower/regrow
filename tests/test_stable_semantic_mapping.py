@@ -20,6 +20,20 @@ def test_only_mapped_names_enter_region_coverage():
     assert "open overflow choices" not in registry.buttons(region_id)
 
 
+def test_observer_correction_replaces_state_button_name():
+    registry = VisualStateRegistry()
+    registry.set_buttons("calendar", ["Date picker", "New event"])
+    registry.mark_clicked("calendar", "Date picker")
+
+    registry.rename_button(
+        "calendar", "Date picker", "Manage your calendars")
+
+    assert "date picker" not in registry._coverage["calendar"]
+    assert "manage your calendars" in registry._coverage["calendar"]
+    assert "date picker" not in registry._clicked["calendar"]
+    assert "manage your calendars" in registry._clicked["calendar"]
+
+
 def test_confirmed_page_target_beats_an_exact_duplicate_frame(tmp_path):
     registry = VisualStateRegistry()
     stream = io.BytesIO()

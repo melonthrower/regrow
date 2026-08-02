@@ -786,24 +786,17 @@ def test_inventory_prompt_uses_factual_control_description_contract():
         assert marker in prompt
         assert "previously unseen page, panel, dialog, menu, detail" in prompt
         assert "safety itself is uncertain, use dangerous" in prompt
-    for value in (
-        "activate", "text_input", "value_select", "value_adjust",
-        "safe", "do_not_execute", "uncertain",
-    ):
-        assert value in block_prompt
+    assert "function_entries" in block_prompt
+    assert "entry_id" in block_prompt
+    assert "target" in block_prompt
     for value in (
         '"category"', '"risk"', '"group"', '"priority"', '"navigation"',
         '"shallow"', '"bbox"', '"coordinates"',
     ):
         assert value not in block_prompt
-    assert "具有独立操作意义的可见 entry" in block_prompt
-    assert "Region 的名称和描述定义语义归属" in block_prompt
-    assert "同页其他 Region 只作为归属参照" in block_prompt
-    assert "仅以坐标或连续序号作为身份" in block_prompt
-    assert "用一个代表 entry 概括" in block_prompt
-    assert "不同对象、内容或目的地" in block_prompt
-    assert "鼠标悬停区域" in block_prompt
-    assert "普通文本、状态数字、背景" in block_prompt
+    assert "改变数值或切换状态的控件不是功能入口" in block_prompt
+    assert "已经是某项功能的具体操作界面" in block_prompt
+    assert "返回空数组" in block_prompt
     assert marker not in SEMANTIC_INVENTORY_PROMPT
     assert "侧栏和 tab 一律留空" not in VLM_GROUNDING_PROMPT
     assert "同一重复交互模板的不同数据实例" in VLM_GROUNDING_PROMPT
@@ -827,8 +820,6 @@ def test_inventory_prompt_uses_factual_control_description_contract():
     assert "Shared placement, visual similarity" in SEMANTIC_INVENTORY_PROMPT
     assert "distinct purposes or immediate" in SEMANTIC_INVENTORY_PROMPT
     assert "same state_axis" in SEMANTIC_INVENTORY_PROMPT
-    assert "结果仍可观察和控制" in block_prompt
-    assert "不可逆外部影响" in block_prompt
     assert '"group"' not in SEMANTIC_INVENTORY_PROMPT
     assert '"result"' not in SEMANTIC_INVENTORY_PROMPT
 
@@ -874,25 +865,19 @@ def test_semantic_inventory_preserves_two_stage_danger_and_display(monkeypatch):
     assert dialog[-1].is_dangerous() is True
 
 
-def test_region_long_inventory_uses_same_description_contract(monkeypatch):
+def test_region_long_inventory_reuses_region_local_function_entry_contract(
+        monkeypatch):
     captured = {}
-    response = {"controls": [
-        {"name": "Open item", "purpose": "Open the item",
-         "expected_immediate_effect": "Shows item details",
-         "execution_safety": "safe", "changes_available_controls": True,
-         "enabled": True},
-        {"name": "Feature gate", "purpose": "Enable the feature",
-         "expected_immediate_effect": "Reveals feature controls",
-         "execution_safety": "safe", "changes_available_controls": True,
-         "enabled": True, "state": "on", "state_effect": "controls"},
-        {"name": "Reset now", "purpose": "Reset the current data",
-         "expected_immediate_effect": "Deletes current configuration",
-         "execution_safety": "do_not_execute",
-         "changes_available_controls": False, "enabled": False},
-    ]}
+    response = {
+        "region_id": "r1",
+        "function_entries": [
+            {"entry_id": "e0", "target": "Open item"},
+            {"entry_id": "e1", "target": "Feature gate"},
+        ],
+    }
 
-    def predict(_agent, _role, prompt, *_args, **_kwargs):
-        captured["prompt"] = prompt
+    def predict(_agent, role, prompt, *_args, **_kwargs):
+        captured.update(role=role, prompt=prompt)
         return json.dumps(response), None, None
 
     monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
@@ -900,22 +885,17 @@ def test_region_long_inventory_uses_same_description_contract(monkeypatch):
     elements = perception.inventory_scrollable_region(
         _frame(), {"role": "content", "element_names": []}, "r1")
 
-    assert [(item.name, item.category, item.risk, item.interactive)
-            for item in elements] == [
-        ("Open item", "navigation", "none", True),
-        ("Feature gate", "navigation", "none", True),
-        ("Reset now", "dangerous", "unknown", True),
+    assert [(item.name, item.category, item.risk, item.interactive,
+             item.action_label) for item in elements] == [
+        ("Open item", "control", "none", True, "e0"),
+        ("Feature gate", "control", "none", True, "e1"),
     ]
-    assert [item.enabled for item in elements] == [True, True, False]
-    assert elements[1].is_safe_stateful_surface()
-    assert elements[0].purpose == "Open the item"
-    assert elements[0].expected_immediate_effect == "Shows item details"
-    assert "purpose" in captured["prompt"]
-    assert "expected_immediate_effect" in captured["prompt"]
-    assert '"execution_safety":"safe|do_not_execute|uncertain"' in (
-        captured["prompt"])
-    assert '"result"' not in captured["prompt"]
-    assert '"group"' not in captured["prompt"]
+    assert captured["role"] == "semantic_region_inventory"
+    assert "function_entries" in captured["prompt"]
+    assert "已经是某项功能的具体操作界面" in captured["prompt"]
+    assert "连续滚动视图" in captured["prompt"]
+    assert "purpose" not in captured["prompt"]
+    assert "expected_immediate_effect" not in captured["prompt"]
 
 
 def test_region_long_inventory_sends_tall_map_as_one_multiview_call(monkeypatch):
@@ -923,7 +903,9 @@ def test_region_long_inventory_sends_tall_map_as_one_multiview_call(monkeypatch)
 
     def predict(_agent, role, prompt, images, *_args, **_kwargs):
         calls.append((role, prompt, images))
-        return json.dumps({"targets": []}), None, None
+        return json.dumps({
+            "region_id": "r1", "function_entries": [],
+        }), None, None
 
     monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
     perception = VisualPerception(None, agent=object(), use_ocr=False)
@@ -940,13 +922,11 @@ def test_region_long_inventory_sends_tall_map_as_one_multiview_call(monkeypatch)
     assert elements == []
     assert len(calls) == 1
     role, prompt, images = calls[0]
-    assert role == "region_long_inventory"
+    assert role == "semantic_region_inventory"
     assert len(images) == 4
     assert all(image.shape[:2] == (240, 200) for image in images)
-    assert '"view_count": 4' in prompt
-    assert '"view_range": [1, 4]' in prompt
-    assert '"total_view_count": 4' in prompt
-    assert "consecutive ordered views" in prompt
+    assert "连续滚动视图" in prompt
+    assert "function_entries" in prompt
     assert perception.last_region_long_inventory["view_sizes"] == [
         [200, 240], [200, 240], [200, 240], [200, 240],
     ]
@@ -956,16 +936,13 @@ def test_region_long_inventory_sends_tall_map_as_one_multiview_call(monkeypatch)
 def test_region_long_inventory_batches_extreme_map_and_deduplicates(monkeypatch):
     calls = []
     responses = [
-        {"targets": [
-            {"name": "First", "category": "navigation", "risk": "none"},
-            {"name": "Overlap", "group": "option",
-             "category": "shallow", "risk": "none"},
+        {"region_id": "r1", "function_entries": [
+            {"entry_id": "e0", "target": "First"},
+            {"entry_id": "e1", "target": "Overlap"},
         ]},
-        {"targets": [
-            {"name": "Overlap", "group": "option",
-             "category": "shallow", "risk": "none"},
-            {"name": "Last", "group": "option",
-             "category": "display", "risk": "none"},
+        {"region_id": "r1", "function_entries": [
+            {"entry_id": "e0", "target": "Overlap"},
+            {"entry_id": "e1", "target": "Last"},
         ]},
     ]
 
@@ -985,11 +962,9 @@ def test_region_long_inventory_batches_extreme_map_and_deduplicates(monkeypatch)
         "First", "Overlap", "Last"]
     assert [element.group for element in elements] == ["", "", ""]
     assert [len(call[2]) for call in calls] == [4, 4]
-    assert '"view_range": [1, 4]' in calls[0][1]
-    assert '"view_range": [5, 8]' in calls[1][1]
-    assert "known_groups" not in calls[0][1]
-    assert "known_groups" not in calls[1][1]
-    assert '"group"' not in calls[1][1]
+    assert all(call[0] == "semantic_region_inventory" for call in calls)
+    assert all("连续滚动视图" in call[1] for call in calls)
+    assert all('"group"' not in call[1] for call in calls)
     assert perception.last_region_long_inventory["batch_count"] == 2
 
 
@@ -1001,9 +976,12 @@ def test_region_long_inventory_fails_closed_when_one_batch_fails(monkeypatch):
         calls += 1
         if calls == 2:
             return "not json", None, None
-        return json.dumps({"targets": [{
-            "name": "Partial", "category": "navigation", "risk": "none",
-        }]}), None, None
+        return json.dumps({
+            "region_id": "r1",
+            "function_entries": [{
+                "entry_id": "e0", "target": "Partial",
+            }],
+        }), None, None
 
     monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
     perception = VisualPerception(None, agent=object(), use_ocr=False)
@@ -1093,37 +1071,27 @@ def test_inventory_prompt_describes_frontmost_triggerable_controls():
     assert '"group"' not in normalized
 
     page_map = " ".join(PAGE_MAP_PROMPT.casefold().split())
-    assert "当前承载用户下一步操作的界面范围" in page_map
-    assert "以该范围作为本次区块识别对象" in page_map
-    assert "完整应用页面，也可以是覆盖其上的独立交互界面" in page_map
-    assert "同一层级的主要区块" in page_map
-    assert "共同出现、共同消失" in page_map
-    assert "能够独立出现、消失或被替换" in page_map
-    assert "其中可以包含不同功能" in page_map
-    assert "可见内容范围和呈现关系" in page_map
-    assert "本次识别结果中的临时编号" in page_map
-    assert "功能目的" not in page_map
+    assert "当前唯一的 active interaction surface" in page_map
+    assert "inactive background 不允许出现在 regions 中" in page_map
+    assert "region 是功能容器，不是单个操作目标" in page_map
 
 
-def test_explorer_coverage_asks_model_for_equivalent_functional_result():
+def test_explorer_only_selects_from_sorted_function_entries():
     from gui_rewalk.src.core.visual_traversal.prompts.exploration import (
         build_explorer_prompt,
     )
 
     prompt = build_explorer_prompt({
-        "pending_buttons": [], "verified_buttons": [],
-        "shared_verified_buttons": [],
+        "function_entries": [
+            {"entry_id": "e0", "target": "Keyboard Shortcuts"},
+            {"entry_id": "e1", "target": "Help"},
+        ],
     }, platform="android")
 
-    assert "相同功能结果" in prompt
-    assert "比较动作产生的界面或状态变化以及后续可用功能" in prompt
-    assert "所有其他参数值或数据实例统一归入 covered" in prompt
-    assert "文字、位置或同属一个 Region 只提供上下文" in prompt
-    assert "Inventory 描述、历史尝试和失败记录是辅助事实" in prompt
-    assert "当前界面的 verified 控件与实际结果" in prompt
-    assert "同一稳定 Region 的其他 verified 结果" in prompt
-    assert "同一 Page 同名 Region" not in prompt
-    assert "这些结果都可作为 covered 的代表" in prompt
+    assert "入口已经按照截图中的视觉顺序排列" in prompt
+    assert "选择列表中的第一个入口" in prompt
+    assert "selected_entry_id" in prompt
+    assert "covered" not in prompt
 
 
 def test_semantic_capabilities_reference_only_canonical_element_ids():
@@ -1197,8 +1165,7 @@ def test_single_target_grounding_converts_normalized_1000_to_pixels(monkeypatch)
     assert "candidate was above the bottom navigation" in prompts[1]
 
 
-def test_single_target_grounding_uses_region_crop_and_restores_full_coordinates(
-        monkeypatch):
+def test_single_target_grounding_uses_complete_frame_coordinates(monkeypatch):
     captured = {}
 
     def predict(_agent, _role, prompt, images, *_args, **_kwargs):
@@ -1226,42 +1193,31 @@ def test_single_target_grounding_uses_region_crop_and_restores_full_coordinates(
     grounded = perception.ground_target(_frame(200, 120), target)
 
     assert grounded is not None
-    assert captured["shape"] == (76, 116, 3)
-    assert '"region_bbox_1000": [69, 105, 931, 895]' in captured["prompt"]
-    assert "Search within that boundary" in captured["prompt"]
-    assert grounded.bbox_xywh == [54, 37, 23, 15]
-    assert grounded.center == [65, 45]
-    assert perception.last_target_grounding["grounding_crop_px_xyxy"] == [
-        42, 22, 158, 98,
-    ]
+    assert captured["shape"] == (120, 200, 3)
+    assert '"region_bbox_1000": [250, 250, 750, 750]' in captured["prompt"]
+    assert "approximate visual search hint" in captured["prompt"]
+    assert grounded.bbox_xywh == [20, 24, 40, 24]
+    assert grounded.center == [40, 36]
+    assert perception.last_target_grounding["grounding_crop_px_xyxy"] is None
     assert perception.last_target_grounding["bbox_px_xyxy"] == [
-        54, 37, 77, 52,
+        20, 24, 60, 48,
     ]
 
 
-def test_single_target_grounding_retries_full_frame_after_crop_region_mismatch(
+def test_single_target_grounding_accepts_target_outside_approximate_region(
         monkeypatch):
     calls = []
-    responses = iter([
-        {
-            "found": True,
-            "coordinate_space": "normalized_1000",
-            "bbox_1000": [100, 20, 300, 100],
-            "click_point_1000": [200, 50],
-            "reason": "outside the target Region",
-        },
-        {
-            "found": True,
-            "coordinate_space": "normalized_1000",
-            "bbox_1000": [300, 300, 400, 400],
-            "click_point_1000": [350, 350],
-            "reason": "inside the target Region",
-        },
-    ])
+    response = {
+        "found": True,
+        "coordinate_space": "normalized_1000",
+        "bbox_1000": [100, 20, 300, 100],
+        "click_point_1000": [200, 50],
+        "reason": "matching target crosses the Region estimate",
+    }
 
     def predict(_agent, _role, prompt, images, *_args, **_kwargs):
         calls.append((prompt, images[0].shape))
-        return json.dumps(next(responses)), None, None
+        return json.dumps(response), None, None
 
     monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
     perception = VisualPerception(None, agent=object(), use_ocr=False)
@@ -1278,13 +1234,45 @@ def test_single_target_grounding_retries_full_frame_after_crop_region_mismatch(
     grounded = perception.ground_target(_frame(200, 120), target)
 
     assert grounded is not None
-    assert [shape for _prompt, shape in calls] == [
-        (76, 116, 3), (120, 200, 3)]
-    assert '"region_bbox_1000": [250, 250, 750, 750]' in calls[1][0]
-    assert "cropped attempt placed the click outside" in calls[1][0]
-    assert grounded.center == [70, 42]
-    assert perception.last_target_grounding["cropped_attempt"]["status"] == (
-        "region_mismatch")
+    assert [shape for _prompt, shape in calls] == [(120, 200, 3)]
+    assert "approximate visual search hint" in calls[0][0]
+    assert grounded.center == [40, 6]
+
+
+def test_single_target_grounding_correction_rechecks_complete_frame(monkeypatch):
+    captured = {}
+
+    def predict(_agent, _role, prompt, images, *_args, **_kwargs):
+        captured.update(prompt=prompt, shape=images[0].shape)
+        return json.dumps({
+            "found": True,
+            "coordinate_space": "normalized_1000",
+            "bbox_1000": [500, 200, 600, 300],
+            "click_point_1000": [550, 250],
+            "reason": "corrected on the complete frame",
+        }), None, None
+
+    monkeypatch.setattr(visual_cache, "predict_mm_role", predict)
+    perception = VisualPerception(None, agent=object(), use_ocr=False)
+    perception.last_semantic_blocks = [{
+        "region_id": "region:header",
+        "element_names": ["Search", "Menu"],
+        "bbox_1000": [250, 250, 750, 750],
+    }]
+    target = VisualElement(
+        1, "Search", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="navigation", region="Header",
+        region_id="region:header", geometry_status="semantic_only")
+
+    grounded = perception.ground_target(
+        _frame(200, 120), target, force_refresh=True,
+        correction_hint="coordinate_out_of_range at x=1042")
+
+    assert grounded is not None
+    assert captured["shape"] == (120, 200, 3)
+    assert '"region_bbox_1000": [250, 250, 750, 750]' in captured["prompt"]
+    assert "coordinate_out_of_range at x=1042" in captured["prompt"]
+    assert perception.last_target_grounding["grounding_crop_px_xyxy"] is None
 
 
 @pytest.mark.parametrize("response, status", [
@@ -1294,8 +1282,8 @@ def test_single_target_grounding_retries_full_frame_after_crop_region_mismatch(
       "bbox_1000": [19, 850, 177, 950], "click_point_1000": [98, 900]},
      "invalid_coordinate_space"),
     ({"found": True, "coordinate_space": "normalized_1000",
-      "bbox_1000": [19, 850, 1001, 950], "click_point_1000": [98, 900]},
-     "invalid_geometry"),
+       "bbox_1000": [19, 850, 1001, 950], "click_point_1000": [98, 900]},
+     "coordinate_out_of_range"),
 ])
 def test_target_grounding_rejects_wrong_coordinate_contract(
         monkeypatch, response, status):
@@ -1334,6 +1322,21 @@ class _SemanticPerception:
             geometry_status="live_target")
 
 
+class _CorrectingSemanticPerception(_SemanticPerception):
+    def __init__(self, first_diagnostic):
+        super().__init__()
+        self.first_diagnostic = first_diagnostic
+
+    def ground_target(self, shot, target, force_refresh=False, correction_hint=""):
+        if not self.calls:
+            self.calls.append((force_refresh, correction_hint))
+            self.last_target_grounding = dict(self.first_diagnostic)
+            return None
+        return super().ground_target(
+            shot, target, force_refresh=force_refresh,
+            correction_hint=correction_hint)
+
+
 class _Reviewer:
     def __init__(self, verdicts):
         self.verdicts = iter(verdicts)
@@ -1344,16 +1347,14 @@ class _Reviewer:
         return next(self.verdicts)
 
 
-def test_live_semantic_target_accepts_valid_grounding_without_reviewer():
+def test_live_semantic_target_requires_reviewer_acceptance():
     perception = _SemanticPerception()
-
-    class Reviewer:
-        def review_target(self, *_args, **_kwargs):
-            raise AssertionError("valid grounding must not call a second VLM")
+    reviewer = _Reviewer([{
+        "accepted": True, "reason": "marked point is on Clock"}])
 
     env = SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()})
     resolver = LiveTargeting(
-        env=env, perception=perception, reviewer=Reviewer(),
+        env=env, perception=perception, reviewer=reviewer,
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right)
     stored = VisualElement(
@@ -1362,17 +1363,138 @@ def test_live_semantic_target_accepts_valid_grounding_without_reviewer():
         geometry_status="semantic_only")
     assert resolver.live_center_for(stored, {}) == [30, 30]
     assert perception.calls == [(False, "")]
+    assert len(reviewer.targets) == 1
     assert stored.bbox_xywh == [0, 0, 0, 0]
     assert resolver.last_observation["status"] == "matched"
     assert resolver.last_observation["review"]["status"] == \
-        "locator_schema_validated"
+        "target_review_accepted"
+    assert resolver.last_observation["diagnostic"]["local_validation"][
+        "status"] == "locator_schema_validated"
 
 
-def test_live_semantic_target_rejects_click_outside_registered_region():
+@pytest.mark.parametrize("diagnostic", [
+    {
+        "status": "coordinate_out_of_range",
+        "reason": "coordinate outside normalized_1000 range 0..1000",
+        "bbox_1000": [1021, 188, 1064, 290],
+        "click_point_1000": [1042, 239],
+    },
+    {
+        "status": "invalid_coordinate_space",
+        "reason": "coordinate_space must be normalized_1000",
+    },
+    {
+        "status": "invalid_geometry",
+        "reason": "click_point_1000 must be inside bbox_1000",
+        "bbox_1000": [700, 100, 800, 200],
+        "click_point_1000": [900, 150],
+    },
+    {
+        "status": "target_not_found",
+        "reason": "requested control was not confirmed",
+    },
+])
+def test_live_semantic_target_feedback_retries_grounder_before_reviewer(
+        diagnostic):
+    perception = _CorrectingSemanticPerception(diagnostic)
+    reviewer = _Reviewer([{
+        "accepted": True, "reason": "corrected point is on Search"}])
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=reviewer,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Search", [0, 0, 0, 0], [0, 0], el_type="button",
+        category="navigation", region="header",
+        geometry_status="semantic_only")
+
+    assert resolver.live_center_for(stored, {}) == [30, 30]
+    assert perception.calls[0] == (False, "")
+    assert perception.calls[1][0] is True
+    assert diagnostic["status"] in perception.calls[1][1]
+    assert diagnostic["reason"] in perception.calls[1][1]
+    assert len(reviewer.targets) == 1
+    if diagnostic["status"] == "coordinate_out_of_range":
+        assert "bbox_1000=[1021, 188, 1064, 290]" in perception.calls[1][1]
+        assert "click_point_1000=[1042, 239]" in perception.calls[1][1]
+        assert "within 0..1000" in perception.calls[1][1]
+
+
+def test_live_semantic_target_retries_once_after_reviewer_rejection():
+    perception = _SemanticPerception()
+    reviewer = _Reviewer([
+        {"accepted": False, "reason": "marked point is on Weather"},
+        {"accepted": True, "reason": "corrected point is on Keyboard Shortcuts"},
+    ])
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=reviewer,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Keyboard Shortcuts", [0, 0, 0, 0], [0, 0],
+        el_type="button", category="navigation", region="menu",
+        geometry_status="semantic_only")
+
+    assert resolver.live_center_for(stored, {}) == [30, 30]
+    assert perception.calls == [
+        (False, ""),
+        (True, "marked point is on Weather"),
+    ]
+    assert len(reviewer.targets) == 2
+    assert resolver.last_observation["review"]["status"] == \
+        "target_review_accepted"
+
+
+def test_live_semantic_target_stops_after_two_reviewer_rejections():
+    perception = _SemanticPerception()
+    reviewer = _Reviewer([
+        {"accepted": False, "reason": "marked point is on Weather"},
+        {"accepted": False, "reason": "marked point is still not on target"},
+    ])
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=reviewer,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Keyboard Shortcuts", [0, 0, 0, 0], [0, 0],
+        el_type="button", category="navigation", region="menu",
+        geometry_status="semantic_only")
+
+    assert resolver.live_center_for(stored, {}) is None
+    assert perception.calls == [
+        (False, ""),
+        (True, "marked point is on Weather"),
+    ]
+    assert resolver.last_observation["status"] == "target_review_rejected"
+
+
+def test_live_semantic_target_fails_closed_when_reviewer_unavailable():
     perception = _SemanticPerception()
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=perception, reviewer=None,
+        normalize_name=lambda value: value.casefold(),
+        name_matches=lambda left, right: left == right)
+    stored = VisualElement(
+        2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation", region="primary_navigation",
+        geometry_status="semantic_only")
+
+    assert resolver.live_center_for(stored, {}) is None
+    assert perception.calls == [(False, "")]
+    assert resolver.last_observation["status"] == "review_unavailable"
+
+
+def test_live_semantic_target_does_not_reject_approximate_region_mismatch():
+    perception = _SemanticPerception()
+    reviewer = _Reviewer([{
+        "accepted": True, "reason": "marked point is on Add"}])
+    resolver = LiveTargeting(
+        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
+        perception=perception, reviewer=reviewer,
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right)
     stored = VisualElement(
@@ -1381,51 +1503,14 @@ def test_live_semantic_target_rejects_click_outside_registered_region():
         geometry_status="semantic_only")
     stored.region_bbox = [0, 0, 20, 20]
 
-    assert resolver.live_center_for(stored, {}) is None
-    assert resolver.last_observation["status"] == "region_mismatch"
-
-
-def test_live_semantic_target_repairs_truncated_region_after_full_frame_retry():
-    perception = _SemanticPerception()
-    perception.last_target_grounding = {}
-
-    def ground_target(shot, target, force_refresh=False, correction_hint=""):
-        grounded = _SemanticPerception.ground_target(
-            perception, shot, target, force_refresh, correction_hint)
-        perception.last_target_grounding["cropped_attempt"] = {
-            "status": "region_mismatch"}
-        return grounded
-
-    perception.ground_target = ground_target
-    resolver = LiveTargeting(
-        env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
-        perception=perception, reviewer=None,
-        normalize_name=lambda value: value.casefold(),
-        name_matches=lambda left, right: left == right)
-    stored = VisualElement(
-        2, "Add", [0, 0, 0, 0], [0, 0], el_type="button",
-        category="control", region="Dialog Header",
-        geometry_status="semantic_only")
-    stored.region_bbox = [0, 0, 20, 35]
-
     assert resolver.live_center_for(stored, {}) == [30, 30]
-    assert stored.region_bbox == [0, 0, 50, 40]
+    assert stored.region_bbox == [0, 0, 20, 20]
     assert resolver.last_observation["status"] == "matched"
-    assert resolver.last_observation["review"]["status"] == \
-        "region_boundary_repaired"
+    assert len(reviewer.targets) == 1
 
 
-def test_live_semantic_region_repair_cannot_escape_active_surface():
+def test_live_semantic_target_cannot_escape_active_surface():
     perception = _SemanticPerception()
-
-    def ground_target(shot, target, force_refresh=False, correction_hint=""):
-        grounded = _SemanticPerception.ground_target(
-            perception, shot, target, force_refresh, correction_hint)
-        perception.last_target_grounding["cropped_attempt"] = {
-            "status": "region_mismatch"}
-        return grounded
-
-    perception.ground_target = ground_target
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=perception, reviewer=None,
@@ -1439,15 +1524,21 @@ def test_live_semantic_region_repair_cannot_escape_active_surface():
     stored.region_bbox = [0, 0, 20, 35]
 
     assert resolver.live_center_for(stored, {}) is None
+    assert perception.calls[0] == (False, "")
+    assert perception.calls[1][0] is True
+    assert "surface_mismatch" in perception.calls[1][1]
+    assert "frontmost dialog surface" in perception.calls[1][1]
     assert stored.region_bbox == [0, 0, 20, 35]
     assert resolver.last_observation["status"] == "surface_mismatch"
 
 
 def test_live_semantic_target_forwards_executed_no_effect_correction():
     perception = _SemanticPerception()
+    reviewer = _Reviewer([{
+        "accepted": True, "reason": "marked point is on Mode"}])
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
-        perception=perception, reviewer=None,
+        perception=perception, reviewer=reviewer,
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right)
     stored = VisualElement(
@@ -1465,14 +1556,12 @@ def test_live_semantic_target_forwards_executed_no_effect_correction():
 
 def test_live_semantic_target_does_not_reclassify_inventory_during_grounding():
     perception = _SemanticPerception()
-
-    class Reviewer:
-        def review_target(self, *_args, **_kwargs):
-            raise AssertionError("grounding must not rerun semantic review")
+    reviewer = _Reviewer([{
+        "accepted": True, "reason": "marked point is on Cloud sync"}])
 
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
-        perception=perception, reviewer=Reviewer(),
+        perception=perception, reviewer=reviewer,
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right)
     stored = VisualElement(
@@ -1482,13 +1571,14 @@ def test_live_semantic_target_does_not_reclassify_inventory_during_grounding():
         blocked_reason="")
     assert resolver.live_center_for(stored, {}) == [30, 30]
     assert perception.calls == [(False, "")]
+    assert len(reviewer.targets) == 1
     assert stored.enabled is True
     assert stored.requires_permission is False
     assert stored.blocked_reason == ""
     assert resolver.last_observation["status"] == "matched"
 
 
-def test_semantic_grounding_attempt_artifacts_record_schema_acceptance(tmp_path):
+def test_semantic_grounding_attempt_artifacts_record_reviewer_acceptance(tmp_path):
     stored = VisualElement(
         2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
         category="navigation", region="primary_navigation",
@@ -1499,7 +1589,8 @@ def test_semantic_grounding_attempt_artifacts_record_schema_acceptance(tmp_path)
     first = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=_SemanticPerception(),
-        reviewer=None,
+        reviewer=_Reviewer([{
+            "accepted": True, "reason": "marked point is on Clock"}]),
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right,
         semantic_attempt_sink=writer.save_target_grounding_attempt)
@@ -1508,7 +1599,8 @@ def test_semantic_grounding_attempt_artifacts_record_schema_acceptance(tmp_path)
     retry = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=_SemanticPerception(),
-        reviewer=None,
+        reviewer=_Reviewer([{
+            "accepted": True, "reason": "marked point is on Clock"}]),
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right,
         semantic_attempt_sink=writer.save_target_grounding_attempt)
@@ -1522,7 +1614,7 @@ def test_semantic_grounding_attempt_artifacts_record_schema_acceptance(tmp_path)
     assert [payload["outcome"] for payload in payloads] == [
         "accepted", "accepted"]
     assert [payload["target_attempt"] for payload in payloads] == [1, 1]
-    assert all(payload["reviewer"]["status"] == "locator_schema_validated"
+    assert all(payload["reviewer"]["status"] == "target_review_accepted"
                for payload in payloads)
     for path, payload in zip(attempts, payloads):
         assert (path / "input.png").read_bytes() == _frame()
@@ -1531,18 +1623,21 @@ def test_semantic_grounding_attempt_artifacts_record_schema_acceptance(tmp_path)
         assert payload["diagnostic"]["bbox_1000"] == [50, 167, 250, 333]
         assert payload["diagnostic"]["bbox_px_xyxy"] == [10, 20, 50, 40]
         assert payload["diagnostic"]["image_size"] == [200, 120]
+        assert payload["diagnostic"]["local_validation"]["status"] == \
+            "locator_schema_validated"
         assert payload["grounded_geometry"]["click_point_px"] == [30, 30]
         overlay = Image.open(path / "overlay.png").convert("RGB")
         assert overlay.getpixel((10, 20))[0] > 200
         assert max(overlay.getpixel((30, 30))) < 40
 
 
-def test_target_reviewer_sees_framework_red_box_and_black_crosshair(monkeypatch):
+def test_target_reviewer_uses_clean_click_centered_crop(monkeypatch):
     captured = {}
 
     def predict(_agent, _role, prompt, images, *_args, **_kwargs):
         captured["prompt"] = prompt
-        captured["image"] = Image.fromarray(images[0]).convert("RGB")
+        captured["images"] = [
+            Image.fromarray(image).convert("RGB") for image in images]
         return json.dumps({
             "accepted": True, "reason": "click point triggers target",
         }), None, None
@@ -1555,17 +1650,46 @@ def test_target_reviewer_sees_framework_red_box_and_black_crosshair(monkeypatch)
     grounded = VisualElement(
         2, "Clock", [10, 20, 40, 20], [30, 30], el_type="tab",
         category="navigation", geometry_status="live_target")
-    review = AnnotationReviewer(object()).review_target(_frame(), grounded, stored)
+    frame = Image.new("RGB", (200, 120), "white")
+    frame.putpixel((30, 30), (12, 34, 56))
+    stream = io.BytesIO()
+    frame.save(stream, "PNG")
+    review = AnnotationReviewer(object()).review_target(
+        stream.getvalue(), grounded, stored)
     assert review["accepted"] is True
-    assert captured["image"].getpixel((10, 20))[0] > 200
-    assert max(captured["image"].getpixel((30, 30))) < 40
+    assert len(captured["images"]) == 2
+    original, click_crop = captured["images"]
+    assert original.getpixel((10, 20)) == (255, 255, 255)
+    assert original.getpixel((30, 30)) == (12, 34, 56)
+    assert click_crop.size == (201, 201)
+    assert click_crop.getpixel((100, 100)) == (12, 34, 56)
+    assert click_crop.getpixel((80, 90)) == (255, 255, 255)
+    assert click_crop.getpixel((0, 0)) == (127, 127, 127)
     prompt_text = " ".join(captured["prompt"].split())
-    assert "framework has overlaid one red bounding box" in prompt_text
-    assert "marks are not native parts of the GUI" in prompt_text
-    assert "output by the locator model" in prompt_text
+    assert "IMAGE 1 is the untouched current complete GUI frame" in prompt_text
+    assert "IMAGE 2 is a clean, unannotated crop" in prompt_text
+    assert "exact center pixel" in prompt_text
+    assert "contains no framework marks or overlays" in prompt_text
     assert "Open clock" not in prompt_text
     assert "Target category/type" not in prompt_text
     assert "Prior inventory availability" not in prompt_text
+
+
+def test_target_reviewer_rejects_click_point_outside_frame(monkeypatch):
+    monkeypatch.setattr(
+        visual_cache, "predict_mm_role",
+        lambda *_args, **_kwargs: pytest.fail("reviewer must not see invalid point"))
+    stored = VisualElement(
+        2, "Clock", [0, 0, 0, 0], [0, 0], el_type="tab",
+        category="navigation")
+    grounded = VisualElement(
+        2, "Clock", [190, 110, 20, 20], [210, 130], el_type="tab",
+        category="navigation", geometry_status="live_target")
+
+    review = AnnotationReviewer(object()).review_target(_frame(), grounded, stored)
+
+    assert review == {
+        "accepted": False, "reason": "click_point_out_of_frame"}
 
 
 def test_target_reviewer_ignores_out_of_contract_availability_fields(monkeypatch):
@@ -1596,7 +1720,8 @@ def test_attempt_artifact_failure_does_not_change_reviewed_click():
     resolver = LiveTargeting(
         env=SimpleNamespace(_get_obs=lambda: {"screenshot": _frame()}),
         perception=_SemanticPerception(),
-        reviewer=None,
+        reviewer=_Reviewer([{
+            "accepted": True, "reason": "marked point is on Clock"}]),
         normalize_name=lambda value: value.casefold(),
         name_matches=lambda left, right: left == right,
         semantic_attempt_sink=fail_sink)
@@ -1642,6 +1767,9 @@ def test_semantic_scroll_retry_persists_long_inventory_on_stable_regions():
     below_fold = VisualElement(
         8, "Below-fold action", [0, 0, 0, 0], [0, 0],
         category="navigation", region_id="r7")
+    fixed = VisualElement(
+        4, "Network summary", [0, 0, 0, 0], [0, 0],
+        category="shallow", region_id="r8")
     original_blocks = [{
         "local_id": "b0", "bbox_1000": [0, 0, 1000, 1000],
         "scrollable": True, "element_ids": [7],
@@ -1673,8 +1801,15 @@ def test_semantic_scroll_retry_persists_long_inventory_on_stable_regions():
             "semantic_blocks": [{
                 "region_id": "r7", "scrollable": True,
                 "viewport_bbox_1000": [0, 0, 1000, 1000],
+                "observation_status": "complete",
+            }, {
+                "region_id": "r8", "scrollable": False,
+                "viewport_bbox_1000": [500, 0, 1000, 1000],
+                "observation_status": "complete",
+                "element_ids": [4],
+                "element_names": ["Network summary"],
             }],
-            "elements": [durable],
+            "elements": [durable, fixed],
             "page_name": "Settings list",
             "page_id": "page",
             "variant_id": "variant",
@@ -1692,6 +1827,14 @@ def test_semantic_scroll_retry_persists_long_inventory_on_stable_regions():
                 "functions": ["Durable action", "Below-fold action"]}),
         graph=SimpleNamespace(
             graph=graph_nodes,
+            scroll_ledger={
+                "region:r7": {
+                    "region_id": "r7", "complete": False,
+                },
+                "region:r8": {
+                    "region_id": "r8", "complete": True,
+                },
+            },
             register_capability_candidates=lambda state, capabilities:
             capability_batches.append((state, capabilities)) or [
                 item["capability_id"] for item in capabilities]),
@@ -1729,21 +1872,28 @@ def test_semantic_scroll_retry_persists_long_inventory_on_stable_regions():
         "viewport_bbox_1000": [0, 0, 1000, 1000],
         "element_ids": [0, 1],
         "element_names": ["Durable action", "Below-fold action"],
+        "observation_status": "complete",
+    }, {
+        "region_id": "r8", "scrollable": False,
+        "viewport_bbox_1000": [500, 0, 1000, 1000],
+        "observation_status": "complete",
+        "element_ids": [2],
+        "element_names": ["Network summary"],
     }]
     assert [element.name for element in host._state_data["state"]["elements"]] == [
-        "Durable action", "Below-fold action"]
+        "Durable action", "Below-fold action", "Network summary"]
     assert [element.id for element in host._state_data["state"]["elements"]] == [
-        0, 1]
+        0, 1, 2]
     assert "_semantic_scroll_blocks" not in host._state_data["state"]
     assert "_semantic_scroll_region_crops" not in host._state_data["state"]
     assert saved_maps == [("state", "r7", b"temporary")]
     assert [element.name for element in saved_buttons[0][1]] == [
-        "Durable action", "Below-fold action"]
+        "Durable action", "Below-fold action", "Network summary"]
     assert saved_observations[0][0] == "state"
-    assert len(saved_observations[0][1]["elements"]) == 2
+    assert len(saved_observations[0][1]["elements"]) == 3
     assert len(capability_batches) == 1
     assert [row["name"] for row in graph_nodes["state"]["elements"]] == [
-        "Durable action", "Below-fold action"]
+        "Durable action", "Below-fold action", "Network summary"]
     assert not hasattr(host, "_semantic_scroll_seed_region_crops")
     assert not hasattr(host, "_semantic_scroll_force_top")
 
@@ -1948,94 +2098,6 @@ def test_registration_ignores_persistent_passive_feedback_without_controls(
     assert events[-1][0] == ("passive_feedback_ignored",)
 
 
-def test_return_choices_keep_safe_shallow_inverse_controls():
-    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
-        _return_choice_candidates,
-    )
-
-    elements = [
-        VisualElement(
-            0, "Collapse details", [0, 0, 0, 0], [0, 0],
-            interactive=True, category="shallow", enabled=True),
-        VisualElement(
-            1, "Open sound picker", [0, 0, 0, 0], [0, 0],
-            interactive=True, category="navigation", enabled=True),
-        VisualElement(
-            2, "Delete", [0, 0, 0, 0], [0, 0],
-            interactive=True, category="dangerous", enabled=True),
-        VisualElement(
-            3, "Details", [0, 0, 0, 0], [0, 0],
-            interactive=False, category="display"),
-    ]
-    host = SimpleNamespace(
-        _state_data={"expanded": {"elements": elements}},
-        _is_data_control=lambda _element: False,
-    )
-
-    choices = _return_choice_candidates(host, "expanded")
-
-    assert [payload["name"] for payload, _element in choices] == [
-        "Collapse details", "Open sound picker"]
-    assert [payload["choice_id"] for payload, _element in choices] == [
-        "c0", "c1"]
-    assert all("category" not in payload and "element_id" not in payload
-               for payload, _element in choices)
-
-
-def test_return_control_is_deferred_until_other_local_work_finishes():
-    from gui_rewalk.src.core.visual_traversal.navigation.frontier import (
-        FrontierContext,
-        unvisited_candidates,
-    )
-    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
-        _defer_return_while_local_work_remains,
-    )
-
-    reveal = VisualElement(
-        0, "Open provider", [0, 0, 0, 0], [0, 0],
-        interactive=True, category="navigation", enabled=True)
-    leave = VisualElement(
-        1, "Close surface", [0, 0, 0, 0], [0, 0],
-        interactive=True, category="shallow", enabled=True)
-    persisted = []
-    host = SimpleNamespace(
-        _state_data={"surface": {"elements": [reveal, leave]}},
-        _unvisited_candidates=lambda _state_id: [
-            element for element in (reveal, leave)
-            if element.exploration_status not in {
-                "complete", "covered", "semantic_only", "terminal"}],
-        _persist_exploration_state=lambda state_id: persisted.append(state_id),
-    )
-
-    assert _defer_return_while_local_work_remains(
-        host, "surface", leave) is True
-    assert leave.back is True
-    assert leave.exploration_status == "deferred_return"
-    assert persisted == ["surface"]
-
-    context = FrontierContext(
-        state_data=host._state_data,
-        region_registry=None,
-        memory=SimpleNamespace(
-            is_explored=lambda _name: False,
-            is_explored_in_state=lambda _state, _name: False),
-        explored_groups=set(),
-        debug_sink=SimpleNamespace(
-            enabled=False,
-            record_candidate_breakdown=lambda *args, **kwargs: None),
-        stateful_discover_only=False,
-        record_abnormal_button=lambda *args, **kwargs: None,
-        is_abnormal_button=lambda _state, _element: False,
-        stateful_scope_candidates=lambda _state, elements: elements,
-        is_generic_name=lambda _name: False,
-        is_chrome_name=lambda _name: False,
-    )
-    assert unvisited_candidates("surface", context) == [reveal]
-
-    reveal.exploration_status = "complete"
-    assert unvisited_candidates("surface", context) == [leave]
-
-
 def test_frame_identity_uses_semantic_regions_without_segmentation(tmp_path):
     from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 
@@ -2129,7 +2191,7 @@ def test_live_merge_refreshes_factual_control_description():
     assert stored.changes_available_controls is True
 
 
-def test_router_semantic_identify_expands_text_candidates_globally():
+def test_router_semantic_identify_shortlists_all_pages_once():
     from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
@@ -2161,7 +2223,7 @@ def test_router_semantic_identify_expands_text_candidates_globally():
 
     assert engine._router_identify(
         {"screenshot": _frame()}, "source") == "actual"
-    assert seen == [neighbors, ["actual", "remote"]]
+    assert seen == [[*neighbors, "actual", "remote"]]
 
 
 def test_router_env_error_is_dispatch_unknown():

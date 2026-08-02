@@ -279,7 +279,8 @@ class VisualRouter:
                  verified_transition_fn: Optional[Callable] = None,
                  replan_budget: int = 3,
                  quarantined_edges: Optional[set] = None,
-                 register_landing_fn: Optional[Callable] = None):
+                 register_landing_fn: Optional[Callable] = None,
+                 attempt_outcome_fn: Optional[Callable] = None):
         self.graph = graph                     # StateGraph (has .graph = networkx DiGraph)
         self.regions = region_registry         # RegionRegistry (._regions: id->Region)
         self.state_data = state_data           # state_id -> {"elements","path",...}
@@ -296,6 +297,7 @@ class VisualRouter:
             back_fn is not None and self._uses_legacy_context_signature(back_fn))
         self._hard_reset_root = hard_reset_root_fn
         self._record_verified_transition = verified_transition_fn
+        self._record_attempt_outcome = attempt_outcome_fn
         self._register_landing = register_landing_fn
         self._replan_budget = max(0, int(replan_budget))
         self._live_entry_sources: Dict[str, str] = {}
@@ -1126,16 +1128,8 @@ class VisualRouter:
     def verify_return_path(self, target_obs: Any, source_id: str,
                            target_id: str,
                            return_step: Optional[Dict[str, Any]] = None,
-                           fallback_step: Optional[Dict[str, Any]] = None,
                            ) -> RouteResult:
-        """Execute the chosen return control or platform Back, then restore.
-
-        A model-selected platform Back may be unsupported by a particular
-        driver even though the live page exposes one unambiguous return
-        control.  ``fallback_step`` is tried only after Back was dispatched,
-        produced no semantic movement, and identity confirms that we remain on
-        ``target_id``.  It is never used after landing on a different page.
-        """
+        """Execute one selected reverse action, verify it, then restore."""
         if return_step is not None:
             return_step = dict(return_step)
             return_step.setdefault("route_context", str(source_id))
@@ -1157,15 +1151,20 @@ class VisualRouter:
                     target_id
                     if click_status == "not_attempted" and landed is None
                     else landed)
+                failure_kind = {
+                    "not_attempted": "return_control_not_attempted",
+                    "no_effect": "return_no_effect",
+                    "identity_unknown": "return_identity_unknown",
+                    "off_app_recovered": "return_off_app",
+                    "dispatch_unknown": "return_dispatch_unknown",
+                }.get(click_status, "return_control_failed")
                 return RouteResult(
                     "dispatch_unknown" if click_status == "dispatch_unknown"
                     else "retryable",
                     return_obs, safe_landed,
-                    ("return_control_not_attempted"
-                     if click_status == "not_attempted"
-                     else "return_control_failed"),
+                    failure_kind,
                     dict(return_step),
-                    click_status in {"action_dispatched", "dispatch_unknown"},
+                    click_status != "not_attempted",
                     1)
             return_attempts = 1
         else:
@@ -1189,20 +1188,6 @@ class VisualRouter:
                     "retryable", return_obs, None, "return_identity_unknown",
                     action_dispatched=True, attempts_used=1)
             if landing_status == "no_effect":
-                if fallback_step is not None:
-                    logger.info(
-                        "return probe: platform Back stayed on %s; trying "
-                        "verified visible control %s",
-                        target_id, fallback_step.get("name", ""))
-                    fallback = self.verify_return_path(
-                        return_obs, source_id, target_id,
-                        return_step=fallback_step)
-                    return RouteResult(
-                        fallback.status, fallback.observation,
-                        fallback.landed_id, fallback.failure_kind,
-                        fallback.failed_edge,
-                        True,
-                        fallback.attempts_used + 1)
                 return RouteResult(
                     "retryable", return_obs, landed,
                     "return_no_effect",
@@ -1353,6 +1338,18 @@ class VisualRouter:
             logger.warning("router: failed to persist verified hop %s -> %s: %s",
                            source_id, target_id, exc)
 
+    def _persist_attempt_outcome(
+            self, step: Dict[str, Any], target_id: Optional[str],
+            outcome: str) -> None:
+        if self._record_attempt_outcome is None:
+            return
+        try:
+            self._record_attempt_outcome(dict(step), target_id, outcome)
+        except Exception as exc:
+            logger.warning(
+                "router: failed to persist attempt outcome %s: %s",
+                outcome, exc)
+
     def _classify_dispatched_landing(
             self, step: Dict[str, Any], landed: Optional[str], *,
             persist_match: bool = True) -> str:
@@ -1441,7 +1438,15 @@ class VisualRouter:
                     landed, str(step.get("source_id") or ""), step)
             landing_status = self._classify_dispatched_landing(
                 step, landed, persist_match=False)
+            if (landing_status == "prediction_match"
+                    and step.get("provenance") == "direct_verified"
+                    and not step.get("probe_required")):
+                self._persist_attempt_outcome(
+                    step, landed, "transitioned_consistent")
             if landing_status != "prediction_match":
+                if landing_status in {"no_effect", "identity_unknown"}:
+                    self._persist_attempt_outcome(
+                        step, landed, landing_status)
                 if landing_status == "no_effect":
                     source_id = str(step.get("source_id") or "")
                     target_id = str(step.get("dst") or "")

@@ -2,8 +2,8 @@
 (spec: 2026-07-06 用户 "把每个 agent 的回复结构化记下来, 看点击前后各 agent 怎么说、
 预期 vs 实际, 判断 agent 准不准").
 
-Each agent role (explorer / page_identity / app_focus / dismisser / review /
-click_effect) logs its PARSED verdict + reason, tagged with the node + the step,
+Each VLM role (explorer / page_identity / dismisser / review / click_effect)
+logs its PARSED verdict + reason, tagged with the node + the step,
 so the analyzer can line up "explorer said click Wired expecting a detail page"
 against "click_effect said no_change" and judge accuracy. Offline.
 
@@ -40,8 +40,8 @@ sink.record_agent("explorer", node="8003070f", step=5,
 # page-identity merged a tab-switch — record ITS reasoning (why same)
 sink.record_agent("page_identity", node="8823670c", step=6,
                   verdict="same", reason="B 只是 A 的 Wired 对话框切到 IPv4 标签")
-# app-focus confirms on-app
-sink.record_agent("app_focus", node="8003070f", step=5, verdict="on_app")
+# click-effect records the resulting transition observation
+sink.record_agent("click_effect", node="8003070f", step=5, verdict="changed")
 sink.close()
 
 recs = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]

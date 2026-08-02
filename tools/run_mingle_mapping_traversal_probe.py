@@ -180,7 +180,7 @@ def role_calls(ledger: Mapping[str, Any], role: str) -> int:
         return 0
 
 
-def count_schema_validated_groundings(output_root: Path | None) -> int:
+def count_reviewed_groundings(output_root: Path | None) -> int:
     if output_root is None:
         return 0
     count = 0
@@ -189,7 +189,8 @@ def count_schema_validated_groundings(output_root: Path | None) -> int:
         reviewer = result.get("reviewer")
         if (
             isinstance(reviewer, Mapping)
-            and reviewer.get("status") == "locator_schema_validated"
+            and reviewer.get("accepted") is True
+            and reviewer.get("status") == "target_review_accepted"
         ):
             count += 1
     return count
@@ -206,7 +207,7 @@ def summarize(
     oracle_validator_return_code: int | None = None,
     traversal_wall_seconds: float | None = None,
     return_policy: str = "eager",
-    schema_validated_groundings: int = 0,
+    reviewed_groundings: int = 0,
     forced_targets: Sequence[str] = (),
 ) -> dict[str, Any]:
     attempts = list(iter_attempts(graph))
@@ -228,13 +229,13 @@ def summarize(
         "graph_was_written": graph_path is not None,
         "explorer_called": calls["explorer"] > 0,
         "real_target_grounding_called": calls["target_grounding"] > 0,
-        "target_reviewer_removed": calls["target_review"] == 0,
-        "schema_validated_grounding_recorded": schema_validated_groundings > 0,
+        "target_reviewer_called": calls["target_review"] > 0,
+        "reviewer_accepted_grounding_recorded": reviewed_groundings > 0,
         "verified_landing_recorded": bool(verified),
         "no_prompt_local_identity_persisted": not local_refs,
     }
     return {
-        "schema_version": "rewalk.mingle_mapping_probe.v1",
+        "schema_version": "rewalk.mingle_mapping_probe.v2",
         "status": "pass" if all(checks.values()) else "fail",
         "scope": {
             "environment": "local_html",
@@ -242,7 +243,8 @@ def summarize(
             "fixture_oracle_grounding": False,
             "return_policy": return_policy,
             "forced_targets": list(forced_targets),
-            "real_vlm_roles": ["explorer", "target_grounding"],
+            "real_vlm_roles": [
+                "explorer", "target_grounding", "target_review"],
             "claim_limit": "Not Android/device evidence and not a coverage certificate.",
         },
         "traversal_return_code": traversal_return_code,
@@ -253,7 +255,7 @@ def summarize(
             "action_edges": len(graph.get("action_edges") or []),
             "attempts": len(attempts),
             "verified_landing_attempts": len(verified),
-            "schema_validated_groundings": schema_validated_groundings,
+            "reviewed_groundings": reviewed_groundings,
         },
         "vlm_calls": {
             "roles": calls,
@@ -346,7 +348,7 @@ def main() -> int:
         validator_code, oracle_report, oracle_report_path = run_oracle_validator(
             graph_path
         )
-    schema_accepts = count_schema_validated_groundings(
+    reviewed_groundings = count_reviewed_groundings(
         graph_path.parent if graph_path else None
     )
 
@@ -360,7 +362,7 @@ def main() -> int:
         oracle_validator_return_code=validator_code,
         traversal_wall_seconds=traversal_wall_seconds,
         return_policy=args.return_policy,
-        schema_validated_groundings=schema_accepts,
+        reviewed_groundings=reviewed_groundings,
         forced_targets=args.forced_target,
     )
     summary["vlm_ledger_path"] = str(ledger_path) if ledger_path else ""

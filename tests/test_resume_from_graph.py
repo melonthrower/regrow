@@ -9,10 +9,15 @@ existing engine or the loaded graph. No model/key needed (dummy agent stubs)."""
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import pytest
+
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 from gui_rewalk.src.core.visual_traversal import visual_engine as visual_engine_module
-from gui_rewalk.src.core.visual_traversal.visual_resume import sync_live_to_graph
+from gui_rewalk.src.core.visual_traversal.visual_resume import (
+    runtime_state_consistency_issues,
+    sync_live_to_graph,
+)
 from gui_rewalk.src.core.visual_traversal.visual_state import (
     compute_page_id,
     compute_variant_id,
@@ -391,6 +396,116 @@ def test_graph_sync_never_propagates_appearance_uid_between_sources():
     assert graph.graph.nodes["B"]["elements"][0]["visited"] is False
 
 
+def test_graph_sync_projects_the_complete_live_state_observation():
+    graph = StateGraph("settings")
+    graph.add_state(
+        "A", [_el(0, "Old", "old", "r1", False)],
+        "A.png", "settings", visual_fingerprint=_fp(),
+        page_name="Old", page_id="page-old", variant_id="variant-old",
+    )
+    element_type = visual_engine_module.VisualElement
+    live = element_type(**_el(0, "Current", "current", "r2", False))
+    state_data = {"A": {
+        "elements": [live],
+        "page_name": "Current",
+        "page_id": "page-current",
+        "variant_id": "variant-current",
+        "observed_facts": {"selected": ["Current"]},
+        "visible_capabilities": [],
+        "semantic_blocks": [{
+            "region_id": "r2",
+            "observation_status": "complete",
+            "scrollable": False,
+        }],
+        "region_observation": {
+            "r2": {"status": "complete", "attempts": 1, "reason": ""},
+        },
+        "perception_mode": "region_lazy",
+        "node_local_functions": [],
+    }}
+
+    sync_live_to_graph(graph, state_data, set())
+
+    node = graph.graph.nodes["A"]
+    assert node["elements"] == [live.to_dict()]
+    assert node["page_id"] == "page-current"
+    assert node["variant_id"] == "variant-current"
+    assert node["region_observation"]["r2"]["status"] == "complete"
+    assert graph.pages["page-current"]["variants"][
+        "variant-current"]["state_ids"] == ["A"]
+
+
+def test_consistency_checker_reports_region_scroll_and_action_drift():
+    graph = StateGraph("settings")
+    graph.add_state(
+        "A", [], "A.png", "settings", visual_fingerprint=_fp(),
+        page_id="page", variant_id="variant",
+        semantic_blocks=[{
+            "region_id": "r1",
+            "observation_status": "complete",
+            "scrollable": False,
+        }],
+        perception_mode="region_lazy",
+    )
+    graph.graph.nodes["A"]["region_observation"] = {
+        "r1": {"status": "complete", "attempts": 1, "reason": ""},
+    }
+    graph.scroll_ledger["state:A:page"] = {
+        "scope_id": "state:A:page",
+        "state_ids": ["A"],
+        "region_id": "r1",
+        "classification": "static",
+        "termination": "static",
+        "top_restored": True,
+        "complete": True,
+    }
+    graph.action_edges.append({
+        "action_edge_id": "bad-edge",
+        "source": "missing",
+        "target": "",
+        "source_page_id": "",
+        "source_variant_id": "",
+        "attempts": [],
+    })
+    state_data = {"A": {
+        "elements": [],
+        "page_id": "page",
+        "variant_id": "variant",
+        "semantic_blocks": [{
+            "region_id": "r1",
+            "observation_status": "pending",
+            "scrollable": False,
+        }],
+        "region_observation": {
+            "r1": {"status": "complete", "attempts": 1, "reason": ""},
+        },
+        "perception_mode": "region_lazy",
+    }}
+
+    issues = runtime_state_consistency_issues(graph, state_data)
+
+    assert any("different block and observation statuses" in issue
+               for issue in issues)
+    assert any("non-canonical scroll scope" in issue for issue in issues)
+    assert any("missing source" in issue for issue in issues)
+
+
+def test_graph_save_refuses_to_persist_after_live_sync_failure(tmp_path):
+    graph = StateGraph("settings")
+    graph.add_state("A", [], "A.png", "settings", visual_fingerprint=_fp())
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    original = path.read_bytes()
+    graph.stop_reason = "new-runtime-state"
+    graph._live_sync = lambda _graph: (_ for _ in ()).throw(
+        RuntimeError("state copies disagree"))
+
+    with pytest.raises(RuntimeError, match="state copies disagree"):
+        graph.save(str(path))
+
+    assert path.read_bytes() == original
+
+
 def test_resume_bad_graph_returns_false():
     with tempfile.TemporaryDirectory() as tmp:
         eng = _build_engine(tmp)
@@ -554,6 +669,12 @@ def test_resume_reopens_unresolved_stateful_probe_for_restore():
             "permission", "mode", "off"
         ) in engine._stateful_probe_sources
 
+        graph.add_state(
+            "confirmation", [],
+            os.path.join(tmp, "confirmation.png"), "settings",
+            action_path_from_root=[], state_type="visual",
+            visual_fingerprint=_fp(),
+        )
         graph.record_action_event(
             source="confirmation",
             target="permission",

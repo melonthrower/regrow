@@ -26,7 +26,6 @@ from ..app_lifecycle import (
     DesktopWindowOwner,
     _get_app_window_bbox,
 )
-from ..graph.mobile_ops import is_app_foreground
 from .navigation.frontier import (
     FrontierContext,
     is_data_control as frontier_is_data_control,
@@ -86,6 +85,7 @@ from .state.registration import register_observation, retry_semantic_scroll_audi
 from .visual_resume import (
     VisualResumeRebuilder,
     abnormal_button_key as resume_abnormal_button_key,
+    assert_runtime_state_consistent,
     region_set_from_elements as resume_region_set_from_elements,
     sync_live_to_graph as resume_sync_live_to_graph,
 )
@@ -226,27 +226,6 @@ def reconcile_verdict(cur_rset, believed_rset, verdict_fn, thrash_count, thrash_
     if thrash_count + 1 >= thrash_limit:              # 反复横跳同一边 -> 隔离边
         return "quarantine"
     return "resync"                                   # 首次串页 -> 只重定位
-
-
-def _region_guard_reject(elem: VisualElement,
-                         live_center: Optional[List[int]]) -> bool:
-    """[2026-07-06 (c) 用户: 出区块就 fail] True iff a retargeted click point
-    landed OUTSIDE the element's recorded region bbox — a mis-locate.
-
-    The retarget/re-perception can false-match a look-alike FAR from the
-    element (Color's sidebar-row crop matched the "Network" TITLE ->
-    live_center [1123,48], off the sidebar). An element can only move WITHIN
-    its own region — the region bbox bounds BOTH vertical AND horizontal
-    scroll/drag (the REGION box, not the element's x-column, so a
-    horizontally-scrolling region does not false-reject a valid move).
-    Elements with no region_bbox (not from a region scroll) are not guarded
-    (zero false reject). Caller drops the center -> fail-closed click skip.
-    """
-    rb = getattr(elem, "region_bbox", None)
-    if live_center is None or not rb:
-        return False
-    return not (rb[0] <= live_center[0] <= rb[2]
-                and rb[1] <= live_center[1] <= rb[3])
 
 
 class VisualTraversalEngine:
@@ -424,14 +403,13 @@ class VisualTraversalEngine:
         # 之前用 pHash 判身份、绕过 region-set,GNOME Settings 框架相似的子页被误判成
         # 已见帧 → 复用旧元素 → content 区块永不更新 → 全部假合并进 Network(暗坑)。
         # 每帧都真感知,region-set 身份才能生效。
-        # App-focus guard: keep traversal inside the target app; relaunch if a
-        # click/crash kicks us out to the launcher, recents, power menu, a crash
-        # dialog, or a different app — so off-app screens never become nodes.
+        # App-focus uses only Android task/activity or desktop window-owner
+        # metadata. Screenshot/VLM ownership guessing is intentionally absent.
         self.relaunch_fn = relaunch_fn
         self.focus_guard = (
             AppFocusGuard(
-                agent, app_name, cache=self.vlm_cache,
-                is_touch=self._is_touch, ledger=self.vlm_ledger)
+                env, app_name, is_touch=self._is_touch,
+                desktop_window_owner=desktop_window_owner)
             if focus_guard_enabled else None)
         self._relaunch_attempts = 0
 
@@ -515,6 +493,7 @@ class VisualTraversalEngine:
             back_fn=self._router_back,
             hard_reset_root_fn=self._router_hard_reset_root,
             verified_transition_fn=self._record_router_verified_transition,
+            attempt_outcome_fn=self._record_router_attempt_outcome,
             register_landing_fn=self._router_register_actual_landing,
             quarantined_edges=self._quarantined_edges)   # [问题1] 绕开串页隔离边
         from .state.resolver import IdentityResolver
@@ -711,7 +690,9 @@ class VisualTraversalEngine:
         return obs
 
     def _dismiss_interruptions(self, obs: Dict[str, Any],
-                               force_first: bool = False) -> Dict[str, Any]:
+                               force_first: bool = False,
+                               page_identity_flagged: bool = False
+                               ) -> Dict[str, Any]:
         """Close interruption popups overlaying the real page so the node we
         register is the app itself, not the popup (task #42: boot wizard / cookie /
         update / rating / permission / ad). Two-layer (用户): the grounding agent
@@ -720,7 +701,8 @@ class VisualTraversalEngine:
         non-standard keys / multi-step / decline-don't-accept all work). Bounded
         loop dismiss -> re-observe -> re-check so stacked popups clear and a
         mis-judged frame can't loop forever. Flag-guarded; fails safe (returns the
-        latest obs on any error) so it never blocks exploration.
+        latest obs on any error). A Page Identity trigger is allowed to block
+        registration when the interruption cannot be removed.
 
         force_first (用户 2026-07-08): at app startup, ASK THE DISMISSER on the very
         first frame even if the grounder did NOT flag is_interruption. Geometry-blind
@@ -731,7 +713,9 @@ class VisualTraversalEngine:
         the flag (cheap, avoids a VLM call once the app is clean)."""
         self._startup_surface_unresolved = False
         if (
-            bool(getattr(self.perception, "use_semantic_inventory", False))
+            not force_first
+            and not page_identity_flagged
+            and bool(getattr(self.perception, "use_semantic_inventory", False))
             and os.environ.get("GUIWALK_REGION_LAZY_INVENTORY", "1") == "1"
         ):
             # Region-lazy traversal registers the frontmost operable surface as
@@ -761,10 +745,13 @@ class VisualTraversalEngine:
             except Exception as e:
                 logger.debug("dismiss: perception failed (%s)", e)
                 return obs
-            flagged = getattr(self.perception, "last_is_interruption", False)
+            flagged = bool(getattr(
+                self.perception, "last_is_interruption", False))
+            if page_identity_flagged and _round == 0:
+                flagged = True
             # first startup frame: consult the dismiser regardless of the grounder
             # flag (it returns done on a normal page); afterwards trust the flag.
-            if not flagged and not force_first:
+            if not flagged and not force_first and not page_identity_flagged:
                 return obs  # no (longer an) interruption popup -> settled
             decision = self.interruption.decide(shot, els)
             btn = decision.get("button")
@@ -941,7 +928,6 @@ class VisualTraversalEngine:
 
     def _new_region_scroll_runtime(self, *, segment_override=None):
         return RegionScrollRuntime(RegionScrollContext(
-            agent=self.agent,
             perception=getattr(self, "perception", None),
             env=getattr(self, "env", None),
             region_registry=getattr(self, "region_registry", None),
@@ -961,8 +947,9 @@ class VisualTraversalEngine:
             cache_value_set=lambda value: self._set_runtime_attr(self, "_seg_cache_val", value)))
 
     def _segment_regions(self, shot, elements=None):
-        return self._new_region_scroll_runtime()._segment_regions_impl(
-            shot, elements)
+        # The model-backed legacy Region partitioner was retired. Formal
+        # Region-lazy traversal uses Page map + Region locator instead.
+        return []
 
     @staticmethod
     def _region_element_signature(elements):
@@ -1839,12 +1826,18 @@ class VisualTraversalEngine:
         if corrections is None:
             corrections = {}
             self._targeting_corrections = corrections
-        if reason == "no_effect" and count == 1:
-            observation = getattr(self, "_last_live_rebind_observation", None)
-            diagnostic = (
-                observation.get("diagnostic")
-                if isinstance(observation, dict) else None
-            )
+        observation = getattr(self, "_last_live_rebind_observation", None)
+        diagnostic = (
+            observation.get("diagnostic")
+            if isinstance(observation, dict) else None
+        )
+        if (count < 3 and reason in {
+                "visible_target_not_confirmed",
+                "scroll_map_target_not_confirmed"}):
+            grounding_correction = _live.grounding_correction_hint(diagnostic)
+            if grounding_correction:
+                corrections[key] = grounding_correction
+        elif reason == "no_effect" and count == 1:
             point = (
                 diagnostic.get("click_point_1000")
                 if isinstance(diagnostic, dict) else None
@@ -1991,98 +1984,35 @@ class VisualTraversalEngine:
             except Exception:
                 pass
 
-    def _state_page_or_occurrence_id(self, state_id: str) -> str:
-        data = self._state_data.get(str(state_id)) or {}
-        page_id = str(data.get("page_id") or "")
-        if page_id:
-            return page_id
-        try:
-            node = self.graph.graph.nodes.get(str(state_id), {})
-            page_id = str(node.get("page_id") or "")
-        except Exception:
-            page_id = ""
-        return page_id or str(state_id or "")
-
-    def _entry_source_page_id(self, state_id: str) -> str:
-        """Return the first verified forward host of one execution State."""
-        data = self._state_data.get(str(state_id)) or {}
-        stored = str(data.get("entry_source_page_id") or "")
-        if stored:
-            return stored
-        edges = list(getattr(self.graph, "action_edges", ()) or ())
-        indexed = list(enumerate(edges))
-        indexed.sort(key=lambda item: (
-            int(item[1].get("action_index") or 10 ** 12), item[0]))
-        non_entry_effects = {
-            "return", "dismiss_overlay", "return_native_action",
-            "return_via_control", "shared_action",
-        }
-        for _index, edge in indexed:
-            if str(edge.get("target") or "") != str(state_id):
-                continue
-            source = str(edge.get("source") or "")
-            if not source or source == str(state_id):
-                continue
-            effect_kind = str(edge.get("effect_kind") or "forward").casefold()
-            if effect_kind in non_entry_effects:
-                continue
-            return self._state_page_or_occurrence_id(source)
-        return ""
-
-    def _router_candidate_matches_source(
-            self, candidate_id: str, source_id: str,
-            step: Optional[Dict[str, Any]]) -> bool:
-        """Keep Page identity broad while execution occurrences stay host-local."""
-        if not source_id or not step:
-            return True
-        effect_kind = str(step.get("effect_kind") or "forward").casefold()
-        if effect_kind in {
-                "return", "dismiss_overlay", "return_native_action",
-                "return_via_control", "shared_action"}:
-            return True
-        entry_page = self._entry_source_page_id(candidate_id)
-        if not entry_page:
-            return True
-        source_page = self._state_page_or_occurrence_id(source_id)
-        return not source_page or source_page == entry_page
-
-    def _router_identity_candidates_for_source(
-            self, candidate_ids, source_id: str,
-            step: Optional[Dict[str, Any]]):
-        candidate_ids = list(dict.fromkeys(str(item) for item in candidate_ids))
-        compatible = [
-            state_id for state_id in candidate_ids
-            if self._router_candidate_matches_source(
-                state_id, str(source_id or ""), step)
-        ]
-        return compatible or candidate_ids
-
-    def _accept_router_identity_candidate(
-            self, candidate_id: str, source_id: str,
-            step: Optional[Dict[str, Any]]) -> bool:
-        if self._router_candidate_matches_source(
-                candidate_id, str(source_id or ""), step):
-            return True
-        self._router_source_local_page_match = {
-            "source_id": str(source_id or ""),
-            "state_id": str(candidate_id),
-        }
-        self._router_diagnostic(
-            "router_identity_source_occurrence_split",
-            source_id=source_id, matched_state_id=candidate_id,
-            entry_source_page_id=self._entry_source_page_id(candidate_id),
-            current_source_page_id=self._state_page_or_occurrence_id(
-                str(source_id or "")),
-        )
-        return False
-
     def _router_identify(self, obs, source_id=None, step=None):
         """Use the same identity service as ordinary landing registration."""
-        self._router_source_local_page_match = None
         try:
             shot = obs.get("screenshot") if isinstance(obs, dict) else None
             if (shot and bool(getattr(
                     self.perception, "use_semantic_inventory", False))):
+                step = dict(step or {})
+                source_reference = step.get("_source_reference_screenshot")
+                intended_target = str(
+                    step.get("intended_target") or step.get("dst") or "")
+                if (
+                    str(step.get("provenance") or "") == "reverse_probe"
+                    and intended_target
+                    and isinstance(source_reference, bytes)
+                    and source_reference
+                ):
+                    compare_page = getattr(
+                        getattr(self, "page_judge", None),
+                        "compare_page", None)
+                    if callable(compare_page):
+                        same_source = compare_page(source_reference, shot)
+                        self._router_diagnostic(
+                            "reverse_probe_source_frame_identity",
+                            source_id=source_id,
+                            intended_target=intended_target,
+                            same_page=same_source,
+                        )
+                        if same_source is True:
+                            return intended_target
                 resolver = getattr(self, "identity_resolver", None)
                 if resolver is None:
                     from .state.resolver import IdentityResolver
@@ -2096,10 +2026,27 @@ class VisualTraversalEngine:
                             if getattr(self, "router", None) else []),
                     )
                     self.identity_resolver = resolver
+                step_action = dict(step.get("action") or {})
+                step_parameters = (
+                    step_action.get("parameters")
+                    if isinstance(step_action.get("parameters"), dict)
+                    else step_action
+                )
+                clicked_point = [
+                    step_parameters.get("x"), step_parameters.get("y")]
+                if any(value is None for value in clicked_point):
+                    clicked_point = (
+                        (step or {}).get("point")
+                        or (step or {}).get("center")
+                    )
                 resolution = resolver.resolve(
                     shot,
                     source_id=str(source_id or ""),
-                    clicked_label=str((step or {}).get("name") or ""),
+                    clicked_label=str(step.get("name") or ""),
+                    clicked_bbox=(
+                        step.get("bbox")
+                        or step.get("bbox_xywh")),
+                    clicked_point=clicked_point,
                 )
                 self._router_diagnostic(
                     "router_identity_resolution",
@@ -2110,30 +2057,6 @@ class VisualTraversalEngine:
                     exact=resolution.exact,
                 )
                 if not resolution.known:
-                    return None
-                expected_id = str((step or {}).get("dst") or "")
-                if (
-                    expected_id
-                    and resolution.state_id != expected_id
-                    and expected_id in self._state_data
-                ):
-                    from .state.map_guided import candidate_payloads
-                    expected = candidate_payloads(
-                        [expected_id], self.registry, self._node_descriptor)
-                    expected_choice = (
-                        self.page_judge.which_page(
-                            shot, expected, current_observation=None)
-                        if expected else "UNRESOLVED"
-                    )
-                    if expected_choice == expected_id:
-                        resolution = type(resolution)(
-                            "known", expected_id,
-                            str(getattr(
-                                self.page_judge, "last_reason", "") or ""),
-                            False,
-                        )
-                if not self._accept_router_identity_candidate(
-                        resolution.state_id, str(source_id or ""), step):
                     return None
                 return resolution.state_id
             els = self.perception.detect_and_name(shot) if shot else None
@@ -2150,14 +2073,14 @@ class VisualTraversalEngine:
         source_id = str(source_id or "")
         if not shot or source_id not in self._state_data:
             return None
-        if self.focus_guard is not None and not self._is_target_app_foreground(shot):
+        if (self.focus_guard is not None
+                and self._is_target_app_foreground(shot) is not True):
             self._router_diagnostic(
                 "router_actual_landing_rejected", source_id=source_id,
-                reason="off_app")
+                reason=str(getattr(
+                    self.focus_guard, "last_kind", "focus_unknown")))
             return None
         source = self._state_data[source_id]
-        source_local_match = getattr(
-            self, "_router_source_local_page_match", None)
         action = dict(step.get("action") or {})
         if not action:
             if (step.get("virtual_action")
@@ -2189,15 +2112,13 @@ class VisualTraversalEngine:
                 transition={
                     "source_id": source_id,
                     "clicked_label": label,
-                    "requires_fresh_observation": True,
+                    "clicked_bbox": (
+                        step.get("bbox") or step.get("bbox_xywh")),
+                    "clicked_point": (
+                        step.get("point") or step.get("center")),
+                    "requires_fresh_observation": bool(
+                        step.get("requires_fresh_observation")),
                     "effect_kind": str(step.get("effect_kind") or "forward"),
-                    "force_new_occurrence": bool(
-                        isinstance(source_local_match, dict)
-                        and str(source_local_match.get("source_id") or "")
-                        == source_id),
-                    "matched_page_state_id": (
-                        str(source_local_match.get("state_id") or "")
-                        if isinstance(source_local_match, dict) else ""),
                 },
             )
         except PerceptionUnavailable as exc:
@@ -2436,6 +2357,224 @@ class VisualTraversalEngine:
                                     detail=str(exc)[:200])
             return RouterClickResult.dispatch_unknown(obs, "env_error")
 
+    def _update_router_probe_attempt(
+            self, step, *, status: str, outcome: str,
+            detail: str = "", target: Optional[str] = None,
+            landing_verified: Optional[bool] = None,
+            committed: bool = False) -> None:
+        """Update the pre-dispatch reverse-probe attempt, when present."""
+        event_index = step.get("probe_event_index")
+        if event_index is None:
+            return
+        try:
+            attempt = self.graph.action_attempt(int(event_index))
+            evidence = dict(attempt.get("evidence") or {})
+            reverse = dict(evidence.get("reverse_probe") or {})
+            reverse.update({
+                "status": str(status or ""),
+                "trigger_forward_attempt_id": str(
+                    step.get("trigger_forward_attempt_id") or ""),
+                "intended_target": str(step.get("intended_target") or ""),
+            })
+            if target is not None:
+                reverse["actual_target"] = str(target or "")
+            evidence["reverse_probe"] = reverse
+            changes = {
+                "outcome": str(outcome or status or ""),
+                "detail": str(detail or ""),
+                "landing_verified": landing_verified,
+                "committed": bool(committed),
+                "evidence": evidence,
+            }
+            if target is not None:
+                changes["target"] = str(target or "")
+            self.graph.update_action_event(int(event_index), **changes)
+        except Exception as exc:
+            logger.warning("failed to update reverse-probe attempt: %s", exc)
+
+    def _save_action_attempt_screenshot(
+            self, event_index: Optional[int], phase: str,
+            screenshot_bytes: Optional[bytes]) -> Optional[str]:
+        """Save one attempt frame and attach its relative path to graph evidence."""
+        if event_index is None or not screenshot_bytes:
+            return None
+        writer = getattr(self, "writer", None)
+        save = getattr(writer, "save_action_attempt_screenshot", None)
+        if not callable(save):
+            return None
+        try:
+            attempt = self.graph.action_attempt(int(event_index))
+            source_id = str(attempt.get("source") or "")
+            action = dict(attempt.get("action") or {})
+            selector = dict(action.get("selector") or {})
+            region_id = str(selector.get("region_id") or "")
+            state = self._state_data.get(source_id) or {}
+            region_description = ""
+            for block in state.get("semantic_blocks", []) or []:
+                if str(block.get("region_id") or "") != region_id:
+                    continue
+                region_description = str(
+                    block.get("name") or block.get("role")
+                    or block.get("description") or "")
+                break
+            element_description = str(
+                attempt.get("element_label")
+                or selector.get("element_label")
+                or action.get("action_type")
+                or "native action")
+            path = save(
+                source_state_id=source_id,
+                page_description=str(
+                    state.get("page_name") or source_id or "page"),
+                region_id=region_id,
+                region_description=region_description,
+                element_id=str(attempt.get("element_id") or ""),
+                element_description=element_description,
+                attempt_id=str(
+                    attempt.get("attempt_id") or event_index),
+                phase=phase,
+                screenshot_bytes=screenshot_bytes,
+            )
+            if not path:
+                return None
+            evidence = dict(attempt.get("evidence") or {})
+            screenshots = dict(evidence.get("screenshots") or {})
+            screenshots[str(phase)] = path
+            evidence["screenshots"] = screenshots
+            self.graph.update_action_event(
+                int(event_index), evidence=evidence)
+            return path
+        except Exception as exc:
+            logger.warning(
+                "failed to persist action attempt %s screenshot: %s",
+                phase, exc)
+            return None
+
+    @staticmethod
+    def _router_attempt_event_index(step) -> Optional[int]:
+        for key in ("probe_event_index", "route_event_index"):
+            value = step.get(key)
+            if value is not None:
+                return int(value)
+        return None
+
+    @staticmethod
+    def _router_action_material(step):
+        effect_kind = str(step.get("effect_kind") or "forward")
+        is_return = effect_kind in {"return", "dismiss_overlay"}
+        step_name = str(step.get("name") or "").strip()
+        has_control = bool(step_name) and not bool(step.get("virtual_action")) \
+            and not step_name.startswith("__NATIVE_ACTION__") \
+            and step_name != "__NAVIGATE_BACK__"
+        label = step_name if has_control else ""
+        region = str(step.get("region") or "") if has_control else ""
+        description = (
+            "Dismiss the current overlay and reveal the verified host surface"
+            if effect_kind == "dismiss_overlay" else
+            "Leave the current surface and return to the verified parent surface"
+        ) if is_return else "verified peer-navigation route hop"
+        action = dict(step.get("action") or {}) or (
+            {"action_type": "BACK", "selector": {
+                "virtual_action": "navigate_back",
+                "description": description,
+            }, "parameters": {
+                "scope": "platform_navigation", "virtual": True}}
+            if is_return else
+            {"action_type": "CLICK", "selector": {
+                "element_label": label, "region": region}}
+        )
+        return effect_kind, label, region, description, action
+
+    def _ensure_router_action_attempt(self, step, action) -> int:
+        event_index = self._router_attempt_event_index(step)
+        if event_index is not None:
+            return event_index
+        _effect_kind, label, region, description, _stable_action = \
+            self._router_action_material(step)
+        evidence = {
+            "route_context": str(step.get("route_context") or ""),
+            "prediction_provenance": str(step.get("provenance") or ""),
+            "predicted_target": str(step.get("dst") or ""),
+        }
+        event_index = self.graph.record_action_event(
+            source=str(step.get("source_id") or ""),
+            target="",
+            action=action,
+            element_id=_element_id_text(step.get("element_id")),
+            element_label=label,
+            semantic_description=description,
+            region=region,
+            outcome="attempted",
+            detail="Router action ready for dispatch",
+            landing_verified=None,
+            committed=False,
+            evidence=evidence,
+        )
+        step["route_event_index"] = int(event_index)
+        return int(event_index)
+
+    def _update_router_action_attempt(
+            self, step, *, outcome: str, detail: str = "",
+            target: Optional[str] = None,
+            landing_verified: Optional[bool] = None,
+            committed: bool = False) -> None:
+        if step.get("probe_event_index") is not None:
+            self._update_router_probe_attempt(
+                step, status=outcome, outcome=outcome, detail=detail,
+                target=target, landing_verified=landing_verified,
+                committed=committed)
+            return
+        event_index = step.get("route_event_index")
+        if event_index is None:
+            return
+        try:
+            attempt = self.graph.action_attempt(int(event_index))
+            evidence = dict(attempt.get("evidence") or {})
+            evidence.update({
+                "route_context": str(step.get("route_context") or ""),
+                "prediction_provenance": str(
+                    step.get("provenance") or ""),
+                "predicted_target": str(step.get("dst") or ""),
+            })
+            if target is not None:
+                evidence["actual_target"] = str(target or "")
+            changes = {
+                "outcome": str(outcome or ""),
+                "detail": str(detail or ""),
+                "landing_verified": landing_verified,
+                "committed": bool(committed),
+                "evidence": evidence,
+            }
+            if target is not None:
+                changes["target"] = str(target or "")
+            self.graph.update_action_event(int(event_index), **changes)
+        except Exception as exc:
+            logger.warning("failed to update Router action attempt: %s", exc)
+
+    def _record_router_attempt_outcome(
+            self, step, target_id: Optional[str], outcome: str) -> None:
+        detail = {
+            "no_effect": (
+                "Router dispatched the action but live identity remained "
+                "on the source State"),
+            "identity_unknown": (
+                "Router dispatched the action but could not identify "
+                "the live landing"),
+            "transitioned_consistent": (
+                "Router replayed the verified action and confirmed "
+                "the expected live landing"),
+        }.get(str(outcome or ""), str(outcome or ""))
+        committed = str(outcome or "") == "transitioned_consistent"
+        self._update_router_action_attempt(
+            step,
+            outcome=str(outcome or ""),
+            detail=detail,
+            target=target_id,
+            landing_verified=target_id is not None,
+            committed=committed,
+        )
+        self._maybe_save()
+
     def _router_execute_action(self, step, obs):
         """Execute one VLM-selected native OSWorld/AndroidWorld action.
 
@@ -2449,6 +2588,9 @@ class VisualTraversalEngine:
         action = dict(step.get("action") or {})
         action_type = str(action.get("action_type") or "").strip()
         if not action_type:
+            self._update_router_probe_attempt(
+                step, status="not_attempted", outcome="not_attempted",
+                detail="missing_action_type", landing_verified=False)
             return RouterClickResult.not_attempted(obs, "missing_action_type")
         if action_type == "BACK" and not getattr(self, "_is_touch", False):
             action = {"action_type": "PRESS", "parameters": {"key": "esc"}}
@@ -2472,6 +2614,10 @@ class VisualTraversalEngine:
             if len(matches) == 1:
                 target = matches[0]
             elif stable_id:
+                self._update_router_probe_attempt(
+                    step, status="grounding_failed",
+                    outcome="grounding_failed",
+                    detail="stable_target_missing", landing_verified=False)
                 return RouterClickResult.not_attempted(
                     obs, "stable_target_missing")
             else:
@@ -2495,11 +2641,20 @@ class VisualTraversalEngine:
                 obs = map_result["observation"]
                 center = map_result["center"]
                 if center is None:
+                    self._update_router_probe_attempt(
+                        step, status="grounding_failed",
+                        outcome="grounding_failed",
+                        detail="scroll_map_target_not_confirmed",
+                        landing_verified=False)
                     return RouterClickResult.not_attempted(
                         obs, "scroll_map_target_not_confirmed")
             else:
                 center = self._live_center_for(target, obs)
             if center is None:
+                self._update_router_probe_attempt(
+                    step, status="grounding_failed",
+                    outcome="grounding_failed",
+                    detail="targeting_failed", landing_verified=False)
                 return RouterClickResult.not_attempted(obs, "targeting_failed")
             if action_type[:1].islower():
                 action.update({"x": int(center[0]), "y": int(center[1])})
@@ -2507,12 +2662,30 @@ class VisualTraversalEngine:
                 parameters = dict(action.get("parameters") or {})
                 parameters.update({"x": int(center[0]), "y": int(center[1])})
                 action["parameters"] = parameters
+        before_shot = (
+            obs.get("screenshot") if isinstance(obs, dict) else None)
+        step["_action_before_screenshot"] = before_shot
+        event_index = self._ensure_router_action_attempt(step, action)
+        self._save_action_attempt_screenshot(
+            event_index, "before", before_shot)
         try:
             obs2 = self.env.step(action, pause=DEFAULT_PAUSE)
+            self._update_router_action_attempt(
+                step, outcome="executed",
+                detail="action dispatched; awaiting fresh identity",
+                landing_verified=None)
             if self._settle_enabled:
                 obs2 = self._settle(obs2)
+            after_shot = (
+                obs2.get("screenshot") if isinstance(obs2, dict) else None)
+            step["_action_after_screenshot"] = after_shot
+            self._save_action_attempt_screenshot(
+                event_index, "after", after_shot)
             return RouterClickResult.action_dispatched(obs2)
         except Exception as exc:
+            self._update_router_action_attempt(
+                step, outcome="dispatch_unknown",
+                detail=str(exc)[:200], landing_verified=False)
             self._router_diagnostic(
                 "router_native_action_dispatched",
                 source_id=step.get("source_id"), action_type=action_type,
@@ -2521,39 +2694,8 @@ class VisualTraversalEngine:
 
     def _record_router_verified_transition(self, source_id, target_id, step):
         """Persist a Router hop only after live identity proved its landing."""
-        effect_kind = str(step.get("effect_kind") or "forward")
-        is_return = effect_kind in {
-            "return", "dismiss_overlay", "return_native_action"}
-        # Virtual Back intentionally has no element id/label/Region. Router
-        # derives its internal route key from effect_kind when reading the edge.
-        step_name = str(step.get("name") or "").strip()
-        has_control = bool(step_name) and not bool(step.get("virtual_action")) \
-            and not step_name.startswith("__NATIVE_ACTION__") \
-            and step_name != "__NAVIGATE_BACK__"
-        label = (str(step.get("name") or "")
-                 if has_control else "")
-        # Platform Back has no visual source Region, so it cannot affect Region
-        # coverage or appear as a normal traversal candidate.
-        region = (str(step.get("region") or "")
-                  if has_control else "")
-        description = (
-            "Dismiss the current overlay and reveal the verified host surface"
-            if effect_kind == "dismiss_overlay" else
-            "Leave the current surface and return to the verified parent surface"
-        ) if is_return else (
-            "VLM-selected control returned to the verified previous page"
-            if effect_kind == "return_via_control"
-            else "verified peer-navigation route hop")
-        action = dict(step.get("action") or {}) or (
-            {"action_type": "BACK", "selector": {
-                "virtual_action": "navigate_back",
-                "description": description,
-            }, "parameters": {
-                "scope": "platform_navigation", "virtual": True}}
-            if is_return else
-            {"action_type": "CLICK", "selector": {
-                "element_label": label, "region": region}}
-        )
+        effect_kind, label, region, description, action = \
+            self._router_action_material(step)
         target_data = self._state_data.get(str(target_id)) or {}
         prediction_match = step.get("prediction_match")
         evidence = {
@@ -2571,15 +2713,93 @@ class VisualTraversalEngine:
             note = (
                 f"Router prediction {step.get('predicted_target')} mismatched; "
                 f"live identity verified {target_id}")
-        event_index = self.graph.record_action_event(
-            source=str(source_id), target=str(target_id), action=action,
-            element_id=_element_id_text(step.get("element_id")),
-            element_label=label, semantic_description=description,
-            region=region, outcome="transitioned_consistent", detail=note,
-            landing_verified=True,
-            target_page_name=str(target_data.get("page_name") or ""),
-            committed=False, evidence=evidence,
-        )
+        probe_event_index = step.get("probe_event_index")
+        route_event_index = step.get("route_event_index")
+        if probe_event_index is not None:
+            try:
+                prior = self.graph.action_attempt(int(probe_event_index))
+                merged_evidence = dict(prior.get("evidence") or {})
+                merged_evidence.update(evidence)
+                reverse = dict(merged_evidence.get("reverse_probe") or {})
+                intended = str(
+                    reverse.get("intended_target")
+                    or step.get("intended_target") or "")
+                reverse.update({
+                    "status": (
+                        "verified_to_source"
+                        if str(target_id) == intended
+                        else "landed_elsewhere"),
+                    "actual_target": str(target_id),
+                })
+                merged_evidence["reverse_probe"] = reverse
+                self.graph.update_action_event(
+                    int(probe_event_index),
+                    target=str(target_id),
+                    outcome="transitioned_consistent",
+                    detail=note,
+                    landing_verified=True,
+                    target_page_name=str(target_data.get("page_name") or ""),
+                    committed=False,
+                    evidence=merged_evidence,
+                )
+                event_index = int(probe_event_index)
+            except Exception as exc:
+                logger.warning(
+                    "failed to reuse reverse-probe attempt for verified "
+                    "landing: %s", exc)
+                event_index = self.graph.record_action_event(
+                    source=str(source_id), target=str(target_id), action=action,
+                    element_id=_element_id_text(step.get("element_id")),
+                    element_label=label, semantic_description=description,
+                    region=region, outcome="transitioned_consistent",
+                    detail=note, landing_verified=True,
+                    target_page_name=str(target_data.get("page_name") or ""),
+                    committed=False, evidence=evidence,
+                )
+        elif route_event_index is not None:
+            try:
+                prior = self.graph.action_attempt(int(route_event_index))
+                merged_evidence = dict(prior.get("evidence") or {})
+                merged_evidence.update(evidence)
+                self.graph.update_action_event(
+                    int(route_event_index),
+                    target=str(target_id),
+                    outcome="transitioned_consistent",
+                    detail=note,
+                    landing_verified=True,
+                    target_page_name=str(
+                        target_data.get("page_name") or ""),
+                    committed=False,
+                    evidence=merged_evidence,
+                )
+                event_index = int(route_event_index)
+            except Exception as exc:
+                logger.warning(
+                    "failed to reuse Router action attempt for verified "
+                    "landing: %s", exc)
+                event_index = self.graph.record_action_event(
+                    source=str(source_id), target=str(target_id), action=action,
+                    element_id=_element_id_text(step.get("element_id")),
+                    element_label=label, semantic_description=description,
+                    region=region, outcome="transitioned_consistent",
+                    detail=note, landing_verified=True,
+                    target_page_name=str(target_data.get("page_name") or ""),
+                    committed=False, evidence=evidence,
+                )
+        else:
+            event_index = self.graph.record_action_event(
+                source=str(source_id), target=str(target_id), action=action,
+                element_id=_element_id_text(step.get("element_id")),
+                element_label=label, semantic_description=description,
+                region=region, outcome="transitioned_consistent", detail=note,
+                landing_verified=True,
+                target_page_name=str(target_data.get("page_name") or ""),
+                committed=False, evidence=evidence,
+            )
+        self._save_action_attempt_screenshot(
+            event_index, "before", step.get("_action_before_screenshot"))
+        self._save_action_attempt_screenshot(
+            event_index, "after", step.get("_action_after_screenshot"))
         self.graph.add_transition(
             str(source_id), str(target_id), action,
             element_id=_element_id_text(step.get("element_id")),
@@ -2601,8 +2821,18 @@ class VisualTraversalEngine:
             matches = [
                 element for element in
                 (self._state_data.get(str(source_id)) or {}).get("elements", [])
-                if _element_id_text(getattr(element, "id", None)) == wanted_id
-                and str(getattr(element, "region_id", "") or "") == wanted_region
+                if (
+                    (wanted_id and _element_id_text(
+                        getattr(element, "id", None)) == wanted_id)
+                    or (not wanted_id and _norm_name(
+                        getattr(element, "name", "") or "")
+                        == _norm_name(label))
+                )
+                and (
+                    not wanted_region
+                    or str(getattr(element, "region_id", "") or "")
+                    == wanted_region
+                )
                 and _norm_name(getattr(element, "name", "") or "")
                 == _norm_name(label)
             ]
@@ -2610,7 +2840,7 @@ class VisualTraversalEngine:
                 matched = matches[0]
                 matched.exploration_status = "complete"
                 matched.exploration_reason = (
-                    "landing-verified return action")
+                    "landing-verified reverse action")
                 self._commit_explored(str(source_id), matched, False)
                 persist = getattr(self, "_persist_exploration_state", None)
                 if callable(persist):
@@ -2636,24 +2866,12 @@ class VisualTraversalEngine:
         self, obs: Dict[str, Any], before_shot: Optional[bytes],
         element, source_id: str,
     ) -> Tuple[Dict[str, Any], bool, bool]:
-        """Judge focus with the source screen and dispatched target as context."""
-        if getattr(self, "focus_guard", None) is None or not before_shot:
-            return self._ensure_on_app(obs)
-        source_data = self._state_data.get(source_id) or {}
-        return self._ensure_on_app(obs, focus_context={
-            "previous_screenshot": before_shot,
-            "source_interface": str(
-                source_data.get("page_name") or "(unknown)"),
-            "activated_control": str(
-                getattr(element, "name", "") or "(unknown)"),
-            "control_purpose": str(
-                getattr(element, "purpose", "") or "(unknown)"),
-            "expected_immediate_effect": str(getattr(
-                element, "expected_immediate_effect", "") or "(unknown)"),
-        })
+        """Check system-owned foreground state after an action."""
+        del before_shot, element, source_id
+        return self._ensure_on_app(obs)
 
     def _ensure_on_app(
-        self, obs: Dict[str, Any], *, focus_context=None,
+        self, obs: Dict[str, Any],
     ) -> Tuple[Dict[str, Any], bool, bool]:
         """Guarantee ``obs`` is a screen INSIDE the target app.
 
@@ -2673,13 +2891,13 @@ class VisualTraversalEngine:
             REFUSE to register the off-app screen (fail-CLOSED, no junk node)
             and abort the run instead of looping forever.
 
-        On guard-disabled / no relaunch_fn the obs is returned unchanged with
-        ``on_app=True`` (we can't tell / can't recover, so don't block).
+        When system ownership remains unavailable after one stable re-read,
+        return ``on_app=False`` with ``focus_unknown`` and do not mutate the GUI.
         """
         self._last_off_app_kind = ""
         self._last_off_app_reason = ""
         self._last_off_app_recovered_by_back = False
-        if self.focus_guard is None or self.relaunch_fn is None:
+        if self.focus_guard is None:
             return obs, False, True
         shot = obs.get("screenshot")
         if not shot:
@@ -2691,42 +2909,37 @@ class VisualTraversalEngine:
             self._last_off_app_reason = "observation has no screenshot"
             on_app = False
         else:
-            on_app = self._is_target_app_foreground(
-                shot, focus_context=focus_context)
-        if not on_app and shot:
-            self._last_off_app_kind = getattr(
-                self.focus_guard, "last_kind", "unknown") or "unknown"
-            self._last_off_app_reason = getattr(
-                self.focus_guard, "last_reason", "") or ""
-        # [agent transcript] record the看家工 verdict (in/out of app) per check.
-        self.review_debug.record_agent(
-            "app_focus", step=self._action_count,
-            verdict=("on_app" if on_app else "off_app"),
-            reason=getattr(self.focus_guard, "last_reason", ""))
-        # [transient-frame grace] A single off-app verdict right after a click is
-        # often a page-transition / load frame (the window is momentarily repainting
-        # so the shot is a bare desktop) — NOT a real leave. Settle one more frame
-        # and re-judge before anything drastic; only a persistent off-app proceeds
-        # to dismiss/relaunch. Kills the "clicked Sound -> desktop frame -> relaunch,
-        # losing the page" flake (2026-07-03, settings).
-        if not on_app:
+            on_app = self._is_target_app_foreground(shot)
+        # Window/task metadata can be transiently false or unavailable while an
+        # action settles. Re-read once before any recovery mutation.
+        if on_app is not True and shot:
             try:
                 settled = self._settle(obs) if self._settle_enabled else obs
                 s2 = settled.get("screenshot") if settled else None
                 if s2:
-                    settled_on_app = self._is_target_app_foreground(
-                        s2, focus_context=focus_context)
-                    if settled_on_app:
-                        on_app = True
-                        obs = settled
-                        shot = s2
-                    else:
-                        self._last_off_app_kind = getattr(
-                            self.focus_guard, "last_kind", "unknown") or "unknown"
-                        self._last_off_app_reason = getattr(
-                            self.focus_guard, "last_reason", "") or ""
+                    on_app = self._is_target_app_foreground(s2)
+                    obs = settled
+                    shot = s2
             except Exception:
                 pass
+        if on_app is None:
+            self._last_off_app_kind = "focus_unknown"
+            self._last_off_app_reason = (
+                getattr(self.focus_guard, "last_reason", "")
+                or "system foreground ownership unavailable")
+            self.review_debug.record_event(
+                "system_app_focus", step=self._action_count,
+                verdict="focus_unknown", reason=self._last_off_app_reason)
+            return obs, False, False
+        if on_app is False and shot:
+            self._last_off_app_kind = getattr(
+                self.focus_guard, "last_kind", "external_app") or "external_app"
+            self._last_off_app_reason = getattr(
+                self.focus_guard, "last_reason", "") or "left target app"
+        self.review_debug.record_event(
+            "system_app_focus", step=self._action_count,
+            verdict=("on_app" if on_app else "off_app"),
+            reason=getattr(self.focus_guard, "last_reason", ""))
         # Cheap dismiss first: an OS permission dialog or a GMS/Google sign-in
         # overlay popped ON TOP of the target app is usually closed by a single
         # BACK, leaving us right where we were — far cheaper than a kill+relaunch
@@ -2741,11 +2954,19 @@ class VisualTraversalEngine:
                 )
                 obs = self.env.step(action, pause=DEFAULT_PAUSE)
                 shot = obs.get("screenshot")
-                if shot and self._is_target_app_foreground(shot):
+                after_back = (
+                    self._is_target_app_foreground(shot) if shot else False)
+                if after_back is True:
                     logger.info("focus guard: BACK dismissed an off-app overlay "
                                 "(OS/GMS dialog) — stayed in '%s'", self.app_name)
                     on_app = True
                     self._last_off_app_recovered_by_back = True
+                elif after_back is None:
+                    self._last_off_app_kind = "focus_unknown"
+                    self._last_off_app_reason = (
+                        getattr(self.focus_guard, "last_reason", "")
+                        or "system foreground ownership unavailable")
+                    return obs, False, False
                 elif shot:
                     self._last_off_app_kind = getattr(
                         self.focus_guard, "last_kind", "unknown") or "unknown"
@@ -2755,6 +2976,8 @@ class VisualTraversalEngine:
                 logger.debug("focus guard: BACK-dismiss failed (%s)", e)
         attempts = 0
         relaunched = False
+        if not on_app and self.relaunch_fn is None:
+            return obs, False, False
         while attempts < self.MAX_RELAUNCH_ATTEMPTS and not on_app:
             attempts += 1
             self._relaunch_attempts += 1
@@ -2770,6 +2993,12 @@ class VisualTraversalEngine:
             if not shot:
                 return obs, relaunched, False
             on_app = self._is_target_app_foreground(shot)
+            if on_app is None:
+                self._last_off_app_kind = "focus_unknown"
+                self._last_off_app_reason = (
+                    getattr(self.focus_guard, "last_reason", "")
+                    or "system foreground ownership unavailable")
+                return obs, relaunched, False
         if not on_app:
             logger.warning("focus guard: still OFF-APP after %d relaunch attempts "
                            "for '%s' — refusing to register off-app screen",
@@ -2777,48 +3006,51 @@ class VisualTraversalEngine:
         return obs, relaunched, on_app
 
     def _is_target_app_foreground(
-        self, shot: bytes, *, focus_context=None,
-    ) -> bool:
-        """Prefer platform window/task ownership; use VLM only if unavailable."""
-        if getattr(self, "_is_touch", True):
-            verdict = is_app_foreground(self.env, self.app_name)
-            if verdict is not None:
-                if self.focus_guard is not None:
-                    self.focus_guard.last_kind = (
-                        "on_app" if verdict else "different_app")
-                    self.focus_guard.last_reason = "Android foreground activity"
-                return verdict
-        elif self.desktop_window_owner is not None:
-            verdict = self.desktop_window_owner.is_foreground()
-            if verdict is not None:
-                if self.focus_guard is not None:
-                    self.focus_guard.last_kind = (
-                        "on_app" if verdict else "external_app")
-                    self.focus_guard.last_reason = (
-                        self.desktop_window_owner.last_reason)
-                return verdict
-        return self.focus_guard.on_app(shot, context=focus_context)
+        self, shot: bytes,
+    ) -> Optional[bool]:
+        """Return platform-owned foreground state without image inference."""
+        if self.focus_guard is None:
+            return None
+        return self.focus_guard.on_app(shot)
 
     def _node_descriptor(self, state_id: str) -> Optional[Dict[str, Any]]:
         """Return a compact human-readable identity candidate description."""
         data = self._state_data.get(state_id)
         if not data:
             return None
+        regions = []
         seen = set()
-        targets = []
-        for e in (data.get("elements") or []):
-            nm = " ".join(str(getattr(e, "name", "") or "").split())
-            low = nm.casefold()
-            if low not in seen:
-                seen.add(low)
-                targets.append(nm)
-        targets = [name for name in targets if name]
-        if not targets and not data.get("semantic_blocks"):
-            return None
-        return {
-            "name": str(data.get("page_name") or "").strip(),
-            "targets": targets,
+        for block in data.get("semantic_blocks") or []:
+            name = " ".join(str(
+                block.get("role") or block.get("name") or "").split())
+            description = " ".join(str(
+                block.get("description") or "").split())
+            key = (name.casefold(), description.casefold())
+            if key in seen or not (name or description):
+                continue
+            seen.add(key)
+            regions.append({
+                "name": name,
+                "description": description,
+            })
+        descriptor = {
+            "interface_name": str(data.get("page_name") or "").strip(),
         }
+        if regions:
+            descriptor["regions"] = regions
+            return descriptor
+        targets = []
+        seen_targets = set()
+        for element in data.get("elements") or []:
+            name = " ".join(str(
+                getattr(element, "name", "") or "").split())
+            if name and name.casefold() not in seen_targets:
+                seen_targets.add(name.casefold())
+                targets.append(name)
+        if not targets:
+            return None
+        descriptor["visible_entries"] = targets
+        return descriptor
 
     def _arrival_region_set(self, obs, elements, *,
                             force_region_refresh: bool = False):
@@ -3283,6 +3515,10 @@ class VisualTraversalEngine:
         runtime usable as a fresh run.
         """
         rebuilt = self._resume_rebuilder.build(graph)
+        resume_sync_live_to_graph(
+            rebuilt.graph, rebuilt.state_data, rebuilt.visited_uids)
+        assert_runtime_state_consistent(
+            rebuilt.graph, rebuilt.state_data, registry=rebuilt.registry)
 
         # These are plain reference assignments and cannot invoke model/runtime
         # work.  Rebind every collaborating object before exposing the save hook.
@@ -3384,6 +3620,8 @@ class VisualTraversalEngine:
             self._state_data,
             getattr(self, "_visited_uids", set()) or set(),
         )
+        assert_runtime_state_consistent(
+            graph, self._state_data, registry=self.registry)
 
     def _maybe_save(self) -> None:
         if self._action_count % GRAPH_SAVE_INTERVAL == 0:

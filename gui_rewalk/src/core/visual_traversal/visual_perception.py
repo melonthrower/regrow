@@ -25,7 +25,6 @@ from PIL import Image, ImageDraw, ImageFont
 from .capability_discovery import normalize_semantic_text
 from .stateful import normalize_state_key
 from .prompts.grounding import (
-    REGION_LONG_INVENTORY_PROMPT,
     SCROLL_MAP_TARGET_PROMPT,
     SCROLL_VIEWPORT_REVIEW_PROMPT,
     SEMANTIC_INVENTORY_PROMPT,
@@ -1356,26 +1355,26 @@ class VisualPerception:
         responses: List[str] = []
         batch_size = REGION_LONG_INVENTORY_MAX_VIEWS_PER_CALL
         batch_count = (len(views) + batch_size - 1) // batch_size
-        from .visual_cache import predict_mm_role
+        from .block_first_inventory import BlockFirstInventoryExperiment
+        inventory = BlockFirstInventoryExperiment(
+            self.agent, ledger=getattr(self, "vlm_ledger", None))
+        context = {
+            "interface_name": str(self.last_page_name or ""),
+            "region_id": str(region_id),
+            "name": str(block.get("role") or ""),
+            "description": str(block.get("description")
+                               or block.get("note") or ""),
+            "bbox_1000": (
+                block.get("viewport_bbox_1000")
+                or block.get("bbox_1000")
+            ),
+            "scrollable": True,
+        }
         for batch_index, start in enumerate(range(0, len(views), batch_size)):
             batch = views[start:start + batch_size]
-            block_payload = {
-                "role": str(block.get("role") or ""),
-                "note": str(block.get("note") or ""),
-                "first_view_targets": list(block.get("element_names") or []),
-                "view_count": len(batch),
-                "view_range": [start + 1, start + len(batch)],
-                "total_view_count": len(views),
-            }
-            prompt = REGION_LONG_INVENTORY_PROMPT.format(
-                block_json=json.dumps(
-                    block_payload, ensure_ascii=False, sort_keys=True))
             try:
-                response, *_ = predict_mm_role(
-                    self.agent, "region_long_inventory", prompt,
-                    [np.asarray(view) for view in batch],
-                    getattr(self, "vlm_ledger", None),
-                    max_attempts=1, timeout_seconds=_GROUNDING_REQUEST_TIMEOUT)
+                result = inventory.inventory_views(
+                    batch, context, image_mode="long_region")
             except Exception as exc:
                 self.last_region_long_inventory = {
                     "status": "request_failed", "detail": str(exc),
@@ -1383,62 +1382,38 @@ class VisualPerception:
                     "batch_count": batch_count,
                 }
                 return []
-            payload = self._json_object(response)
-            batch_rows = (
-                (payload or {}).get("controls")
-                or (payload or {}).get("targets")
-            )
-            if not isinstance(batch_rows, list):
+            if result.get("status") != "ok":
                 self.last_region_long_inventory = {
-                    "status": "invalid_response",
-                    "raw_response": str(response or ""),
+                    "status": str(result.get("status") or "invalid_response"),
+                    "raw_response": str(result.get("raw_response") or ""),
                     "failed_batch": batch_index + 1,
                     "batch_count": batch_count,
                 }
                 return []
-            rows.extend(
-                row for row in batch_rows if isinstance(row, dict))
-            responses.append(str(response or ""))
+            rows.extend(result.get("function_entries") or [])
+            responses.append(str(result.get("raw_response") or ""))
         elements: List[VisualElement] = []
         seen = set()
         for row in rows:
-            name = str((row or {}).get("name") or "").strip() \
+            name = str((row or {}).get("target") or "").strip() \
                 if isinstance(row, dict) else ""
             key = " ".join(name.casefold().split())
             if not key or key in seen:
                 continue
             seen.add(key)
-            category, risk = _semantic_category_and_risk(row)
-            (stateful, state_key, state_value, effect_scope,
-             reversible, state_risk) = _state_semantics_from_item(row)
-            if state_risk:
-                risk = state_risk
             element = VisualElement(
                 id=len(elements), name=name, bbox_xywh=[0, 0, 0, 0],
-                center=[0, 0], el_type="target",
-                interactive=category != "display",
-                category=category, risk=risk,
-                group=str(row.get("group") or "").strip().casefold(),
-                enabled=_optional_bool(row.get("enabled")),
-                stateful=stateful, state_key=state_key,
-                state_value=state_value, effect_scope=effect_scope,
-                reversible=reversible,
-                purpose=str(row.get("purpose") or "").strip(),
-                expected_immediate_effect=str(
-                    row.get("expected_immediate_effect") or "").strip(),
-                visible_state=str(row.get("visible_state") or "").strip(),
-                semantic_evidence=str(row.get("evidence") or "").strip(),
-                execution_safety=str(
-                    row.get("execution_safety") or "").strip().casefold(),
-                changes_available_controls=_optional_bool(
-                    row.get("changes_available_controls")),
-                source="region_long_inventory",
+                center=[0, 0], el_type="button",
+                interactive=True, category="control", risk="none",
+                enabled=True, stateful=False,
+                source="region_inventory",
                 region=str(block.get("role") or ""), region_id=str(region_id),
                 surface_kind=self.last_surface_kind,
-                geometry_status="semantic_only")
+                geometry_status="semantic_only",
+                action_label=f"e{len(elements)}",
+                execution_safety="safe")
             element.scroll_steps = 0
             elements.append(element)
-        elements = _drop_inconsistent_group_labels(elements)
         self.last_region_long_inventory = {
             "status": "ok", "raw_responses": responses,
             "target_count": len(elements), "region_id": str(region_id),
@@ -1450,8 +1425,7 @@ class VisualPerception:
 
     def ground_target(self, screenshot_bytes: bytes, stored_target: "VisualElement",
                       force_refresh: bool = False,
-                      correction_hint: str = "",
-                      _use_region_crop: bool = True) -> Optional["VisualElement"]:
+                      correction_hint: str = "") -> Optional["VisualElement"]:
         """Ground one target in normalized_1000 and convert it to image pixels."""
         self.last_target_grounding = {}
         if self.agent is None:
@@ -1469,73 +1443,42 @@ class VisualPerception:
                 if isinstance(candidate_bbox, list) and len(candidate_bbox) == 4:
                     region_bbox_1000 = list(candidate_bbox)
                 break
-        grounding_image = image
-        crop_x0 = crop_y0 = 0
-        grounding_crop = None
         prompt_region_bbox_1000 = None
-        region_bbox_px = None
         if region_bbox_1000 is not None:
             try:
                 rx0, ry0, rx1, ry1 = [
                     int(float(value)) for value in region_bbox_1000]
-                region_x0 = max(
-                    0, min(full_width - 1,
-                           int(round(rx0 / 1000.0 * full_width))))
-                region_y0 = max(
-                    0, min(full_height - 1,
-                           int(round(ry0 / 1000.0 * full_height))))
-                region_x1 = max(
-                    0, min(full_width,
-                           int(round(rx1 / 1000.0 * full_width))))
-                region_y1 = max(
-                    0, min(full_height,
-                           int(round(ry1 / 1000.0 * full_height))))
-                if region_x0 < region_x1 and region_y0 < region_y1:
-                    region_bbox_px = [
-                        region_x0, region_y0, region_x1, region_y1]
+                candidate = [
+                    max(0, min(1000, rx0)),
+                    max(0, min(1000, ry0)),
+                    max(0, min(1000, rx1)),
+                    max(0, min(1000, ry1)),
+                ]
+                if candidate[0] < candidate[2] and candidate[1] < candidate[3]:
                     prompt_region_bbox_1000 = [
-                        max(0, min(1000, rx0)),
-                        max(0, min(1000, ry0)),
-                        max(0, min(1000, rx1)),
-                        max(0, min(1000, ry1)),
-                    ]
-                if region_bbox_px is not None and _use_region_crop:
-                    padding = max(
-                        8, int(round(max(
-                            region_x1 - region_x0,
-                            region_y1 - region_y0) * 0.08)))
-                    crop_x0 = max(0, region_x0 - padding)
-                    crop_y0 = max(0, region_y0 - padding)
-                    crop_x1 = min(full_width, region_x1 + padding)
-                    crop_y1 = min(full_height, region_y1 + padding)
-                    grounding_crop = [
-                        crop_x0, crop_y0, crop_x1, crop_y1]
-                    grounding_image = image.crop(tuple(grounding_crop))
-                    crop_width = crop_x1 - crop_x0
-                    crop_height = crop_y1 - crop_y0
-                    prompt_region_bbox_1000 = [
-                        int(round(
-                            (region_x0 - crop_x0) / crop_width * 1000)),
-                        int(round(
-                            (region_y0 - crop_y0) / crop_height * 1000)),
-                        int(round(
-                            (region_x1 - crop_x0) / crop_width * 1000)),
-                        int(round(
-                            (region_y1 - crop_y0) / crop_height * 1000)),
+                        candidate[0], candidate[1], candidate[2], candidate[3],
                     ]
             except (TypeError, ValueError):
-                grounding_crop = None
-                crop_x0 = crop_y0 = 0
-        width, height = grounding_image.size
-        target = {"name": getattr(stored_target, "name", ""),
-                  "action_label": getattr(stored_target, "action_label", ""),
-                  "purpose": getattr(stored_target, "purpose", ""),
-                  "expected_immediate_effect": getattr(
-                      stored_target, "expected_immediate_effect", ""),
-                  "visible_state": getattr(stored_target, "visible_state", ""),
-                  "block_role": getattr(stored_target, "region", ""),
-                  "region_bbox_1000": prompt_region_bbox_1000,
-                  "siblings": siblings}
+                prompt_region_bbox_1000 = None
+        width, height = image.size
+        if str(getattr(stored_target, "source", "") or "") == \
+                "region_inventory":
+            target = {
+                "target": str(getattr(stored_target, "name", "") or ""),
+                "region_bbox_1000": prompt_region_bbox_1000,
+            }
+        else:
+            target = {
+                "name": getattr(stored_target, "name", ""),
+                "action_label": getattr(stored_target, "action_label", ""),
+                "purpose": getattr(stored_target, "purpose", ""),
+                "expected_immediate_effect": getattr(
+                    stored_target, "expected_immediate_effect", ""),
+                "visible_state": getattr(stored_target, "visible_state", ""),
+                "block_role": getattr(stored_target, "region", ""),
+                "region_bbox_1000": prompt_region_bbox_1000,
+                "siblings": siblings,
+            }
         prompt = TARGET_GROUNDING_PROMPT.format(
             width=width, height=height,
             target_json=json.dumps(target, ensure_ascii=False, sort_keys=True),
@@ -1544,7 +1487,7 @@ class VisualPerception:
             from .visual_cache import predict_mm_role
             response, *_ = predict_mm_role(
                 self.agent, "target_grounding", prompt,
-                [np.asarray(grounding_image)],
+                [np.asarray(image)],
                 getattr(self, "vlm_ledger", None), max_attempts=1,
                 timeout_seconds=_GROUNDING_REQUEST_TIMEOUT,
                 use_response_cache=not force_refresh)
@@ -1562,7 +1505,9 @@ class VisualPerception:
             return None
         if payload.get("coordinate_space") != "normalized_1000":
             diagnostic.update({"status": "invalid_coordinate_space",
-                               "reason": "coordinate_space must be normalized_1000"})
+                               "reason": "coordinate_space must be normalized_1000",
+                               "received_coordinate_space": payload.get(
+                                   "coordinate_space")})
             self.last_target_grounding = diagnostic
             return None
         bbox, point = payload.get("bbox_1000"), payload.get("click_point_1000")
@@ -1579,25 +1524,39 @@ class VisualPerception:
                                "reason": "missing/non-integer normalized coordinates"})
             self.last_target_grounding = diagnostic
             return None
-        if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000
-                and x0 <= cx < x1 and y0 <= cy < y1):
-            diagnostic.update({"status": "invalid_geometry",
-                               "reason": "outside normalized_1000 range or bbox",
+        if any(value < 0 or value > 1000
+               for value in (x0, y0, x1, y1, cx, cy)):
+            diagnostic.update({"status": "coordinate_out_of_range",
+                               "reason": "coordinate outside normalized_1000 range 0..1000",
                                "bbox_1000": [x0, y0, x1, y1],
                                "click_point_1000": [cx, cy]})
             self.last_target_grounding = diagnostic
             return None
-        px0 = crop_x0 + max(
+        if not (x0 < x1 and y0 < y1):
+            diagnostic.update({"status": "invalid_geometry",
+                               "reason": "bbox_1000 must have positive area",
+                               "bbox_1000": [x0, y0, x1, y1],
+                               "click_point_1000": [cx, cy]})
+            self.last_target_grounding = diagnostic
+            return None
+        if not (x0 <= cx < x1 and y0 <= cy < y1):
+            diagnostic.update({"status": "invalid_geometry",
+                               "reason": "click_point_1000 must be inside bbox_1000",
+                               "bbox_1000": [x0, y0, x1, y1],
+                               "click_point_1000": [cx, cy]})
+            self.last_target_grounding = diagnostic
+            return None
+        px0 = max(
             0, min(width - 1, int(round(x0 / 1000.0 * width))))
-        py0 = crop_y0 + max(
+        py0 = max(
             0, min(height - 1, int(round(y0 / 1000.0 * height))))
-        px1 = crop_x0 + max(
+        px1 = max(
             0, min(width, int(round(x1 / 1000.0 * width))))
-        py1 = crop_y0 + max(
+        py1 = max(
             0, min(height, int(round(y1 / 1000.0 * height))))
-        pcx = crop_x0 + max(
+        pcx = max(
             0, min(width - 1, int(round(cx / 1000.0 * width))))
-        pcy = crop_y0 + max(
+        pcy = max(
             0, min(height - 1, int(round(cy / 1000.0 * height))))
         if not (px0 < px1 and py0 < py1
                 and px0 <= pcx < px1 and py0 <= pcy < py1):
@@ -1608,26 +1567,6 @@ class VisualPerception:
                                "image_size": [width, height]})
             self.last_target_grounding = diagnostic
             return None
-        if (grounding_crop is not None and region_bbox_px is not None
-                and not (region_bbox_px[0] <= pcx <= region_bbox_px[2]
-                         and region_bbox_px[1] <= pcy <= region_bbox_px[3])):
-            cropped_attempt = dict(diagnostic)
-            cropped_attempt.update({
-                "status": "region_mismatch",
-                "bbox_1000": [x0, y0, x1, y1],
-                "click_point_1000": [cx, cy],
-                "grounding_crop_px_xyxy": grounding_crop,
-                "click_point_px": [pcx, pcy],
-            })
-            fallback = self.ground_target(
-                screenshot_bytes, stored_target, force_refresh=True,
-                correction_hint=(
-                    "The cropped attempt placed the click outside the target "
-                    "Region. Re-locate the same target in the full screenshot "
-                    "and keep the click inside region_bbox_1000."),
-                _use_region_crop=False)
-            self.last_target_grounding["cropped_attempt"] = cropped_attempt
-            return fallback
         grounded = VisualElement(
             id=int(getattr(stored_target, "id", 0)), name=str(stored_target.name),
             bbox_xywh=[px0, py0, px1 - px0, py1 - py0], center=[pcx, pcy],
@@ -1652,7 +1591,7 @@ class VisualPerception:
                            "bbox_1000": [x0, y0, x1, y1],
                            "click_point_1000": [cx, cy],
                            "image_size": [full_width, full_height],
-                           "grounding_crop_px_xyxy": grounding_crop,
+                           "grounding_crop_px_xyxy": None,
                            "target_region_bbox_1000": prompt_region_bbox_1000,
                            "bbox_px_xyxy": [px0, py0, px1, py1],
                            "click_point_px": [pcx, pcy]})
@@ -1671,13 +1610,19 @@ class VisualPerception:
             return None
         image = _to_pil(screenshot_bytes)
         region_map = _to_pil(region_map_bytes)
-        target = {
-            "name": str(getattr(stored_target, "name", "") or ""),
-            "purpose": str(getattr(stored_target, "purpose", "") or ""),
-            "expected_immediate_effect": str(getattr(
-                stored_target, "expected_immediate_effect", "") or ""),
-            "block_role": str(getattr(stored_target, "region", "") or ""),
-        }
+        if str(getattr(stored_target, "source", "") or "") == \
+                "region_inventory":
+            target = {
+                "target": str(getattr(stored_target, "name", "") or ""),
+            }
+        else:
+            target = {
+                "name": str(getattr(stored_target, "name", "") or ""),
+                "purpose": str(getattr(stored_target, "purpose", "") or ""),
+                "expected_immediate_effect": str(getattr(
+                    stored_target, "expected_immediate_effect", "") or ""),
+                "block_role": str(getattr(stored_target, "region", "") or ""),
+            }
         prompt = SCROLL_MAP_TARGET_PROMPT.format(
             target_json=json.dumps(target, ensure_ascii=False, sort_keys=True),
             correction_hint=str(correction_hint or "").strip())

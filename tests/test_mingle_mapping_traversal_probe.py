@@ -2,7 +2,7 @@ from pathlib import Path
 
 from tools.run_mingle_mapping_traversal_probe import (
     build_command,
-    count_schema_validated_groundings,
+    count_reviewed_groundings,
     find_prompt_local_identity_refs,
     summarize,
 )
@@ -72,7 +72,7 @@ def test_summary_passes_for_real_calls_and_verified_mapped_landing() -> None:
         "roles": {
             "explorer": {"calls": 1},
             "target_grounding": {"calls": 1},
-            "target_review": {"calls": 0},
+            "target_review": {"calls": 1},
         }
     }
 
@@ -81,7 +81,7 @@ def test_summary_passes_for_real_calls_and_verified_mapped_landing() -> None:
         ledger,
         traversal_return_code=0,
         graph_path=Path("graph.json"),
-        schema_validated_groundings=1,
+        reviewed_groundings=1,
     )
 
     assert summary["status"] == "pass"
@@ -90,7 +90,7 @@ def test_summary_passes_for_real_calls_and_verified_mapped_landing() -> None:
     assert summary["vlm_calls"]["roles"]["target_grounding"] == 1
 
 
-def test_formal_grounding_requires_recorded_schema_acceptance() -> None:
+def test_formal_grounding_requires_recorded_reviewer_acceptance() -> None:
     graph = {
         "nodes": [{"id": "state_a"}, {"id": "state_b"}],
         "action_edges": [
@@ -110,6 +110,7 @@ def test_formal_grounding_requires_recorded_schema_acceptance() -> None:
         "roles": {
             "explorer": {"calls": 1},
             "target_grounding": {"calls": 1},
+            "target_review": {"calls": 1},
         }
     }
 
@@ -118,23 +119,23 @@ def test_formal_grounding_requires_recorded_schema_acceptance() -> None:
         ledger,
         traversal_return_code=0,
         graph_path=Path("graph.json"),
-        schema_validated_groundings=1,
+        reviewed_groundings=1,
     )
 
     assert summary["status"] == "pass"
-    assert summary["checks"]["target_reviewer_removed"] is True
-    assert summary["checks"]["schema_validated_grounding_recorded"] is True
+    assert summary["checks"]["target_reviewer_called"] is True
+    assert summary["checks"]["reviewer_accepted_grounding_recorded"] is True
 
 
-def test_count_schema_validated_groundings(tmp_path: Path) -> None:
+def test_count_reviewed_groundings(tmp_path: Path) -> None:
     attempt = tmp_path / "target_grounding_attempts" / "0001"
     attempt.mkdir(parents=True)
     (attempt / "result.json").write_text(
-        '{"reviewer":{"status":"locator_schema_validated"}}',
+        '{"reviewer":{"accepted":true,"status":"target_review_accepted"}}',
         encoding="utf-8",
     )
 
-    assert count_schema_validated_groundings(tmp_path) == 1
+    assert count_reviewed_groundings(tmp_path) == 1
 
 
 def test_summary_fails_when_choice_id_leaks_or_grounding_is_missing() -> None:

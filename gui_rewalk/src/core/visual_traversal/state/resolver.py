@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Optional
 
-from .map_guided import candidate_payloads
+from .map_guided import page_candidate_payloads
 
 
 @dataclass(frozen=True)
@@ -14,19 +14,15 @@ class IdentityResolution:
     state_id: str = ""
     reason: str = ""
     exact: bool = False
-    variant_candidates: Tuple[str, ...] = ()
+    proposed_new_page_name: str = ""
+    is_interruption: bool = False
 
     @property
     def known(self) -> bool:
         return self.verdict == "known" and bool(self.state_id)
 
-    @property
-    def variant(self) -> bool:
-        return self.verdict == "variant" and bool(self.state_id)
-
-
 class IdentityResolver:
-    """Resolve a screenshot as KNOWN, same-Page VARIANT, NEW, or UNRESOLVED.
+    """Resolve a screenshot as KNOWN, NEW, or UNRESOLVED.
 
     The resolver deliberately consumes only screenshot evidence plus the graph's
     expected destinations.  Whole-page semantic inventory is downstream work,
@@ -55,6 +51,8 @@ class IdentityResolver:
         *,
         source_id: str = "",
         clicked_label: str = "",
+        clicked_bbox=None,
+        clicked_point=None,
     ) -> IdentityResolution:
         if not screenshot:
             return IdentityResolution(
@@ -83,76 +81,56 @@ class IdentityResolver:
             ]
         local_ids = list(dict.fromkeys(local_ids))
         global_ids = list(dict.fromkeys([*local_ids, *global_ids]))
-        initial_ids = local_ids or global_ids
-        payloads = candidate_payloads(
-            initial_ids, self.registry, self.descriptor_fn)
+        payloads = page_candidate_payloads(
+            global_ids, self.registry, self.descriptor_fn)
         if not payloads:
             return IdentityResolution(
-                "unresolved", reason="registered States have no screenshot evidence")
+                "unresolved",
+                reason="registered Pages have no screenshot evidence")
 
-        def judge(candidate_payloads):
-            try:
-                return self.judge.which_page(
-                    screenshot, candidate_payloads, transition={
-                        "source_id": source_id,
-                        "clicked_label": clicked_label,
-                    }, current_observation=None)
-            except TypeError as exc:
-                # Keep small fixtures and older judge adapters usable while the
-                # authoritative resolver owns the new transition-aware contract.
-                if "transition" not in str(exc):
-                    raise
-                return self.judge.which_page(
-                    screenshot, candidate_payloads,
-                    current_observation=None)
-
-        choice = judge(payloads)
+        transition = {
+            "source_id": source_id,
+            "clicked_label": clicked_label,
+            "clicked_bbox": clicked_bbox,
+            "clicked_point": clicked_point,
+        }
+        known_path = getattr(self.registry, "known_path", None)
+        source_path = (
+            known_path(source_id)
+            if source_id and callable(known_path) else None
+        )
+        if source_path:
+            transition["source_screenshot_path"] = str(source_path)
+        try:
+            choice = self.judge.which_page(
+                screenshot, payloads, transition=transition,
+                current_observation=None)
+        except TypeError as exc:
+            # Keep small fixtures and older judge adapters usable while the
+            # authoritative resolver owns the transition-aware contract.
+            if "transition" not in str(exc):
+                raise
+            choice = self.judge.which_page(
+                screenshot, payloads, current_observation=None)
         valid_ids = {item["sid"] for item in payloads}
         reason = str(getattr(self.judge, "last_reason", "") or "")
-        variant_candidates = []
-        provisional_reason = ""
-        if isinstance(choice, str) and choice.startswith("VARIANT:"):
-            variant_of = choice.split(":", 1)[1]
-            if variant_of in valid_ids:
-                variant_candidates.append(variant_of)
-                provisional_reason = reason
+        proposed_name = str(getattr(
+            self.judge, "last_proposed_new_page_name", "") or "")
         if choice in valid_ids:
             return IdentityResolution("known", choice, reason)
         if choice == "UNRESOLVED":
             return IdentityResolution(
-                "unresolved", reason=reason or "page identity unresolved")
-
-        if initial_ids != global_ids:
-            remaining_ids = [
-                state_id for state_id in global_ids
-                if state_id not in valid_ids
-            ]
-            expanded = candidate_payloads(
-                remaining_ids, self.registry, self.descriptor_fn)
-            if expanded:
-                choice = judge(expanded)
-                valid_ids = {item["sid"] for item in expanded}
-                reason = str(getattr(self.judge, "last_reason", "") or "")
-                if isinstance(choice, str) and choice.startswith("VARIANT:"):
-                    variant_of = choice.split(":", 1)[1]
-                    if (
-                        variant_of in valid_ids
-                        and variant_of not in variant_candidates
-                    ):
-                        variant_candidates.append(variant_of)
-                if choice in valid_ids:
-                    return IdentityResolution("known", choice, reason)
-                if choice == "UNRESOLVED":
-                    return IdentityResolution(
-                        "unresolved",
-                        reason=reason or "global page identity unresolved")
-        if variant_candidates:
+                "unresolved", reason=reason or "page identity unresolved",
+                is_interruption=bool(getattr(
+                    self.judge, "last_is_interruption", False)))
+        if choice != "NEW":
             return IdentityResolution(
-                "variant", variant_candidates[0],
-                provisional_reason or reason,
-                variant_candidates=tuple(variant_candidates))
+                "unresolved", reason="invalid Page identity result")
         return IdentityResolution(
-            "new", reason=reason or "all registered screenshots differ")
+            "new",
+            reason=reason or "selected Page screenshots differ",
+            proposed_new_page_name=proposed_name,
+        )
 
 
 __all__ = ["IdentityResolution", "IdentityResolver"]

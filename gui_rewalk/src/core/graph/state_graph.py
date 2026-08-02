@@ -53,6 +53,42 @@ _NON_ROUTING_OUTCOMES = frozenset({
 })
 
 
+def region_scroll_scope_id(region_id: Any) -> str:
+    """Return the one durable scroll-ledger key for a stable Region."""
+    value = str(region_id or "").strip()
+    if not value:
+        raise ValueError("region scroll scope requires region_id")
+    return f"region:{value}"
+
+
+def page_scroll_scope_id(state_id: Any) -> str:
+    """Return the page-level key used only when no stable Region owns scrolling."""
+    value = str(state_id or "").strip()
+    if not value:
+        raise ValueError("page scroll scope requires state_id")
+    return f"state:{value}:page"
+
+
+def scroll_evidence_complete(
+    *,
+    classification: Any,
+    termination: Any,
+    bottom_reached: Any = False,
+    top_restored: Any = False,
+) -> bool:
+    """Evaluate the shared static/bottom-and-restore completion contract."""
+    kind = str(classification or "").strip().casefold()
+    ending = str(termination or "").strip().casefold()
+    if kind == "static":
+        return ending in {"static", "viewport_stable"} and bool(top_restored)
+    return (
+        kind == "scrollable"
+        and ending in {"viewport_stable", "bottom_reached"}
+        and bool(bottom_reached)
+        and bool(top_restored)
+    )
+
+
 def _without_geometry(value: Any) -> Any:
     """Deep-copy JSON-like data while dropping coordinate-bearing fields."""
     if isinstance(value, dict):
@@ -982,15 +1018,21 @@ class StateGraph:
         scope_id = str(scope_id or "").strip()
         if not scope_id:
             raise ValueError("scroll scope_id is required")
-        incoming_complete = (
-            str(classification or "") == "static"
-            and str(termination or "") in {"static", "viewport_stable"}
-            and bool(top_restored)
-        ) or (
-            str(classification or "") == "scrollable"
-            and str(termination or "") == "viewport_stable"
-            and bool(bottom_reached)
-            and bool(top_restored)
+        normalized_region_id = str(region_id or "").strip()
+        if normalized_region_id:
+            expected_scope_id = region_scroll_scope_id(normalized_region_id)
+            if scope_id != expected_scope_id:
+                raise ValueError(
+                    "Region scroll evidence must use its canonical scope_id "
+                    f"{expected_scope_id!r}, got {scope_id!r}")
+        elif scope_id.startswith("region:"):
+            raise ValueError(
+                "Region scroll scope requires the matching region_id")
+        incoming_complete = scroll_evidence_complete(
+            classification=classification,
+            termination=termination,
+            bottom_reached=bottom_reached,
+            top_restored=top_restored,
         )
         record = self.scroll_ledger.get(scope_id)
         if record is None:
@@ -1413,6 +1455,64 @@ class StateGraph:
         self._refresh_action_edge(edge)
         return attempt
 
+    def correct_action_event_semantics(
+        self,
+        event_index: int,
+        *,
+        action: Any,
+        element_label: str,
+        semantic_description: str = "",
+        region: str = "",
+    ) -> Dict[str, Any]:
+        """Move one uncommitted attempt to its corrected semantic action edge."""
+        edge, attempt = self._find_attempt(event_index)
+        if attempt.get("committed") is True:
+            raise ValueError("committed action semantics cannot be corrected")
+
+        corrected_action = copy.deepcopy(
+            action if isinstance(action, dict) else {})
+        selector = dict(corrected_action.get("selector") or {})
+        selector["element_label"] = str(element_label or "")
+        selector["description"] = str(
+            semantic_description or element_label or "")
+        corrected_action["selector"] = selector
+        semantic = _semantic_action(
+            corrected_action,
+            element_id=str(attempt.get("element_id") or ""),
+            element_label=str(element_label or ""),
+            semantic_description=str(
+                semantic_description or element_label or ""),
+            region=str(region or attempt.get("region") or ""),
+        )
+        target_edge = self._ensure_action_edge(
+            source=str(attempt.get("source") or ""),
+            target=str(attempt.get("target") or ""),
+            action=semantic,
+            element_id=str(attempt.get("element_id") or ""),
+            element_label=str(element_label or ""),
+            semantic_description=str(
+                semantic_description or element_label or ""),
+            region=str(region or attempt.get("region") or ""),
+        )
+        if target_edge is not edge:
+            edge.get("attempts", []).remove(attempt)
+            target_edge.setdefault("attempts", []).append(attempt)
+            attempt["action_edge_id"] = target_edge["action_edge_id"]
+        attempt.update({
+            "action": semantic,
+            "element_label": str(element_label or ""),
+            "semantic_description": str(
+                semantic_description or element_label or ""),
+            "region": str(region or attempt.get("region") or ""),
+        })
+        self._refresh_action_edge(edge)
+        self._refresh_action_edge(target_edge)
+        if (target_edge is not edge and not edge.get("attempts")
+                and not self._edge_is_topology_referenced(
+                    str(edge.get("action_edge_id") or ""))):
+            self.action_edges.remove(edge)
+        return attempt
+
     def action_attempt(self, event_index: int) -> Dict[str, Any]:
         """Return one attempt record by its stable action index."""
         _edge, attempt = self._find_attempt(event_index)
@@ -1485,7 +1585,10 @@ class StateGraph:
             try:
                 self._live_sync(self)
             except Exception:
-                logger.exception("live_sync before save failed; saving stale snapshot")
+                logger.exception(
+                    "live_sync before save failed; refusing to persist a stale "
+                    "snapshot")
+                raise
 
         for edge in self.action_edges:
             edge["action"] = _semantic_action(

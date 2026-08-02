@@ -1,12 +1,10 @@
 """Priority-4 offline test: shared pHash-keyed VLM-role cache.
 
 No emulator. Validates that identical frames cost ONE underlying call:
-  1. on_app: same frame -> compute called once, second call served from cache;
-     a DIFFERENT frame -> a fresh compute.
-  2. same_page: identical (A,B) ordered pair cached; the SWAPPED pair (B,A) is a
+  1. same_page: identical (A,B) ordered pair cached; the SWAPPED pair (B,A) is a
      distinct key (order matters) so it is NOT wrongly served.
-  3. AppFocusGuard / PageIdentityJudge wired to the cache call the agent only
-     once for repeated identical inputs (the 6x-stacking + per-swipe waste fix).
+  2. PageIdentityJudge wired to the cache calls the agent only once for repeated
+     identical inputs.
 """
 import json
 import os, sys
@@ -20,7 +18,7 @@ import imagehash
 from gui_rewalk.src.core.visual_traversal.visual_cache import (
     LRU, PHASH_BUCKET_DISTANCE, VLMCallLedger, VLMRoleCache, frame_phash)
 from gui_rewalk.src.core.visual_traversal.visual_agents import (
-    AppFocusGuard, PageIdentityJudge)
+    PageIdentityJudge)
 from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 from gui_rewalk.src.core.visual_traversal.visual_perception import (
     VisualElement, VisualPerception)
@@ -56,17 +54,6 @@ def test_phash_bucket_jitter():
     assert ph(base) - ph(jitter) <= PHASH_BUCKET_DISTANCE
     assert ph(base) - ph(different) > PHASH_BUCKET_DISTANCE + 8
 
-    calls = {"n": 0}
-    def compute():
-        calls["n"] += 1
-        return True
-    cache = VLMRoleCache()
-    cache.get_on_app(base, compute)
-    cache.get_on_app(jitter, compute)
-    assert calls["n"] == 1, "same-page status jitter missed pHash bucket"
-    cache.get_on_app(different, compute)
-    assert calls["n"] == 2, "different page collided with pHash bucket"
-
     pair_cache = LRU(bucket=PHASH_BUCKET_DISTANCE)
     pair_cache.put((frame_phash(base), frame_phash(different)), "verdict")
     assert pair_cache.get(
@@ -82,7 +69,7 @@ def test_phash_bucket_jitter():
     identity_cache.get_same_page(jitter, different, judge_identity)
     assert identity_calls["n"] == 2, (
         "near-pHash frames must not reuse a page-identity decision")
-    print("[0] pHash bucket: status jitter hits; different page and pair miss")
+    print("[0] pHash bucket: near-frame pair hit; different page pair miss")
 
 
 def main():
@@ -90,19 +77,7 @@ def main():
     cache = VLMRoleCache()
     A, B = _png(30), _png(200)
 
-    # 1. on_app caching
-    calls = {"n": 0}
-    def compute_true():
-        calls["n"] += 1
-        return True
-    assert cache.get_on_app(A, compute_true) is True
-    assert cache.get_on_app(A, compute_true) is True   # served from cache
-    assert calls["n"] == 1, f"expected 1 compute, got {calls['n']}"
-    cache.get_on_app(B, compute_true)                  # different frame -> compute
-    assert calls["n"] == 2, calls["n"]
-    print("[1] on_app: identical frame cached (1 compute), new frame recomputed")
-
-    # 2. same_page ordered-pair caching
+    # 1. same_page ordered-pair caching
     sp = {"n": 0}
     def compute_same():
         sp["n"] += 1
@@ -112,54 +87,9 @@ def main():
     assert sp["n"] == 1, sp["n"]
     cache.get_same_page(B, A, compute_same)                  # swapped -> distinct key
     assert sp["n"] == 2, sp["n"]
-    print("[2] same_page: (A,B) cached; (B,A) is a distinct ordered key")
+    print("[1] same_page: (A,B) cached; (B,A) is a distinct ordered key")
 
-    # 3. AppFocusGuard wired to cache calls the agent once for repeats
-    class CountingAgent:
-        def __init__(self):
-            self.n = 0
-        def predict_mm(self, prompt, images):
-            self.n += 1
-            return '{"on_app": true}', None
-    ag = CountingAgent()
-    guard = AppFocusGuard(ag, "settings", cache=VLMRoleCache())
-    guard.on_app(A); guard.on_app(A); guard.on_app(A)
-    assert ag.n == 1, f"guard agent called {ag.n}x for identical frame (want 1)"
-    print("[3] AppFocusGuard: 3 identical observations -> 1 agent call")
-
-    # Cached app-focus evidence retains the structured off-app kind. Missing or
-    # invalid kinds remain unknown; reason text is never used as a hidden label
-    # classifier.
-    class OffAppAgent:
-        def __init__(self, reason, kind=None):
-            self.reason = reason
-            self.kind = kind
-            self.n = 0
-        def predict_mm(self, prompt, images):
-            self.n += 1
-            payload = {"on_app": False, "reason": self.reason}
-            if self.kind is not None:
-                payload["kind"] = self.kind
-            return json.dumps(payload), None
-
-    gone_agent = OffAppAgent("目标应用界面已消失", "target_missing")
-    gone = AppFocusGuard(gone_agent, "settings", cache=VLMRoleCache())
-    assert gone.on_app(A) is False and gone.last_kind == "target_missing"
-    assert gone.on_app(A) is False and gone.last_kind == "target_missing"
-    assert gone_agent.n == 1, "cached crash evidence must retain its kind"
-    external = AppFocusGuard(
-        OffAppAgent("其他应用占据前台", "external_app"),
-        "settings", cache=VLMRoleCache())
-    assert external.on_app(B) is False
-    assert external.last_kind == "external_app"
-    unknown = AppFocusGuard(
-        OffAppAgent("reason contains browser and permission words"),
-        "settings", cache=VLMRoleCache())
-    assert unknown.on_app(_png(80)) is False
-    assert unknown.last_kind == "unknown"
-    print("[3b] AppFocusGuard: target-missing vs external-app evidence retained")
-
-    # 4. PageIdentityJudge wired to cache calls the agent once for the same pair
+    # 2. PageIdentityJudge wired to cache calls the agent once for the same pair
     class PJAgent:
         def __init__(self):
             self.n = 0
@@ -170,7 +100,7 @@ def main():
     judge = PageIdentityJudge(pa, cache=VLMRoleCache())
     judge.same_page(A, B); judge.same_page(A, B); judge.same_page(A, B)
     assert pa.n == 1, f"judge agent called {pa.n}x for identical pair (want 1)"
-    print("[4] PageIdentityJudge: 3 identical pairs -> 1 agent call")
+    print("[2] PageIdentityJudge: 3 identical pairs -> 1 agent call")
 
     # 5. Exact-frame grounding cache returns fresh objects. A forced refresh is
     # a real new call, but remains tentative until reviewer promotion.

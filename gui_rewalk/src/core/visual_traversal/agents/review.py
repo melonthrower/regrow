@@ -9,7 +9,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 import io
 
 from .common import _img_arr, _norm_fn, _parse_json
@@ -19,6 +19,8 @@ from ..prompts.grounding import (
     TARGET_REVIEW_PROMPT,
 )
 logger = logging.getLogger(__name__)
+
+_TARGET_REVIEW_CROP_SIDE = 201
 
 class AnnotationReviewer:
     """VLM QA over grounding's annotations: catches wrong / missing / duplicate
@@ -66,21 +68,30 @@ class AnnotationReviewer:
         if self.agent is None or not screenshot_bytes or target is None:
             return empty
         try:
-            image = Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
+            original = Image.open(io.BytesIO(screenshot_bytes)).convert("RGB")
             cx, cy = [int(v) for v in target.center]
-            draw = ImageDraw.Draw(image)
-            x, y, width, height = [int(v) for v in target.bbox_xywh]
-            draw.rectangle(
-                [x, y, x + width, y + height], outline="red", width=4)
-            radius = 8
-            draw.line([cx - radius, cy, cx + radius, cy], fill="black", width=3)
-            draw.line([cx, cy - radius, cx, cy + radius], fill="black", width=3)
+            if not (0 <= cx < original.width and 0 <= cy < original.height):
+                return {"accepted": False, "reason": "click_point_out_of_frame"}
+            radius = _TARGET_REVIEW_CROP_SIDE // 2
+            left, top = cx - radius, cy - radius
+            right = left + _TARGET_REVIEW_CROP_SIDE
+            bottom = top + _TARGET_REVIEW_CROP_SIDE
+            click_crop = Image.new(
+                "RGB", (_TARGET_REVIEW_CROP_SIDE, _TARGET_REVIEW_CROP_SIDE),
+                (127, 127, 127))
+            source_box = (
+                max(0, left), max(0, top),
+                min(original.width, right), min(original.height, bottom),
+            )
+            source = original.crop(source_box)
+            click_crop.paste(source, (max(0, -left), max(0, -top)))
             prompt = TARGET_REVIEW_PROMPT.format(
                 name=str(getattr(stored_target, "name", "")),
             )
             from ..visual_cache import predict_mm_role
             response, *_ = predict_mm_role(
-                self.agent, "target_review", prompt, [np.asarray(image)], self.ledger,
+                self.agent, "target_review", prompt,
+                [np.asarray(original), np.asarray(click_crop)], self.ledger,
                 max_attempts=1)
         except Exception as exc:
             logger.warning("target reviewer failed: %s", exc)

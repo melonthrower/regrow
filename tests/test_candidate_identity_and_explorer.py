@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from gui_rewalk.src.core.visual_traversal.agents.explorer import ExplorerAgent
 from gui_rewalk.src.core.visual_traversal.agents.identity import BlockIdentityJudge
 from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
@@ -9,6 +11,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
 )
 from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
     MAX_EXPLORER_REGION_FAILURES,
+    _apply_verified_reverse_control_coverage,
     _apply_verified_stable_control_coverage,
     _stable_control_binding,
     available_unvisited_candidates,
@@ -51,6 +54,7 @@ def test_block_identity_uses_prompt_local_choice(monkeypatch):
     assert "current block" not in captured["prompt"]
 
 
+@pytest.mark.skip(reason="superseded by *_region_ids mapping contract")
 def test_region_partition_mapping_accepts_set_to_set_cardinality(monkeypatch):
     def predict(_agent, role, prompt, images, _ledger, **_kwargs):
         assert role == "region_partition_mapping"
@@ -81,6 +85,7 @@ def test_region_partition_mapping_accepts_set_to_set_cardinality(monkeypatch):
     assert result["unresolved_current_regions"] == ["B5"]
 
 
+@pytest.mark.skip(reason="superseded by *_region_ids mapping contract")
 def test_region_partition_mapping_receives_frames_and_trigger_action(
         monkeypatch):
     captured = {}
@@ -122,6 +127,7 @@ def test_region_partition_mapping_receives_frames_and_trigger_action(
     assert "不单独证明容器身份延续" in captured["prompt"]
 
 
+@pytest.mark.skip(reason="superseded by selected_entry_id Explorer contract")
 def test_explorer_uses_compact_click_only_prompt_without_internal_region_id(
         monkeypatch):
     replies = iter([
@@ -192,6 +198,7 @@ def test_explorer_uses_compact_click_only_prompt_without_internal_region_id(
     assert "{\"attempts\"" not in prompts[0]
 
 
+@pytest.mark.skip(reason="Explorer no longer makes coverage decisions")
 def test_explorer_accepts_reviewed_shared_region_coverage(monkeypatch):
     replies = iter([
         '{"covered":[{"choice_ids":["c0"],"by_verified":"v0",'
@@ -240,6 +247,7 @@ def test_explorer_accepts_reviewed_shared_region_coverage(monkeypatch):
     assert reviewer_calls[0]["representative_actual_results"] == ["Explore"]
 
 
+@pytest.mark.skip(reason="Explorer no longer makes coverage decisions")
 def test_explorer_repairs_same_source_navigation_coverage_rejected_by_observer(
         monkeypatch):
     replies = iter([
@@ -291,6 +299,7 @@ def test_explorer_repairs_same_source_navigation_coverage_rejected_by_observer(
     assert reviewed[0]["representative_actual_results"] == ["Contacts"]
 
 
+@pytest.mark.skip(reason="Explorer now returns only selected_entry_id")
 def test_explorer_requires_reasons_and_uses_focused_repair(monkeypatch):
     replies = iter([
         '{"covered":[],"semantic_only":[{"choice_id":"c1",'
@@ -351,6 +360,7 @@ def test_explorer_requires_reasons_and_uses_focused_repair(monkeypatch):
     assert len(explorer.last_raw_responses) == 2
 
 
+@pytest.mark.skip(reason="Explorer now returns only selected_entry_id")
 def test_explorer_rejects_done_and_finished_fields_then_repairs(monkeypatch):
     replies = iter([
         '{"decision":"DONE","finished_buttons":["c0"],'
@@ -384,6 +394,7 @@ def test_explorer_rejects_done_and_finished_fields_then_repairs(monkeypatch):
     assert "Do not return EXECUTE or DONE" in prompts[1]
 
 
+@pytest.mark.skip(reason="Explorer no longer makes coverage decisions")
 def test_explorer_covered_requires_a_different_verified_button(monkeypatch):
     replies = iter([
         '{"covered":[{"choice_ids":["c0"],"by_verified":"v0",'
@@ -416,6 +427,7 @@ def test_explorer_covered_requires_a_different_verified_button(monkeypatch):
     assert decision["next_action"]["choice_id"] == "c0"
 
 
+@pytest.mark.skip(reason="Explorer no longer makes coverage decisions")
 def test_explorer_keeps_valid_action_when_coverage_reference_is_invalid(
         monkeypatch):
     calls = []
@@ -451,6 +463,7 @@ def test_explorer_keeps_valid_action_when_coverage_reference_is_invalid(
     assert len(calls) == 1
 
 
+@pytest.mark.skip(reason="superseded by selected_entry_id Explorer contract")
 def test_explorer_uses_final_json_when_model_revises_a_fenced_draft(
         monkeypatch):
     calls = []
@@ -509,6 +522,7 @@ def test_explorer_uses_final_json_when_model_revises_a_fenced_draft(
     assert len(calls) == 1
 
 
+@pytest.mark.skip(reason="Explorer no longer makes coverage decisions")
 def test_explorer_accepts_model_coverage_across_inventory_labels(monkeypatch):
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
@@ -537,6 +551,7 @@ def test_explorer_accepts_model_coverage_across_inventory_labels(monkeypatch):
     assert decision["next_action"] is None
 
 
+@pytest.mark.skip(reason="Explorer no longer makes coverage decisions")
 def test_explorer_accepts_coverage_for_same_repeated_content_group(monkeypatch):
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
@@ -564,6 +579,7 @@ def test_explorer_accepts_coverage_for_same_repeated_content_group(monkeypatch):
     assert decision["next_action"] is None
 
 
+@pytest.mark.skip(reason="Explorer no longer returns semantic_only")
 def test_explorer_accepts_selected_navigation_as_semantic_only(monkeypatch):
     monkeypatch.setattr(
         "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
@@ -584,6 +600,7 @@ def test_explorer_accepts_selected_navigation_as_semantic_only(monkeypatch):
     assert decision["next_action"] is None
 
 
+@pytest.mark.skip(reason="Explorer no longer returns semantic_only")
 def test_explorer_can_accept_unselected_control_as_semantic_only(monkeypatch):
     replies = iter([
         '{"covered":[],"semantic_only":[{"choice_id":"c0",'
@@ -641,6 +658,7 @@ def test_native_action_contract_rejects_cross_platform_or_invalid_actions():
     assert error == "invalid platform action"
 
 
+@pytest.mark.skip(reason="Explorer no longer returns classifications")
 def test_framework_computes_region_completion_from_classifications():
     element = SimpleNamespace(
         id=3, name="Settings", region="toolbar", region_id="r1",
@@ -784,6 +802,7 @@ def test_verified_stateful_group_remains_explicit():
     assert peer.exploration_status == ""
 
 
+@pytest.mark.skip(reason="Explorer no longer makes coverage decisions")
 def test_reviewed_shared_region_result_covers_without_forging_attempt():
     current = VisualElement(
         1, "Home", [0, 0, 1, 1], [1, 1],
@@ -919,6 +938,35 @@ def test_verified_exact_control_covers_historical_occurrence_after_region_map():
     assert target.covered_by == "9"
 
 
+def test_verified_reverse_probe_closes_control_discovered_after_probe():
+    target = VisualElement(
+        1, "World", [0, 0, 1, 1], [1, 1],
+        region="tabs", region_id="timer:r0")
+    host = SimpleNamespace(
+        _state_data={"timer": {"elements": [target]}},
+        _unvisited_candidates=lambda _state: (
+            [] if target.visited else [target]),
+        graph=SimpleNamespace(action_edges=[{
+            "source": "timer", "target": "world",
+            "element_id": "", "element_label": "World",
+            "action": {"action_type": "CLICK"},
+            "attempts": [{
+                "target": "world", "outcome": "transitioned_consistent",
+                "committed": True, "landing_verified": True,
+                "evidence": {"reverse_probe": {
+                    "status": "verified_to_source",
+                }},
+            }],
+        }]),
+    )
+
+    assert _apply_verified_reverse_control_coverage(
+        host, "timer") is True
+    assert target.exploration_status == "complete"
+    assert target.visited is True
+
+
+@pytest.mark.skip(reason="Explorer no longer receives cross-state coverage")
 def test_same_page_named_region_is_not_shared_without_vlm_region_mapping():
     current = VisualElement(
         1, "Add Button", [0, 0, 1, 1], [1, 1],
@@ -980,6 +1028,7 @@ def test_same_page_named_region_is_not_shared_without_vlm_region_mapping():
     assert current.covered_by_state == ""
 
 
+@pytest.mark.skip(reason="Explorer no longer receives cross-state coverage")
 def test_same_region_name_from_different_page_is_not_shared_without_mapping():
     current = VisualElement(
         1, "Add Button", [0, 0, 1, 1], [1, 1],
@@ -1049,10 +1098,10 @@ def test_plan_candidate_presents_only_one_region_to_explorer():
     def choose(_shot, context, **_kwargs):
         captured.update(context)
         return {
-            "semantic_only": [], "covered": [],
+            "selected_entry_id": "e0",
             "next_action": {
                 "action": {"action_type": "CLICK", "parameters": {}},
-                "choice_id": "c0", "reason": "It may open a menu.",
+                "choice_id": "e0", "reason": "It may open a menu.",
             },
         }
 
@@ -1079,16 +1128,13 @@ def test_plan_candidate_presents_only_one_region_to_explorer():
 
     assert outcome.directive is StageDirective.EXECUTION
     assert outcome.candidate.element is toolbar
-    assert [row["name"] for row in captured["pending_buttons"]] == [
-        "More options"]
-    assert captured["pending_buttons"][0]["failures"] == [{
-        "failure_kind": "visible_target_not_confirmed",
-        "attempts": 1,
-    }]
+    assert captured["function_entries"] == [{
+        "entry_id": "e0", "target": "More options"}]
     assert "current_region" not in captured
     assert captured["region_description"] == "toolbar"
 
 
+@pytest.mark.skip(reason="Explorer no longer receives verified coverage rows")
 def test_plan_candidate_exposes_same_state_verified_result_across_regions():
     toolbar_add = VisualElement(
         1, "Add Button", [0, 0, 1, 1], [1, 1],
@@ -1324,6 +1370,7 @@ def test_plan_candidate_never_chooses_first_button_without_explorer_decision():
     assert host._explorer_region_failure_counts == {("state", "r1"): 1}
 
 
+@pytest.mark.skip(reason="Explorer no longer returns partial classifications")
 def test_explorer_keeps_valid_partial_results_when_repair_still_fails(
         monkeypatch):
     replies = iter([

@@ -13,15 +13,10 @@ from PIL import Image
 
 from .prompts.block_inventory import (
     PAGE_MAP_PROMPT,
-    build_active_region_filter_prompt,
     build_region_inventory_prompt,
     build_region_localization_prompt,
 )
 from .visual_cache import predict_mm_role
-
-
-_INTERACTIONS = {"activate", "text_input", "value_select", "value_adjust"}
-_EXECUTION_SAFETY = {"safe", "do_not_execute", "uncertain"}
 
 
 def _json_object(response: Any) -> Optional[Dict[str, Any]]:
@@ -82,7 +77,6 @@ class BlockFirstInventoryExperiment:
         result: Dict[str, Any] = {
             "status": "invalid_response",
             "raw_response": str(response or ""),
-            "active_surface_raw_response": "",
             "interface_name": "",
             "regions": [],
         }
@@ -105,43 +99,6 @@ class BlockFirstInventoryExperiment:
                 "description": description,
             })
         interface_name = str(payload.get("interface_name") or "").strip()
-        if len(regions) > 1:
-            filter_prompt = build_active_region_filter_prompt({
-                "interface_name": interface_name,
-                "regions": regions,
-            })
-            filter_response, *_ = predict_mm_role(
-                self.agent, "semantic_active_region_filter", filter_prompt,
-                [np.asarray(image)], self.ledger, max_attempts=1,
-                timeout_seconds=150, use_response_cache=not force_refresh)
-            result["active_surface_raw_response"] = str(
-                filter_response or "")
-            filtered = _json_object(filter_response)
-            active_ids = (
-                filtered.get("active_region_ids")
-                if isinstance(filtered, dict) else None)
-            known_ids = {region["region_id"] for region in regions}
-            if (not isinstance(active_ids, list) or not active_ids
-                    or len(active_ids) != len(set(map(str, active_ids)))
-                    or not set(map(str, active_ids)) <= known_ids):
-                result.update({
-                    "status": "active_surface_unresolved",
-                    "interface_name": interface_name,
-                    "regions": regions,
-                })
-                return result
-            selected = set(map(str, active_ids))
-            regions = [
-                region for region in regions
-                if region["region_id"] in selected]
-            interface_name = str(
-                filtered.get("interface_name") or "").strip()
-            if not interface_name:
-                result.update({
-                    "status": "active_surface_unresolved",
-                    "regions": regions,
-                })
-                return result
         result.update({
             "status": "ok" if regions else "no_valid_regions",
             "interface_name": interface_name,
@@ -200,62 +157,32 @@ class BlockFirstInventoryExperiment:
         return image.crop((left, top, right, bottom))
 
     @staticmethod
-    def _validate_elements(rows: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    def _validate_function_entries(
+            rows: Any) -> Tuple[List[Dict[str, str]], List[Dict[str, Any]]]:
         accepted: List[Dict[str, Any]] = []
         rejected: List[Dict[str, Any]] = []
         seen = set()
         if not isinstance(rows, list):
-            return accepted, [{"reason": "elements is not a list", "item": rows}]
+            return accepted, [{
+                "reason": "function_entries is not a list", "item": rows}]
         for raw in rows:
             reason = ""
             if not isinstance(raw, dict):
-                reason = "element is not an object"
+                reason = "function entry is not an object"
             else:
-                element_id = str(raw.get("id") or "").strip()
-                name = str(raw.get("name") or "").strip()
-                interaction = str(
-                    raw.get("interaction") or "").strip().casefold()
-                execution_safety = str(
-                    raw.get("execution_safety") or "").strip().casefold()
-                enabled = raw.get("enabled")
-                state = raw.get("state")
-                if not element_id or element_id in seen:
-                    reason = "missing or duplicate id"
-                elif not name:
-                    reason = "missing name"
-                elif interaction not in _INTERACTIONS:
-                    reason = (
-                        f"invalid interaction: {interaction or '(missing)'}")
-                elif execution_safety not in _EXECUTION_SAFETY:
-                    reason = (
-                        "invalid execution_safety: "
-                        f"{execution_safety or '(missing)'}")
-                elif enabled is not None and not isinstance(enabled, bool):
-                    reason = "enabled must be true, false, or null"
-                elif state is not None and not isinstance(state, dict):
-                    reason = "state must be an object or null"
-                elif isinstance(state, dict) and (
-                        not str(state.get("key") or "").strip()
-                        or not str(state.get("value") or "").strip()):
-                    reason = "state requires non-empty key and value"
+                entry_id = str(raw.get("entry_id") or "").strip()
+                target = str(raw.get("target") or "").strip()
+                if not entry_id or entry_id in seen:
+                    reason = "missing or duplicate entry_id"
+                elif not target:
+                    reason = "missing target"
             if reason:
                 rejected.append({"reason": reason, "item": raw})
                 continue
-            seen.add(element_id)
-            normalized_state = None
-            if isinstance(state, dict):
-                normalized_state = {
-                    "key": str(state.get("key") or "").strip(),
-                    "value": str(state.get("value") or "").strip(),
-                }
+            seen.add(entry_id)
             accepted.append({
-                "id": element_id,
-                "name": name,
-                "description": str(raw.get("description") or "").strip(),
-                "interaction": interaction,
-                "enabled": enabled,
-                "execution_safety": execution_safety,
-                "state": normalized_state,
+                "entry_id": entry_id,
+                "target": target,
             })
         return accepted, rejected
 
@@ -263,7 +190,7 @@ class BlockFirstInventoryExperiment:
                   region: Dict[str, Any], localization: Dict[str, Any], *,
                   force_refresh: bool = False,
                   image_mode: str = "crop") -> Tuple[Dict[str, Any], Image.Image]:
-        """Inventory one located Region from its crop or diagnostic context."""
+        """Discover function entries in one located Region."""
         image = self._image(screenshot_bytes)
         crop = self.crop(image, localization)
         if image_mode not in {"crop", "full", "context_crop"}:
@@ -292,33 +219,55 @@ class BlockFirstInventoryExperiment:
                 str(region.get("region_id") or "")
             ],
         })
+        result = self.inventory_views(
+            request_images, context, force_refresh=force_refresh,
+            image_mode=image_mode)
+        result.update({
+            "interface_name": discovery.get("interface_name"),
+            "region": dict(region),
+            "localization": dict(localization),
+        })
+        return result, saved_input
+
+    def inventory_views(
+        self, request_images: List[Image.Image], context: Dict[str, Any], *,
+        force_refresh: bool = False, image_mode: str = "long_region",
+    ) -> Dict[str, Any]:
+        """Apply the Region-local function-entry contract to prepared views."""
+        if not request_images:
+            return {
+                "status": "invalid_request",
+                "image_mode": image_mode,
+                "input_image_count": 0,
+                "function_entries": [],
+                "rejected_function_entries": [],
+                "raw_response": "",
+            }
         prompt = build_region_inventory_prompt(context, image_mode=image_mode)
-        response, *_ = predict_mm_role(
+        from .visual_cache import predict_mm_role as predict_region_inventory
+        response, *_ = predict_region_inventory(
             self.agent, "semantic_region_inventory", prompt,
             [np.asarray(value) for value in request_images],
             self.ledger, max_attempts=1, timeout_seconds=150,
             use_response_cache=not force_refresh)
         payload = _json_object(response)
-        expected = str(region.get("region_id") or "")
+        expected = str(context.get("region_id") or "")
         structurally_valid = bool(
             payload and str(payload.get("region_id") or "") == expected
-            and isinstance(payload.get("elements"), list))
-        elements, rejected = self._validate_elements(
-            payload.get("elements") if structurally_valid else None)
+            and isinstance(payload.get("function_entries"), list))
+        function_entries, rejected = self._validate_function_entries(
+            payload.get("function_entries") if structurally_valid else None)
         status = "invalid_response"
         if structurally_valid:
             status = "partial" if rejected else "ok"
-        return ({
+        return {
             "status": status,
-            "interface_name": discovery.get("interface_name"),
-            "region": dict(region),
-            "localization": dict(localization),
             "image_mode": image_mode,
             "input_image_count": len(request_images),
-            "elements": elements,
-            "rejected_elements": rejected,
+            "function_entries": function_entries,
+            "rejected_function_entries": rejected,
             "raw_response": str(response or ""),
-        }, saved_input)
+        }
 
 
 __all__ = ["BlockFirstInventoryExperiment"]

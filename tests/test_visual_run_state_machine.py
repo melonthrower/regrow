@@ -87,6 +87,18 @@ class _Graph:
     def update_action_event(self, event_index: int, **changes: Any) -> None:
         self.transition_events[event_index - 1].update(changes)
 
+    def correct_action_event_semantics(
+        self, event_index: int, *, action: Dict[str, Any],
+        element_label: str, semantic_description: str = "",
+        region: str = "",
+    ) -> None:
+        self.transition_events[event_index - 1].update({
+            "action": action,
+            "element_label": element_label,
+            "semantic_description": semantic_description,
+            "region": region,
+        })
+
     def save(self, _path: str) -> None:
         self.saved += 1
         self.trace.append(("graph_save", self.stop_reason))
@@ -232,6 +244,8 @@ def _element(name: str = "Network") -> VisualElement:
         uid=f"uid-{name.lower()}",
         region="nav_sidebar",
         region_id="r-nav",
+        source="region_inventory",
+        action_label="e0",
     )
 
 
@@ -294,10 +308,10 @@ def _make_engine(
     engine.explorer = SimpleNamespace(
         last_reason="",
         choose=lambda *_args, **_kwargs: {
-            "semantic_only": [], "covered": [],
+            "selected_entry_id": "e0",
             "next_action": {
                 "action": {"action_type": "CLICK", "parameters": {}},
-                "choice_id": "c0", "reason": "offline deterministic click",
+                "choice_id": "e0", "reason": "offline deterministic click",
             },
         })
 
@@ -406,6 +420,8 @@ def _make_engine(
     engine._live_center_for = live_center
     engine._screen_wh = lambda _obs: (100, 100)
     engine._maybe_save = lambda: trace.append(("maybe_save", engine._action_count))
+    engine._persist_exploration_state = lambda state_id: trace.append(
+        ("persist_state", state_id))
 
     real_commit = VisualTraversalEngine._commit_explored
 
@@ -458,6 +474,22 @@ def test_navigation_transaction_order() -> None:
     assert positions == sorted(positions), (ordered, trace)
 
 
+def test_semantic_action_records_exact_pre_and_post_dispatch_frames() -> None:
+    elem = _element("Network")
+    engine, _trace = _make_engine(elem)
+    frames = []
+    engine._save_action_attempt_screenshot = (
+        lambda event_index, phase, screenshot: frames.append(
+            (event_index, phase, screenshot)))
+
+    engine.run({"screenshot": b"root"})
+
+    assert frames == [
+        (1, "before", b"root"),
+        (1, "after", b"dst"),
+    ]
+
+
 def test_rejected_semantic_landings_are_transactional() -> None:
     elem = _element("Target-no-effect")
     engine, _trace = _make_engine(
@@ -479,9 +511,9 @@ def test_transition_observer_rejects_unrelated_changed_landing() -> None:
     elem = _element("Add an alarm")
     engine, _trace = _make_engine(elem, after_state="world")
     engine.observer = SimpleNamespace(observe_transition=lambda *_args, **_kwargs: {
-        "verdict": "mismatched",
-        "observed_result": "World clock tab is selected",
-        "reason": "The alarm creation surface did not open",
+        "target": "Add an alarm",
+        "relation_to_target": "unrelated",
+        "observed_outcome": "World clock tab is selected",
     })
     engine.router.target = "root"
 
@@ -491,7 +523,8 @@ def test_transition_observer_rejects_unrelated_changed_landing() -> None:
     event = engine.graph.transition_events[0]
     assert event["outcome"] == "transitioned_inconsistent"
     assert event["landing_verified"] is False
-    assert event["evidence"]["transition_observer"]["verdict"] == "mismatched"
+    assert event["evidence"]["transition_observer"][
+        "relation_to_target"] == "unrelated"
     assert not elem.visited
 
 
@@ -500,9 +533,9 @@ def test_uncertain_transition_observation_keeps_actual_landing_pending() -> None
     engine, trace = _make_engine(
         elem, after_state="shortcuts", max_actions=2)
     engine.observer = SimpleNamespace(observe_transition=lambda *_args, **_kwargs: {
-        "verdict": "uncertain",
-        "observed_result": "A shortcuts dialog is visible",
-        "reason": "The requested destination cannot be confirmed",
+        "target": "Keyboard Shortcuts",
+        "relation_to_target": "uncertain",
+        "observed_outcome": "A shortcuts dialog is visible",
     })
 
     engine.run({"screenshot": b"root"})
@@ -521,6 +554,63 @@ def test_uncertain_transition_observation_keeps_actual_landing_pending() -> None
     assert event["outcome"] == "uncertain"
     assert event["landing_verified"] is False
     assert event["committed"] is False
+
+
+def test_transition_observer_corrects_target_before_edge_commit() -> None:
+    elem = _element("Date picker")
+    engine, _trace = _make_engine(elem, after_state="calendar-management")
+    engine._state_data["root"] = {
+        "elements": [elem],
+        "semantic_blocks": [{
+            "region_id": "r-nav",
+            "element_ids": [7],
+            "element_names": ["Date picker"],
+        }],
+        "page_name": "Calendar",
+        "page_id": "calendar-page",
+        "observed_facts": {},
+    }
+    engine.observer = SimpleNamespace(observe_transition=lambda *_args, **_kwargs: {
+        "target": "Manage your calendars",
+        "relation_to_target": "related",
+        "observed_outcome": "The calendar management page is visible",
+    })
+
+    engine.run({"screenshot": b"root"})
+
+    event = engine.graph.transition_events[0]
+    edge = engine.graph.transitions[0]
+    evidence = event["evidence"]["transition_observer"]
+    assert elem.name == "Manage your calendars"
+    assert engine._state_data["root"]["semantic_blocks"][0][
+        "element_names"] == ["Manage your calendars"]
+    assert edge["element_label"] == "Manage your calendars"
+    assert edge["semantic_description"] == "Manage your calendars"
+    assert edge["action"]["selector"][
+        "element_label"] == "Manage your calendars"
+    assert event["element_label"] == "Manage your calendars"
+    assert event["action"]["selector"][
+        "element_label"] == "Manage your calendars"
+    assert evidence["target"] == "Manage your calendars"
+    assert evidence["original_target"] == "Date picker"
+
+
+def test_transition_observer_keeps_accurate_symbol_target() -> None:
+    elem = _element("+")
+    engine, _trace = _make_engine(elem, after_state="new-event")
+    engine.observer = SimpleNamespace(observe_transition=lambda *_args, **_kwargs: {
+        "target": "+",
+        "relation_to_target": "related",
+        "observed_outcome": "A new event form is visible",
+    })
+
+    engine.run({"screenshot": b"root"})
+
+    event = engine.graph.transition_events[0]
+    assert elem.name == "+"
+    assert event["element_label"] == "+"
+    assert event["evidence"]["transition_observer"]["target"] == "+"
+    assert "original_target" not in event["evidence"]["transition_observer"]
 
 
 def test_navigation_no_effect_resyncs_cursor_to_known_observed_state() -> None:

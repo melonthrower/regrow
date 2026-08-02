@@ -6,6 +6,7 @@ from gui_rewalk.src.core import app_lifecycle
 from gui_rewalk.src.core.visual_traversal.visual_engine import (
     VisualTraversalEngine,
 )
+from gui_rewalk.src.core.visual_traversal.agents.focus import AppFocusGuard
 
 
 SETTINGS_WINDOW = """\
@@ -162,23 +163,23 @@ def test_wait_for_app_retries_until_window_is_listed(
     assert owner.binds == 1
 
 
-def test_engine_uses_desktop_owner_and_only_falls_back_when_unknown() -> None:
+def test_engine_uses_desktop_owner_and_returns_unknown_without_vlm() -> None:
     engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
     engine._is_touch = False
     engine.app_name = "setting"
     engine.env = object()
-    calls = []
-    engine.focus_guard = SimpleNamespace(
-        last_kind="", last_reason="",
-        on_app=lambda _shot, context=None: calls.append(context) or True,
-    )
     engine.desktop_window_owner = SimpleNamespace(
         last_reason="desktop active window belongs to target",
         is_foreground=lambda: True,
     )
+    engine.focus_guard = AppFocusGuard(
+        engine.env,
+        engine.app_name,
+        is_touch=False,
+        desktop_window_owner=engine.desktop_window_owner,
+    )
 
     assert engine._is_target_app_foreground(b"frame") is True
-    assert calls == []
     assert engine.focus_guard.last_reason == (
         "desktop active window belongs to target")
 
@@ -186,9 +187,34 @@ def test_engine_uses_desktop_owner_and_only_falls_back_when_unknown() -> None:
         last_reason="desktop active window unavailable",
         is_foreground=lambda: None,
     )
-    assert engine._is_target_app_foreground(
-        b"frame", focus_context={"action": "click"}) is True
-    assert calls == [{"action": "click"}]
+    engine.focus_guard.desktop_window_owner = engine.desktop_window_owner
+    assert engine._is_target_app_foreground(b"frame") is None
+    assert engine.focus_guard.last_kind == "unknown"
+
+
+def test_focus_unknown_does_not_back_or_relaunch() -> None:
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.focus_guard = SimpleNamespace(
+        last_kind="unknown",
+        last_reason="desktop active window unavailable",
+        on_app=lambda _shot: None,
+    )
+    engine.relaunch_fn = lambda: (_ for _ in ()).throw(
+        AssertionError("focus_unknown must not relaunch"))
+    engine._settle_enabled = False
+    engine._action_count = 0
+    engine.review_debug = SimpleNamespace(record_event=lambda *_a, **_k: None)
+    engine.env = SimpleNamespace(
+        step=lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("focus_unknown must not mutate the GUI")))
+
+    obs, relaunched, on_app = engine._ensure_on_app(
+        {"screenshot": b"frame"})
+
+    assert obs == {"screenshot": b"frame"}
+    assert relaunched is False
+    assert on_app is False
+    assert engine._last_off_app_kind == "focus_unknown"
 
 
 def test_window_crop_refresh_is_read_only(monkeypatch) -> None:

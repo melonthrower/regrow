@@ -1,6 +1,7 @@
 ﻿"""Landing registration, verification result commit, and graph transition."""
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -50,24 +51,6 @@ def _change_evidence_from_hash(unchanged, *, same_node: bool):
     return evidence
 
 
-def _bounded_control_names(elements, *, region: str = "", limit: int = 12):
-    """Keep prompt-local semantic context small and free of graph identities."""
-    names = []
-    seen = set()
-    for element in elements or []:
-        if region and str(getattr(element, "region", "") or "") != region:
-            continue
-        name = " ".join(str(getattr(element, "name", "") or "").split())
-        key = name.casefold()
-        if not name or key in seen:
-            continue
-        seen.add(key)
-        names.append(name)
-        if len(names) >= limit:
-            break
-    return names
-
-
 def _observe_navigation_effect(
         host, *, source_id: str, target_id: str, element,
         before_shot: bytes, after_shot: bytes, live_elements):
@@ -76,24 +59,8 @@ def _observe_navigation_effect(
     observe = getattr(observer, "observe_transition", None)
     if not callable(observe):
         return None
-    source = host._state_data.get(source_id) or {}
-    target = host._state_data.get(target_id) or {}
-    source_elements = list(source.get("elements") or [])
-    target_elements = (
-        list(live_elements or [])
-        or list(target.get("elements") or [])
-    )
-    region = str(getattr(element, "region", "") or "")
     return observe(before_shot, after_shot, {
-        "activated_control": str(getattr(element, "name", "") or ""),
-        "control_purpose": str(getattr(element, "purpose", "") or ""),
-        "expected_immediate_effect": str(getattr(
-            element, "expected_immediate_effect", "") or ""),
-        "source_page": str(source.get("page_name") or ""),
-        "source_region_controls": _bounded_control_names(
-            source_elements, region=region),
-        "landing_page": str(target.get("page_name") or ""),
-        "landing_visible_controls": _bounded_control_names(target_elements),
+        "target": str(getattr(element, "name", "") or ""),
     })
 
 
@@ -101,21 +68,107 @@ def _observer_effect_evidence(result):
     if not isinstance(result, dict):
         return None
     mapping = {
-        "matched": "transitioned_consistent",
-        "mismatched": "transitioned_inconsistent",
-        "blocked": "blocked",
-        "no_effect": "no_effect",
+        "related": "transitioned_consistent",
+        "unrelated": "transitioned_inconsistent",
+        "no_relevant_change": "no_effect",
         "uncertain": "uncertain",
     }
-    verdict = mapping.get(str(result.get("verdict") or "").lower())
+    verdict = mapping.get(str(
+        result.get("relation_to_target") or "").lower())
     if not verdict:
         return None
-    observed = str(result.get("observed_result") or "").strip()
-    reason = str(result.get("reason") or "").strip()
-    note = reason
-    if observed:
-        note = f"{observed}; {reason}" if reason else observed
-    return {"verdict": verdict, "note": note}
+    observed = str(result.get("observed_outcome") or "").strip()
+    return {"verdict": verdict, "note": observed}
+
+
+def _correct_transition_target_semantics(
+        host, *, source_id: str, target_id: str, element, result,
+        ledger_action, event_index, click_hint):
+    """Apply one Observer-proven target name before the ActionEdge is committed."""
+    if not isinstance(result, dict):
+        return str(getattr(element, "name", "") or ""), ledger_action, False
+    original = " ".join(str(
+        getattr(element, "name", "") or "").split())[:160]
+    corrected = " ".join(str(result.get("target") or "").split())[:160]
+    if not corrected:
+        result["target"] = original
+        return original, ledger_action, False
+    result["target"] = corrected
+    if corrected.casefold() == original.casefold():
+        return original, ledger_action, False
+
+    corrected_action = copy.deepcopy(
+        ledger_action if isinstance(ledger_action, dict) else {})
+    selector = dict(corrected_action.get("selector") or {})
+    selector["element_label"] = corrected
+    selector["description"] = corrected
+    corrected_action["selector"] = selector
+    correct_event = getattr(
+        getattr(host, "graph", None), "correct_action_event_semantics", None)
+    if event_index is None or not callable(correct_event):
+        logger.warning(
+            "transition target correction could not update its action attempt")
+        result["target"] = original
+        result["relation_to_target"] = "uncertain"
+        return original, ledger_action, False
+    correct_event(
+        int(event_index), action=corrected_action,
+        element_label=corrected, semantic_description=corrected,
+        region=str(getattr(element, "region", "") or ""),
+    )
+
+    result["original_target"] = original
+    source = (getattr(host, "_state_data", {}).get(str(source_id)) or {})
+    elements = list(source.get("elements") or [])
+    wanted_id = _element_id_text(getattr(element, "id", None))
+    wanted_region = str(getattr(element, "region_id", "") or "")
+    for candidate in elements:
+        same_element = candidate is element
+        if not same_element and wanted_id:
+            same_element = (
+                _element_id_text(getattr(candidate, "id", None)) == wanted_id
+                and (not wanted_region or str(
+                    getattr(candidate, "region_id", "") or "")
+                    == wanted_region)
+            )
+        if same_element:
+            candidate.name = corrected
+    element.name = corrected
+
+    by_id = {
+        _element_id_text(getattr(candidate, "id", None)): candidate
+        for candidate in elements
+    }
+    for block in source.get("semantic_blocks") or []:
+        ids = [
+            _element_id_text(value) for value in block.get("element_ids") or []]
+        if ids and all(value in by_id for value in ids):
+            block["element_names"] = [by_id[value].name for value in ids]
+
+    rename_button = getattr(getattr(host, "registry", None),
+                            "rename_button", None)
+    if callable(rename_button):
+        rename_button(str(source_id), original, corrected)
+    rename_action = getattr(getattr(host, "region_registry", None),
+                            "rename_action", None)
+    if callable(rename_action) and wanted_region:
+        rename_action(wanted_region, original, corrected)
+
+    if isinstance(click_hint, dict):
+        click_hint["name"] = corrected
+    target_hints = list(
+        (getattr(host, "_state_data", {}).get(str(target_id)) or {}).get(
+            "replay_hints") or [])
+    if target_hints and isinstance(target_hints[-1], dict):
+        old_hint = " ".join(str(
+            target_hints[-1].get("name") or "").split())
+        if old_hint.casefold() == original.casefold():
+            target_hints[-1]["name"] = corrected
+
+    logger.info(
+        "transition observer corrected target semantics: %r -> %r",
+        original, corrected)
+    return corrected, corrected_action, True
 
 
 @dataclass
@@ -449,11 +502,11 @@ def _clear_stale_inherited_marker(host, current_id: str) -> None:
 def _return_probe_policy(host, *, is_new: bool, source_id: str,
                          target_id: str, element, action, pre_actions,
                          is_stateful: bool, is_restore: bool):
-    """Choose immediate verification only for ordinary reversible navigation."""
+    """Choose immediate reverse-edge exploration for an ordinary transition."""
     if not getattr(host, "_proactive_return_verification", False):
         return False, "disabled"
-    if not is_new or source_id == target_id:
-        return False, "not_new_transition"
+    if source_id == target_id:
+        return False, "no_state_transition"
     source_page_id = str(
         (host._state_data.get(source_id) or {}).get("page_id") or "")
     target_page_id = str(
@@ -482,77 +535,87 @@ def _return_probe_policy(host, *, is_new: bool, source_id: str,
     action_type = str((action or {}).get("action_type") or "").upper()
     if action_type != "CLICK":
         return False, "non_click_action"
-    unsafe_pre_actions = {
-        "TYPE", "HOTKEY", "SET_SLIDER", "DRAG", "LONG_PRESS",
-        "SELECT", "CHECK", "UNCHECK",
-    }
-    if any(str((item or {}).get("action_type") or "").upper()
-           in unsafe_pre_actions for item in (pre_actions or [])):
-        return False, "stateful_pre_action"
-    risk = str(getattr(element, "risk", "") or "").strip().lower()
-    if risk in {"medium", "high", "dangerous", "critical"}:
-        return False, "risky_control"
-    is_data_control = getattr(host, "_is_data_control", None)
-    if callable(is_data_control) and is_data_control(element):
-        return False, "form_control"
+    if pre_actions:
+        return False, "compound_opening_action"
     return True, "ordinary_navigation"
 
 
-def _return_choice_candidates(host, target_id: str):
-    """Bound the VLM to safe current-page controls and retain object identity."""
-    choices = []
-    is_data_control = getattr(host, "_is_data_control", None)
-    for element in (host._state_data.get(target_id) or {}).get("elements", []):
-        category = str(getattr(element, "category", "") or "").casefold()
-        if not getattr(element, "interactive", False):
-            continue
-        if getattr(element, "enabled", True) is False:
-            continue
-        if getattr(element, "requires_permission", False):
-            continue
-        if category in {"dangerous", "display"}:
-            continue
-        if callable(is_data_control) and is_data_control(element):
-            continue
-        choice_id = f"c{len(choices)}"
-        choices.append(({
-            "choice_id": choice_id,
-            "name": str(getattr(element, "name", "") or ""),
-            "type": str(getattr(element, "el_type", "") or ""),
-            "purpose": str(getattr(element, "purpose", "") or ""),
-            "expected_immediate_effect": str(getattr(
-                element, "expected_immediate_effect", "") or ""),
-            "visible_state": str(getattr(
-                element, "visible_state", "") or ""),
-            "selected": bool(getattr(element, "selected", False)),
-        }, element))
-    return choices
-
-
-def _defer_return_while_local_work_remains(
-        host, target_id: str, return_element) -> bool:
-    """Keep a model-identified exit control behind the local frontier.
-
-    A newly discovered surface may not be reproducible after it is closed.
-    Preserve the return judgment, but do not consume that surface while other
-    source-local controls still need exploration.
-    """
-    if return_element is None:
+def _has_verified_direct_reverse(host, source_id: str, target_id: str) -> bool:
+    """Check only a direct, context-compatible verified target->source edge."""
+    router = getattr(host, "router", None)
+    node_out_edges = getattr(router, "node_out_edges", None)
+    if not callable(node_out_edges):
         return False
-    candidates = list(host._unvisited_candidates(target_id))
-    remaining = [
-        element for element in candidates
-        if element is not return_element
-    ]
-    if not remaining:
+    try:
+        edges = node_out_edges(str(target_id), str(source_id))
+    except Exception:
         return False
-    return_element.back = True
-    return_element.visited = False
-    return_element.exploration_status = "deferred_return"
-    persist = getattr(host, "_persist_exploration_state", None)
-    if callable(persist):
-        persist(target_id)
-    return True
+    return any(
+        str(edge.get("dst") or "") == str(source_id)
+        and str(edge.get("provenance") or "") == "direct_verified"
+        for edge in (edges or {}).values()
+        if isinstance(edge, dict)
+    )
+
+
+def _forward_attempt_id(host, event_index: Optional[int]) -> str:
+    if event_index is None:
+        return ""
+    try:
+        attempt = host.graph.action_attempt(int(event_index))
+    except Exception:
+        return ""
+    return str(attempt.get("attempt_id") or "")
+
+
+def _record_forward_reverse_probe(
+        host, event_index: Optional[int], payload: Dict[str, object]) -> None:
+    """Attach reverse-probe planning/result evidence to the forward attempt."""
+    if event_index is None:
+        return
+    try:
+        attempt = host.graph.action_attempt(int(event_index))
+        evidence = dict(attempt.get("evidence") or {})
+        evidence["reverse_probe"] = dict(payload)
+        host.graph.update_action_event(int(event_index), evidence=evidence)
+    except Exception as exc:
+        logger.warning("failed to persist forward reverse-probe evidence: %s",
+                       exc)
+
+
+def _probe_effect_kind(host, state_id: str, *, visible_target: bool) -> str:
+    """Use existing structural semantics without naming special controls."""
+    surface_kind = str(
+        (host._state_data.get(str(state_id)) or {}).get("surface_kind") or ""
+    ).strip().casefold().replace("-", "_").replace(" ", "_")
+    if surface_kind in {
+            "dialog", "popup", "popup_menu", "menu", "overlay", "drawer",
+            "bottom_sheet"}:
+        return "dismiss_overlay"
+    return "peer_navigation" if visible_target else "return"
+
+
+def _reverse_probe_result_status(host, probe_event_index: int, result) -> str:
+    """Read the persisted landing result or classify a non-landing failure."""
+    try:
+        attempt = host.graph.action_attempt(probe_event_index)
+    except Exception:
+        attempt = {}
+    reverse = (attempt.get("evidence") or {}).get("reverse_probe") or {}
+    persisted = str(reverse.get("status") or "")
+    if persisted not in {"", "attempted", "executed"}:
+        return persisted
+    if result.failure_kind == "return_control_not_attempted":
+        return "grounding_failed"
+    if getattr(result, "status", "") == "dispatch_unknown":
+        return "dispatch_unknown"
+    if result.failure_kind == "return_identity_unknown":
+        return "identity_unknown"
+    if result.failure_kind == "return_no_effect":
+        return "no_effect"
+    if result.failure_kind == "return_off_app":
+        return "off_app"
+    return str(result.failure_kind or result.status or "failed")
 
 
 def register_landing(host: TraversalRuntimeHost, observation, path, replay_hints,
@@ -593,6 +656,8 @@ def register_landing(host: TraversalRuntimeHost, observation, path, replay_hints
 
 def _known_return_failure_landing(host, result, target_id):
     """Keep traversing from a known actual landing after probe recovery fails."""
+    if getattr(result, "status", "") == "dispatch_unknown":
+        return None
     landed_id = str(result.landed_id or "")
     if landed_id not in host._state_data:
         return None
@@ -778,10 +843,21 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         except Exception:
             _visual_unchanged = None
     try:
+        action_parameters = (
+            action.get("parameters")
+            if isinstance(action.get("parameters"), dict) else action
+        )
+        clicked_point = [
+            action_parameters.get("x"), action_parameters.get("y")]
+        if any(value is None for value in clicked_point):
+            clicked_point = list(getattr(elem, "center", None) or [])
         landing = register_landing(
             host, obs, new_path, new_hints,
             transition={"source_id": current_id,
                         "clicked_label": str(getattr(elem, "name", "") or ""),
+                        "clicked_bbox": list(
+                            getattr(elem, "bbox_xywh", None) or []),
+                        "clicked_point": clicked_point,
                         "event_index": _event_index,
                         "requires_fresh_observation": bool(
                             _is_stateful_action or _is_state_restore),
@@ -973,6 +1049,7 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                "note": "perceptual hash unavailable",
                "same_node": bool(new_id == current_id)}
     _observer_result = None
+    _target_semantics_corrected = False
     if (
         _verify_effect
         and not _is_stateful_action
@@ -989,6 +1066,13 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             after_shot=_after_shot,
             live_elements=landing.live_elements,
         )
+        edge_label, _ledger_action, _target_semantics_corrected = \
+            _correct_transition_target_semantics(
+                host, source_id=current_id, target_id=new_id,
+                element=elem, result=_observer_result,
+                ledger_action=_ledger_action, event_index=_event_index,
+                click_hint=click_hint,
+            )
         _observer_effect = _observer_effect_evidence(_observer_result)
         if _observer_effect is not None:
             _ce = _observer_effect
@@ -1466,6 +1550,10 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     current_path = committed.path
     current_hints = committed.replay_hints
     current_obs = committed.observation
+    if _target_semantics_corrected:
+        persist_source = getattr(host, "_persist_exploration_state", None)
+        if callable(persist_source):
+            persist_source(source_id)
     note_arrival = getattr(getattr(host, "router", None), "note_arrival", None)
     if new_id != source_id and callable(note_arrival):
         note_arrival(new_id, source_id, {
@@ -1479,6 +1567,18 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
         blocked_targets = getattr(host, "_route_blocked_targets", None)
         if blocked_targets is not None:
             blocked_targets.clear()
+    forward_verified = bool(
+        _verify_effect
+        and str((_ce or {}).get("verdict") or "")
+        == "transitioned_consistent"
+    )
+    if new_id != source_id and not forward_verified:
+        _record_forward_reverse_probe(host, _event_index, {
+            "status": "deferred",
+            "intended_target": source_id,
+            "reason": "forward_transition_not_verified",
+        })
+        return done(StageDirective.CONTINUE)
     probe_now, probe_reason = _return_probe_policy(
         host, is_new=is_new, source_id=source_id, target_id=new_id,
         element=elem, action=action, pre_actions=pre_actions,
@@ -1486,7 +1586,12 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
     )
     if not probe_now:
         if getattr(host, "_proactive_return_verification", False) \
-                and is_new and new_id != source_id:
+                and new_id != source_id:
+            _record_forward_reverse_probe(host, _event_index, {
+                "status": "deferred",
+                "intended_target": source_id,
+                "reason": probe_reason,
+            })
             host._return_probe_status[(source_id, new_id)] = {
                 "status": "deferred", "reason": probe_reason,
             }
@@ -1494,10 +1599,19 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                 "return_probe_deferred", source=source_id, target=new_id,
                 reason=probe_reason)
         return done(StageDirective.CONTINUE)
-    bounded = _return_choice_candidates(host, new_id)
-    payloads = [payload for payload, _element in bounded]
-    by_choice = {payload["choice_id"]: element
-                 for payload, element in bounded}
+    if _has_verified_direct_reverse(host, source_id, new_id):
+        _record_forward_reverse_probe(host, _event_index, {
+            "status": "already_has_verified_direct_edge",
+            "intended_target": source_id,
+        })
+        host._return_probe_status[(source_id, new_id)] = {
+            "status": "already_has_verified_direct_edge",
+        }
+        host.review_debug.record_event(
+            "reverse_probe_skipped", source=source_id, target=new_id,
+            reason="already_has_verified_direct_edge")
+        return done(StageDirective.CONTINUE)
+
     judge = getattr(host, "page_judge", None)
     source_shot = _before_shot or (
         (source_obs or {}).get("screenshot")
@@ -1506,8 +1620,8 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                    if isinstance(current_obs, dict) else None)
     if judge is None or not hasattr(judge, "choose_return"):
         decision = {
-            "decision": "DEFER", "action": {}, "choice_id": "",
-            "reason": "return-path judge unavailable",
+            "action": None, "target": "",
+            "reason": "reverse-edge explorer unavailable",
         }
     else:
         decision = judge.choose_return(
@@ -1517,100 +1631,143 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
             target_name=str((host._state_data.get(new_id) or {}).get(
                 "page_name") or ""),
             transition=edge_label,
-            candidates=payloads,
             platform=("android" if getattr(host, "_is_touch", False)
                       else "desktop"),
         )
-    return_decision = str(decision.get("decision") or "DEFER").upper()
-    native_action = (dict(decision.get("action") or {})
-                     if isinstance(decision.get("action"), dict) else {})
-    native_action_type = str(native_action.get("action_type") or "")
-    choice_id = str(decision.get("choice_id") or "")
-    return_element = by_choice.get(choice_id)
-    if (return_decision == "EXECUTE" and choice_id
-            and return_element is None):
-        return_decision = "DEFER"
-        decision["reason"] = "return judge selected an invalid control"
+    reverse_action = (dict(decision.get("action") or {})
+                      if isinstance(decision.get("action"), dict) else {})
+    visible_target = str(decision.get("target") or "").strip()
+    action_type = str(reverse_action.get("action_type") or "")
+    return_record = {
+        "node": new_id,
+        "step": host._action_count,
+        "verdict": "action" if reverse_action else "null",
+        "reason": str(decision.get("reason") or "")[:200],
+        "source": source_id,
+        "action_type": action_type,
+        "target": visible_target,
+    }
     host.review_debug.record_agent(
-        "return_path_judge", node=new_id, step=host._action_count,
-        verdict=return_decision, reason=str(decision.get("reason") or "")[:200],
-        source=source_id, choice_id=choice_id,
-        action_type=native_action_type,
-        target=(getattr(return_element, "name", "")
-                if return_element is not None else ""))
+        "reverse_edge_explorer", **return_record)
     logger.info(
-        "Return-path decision %s -> %s: action=%s control=%s reason=%s",
+        "Reverse-edge decision %s -> %s: action=%s target=%s reason=%s",
         source_id, new_id,
-        (native_action_type if return_decision == "EXECUTE"
-         else return_decision),
-        (getattr(return_element, "name", "")
-         if return_element is not None else ""),
+        action_type or "null", visible_target,
         str(decision.get("reason") or "")[:200])
-    if (return_decision == "EXECUTE"
-            and _defer_return_while_local_work_remains(
-                host, new_id, return_element)):
+    if not reverse_action:
+        reason = str(decision.get("reason") or "no reliable action")
+        _record_forward_reverse_probe(host, _event_index, {
+            "status": "candidate_not_found",
+            "intended_target": source_id,
+            "reason": reason[:200],
+        })
         host._return_probe_status[(source_id, new_id)] = {
-            "status": "deferred",
-            "reason": "local_frontier_pending",
-            "decision": return_decision,
-            "action_type": native_action_type,
-            "control": getattr(return_element, "name", ""),
-        }
-        host.review_debug.record_event(
-            "return_probe_deferred", source=source_id, target=new_id,
-            reason="local_frontier_pending",
-            control=getattr(return_element, "name", ""))
-        logger.info(
-            "Return-path execution deferred on %s until other local "
-            "controls are resolved: '%s'",
-            new_id, getattr(return_element, "name", ""))
-        return done(StageDirective.CONTINUE)
-    if return_decision == "DEFER":
-        host._return_probe_status[(source_id, new_id)] = {
-            "status": "deferred",
-            "reason": str(decision.get("reason") or "vlm_deferred"),
+            "status": "candidate_not_found", "reason": reason[:200],
         }
         return done(StageDirective.CONTINUE)
-    if return_decision == "NO_ACTION":
-        host._return_probe_status[(source_id, new_id)] = {
-            "status": "skipped",
-            "reason": str(decision.get("reason") or "no_action_required"),
-        }
-        return done(StageDirective.CONTINUE)
-    return_step = None
-    fallback_step = None
-    fallback_element = None
-    if return_decision == "EXECUTE":
-        return_step = {
-            "source_id": new_id,
-            "source_region_id": str(getattr(
-                return_element, "region_id", "") or ""),
-            "name": str(getattr(return_element, "name", "") or ""),
-            "region": str(getattr(return_element, "region", "") or ""),
-            "dst": source_id,
-            "provenance": "return_probe",
-            "effect_kind": "return_native_action",
-            "element_id": _element_id_text(getattr(return_element, "id", None)),
-            "explore_on_verify": return_element is not None,
-            "action": native_action,
-        }
+
+    effect_kind = _probe_effect_kind(
+        host, new_id, visible_target=bool(visible_target))
+    description = (
+        f"Reverse-edge probe through visible target: {visible_target}"
+        if visible_target else "Reverse-edge probe through platform return"
+    )
+    trigger_attempt_id = _forward_attempt_id(host, _event_index)
+    probe_evidence = {
+        "route_context": source_id,
+        "prediction_provenance": "reverse_probe",
+        "reverse_probe": {
+            "status": "attempted",
+            "trigger_forward_attempt_id": trigger_attempt_id,
+            "intended_target": source_id,
+        },
+    }
+    probe_event_index = host.graph.record_action_event(
+        source=new_id, target="", action=reverse_action,
+        element_label=visible_target,
+        semantic_description=description,
+        outcome="attempted", committed=False,
+        landing_verified=None, evidence=probe_evidence,
+    )
+    probe_attempt_id = _forward_attempt_id(host, probe_event_index)
+    _record_forward_reverse_probe(host, _event_index, {
+        "status": "attempted",
+        "intended_target": source_id,
+        "probe_action_attempt_id": probe_attempt_id,
+    })
+    return_step = {
+        "source_id": new_id,
+        "source_region_id": "",
+        "name": visible_target or "__NATIVE_ACTION__return",
+        "region": "",
+        "dst": source_id,
+        "route_context": source_id,
+        "provenance": "reverse_probe",
+        "effect_kind": effect_kind,
+        "element_id": "",
+        "action": reverse_action,
+        "probe_event_index": probe_event_index,
+        "trigger_forward_attempt_id": trigger_attempt_id,
+        "intended_target": source_id,
+        "virtual_action": not bool(visible_target),
+        "explore_on_verify": bool(visible_target),
+        # Ephemeral live evidence only.  The graph stores the persisted forward
+        # attempt screenshot path, not these bytes.
+        "_source_reference_screenshot": source_shot,
+    }
     result = host.router.verify_return_path(
-        current_obs, source_id, new_id, return_step=return_step,
-        fallback_step=fallback_step)
+        current_obs, source_id, new_id, return_step=return_step)
+    probe_status = _reverse_probe_result_status(
+        host, probe_event_index, result)
+    try:
+        probe_attempt = host.graph.action_attempt(probe_event_index)
+    except Exception:
+        probe_attempt = {}
+    if probe_attempt.get("committed") is not True:
+        evidence = dict(probe_attempt.get("evidence") or probe_evidence)
+        reverse_evidence = dict(evidence.get("reverse_probe") or {})
+        reverse_evidence.update({
+            "status": probe_status,
+            "trigger_forward_attempt_id": trigger_attempt_id,
+            "intended_target": source_id,
+        })
+        evidence["reverse_probe"] = reverse_evidence
+        failure_outcomes = {
+            "grounding_failed": "grounding_failed",
+            "dispatch_unknown": "dispatch_unknown",
+            "identity_unknown": "identity_unknown",
+            "no_effect": "no_effect",
+            "off_app": "off_app",
+        }
+        host.graph.update_action_event(
+            probe_event_index,
+            target=(new_id if probe_status == "no_effect" else ""),
+            outcome=failure_outcomes.get(probe_status, "not_attempted"),
+            detail=str(result.failure_kind or probe_status),
+            landing_verified=(
+                True if probe_status == "no_effect" else False),
+            committed=False,
+            evidence=evidence,
+        )
+        probe_attempt = host.graph.action_attempt(probe_event_index)
+    actual_target = str(probe_attempt.get("target") or "")
+    _record_forward_reverse_probe(host, _event_index, {
+        "status": probe_status,
+        "intended_target": source_id,
+        "actual_target": actual_target,
+        "probe_action_attempt_id": probe_attempt_id,
+    })
     host._return_probe_status[(source_id, new_id)] = {
-        "status": result.status,
+        "status": probe_status,
         "reason": result.failure_kind,
         "landed_id": result.landed_id,
-        "decision": return_decision,
-        "action_type": native_action_type,
-        "control": (getattr(return_element, "name", "")
-                    if return_element is not None else ""),
-        "fallback_control": (getattr(fallback_element, "name", "")
-                             if fallback_element is not None else ""),
+        "action_type": action_type,
+        "control": visible_target,
+        "probe_action_attempt_id": probe_attempt_id,
     }
     host.review_debug.record_event(
-        "return_probe", source=source_id, target=new_id,
-        status=result.status, failure_kind=result.failure_kind,
+        "reverse_probe", source=source_id, target=new_id,
+        status=probe_status, failure_kind=result.failure_kind,
         landed=result.landed_id)
     if result.arrived:
         current_obs = result.observation
@@ -1619,6 +1776,14 @@ def process_landing(host: TraversalRuntimeHost, cursor: RunCursor,
                 host, current_obs, new_id)
         return done(StageDirective.CONTINUE)
     current_obs = result.observation
+    if result.status == "dispatch_unknown":
+        host.graph.stop_reason = "routing_incomplete"
+        host.graph.save(host.graph_save_path)
+        logger.error(
+            "reverse action dispatch for %s -> %s is uncertain; the supplied "
+            "observation may be stale, stopping fail-closed",
+            new_id, source_id)
+        return done(StageDirective.STOP)
     known_actual = _known_return_failure_landing(host, result, new_id)
     if known_actual is not None:
         current_id, current_path, current_hints = known_actual

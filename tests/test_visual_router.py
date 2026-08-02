@@ -23,6 +23,7 @@ from gui_rewalk.src.core.visual_traversal.visual_router import (
 from gui_rewalk.src.core.visual_traversal.visual_engine import (
     VisualTraversalEngine,
 )
+from gui_rewalk.src.core.visual_traversal.artifacts import ArtifactWriter
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 
 
@@ -48,7 +49,8 @@ def _region(role: str, names, seen_on) -> SimpleNamespace:
 def _router(graph: _Graph, *, regions=None, identify=None, click=None,
             execute=None, back=None,
             reset=None, budget=3, quarantined=None, state_data=None,
-            recorder=None, register_landing=None) -> VisualRouter:
+            recorder=None, register_landing=None,
+            attempt_recorder=None) -> VisualRouter:
     return VisualRouter(
         graph=graph,
         region_registry=regions or _Regions(),
@@ -59,6 +61,7 @@ def _router(graph: _Graph, *, regions=None, identify=None, click=None,
         back_fn=back,
         hard_reset_root_fn=reset,
         verified_transition_fn=recorder,
+        attempt_outcome_fn=attempt_recorder,
         register_landing_fn=register_landing,
         replan_budget=budget,
         quarantined_edges=quarantined,
@@ -324,6 +327,40 @@ def test_verified_return_control_commits_button_coverage() -> None:
     assert graph.graph["target"]["source"]["element_id"] == "0"
 
 
+def test_verified_reverse_control_commits_unique_label_without_element_id() -> None:
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    graph = StateGraph("demo")
+    graph.add_state("timer", [], "timer.png", "demo")
+    graph.add_state("world", [], "world.png", "demo")
+    control = SimpleNamespace(
+        id=2, name="World", region_id="tabs", region="navigation")
+    committed = []
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.graph = graph
+    engine._state_data = {
+        "timer": {"elements": [control]},
+        "world": {"page_name": "World"},
+    }
+    engine._commit_explored = lambda state, element, seed: committed.append(
+        (state, element, seed))
+    engine._persist_exploration_state = lambda _state: None
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._maybe_save = lambda: None
+
+    engine._record_router_verified_transition(
+        "timer", "world", {
+            "name": "World", "element_id": "",
+            "effect_kind": "peer_navigation",
+            "explore_on_verify": True,
+        })
+
+    assert committed == [("timer", control, False)]
+    assert control.exploration_status == "complete"
+
+
 def test_verified_native_return_closes_source_local_back_occurrence() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
@@ -459,6 +496,464 @@ def test_router_native_click_does_not_replay_historical_scroll_steps() -> None:
     assert result.reason == "targeting_failed"
 
 
+def _reverse_probe_engine_graph() -> tuple[VisualTraversalEngine, StateGraph]:
+    graph = StateGraph("clock")
+    for state_id, page_name in (
+            ("world", "World"), ("alarms", "Alarms"),
+            ("settings", "Settings")):
+        graph.add_state(
+            state_id, [], f"{state_id}.png", "clock",
+            page_name=page_name, page_id=f"page-{state_id}",
+            variant_id="default")
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.graph = graph
+    engine._state_data = {
+        state_id: {"page_name": page_name, "elements": []}
+        for state_id, page_name in (
+            ("world", "World"), ("alarms", "Alarms"),
+            ("settings", "Settings"))
+    }
+    engine._maybe_save = lambda: None
+    engine._commit_explored = lambda *_args, **_kwargs: None
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    return engine, graph
+
+
+def test_action_attempt_screenshots_use_readable_attempt_directory(
+        tmp_path) -> None:
+    writer = ArtifactWriter(str(tmp_path))
+
+    before_path = writer.save_action_attempt_screenshot(
+        source_state_id="a1b966d7dbd8",
+        page_description="Privacy",
+        region_id="r97",
+        region_description="Privacy settings",
+        element_id="7",
+        element_description="Notifications on lock screen",
+        attempt_id="android_settings:185",
+        phase="before",
+        screenshot_bytes=b"before-frame",
+    )
+    after_path = writer.save_action_attempt_screenshot(
+        source_state_id="a1b966d7dbd8",
+        page_description="Privacy",
+        region_id="r97",
+        region_description="Privacy settings",
+        element_id="7",
+        element_description="Notifications on lock screen",
+        attempt_id="android_settings:185",
+        phase="after",
+        screenshot_bytes=b"after-frame",
+    )
+
+    assert before_path == (
+        "action_attempts/privacy__state_a1b966d7/"
+        "privacy_settings__region_r97/"
+        "notifications_on_lock_screen__element_7/"
+        "android_settings_185/before.png")
+    assert after_path.endswith("/android_settings_185/after.png")
+    assert (tmp_path / Path(before_path)).read_bytes() == b"before-frame"
+    assert (tmp_path / Path(after_path)).read_bytes() == b"after-frame"
+
+
+def test_action_attempt_screenshot_paths_are_attached_to_graph_attempt(
+        tmp_path) -> None:
+    engine, graph = _reverse_probe_engine_graph()
+    engine.writer = ArtifactWriter(str(tmp_path))
+    engine._state_data["world"].update({
+        "semantic_blocks": [{
+            "region_id": "tabs",
+            "role": "Primary navigation",
+        }],
+    })
+    event_index = graph.record_action_event(
+        source="world",
+        action={"action_type": "CLICK", "selector": {
+            "element_label": "Alarms",
+            "region_id": "tabs",
+        }},
+        element_id="3",
+        element_label="Alarms",
+    )
+
+    engine._save_action_attempt_screenshot(
+        event_index, "before", b"world-before")
+    engine._save_action_attempt_screenshot(
+        event_index, "after", b"alarms-after")
+
+    screenshots = graph.action_attempt(event_index)["evidence"]["screenshots"]
+    assert set(screenshots) == {"before", "after"}
+    assert (tmp_path / Path(screenshots["before"])).read_bytes() == \
+        b"world-before"
+    assert (tmp_path / Path(screenshots["after"])).read_bytes() == \
+        b"alarms-after"
+
+
+def test_reverse_probe_identity_prefers_forward_source_frame() -> None:
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    comparisons = []
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine.page_judge = SimpleNamespace(
+        compare_page=lambda source, current: (
+            comparisons.append((source, current)) or True))
+    engine.identity_resolver = SimpleNamespace(
+        resolve=lambda *_args, **_kwargs: pytest.fail(
+            "ordinary identity must not run after the source frame matches"))
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+
+    landed = engine._router_identify(
+        {"screenshot": b"returned-privacy"}, source_id="dialog", step={
+            "provenance": "reverse_probe",
+            "intended_target": "privacy",
+            "_source_reference_screenshot": b"privacy-before-click",
+        })
+
+    assert landed == "privacy"
+    assert comparisons == [
+        (b"privacy-before-click", b"returned-privacy")]
+
+
+def test_reverse_probe_identity_falls_back_after_source_frame_rejection() -> None:
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine.page_judge = SimpleNamespace(
+        compare_page=lambda _source, _current: False)
+    engine.identity_resolver = SimpleNamespace(resolve=lambda *_args, **_kwargs:
+        SimpleNamespace(
+            known=True, state_id="settings", verdict="known",
+            reason="matched another registered page", exact=False))
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+
+    landed = engine._router_identify(
+        {"screenshot": b"settings"}, source_id="dialog", step={
+            "provenance": "reverse_probe",
+            "intended_target": "privacy",
+            "_source_reference_screenshot": b"privacy-before-click",
+        })
+
+    assert landed == "settings"
+
+
+@pytest.mark.parametrize(
+    ("actual_target", "expected_status"),
+    [
+        ("world", "verified_to_source"),
+        ("settings", "landed_elsewhere"),
+    ],
+)
+def test_reverse_probe_reuses_pre_dispatch_attempt_for_actual_landing(
+        actual_target, expected_status) -> None:
+    engine, graph = _reverse_probe_engine_graph()
+    probe_index = graph.record_action_event(
+        source="alarms", target="",
+        action={"action_type": "CLICK"},
+        element_label="顶部导航栏中的 World 标签",
+        semantic_description="reverse probe",
+        outcome="attempted",
+        evidence={"reverse_probe": {
+            "status": "attempted",
+            "trigger_forward_attempt_id": "clock:1",
+            "intended_target": "world",
+        }},
+    )
+
+    engine._record_router_verified_transition(
+        "alarms", actual_target, {
+            "source_id": "alarms",
+            "name": "顶部导航栏中的 World 标签",
+            "dst": actual_target,
+            "predicted_target": "world",
+            "prediction_match": actual_target == "world",
+            "provenance": (
+                "reverse_probe" if actual_target == "world"
+                else "live_corrected"),
+            "effect_kind": "peer_navigation",
+            "action": {"action_type": "CLICK"},
+            "probe_event_index": probe_index,
+            "trigger_forward_attempt_id": "clock:1",
+            "intended_target": "world",
+        })
+
+    attempts = graph.transition_events
+    assert len(attempts) == 1
+    assert attempts[0]["target"] == actual_target
+    assert attempts[0]["committed"] is True
+    assert attempts[0]["landing_verified"] is True
+    assert attempts[0]["evidence"]["reverse_probe"]["status"] == \
+        expected_status
+    assert graph.routing_graph.has_edge("alarms", actual_target)
+    if actual_target != "world":
+        assert not graph.routing_graph.has_edge("alarms", "world")
+
+
+def test_reverse_probe_grounding_failure_updates_existing_attempt() -> None:
+    engine, graph = _reverse_probe_engine_graph()
+    probe_index = graph.record_action_event(
+        source="alarms", target="", action={"action_type": "CLICK"},
+        element_label="World", outcome="attempted",
+        evidence={"reverse_probe": {
+            "status": "attempted", "intended_target": "world"}})
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine._live_center_for = lambda *_args: None
+
+    result = engine._router_execute_action({
+        "source_id": "alarms",
+        "name": "World",
+        "action": {"action_type": "CLICK"},
+        "probe_event_index": probe_index,
+        "intended_target": "world",
+    }, {"screenshot": b"alarms"})
+
+    attempt = graph.action_attempt(probe_index)
+    assert result.status == "not_attempted"
+    assert attempt["outcome"] == "grounding_failed"
+    assert attempt["committed"] is False
+    assert attempt["landing_verified"] is False
+    assert not graph.routing_graph.has_edge("alarms", "world")
+
+
+def test_reverse_probe_dispatch_unknown_updates_existing_attempt() -> None:
+    engine, graph = _reverse_probe_engine_graph()
+    probe_index = graph.record_action_event(
+        source="alarms", target="",
+        action={"action_type": "PRESS", "parameters": {"key": "esc"}},
+        outcome="attempted",
+        evidence={"reverse_probe": {
+            "status": "attempted", "intended_target": "world"}})
+    engine.env = SimpleNamespace(step=lambda *_args, **_kwargs: (
+        _ for _ in ()).throw(RuntimeError("transport uncertain")))
+    engine._settle_enabled = False
+
+    result = engine._router_execute_action({
+        "source_id": "alarms",
+        "name": "__NATIVE_ACTION__return",
+        "action": {"action_type": "PRESS", "parameters": {"key": "esc"}},
+        "probe_event_index": probe_index,
+        "intended_target": "world",
+    }, {"screenshot": b"alarms"})
+
+    attempt = graph.action_attempt(probe_index)
+    assert result.status == "dispatch_unknown"
+    assert attempt["outcome"] == "dispatch_unknown"
+    assert attempt["committed"] is False
+    assert attempt["landing_verified"] is False
+    assert not graph.routing_graph.has_edge("alarms", "world")
+
+
+def test_reverse_probe_saves_dispatched_before_and_after_frames(tmp_path) -> None:
+    engine, graph = _reverse_probe_engine_graph()
+    engine.writer = ArtifactWriter(str(tmp_path))
+    probe_index = graph.record_action_event(
+        source="alarms", target="",
+        action={"action_type": "PRESS", "parameters": {"key": "esc"}},
+        outcome="attempted",
+        evidence={"reverse_probe": {
+            "status": "attempted", "intended_target": "world"}})
+    engine.env = SimpleNamespace(step=lambda *_args, **_kwargs: {
+        "screenshot": b"world-returned"})
+    engine._settle_enabled = False
+
+    result = engine._router_execute_action({
+        "source_id": "alarms",
+        "name": "__NATIVE_ACTION__return",
+        "action": {"action_type": "PRESS", "parameters": {"key": "esc"}},
+        "probe_event_index": probe_index,
+        "intended_target": "world",
+    }, {"screenshot": b"alarms-before-return"})
+
+    screenshots = graph.action_attempt(
+        probe_index)["evidence"]["screenshots"]
+    assert result.status == "action_dispatched"
+    assert (tmp_path / Path(screenshots["before"])).read_bytes() == \
+        b"alarms-before-return"
+    assert (tmp_path / Path(screenshots["after"])).read_bytes() == \
+        b"world-returned"
+
+
+def test_direct_router_no_effect_keeps_attempt_and_frames(tmp_path) -> None:
+    graph = StateGraph("calendar")
+    for state_id, page_name in (
+            ("dialog", "New Event"), ("calendar", "Calendar")):
+        graph.add_state(
+            state_id, [], f"{state_id}.png", "calendar",
+            page_name=page_name, page_id=f"page-{state_id}",
+            variant_id="default")
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.graph = graph
+    engine.writer = ArtifactWriter(str(tmp_path))
+    engine._state_data = {
+        "dialog": {
+            "page_name": "New Event",
+            "elements": [],
+            "semantic_blocks": [],
+        },
+        "calendar": {
+            "page_name": "Calendar",
+            "elements": [],
+            "semantic_blocks": [],
+        },
+    }
+    engine._live_center_for = lambda *_args: (30, 40)
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._settle_enabled = False
+    engine._maybe_save = lambda: None
+    engine.env = SimpleNamespace(step=lambda *_args, **_kwargs: {
+        "screenshot": b"dialog-after"})
+    router = VisualRouter(
+        graph=graph,
+        region_registry=_Regions(),
+        state_data=engine._state_data,
+        identify_fn=lambda *_args, **_kwargs: "dialog",
+        click_button_fn=lambda *_args, **_kwargs:
+        pytest.fail("semantic action must use execute_action_fn"),
+        execute_action_fn=engine._router_execute_action,
+        verified_transition_fn=engine._record_router_verified_transition,
+        attempt_outcome_fn=engine._record_router_attempt_outcome,
+    )
+    step = {
+        "source_id": "dialog",
+        "dst": "calendar",
+        "name": "Cancel",
+        "region": "",
+        "source_region_id": "",
+        "provenance": "direct_verified",
+        "effect_kind": "peer_navigation",
+        "action": {"action_type": "CLICK"},
+    }
+
+    ok, _obs, landed, status = router._run_route(
+        [step], {"screenshot": b"dialog-before"})
+
+    assert ok is False
+    assert landed == "dialog"
+    assert status == "no_effect"
+    assert len(graph.transition_events) == 1
+    attempt = graph.transition_events[0]
+    assert attempt["target"] == "dialog"
+    assert attempt["outcome"] == "no_effect"
+    assert attempt["committed"] is False
+    assert attempt["landing_verified"] is True
+    screenshots = attempt["evidence"]["screenshots"]
+    assert (tmp_path / Path(screenshots["before"])).read_bytes() == \
+        b"dialog-before"
+    assert (tmp_path / Path(screenshots["after"])).read_bytes() == \
+        b"dialog-after"
+
+
+def test_direct_router_success_reuses_pre_dispatch_attempt(tmp_path) -> None:
+    graph = StateGraph("calendar")
+    for state_id, page_name in (
+            ("dialog", "New Event"), ("calendar", "Calendar")):
+        graph.add_state(
+            state_id, [], f"{state_id}.png", "calendar",
+            page_name=page_name, page_id=f"page-{state_id}",
+            variant_id="default")
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.graph = graph
+    engine.writer = ArtifactWriter(str(tmp_path))
+    engine._state_data = {
+        "dialog": {
+            "page_name": "New Event",
+            "elements": [],
+            "semantic_blocks": [],
+        },
+        "calendar": {
+            "page_name": "Calendar",
+            "elements": [],
+            "semantic_blocks": [],
+        },
+    }
+    engine._live_center_for = lambda *_args: (30, 40)
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._settle_enabled = False
+    engine._maybe_save = lambda: None
+    engine._commit_explored = lambda *_args, **_kwargs: None
+    engine.env = SimpleNamespace(step=lambda *_args, **_kwargs: {
+        "screenshot": b"calendar-after"})
+    router = VisualRouter(
+        graph=graph,
+        region_registry=_Regions(),
+        state_data=engine._state_data,
+        identify_fn=lambda *_args, **_kwargs: "calendar",
+        click_button_fn=lambda *_args, **_kwargs:
+        pytest.fail("semantic action must use execute_action_fn"),
+        execute_action_fn=engine._router_execute_action,
+        verified_transition_fn=engine._record_router_verified_transition,
+        attempt_outcome_fn=engine._record_router_attempt_outcome,
+    )
+    step = {
+        "source_id": "dialog",
+        "dst": "calendar",
+        "name": "Cancel",
+        "region": "",
+        "source_region_id": "",
+        "provenance": "direct_verified",
+        "effect_kind": "peer_navigation",
+        "action": {"action_type": "CLICK"},
+    }
+
+    ok, _obs, landed, status = router._run_route(
+        [step], {"screenshot": b"dialog-before"})
+
+    assert ok is True
+    assert landed == "calendar"
+    assert status == "action_dispatched"
+    assert len(graph.transition_events) == 1
+    attempt = graph.transition_events[0]
+    assert attempt["target"] == "calendar"
+    assert attempt["outcome"] == "transitioned_consistent"
+    assert attempt["committed"] is True
+    assert set(attempt["evidence"]["screenshots"]) == {"before", "after"}
+
+
+def test_reverse_probe_no_effect_stays_out_of_route_view() -> None:
+    engine, graph = _reverse_probe_engine_graph()
+    probe_index = graph.record_action_event(
+        source="alarms", target="",
+        action={"action_type": "CLICK"},
+        element_label="World", outcome="attempted",
+        evidence={"reverse_probe": {
+            "status": "attempted", "intended_target": "world"}})
+
+    engine._update_router_probe_attempt(
+        {"probe_event_index": probe_index, "intended_target": "world"},
+        status="no_effect", outcome="no_effect", target="alarms",
+        detail="fresh identity remained on source",
+        landing_verified=True, committed=False)
+
+    attempt = graph.action_attempt(probe_index)
+    assert attempt["target"] == "alarms"
+    assert attempt["outcome"] == "no_effect"
+    assert attempt["committed"] is False
+    assert not graph.routing_graph.has_edge("alarms", "alarms")
+
+
+def test_reverse_probe_evidence_survives_graph_save_load(tmp_path) -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _record_forward_reverse_probe,
+    )
+
+    engine, graph = _reverse_probe_engine_graph()
+    event_index = graph.record_action_event(
+        source="world", target="alarms",
+        action={"action_type": "CLICK"},
+        element_label="Alarms", outcome="transitioned_consistent",
+        landing_verified=True, committed=True)
+    _record_forward_reverse_probe(engine, event_index, {
+        "status": "candidate_not_found",
+        "intended_target": "world",
+    })
+    path = tmp_path / "graph.json"
+
+    graph.save(path)
+    loaded = StateGraph.load(path)
+
+    assert loaded.action_attempt(event_index)["evidence"]["reverse_probe"] == {
+        "status": "candidate_not_found",
+        "intended_target": "world",
+    }
+
+
 def test_router_replay_uses_mapped_stable_action_not_raw_live_inventory() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
@@ -510,7 +1005,7 @@ def test_router_exact_frame_beats_stale_overlay_page_guess() -> None:
         {"screenshot": b"exact-home"}, source_id="about") == "home"
 
 
-def test_router_exact_page_match_splits_forward_execution_by_host_source() -> None:
+def test_router_exact_page_match_is_not_rejected_by_host_source() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
     )
@@ -536,11 +1031,7 @@ def test_router_exact_page_match_splits_forward_execution_by_host_source() -> No
         {"screenshot": b"same-search"},
         source_id="storage-apps",
         step={"effect_kind": "forward"},
-    ) is None
-    assert engine._router_source_local_page_match == {
-        "source_id": "storage-apps",
-        "state_id": "search",
-    }
+    ) == "search"
     assert engine._router_identify(
         {"screenshot": b"same-search"},
         source_id="storage-apps",
@@ -553,7 +1044,7 @@ def test_router_exact_page_match_splits_forward_execution_by_host_source() -> No
     ) == "search"
 
 
-def test_router_text_shortlist_expands_neighbors_to_all_pages() -> None:
+def test_router_page_shortlist_receives_all_registered_pages_once() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
     )
@@ -594,13 +1085,34 @@ def test_router_text_shortlist_expands_neighbors_to_all_pages() -> None:
 
     assert engine._router_identify(
         {"screenshot": b"focused-home"}, source_id="about") == "home"
-    assert candidate_batches == [
-        ["about", "home-menu"],
-        ["about", "home-menu", "home"],
-    ]
+    assert candidate_batches == [["about", "home-menu", "home"]]
 
 
-def test_router_disambiguates_similar_sibling_with_expected_landing() -> None:
+def test_router_accepts_same_page_match_as_known_landing() -> None:
+    from gui_rewalk.src.core.visual_traversal.state.resolver import (
+        IdentityResolution,
+    )
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine.perception = SimpleNamespace(use_semantic_inventory=True)
+    engine.identity_resolver = SimpleNamespace(resolve=lambda *_args, **_kwargs: (
+        IdentityResolution(
+            "known", "stopwatch",
+            "same Stopwatch page; only system time changed",
+        )
+    ))
+    engine._state_data = {"stopwatch": {"page_name": "Stopwatch"}}
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+
+    assert engine._router_identify(
+        {"screenshot": b"stopwatch with a changed system clock"},
+        source_id="stopwatch",
+        step={"dst": "world", "effect_kind": "return_native_action"},
+    ) == "stopwatch"
+def test_router_keeps_page_identity_result_when_route_expected_another_page() -> None:
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,
     )
@@ -632,13 +1144,9 @@ def test_router_disambiguates_similar_sibling_with_expected_landing() -> None:
     engine.router = SimpleNamespace(
         expected_destinations=lambda *_args: ["audio", "broccoli"])
 
-    accept_expected = [True]
-
     def choose(_shot, candidates, current_observation=None):
         ids = [item["sid"] for item in candidates]
         candidate_batches.append(ids)
-        if ids == ["broccoli"]:
-            return "broccoli" if accept_expected[0] else "NEW"
         return "audio"
 
     engine.page_judge = SimpleNamespace(which_page=choose)
@@ -647,23 +1155,8 @@ def test_router_disambiguates_similar_sibling_with_expected_landing() -> None:
         {"screenshot": b"broccoli-live"},
         source_id="all-apps",
         step={"dst": "broccoli", "effect_kind": "forward"},
-    ) == "broccoli"
-    assert candidate_batches == [
-        ["audio", "broccoli"],
-        ["broccoli"],
-    ]
-
-    accept_expected[0] = False
-    candidate_batches.clear()
-    assert engine._router_identify(
-        {"screenshot": b"audio-live"},
-        source_id="all-apps",
-        step={"dst": "broccoli", "effect_kind": "forward"},
     ) == "audio"
-    assert candidate_batches == [
-        ["audio", "broccoli"],
-        ["broccoli"],
-    ]
+    assert candidate_batches == [["audio", "broccoli", "all-apps"]]
 
 
 def test_shared_region_button_destination_is_pending_and_not_routable() -> None:
@@ -1414,42 +1907,6 @@ def test_return_probe_restores_target_from_the_sources_real_entry_context() -> N
     assert clicks == [("source", "Open")]
 
 
-def test_return_probe_falls_back_to_unique_control_when_back_has_no_effect() -> None:
-    graph = _Graph()
-    graph.edge("source", "target", "Open")
-    clicks = []
-    backs = []
-
-    def identify(obs, _source=None):
-        return {"source_obs": "source", "target_obs": "target"}.get(obs)
-
-    def click(source_id, name, _region_id, _role, _obs):
-        clicks.append((source_id, name))
-        return RouterClickResult.action_dispatched(
-            "source_obs" if source_id == "target" else "target_obs")
-
-    router = _router(
-        graph,
-        identify=identify,
-        click=click,
-        back=lambda _obs, _source=None: backs.append("back") or "target_obs",
-        budget=0,
-    )
-    result = router.verify_return_path(
-        "target_obs", "source", "target",
-        fallback_step={
-            "source_id": "target", "source_region_id": "app-bar",
-            "name": "Back to source", "region": "top_app_bar",
-            "dst": "source", "provenance": "return_probe_back_fallback",
-            "effect_kind": "return_via_control", "element_id": "1",
-        })
-
-    assert result.arrived is True
-    assert backs == ["back"]
-    assert clicks == [("target", "Back to source"), ("source", "Open")]
-    assert result.attempts_used == 3
-
-
 def test_return_probe_clicks_selected_control_then_restores_target() -> None:
     graph = _Graph()
     graph.edge("source", "target", "Open")
@@ -1508,6 +1965,54 @@ def test_unattempted_return_control_reports_unchanged_known_target() -> None:
     assert result.landed_id == "target"
     assert result.failure_kind == "return_control_not_attempted"
     assert result.action_dispatched is False
+
+
+def test_reverse_probe_reports_no_effect_from_fresh_identity() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "target"])
+    router = _router(
+        graph,
+        identify=lambda _obs, _source=None: "target",
+        execute=lambda _step, _obs:
+        RouterClickResult.action_dispatched("target_obs"),
+    )
+
+    result = router.verify_return_path(
+        "target_obs", "source", "target", return_step={
+            "source_id": "target", "name": "World",
+            "dst": "source", "provenance": "reverse_probe",
+            "effect_kind": "peer_navigation",
+            "action": {"action_type": "CLICK"},
+        })
+
+    assert result.arrived is False
+    assert result.landed_id == "target"
+    assert result.failure_kind == "return_no_effect"
+    assert result.action_dispatched is True
+
+
+def test_reverse_probe_reports_identity_unknown_after_dispatch() -> None:
+    graph = _Graph()
+    graph.graph.add_nodes_from(["source", "target"])
+    router = _router(
+        graph,
+        identify=lambda _obs, _source=None: None,
+        execute=lambda _step, _obs:
+        RouterClickResult.action_dispatched("unknown_obs"),
+    )
+
+    result = router.verify_return_path(
+        "target_obs", "source", "target", return_step={
+            "source_id": "target", "name": "World",
+            "dst": "source", "provenance": "reverse_probe",
+            "effect_kind": "peer_navigation",
+            "action": {"action_type": "CLICK"},
+        })
+
+    assert result.arrived is False
+    assert result.landed_id is None
+    assert result.failure_kind == "return_identity_unknown"
+    assert result.action_dispatched is True
 
 
 def test_return_probe_executes_native_swipe_then_restores_target() -> None:
@@ -1592,6 +2097,64 @@ def test_return_probe_policy_does_not_press_back_twice() -> None:
 
     assert enabled is False
     assert reason == "opening_action_is_return"
+
+
+def test_reverse_probe_skips_context_compatible_direct_edge() -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _has_verified_direct_reverse,
+    )
+
+    host = SimpleNamespace(
+        router=SimpleNamespace(node_out_edges=lambda source, context: {
+            "world": {
+                "dst": "world",
+                "source_id": source,
+                "route_context": context,
+                "provenance": "direct_verified",
+            },
+        }),
+    )
+
+    assert _has_verified_direct_reverse(host, "world", "alarms") is True
+
+
+def test_reverse_probe_does_not_treat_predicted_edge_as_verified() -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _has_verified_direct_reverse,
+    )
+
+    host = SimpleNamespace(
+        router=SimpleNamespace(node_out_edges=lambda *_args: {
+            "world": {
+                "dst": "world",
+                "provenance": "context_predicted",
+            },
+        }),
+    )
+
+    assert _has_verified_direct_reverse(host, "world", "alarms") is False
+
+
+def test_reverse_probe_dispatch_unknown_rejects_stale_source_landing() -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime.landing import (
+        _known_return_failure_landing,
+    )
+
+    host = SimpleNamespace(
+        _state_data={
+            "alarms": {"path": [], "replay_hints": []},
+        },
+        _route_blocked_targets=set(),
+    )
+    result = SimpleNamespace(
+        status="dispatch_unknown",
+        observation={"screenshot": b"stale-alarms"},
+        landed_id="alarms",
+        failure_kind="return_dispatch_unknown",
+        action_dispatched=True,
+    )
+
+    assert _known_return_failure_landing(host, result, "alarms") is None
 
 
 def test_return_probe_policy_verifies_same_page_overlay_transition() -> None:
@@ -1762,3 +2325,45 @@ def test_forward_route_passes_executed_step_to_identity() -> None:
     assert observed[0][0:2] == ("expected_obs", "source")
     assert observed[0][2]["name"] == "Open"
     assert observed[0][2]["dst"] == "expected"
+
+
+def test_router_actual_landing_only_uses_explicit_fresh_observation_request(
+        monkeypatch) -> None:
+    from gui_rewalk.src.core.visual_traversal.runtime import landing
+
+    captured = []
+
+    def register(_host, _obs, _path, _hints, transition=None):
+        captured.append(dict(transition or {}))
+        return SimpleNamespace(state_id="target", is_new=False)
+
+    monkeypatch.setattr(landing, "register_landing", register)
+    engine = VisualTraversalEngine.__new__(VisualTraversalEngine)
+    engine._state_data = {
+        "target": {"path": [], "replay_hints": []},
+    }
+    engine.focus_guard = None
+    engine._route_blocked_targets = set()
+    engine._route_target_failure_counts = {}
+    engine._router_diagnostic = lambda *_args, **_kwargs: None
+    engine._is_touch = False
+
+    result = engine._router_register_actual_landing(
+        {"screenshot": b"same target"}, "target", {
+            "action": {
+                "action_type": "PRESS",
+                "parameters": {"key": "esc"},
+            },
+            "effect_kind": "return_native_action",
+        })
+
+    assert result == "target"
+    assert captured[-1]["requires_fresh_observation"] is False
+    engine._router_register_actual_landing(
+        {"screenshot": b"same Page, other host"}, "target", {
+            "action": {"action_type": "CLICK"},
+            "effect_kind": "forward",
+            "requires_fresh_observation": True,
+        })
+
+    assert captured[-1]["requires_fresh_observation"] is True

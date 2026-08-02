@@ -517,6 +517,22 @@ class RegionRegistry:
         if r is not None and n:
             r.clicked.add(n)
 
+    def rename_action(
+        self, region_id: str, old_name: str, new_name: str,
+    ) -> None:
+        """Replace one Observer-corrected action name in a stable Region."""
+        region = self._regions.get(str(region_id or ""))
+        old = _norm(old_name)
+        new = _norm(new_name)
+        if region is None or not old or not new or old == new:
+            return
+        for values in (
+                region.names, region.member_tokens,
+                region.action_names, region.clicked):
+            if old in values:
+                values.remove(old)
+                values.add(new)
+
     def is_clicked(self, region_id: str, name: str) -> bool:
         """True iff ``name`` was already explored anywhere this region was seen."""
         r = self._regions.get(region_id)

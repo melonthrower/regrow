@@ -7,7 +7,8 @@ Android 与桌面共享视觉遍历、视觉 StateGraph、Router、capability �
 `AndroidController.foreground_package()` 提供当前 activity 对应的 package；
 `graph/mobile_ops.is_app_foreground()` 在 activity 信号存在时返回 `True/False`，
 不可用时返回 `None`。视觉遍历的初始、settle、Back-dismiss 和 relaunch 检查都先用
-这个本地信号，只有 `None` 才回退 VLM focus guard。Settings 相关子包白名单保持不变。
+这个本地信号，不再回退 VLM。`None` 时等待稳定后重读一次；仍不可用则以
+`focus_unknown` 失败关闭，不登记截图，也不据此执行 Back 或 relaunch。
 
 ## 当前组件
 
@@ -29,7 +30,7 @@ ADB daemon 是本机模拟器控制通道，不是宿主机互联网连接。目
 - 状态：截图 fingerprint + visual region-set/selected tab。
 - 元素：VLM/OCR grounding 的像素 bbox/center。
 - 点击/滑动：ADB/AndroidWorld action。
-- 应用出现判定：foreground activity/package。
+- 应用出现判定：foreground activity/task affinity。
 - 系统栏：使用固定 status/navigation crop，不参与页面 hash。touch 长图拼接也把这两个 crop 作为最小 sticky 带，使每帧变化的时钟/信号/gesture pill 只在 composite 外缘出现一次；tiled grounding 按 stitch `y_map` 的源帧行再过滤，middle tile 不能产生系统 UI 元素。推断出的 app toolbar sticky 高度与固定 system band 分开保存，不会把真实 app chrome 剪掉。
 - 临时浮层：dropdown/overflow/context menu/选项 popup 使用 `surface_kind=popup_menu` 与 active surface bbox；短非滚动 popup 记 static、0 swipe。其元素点击前主动 capture 最新 observation 并确认同一 overlay 仍存在，不能在 popup 消失后点击背景列表的同名/同位置项。
 

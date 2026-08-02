@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -45,6 +47,15 @@ class Transition:
     action_index: int
 
 
+@dataclass
+class GroundingEvidence:
+    label: str
+    bbox: Tuple[int, int, int, int]
+    click_point: Optional[Tuple[int, int]]
+    state_id: str
+    sequence: int
+
+
 def _load_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
@@ -66,6 +77,36 @@ def _elem_bbox(e: Dict[str, Any]) -> Optional[Tuple[int, int, int, int]]:
     if w > 0 and h > 0:
         return (x, y, x + w, y + h)
     return None
+
+
+def _xywh_bbox(value: Any) -> Optional[Tuple[int, int, int, int]]:
+    if not isinstance(value, (list, tuple)) or len(value) < 4:
+        return None
+    try:
+        x, y, w, h = (int(round(float(v))) for v in value[:4])
+    except (TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return x, y, x + w, y + h
+
+
+def _xyxy_bbox(value: Any) -> Optional[Tuple[int, int, int, int]]:
+    if not isinstance(value, (list, tuple)) or len(value) < 4:
+        return None
+    try:
+        x1, y1, x2, y2 = (int(round(float(v))) for v in value[:4])
+    except (TypeError, ValueError):
+        return None
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2
+
+
+def _pixel_digest(path: Path) -> str:
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+        return hashlib.sha256(rgb.tobytes()).hexdigest()
 
 
 def _load_node_index(path: Path) -> Dict[str, Any]:
@@ -230,6 +271,7 @@ class TransitionViewerApp:
         self.node_index: Dict[str, Any] = _load_node_index(self.node_index_path)
         self.elements_cache: Dict[str, List[Dict[str, Any]]] = {}
         self.current_rows: List[Dict[str, Any]] = []
+        self.grounding_by_label = self._load_grounding_evidence()
 
         # Transitions: prefer an explicit transitions.ndjson; else fall back to the
         # networkx graph.json that visual traversal writes (no ndjson there).
@@ -347,14 +389,104 @@ class TransitionViewerApp:
         self.elements_cache[state_id] = []
         return []
 
-    def _region_boxes(self, elements: List[Dict[str, Any]]) -> Dict[str, Tuple[int, int, int, int]]:
-        """One bounding box per region role = the union of that role's element boxes."""
+    def _load_grounding_evidence(self) -> Dict[str, List[GroundingEvidence]]:
+        state_by_digest: Dict[str, List[str]] = defaultdict(list)
+        for state_id in self.node_index:
+            screenshot = _resolve_screenshot_path(self.nodes_dir, state_id)
+            if not screenshot:
+                continue
+            try:
+                state_by_digest[_pixel_digest(screenshot)].append(state_id)
+            except Exception:
+                continue
+
+        result: Dict[str, List[GroundingEvidence]] = defaultdict(list)
+        attempts_dir = self.nodes_dir.parent / "target_grounding_attempts"
+        if not attempts_dir.exists():
+            return {}
+        for result_path in sorted(attempts_dir.glob("*/result.json")):
+            try:
+                raw = _load_json(result_path)
+            except Exception:
+                continue
+            if raw.get("outcome") != "accepted":
+                continue
+            label = str(raw.get("target", {}).get("name", "")).strip()
+            bbox = _xywh_bbox(raw.get("grounded_geometry", {}).get("bbox_px_xywh"))
+            if not label or not bbox:
+                continue
+            point_raw = raw.get("grounded_geometry", {}).get("click_point_px")
+            point = None
+            if isinstance(point_raw, (list, tuple)) and len(point_raw) >= 2:
+                try:
+                    point = int(round(float(point_raw[0]))), int(round(float(point_raw[1])))
+                except (TypeError, ValueError):
+                    point = None
+
+            state_id = ""
+            input_path = result_path.parent / "input.png"
+            if input_path.exists():
+                try:
+                    matches = state_by_digest.get(_pixel_digest(input_path), [])
+                    if len(matches) == 1:
+                        state_id = matches[0]
+                except Exception:
+                    pass
+            result[_norm(label)].append(
+                GroundingEvidence(
+                    label=label,
+                    bbox=bbox,
+                    click_point=point,
+                    state_id=state_id,
+                    sequence=int(raw.get("sequence", 0) or 0),
+                )
+            )
+        return dict(result)
+
+    def _grounding_for(
+        self,
+        state_id: str,
+        label: str,
+        center: Any = None,
+    ) -> Optional[GroundingEvidence]:
+        candidates = list(getattr(self, "grounding_by_label", {}).get(_norm(label), []))
+        exact = [item for item in candidates if item.state_id == state_id]
+        if exact:
+            return min(exact, key=lambda item: item.sequence)
+        if not isinstance(center, (list, tuple)) or len(center) < 2:
+            return None
+        try:
+            cx, cy = float(center[0]), float(center[1])
+        except (TypeError, ValueError):
+            return None
+        located = [item for item in candidates if item.click_point is not None]
+        if not located:
+            return None
+        best = min(
+            located,
+            key=lambda item: (item.click_point[0] - cx) ** 2 + (item.click_point[1] - cy) ** 2,
+        )
+        return best
+
+    def _element_bbox(self, state_id: str, element: Dict[str, Any]) -> Optional[Tuple[int, int, int, int]]:
+        bbox = _elem_bbox(element)
+        if bbox:
+            return bbox
+        grounding = self._grounding_for(state_id, str(element.get("name", "")), element.get("center"))
+        return grounding.bbox if grounding else None
+
+    def _region_boxes(
+        self,
+        state_id: str,
+        elements: List[Dict[str, Any]],
+    ) -> Dict[str, Tuple[int, int, int, int]]:
+        """One bounding box per region role from persisted Region geometry."""
         boxes: Dict[str, Tuple[int, int, int, int]] = {}
         for e in elements:
             role = (e.get("region") or "").strip()
             if not role:
                 continue
-            bb = _elem_bbox(e)
+            bb = _xyxy_bbox(e.get("region_bbox")) or self._element_bbox(state_id, e)
             if not bb:
                 continue
             if role in boxes:
@@ -364,13 +496,17 @@ class TransitionViewerApp:
                 boxes[role] = bb
         return boxes
 
-    def _button_boxes(self, elements: List[Dict[str, Any]]) -> List[Tuple[Tuple[int, int, int, int], str]]:
+    def _button_boxes(
+        self,
+        state_id: str,
+        elements: List[Dict[str, Any]],
+    ) -> List[Tuple[Tuple[int, int, int, int], str]]:
         """Box + name for every INTERACTIVE element (non-interactive text is not boxed)."""
         out = []
         for e in elements:
             if not e.get("interactive"):
                 continue
-            bb = _elem_bbox(e)
+            bb = self._element_bbox(state_id, e)
             if bb:
                 out.append((bb, (e.get("name") or "").strip()))
         return out
@@ -384,7 +520,9 @@ class TransitionViewerApp:
         display-only, shallow, and dangerous controls are legitimate skips.
         """
         elements = self._load_elements(state_id)
-        direct = {_norm(t.element_label): t.dst for t in self.outgoing.get(state_id, [])}
+        direct: Dict[str, List[Transition]] = defaultdict(list)
+        for transition in self.outgoing.get(state_id, []):
+            direct[_norm(transition.element_label)].append(transition)
         seen = set()
         rows: List[Dict[str, Any]] = []
         for e in elements:
@@ -395,22 +533,30 @@ class TransitionViewerApp:
             if not k or k in seen:
                 continue
             seen.add(k)
-            bb = _elem_bbox(e)
+            bb = self._element_bbox(state_id, e)
             cat = (e.get("category") or "").strip().lower()
             if k in direct:
-                kind, dst, reason = "direct", direct[k], "source-local verified action"
+                actions = direct[k]
+                kind, dst = "direct", actions[-1].dst
+                reason = f"{len(actions)} source-local verified action(s)"
+                edge_count = len(actions)
             elif e.get("enabled") is False or e.get("abnormal_reason") or e.get("blocked_reason"):
                 kind, dst, reason = "skip", None, str(
                     e.get("blocked_reason") or e.get("abnormal_reason") or "disabled"
                 )
+                edge_count = 0
             elif e.get("selected") is True:
                 kind, dst, reason = "skip", None, "current selection"
+                edge_count = 0
             elif e.get("visited") is True:
                 kind, dst, reason = "covered", None, "covered by traversal policy"
+                edge_count = 0
             elif cat != "navigation":
                 kind, dst, reason = "skip", None, cat or "non-navigation"
+                edge_count = 0
             else:
                 kind, dst, reason = "unexplored", None, "eligible navigation without coverage"
+                edge_count = 0
             rows.append({
                 "name": name,
                 "dst": dst,
@@ -418,6 +564,22 @@ class TransitionViewerApp:
                 "bbox": bb,
                 "cat": cat,
                 "reason": reason,
+                "edge_count": edge_count,
+            })
+
+        for key, actions in direct.items():
+            if not key or key in seen:
+                continue
+            label = actions[-1].element_label
+            grounding = self._grounding_for(state_id, label)
+            rows.append({
+                "name": label,
+                "dst": actions[-1].dst,
+                "kind": "direct",
+                "bbox": grounding.bbox if grounding else None,
+                "cat": "",
+                "reason": f"{len(actions)} verified action(s) without a durable element",
+                "edge_count": len(actions),
             })
         return rows
 
@@ -429,14 +591,26 @@ class TransitionViewerApp:
         for idx, t in enumerate(transitions, start=1):
             if _contains_type_action(t.action):
                 elem = elem_by_id.get(t.element_id, {})
-                bb = _elem_bbox(elem)
+                bb = self._element_bbox(state_id, elem)
                 if bb:
                     annotations.append({"kind": "type", "idx": idx, "bbox": bb, "label": t.element_label})
                     continue
 
-            point = _find_click_point(t.action)
+            elem = elem_by_id.get(t.element_id, {})
+            grounding = self._grounding_for(
+                state_id,
+                t.element_label,
+                elem.get("center") if elem else None,
+            )
+            point = _find_click_point(t.action) or (grounding.click_point if grounding else None)
             if point:
-                annotations.append({"kind": "click", "idx": idx, "point": point, "label": t.element_label})
+                annotations.append({
+                    "kind": "click",
+                    "idx": idx,
+                    "point": point,
+                    "bbox": grounding.bbox if grounding else None,
+                    "label": t.element_label,
+                })
 
         return annotations
 
@@ -451,7 +625,7 @@ class TransitionViewerApp:
 
         # 1) region boxes (bottom layer): union box per role, coloured, role label
         if self.show_regions.get():
-            for role, (x1, y1, x2, y2) in self._region_boxes(elements).items():
+            for role, (x1, y1, x2, y2) in self._region_boxes(state_id, elements).items():
                 col = REGION_COLORS.get(role, (120, 120, 120))
                 draw.rectangle((x1, y1, x2, y2), outline=col, width=4)
                 tag = role
@@ -487,6 +661,8 @@ class TransitionViewerApp:
                 idx = ann["idx"]
                 if ann["kind"] == "click":
                     x, y = ann["point"]
+                    if ann.get("bbox"):
+                        draw.rectangle(ann["bbox"], outline=(255, 40, 40), width=3)
                     r = 8
                     draw.ellipse((x - r, y - r, x + r, y + r), outline=(255, 40, 40), width=3)
                     draw.text((x + 11, y - 13), str(idx), fill=(255, 40, 40), font=self._font)
@@ -523,7 +699,7 @@ class TransitionViewerApp:
         alias = meta.get("node_alias", "") or meta.get("state_type", "")
         elements = self._load_elements(self.current_state)
         n_inter = sum(1 for e in elements if e.get("interactive"))
-        n_region = len(self._region_boxes(elements))
+        n_region = len(self._region_boxes(self.current_state, elements))
 
         rows = self._element_rows(self.current_state)
         rows.sort(key=lambda r: {"direct": 0, "covered": 1, "unexplored": 2, "skip": 3}.get(r["kind"], 4))
@@ -547,6 +723,8 @@ class TransitionViewerApp:
             for r in rows:
                 dst = r["dst"][:8] if r["dst"] else "--------"
                 suffix = f" -> {dst}" if r["dst"] else f" | {r['reason']}"
+                if r.get("edge_count", 0) > 1:
+                    suffix += f" | {r['edge_count']} 条同名边"
                 self.listbox.insert(tk.END, f"{TAG.get(r['kind'], '')}  {r['name'][:26]:28}{suffix}")
             self.listbox.selection_set(0)
 

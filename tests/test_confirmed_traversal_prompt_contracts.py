@@ -1,0 +1,191 @@
+import io
+from types import SimpleNamespace
+
+from PIL import Image
+
+from gui_rewalk.src.core.visual_traversal.agents.explorer import ExplorerAgent
+from gui_rewalk.src.core.visual_traversal.agents.identity import (
+    BlockIdentityJudge,
+)
+from gui_rewalk.src.core.visual_traversal.prompts.exploration import (
+    build_explorer_prompt,
+)
+from gui_rewalk.src.core.visual_traversal.prompts.identity_candidates import (
+    build_region_partition_mapping_prompt,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
+    RunCursor, StageDirective,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
+    plan_candidate,
+)
+from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
+
+
+def _png(width=100, height=100):
+    output = io.BytesIO()
+    Image.new("RGB", (width, height), "white").save(output, format="PNG")
+    return output.getvalue()
+
+
+def test_region_mapping_prompt_is_the_confirmed_complete_wrapper():
+    prompt = build_region_partition_mapping_prompt(
+        "Alarms",
+        [{"region": "A1", "name": "Alarm navigation"}],
+        "New Alarm",
+        [{"region": "B1", "name": "Dialog actions"}],
+        has_screenshots=True,
+        triggering_action="Add Alarm",
+    )
+
+    assert "对应关系只表示同一内容容器或同一对象身份" in prompt
+    assert "位置相近、覆盖原位置、功能相似或由同一动作触发" in prompt
+    assert "known_region_ids" in prompt
+    assert "current_region_ids" in prompt
+    assert "new_current_region_ids" in prompt
+    assert "CURRENT_OPERABLE_INTERFACE" not in prompt
+
+
+def test_region_mapping_accepts_set_to_set_contract(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (
+            '{"matches":[{"known_region_ids":["A1"],'
+            '"current_region_ids":["B1","B2"],"reason":"same content"}],'
+            '"new_current_region_ids":["B3"],'
+            '"unresolved_current_region_ids":[]}', None))
+
+    result = BlockIdentityJudge(object()).align_region_partitions(
+        "old", [{"region": "A1"}],
+        "new", [{"region": "B1"}, {"region": "B2"}, {"region": "B3"}])
+
+    assert result["matches"] == [{
+        "known_region_ids": ["A1"],
+        "current_region_ids": ["B1", "B2"],
+        "reason": "same content",
+    }]
+    assert result["new_current_region_ids"] == ["B3"]
+    assert result["unmatched_known_region_ids"] == []
+
+
+def test_explorer_prompt_only_selects_from_sorted_function_entries():
+    prompt = build_explorer_prompt({
+        "region_id": "stable-r0",
+        "region_name": "Application menu",
+        "region_description": "Visible menu entries",
+        "function_entries": [
+            {"entry_id": "e0", "target": "Keyboard Shortcuts"},
+            {"entry_id": "e1", "target": "Help"},
+        ],
+    })
+
+    assert "selected_entry_id" in prompt
+    assert "选择列表中的第一个入口" in prompt
+    assert "covered" not in prompt
+    assert "semantic_only" not in prompt
+    assert "expected_immediate_effect" not in prompt
+
+
+def test_explorer_receives_full_frame_and_latest_region_crop(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer._img_arr",
+        lambda value: Image.open(io.BytesIO(value)).size)
+
+    def predict(_agent, role, prompt, images, _ledger, **_kwargs):
+        captured.update(role=role, prompt=prompt, images=images)
+        return '{"selected_entry_id":"e1"}', None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    decision = ExplorerAgent(object()).choose(
+        _png(200, 100),
+        {
+            "region_id": "r0",
+            "region_name": "Menu",
+            "region_description": "Menu entries",
+            "region_bbox_1000": [250, 0, 750, 1000],
+            "function_entries": [
+                {"entry_id": "e0", "target": "Keyboard Shortcuts"},
+                {"entry_id": "e1", "target": "Help"},
+            ],
+        },
+        platform="desktop",
+    )
+
+    assert captured["images"] == [(200, 100), (100, 100)]
+    assert decision["selected_entry_id"] == "e1"
+    assert decision["next_action"]["choice_id"] == "e1"
+    assert decision["next_action"]["action"]["action_type"] == "CLICK"
+
+
+def test_explorer_rejects_unknown_entry_id(monkeypatch):
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        lambda *_args, **_kwargs: (
+            '{"selected_entry_id":"not-present"}', None))
+    explorer = ExplorerAgent(object())
+
+    result = explorer.choose(
+        _png(),
+        {
+            "region_bbox_1000": [0, 0, 1000, 1000],
+            "function_entries": [{"entry_id": "e0", "target": "Help"}],
+        },
+        platform="android",
+    )
+
+    assert result == {}
+    assert "unknown selected_entry_id" in explorer.last_reason
+
+
+def test_plan_candidate_passes_entry_target_and_locator_bbox_to_explorer():
+    element = VisualElement(
+        0, "Add Alarm", [0, 0, 0, 0], [0, 0],
+        source="region_inventory", region="Alarm content",
+        region_id="state:r0", action_label="e0",
+        geometry_status="semantic_only", execution_safety="safe")
+    captured = {}
+
+    def choose(_shot, context, **_kwargs):
+        captured.update(context)
+        return {
+            "selected_entry_id": "e0",
+            "next_action": {
+                "action": {"action_type": "CLICK", "parameters": {}},
+                "choice_id": "e0",
+                "reason": "selected",
+            },
+        }
+
+    host = SimpleNamespace(
+        _is_touch=False,
+        app_name="Clock",
+        explorer=SimpleNamespace(choose=choose),
+        graph=SimpleNamespace(action_edges=[]),
+        _state_data={"state": {
+            "page_name": "Alarms",
+            "elements": [element],
+            "semantic_blocks": [{
+                "region_id": "state:r0",
+                "role": "Alarm content",
+                "description": "Alarm list and add entry",
+                "bbox_1000": [0, 100, 1000, 900],
+            }],
+        }},
+        _action_count=0,
+        _active_state_mutation=None,
+        perception=SimpleNamespace(use_semantic_inventory=True),
+        review_debug=SimpleNamespace(
+            record_event=lambda *_args, **_kwargs: None,
+            record_agent=lambda *_args, **_kwargs: None),
+    )
+
+    outcome = plan_candidate(
+        host, RunCursor("state", {"screenshot": _png()}), [element])
+
+    assert outcome.directive is StageDirective.EXECUTION
+    assert captured["function_entries"] == [{
+        "entry_id": "e0", "target": "Add Alarm"}]
+    assert captured["region_bbox_1000"] == [0, 100, 1000, 900]

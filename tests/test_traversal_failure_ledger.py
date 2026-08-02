@@ -78,6 +78,30 @@ def test_scroll_map_not_confirmed_is_a_local_rebind_failure() -> None:
     assert engine.region_registry.clicked == set()
 
 
+def test_invalid_geometry_is_sent_to_the_next_grounding_attempt() -> None:
+    elem = _element("Menu icon")
+    engine, _trace = _make_engine(elem, max_actions=5)
+    engine._last_live_rebind_observation = {
+        "status": "target_not_found",
+        "diagnostic": {
+            "status": "invalid_geometry",
+            "reason": "outside normalized_1000 range or bbox",
+            "bbox_1000": [1113, 196, 1145, 258],
+            "click_point_1000": [1129, 227],
+        },
+    }
+
+    assert engine._record_click_failure(
+        "root", elem, "visible_target_not_confirmed") == 1
+    correction = engine._targeting_correction_for("root", elem)
+
+    assert "outside normalized_1000 range or bbox" in correction
+    assert "bbox_1000=[1113, 196, 1145, 258]" in correction
+    assert "click_point_1000=[1129, 227]" in correction
+    assert "within 0..1000" in correction
+    assert "not source-image pixel coordinates" in correction
+
+
 def test_env_step_exception_survives_in_action_edge_attempts() -> None:
     elem = _element("Network")
     engine, trace = _make_engine(elem, max_actions=1)

@@ -13,44 +13,61 @@ from .interface_scope import (
 def build_pair_page_identity_prompt() -> str:
     """Compare one registered page with one current full screenshot."""
     return "\n".join([
-        "你是一名擅长识别 GUI 页面身份与持久状态变化的专家。",
+        "你是一名擅长识别 GUI 界面层级的专家。",
+        "",
+        "分别按以下定义确定两张截图中的当前操作界面：",
         CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
-        "图 1 是已登记截图，图 2 是当前实时截图。分别识别两张图中的当前操作界面。",
-        "请判断两张图的关系：",
-        "- same_state：同一可操作状态。滚动位置、临时提示、时间和轻微视觉差异属于这一类。",
-        "- same_page_variant：仍是同一功能页面，但持久的数据实例、功能区块或可操作结构发生了增减或改变。例如空列表在创建对象后出现新对象或对象详情。",
-        "- different_page：当前接收操作的页面、对话框或功能入口组织已经不同。",
-        "选择最能解释两张完整截图的一个关系。",
-        '只输出 JSON：{"relationship":"same_state|same_page_variant|different_page","reason":"简短的视觉依据"}',
+        "",
+        "图1是已登记截图，图2是当前截图。",
+        "",
+        "在判断页面身份前，先检查图2是否出现不属于目标应用的临时前景内容。",
+        "如果出现，is_interruption=true，same_page=null，暂不判断页面身份。",
+        "只有 is_interruption=false 时，才继续比较页面。",
+        "",
+        "分别确定两张截图中的当前操作界面，只比较这两个当前操作界面本身。",
+        "只有两者是同一个当前操作界面时，same_page=true；如果两者不同，same_page=false。",
+        "当前操作界面之外共同可见的内容只作为上下文，不能单独作为 same_page 的依据。",
+        "同一页面处于不同滚动位置时仍属于同一个页面，不要因为当前可见内容不同而判为不同页面。",
+        "",
+        "只输出包含以下字段的 JSON：",
+        "is_interruption：图2存在应用外临时前景内容时为 true，否则为 false。",
+        "same_page：is_interruption=false 时为 true 或 false；否则为 null。",
+        "reason：简短的视觉依据。",
     ])
 
 
-def build_page_candidate_selection_prompt(current_interface, candidates) -> str:
-    """Select one plausible old interface from compact text descriptions."""
-    return "\n".join([
-        "Select the known interface that is most likely to be the same operable interface as the current observation.",
-        "Use the frontmost interface that owns interaction and its functional entry points.",
-        "Ignore temporary messages, dynamic content, time, data changes, and wording variation.",
-        "Treat different viewport positions within the same scrolling page or container as the same interface; visible entry subsets need not be equal.",
-        "This is only a shortlist for later visual verification. Choose NEW when none is plausibly the same interface.",
-        f"Current observation: {json.dumps(dict(current_interface or {}), ensure_ascii=False)}",
-        f"Known interfaces: {json.dumps(list(candidates or []), ensure_ascii=False)}",
-        'Output JSON only: {"candidate":"C1","reason":"short reason"} or {"candidate":"NEW","reason":"short reason"}',
-    ])
-
-
-def build_page_name_disambiguation_prompt(
-    shared_name: str, *, reserved_names=(),
+def build_page_candidate_selection_prompt(
+    candidates, *, has_source_screenshot: bool = False,
+    opening_action=None,
 ) -> str:
-    """Ask for distinct functional labels for two different interfaces."""
-    reserved = [str(name) for name in reserved_names if str(name).strip()]
+    """Shortlist registered Pages and prepare one distinct fallback name."""
+    source_context = (
+        "图2是产生当前截图的来源页面，只用于理解到达路径和命名，不是待匹配的候选页面。"
+        if has_source_screenshot else
+        "本次没有提供来源页面截图。"
+    )
     return "\n".join([
-        "The two complete GUI screenshots show different operable interfaces, but both were given the same insufficiently specific name.",
-        "Name each screenshot by the frontmost interface that owns interaction and the function it exposes.",
-        "Return two concise, reusable names that clearly distinguish the interfaces. Do not use changing data, time, or image numbers.",
-        f"Previous shared name: {json.dumps(str(shared_name or ''), ensure_ascii=False)}",
-        f"Already used names that must not be reused: {json.dumps(reserved, ensure_ascii=False)}",
-        'Output JSON only: {"image1_name":"...","image2_name":"..."}',
+        "你是一名擅长识别和命名 GUI 页面层级的专家。",
+        "",
+        "图1是当前完整截图。",
+        source_context,
+        "",
+        "先按以下定义确定图1中的当前操作界面：",
+        CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
+        f"从来源页面执行的入口："
+        f"{json.dumps(dict(opening_action or {}), ensure_ascii=False)}",
+        "",
+        "下面列出已登记页面的名称和区块描述。请从中选出最值得与当前截图进一步比较的页面，按可能性排序，优先只选一个；只有确有必要时才选两个。",
+        "这里只筛选值得进一步比较的页面，不判断当前截图最终是否与候选属于同一页面。",
+        "即使当前截图看起来属于新页面，也必须选择至少一个最值得排除的已登记页面；candidate_page_ids 不得为空。选择候选不表示你认为它与当前截图属于同一页面。",
+        "",
+        "同时给出一个备用页面名称：仅在所选候选之后均被证明不匹配时，用它命名当前页面。备用名称只命名上述当前操作界面并概括其主要功能；它应当与已登记页面名称有清楚差异，不要依赖时间、具体数据或截图编号。",
+        "不属于当前操作界面的任何可见内容不得出现在备用名称中。",
+        "",
+        f"已登记页面：{json.dumps(list(candidates or []), ensure_ascii=False)}",
+        "",
+        "只输出 JSON。candidate_page_ids 必须使用上面提供的候选标签，至少一个、最多两个，不得为空：",
+        '{"candidate_page_ids":["C1"],"proposed_new_page_name":"...","reason":"简短的视觉依据"}',
     ])
 
 
@@ -80,48 +97,95 @@ def build_region_partition_mapping_prompt(
     has_screenshots: bool = False, triggering_action: str = "",
 ) -> str:
     """Map a stable Region partition to one fresh PageMap partition."""
-    visual_context = (
-        "图 1 对应界面 A，图 2 对应界面 B。以截图中的实际容器和呈现连续性作为主要证据。"
+    image_note = (
+        ""
         if has_screenshots else
-        "本次没有截图输入，只在文本证据足以确认同一容器身份时建立对应。"
+        "\n本次没有截图输入，只在目录文字足以确认同一内容身份时建立对应。\n"
     )
-    action_context = (
-        f"界面 B 由这个已执行动作产生："
-        f"{json.dumps(str(triggering_action), ensure_ascii=False)}"
-        if triggering_action else
-        "没有提供产生界面 B 的动作。"
-    )
-    return "\n".join([
-        "你是一名擅长比较 GUI 功能区块目录的专家。",
-        CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
-        REGION_PRESENTATION_DEFINITION_ZH,
-        visual_context,
-        action_context,
-        "界面 A 是已登记的区块目录，界面 B 是当前截图刚识别出的候选区块目录。",
-        "界面 B 区块已经按当前操作界面筛选完成，这个候选范围是本次映射的权威范围。",
-        "请根据区块的可见内容范围和呈现关系，判断两份目录之间的对应关系。",
-        "先判断界面 A 中哪些可见容器或内容身份在界面 B 的当前操作界面内持续存在。",
-        "持续存在表示 A 容器本身也作为 B 当前操作界面的候选继续呈现并接收直接操作；仅作为不可操作背景可见不属于持续存在。",
-        "只有持续存在的 A 区块才能进入 match；呈现粒度变化时，这个持续容器内部的内容可以拆分或合并。",
-        "动作产生新的当前交互上下文时，其中新出现或接替旧角色的容器拥有新身份，放入 new_current_regions。",
-        "一对多或多对一表示持续容器内部的划分变化，不表示旧容器消失后由相似角色的新容器接替。",
-        "相似的角色、标题层级、相对位置或功能类型可以帮助理解界面，但不单独证明容器身份延续。",
-        "一次对应可以是一对一、一对多、多对一或多对多。只有共同表达同一组完整功能范围的区块集合才放入同一个 match。",
-        "当前界面中确实新增、且无法由已有区块集合表达的区块放入 new_current_regions。",
-        "证据不足以稳定对应的当前区块放入 unresolved_current_regions。",
-        f"界面 A：{json.dumps(str(interface_a or ''), ensure_ascii=False)}",
-        f"界面 A 区块：{json.dumps(list(regions_a or []), ensure_ascii=False)}",
-        f"界面 B：{json.dumps(str(interface_b or ''), ensure_ascii=False)}",
-        f"界面 B 区块：{json.dumps(list(regions_b or []), ensure_ascii=False)}",
-        "每个 A 标签最多出现在一个 match 中。每个 B 标签必须且只能出现在一个 match、new_current_regions 或 unresolved_current_regions 中。",
-        '只输出 JSON：{"matches":[{"known_regions":["A1"],"current_regions":["B1","B2"],"reason":"..."}],"new_current_regions":["B3"],"unresolved_current_regions":[]}',
-    ])
+    return f"""
+你是一名擅长分析 GUI 界面内容组织变化的视觉分析专家。
+
+图 1 是执行动作前的完整截图。
+图 2 是执行动作后的完整截图。
+{image_note}
+你的任务是结合两张截图、实际执行的动作以及两张截图各自的候选 Region 目录，判断操作前后 Region 集合之间的对应关系。
+
+对应关系只表示同一内容容器或同一对象身份在两次观察中持续存在。
+
+位置相近、覆盖原位置、功能相似或由同一动作触发，都不能单独证明两个 Region 是同一个 Region。
+
+实际执行的动作帮助理解界面为何发生变化。由同一个动作引起的多个视觉变化仍然分别按照各自的内容身份判断对应关系。
+
+一次对应可以包含：
+
+- 一对一；
+- 一对多；
+- 多对一；
+- 多对多。
+
+如果多个操作前 Region 与多个操作后 Region 共同表达同一组完整内容，则把它们放入同一个 match。
+
+操作后出现、并且不属于任何操作前 Region 延续的内容，属于新增 Region。
+
+现有截图和目录不足以确认来源的操作后 Region，属于 unresolved Region。
+
+## 输入
+
+实际执行的动作：
+
+{json.dumps(str(triggering_action or ""), ensure_ascii=False)}
+
+操作前界面：
+
+{json.dumps({"interface_name": str(interface_a or ""), "regions": list(regions_a or [])}, ensure_ascii=False)}
+
+操作后界面：
+
+{json.dumps({"interface_name": str(interface_b or ""), "regions": list(regions_b or [])}, ensure_ascii=False)}
+
+## 输出要求
+
+输出中的 Region 只使用输入目录提供的临时 ID，不重复输出 Region 的名称和描述。
+
+matches 表示已经确认的对应关系：
+
+- known_region_ids：对应的操作前 Region ID 数组；
+- current_region_ids：对应的操作后 Region ID 数组；
+- reason：建立该对应关系的简短视觉依据。
+
+new_current_region_ids 只包含操作后真正新增的 Region ID。
+
+unresolved_current_region_ids 只包含当前证据不足以确认来源的操作后 Region ID。
+
+每个操作前 Region ID 最多出现在一个 match 中。
+
+每个操作后 Region ID 必须且只能出现在以下一个位置：
+
+- 一个 match 的 current_region_ids；
+- new_current_region_ids；
+- unresolved_current_region_ids。
+
+只输出 JSON，不输出分析过程或其他文字。
+
+输出格式：
+
+{{
+  "matches": [
+    {{
+      "known_region_ids": ["A1"],
+      "current_region_ids": ["B1", "B2"],
+      "reason": "简短的视觉依据"
+    }}
+  ],
+  "new_current_region_ids": ["B3"],
+  "unresolved_current_region_ids": ["B4"]
+}}
+""".strip()
 
 
 __all__ = [
     "build_region_correspondence_prompt",
     "build_region_partition_mapping_prompt",
     "build_page_candidate_selection_prompt",
-    "build_page_name_disambiguation_prompt",
     "build_pair_page_identity_prompt",
 ]

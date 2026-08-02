@@ -5,47 +5,182 @@ from __future__ import annotations
 import json
 from typing import Any, Dict
 
-from .interface_scope import (
-    CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
-)
-
 PAGE_MAP_PROMPT = r"""
-你是一名擅长解析 GUI 界面的语义分析专家。请为当前截图建立简洁的区块目录。
+你是一名 GUI Agent 的视觉交互分析专家。
 
-识别截图中当前承载用户下一步操作的界面范围，并以该范围作为本次区块识别对象。当前界面既可以是完整应用页面，也可以是覆盖其上的独立交互界面。
+你的任务不是分析整个屏幕的视觉布局，而是识别当前 GUI 中用户真正可以探索和操作的交互空间。
 
-在当前界面中识别同一层级的主要区块。一个区块表示一组预计在同一界面状态下共同呈现的内容，其中可以包含不同功能。根据截图中的容器、视觉边界和呈现关系进行判断：预计共同出现、共同消失的内容归入同一区块；能够独立出现、消失或被替换的部分分别识别为不同区块。
+你需要从截图中确定：
 
-为每个区块提供简短名称和一句描述。名称用于区分当前界面中的区块，描述概括该区块的可见内容范围和呈现关系。
+1. 当前唯一的 active interaction surface
+2. 该 surface 内部的功能区域 regions
 
-按照视觉阅读顺序，使用 r0、r1……作为本次识别结果中的临时编号。
+不要输出屏幕中所有可见区域。
+只输出当前交互上下文中具有功能意义的区域。
 
-只输出以下 JSON 格式：
-{"interface_name":"...","regions":[{"region_id":"r0","name":"...","description":"..."}]}
-""".strip()
+---
 
+# Step 1: Determine active interaction surface
 
-def build_active_region_filter_prompt(context: Dict[str, Any]) -> str:
-    """Select the PageMap candidates owned by the current operable interface."""
-    candidates = [{
-        "region_id": str(region.get("region_id") or ""),
-        "name": str(region.get("name") or ""),
-        "description": str(region.get("description") or ""),
-    } for region in context.get("regions") or []]
-    return f"""
-你是一名擅长识别 GUI 界面层级的专家。
-{CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH}
+active interaction surface 指：
 
-下面是同一张完整截图中已经观察到的候选区块。选择属于当前操作界面自身的全部候选区块。
-当一个候选区块是覆盖其他候选内容的独立交互层时，当前操作界面只包含该交互层内部的候选区块。
-普通完整应用页面可以包含多个并列候选区块。
+当前决定用户下一步可执行动作的交互上下文。
 
-候选界面名称：{json.dumps(str(context.get("interface_name") or ""), ensure_ascii=False)}
-候选区块：{json.dumps(candidates, ensure_ascii=False)}
+判断依据：
 
-interface_name 命名筛选后的当前操作界面本身及其功能。
-只输出 JSON：
-{{"interface_name":"...","active_region_ids":["r0"],"reason":"当前截图中的简短视觉依据"}}
+不是视觉层级。
+不是面积大小。
+不是颜色突出程度。
+不是是否覆盖在其他内容之上。
+
+判断标准：
+
+如果某个区域出现后：
+
+- 改变了用户当前可以执行的操作集合；
+- 成为了用户下一步操作的主要目标；
+- 用户需要先与该区域交互才能继续当前任务；
+
+则该区域形成新的 active interaction surface。
+
+如果不存在这种变化，则当前主要应用页面保持为 active interaction surface。
+
+---
+
+# Step 2: Distinguish active surface from passive visual information
+
+视觉上位于前景的内容不一定属于 active interaction surface。
+
+如果某个区域：
+
+- 只是解释当前页面已有功能；
+- 只是展示状态变化；
+- 只是提供辅助说明；
+- 用户忽略它后仍然可以继续完成当前页面操作；
+- 不产生新的操作路径；
+
+则它属于 passive visual information。
+
+passive visual information:
+
+- 不创建新的 active interaction surface；
+- 不作为 region 输出。
+
+不要因为某个区域：
+- 有明显背景；
+- 有边框；
+- 有文字；
+- 位于前景；
+- 视觉面积较大；
+
+就认为它是新的交互界面。
+
+---
+
+# Step 3: Active surface selection rule
+
+当前截图只能存在一个 active interaction surface。
+
+如果发现某个区域形成新的 active interaction surface：
+
+则：
+
+- 只分析该 surface；
+- 其他内容视为 inactive background；
+- inactive background 不允许出现在 regions 中。
+
+背景页面即使仍然可见，也不属于当前 region。
+
+---
+
+# Step 4: Region extraction
+
+在 active interaction surface 内划分 regions。
+
+Region 表示：
+
+一个具有稳定功能意义的交互区域。
+
+Region 是功能容器，不是单个操作目标。
+
+正确粒度：
+
+应该将：
+- 服务于同一个功能目标的多个交互元素；
+- 属于同一个视觉和语义区域的内容；
+
+组合为一个 region。
+
+不要将以下情况拆分为独立 region：
+
+- 单个按钮；
+- 单个文本；
+- 单个菜单选项；
+- 单个输入框；
+- 单个可点击对象。
+
+如果多个操作目标共同组成一个功能区域，
+应合并为一个 region。
+
+应用自身提供的导航栏、工具栏或操作栏，只要包含可探索的应用功能入口，也属于 active interaction surface，应按其中的应用功能划入 region。
+
+不要把桌面面板、Dock、系统状态栏，以及最小化、最大化、关闭等通用窗口管理控件划为 region。若应用功能入口与通用窗口管理控件位于同一栏，只描述和保留应用自身的功能入口。
+
+---
+
+# Step 5: Region validation
+
+输出前检查每个 region：
+
+## Check 1
+该 region 是否属于 active interaction surface？
+
+如果不是：
+删除。
+
+## Check 2
+如果 active interaction surface 消失，
+该 region 是否仍然存在？
+
+如果仍然存在：
+说明它属于背景，不输出。
+
+## Check 3
+该 region 是否只是描述、解释或提示另一个功能？
+
+如果是：
+删除。
+
+## Check 4
+该 region 是否只是一个单独 action target？
+
+如果是：
+尝试与附近相关内容合并。
+
+---
+
+# Step 6: Output
+
+按照视觉阅读顺序编号：
+
+r0, r1, r2 ...
+
+只输出 JSON。
+
+不要输出解释过程。
+
+格式：
+
+{
+  "interface_name": "...",
+  "regions": [
+    {
+      "region_id": "r0",
+      "name": "...",
+      "description": "..."
+    }
+  ]
+}
 """.strip()
 
 
@@ -83,36 +218,9 @@ Return JSON only:
 """.strip()
 
 
-_REGION_ELEMENT_CONTRACT = r"""
-每个 entry 只输出：
-- id：按照视觉阅读顺序使用 e0、e1……；
-- name：简短、稳定、能区分该操作入口的名称；
-- description：一句话说明截图直接支持的操作意义；
-- interaction：activate、text_input、value_select 或 value_adjust；
-- enabled：截图明确可用时为 true，明确不可用时为 false，无法确认时为 null；
-- execution_safety：safe、do_not_execute 或 uncertain；
-- state：只有控件直接保存当前可见离散状态时才输出
-  {"key":"...","value":"..."}，其他情况为 null。
-
-interaction 只描述截图中的交互形态：
-- activate：点击或轻触后触发、选择、切换、确认、打开或展开；
-- text_input：直接接收文本输入；
-- value_select：用于从若干选项中选择一个值；
-- value_adjust：用于连续或分级调节一个值。
-
-execution_safety 只判断在当前可见上下文中执行一次该操作的直接后果。
-普通目标应用内部、结果仍可观察和控制的操作为 safe。截图明确表明操作会直接造成破坏、
-认证或权限变更、控制通道中断、敏感系统变更或不可逆外部影响时为 do_not_execute。
-安全后果无法从当前截图确认时为 uncertain。探索价值和执行安全是两件事；
-不要因为操作留在当前页面、看起来普通或不会打开新页面而改变安全结论。
-
-不输出坐标、目标页面、探索优先级、navigation、shallow、group 或能力完成结论。
-""".strip()
-
-
 def build_region_inventory_prompt(context: Dict[str, Any], *,
                                   image_mode: str = "crop") -> str:
-    """Build the compact semantic inventory prompt for one located Region."""
+    """Build the confirmed function-entry prompt for one located Region."""
     safe_context = {
         "interface_name": str(context.get("interface_name") or ""),
         "region_id": str(context.get("region_id") or ""),
@@ -120,55 +228,70 @@ def build_region_inventory_prompt(context: Dict[str, Any], *,
         "description": str(context.get("description") or ""),
         "bbox_1000": context.get("bbox_1000"),
         "scrollable": context.get("scrollable"),
-        "peer_regions": list(context.get("peer_regions") or []),
     }
     if image_mode == "full":
         scope = (
-            "附图是完整截图。只登记视觉中心位于所选 Region bbox 内的 entry。"
+            "附图是完整截图。只观察所选 Region bbox 内的可见内容。"
+        )
+    elif image_mode == "long_region":
+        scope = (
+            "附图按顺序展示同一个目标 Region 的连续滚动视图，相邻图片可能重叠。"
+            "把这些图片共同视为该 Region 在本次输入范围内的连续可见内容；"
+            "同一个物理入口只输出一次。"
         )
     elif image_mode == "context_crop":
         scope = (
             "图 1 是完整界面上下文，图 2 是所选 Region 的完整裁图。"
-            "只从图 2 登记 entry，图 1 仅帮助理解其界面语境。"
+            "只从图 2 判断功能入口，图 1 仅帮助理解其界面语境。"
         )
     else:
         scope = (
-            "附图只包含一个所选 Region，并且是 entry 的唯一视觉来源。"
+            "附图只包含一个所选 Region，并且是功能入口的唯一视觉来源。"
         )
     return f"""
-你是一名 GUI Agent 的视觉交互清单专家。请为一个已经选定的 Region
-建立语义 action-affordance 清单。你的职责是发现和描述，不负责选择下一步动作。
+你是一名 GUI 界面观察助手。
+
 {scope}
 
-所选 Region：
+目标 Region 元数据：
 {json.dumps(safe_context, ensure_ascii=False, sort_keys=True)}
 
-登记当前 Region 中由截图直接支持、具有独立操作意义的可见 entry。按钮、菜单入口、
-标签页、列表操作项、输入框、值选择器、滑杆和开关都可以成为 entry。暂时不可用但操作
-意义明确的控件仍然登记，并用 enabled 表达当前状态。复合控件中视觉上具有不同操作结果的
-区域分别登记；同一个操作入口只登记一次。Region 的名称和描述定义语义归属，图像提供视觉
-证据；entry 同时符合该语义归属和图像证据时才登记。同页其他 Region 只作为归属参照，
-其中已经明确承载的内容归入对应 Region。
+请判断目标 Region 中是否存在当前可见且可使用的功能入口。
 
-清单的完整性以可区分的操作语义为单位，而不是以像素命中区域为单位。同一重复容器中的
-目标如果仅以坐标或连续序号作为身份，而交互方式与操作意义相同，则用一个代表 entry 概括
-这类目标。可见名称标识不同对象、内容或目的地时，每个目标具有独立语义身份，分别登记。
-鼠标悬停区域、装饰、
-普通文本、状态数字、背景、滚动条空白轨道，以及表格或画布中的每一个坐标位置都不是
-独立 entry。被动文字可以写进相邻 entry 的 description，但不单独输出。不要推断隐藏内容、
-尚未展开的菜单项或软件知识中的功能。无文字入口使用保守的视觉名称；无法确认具体命令时
-描述其可见作用，不猜熟悉的软件命令。
+如果目标 Region 已经是某项功能的具体操作界面，其中的字段、选项和操作控件共同用于完成当前功能，则返回空数组，不输出这些内部控件。
 
-{_REGION_ELEMENT_CONTRACT}
+只显示空状态、结果、列表或对象摘要的 Region 不属于上述具体操作界面；其中的功能入口仍需输出。
 
-只输出紧凑 JSON，不输出分析或 Markdown。region_id 必须原样返回：
-{{"region_id":"{safe_context['region_id']}","elements":[{{"id":"e0","name":"...","description":"...","interaction":"activate","enabled":true,"execution_safety":"safe","state":null}}]}}
+其他情况下，只输出符合以下任一条件的入口：
+
+- 进入或切换到另一项独立功能内容；
+- 展开一组此前隐藏、可继续操作的功能内容；
+- 解除一组功能当前受到的限制。
+
+只在当前 Region 内执行当前功能、改变数值或切换状态的控件不是功能入口。
+
+明显灰显、禁用或是否可用无法确认的入口不输出。
+
+只根据截图中可见的信息判断。如果没有符合条件的入口，返回空数组。
+
+target 只标识截图中要操作的可见入口：有文字标签时使用该标签；没有文字标签时描述其图形特征和所在对象。
+
+只输出 JSON，不要输出解释：
+
+{{
+  "region_id": "{safe_context['region_id']}",
+  "function_entries": [
+    {{
+      "entry_id": "e0",
+      "target": ""
+    }}
+  ]
+}}
 """.strip()
 
 
 __all__ = [
     "PAGE_MAP_PROMPT",
-    "build_active_region_filter_prompt",
     "build_region_localization_prompt",
     "build_region_inventory_prompt",
 ]

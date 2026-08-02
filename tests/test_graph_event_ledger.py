@@ -247,6 +247,82 @@ def test_action_attempt_evidence_merges_independent_observers() -> None:
     assert evidence["region_transition"]["introduced_regions"] == ["r-new"]
 
 
+def test_uncommitted_attempt_can_move_to_corrected_semantic_edge() -> None:
+    graph = StateGraph("calendar")
+    graph.add_state("source", [], "source.png", "calendar")
+    graph.add_state("target", [], "target.png", "calendar")
+    earlier = graph.record_action_event(
+        source="source", action={"action_type": "CLICK"},
+        element_id="7", element_label="Date picker",
+        semantic_description="Date picker", region="toolbar",
+        outcome="no_effect", landing_verified=False,
+    )
+    current = graph.record_action_event(
+        source="source", action={"action_type": "CLICK"},
+        element_id="7", element_label="Date picker",
+        semantic_description="Date picker", region="toolbar",
+    )
+
+    graph.correct_action_event_semantics(
+        current,
+        action={"action_type": "CLICK", "selector": {
+            "element_label": "Manage your calendars",
+            "region": "toolbar",
+        }},
+        element_label="Manage your calendars",
+        semantic_description="Manage your calendars",
+        region="toolbar",
+    )
+    graph.add_transition(
+        "source", "target",
+        {"action_type": "CLICK", "selector": {
+            "element_label": "Manage your calendars",
+            "description": "Manage your calendars",
+            "region": "toolbar",
+        }},
+        element_id="7", element_label="Manage your calendars",
+        semantic_description="Manage your calendars", region="toolbar",
+        effect_verdict="transitioned_consistent", landing_verified=True,
+        event_index=current,
+    )
+
+    old_edge = next(
+        edge for edge in graph.action_edges
+        if edge["element_label"] == "Date picker")
+    corrected_edge = next(
+        edge for edge in graph.action_edges
+        if edge["element_label"] == "Manage your calendars")
+    assert [attempt["action_index"] for attempt in old_edge["attempts"]] == [
+        earlier]
+    assert [attempt["action_index"] for attempt in corrected_edge["attempts"]] == [
+        current]
+    assert corrected_edge["routing_verified"] is True
+    assert graph.action_attempt(current)["element_label"] == (
+        "Manage your calendars")
+    assert graph.graph.edges["source", "target"]["element_label"] == (
+        "Manage your calendars")
+
+
+def test_committed_attempt_semantics_cannot_be_rewritten() -> None:
+    graph = StateGraph("calendar")
+    graph.add_state("source", [], "source.png", "calendar")
+    graph.add_state("target", [], "target.png", "calendar")
+    event = graph.add_transition(
+        "source", "target", {"action_type": "CLICK"},
+        element_id="7", element_label="Date picker",
+        effect_verdict="transitioned_consistent", landing_verified=True,
+    )
+
+    try:
+        graph.correct_action_event_semantics(
+            event, action={"action_type": "CLICK"},
+            element_label="Manage your calendars")
+    except ValueError as exc:
+        assert "committed" in str(exc)
+    else:
+        raise AssertionError("committed semantics must remain immutable")
+
+
 def test_page_variant_refinement_removes_stale_membership() -> None:
     graph = StateGraph("demo")
     graph.add_state(
@@ -502,6 +578,8 @@ def main() -> int:
     test_schema_v3_groups_attempts_without_collapsing_actions()
     test_schema_v2_migrates_events_and_requires_explicit_landing()
     test_failed_attempt_is_adopted_by_later_verified_edge()
+    test_uncommitted_attempt_can_move_to_corrected_semantic_edge()
+    test_committed_attempt_semantics_cannot_be_rewritten()
     test_page_variant_refinement_removes_stale_membership()
     test_verified_action_promotes_only_its_grounded_element()
     test_portable_selector_disambiguates_same_label_actions()

@@ -100,6 +100,97 @@ def test_passive_splash_waits_and_forces_fresh_inventory() -> None:
     assert engine._startup_surface_unresolved is False
 
 
+def test_page_identity_interruption_bypasses_region_lazy_skip(
+        monkeypatch) -> None:
+    class _ClickDismisser:
+        def decide(self, shot, elements):
+            if shot == b"popup":
+                return {
+                    "action": "click", "button": elements[0],
+                    "reason": "close external foreground notification",
+                }
+            return {"action": "done", "button": None, "reason": "clean"}
+
+    class _PopupPerception(_Perception):
+        def semantic_inventory(self, shot, *, force_refresh=False):
+            self.calls.append((shot, force_refresh))
+            self._cur_frame_bytes = shot
+            self.last_is_interruption = False
+            self.last_all_elements = [
+                _element("Close notification", interactive=True)]
+            return list(self.last_all_elements)
+
+    class _ClickEnv(_Env):
+        def step(self, _action, pause=0):
+            return {"screenshot": b"clean"}
+
+    engine = object.__new__(VisualTraversalEngine)
+    engine.perception = _PopupPerception()
+    engine.interruption = _ClickDismisser()
+    engine.review_debug = _Review()
+    engine.env = _ClickEnv()
+    engine._dismiss_enabled = True
+    engine._settle_enabled = False
+    engine._action_count = 0
+    engine._live_center_for = lambda _button, _obs: [10, 10]
+    monkeypatch.setenv("GUIWALK_REGION_LAZY_INVENTORY", "1")
+
+    obs = engine._dismiss_interruptions(
+        {"screenshot": b"popup"}, page_identity_flagged=True)
+
+    assert obs["screenshot"] == b"clean"
+    assert engine.perception.calls == [(b"popup", False), (b"clean", False)]
+    assert engine._startup_surface_unresolved is False
+
+
+def test_page_identity_interruption_rechecks_stacked_popups(
+        monkeypatch) -> None:
+    class _StackedPerception(_Perception):
+        def semantic_inventory(self, shot, *, force_refresh=False):
+            self.calls.append((shot, force_refresh))
+            self._cur_frame_bytes = shot
+            self.last_is_interruption = False
+            self.last_all_elements = [
+                _element("Close foreground", interactive=True)]
+            return list(self.last_all_elements)
+
+    class _StackedDismisser:
+        def decide(self, shot, elements):
+            if shot in {b"popup-1", b"popup-2"}:
+                return {
+                    "action": "click", "button": elements[0],
+                    "reason": "close current foreground interruption",
+                }
+            return {"action": "done", "button": None, "reason": "clean"}
+
+    class _StackedEnv(_Env):
+        def __init__(self):
+            super().__init__()
+            self.frames = iter([b"popup-2", b"clean"])
+
+        def step(self, _action, pause=0):
+            return {"screenshot": next(self.frames)}
+
+    engine = object.__new__(VisualTraversalEngine)
+    engine.perception = _StackedPerception()
+    engine.interruption = _StackedDismisser()
+    engine.review_debug = _Review()
+    engine.env = _StackedEnv()
+    engine._dismiss_enabled = True
+    engine._settle_enabled = False
+    engine._action_count = 0
+    engine._live_center_for = lambda _button, _obs: [10, 10]
+    monkeypatch.setenv("GUIWALK_REGION_LAZY_INVENTORY", "1")
+
+    obs = engine._dismiss_interruptions(
+        {"screenshot": b"popup-1"}, page_identity_flagged=True)
+
+    assert obs["screenshot"] == b"clean"
+    assert [shot for shot, _force in engine.perception.calls] == [
+        b"popup-1", b"popup-2", b"clean"]
+    assert engine._startup_surface_unresolved is False
+
+
 class _Graph:
     class _Nx:
         @staticmethod
@@ -171,3 +262,28 @@ def test_unresolved_startup_interruption_is_not_registered() -> None:
     assert host.graph.saved == 1
     assert host.vlm_ledger.saved == 1
     assert host.review_debug.closed == 1
+
+
+def test_resume_with_existing_nodes_defers_interruption_to_page_identity() -> None:
+    class _ResumeHost(_Host):
+        def __init__(self):
+            super().__init__()
+            self.graph.graph = type(
+                "_ExistingGraph", (), {"number_of_nodes": lambda _self: 1})()
+            self._state_data = {
+                "known": {"path": [], "replay_hints": []},
+            }
+
+        def _dismiss_interruptions(self, *_args, **_kwargs):
+            raise AssertionError(
+                "resume must let Page Identity handle interruptions")
+
+        def _register_landed(self, _obs):
+            return "known", [], [], False
+
+    host = _ResumeHost()
+
+    outcome = bootstrap_traversal(host, {"screenshot": b"current"})
+
+    assert outcome.terminal is None
+    assert outcome.state_id == "known"

@@ -57,3 +57,12 @@ data/
   未并入 artifacts。
 - 新视觉遍历默认根为 `artifacts/runs/`。需要长期保留的研究证据应显式整理到
   `issues/`、`research/` 或约定的数据目录。
+
+## 5. 远端证据回收
+
+- 禁止对 `codex_runs/<run>/` 整体执行 `scp -r`。远端 `repo/OSWorld` 可能是符号链接，
+  递归 SCP 会跟随链接并下载 VMware 磁盘，符号链接环还会产生无限同名嵌套。
+- 使用 `ops/pull_remote_run_evidence.ps1`，只回收 `results/` 和运行根目录的日志、退出码与
+  起止时间。工具在传输前拒绝结果树中的符号链接和超过默认 5 GiB 的证据，并检查本地剩余空间。
+- 代码部署包与远端 `repo/` 不属于运行证据；需要核对源码时保存提交号、补丁或小型源码包，
+  不把远端工作副本整体拉回 `artifacts/`。

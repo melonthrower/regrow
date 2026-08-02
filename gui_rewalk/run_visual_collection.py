@@ -361,8 +361,11 @@ def build_live_runtime(
                 args.uid or str(os.getpid()), str(os.getpid()))
         runtime_root.mkdir(parents=True, exist_ok=True)
 
-        from gui_rewalk.src.core.app_lifecycle import launch_app, wait_for_app
-        from gui_rewalk.src.core.visual_traversal.agents import AppFocusGuard
+        from gui_rewalk.src.core.app_lifecycle import (
+            DesktopWindowOwner,
+            launch_app,
+            wait_for_app,
+        )
 
         for app_id, graph in prepared.app_graphs.items():
             perception = VisualPerception(
@@ -377,17 +380,18 @@ def build_live_runtime(
             )
             perception.use_vlm_grounding = bool(args.vlm_grounding)
             launch_name = prepared.launch_names[app_id]
-            appear_guard = None if is_android else AppFocusGuard(
-                agent, launch_name).on_app
+            desktop_window_owner = (
+                None if is_android else DesktopWindowOwner(env))
 
             def activate(
                 name: str = launch_name,
-                appear_check: Optional[Callable[..., Any]] = appear_guard,
+                owner: Any = desktop_window_owner,
             ) -> Any:
                 # launch_app preserves application data. M13 must not clear the
                 # resource state that prerequisite planning just established.
-                launch_app(env, name, appear_check=appear_check)
-                if not wait_for_app(env, name, appear_check=appear_check):
+                launch_app(env, name, desktop_window_owner=owner)
+                if not wait_for_app(
+                        env, name, desktop_window_owner=owner):
                     raise RuntimeError(f"application {name!r} did not appear")
                 return env._get_obs()
 
@@ -401,6 +405,7 @@ def build_live_runtime(
                 max_actions=1,
                 relaunch_fn=activate,
                 focus_guard_enabled=False,
+                desktop_window_owner=desktop_window_owner,
                 scroll_aggregate=False,
                 settle=True,
                 preserve_initial_surface=True,

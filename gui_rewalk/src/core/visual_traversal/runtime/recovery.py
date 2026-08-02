@@ -258,6 +258,18 @@ def recover_attempt(host: RecoveryHost, cursor: RunCursor,
     if not on_app:
         _off_kind = host._last_off_app_kind or "unknown"
         _off_reason = host._last_off_app_reason or "target app unavailable"
+        if _off_kind == "focus_unknown":
+            _update_event(
+                outcome="focus_unknown",
+                detail=_off_reason,
+                evidence={"focus_kind": _off_kind, "recovered": False},
+            )
+            host.review_debug.record_event(
+                "app_focus_unknown", node=current_id, elem=elem.name,
+                reason=_off_reason)
+            host.graph.stop_reason = "focus_unknown"
+            host.graph.save(host.graph_save_path)
+            return done(StageDirective.STOP)
         _terminal_outcome = host._terminal_off_app_outcome(_off_kind)
         if _terminal_outcome:
             host._record_abnormal_button(

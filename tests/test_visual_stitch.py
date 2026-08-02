@@ -394,6 +394,50 @@ def test_incomplete_scroll_retry_rebinds_local_blocks_to_stable_regions():
     assert perception.last_semantic_blocks is live_blocks
 
 
+def test_scrollable_region_retry_allows_a_valid_empty_function_inventory():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.state.registration import (
+        retry_semantic_scroll_audit,
+    )
+
+    screenshot = _png_bytes(np.full((100, 100, 3), 220, dtype=np.uint8))
+    perception = SimpleNamespace(
+        use_semantic_inventory=True,
+        last_semantic_blocks=[],
+    )
+    captured = {}
+    host = SimpleNamespace(
+        env=SimpleNamespace(step=lambda action, pause=0: {
+            "screenshot": screenshot}),
+        perception=perception,
+        _scroll_aggregate_enabled=True,
+        _last_live_observation_elements=[],
+        _state_data={"state": {
+            "semantic_blocks": [{
+                "region_id": "r-empty",
+                "element_names": [],
+                "scrollable": True,
+                "viewport_bbox_1000": [0, 0, 1000, 1000],
+            }],
+            "elements": [],
+        }},
+    )
+
+    def aggregate(_obs, elements, state_id=""):
+        captured["state_id"] = state_id
+        captured["elements"] = list(elements)
+        captured["blocks"] = list(host.perception.last_semantic_blocks)
+        return elements
+
+    host._scroll_aggregate = aggregate
+
+    assert retry_semantic_scroll_audit(
+        host, {"screenshot": screenshot}, "state") is True
+    assert captured["state_id"] == "state"
+    assert captured["elements"] == []
+    assert captured["blocks"][0]["region_id"] == "r-empty"
+
+
 def test_registered_semantic_block_preserves_observation_viewport_geometry():
     from gui_rewalk.src.core.visual_traversal.state.registration import (
         _refresh_semantic_block_members,
@@ -514,18 +558,34 @@ def test_all_declared_static_regions_complete_without_scroll_probe():
         {"screenshot": _png_bytes(np.zeros((20, 20, 3), dtype=np.uint8))},
         [element], state_id="state",
     ) == [element]
-    assert evidence == [{
-        "scope_id": "state:state:page",
-        "state_id": "state",
-        "role": "page",
-        "classification": "static",
-        "termination": "static",
-        "bottom_reached": False,
-        "top_restored": True,
-        "steps": 0,
-        "max_steps": 0,
-        "detail": "all declared Regions are non-scrollable",
-    }]
+    assert evidence == [
+        {
+            "scope_id": "region:r1",
+            "state_id": "state",
+            "region_id": "r1",
+            "role": "region",
+            "classification": "static",
+            "termination": "static",
+            "bottom_reached": False,
+            "top_restored": True,
+            "steps": 0,
+            "max_steps": 0,
+            "detail": "all declared Regions are non-scrollable",
+        },
+        {
+            "scope_id": "region:r2",
+            "state_id": "state",
+            "region_id": "r2",
+            "role": "region",
+            "classification": "static",
+            "termination": "static",
+            "bottom_reached": False,
+            "top_restored": True,
+            "steps": 0,
+            "max_steps": 0,
+            "detail": "all declared Regions are non-scrollable",
+        },
+    ]
 
 
 def test_surface_scroll_conflict_fails_closed_instead_of_certifying_static():

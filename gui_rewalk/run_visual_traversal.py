@@ -533,16 +533,12 @@ def run_full(args) -> int:
         startup_reset_app,
     )
     # Desktop binds the actual X11 window surfaced for this run. Launch and
-    # traversal then use active-window ownership without A11y or VLM; the visual
-    # guard remains the fallback when window-manager evidence is unavailable.
-    # Android keeps its own foreground-task check (appear_check=None).
-    from gui_rewalk.src.core.visual_traversal.agents import AppFocusGuard
+    # traversal then use active-window ownership without A11y or VLM. Android
+    # uses its foreground Activity/task metadata.
     desktop_window_owner = (
         DesktopWindowOwner(env)
         if not is_android and not is_local_html else None)
-    appear_check = (
-        None if (is_android or is_local_html)
-        else AppFocusGuard(agent, args.app_name).on_app)
+    appear_check = None
 
     agent.reset(logger)
     env.reset()
@@ -607,6 +603,7 @@ def run_full(args) -> int:
             verify_navigation_effect=getattr(
                 args, "verify_navigation_effect", True),
             verify_return_paths=getattr(args, "verify_return_paths", True),
+            focus_guard_enabled=not is_local_html,
             desktop_window_owner=desktop_window_owner,
         )
         certificate = write_completion_certificate(graph, output_root)

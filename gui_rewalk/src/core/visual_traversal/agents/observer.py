@@ -13,8 +13,8 @@ from ..prompts.observation import (
 
 logger = logging.getLogger(__name__)
 
-_TRANSITION_VERDICTS = {
-    "matched", "mismatched", "blocked", "no_effect", "uncertain",
+_TRANSITION_RELATIONS = {
+    "related", "unrelated", "no_relevant_change", "uncertain",
 }
 _TRANSITION_MAX_ATTEMPTS = 3
 
@@ -31,19 +31,22 @@ class ObserverAgent:
             self, before_shot: bytes, after_shot: bytes,
             context: Dict[str, Any]) -> Dict[str, str]:
         self.last_raw_response = ""
+        original_target = " ".join(str(
+            context.get("target") or context.get("activated_control") or ""
+        ).split())[:160]
         if self.agent is None or not before_shot or not after_shot:
             return {
-                "verdict": "uncertain",
-                "observed_result": "",
-                "reason": "transition observer unavailable",
+                "target": original_target,
+                "relation_to_target": "uncertain",
+                "observed_outcome": "",
             }
         from ..visual_cache import predict_mm_role
         prompt = build_transition_observer_prompt(context)
         images = [_img_arr(before_shot), _img_arr(after_shot)]
         last_result = {
-            "verdict": "uncertain",
-            "observed_result": "",
-            "reason": "transition observer request failed",
+            "target": original_target,
+            "relation_to_target": "uncertain",
+            "observed_outcome": "",
         }
         for attempt in range(1, _TRANSITION_MAX_ATTEMPTS + 1):
             try:
@@ -65,28 +68,30 @@ class ObserverAgent:
             parsed = _parse_json(response)
             if not isinstance(parsed, dict):
                 last_result = {
-                    "verdict": "uncertain",
-                    "observed_result": "",
-                    "reason": "transition observer returned invalid JSON",
+                    "target": original_target,
+                    "relation_to_target": "uncertain",
+                    "observed_outcome": "",
                 }
                 continue
-            verdict = str(parsed.get("verdict") or "").strip().lower()
+            target = " ".join(str(parsed.get("target") or "").split())[:160]
+            relation = str(
+                parsed.get("relation_to_target") or "").strip().lower()
             observed = " ".join(
-                str(parsed.get("observed_result") or "").split())[:240]
-            reason = " ".join(str(parsed.get("reason") or "").split())[:240]
-            if verdict not in _TRANSITION_VERDICTS or not reason:
+                str(parsed.get("observed_outcome") or "").split())[:240]
+            if (not target or relation not in _TRANSITION_RELATIONS
+                    or not observed):
                 last_result = {
-                    "verdict": "uncertain",
-                    "observed_result": observed,
-                    "reason": "transition observer returned an invalid verdict",
+                    "target": original_target,
+                    "relation_to_target": "uncertain",
+                    "observed_outcome": observed,
                 }
                 continue
             last_result = {
-                "verdict": verdict,
-                "observed_result": observed,
-                "reason": reason,
+                "target": target,
+                "relation_to_target": relation,
+                "observed_outcome": observed,
             }
-            if verdict != "uncertain":
+            if relation != "uncertain":
                 return last_result
         return last_result
 

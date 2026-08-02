@@ -34,7 +34,6 @@ logger = logging.getLogger("desktopenv.graph.traversal")
 APP_LAUNCH_TIMEOUT_S = 30.0
 VISUAL_APPEAR_POLL_S = 3.0
 VISUAL_LAUNCH_TIMEOUT_S = 45.0
-DESKTOP_WINDOW_BIND_ATTEMPTS = 3
 HARD_RESET_SETTLE_S = 1.5
 FIXTURE_APP_NAME = "dayline"
 FIXTURE_APP_NAMES = frozenset({FIXTURE_APP_NAME, "rewalk fixture"})
@@ -628,7 +627,6 @@ def wait_for_app(
     if mobile_ops.is_android_env(env):
         return mobile_ops.wait_for_app(env, app_name, timeout=timeout)
     start = time.time()
-    owner_bind_failures = 0
     while time.time() - start < timeout:
         try:
             surfaced = _surface_app_window(env, app_name)
@@ -636,10 +634,8 @@ def wait_for_app(
                 if (surfaced
                         and desktop_window_owner.bind_active(app_name)):
                     return True
-                owner_bind_failures += 1
-                if owner_bind_failures < DESKTOP_WINDOW_BIND_ATTEMPTS:
-                    time.sleep(VISUAL_APPEAR_POLL_S)
-                    continue
+                time.sleep(VISUAL_APPEAR_POLL_S)
+                continue
             if appear_check is None:
                 if surfaced:
                     return True

@@ -57,6 +57,11 @@ def run_traversal(host: TraversalRuntimeHost, initial_obs):
             state_id, cursor.observation, list(path), list(hints),
             cursor.off_app_streak,
         )
+        live_sync = getattr(host.graph, "_live_sync", None)
+        if callable(live_sync):
+            # Scheduling must never read a different Page/Region/frontier view
+            # from the one that would be persisted or restored.
+            live_sync(host.graph)
         host._log_progress()
         scroll_audit = prepare_current_scroll_audit(
             host, cursor.state_id, cursor.observation, cursor.path,

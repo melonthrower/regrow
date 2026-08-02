@@ -1,14 +1,13 @@
 """Per-run content-addressed caches for the visual-traversal VLM roles.
 
 Priority-4: per-action cost (~85s) is itself a coverage limiter — the budget
-drains before the frontier does. The four VLM roles (perception naming,
-PageIdentityJudge.same_page and AppFocusGuard.on_app) were
-re-invoked with NO caching, and PageIdentityJudge alone was ~38% of all VLM
-calls (355/921 in one run), fired up to 6x back-to-back against the wrong
-candidates during a single register, and on_app fired on every scroll swipe.
+drains before the frontier does. Perception naming and
+PageIdentityJudge.same_page were re-invoked with no caching, and Page Identity
+alone was ~38% of all VLM calls (355/921 in one run), fired up to 6x
+back-to-back against the wrong candidates during a single register.
 
 Two cache strengths are deliberately separated:
-  * semantic-only roles (on_app, naming) use a tight pHash bucket;
+  * semantic-only naming uses a tight pHash bucket;
   * geometry-bearing grounding and region results require exact screenshot MD5;
   * the pair role (same_page) keys on the ORDERED pair of pHashes.
 
@@ -377,20 +376,14 @@ class LRU:
 class VLMRoleCache:
     """Shared, per-run cache for the visual VLM roles, keyed by frame pHash.
 
-    One instance is created per engine and shared with the agents. ``on_app`` and
-    ``detect_and_name`` results are keyed by a single frame's pHash. Page identity
-    uses the ordered pair of exact screenshot hashes so a perceptual near-match
-    never reuses an earlier identity decision.
+    One instance is created per engine and shared with the agents.
+    ``detect_and_name`` results are keyed by a single frame's pHash. Page
+    identity uses the ordered pair of exact screenshot hashes so a perceptual
+    near-match never reuses an earlier identity decision.
     """
 
     def __init__(self, capacity: int = 512,
                  bucket: int = PHASH_BUCKET_DISTANCE, ledger=None):
-        # All three roles bucket by pHash Hamming distance so live-data jitter
-        # (battery %, clock, a changing value) on the SAME page reuses the cached
-        # VLM verdict instead of forcing a fresh call on every micro-change. The
-        # bucket is a few bits only (genuinely different pages are >> away), so it
-        # cannot merge two different screens.
-        self.on_app = LRU(capacity, bucket=bucket)
         # Identity choices are reusable only for the exact ordered screenshot
         # pair. A perceptual near-match must be judged again by the VLM.
         self.same_page = LRU(capacity, bucket=0)
@@ -403,7 +396,6 @@ class VLMRoleCache:
         self.ledger = ledger
 
     def clear(self) -> None:
-        self.on_app.clear()
         self.same_page.clear()
         self.page_relationship.clear()
         self.naming.clear()
@@ -445,7 +437,7 @@ class VLMRoleCache:
         value = self.regions.get(key, marker)
         if value is marker:
             return False, None
-        self._hit("region_segmentation")
+        self._hit("legacy_region_cache")
         return True, copy.deepcopy(value)
 
     def put_regions(self, shot: bytes, regions, element_signature=None) -> None:
@@ -470,25 +462,6 @@ class VLMRoleCache:
         ph = frame_phash(shot)
         if ph is not None:
             self.naming.put(ph, value)
-
-    # ── on_app ──────────────────────────────────────────────────────────
-    def get_on_app(self, shot: bytes, compute: Callable[[], Any]) -> Any:
-        """Cache the complete app-focus verdict, not only its boolean.
-
-        Existing boolean callers remain valid.  ``AppFocusGuard`` stores a
-        ``(on_app, kind, reason)`` tuple so a cached off-app frame retains the
-        evidence needed to distinguish an app crash from an external link.
-        """
-        ph = frame_phash(shot)
-        if ph is None:
-            return compute()
-        cached = self.on_app.get(ph, None)
-        if cached is not None:
-            self._hit("app_focus")
-            return cached
-        v = compute()
-        self.on_app.put(ph, v)
-        return v
 
     # ── same_page ───────────────────────────────────────────────────────
     def get_same_page(self, cand: bytes, cur: bytes,

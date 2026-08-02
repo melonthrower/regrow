@@ -20,6 +20,8 @@ from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .state_graph import scroll_evidence_complete
+
 
 CERTIFICATE_SCHEMA = "gui_rewalk.traversal_completion.v1"
 REQUIRED_GRAPH_SCHEMA = 3
@@ -775,20 +777,19 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
                 "scroll_top_not_restored",
                 "scope was not returned to its canonical top viewport",
                 scope_id=scope_id))
-        complete_by_evidence = False
-        if classification == "static":
-            complete_by_evidence = termination in {"static", "viewport_stable"} \
-                and top_restored and not failure_marker
-        elif classification == "scrollable":
-            complete_by_evidence = bottom_reached \
-                and termination in {"viewport_stable", "bottom_reached"} \
-                and top_restored and not failure_marker
+        complete_by_evidence = scroll_evidence_complete(
+            classification=classification,
+            termination=termination,
+            bottom_reached=bottom_reached,
+            top_restored=top_restored,
+        ) and not failure_marker
+        if classification == "scrollable":
             if not bottom_reached:
                 scroll_issues.append(_issue(
                     "scroll_bottom_not_reached",
                     "scrollable scope lacks a real bottom boundary",
                     scope_id=scope_id, termination=termination))
-        else:
+        elif classification != "static":
             scroll_issues.append(_issue(
                 "scroll_classification_unknown",
                 "scope must be classified static or scrollable",

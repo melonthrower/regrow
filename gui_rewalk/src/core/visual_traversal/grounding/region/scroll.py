@@ -6,12 +6,10 @@ I/O and ledger callbacks through :class:`RegionScrollContext`.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
-from ...prompts.grounding import BLOCK_SEGMENTATION_PROMPT
-from ...visual_perception import VisualElement, _draw_som
+from ...visual_perception import VisualElement
 from ...visual_state import ElementMatcher
 from ... import visual_relocate as _reloc
 from .registry import (
@@ -57,7 +55,6 @@ def _attach_region_visual_memory(registry, rid, shot, region_bbox, elements):
 
 @dataclass
 class RegionScrollContext:
-    agent: Any
     perception: Any
     env: Any
     region_registry: Any
@@ -81,7 +78,6 @@ class RegionScrollRuntime:
 
     def __init__(self, context: RegionScrollContext) -> None:
         self.context = context
-        self.agent = context.agent
         self.perception = context.perception
         self.env = context.env
         self.region_registry = context.region_registry
@@ -111,7 +107,7 @@ class RegionScrollRuntime:
         override = self.context.segment_regions_override
         if override is not None:
             return override(shot, elements)
-        return self._segment_regions_impl(shot, elements)
+        return []
 
     def _desktop_regional_scroll(self, *args: Any, **kwargs: Any) -> List[VisualElement]:
         return self.context.desktop_regional_scroll(*args, **kwargs)
@@ -128,85 +124,6 @@ class RegionScrollRuntime:
     def _accumulate_node_local_functions(self) -> None:
         self.context.accumulate_node_local_functions()
 
-    def _segment_regions_impl(self, shot, elements=None):
-        """Group numbered meaningful elements into visual blocks.
-
-        ``members`` is authoritative when present.  Legacy ``regions`` responses
-        without membership remain accepted and use bbox containment downstream.
-        """
-        import io as _io, json as _json
-        import numpy as _np
-        from PIL import Image as _Image
-        try:
-            im = _Image.open(_io.BytesIO(shot)).convert("RGB"); W, H = im.size
-            numbered = list(elements or [])
-            if numbered:
-                request_image = _draw_som(
-                    im, [list(e.bbox_xywh) for e in numbered])
-                inventory = "\n编号清单(编号:名称[交互性]):\n" + "\n".join(
-                    f"{index}:{(e.name or '(无名)').strip()}"
-                    f"[{'action' if element_is_action(e) else 'display'}]"
-                    for index, e in enumerate(numbered)
-                )
-            else:
-                request_image = _np.asarray(im)
-                inventory = (
-                    "\n当前调用没有预编号元素;仍按视觉容器返回 blocks,"
-                    "members 写空数组。"
-                )
-            from ...visual_cache import predict_mm_role
-            resp, *_ = predict_mm_role(
-                self.agent, "region_segmentation", BLOCK_SEGMENTATION_PROMPT + inventory,
-                [request_image], getattr(self, "vlm_ledger", None))
-        except Exception as e:
-            logger.debug("region-seg VLM failed (%s)", e); return []
-        t = re.sub(r"^```(?:json)?|```$", "", (resp or "").strip(), flags=re.M).strip()
-        m = re.search(r"\{.*\}", t, re.S)
-        try:
-            d = _json.loads(m.group(0) if m else t)
-        except Exception:
-            logger.debug("region-seg parse failed"); return []
-        out = []
-        used_member_indices = set()
-        raw_blocks = d.get("blocks")
-        if not isinstance(raw_blocks, list):
-            raw_blocks = d.get("regions", [])
-        for r in raw_blocks:
-            b = r.get("bbox")
-            if not (isinstance(b, (list, tuple)) and len(b) == 4):
-                continue
-            role = str(r.get("role_hint") or r.get("role") or "other").strip() \
-                or "other"
-            if role == "background":
-                continue
-            try:
-                x0, y0, x1, y1 = (float(v) / 1000.0 for v in b)
-            except (TypeError, ValueError):
-                continue
-            block = {
-                "role": role,
-                "bbox": [int(x0 * W), int(y0 * H), int(x1 * W), int(y1 * H)],
-                "scrollable": bool(r.get("scrollable")),
-                "note": str(r.get("note", "")).strip(),
-                "block_id": str(r.get("id") or f"b{len(out)}"),
-            }
-            members = r.get("members")
-            if numbered and isinstance(members, list):
-                member_ids = set()
-                for value in members:
-                    try:
-                        index = int(value)
-                    except (TypeError, ValueError):
-                        continue
-                    if not (0 <= index < len(numbered)) \
-                            or index in used_member_indices:
-                        continue
-                    used_member_indices.add(index)
-                    member_ids.add(numbered[index].id)
-                block["member_ids"] = member_ids
-            out.append(block)
-        return out
-
     @staticmethod
     def _region_element_signature(elements):
         if not elements:
@@ -220,9 +137,7 @@ class RegionScrollRuntime:
 
     def _segment_regions_cached(self, shot, elements=None, *,
                                 force_refresh: bool = False):
-        """[2026-07-07 用户] 同一帧的 VLM 区块只分割一次(按帧 md5 缓存): register 的
-        arrival identity 与紧随的滚动聚合复用【同一次】_segment_regions 结果, 不重复调
-        VLM。不同帧(如 identify 重访)自然 miss 再算一次。"""
+        """Cache a caller-supplied legacy Region partition for one exact frame."""
         if not shot:
             return []
         import hashlib
@@ -230,7 +145,7 @@ class RegionScrollRuntime:
         k = (hashlib.md5(shot).hexdigest(), element_signature)
         if not force_refresh and k == getattr(self, "_seg_cache_key", None):
             if getattr(self, "vlm_ledger", None) is not None:
-                self.vlm_ledger.cache_hit("region_segmentation")
+                self.vlm_ledger.cache_hit("legacy_region_cache")
             return self._seg_cache_val
         cache = getattr(self, "vlm_cache", None)
         if cache is not None and not force_refresh:

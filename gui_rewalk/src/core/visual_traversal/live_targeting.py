@@ -77,34 +77,45 @@ def _point_inside_xyxy(point: Any, bbox: Any) -> bool:
     return x0 <= x <= x1 and y0 <= y <= y1
 
 
-def _target_overlaps_region(target: VisualElement, region_bbox: Any) -> bool:
-    try:
-        tx, ty, tw, th = [
-            float(value) for value in target.bbox_xywh]
-        rx0, ry0, rx1, ry1 = [
-            float(value) for value in region_bbox]
-    except (TypeError, ValueError, IndexError):
-        return False
-    return (
-        min(tx + tw, rx1) > max(tx, rx0)
-        and min(ty + th, ry1) > max(ty, ry0)
-    )
-
-
-def _repair_element_region_bbox(
-    element: VisualElement, target: VisualElement,
-) -> List[int]:
-    region_bbox = list(getattr(element, "region_bbox", []) or [])
-    tx, ty, tw, th = [float(value) for value in target.bbox_xywh]
-    repaired = [
-        min(float(region_bbox[0]), tx),
-        min(float(region_bbox[1]), ty),
-        max(float(region_bbox[2]), tx + tw),
-        max(float(region_bbox[3]), ty + th),
-    ]
-    result = [int(round(value)) for value in repaired]
-    element.region_bbox = result
-    return result
+def grounding_correction_hint(diagnostic: Any) -> str:
+    """Return concise feedback for one model-produced grounding failure."""
+    if not isinstance(diagnostic, dict):
+        return ""
+    status = str(diagnostic.get("status") or "").strip()
+    if not status or status in {"matched", "agent_unavailable", "request_failed"}:
+        return ""
+    reason = str(
+        diagnostic.get("reason") or diagnostic.get("detail")
+        or "the response did not satisfy the grounding contract").strip()
+    parts = [f"The previous grounding result was rejected: {status} ({reason})."]
+    bbox = diagnostic.get("bbox_1000")
+    point = diagnostic.get("click_point_1000")
+    if bbox is not None:
+        parts.append(f"Rejected bbox_1000={bbox}.")
+    if point is not None:
+        parts.append(f"Rejected click_point_1000={point}.")
+    if status == "invalid_coordinate_space":
+        parts.append(
+            "Return coordinate_space=\"normalized_1000\" and do not return "
+            "source-image pixel coordinates.")
+    elif status == "coordinate_out_of_range":
+        parts.append(
+            "Every bbox_1000 and click_point_1000 value must be an integer "
+            "within 0..1000, not a source-image pixel coordinate.")
+    elif status == "invalid_geometry":
+        parts.append(
+            "Return an integer positive-area bbox_1000 within 0..1000, not "
+            "source-image pixel coordinates, and keep click_point_1000 inside "
+            "that bbox.")
+    elif status == "surface_mismatch":
+        parts.append(
+            "Locate the requested control on the current frontmost active "
+            "surface, not on the background interface outside it.")
+    else:
+        parts.append(
+            "Inspect the screenshot again and return one corrected response. "
+            "If the target still cannot be confirmed, return found=false.")
+    return " ".join(parts)
 
 
 def overlay_surface_binding(
@@ -329,6 +340,42 @@ class LiveTargeting:
                 "semantic grounding attempt artifact failed for '%s': %s",
                 stored_target.name, exc)
 
+    def _review_semantic_target(
+        self, shot: bytes, target: VisualElement, stored_target: VisualElement,
+    ) -> Dict[str, Any]:
+        """Run the independent click-point reviewer and fail closed."""
+        review_target = getattr(self.reviewer, "review_target", None)
+        if not callable(review_target):
+            return {
+                "accepted": False,
+                "status": "review_unavailable",
+                "reason": "target reviewer unavailable",
+            }
+        try:
+            review = review_target(shot, target, stored_target)
+        except Exception as exc:
+            logger.warning(
+                "target reviewer failed for '%s': %s",
+                stored_target.name, exc)
+            return {
+                "accepted": False,
+                "status": "review_unavailable",
+                "reason": f"review_error:{exc}",
+            }
+        if not isinstance(review, dict) or not isinstance(
+                review.get("accepted"), bool):
+            return {
+                "accepted": False,
+                "status": "review_unavailable",
+                "reason": "invalid_review_response",
+            }
+        result = dict(review)
+        result["status"] = (
+            "target_review_accepted"
+            if result["accepted"] else "target_review_rejected"
+        )
+        return result
+
     def _fixture_oracle_center(self, elem: VisualElement) -> Optional[List[int]]:
         """Return deterministic fixture geometry without VLM grounding/review."""
         resolver = getattr(self.env, "resolve_fixture_grounding", None)
@@ -405,122 +452,121 @@ class LiveTargeting:
             return self._fixture_oracle_center(elem)
 
         if bool(getattr(self.perception, "use_semantic_inventory", False)):
-            target = self.perception.ground_target(
-                shot, elem, force_refresh=False,
-                correction_hint=str(correction_hint or ""))
-            diagnostic = dict(getattr(
-                self.perception, "last_target_grounding", {}) or {})
-            if target is None:
-                failed_review = {
-                    "accepted": False, "status": "not_run",
-                    "reason": "grounding_failed",
-                }
-                self._record_semantic_attempt(
-                    shot=shot, stored_target=elem, target_attempt=1,
-                    diagnostic=diagnostic, reviewer=failed_review,
-                    grounded_target=None, outcome="grounding_failed")
-                self.last_observation = {
-                    "status": "target_not_found",
-                    "method": "semantic_target_grounding",
-                    "diagnostic": diagnostic,
-                }
-                return None
-            if binding is not None and not _point_inside_xyxy(
-                    target.center, [
-                        binding[1][0],
-                        binding[1][1],
-                        binding[1][0] + binding[1][2],
-                        binding[1][1] + binding[1][3],
-                    ]):
-                failed_review = {
-                    "accepted": False,
-                    "status": "surface_mismatch",
-                    "reason": (
-                        "grounded click point is outside the active surface"),
-                }
-                self._record_semantic_attempt(
-                    shot=shot, stored_target=elem, target_attempt=1,
-                    diagnostic=diagnostic, reviewer=failed_review,
-                    grounded_target=target, outcome="surface_mismatch")
-                self.last_observation = {
-                    "status": "surface_mismatch",
-                    "method": "semantic_target_grounding",
-                    "fresh": target,
-                    "review": failed_review,
-                    "diagnostic": diagnostic,
-                }
-                return None
-            region_bbox = getattr(elem, "region_bbox", None)
-            if isinstance(region_bbox, (list, tuple)) and len(region_bbox) == 4:
-                inside_region = _point_inside_xyxy(
-                    target.center, region_bbox)
-                if not inside_region:
-                    cropped_attempt = diagnostic.get("cropped_attempt")
-                    boundary_repair = (
-                        isinstance(cropped_attempt, dict)
-                        and cropped_attempt.get("status") == "region_mismatch"
-                        and _target_overlaps_region(target, region_bbox)
-                    )
-                    if boundary_repair:
-                        previous_region_bbox = list(region_bbox)
-                        repaired_region_bbox = _repair_element_region_bbox(
-                            elem, target)
-                        validation = {
-                            "accepted": True,
-                            "status": "region_boundary_repaired",
-                            "reason": (
-                                "full-frame grounding found the same target "
-                                "overlapping a truncated Region boundary"),
-                            "previous_region_bbox": previous_region_bbox,
-                            "repaired_region_bbox": repaired_region_bbox,
-                        }
-                        self._record_semantic_attempt(
-                            shot=shot, stored_target=elem, target_attempt=1,
-                            diagnostic=diagnostic, reviewer=validation,
-                            grounded_target=target,
-                            outcome="region_boundary_repaired")
-                        self.last_observation = {
-                            "status": "matched",
-                            "method": "semantic_target_grounding",
-                            "fresh": target,
-                            "review": validation,
-                            "diagnostic": diagnostic,
-                        }
-                        return [
-                            int(target.center[0]), int(target.center[1])]
+            review_correction = str(correction_hint or "")
+            for target_attempt in (1, 2):
+                target = self.perception.ground_target(
+                    shot, elem, force_refresh=(target_attempt == 2),
+                    correction_hint=review_correction)
+                diagnostic = dict(getattr(
+                    self.perception, "last_target_grounding", {}) or {})
+                if target is None:
+                    failure_status = str(
+                        diagnostic.get("status") or "target_not_found")
+                    failure_reason = str(
+                        diagnostic.get("reason") or diagnostic.get("detail")
+                        or "grounding_failed")
                     failed_review = {
-                        "accepted": False,
-                        "status": "region_mismatch",
-                        "reason": (
-                            "grounded click point is outside the target Region"),
+                        "accepted": False, "status": "not_run",
+                        "reason": failure_reason,
                     }
                     self._record_semantic_attempt(
-                        shot=shot, stored_target=elem, target_attempt=1,
+                        shot=shot, stored_target=elem,
+                        target_attempt=target_attempt,
                         diagnostic=diagnostic, reviewer=failed_review,
-                        grounded_target=target, outcome="region_mismatch")
+                        grounded_target=None, outcome="grounding_failed")
                     self.last_observation = {
-                        "status": "region_mismatch",
+                        "status": failure_status,
+                        "method": "semantic_target_grounding",
+                        "diagnostic": diagnostic,
+                    }
+                    if target_attempt == 1:
+                        grounding_correction = grounding_correction_hint(
+                            diagnostic)
+                        if grounding_correction:
+                            review_correction = grounding_correction
+                            continue
+                    return None
+                if binding is not None and not _point_inside_xyxy(
+                        target.center, [
+                            binding[1][0],
+                            binding[1][1],
+                            binding[1][0] + binding[1][2],
+                            binding[1][1] + binding[1][3],
+                        ]):
+                    surface_diagnostic = dict(diagnostic)
+                    surface_diagnostic.update({
+                        "status": "surface_mismatch",
+                        "reason": (
+                            "grounded click point is outside the current "
+                            f"frontmost {binding[0]} surface"),
+                        "surface_kind": binding[0],
+                    })
+                    failed_review = {
+                        "accepted": False,
+                        "status": "surface_mismatch",
+                        "reason": surface_diagnostic["reason"],
+                    }
+                    self._record_semantic_attempt(
+                        shot=shot, stored_target=elem,
+                        target_attempt=target_attempt,
+                        diagnostic=surface_diagnostic, reviewer=failed_review,
+                        grounded_target=target, outcome="surface_mismatch")
+                    self.last_observation = {
+                        "status": "surface_mismatch",
                         "method": "semantic_target_grounding",
                         "fresh": target,
                         "review": failed_review,
+                        "diagnostic": surface_diagnostic,
+                    }
+                    if target_attempt == 1:
+                        review_correction = grounding_correction_hint(
+                            surface_diagnostic)
+                        continue
+                    return None
+
+                validation = {
+                    "accepted": True,
+                    "status": "locator_schema_validated",
+                    "reason": "grounding output passed coordinate validation",
+                }
+                diagnostic["local_validation"] = validation
+                review = self._review_semantic_target(shot, target, elem)
+                if review.get("accepted") is True:
+                    self._record_semantic_attempt(
+                        shot=shot, stored_target=elem,
+                        target_attempt=target_attempt,
+                        diagnostic=diagnostic, reviewer=review,
+                        grounded_target=target, outcome="accepted")
+                    self.last_observation = {
+                        "status": "matched",
+                        "method": "semantic_target_grounding",
+                        "fresh": target,
+                        "review": review,
                         "diagnostic": diagnostic,
                     }
-                    return None
-            validation = {
-                "accepted": True,
-                "status": "locator_schema_validated",
-                "reason": "grounding output passed coordinate validation",
-            }
-            self._record_semantic_attempt(
-                shot=shot, stored_target=elem, target_attempt=1,
-                diagnostic=diagnostic, reviewer=validation,
-                grounded_target=target, outcome="accepted")
-            self.last_observation = {
-                "status": "matched", "method": "semantic_target_grounding",
-                "fresh": target, "review": validation,
-                "diagnostic": diagnostic,
-            }
-            return [int(target.center[0]), int(target.center[1])]
+                    return [int(target.center[0]), int(target.center[1])]
+
+                self._record_semantic_attempt(
+                    shot=shot, stored_target=elem,
+                    target_attempt=target_attempt,
+                    diagnostic=diagnostic, reviewer=review,
+                    grounded_target=target, outcome="review_rejected")
+                self.last_observation = {
+                    "status": str(
+                        review.get("status") or "target_review_rejected"),
+                    "method": "semantic_target_grounding",
+                    "fresh": target,
+                    "review": review,
+                    "diagnostic": diagnostic,
+                }
+                if (target_attempt == 1
+                        and review.get("status") == "target_review_rejected"):
+                    review_correction = str(review.get("reason") or (
+                        "The marked point is not confirmed on the requested "
+                        "target; locate a different directly operable point."))
+                    continue
+                return None
+            return None
 
         # Visual memory is a prior, never click authority.  Large-region
         # confirmation must pass before context can influence the VLM rebind.

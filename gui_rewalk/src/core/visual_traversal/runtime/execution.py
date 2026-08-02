@@ -26,12 +26,39 @@ def _click_action(element):
                        "button": "left"},
     }
 
-def _region_guard_reject(element, live_center):
-    region_bbox = getattr(element, "region_bbox", None)
-    if live_center is None or not region_bbox:
-        return False
-    return not (region_bbox[0] <= live_center[0] <= region_bbox[2]
-                and region_bbox[1] <= live_center[1] <= region_bbox[3])
+def _review_grounded_target(reviewer, shot, target, stored_target):
+    review_target = getattr(reviewer, "review_target", None)
+    if not callable(review_target):
+        return {
+            "accepted": False,
+            "status": "review_unavailable",
+            "reason": "target reviewer unavailable",
+        }
+    try:
+        review = review_target(shot, target, stored_target)
+    except Exception as exc:
+        logger.warning(
+            "target reviewer failed for '%s': %s",
+            getattr(stored_target, "name", ""), exc)
+        return {
+            "accepted": False,
+            "status": "review_unavailable",
+            "reason": f"review_error:{exc}",
+        }
+    if not isinstance(review, dict) or not isinstance(
+            review.get("accepted"), bool):
+        return {
+            "accepted": False,
+            "status": "review_unavailable",
+            "reason": "invalid_review_response",
+        }
+    result = dict(review)
+    result["status"] = (
+        "target_review_accepted"
+        if result["accepted"] else "target_review_rejected"
+    )
+    return result
+
 
 @dataclass
 class ExecutionOutcome:
@@ -172,18 +199,90 @@ def _semantic_scroll_map_target(
             logger.warning("scroll-map target artifact failed: %s", exc)
 
     def accept_visible(target, diagnostic, target_attempt):
-        review = {
+        diagnostic["local_validation"] = {
             "accepted": True,
             "status": "locator_schema_validated",
             "reason": "scroll-map grounding passed coordinate validation",
         }
+        review = _review_grounded_target(
+            getattr(host, "reviewer", None), shot, target, elem)
+        if review.get("accepted") is True:
+            record(target_attempt, diagnostic, review, target, "accepted")
+            host._last_live_rebind_observation = {
+                "status": "matched", "method": "semantic_scroll_map_target",
+                "diagnostic": diagnostic, "review": review, "fresh": target,
+            }
+            return [int(target.center[0]), int(target.center[1])]
+
         record(
-            target_attempt, diagnostic, review, target, "accepted")
+            target_attempt, diagnostic, review, target, "review_rejected")
         host._last_live_rebind_observation = {
-            "status": "matched", "method": "semantic_scroll_map_target",
+            "status": str(
+                review.get("status") or "target_review_rejected"),
+            "method": "semantic_scroll_map_target",
             "diagnostic": diagnostic, "review": review, "fresh": target,
         }
-        return [int(target.center[0]), int(target.center[1])]
+        if review.get("status") != "target_review_rejected":
+            return None
+
+        corrected = resolver(
+            shot, region_map, elem, force_refresh=True,
+            correction_hint=str(review.get("reason") or (
+                "The marked point is not confirmed on the requested target; "
+                "locate a different directly operable point.")))
+        corrected_diagnostic = dict(getattr(
+            perception, "last_scroll_map_grounding", {}) or {})
+        corrected_status = str(corrected_diagnostic.get("status") or "")
+        if corrected_status == "visible":
+            corrected, corrected_status = reclassify_clipped_target(
+                corrected, corrected_diagnostic)
+        corrected_attempt = target_attempt + 1
+        if corrected is None or corrected_status != "visible":
+            failed_review = {
+                "accepted": False,
+                "status": "not_run",
+                "reason": "corrected grounding was not a visible target",
+            }
+            record(
+                corrected_attempt, corrected_diagnostic, failed_review,
+                corrected, "grounding_failed")
+            host._last_live_rebind_observation = {
+                "status": "target_review_correction_failed",
+                "method": "semantic_scroll_map_target",
+                "diagnostic": corrected_diagnostic,
+                "review": failed_review,
+            }
+            return None
+
+        corrected_diagnostic["local_validation"] = {
+            "accepted": True,
+            "status": "locator_schema_validated",
+            "reason": "scroll-map grounding passed coordinate validation",
+        }
+        corrected_review = _review_grounded_target(
+            getattr(host, "reviewer", None), shot, corrected, elem)
+        corrected_outcome = (
+            "accepted"
+            if corrected_review.get("accepted") is True
+            else "review_rejected"
+        )
+        record(
+            corrected_attempt, corrected_diagnostic, corrected_review,
+            corrected, corrected_outcome)
+        host._last_live_rebind_observation = {
+            "status": (
+                "matched" if corrected_review.get("accepted") is True
+                else str(corrected_review.get("status")
+                         or "target_review_rejected")
+            ),
+            "method": "semantic_scroll_map_target",
+            "diagnostic": corrected_diagnostic,
+            "review": corrected_review,
+            "fresh": corrected,
+        }
+        if corrected_review.get("accepted") is not True:
+            return None
+        return [int(corrected.center[0]), int(corrected.center[1])]
 
     current_obs = obs
     for target_attempt in range(1, STITCH_MAX_SCROLL_STEPS + 2):
@@ -198,6 +297,14 @@ def _semantic_scroll_map_target(
             target, status = reclassify_clipped_target(target, diagnostic)
         if target is not None and status == "visible":
             center = accept_visible(target, diagnostic, target_attempt)
+            if center is None:
+                return {
+                    "center": None, "observation": current_obs,
+                    "actions": actions,
+                    "status": str((getattr(
+                        host, "_last_live_rebind_observation", {}) or {}).get(
+                            "status") or "target_review_rejected"),
+                }
             return {
                 "center": center, "observation": current_obs,
                 "actions": actions, "status": "matched",
@@ -301,12 +408,20 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         ))
 
     def recover_inherited_target() -> bool:
-        """Force one full registration after an inherited target misbind."""
+        """Keep the old full-registration recovery out of IdentityResolver."""
         nonlocal current_id, current_path, current_hints
         marker = getattr(host, "_map_guided_inherited", None)
         if not isinstance(marker, dict) or marker.get("state_id") != current_id:
             return False
         host._map_guided_inherited = None
+        semantic = bool(getattr(
+            getattr(host, "perception", None),
+            "use_semantic_inventory", False))
+        if semantic and getattr(host, "identity_resolver", None) is not None:
+            # IdentityResolver has already confirmed this Page. Re-registering
+            # here would only resolve to the same ledger again and prevent the
+            # target's ordinary bounded failure count from advancing.
+            return False
         host._map_guided_bypass_once = True
         try:
             corrected_id, _is_new = host._register(
@@ -331,9 +446,7 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     if not plan.targeted:
         action = dict(plan.action or {})
         _verify_effect = bool(host._verify_navigation_effect)
-        _before_shot = ((current_obs or {}).get("screenshot")
-                        if (_verify_effect or host.review_debug.enabled)
-                        else None)
+        _before_shot = (current_obs or {}).get("screenshot")
         _attempt_label = host._edge_label(elem, decision_reason)
         _ledger_action = host._portable_graph_action(action, elem)
         host._action_count += 1
@@ -347,6 +460,10 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
                 outcome="attempted", committed=False,
                 evidence={"explorer_native_action": True},
             )
+        save_attempt_shot = getattr(
+            host, "_save_action_attempt_screenshot", None)
+        if callable(save_attempt_shot):
+            save_attempt_shot(_event_index, "before", _before_shot)
         def _update_event(**changes):
             if (_event_index is not None
                     and hasattr(host.graph, "update_action_event")):
@@ -370,6 +487,10 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         _update_event(outcome="executed")
         if host._settle_enabled:
             obs = host._settle(obs)
+        if callable(save_attempt_shot):
+            save_attempt_shot(
+                _event_index, "after",
+                (obs or {}).get("screenshot"))
         obs, relaunched, on_app = host._ensure_on_app(obs)
         current_obs = obs
         attempt = AttemptContext(
@@ -398,8 +519,6 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         current_obs = scroll_map_result["observation"]
         pre_actions.extend(scroll_map_result["actions"])
         live_center = scroll_map_result["center"]
-        if _region_guard_reject(elem, live_center):
-            live_center = None
         if live_center is None:
             if recover_inherited_target():
                 return done(StageDirective.CONTINUE)
@@ -418,11 +537,6 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
             if correction_hint else
             host._live_center_for(elem, current_obs)
         )
-        if _region_guard_reject(elem, live_center):
-            logger.warning("visible retarget '%s' -> %s is OUTSIDE region %s — "
-                           "fail-closed", elem.name, live_center,
-                           getattr(elem, "region_bbox", None))
-            live_center = None
         if live_center is None:
             if recover_inherited_target():
                 return done(StageDirective.CONTINUE)
@@ -455,10 +569,7 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
             parameters.setdefault("button", "left")
         action["parameters"] = parameters
     _verify_effect = bool(host._verify_navigation_effect)
-    _before_shot = ((current_obs or {}).get("screenshot")
-                    if (_verify_effect or host.review_debug.enabled
-                        or getattr(host, "focus_guard", None) is not None)
-                    else None)
+    _before_shot = (current_obs or {}).get("screenshot")
     _attempt_label = (host._stateful_edge_label(
                           elem,
                           _stateful_evidence.get("expected_after_value", ""))
@@ -481,6 +592,10 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
             committed=False,
             evidence=_stateful_evidence,
         )
+    save_attempt_shot = getattr(
+        host, "_save_action_attempt_screenshot", None)
+    if callable(save_attempt_shot):
+        save_attempt_shot(_event_index, "before", _before_shot)
     def _update_event(**changes):
         if _event_index is not None \
                 and hasattr(host.graph, "update_action_event"):
@@ -511,6 +626,10 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     _update_event(outcome="executed")
     if host._settle_enabled:
         obs = host._settle(obs)
+    if callable(save_attempt_shot):
+        save_attempt_shot(
+            _event_index, "after",
+            (obs or {}).get("screenshot"))
     ensure_after_action = getattr(host, "_ensure_on_app_after_action", None)
     if callable(ensure_after_action):
         obs, relaunched, on_app = ensure_after_action(
@@ -518,7 +637,6 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     else:
         obs, relaunched, on_app = host._ensure_on_app(obs)
     current_obs = obs
-
     next_cursor = RunCursor(
         current_id, current_obs, list(cursor.path),
         list(cursor.replay_hints), cursor.off_app_streak,

@@ -84,3 +84,12 @@ Do not mechanically rerun a command that already has complete, credible evidence
 unless code changed after verification, the result failed or is incomplete, an
 important environment difference exists, or the user explicitly requests an
 independent rerun.
+
+## Remote evidence transfer safety
+
+Never recursively download an entire remote run root with `scp -r`. Remote
+`repo/` directories may contain `OSWorld` symbolic links, and recursive SCP
+dereferences those links. Use `ops/pull_remote_run_evidence.ps1`, which transfers
+only `results/` and root-level run logs/status files, refuses symbolic links and
+oversized evidence, and never downloads `repo/`, `OSWorld/`, or deployment
+archives.

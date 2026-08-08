@@ -490,13 +490,20 @@ def _region_bbox_px(
 
 
 def observe_next_region(host, state_id: str,
-                        observation: Dict[str, Any]) -> str:
+                        observation: Dict[str, Any], *,
+                        region_id: str = "") -> str:
     """Observe one pending Region. Return updated/retry/unresolved/none."""
     data = getattr(host, "_state_data", {}).get(str(state_id)) or {}
     pending = pending_region_ids(host, state_id)
     if not pending:
         return "none"
-    region_id = pending[0]
+    region_id = str(region_id or "")
+    if region_id:
+        if region_id not in pending:
+            return "already_complete" if region_id in (
+                data.get("region_observation") or {}) else "unknown"
+    else:
+        region_id = pending[0]
     status = (data.get("region_observation") or {})[region_id]
     block = _block_for(data, region_id)
     shot = (observation or {}).get("screenshot")

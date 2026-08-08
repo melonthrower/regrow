@@ -1,0 +1,2079 @@
+"""Offline integration checks for the autonomous tool path."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from PIL import Image
+import pytest
+
+from gui_rewalk.src.core.visual_traversal.runtime import autonomous_loop as loop
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_entry_tools import (
+    EntryStatus,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_tools import (
+    action_tool_catalog,
+    validate_action_tool_call,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_region_tools import (
+    screenshot_frame_id,
+)
+
+
+def _png(color: str) -> bytes:
+    stream = io.BytesIO()
+    Image.new("RGB", (100, 80), color).save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def _turn(
+    screen: str,
+    *,
+    action: str,
+    identity: str = "known",
+    target: str = "",
+    tool_name: str = "",
+    tool_arguments=None,
+    review=None,
+    page_update=None,
+    entry_review=None,
+    previous_outcome: str = "not_applicable",
+    previous_target: str = "",
+) -> loop.AutonomousTurn:
+    return loop.AutonomousTurn(
+        screen_name=screen,
+        screen_summary=f"Visible {screen}",
+        previous=loop.PreviousAssessment(
+            outcome=previous_outcome,
+            reason=(
+                "Observed the requested outcome"
+                if previous_outcome != "not_applicable"
+                else "No previous action"
+            ),
+        ),
+        decision=loop.AutonomousDecision(
+            action=action,
+            target=target,
+            point_1000=None,
+            direction="",
+            reason=f"Exercise {tool_name or action}",
+            expected_result="Observe the next screenshot",
+            safety="safe",
+            tool_name=tool_name,
+            tool_arguments=dict(tool_arguments or {}),
+        ),
+        registration=loop.SurfaceRegistration(
+            identity=identity,
+            matched_page_name=screen if identity == "known" else "",
+            surface_kind="page",
+        ),
+        previous_tool_review=(
+            loop.PreviousToolReview(**review) if review else None
+        ),
+        page_update=page_update,
+        entry_review=(
+            loop.EntryReview(independent_entries=list(entry_review))
+            if entry_review is not None else None
+        ),
+    )
+
+
+class _Agent:
+    model = "offline-agent"
+
+    def __init__(self, turns, *, identity_result=None):
+        self._turns = iter(turns)
+        self._identity_result = identity_result
+        self.calls = []
+        self.backend_runs = []
+
+    def decide(self, screenshot, history, **values):
+        self.calls.append((screenshot, list(history), dict(values)))
+        try:
+            return next(self._turns)
+        except StopIteration:
+            return None
+
+    def resolve_page_identity(self, _request):
+        return dict(self._identity_result or {})
+
+    def review_region_proposal(self, request):
+        checks = []
+        for region in request.get("proposed_regions") or []:
+            if not isinstance(region, dict):
+                continue
+            region_ref = str(
+                region.get("equivalent_to_region_ref") or "").strip()
+            if region_ref:
+                checks.append({
+                    "region_name": str(region.get("name") or ""),
+                    "region_ref": region_ref,
+                    "verdict": "same",
+                    "reason": "The fixture proposal matches the candidate.",
+                })
+        return {
+            "decision": "approve",
+            "partition_issues": [],
+            "equivalence_checks": checks,
+            "reason": "The fixture Region proposal is complete and coherent.",
+        }
+
+    def review_entry_candidates(self, request):
+        return {
+            "independent_entries": [{
+                "region_name": item.get("region_name"),
+                "target": item.get("target"),
+            } for item in request.get("candidates") or []],
+            "missed_entries": [],
+            "deferred_entries": [],
+            "deferred_regions": [],
+            "reason_consistent": True,
+            "reason": "The fixture candidates represent primary functions.",
+        }
+
+
+class _Env:
+    vm_platform = "local_html"
+
+    def __init__(self, initial, results=()):
+        self.current = initial
+        self.results = list(results)
+        self.actions = []
+
+    def _get_obs(self):
+        return self.current
+
+    def step(self, action, pause=0):
+        self.actions.append((action, pause))
+        if self.results:
+            self.current = self.results.pop(0)
+        return self.current
+
+
+class _AndroidEnv(_Env):
+    vm_platform = "androidworld"
+
+
+def _runtime(tmp_path, initial, turns, *, results=(),
+             identity_result=None, max_actions=4, env=None):
+    agent = _Agent(
+        turns,
+        identity_result=identity_result,
+    )
+    env = env or _Env(initial, results)
+    runtime = loop.AutonomousTraversalRuntime(
+        env=env,
+        decision_agent=agent,
+        app_name="fixture",
+        output_root=str(tmp_path),
+        max_states=20,
+        max_actions=max_actions,
+    )
+    return runtime, env, agent
+
+
+def _bind_incomplete_page(runtime, page_name: str, screenshot: bytes) -> None:
+    canonical, issue = runtime.protocol_map.observe(
+        name=page_name,
+        summary=f"Visible {page_name}",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=screenshot,
+        commit_regions=False,
+    )
+    assert (canonical, issue) == (page_name, "")
+    state = loop._region_state(runtime, page_name)
+    frame_id = screenshot_frame_id(screenshot)
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Main",
+        "coverage_complete": False,
+    }], frame_id=frame_id)
+
+
+def _accept_review():
+    return {
+        "decision": "accept",
+        "reason": "The proposal matches the current screenshot.",
+        "correction": "",
+    }
+
+
+def test_interruption_specialist_binds_hover_then_reviewed_click(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("white")}
+    hovered = {"screenshot": _png("silver")}
+    cleared = {"screenshot": _png("green")}
+    turns = [
+        _turn(
+            "World",
+            action="CALL_TOOL",
+            tool_name="handle_interruption",
+            tool_arguments={
+                "suspected_surface": "Software Updates notification card",
+                "obstruction_reason": "It covers the Alarms tab.",
+            },
+        ),
+        _turn(
+            "World",
+            action="CALL_TOOL",
+            tool_name="handle_interruption",
+            tool_arguments={
+                "suspected_surface": "Software Updates notification card",
+                "obstruction_reason": "It still covers the Alarms tab.",
+            },
+            previous_outcome="changed",
+        ),
+        _turn(
+            "World",
+            action="NONE",
+            previous_outcome="changed",
+        ),
+    ]
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        before,
+        turns,
+        results=[hovered, cleared],
+        max_actions=2,
+    )
+    _bind_incomplete_page(runtime, "World", before["screenshot"])
+    plans = iter([{
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "hover",
+        "target": "Software Updates notification card",
+        "point_1000": [530, 60],
+        "target_is_close_control": False,
+        "reason": "Hover the visible notification to reveal its controls.",
+    }, {
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "click",
+        "target": "Software Updates notification close button",
+        "point_1000": [715, 45],
+        "target_is_close_control": True,
+        "reason": "The notification-owned X is now visibly present.",
+    }])
+    runtime.interruption_reviewer = lambda _request: next(plans)
+    click_reviews = []
+    def review_click(request):
+        click_reviews.append(request)
+        return {
+            "decision": "approve",
+            "observed_target": "Software Updates notification close button",
+            "point_matches_target": True,
+            "target_matches_request": True,
+            "risk": "safe",
+            "reason": "The visible X belongs directly to the notification.",
+        }
+    runtime.click_reviewer = review_click
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "max_actions"
+    assert [item[0]["action_type"] for item in env.actions] == [
+        "HOVER", "CLICK",
+    ]
+    assert env.actions[0][0]["parameters"]["dwell_ms"] == 700
+    assert env.actions[1][0]["parameters"]["button"] == "left"
+    trace = _trace(tmp_path)
+    handlers = [
+        item for item in trace["history"]
+        if item.get("tool_name") == "handle_interruption"
+    ]
+    assert [
+        item["tool_result"]["data"]["strategy"] for item in handlers
+    ] == ["hover", "click"]
+    assert len(click_reviews) == 1
+    assert click_reviews[0]["target"].endswith("close button")
+    assert (
+        tmp_path / "action_attempts" / "000001" / "before.png"
+    ).is_file()
+    assert (
+        tmp_path / "action_attempts" / "000002" / "before.png"
+    ).is_file()
+
+
+def test_interruption_specialist_cannot_authorize_an_unowned_click(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, env, _agent = _runtime(tmp_path, screen, [])
+    _bind_incomplete_page(runtime, "World", screen["screenshot"])
+    runtime.interruption_reviewer = lambda _request: {
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "click",
+        "target": "Clocks window close button",
+        "point_1000": [985, 65],
+        "target_is_close_control": False,
+        "reason": "The point belongs to the application window, not the banner.",
+    }
+    history = []
+
+    decision = loop._interruption_plan(
+        runtime,
+        screen["screenshot"],
+        "World",
+        {
+            "suspected_surface": "Software Updates notification card",
+            "obstruction_reason": "It covers the Alarms tab.",
+        },
+        history,
+    )
+
+    assert decision is None
+    assert env.actions == []
+    assert history[-1]["tool_result"]["data"]["strategy"] == "unresolved"
+    assert "not strictly confirm" in history[-1]["tool_result"]["data"]["reason"]
+
+
+def test_interruption_specialist_cannot_click_the_whole_surface_as_close(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, env, _agent = _runtime(tmp_path, screen, [])
+    _bind_incomplete_page(runtime, "World", screen["screenshot"])
+    runtime.interruption_reviewer = lambda _request: {
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "click",
+        "target": "Software Updates notification card",
+        "point_1000": [530, 60],
+        "target_is_close_control": True,
+        "reason": "Clicking the card may dismiss it.",
+    }
+    history = []
+
+    decision = loop._interruption_plan(
+        runtime,
+        screen["screenshot"],
+        "World",
+        {
+            "suspected_surface": "Software Updates notification card",
+            "obstruction_reason": "It covers the Alarms tab.",
+        },
+        history,
+    )
+
+    assert decision is None
+    assert env.actions == []
+    assert history[-1]["tool_result"]["data"]["strategy"] == "unresolved"
+    assert "whole suspected interference surface" in (
+        history[-1]["tool_result"]["data"]["reason"])
+
+
+def test_interruption_handler_disappears_after_three_rounds_for_same_task(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    _bind_incomplete_page(runtime, "World", screen["screenshot"])
+    loop._sync_exploration_task(runtime)
+    runtime.interruption_task_key = loop._exploration_task_key(
+        runtime.exploration_task)
+    runtime.interruption_rounds = loop.INTERRUPTION_ROUND_LIMIT
+
+    names = {
+        item["name"] for item in loop._dynamic_tool_catalog(
+            runtime, screen["screenshot"])
+    }
+
+    assert "handle_interruption" not in names
+    assert "hover" in names
+
+
+def test_invalid_agent_turn_returns_the_concrete_protocol_error(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, env, agent = _runtime(tmp_path, screen, [])
+    agent.last_error = "CALL_TOOL requires a tool exposed in the current turn"
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert graph.stop_reason == "all_remaining_work_suspended"
+    assert env.actions == []
+    errors = [
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "model_error"
+    ]
+    assert len(errors) == loop.TASK_REJECTION_LIMIT
+    assert all(
+        item["detail"]
+        == "CALL_TOOL requires a tool exposed in the current turn"
+        for item in errors
+    )
+    assert errors[-1]["rejection"]["code"] == "invalid_agent_turn"
+    assert "exposed in the current turn" in errors[-1]["rejection"]["message"]
+
+
+def _trace(tmp_path):
+    return json.loads(
+        (Path(tmp_path) / "autonomous_trace.json").read_text(encoding="utf-8")
+    )
+
+
+def test_all_public_tools_have_one_uniform_strict_descriptor() -> None:
+    catalog = (
+        loop.available_tool_catalog(pending_identity=False)
+        + action_tool_catalog("frame")
+    )
+    expected = {
+        "page_identity", "report_record_error",
+            "finish_exploration", "reuse_entry_result",
+            "review_entry_record",
+        "handle_interruption", "click", "hover", "scroll", "navigate",
+    }
+    assert {item["name"] for item in catalog} == expected
+    common = {
+        "name", "description", "input_schema", "effect", "returns",
+        "requires_review", "executes_gui",
+    }
+    assert all(common <= set(item) for item in catalog)
+
+    errors = []
+
+    def check(value, path="$", *, require_all=True):
+        if isinstance(value, dict):
+            if value.get("type") == "object":
+                properties = value.get("properties") or {}
+                if value.get("additionalProperties") is not False:
+                    errors.append(f"{path}: open object")
+                required = set(value.get("required") or [])
+                if not required <= set(properties):
+                    errors.append(f"{path}: unknown required fields")
+                if require_all and required != set(properties):
+                    errors.append(f"{path}: incomplete required fields")
+            for key, child in value.items():
+                check(child, f"{path}.{key}", require_all=require_all)
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                check(child, f"{path}[{index}]", require_all=require_all)
+
+    for item in catalog:
+        check(item["input_schema"], f"$.tools.{item['name']}")
+    check(loop.response_schema_for_tools(catalog), require_all=False)
+    assert errors == []
+
+
+def test_dynamic_catalog_combines_page_and_action_without_empty_fallback(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+
+    names = {
+        item["name"]
+        for item in loop._dynamic_tool_catalog(runtime, screen["screenshot"])
+    }
+
+    assert {"page_identity", "click", "navigate"} <= names
+    assert not ({"map_regions", "inspect_region", "reconcile_regions"} & names)
+    assert "scroll" in names
+    assert loop.build_prompt(
+        [], app_name="fixture", platform="local_html", tool_catalog=[]
+    ).rstrip().endswith("[]")
+
+
+def test_dynamic_catalog_exposes_gesture_only_for_android(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    android_runtime, _env, _agent = _runtime(
+        tmp_path, screen, [], env=_AndroidEnv(screen))
+
+    android_names = {
+        item["name"] for item in loop._dynamic_tool_catalog(
+            android_runtime, screen["screenshot"])
+    }
+
+    assert "gesture" in android_names
+
+
+def test_explore_entry_uses_the_compact_base_tool_view(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    frame_id = screenshot_frame_id(screen["screenshot"])
+    runtime.protocol_map.observe(
+        name="Home", summary="Known home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"],
+    )
+    state = loop._region_state(runtime, "Home")
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Main", "summary": "Visible content",
+        "bbox_1000": [0, 0, 1000, 1000],
+        "coverage_complete": True,
+    }], frame_id=frame_id)
+    runtime.entry_ledger.inspect_region(
+        page_name="Home", region_name="Main", frame_id=frame_id,
+        observations=[{"target": "Open details"}],
+    )
+    loop._sync_exploration_task(runtime)
+
+    names = {
+        item["name"]
+        for item in loop._dynamic_tool_catalog(
+            runtime, screen["screenshot"])
+    }
+
+    assert runtime.exploration_task.task_type == "explore_entry"
+    assert names == {
+        "page_identity", "report_record_error",
+        "finish_exploration", "reuse_entry_result",
+        "handle_interruption", "click", "hover", "scroll", "navigate",
+    }
+    view = loop._exploration_map_view(runtime, None)
+    assert view["task"]["target"] == "Open details"
+    assert view["task"]["phase"] == "locate_entry"
+    assert "survey_page_fact" not in view
+    assert "pages" not in view
+    assert "connections" not in view
+    prompt = loop.build_prompt(
+        [], app_name="fixture", platform="local_html",
+        exploration_map=view,
+    )
+    assert "当前任务是 explore_entry" in prompt
+    assert "当前任务是 survey_page" not in prompt
+
+
+def test_survey_page_view_keeps_compact_local_facts(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    frame_id = screenshot_frame_id(screen["screenshot"])
+    runtime.protocol_map.observe(
+        name="Home", summary="Known home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"],
+    )
+    state = loop._region_state(runtime, "Home")
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Main", "summary": "Partially seen content",
+        "survey_memory": (
+            "Continuous observations reached Privacy; continue down."),
+        "bbox_1000": [0, 0, 1000, 1000],
+        "coverage_complete": False,
+    }], frame_id=frame_id)
+    entry_id = runtime.entry_ledger.inspect_region(
+        page_name="Home", region_name="Main", frame_id=frame_id,
+        observations=[{"target": "Open details"}],
+    ).added[0]
+    handled_id = runtime.entry_ledger.inspect_region(
+        page_name="Home", region_name="Main", frame_id=frame_id,
+        observations=[{"target": "Open history"}],
+    ).added[0]
+    action = runtime.entry_ledger.begin_explicit_action(
+        handled_id, frame_id=frame_id, page_name="Home")
+    runtime.entry_ledger.finish_action(
+        action.action_id, action_executed=True, outcome_verified=True,
+        result="History page opened", destination_page="History",
+    )
+    loop._sync_exploration_task(runtime)
+
+    view = loop._exploration_map_view(runtime, None)
+    known_entries = view["survey_page_fact"]["known_entries"]
+    entry = known_entries[0]
+
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert view["task"]["phase"] == "survey_region"
+    assert entry["target"] == "Open details"
+    assert "temporary_bbox_1000" not in entry
+    assert "observation_count" not in entry
+    assert {item["target"] for item in known_entries} == {
+        "Open details", "Open history",
+    }
+    assert all("id" not in item for item in known_entries)
+    assert known_entries[-1] == {
+        "target": "Open history",
+        "region": "Main",
+        "destination": "History",
+    }
+    assert "last_result" not in known_entries[-1]
+    assert "status" not in known_entries[-1]
+    assert view["survey_page_fact"]["regions"][0][
+        "complete"] is False
+    assert view["survey_page_fact"]["regions"][0]["survey_memory"] == (
+        "Continuous observations reached Privacy; continue down.")
+    assert "pages" not in view
+    assert "connections" not in view
+    assert "arrival_context" not in view
+
+
+def test_route_stage_receives_task_route_but_not_full_graph_or_region_ledger(
+    tmp_path,
+) -> None:
+    home = _png("white")
+    settings = _png("gray")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": home}, [])
+    for page_name, screenshot in (("Settings", settings), ("Home", home)):
+        runtime.protocol_map.observe(
+            name=page_name, summary=f"Visible {page_name}", identity="new",
+            matched_page_name="", surface_kind="page", regions=(),
+            screenshot=screenshot, commit_regions=False,
+        )
+    _complete = loop._region_state(runtime, "Home")
+    _complete.observe_frame(screenshot_frame_id(home))
+    _complete.apply_agent_update([{
+        "name": "Main", "coverage_complete": True,
+    }], frame_id=screenshot_frame_id(home))
+    _pending = loop._region_state(runtime, "Settings")
+    _pending.observe_frame(screenshot_frame_id(settings))
+    _pending.apply_agent_update([{
+        "name": "Settings list", "coverage_complete": False,
+    }], frame_id=screenshot_frame_id(settings))
+    runtime.protocol_map.connect("Home", "Settings", "CLICK", "Settings")
+
+    loop._sync_exploration_task(runtime)
+    view = loop._exploration_map_view(runtime, None)
+
+    assert view["task"]["phase"] == "route_to_page"
+    assert view["task"]["page"] == "Settings"
+    assert view["task"]["route"] == [{
+        "from": "Home", "via": "Settings", "to": "Settings",
+    }]
+    assert "pages" not in view
+    assert "connections" not in view
+    assert "arrival_context" in view
+    assert "survey_page_fact" not in view
+
+
+def test_completed_regions_go_directly_to_completion_ready(
+    tmp_path,
+) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    runtime.protocol_map.observe(
+        name="Home", summary="Known home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    state = loop._region_state(runtime, "Home")
+    frame_id = screenshot_frame_id(screenshot)
+    state.observe_frame(frame_id)
+    state.apply_agent_update([
+        {"name": "Header", "coverage_complete": True},
+        {"name": "Cards", "coverage_complete": True},
+    ], frame_id=frame_id)
+    loop._sync_exploration_task(runtime)
+    view = loop._exploration_map_view(runtime, None)
+
+    assert runtime.exploration_task.phase == "completion_ready"
+    assert [item["name"] for item in view["survey_page_fact"]["regions"]] == [
+        "Header", "Cards",
+    ]
+
+
+def test_scroll_frame_change_is_explicit_in_next_agent_view(tmp_path) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    pending = loop.PendingAction(
+        source=loop.ObservedScene(
+            state_id="state-home",
+            screenshot=screenshot,
+            page_name="Home",
+            summary="Visible Home",
+            is_new=False,
+        ),
+        event_index=0,
+        primitive={"action_type": "SCROLL"},
+        target="Main",
+        reason="Inspect more content",
+        expected_result="Observe newly visible content",
+        history_index=0,
+        before_path="before.png",
+        evidence={},
+        validated_action=SimpleNamespace(
+            operation="scroll",
+            arguments={
+                "container_hint": "outer page below the visible cards",
+                "direction": "down",
+                "point_1000": [500.0, 800.0],
+            },
+        ),
+    )
+
+    unchanged = loop._exploration_map_view(
+        runtime, pending, current_screenshot=screenshot)
+    changed = loop._exploration_map_view(
+        runtime, pending, current_screenshot=_png("black"))
+
+    assert "current_page" not in unchanged
+    assert unchanged["arrival_context"]["source_page"] == "Home"
+    assert "current_page" not in changed
+    assert changed["arrival_context"]["source_page"] == "Home"
+    assert unchanged["last_scroll_result"] == {
+        "container_hint": "outer page below the visible cards",
+        "direction": "down",
+        "point_1000": [500.0, 800.0],
+        "frame_changed": False,
+    }
+    assert changed["last_scroll_result"] == {
+        "container_hint": "outer page below the visible cards",
+        "direction": "down",
+        "point_1000": [500.0, 800.0],
+        "frame_changed": True,
+    }
+
+
+def test_exact_unchanged_scroll_repeat_is_rejected_before_execution(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    frame_id = screenshot_frame_id(screen["screenshot"])
+    arguments = {
+        "frame_id": frame_id,
+        "container_hint": "visible item list",
+        "point_1000": [500, 800],
+        "direction": "down",
+        "amount": 300,
+    }
+    turns = [
+        _turn(
+            "Home", action="CALL_TOOL", target="visible item list",
+            tool_name="scroll", tool_arguments=arguments,
+        ),
+        _turn(
+            "Home", action="CALL_TOOL", target="visible item list",
+            tool_name="scroll", tool_arguments=arguments,
+            previous_outcome="no_visible_change",
+            previous_target="visible item list",
+        ),
+    ]
+    runtime, env, _agent = _runtime(tmp_path, screen, turns)
+    _bind_incomplete_page(runtime, "Home", screen["screenshot"])
+
+    loop.run_autonomous_traversal(runtime, screen)
+
+    assert len(env.actions) == 1
+    actions = [
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "action"
+    ]
+    repeated = next(
+        item for item in actions
+        if item.get("rejection", {}).get("code")
+        == "repeat_no_change_action"
+    )
+    assert repeated["outcome"] == "not_executed"
+    assert "Change container_hint, point_1000, direction, or amount" in (
+        repeated["rejection"]["message"])
+    changed_point = validate_action_tool_call(
+        "scroll",
+        {**arguments, "point_1000": [600, 800]},
+        latest_frame_id=frame_id,
+        platform="local_html",
+    )
+    assert loop._repeat_no_change_scroll_issue(
+        actions, changed_point, frame_id) == ""
+
+
+def test_completed_page_starts_in_completion_ready(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, agent = _runtime(
+        tmp_path,
+        screen,
+        [
+            _turn(
+                "Home", action="CALL_TOOL",
+                tool_name="finish_exploration",
+                tool_arguments={
+                    "reason": "All framework work is complete.",
+                    "unreachable_evidence": [],
+                },
+            ),
+        ],
+    )
+    runtime.protocol_map.observe(
+        name="Home", summary="Visible Home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"],
+    )
+    state = loop._region_state(runtime, "Home")
+    frame_id = screenshot_frame_id(screen["screenshot"])
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Main cards", "coverage_complete": True,
+    }], frame_id=frame_id)
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert graph.stop_reason == "model_finished"
+    assert "scroll_frontier_reviewed" not in state.snapshot()
+    phases = [call[2]["exploration_map"]["task"]["phase"]
+              for call in agent.calls]
+    assert phases == ["completion_ready"]
+
+
+def test_survey_scroll_can_discover_entry_outside_initial_region_boundary(
+    tmp_path,
+) -> None:
+    first = {"screenshot": _png("white")}
+    lower = {"screenshot": _png("gray")}
+    frame_id = screenshot_frame_id(first["screenshot"])
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        first,
+        [
+            _turn(
+                "Home", action="CALL_TOOL", tool_name="scroll",
+                tool_arguments={
+                    "container_hint": "outer page below the visible cards",
+                    "point_1000": [900, 850],
+                    "direction": "down",
+                    "amount": 600,
+                },
+            ),
+            _turn(
+                "Home", action="NONE", previous_outcome="changed",
+                previous_target="outer page below the visible cards",
+                page_update=loop.PageUpdate(
+                    page_name="Home",
+                    regions=[{
+                        "name": "Cards",
+                        "survey_memory": (
+                            "Outer-page probe revealed the lower action row."),
+                        "coverage_complete": True,
+                    }],
+                    new_entries=[{
+                        "region_name": "Cards",
+                        "target": "View journey",
+                    }],
+                ),
+            ),
+            _turn(
+                "Home", action="NONE",
+                entry_review=[{
+                    "region_name": "Cards",
+                    "target": "View journey",
+                }],
+            ),
+        ],
+        results=[lower],
+        max_actions=1,
+    )
+    runtime.protocol_map.observe(
+        name="Home", summary="Visible Home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=first["screenshot"],
+    )
+    state = loop._region_state(runtime, "Home")
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Cards", "coverage_complete": False,
+    }], frame_id=frame_id)
+
+    graph = loop.run_autonomous_traversal(runtime, first)
+
+    assert graph.stop_reason == "max_actions"
+    assert [item[0]["action_type"] for item in env.actions] == ["SCROLL"]
+    assert runtime.entry_ledger.get("ae1").target == "View journey"
+    assert runtime.exploration_task.task_type == "explore_entry"
+    snapshot = state.snapshot()
+    assert snapshot["coverage_complete"] is True
+    assert snapshot["regions"][0]["survey_memory"] == (
+        "Outer-page probe revealed the lower action row.")
+    action = next(
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "action" and item.get("action") == "SCROLL"
+    )
+    assert action["action_tool_result"]["container_hint"] == (
+        "outer page below the visible cards")
+
+
+def test_survey_page_rejects_a_functional_entry_click(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.exploration_task = loop.ExplorationTask(
+        task_type="survey_page", task_id="survey:Home", page_name="Home",
+    )
+    decision = loop.AutonomousDecision(
+        action="CLICK", target="Open details", point_1000=[500, 500],
+        direction="", reason="Probe the registered entry",
+        expected_result="Open details", safety="safe", tool_name="click",
+        tool_arguments={"entry_id": "ae1"},
+    )
+
+    issue = loop._survey_entry_click_issue(runtime, decision)
+
+    assert "survey_page only registers entry ae1" in issue
+
+
+def test_dynamic_catalog_keeps_page_and_action_tools_during_landing_assessment(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+
+    names = {
+        item["name"]
+        for item in loop._dynamic_tool_catalog(runtime, screen["screenshot"])
+    }
+
+    assert "page_identity" in names
+    assert "click" in names
+    assert "map_regions" not in names
+
+
+def test_resumed_unbound_page_keeps_page_and_action_tools_visible(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.protocol_map.pages["Home"] = {
+        "name": "Home",
+        "internal_page_id": "auto_page_1",
+        "summary": "Known home page",
+        "surface_kind": "page",
+        "identity_status": "known",
+        "regions": {},
+        "unreachable_evidence": [],
+    }
+    runtime.protocol_map.current_page = ""
+
+    names = {
+        item["name"]
+        for item in loop._dynamic_tool_catalog(runtime, screen["screenshot"])
+    }
+
+    assert not ({"map_regions", "inspect_region", "reconcile_regions"} & names)
+    assert {"page_identity", "click", "navigate"} <= names
+
+
+def test_pending_page_review_keeps_direct_page_update_action_catalog(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.pending_page_identity = loop.PendingPageIdentity(
+        status="known",
+        data={"page_name": "Settings", "matched_page_name": "Settings"},
+        arguments={},
+    )
+
+    names = {
+        item["name"]
+        for item in loop._dynamic_tool_catalog(runtime, screen["screenshot"])
+    }
+
+    assert "page_identity" in names
+    assert "map_regions" not in names
+    assert {"click", "navigate"} <= names
+
+
+def test_main_agent_report_marks_a_temporary_state_restored(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.protocol_map.observe(
+        name="Settings", summary="Settings", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], commit_regions=False,
+    )
+    runtime.temporary_states["settings::wi-fi"] = {
+        "page_name": "Settings",
+        "control": "Wi-Fi",
+        "before": "off",
+        "current": "on",
+        "status": "needs_restore",
+    }
+    history = []
+
+    loop._apply_temporary_state_report(
+        runtime,
+        loop.TemporaryStateReport(
+            status="restored",
+            page_name="Settings",
+            control="Wi-Fi",
+            current_value="off",
+        ),
+        history,
+    )
+
+    assert runtime.temporary_states["settings::wi-fi"] == {
+        "page_name": "Settings",
+        "control": "Wi-Fi",
+        "before": "off",
+        "current": "off",
+        "status": "restored",
+    }
+    assert history == []
+
+    loop._apply_temporary_state_report(
+        runtime,
+        loop.TemporaryStateReport(
+            status="still_changed",
+            page_name="Alarm sound",
+            control="YouTube Music tab",
+            before_value="visible",
+            current_value="hidden",
+        ),
+        history,
+    )
+    assert runtime.temporary_states[
+        "alarm sound::youtube music tab"
+    ]["status"] == "needs_restore"
+    assert history == []
+
+
+def test_immediate_state_report_reuses_the_action_ledger_key(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    state_key = "clock::top-right menu button"
+    runtime.temporary_states[state_key] = {
+        "page_name": "Clock",
+        "control": "Top-right menu button",
+        "before": "closed",
+        "current": "open",
+        "status": "needs_restore",
+    }
+    history = []
+
+    loop._apply_temporary_state_report(
+        runtime,
+        loop.TemporaryStateReport(
+            status="still_changed",
+            page_name="Clock",
+            control="Overflow Menu",
+            before_value="closed",
+            current_value="open",
+        ),
+        history,
+        preferred_state_key=state_key,
+    )
+
+    assert list(runtime.temporary_states) == [state_key]
+    assert runtime.temporary_states[state_key]["status"] == "needs_restore"
+    assert history == []
+
+
+def test_restored_report_matches_the_open_inverse_state_axis(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    original_key = "settings::analog"
+    runtime.temporary_states[original_key] = {
+        "page_name": "Settings",
+        "control": "Analog",
+        "before": "Digital",
+        "current": "Analog",
+        "status": "needs_restore",
+    }
+    history = []
+
+    loop._apply_temporary_state_report(
+        runtime,
+        loop.TemporaryStateReport(
+            status="restored",
+            page_name="Settings",
+            control="Style",
+            before_value="Analog",
+            current_value="Digital",
+        ),
+        history,
+    )
+
+    assert list(runtime.temporary_states) == [original_key]
+    assert runtime.temporary_states[original_key]["current"] == "Digital"
+    assert runtime.temporary_states[original_key]["status"] == "restored"
+    assert history == []
+
+
+def test_framework_dispatches_one_agent_reported_entry_until_verified(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.entry_ledger.inspect_region(
+        page_name="Settings",
+        region_name="Alarms",
+        frame_id="frame-1",
+        observations=[{
+            "target": "Snooze length",
+            "status": "discovered",
+        }],
+    )
+    runtime.protocol_map.observe(
+        name="Settings", summary="Settings page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=b"settings",
+    )
+    runtime.protocol_map.observe(
+        name="Home", summary="Home page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=b"home",
+    )
+    runtime.protocol_map.connect("Home", "Settings", "CLICK", "Settings")
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.page_name == "Home"
+
+    for page_name, frame_id in (
+        ("Home", "frame-home"), ("Settings", "frame-settings"),
+    ):
+        state = loop._region_state(runtime, page_name)
+        state.observe_frame(frame_id)
+        state.apply_agent_update(
+            [{
+                "name": "Main", "summary": "Visible page content",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": True,
+            }],
+            frame_id=frame_id,
+        )
+    runtime.exploration_task = None
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "explore_entry"
+    assert runtime.exploration_task.entry_id == "ae1"
+    assert runtime.exploration_task.target == "Snooze length"
+    assert runtime.exploration_task.route_hint == [{
+        "from": "Home",
+        "via": "Settings",
+        "action": "CLICK",
+        "to": "Settings",
+        "provenance": "observed",
+    }]
+
+    attempt = runtime.entry_ledger.begin_explicit_action(
+        "ae1", frame_id="frame-1", page_name="Settings")
+    runtime.entry_ledger.finish_action(
+        attempt.action_id,
+        action_executed=True,
+        outcome_verified=True,
+        result="Opened the snooze duration dialog",
+    )
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.phase == "completion_ready"
+
+
+def test_initial_task_surveys_the_visible_page_before_any_entry_probe(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.phase == "identify_page"
+    assert runtime.exploration_task.target == "current visible page"
+
+
+def test_main_agent_page_update_registers_regions_and_entries_in_one_turn(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    screenshot = screen["screenshot"]
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.protocol_map.observe(
+        name="Home", summary="Home page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    history = []
+    issue = loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Home",
+            regions=[{
+                "name": "Main", "summary": "Primary content",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Main", "target": "Open details",
+                "bbox_1000": [400, 400, 600, 600],
+            }],
+        ),
+        loop.ObservedScene(
+            state_id="state-home", screenshot=screenshot, page_name="Home",
+            summary="Home page", is_new=False,
+        ),
+        screenshot,
+        history,
+    )
+
+    assert issue == ""
+    assert history[-1] == {
+        "kind": "page_update_result",
+        "screen": "Home",
+        "status": "accepted",
+        "accepted_regions": ["Main"],
+        "created_entries": [{
+            "entry_id": "ae1",
+            "target": "Open details",
+            "region_name": "Main",
+        }],
+        "rejected_items": [],
+    }
+    region = loop._region_state(runtime, "Home").snapshot()["regions"][0]
+    assert region["coverage_complete"] is True
+    assert region["summary"] == "Primary content"
+    entry = runtime.entry_ledger.entries[0]
+    assert entry.discovery_source == "main_agent_page_update"
+    assert entry.task_eligible is True
+    assert loop._completion_gaps(runtime) == [
+        "Home: entry Open details is discovered",
+    ]
+
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "explore_entry"
+    assert runtime.exploration_task.entry_id == entry.entry_id
+
+
+def test_ae13_page_update_regression_returns_framework_created_id(
+    tmp_path,
+) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    runtime.protocol_map.observe(
+        name="Home", summary="Home page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    frame_id = screenshot_frame_id(screenshot)
+    runtime.entry_ledger.inspect_region(
+        page_name="Home", region_name="Seed", frame_id=frame_id,
+        observations=[{"target": f"Seed {index}"} for index in range(12)],
+    )
+    history = []
+
+    issue = loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Home",
+            regions=[{"name": "Main", "coverage_complete": False}],
+            new_entries=[{
+                "region_name": "Main",
+                "target": "Thirteenth discovered entry",
+            }],
+        ),
+        loop.ObservedScene(
+            state_id="state-home", screenshot=screenshot, page_name="Home",
+            summary="Home page", is_new=False,
+        ),
+        screenshot,
+        history,
+    )
+
+    assert issue == ""
+    assert history[-1]["created_entries"] == [{
+        "entry_id": "ae13",
+        "target": "Thirteenth discovered entry",
+        "region_name": "Main",
+    }]
+    assert loop._history_summary(history)["recent_results"] == []
+    loop._sync_exploration_task(runtime)
+    view = loop._exploration_map_view(runtime, None)
+    assert any(
+        item["target"] == "Thirteenth discovered entry"
+        and "id" not in item
+        for item in view["survey_page_fact"]["known_entries"]
+    )
+
+
+def test_agent_can_finish_scrollable_page_survey_without_regionscan(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    screenshot = screen["screenshot"]
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.protocol_map.observe(
+        name="Settings", summary="Desktop settings", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    issue = loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Settings",
+            regions=[{
+                "name": "Settings categories",
+                "coverage_complete": True,
+            }],
+        ),
+        loop.ObservedScene(
+            state_id="state-settings", screenshot=screenshot,
+            page_name="Settings", summary="Desktop settings", is_new=False,
+        ),
+        screenshot,
+        [],
+    )
+
+    assert issue == ""
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.page_name == "Settings"
+    assert runtime.exploration_task.region_name == ""
+    assert runtime.exploration_task.phase == "completion_ready"
+    assert runtime.exploration_task.reason == (
+        "all_known_survey_and_entry_queues_are_complete")
+
+
+def test_specific_incomplete_region_precedes_generic_survey_request(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    screenshot = screen["screenshot"]
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.protocol_map.observe(
+        name="Settings - About", summary="Desktop settings", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    state = loop._region_state(runtime, "Settings - About")
+    state.observe_frame(loop.screenshot_frame_id(screenshot))
+    state.apply_agent_update([
+        {
+            "name": "Settings Navigation Sidebar",
+            "coverage_complete": True,
+        },
+        {
+            "name": "About System Information Content",
+            "coverage_complete": False,
+        },
+    ], frame_id=loop.screenshot_frame_id(screenshot))
+
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.region_name == (
+        "About System Information Content")
+    assert runtime.exploration_task.phase == "survey_region"
+    assert runtime.exploration_task.reason == (
+        "region_has_not_been_fully_inspected")
+
+
+def test_unregistered_navigation_backfill_is_not_a_completion_gap(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    pending = runtime.entry_ledger.begin_direct_action(
+        page_name="Settings",
+        region_name="full_screen",
+        target="Settings list area",
+        frame_id="frame-1",
+    )
+    runtime.entry_ledger.finish_action(
+        pending.action_id,
+        action_executed=True,
+        outcome_verified=False,
+        result="No independent function was established",
+    )
+
+    assert runtime.entry_ledger.get(pending.entry_id).task_eligible is False
+    assert not any(
+        "Settings list area" in gap for gap in loop._completion_gaps(runtime)
+    )
+
+
+def test_agent_declared_equivalence_creates_only_an_unverified_infer_edge(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.graph.graph.add_node("state-clock", page_name="Clock")
+    runtime.graph.graph.add_node("state-alarm", page_name="Alarm")
+    runtime.graph.graph.add_node("state-settings", page_name="Settings")
+    representative = runtime.entry_ledger.inspect_region(
+        page_name="Clock",
+        region_name="Navigation",
+        frame_id="frame-clock",
+        source_state_id="state-clock",
+        observations=[{"target": "Settings"}],
+    )
+    attempt = runtime.entry_ledger.begin_explicit_action(
+        representative.added[0],
+        frame_id="frame-clock",
+        page_name="Clock",
+    )
+    runtime.entry_ledger.finish_action(
+        attempt.action_id,
+        action_executed=True,
+        outcome_verified=True,
+        result="Settings opened",
+        destination_page="Settings",
+        destination_state_id="state-settings",
+    )
+    occurrence = runtime.entry_ledger.inspect_region(
+        page_name="Alarm",
+        region_name="Navigation",
+        frame_id="frame-alarm",
+        source_state_id="state-alarm",
+        observations=[{
+            "target": "Settings",
+            "equivalent_to_entry_id": representative.added[0],
+            "equivalence_reason": "Agent judged the same settings destination",
+            "equivalent_destination_page": "Settings",
+        }],
+    )
+
+    loop._record_agent_inferred_edges(runtime)
+
+    linked = runtime.entry_ledger.get(occurrence.added[0])
+    assert linked.status is EntryStatus.INFERRED
+    assert runtime.protocol_map.connections == [{
+        "from": "Alarm",
+        "via": "Settings",
+        "action": "CLICK",
+        "to": "Settings",
+        "provenance": "agent_inferred_equivalence",
+        "entry_id": linked.entry_id,
+        "equivalent_to_entry_id": representative.added[0],
+        "reason": "Agent judged the same settings destination",
+    }]
+    infer_attempt = runtime.graph.action_edges[-1]["attempts"][-1]
+    assert infer_attempt["outcome"] == "inferred_from_agent_equivalence"
+    assert infer_attempt["committed"] is False
+    assert infer_attempt["landing_verified"] is False
+    assert infer_attempt["evidence"]["no_gui_action"] is True
+
+
+def test_click_tool_uses_one_execution_path_and_records_entry_result(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("blue")}
+    turns = [
+        _turn(
+            "Home", action="CALL_TOOL", identity="known", target="Open details",
+            tool_name="click",
+            tool_arguments={
+                "frame_id": screenshot_frame_id(before["screenshot"]),
+                "target": "Open details",
+                "point_1000": [500, 500],
+                "temporary_bbox_1000": [400, 400, 600, 600],
+                "entry_id": "",
+                "current_value": "",
+                "expected_new_value": "",
+                "restore_required": False,
+            },
+        ),
+        _turn(
+            "Home", action="WAIT", target="Open details",
+            previous_outcome="changed",
+        ),
+    ]
+    runtime, env, agent = _runtime(
+        tmp_path, before, turns, results=[after], max_actions=1)
+    _bind_incomplete_page(runtime, "Home", before["screenshot"])
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert [item[0]["action_type"] for item in env.actions] == ["CLICK"]
+    assert len(graph.action_edges) == 1
+    assert len(runtime.entry_ledger.entries) == 1
+    entry = runtime.entry_ledger.entries[0]
+    assert entry.attempt_count == 1
+    assert entry.status is EntryStatus.VERIFIED
+    assert entry.last_result == "Observed the requested outcome"
+    history = _trace(tmp_path)["history"]
+    assert not any(
+        item.get("kind") == "tool" and item.get("tool_name") == "click"
+        for item in history
+    )
+    action = next(
+        item for item in history
+        if item.get("kind") == "action" and item.get("action") == "CLICK"
+    )
+    assert action["action_tool_result"]["operation"] == "click"
+
+
+@pytest.mark.parametrize("operation", ["long_press", "double_tap"])
+def test_android_pointer_gesture_uses_reviewer_native_action_and_entry_ledger(
+    tmp_path, monkeypatch, operation,
+) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("blue")}
+    turns = [
+        _turn(
+            "Home", action="CALL_TOOL", identity="known",
+            target="Open context actions", tool_name="gesture",
+            tool_arguments={
+                "operation": operation,
+                "target": "Open context actions",
+                "entry_id": "",
+                "point_1000": [500, 500],
+            },
+        ),
+        _turn(
+            "Home", action="WAIT", target="Open context actions",
+            previous_outcome="changed",
+        ),
+    ]
+    env = _AndroidEnv(before, [after])
+    agent = _Agent(turns)
+    review_requests = []
+
+    def review(request):
+        review_requests.append(dict(request))
+        return {
+            "decision": "approve",
+            "observed_target": "Open context actions",
+            "point_matches_target": True,
+            "target_matches_request": True,
+            "risk": "safe",
+            "reason": "The requested gesture is safe on the visible target.",
+        }
+
+    agent.review_click = review
+    runtime = loop.AutonomousTraversalRuntime(
+        env=env,
+        decision_agent=agent,
+        app_name="fixture",
+        output_root=str(tmp_path),
+        max_states=20,
+        max_actions=1,
+    )
+    _bind_incomplete_page(runtime, "Home", before["screenshot"])
+    monkeypatch.setattr(loop, "is_app_foreground", lambda *_args: True)
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert env.actions[0][0] == {
+        "action_type": operation, "x": 50, "y": 40,
+    }
+    assert review_requests[0]["operation"] == operation
+    assert len(graph.action_edges) == 1
+    assert len(runtime.entry_ledger.entries) == 1
+    assert runtime.entry_ledger.entries[0].status is EntryStatus.VERIFIED
+    action = next(
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "action"
+        and item.get("action") == operation.upper()
+    )
+    assert action["action_tool_result"]["operation"] == operation
+
+
+def test_android_swipe_uses_native_action_without_pointer_entry(
+    tmp_path, monkeypatch,
+) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("blue")}
+    turns = [
+        _turn(
+            "Home", action="CALL_TOOL", identity="known",
+            target="swipe left", tool_name="gesture",
+            tool_arguments={"operation": "swipe", "direction": "left"},
+        ),
+        _turn(
+            "Home", action="WAIT", target="swipe left",
+            previous_outcome="changed",
+        ),
+    ]
+    env = _AndroidEnv(before, [after])
+    runtime, env, _agent = _runtime(
+        tmp_path, before, turns, results=[after], max_actions=1, env=env)
+    _bind_incomplete_page(runtime, "Home", before["screenshot"])
+    monkeypatch.setattr(loop, "is_app_foreground", lambda *_args: True)
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert env.actions[0][0] == {
+        "action_type": "swipe", "direction": "left",
+    }
+    assert len(graph.action_edges) == 1
+    assert runtime.entry_ledger.entries == ()
+    action = next(
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "action" and item.get("action") == "SWIPE"
+    )
+    assert action["action_tool_result"]["operation"] == "swipe"
+
+
+def test_action_budget_waits_for_landing_identity_before_stopping(tmp_path) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("blue")}
+    turns = [
+        _turn(
+            "Home", action="CALL_TOOL", identity="known", target="Open details",
+            tool_name="click", tool_arguments={
+                "frame_id": screenshot_frame_id(before["screenshot"]),
+                "target": "Open details",
+                "point_1000": [500, 500],
+                "temporary_bbox_1000": None,
+                "entry_id": "",
+                "current_value": "",
+                "expected_new_value": "",
+                "restore_required": False,
+            },
+        ),
+        _turn(
+            "Details", action="CALL_TOOL", identity="uncertain",
+            target="identify landing", tool_name="page_identity",
+            tool_arguments={
+                "suspected_pages": ["Home"],
+                "proposed_new_name": "Details",
+                "reason": "The click opened a different foreground page.",
+            },
+            previous_outcome="changed",
+            previous_target="Open details",
+        ),
+        _turn(
+            "Details", action="WAIT", identity="new",
+            target="page identity analysis", review=_accept_review(),
+            previous_outcome="no_visible_change",
+        ),
+    ]
+    identity_result = {
+        "status": "new",
+        "page_name": "Details",
+        "matched_page_name": "",
+        "surface_kind": "page",
+        "summary": "A distinct details page.",
+        "supporting_evidence": ["The foreground title is Details."],
+        "conflicting_evidence": [],
+        "checked_candidates": ["Home"],
+        "reason": "The visible foreground differs from Home.",
+    }
+    runtime, env, agent = _runtime(
+        tmp_path,
+        before,
+        turns,
+        results=[after],
+        identity_result=identity_result,
+        max_actions=1,
+    )
+    _bind_incomplete_page(runtime, "Home", before["screenshot"])
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "max_actions"
+    assert len(env.actions) == 1
+    landing_catalog = {
+        item["name"] for item in agent.calls[1][2]["tool_catalog"]
+    }
+    assert not ({
+        "map_regions", "inspect_region", "reconcile_regions",
+    } & landing_catalog)
+    assert "Details" in runtime.protocol_map.pages
+    assert graph.action_edges[0]["attempts"][0]["outcome"] == "observed_change"
+    assert graph.action_edges[0]["element_label"] == "Open details"
+    assert any(
+        item.get("kind") == "tool_review" and item.get("outcome") == "accepted"
+        for item in _trace(tmp_path)["history"]
+    )
+
+
+def test_main_agent_can_register_a_clear_non_root_new_page_directly(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("blue")}
+    turns = [
+        _turn(
+            "Home", action="CALL_TOOL", identity="known", target="Open details",
+            tool_name="click", tool_arguments={
+                "frame_id": screenshot_frame_id(before["screenshot"]),
+                "target": "Open details",
+                "point_1000": [500, 500],
+                "temporary_bbox_1000": None,
+                "entry_id": "",
+                "current_value": "",
+                "expected_new_value": "",
+                "restore_required": False,
+            },
+        ),
+        _turn(
+            "Details", action="CALL_TOOL", identity="new",
+            tool_name="finish_exploration", tool_arguments={
+                "reason": "No known work remains.",
+                "unreachable_evidence": [],
+            },
+            previous_outcome="changed",
+            previous_target="Open details",
+        ),
+    ]
+    runtime, env, agent = _runtime(
+        tmp_path, before, turns, results=[after], max_actions=1)
+    _bind_incomplete_page(runtime, "Home", before["screenshot"])
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "max_actions"
+    assert len(env.actions) == 1
+    assert set(runtime.protocol_map.pages) == {"Home", "Details"}
+    assert runtime.protocol_map.connections == [{
+        "from": "Home",
+        "via": "Open details",
+        "action": "CLICK",
+        "to": "Details",
+        "provenance": "observed",
+    }]
+    arrival = agent.calls[1][2]["exploration_map"]["arrival_context"]
+    assert arrival == {
+        "source_page": "Home",
+        "via_action": "CLICK",
+        "via_control": "Open details",
+        "source_neighbors": [],
+    }
+
+
+def test_unresolved_identity_defers_old_stage_action_until_page_is_resolved(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("blue")}
+    turns = [
+        _turn(
+            "Home", action="CALL_TOOL", identity="known", target="Details",
+            tool_name="click", tool_arguments={
+                "frame_id": screenshot_frame_id(before["screenshot"]),
+                "target": "Details",
+                "point_1000": [500, 500],
+                "temporary_bbox_1000": None,
+                "entry_id": "",
+                "current_value": "",
+                "expected_new_value": "",
+                "restore_required": False,
+            },
+        ),
+        _turn(
+            "Unknown details", action="CALL_TOOL", identity="uncertain",
+            target="Another button", tool_name="click", tool_arguments={
+                "frame_id": screenshot_frame_id(after["screenshot"]),
+                "target": "Another button",
+                "point_1000": [600, 600],
+                "temporary_bbox_1000": None,
+                "entry_id": "",
+                "current_value": "",
+                "expected_new_value": "",
+                "restore_required": False,
+            },
+            previous_outcome="changed",
+            previous_target="Details",
+        ),
+        _turn(
+            "Details", action="CALL_TOOL", identity="uncertain",
+            target="identify landing", tool_name="page_identity",
+            tool_arguments={
+                "suspected_pages": ["Home"],
+                "proposed_new_name": "Details",
+                "reason": "The rejection requires resolving this landing first.",
+            },
+        ),
+        _turn(
+            "Details", action="WAIT", identity="new",
+            target="page identity review", review=_accept_review(),
+        ),
+    ]
+    identity_result = {
+        "status": "new",
+        "page_name": "Details",
+        "matched_page_name": "",
+        "surface_kind": "page",
+        "summary": "A distinct details page.",
+        "supporting_evidence": ["Details title"],
+        "conflicting_evidence": [],
+        "checked_candidates": ["Home"],
+        "reason": "The foreground differs from Home.",
+    }
+    runtime, env, agent = _runtime(
+        tmp_path,
+        before,
+        turns,
+        results=[after],
+        identity_result=identity_result,
+        max_actions=1,
+    )
+    _bind_incomplete_page(runtime, "Home", before["screenshot"])
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "max_actions"
+    assert len(env.actions) == 1
+    transition = next(
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "stage_transition"
+        and item.get("deferred_tool") == "click"
+    )
+    assert transition["from_stage"] == "survey_region"
+    assert transition["to_stage"] == "route_to_page"
+    assert "Details" in runtime.protocol_map.pages
+
+
+def test_independent_click_review_rejects_without_dispatch(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    frame_id = screenshot_frame_id(screen["screenshot"])
+    turns = [_turn(
+        "Home", action="CALL_TOOL", identity="known", target="Delete account",
+        tool_name="click", tool_arguments={
+            "frame_id": frame_id,
+            "target": "Delete account",
+            "point_1000": [500, 500],
+            "temporary_bbox_1000": None,
+            "entry_id": "",
+            "current_value": "",
+            "expected_new_value": "",
+            "restore_required": False,
+        },
+    )]
+    runtime, env, _agent = _runtime(tmp_path, screen, turns)
+    _bind_incomplete_page(runtime, "Home", screen["screenshot"])
+    runtime.click_reviewer = lambda _request: {
+        "decision": "reject",
+        "observed_target": "Delete account",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "risk": "unsafe",
+        "reason": "This would start an irreversible destructive flow.",
+    }
+
+    loop.run_autonomous_traversal(runtime, screen)
+
+    assert env.actions == []
+    review = next(item for item in _trace(tmp_path)["history"]
+                  if item.get("kind") == "click_review")
+    assert review["outcome"] == "not_executed"
+    assert review["review"]["risk"] == "unsafe"
+    assert review["rejection"]["code"] == "click_review_rejected"
+
+
+def test_click_review_rejects_interactive_point_on_a_different_target(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    frame_id = screenshot_frame_id(screen["screenshot"])
+    turns = [_turn(
+        "Alarm", action="CALL_TOOL", identity="known",
+        target="Snooze/Add Button", tool_name="click", tool_arguments={
+            "frame_id": frame_id,
+            "target": "Snooze/Add Button",
+            "point_1000": [875, 460],
+            "temporary_bbox_1000": None,
+            "entry_id": "",
+            "current_value": "",
+            "expected_new_value": "",
+            "restore_required": False,
+        },
+    )]
+    runtime, env, _agent = _runtime(tmp_path, screen, turns)
+    _bind_incomplete_page(runtime, "Alarm", screen["screenshot"])
+    runtime.click_reviewer = lambda _request: {
+        "decision": "reject",
+        "observed_target": "Plus icon on Pause alarm row",
+        "point_matches_target": True,
+        "target_matches_request": False,
+        "risk": "safe",
+        "reason": "The point is interactive, but it is not a Snooze control.",
+    }
+
+    loop.run_autonomous_traversal(runtime, screen)
+
+    assert env.actions == []
+    review = next(item for item in _trace(tmp_path)["history"]
+                  if item.get("kind") == "click_review")
+    assert review["review"]["target_matches_request"] is False
+    assert review["rejection"]["code"] == "click_review_rejected"
+
+
+def test_five_bbox_rejection_regression_scrolls_known_region_without_bbox(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("gray")}
+    frame_id = screenshot_frame_id(before["screenshot"])
+    turns = [
+        _turn(
+            "Home", action="NONE", identity="known", target="Item list",
+            page_update=loop.PageUpdate(
+                page_name="Home",
+                regions=[{
+                    "name": "Item list",
+                    "summary": "Scrollable list of items",
+                    "coverage_complete": True,
+                }],
+                new_entries=[
+                    {"region_name": "Item list", "target": "Open item"},
+                    {
+                        "region_name": "Item list", "target": "Bad model ID",
+                        "entry_id": "ae13",
+                    },
+                ],
+            ),
+        ),
+        _turn(
+            "Home", action="NONE", identity="known", target="Item list",
+            entry_review=[
+                {"region_name": "Item list", "target": "Open item"},
+                {"region_name": "Item list", "target": "Bad model ID"},
+            ],
+        ),
+        _turn(
+            "Home", action="CALL_TOOL", identity="known", target="Item list",
+            tool_name="scroll",
+            tool_arguments={
+                "frame_id": frame_id,
+                "container_hint": "item list viewport",
+                "point_1000": [950, 950],
+                "direction": "down",
+                "amount": 600,
+                "purpose": "Inspect the rest of the list",
+            },
+        ),
+        _turn(
+            "Home", action="WAIT", target="Item list",
+            previous_outcome="changed",
+        ),
+    ]
+    runtime, env, agent = _runtime(
+        tmp_path,
+        before,
+        turns,
+        results=[after],
+        max_actions=1,
+    )
+    runtime.protocol_map.observe(
+        name="Home", summary="Visible Home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before["screenshot"], commit_regions=False,
+    )
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    catalogs = [
+        {item["name"] for item in call[2]["tool_catalog"]}
+        for call in agent.calls
+    ]
+    assert "scroll" in catalogs[0]
+    assert [item[0]["action_type"] for item in env.actions] == ["SCROLL"]
+    assert len(graph.action_edges) == 1
+    page_result = next(
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "page_update_result"
+        and item.get("status") == "partial"
+    )
+    assert page_result["status"] == "partial"
+    assert page_result["created_entries"] == [{
+        "entry_id": "ae1", "target": "Open item", "region_name": "Item list",
+    }]
+    assert page_result["rejected_items"][0]["error_code"] == (
+        "unsupported_field")
+    assert any(
+        item["error_code"] == "coverage_completion_deferred"
+        for item in page_result["rejected_items"]
+    )
+    assert loop._region_state(runtime, "Home").region(
+        "Item list")["coverage_complete"] is False
+    action = next(
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "action" and item.get("action") == "SCROLL"
+    )
+    assert action["action_tool_result"]["operation"] == "scroll"
+    assert action["action_tool_result"]["moved"] is True
+    assert action["action_tool_result"]["container_hint"] == (
+        "item list viewport")
+    assert action["action_tool_result"]["point_1000"] == [950.0, 950.0]
+    validated = graph.action_edges[0]["attempts"][0]["evidence"][
+        "validated_action"]["arguments"]
+    assert validated["container_hint"] == "item list viewport"
+    assert validated["point_1000"] == [950.0, 950.0]
+    assert "region_scan_id" not in validated
+    assert "target_region" not in validated
+
+
+def test_completed_survey_switches_to_compact_entry_tool_view(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(
+        tmp_path, screen, [],
+    )
+    runtime.protocol_map.observe(
+        name="Home", summary="Known home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"],
+    )
+    frame_id = screenshot_frame_id(screen["screenshot"])
+    state = loop._region_state(runtime, "Home")
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Item list", "summary": "Visible items",
+        "bbox_1000": [0, 100, 1000, 900],
+        "coverage_complete": True,
+    }], frame_id=frame_id)
+    runtime.entry_ledger.inspect_region(
+        page_name="Home", region_name="Item list", frame_id=frame_id,
+        observations=[{"target": "Open details"}],
+    )
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task.task_type == "explore_entry"
+    final_catalog = loop._dynamic_tool_catalog(runtime, screen["screenshot"])
+    final_names = {item["name"] for item in final_catalog}
+    assert {"click", "scroll", "navigate", "page_identity"} <= final_names
+    assert "inspect_region" not in final_names
+    assert "reconcile_regions" not in final_names
+    assert "finish_exploration" in final_names
+
+
+def test_uncertain_page_identity_never_registers_page_or_graph_node(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("orange")}
+    identity_result = {
+        "status": "uncertain",
+        "page_name": "Maybe Home",
+        "matched_page_name": "",
+        "surface_kind": "page",
+        "summary": "The foreground is ambiguous.",
+        "supporting_evidence": [],
+        "conflicting_evidence": ["A transient overlay obscures the title."],
+        "checked_candidates": [],
+        "reason": "The visible evidence is insufficient.",
+    }
+    first = _turn(
+        "Maybe Home", action="CALL_TOOL", identity="uncertain",
+        tool_name="page_identity",
+        tool_arguments={
+            "suspected_pages": [],
+            "proposed_new_name": "Maybe Home",
+            "reason": "Resolve the obscured foreground.",
+        },
+    )
+    turns = [first] + [
+        _turn("Maybe Home", action="WAIT", identity="uncertain")
+        for _ in range(17)
+    ]
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        screen,
+        turns,
+        identity_result=identity_result,
+        max_actions=1,
+    )
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert runtime.protocol_map.pages == {}
+    assert runtime.protocol_map.current_page == ""
+    assert graph.graph.number_of_nodes() == 0
+    assert env.actions == []
+    assert any(
+        item.get("tool_name") == "page_identity"
+        and item.get("tool_result", {}).get("status") == "uncertain"
+        for item in _trace(tmp_path)["history"]
+    )

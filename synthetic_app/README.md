@@ -56,6 +56,45 @@ python synthetic_app/serve.py
 
 页面本身是单文件 HTML；也可以直接打开 `synthetic_app/index.html`。
 
+### 三个独立滚动 Region 页面
+
+直接打开 `http://127.0.0.1:8765/#/workspace`，或从 Home 点击
+`Open planning workspace`。`Planning workspace` 的外层页面固定在一个视口内，
+包含三个彼此独立的可滚动区域：
+
+- `Research queue`：较浅位置的 `Open interview synthesis`；
+- `Delivery board`：中等深度的 `Open release readiness`；
+- `Reference shelf`：更深位置的 `Open team field guide`。
+
+三个入口首屏都不可见，滚动对应 Region 后才会出现。入口点击只更新页面顶部的
+安全状态说明，不会提交数据、打开外部链接或影响另外两个 Region 的滚动位置。
+离线真值位于 `oracle.json` 中 `workspace.scroll.nested_regions`，记录 Region、入口、
+深度顺序和确定性结果。该真值只用于 fixture 检查和离线测试；真实截图/VLM 运行
+不得把 oracle、inspector 内容或 fixture-oracle inventory/grounding 注入 Agent。
+
+不使用 fixture oracle 的真实 Agent 建议命令：
+
+```powershell
+python gui_rewalk/run_visual_traversal.py `
+  --vm_provider local_html `
+  --html_path synthetic_app/index.html `
+  --screen_width 1365 `
+  --screen_height 900 `
+  --headless `
+  --app_name dayline `
+  --autonomous-agent `
+  --autonomous-backend qwen_api `
+  --autonomous-model qwen3.7-plus `
+  --fixture_oracle_inventory off `
+  --fixture_oracle_grounding off `
+  --max_states 20 `
+  --max_actions 80 `
+  --result_dir artifacts/runs/dayline_three_regions
+```
+
+这条命令只是后续真实 Agent 验证入口；fixture 自身的离线测试通过不代表真实 VLM
+已经发现、滚动或点击了三个入口。
+
 ## 在 GUI-ReWalk 桌面 VM 中运行
 
 推荐的 `app_name` 是 `dayline`，旧名 `rewalk fixture` 仍兼容。生命周期模块会在每次 launch 前把生成好的 `index.html` 通过现有 guest Python 通道写到 `/tmp/gui_rewalk_fixture/index.html`，再用独立 Chrome app profile 启动并最大化。它是 Ubuntu 桌面 VM 中的无地址栏桌面窗口，不是移动端模拟器，也不需要从 VM 访问宿主机或公网。

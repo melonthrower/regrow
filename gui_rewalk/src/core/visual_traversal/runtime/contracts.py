@@ -36,6 +36,8 @@ class CandidateContext:
     pre_click_id: Optional[str]
     action: Dict[str, object] = field(default_factory=dict)
     targeted: bool = True
+    direct_action: bool = False
+    exploration_task_id: str = ""
 
 @dataclass
 class AttemptContext:

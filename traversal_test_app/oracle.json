@@ -1,0 +1,69 @@
+{
+  "app_id": "quick_traversal_tests",
+  "scenarios": [
+    {
+      "id": "multi_region_scroll",
+      "file": "scroll.html",
+      "page_id": "scroll.workspace",
+      "outer_page_scrolls": false,
+      "regions": [
+        {"id": "scroll.today", "entry_id": "scroll.today.open_notes", "depth_rank": 1},
+        {"id": "scroll.projects", "entry_id": "scroll.projects.open_plan", "depth_rank": 2},
+        {"id": "scroll.files", "entry_id": "scroll.files.open_archive", "depth_rank": 3}
+      ]
+    },
+    {
+      "id": "multi_hop_regression",
+      "file": "loop.html",
+      "page_chain": ["loop.orders", "loop.order_detail", "loop.delivery_journey", "loop.courier_profile", "loop.orders"],
+      "page_titles": ["My orders", "Studio desk lamp", "Delivery journey", "Maya Chen", "My orders"],
+      "page1_signature": "orders-page-stable-v1",
+      "scroll_required_entry": "loop.page2.next"
+    },
+    {
+      "id": "history_return",
+      "file": "back.html",
+      "pages": [
+        {"route": "/1", "page_id": "back.recipes", "title": "Recipe collection"},
+        {"route": "/2", "page_id": "back.recipe_detail", "title": "Sunday tomato pasta"},
+        {"route": "/3", "page_id": "back.notes", "title": "Kitchen notes"}
+      ],
+      "direct_edges": [
+        {"entry_id": "back.1_to_2", "source": "/1", "target": "/2"},
+        {"entry_id": "back.1_to_3", "source": "/1", "target": "/3"},
+        {"entry_id": "back.2_to_1", "source": "/2", "target": "/1"},
+        {"entry_id": "back.2_to_3", "source": "/2", "target": "/3"},
+        {"entry_id": "back.3_to_1", "source": "/3", "target": "/1"},
+        {"entry_id": "back.3_to_2", "source": "/3", "target": "/2"}
+      ],
+      "return_contract": {
+        "initial_back": "disabled",
+        "action": "browser_history_back",
+        "target": "actual_entry_source",
+        "restore": "source_scroll_position"
+      }
+    },
+    {
+      "id": "shared_region_reposition",
+      "file": "region_merge.html",
+      "pages": [
+        {"key": "A", "route": "/overview", "page_id": "merge.overview", "title": "Today overview", "regions": ["A", "B"]},
+        {"key": "B", "route": "/workspace", "page_id": "merge.workspace", "title": "Project workspace", "regions": ["C", "D", "A"]},
+        {"key": "C", "route": "/review", "page_id": "merge.review", "title": "Weekly review", "regions": ["B", "C"]}
+      ],
+      "regions": [
+        {"key": "A", "stable_id": "merge.inbox", "title": "Team inbox", "entry_id": "merge.inbox.open_review", "entry": "Open weekly review", "destination": "/review", "occurrences": [{"page": "A", "slot": 1}, {"page": "B", "slot": 6}]},
+        {"key": "B", "stable_id": "merge.project", "title": "Launch workspace", "entry_id": "merge.project.open_workspace", "entry": "Open workspace", "destination": "/workspace", "occurrences": [{"page": "A", "slot": 6}, {"page": "C", "slot": 1}]},
+        {"key": "C", "stable_id": "merge.today", "title": "Today’s focus", "entry_id": "merge.today.open_overview", "entry": "Open today overview", "destination": "/overview", "occurrences": [{"page": "B", "slot": 2}, {"page": "C", "slot": 6}]},
+        {"key": "D", "stable_id": "merge.library", "title": "Team library", "entry_id": "merge.library.open_review", "entry": "Browse review library", "destination": "/review", "occurrences": [{"page": "B", "slot": 4}]}
+      ],
+      "contract": {
+        "shared_region_semantics_stable": true,
+        "shared_region_absolute_position_changes": true,
+        "button_relative_position_equal": true,
+        "expected_stable_region_count": 4,
+        "expected_region_occurrence_count": 7
+      }
+    }
+  ]
+}

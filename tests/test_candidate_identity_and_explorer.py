@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from gui_rewalk.src.core.visual_traversal.agents.explorer import ExplorerAgent
 from gui_rewalk.src.core.visual_traversal.agents.identity import BlockIdentityJudge
@@ -23,6 +25,12 @@ from gui_rewalk.src.core.visual_traversal.visual_perception import VisualElement
 from gui_rewalk.src.core.visual_traversal.action_space import (
     normalize_native_action,
 )
+
+
+def _png(width=100, height=200):
+    stream = BytesIO()
+    Image.new("RGB", (width, height), "white").save(stream, format="PNG")
+    return stream.getvalue()
 
 
 def test_block_identity_uses_prompt_local_choice(monkeypatch):
@@ -1094,7 +1102,13 @@ def test_plan_candidate_presents_all_current_regions_with_feedback():
     content = VisualElement(
         2, "Add alarm", [0, 0, 1, 1], [2, 2],
         region="content", region_id="r2")
+    explored = VisualElement(
+        3, "Alarm details", [0, 0, 1, 1], [3, 3],
+        region="toolbar", region_id="r1")
+    explored.exploration_status = "complete"
+    explored.exploration_reason = "landing-verified CLICK"
     captured = {}
+    agent_records = []
 
     def choose(_shot, context, **_kwargs):
         captured.update(context)
@@ -1106,13 +1120,45 @@ def test_plan_candidate_presents_all_current_regions_with_feedback():
             },
         }
 
+    def explore_target(_shot, _context):
+        return {
+            "decision": "act", "reason": "It may open a menu.",
+            "current_page": {"kind": "known", "page_ref": "p0"},
+            "discovered_controls": [],
+            "next_action": {
+                "type": "CLICK", "target": "More options",
+                "point_1000": [10, 10], "direction": None,
+                "safety": "safe", "action_role": "goal",
+                "reason": "Open the menu.", "expected_result": "Menu opens.",
+            },
+        }
+
     host = SimpleNamespace(
         _is_touch=False, app_name="Clock",
-        explorer=SimpleNamespace(choose=choose),
-        graph=SimpleNamespace(action_edges=[]),
+        explorer=SimpleNamespace(choose=choose, explore_target=explore_target),
+        router=SimpleNamespace(plan_route=lambda *_args: []),
+        graph=SimpleNamespace(action_edges=[{
+            "source": "state", "element_id": "3",
+            "action": {"action_type": "CLICK", "parameters": {}},
+            "attempts": [{
+                "target": "details", "outcome": "transitioned_consistent",
+                "detail": "opened details", "committed": True,
+                "landing_verified": True,
+                "evidence": {"transition_observer": {
+                    "observed_outcome": "Alarm details opened",
+                    "relation_to_target": "related",
+                }},
+            }],
+        }]),
         _state_data={"state": {
-            "page_name": "Alarm", "elements": [toolbar, content]}},
+            "page_name": "Alarm", "page_id": "alarm",
+            "elements": [toolbar, content, explored]},
+            "details": {"page_name": "Alarm details",
+                        "page_id": "alarm-details"}},
         _action_count=0, _active_state_mutation=None,
+        _element_exploration_task=None,
+        _explorer_deferred_regions=set(),
+        _explorer_region_failure_counts={},
         _click_failure_history={
             ("state", str(toolbar.uid or toolbar.name)): {
                 "visible_target_not_confirmed": 1,
@@ -1121,10 +1167,11 @@ def test_plan_candidate_presents_all_current_regions_with_feedback():
         perception=SimpleNamespace(use_semantic_inventory=True),
         review_debug=SimpleNamespace(
             record_event=lambda *args, **kwargs: None,
-            record_agent=lambda *args, **kwargs: None),
+            record_agent=lambda *args, **kwargs: agent_records.append(
+                (args, kwargs))),
     )
     outcome = plan_candidate(
-        host, RunCursor("state", {"screenshot": b"screen"}),
+        host, RunCursor("state", {"screenshot": _png()}),
         [toolbar, content])
 
     assert outcome.directive is StageDirective.EXECUTION
@@ -1134,7 +1181,8 @@ def test_plan_candidate_presents_all_current_regions_with_feedback():
             "entry_id": "e0",
             "target": "More options",
             "region_name": "toolbar",
-            "region_description": "toolbar",
+            "exploration_status": "available_with_previous_problem",
+            "status_detail": "",
             "previous_results": [],
             "framework_feedback": [{
                 "failure_kind": "visible_target_not_confirmed",
@@ -1145,12 +1193,32 @@ def test_plan_candidate_presents_all_current_regions_with_feedback():
             "entry_id": "e1",
             "target": "Add alarm",
             "region_name": "content",
-            "region_description": "content",
+            "exploration_status": "untried",
+            "status_detail": "",
             "previous_results": [],
+            "framework_feedback": [],
+        },
+        {
+            "target": "Alarm details",
+            "region_name": "toolbar",
+            "exploration_status": "explored",
+            "status_detail": "landing-verified CLICK",
+            "previous_results": [{
+                "outcome": "transitioned_consistent",
+                "detail": "opened details",
+                "actual_result": "Alarm details",
+                "observed_outcome": "Alarm details opened",
+                "relation_to_target": "related",
+                "verified": True,
+            }],
             "framework_feedback": [],
         },
     ]
     assert "current_region" not in captured
+    explorer_record = next(
+        kwargs for args, kwargs in agent_records if args == ("explorer",))
+    assert explorer_record["verdict"] == "More options"
+    assert explorer_record["target_records"] == captured["function_entries"]
 
 
 def test_qwen_frontier_choice_maps_prompt_local_page_to_state(monkeypatch):
@@ -1286,13 +1354,33 @@ def test_plan_candidate_lets_explorer_decide_a_normal_deferred_return():
             },
         }
 
+    def explore_target(_shot, _context):
+        return {
+            "decision": "act",
+            "reason": "No current work remains, so leave this interface.",
+            "current_page": {"kind": "known", "page_ref": "p0"},
+            "discovered_controls": [],
+            "next_action": {
+                "type": "CLICK", "target": "Back",
+                "point_1000": [10, 10], "direction": None,
+                "safety": "safe", "action_role": "goal",
+                "reason": "Leave this interface.",
+                "expected_result": "Previous page opens.",
+            },
+        }
+
     host = SimpleNamespace(
         _is_touch=True, app_name="Settings",
-        explorer=SimpleNamespace(choose=choose),
+        explorer=SimpleNamespace(choose=choose, explore_target=explore_target),
+        router=SimpleNamespace(plan_route=lambda *_args: []),
         graph=SimpleNamespace(action_edges=[], stop_reason=""),
         _state_data={"state": {
-            "page_name": "Notifications", "elements": [leave]}},
+            "page_name": "Notifications", "page_id": "notifications",
+            "elements": [leave]}},
         _action_count=0, _active_state_mutation=None,
+        _element_exploration_task=None,
+        _explorer_deferred_regions=set(),
+        _explorer_region_failure_counts={},
         perception=SimpleNamespace(use_semantic_inventory=True),
         review_debug=SimpleNamespace(
             record_event=lambda *args, **kwargs: None,
@@ -1300,12 +1388,14 @@ def test_plan_candidate_lets_explorer_decide_a_normal_deferred_return():
     )
 
     outcome = plan_candidate(
-        host, RunCursor("state", {"screenshot": b"screen"}), [leave])
+        host, RunCursor("state", {"screenshot": _png()}), [leave])
 
     assert outcome.directive is StageDirective.EXECUTION
     assert outcome.candidate.element is leave
-    assert outcome.candidate.action == {"action_type": "click"}
+    assert outcome.candidate.action == {
+        "action_type": "click", "x": 1, "y": 2}
     assert outcome.candidate.targeted is True
+    assert outcome.candidate.direct_action is True
     assert outcome.candidate.pre_click_id == "state"
     assert calls[0]["function_entries"][0]["target"] == "Back"
     assert "No current work remains" in outcome.candidate.decision_reason

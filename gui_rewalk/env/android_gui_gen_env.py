@@ -184,6 +184,14 @@ class AndroidGUIGenEnv(gym.Env):
         self, *, wait_for_target: bool = False, timeout: float = 30.0
     ) -> bool:
         """Restart the host ADB daemon without touching host networking."""
+        allow_restart = str(os.environ.get(
+            "GUI_REWALK_ALLOW_ADB_RESTART", "1"
+        )).strip().casefold() not in {"0", "false", "no"}
+        if not allow_restart:
+            logger.warning(
+                "ADB restart disabled for shared host; target=%s", self.serial
+            )
+            return self._device_online() if wait_for_target else False
         logger.warning("Restarting ADB server for target %s", self.serial)
         try:
             subprocess.run(

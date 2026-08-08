@@ -180,6 +180,20 @@ class AndroidAdbRecoveryTest(unittest.TestCase):
         self.assertEqual(run.call_args_list[1].args[0], ["adb", "start-server"])
         self.assertEqual(run.call_count, 2)
 
+    def test_shared_host_can_disable_adb_server_restart(self):
+        env = self._env()
+        with mock.patch.dict(
+            android_gui_gen_env.os.environ,
+            {"GUI_REWALK_ALLOW_ADB_RESTART": "0"},
+        ), mock.patch.object(
+            android_gui_gen_env.subprocess, "run"
+        ) as run, mock.patch.object(
+            env, "_device_online", return_value=False
+        ):
+            self.assertFalse(env._restart_adb_server(wait_for_target=True))
+
+        run.assert_not_called()
+
     def test_get_obs_recovers_once_and_retries_current_screenshot(self):
         env = self._env()
         expected = object()

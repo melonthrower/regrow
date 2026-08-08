@@ -12,6 +12,9 @@ from gui_rewalk.src.core.visual_traversal.runtime.region_observation import (
     register_region_map,
     unresolved_region_ids,
 )
+from gui_rewalk.src.core.visual_traversal.runtime.agent_tools import (
+    ToolContext, current_region_directory, execute_agent_tool, tool_catalog,
+)
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 from gui_rewalk.src.core.visual_traversal.artifacts import ArtifactWriter
 from gui_rewalk.src.core.visual_traversal.runtime.contracts import (
@@ -23,6 +26,12 @@ from gui_rewalk.src.core.visual_traversal.state.registry import (
 from gui_rewalk.src.core.visual_traversal.state.resolver import (
     IdentityResolution,
 )
+
+
+def _png_bytes():
+    payload = io.BytesIO()
+    Image.new("RGB", (200, 120), "white").save(payload, format="PNG")
+    return payload.getvalue()
 
 
 class _Experiment:
@@ -164,6 +173,89 @@ def test_observes_only_one_selected_region_then_exposes_its_controls():
         "classification"] == "static"
     assert host._state_data["s1"]["semantic_blocks"][0][
         "viewport_bbox_1000"] == [0, 0, 500, 1000]
+
+
+def test_agent_inspect_region_tool_reuses_region_observation_contract():
+    host = _host(_Experiment())
+    host._state_data["s1"]["semantic_blocks"][0][
+        "viewport_bbox_1000"] = [0, 0, 500, 1000]
+    directory = current_region_directory(host, "s1")
+
+    result = execute_agent_tool(
+        ToolContext(
+            host=host,
+            state_id="s1",
+            observation={"screenshot": _png_bytes()},
+            page_graph={"state_ids_by_ref": {"p0": ["s1"]}},
+            region_directory=directory,
+        ),
+        {
+            "tool_name": "inspect_region",
+            "arguments": {"region_ref": "r0"},
+        },
+    )
+
+    assert result.status == "ok"
+    assert result.data["outcome"] == "updated"
+    assert result.data["evidence_images"] == ["current_full", "region_crop"]
+    assert result.data["region"]["observation_status"] == "complete"
+    assert result.data["region"]["controls"] == [{
+        "target": "Open details", "status": "pending"}]
+
+
+def test_agent_tool_catalog_declares_evidence_and_effect():
+    by_name = {row["name"]: row for row in tool_catalog()}
+
+    assert by_name["recall_page"]["evidence_mode"] == "none"
+    assert by_name["recall_page"]["effect"] == "read_only"
+    assert by_name["inspect_region"][
+        "evidence_mode"] == "current_and_region"
+    assert by_name["inspect_region"]["effect"] == "perception_write"
+
+
+def test_agent_tool_reports_missing_required_screenshot():
+    host = _host(_Experiment())
+    directory = current_region_directory(host, "s1")
+
+    result = execute_agent_tool(
+        ToolContext(
+            host=host,
+            state_id="s1",
+            observation={},
+            page_graph={},
+            region_directory=directory,
+        ),
+        {
+            "tool_name": "inspect_region",
+            "arguments": {"region_ref": "r0"},
+        },
+    )
+
+    assert result.status == "missing_evidence"
+    assert result.message == "current screenshot unavailable"
+
+
+def test_read_only_agent_tool_does_not_require_a_screenshot():
+    host = _host(_Experiment())
+
+    result = execute_agent_tool(
+        ToolContext(
+            host=host,
+            state_id="s1",
+            observation={},
+            page_graph={"state_ids_by_ref": {"p0": ["s1"]}},
+            region_directory=current_region_directory(host, "s1"),
+        ),
+        {
+            "tool_name": "recall_page",
+            "arguments": {"page_ref": "p0"},
+        },
+    )
+
+    assert result.status == "ok"
+    assert result.data["page_name"] == "Demo"
+    assert result.observation_changed is False
+    assert result.ledger_changed is False
 
 
 def test_region_inventory_elements_keep_the_localized_region_guard():
@@ -356,6 +448,51 @@ def test_new_region_map_uses_candidate_fallback_name_without_collision_probe(
     assert captured["proposed_page_name"] == "Network settings"
     assert "variant_of_state_id" not in captured
     assert "variant_candidate_state_ids" not in captured
+
+
+def test_known_fixture_stateful_landing_refreshes_live_inventory(monkeypatch):
+    from gui_rewalk.src.core.visual_traversal.state import registration
+
+    captured = {}
+    host = SimpleNamespace(
+        perception=SimpleNamespace(
+            use_semantic_inventory=True,
+            fixture_inventory_provider=lambda *_args: None,
+        ),
+        identity_resolver=SimpleNamespace(
+            resolve=lambda *_args, **_kwargs: IdentityResolution(
+                "known", "chats", "same page")),
+        review_debug=SimpleNamespace(
+            record_event=lambda *_args, **_kwargs: None),
+        _pending_transition={
+            "source_id": "chats",
+            "requires_fresh_observation": True,
+        },
+        _map_guided_preferred_state=None,
+        _map_guided_force_new=False,
+        _map_guided_occurrence_page_state=None,
+    )
+    monkeypatch.setattr(
+        registration, "_semantic_inventory_for_landing",
+        lambda *_args, **_kwargs: ["fresh-search-state"])
+    monkeypatch.setattr(
+        registration, "_refresh_passive_feedback_observation",
+        lambda _host, obs, elements: (obs, elements))
+
+    def register_semantic(current, _obs, _path, **kwargs):
+        captured["preferred_state"] = current._map_guided_preferred_state
+        captured["arrival_elements"] = kwargs["arrival_elements"]
+        return "chats", False
+
+    monkeypatch.setattr(
+        registration, "_register_semantic_observation", register_semantic)
+
+    assert registration.register_observation(
+        host, {"screenshot": b"after"}, []) == ("chats", False)
+    assert captured == {
+        "preferred_state": "chats",
+        "arrival_elements": ["fresh-search-state"],
+    }
 
 
 def test_page_identity_dismisses_interruption_before_region_map(monkeypatch):

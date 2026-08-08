@@ -105,8 +105,10 @@ class GUIGenAgent:
         self.actions: list[Any] = []
         self.observations: list[Any] = []
 
+        api_key = str(os.environ.get("DASHSCOPE_API_KEY") or "")
+        api_key = api_key.strip().lstrip("\ufeff").strip()
         self.model_client = openai.OpenAI(
-            api_key=os.environ.get("DASHSCOPE_API_KEY") or "sk-not-configured",
+            api_key=api_key or "sk-not-configured",
             base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
             http_client=httpx.Client(timeout=_vlm_timeout()),
             timeout=_vlm_timeout(),

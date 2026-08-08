@@ -1,0 +1,514 @@
+"""Frame-bound Region ledger for autonomous traversal."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+
+REGION_REVIEW_PROMPT = """\
+你是独立 Region Reviewer，只复核主探索 Agent 在最新完整截图上提出的 Region 划分，不规划动作，也不替主 Agent
+虚构截图中不存在的组件。框架会提供主 Agent 的顶层 reason、拟登记 Regions/entries、当前已登记 Regions，以及本次
+被引用的共享 Region 候选。
+
+Region 是用于全局去重和入口身份复用的稳定功能组件身份，不是页面中的矩形范围、通用内容容器、位置或布局槽位。
+同一 Region 可以在多个 Page 上出现；它的主要组件、组件角色和功能入口应保持稳定，使一次探索得到的入口身份和
+已验证结果能够在这些 occurrence 之间可靠复用。
+功能身份必须来自容器内具体、稳定的主要组件和入口语义。“承载当前页面内容”“中心工作区”或“主视图容器”只描述
+外层布局槽位，不是足以合并 Region 的功能角色；比较时必须越过外层矩形，检查里面实际执行什么功能。
+
+若 review_attempt 大于 1，previous_review 是你上一轮的完整裁决。主 Agent 已看到它，并用新的完整 proposal 和
+main_agent_reason 回应。结合最新截图判断它是否真正修正了缺口，或用具体视觉证据说明为什么仍不成立；不要仅重复
+上一轮结论。最多进行三次 Reviewer 裁决，第三次仍不能 approve 时框架以拒绝结束。
+
+只完成两项检查：
+1. partition：判断当前 proposal 是否把截图中的主要功能表面划分成合理的组件组。你不逐按钮审核入口覆盖，
+   也不因为漏掉一个按钮就要求增加一个 Region；具体漏掉哪些入口由后续 Entry Reviewer 检查。Region 应表示
+   工具栏、导航组、内容面板、设置组等有共同功能角色的组件组。单个按钮、图标或标签不能仅因未被登记就独立
+   成为 Region，应归入截图中可见的所属组件组；若 proposal 把它单独成区，或把本应属于同一组件组的控件拆成
+   多个碎片 Region，在 partition_issues 中直接说明划分问题。只有截图中确有一个尚无归属、可独立调查的功能表面
+   时，才报告缺少组件组，不能用按钮名代替组件组名称。
+
+   不要求把装饰、静态留白或不影响判断的临时横幅拆成 Region。应用内全局或顶级导航若会切换独立功能内容，
+   应作为一个功能组件组纳入划分；不能仅因为它属于顶栏、应用外壳或全局切换而省略。当前已选中的无效果标签
+   可以不登记为入口，但不能据此忽略整个导航组。最小化、最大化/还原和关闭属于窗口管理，不构成应用功能
+   Region，也不要求后续探索；其余可见应用控件应能归属于某个合理的功能组件组，但是否遗漏具体入口仍交给
+   Entry Reviewer。
+2. equivalence：逐一复核 proposal 中引用 equivalent_to_region_ref 的 Region。same 的必要条件是候选
+   component_signature 中列出的具体主要组件及关键入口功能与当前可见组件对应。若候选的具体入口在当前由服务不同
+   功能的入口取代，或主要组件已经换成另一组控件，必须判 different；不能把“都是空状态加主按钮”“都是控件面板”
+   这类控件外形或容器类型当成功能等价。动态数值、选中状态、同类内容实例和绝对位置可以不同，但不能改变控件身份、
+   功能或结果。若只是使用同一中心工作区、外层容器或空间槽位，必须越过外层容器比较内部功能组件；外层容器相同不能
+   抵消内部冲突。再问：若把候选 Region 已登记的入口身份和已验证结果应用到当前 Region，是否仍然准确？只有具体组件、
+   入口语义和迁移结果都明确对应时才判 same。明确不同判 different；看不清判 uncertain。
+   每条 same 的 reason 必须点名候选签名和当前截图中至少一个功能相同的具体内部组件或入口；若理由只能说 workspace、
+   container、structural role 或相同位置，则没有满足 same 的必要条件，应判 different。等价检查只比较应用功能组件；
+   bbox 覆盖窗口管理控件或 summary 误提它们属于 partition_issues，不会单独把其他稳定功能组件判成 different。同一稳定
+   工具栏或导航组件组中的入口可以承担不同动作，不能只因某个入口是创建动作、其他入口是切换动作就把该入口拆成新 Region。
+
+同时检查主 Agent 的 reason 是否与截图、proposal 和上述划分规则一致。若理由与视觉证据或 proposal 矛盾，
+把具体矛盾写入 partition_issues；不再另设一致性布尔值。被通知、弹窗或其他前景层完全遮住的组件不能根据主 Agent
+描述、应用惯例或历史画面补全为当前可见。若遮挡使组件边界无法可靠判断，返回 uncertain；不要把入口级遗漏
+升级成 Region 划分问题，也不要只做关键词匹配。
+
+decision=approve 仅当 partition_issues 为空，且每条等价检查都有明确 same 或 different 结论。划分不合理或理由矛盾时
+reject；关键视觉证据不足时 uncertain。equivalence_checks 必须与本次 proposal 中实际引用的
+(region_name, region_ref) 一一对应；没有引用时返回空数组。reason 说明总裁决依据。
+"""
+
+
+REGION_REVIEW_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "decision": {"type": "string", "enum": [
+            "approve", "reject", "uncertain",
+        ]},
+        "partition_issues": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+        },
+        "equivalence_checks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "region_name": {"type": "string"},
+                    "region_ref": {"type": "string"},
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["same", "different", "uncertain"],
+                        "description": (
+                            "Use same only when concrete inner functional "
+                            "components and entry semantics correspond. Use "
+                            "different when only the outer container or layout "
+                            "slot remains while inner functions change."
+                        ),
+                    },
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": [
+                    "region_name", "region_ref", "verdict", "reason",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "decision", "partition_issues", "equivalence_checks", "reason",
+    ],
+    "additionalProperties": False,
+}
+
+
+class RegionProtocolError(ValueError):
+    """A main-Agent Region update does not satisfy the ledger contract."""
+
+
+class StaleFrameError(RegionProtocolError):
+    """A Region update or temporary geometry belongs to an older screenshot."""
+
+
+def screenshot_frame_id(screenshot: bytes) -> str:
+    """Create the frame identity used to bind temporary Region geometry."""
+    if not isinstance(screenshot, bytes) or not screenshot:
+        raise RegionProtocolError("screenshot must be non-empty bytes")
+    return hashlib.sha256(screenshot).hexdigest()
+
+
+def _text(value: Any, *, limit: int) -> str:
+    return " ".join(str(value or "").strip().split())[:limit]
+
+
+def _key(value: Any) -> str:
+    return _text(value, limit=160).casefold()
+
+
+def normalize_bbox_1000(value: Any) -> Optional[List[float]]:
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise RegionProtocolError("bbox_1000 must be [x1,y1,x2,y2]")
+    try:
+        x1, y1, x2, y2 = [float(item) for item in value]
+    except (TypeError, ValueError) as exc:
+        raise RegionProtocolError("bbox_1000 values must be numbers") from exc
+    if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
+        raise RegionProtocolError("bbox_1000 is outside the 0..1000 full-screen range")
+    return [x1, y1, x2, y2]
+
+
+class AutonomousRegionState:
+    """Main-Agent Region facts plus current-frame temporary geometry."""
+
+    def __init__(self) -> None:
+        self.current_frame_id = ""
+        self._regions: Dict[str, Dict[str, Any]] = {}
+        self._current_bboxes: Dict[str, Dict[str, Any]] = {}
+
+    @classmethod
+    def from_snapshot(cls, payload: Dict[str, Any]) -> "AutonomousRegionState":
+        """Restore durable Region facts while discarding stale geometry."""
+        state = cls()
+        for raw in payload.get("regions") or []:
+            if not isinstance(raw, dict):
+                continue
+            name = _text(raw.get("name"), limit=160)
+            if not name:
+                continue
+            legacy_observations = raw.get("observations")
+            legacy_last_frame = ""
+            if (not bool(raw.get("coverage_complete"))
+                    and isinstance(legacy_observations, list)
+                    and legacy_observations
+                    and isinstance(legacy_observations[-1], dict)):
+                legacy_last_frame = str(
+                    legacy_observations[-1].get("frame_id") or "")
+            state._regions[_key(name)] = {
+                "name": name,
+                "summary": _text(raw.get("summary"), limit=500),
+                "survey_memory": _text(
+                    raw.get("survey_memory"), limit=1200),
+                "region_ref": _text(raw.get("region_ref"), limit=80),
+                "equivalence_reason": _text(
+                    raw.get("equivalence_reason"), limit=500),
+                "last_incomplete_frame_id": _text(
+                    raw.get("last_incomplete_frame_id") or legacy_last_frame,
+                    limit=128,
+                ),
+                "coverage_complete": bool(raw.get("coverage_complete")),
+            }
+        return state
+
+    def observe_frame(self, frame_id: str) -> Dict[str, Any]:
+        frame_id = _text(frame_id, limit=128)
+        if not frame_id:
+            raise RegionProtocolError("frame_id must be non-empty")
+        if frame_id == self.current_frame_id:
+            return {"changed": False}
+        self.current_frame_id = frame_id
+        self._current_bboxes.clear()
+        return {"changed": True}
+
+    def apply_agent_update(
+        self,
+        changes: Sequence[Dict[str, Any]],
+        *,
+        frame_id: str,
+    ) -> List[str]:
+        """Apply a frame-bound Region delta authored by the main Agent."""
+        if self.current_frame_id != str(frame_id or ""):
+            raise StaleFrameError("Agent page_update belongs to a stale frame")
+        updated: List[str] = []
+        for raw in changes:
+            if not isinstance(raw, dict):
+                raise RegionProtocolError("each page_update Region must be an object")
+            region_name = _text(raw.get("name"), limit=160)
+            if not region_name:
+                raise RegionProtocolError("page_update Region requires name")
+            complete = raw.get("coverage_complete")
+            if not isinstance(complete, bool):
+                raise RegionProtocolError(
+                    "page_update Region coverage_complete must be boolean")
+            patch = {
+                "name": region_name,
+                "summary": _text(raw.get("summary"), limit=500),
+                "survey_memory": _text(
+                    raw.get("survey_memory"), limit=1200),
+                "region_ref": _text(raw.get("region_ref"), limit=80),
+                "equivalence_reason": _text(
+                    raw.get("equivalence_reason"), limit=500),
+                "bbox_1000": normalize_bbox_1000(raw.get("bbox_1000")),
+                "coverage_complete": complete,
+            }
+            updated.append(self._merge_patch(patch, frame_id=frame_id))
+        return updated
+
+    def _merge_patch(self, patch: Dict[str, Any], *, frame_id: str) -> str:
+        region_key = _key(patch["name"])
+        region = self._regions.setdefault(region_key, {
+            "name": patch["name"],
+            "summary": "",
+            "survey_memory": "",
+            "region_ref": "",
+            "equivalence_reason": "",
+            "last_incomplete_frame_id": "",
+            "coverage_complete": False,
+        })
+        if patch["summary"]:
+            region["summary"] = patch["summary"]
+        if patch["survey_memory"]:
+            region["survey_memory"] = patch["survey_memory"]
+        if patch["region_ref"]:
+            region["region_ref"] = patch["region_ref"]
+        if patch["equivalence_reason"]:
+            region["equivalence_reason"] = patch["equivalence_reason"]
+        bbox = patch["bbox_1000"]
+        if bbox is not None:
+            self._current_bboxes[region_key] = {
+                "frame_id": frame_id,
+                "bbox_1000": list(bbox),
+            }
+        region["coverage_complete"] = patch["coverage_complete"]
+        region["last_incomplete_frame_id"] = (
+            "" if patch["coverage_complete"] else frame_id
+        )
+        return region["name"]
+
+    def region(self, region_name: str) -> Optional[Dict[str, Any]]:
+        region = self._regions.get(_key(region_name))
+        return deepcopy(region) if region is not None else None
+
+    def set_coverage_complete(self, region_name: str, complete: bool) -> None:
+        """Finalize coverage after same-turn entry items have been processed."""
+        region = self._regions.get(_key(region_name))
+        if region is None:
+            raise RegionProtocolError("unknown Region")
+        if not isinstance(complete, bool):
+            raise RegionProtocolError("coverage_complete must be boolean")
+        region["coverage_complete"] = complete
+        if complete:
+            region["last_incomplete_frame_id"] = ""
+
+    def set_region_ref(
+        self, region_name: str, region_ref: str, *, reason: str = "",
+    ) -> None:
+        """Bind one Page-local Region occurrence to an Agent-selected group."""
+        region = self._regions.get(_key(region_name))
+        if region is None:
+            raise RegionProtocolError("unknown Region")
+        ref = _text(region_ref, limit=80)
+        if not ref:
+            raise RegionProtocolError("region_ref must be non-empty")
+        region["region_ref"] = ref
+        if reason:
+            region["equivalence_reason"] = _text(reason, limit=500)
+
+    def remap_region_ref(self, old_ref: str, new_ref: str) -> None:
+        """Apply one explicit group merge to every local occurrence."""
+        old_ref = _text(old_ref, limit=80)
+        new_ref = _text(new_ref, limit=80)
+        if not old_ref or not new_ref or old_ref == new_ref:
+            return
+        for region in self._regions.values():
+            if region.get("region_ref") == old_ref:
+                region["region_ref"] = new_ref
+
+    def snapshot(self) -> Dict[str, Any]:
+        regions = deepcopy(list(self._regions.values()))
+        for region in regions:
+            region["acceptance_status"] = (
+                "complete" if region["coverage_complete"] else "partial")
+        return {
+            "schema": "gui_rewalk.autonomous_regions.v5",
+            "current_frame_id": self.current_frame_id,
+            "regions": regions,
+            "current_bboxes": deepcopy(self._current_bboxes),
+            "coverage_complete": bool(regions) and all(
+                region["coverage_complete"] for region in regions),
+        }
+
+
+class AutonomousRegionRegistry:
+    """Agent-authored cross-Page Region groups without visual/text matching."""
+
+    def __init__(self) -> None:
+        self._groups: Dict[str, Dict[str, Any]] = {}
+        self._occurrences: Dict[Tuple[str, str], str] = {}
+        self._next_region = 1
+
+    @staticmethod
+    def _occurrence_key(page_name: str, region_name: str) -> Tuple[str, str]:
+        return _key(page_name), _key(region_name)
+
+    @property
+    def refs(self) -> Tuple[str, ...]:
+        return tuple(self._groups)
+
+    def has(self, region_ref: str) -> bool:
+        return str(region_ref or "").strip() in self._groups
+
+    def region_ref(self, page_name: str, region_name: str) -> str:
+        return self._occurrences.get(
+            self._occurrence_key(page_name, region_name), "")
+
+    def bind(
+        self,
+        *,
+        page_name: str,
+        region_name: str,
+        summary: str = "",
+        equivalent_to_region_ref: str = "",
+        reason: str = "",
+    ) -> tuple[str, str]:
+        """Bind an occurrence; return ``(kept_ref, merged_old_ref)``."""
+        page_name = _text(page_name, limit=160)
+        region_name = _text(region_name, limit=160)
+        if not page_name or not region_name:
+            raise RegionProtocolError(
+                "Region group binding requires page_name and region_name")
+        key = self._occurrence_key(page_name, region_name)
+        current_ref = self._occurrences.get(key, "")
+        requested_ref = _text(equivalent_to_region_ref, limit=80)
+        if requested_ref and requested_ref not in self._groups:
+            raise RegionProtocolError(
+                f"unknown equivalent_to_region_ref: {requested_ref}")
+
+        merged_old_ref = ""
+        if requested_ref:
+            region_ref = requested_ref
+            if current_ref and current_ref != requested_ref:
+                self._merge(requested_ref, current_ref)
+                merged_old_ref = current_ref
+        elif current_ref:
+            region_ref = current_ref
+        else:
+            region_ref = f"rg{self._next_region}"
+            self._next_region += 1
+            self._groups[region_ref] = {
+                "region_ref": region_ref,
+                "representative": {
+                    "page_name": page_name,
+                    "region_name": region_name,
+                },
+                "summary": "",
+                "occurrences": [],
+            }
+
+        group = self._groups[region_ref]
+        if summary and not group.get("summary"):
+            group["summary"] = _text(summary, limit=500)
+        occurrence = {
+            "page_name": page_name,
+            "region_name": region_name,
+        }
+        if reason:
+            occurrence["reason"] = _text(reason, limit=500)
+        existing = next((
+            item for item in group["occurrences"]
+            if self._occurrence_key(
+                item.get("page_name"), item.get("region_name")) == key
+        ), None)
+        if existing is None:
+            group["occurrences"].append(occurrence)
+        elif reason:
+            existing["reason"] = occurrence["reason"]
+        self._occurrences[key] = region_ref
+        return region_ref, merged_old_ref
+
+    def _merge(self, keep_ref: str, drop_ref: str) -> None:
+        if keep_ref == drop_ref:
+            return
+        keep = self._groups.get(keep_ref)
+        drop = self._groups.get(drop_ref)
+        if keep is None or drop is None:
+            raise RegionProtocolError("Region group merge references unknown group")
+        if not keep.get("summary") and drop.get("summary"):
+            keep["summary"] = drop["summary"]
+        known = {
+            self._occurrence_key(item.get("page_name"), item.get("region_name"))
+            for item in keep.get("occurrences") or []
+        }
+        for occurrence in drop.get("occurrences") or []:
+            key = self._occurrence_key(
+                occurrence.get("page_name"), occurrence.get("region_name"))
+            if key not in known:
+                keep["occurrences"].append(deepcopy(occurrence))
+                known.add(key)
+            self._occurrences[key] = keep_ref
+        del self._groups[drop_ref]
+
+    def candidates(self) -> List[Dict[str, Any]]:
+        return [deepcopy(group) for group in self._groups.values()]
+
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "schema": "gui_rewalk.autonomous_region_groups.v1",
+            "next_region": self._next_region,
+            "groups": self.candidates(),
+        }
+
+    @classmethod
+    def from_snapshot(
+        cls,
+        payload: Dict[str, Any],
+        *,
+        page_states: Optional[Dict[str, AutonomousRegionState]] = None,
+    ) -> "AutonomousRegionRegistry":
+        registry = cls()
+        max_ref = 0
+        for raw in payload.get("groups") or []:
+            if not isinstance(raw, dict):
+                continue
+            region_ref = _text(raw.get("region_ref"), limit=80)
+            representative = raw.get("representative") or {}
+            if not region_ref or not isinstance(representative, dict):
+                continue
+            group = {
+                "region_ref": region_ref,
+                "representative": {
+                    "page_name": _text(
+                        representative.get("page_name"), limit=160),
+                    "region_name": _text(
+                        representative.get("region_name"), limit=160),
+                },
+                "summary": _text(raw.get("summary"), limit=500),
+                "occurrences": [],
+            }
+            registry._groups[region_ref] = group
+            if region_ref.startswith("rg") and region_ref[2:].isdigit():
+                max_ref = max(max_ref, int(region_ref[2:]))
+            for occurrence in raw.get("occurrences") or []:
+                if not isinstance(occurrence, dict):
+                    continue
+                page_name = _text(occurrence.get("page_name"), limit=160)
+                region_name = _text(occurrence.get("region_name"), limit=160)
+                if not page_name or not region_name:
+                    continue
+                normalized = {
+                    "page_name": page_name,
+                    "region_name": region_name,
+                }
+                if occurrence.get("reason"):
+                    normalized["reason"] = _text(
+                        occurrence.get("reason"), limit=500)
+                group["occurrences"].append(normalized)
+                registry._occurrences[
+                    registry._occurrence_key(page_name, region_name)
+                ] = region_ref
+        registry._next_region = max(
+            max_ref + 1, int(payload.get("next_region") or 1))
+
+        for page_key, state in (page_states or {}).items():
+            for region in state.snapshot().get("regions") or []:
+                region_name = str(region.get("name") or "").strip()
+                region_ref = str(region.get("region_ref") or "").strip()
+                if not region_name:
+                    continue
+                page_name = str(page_key)
+                if region_ref and registry.has(region_ref):
+                    registry.bind(
+                        page_name=page_name,
+                        region_name=region_name,
+                        summary=str(region.get("summary") or ""),
+                        equivalent_to_region_ref=region_ref,
+                    )
+                elif not registry.region_ref(page_name, region_name):
+                    new_ref, _ = registry.bind(
+                        page_name=page_name,
+                        region_name=region_name,
+                        summary=str(region.get("summary") or ""),
+                    )
+                    state.set_region_ref(region_name, new_ref)
+        return registry
+
+
+__all__ = [
+    "AutonomousRegionRegistry",
+    "AutonomousRegionState",
+    "RegionProtocolError",
+    "StaleFrameError",
+    "normalize_bbox_1000",
+    "screenshot_frame_id",
+]

@@ -99,10 +99,23 @@ headless 浏览器和离线 parser 测试不能替代已连接 emulator 上的�
 ### Local HTML visual backend
 
 `--vm_provider local_html --html_path <file>` 使用 `LocalHTMLGUIGenEnv` 在 headless Chromium 中直接
-承载仓库内 HTML fixture。该环境只向引擎提供固定视口 PNG、像素 click/type/press/scroll/drag/back、
-重载和关闭；Playwright 不参与 DOM 感知、元素定位、Page 身份、Router 或 oracle 比较。Mingle 推荐
-显式传 `--screen_width 412 --screen_height 915`，未传 `--html_path` 且 `app_name=mingle` 时使用
-`synthetic_mobile_app/index.html`。
+承载仓库内 HTML fixture。`--local_html_start_hash '#/<route>'` 可显式选择初始路由，默认保持
+`#/inbox`；非法或带空白的 hash 在浏览器启动前失败关闭。该环境只向引擎提供固定视口 PNG、像素
+click/type/press/scroll/drag/back、重载和关闭；Playwright 不参与 DOM 感知、元素定位、Page 身份、
+Router 或 oracle 比较。Mingle 推荐显式传 `--screen_width 412 --screen_height 915`，未传
+`--html_path` 且 `app_name=mingle` 时使用 `synthetic_mobile_app/index.html`。
+
+`--autonomous_test_target_edge 'SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION'` 只在
+`--autonomous-agent + local_html` 的 fresh run 中可用。它不向模型注入 DOM/oracle，也不替模型发现或
+定位按钮；只在 Agent 登记入口后把非目标入口从本轮调度中排除，并用真实 verified 动作和已登记落点
+给出单边通过/失败。该诊断不生成全遍历完成证书。
+
+`--autonomous_fixture_audit` 是另一条仅用于仓库 fixture 的运行后取证通道。它兼容
+`window.__mingle.snapshot()` 与四个快测页的 `window.__fixture.snapshot()`，在每个真实动作前后记录
+真实 fixture Page、命中的 `data-action-id`、外层/独立容器滚动位置、访问序列和 Back 来源状态。
+这些字段只写入 `autonomous_trace.json.fixture_audit`，不进入截图、Prompt、Page Identity、Region
+登记、grounding 或调度。`traversal_test_app/scripts/test_*.ps1` 的 `acceptance` 模式在运行结束后
+用这些真值与框架的 Page/Region/entry/ActionEdge 账本交叉生成 `quick_acceptance.json`。
 
 此后端不构造 Desktop/OSWorld 或 AndroidWorld 环境，不启动 VM/AVD，也跳过桌面 60 秒启动等待和
 应用生命周期安装。它用于快速隔离验证 screenshot/VLM、像素 grounding、StateGraph、Router、滚动

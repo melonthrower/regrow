@@ -213,6 +213,17 @@ class LocalHTMLGUIGenEnv:
         asset = Path(html_path).expanduser().resolve()
         if not asset.is_file():
             raise FileNotFoundError(f"local_html asset does not exist: {asset}")
+        start_hash = str(start_hash or "")
+        if (
+            not start_hash.startswith("#/")
+            or len(start_hash) <= 2
+            or start_hash != start_hash.strip()
+            or any(char.isspace() for char in start_hash)
+            or "#" in start_hash[1:]
+        ):
+            raise ValueError(
+                "local_html start_hash must use format '#/<route>' without "
+                f"whitespace or a second '#'; got {start_hash!r}")
         self.path_to_vm = str(asset)
         self.action_space = action_space
         self.screen_size = tuple(int(value) for value in screen_size)
@@ -222,6 +233,7 @@ class LocalHTMLGUIGenEnv:
         self.platform_kind = (
             str(platform_kind or "").strip().casefold()
             or ("android" if self.screen_size[0] <= 600 else "local_html"))
+        self.start_hash = start_hash
         self.start_url = asset.as_uri() + start_hash
         self.is_environment_used = False
         self.action_history = []
@@ -407,6 +419,65 @@ class LocalHTMLGUIGenEnv:
               };
             }""",
             bool(full_surface),
+        ) or {})
+
+    def autonomous_fixture_audit(
+        self, action: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Record fixture truth for post-run acceptance, never model input."""
+        params = LocalHTMLController._params(action or {})
+        action_type = str((action or {}).get("action_type") or "").casefold()
+        point = None
+        if action_type in {"click", "double_click", "right_click"}:
+            try:
+                point = [float(params["x"]), float(params["y"])]
+            except (KeyError, TypeError, ValueError):
+                point = None
+        return dict(self._page.evaluate(
+            """(point) => {
+              const api = window.__mingle || window.__fixture;
+              if (!api?.snapshot) return {};
+              const snapshot = api.snapshot();
+              const surface = document.querySelector("[data-surface-id]")
+                ?.dataset.surfaceId || "";
+              let control = null;
+              if (point) {
+                control = document.elementFromPoint(point[0], point[1])
+                  ?.closest("[data-action-id], button") || null;
+              }
+              const doc = document.documentElement;
+              const maxY = Math.max(0, doc.scrollHeight - innerHeight);
+              const scrollRegions = Object.fromEntries(
+                [...document.querySelectorAll("[data-scroll-region-id]")].map(node => {
+                  const max = Math.max(0, node.scrollHeight - node.clientHeight);
+                  return [node.dataset.scrollRegionId, {
+                    y: Math.round(node.scrollTop), max_y: Math.round(max),
+                    top: node.scrollTop <= 4, bottom: node.scrollTop >= max - 4,
+                  }];
+                })
+              );
+              return {
+                page: snapshot.page || snapshot.pageId || "", surface,
+                state: snapshot.state || {},
+                action_id: control?.dataset.actionId || "",
+                action_label: control?.getAttribute("aria-label")
+                  || (control?.innerText || "").trim(),
+                control_id: control?.id || "",
+                action_disabled: Boolean(control?.disabled),
+                route: location.hash || "",
+                visits: Array.isArray(snapshot.visits) ? snapshot.visits : [],
+                active_entry: snapshot.activeEntry || "",
+                history_source: history.state?.from || "",
+                back_enabled: document.querySelector("#back")
+                  ? !document.querySelector("#back").disabled : null,
+                scroll: {
+                  y: Math.round(scrollY), max_y: Math.round(maxY),
+                  top: scrollY <= 4, bottom: scrollY >= maxY - 4,
+                },
+                scroll_regions: scrollRegions,
+              };
+            }""",
+            point,
         ) or {})
 
     def resolve_fixture_grounding(self, element: Any) -> Dict[str, Any]:

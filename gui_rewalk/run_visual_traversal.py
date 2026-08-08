@@ -7,7 +7,10 @@ Two modes:
                                      screenshot and write structured artifacts.
                                      No VM is started.
 
-  (default)                          Full BFS visual traversal on the VM.
+  --autonomous-agent                Let one Codex multimodal model observe,
+                                     act and assess results directly.
+
+  (default)                         Guided semantic visual traversal.
 
 """
 
@@ -30,6 +33,19 @@ logging.basicConfig(level=logging.INFO,
 logger = logging.getLogger("visual_traversal.entry")
 
 
+def _parse_autonomous_test_target_edge(value: str) -> dict[str, str]:
+    parts = str(value or "").split("::")
+    if len(parts) != 3 or not all(part.strip() for part in parts):
+        raise argparse.ArgumentTypeError(
+            "target edge must use "
+            "'SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION' format")
+    return {
+        "source_page": parts[0].strip(),
+        "target": parts[1].strip(),
+        "expected_destination": parts[2].strip(),
+    }
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Screenshot-driven semantic VLM traversal")
     # perception-only mode
@@ -44,6 +60,10 @@ def parse_args() -> argparse.Namespace:
         "--html_path", default="",
         help="Standalone HTML file for --vm_provider local_html. Defaults to "
              "synthetic_mobile_app/index.html when --app_name mingle.")
+    p.add_argument(
+        "--local_html_start_hash", default="#/inbox", metavar="HASH",
+        help="Initial route for --vm_provider local_html in '#/<route>' "
+             "format (default: #/inbox).")
     p.add_argument("--screen_width", type=int, default=1920)
     p.add_argument("--screen_height", type=int, default=1080)
     p.add_argument("--headless", action="store_true")
@@ -63,6 +83,23 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max_tokens", type=int, default=1500)
     p.add_argument("--temperature", type=float, default=0.5)
     p.add_argument("--enable_thinking", action="store_true")
+    p.add_argument(
+        "--explorer_codex_model", default="", metavar="MODEL",
+        help="Optional Codex CLI model for Explorer choices and bounded "
+             "target-exploration tasks; all other perception, review, identity and "
+             "execution roles are unchanged.")
+    p.add_argument(
+        "--autonomous-agent", action="store_true",
+        help="Run the independent screenshot-driven exploration loop. The model "
+             "reports function entries, while the framework dispatches one entry "
+             "task and the model chooses its route, coordinates and recovery.")
+    p.add_argument(
+        "--autonomous-backend", choices=("qwen_api", "codex_cli"),
+        default="qwen_api",
+        help="Model transport for --autonomous-agent (default: qwen_api).")
+    p.add_argument(
+        "--autonomous-model", default="qwen3.7-plus", metavar="MODEL",
+        help="Model used for --autonomous-agent (default: qwen3.7-plus).")
     p.add_argument(
         "--vlm_response_cache", default="", metavar="DIR",
         help="Optional persistent exact-request cache for raw VLM replies. A "
@@ -109,6 +146,19 @@ def parse_args() -> argparse.Namespace:
         "--fixture_oracle_grounding", choices=["on", "off"], default="off",
         help="Fixture-only local_html diagnostic: on bypasses target grounding "
              "and reviewer calls and supplies exact current-frame click geometry.")
+    p.add_argument(
+        "--autonomous_fixture_audit", action="store_true",
+        help="Local-HTML autonomous acceptance only: record exact fixture page, "
+             "surface, state and clicked action id after decisions. This data is "
+             "saved after the fact and is never included in the model prompt.")
+    p.add_argument(
+        "--autonomous_test_target_edge",
+        type=_parse_autonomous_test_target_edge,
+        default=None,
+        metavar="SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION",
+        help="Local-HTML test mode: discover and execute only this exact source "
+             "Page/button edge. Other discovered entries remain factual but are "
+             "excluded from this run; success requires a real verified action.")
     p.add_argument(
         "--block_first_inventory", action="store_true",
         help="Perception-only experiment: map geometry-free semantic Regions, "
@@ -417,8 +467,11 @@ def run_perception_only(args) -> int:
 
 def run_full(args) -> int:
     from gui_rewalk.env.gui_gen_agent import GUIGenAgent
-    from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
-    from gui_rewalk.src.core.visual_traversal import visual_engine
+    if getattr(args, "autonomous_agent", False):
+        from gui_rewalk.src.core.visual_traversal.runtime import autonomous_loop
+    else:
+        from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
+        from gui_rewalk.src.core.visual_traversal import visual_engine
 
     if getattr(args, "resume", None):
         resume_candidate = os.path.abspath(args.resume)
@@ -475,6 +528,7 @@ def run_full(args) -> int:
             action_space=agent.action_space,
             screen_size=(args.screen_width, args.screen_height),
             clean_start=bool(getattr(args, "clean_start", False)),
+            start_hash=getattr(args, "local_html_start_hash", "#/inbox"),
             fixture_oracle_inventory=(getattr(
                 args, "fixture_oracle_inventory", "off") == "on"),
             fixture_oracle_grounding=(getattr(
@@ -493,10 +547,12 @@ def run_full(args) -> int:
             screen_size=(args.screen_width, args.screen_height),
             headless=args.headless, os_type="Ubuntu",
         )
-    perception = VisualPerception(None, agent=agent)
-    perception.use_semantic_inventory = True
-    if bool(getattr(env, "fixture_oracle_inventory", False)):
-        perception.fixture_inventory_provider = env.fixture_semantic_inventory
+    perception = None
+    if not getattr(args, "autonomous_agent", False):
+        perception = VisualPerception(None, agent=agent)
+        perception.use_semantic_inventory = True
+        if bool(getattr(env, "fixture_oracle_inventory", False)):
+            perception.fixture_inventory_provider = env.fixture_semantic_inventory
 
     # Standard graph layout: <result_dir>/<YYYYMMDD>/<app_name>/  (date / app /
     # graph files: graph.json, node_artifacts/, screenshots/). A same-day re-run
@@ -592,6 +648,31 @@ def run_full(args) -> int:
         return env._get_obs()
 
     try:
+        if getattr(args, "autonomous_agent", False):
+            graph = autonomous_loop.run(
+                env=env,
+                app_name=args.app_name,
+                output_root=output_root,
+                initial_obs=obs,
+                model=args.autonomous_model,
+                backend=args.autonomous_backend,
+                transport_agent=agent,
+                max_states=args.max_states,
+                max_actions=args.max_actions,
+                fixture_audit=(
+                    env.autonomous_fixture_audit
+                    if getattr(args, "autonomous_fixture_audit", False)
+                    else None),
+                target_edge_scope=getattr(
+                    args, "autonomous_test_target_edge", None),
+                resume_path=resume_graph_path or "",
+            )
+            logger.info(
+                "autonomous exploration stopped (%s) -> %s",
+                getattr(graph, "stop_reason", ""), output_root)
+            if getattr(args, "autonomous_test_target_edge", None):
+                return 0 if graph.stop_reason == "target_edge_verified" else 3
+            return 0
         graph = visual_engine.run(
             env=env, agent=agent, perception=perception, app_name=args.app_name,
             output_root=output_root, initial_obs=obs,
@@ -603,6 +684,8 @@ def run_full(args) -> int:
             verify_navigation_effect=getattr(
                 args, "verify_navigation_effect", True),
             verify_return_paths=getattr(args, "verify_return_paths", True),
+            explorer_codex_model=getattr(
+                args, "explorer_codex_model", ""),
             focus_guard_enabled=not is_local_html,
             desktop_window_owner=desktop_window_owner,
         )
@@ -633,6 +716,22 @@ def run_full(args) -> int:
 
 def main() -> int:
     args = parse_args()
+    if args.autonomous_agent:
+        if args.perception_only:
+            logger.error("--autonomous-agent is a traversal mode")
+            return 2
+        if args.require_complete:
+            logger.error(
+                "--autonomous-agent records the model stop and does not claim "
+                "the guided completion certificate")
+            return 2
+        if not str(args.autonomous_model or "").strip():
+            logger.error("--autonomous-model cannot be empty")
+            return 2
+        if (args.autonomous_backend == "qwen_api"
+                and not str(os.environ.get("DASHSCOPE_API_KEY") or "").strip()):
+            logger.error("DASHSCOPE_API_KEY is required for qwen_api")
+            return 2
     args.semantic_inventory = True
     fixture_inventory = args.fixture_oracle_inventory == "on"
     fixture_grounding = args.fixture_oracle_grounding == "on"
@@ -642,6 +741,27 @@ def main() -> int:
     if ((fixture_inventory or fixture_grounding)
             and args.vm_provider != "local_html"):
         logger.error("fixture oracle switches require --vm_provider local_html")
+        return 2
+    if args.autonomous_agent and (fixture_inventory or fixture_grounding):
+        logger.error(
+            "--autonomous-agent observes screenshots directly and does not use "
+            "fixture inventory or grounding")
+        return 2
+    if args.autonomous_fixture_audit and not (
+            args.autonomous_agent and args.vm_provider == "local_html"):
+        logger.error(
+            "--autonomous_fixture_audit requires --autonomous-agent with "
+            "--vm_provider local_html")
+        return 2
+    if args.autonomous_test_target_edge and not (
+            args.autonomous_agent and args.vm_provider == "local_html"):
+        logger.error(
+            "--autonomous_test_target_edge requires --autonomous-agent with "
+            "--vm_provider local_html")
+        return 2
+    if args.autonomous_test_target_edge and args.resume:
+        logger.error(
+            "--autonomous_test_target_edge requires a fresh run, not --resume")
         return 2
     if args.block_first_inventory and not args.perception_only:
         logger.error("--block_first_inventory currently requires --perception-only")

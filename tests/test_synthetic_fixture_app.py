@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import base64
-import io
 import json
 import re
 from pathlib import Path
 
-from PIL import Image
+from playwright.sync_api import sync_playwright
 
 from gui_rewalk.src.config.config import (
     APP_BINARY_MAP,
@@ -17,9 +16,7 @@ from gui_rewalk.src.core import app_lifecycle
 from gui_rewalk.src.core.visual_traversal.prompts.grounding import (
     SEMANTIC_INVENTORY_PROMPT,
 )
-from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
 from synthetic_app.qwen_responses import build_responses
-from synthetic_app.qwen_stub import QwenFixtureStub
 from synthetic_app.validate_graph import validate
 
 
@@ -143,9 +140,22 @@ def _happy_graph() -> dict:
 def test_oracle_ids_and_generated_pages_are_consistent() -> None:
     oracle = _oracle()
     page_ids = [page["id"] for page in oracle["pages"]]
-    assert len(page_ids) == len(set(page_ids)) == 8
+    assert len(page_ids) == len(set(page_ids)) == 9
     assert sum(page["scroll"]["classification"] == "scrollable" for page in oracle["pages"]) == 3
     assert {surface["kind"] for surface in oracle["surfaces"]} == {"popup_menu", "dialog"}
+
+    workspace = next(page for page in oracle["pages"] if page["id"] == "workspace")
+    nested = workspace["scroll"]["nested_regions"]
+    assert workspace["scroll"]["outer_page_scrolls"] is False
+    assert [region["depth_rank"] for region in nested] == [1, 2, 3]
+    assert {region["region_id"] for region in nested} == {
+        block["id"] for block in workspace["blocks"] if block["scrollable"]
+    }
+    assert {region["entry_control_id"] for region in nested} == {
+        control["id"] for control in workspace["controls"]
+        if control["block"].startswith("workspace.")
+        and control["block"] != "workspace.app_bar"
+    }
 
     known_pages = set(page_ids)
     for transition in oracle["transitions"]:
@@ -165,7 +175,7 @@ def test_oracle_ids_and_generated_pages_are_consistent() -> None:
         assert json.loads(match.group(1)) == oracle
 
 
-def test_qwen_shaped_responses_reuse_current_inventory_contract() -> None:
+def test_fixture_responses_remain_legacy_and_document_live_contract() -> None:
     responses = build_responses()
     persisted = json.loads((FIXTURE / "qwen_responses.json").read_text(encoding="utf-8"))
     assert persisted == responses
@@ -201,26 +211,88 @@ def test_qwen_shaped_responses_reuse_current_inventory_contract() -> None:
                 assert set(item) == required_element
                 assert item["category"] in {"navigation", "shallow", "dangerous", "display"}
 
-    # Persisted fixture answers retain the old rich oracle schema so fixture
-    # grounding can stay deterministic.  The live VLM contract is intentionally
-    # smaller: it only names the visible surface, blocks, and targets.
-    for field in {"page", "surface_kind", "blocks", "role", "elements", "name"}:
-        assert field in SEMANTIC_INVENTORY_PROMPT
+    # Persisted fixture answers retain the legacy rich fixture schema so the
+    # deterministic stub stays stable.  The current live VLM contract instead
+    # describes interface areas and their controls.
     for field in {
-        "category", "enabled", "stateful", "state_value", "risk",
-        "requires_permission",
+        "interface_summary", "surface_kind", "areas", "bbox_1000",
+        "controls", "name", "purpose", "execution_safety",
+    }:
+        assert f'"{field}"' in SEMANTIC_INVENTORY_PROMPT
+    for field in {
+        "category", "stateful", "state_value", "risk",
+        "requires_permission", "blocks", "elements", "role",
     }:
         assert f'"{field}"' not in SEMANTIC_INVENTORY_PROMPT
 
-    stream = io.BytesIO()
-    Image.new("RGB", (1365, 900), "white").save(stream, "PNG")
-    stub = QwenFixtureStub("settings.tips_on")
-    perception = VisualPerception(None, agent=stub, use_ocr=False)
-    elements = perception.semantic_inventory(stream.getvalue())
-    daily_tips = next(item for item in elements if item.name == "Daily digest")
-    assert perception.last_page_name == "Settings"
-    assert perception.last_surface_kind == "page"
-    assert daily_tips.stateful is False and daily_tips.state_value == ""
+def test_workspace_regions_scroll_independently_and_reveal_hidden_entries() -> None:
+    oracle = _oracle()
+    workspace = next(page for page in oracle["pages"] if page["id"] == "workspace")
+    truth = workspace["scroll"]["nested_regions"]
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1365, "height": 900})
+        page.goto((FIXTURE / "index.html").as_uri() + "#/workspace")
+        page.wait_for_function("window.__fixture?.snapshot().page === 'workspace'")
+
+        assert page.evaluate(
+            "document.scrollingElement.scrollHeight === innerHeight"
+        )
+        initial = page.evaluate("""
+            () => Object.fromEntries(
+              [...document.querySelectorAll('[data-scroll-region-id]')].map(node => {
+                const button = node.querySelector('button[data-action-id]');
+                return [node.dataset.scrollRegionId, {
+                  scrollTop: node.scrollTop,
+                  scrollHeight: node.scrollHeight,
+                  clientHeight: node.clientHeight,
+                  regionBottom: node.getBoundingClientRect().bottom,
+                  entryTop: button.getBoundingClientRect().top
+                }];
+              })
+            )
+        """)
+        assert set(initial) == {region["region_id"] for region in truth}
+        assert all(item["scrollHeight"] > item["clientHeight"] for item in initial.values())
+        assert all(item["scrollTop"] == 0 for item in initial.values())
+        assert all(item["entryTop"] >= item["regionBottom"] for item in initial.values())
+
+        revealed_depths = []
+        for region in truth:
+            page.eval_on_selector_all(
+                "[data-scroll-region-id]", "nodes => nodes.forEach(node => node.scrollTop = 0)"
+            )
+            selector = f'[data-scroll-region-id="{region["region_id"]}"]'
+            scroller = page.locator(selector)
+            button = scroller.get_by_role("button", name=region["entry_label"])
+            button.scroll_into_view_if_needed()
+
+            positions = page.evaluate("""
+                () => Object.fromEntries(
+                  [...document.querySelectorAll('[data-scroll-region-id]')]
+                    .map(node => [node.dataset.scrollRegionId, node.scrollTop])
+                )
+            """)
+            assert positions[region["region_id"]] > 0
+            assert all(
+                value == 0 for name, value in positions.items()
+                if name != region["region_id"]
+            )
+            assert page.evaluate("scrollY") == 0
+            revealed_depths.append(positions[region["region_id"]])
+
+            button.click()
+            assert page.locator("[data-workspace-status]").inner_text() == (
+                region["expected_outcome"]
+            )
+            assert page.locator("#fixture-app").get_attribute(
+                "data-workspace-selection"
+            ) == region["entry_control_id"]
+
+        assert revealed_depths == sorted(revealed_depths)
+        assert len(set(revealed_depths)) == 3
+        browser.close()
 
 
 def test_framework_fixture_launch_configuration_and_guest_install(monkeypatch, tmp_path) -> None:

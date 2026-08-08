@@ -493,6 +493,42 @@ def test_scroll_retry_scheduler_does_not_reinventory_known_state():
     assert outcome.stop is False
 
 
+def test_failed_scroll_retry_defers_audit_but_keeps_visible_frontier_open():
+    from types import SimpleNamespace
+    from gui_rewalk.src.core.visual_traversal.runtime.scheduling import (
+        prepare_current_scroll_audit,
+    )
+
+    record = {
+        "scope_id": "region:state:r0", "state_ids": ["state"],
+        "complete": False, "observations": 1,
+    }
+    events = []
+    host = SimpleNamespace(
+        graph=SimpleNamespace(
+            scroll_ledger={"region:state:r0": record}, stop_reason=""),
+        review_debug=SimpleNamespace(
+            record_event=lambda event, **payload: events.append(
+                (event, payload))),
+        _retry_incomplete_scroll_audit=lambda *_args: record.update(
+            observations=2),
+    )
+
+    first = prepare_current_scroll_audit(
+        host, "state", {"screenshot": b"frame"}, [], [], 0)
+    second = prepare_current_scroll_audit(
+        host, "state", {"screenshot": b"frame"}, [], [], 0)
+
+    assert first is not None and first.stop is False
+    assert second is None
+    assert host.graph.stop_reason == ""
+    assert record["complete"] is False
+    assert events == [("scroll_audit_deferred", {
+        "node": "state", "scopes": ["region:state:r0"],
+        "reason": "bounded retry remained incomplete",
+    })]
+
+
 def test_engine_passes_seed_region_crops_into_scroll_runtime():
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
         VisualTraversalEngine,

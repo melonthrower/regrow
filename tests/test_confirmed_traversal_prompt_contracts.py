@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 from types import SimpleNamespace
 
 from PIL import Image
@@ -82,11 +83,92 @@ def test_explorer_prompt_allows_qwen_to_choose_across_entries():
     assert "selected_entry_id" in prompt
     assert "自由选择任意一个入口" in prompt
     assert "选择列表中的第一个入口" not in prompt
-    assert "previous_results" in prompt
-    assert "framework_feedback" in prompt
+    assert "exploration_status" in prompt
+    assert "attempts" in prompt
+    assert "problems" in prompt
+    assert "没有 entry_id 的记录" in prompt
     assert "covered" not in prompt
     assert "semantic_only" not in prompt
     assert "expected_immediate_effect" not in prompt
+
+
+def test_explorer_sees_completed_target_but_cannot_select_it(monkeypatch):
+    captured = {}
+
+    def predict(_agent, _role, prompt, _images, _ledger, **_kwargs):
+        captured["prompt"] = prompt
+        return ('{"selected_entry_id":"e0",'
+                '"reason":"Settings remains untried."}'), None
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.visual_cache.predict_mm_role",
+        predict)
+    result = ExplorerAgent(object()).choose(
+        _png(),
+        {"function_entries": [
+            {
+                "entry_id": "e0", "target": "Settings",
+                "exploration_status": "untried",
+            },
+            {
+                "target": "Chat info", "exploration_status": "explored",
+                "previous_results": [{
+                    "observed_outcome": "Chat details opened",
+                    "verified": True,
+                }],
+            },
+        ]},
+        platform="desktop",
+    )
+
+    assert result["selected_entry_id"] == "e0"
+    assert '"target": "Chat info"' in captured["prompt"]
+    assert '"exploration_status": "explored"' in captured["prompt"]
+    assert '"entry_id": "e0"' in captured["prompt"]
+
+
+def test_explorer_can_use_codex_cli_model(monkeypatch, tmp_path):
+    captured = {}
+
+    monkeypatch.setattr(
+        ExplorerAgent, "_codex_command", staticmethod(lambda: ["codex-test"]))
+
+    def run(command, **kwargs):
+        captured.update(command=command, kwargs=kwargs)
+        output_path = command[command.index("-o") + 1]
+        Path(output_path).write_text(
+            '{"selected_entry_id":"e0","reason":"untried"}',
+            encoding="utf-8",
+        )
+        return SimpleNamespace(
+            returncode=0,
+            stdout='{"type":"thread.started","thread_id":"luna-thread"}\n',
+            stderr="",
+        )
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.agents.explorer.subprocess.run",
+        run)
+    explorer = ExplorerAgent(
+        None, codex_model="gpt-5.6-luna",
+        codex_temp_root=str(tmp_path))
+    result = explorer.choose(
+        _png(),
+        {"function_entries": [
+            {"entry_id": "e0", "target": "Settings"},
+        ]},
+        platform="desktop",
+    )
+
+    assert result["selected_entry_id"] == "e0"
+    assert captured["command"][:4] == [
+        "codex-test", "exec", "-m", "gpt-5.6-luna"]
+    assert explorer.last_backend_runs == [{
+        "backend": "codex_cli",
+        "model": "gpt-5.6-luna",
+        "thread_id": "luna-thread",
+        "returncode": 0,
+    }]
 
 
 def test_explorer_receives_the_latest_full_frame(monkeypatch):
@@ -257,13 +339,28 @@ def test_plan_candidate_passes_entry_target_and_locator_bbox_to_explorer():
             },
         }
 
+    def explore_target(_shot, _context):
+        return {
+            "decision": "act", "reason": "selected",
+            "current_page": {"kind": "known", "page_ref": "p0"},
+            "discovered_controls": [],
+            "next_action": {
+                "type": "CLICK", "target": "Add Alarm",
+                "point_1000": [500, 500], "direction": None,
+                "safety": "safe", "action_role": "goal",
+                "reason": "Explore Add Alarm.",
+                "expected_result": "Alarm editor opens.",
+            },
+        }
+
     host = SimpleNamespace(
         _is_touch=False,
         app_name="Clock",
-        explorer=SimpleNamespace(choose=choose),
+        explorer=SimpleNamespace(choose=choose, explore_target=explore_target),
+        router=SimpleNamespace(plan_route=lambda *_args: []),
         graph=SimpleNamespace(action_edges=[]),
         _state_data={"state": {
-            "page_name": "Alarms",
+            "page_name": "Alarms", "page_id": "alarms",
             "elements": [element],
             "semantic_blocks": [{
                 "region_id": "state:r0",
@@ -274,6 +371,9 @@ def test_plan_candidate_passes_entry_target_and_locator_bbox_to_explorer():
         }},
         _action_count=0,
         _active_state_mutation=None,
+        _element_exploration_task=None,
+        _explorer_deferred_regions=set(),
+        _explorer_region_failure_counts={},
         perception=SimpleNamespace(use_semantic_inventory=True),
         review_debug=SimpleNamespace(
             record_event=lambda *_args, **_kwargs: None,
@@ -288,7 +388,8 @@ def test_plan_candidate_passes_entry_target_and_locator_bbox_to_explorer():
         "entry_id": "e0",
         "target": "Add Alarm",
         "region_name": "Alarm content",
-        "region_description": "Alarm list and add entry",
+        "exploration_status": "untried",
+        "status_detail": "",
         "previous_results": [],
         "framework_feedback": [],
     }]

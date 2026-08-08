@@ -2,16 +2,31 @@
 from __future__ import annotations
 
 import copy
+import io
 import logging
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from ..action_space import action_is_targeted, normalize_native_action
+from PIL import Image
+
+from ..action_space import (
+    action_is_targeted, is_android, normalize_native_action,
+)
 
 from .contracts import (
     CandidateContext, PerceptionUnavailable, RunCursor, StageDirective,
     TraversalRuntimeHost,
+)
+from .element_task import (
+    active_element_task, finish_element_task, finish_resolved_goal,
+    compact_page_graph, start_element_task,
+    record_element_task_route, record_element_task_tool,
+    task_goal_action_verified, task_goal_resolved,
+    task_memory_for_prompt, task_progress_facts, task_route_guidance,
+)
+from .agent_tools import (
+    ToolContext, current_region_directory, execute_agent_tool, tool_catalog,
 )
 from .landing import (
     _clear_mutation_on_verified_baseline_return,
@@ -25,6 +40,74 @@ logger = logging.getLogger(__name__)
 
 MAX_TARGET_ROUTE_FAILURES = 2
 MAX_EXPLORER_REGION_FAILURES = 2
+
+
+def _direct_task_element(target: str, action_type: str):
+    """Create an observation-local label carrier for a direct Agent action."""
+    element_id = f"agent-{target}"
+    return SimpleNamespace(
+        id=element_id, uid=element_id, name=str(target or action_type),
+        region="agent_direct", region_id="", center=[0, 0],
+        interactive=True, enabled=True, category="navigation",
+        el_type="button", back=(action_type == "BACK"), selected=False,
+        stateful=False, state_key="", state_value="", effect_scope="",
+        reversible=None, risk="none", exploration_status="pending",
+        is_safe_stateful_surface=lambda: False,
+    )
+
+
+def _direct_task_action(platform: str, screenshot: bytes,
+                        payload: Dict[str, Any]):
+    action_type = str(payload.get("type") or "").strip().upper()
+    point = payload.get("point_1000")
+    pixel_point = None
+    if isinstance(point, list) and len(point) == 2:
+        try:
+            image = Image.open(io.BytesIO(screenshot))
+            pixel_point = [
+                round(float(point[0]) * max(0, image.width - 1) / 1000.0),
+                round(float(point[1]) * max(0, image.height - 1) / 1000.0),
+            ]
+        except (OSError, TypeError, ValueError):
+            return None, "current screenshot cannot resolve point_1000"
+    mobile = is_android(platform)
+    if action_type == "CLICK" and pixel_point is not None:
+        requested = (
+            {"action_type": "click", "x": pixel_point[0], "y": pixel_point[1]}
+            if mobile else
+            {"action_type": "CLICK", "parameters": {
+                "x": pixel_point[0], "y": pixel_point[1], "button": "left"}}
+        )
+    elif action_type == "SCROLL":
+        direction = str(payload.get("direction") or "").strip().casefold()
+        if mobile:
+            requested = {"action_type": "scroll", "direction": direction}
+            if pixel_point is not None:
+                requested.update({"x": pixel_point[0], "y": pixel_point[1]})
+        else:
+            dx, dy = {
+                "up": (0, 8), "down": (0, -8),
+                "left": (-8, 0), "right": (8, 0),
+            }.get(direction, (0, 0))
+            requested = {"action_type": "SCROLL", "parameters": {
+                "dx": dx, "dy": dy, "direction": direction, "amount": 1}}
+            if pixel_point is not None:
+                requested["parameters"].update({
+                    "x": pixel_point[0], "y": pixel_point[1]})
+    elif action_type == "BACK":
+        requested = (
+            {"action_type": "navigate_back"}
+            if mobile else
+            {"action_type": "PRESS", "parameters": {"key": "esc"}}
+        )
+    elif action_type == "WAIT":
+        requested = (
+            {"action_type": "wait"}
+            if mobile else {"action_type": "WAIT", "parameters": {}}
+        )
+    else:
+        return None, f"unsupported direct task action: {action_type}"
+    return normalize_native_action(requested, platform=platform)
 
 
 def _active_restore_candidate(host, active, element) -> bool:
@@ -386,6 +469,10 @@ def _qwen_frontier_choice(host: TraversalRuntimeHost, current_id: str,
             "explorer_route", node=current_id,
             step=host._action_count + 1, verdict="NO_SELECTION",
             reason=reason[:200],
+            candidate_pages=rows,
+            prompts=list(getattr(explorer, "last_prompts", []) or []),
+            backend_runs=list(getattr(
+                explorer, "last_backend_runs", []) or []),
             raw_responses=list(getattr(
                 explorer, "last_raw_responses", []) or []),
         )
@@ -397,6 +484,12 @@ def _qwen_frontier_choice(host: TraversalRuntimeHost, current_id: str,
         reason=str((decision or {}).get("reason") or "")[:200],
         selected_page=str(
             (host._state_data.get(target) or {}).get("page_name") or ""),
+        candidate_pages=rows,
+        prompts=list(getattr(explorer, "last_prompts", []) or []),
+        backend_runs=list(getattr(
+            explorer, "last_backend_runs", []) or []),
+        raw_responses=list(getattr(
+            explorer, "last_raw_responses", []) or []),
     )
     return target, False
 
@@ -527,6 +620,9 @@ def prepare_current_scroll_audit(
         host: TraversalRuntimeHost, state_id, observation,
         path, replay_hints, off_app_streak):
     """Finish the current state's first scroll audit before its controls run."""
+    deferred = getattr(host, "_scroll_audit_deferred_states", set())
+    if str(state_id) in deferred:
+        return None
     incomplete = _incomplete_scroll_records(host, state_id)
     if not incomplete:
         return None
@@ -551,11 +647,22 @@ def prepare_current_scroll_audit(
                 observation, off_app_streak,
             )
 
-    logger.error(
-        "scroll audit still incomplete for %s", state_id[:8])
-    host.graph.stop_reason = "scroll_incomplete"
+    logger.warning(
+        "scroll audit still incomplete for %s; preserving the incomplete "
+        "ledger and continuing visible target exploration", state_id[:8])
+    deferred.add(str(state_id))
+    host._scroll_audit_deferred_states = deferred
+    record_event = getattr(
+        getattr(host, "review_debug", None), "record_event", None)
+    if callable(record_event):
+        record_event(
+            "scroll_audit_deferred",
+            node=str(state_id),
+            scopes=[str(record.get("scope_id") or "") for record in incomplete],
+            reason="bounded retry remained incomplete",
+        )
     return SchedulingOutcome(
-        True, state_id, list(path), list(replay_hints),
+        False, state_id, list(path), list(replay_hints),
         observation, off_app_streak,
     )
 
@@ -628,10 +735,29 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
         else:
             nxt = None
     else:
-        nxt, qwen_stopped = _qwen_frontier_choice(
-            host, current_id, current_obs)
-        if qwen_stopped:
-            return outcome(True)
+        element_task = active_element_task(host)
+        task_target = str((element_task or {}).get("goal_state_id") or "")
+        if element_task is not None and task_target == str(current_id):
+            finish_element_task(
+                host, "deferred",
+                "no framework-approved action remained on the goal source",
+            )
+            element_task = None
+            task_target = ""
+        if (
+            task_target
+            and task_target != str(current_id)
+            and task_target in getattr(host, "_state_data", {})
+            and task_target not in getattr(host, "_route_blocked_targets", set())
+        ):
+            nxt = task_target
+        else:
+            nxt = None
+        if nxt is None:
+            nxt, qwen_stopped = _qwen_frontier_choice(
+                host, current_id, current_obs)
+            if qwen_stopped:
+                return outcome(True)
         if nxt is None:
             # Compatibility for deterministic fixtures or callers without a
             # Qwen route chooser.  The normal live engine always has one.
@@ -1029,10 +1155,13 @@ def schedule_frontier(host: TraversalRuntimeHost, state_id, observation,
         )
     host._route_blocked_targets.discard(nxt)
     getattr(host, "_route_target_failure_counts", {}).pop(nxt, None)
+    route_source_id = current_id
     current_id = landed_id
     current_path = list(landed_path)
     current_hints = list(landed_hints or [])
     current_obs = obs
+    record_element_task_route(
+        host, str(route_source_id), str(current_id), str(route_status))
     return outcome(False)
 
 
@@ -1104,6 +1233,77 @@ def _element_failures(host, state_id: str, element) -> List[Dict[str, Any]]:
         for reason, count in sorted(reason_counts.items())
         if str(reason) and int(count) > 0
     ]
+
+
+def _explorer_entry_record(host, state_id: str, element, *,
+                           entry_id: str = "") -> Dict[str, Any]:
+    """Describe one stable target using only recorded exploration facts."""
+    state_data = host._state_data.get(str(state_id)) or {}
+    element_region_id = str(getattr(element, "region_id", "") or "")
+    element_region_role = str(getattr(element, "region", "") or "")
+    region_block = next((
+        block for block in state_data.get("semantic_blocks") or []
+        if (
+            element_region_id
+            and str(block.get("region_id") or "") == element_region_id
+        ) or (
+            not element_region_id
+            and element_region_role
+            and str(block.get("role") or "") == element_region_role
+        )
+    ), {})
+    attempts = [{
+        key: value for key, value in attempt.items() if key != "action"
+    } for attempt in _element_attempts(host, state_id, element)[-3:]]
+    problems = _element_failures(host, state_id, element)
+    raw_status = str(
+        getattr(element, "exploration_status", "") or "").strip()
+    if raw_status in {"complete", "covered"}:
+        status = "explored"
+    elif raw_status == "semantic_only":
+        status = "observed_without_action"
+    elif raw_status == "terminal":
+        status = "not_selectable"
+    elif attempts or problems:
+        status = "available_with_previous_problem"
+    else:
+        status = "untried"
+    detail = str(
+        getattr(element, "exploration_reason", "")
+        or getattr(element, "abnormal_reason", "")
+        or getattr(element, "blocked_reason", "")
+        or ""
+    )
+    record = {
+        "target": str(getattr(element, "name", "") or ""),
+        "region_name": str(
+            region_block.get("role") or element_region_role),
+        "exploration_status": status,
+        "status_detail": detail,
+        "previous_results": attempts,
+        "framework_feedback": problems,
+    }
+    if entry_id:
+        record["entry_id"] = entry_id
+    return record
+
+
+def _route_step_element(state_data, step):
+    """Resolve the first verified route step to a current stable element."""
+    wanted_id = str((step or {}).get("element_id") or "")
+    wanted_name = str((step or {}).get("target") or "").strip().casefold()
+    for element in state_data.get("elements") or []:
+        if wanted_id and str(getattr(element, "id", "") or "") == wanted_id:
+            return element
+    if wanted_name:
+        matches = [
+            element for element in state_data.get("elements") or []
+            if str(getattr(element, "name", "") or "").strip().casefold()
+            == wanted_name
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return None
 
 
 def _apply_verified_stable_control_coverage(
@@ -1359,6 +1559,8 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
                         else host._frame_state_id(
                             cursor.observation, candidates)),
                     action=action, targeted=True,
+                    exploration_task_id=str((
+                        active_element_task(host) or {}).get("task_id") or ""),
                 ),
             )
     # The current Explorer contract exposes CLICK only.  A source-local,
@@ -1423,6 +1625,8 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
                     else host._frame_state_id(
                         cursor.observation, candidates)),
                 action=action, targeted=True,
+                exploration_task_id=str((
+                    active_element_task(host) or {}).get("task_id") or ""),
             ),
         )
     pending_ids = {
@@ -1432,62 +1636,29 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
     pending_buttons = []
     state_data = host._state_data.get(cursor.state_id) or {}
     for element in region_candidates:
-        attempts = _element_attempts(host, cursor.state_id, element)
         choice_id = pending_ids.get(id(element), "")
         if choice_id:
-            element_region_id = str(
-                getattr(element, "region_id", "") or "")
-            element_region_role = str(
-                getattr(element, "region", "") or "")
-            region_block = next((
-                block for block in (
-                    state_data.get("semantic_blocks") or [])
-                if (
-                    element_region_id
-                    and str(block.get("region_id") or "")
-                    == element_region_id
-                ) or (
-                    not element_region_id
-                    and element_region_role
-                    and str(block.get("role") or "")
-                    == element_region_role
-                )
-            ), {})
-            pending_buttons.append({
-                "entry_id": choice_id,
-                "target": str(element.name),
-                "region_name": str(
-                    region_block.get("role") or element_region_role),
-                "region_description": str(
-                    region_block.get("description")
-                    or element_region_role),
-                "previous_results": attempts[-4:],
-                "framework_feedback": _element_failures(
-                    host, cursor.state_id, element),
-            })
+            pending_buttons.append(_explorer_entry_record(
+                host, cursor.state_id, element, entry_id=choice_id))
+    pending_object_ids = {id(element) for element in region_candidates}
+    for element in state_data.get("elements") or []:
+        if id(element) in pending_object_ids:
+            continue
+        status = str(getattr(element, "exploration_status", "") or "")
+        if status not in {"complete", "covered", "semantic_only", "terminal"}:
+            continue
+        pending_buttons.append(_explorer_entry_record(
+            host, cursor.state_id, element))
     by_choice = {
         pending_ids[id(element)]: element for element in region_candidates
     }
-    decision = {}
     explorer = getattr(host, "explorer", None)
-    if explorer is not None:
-        decision = explorer.choose(
-            cursor.observation.get("screenshot"),
-            {
-                "application_name": str(getattr(host, "app_name", "") or ""),
-                "current_interface": str(
-                    state_data.get("page_name") or ""),
-                "function_entries": pending_buttons,
-            },
-            platform=platform,
-        )
     maybe_save = getattr(host, "_maybe_save", None)
     unresolved = [
         candidate for candidate in region_candidates
         if str(getattr(candidate, "exploration_status", "") or "")
         not in {"complete", "covered", "semantic_only", "terminal"}
     ]
-    next_action = decision.get("next_action")
     if not unresolved:
         for region_key in candidate_region_keys:
             failure_key = (str(cursor.state_id), region_key)
@@ -1501,60 +1672,316 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
         if callable(maybe_save):
             maybe_save()
         return CandidatePlanOutcome(StageDirective.CONTINUE)
-    choice_id = str((next_action or {}).get("choice_id") or "") \
-        if isinstance(next_action, dict) else ""
-    action = (dict((next_action or {}).get("action") or {})
-              if isinstance(next_action, dict) else {})
-    action_type = str(action.get("action_type") or "")
-    targeted = action_is_targeted(platform, action_type)
-    elem = by_choice.get(choice_id) if targeted else None
-    if not action_type or not targeted or elem is None:
-        reason = str(getattr(explorer, "last_reason", "") or
-                     "Explorer did not return an executable action")
-        host.review_debug.record_agent(
-            "explorer", node=cursor.state_id, step=host._action_count + 1,
-            verdict="ERROR", reason=reason[:200],
-            raw_responses=list(getattr(
-                explorer, "last_raw_responses", []) or []))
-        if getattr(host, "_active_state_mutation", None):
-            host.graph.stop_reason = "state_restore_failed"
+    task = active_element_task(host)
+    if (
+        task is not None
+        and task_goal_resolved(task)
+        and not task_goal_action_verified(task)
+    ):
+        finish_resolved_goal(host, task)
+        task = None
+    if task is None:
+        decision = {}
+        if explorer is not None:
+            decision = explorer.choose(
+                cursor.observation.get("screenshot"),
+                {
+                    "application_name": str(
+                        getattr(host, "app_name", "") or ""),
+                    "current_interface": str(
+                        state_data.get("page_name") or ""),
+                    "function_entries": pending_buttons,
+                },
+                platform=platform,
+            )
+        next_action = decision.get("next_action")
+        goal_choice_id = str((next_action or {}).get("choice_id") or "") \
+            if isinstance(next_action, dict) else ""
+        goal_element = by_choice.get(goal_choice_id)
+        if goal_element is None:
+            reason = str(getattr(explorer, "last_reason", "") or
+                         "Explorer did not select an exploration goal")
+            host.review_debug.record_agent(
+                "explorer", node=cursor.state_id,
+                step=host._action_count + 1, verdict="ERROR",
+                reason=reason[:200], target_records=pending_buttons,
+                prompts=list(getattr(explorer, "last_prompts", []) or []),
+                backend_runs=list(getattr(
+                    explorer, "last_backend_runs", []) or []),
+                raw_responses=list(getattr(
+                    explorer, "last_raw_responses", []) or []))
+            deferred = getattr(host, "_explorer_deferred_regions", set())
+            counts = getattr(host, "_explorer_region_failure_counts", {})
+            for region_key in candidate_region_keys:
+                key = (str(cursor.state_id), region_key)
+                counts[key] = int(counts.get(key, 0)) + 1
+                deferred.add(key)
+            host._explorer_deferred_regions = deferred
+            host._explorer_region_failure_counts = counts
+            host.review_debug.record_event(
+                "explorer_state_deferred",
+                node=cursor.state_id,
+                regions=candidate_region_keys,
+                failed_rounds={
+                    key[1]: counts[key]
+                    for key in deferred if key[0] == str(cursor.state_id)
+                },
+                reason=reason[:200],
+            )
             if callable(maybe_save):
                 maybe_save()
-            return CandidatePlanOutcome(StageDirective.STOP)
-        deferred = getattr(host, "_explorer_deferred_regions", None)
-        if deferred is None:
-            deferred = set()
-            host._explorer_deferred_regions = deferred
-        failure_counts = getattr(
-            host, "_explorer_region_failure_counts", None)
-        if failure_counts is None:
-            failure_counts = {}
-            host._explorer_region_failure_counts = failure_counts
-        failure_keys = [
-            (str(cursor.state_id), region_key)
-            for region_key in candidate_region_keys
-        ]
-        for failure_key in failure_keys:
-            failure_counts[failure_key] = int(
-                failure_counts.get(failure_key, 0)) + 1
-            deferred.add(failure_key)
-        host.review_debug.record_event(
-            "explorer_state_deferred",
-            node=cursor.state_id,
-            regions=candidate_region_keys,
-            failed_rounds={
-                key[1]: failure_counts[key] for key in failure_keys},
-            reason=reason[:200],
+            return CandidatePlanOutcome(StageDirective.CONTINUE)
+        host.review_debug.record_agent(
+            "explorer", node=cursor.state_id,
+            step=host._action_count + 1,
+            verdict=str(getattr(goal_element, "name", "") or ""),
+            reason=str((next_action or {}).get("reason") or "")[:200],
+            selected_entry_id=goal_choice_id,
+            target_records=pending_buttons,
+            prompts=list(getattr(explorer, "last_prompts", []) or []),
+            backend_runs=list(getattr(
+                explorer, "last_backend_runs", []) or []),
+            raw_responses=list(getattr(
+                explorer, "last_raw_responses", []) or []),
         )
-        logger.warning(
-            "Explorer could not produce an executable decision for %s; "
-            "deferring its current candidate set and continuing other work",
-            cursor.state_id[:8])
+        task = start_element_task(host, cursor.state_id, goal_element)
+        task["goal_reason"] = str(
+            (next_action or {}).get("reason") or "")
+
+    route_guidance = task_route_guidance(host, cursor.state_id, task)
+    page_graph = compact_page_graph(
+        host, cursor.state_id, task, route_guidance)
+    region_directory = current_region_directory(host, cursor.state_id)
+    progress_facts = task_progress_facts(host, task)
+    guard_signature = str(progress_facts.get("guard_signature") or "")
+    if guard_signature:
+        warned_signature = str(task.get("loop_warning_signature") or "")
+        warned_action_count = int(
+            task.get("loop_warning_action_count", -1) or -1)
+        if (
+            warned_signature == guard_signature
+            and int(task.get("actions_used", 0)) > warned_action_count
+        ):
+            goal = task.get("goal_element")
+            record_failure = getattr(host, "_record_click_failure", None)
+            if goal is not None and callable(record_failure):
+                record_failure(
+                    str(task.get("goal_state_id") or ""), goal,
+                    "element_task_loop_unresolved")
+            finish_element_task(
+                host, "deferred",
+                "model continued a framework-reported no-progress loop",
+            )
+            if callable(maybe_save):
+                maybe_save()
+            return CandidatePlanOutcome(StageDirective.CONTINUE)
+        task["loop_warning_signature"] = guard_signature
+        task["loop_warning_action_count"] = int(task.get("actions_used", 0))
+    element_decision = {}
+    explore_target = getattr(explorer, "explore_target", None)
+    if callable(explore_target):
+        element_decision = explore_target(
+            cursor.observation.get("screenshot"),
+            {
+                "application_name": str(
+                    getattr(host, "app_name", "") or ""),
+                "current_interface": str(
+                    state_data.get("page_name") or ""),
+                "goal": {
+                    "target": str(task.get("goal_target") or ""),
+                    "region_name": str(task.get("goal_region") or ""),
+                    "source_page": str((host._state_data.get(
+                        str(task.get("goal_state_id") or "")) or {}).get(
+                            "page_name") or ""),
+                },
+                "route_guidance": route_guidance,
+                "page_graph": page_graph,
+                "task_memory": task_memory_for_prompt(task),
+                "progress_facts": progress_facts,
+                "current_regions": {
+                    "regions": list(region_directory.get("regions") or []),
+                },
+                "tool_catalog": tool_catalog(),
+            },
+        )
+    element_reason = str(
+        (element_decision or {}).get("reason")
+        or getattr(explorer, "last_reason", "")
+        or "element task agent unavailable")
+    element_verdict = str(
+        (element_decision or {}).get("decision") or "fallback")
+    next_direct_action = dict(
+        (element_decision or {}).get("next_action") or {})
+    if element_verdict == "defer":
+        host.review_debug.record_agent(
+            "element_explorer", node=cursor.state_id,
+            step=host._action_count + 1, verdict="defer",
+            reason=element_reason[:200],
+            goal=str(task.get("goal_target") or ""),
+            route_guidance=route_guidance,
+            page_graph=page_graph,
+            task_history=list(task.get("history") or []),
+            current_page=(element_decision or {}).get("current_page"),
+            discovered_controls=(
+                element_decision or {}).get("discovered_controls"),
+            prompts=list(getattr(explorer, "last_prompts", []) or []),
+            backend_runs=list(getattr(
+                explorer, "last_backend_runs", []) or []),
+            raw_responses=list(getattr(
+                explorer, "last_raw_responses", []) or []),
+        )
+        if task_goal_action_verified(task):
+            finish_element_task(
+                host, "complete",
+                "model deferred after a framework-verified goal action",
+            )
+            if callable(maybe_save):
+                maybe_save()
+            return CandidatePlanOutcome(StageDirective.CONTINUE)
+        goal = task.get("goal_element")
+        record_failure = getattr(host, "_record_click_failure", None)
+        if goal is not None and callable(record_failure):
+            record_failure(
+                str(task.get("goal_state_id") or ""), goal,
+                "element_task_deferred")
+        finish_element_task(host, "deferred", element_reason)
         if callable(maybe_save):
             maybe_save()
         return CandidatePlanOutcome(StageDirective.CONTINUE)
-    decision_reason = str((next_action or {}).get("reason") or
-                          "Explorer selected the next click")
+    if element_verdict == "finish":
+        if task_goal_action_verified(task) or task_goal_resolved(task):
+            finish_element_task(
+                host, "complete", "model finished a verified goal task")
+        else:
+            finish_element_task(
+                host, "invalid", "model finished before a verified goal action")
+        if callable(maybe_save):
+            maybe_save()
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    if element_verdict == "tool" and next_direct_action:
+        result = execute_agent_tool(
+            ToolContext(
+                host=host,
+                state_id=str(cursor.state_id),
+                observation=cursor.observation,
+                page_graph=page_graph,
+                region_directory=region_directory,
+                task=task,
+            ),
+            next_direct_action,
+        )
+        tool_result = result.to_dict()
+        tool_error = (
+            result.message
+            if result.status in {"error", "missing_evidence"}
+            else ""
+        )
+        logger.info(
+            "element agent tool %s -> %s (observation_changed=%s, "
+            "ledger_changed=%s)",
+            result.tool, result.status, result.observation_changed,
+            result.ledger_changed,
+        )
+        record_element_task_tool(
+            host, next_direct_action, tool_result, tool_error,
+            page_name=str(state_data.get("page_name") or ""),
+        )
+        host.review_debug.record_agent(
+            "element_explorer", node=cursor.state_id,
+            step=host._action_count + 1,
+            verdict=f"tool_{result.status}",
+            reason=str(tool_error or element_reason)[:200],
+            goal=str(task.get("goal_target") or ""),
+            tool_call=next_direct_action,
+            tool_result=tool_result,
+            current_page=(element_decision or {}).get("current_page"),
+            prompts=list(getattr(explorer, "last_prompts", []) or []),
+            backend_runs=list(getattr(
+                explorer, "last_backend_runs", []) or []),
+            raw_responses=list(getattr(
+                explorer, "last_raw_responses", []) or []),
+        )
+        if callable(maybe_save):
+            maybe_save()
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    if element_verdict != "act" or not next_direct_action:
+        goal = task.get("goal_element")
+        record_failure = getattr(host, "_record_click_failure", None)
+        if goal is not None and callable(record_failure):
+            record_failure(
+                str(task.get("goal_state_id") or ""), goal,
+                "element_task_deferred")
+        finish_element_task(host, "invalid", element_reason)
+        if callable(maybe_save):
+            maybe_save()
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    if str(next_direct_action.get("safety") or "") != "safe":
+        finish_element_task(
+            host, "deferred",
+            f"model safety={next_direct_action.get('safety')}: {element_reason}")
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    task["agentic"] = True
+    direct_action_type = str(
+        next_direct_action.get("type") or "").strip().upper()
+    action_role = str(
+        next_direct_action.get("action_role") or "").strip().casefold()
+    requested_target = " ".join(str(
+        next_direct_action.get("target") or "").casefold().split())
+    goal_target = " ".join(str(
+        task.get("goal_target") or "").casefold().split())
+    current_page_id = str(state_data.get("page_id") or cursor.state_id)
+    goal_state = host._state_data.get(str(task.get("goal_state_id") or "")) or {}
+    goal_page_id = str(
+        goal_state.get("page_id") or task.get("goal_state_id") or "")
+    goal_action = (
+        action_role == "goal" and current_page_id == goal_page_id
+        and requested_target == goal_target
+    )
+    if goal_action and task_goal_action_verified(task):
+        finish_element_task(
+            host, "complete",
+            "model repeated an already verified goal instead of returning",
+        )
+        if callable(maybe_save):
+            maybe_save()
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    elem = (
+        task.get("goal_element")
+        if goal_action else
+        _direct_task_element(
+            str(next_direct_action.get("target") or direct_action_type),
+            direct_action_type,
+        )
+    )
+    requested_action, action_error = _direct_task_action(
+        platform, cursor.observation.get("screenshot"), next_direct_action)
+    if action_error or requested_action is None:
+        finish_element_task(host, "invalid", str(action_error))
+        return CandidatePlanOutcome(StageDirective.CONTINUE)
+    host.review_debug.record_agent(
+        "element_explorer", node=cursor.state_id,
+        step=host._action_count + 1,
+        verdict=direct_action_type,
+        reason=element_reason[:200],
+        goal=str(task.get("goal_target") or ""),
+        route_guidance=route_guidance,
+        page_graph=page_graph,
+        task_history=list(task.get("history") or []),
+        current_page=(element_decision or {}).get("current_page"),
+        discovered_controls=(
+            element_decision or {}).get("discovered_controls"),
+        next_action=next_direct_action,
+        prompts=list(getattr(explorer, "last_prompts", []) or []),
+        backend_runs=list(getattr(
+            explorer, "last_backend_runs", []) or []),
+        raw_responses=list(getattr(
+            explorer, "last_raw_responses", []) or []),
+    )
+    action = requested_action
+    action_type = str(action.get("action_type") or "")
+    targeted = action_is_targeted(platform, action_type)
+    decision_reason = (
+        f"Explore {task.get('goal_target')}: {element_reason}")
     active_region_key = _region_key(elem)
     failure_key = (str(cursor.state_id), active_region_key)
     getattr(host, "_explorer_deferred_regions", set()).discard(failure_key)
@@ -1667,5 +2094,7 @@ def plan_candidate(host: TraversalRuntimeHost, cursor: RunCursor, candidates):
                 "use_semantic_inventory", False))
             else host._frame_state_id(cursor.observation, candidates)),
         action=action, targeted=targeted,
+        direct_action=True,
+        exploration_task_id=str(task.get("task_id") or ""),
     )
     return CandidatePlanOutcome(StageDirective.EXECUTION, context)

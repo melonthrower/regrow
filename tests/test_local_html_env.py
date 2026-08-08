@@ -1,10 +1,13 @@
 from io import BytesIO
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 from PIL import Image
+import pytest
 
 from gui_rewalk.env.local_html_gui_gen_env import LocalHTMLGUIGenEnv
+from gui_rewalk.run_visual_traversal import parse_args
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +22,7 @@ def test_local_html_env_dispatches_pixel_actions_without_dom_perception():
         obs = env.reset()
         assert Image.open(BytesIO(obs["screenshot"])).size == (412, 915)
         assert env.vm_platform == "android"
+        assert env._page.url.endswith("#/inbox")
 
         target = env._page.locator('[data-action-id="inbox.open_weekend"]')
         box = target.bounding_box()
@@ -56,6 +60,64 @@ def test_local_html_env_dispatches_pixel_actions_without_dom_perception():
         assert env._page.evaluate("window.scrollY") >= 100
     finally:
         env.close()
+
+
+def test_local_html_start_hash_cli_default_and_explicit(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["run_visual_traversal.py"])
+    assert parse_args().local_html_start_hash == "#/inbox"
+    assert parse_args().autonomous_test_target_edge is None
+
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_visual_traversal.py", "--local_html_start_hash", "#/workspace"])
+    assert parse_args().local_html_start_hash == "#/workspace"
+
+
+def test_autonomous_target_edge_cli_parses_exact_page_and_button(monkeypatch):
+    monkeypatch.setattr(sys, "argv", [
+        "run_visual_traversal.py",
+        "--autonomous_test_target_edge",
+        " Kitchen notes :: Browse recipes :: Recipe collection ",
+    ])
+
+    assert parse_args().autonomous_test_target_edge == {
+        "source_page": "Kitchen notes",
+        "target": "Browse recipes",
+        "expected_destination": "Recipe collection",
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "Kitchen notes", "Kitchen notes::Browse recipes", "::Browse::Recipes"],
+)
+def test_autonomous_target_edge_cli_rejects_incomplete_pair(
+    monkeypatch, value,
+):
+    monkeypatch.setattr(sys, "argv", [
+        "run_visual_traversal.py", "--autonomous_test_target_edge", value,
+    ])
+    with pytest.raises(SystemExit):
+        parse_args()
+
+
+def test_local_html_env_uses_explicit_start_hash():
+    env = LocalHTMLGUIGenEnv(
+        str(DAYLINE), screen_size=(1365, 900), start_hash="#/workspace")
+    try:
+        env.reset()
+        assert env.start_hash == "#/workspace"
+        assert env._page.url.endswith("#/workspace")
+        assert env._page.locator("[data-page-id='workspace']").count() == 1
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize(
+    "start_hash", ["", "workspace", "#/", "#/work space", "#/workspace#detail"])
+def test_local_html_env_rejects_invalid_start_hash(start_hash):
+    with pytest.raises(ValueError, match=r"format '#/<route>'"):
+        LocalHTMLGUIGenEnv(str(DAYLINE), start_hash=start_hash)
 
 
 def test_fixture_oracle_supplies_visible_inventory_and_exact_grounding():
@@ -138,6 +200,35 @@ def test_fixture_oracle_supplies_visible_inventory_and_exact_grounding():
             if element["name"] == "Add to favorites")
         assert favorite["stateful"] is True
         assert favorite["effect_scope"] == "data_only"
+    finally:
+        env.close()
+
+
+def test_autonomous_fixture_audit_records_truth_without_enabling_oracle_inputs():
+    env = LocalHTMLGUIGenEnv(
+        str(MINGLE), screen_size=(412, 915), clean_start=True)
+    try:
+        env.reset()
+        assert env.fixture_oracle_inventory is False
+        assert env.fixture_oracle_grounding is False
+        target = env._page.locator('[data-action-id="inbox.open_weekend"]')
+        box = target.bounding_box()
+        assert box
+        action = {"action_type": "CLICK", "parameters": {
+            "x": box["x"] + box["width"] / 2,
+            "y": box["y"] + box["height"] / 2,
+        }}
+
+        before = env.autonomous_fixture_audit(action)
+        env.step(action, pause=0)
+        after = env.autonomous_fixture_audit()
+
+        assert before["page"] == "inbox"
+        assert before["action_id"] == "inbox.open_weekend"
+        assert before["action_disabled"] is False
+        assert after["page"] == "conversation"
+        assert after["action_id"] == ""
+        assert after["state"]["muted"] is False
     finally:
         env.close()
 

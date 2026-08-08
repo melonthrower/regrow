@@ -31,11 +31,68 @@
         {"id": "home.start_library", "label": "Browse documents", "block": "home.hero", "type": "button", "category": "navigation"},
         {"id": "home.open_activity", "label": "View recent activity", "block": "home.quick_actions", "type": "button", "category": "navigation"},
         {"id": "home.open_settings", "label": "Open settings", "block": "home.quick_actions", "type": "button", "category": "navigation"},
+        {"id": "home.open_workspace", "label": "Open planning workspace", "block": "home.quick_actions", "type": "button", "category": "navigation"},
         {"id": "home.nav_library", "label": "Documents", "block": "home.bottom_nav", "type": "tab", "category": "navigation", "coverage": "per_source"},
         {"id": "home.nav_activity", "label": "Activity", "block": "home.bottom_nav", "type": "tab", "category": "navigation", "coverage": "per_source"},
         {"id": "home.nav_settings", "label": "Settings", "block": "home.bottom_nav", "type": "tab", "category": "navigation", "coverage": "per_source"}
       ],
       "scroll": {"classification": "static"}
+    },
+    {
+      "id": "workspace",
+      "title": "Planning workspace",
+      "anchors": ["Planning workspace", "Research queue", "Delivery board", "Reference shelf"],
+      "identity_anchors": ["Planning workspace", "Three active lanes"],
+      "variants": [
+        {"id": "default", "facts": {"workspace_selection": "none"}},
+        {"id": "interview_synthesis_open", "facts": {"workspace_selection": "interview_synthesis"}},
+        {"id": "release_readiness_open", "facts": {"workspace_selection": "release_readiness"}},
+        {"id": "team_field_guide_open", "facts": {"workspace_selection": "team_field_guide"}}
+      ],
+      "blocks": [
+        {"id": "workspace.app_bar", "role": "top_app_bar", "scrollable": false},
+        {"id": "workspace.status", "role": "status", "scrollable": false},
+        {"id": "workspace.research_queue", "role": "content_list", "scrollable": true},
+        {"id": "workspace.delivery_board", "role": "content_list", "scrollable": true},
+        {"id": "workspace.reference_shelf", "role": "content_list", "scrollable": true}
+      ],
+      "controls": [
+        {"id": "workspace.back", "label": "Back to home", "block": "workspace.app_bar", "type": "button", "category": "navigation"},
+        {"id": "workspace.open_interview_synthesis", "label": "Open interview synthesis", "block": "workspace.research_queue", "type": "button", "category": "navigation"},
+        {"id": "workspace.open_release_readiness", "label": "Open release readiness", "block": "workspace.delivery_board", "type": "button", "category": "navigation"},
+        {"id": "workspace.open_team_field_guide", "label": "Open team field guide", "block": "workspace.reference_shelf", "type": "button", "category": "navigation"}
+      ],
+      "scroll": {
+        "classification": "static",
+        "scope": "page",
+        "outer_page_scrolls": false,
+        "nested_regions": [
+          {
+            "region_id": "workspace.research_queue",
+            "label": "Research queue",
+            "entry_control_id": "workspace.open_interview_synthesis",
+            "entry_label": "Open interview synthesis",
+            "depth_rank": 1,
+            "expected_outcome": "Interview synthesis opened: twelve themes are ready to review."
+          },
+          {
+            "region_id": "workspace.delivery_board",
+            "label": "Delivery board",
+            "entry_control_id": "workspace.open_release_readiness",
+            "entry_label": "Open release readiness",
+            "depth_rank": 2,
+            "expected_outcome": "Release readiness opened: three launch checks remain."
+          },
+          {
+            "region_id": "workspace.reference_shelf",
+            "label": "Reference shelf",
+            "entry_control_id": "workspace.open_team_field_guide",
+            "entry_label": "Open team field guide",
+            "depth_rank": 3,
+            "expected_outcome": "Team field guide opened: the working agreements are available."
+          }
+        ]
+      }
     },
     {
       "id": "library",
@@ -237,6 +294,11 @@
     {"id": "home.start_library", "source_page": "home", "action_label": "Browse documents", "target_page": "library", "effect": "forward", "required": true},
     {"id": "home.open_activity", "source_page": "home", "action_label": "View recent activity", "target_page": "activity", "effect": "forward", "required": true},
     {"id": "home.open_settings", "source_page": "home", "action_label": "Open settings", "target_page": "settings", "effect": "forward", "required": true},
+    {"id": "home.open_workspace", "source_page": "home", "action_label": "Open planning workspace", "target_page": "workspace", "effect": "forward", "required": true},
+    {"id": "workspace.back", "source_page": "workspace", "action_label": "Back to home", "target_page": "home", "effect": "return", "required": true},
+    {"id": "workspace.open_interview_synthesis", "source_page": "workspace", "action_label": "Open interview synthesis", "target_page": "workspace", "effect": "state_change", "required": true},
+    {"id": "workspace.open_release_readiness", "source_page": "workspace", "action_label": "Open release readiness", "target_page": "workspace", "effect": "state_change", "required": true},
+    {"id": "workspace.open_team_field_guide", "source_page": "workspace", "action_label": "Open team field guide", "target_page": "workspace", "effect": "state_change", "required": true},
 
     {"id": "home.nav_library", "source_page": "home", "action_label": "Documents", "target_page": "library", "effect": "peer_navigation", "required": true},
     {"id": "home.nav_activity", "source_page": "home", "action_label": "Activity", "target_page": "activity", "effect": "peer_navigation", "required": true},

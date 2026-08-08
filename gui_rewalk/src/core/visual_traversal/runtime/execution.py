@@ -452,13 +452,27 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         host._action_count += 1
         _event_index = None
         if hasattr(host.graph, "record_action_event"):
+            event_evidence = {}
+            if plan.direct_action:
+                event_evidence = {
+                    "element_agent_direct_action": True,
+                    "element_agent_target": str(
+                        getattr(elem, "name", "") or ""),
+                    "element_agent_action_type": str(
+                        action.get("action_type") or ""),
+                }
+                parameters = dict(action.get("parameters") or {})
+                if "x" in parameters and "y" in parameters:
+                    event_evidence["element_agent_point_px"] = [
+                        int(parameters["x"]), int(parameters["y"])]
             _event_index = host.graph.record_action_event(
                 source=current_id, action=_ledger_action,
-                element_id="", element_label="",
+                element_id=str(getattr(elem, "id", "") or ""),
+                element_label=str(getattr(elem, "name", "") or ""),
                 semantic_description=_attempt_label,
                 region=str(getattr(elem, "region", "") or ""),
                 outcome="attempted", committed=False,
-                evidence={"explorer_native_action": True},
+                evidence=event_evidence,
             )
         save_attempt_shot = getattr(
             host, "_save_action_attempt_screenshot", None)
@@ -508,50 +522,71 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
 
     pre_actions: List[Dict[str, Any]] = []
     live_center: Optional[List[int]] = None
-    correction_lookup = getattr(host, "_targeting_correction_for", None)
-    correction_hint = (
-        correction_lookup(current_id, elem)
-        if callable(correction_lookup) else "")
-    scroll_map_result = _semantic_scroll_map_target(
-        host, current_id, elem, current_obs,
-        correction_hint=correction_hint)
-    if scroll_map_result is not None:
-        current_obs = scroll_map_result["observation"]
-        pre_actions.extend(scroll_map_result["actions"])
-        live_center = scroll_map_result["center"]
-        if live_center is None:
-            if recover_inherited_target():
-                return done(StageDirective.CONTINUE)
-            failure_count = host._record_click_failure(
-                current_id, elem, "scroll_map_target_not_confirmed") or 1
-            logger.warning(
-                "scroll-map target '%s' not confirmed (%s, failure %d); "
-                "continuing traversal", elem.name,
-                scroll_map_result.get("status"), failure_count)
+    if plan.direct_action:
+        direct_action = dict(plan.action or {})
+        direct_type = str(direct_action.get("action_type") or "")
+        direct_parameters = (
+            direct_action
+            if direct_type[:1].islower() else
+            dict(direct_action.get("parameters") or {})
+        )
+        try:
+            live_center = [
+                int(direct_parameters["x"]), int(direct_parameters["y"])]
+        except (KeyError, TypeError, ValueError):
+            host.review_debug.record_event(
+                "element_agent_direct_action", node=current_id,
+                verdict="invalid", reason="direct CLICK has no pixel point")
             return done(StageDirective.CONTINUE)
         elem.center = list(live_center)
+        host.review_debug.record_event(
+            "element_agent_direct_action", node=current_id,
+            verdict="accepted", element=str(getattr(elem, "name", "") or ""),
+            center=list(live_center))
     else:
-        live_center = (
-            host._live_center_for(
-                elem, current_obs, correction_hint=correction_hint)
-            if correction_hint else
-            host._live_center_for(elem, current_obs)
-        )
-        if live_center is None:
-            if recover_inherited_target():
-                return done(StageDirective.CONTINUE)
-            if host._retire_live_noninteractive_reclassification(
-                    current_id, elem):
-                host._maybe_save()
-                return done(StageDirective.CONTINUE)
-            failure_count = host._record_click_failure(
-                current_id, elem, "visible_target_not_confirmed") or 1
+        correction_lookup = getattr(host, "_targeting_correction_for", None)
+        correction_hint = (
+            correction_lookup(current_id, elem)
+            if callable(correction_lookup) else "")
+        scroll_map_result = _semantic_scroll_map_target(
+            host, current_id, elem, current_obs,
+            correction_hint=correction_hint)
+        if scroll_map_result is not None:
+            current_obs = scroll_map_result["observation"]
+            pre_actions.extend(scroll_map_result["actions"])
+            live_center = scroll_map_result["center"]
             if live_center is None:
+                if recover_inherited_target():
+                    return done(StageDirective.CONTINUE)
+                failure_count = host._record_click_failure(
+                    current_id, elem, "scroll_map_target_not_confirmed") or 1
+                logger.warning(
+                    "scroll-map target '%s' not confirmed (%s, failure %d); "
+                    "continuing traversal", elem.name,
+                    scroll_map_result.get("status"), failure_count)
                 return done(StageDirective.CONTINUE)
-        if live_center != list(elem.center):
-            logger.info("visible live retarget '%s' %s -> %s",
-                        elem.name, elem.center, live_center)
-            elem.center = live_center
+            elem.center = list(live_center)
+        else:
+            live_center = (
+                host._live_center_for(
+                    elem, current_obs, correction_hint=correction_hint)
+                if correction_hint else
+                host._live_center_for(elem, current_obs)
+            )
+            if live_center is None:
+                if recover_inherited_target():
+                    return done(StageDirective.CONTINUE)
+                if host._retire_live_noninteractive_reclassification(
+                        current_id, elem):
+                    host._maybe_save()
+                    return done(StageDirective.CONTINUE)
+                host._record_click_failure(
+                    current_id, elem, "visible_target_not_confirmed")
+                return done(StageDirective.CONTINUE)
+            if live_center != list(elem.center):
+                logger.info("visible live retarget '%s' %s -> %s",
+                            elem.name, elem.center, live_center)
+                elem.center = live_center
     marker = getattr(host, "_map_guided_inherited", None)
     if isinstance(marker, dict) and marker.get("state_id") == current_id:
         # The one immediate target was successfully rebound.  Later failures
@@ -559,15 +594,16 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         host._map_guided_inherited = None
     action = dict(plan.action or {}) or _click_action(elem)
     action_type = str(action.get("action_type") or "")
-    if action_type[:1].islower():
-        action.update({"x": int(elem.center[0]), "y": int(elem.center[1])})
-    else:
-        parameters = dict(action.get("parameters") or {})
-        parameters.update({"x": int(elem.center[0]),
-                           "y": int(elem.center[1])})
-        if action_type in {"CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"}:
-            parameters.setdefault("button", "left")
-        action["parameters"] = parameters
+    if not plan.direct_action:
+        if action_type[:1].islower():
+            action.update({"x": int(elem.center[0]), "y": int(elem.center[1])})
+        else:
+            parameters = dict(action.get("parameters") or {})
+            parameters.update({"x": int(elem.center[0]),
+                               "y": int(elem.center[1])})
+            if action_type in {"CLICK", "RIGHT_CLICK", "DOUBLE_CLICK"}:
+                parameters.setdefault("button", "left")
+            action["parameters"] = parameters
     _verify_effect = bool(host._verify_navigation_effect)
     _before_shot = (current_obs or {}).get("screenshot")
     _attempt_label = (host._stateful_edge_label(
@@ -581,6 +617,14 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
     host._action_count += 1
     _event_index = None
     if hasattr(host.graph, "record_action_event"):
+        event_evidence = dict(_stateful_evidence)
+        if plan.direct_action:
+            event_evidence.update({
+                "element_agent_direct_action": True,
+                "element_agent_target": str(elem.name or ""),
+                "element_agent_action_type": action_type,
+                "element_agent_point_px": list(live_center or []),
+            })
         _event_index = host.graph.record_action_event(
             source=current_id,
             action=_ledger_action,
@@ -590,7 +634,7 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
             region=getattr(elem, "region", "") or "",
             outcome="attempted",
             committed=False,
-            evidence=_stateful_evidence,
+            evidence=event_evidence,
         )
     save_attempt_shot = getattr(
         host, "_save_action_attempt_screenshot", None)

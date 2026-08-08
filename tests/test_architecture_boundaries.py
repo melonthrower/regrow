@@ -191,12 +191,14 @@ def test_runtime_and_state_stage_boundaries() -> None:
     base = ROOT / "gui_rewalk" / "src" / "core" / "visual_traversal"
     assert {path.name for path in (base / "runtime").glob("*.py")} == {
         "__init__.py", "bootstrap.py", "completion.py", "contracts.py",
-        "execution.py", "landing.py", "recovery.py", "runner.py",
-        "scheduling.py",
+        "agent_tools.py", "autonomous_loop.py", "element_task.py",
+        "execution.py", "landing.py", "recovery.py",
+        "region_observation.py", "runner.py", "scheduling.py",
     }
     assert {path.name for path in (base / "state").glob("*.py")} == {
         "__init__.py", "identity.py", "matching.py", "registration.py",
         "registry.py", "regions.py", "map_guided.py", "block_identity.py",
+        "resolver.py",
     }
     for package in (base / "runtime", base / "state"):
         for path in package.glob("*.py"):

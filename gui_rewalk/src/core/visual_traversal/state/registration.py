@@ -1090,6 +1090,7 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     self._map_guided_inherited = None
     shot = obs["screenshot"]
     semantic = bool(getattr(self.perception, "use_semantic_inventory", False))
+    fresh_known_state = ""
     if semantic:
         transition = getattr(self, "_pending_transition", None) or {}
         resolver = getattr(self, "identity_resolver", None)
@@ -1142,13 +1143,29 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
                     "last_candidate_page_ids", ()) or ()),
             )
             if resolution.known:
-                try:
-                    return _inherit_map_guided(
-                        self, resolution.state_id, resolution.reason)
-                except Exception as exc:
-                    raise PerceptionUnavailable(
-                        "known State has no reusable Region/control ledger: "
-                        f"{exc}") from exc
+                can_refresh_live_inventory = (
+                    callable(getattr(
+                        self.perception, "fixture_inventory_provider", None))
+                    or os.environ.get(
+                        "GUIWALK_REGION_LAZY_INVENTORY", "1") == "0"
+                )
+                if (transition.get("requires_fresh_observation")
+                        and can_refresh_live_inventory):
+                    fresh_known_state = str(resolution.state_id)
+                    self._map_guided_preferred_state = fresh_known_state
+                    self.review_debug.record_event(
+                        "known_state_fresh_observation_required",
+                        node=fresh_known_state,
+                        reason="stateful_action",
+                    )
+                else:
+                    try:
+                        return _inherit_map_guided(
+                            self, resolution.state_id, resolution.reason)
+                    except Exception as exc:
+                        raise PerceptionUnavailable(
+                            "known State has no reusable Region/control ledger: "
+                            f"{exc}") from exc
             if resolution.verdict == "unresolved":
                 raise PerceptionUnavailable(
                     f"page identity unresolved: {resolution.reason}")
@@ -1178,10 +1195,13 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
         obs, arrival_els = _refresh_passive_feedback_observation(
             self, obs, arrival_els)
         shot = obs["screenshot"]
-    fast_result, map_arrival_els, arrival_names = _try_map_guided(
-        self, shot, arrival_elements=arrival_els,
-        current_observation=(
-            _current_observation(self, arrival_els) if semantic else None))
+    if fresh_known_state:
+        fast_result, map_arrival_els, arrival_names = None, None, None
+    else:
+        fast_result, map_arrival_els, arrival_names = _try_map_guided(
+            self, shot, arrival_elements=arrival_els,
+            current_observation=(
+                _current_observation(self, arrival_els) if semantic else None))
     if map_arrival_els is not None:
         arrival_els = map_arrival_els
     if fast_result is not None:

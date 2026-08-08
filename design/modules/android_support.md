@@ -23,7 +23,9 @@ Android 与桌面共享视觉遍历、视觉 StateGraph、Router、capability �
 
 ADB daemon 是本机模拟器控制通道，不是宿主机互联网连接。目标 serial 不在线时，环境启动前会
 重建一次 ADB daemon；截图异常时只进行一次有界恢复并重连 controller。该流程不操作网卡、DNS、
-代理或模型 HTTP 连接，在线目标也不会在每次启动时被无条件重启。
+代理或模型 HTTP 连接，在线目标也不会在每次启动时被无条件重启。共享服务器运行可设置
+`GUI_REWALK_ALLOW_ADB_RESTART=0`：环境仍可连接和精确关闭自己的 emulator serial，但启动/截图恢复
+不得执行 `adb kill-server/start-server`，避免影响同账号或其他任务共用的 5037 daemon。
 
 ## 状态与动作
 

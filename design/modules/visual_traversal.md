@@ -1,6 +1,6 @@
 # 视觉遍历模块当前状态
 
-最后更新：2026-08-02
+最后更新：2026-08-05
 
 本文是 `gui_rewalk/src/core/visual_traversal/` 的当前真值。历史设计、旧实验和旧版超长
 模块文档已归档到 `design/changelog/visual_traversal_history_through_2026-07-19.md`。
@@ -27,6 +27,9 @@ bootstrap/register
 
 以下合同取代本文后续仍可能出现的旧 Region inventory、Explorer coverage 和
 Transition verdict 描述：
+
+本节和下述 guided 状态机只描述默认 semantic traversal；独立 `--autonomous-agent` 的当前合同见
+§4.1，二者互不调用。
 
 - Page map 用一次完整截图调用同时选择唯一 active interaction surface 并返回其中的候选
   Region 目录；不再追加 `semantic_active_region_filter`。
@@ -65,6 +68,8 @@ Transition verdict 描述：
 |---|---|
 | `visual_engine.py` | 依赖装配、兼容 wrapper、共享运行账本和少量编排接口 |
 | `runtime/runner.py` | 主状态机协调器 |
+| `runtime/autonomous_loop.py` | 独立 autonomous 截图循环、Qwen API 主 Agent/专用调用、GUI 动作与证据提交 |
+| `runtime/autonomous_protocol.py` | autonomous 自然语言页面地图、三个公开取证工具与 pending Page Identity 提案 |
 | `runtime/bootstrap.py` | 初始页面、resume 和启动登记 |
 | `runtime/scheduling.py` | frontier 选择、目标页面调度和 Router 接入 |
 | `runtime/execution.py` | 点击前实时绑定、attempt 开始和动作投递 |
@@ -151,14 +156,17 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
 - 正式 Region Inventory 只发现所选 Region 中语义可区分、当前可见的入口。框架在调用 Explorer
   前完成当前 active surface 的全部 Region 观察，并过滤已有 source-local landing-verified CLICK
   或确定终态；未验证的入口仍保持 pending。
-- Explorer 接收最新完整截图，以及当前页面全部待选入口的 prompt-local `eN`、可见目标名称、所在
-  Region 名称/描述、此前真实动作结果和框架失败反馈。`eN` 跨 Region 唯一；持久 Region、element、
-  State ID 不暴露给模型，候选列表也不表示执行顺序。
-- Explorer 可选择任意一个输入中的 `selected_entry_id`，也可返回带直接可见理由的 null。它不输出
-  坐标、动作成功、页面完成、`covered` 或 `semantic_only`。Android 的有效选择转成 `click`，桌面转成
-  `CLICK`；Grounder 仍在最新完整截图上独立输出整图 `0..1000` 坐标，Reviewer 再独立核验落点。
+- Explorer 接收最新完整截图，以及与当前页面稳定目标相连的事实记录：可见目标、所在 Region、
+  `exploration_status`、实际 `attempts`、已观察结果和 `problems`。仍可选择的目标带 prompt-local
+  `eN`；已完成、仅观察或确定不可选的目标也保留在输入中，但不带 `eN`。这样模型能利用“哪里已经
+  探索、哪里实际失败”的记录，又不能重新选择已结清目标。持久 Region、element、State ID 和框架
+  猜测的按钮效果不暴露给模型；每个目标最多给出最近三次实际结果，且不重复附带动作 selector，
+  记录顺序也不表示执行顺序。
+- Explorer 可选择任意一个输入中的 `selected_entry_id`，也可返回带直接可见理由的 null。这个选择只
+  冻结“探索 X”目标，不直接声明动作成功、页面完成、`covered` 或 `semantic_only`；实际操作由同一
+  Explorer 后端进入下述目标任务后决定。
 - 回复不是合法 JSON、缺少字段、引用未知 `eN`，或首次在仍有候选时返回 null，框架会把具体问题
-  反馈给同一 Qwen，用同一张最新截图纠正一次。第二次仍无有效选择时，框架不代选、不伪造覆盖，
+  反馈给同一 Explorer 模型，用同一张最新截图纠正一次。第二次仍无有效选择时，框架不代选、不伪造覆盖，
   而是暂缓当前页面的这些 Region 并继续其他页面；之后重试仍失败则保留未完成结果并以
   `explorer_unavailable` 停止。
 - 动作落地后，Transition Observer 对前后完整截图检查真实结果和目标名称。定位、Reviewer、环境
@@ -167,9 +175,392 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   和已有 route 失败，选择 prompt-local `pN`；Router 只负责沿已验证图执行这个方向并记录真实落点。
   只有没有 route chooser 的确定性 fixture/兼容调用才回退原 nearest 选择。
 - stateful 事务恢复、安全 veto、预算、off-app 和失败关闭仍由框架强制执行；未闭合 stateful 事务的
-  inverse CLICK 是安全恢复，不交给 Explorer。正常返回入口与其他入口一样由 Qwen 决定。
-- 当前阶段仍只让 Qwen 在已观察入口和已知待办页面中选择，不允许它绕过 Grounder、Reviewer、
-  Page Identity、Router 或完成证据直接操作环境。
+  inverse CLICK 是安全恢复，不交给 Explorer。正常返回入口与其他入口一样由 Explorer 模型决定。
+- Explorer 只在框架给定的单一目标任务内直接操作环境；全局待办、Region 去重、Router、落点核验和
+  完成证据仍由框架管理。
+- 每次选择把目标事实记录、实际 Prompt、原始回复和后端运行信息写入 traversal debug 记录。
+  `--explorer_codex_model <model>` 只把以上 Explorer 判断交给本机 Codex CLI 指定模型；其余角色和
+  运行合同不变，临时输入只保存在本次结果目录下。
+- Explorer 按上述合同选择一个 `entry_id` 后，框架启动一个 runtime-only 的短期“探索 X”任务，
+  不立刻强制模型点击 X。每一轮输入包含最新完整截图、目标最初所在 Page/Region、压缩页面图、到目标
+  来源页的 verified route，以及该任务启动后已经执行的动作和真实结果；不把 X 的旧 attempts 当作
+  任务记忆。压缩图按稳定 Page 合并 State，只列页面、少量 Region 角色、verified 页面关系和下一跳，
+  不列完整按钮、历史截图或原始 ActionEdge。
+- 任务模型先判断当前截图对应已知 `pN`、新页面还是不确定，再返回直接的安全
+  `CLICK/SCROLL/BACK/WAIT`（CLICK 自带整图 `point_1000`），或 `CALL_TOOL/FINISH/DEFER`。当前轻量
+  工具由 `runtime/agent_tools.py` 的声明式 `ToolSpec` 注册表统一描述和分派：`recall_page` 读取指定
+  Page 的 Region/控件记忆，
+  `find_route` 查询 verified 路线但不自动执行，`inspect_region` 复用 Region-local 定位与入口观察。
+  每项声明同时给出参数 schema、`evidence_mode` 与副作用类型；dispatcher 按调用准备必要的当前整图、
+  前后图或 Region 裁剪，原始图片不写回 Prompt/任务历史。工具以统一 `ToolResult` 返回状态、结构化
+  数据和账本变化标记，稳定 ID 分配、动作证据和 Page/Edge 图写入不交给模型。任务内直接动作跳过
+  独立 Grounder 与 Click Reviewer；execution、动作账本、fresh landing、Page Identity、Transition
+  Observer、Router 和 completion 仍沿现有框架执行。任务不再使用固定六步局部预算；完整历史保留，
+  Prompt 使用最近十二项、累计进展和重复事实。Agent 每轮判断 `loop_assessment`；同一客观无进展循环
+  第一次只提示模型，提示后仍执行同一循环才由框架暂缓。目标元素本身已有
+  `transitioned_consistent + landing_verified=true` 后的 defer 按完成结案，也允许一次直接返回/关闭，
+  验证回到目标来源 Page 后自动结束，不再
+  追加 `element_task_deferred`，而缺少该框架事实的 defer 仍按暂缓处理。Router 的实际移动也追加为
+  任务上下文。角色无效、回复非法或动作不安全时 fail closed，不再回退原固定
+  CLICK；不新增 Page/Region/ActionEdge schema，也不改变 completion 合同。
+- 每条直接 Agent 动作在 ActionAttempt evidence 中保存 `element_agent_direct_action`、模型动作目标、
+  动作类型和实际投递像素点，便于把相邻控件误点与模型声称的目标对照；这不改变动作或完成判定。
+- route/中间动作使用的 observation-local element carrier 同时提供旧提交链要求的 `id/uid`；它只
+  用于本次直接动作的落地与失败账本，不写入稳定按钮 inventory。
+
+### 4.1 独立 Qwen API 自主遍历
+
+- `--autonomous-agent` 默认直接使用仓库现有 DashScope-compatible Qwen API 和 `qwen3.7-plus`，不进入
+  guided Explorer/Region/identity/grounding/routing 主链，也不增加第二个功能开关。运行期间框架始终派发一个
+  `exploration_task`，且只有 `survey_page` 与 `explore_entry` 两类。前者先建立或补齐 Page、Region、滚动范围和
+  不同质入口，后者再探测一个已登记入口的真实功能；新 Page survey 优先于入口 probe。主 Agent 负责观察、
+  页面/浮层理解、实际路线与中间动作选择、
+  干扰恢复、循环判断和完成提议；
+  stateless specialist 只在 Page Identity、Region、Entry、Interruption Handler 或内部 Click Reviewer 的局部问题中调用。
+  `--autonomous-backend codex_cli` 仅保留为显式调试路径，默认和本轮验证都不调用 Luna。
+- 独立 Entry Reviewer 的 `missed_entries` 只补充与同一 Region 全部候选都明确不同的可见入口。部分遮挡、别名、
+  另一种描述或 `leftmost/rightmost` 等纯位置称呼不能把已有候选重新登记为新 entry；身份看不清时留空，
+  等待无遮挡截图。看不清的原候选进入 `deferred_entries`；若遮挡使某个已提交 Region 无法检查是否漏掉未被
+  主 Agent 提名的主要入口，则用 `deferred_regions` 保持整个 Region incomplete。明确延期会按 Page/Region 保存当前
+  frame id；同一字节截图的后续 Reviewer 波动不能把它重新完成，新帧才可复查并清除标记。保留已有候选仍使用其
+  原始 Region/target 对，真实明确漏项继续允许补入。应用窗口标题栏或
+  工具栏中只有最小化、最大化/还原和关闭三类窗口管理控件排除；其他可见可交互控件都必须进入候选检查，
+  但不自动保留。Reviewer 只保留服务于应用主要用途、会展开或切换独立功能表面的入口；纯说明、参考或
+  非功能元信息不进入功能图。未知容器可先保留，展开后的分支再按该边界裁决。
+- Local HTML fresh run 可选
+  `--autonomous_test_target_edge 'SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION'` 做单边诊断。
+  survey 仍由主 Agent 从截图发现 Region 和入口；runtime 只把非目标 discovered/unresolved entry 设为
+  本轮不可调度，不改变其观察状态、不伪造 attempt/verified/inferred。精确目标经真实动作验证且落点 Page
+  匹配期望值后立即以 `target_edge_verified` 结束；来源 survey 完成但目标缺失或落点错误立即失败。
+  scope、排除 ID、目标 entry 与落点写入 autonomous trace；这不是全遍历完成证据。
+- `traversal_test_app` 的四个专用脚本默认运行完整 autonomous acceptance，而不是抽取一条目标边。
+  运行后 validator 把只保存在 fixture audit 中的真实页面、控件、容器滚动与 Back 恢复，和框架保存的
+  自然页面身份、Region occurrence、entry 显式等价关系及 landing-verified ActionEdge 交叉检查。
+  `scroll/loop/back/region_merge` 分别要求三个独立滚动容器与隐藏入口、四页闭环及根页身份复用、
+  六条直达边逐条返回并恢复滚动位置、以及三页七 occurrence 形成四个稳定语义/显式 entry 等价组。
+  结果写入 `quick_acceptance.json`；模型自己提出完成或单独存在完整图均不能替代这些断言。
+- 每轮主 Agent 接收最新完整截图、只有自然页面名与 `from/via/to` 联系的页面图、当前任务和任务相关的简短
+  记忆。完整历史和动作证据继续写 trace；每条本轮记录在内部绑定产生它的 task 与 Page，但内部 task ID 不进入
+  Prompt。模型只看到当前 task 最近四条自然语言结果和至多一条同 task 拒绝，旧任务拒绝不会串入新任务。
+  Page 路线记忆最多保留四条已知出边；Region 记忆保留覆盖/调查摘要，并按显式等价、异常结果、最近结果的顺序选取
+  最多四条同区入口经验。入口任务还收到当前绑定 Page 全部正式 Entry 的自然语言历史，每项说明精确 ID、所属 Region、控件、状态及简短结果；
+  `direct_action_backfill`、坐标、frame 和原始历史 JSON 不回灌。
+  `survey_page` 只回传目标页的精简 Region ledger 和一份去重后的 `known_entries`；每项只保留 ID、名称、可选
+  Region/来源页/落点/显式代表关系，供 Agent 避免重复登记或引用等价代表。`explore_entry` 回传派发入口的身份、来源、尝试次数、最近结果和已知落点，
+  以及上述自然语言 Page 历史，不重复整页结构化按钮记录。主响应固定要求当前 `screen`、非空顶层 `reason` 和可为空的 `action`；`screen` 只有
+  `name/identity`。顶层 reason 用简短自然语言解释当前 Page 判断、阶段结论和本轮选择，保存到结构化 trace；框架只检查非空，不用关键词审核真值。存在待结算真实 GUI 动作时才要求只含 `outcome/reason/matches_intent/failure_kind` 的
+  `previous_action`；存在待审提案时才要求只含 `decision/reason` 的 `previous_tool_review`。`page_update` 只在发现页面
+  增量时提交；`task_progress/loop_assessment` 不再进入响应合同。主 Agent 不能自行改写任务目标，也不再输出全局
+  `covered/remaining/problems` 功能清单。Region 事实由主 Agent 直接写入正式账本；entry 先作为候选进入一次
+  独立 Entry Reviewer 的批量复核，保留项才写入入口账本。Reviewer 同时核对主 Agent 理由中的功能结论；这次
+  无状态调用替换原主 Agent 复核回合，因此不增加调用总数。最近历史只保留精简
+  框架记录，但最近一次成功 Entry Review 是例外：下一轮逐类收到全部保留、补充、丢弃、延期候选与延期 Region，
+  同时原样收到 Reviewer 理由和 `reason_consistent` 判断，不再把它压缩为候选数量。原始 debug trace 和 checkpoint
+  history 仍保留完整响应。若该同截图记录仍有延期候选，`survey_page` 动态显示 `review_entry_record`：主 Agent 可读取
+  临时记录，或按精确 `(Region,target)` 丢弃其中不合理的延期项；工具不改正式 Entry、Page、Region 或图边。
+  主 Prompt 由共享角色/事实/安全合同和一段当前任务说明组成；survey 与 entry 的详细规则不会同时进入
+  同一轮。Qwen 的工具目录只保留名称和短说明，参数 schema 只在紧随其后的
+  输出结构中出现一次；runtime-only effect/review/GUI 元数据不再重复写入 Prompt。Codex 调试后端仍由
+  output schema 约束同一参数合同。
+  当前任务之下另有一个模型可见的短阶段合同，只描述当前 `phase` 的视觉目标和完成条件：页面身份与复核、
+  Region 建立与逐区调查、回到目标页或入口来源页、定位派发入口、恢复和完成复核分别使用自己的
+  说明，不把全部阶段规则同时写入 Prompt。阶段上下文也分别投影：身份阶段带自然页面图和到达来源，路由阶段
+  只带任务的已知自然语言路线与到达上下文，Region 阶段只带目标页或目标 Region 的局部 ledger，入口定位带精确 entry 和当前绑定 Page 的自然语言入口历史，恢复/完成阶段才带对应事实。
+  若当前回复接受的身份、`page_update` 或上一动作结算使任务/phase 改变，runtime 记录一条 `stage_transition`，
+  保存已接受证据，并把同轮附带的工具延后；下一轮根据最新账本生成新阶段 Prompt。phase 未改变时，Agent 仍可
+  连续执行同阶段导航、滚动或恢复，不增加每个动作都必须空等一轮的固定门。
+  transition 的 `from_stage/to_stage/deferred_tool/deferred_status=not_executed` 只保留在完整 trace，不再回灌下一轮
+  精简历史；入口任务中的延期调用仍在 trace 标明没有产生新 attempt。
+  `locate_entry` 阶段若精确入口不在当前视口，主 Agent 应留在已确认的来源页，用滚动或与目标 Region 直接相关的
+  局部展开继续定位。runtime 不新增目标可见性分类、导航黑名单、字符串门或页面/按钮特例。
+  `click.entry_id` 表示本次实际点击的已登记控件，而不是当前任务标签：若截图中的实际控件与当前 Page 自然语言历史中的
+  Page/Region/控件角色明确对应，导航、恢复和关闭干扰也绑定该精确 ID；只有没有对应已登记入口时才留空，且不能把当前任务 ID 绑定到另一个控件。
+  `page_update` 只在 `record_regions/survey_region` 阶段提交；其他阶段提前返回的结构不写账本，
+  runtime 返回 `page_update_outside_stage`，等 Region 阶段携带局部 ledger 后重新观察。身份与途中新页仍可先由
+  `screen` 最小登记，避免入口或路由阶段顺手完成尚未获得上下文的页面调查。
+  框架不对目标或解释文字做字符串一致性检查。落地轮另附来源页面、触发动作/入口和来源页已知邻接关系；主响应
+  报告页面身份和摘要。
+- Region 与入口只由主 Agent 的 `page_update` 写入。只登记会进入或切换独立功能内容、展开隐藏功能内容或解除
+  功能限制的入口；具体操作页里仅完成当前功能、改变数值或切换状态的内部控件不是遍历入口。`entries=[]`
+  合法，静态内容不能回退合成为任务。同质入口须由 Agent 显式给出 occurrence 或已登记代表关系；框架不按
+  名称、控件类型、位置、模板或字符串相似度推断，推断关系也不冒充真实点击证据。
+- 入口是当前 Page 的可执行出边，不要求控件位于页面主体。应用内全局/顶级导航若会切换到另一独立功能内容，
+  仍须作为候选；当前已选中且不会切换内容的导航项不重复登记。这个边界按功能结果定义，不按控件所在外壳
+  或 Region 名称定义。
+- `page_update` 中首次出现的新 Region 或新的 `equivalent_to_region_ref` 绑定先形成提案。独立 Region Reviewer 接收
+  最新完整截图、当前已登记 Region、整份拟议 Region/entry、被引用候选以及主 Agent 顶层 reason，只判断功能组件
+  划分和 equivalence；approve 后才写 Region。Reviewer 不逐按钮审核入口覆盖，也不因为漏掉一个按钮要求新增 Region。
+  单个控件应归入可见的工具栏、导航组、内容面板或设置组；碎片 Region、无归属的独立功能表面和 reason 矛盾都写入
+  `partition_issues`。标题栏中的最小化、最大化/还原、关闭是窗口管理，不构成功能 Region；其他控件是否漏报为入口由
+  Entry Reviewer 处理。Reviewer 判 different 时清空 ref 并按独立 Region 写入；等价证据 uncertain、组件边界被遮挡、
+  划分不合理或返回结构不匹配时整份新划分不落账并退回 Region 阶段。一次完整 Region 重报经 Reviewer 批准后，会清除同页旧的顶层
+  `region_review_rejected` 纠正；后续结构写入产生的逐 Region/entry 错误仍分别保留。
+  Reviewer 拒绝后，整份提案、裁决、frame 和审核轮次会作为临时记录反馈给主 Agent。主 Agent重新提交整份
+  `page_update` 和回应理由；下一轮 Reviewer同时收到上一轮完整裁决，结合最新截图判断修订是否解决争议。初审加两次
+  讨论复核最多三次 Reviewer 调用；任一轮 approve 才落账，第三次仍未 approve 时最终拒绝并停止该讨论，不提供主 Agent
+  强制接受旁路。每次新提交都是完整提案，不与上一版做并集合并。
+  单个按钮/图标/标签不能作为 missing Region，只能作为某个工具栏、导航组或内容面板缺失的证据。已绑定 Region 的
+  普通 coverage/bbox/survey_memory 更新不调用 Reviewer。通过后的 `entries` 仍先暂存为自然语言候选，不分配 entry ID、
+  不产生探索任务。只要存在候选，scheduler 下一轮进入 `review_entries`：独立 Entry Reviewer 查看最新完整截图、
+  精确 `(Region,target)` 候选、本轮已登记 Region 名称和主 Agent 理由，原样保留会打开或切换应用主要功能的 Page、
+  对话框、菜单、面板或隐藏 Region 的项目，并用 `missed_entries` 补充截图中明确漏报且属于这些 Region 的入口。改变数值/状态、执行/暂停/
+  恢复/重置/提交当前功能且不产生新功能表面的控件应丢弃；keep/add/defer 都为空合法。补项不能在复核阶段新建 Region。
+  框架只检查候选引用、Region 归属及复核后正常的 Page/Region/entry 结构，不按字符串替 Reviewer 分类，也不逐项调
+  specialist。纯说明、参考或非功能元信息且不承载核心操作的辅助内容被剔除；标题栏/工具栏非窗口管理控件只是
+  必审候选，不是自动保留项。显式正数 `max_actions` 已耗尽时仍允许完成这次无 GUI 复核，然后再按上限停止。
+- 显式 `entry_id` 入口点击已验证产生画面变化、但页面身份仍是来源 Page 时，runtime 安排一次
+  `same_page_functional_surface_changed` 增量调查。旧 Region 的完成位和旧入口不重置；主 Agent 只在最新截图上
+  补充新显露或明显改变的功能 Region/入口。普通未绑定动作不触发，合法 Region 增量写入后待办关闭。
+- Region 不是天然逐个派发的独立模型任务。`record_regions` 可在一次 `page_update.regions[]` 中批量登记并完成当前
+  截图已看清的多个小型/静态 Region；只有需要滚动、展开或仍不确定者保持 incomplete。调查一个未完成 Region 时，
+  同屏其他已看清的小 Region 也可在同一 update 中完成；只有不同滚动容器的真实滚动动作需要分别执行。
+- 公开协议每轮允许一个 `CALL_TOOL`；若只需报告观察或当前页增量，`action` 可以为 `null`。两类任务共享 8 个跨平台工具：
+  `page_identity/report_record_error/finish_exploration/handle_interruption/click/hover/scroll/navigate`；
+  `explore_entry` 另有 `reuse_entry_result`；`survey_page` 在当前同截图存在 Entry Review 延期项时动态增加
+  `review_entry_record`；Android 动态增加 `gesture(long_press|double_tap|swipe)`。旧
+  `show_map/recall_page/find_route/compare_page` 和直接 `CLICK/SCROLL/BACK/WAIT/FINISH` 已删除。
+- 工具只按两个固定任务合同、平台能力和当前精确复核状态呈现，不按应用、页面或控件名裁剪。`survey_page` 在
+  普通平台显示共享的 8 个工具；仅当最近同截图 Entry Review 仍有未解决延期项时增加 `review_entry_record`；Android
+  再显示 `gesture`。显式绑定 entry 的功能 pointer action
+  会以 `survey_does_not_execute_entry` 拒绝，必须等框架派发 `explore_entry`。`explore_entry` 只显示
+  `page_identity/report_record_error/finish_exploration/reuse_entry_result/handle_interruption/click/hover/scroll/navigate`，Android 再显示
+  `gesture`；finish 可按精确 entry_id
+  在精确目标尚未执行且路线或目标已被证明无法到达/定位时提交不可达证据并退出这个入口任务；已执行但
+  无效果的点击不使用不可达。途中陌生页可最小登记，完整 Region 调查留给随后 survey。Page Identity
+  pending 仍用 `previous_tool_review` 复核；Region 新划分使用独立 Region Reviewer，普通既有 Region 更新不增加调用。
+- 临时前景层不遮挡或不妨碍当前任务时，主 Agent 直接忽略。确实阻挡时只调用 `handle_interruption`；独立
+  Handler 查看最新完整截图和当前任务，在 `ignore/wait/hover/click/back/unresolved` 中选择一个动作，框架绑定其
+  精确输出。同一任务最多三轮。桌面 hover 只能指向可见干扰表面并在动作后重新截图；整张通知/横幅/弹窗/卡片
+  不能作为自身关闭控件。Handler 的 click 仍经过独立 Click Reviewer，普通页面不会调用 Handler。
+- 已知路线由 scheduler 直接放入 `task.route`；它仍只是建议，主 Agent 可按最新截图走更短路径，不再另占一轮
+  调用只读 `route_to`。
+- 框架拒绝工具或动作时，完整 `detail` 留在 trace，下一轮只附
+  `rejection={status,code,message}`。主 Agent 先按该事实反馈纠正，
+  不原样重试。反馈不会额外改变所属任务的固定工具视图；下一步仍由主 Agent 决定。Click
+  Reviewer 拒绝时保留其原始理由，但不硬编码下一工具；主 Agent 根据理由判断应改点击目标/坐标，还是改用
+  scroll、navigate、`page_update` 或其他当轮可用工具。一旦同一 task 后续已经发出真实 CLICK、DOUBLE_TAP 或
+  LONG_PRESS，该旧 Reviewer 拒绝只保留在 trace，不再进入模型的最近纠正历史。`finish_exploration` 被拒绝时，具体 `remaining` 缺口清单
+  与 rejection 一起进入短期历史，不能只回传笼统的 `completion_evidence_missing`。
+- `route_to_source/route_to_page` 中空 `action` 且无稳定进展时，`stage_incomplete_no_action` 会从当前 task 的
+  `route_hint` 回传当前 Page、目标 Page 和第一条已知 `from/via/to`；Agent 根据最新截图决定直接执行、先定位，
+  或以 `report_record_error` 质疑路线。框架不自动重放该边、不生成坐标、不隐藏工具，也不强制 `action` 非空。
+- `report_record_error` 的首次调用按原合同保存。若同一 task、同一字节 frame、同一 error kind 已有一条
+  `reported` 记录，后续只改 `subject/observed_problem` 的调用以 `duplicate_record_error_same_frame` 拒绝，
+  并进入共享 5/10 边界；subject 不参与去重，frame/task/kind 任一变化后重新允许。它不判断报告真假，
+  也不把首次合法诊断计为拒绝。
+- 主 Agent 对视觉明确且命名不冲突的新页可直接报告 `new`，对已登记重访页可直接报告 `known`，均无需
+  额外 Page Identity 往返。`page_identity(suspected_pages, proposed_new_name)` 只用于真正不确定或
+  账本冲突时，并自动附上当前整图、自然地图、候选描述与代表
+  截图。`registered_page_count=0` 表示根页面初始化：视觉证据清晰时 specialist 可直接返回 `new`；地图
+  非空时才要求相关候选比较。`known|new` 只形成绑定当前 frame 的 pending，下一轮由同一主 Agent 通过
+  `previous_tool_review=accept|reject|uncertain` 复核。accept 后才登记；
+  uncertain 不登记；复核造成阶段变化时，同轮预先给出的下一阶段动作不会执行。等待复核期间没有执行 GUI 动作，因此动态时间、动画等被动像素变化不会由框架自动
+  使 Page Identity pending 失效；主 Agent 对照最新截图决定接受或拒绝。
+- 自主 Page Identity 不负责检测或关闭弹窗，返回状态只有 `known|new|uncertain`。Toast、横幅或局部临时
+  弹窗不影响页面判断时忽略；只有遮挡使页面身份本身不可判断才返回 `uncertain`。specialist 同时收到
+  来源页、触发动作/入口和来源页邻接边作为候选线索，但视觉证据仍为身份裁决依据。应用自己的菜单、抽屉
+  和功能对话框继续按正常可交互表面判断。
+- 主 Agent 可在 Region 阶段的普通响应中提交最小 `page_update={page_name,regions:[{...,entries:[...]}]}`。Region 项只含必需
+  `name/coverage_complete` 与可选 `summary/survey_memory/bbox_1000/equivalent_to_region_ref/equivalence_reason`。`name`
+  是在当前页面与候选邻域中能区分主要功能的稳定自然语言名，不使用通用布局槽位、位置、序号或动态数值。Region 是用于
+  全局去重和入口身份复用的稳定功能组件身份，不是矩形范围、通用内容容器或页面中的位置；同一 Region 可在多个 Page 上
+  有 occurrence，前提是具体内部主要组件、组件角色和功能入口稳定，使一次探索得到的入口身份和验证结果能可靠复用。
+  候选只提供代表 occurrence 的 `canonical_name` 和 `component_signature`；只有主要组件、组件角色和关键入口对应且没有
+  关键冲突时，才沿用规范名并引用 `region_ref`。Agent 必须先判断候选入口身份和已验证结果迁移到当前 occurrence 后是否仍
+  准确；若只有中心工作区、外层容器或布局槽位相同，而内部功能组件或关键入口已变化，则登记新区块。仅主题、布局或出口
+  相似不足以合并；不确定时登记新区块。`survey_memory` 是该 Region 的自由文本累计
+  调查记忆，由 Agent 用实际语义锚点、连续滚动或展开轨迹、跳跃/不确定区间和仍待检查方向自行压缩。框架保存完整值，
+  但只在对应 `survey_region` 或该 Region 的入口任务中回传短摘要；不按顶部/中部/底部、固定段数或滚动次数解释覆盖，
+  也不重复完整 entry ledger。
+  每个 entry 放在所属 Region 的 `entries` 中，框架从父项自动绑定 Page/Region；entry 只含必需 `target` 与可选
+  `bbox_1000/equivalent_to_entry_id/equivalent_occurrences`。新入口 ID 只由框架分配，并通过下一轮最新页面账本或
+  入口任务的 `entry_id` 返回；`equivalent_to_entry_id` 只能引用本轮前已存在的代表，
+  同轮重复实例放在 `equivalent_occurrences`，不提供旧字段兼容层。规范化 Page、Region、target 三项完全一致的
+  重放作为幂等命中；已有 ID 仍从最新页面账本返回，不单独回放内部 match 状态；
+  不创建新 entry、不推断语义等价，也不匹配近义名称。幂等命中只累计观察并刷新本帧非空 bbox，保留已有
+  `status/task_eligible/target/equivalent_occurrences`；仅当 Agent 本轮显式提交等价字段时才更新对应关系。
+  同 Region 的不同同名控件需要 Agent 给出可区分描述。
+- 新 Region 与首次 `equivalent_to_region_ref` 由同一次独立 Region Reviewer 调用复核。Reviewer 对照完整截图、整份
+  划分、主 Agent reason、候选规范名、组件签名与 verified entries；返回
+  `decision/partition_issues/equivalence_checks/reason`。`partition_issues` 为空、reason 与划分一致且每条 equivalence 都有
+  same/different 明确结论时才 approve。same 保留 ref，different 清空 ref 后作为独立 Region，uncertain 或划分问题则不写
+  Region/entry/inferred edge。拒绝会把整份提案、Reviewer 裁决、当前 frame 和 `review_attempt` 保存在
+  `pending_corrections`。主 Agent下一轮用新的完整 `page_update` 和顶层 reason 回应；Reviewer请求带上
+  `previous_review/review_attempt/review_attempt_limit`，必须针对修订和最新截图重新判断。初审为 attempt 1，最多再讨论
+  attempt 2 和 3；第三次仍未 approve 时写 `region_review_exhausted/review_exhausted=true`，提案最终不落账且后续提交不再
+  调用 Reviewer。不存在主 Agent直接写入临时提案的工具。`same` 必须由候选签名与当前截图中同一具体功能的内部组件或
+  入口支持；仅以 workspace、container、structural role、位置、主题或同一 Page 为理由无效。候选具体入口被不同功能入口
+  取代，或内部主要组件换成另一组控件时判 `different`，即使外层内容槽位保持不变；动态数值、选中状态和同类内容实例可
+  不同。已有 occurrence 对其当前 ref
+  的普通更新不增加调用。Reviewer 批准的完整划分会替代该 Page 上此前的逐 Region 纠错，包括 Agent 改名后留下的旧键；
+  Entry 纠错保持独立，且随后逐项结构校验发现的新 Region 错误仍按当前名称重新登记。旧
+  `review_region_equivalence` 阶段只保留给已有 checkpoint 的待纠正状态。
+- fresh Clock 已验证当前讨论分支的 reject→修订→approve 控制路径，随后当前精简 Reviewer 的新运行又到达 World、Alarms、
+  Stopwatch、Timer 四页。顶部导航 `rg1` 复用和 Timer 首次错误归组的拒绝均正确；但 Reviewer 明知可见内容已从空状态/Add
+  按钮变为 Stopwatch 数字与 Start/Lap，仍以“同一中心工作区/容器/空间角色”为由把 World、Alarms、Stopwatch 合并进
+  `rg2`。这证明“布局槽位不是组件组”的 equivalence 边界尚未 live 生效，fresh Clock 语义验收失败。
+  同次运行中，主 Agent给已有 Modal 条目错误引用无关且未验证的 `ae8/ae9` 后，框架正确拒绝；但 Entry Reviewer 后续
+  drop 精确 Cancel 候选没有清除该条旧 correction。每次 Search duplicate 被接受并发生阶段切换，5/10 无进展边界因此没有
+  触发，最终形成 `survey_region→review_entries` 活锁。101 次真实调用后手动停止，无 `completion.json`。证据位于
+  `artifacts/desktop_clock_region_partition_live_20260808_024427_evidence/`。
+- 页面 owner 或 `page_name` 不合法时整个 update 拒绝；否则先逐项 Region、再逐项 entry 提交。单个坏项不回滚
+  已接受项，也不阻止同轮独立有效 action。内部 `page_update_result` 仍保存结构化提交结果供 trace/debug 使用，
+  但模型下一轮不接收 `accepted/partial/error_code` 等内部字段：成功事实只从最新页面账本读取；拒绝只收到包含对象、
+  未写入事实、原因和修正方向的自然语言反馈。new entry 可引用既有或
+  本批成功新建 Region；未知或被拒 Region 只拒该 entry。若某 Region 本批 entry 被拒且其 Region 项请求
+  `coverage_complete=true`，其他字段接受，但该完成位延后并返回 `coverage_completion_deferred`。
+  只要最近一次 page update 仍含 rejected item，runtime 就保留当前 `record_regions/survey_region` 阶段；纠正提交
+  没有 rejected item 后才按最新 Region/entry 账本重新调度，不能先进入 `completion_ready` 再把正确补交判为阶段外。
+- 若既有 Region 在当前完整 PNG 字节帧上的最近观察是 `coverage_complete=false`，同一字节帧不能提供把它改成
+  `coverage_complete=true` 的新证据；该项以 `coverage_same_frame_without_new_evidence` 拒绝完成位，并继续保持
+  incomplete。目标 Region 上下文同时提供 `distinct_frame_since_incomplete`。首次观察即可完整判断的 Region、或已取得
+  不同截图后的完成判断不受此门限制；runtime 不推断滚动到底、固定段数或功能入口数量。
+- 最近一次拒绝从普通 `recent_results` 中移出，只在 Prompt 末尾以一个“必须先处理”的自然语言纠正块传回，且不重复
+  完整本页事实、错误码或内部记录 ID。Agent 可自行选择重报、换动作或报告 blocker；框架仍只校验结构与已有事实。
+- Region/entry 的 bbox 都是可选当前帧观察，不进入稳定页面身份，也不是滚动执行门。`action=null` 的页面登记轮
+  不执行 GUI；同轮也可先更新 ledger 再执行独立有效 action，但只限更新后当前阶段仍未改变。若身份、Region
+  建立、Region 完成或入口结算使阶段前进，旧阶段动作延后到下一轮重新决定。
+- `scroll` 的自治 schema 只含自由文本 `container_hint`、同帧 `point_1000`、`direction/amount`。
+  `container_hint` 描述截图中实际期望接收滚动的容器，不要求已登记为 Region；point 只需位于全屏 `0..1000`。
+  仍拒绝全屏越界与参数格式错误，不再拒绝未知 Region，也不改变 Region 的功能容器定义。
+  动作后回传 `container_hint/point_1000/before_frame_id/after_frame_id/moved`；主 Agent
+  可继续 `page_update` 或滚动。待结算 scroll 的下一轮另给出精简
+  `last_scroll_result={container_hint,direction,point_1000,frame_changed}`；其中 `frame_changed` 只表示前后完整 PNG 字节是否
+  不同，不是新内容、边界或失败原因分类。主 Agent 对照两帧判断；完全相同时不能原样重试，可换动作或把已观察主要范围的 Region 报告完成；框架不因
+  一次无变化自动关闭 Region。没有 RegionScan、外部滚动请求、scan ID 或暂停/恢复 scan 状态。
+  上一真实 scroll 的 before/after frame 完全一致、当前仍是该 after frame、且下一次规范化 scroll 的
+  `container_hint/point_1000/direction/amount` 四项逐项完全相同时，runtime 以 `repeat_no_change_action`
+  拒绝执行，不增加真实动作数。Agent 仍可改变任一动作字段、换动作或报告 blocker；runtime 不解释无变化原因，
+  不使用容器文本相似，不增加页面/控件例外，也不把该防线扩展到 click/gesture。
+- `survey_region` 中若内容在容器边缘明显被截断或继续延伸，主 Agent 先对可能容器做一次低风险 scroll 观察再决定
+  `coverage_complete=true`；没有可见延续证据时不增加独立查漏阶段。当页所有 Region 完成后直接转入 entry 任务；
+  新增或重开 incomplete Region 会自然重新派发 survey。这里不要求物理滚到底，也不使用固定顶部/中部/底部。
+- 对持续加载的列表或瀑布流，覆盖对象是不同质 Region 和功能入口类型，不是所有内容实例。若跨滚动观察到实例持续更换、
+  但结构和不同质入口不再增加，主 Agent 可在 `survey_memory` 写明观察批次、重复结构和剩余不确定项后完成该 Region；
+  同质实例仍由 Agent 显式绑定代表或 occurrence。一次无变化或临时加载停顿不能单独证明动态列表已经覆盖完成。
+- `click/scroll/navigate` 以及 Android `gesture` 自动绑定调用当轮最新截图，不要求 Agent 回显完整哈希或 frame token。普通 `click`
+  只含 `target/entry_id/point_1000`；`navigate` 只含 `operation`。完整 before/after frame ID 仍由框架写审计证据，
+  不进入下一轮给 VLM 的摘要。
+- Android `gesture` 用一个严格二选一 schema：`long_press/double_tap` 携带
+  `target/entry_id/point_1000`，与 click 共用独立坐标/目标/安全 Reviewer 和入口结算；`swipe` 只携带方向，
+  不绑定按钮入口。三者直接规范化为 MobileWorld 小写顶层原生动作。普通入口仍优先 `click`，Region 内容调查
+  仍优先 `scroll`；文本输入、Enter、Home 和 `open_app` 未向自主 Agent 开放。
+- 已验证/推断入口若只作导航，`click.entry_id` 留空。短期事实窗口若连续至少两次出现完全相同的工具/结果，给出通用
+  `repeat_warning`，但不通过隐藏工具替主 Agent 选择下一步。
+- resume 对 pending entry 区分来源：已由 `page_update` 登记、随后以显式 `entry_id` 执行但中断的入口恢复为
+  `unresolved/task_eligible`；`direct_action_backfill` 的途中未登记目标只保留动作/图证据，不自动变成框架任务。
+  加载旧快照时，所有 direct backfill 的遗留 task flag 都会清除，不因其已 verified 或有 destination 而保留；
+  verified/inferred 的 Region entry 也同步清除当前任务资格。它以后仍可由新截图上的 Region observation 正式登记。
+- `click` 及 Android `long_press/double_tap` 使用当前完整截图的 `0..1000` 坐标。普通 pointer action 不经过 Grounder；执行前由
+  主 Agent 忽略不遮挡、不阻止且不妨碍可靠判断当前阶段目标的临时干扰，不为清理界面主动关闭。只有干扰
+  确实影响当前阶段、且最新截图中存在直接属于它的可交互控件时才能请求处理；`target` 必须写实际控件及
+  直接可见归属，不能写预期效果、不可见控件或借用其他界面的相似控件。随后
+  独立 VLM Click Reviewer 先检查未标注完整截图以判断实际控件及其直接视觉归属，再检查以真实操作像素为
+  精确中心、用四个小角标包围且不覆盖中心的同帧局部放大图。归一化坐标数字、主 Agent 的 purpose/expected_result 不发送给 Reviewer；
+  完整截图中的真实鼠标光标和 cursor-triggered tooltip 只表示已有 hover 状态，不代表拟点击点；唯一拟点击点始终是
+  局部图角标中心。hover 展开的菜单、高亮和显露控件仍是有效状态证据；tooltip 完全遮住中心时返回 uncertain，
+  不把 tooltip owner 移植为拟点击目标。
+  局部图中心像素已经唯一表示执行点。中心像素在控件可见边界外、即使只差几像素或落在包含控件的卡片/行背景，
+  也必须返回 `point_matches_target=false`。Reviewer 的 `observed_target` 先描述实际控件和直接归属，再分别检查
+  主 Agent 的 target 事实声明；它不能把请求当作需要完成的意图，也不能用相似功能或类似效果替代实际目标。
+  该控件是否在可见标签、图标、直接归属和可选 requested-entry 证据上
+  符合请求 target（`target_matches_request`）、前景是否可操作，以及点击在当前
+  discover-only 阶段是否会最终保存配置、完成向导、修改数据、授权或产生外部影响。形状相似但所属窗口、
+  弹窗、卡片或行不同，或请求目标不可见时必须拒绝；风险按实际控件而不是请求用途判断。这类动作即使主 Agent
+  标为 safe 也要拒绝。Reviewer 不能用 purpose/expected_result 替视觉控件命名，也不能凭应用惯例假设删除、
+  提交等动作之后必有确认框或 Undo；当前图不能排除本次点击直接产生影响时即 fail closed。Reviewer 不替
+  主 Agent 选目标或改点；Reviewer 还必须按请求的 click/long_press/double_tap 操作本身判断安全，不能把手势
+  默认为普通点击。`navigate` 只做 back/wait；wait 重新截图而不伪造环境动作。公开协议不再让普通按钮
+  携带临时 bbox、before/after 值或 restore 标志，也不要求 `previous_action.temporary_state`。discover-only
+  Prompt 要求避开只改变数值或状态的内部控件；旧 checkpoint 的 temporary-state 账本仍作为内部兼容证据保存。
+  或自然语言相似度猜测状态轴；零个或多个候选都不合并。
+  框架只据该报告更新账本，不用像素变化替模型认证恢复结果。临时状态仅指需恢复的设置、文本输入或
+  仍在运行的过程；页面跳转、菜单、对话框和展开内容按普通导航处理，不进入该账本。
+- Region 名称、页面标题、说明文字、时间/数值显示与空白背景不是功能入口。主 Agent 为补观察应更新 ledger
+  或直接滚动，不能用点击代替；Click Reviewer 即使确认点位安全且位于所述区域，也必须拒绝没有
+  可交互外观或可靠交互证据的静态目标。
+- 框架只检查结构和可执行事实：JSON 类型/枚举/必需定位键、工具名和参数结构、最新 frame、坐标范围、
+  当前页 Region 引用、提交的可选 bbox、Page Identity pending 提案，以及动作是否实际投递和帧是否变化；
+  scroll 不把 Region bbox 当作执行边界。页面、Region、按钮与动作
+  结果的语义正确性由 VLM 判断。summary/correction 可以为空；主响应顶层 reason、待结算的 `previous_action.reason`、待审的 `previous_tool_review.reason` 以及 Page Identity/Click Reviewer 的 reason 必须非空。这只是可读解释的存在性合同，框架不按字符串判定解释是否正确。动作后返回
+  `not_applicable` 时降为 `uncertain` 保存。唯一的前后帧硬冲突是：同一 pending 动作的前图与最新 PNG
+  字节完全相同却报告 `changed`。此时返回 `previous_action_frame_conflict`，不执行该轮提出的下一 GUI 动作，
+  并要求主 Agent 只根据所附两帧重评最近动作；它不会把更早动作的目标或结果复用到当前 attempt。非完全
+  相同帧中的状态栏时钟等无关变化仍由 VLM 判断，不按任意像素差自动宣布功能变化。
+- `click.entry_id` 只在本次点击直接尝试框架派发入口或当前页面已登记入口时填写；导航、恢复、关闭干扰或
+  尚未登记的顺路动作留空。框架只按这个显式 ID 把动作结果结算到入口账本，名称相同也不会自动复用。
+  入口 verified 或由 Agent 显式关联为 inferred 后，当前 `explore_entry` 才关闭并重新调度；不再使用
+  `intent` 枚举或字符串重复门限制主 Agent 的中间动作。`survey_page` 先登记页面结构和入口，不执行入口功能；
+  `explore_entry` 只处理派发入口、必要导航/恢复/干扰，以及途中首次遇到的页面和真实跳转边。与任务无关的
+  已知功能留给后续派发。所有已知 survey 和入口均结清后，任务保持为
+  `survey_page(phase=completion_ready)`，不存在无任务自由探索阶段，也不主动重做账本中已 verified/inferred
+  的功能。若点击
+  仍显式绑定已覆盖 entry，runtime 在 Click Reviewer 前返回 `entry_already_covered` 且不执行；必要导航可清空
+  entry_id，匹配 temporary-state 账本的真实反向恢复不受该门影响。
+- `previous_action` 只结算仍 pending 的最后一个真实 GUI 动作，分析工具和审核不算上一动作。若落点要先
+  完成 Page Identity，框架冻结第一轮紧邻动作的 VLM 评估，等落点登记后写入同一 attempt；后续工具轮
+  不能覆盖。动作目标只来自 pending action 与 Reviewer；主 Agent 不再输出或改写目标名称，只用
+  `previous_action.matches_intent` 判断该固定目标的真实结果是否满足绑定 entry。发现阶段没有预设目的地，
+  连贯即时跳转属于已确认目标，即使其他入口也到同一 Page；来源 `task.page` 不是落地约束。真实变化只有匹配时
+  才完成显式 entry 的验证；不匹配时保留真实动作证据和 unresolved entry，并以
+  `action_did_not_match_entry` 反馈给 Agent。框架不按 before/after 像素变化替 Agent 判断是否终止入口。Reviewer 确认精确
+  entry/点位/目标/安全后，主 Agent 在非空 `previous_action.reason` 中解释真实结果；`failure_kind=null` 保持入口
+  unresolved/task-eligible 并允许继续当前任务。只有主 Agent 明确决定结束该入口时，`failure_kind` 才填写
+  `temporarily_unavailable`（真控件但当前不可用）或 `not_interactive`（静态内容误登记）二选一。
+  `no_effect` 仍是动作事实，`unreachable` 仍是执行前导航/定位结论，不进入失败分类。非空分类使 entry 保持 unresolved、
+  `task_eligible=false`，不生成成功功能边。若一次点击只关闭前景层但未满足入口，主 Agent 可以保持 null 并在最新帧继续，
+  不会再被框架强制分类门中断。动作上限只禁止再发新 GUI 动作，不能
+  截断最后一个动作的评估、页面审核和边提交。
+- pending 动作结算轮的模型视图不输出顶层 `current_page`，因为 runtime 此时绑定的页面仍是动作来源页，
+  不是最新截图的已判定身份。来源页只通过 `arrival_context.source_page` 提供，动作本身通过
+  `pending_action` 提供；最新页由主 Agent 的 `screen` 报告。动作前实际命中控件由 Reviewer 固定，
+  `previous_action` 不再重复目标字段；最新落地页不能反推或改写已执行按钮。
+- 同一落地响应只比较所附动作前图和最新图；实际目标或结果不满足绑定入口时，
+  即使页面变化也报告 `matches_intent=false`。框架未增加额外 Page Identity/Observer 调用，也不按应用、页面或
+  控件名添加 Prompt 特例。`previous_action.reason` 同时解释实际结果；当结果不符合预期时，主 Agent 根据前后图
+  说明最可能的环境、状态、前置条件、落点或控件可用性原因。该文字进入 action history、图边 evidence 和入口最近
+  结果，不由框架做字符串真值判断。
+- 自主 Page map 不建立 screenshot hash 到 Page 的绑定，也不按当前 PNG 精确命中纠正、短路或合并身份。
+  Page 只由主 Agent 的 `known/new` 报告，或主 Agent 接受的 Page Identity specialist 提案登记；代表截图仍只作为
+  specialist 的视觉候选证据。内部 frame ID 仅用于动作新鲜度、前后变化审计与防重复，不能决定 Page。
+  没有待结算动作时，若 Agent 报告的 Page 与当前语义 Page 冲突而又没有选择 `page_identity` 或 Page 身份争议，
+  runtime 返回自然语言 `page_identity_conflict` 并不执行同轮动作。真实动作落地可登记另一个 known/new Page；
+  `no_visible_change` 与另一 Page 仍构成需要 Agent 重评的矛盾。
+- 直接 `page_identity` 与 `report_record_error(kind=page_identity)` 都把最近一次已结算 GUI 动作作为语义到达上下文交给
+  独立 Page Identity specialist；只含来源页、动作类型、目标、落点、是否变帧和可读结果原因，不含内部 frame/hash 值。
+  复核看全部已登记候选、当前/候选完整截图与到达上下文；同页 scroll 是连续性线索而不是身份硬规则。
+  `known/new` 均形成待主 Agent 审核提案，不再因同像素被降级。面向主 Agent 的返回是自然语言结论、理由、关键
+  支持/冲突证据和复核要求；`report_id`、单独的 `reported` 及其他不能查询或引用的内部记账字段不进入 Prompt。
+  `entry_id` 等为精确绑定对象而必须回传的框架 ID 保留，并由框架先明确提供；Page/Region 当前使用框架给出的
+  自然语言名绑定。
+- 主循环不再有 `max_actions*6` 的隐藏决策轮上限；当前任务的 attempt_count、最近结果与通用 repeat warning 用于让主 Agent
+  识别重复并换路线。`report_record_error` 只登记争议且始终可见。自主模式下
+  `--max_actions 0 --max_states 0` 明确关闭运行级紧急上限；正数仍可用于
+  有界实验。`max_states` 只计算已登记的自然语言 Page，不计算同一 Page 的截图/菜单/状态视觉节点；上限停止也
+  永远不作为探索完成判据。
+- 每个真实 action trace 记录当前内部 `exploration_task_id`。同一任务中，若后续动作的完整 before-frame、
+  `tool_name/operation/arguments` 与此前已执行且已观察的真实 GUI 动作完全一致，runtime 在 dispatch 前返回
+  `repeat_task_action_on_same_frame`。该 visited state-action 边界覆盖真实 click/scroll/navigate/gesture，排除
+  `navigate(wait)` 和分析工具；换任务、换帧或修改规范化动作均不受影响。框架不判断 Back、目标或路线语义。
+- `finish_exploration` 是提议。框架只返回页面 survey/Region/entry/restore 的事实缺口；任何已登记页面
+  尚无 Region 时也属于明确缺口。主 Agent 根据
+  `attempt_count` 与重复真实结果判断某入口已经 `stuck` 后，不再重复同一路线/坐标；它先用
+  `report_record_error` 保存争议，再在 `unreachable_evidence` 中提交该任务的精确 `entry_id`。框架只校验
+  ID 是否存在、是否属于所声明 Page、是否尚未 covered；通过后入口保持 unresolved 证据但停止调度，其他缺口
+  照常返回。页面/Region 级不可达将 `entry_id` 留空，框架不从 subject 文字猜测入口。证据按其声明的已登记
+  Page 保存供 debug，不能找到页面归属时作为缺口退回。自主模式保存
+  `autonomous_natural_map.json`、`autonomous_regions.json`、
+  `autonomous_entries.json`、`autonomous_temporary_states.json`、trace/debug、前后截图和内部 graph，不生成
+  或宣称 guided `completion.json`。
+- `finish_exploration` 始终可见。finish 被拒后，`remaining` 和结构化 rejection 给出事实缺口；主 Agent 根据
+  最新截图、账本和历史决定下一步，框架不通过隐藏 finish 或强制某条路线推进。重复 finish 不再有专用状态机；
+  无真实 GUI/Page/Region/entry 进展的任何框架拒绝均进入同一计数器。当前任务连续 5 次暂停并调度其他任务，
+  跨任务连续 10 次停止遍历；一轮至多计一次，真实动作或正式账本提交清零两级计数。只读查询、等待或
+  首次 `report_record_error` 不单独清零或增加计数；同 task/frame/kind 的重复报告作为明确拒绝进入计数。
+- 自主模式支持对自己的 `graph.json` 使用 `--resume`：恢复内部图、自然语言页面关系、Region、入口、
+  临时状态和最近 8 条 trace，并继续在原目录增量写入。恢复时不沿用旧帧 bbox，当前
+  页面也必须由新截图重新报告；旧进程中断时仍 pending 的入口会重新成为任务。旧产物中的历史字符串模板
+  只作兼容数据读取，不能在续跑时生成新的同质关系。
 
 ## 5. 页面身份
 
@@ -220,6 +611,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   若旧元素也没有 `back=true`，但已验证点击在当前 route context 中落回该执行 State 的实时
   进入来源或导航栈中的更早祖先，则只在该上下文恢复 `return_via_control`；这覆盖一次关闭多层
   flow 的真实返回，不按控件名称猜测，也不改变其他来源下的动作语义。
+- 已知 State 的落点若来自状态型操作并明确要求重新观察，且当前运行有 live inventory provider，
+  登记层会在该已知 State 上重新采集当前元素，而不是直接继承旧清单。这使 Local HTML fixture oracle
+  与显式旧整页 inventory 能看见开关后的当前状态；普通 Region-lazy 已知页重访仍复用既有 Region
+  清单，不额外增加全页观察。
 - Reverse probe 的返回身份先比较“返回后的实时完整截图”和“触发本次 `A→B` 的精确操作前完整
   截图”。若 Page Identity 返回 `same_page=true`，直接复用 A；不再拿 A 的 canonical/首屏截图
   二次否决。若未命中，才回到统一 IdentityResolver 识别实际落到的其他已知页或新页。
@@ -573,8 +968,10 @@ Router 每次计划内跳转、Back 或恢复后都先运行统一 Page 身份�
   获取新截图，然后直接复用该 State 已登记的 `rN + viewport_bbox_1000`；它只补审当前 incomplete
   Region，不要求同一 State 中尚未观察的其他 Region 已有位置，也不重新运行整页 semantic
   inventory、registration，也不把本轮漂移后的 `bN` 猜回稳定 Region。每个可滚动 Region 先用
-  无 VLM 的反向滚动确认物理顶部，再从该顶部补审。补审成功后重启本轮选择；稳定位置缺失或补审仍
-  不完整则以 `scroll_incomplete` 停止，不能先把历史长图中的不可见目标判为定位失败。映射到
+  无 VLM 的反向滚动确认物理顶部，再从该顶部补审。补审成功后重启本轮选择；补审仍不完整时记录
+  `scroll_audit_deferred` 并保留未完成 ledger，但允许当前截图上的可见目标继续进入 Agent 任务；不会
+  把历史长图中的不可见目标判为定位失败，也不会把审计伪装成完成。可见 frontier 最终耗尽后若该
+  ledger 仍未闭合，停止原因和 completion 仍为 `scroll_incomplete`。映射到
   同一稳定 Region 的其他 State 直接复用该记录，不单独路由补审。补审生成的完整 Region composite 会覆盖该 State
   原来持久化的首屏 crop，并把完整 inventory 写回该 State 的元素账本、Region registry、原生图节点
   与 capability 候选；只有 `scroll_ledger.complete=true` 的 Region 才允许加载这张图参与联合定位。
@@ -818,3 +1215,39 @@ explicit `covered` decision; the framework's review path must accept that
 decision. Different Pages or differently named Regions do not share this
 evidence. The rule contains no application, control-name, navigation-class, or
 position special case.
+
+## Unsafe bound-entry disposition
+
+An independent click-review rejection is normally retryable because it may reflect a bad point or the wrong visible control. The one non-retryable case is a bound entry for which the reviewer confirms that the visible target is the requested entry (`target_matches_request=true`) and that clicking it is unsafe. The entry remains `unresolved` with the reviewer reason as evidence, but `task_eligible=false` prevents the scheduler from dispatching it again. This does not certify the function and does not use target-name string rules.
+
+Click-review input includes the bound entry's Page, Region, target, control type, and current value so the VLM can compare the proposed visible control against the actual ledger task. A same-looking or same-named control elsewhere must not be treated as the bound entry.
+
+Autonomous action, identity, dispute and finish tools remain available in both task types. `reuse_entry_result` appears only for an exact `explore_entry` task because its IDs bind that dispatched entry to one verified peer; it is not a general survey action. Tool visibility is not proof that the current ledger state permits the call: invalid page ownership, Region state or argument structure returns a specific rejection for the Agent to correct. Route advice is embedded in the active task rather than exposed as a read-only tool.
+
+Autonomous Page nodes are stable natural-language objects rather than screenshot variants. Exact screenshot digests remain internal evidence for action freshness, before/after change and byte-identical retry checks only. They do not identify, shortlist or merge Pages or Regions, and no observation ID is shown to the model.
+
+Autonomous Region memory has two ledgers. Each Page keeps its local Region occurrences and coverage; `AutonomousRegionRegistry` keeps cross-Page shared groups. During Page survey the model may cite a framework-provided `region_ref` and a semantic reason to merge an occurrence. The framework never merges by string, position, bbox or screenshot similarity. The shared-Region candidate also exposes its compact verified entry results. The model may bind a newly visible entry to one exact pre-existing verified representative with `equivalent_to_entry_id` in the owning Region's `entries`, or later use `reuse_entry_result` in an exact `explore_entry` task. When visible control role, verified destination and recent result agree and the screenshot shows no concrete source-stack, state or context dependency, reuse is preferred; merely appearing on a different Page is not grounds for another click. A direct probe remains valid for context-sensitive controls such as Back, close or state changes, but the main turn's required top-level `reason` records the concrete evidence instead of relying on an unobservable special field.
+
+Partially accepted Page updates keep their rejected items as pending corrections while preserving accepted facts. Every entry inherits its owner from the enclosing Region; an entry cannot repeat or override `region_name`. A rejected nested entry can be corrected under the same Region while unrelated accepted facts remain preserved. `completion_ready` still accepts late visible Regions and entries and includes the current Page's compact Region/entry ledger for final visual review. A byte-identical no-change scroll may support the Agent's boundary judgment; the same-frame incomplete-to-complete flip remains rejected without that real scroll evidence. After one Reviewer-confirmed exact entry click, the main Agent decides whether the entry remains retryable: `failure_kind=null` keeps it unresolved/task-eligible, while explicit `temporarily_unavailable|not_interactive` stores the reason and removes it from the current task queue without being mislabeled as unreachable or producing a success edge. The framework does not infer this disposition from screenshot pixels.
+
+Post-action Page settlement also has a narrow consistency boundary. A pending
+action cannot be settled as `no_visible_change` while the same Agent turn places
+the current screenshot on a different Page; the runtime returns
+`previous_action_page_conflict` before changing the current Page. This comparison uses the reported `known/new` Page name even when a claimed `known` name is not registered, so an unregistered header label cannot bypass the consistency check. Once the Agent
+corrects the action to `changed`, a reported existing canonical Page may settle
+the first real landing without an already observed edge; Page Identity remains
+available when the Agent is uncertain. For first registration, `new` names the
+independent function content instead of a shell label shared across Pages;
+`known` always reuses the registered canonical name so an imperfect old name is
+not silently duplicated. The framework does not infer identity from title or
+control strings and does not automatically call the specialist.
+
+Target-application ownership is part of the VLM Region contract. The main Agent omits environment surfaces outside the target application from `page_update`. This is a general model judgment, not an application/control-name blacklist.
+
+The autonomous Android loop also enforces the harder application boundary with system foreground metadata before a screenshot can reach the Agent or any page/Region registration path. Two unavailable verdicts still stop as `focus_unknown`. When a real pending entry action gets two non-target verdicts, its external destination is stored as a semantic-only terminal outcome without creating an external Page; the entry is settled, the target app is reopened with the data-preserving hard-reset path, and traversal continues from a freshly identified in-app screenshot. If there is no pending action, or the restart cannot produce an in-app screenshot, the run still stops. This ownership check does not classify in-app dialogs or delegated Activities in the target task as external.
+
+`finish_exploration` treats a Region as complete only when the main Agent explicitly reports `coverage_complete=true`. All Regions complete closes survey automatically; adding an incomplete Region reopens it.
+
+Temporary-state chains retain the first observed `before` value across intermediate controls and aliases. A later model report of `restored` closes that chain only when its reported current value normalizes to the original `before`; returning from one intermediate value to another keeps `needs_restore` and produces factual feedback for the Agent.
+
+On resume, the natural map intentionally starts with no page bound to the fresh screenshot and does not reuse current-frame Region geometry. The Agent reports the current page, refreshes geometry through `page_update`, and may scroll directly without a Region specialist or scan binding.

@@ -247,6 +247,7 @@ class VisualTraversalEngine:
         preserve_initial_surface: bool = False,
         verify_navigation_effect: bool = True,
         verify_return_paths: bool = True,
+        explorer_codex_model: str = "",
         desktop_window_owner: Optional[DesktopWindowOwner] = None,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
@@ -342,7 +343,9 @@ class VisualTraversalEngine:
         self.observer = ObserverAgent(agent, ledger=self.vlm_ledger)
         self.explorer = ExplorerAgent(
             agent, ledger=self.vlm_ledger,
-            coverage_reviewer=self.observer.compare_coverage)
+            coverage_reviewer=self.observer.compare_coverage,
+            codex_model=explorer_codex_model,
+            codex_temp_root=os.path.join(output_root, "_explorer_tmp"))
         self.mem = ExplorationMemory()
         # Resume rehydration is built entirely on fresh temporary objects.  The
         # factories clone the live registry configuration so a later resume does
@@ -382,8 +385,12 @@ class VisualTraversalEngine:
         # <output_root>/_review_debug.jsonl (structured, UTF-8) so a run's grounding
         # quality + fly-clicks are inspectable without grepping the log. No-op when
         # the env is unset (production default).
-        _dbg_path = (os.path.join(output_root, "_review_debug.jsonl")
-                     if os.environ.get("GUIWALK_REVIEW_DEBUG") else None)
+        _dbg_path = (
+            os.path.join(output_root, "_review_debug.jsonl")
+            if (os.environ.get("GUIWALK_REVIEW_DEBUG")
+                or str(explorer_codex_model or "").strip())
+            else None
+        )
         self.review_debug = ReviewDebugSink(_dbg_path)
         # [spec B] (src, button-name) -> first dst, for non-deterministic edge detect
         self._edge_dsts: Dict[Any, Any] = {}
@@ -522,6 +529,7 @@ class VisualTraversalEngine:
         # controls covered or absent.
         self._explorer_deferred_regions: set[Tuple[str, str]] = set()
         self._explorer_region_failure_counts: Dict[Tuple[str, str], int] = {}
+        self._element_exploration_task: Optional[Dict[str, Any]] = None
         self._return_probe_status: Dict[Tuple[str, str], Dict[str, Any]] = {}
         # Thrash guard. Backtrack work (BACK presses, pm-clear relaunches, replay)
         # does NOT increment _action_count, so a run that SUCCEEDS at each
@@ -1864,6 +1872,11 @@ class VisualTraversalEngine:
                 terminal_reason = "target_rebind_failed"
             elif reason == "env_step_failed":
                 terminal_reason = "action_execution_failed"
+            elif reason in {
+                    "element_task_deferred",
+                    "element_task_budget_exhausted",
+                    "element_task_no_available_action"}:
+                terminal_reason = "element_task_unresolved"
             elif elem.is_safe_stateful_surface():
                 terminal_reason = (
                     "stateful_no_effect" if reason == "no_effect"
@@ -3590,6 +3603,7 @@ class VisualTraversalEngine:
         self._observer_unresolved_controls.clear()
         self._explorer_deferred_regions.clear()
         self._explorer_region_failure_counts.clear()
+        self._element_exploration_task = None
         self._return_probe_status.clear()
 
         self.router.graph = self.graph
@@ -3745,7 +3759,8 @@ def run(env, agent, perception, app_name, output_root, initial_obs,
         focus_guard_enabled=True, scroll_aggregate=True, settle=True,
         stitch_node_image=False, region_dedup=False, resume_path=None,
         preserve_initial_surface=False, verify_navigation_effect=True,
-        verify_return_paths=True, desktop_window_owner=None):
+        verify_return_paths=True, explorer_codex_model="",
+        desktop_window_owner=None):
     """Convenience entry: build the engine and run it.
 
     ``resume_path`` (optional): a prior graph.json to CONTINUE. When given and it
@@ -3762,6 +3777,7 @@ def run(env, agent, perception, app_name, output_root, initial_obs,
         preserve_initial_surface=preserve_initial_surface,
         verify_navigation_effect=verify_navigation_effect,
         verify_return_paths=verify_return_paths,
+        explorer_codex_model=explorer_codex_model,
         desktop_window_owner=desktop_window_owner,
     )
     if resume_path:

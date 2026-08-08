@@ -21,6 +21,7 @@ while still proving the retry COUNT and the fast-fail / safe-default behaviour.
 import os
 import sys
 import time
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -111,6 +112,15 @@ def test_real_client_has_bounded_timeout():
     assert read == gga._VLM_REQUEST_TIMEOUT, (
         f"timeout {read}s != configured {gga._VLM_REQUEST_TIMEOUT}s")
     print(f"[1] client read-timeout = {read}s (<=120, == configured)  OK")
+
+
+def test_constructor_strips_transport_whitespace_from_api_key():
+    with mock.patch.dict(
+        os.environ, {"DASHSCOPE_API_KEY": "\ufeff  sk-test-secret\r\n"}
+    ), mock.patch.object(gga.openai, "OpenAI") as client_factory:
+        _make_agent()
+
+    assert client_factory.call_args.kwargs["api_key"] == "sk-test-secret"
 
 
 def test_predict_mm_times_out_fast_retries_and_returns_safe_default():

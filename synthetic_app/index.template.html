@@ -218,6 +218,99 @@
     .setting-row h2 { margin: 0 0 4px; font-size: 18px; }
     .setting-row p { margin: 0; color: var(--muted); }
 
+    .region-workspace-page { height: 100vh; min-height: 0; overflow: hidden; }
+    .region-workspace-page .workspace {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      height: 100vh;
+      overflow: hidden;
+    }
+    .region-workspace-page .app-bar { position: static; }
+    .region-workspace-main {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 16px;
+      width: min(100%, 1320px);
+      height: 100%;
+      min-height: 0;
+      padding-top: 20px;
+      padding-bottom: 24px;
+      overflow: hidden;
+    }
+    .workspace-intro {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 16px 18px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: #f7f9fc;
+    }
+    .workspace-intro h2 { margin: 0 0 4px; font-size: 20px; }
+    .workspace-intro p { margin: 0; }
+    .workspace-status {
+      flex: 0 0 min(390px, 42%);
+      padding: 12px 14px;
+      border-radius: 12px;
+      color: #155d52;
+      background: #e7f6f2;
+      font-weight: 700;
+    }
+    .region-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(280px, 1fr));
+      gap: 16px;
+      min-height: 0;
+      overflow-x: auto;
+    }
+    .region-panel {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      min-width: 280px;
+      min-height: 0;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: #f8fafc;
+      box-shadow: var(--shadow);
+    }
+    .region-panel-header {
+      padding: 15px 16px 13px;
+      border-bottom: 1px solid var(--line);
+      background: #fff;
+    }
+    .region-panel-header h2 { margin: 0 0 4px; font-size: 19px; }
+    .region-panel-header p { margin: 0; color: var(--muted); font-size: 14px; }
+    .region-scroller {
+      min-height: 0;
+      padding: 14px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
+    }
+    .region-item {
+      display: grid;
+      align-content: center;
+      min-height: 160px;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #fff;
+    }
+    .region-item + .region-item, .region-item + .region-action { margin-top: 12px; }
+    .region-item h3 { margin: 0 0 6px; font-size: 17px; }
+    .region-item p { margin: 0; color: var(--muted); }
+    .region-action {
+      display: grid;
+      align-content: center;
+      min-height: 96px;
+      padding: 14px;
+      border: 1px solid #d9d4ff;
+      border-radius: 14px;
+      background: var(--primary-soft);
+    }
+
     .about-section { min-height: 250px; padding: 26px; border: 1px solid var(--line); border-radius: 20px; }
     .about-section h2 { margin-top: 0; }
     .about-section p, .about-section li { color: var(--muted); }
@@ -278,6 +371,8 @@
       .hero { padding: 24px; }
       .hero h2 { font-size: 29px; }
       .definition-list { grid-template-columns: 105px 1fr; }
+      .workspace-intro { align-items: flex-start; flex-direction: column; }
+      .workspace-status { flex-basis: auto; width: 100%; }
     }
   </style>
 </head>
@@ -290,7 +385,7 @@
       const oracle = JSON.parse(document.getElementById("fixture-oracle").textContent);
       const root = document.getElementById("fixture-app");
       const STORAGE_KEY = "rewalk.fixture.state.v1";
-      const defaults = { dailyTips: false, reviewed: {}, currentRecord: "01", returnPage: "home" };
+      const defaults = { dailyTips: false, reviewed: {}, currentRecord: "01", returnPage: "home", workspaceSelection: "" };
       let state;
       try { state = { ...defaults, ...JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") }; }
       catch (_) { state = { ...defaults }; }
@@ -308,6 +403,59 @@
         ["08", "Weekly decision log", "Lin", "Updated Jul 2"],
         ["09", "New hire handbook", "Mira", "Updated Jun 28"]
       ].map(([number, title, owner, updated]) => ({ number, title, owner, updated }));
+
+      const workspaceRegions = [
+        {
+          id: "workspace.research_queue",
+          title: "Research queue",
+          summary: "Interview notes and open research questions.",
+          items: [
+            ["Interview schedule", "Four customer conversations are planned for this week."],
+            ["Theme review", "Early patterns cover onboarding, search, and sharing."],
+            ["Evidence notes", "Source excerpts are ready for the next synthesis pass."],
+            ["Open questions", "Two follow-up questions still need owners."]
+          ],
+          actionId: "workspace.open_interview_synthesis",
+          actionLabel: "Open interview synthesis"
+        },
+        {
+          id: "workspace.delivery_board",
+          title: "Delivery board",
+          summary: "Launch preparation across design, content, and quality.",
+          items: [
+            ["Design review", "The navigation update is ready for final review."],
+            ["Content handoff", "Release notes have owners and due dates."],
+            ["Quality checks", "Desktop and mobile checks are listed separately."],
+            ["Stakeholder sign-off", "Two approvals are complete and one is pending."],
+            ["Launch notes", "The rollout sequence has been drafted."],
+            ["Support readiness", "Common questions now have short responses."]
+          ],
+          actionId: "workspace.open_release_readiness",
+          actionLabel: "Open release readiness"
+        },
+        {
+          id: "workspace.reference_shelf",
+          title: "Reference shelf",
+          summary: "Guides, decisions, and reusable working agreements.",
+          items: [
+            ["Team principles", "A short guide to clear ownership and calm handoffs."],
+            ["Writing guide", "Examples keep product language direct and consistent."],
+            ["Review checklist", "Use the same evidence checks before every launch."],
+            ["Decision log", "Important tradeoffs are captured with their context."],
+            ["Research methods", "Interview and synthesis practices live together."],
+            ["Release process", "Stages run from readiness through follow-up."],
+            ["Accessibility notes", "Keyboard, focus, and contrast guidance is current."],
+            ["Incident guide", "Recovery steps favor safe and reversible actions."]
+          ],
+          actionId: "workspace.open_team_field_guide",
+          actionLabel: "Open team field guide"
+        }
+      ];
+      const workspaceOutcomes = {
+        "workspace.open_interview_synthesis": "Interview synthesis opened: twelve themes are ready to review.",
+        "workspace.open_release_readiness": "Release readiness opened: three launch checks remain.",
+        "workspace.open_team_field_guide": "Team field guide opened: the working agreements are available."
+      };
 
       function esc(value) {
         return String(value).replace(/[&<>'"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[ch]));
@@ -339,7 +487,15 @@
       }
 
       function renderHome() {
-        return pageShell("home", `${appBar("Home", "home")}<main><section class="hero" data-block-id="home.hero"><p class="eyebrow">Saturday, July 18</p><h2>Good morning, Alex</h2><p>Your notes, decisions, and team updates are together in one calm workspace.</p><button type="button" class="primary-button" ${actionAttrs("home.start_library", "home.hero", "library")}>Browse documents</button></section><h2 class="section-heading">Your workspace</h2><section class="grid" data-block-id="home.quick_actions"><button type="button" class="quick-button" ${actionAttrs("home.open_activity", "home.quick_actions", "activity")}><span>14 updates this week</span><strong>View recent activity</strong></button><button type="button" class="quick-button" ${actionAttrs("home.open_settings", "home.quick_actions", "settings")}><span>Notifications and sync</span><strong>Open settings</strong></button></section><section class="summary-band" aria-label="Workspace summary"><div><strong>Everything is up to date</strong><p class="muted">9 documents · 3 collaborators · last synced just now</p></div><span class="tag">Personal</span></section></main>`);
+        return pageShell("home", `${appBar("Home", "home")}<main><section class="hero" data-block-id="home.hero"><p class="eyebrow">Saturday, July 18</p><h2>Good morning, Alex</h2><p>Your notes, decisions, and team updates are together in one calm workspace.</p><button type="button" class="primary-button" ${actionAttrs("home.start_library", "home.hero", "library")}>Browse documents</button></section><h2 class="section-heading">Your workspace</h2><section class="grid" data-block-id="home.quick_actions"><button type="button" class="quick-button" ${actionAttrs("home.open_activity", "home.quick_actions", "activity")}><span>14 updates this week</span><strong>View recent activity</strong></button><button type="button" class="quick-button" ${actionAttrs("home.open_settings", "home.quick_actions", "settings")}><span>Notifications and sync</span><strong>Open settings</strong></button><button type="button" class="quick-button" ${actionAttrs("home.open_workspace", "home.quick_actions", "workspace")}><span>Research, delivery, and references</span><strong>Open planning workspace</strong></button></section><section class="summary-band" aria-label="Workspace summary"><div><strong>Everything is up to date</strong><p class="muted">9 documents · 3 collaborators · last synced just now</p></div><span class="tag">Personal</span></section></main>`);
+      }
+
+      function renderWorkspace() {
+        const selection = state.workspaceSelection || "";
+        const status = workspaceOutcomes[selection]
+          || "Choose a workflow entry from one of the three planning lanes.";
+        const regions = workspaceRegions.map(region => `<article class="region-panel" data-region-id="${region.id}"><header class="region-panel-header"><p class="eyebrow">Planning lane</p><h2>${region.title}</h2><p>${region.summary}</p></header><div class="region-scroller" tabindex="0" aria-label="${region.title} scroll area" data-scroll-region-id="${region.id}" data-block-id="${region.id}" data-scrollable="true">${region.items.map(([title, note]) => `<section class="region-item"><h3>${title}</h3><p>${note}</p></section>`).join("")}<section class="region-action"><button type="button" class="primary-button block" ${actionAttrs(region.actionId, region.id)}>${region.actionLabel}</button></section></div></article>`).join("");
+        return `<div class="page no-sidebar region-workspace-page" data-page-id="workspace" data-surface-kind="page" data-outer-scroll="false"><div class="workspace">${appBar("Planning workspace", "workspace", { id: "workspace.back", label: "Back to home", target: "home" })}<main class="region-workspace-main"><section class="workspace-intro" data-block-id="workspace.status"><div><p class="eyebrow">Three active lanes</p><h2>Plan across independent work areas</h2><p class="muted">Each lane keeps its own position while you review deeper items.</p></div><p class="workspace-status" role="status" data-workspace-status>${status}</p></section><section class="region-grid" aria-label="Planning workspace regions">${regions}</section></main></div></div>`;
       }
 
       function renderLibrary() {
@@ -392,13 +548,14 @@
         return "";
       }
 
-      const renderers = { home: renderHome, library: renderLibrary, record_detail: renderDetail, activity: renderActivity, coverage_report: renderReport, settings: renderSettings, about: renderAbout, done: renderDone };
+      const renderers = { home: renderHome, workspace: renderWorkspace, library: renderLibrary, record_detail: renderDetail, activity: renderActivity, coverage_report: renderReport, settings: renderSettings, about: renderAbout, done: renderDone };
       function render() {
         currentPage = routeFromHash();
         root.innerHTML = (renderers[currentPage] || renderHome)() + renderOverlay();
         document.title = `${oracle.pages.find(p => p.id === currentPage)?.title || "Home"} · Dayline`;
         root.dataset.currentPage = currentPage;
         root.dataset.currentOverlay = overlay || "none";
+        root.dataset.workspaceSelection = state.workspaceSelection || "none";
       }
 
       root.addEventListener("click", event => {
@@ -412,6 +569,14 @@
         if (id === "dialog.finish") { navigate("done"); return; }
         if (id === "settings.daily_tips") { state.dailyTips = !state.dailyTips; save(); render(); return; }
         if (id === "detail.reviewed") { state.reviewed[state.currentRecord] = !state.reviewed[state.currentRecord]; save(); render(); return; }
+        if (workspaceOutcomes[id]) {
+          state.workspaceSelection = id;
+          save();
+          root.dataset.workspaceSelection = id;
+          const status = root.querySelector("[data-workspace-status]");
+          if (status) status.textContent = workspaceOutcomes[id];
+          return;
+        }
         if (id.startsWith("library.record_")) { navigate("record_detail", { record: id.slice(-2) }); return; }
         if (id === "about.back") { navigate(state.returnPage || "home"); return; }
         const target = button.dataset.targetPage;

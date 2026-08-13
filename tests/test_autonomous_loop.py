@@ -1941,6 +1941,102 @@ def test_region_review_discussion_passes_prior_verdict_and_accepts_revision(
     assert "world" not in runtime.page_update_corrections
 
 
+def test_resurvey_reuses_accepted_region_review_within_evidence_generation(
+    tmp_path,
+) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="World", summary="World clocks", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-world", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    _register_reviewed_main_region(
+        runtime, page_name, scene, screenshot)
+    runtime.pending_page_resurveys[loop._page_key(page_name)] = {
+        "page_name": page_name,
+        "entry_id": "ae-menu",
+        "target": "Application menu",
+        "reason": "The menu revealed a same-Page surface.",
+    }
+    requests = []
+
+    def reviewer(request):
+        requests.append(request)
+        return {
+            "decision": "approve",
+            "partition_issues": [],
+            "equivalence_checks": [],
+            "reason": "The current functional partition is complete.",
+        }
+
+    runtime.region_reviewer = reviewer
+    existing_update = loop.PageUpdate(
+        page_name=page_name,
+        regions=[{
+            "name": "Main",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "coverage_complete": True,
+        }],
+    )
+    history = []
+
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, existing_update, scene, screenshot, history,
+        main_agent_reason="The same visible partition remains complete.",
+    )
+    assert review_issue == "" and reviewed == existing_update
+    assert len(requests) == 1
+
+    changed_geometry_update = loop.PageUpdate(
+        page_name=page_name,
+        regions=[{
+            "name": "Main",
+            "bbox_1000": [0, 0, 500, 500],
+            "coverage_complete": True,
+        }],
+    )
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, changed_geometry_update, scene, screenshot, history,
+        main_agent_reason="Only Entry coverage changed after the approval.",
+    )
+    assert review_issue == "" and reviewed is not None
+    assert "bbox_1000" not in reviewed.regions[0]
+    assert len(requests) == 1
+
+    runtime.entry_review_evidence_generation += 1
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, existing_update, scene, screenshot, history,
+        main_agent_reason="A real changed action supplied new visual evidence.",
+    )
+    assert review_issue == "" and reviewed == existing_update
+    assert len(requests) == 2
+
+    new_region_update = loop.PageUpdate(
+        page_name=page_name,
+        regions=[
+            *existing_update.regions,
+            {
+                "name": "Application menu panel",
+                "bbox_1000": [700, 100, 950, 400],
+                "coverage_complete": False,
+            },
+        ],
+    )
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, new_region_update, scene, screenshot, history,
+        main_agent_reason="A newly visible Region extends the partition.",
+    )
+    assert review_issue == "" and reviewed == new_region_update
+    assert len(requests) == 3
+
+
 def test_third_region_review_rejection_is_final(tmp_path) -> None:
     screenshot = _png("white")
     runtime, _env, _agent = _runtime(

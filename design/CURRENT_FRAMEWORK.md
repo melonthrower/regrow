@@ -161,7 +161,10 @@ Reviewer 未单独延期 Region 时才清除帧标记。工具不删除正式 En
 显式派发的入口点击若产生可见变化、但主 Agent 仍把落点绑定为同一 Page，runtime 只挂一次
 `same_page_functional_surface_changed` 增量调查：保留此前已完成的 Region/入口事实，下一轮进入
 `record_regions`，只补动作新显露或明显改变的功能 Region 和入口。普通导航、恢复或未绑定点击不触发；
-该待办进入 checkpoint 和 completion gap，收到至少一个合法 Region 更新后关闭，不把整页旧 Region 重新置为未完成。
+该待办进入 checkpoint 和 completion gap，不把整页旧 Region 重新置为未完成。当前真实动作证据代中的首份
+增量划分仍须经 Region Reviewer；一旦批准，随后仅为协调 Entry 覆盖而更新既有 Region 的 coverage/调查记忆时复用
+该划分裁决，并保持本证据代已批准的 occurrence 几何。新增 Region、新的共享 Region 绑定或新的真实 changed 动作
+都会重新要求 Region Review；待办仍只在一致的 Entry Review 接受所显露表面的覆盖后关闭。
 自主 `page_identity` 只返回 `known|new|uncertain`，不再识别或输出 `interruption`：局部弹窗不妨碍页面
 判断时直接忽略；只有页面身份本身确实无法判断才返回 `uncertain`。来源页、触发入口和来源页邻接关系
 会直接传给 specialist 作为候选线索，但不能覆盖当前截图与候选代表截图的视觉证据。
@@ -1348,8 +1351,12 @@ nor falsely retired. Exhausting all other work produces
 - An ordinary update to an existing Region may refresh coverage, bbox and
   survey memory, but it cannot rewrite a non-empty reviewed `summary` or
   `equivalence_reason`. A focused Region Review may still approve an identity
-  change. A same-Page resurvey always reopens Region Review and closes only
-  after a consistent Entry Review accepts coverage on the revealed surface.
+  change. A same-Page resurvey reopens Region Review once per real changed-action
+  evidence generation. After approval, existing-Region coverage and survey
+  memory updates reuse that partition verdict and preserve its accepted
+  occurrence geometry; a new Region, new shared binding or later real changed
+  action requires review again. The resurvey closes only after a consistent
+  Entry Review accepts coverage on the revealed surface.
 - Every formal Entry must resolve to a committed owner Region occurrence and
   its Registry ref. `equivalent_to_entry_id` may reuse evidence only when the
   new occurrence and representative resolve to the same `region_ref`.

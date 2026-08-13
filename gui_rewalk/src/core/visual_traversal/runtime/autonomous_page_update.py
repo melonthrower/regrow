@@ -326,20 +326,24 @@ def _update_page_corrections(
         host.page_update_corrections.pop(page_key, None)
 
 
+def _current_resurvey_partition_is_reviewed(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+) -> bool:
+    page_key = _page_key(page_name)
+    resurvey = host.pending_page_resurveys.get(page_key) or {}
+    return bool(resurvey) and str(
+        resurvey.get("region_review_generation") or ""
+    ) == str(host.entry_review_evidence_generation)
+
+
 def _region_review_required(
     host: AutonomousTraversalRuntime,
     update: PageUpdate,
 ) -> bool:
     """Review only new Region partitions or new shared-Region bindings."""
-    if (
-        update.regions
-        and _page_key(update.page_name) in host.pending_page_resurveys
-    ):
-        # A same-Page action may have revealed a new active surface. Reusing
-        # only old Region names is not proof that the current partition is
-        # still complete, so the independent partition review must see it.
-        return True
-    state = host.region_states.get(_page_key(update.page_name))
+    page_key = _page_key(update.page_name)
+    state = host.region_states.get(page_key)
     existing = {
         _page_key(item.get("name")): item
         for item in (state.snapshot().get("regions") if state else []) or []
@@ -357,6 +361,15 @@ def _region_review_required(
         if requested_ref and requested_ref != str(
                 current.get("region_ref") or "").strip():
             return True
+    if update.regions and page_key in host.pending_page_resurveys:
+        # A same-Page action may reveal a new active surface, so its first
+        # partition still needs independent review. Once that partition is
+        # accepted, Entry reconciliation may update coverage or current-frame
+        # geometry several times without adding visual evidence. Reuse the
+        # accepted partition verdict until a real changed action advances the
+        # shared evidence generation.
+        return not _current_resurvey_partition_is_reviewed(
+            host, update.page_name)
     return False
 
 
@@ -501,6 +514,21 @@ def _review_region_proposal(
     if alignment_issue:
         return None, alignment_issue
     if not _region_review_required(host, update):
+        if _current_resurvey_partition_is_reviewed(host, update.page_name):
+            # No new screenshot evidence supports moving a partition boundary.
+            # Keep the approved occurrence geometry while allowing Entry
+            # reconciliation, coverage and survey memory to advance.
+            return PageUpdate(
+                page_name=update.page_name,
+                regions=[
+                    ({
+                        key: value for key, value in raw.items()
+                        if key != "bbox_1000"
+                    } if isinstance(raw, dict) else raw)
+                    for raw in update.regions
+                ],
+                new_entries=deepcopy(update.new_entries),
+            ), ""
         return update, ""
     page_key = _page_key(update.page_name)
     page_corrections = host.page_update_corrections.get(page_key, {}) or {}
@@ -731,6 +759,10 @@ def _review_region_proposal(
         regions=reviewed_regions,
         new_entries=deepcopy(update.new_entries),
     )
+    resurvey = host.pending_page_resurveys.get(page_key)
+    if isinstance(resurvey, dict):
+        resurvey["region_review_generation"] = str(
+            host.entry_review_evidence_generation)
     history.append({
         "kind": "region_review_result",
         "screen": canonical_page,

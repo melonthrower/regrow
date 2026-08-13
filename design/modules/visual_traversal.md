@@ -399,7 +399,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
 - 显式 `entry_id` 入口点击已验证产生画面变化、但页面身份仍是来源 Page 时，runtime 安排一次内部标记为
   `same_page_functional_surface_changed` 的增量调查。主 Agent 只收到“入口动作在同一页面显露或改变了功能表面，需补查”
   这类自然语言原因，不接收该内部标记。旧 Region 的完成位和旧入口不重置；主 Agent 只在最新截图上补充新显露或
-  明显改变的功能 Region/入口。普通未绑定动作不触发，合法 Region 增量写入后待办关闭。
+  明显改变的功能 Region/入口。普通未绑定动作不触发。当前真实 changed-action 证据代中的首份增量划分仍经 Region
+  Reviewer；批准后，Entry 协调期间只更新既有 Region coverage/调查记忆的提案复用该裁决，不重复调用 Reviewer，
+  并保留本证据代已经批准的 occurrence bbox。新增 Region、新的共享 Region 绑定或新的真实 changed 动作会重新触发
+  复核；待办在一致 Entry Review 接受覆盖后关闭。
 - Region 不是天然逐个派发的独立模型任务。`record_regions` 可在一次 `page_update.regions[]` 中批量登记并完成当前
   截图已看清的多个小型/静态 Region；只有需要滚动、展开或仍不确定者保持 incomplete。调查一个未完成 Region 时，
   同屏其他已看清的小 Region 也可在同一 update 中完成；只有不同滚动容器的真实滚动动作需要分别执行。
@@ -1461,10 +1464,14 @@ Existing reviewed Region identity is stable under ordinary updates. Coverage,
 current-frame geometry and cumulative survey memory may change, while non-empty
 `summary` and `equivalence_reason` remain unchanged unless a focused Region
 Review approves the proposal. When a verified same-Page action reveals a new
-surface, the pending resurvey forces Region Review even if the proposal reuses
-old names. The resurvey remains pending until a consistent Entry Review accepts
-coverage; `reason_consistent=false` records an `inconsistent` audit and commits
-neither selected/missed candidates nor coverage.
+surface, the pending resurvey forces one Region Review for that real-action
+evidence generation even if the proposal reuses old names. Once accepted,
+existing-Region coverage and survey-memory updates reuse the partition verdict
+and preserve its accepted occurrence geometry until a new Region, new shared
+binding or later real changed action appears. The resurvey remains pending until
+a consistent Entry Review accepts coverage;
+`reason_consistent=false` records an `inconsistent` audit and commits neither
+selected/missed candidates nor coverage.
 
 Unbound pointer actions are still reviewed and executed, and their before/after
 frames and ActionEdge evidence remain in the graph. With empty `entry_id`, they

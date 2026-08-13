@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from gui_rewalk.src.core.visual_traversal.prompts.interface_scope import (
+    CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
+)
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_region_tools import (
     AutonomousRegionRegistry,
     AutonomousRegionState,
@@ -29,33 +32,38 @@ def _update(
     }], frame_id=frame_id)
 
 
-def test_region_reviewer_checks_partition_equivalence_and_agent_reason() -> None:
+def test_region_reviewer_uses_shared_surface_and_stable_region_contract() -> None:
+    normalized_prompt = " ".join(REGION_REVIEW_PROMPT.split())
+    assert CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH in REGION_REVIEW_PROMPT
+    assert "passive visual information" in REGION_REVIEW_PROMPT
+    assert "也不能登记为 Region" in REGION_REVIEW_PROMPT
+    assert "不得为了覆盖遮挡物而创建 Region" in REGION_REVIEW_PROMPT
+    assert "短暂出现本身既不能证明、也不能否定 Region" in REGION_REVIEW_PROMPT
+    assert "不能单独证明 Region 身份" in REGION_REVIEW_PROMPT
     assert "partition" in REGION_REVIEW_PROMPT
     assert "equivalence" in REGION_REVIEW_PROMPT
     assert "partition_issues" in REGION_REVIEW_PROMPT
-    assert "全局或顶级导航" in REGION_REVIEW_PROMPT
-    assert "不能仅因为它属于顶栏" in REGION_REVIEW_PROMPT
-    assert "最小化、最大化/还原和关闭属于窗口管理" in REGION_REVIEW_PROMPT
-    assert "是否遗漏具体入口仍交给" in REGION_REVIEW_PROMPT
-    assert "被通知、弹窗或其他前景层完全遮住" in REGION_REVIEW_PROMPT
-    assert "不能根据主 Agent" in REGION_REVIEW_PROMPT
-    assert "单个按钮、图标或标签" in REGION_REVIEW_PROMPT
-    assert "不能仅因未被登记就独立" in REGION_REVIEW_PROMPT
-    assert "不逐按钮审核入口覆盖" in REGION_REVIEW_PROMPT
-    assert "不要把入口级遗漏" in REGION_REVIEW_PROMPT
     assert "全局去重和入口身份复用" in REGION_REVIEW_PROMPT
     assert "不是页面中的矩形范围" in REGION_REVIEW_PROMPT
+    assert "只能要求改变 Region 集合" in REGION_REVIEW_PROMPT
+    assert "必须留给 Entry Reviewer" in normalized_prompt
+    assert "最小化、最大化/还原和关闭属于窗口管理" in REGION_REVIEW_PROMPT
     assert "入口身份和已验证结果应用到当前 Region" in REGION_REVIEW_PROMPT
-    assert "同一中心工作区、外层容器或空间槽位" in REGION_REVIEW_PROMPT
     assert "必须判 different" in REGION_REVIEW_PROMPT
-    assert "必须越过外层容器比较内部功能组件" in REGION_REVIEW_PROMPT
-    assert "外层布局槽位，不是足以合并 Region 的功能角色" in REGION_REVIEW_PROMPT
     assert "每条 same 的 reason 必须点名候选签名" in REGION_REVIEW_PROMPT
+    assert "Dock/任务栏、IME、其他应用内容" in REGION_REVIEW_PROMPT
+    assert "每一轮都从最新截图重新审核" in REGION_REVIEW_PROMPT
+    assert "每个 proposed Region 都应有非空 bbox_1000" in REGION_REVIEW_PROMPT
+    assert "[left, top, right, bottom]" in REGION_REVIEW_PROMPT
+    assert "summary 或 reason 声称“已排除”不能代替视觉核对" in (
+        REGION_REVIEW_PROMPT
+    )
     assert "only the outer container or layout slot remains" in (
         REGION_REVIEW_SCHEMA["properties"]["equivalence_checks"]
         ["items"]["properties"]["verdict"]["description"]
     )
-    assert "previous_review" in REGION_REVIEW_PROMPT
+    assert "review_conversation" in REGION_REVIEW_PROMPT
+    assert "previous_review" not in REGION_REVIEW_PROMPT
     assert "最多进行三次 Reviewer 裁决" in REGION_REVIEW_PROMPT
     assert set(REGION_REVIEW_SCHEMA["required"]) == {
         "decision", "partition_issues", "equivalence_checks", "reason",
@@ -209,3 +217,60 @@ def test_region_registry_snapshot_round_trip_keeps_natural_occurrences() -> None
     assert restored.region_ref("Today overview", "Team inbox") == region_ref
     assert restored.region_ref(
         "Project workspace", "Team inbox") == region_ref
+
+
+def test_region_registry_accumulates_exact_state_occurrences_through_merge(
+) -> None:
+    registry = AutonomousRegionRegistry()
+    shared_ref, _ = registry.bind(
+        page_name="World",
+        region_name="Toolbar",
+        state_id="state-empty",
+    )
+    registry.bind(
+        page_name="World",
+        region_name="Toolbar",
+        state_id="state-populated",
+    )
+    separate_ref, _ = registry.bind(
+        page_name="Dialog",
+        region_name="Toolbar",
+        state_id="state-dialog",
+    )
+    assert separate_ref != shared_ref
+    registry.bind(
+        page_name="Dialog",
+        region_name="Toolbar",
+        state_id="state-results",
+        equivalent_to_region_ref=shared_ref,
+    )
+
+    snapshot = registry.snapshot()
+    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v2"
+    occurrences = snapshot["groups"][0]["occurrences"]
+    by_page = {item["page_name"]: item["state_ids"] for item in occurrences}
+    assert by_page == {
+        "World": ["state-empty", "state-populated"],
+        "Dialog": ["state-dialog", "state-results"],
+    }
+
+    restored = AutonomousRegionRegistry.from_snapshot(snapshot)
+    assert restored.has_state_occurrence("World", "state-empty")
+    assert restored.has_state_occurrence("World", "state-populated")
+    assert restored.has_state_occurrence("Dialog", "state-results")
+
+
+def test_region_bbox_is_bound_to_state_even_when_frame_hash_matches() -> None:
+    state = AutonomousRegionState()
+    state.observe_frame("same-frame", "state-a")
+    state.apply_agent_update([{
+        "name": "Toolbar",
+        "summary": "Stable controls",
+        "bbox_1000": [0, 0, 1000, 100],
+        "coverage_complete": False,
+    }], frame_id="same-frame")
+    bbox = state.snapshot()["current_bboxes"]["toolbar"]
+    assert bbox["state_id"] == "state-a"
+
+    assert state.observe_frame("same-frame", "state-b") == {"changed": True}
+    assert state.snapshot()["current_bboxes"] == {}

@@ -14,9 +14,11 @@ def _region_set_id(rset) -> str:
 
 
 def _button_set_id(names) -> str:
-    """[方向1] 空-region(触屏/模态/稀疏)时 state_id 从【按钮+内容标签集】派生, 与
-    _region_set_id 同法: 对归一化后 sorted 名字集取稳定哈希。同一内容集恒同 id, 不同
-    必不同 —— 全程不碰 pHash 判异同。names 为空时调用方回退 phash_hex(无内容可派生)。"""
+    """Return a deterministic base id for an unbound content observation.
+
+    The caller adds a suffix on collision; equal wording therefore never merges
+    distinct screenshots or replaces an explicit semantic State decision.
+    """
     norm = normalize_button_names(names) if names else set()
     raw = "|".join(sorted(str(x) for x in norm))
     return "b" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:11]

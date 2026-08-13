@@ -39,6 +39,9 @@ def test_click_reviewer_rejects_read_only_regions_even_when_safe() -> None:
     assert "four magenta corner marks" in CLICK_REVIEW_PROMPT
     assert "Keep hover-expanded menus" in CLICK_REVIEW_PROMPT
     assert "tooltip fully obscures the exact center" in CLICK_REVIEW_PROMPT
+    assert "For input_text, review the combined focus-and-type action" in (
+        CLICK_REVIEW_PROMPT)
+    assert "requested_text is the exact text" in CLICK_REVIEW_PROMPT
     assert CLICK_REVIEW_SCHEMA["properties"]["reason"]["minLength"] == 1
 
 
@@ -72,6 +75,16 @@ def _hover_arguments(**updates):
     return arguments
 
 
+def _input_text_arguments(**updates):
+    arguments = {
+        "target": "City search field in Add City dialog",
+        "point_1000": [500, 300],
+        "text": "oslo",
+    }
+    arguments.update(updates)
+    return arguments
+
+
 def _gesture_arguments(**updates):
     arguments = {
         "operation": "long_press",
@@ -84,10 +97,10 @@ def _gesture_arguments(**updates):
 
 
 def test_catalog_is_compact_dynamic_and_grants_only_explicit_authority() -> None:
-    catalog = action_tool_catalog(LATEST_FRAME)
+    catalog = action_tool_catalog()
 
     assert [item["name"] for item in catalog] == [
-        "click", "hover", "scroll", "navigate"]
+        "click", "hover", "input_text", "scroll", "navigate"]
     required = {
         "name", "description", "input_schema", "effect", "returns",
         "requires_review", "executes_gui",
@@ -95,7 +108,7 @@ def test_catalog_is_compact_dynamic_and_grants_only_explicit_authority() -> None
     assert all(required <= set(item) for item in catalog)
     assert all("handler" not in item for item in catalog)
     assert all(len(item["description"]) <= 260 for item in catalog)
-    assert sum(len(item["description"]) for item in catalog) <= 850
+    assert sum(len(item["description"]) for item in catalog) <= 1050
     assert "实际控件及其直接可见归属" in catalog[0]["description"]
     assert "不能写预期效果或不可见控件" in catalog[0]["description"]
     assert "Actual visible control and its direct visible owner" in (
@@ -105,19 +118,22 @@ def test_catalog_is_compact_dynamic_and_grants_only_explicit_authority() -> None
         "target", "point_1000",
     }
     assert set(catalog[2]["input_schema"]["properties"]) == {
+        "target", "point_1000", "text",
+    }
+    assert set(catalog[3]["input_schema"]["properties"]) == {
         "container_hint", "point_1000", "direction", "amount",
     }
     assert set(catalog[0]["input_schema"]["properties"]) == {
         "target", "entry_id", "point_1000",
     }
-    assert set(catalog[3]["input_schema"]["properties"]) == {"operation"}
+    assert set(catalog[4]["input_schema"]["properties"]) == {"operation"}
 
 
 def test_android_catalog_adds_one_strict_gesture_tool() -> None:
-    catalog = action_tool_catalog(LATEST_FRAME, platform="androidworld")
+    catalog = action_tool_catalog(platform="androidworld")
 
     assert [item["name"] for item in catalog] == [
-        "click", "scroll", "navigate", "gesture"]
+        "click", "input_text", "scroll", "navigate", "gesture"]
     schema = catalog[-1]["input_schema"]
     pointer, swipe = schema["oneOf"]
     assert set(pointer["properties"]) == {
@@ -170,6 +186,37 @@ def test_hover_is_desktop_only_and_preserves_visual_evidence_point() -> None:
             platform="androidworld",
         )
     assert error.value.code == "unsupported_platform"
+
+
+def test_input_text_binds_exact_field_point_and_single_line_text() -> None:
+    action = validate_action_tool_call(
+        "input_text",
+        _input_text_arguments(point_1000=[250, 750], text="Paris"),
+        latest_frame_id=LATEST_FRAME,
+        platform="local_html",
+    )
+    result = build_action_result(
+        action,
+        before_frame_id=LATEST_FRAME,
+        after_frame_id="frame-after-query",
+    )
+
+    assert action.operation == "input_text"
+    assert action.arguments == {
+        "target": "City search field in Add City dialog",
+        "point_1000": [250.0, 750.0],
+        "text": "Paris",
+    }
+    assert result.to_dict()["point_1000"] == [250.0, 750.0]
+
+    for invalid in ("", "   ", "one\ntwo", "x" * 201):
+        with pytest.raises(ActionValidationError) as error:
+            validate_action_tool_call(
+                "input_text",
+                _input_text_arguments(text=invalid),
+                latest_frame_id=LATEST_FRAME,
+            )
+        assert error.value.code == "invalid_text"
 
 
 def test_interruption_specialist_keeps_hover_and_click_as_distinct_evidence() -> None:
@@ -344,8 +391,10 @@ def test_scroll_container_hint_does_not_require_a_registered_region() -> None:
 
 
 @pytest.mark.parametrize(
-    "obsolete_field", ["region_name", "region_scan_id", "target_region"])
-def test_scroll_rejects_removed_scan_contract_fields(obsolete_field) -> None:
+    "obsolete_field",
+    ["region_name", "region_scan_id", "target_region", "frame_id", "purpose"],
+)
+def test_scroll_rejects_fields_outside_public_contract(obsolete_field) -> None:
     arguments = _scroll_arguments()
     arguments[obsolete_field] = "obsolete"
     with pytest.raises(ActionValidationError) as error:
@@ -456,7 +505,6 @@ def test_previous_tool_review_can_accompany_next_normal_action() -> None:
         previous_tool_review={
             "decision": "accept",
             "reason": "The evidence matches the latest full screenshot",
-            "correction": "",
         },
     )
 

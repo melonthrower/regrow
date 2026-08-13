@@ -1,0 +1,815 @@
+"""Stage Qwen Entry candidates and commit reviewed Entry decisions."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any, Dict, List, Optional, Sequence
+
+from .autonomous_agent import ENTRY_REVIEW_ATTEMPT_LIMIT
+from .autonomous_entry_review import (
+    _entry_review_key,
+    _entry_review_region_names,
+)
+from .autonomous_page_commit import _apply_main_agent_page_update
+from .autonomous_page_update import (
+    _normalize_new_entry_item,
+    _normalize_page_region_item,
+    _page_update_item_key,
+    _page_update_item_rejection,
+    _update_page_corrections,
+)
+from .autonomous_prompt import _rejection_feedback
+from .autonomous_region_tools import screenshot_frame_id
+from .autonomous_runtime import AutonomousTraversalRuntime
+from .autonomous_turn import EntryReview, ObservedScene, PageUpdate, _page_key
+
+
+def _stage_main_agent_page_update(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+    scene: Optional[ObservedScene],
+    screenshot: bytes,
+    history: List[Dict[str, Any]],
+    *,
+    allow_same_frame_completion: bool = False,
+    region_reviewed: bool = False,
+    main_agent_reason: str = "",
+    review_region_names: Optional[Sequence[str]] = None,
+) -> str:
+    """Commit Region facts, then expose only committed Regions for entry review."""
+    requested_audit_regions = list(
+        review_region_names or _entry_review_region_names(host, update))
+    requested_audit_keys = {
+        _page_key(name) for name in requested_audit_regions if _page_key(name)
+    }
+    requested_coverage_by_key: Dict[str, bool] = {}
+    staged_regions: List[Any] = []
+    rejected_entry_inputs: List[Any] = []
+    for index, raw in enumerate(update.regions):
+        normalized, rejection = _normalize_page_region_item(raw, index)
+        if rejection is not None:
+            staged_regions.append(raw)
+            continue
+        assert normalized is not None
+        staged = deepcopy(normalized)
+        staged_key = _page_key(staged.get("name"))
+        if staged_key in requested_audit_keys:
+            requested_coverage_by_key[staged_key] = (
+                staged.get("coverage_complete") is True)
+            staged["coverage_complete"] = False
+        staged_regions.append(staged)
+    candidates: List[Dict[str, Any]] = []
+    for index, raw in enumerate(update.new_entries):
+        normalized, rejection = _normalize_new_entry_item(raw, index)
+        if rejection is not None:
+            rejected_entry_inputs.append(raw)
+            continue
+        assert normalized is not None
+        candidates.append(normalized)
+    apply_result: Dict[str, Any] = {}
+    issue = _apply_main_agent_page_update(
+        host,
+        PageUpdate(
+            page_name=update.page_name,
+            regions=staged_regions,
+            new_entries=rejected_entry_inputs,
+        ),
+        scene,
+        screenshot,
+        history,
+        allow_same_frame_completion=allow_same_frame_completion,
+        region_reviewed=region_reviewed,
+        result_out=apply_result,
+    )
+    if issue or scene is None:
+        return issue
+    if not candidates and not requested_audit_regions:
+        return ""
+
+    accepted_region_keys = {
+        _page_key(name) for name in apply_result.get("accepted_regions") or []
+    }
+    pre_rejected_entry_region_keys = {
+        _page_key(item.get("region_name"))
+        for item in apply_result.get("rejected_items") or []
+        if (
+            isinstance(item, dict)
+            and item.get("kind") == "new_entry"
+            and _page_key(item.get("region_name"))
+        )
+    }
+    pre_rejected_entry_all_audits = any(
+        isinstance(item, dict)
+        and item.get("kind") == "new_entry"
+        and not _page_key(item.get("region_name"))
+        for item in apply_result.get("rejected_items") or []
+    )
+    state = host.region_states.get(_page_key(scene.page_name))
+    snapshot = state.snapshot() if state is not None else {}
+    formal_by_key = {
+        _page_key(region.get("name")): region
+        for region in snapshot.get("regions") or []
+        if isinstance(region, dict) and region.get("name")
+    }
+    current_bboxes = snapshot.get("current_bboxes") or {}
+    review_regions: List[Dict[str, Any]] = []
+    coverage_audit_regions: List[str] = []
+    coverage_requested: Dict[str, bool] = {}
+    invalid_audit_regions: List[str] = []
+    for requested_name in requested_audit_regions:
+        region_key = _page_key(requested_name)
+        region = formal_by_key.get(region_key)
+        registry_ref = host.region_registry.region_ref(
+            scene.page_name, requested_name)
+        if (
+            region_key not in accepted_region_keys
+            or not isinstance(region, dict)
+            or not registry_ref
+            or registry_ref != str(region.get("region_ref") or "")
+        ):
+            invalid_audit_regions.append(str(requested_name))
+            continue
+        formal = deepcopy(region)
+        bbox_record = current_bboxes.get(region_key)
+        if isinstance(bbox_record, dict) and bbox_record.get("bbox_1000"):
+            formal["bbox_1000"] = deepcopy(bbox_record["bbox_1000"])
+        review_regions.append(formal)
+        coverage_audit_regions.append(str(region.get("name") or requested_name))
+        coverage_requested[region_key] = requested_coverage_by_key.get(
+            region_key, False)
+
+    audit_region_keys = {
+        _page_key(name) for name in coverage_audit_regions
+    }
+    invalid_candidate_regions = sorted({
+        str(item.get("region_name") or "")
+        for item in candidates
+        if _page_key(item.get("region_name")) not in audit_region_keys
+    })
+    if invalid_audit_regions or invalid_candidate_regions:
+        invalid_candidate_keys = {
+            _page_key(name) for name in invalid_candidate_regions
+        }
+        candidate_rejections = [
+            _page_update_item_rejection(
+                "new_entry",
+                index,
+                candidate,
+                error_code="unknown_region_reference",
+                field_name="region_name",
+                reason=(
+                    "region_name must reference a Region accepted into this "
+                    "entry coverage audit"),
+            )
+            for index, candidate in enumerate(candidates)
+            if _page_key(candidate.get("region_name"))
+            in invalid_candidate_keys
+        ]
+        if candidate_rejections:
+            _update_page_corrections(
+                host, scene.page_name, accepted_keys=(),
+                rejected_items=candidate_rejections)
+        reason = (
+            "entry review was not staged because every audited or candidate "
+            "Region must already be accepted and bound in the formal Region "
+            f"partition; audit={invalid_audit_regions[:4]}, "
+            f"candidates={invalid_candidate_regions[:4]}"
+        )
+        history.append({
+            "kind": "entry_review_result",
+            "screen": scene.page_name,
+            "status": "rejected",
+            "detail": reason,
+        })
+        return reason
+
+    current_audit_region_keys = {
+        _page_key(name) for name in coverage_audit_regions if _page_key(name)
+    }
+    page_audits = host.entry_review_audits.get(
+        _page_key(scene.page_name)) or {}
+    prior_reviews = []
+    unresolved_reviews = []
+    for audit in page_audits.values():
+        if audit.get("status") not in {"disagreement", "final_disagreement"}:
+            continue
+        disputed_region_keys = {
+            _page_key(item.get("region_name"))
+            for item in audit.get("dropped") or []
+            if isinstance(item, dict) and _page_key(item.get("region_name"))
+        }
+        if not disputed_region_keys:
+            disputed_region_keys = {
+                _page_key(name)
+                for name in audit.get("coverage_audit_regions") or []
+                if _page_key(name)
+            }
+        if not disputed_region_keys.intersection(current_audit_region_keys):
+            continue
+        unresolved_reviews.append(audit)
+        if int(audit.get("discussion_evidence_generation", -1)) == (
+                host.entry_review_evidence_generation):
+            prior_reviews.append(audit)
+    previous_review = (
+        max(
+            prior_reviews,
+            key=lambda audit: int(audit.get("review_attempt") or 0),
+        )
+        if prior_reviews else {}
+    )
+    previous_attempt = int(previous_review.get("review_attempt") or 0)
+    if previous_review.get("status") == "final_disagreement":
+        reason = (
+            "The main Agent and Entry Reviewer already used the three allowed "
+            "reviews for this page evidence without reaching one consistent "
+            "candidate decision. No Entry or coverage fact was written. Obtain "
+            "new GUI evidence before asking for another review."
+        )
+        history.append({
+            "kind": "entry_review_result",
+            "screen": scene.page_name,
+            "status": "final_disagreement",
+            "review_attempt": previous_attempt,
+            "review_attempt_limit": ENTRY_REVIEW_ATTEMPT_LIMIT,
+            "kept": deepcopy(previous_review.get("kept") or []),
+            "added": deepcopy(previous_review.get("added") or []),
+            "dropped": deepcopy(previous_review.get("dropped") or []),
+            "deferred": deepcopy(previous_review.get("deferred") or []),
+            "deferred_regions": deepcopy(
+                previous_review.get("deferred_regions") or []),
+            "reason_consistent": previous_review.get("reason_consistent"),
+            "reviewer_reason": str(
+                previous_review.get("reviewer_reason") or ""),
+            "detail": reason,
+            "rejection": _rejection_feedback(
+                "entry_review_discussion_exhausted",
+                reason,
+                correction=(
+                    "Do not resubmit the same page evidence. First perform a "
+                    "GUI action that can reveal new evidence, then describe "
+                    "what changed in natural language."
+                ),
+            ),
+        })
+        return reason
+
+    current_candidate_keys = {
+        _entry_review_key(item) for item in candidates
+    }
+    resolved_previous_drops = []
+    resolved_drop_keys = set()
+    for unresolved_review in unresolved_reviews:
+        for item in unresolved_review.get("dropped") or []:
+            item_key = _entry_review_key(item)
+            if (
+                not isinstance(item, dict)
+                or not item_key
+                or item_key in current_candidate_keys
+                or item_key in resolved_drop_keys
+            ):
+                continue
+            resolved_previous_drops.append(deepcopy(item))
+            resolved_drop_keys.add(item_key)
+    host.pending_entry_review = {
+        "page_name": scene.page_name,
+        "variant_name": scene.variant_name,
+        "state_id": scene.state_id,
+        "frame_id": screenshot_frame_id(screenshot),
+        "discussion_evidence_generation": host.entry_review_evidence_generation,
+        "review_attempt": previous_attempt + 1,
+        "review_attempt_limit": ENTRY_REVIEW_ATTEMPT_LIMIT,
+        "previous_review": deepcopy(previous_review),
+        "resolved_previous_drops": resolved_previous_drops,
+        "regions": review_regions,
+        "candidates": candidates,
+        "coverage_audit_regions": coverage_audit_regions,
+        "coverage_requested": coverage_requested,
+        "pre_rejected_entry_region_keys": sorted(
+            pre_rejected_entry_region_keys),
+        "pre_rejected_entry_all_audits": (
+            pre_rejected_entry_all_audits),
+        "main_agent_reason": str(main_agent_reason or "").strip(),
+    }
+    history.append({
+        "kind": "entry_review_pending",
+        "screen": scene.page_name,
+        "outcome": "coverage_not_certified",
+        "candidates": [{
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+        } for item in candidates],
+        "coverage_audit_regions": coverage_audit_regions,
+        "detail": (
+            "Committed Region facts are read-only; entry candidates and "
+            "coverage await one independent Entry Reviewer call."
+        ),
+    })
+    return ""
+
+
+def _apply_entry_review(
+    host: AutonomousTraversalRuntime,
+    review: Optional[EntryReview],
+    scene: Optional[ObservedScene],
+    screenshot: bytes,
+    history: List[Dict[str, Any]],
+    *,
+    reviewer_reason: str = "",
+    reason_consistent: Optional[bool] = None,
+) -> str:
+    pending = host.pending_entry_review
+    if not isinstance(pending, dict):
+        return ""
+
+    def reject(reason: str) -> str:
+        rejection = _rejection_feedback(
+            "entry_review_invalid",
+            reason,
+            retry_after="candidate_selection_uses_exact_region_and_target",
+            correction=(
+                "List every valid entry in independent_entries. New targets "
+                "must use an exact audited Region name; deferred_entries may "
+                "reference only exact pending candidates."
+            ),
+        )
+        pending["previous_rejection"] = deepcopy(rejection)
+        history.append({
+            "kind": "entry_review_result",
+            "screen": scene.page_name if scene is not None else "",
+            "status": "rejected",
+            "detail": reason,
+            "rejection": rejection,
+        })
+        return reason
+
+    if review is None:
+        return reject("entry_review is required for the pending candidates")
+    if scene is None:
+        return reject("entry review requires a registered current Page")
+    pending_page = str(pending.get("page_name") or "").strip()
+    if _page_key(scene.page_name) != _page_key(pending_page):
+        return reject(
+            f"entry candidates belong to {pending_page!r}, but the current "
+            f"Page is {scene.page_name!r}"
+        )
+    candidates = [
+        item for item in pending.get("candidates") or []
+        if isinstance(item, dict)
+    ]
+    candidate_keys = {_entry_review_key(item) for item in candidates}
+    independent_by_key = {
+        _entry_review_key(item): deepcopy(item)
+        for item in review.independent_entries
+    }
+    selected_keys = set(independent_by_key).intersection(candidate_keys)
+    deferred_keys = {
+        _entry_review_key(item) for item in review.deferred_entries
+    }
+    unknown_deferred = sorted(deferred_keys - candidate_keys)
+    if unknown_deferred:
+        return reject(
+            "entry_review deferred Region/target pairs that were not in the "
+            f"pending candidates: {unknown_deferred[:4]}"
+        )
+    overlap = sorted(set(independent_by_key) & deferred_keys)
+    if overlap:
+        return reject(
+            "entry_review cannot both retain and defer the same candidates: "
+            f"{overlap[:4]}"
+        )
+    selected = [
+        deepcopy(item) for item in candidates
+        if _entry_review_key(item) in selected_keys
+    ]
+    known_region_keys = {
+        _page_key(item.get("name"))
+        for item in pending.get("regions") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    coverage_audit_regions = [
+        str(name).strip() for name in pending.get("coverage_audit_regions") or []
+        if str(name).strip()
+    ]
+    unknown_audit_regions = sorted({
+        name for name in coverage_audit_regions
+        if _page_key(name) not in known_region_keys
+    })
+    if unknown_audit_regions:
+        return reject(
+            "entry_review coverage audit included Regions that were not "
+            f"exposed for this review: {unknown_audit_regions[:4]}"
+        )
+    audit_region_keys = {
+        _page_key(name) for name in coverage_audit_regions
+    }
+    unknown_candidate_regions = sorted({
+        str(item.get("region_name") or "")
+        for item in candidates
+        if _page_key(item.get("region_name")) not in audit_region_keys
+    })
+    if unknown_candidate_regions:
+        return reject(
+            "entry_review candidates used Regions outside the coverage audit: "
+            f"{unknown_candidate_regions[:4]}"
+        )
+    deferred_region_names = [
+        str(name).strip() for name in review.deferred_regions
+        if str(name).strip()
+    ]
+    unknown_deferred_regions = sorted({
+        name for name in deferred_region_names
+        if _page_key(name) not in audit_region_keys
+    })
+    if unknown_deferred_regions:
+        return reject(
+            "entry_review deferred Regions that were not in this coverage "
+            f"audit: {unknown_deferred_regions[:4]}"
+        )
+    missed_by_key = {
+        key: item for key, item in independent_by_key.items()
+        if key not in candidate_keys
+    }
+    unknown_regions = sorted({
+        str(item.get("region_name") or "")
+        for item in missed_by_key.values()
+        if _page_key(item.get("region_name")) not in audit_region_keys
+    })
+    if unknown_regions:
+        return reject(
+            "entry_review added entries under Regions outside this coverage "
+            f"audit: {unknown_regions[:4]}"
+        )
+    missed = list(missed_by_key.values())
+    deferred = [
+        {
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+        }
+        for item in candidates
+        if _entry_review_key(item) in deferred_keys
+    ]
+    dropped = [
+        {
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+        }
+        for item in candidates
+        if (_entry_review_key(item) not in selected_keys
+            and _entry_review_key(item) not in deferred_keys)
+    ]
+    deferred_region_keys = {
+        _page_key(item.get("region_name")) for item in deferred
+    }
+    deferred_region_keys.update(
+        _page_key(name) for name in deferred_region_names
+    )
+    state = host.region_states.get(_page_key(pending_page))
+    if state is None:
+        return reject("entry review lost its committed formal Region state")
+    formal_region_by_key = {
+        _page_key(item.get("name")): item
+        for item in state.snapshot().get("regions") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    unbound_audit_regions = sorted({
+        name for name in coverage_audit_regions
+        if (
+            _page_key(name) not in formal_region_by_key
+            or host.region_registry.region_ref(pending_page, name)
+            != str(
+                formal_region_by_key.get(_page_key(name), {}).get(
+                    "region_ref") or "")
+        )
+    })
+    if unbound_audit_regions:
+        return reject(
+            "entry review can only audit Regions in the committed formal "
+            f"partition: {unbound_audit_regions[:4]}")
+
+    review_consistent = reason_consistent is not False
+    review_attempt = max(1, int(pending.get("review_attempt") or 1))
+    review_attempt_limit = max(
+        review_attempt,
+        int(pending.get("review_attempt_limit") or ENTRY_REVIEW_ATTEMPT_LIMIT),
+    )
+    disagreement = bool(dropped) or not review_consistent
+    if disagreement:
+        final_disagreement = review_attempt >= review_attempt_limit
+        audit_status = (
+            "final_disagreement" if final_disagreement else "disagreement")
+        for region_name in coverage_audit_regions:
+            state.set_coverage_complete(region_name, False)
+        if deferred_region_keys:
+            deferred_frames = host.entry_review_deferred_frames.setdefault(
+                _page_key(pending_page), {})
+            current_frame_id = screenshot_frame_id(screenshot)
+            for region_key in deferred_region_keys:
+                deferred_frames[region_key] = current_frame_id
+        page_audits = host.entry_review_audits.setdefault(
+            _page_key(pending_page), {})
+        audit_record = {
+            "page_name": pending_page,
+            "frame_id": screenshot_frame_id(screenshot),
+            "status": audit_status,
+            "coverage_basis": "visual_entry_reviewer",
+            "coverage_audit_regions": deepcopy(coverage_audit_regions),
+            "discussion_evidence_generation": int(
+                pending.get("discussion_evidence_generation", 0)),
+            "review_attempt": review_attempt,
+            "review_attempt_limit": review_attempt_limit,
+            "main_agent_reason": str(
+                pending.get("main_agent_reason") or "").strip(),
+            "kept": [{
+                "region_name": item.get("region_name"),
+                "target": item.get("target"),
+            } for item in selected],
+            "added": [{
+                "region_name": item.get("region_name"),
+                "target": item.get("target"),
+            } for item in missed],
+            "dropped": deepcopy(dropped),
+            "deferred": deepcopy(deferred),
+            "deferred_regions": deepcopy(deferred_region_names),
+            "reason_consistent": reason_consistent,
+            "reviewer_reason": str(reviewer_reason or "").strip(),
+            "ledger_committed": False,
+        }
+        for region_name in coverage_audit_regions:
+            page_audits[_page_key(region_name)] = {
+                **deepcopy(audit_record),
+                "region_name": region_name,
+            }
+        host.pending_entry_review = None
+        disagreement_reason = (
+            "The Entry Reviewer omitted "
+            f"{len(dropped)} candidate"
+            f"{'s' if len(dropped) != 1 else ''} submitted by the main Agent"
+            if dropped else
+            "The Entry Reviewer said its decision did not agree with the main "
+            "Agent's explanation"
+        )
+        if final_disagreement:
+            detail = (
+                disagreement_reason
+                + ". After three reviews under the same GUI evidence, the "
+                "candidate proposal remains unresolved. No Entry or coverage "
+                "fact was written; new GUI evidence is required."
+            )
+            correction = (
+                "Do not resubmit the same evidence. First perform a GUI action "
+                "that can reveal new evidence, then explain the visible change."
+            )
+        else:
+            detail = (
+                disagreement_reason
+                + ". No Entry or coverage fact was written. Read the complete "
+                "Reviewer reason, then revise the candidate list or explain why "
+                "the visible control should remain before submitting the full "
+                "page update again."
+            )
+            correction = (
+                "Respond to the Reviewer's complete natural-language reason "
+                "and resubmit the full page update."
+            )
+        history.append({
+            "kind": "entry_review_result",
+            "screen": scene.page_name,
+            **deepcopy(audit_record),
+            "detail": detail,
+            "rejection": _rejection_feedback(
+                "entry_review_discussion_unresolved",
+                detail,
+                correction=correction,
+            ),
+        })
+        return ""
+    frame_id = screenshot_frame_id(screenshot)
+    deferred_frames = host.entry_review_deferred_frames.setdefault(
+        _page_key(pending_page), {})
+    for region_key in deferred_region_keys:
+        deferred_frames[region_key] = frame_id
+    same_frame_deferred_keys = {
+        region_key for region_key, deferred_frame_id
+        in deferred_frames.items()
+        if deferred_frame_id == frame_id
+    }
+    entry_apply_result: Dict[str, Any] = {"rejected_items": []}
+    if review_consistent and (selected or missed):
+        issue = _apply_main_agent_page_update(
+            host,
+            PageUpdate(
+                page_name=pending_page,
+                regions=[],
+                new_entries=[*selected, *missed],
+            ),
+            scene,
+            screenshot,
+            history,
+            result_out=entry_apply_result,
+        )
+        if issue:
+            return issue
+    rejected_entry_region_keys = {
+        _page_key(region_key)
+        for region_key in (
+            pending.get("pre_rejected_entry_region_keys") or [])
+        if _page_key(region_key)
+    }
+    rejected_entry_region_keys.update({
+        _page_key(item.get("region_name"))
+        for item in entry_apply_result.get("rejected_items") or []
+        if (
+            isinstance(item, dict)
+            and item.get("kind") == "new_entry"
+            and _page_key(item.get("region_name"))
+        )
+    })
+    if (
+        pending.get("pre_rejected_entry_all_audits") is True
+        or any(
+            isinstance(item, dict)
+            and item.get("kind") == "new_entry"
+            and not _page_key(item.get("region_name"))
+            for item in entry_apply_result.get("rejected_items") or []
+        )
+    ):
+        rejected_entry_region_keys.update(audit_region_keys)
+    resolved_correction_keys = ([
+        _page_update_item_key({
+            "kind": "new_entry",
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+        })
+        for item in dropped
+    ] if review_consistent else [])
+    resolved_correction_keys.extend([
+        _page_update_item_key({
+            "kind": "new_entry",
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+        })
+        for item in pending.get("resolved_previous_drops") or []
+        if isinstance(item, dict)
+    ])
+    requested_raw = pending.get("coverage_requested")
+    coverage_requested = {
+        _page_key(key): value is True
+        for key, value in (
+            requested_raw.items() if isinstance(requested_raw, dict) else []
+        )
+    }
+    for region_name in coverage_audit_regions:
+        region_key = _page_key(region_name)
+        complete = (
+            coverage_requested.get(region_key) is True
+            and review_consistent
+            and region_key not in same_frame_deferred_keys
+            and region_key not in rejected_entry_region_keys
+        )
+        state.set_coverage_complete(region_name, complete)
+
+    final_snapshot = state.snapshot()
+    reviewed_region_by_key = {
+        _page_key(item.get("name")): item
+        for item in final_snapshot.get("regions") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    final_reviewed_regions = [
+        reviewed_region_by_key[_page_key(region_name)]
+        for region_name in coverage_audit_regions
+        if _page_key(region_name) in reviewed_region_by_key
+    ]
+    if final_reviewed_regions:
+        host.protocol_map.upsert_regions(
+            pending_page, final_reviewed_regions)
+
+    page_audits = host.entry_review_audits.setdefault(
+        _page_key(pending_page), {})
+    coverage_basis = "visual_entry_reviewer"
+    completed_audit_region_keys: set[str] = set()
+    for region_name in coverage_audit_regions:
+        region_key = _page_key(region_name)
+        reviewed_region = reviewed_region_by_key.get(region_key) or {}
+        audit_status = (
+            "inconsistent" if not review_consistent
+            else "deferred" if region_key in same_frame_deferred_keys
+            else "complete"
+            if reviewed_region.get("coverage_complete") is True
+            else "partial"
+        )
+        if audit_status == "complete":
+            completed_audit_region_keys.add(region_key)
+        page_audits[region_key] = {
+            "page_name": pending_page,
+            "region_name": str(
+                reviewed_region.get("name") or region_name).strip()[:160],
+            "frame_id": frame_id,
+            "status": audit_status,
+            "coverage_basis": coverage_basis,
+            "reason_consistent": reason_consistent,
+            "reviewer_reason": str(reviewer_reason or "").strip()[:800],
+            "coverage_audit_regions": deepcopy(coverage_audit_regions),
+            "discussion_evidence_generation": int(
+                pending.get("discussion_evidence_generation", 0)),
+            "review_attempt": review_attempt,
+            "review_attempt_limit": review_attempt_limit,
+            "main_agent_reason": str(
+                pending.get("main_agent_reason") or "").strip(),
+            "kept": [{
+                "region_name": item.get("region_name"),
+                "target": item.get("target"),
+            } for item in selected],
+            "added": [{
+                "region_name": item.get("region_name"),
+                "target": item.get("target"),
+            } for item in missed],
+            "dropped": [],
+            "deferred": deepcopy(deferred),
+            "deferred_regions": deepcopy(deferred_region_names),
+        }
+        if (
+            region_key not in deferred_region_keys
+            and deferred_frames.get(region_key) != frame_id
+        ):
+            deferred_frames.pop(region_key, None)
+    if completed_audit_region_keys:
+        pending_corrections = host.page_update_corrections.get(
+            _page_key(pending_page), {}) or {}
+        resolved_correction_keys.extend([
+            correction_key
+            for correction_key, correction in pending_corrections.items()
+            if (
+                correction.get("kind") == "new_entry"
+                and correction.get("error_code")
+                == "unknown_region_reference"
+                and correction.get("field") == "region_name"
+                and _page_key(correction.get("region_name"))
+                in completed_audit_region_keys
+            )
+        ])
+    _update_page_corrections(
+        host,
+        pending_page,
+        accepted_keys=(),
+        rejected_items=(),
+        resolved_keys=[
+            key for key in resolved_correction_keys if key
+        ],
+    )
+    if not deferred_frames:
+        host.entry_review_deferred_frames.pop(
+            _page_key(pending_page), None)
+    completed_resurvey = None
+    if (
+        review_consistent
+        and _page_key(pending_page) in host.pending_page_resurveys
+        and all(
+            bool(region.get("coverage_complete"))
+            for region in final_snapshot.get("regions") or []
+        )
+    ):
+        completed_resurvey = host.pending_page_resurveys.pop(
+            _page_key(pending_page), None)
+    host.pending_entry_review = None
+    review_detail = (
+        f"Entry Reviewer kept {len(selected)} independent function entr"
+        f"{'y' if len(selected) == 1 else 'ies'} and dropped "
+        f"{len(dropped)} internal or non-expanding controls, deferred "
+        f"{len(deferred)} visually unresolved candidates and "
+        f"{len(deferred_region_names)} visually unresolved Regions, and "
+        f"added {len(missed)} visible entries omitted by the survey."
+    )
+    if not review_consistent:
+        review_detail += (
+            " The Reviewer disagreed with the main Agent's reason, so no "
+            "candidate changes or coverage completion were committed."
+        )
+    if str(reviewer_reason or "").strip():
+        review_detail += f" Reviewer reason: {str(reviewer_reason).strip()}"
+    history.append({
+        "kind": "entry_review_result",
+        "screen": scene.page_name,
+        "frame_id": frame_id,
+        "status": "accepted" if review_consistent else "inconsistent",
+        "kept": [{
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+        } for item in selected],
+        "added": [{
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+        } for item in missed],
+        "dropped": dropped,
+        "deferred": deferred,
+        "deferred_regions": deferred_region_names,
+        "coverage_audit_regions": coverage_audit_regions,
+        "coverage_basis": coverage_basis,
+        "ledger_committed": review_consistent,
+        **({"completed_resurvey": completed_resurvey}
+           if completed_resurvey else {}),
+        "detail": review_detail,
+        "reason_consistent": reason_consistent,
+        "reviewer_reason": str(reviewer_reason or "").strip(),
+    })
+    return ""
+

@@ -1,7 +1,8 @@
-﻿"""Route/relaunch recovery and unknown-landing adoption."""
+﻿"""Foreground/interruption recovery and unknown-landing adoption."""
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
@@ -11,6 +12,8 @@ from .contracts import (
 
 logger = logging.getLogger(__name__)
 
+INTERRUPTION_MAX_ROUNDS = 3
+
 class RecoveryHost(Protocol):
     pass
 
@@ -19,6 +22,259 @@ class RecoveryObservation:
     observation: object
     relaunched: bool
     on_app: bool
+
+
+def ensure_on_app(
+    host: RecoveryHost,
+    obs: Dict[str, Any],
+    *,
+    pause: float,
+) -> Tuple[Dict[str, Any], bool, bool]:
+    """Return a live target-app observation or fail closed.
+
+    System-owned foreground evidence is checked once, then once more after the
+    current frame settles. A confirmed external/unobservable surface gets one
+    cheap BACK/Esc recovery before bounded relaunch. Unknown ownership never
+    mutates the GUI, and no off-app frame is registered here.
+    """
+    host._last_off_app_kind = ""
+    host._last_off_app_reason = ""
+    host._last_off_app_recovered_by_back = False
+    if host.focus_guard is None:
+        return obs, False, True
+    shot = obs.get("screenshot")
+    if not shot:
+        host._last_off_app_kind = "screenshot_unavailable"
+        host._last_off_app_reason = "observation has no screenshot"
+        on_app = False
+    else:
+        on_app = host._is_target_app_foreground(shot)
+    # Window/task metadata can be transiently false or unavailable while an
+    # action settles. Re-read once before any recovery mutation.
+    if on_app is not True and shot:
+        try:
+            settled = host._settle(obs) if host._settle_enabled else obs
+            settled_shot = settled.get("screenshot") if settled else None
+            if settled_shot:
+                on_app = host._is_target_app_foreground(settled_shot)
+                obs = settled
+                shot = settled_shot
+        except Exception:
+            pass
+    if on_app is None:
+        host._last_off_app_kind = "focus_unknown"
+        host._last_off_app_reason = (
+            getattr(host.focus_guard, "last_reason", "")
+            or "system foreground ownership unavailable")
+        host.review_debug.record_event(
+            "system_app_focus", step=host._action_count,
+            verdict="focus_unknown", reason=host._last_off_app_reason)
+        return obs, False, False
+    if on_app is False and shot:
+        host._last_off_app_kind = getattr(
+            host.focus_guard, "last_kind", "external_app") or "external_app"
+        host._last_off_app_reason = getattr(
+            host.focus_guard, "last_reason", "") or "left target app"
+    host.review_debug.record_event(
+        "system_app_focus", step=host._action_count,
+        verdict=("on_app" if on_app else "off_app"),
+        reason=getattr(host.focus_guard, "last_reason", ""))
+    # A system overlay is often cheaper to dismiss than recovering by relaunch.
+    if not on_app:
+        try:
+            action = (
+                {"action_type": "navigate_back"}
+                if getattr(host, "_is_touch", True) else
+                {"action_type": "PRESS", "parameters": {"key": "esc"}}
+            )
+            obs = host.env.step(action, pause=pause)
+            shot = obs.get("screenshot")
+            after_back = (
+                host._is_target_app_foreground(shot) if shot else False)
+            if after_back is True:
+                logger.info(
+                    "focus guard: BACK dismissed an off-app overlay "
+                    "(OS/GMS dialog) — stayed in '%s'", host.app_name)
+                on_app = True
+                host._last_off_app_recovered_by_back = True
+            elif after_back is None:
+                host._last_off_app_kind = "focus_unknown"
+                host._last_off_app_reason = (
+                    getattr(host.focus_guard, "last_reason", "")
+                    or "system foreground ownership unavailable")
+                return obs, False, False
+            elif shot:
+                host._last_off_app_kind = getattr(
+                    host.focus_guard, "last_kind", "unknown") or "unknown"
+                host._last_off_app_reason = getattr(
+                    host.focus_guard, "last_reason", "") or ""
+        except Exception as exc:
+            logger.debug("focus guard: BACK-dismiss failed (%s)", exc)
+    attempts = 0
+    relaunched = False
+    if not on_app and host.relaunch_fn is None:
+        return obs, False, False
+    while attempts < host.MAX_RELAUNCH_ATTEMPTS and not on_app:
+        attempts += 1
+        host._relaunch_attempts += 1
+        logger.warning(
+            "focus guard: off-app detected, relaunching '%s' (attempt %d)",
+            host.app_name, attempts)
+        try:
+            obs = host.relaunch_fn()
+        except Exception as exc:
+            logger.warning("focus guard: relaunch failed: %s", exc)
+            return obs, relaunched, False
+        relaunched = True
+        shot = obs.get("screenshot")
+        if not shot:
+            return obs, relaunched, False
+        on_app = host._is_target_app_foreground(shot)
+        if on_app is None:
+            host._last_off_app_kind = "focus_unknown"
+            host._last_off_app_reason = (
+                getattr(host.focus_guard, "last_reason", "")
+                or "system foreground ownership unavailable")
+            return obs, relaunched, False
+    if not on_app:
+        logger.warning(
+            "focus guard: still OFF-APP after %d relaunch attempts for '%s' — "
+            "refusing to register off-app screen", attempts, host.app_name)
+    return obs, relaunched, on_app
+
+
+def dismiss_interruptions(
+    host: RecoveryHost,
+    obs: Dict[str, Any],
+    *,
+    pause: float,
+    force_first: bool = False,
+    page_identity_flagged: bool = False,
+) -> Dict[str, Any]:
+    """Dismiss bounded startup or Page-identity interruptions.
+
+    Perception decides whether the current surface is an interruption; the
+    existing InterruptionDismisser chooses a safe control. Startup may force
+    one semantic check before root registration, while Page Identity may
+    explicitly flag the first round.
+    """
+    host._startup_surface_unresolved = False
+    if (
+        not force_first
+        and not page_identity_flagged
+        and bool(getattr(host.perception, "use_semantic_inventory", False))
+        and os.environ.get("GUIWALK_REGION_LAZY_INVENTORY", "1") == "1"
+    ):
+        return obs
+    if not getattr(host, "_dismiss_enabled", True) or host.interruption is None:
+        return obs
+    force_refresh_inventory = False
+    for round_index in range(INTERRUPTION_MAX_ROUNDS):
+        shot = obs.get("screenshot")
+        if not shot:
+            return obs
+        try:
+            if getattr(host.perception, "use_semantic_inventory", False):
+                cached_shot = getattr(
+                    host.perception, "_cur_frame_bytes", None)
+                cached = list(getattr(
+                    host.perception, "last_all_elements", []) or [])
+                elements = (
+                    cached
+                    if (not force_refresh_inventory
+                        and cached_shot == shot and cached)
+                    else host.perception.semantic_inventory(
+                        shot, force_refresh=force_refresh_inventory)
+                )
+            else:
+                elements = host.perception.detect_and_name(shot)
+            force_refresh_inventory = False
+        except Exception as exc:
+            logger.debug("dismiss: perception failed (%s)", exc)
+            return obs
+        flagged = bool(getattr(
+            host.perception, "last_is_interruption", False))
+        if page_identity_flagged and round_index == 0:
+            flagged = True
+        if not flagged and not force_first and not page_identity_flagged:
+            return obs
+        decision = host.interruption.decide(shot, elements)
+        button = decision.get("button")
+        host.review_debug.record_agent(
+            "dismisser", step=host._action_count,
+            verdict=(getattr(button, "name", "") if button else "no-control"),
+            reason=str(decision.get("reason", ""))[:120],
+            round=round_index + 1,
+        )
+        if decision.get("action") != "click" or button is None:
+            usable_controls = any(
+                bool(getattr(element, "interactive", False))
+                and getattr(element, "enabled", None) is not False
+                for element in elements
+            )
+            passive_startup = force_first and not usable_controls
+            if ((flagged or passive_startup)
+                    and round_index + 1 < INTERRUPTION_MAX_ROUNDS):
+                import time
+                logger.info(
+                    "dismiss: waiting for passive startup/interruption "
+                    "(round %d/%d)", round_index + 1,
+                    INTERRUPTION_MAX_ROUNDS)
+                time.sleep(pause)
+                try:
+                    obs = host.env._get_obs()
+                    if host._settle_enabled:
+                        obs = host._settle(obs)
+                except Exception as exc:
+                    logger.warning(
+                        "dismiss: passive wait failed (%s)", exc)
+                    if flagged:
+                        host._startup_surface_unresolved = True
+                    return obs
+                force_refresh_inventory = True
+                continue
+            if flagged:
+                host._startup_surface_unresolved = True
+            if decision.get("action") == "done" and not flagged:
+                logger.info(
+                    "dismiss: normal frame confirmed; no interruption")
+            elif flagged:
+                logger.info(
+                    "dismiss: interruption flagged but no safe control chosen "
+                    "— leaving frame as-is")
+            else:
+                logger.info(
+                    "dismiss: no dismissal requested — leaving frame as-is")
+            return obs
+        center = host._live_center_for(button, obs)
+        if center is None:
+            logger.info(
+                "dismiss: '%s' could not be rebound and reviewed; no click",
+                button.name)
+            if flagged:
+                host._startup_surface_unresolved = True
+            return obs
+        cx, cy = center
+        logger.info(
+            "dismiss: closing interruption via '%s' (round %d/%d)",
+            button.name, round_index + 1, INTERRUPTION_MAX_ROUNDS)
+        try:
+            obs = host.env.step(
+                {"action_type": "CLICK",
+                 "parameters": {"x": cx, "y": cy, "button": "left"}},
+                pause=pause)
+            if host._settle_enabled:
+                obs = host._settle(obs)
+        except Exception as exc:
+            logger.warning("dismiss: click failed (%s)", exc)
+            return obs
+    logger.info(
+        "dismiss: still flagged after %d rounds — giving up",
+        INTERRUPTION_MAX_ROUNDS)
+    host._startup_surface_unresolved = bool(
+        getattr(host.perception, "last_is_interruption", False))
+    return obs
+
 
 def recover_route_observation(host: RecoveryHost, observation):
     current, relaunched, on_app = host._ensure_on_app(observation)

@@ -1,4 +1,4 @@
-"""Offline Qwen-shaped response adapter for reusing the current prompt parser.
+"""Offline legacy response adapter for reusing the current Qwen parser.
 
 This does not inspect screenshots and is not a traversal agent.  Tests select a
 known fixture observation explicitly, while production traversal continues to

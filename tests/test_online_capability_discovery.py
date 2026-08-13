@@ -1,6 +1,7 @@
 """Offline contract for observation-time capability discovery."""
 from __future__ import annotations
 
+import copy
 import json
 import sys
 import tempfile
@@ -208,6 +209,10 @@ def main() -> int:
     )
     graph.register_capability_candidates("state_has_alarm", candidates)
     assert graph.capabilities[open_item["capability_id"]]["status"] == "discovered"
+    effects_before_landing = copy.deepcopy(
+        graph.capabilities[open_item["capability_id"]].get("effects"))
+    predicate_before_landing = graph.capabilities[open_item["capability_id"]].get(
+        "success_predicate")
     graph.add_transition(
         "state_has_alarm", "state_detail",
         {"action_type": "CLICK", "parameters": {"x": 10, "y": 20}},
@@ -216,11 +221,14 @@ def main() -> int:
         target_page_name="Alarm detail",
     )
     verified = graph.capabilities[open_item["capability_id"]]
-    assert verified["status"] == "verified"
+    assert verified["status"] == "discovered"
     assert verified["target_pages"] == ["page_alarm_detail"]
     assert verified["action_edge_ids"]
+    assert verified["entry_execution_evidence"][0]["landing_verified"] is True
+    assert verified.get("effects") == effects_before_landing
+    assert verified.get("success_predicate") == predicate_before_landing
     assert graph.pages["page_alarm"]["capability_ids"]
-    assert graph.coverage_view()["capabilities"]["verified"] == 1
+    assert graph.coverage_view()["capabilities"]["verified"] == 0
     assert "page_alarm" in graph.capability_view()["pages"]
     assert graph.routing_view().has_edge("state_has_alarm", "state_detail")
 
@@ -276,10 +284,10 @@ def main() -> int:
         )
         sidecar = json.loads(Path(path).read_text(encoding="utf-8"))
         assert sidecar["schema_version"] == "capability.discovery.v1"
-        assert sidecar["capabilities"][0]["status"] == "verified"
+        assert sidecar["capabilities"][0]["status"] == "discovered"
         assert "screenshot" not in json.dumps(sidecar).casefold()
         compatible = PageCapabilities.from_dict(sidecar)
-        assert compatible.capabilities[0].availability_status == "verified"
+        assert compatible.capabilities[0].availability_status == "discovered"
         assert compatible.capabilities[0].execution_recipe
 
     print("PASS online capability discovery: discovered, portable, variant-aware")

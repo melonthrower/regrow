@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Mapping, Optional
 logger = logging.getLogger("desktopenv.scenario.cap_instruction_gen")
 
 RUNTIME_PLACEHOLDER = "<runtime>"
+TASK_ELIGIBLE_VERIFICATION_LEVELS = frozenset({"effect_verified", "composable"})
 
 
 def _execution_recipe_from_mapping(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -45,6 +46,10 @@ def _execution_recipe_from_mapping(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _is_verified_capability(raw: Mapping[str, Any]) -> bool:
     """Keep legacy artifacts, but require explicit new lifecycle facts to pass."""
+    verification_level = str(
+        raw.get("verification_level") or "").strip().casefold()
+    if verification_level:
+        return verification_level in TASK_ELIGIBLE_VERIFICATION_LEVELS
     lifecycle = str(raw.get("status") or "").strip().casefold()
     availability = str(
         raw.get("availability_status") or "").strip().casefold()
@@ -84,6 +89,7 @@ class CapabilityRef:
     cleanup: List[Dict[str, Any]] = field(default_factory=list)
     availability_status: str = "verified"
     risk_level: str = "normal"
+    verification_level: str = ""
     action_steps: int = 1
     depends_on: List[str] = field(default_factory=list)
     params: Dict[str, Any] = field(default_factory=dict)
@@ -119,6 +125,8 @@ class CapabilityRef:
         }
         if self.desired_outcome is not None:
             value["desired_outcome"] = self.desired_outcome
+        if self.verification_level:
+            value["verification_level"] = self.verification_level
         return value
 
 
@@ -160,7 +168,6 @@ class _Cap:
     slot: str
     elements: List[str]
     element_map: Dict[str, List[str]]
-    explain: str
     app_id: str = ""
     capability_id: str = ""
     requires: List[Dict[str, Any]] = field(default_factory=list)
@@ -173,6 +180,7 @@ class _Cap:
     cleanup: List[Dict[str, Any]] = field(default_factory=list)
     availability_status: str = "verified"
     risk_level: str = "normal"
+    verification_level: str = ""
     action_steps: int = 1
 
     @property
@@ -274,9 +282,8 @@ class CapabilityInstructionGenerator:
             app_id or getattr(graph, "app_name", "") or "")
         self._caps: List[_Cap] = []
         self._by_key: Dict[str, _Cap] = {}
-        # graph-awareness (D13.1): reachability + root for ordering refs
+        # graph-awareness (D13.1): filter capabilities unreachable from the root
         self.G = graph.graph if (graph is not None and hasattr(graph, "graph")) else graph
-        self._root: str = ""
         self._reach: set = set()
         if self.G is not None:
             self._init_graph()
@@ -297,7 +304,6 @@ class CapabilityInstructionGenerator:
         import networkx as nx
         nodes = list(self.G.nodes())
         if not nodes:
-            self._root = ""
             self._reach = set()
             return
         # Candidate shortlist: in-degree-0 nodes (real entry points). Fall back
@@ -314,19 +320,10 @@ class CapabilityInstructionGenerator:
         global_best = max(nodes, key=lambda n: len(_reach_of(n)))
         if len(_reach_of(global_best)) > len(best_reach):
             best, best_reach = global_best, _reach_of(global_best)
-        self._root = best
         self._reach = best_reach
         logger.info("Graph root=%s, reachable=%d/%d",
-                    self._root[:8], len(self._reach), self.G.number_of_nodes())
+                    str(best)[:8], len(self._reach), self.G.number_of_nodes())
 
-    def _node_dist(self, src: str, dst: str):
-        import networkx as nx
-        if self.G is None or not src or not dst:
-            return None
-        try:
-            return nx.shortest_path_length(self.G, src, dst)
-        except (nx.NetworkXNoPath, nx.NodeNotFound):
-            return None
 
     # ── loading ───────────────────────────────────────────────────────
 
@@ -354,6 +351,8 @@ class CapabilityInstructionGenerator:
                 execution_recipe = _execution_recipe_from_mapping(c)
                 cap = _Cap(
                     node_id=node_id,
+                    verification_level=str(
+                        c.get("verification_level", "") or ""),
                     page_name=page_name,
                     name=name,
                     param_type=str(pm.get("type", "none") or "none").strip().lower(),
@@ -364,7 +363,6 @@ class CapabilityInstructionGenerator:
                     elements=[str(e) for e in (c.get("elements") or [])],
                     element_map={str(k): [str(v) for v in (vs or [])]
                                  for k, vs in (pm.get("element_map") or c.get("element_map") or {}).items()},
-                    explain=str(c.get("explain", "") or "").strip(),
                     app_id=str(c.get("app_id", "") or page_app_id),
                     capability_id=str(c.get("capability_id", "") or ""),
                     requires=[dict(v) for v in (c.get("requires") or [])
@@ -498,11 +496,16 @@ class CapabilityInstructionGenerator:
             instr_text = str(ins.get("instruction", "") or "").strip()
             if not instr_text:
                 continue
+            raw_refs = ins.get("capability_refs") or []
+            if not isinstance(raw_refs, list) or not raw_refs:
+                continue
             refs = self._resolve_refs(
-                ins.get("capability_refs", []) or [],
+                raw_refs,
                 ins.get("params", {}) or {},
                 ins.get("desired_outcomes", {}) or {},
             )
+            if len(refs) != len(raw_refs):
+                continue
             runtime_slots = [str(s) for s in (ins.get("runtime_slots") or [])]
             # auto-augment runtime_slots from resolved refs (don't rely on LLM only)
             for r in refs:
@@ -625,6 +628,7 @@ class CapabilityInstructionGenerator:
                 recovery=cap.recovery,
                 cleanup=cap.cleanup,
                 availability_status=cap.availability_status,
+                verification_level=cap.verification_level,
                 risk_level=cap.risk_level,
                 action_steps=cap.action_steps,
                 params={str(k): v for k, v in params.items()},

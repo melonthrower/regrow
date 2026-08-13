@@ -691,6 +691,7 @@ def instruction_from_dict(data: Mapping[str, Any]) -> Instruction:
                 recovery=list(raw.get("recovery") or []),
                 cleanup=list(raw.get("cleanup") or []),
                 availability_status=str(raw.get("availability_status") or "verified"),
+                verification_level=str(raw.get("verification_level") or ""),
                 risk_level=str(raw.get("risk_level") or "normal"),
                 action_steps=_nonnegative_int(raw.get("action_steps"), default=1),
                 depends_on=[str(value) for value in (raw.get("depends_on") or [])],

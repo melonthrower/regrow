@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .state_graph import scroll_evidence_complete
@@ -340,8 +340,6 @@ def _element_label(element: Mapping[str, Any]) -> str:
     return _text(element.get("name") or element.get("element_label"))
 
 
-def _element_region(element: Mapping[str, Any]) -> str:
-    return _text(element.get("region_id") or element.get("region"))
 
 
 def _semantic_element_match(
@@ -482,6 +480,137 @@ def _certifiable_abnormal_reason(
         )
     return False
 
+
+def _state_restoration_check(
+    data: Mapping[str, Any],
+    action_edges: Iterable[Mapping[str, Any]],
+    raw_action_edges: Any,
+) -> Dict[str, Any]:
+    """Audit chronological stateful probe/restore evidence."""
+    mutation_issues: List[Dict[str, Any]] = []
+    stateful_records: List[
+        Tuple[int, Mapping[str, Any], Dict[str, Any]]
+    ] = []
+    for edge in action_edges:
+        for attempt in edge.get("attempts") or []:
+            if not isinstance(attempt, Mapping):
+                continue
+            evidence = attempt.get("evidence") or {}
+            if isinstance(evidence, Mapping) and evidence.get("stateful"):
+                stateful_records.append((
+                    _as_index(attempt.get("action_index")) or 10**18,
+                    edge,
+                    dict(attempt),
+                ))
+    stateful_records.sort(key=lambda item: item[0])
+    open_mutations: Dict[str, Dict[str, Any]] = {}
+    for action_index, edge, attempt in stateful_records:
+        evidence = dict(attempt.get("evidence") or {})
+        mutation_id = _text(evidence.get("mutation_id"))
+        purpose = _text(evidence.get("purpose")).casefold()
+        if _text(evidence.get("mutation_status")).casefold() == "unknown":
+            mutation_issues.append(_issue(
+                "stateful_mutation_outcome_unknown",
+                "a stateful action ended without a known post-recovery value",
+                mutation_id=mutation_id,
+                action_index=action_index,
+                state_key=evidence.get("state_key")))
+        if not mutation_id:
+            mutation_issues.append(_issue(
+                "stateful_mutation_missing_id",
+                "stateful attempt lacks mutation_id",
+                action_index=action_index))
+            continue
+        if purpose not in {"probe", "restore"}:
+            mutation_issues.append(_issue(
+                "stateful_mutation_missing_purpose",
+                "stateful attempt must declare probe or restore",
+                mutation_id=mutation_id, action_index=action_index,
+                purpose=purpose or "<missing>"))
+            continue
+        outcome = _text(attempt.get("outcome")).casefold()
+        committed = attempt.get("committed") is True
+        before_value = _text(evidence.get("before_value")).casefold()
+        after_value = _text(evidence.get("after_value")).casefold()
+        observed_change = bool(
+            before_value and after_value
+            and before_value not in {"unknown", "none"}
+            and after_value not in {"unknown", "none"}
+            and before_value != after_value
+        )
+        could_have_mutated = committed or observed_change \
+            or outcome in _SUCCESS_OUTCOMES or outcome == "executed"
+        if purpose == "probe" and could_have_mutated:
+            if mutation_id in open_mutations:
+                mutation_issues.append(_issue(
+                    "stateful_mutation_reopened",
+                    "a mutation id was probed again before restoration",
+                    mutation_id=mutation_id, action_index=action_index))
+            open_mutations[mutation_id] = {
+                "action_index": action_index,
+                "source": _text(attempt.get("source") or edge.get("source")),
+                "target": _text(attempt.get("target") or edge.get("target")),
+                "state_key": _text(evidence.get("state_key")),
+                "before_value": before_value,
+                "restore_before_value": _text(
+                    evidence.get("restore_before_value")).casefold(),
+                "after_value": after_value,
+                "committed": committed,
+            }
+            if not committed:
+                mutation_issues.append(_issue(
+                    "stateful_probe_commit_unknown",
+                    "a physically executed stateful probe lacks committed restoration evidence",
+                    mutation_id=mutation_id, action_index=action_index,
+                    outcome=outcome))
+        elif purpose == "restore" and could_have_mutated:
+            opened = open_mutations.get(mutation_id)
+            if opened is None:
+                mutation_issues.append(_issue(
+                    "stateful_restore_without_probe",
+                    "restore attempt has no preceding open probe",
+                    mutation_id=mutation_id, action_index=action_index))
+                continue
+            if not committed or attempt.get("landing_verified") is not True \
+                    or outcome not in _SUCCESS_OUTCOMES:
+                mutation_issues.append(_issue(
+                    "stateful_restore_unverified",
+                    "inverse action was not committed and semantically verified",
+                    mutation_id=mutation_id, action_index=action_index,
+                    outcome=outcome,
+                    landing_verified=attempt.get("landing_verified")))
+                continue
+            expected = _text(
+                opened.get("restore_before_value")
+                or opened.get("before_value")).casefold()
+            if expected and expected not in {"unknown", "none"} \
+                    and after_value and after_value not in {"unknown", "none"} \
+                    and expected != after_value:
+                mutation_issues.append(_issue(
+                    "stateful_restore_value_mismatch",
+                    "restore did not return to the probe's before value",
+                    mutation_id=mutation_id, expected=expected,
+                    observed=after_value, action_index=action_index))
+                continue
+            open_mutations.pop(mutation_id, None)
+    for mutation_id, record in sorted(open_mutations.items()):
+        mutation_issues.append(_issue(
+            "stateful_mutation_open",
+            "stateful probe has no verified inverse restoration",
+            mutation_id=mutation_id, **record))
+    if "action_edges" not in data or not isinstance(raw_action_edges, list):
+        mutation_issues.append(_issue(
+            "mutation_ledger_unavailable",
+            "open mutations cannot be audited without raw action edge attempts"))
+    return _check(
+        mutation_issues,
+        passed_summary="no stateful mutation remains open",
+        failed_summary="stateful mutation evidence is missing, inconsistent, or unrestored",
+        evidence={
+            "stateful_attempts": len(stateful_records),
+            "open_mutation_ids": sorted(open_mutations),
+        },
+    )
 
 def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
     """Evaluate and return a deterministic traversal completion certificate.
@@ -991,130 +1120,8 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
         },
     )
 
-    # Stateful restoration uses chronological raw attempts, including failed
-    # attempts that never became topology edges.
-    mutation_issues: List[Dict[str, Any]] = []
-    stateful_records: List[Tuple[int, Dict[str, Any], Dict[str, Any]]] = []
-    for edge in action_edges:
-        for attempt in edge.get("attempts") or []:
-            if not isinstance(attempt, Mapping):
-                continue
-            evidence = attempt.get("evidence") or {}
-            if isinstance(evidence, Mapping) and evidence.get("stateful"):
-                stateful_records.append((
-                    _as_index(attempt.get("action_index")) or 10**18,
-                    edge,
-                    dict(attempt),
-                ))
-    stateful_records.sort(key=lambda item: item[0])
-    open_mutations: Dict[str, Dict[str, Any]] = {}
-    for action_index, edge, attempt in stateful_records:
-        evidence = dict(attempt.get("evidence") or {})
-        mutation_id = _text(evidence.get("mutation_id"))
-        purpose = _text(evidence.get("purpose")).casefold()
-        if _text(evidence.get("mutation_status")).casefold() == "unknown":
-            mutation_issues.append(_issue(
-                "stateful_mutation_outcome_unknown",
-                "a stateful action ended without a known post-recovery value",
-                mutation_id=mutation_id,
-                action_index=action_index,
-                state_key=evidence.get("state_key")))
-        if not mutation_id:
-            mutation_issues.append(_issue(
-                "stateful_mutation_missing_id",
-                "stateful attempt lacks mutation_id",
-                action_index=action_index))
-            continue
-        if purpose not in {"probe", "restore"}:
-            mutation_issues.append(_issue(
-                "stateful_mutation_missing_purpose",
-                "stateful attempt must declare probe or restore",
-                mutation_id=mutation_id, action_index=action_index,
-                purpose=purpose or "<missing>"))
-            continue
-        outcome = _text(attempt.get("outcome")).casefold()
-        committed = attempt.get("committed") is True
-        before_value = _text(evidence.get("before_value")).casefold()
-        after_value = _text(evidence.get("after_value")).casefold()
-        observed_change = bool(
-            before_value and after_value
-            and before_value not in {"unknown", "none"}
-            and after_value not in {"unknown", "none"}
-            and before_value != after_value
-        )
-        could_have_mutated = committed or observed_change \
-            or outcome in _SUCCESS_OUTCOMES or outcome == "executed"
-        if purpose == "probe" and could_have_mutated:
-            if mutation_id in open_mutations:
-                mutation_issues.append(_issue(
-                    "stateful_mutation_reopened",
-                    "a mutation id was probed again before restoration",
-                    mutation_id=mutation_id, action_index=action_index))
-            open_mutations[mutation_id] = {
-                "action_index": action_index,
-                "source": _text(attempt.get("source") or edge.get("source")),
-                "target": _text(attempt.get("target") or edge.get("target")),
-                "state_key": _text(evidence.get("state_key")),
-                "before_value": before_value,
-                "restore_before_value": _text(
-                    evidence.get("restore_before_value")).casefold(),
-                "after_value": after_value,
-                "committed": committed,
-            }
-            if not committed:
-                mutation_issues.append(_issue(
-                    "stateful_probe_commit_unknown",
-                    "a physically executed stateful probe lacks committed restoration evidence",
-                    mutation_id=mutation_id, action_index=action_index,
-                    outcome=outcome))
-        elif purpose == "restore" and could_have_mutated:
-            opened = open_mutations.get(mutation_id)
-            if opened is None:
-                mutation_issues.append(_issue(
-                    "stateful_restore_without_probe",
-                    "restore attempt has no preceding open probe",
-                    mutation_id=mutation_id, action_index=action_index))
-                continue
-            if not committed or attempt.get("landing_verified") is not True \
-                    or outcome not in _SUCCESS_OUTCOMES:
-                mutation_issues.append(_issue(
-                    "stateful_restore_unverified",
-                    "inverse action was not committed and semantically verified",
-                    mutation_id=mutation_id, action_index=action_index,
-                    outcome=outcome,
-                    landing_verified=attempt.get("landing_verified")))
-                continue
-            expected = _text(
-                opened.get("restore_before_value")
-                or opened.get("before_value")).casefold()
-            if expected and expected not in {"unknown", "none"} \
-                    and after_value and after_value not in {"unknown", "none"} \
-                    and expected != after_value:
-                mutation_issues.append(_issue(
-                    "stateful_restore_value_mismatch",
-                    "restore did not return to the probe's before value",
-                    mutation_id=mutation_id, expected=expected,
-                    observed=after_value, action_index=action_index))
-                continue
-            open_mutations.pop(mutation_id, None)
-    for mutation_id, record in sorted(open_mutations.items()):
-        mutation_issues.append(_issue(
-            "stateful_mutation_open",
-            "stateful probe has no verified inverse restoration",
-            mutation_id=mutation_id, **record))
-    if "action_edges" not in data or not isinstance(raw_action_edges, list):
-        mutation_issues.append(_issue(
-            "mutation_ledger_unavailable",
-            "open mutations cannot be audited without raw action edge attempts"))
-    checks["state_restoration"] = _check(
-        mutation_issues,
-        passed_summary="no stateful mutation remains open",
-        failed_summary="stateful mutation evidence is missing, inconsistent, or unrestored",
-        evidence={
-            "stateful_attempts": len(stateful_records),
-            "open_mutation_ids": sorted(open_mutations),
-        },
-    )
+    checks["state_restoration"] = _state_restoration_check(
+        data, action_edges, raw_action_edges)
 
     # Successful routing remains derived only from verified attempts.  For node
     # inventory reachability, a narrowly audited same-page ``blocked`` landing
@@ -1816,7 +1823,9 @@ def evaluate_traversal_completion(graph_or_data: Any) -> Dict[str, Any]:
         "root_state_ids": root_candidates,
         "reachable_state_ids": sorted(reachable),
         "unreachable_state_ids": unreachable_nodes,
-        "open_mutation_ids": sorted(open_mutations),
+        "open_mutation_ids": list(
+            checks["state_restoration"]["evidence"]["open_mutation_ids"]
+        ),
         "failed_checks": failed_checks,
     }
     return {

@@ -1,0 +1,593 @@
+"""Formal Page/Region/Entry commit for Qwen autonomous page updates."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any, Dict, List, Optional
+
+from .autonomous_context import _region_state
+from .autonomous_page_update import (
+    _normalize_new_entry_item,
+    _normalize_page_region_item,
+    _page_update_item_rejection,
+    _update_page_corrections,
+)
+from .autonomous_region_tools import (
+    AutonomousRegionRegistry,
+    RegionProtocolError,
+    screenshot_frame_id,
+)
+from .autonomous_runtime import (
+    AutonomousTraversalRuntime,
+    _apply_target_edge_scope,
+    _record_agent_inferred_edges,
+)
+from .autonomous_turn import ObservedScene, PageUpdate, _page_key
+
+
+def _apply_main_agent_page_update(
+    host: AutonomousTraversalRuntime,
+    update: Optional[PageUpdate],
+    scene: Optional[ObservedScene],
+    screenshot: bytes,
+    history: List[Dict[str, Any]],
+    *,
+    allow_same_frame_completion: bool = False,
+    region_reviewed: bool = False,
+    result_out: Optional[Dict[str, Any]] = None,
+) -> str:
+    if update is None:
+        return ""
+    rejected_items: List[Dict[str, Any]] = []
+    accepted_regions: List[str] = []
+    created_entries: List[Dict[str, str]] = []
+    matched_entries: List[Dict[str, str]] = []
+    region_equivalence_feedback: List[str] = []
+    accepted_correction_keys: set[str] = set()
+
+    def reject_page(error_code: str, reason: str) -> str:
+        rejected = {
+            "kind": "page_update",
+            "index": -1,
+            "error_code": error_code,
+            "field": "page_name",
+            "reason": reason[:300],
+        }
+        _update_page_corrections(
+            host,
+            scene.page_name if scene is not None else update.page_name,
+            accepted_keys=(),
+            rejected_items=[rejected],
+        )
+        result = {
+            "kind": "page_update_result",
+            "screen": scene.page_name if scene is not None else update.page_name,
+            "status": "rejected",
+            "accepted_regions": [],
+            "created_entries": [],
+            "rejected_items": [rejected],
+        }
+        history.append(result)
+        if result_out is not None:
+            result_out.update(deepcopy(result))
+        return reason
+
+    if scene is None:
+        return reject_page(
+            "unregistered_current_page",
+            "page_update requires a registered current page",
+        )
+    canonical_page = host.protocol_map.canonical_page_name(update.page_name)
+    if not canonical_page:
+        return reject_page(
+            "invalid_page_owner",
+            f"page_update references an unregistered page: {update.page_name}",
+        )
+    if _page_key(canonical_page) != _page_key(scene.page_name):
+        return reject_page("invalid_page_owner", (
+            f"page_update belongs to {canonical_page!r}, but the latest screenshot "
+            f"is registered as {scene.page_name!r}"
+        ))
+
+    state = _region_state(host, canonical_page)
+    frame_id = screenshot_frame_id(screenshot)
+    if update.regions:
+        state.observe_frame(frame_id, scene.state_id)
+    elif state.current_frame_id:
+        frame_id = state.current_frame_id
+    existing_regions = {
+        _page_key(region.get("name")): str(region.get("name") or "")
+        for region in state.snapshot().get("regions") or []
+    }
+    existing_region_records = {
+        _page_key(region.get("name")): region
+        for region in state.snapshot().get("regions") or []
+    }
+    accepted_region_keys: Dict[str, str] = {}
+    rejected_region_keys = set()
+    completion_candidates: List[Dict[str, Any]] = []
+    raw_entry_region_keys = {
+        _page_key(raw.get("region_name"))
+        for raw in update.new_entries
+        if isinstance(raw, dict) and isinstance(raw.get("region_name"), str)
+    }
+    preexisting_region_refs = set(host.region_registry.refs)
+    preexisting_entry_ids = {
+        entry.entry_id for entry in host.entry_ledger.entries
+    }
+    preexisting_region_names = {
+        str(group.get("region_ref") or "").strip(): str(
+            (group.get("representative") or {}).get("region_name") or ""
+        ).strip()
+        for group in host.region_registry.candidates()
+        if isinstance(group, dict)
+        and isinstance(group.get("representative"), dict)
+    }
+
+    for index, raw in enumerate(update.regions):
+        normalized, rejection = _normalize_page_region_item(raw, index)
+        if rejection is not None:
+            rejected_items.append(rejection)
+            region_name = rejection.get("region_name")
+            if region_name:
+                rejected_region_keys.add(_page_key(region_name))
+            continue
+        assert normalized is not None
+        requested_complete = bool(normalized["coverage_complete"])
+        region_key = _page_key(normalized["name"])
+        existing_region = existing_region_records.get(region_key) or {}
+        if not existing_region and normalized.get("bbox_1000") is None:
+            rejected_items.append(_page_update_item_rejection(
+                "region", index, raw,
+                error_code="missing_required",
+                field_name="bbox_1000",
+                reason=(
+                    "A new Region requires a non-empty bbox_1000 using "
+                    "[left, top, right, bottom] coordinates on the latest full "
+                    "screenshot. Existing Region updates may omit current-frame "
+                    "geometry."
+                ),
+            ))
+            rejected_region_keys.add(region_key)
+            continue
+        last_observation_frame = str(
+            existing_region.get("last_incomplete_frame_id") or "")
+        if (
+            requested_complete
+            and existing_region
+            and not bool(existing_region.get("coverage_complete"))
+            and last_observation_frame == frame_id
+            and not allow_same_frame_completion
+        ):
+            rejected_items.append(_page_update_item_rejection(
+                "region", index, raw,
+                error_code="coverage_same_frame_without_new_evidence",
+                field_name="coverage_complete",
+                reason=(
+                    "This Region was already left incomplete on the same "
+                    "byte-identical frame. No distinct visual frame has been "
+                    "observed since then, so coverage_complete=true was not "
+                    "accepted. Obtain a new visual observation and reassess."
+                ),
+            ))
+            rejected_region_keys.add(region_key)
+            continue
+        requested_region_ref = str(
+            normalized.get("equivalent_to_region_ref") or "").strip()
+        if (requested_region_ref
+                and requested_region_ref not in preexisting_region_refs):
+            rejected_items.append(_page_update_item_rejection(
+                "region", index, raw,
+                error_code="invalid_region_ref",
+                field_name="equivalent_to_region_ref",
+                reason=(
+                    "equivalent_to_region_ref must cite a Region candidate "
+                    "that existed before this page_update"
+                ),
+            ))
+            rejected_region_keys.add(region_key)
+            continue
+        canonical_region_name = preexisting_region_names.get(
+            requested_region_ref, "")
+        existing_region_ref = str(
+            existing_region.get("region_ref") or "").strip()
+        all_pending_region_reviews = {
+            key: item
+            for key, item in (
+                host.page_update_corrections.get(
+                    _page_key(canonical_page), {}) or {}
+            ).items()
+            if item.get("error_code") == "region_equivalence_review_required"
+        }
+        pending_reviews_for_ref = {
+            key: item for key, item in all_pending_region_reviews.items()
+            if requested_region_ref
+            and str(item.get("region_ref") or "").strip()
+            == requested_region_ref
+        }
+        pending_reviews_for_name = {
+            key: item for key, item in all_pending_region_reviews.items()
+            if _page_key(item.get("region_name")) == region_key
+        }
+        is_new_region_binding = (
+            bool(requested_region_ref)
+            and existing_region_ref != requested_region_ref
+        )
+        if (
+            is_new_region_binding
+            and not region_reviewed
+            and not pending_reviews_for_ref
+        ):
+            rejected = _page_update_item_rejection(
+                "region", index, raw,
+                error_code="region_equivalence_review_required",
+                field_name="equivalent_to_region_ref",
+                reason=(
+                    f"The proposed binding to {requested_region_ref} "
+                    f"({canonical_region_name!r}) is a new shared Region "
+                    "relationship and has not been committed. Reassess the "
+                    "current visible components against that candidate in the "
+                    "focused Region-equivalence review; screen position or "
+                    "container role is not equivalence evidence."
+                ),
+            )
+            rejected["region_ref"] = requested_region_ref
+            if canonical_region_name:
+                rejected["canonical_name"] = canonical_region_name
+            rejected_items.append(rejected)
+            rejected_region_keys.add(region_key)
+            continue
+        if (
+            requested_region_ref
+            and canonical_region_name
+            and region_key != _page_key(canonical_region_name)
+            and not region_reviewed
+        ):
+            rejected = _page_update_item_rejection(
+                "region", index, raw,
+                error_code=(
+                    "region_equivalence_review_required"
+                    if pending_reviews_for_ref
+                    else "region_canonical_name_conflict"
+                ),
+                field_name="name",
+                reason=(
+                    f"Region {normalized['name']!r} cites "
+                    f"{requested_region_ref}, whose canonical name is "
+                    f"{canonical_region_name!r}. This is an unresolved "
+                    "Region-identity decision, not a request to rename merely "
+                    "to satisfy the schema. Reuse the canonical name only when "
+                    "the focused component comparison says they are the same; "
+                    "otherwise keep the distinct name and leave "
+                    "equivalent_to_region_ref empty."
+                ),
+            )
+            if pending_reviews_for_ref:
+                rejected["region_ref"] = requested_region_ref
+                rejected["canonical_name"] = canonical_region_name
+            rejected_items.append(rejected)
+            rejected_region_keys.add(region_key)
+            continue
+        applied = dict(normalized)
+        applied.pop("equivalent_to_region_ref", None)
+        applied["region_ref"] = (
+            requested_region_ref
+            or str(existing_region.get("region_ref") or "")
+        )
+        preserved_identity_fields: List[str] = []
+        if existing_region and not region_reviewed:
+            for field_name in ("summary", "equivalence_reason"):
+                current_value = str(
+                    existing_region.get(field_name) or "").strip()
+                proposed_value = str(
+                    applied.get(field_name) or "").strip()
+                if (
+                    current_value
+                    and proposed_value
+                    and proposed_value != current_value
+                ):
+                    applied[field_name] = current_value
+                    preserved_identity_fields.append(field_name)
+        if preserved_identity_fields:
+            region_equivalence_feedback.append((
+                f"Region {normalized['name']!r} kept its reviewed stable "
+                "identity fields ("
+                + ", ".join(preserved_identity_fields)
+                + "); ordinary coverage, bbox and survey-memory updates "
+                "cannot rewrite Region identity."
+            )[:800])
+        if requested_complete and region_key in raw_entry_region_keys:
+            applied["coverage_complete"] = False
+        region_states_before = deepcopy(host.region_states)
+        registry_before = host.region_registry.snapshot()
+        try:
+            updated_name = state.apply_agent_update(
+                [applied], frame_id=frame_id)[0]
+        except (RegionProtocolError, ValueError) as exc:
+            host.region_states = region_states_before
+            state = host.region_states[_page_key(canonical_page)]
+            rejected_items.append(_page_update_item_rejection(
+                "region", index, raw, error_code="region_update_rejected",
+                field_name="", reason=str(exc)))
+            rejected_region_keys.add(region_key)
+            continue
+        try:
+            region_ref, merged_old_ref = host.region_registry.bind(
+                page_name=canonical_page,
+                region_name=updated_name,
+                state_id=scene.state_id,
+                summary=str(applied.get("summary") or ""),
+                equivalent_to_region_ref=requested_region_ref,
+                reason=str(applied.get("equivalence_reason") or ""),
+            )
+            state.set_region_ref(
+                updated_name,
+                region_ref,
+                reason=str(applied.get("equivalence_reason") or ""),
+            )
+            if merged_old_ref:
+                for region_state in host.region_states.values():
+                    region_state.remap_region_ref(
+                        merged_old_ref, region_ref)
+        except (RegionProtocolError, ValueError) as exc:
+            host.region_states = region_states_before
+            state = host.region_states[_page_key(canonical_page)]
+            host.region_registry = AutonomousRegionRegistry.from_snapshot(
+                registry_before)
+            rejected_items.append(_page_update_item_rejection(
+                "region", index, raw,
+                error_code="region_group_binding_rejected",
+                field_name="equivalent_to_region_ref",
+                reason=str(exc),
+            ))
+            rejected_region_keys.add(region_key)
+            continue
+        deferred_frames = host.entry_review_deferred_frames.get(
+            _page_key(canonical_page), {})
+        if (requested_complete
+                and deferred_frames.get(region_key)
+                and deferred_frames.get(region_key) != frame_id):
+            deferred_frames.pop(region_key, None)
+            if not deferred_frames:
+                host.entry_review_deferred_frames.pop(
+                    _page_key(canonical_page), None)
+        accepted_regions.append(updated_name)
+        accepted_region_keys[region_key] = updated_name
+        accepted_correction_keys.add(f"region:{region_key}")
+        resolved_region_reviews = (
+            pending_reviews_for_ref if requested_region_ref
+            else pending_reviews_for_name
+        )
+        for correction_key in resolved_region_reviews:
+            accepted_correction_keys.add(correction_key)
+        if resolved_region_reviews:
+            review = next(iter(resolved_region_reviews.values()))
+            candidate_ref = str(review.get("region_ref") or "").strip()
+            candidate_name = str(review.get("canonical_name") or "").strip()
+            reason = str(normalized.get("equivalence_reason") or "").strip()
+            if requested_region_ref:
+                message = (
+                    f"Region comparison resolved: {updated_name!r} was confirmed "
+                    f"equivalent to {candidate_ref} ({candidate_name!r}) and the "
+                    "shared Region relationship was committed."
+                )
+            else:
+                message = (
+                    f"Region comparison resolved: {updated_name!r} remains "
+                    f"distinct from {candidate_ref} ({candidate_name!r}) and was "
+                    "recorded as an independent Region."
+                )
+            if reason:
+                message += f" Agent reason: {reason}"
+            region_equivalence_feedback.append(message[:800])
+        if requested_complete and region_key in raw_entry_region_keys:
+            completion_candidates.append({
+                "index": index, "name": updated_name, "key": region_key,
+            })
+
+    snapshot = state.snapshot()
+    updated_regions = [
+        region for region in snapshot.get("regions") or []
+        if _page_key(region.get("name")) in accepted_region_keys
+    ]
+    if updated_regions:
+        host.protocol_map.upsert_regions(canonical_page, updated_regions)
+
+    source_state_id = scene.state_id
+    regions_with_rejected_entries = set()
+    for index, raw in enumerate(update.new_entries):
+        normalized, rejection = _normalize_new_entry_item(raw, index)
+        if rejection is not None:
+            rejected_items.append(rejection)
+            region_name = rejection.get("region_name")
+            if region_name:
+                regions_with_rejected_entries.add(_page_key(region_name))
+            continue
+        assert normalized is not None
+        region_name = str(normalized["region_name"])
+        region_key = _page_key(region_name)
+        equivalent_to_entry_id = str(
+            normalized.get("equivalent_to_entry_id") or "").strip()
+        if (equivalent_to_entry_id
+                and equivalent_to_entry_id not in preexisting_entry_ids):
+            rejected_items.append(_page_update_item_rejection(
+                "new_entry", index, raw,
+                error_code="invalid_entry_ref",
+                field_name="equivalent_to_entry_id",
+                reason=(
+                    "equivalent_to_entry_id must cite a verified entry candidate "
+                    "that existed before this page_update"),
+            ))
+            regions_with_rejected_entries.add(region_key)
+            continue
+        region_is_available = (
+            region_key in accepted_region_keys
+            or (
+                region_key in existing_regions
+                and region_key not in rejected_region_keys
+            )
+        )
+        if not region_is_available:
+            rejected_items.append(_page_update_item_rejection(
+                "new_entry", index, raw,
+                error_code="unknown_region_reference",
+                field_name="region_name",
+                reason="region_name must reference an existing or accepted Region",
+            ))
+            regions_with_rejected_entries.add(region_key)
+            continue
+        canonical_region_name = (
+            accepted_region_keys.get(region_key)
+            or existing_regions.get(region_key)
+            or region_name
+        )
+        owner_ref = host.region_registry.region_ref(
+            canonical_page, canonical_region_name)
+        if not owner_ref:
+            rejected_items.append(_page_update_item_rejection(
+                "new_entry", index, raw,
+                error_code="unknown_region_reference",
+                field_name="region_name",
+                reason=(
+                    "region_name must reference a Region with a committed "
+                    "framework identity"),
+            ))
+            regions_with_rejected_entries.add(region_key)
+            continue
+        if equivalent_to_entry_id:
+            try:
+                representative_id = host.entry_ledger.canonical_entry_id(
+                    equivalent_to_entry_id)
+                representative = host.entry_ledger.get(representative_id)
+            except (KeyError, ValueError) as exc:
+                rejected_items.append(_page_update_item_rejection(
+                    "new_entry", index, raw,
+                    error_code="invalid_entry_ref",
+                    field_name="equivalent_to_entry_id",
+                    reason=str(exc),
+                ))
+                regions_with_rejected_entries.add(region_key)
+                continue
+            representative_ref = host.region_registry.region_ref(
+                representative.page_name, representative.region_name)
+            if (
+                not owner_ref
+                or not representative_ref
+                or owner_ref != representative_ref
+            ):
+                rejected_items.append(_page_update_item_rejection(
+                    "new_entry", index, raw,
+                    error_code="entry_region_scope_mismatch",
+                    field_name="equivalent_to_entry_id",
+                    reason=(
+                        "equivalent_to_entry_id can reuse evidence only "
+                        "inside the same committed Region identity; current "
+                        f"owner ref={owner_ref or '<unbound>'}, "
+                        f"representative ref={representative_ref or '<unbound>'}"
+                    ),
+                ))
+                regions_with_rejected_entries.add(region_key)
+                continue
+        try:
+            delta = host.entry_ledger.record_agent_update(
+                page_name=canonical_page,
+                region_name=canonical_region_name,
+                frame_id=frame_id,
+                observations=[normalized],
+                source_state_id=source_state_id,
+            )
+            host.region_registry.bind(
+                page_name=canonical_page,
+                region_name=canonical_region_name,
+                state_id=source_state_id,
+                equivalent_to_region_ref=owner_ref,
+            )
+        except (KeyError, ValueError) as exc:
+            rejected_items.append(_page_update_item_rejection(
+                "new_entry", index, raw, error_code="entry_update_rejected",
+                field_name="", reason=str(exc)))
+            regions_with_rejected_entries.add(region_key)
+            continue
+        for entry_id in delta.added:
+            entry = host.entry_ledger.get(entry_id)
+            created_entries.append({
+                "entry_id": entry.entry_id,
+                "target": entry.target,
+                "region_name": entry.region_name,
+            })
+        for entry_id in delta.matched:
+            if any(item["entry_id"] == entry_id for item in matched_entries):
+                continue
+            entry = host.entry_ledger.get(entry_id)
+            matched_entries.append({
+                "entry_id": entry.entry_id,
+                "target": entry.target,
+                "region_name": entry.region_name,
+                "match": "duplicate_entry_exact",
+            })
+        accepted_correction_keys.add(
+            f"entry:{region_key}:{_page_key(normalized['target'])}")
+
+    for candidate in completion_candidates:
+        if candidate["key"] in regions_with_rejected_entries:
+            rejected_items.append({
+                "kind": "region",
+                "index": candidate["index"],
+                "region_name": candidate["name"],
+                "error_code": "coverage_completion_deferred",
+                "field": "coverage_complete",
+                "reason": (
+                    "coverage_complete deferred because an entry for this "
+                    "Region was rejected"
+                ),
+            })
+        else:
+            state.set_coverage_complete(candidate["name"], True)
+
+    if accepted_region_keys:
+        snapshot = state.snapshot()
+        host.protocol_map.upsert_regions(canonical_page, [
+            region for region in snapshot.get("regions") or []
+            if _page_key(region.get("name")) in accepted_region_keys
+        ])
+    if created_entries:
+        _record_agent_inferred_edges(host)
+    scope_delta = _apply_target_edge_scope(host)
+
+    accepted_regions = list(dict.fromkeys(accepted_regions))
+    if rejected_items:
+        status = "partial" if accepted_regions or created_entries else "rejected"
+    else:
+        status = "accepted"
+    if update.regions and not rejected_items:
+        accepted_correction_keys.update(
+            key for key in (
+                host.page_update_corrections.get(
+                    _page_key(canonical_page), {}) or {}
+            )
+            if key.startswith("invalid_region:")
+            or key.startswith("invalid_entry:")
+        )
+    _update_page_corrections(
+        host,
+        canonical_page,
+        accepted_keys=accepted_correction_keys,
+        rejected_items=rejected_items,
+    )
+    result = {
+        "kind": "page_update_result",
+        "screen": canonical_page,
+        "status": status,
+        "accepted_regions": accepted_regions,
+        "created_entries": created_entries,
+        **({"matched_entries": matched_entries} if matched_entries else {}),
+        "rejected_items": rejected_items,
+        **({"feedback": " ".join(region_equivalence_feedback)}
+           if region_equivalence_feedback else {}),
+        **({"target_edge_scope": scope_delta} if scope_delta else {}),
+    }
+    history.append(result)
+    if result_out is not None:
+        result_out.update(deepcopy(result))
+    return ""
+

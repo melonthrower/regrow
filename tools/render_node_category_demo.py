@@ -193,12 +193,6 @@ def _text_size(draw: ImageDraw.ImageDraw, text: str, fnt: ImageFont.ImageFont) -
     return box[2] - box[0], box[3] - box[1]
 
 
-def draw_label(draw: ImageDraw.ImageDraw, xy: Tuple[int, int], text: str, color: Tuple[int, int, int], fnt: ImageFont.ImageFont) -> None:
-    x, y = xy
-    tw, th = _text_size(draw, text, fnt)
-    pad = 4
-    draw.rounded_rectangle([x, y, x + tw + pad * 2, y + th + pad * 2], radius=4, fill=(255, 255, 255, 235), outline=color, width=2)
-    draw.text((x + pad, y + pad - 1), text, fill=(15, 24, 38), font=fnt)
 
 
 def draw_box(draw: ImageDraw.ImageDraw, item: Dict[str, Any], fnt: ImageFont.ImageFont, label_index: int) -> None:

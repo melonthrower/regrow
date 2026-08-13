@@ -32,6 +32,41 @@ def test_android_controller_executes_androidworld_swipe(monkeypatch):
     assert issued == [([360, 106, 360, 1174, 500], "android-env")]
 
 
+def test_android_controller_focuses_input_text_target_before_typing(monkeypatch):
+    from gui_rewalk.env import android_controller
+
+    events = []
+    adb_utils = ModuleType("android_world.env.adb_utils")
+    adb_utils.tap_screen = (
+        lambda x, y, env: events.append(("tap", x, y, env)))
+    adb_utils.type_text = (
+        lambda value, env: events.append(("type", value, env)))
+    env_module = ModuleType("android_world.env")
+    env_module.adb_utils = adb_utils
+    world_module = ModuleType("android_world")
+    world_module.env = env_module
+    monkeypatch.setitem(sys.modules, "android_world", world_module)
+    monkeypatch.setitem(sys.modules, "android_world.env", env_module)
+    monkeypatch.setitem(sys.modules, "android_world.env.adb_utils", adb_utils)
+    monkeypatch.setattr(android_controller.time, "sleep", lambda _seconds: None)
+    controller = android_controller.AndroidController.__new__(
+        android_controller.AndroidController)
+    controller._ctrl = SimpleNamespace(env="android-env")
+    controller.screen_size = (720, 1280)
+
+    controller.execute_gui_action({
+        "action_type": "input_text",
+        "x": 120,
+        "y": 240,
+        "text": "Oslo",
+    })
+
+    assert events == [
+        ("tap", 120, 240, "android-env"),
+        ("type", "Oslo", "android-env"),
+    ]
+
+
 def test_desktop_controller_accepts_osworld_native_aliases(monkeypatch):
     from gui_rewalk.env import osworld_reload
 
@@ -42,10 +77,15 @@ def test_desktop_controller_accepts_osworld_native_aliases(monkeypatch):
     monkeypatch.setattr(osworld_reload.time, "sleep", lambda _seconds: None)
 
     controller.execute_gui_action({
-        "action_type": "TYPING", "parameters": {"text": "hello"}})
+        "action_type": "TYPING",
+        "parameters": {"x": 12, "y": 34, "text": "hello"},
+    })
     controller.execute_gui_action({
         "action_type": "SCROLL", "parameters": {"dx": 2, "dy": -3}})
 
-    assert any("typewrite('hello')" in command for command in commands)
+    assert commands[:2] == [
+        "pyautogui.click(x=12, y=34)",
+        "pyautogui.typewrite('hello')",
+    ]
     assert any("hscroll(2)" in command for command in commands)
     assert any("vscroll(-3)" in command for command in commands)

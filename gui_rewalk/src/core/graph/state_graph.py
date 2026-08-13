@@ -588,7 +588,7 @@ class StateGraph:
     def _normal_label(value: Any) -> str:
         return " ".join(str(value or "").casefold().split())
 
-    def _promote_capabilities_for_transition(
+    def _record_capability_entry_execution(
         self,
         *,
         source: str,
@@ -601,7 +601,12 @@ class StateGraph:
         effect_note: str,
         landing_verified: Optional[bool],
     ) -> None:
-        """Upgrade matching discovered records only on verified real landings."""
+        """Attach real entry-execution provenance without claiming user effects.
+
+        A verified landing proves that the recorded selector can be executed and
+        routed. It does not prove that a user-visible function succeeded. The
+        latter is induced separately from append-only effect observations.
+        """
         if landing_verified is not True or source not in self.graph \
                 or target not in self.graph:
             return
@@ -664,50 +669,31 @@ class StateGraph:
                     break
             if not matches:
                 continue
-            capability["status"] = "verified"
-            capability["availability_status"] = "verified"
             for key, value in (
                 ("action_edge_ids", evidence_edges),
                 ("target_pages", [target_page]),
                 ("target_variants", [target_variant]),
             ):
                 self._merge_unique(capability, {key: value}, key)
-            effect = {
-                "kind": (
-                    "region_introduction"
-                    if action_result_regions
-                    else "navigation" if target != source
-                    else "observable_change"
-                ),
+            execution_evidence = {
+                "kind": "entry_execution",
+                "action_edge_ids": list(evidence_edges),
                 "target_page_id": target_page,
                 "target_variant_id": target_variant,
-                "verdict": str(effect_verdict or "verified"),
+                "landing_verified": True,
             }
             if action_result_regions:
-                effect["introduced_regions"] = action_result_regions
-                effect["result_binding"] = copy.deepcopy(
+                execution_evidence["introduced_regions"] = action_result_regions
+                execution_evidence["result_binding"] = copy.deepcopy(
                     region_transition.get("result_binding") or {})
+            if effect_verdict:
+                execution_evidence["observed_outcome"] = str(effect_verdict)
             if effect_note:
-                effect["description"] = str(effect_note)
-            effects = list(capability.get("effects") or [])
-            if effect not in effects:
-                effects.append(effect)
-            capability["effects"] = effects
-            if action_result_regions:
-                observable = {
-                    "name": "introduced_region",
-                    "type": "region_ref",
-                    "source": "verified_action_result",
-                    "binding": copy.deepcopy(
-                        region_transition.get("result_binding") or {}),
-                }
-                observables = list(capability.get("observables") or [])
-                if observable not in observables:
-                    observables.append(observable)
-                capability["observables"] = observables
-            capability["success_predicate"] = (
-                f"live page identity resolves to {target_page}@{target_variant}"
-            )
+                execution_evidence["description"] = str(effect_note)
+            records = list(capability.get("entry_execution_evidence") or [])
+            if execution_evidence not in records:
+                records.append(execution_evidence)
+            capability["entry_execution_evidence"] = records
 
     def mark_unreachable(self, state_id: str) -> None:
         if state_id in self.graph:
@@ -1345,7 +1331,7 @@ class StateGraph:
                 if edge.get("action_edge_id") in action_edge_ids
             ),
         )
-        self._promote_capabilities_for_transition(
+        self._record_capability_entry_execution(
             source=str(src),
             target=str(dst),
             element_id=str(element_id or ""),
@@ -1529,6 +1515,27 @@ class StateGraph:
         self._refresh_action_edge(edge)
         return attempt
 
+    def append_effect_observation(
+        self, event_index: int, observation: Any,
+    ) -> Dict[str, Any]:
+        """Append normalized effect evidence without changing attempt results."""
+        from gui_rewalk.src.core.graph.effect_observation import (
+            append_effect_observation,
+        )
+
+        edge, attempt = self._find_attempt(event_index)
+        evidence = copy.deepcopy(attempt.get("evidence") or {})
+        existing = evidence.get("effect_observations")
+        if existing is None:
+            existing = []
+        if not isinstance(existing, list):
+            raise ValueError("effect_observations must be an append-only list")
+        observations = append_effect_observation(existing, observation)
+        observations[-1]["observation_index"] = len(observations) - 1
+        evidence["effect_observations"] = observations
+        attempt["evidence"] = evidence
+        self._refresh_action_edge(edge)
+        return copy.deepcopy(observations[-1])
     def record_abnormal_button(
         self,
         *,

@@ -243,45 +243,6 @@ class RegionScrollRuntime:
             break
         return accepted
 
-    def _retag_healed_regions(self, shot, elements, state_id):
-        """Restore region metadata after modal grounding self-heal.
-
-        ``_heal_grounding_via_review`` may replace the original element list with
-        a freshly grounded one.  Region assignment happens before that review, so
-        the replacement otherwise loses ``region_id``/``region_bbox`` and bypasses
-        the shared click ledger.  Reuse the cached segmentation for the same frame;
-        this performs no scrolling and no extra VLM call.
-        """
-        if not shot or not elements or not self.region_registry:
-            return elements
-        try:
-            regions = self._segment_regions_cached(shot, elements)
-        except TypeError:
-            regions = self._segment_regions_cached(shot)
-        regions = self._stabilize_region_observations(regions, elements)
-        amap = assign_elements_to_regions(elements, regions)
-        for i, rpx in enumerate(regions):
-            members = amap.get(i, [])
-            names = [e.name for e in members if (e.name or "").strip()]
-            if not names:
-                continue
-            rid, _ = self.region_registry.register(
-                rpx.get("role", "other"), names,
-                bool(rpx.get("scrollable")), node_id=state_id,
-                bbox=rpx.get("bbox"),
-                member_tokens=_region_member_tokens(members),
-                action_names=_region_action_names(members),
-                container_bbox=getattr(self.perception, "last_window_xywh", None))
-            if not rid:
-                continue
-            for e in members:
-                e.region = rpx.get("role", "other")
-                e.region_id = rid
-                e.region_bbox = list(rpx.get("bbox") or [])
-        logger.info("[模态] 自愈后恢复区块标签: elements=%d regions=%d",
-                    len(elements), len(regions))
-        return elements
-
     def _regional_scroll_dedup(self, obs, first_elements, state_id):
         """Region-aware aggregation with cross-node dedup. Segment regions, register
         each in self.region_registry: a NEW scrollable region is scrolled to full and

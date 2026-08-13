@@ -156,7 +156,7 @@ def test_mobile_oracle_generated_assets_and_apk_are_consistent() -> None:
     assert (FIXTURE / "mingle-debug.apk").stat().st_size > 10_000
 
 
-def test_mobile_qwen_responses_reuse_current_prompt_parser() -> None:
+def test_mobile_legacy_responses_are_accepted_by_current_parser() -> None:
     responses = build_responses()
     persisted = json.loads((FIXTURE / "qwen_responses.json").read_text(encoding="utf-8"))
     assert responses == persisted
@@ -173,7 +173,12 @@ def test_mobile_qwen_responses_reuse_current_prompt_parser() -> None:
                 check(child)
 
     check(responses)
-    assert "surface_kind" in SEMANTIC_INVENTORY_PROMPT
+    for response in responses.values():
+        for block in response["blocks"]:
+            assert block["scope"] == "target_app"
+            assert block["interaction"] == "direct"
+    assert '"areas"' in SEMANTIC_INVENTORY_PROMPT
+    assert '"blocks"' not in SEMANTIC_INVENTORY_PROMPT
     stream = io.BytesIO()
     Image.new("RGB", (412, 915), "white").save(stream, "PNG")
     perception = VisualPerception(
@@ -184,7 +189,9 @@ def test_mobile_qwen_responses_reuse_current_prompt_parser() -> None:
     elements = perception.semantic_inventory(stream.getvalue())
     notifications = next(item for item in elements if item.name == "Message notifications")
     assert perception.last_page_name == "Settings"
-    assert notifications.stateful is False and notifications.state_value == ""
+    assert notifications.stateful is True
+    assert notifications.state_value == "off"
+    assert notifications.effect_scope == "data_only"
 
 
 def test_mingle_android_config_and_apk_install(monkeypatch) -> None:

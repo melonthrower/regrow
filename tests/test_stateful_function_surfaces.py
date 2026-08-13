@@ -228,7 +228,7 @@ def test_grounding_parser_normalizes_fields_and_keeps_legacy_responses() -> None
     assert legacy.effect_scope == ""
     assert legacy.reversible is None
     assert legacy.risk == ""
-    assert VisualTraversalEngine._is_data_control(legacy)
+    assert not legacy.is_safe_stateful_surface()
 
 
 def test_grounding_parser_preserves_compact_feature_entry_decisions() -> None:
@@ -329,12 +329,9 @@ def test_data_only_remains_data_but_function_set_is_a_surface() -> None:
     )
     function_set = _surface()
 
-    assert VisualTraversalEngine._is_data_control(legacy_data)
-    assert VisualTraversalEngine._is_data_control(data_only)
-    assert not VisualTraversalEngine._is_data_control(function_set)
+    assert not legacy_data.is_safe_stateful_surface()
+    assert not data_only.is_safe_stateful_surface()
     assert function_set.is_safe_stateful_surface()
-    assert not VisualTraversalEngine._is_navigation_frontier_candidate(
-        function_set)
     assert VisualTraversalEngine._unvisited_candidates(
         _engine([function_set]), "settings"
     ) == [function_set]
@@ -366,7 +363,7 @@ def test_appearance_preferences_stay_out_but_in_app_expansion_enters() -> None:
 
     engine = _engine([*ordinary_preferences, reveals_controls])
     assert all(
-        VisualTraversalEngine._is_data_control(element)
+        not element.is_safe_stateful_surface()
         for element in ordinary_preferences
     )
     assert VisualTraversalEngine._unvisited_candidates(
@@ -1053,6 +1050,7 @@ def test_semantic_danger_control_has_terminal_safety_outcome() -> None:
             "safety policy forbids executing a dangerous or uncertain-risk "
             "control during exploration"),
         "action": None,
+            "evidence": None,
     }]
 
 

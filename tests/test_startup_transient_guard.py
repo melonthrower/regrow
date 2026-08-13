@@ -1,4 +1,4 @@
-"""Offline regression for passive startup/loading surfaces."""
+"""Offline startup and Page-identity interruption recovery contracts."""
 
 from __future__ import annotations
 
@@ -10,9 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from gui_rewalk.src.core.visual_traversal.prompts.grounding import (  # noqa: E402
-    SEMANTIC_INVENTORY_PROMPT,
-)
 from gui_rewalk.src.core.visual_traversal.runtime.bootstrap import (  # noqa: E402
     bootstrap_traversal,
 )
@@ -71,13 +68,6 @@ class _Env:
     def _get_obs(self):
         self.captures += 1
         return {"screenshot": b"main"}
-
-
-def test_prompt_marks_passive_startup_frames_as_interruptions() -> None:
-    prompt = SEMANTIC_INVENTORY_PROMPT.casefold()
-    assert "splash" in prompt
-    assert "loading/progress-only" in prompt
-    assert "is_interruption=true" in prompt
 
 
 def test_passive_splash_waits_and_forces_fresh_inventory() -> None:

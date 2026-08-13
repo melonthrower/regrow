@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from ..action_space import is_android
 
 ACTION_TOOL_NAMES = frozenset({
-    "click", "hover", "scroll", "navigate", "gesture",
+    "click", "input_text", "hover", "scroll", "navigate", "gesture",
 })
 SCROLL_DIRECTIONS = frozenset({"up", "down", "left", "right"})
 NAVIGATION_OPERATIONS = frozenset({"back", "wait"})
@@ -75,6 +75,15 @@ valid interface-state evidence. If the Fig 2 center remains visibly inside the
 requested control, judge that control even when the physical cursor is elsewhere.
 If a tooltip fully obscures the exact center so the underlying control cannot be
 verified, return uncertain instead of guessing or relocating the point.
+
+For input_text, review the combined focus-and-type action rather than an
+ordinary click. The marked center must be inside the requested visible editable
+field, and requested_text is the exact text that will be entered. Approve only
+short, non-sensitive search, filter, or query text whose entry itself does not
+submit, send, create, edit, authorize, or expose user data. Reject password,
+credential, message, form-submission, data-editing, and other consequential
+fields. Do not assume a later Enter key or confirmation: input_text only focuses
+the marked field and enters requested_text.
 """
 
 
@@ -171,7 +180,6 @@ class ActionValidationError(ValueError):
 class PreviousToolReview:
     decision: str
     reason: str
-    correction: str = ""
 
 
 @dataclass(frozen=True)
@@ -228,7 +236,7 @@ class ActionResult:
         if self.operation != "scroll":
             result.pop("container_hint")
         if self.operation not in POINTER_GESTURE_OPERATIONS | {
-                "hover", "scroll"}:
+                "input_text", "hover", "scroll"}:
             result.pop("point_1000")
         return result
 
@@ -262,6 +270,30 @@ _ARGUMENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "point_1000": _POINT_SCHEMA,
         },
         "required": ["target", "entry_id", "point_1000"],
+        "additionalProperties": False,
+    },
+    "input_text": {
+        "type": "object",
+        "properties": {
+            "target": {
+                "type": "string",
+                "description": (
+                    "Actual visible editable field and its direct visible "
+                    "owner; do not describe the expected results."
+                ),
+            },
+            "point_1000": _POINT_SCHEMA,
+            "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "description": (
+                    "Exact short, non-sensitive, single-line search, filter, "
+                    "or query text; this tool never presses Enter."
+                ),
+            },
+        },
+        "required": ["target", "point_1000", "text"],
         "additionalProperties": False,
     },
     "hover": {
@@ -360,9 +392,6 @@ def _text(value: Any, name: str) -> str:
     return " ".join(value.strip().split())
 
 
-def _normalized_key(value: str) -> str:
-    return " ".join(str(value).strip().casefold().split())
-
 
 def _coordinate(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, Real):
@@ -388,19 +417,6 @@ def _point(value: Any) -> Tuple[float, float]:
     )
 
 
-def _bbox(value: Any) -> Optional[Tuple[float, float, float, float]]:
-    if value is None:
-        return None
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        raise ActionValidationError(
-            "invalid_bbox", "temporary_bbox_1000 must be [x1, y1, x2, y2]")
-    x1, y1, x2, y2 = (
-        _coordinate(item, "temporary_bbox_1000") for item in value
-    )
-    if x1 >= x2 or y1 >= y2:
-        raise ActionValidationError(
-            "invalid_bbox", "temporary_bbox_1000 must have positive area")
-    return x1, y1, x2, y2
 
 
 def _review(value: Any) -> Optional[PreviousToolReview]:
@@ -409,7 +425,7 @@ def _review(value: Any) -> Optional[PreviousToolReview]:
     if not isinstance(value, Mapping):
         raise ActionValidationError(
             "invalid_tool_review", "previous_tool_review must be an object")
-    unknown = sorted(set(value) - {"decision", "reason", "correction"})
+    unknown = sorted(set(value) - {"decision", "reason"})
     if unknown:
         raise ActionValidationError(
             "invalid_tool_review",
@@ -422,28 +438,13 @@ def _review(value: Any) -> Optional[PreviousToolReview]:
             "previous_tool_review decision must be accept, reject, or uncertain",
         )
     reason = _text(value.get("reason"), "previous_tool_review.reason")
-    correction = value.get("correction")
-    if correction is None:
-        correction = ""
-    if not isinstance(correction, str):
-        raise ActionValidationError(
-            "invalid_tool_review",
-            "previous_tool_review.correction must be a string",
-        )
-    return PreviousToolReview(
-        decision=decision,
-        reason=reason,
-        correction=" ".join(correction.strip().split()),
-    )
+    return PreviousToolReview(decision=decision, reason=reason)
 
 
 def action_tool_catalog(
-    latest_frame_id: str,
-    *,
-    platform: str = "",
+    *, platform: str = "",
 ) -> List[Dict[str, Any]]:
     """Return compact actions supported by the current platform."""
-    _required_text(latest_frame_id, "latest_frame_id")
     descriptions = {
         "click": (
             "点击最新截图中一个当前可见且安全的控件；target 写实际控件及其直接可见归属，"
@@ -451,6 +452,12 @@ def action_tool_catalog(
             "若实际点击控件与‘当前 Page 的既有探索’中某个已登记入口明确对应，填它的精确 entry_id；"
             "只有没有对应项时才留空。干扰处理先调用 "
             "handle_interruption。"
+        ),
+        "input_text": (
+            "Focus one visible editable field on the latest screenshot and "
+            "enter exact short, non-sensitive, single-line search/filter/query "
+            "text. It never presses Enter; do not use it to submit, send, "
+            "create, edit, authorize, or enter credentials."
         ),
         "hover": (
             "仅桌面：把鼠标移到最新截图中的可见表面并短暂停留，再保存新截图；"
@@ -470,7 +477,7 @@ def action_tool_catalog(
         ),
     }
     catalog = []
-    names = ["click", "scroll", "navigate"]
+    names = ["click", "input_text", "scroll", "navigate"]
     if not is_android(platform):
         names.insert(1, "hover")
     if is_android(platform):
@@ -498,16 +505,6 @@ def _arguments(tool_name: str, value: Any) -> Dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ActionValidationError(
             "invalid_arguments", f"{tool_name} arguments must be an object")
-    legacy_optional = {
-        "click": {
-            "frame_id", "temporary_bbox_1000", "current_value",
-            "expected_new_value", "restore_required",
-        },
-        "hover": {"frame_id"},
-        "scroll": {"frame_id", "purpose"},
-        "navigate": {"frame_id", "purpose"},
-        "gesture": {"frame_id"},
-    }
     if tool_name == "gesture":
         operation = str(value.get("operation") or "").strip().casefold()
         schema = (
@@ -517,10 +514,7 @@ def _arguments(tool_name: str, value: Any) -> Dict[str, Any]:
         )
     else:
         schema = _ARGUMENT_SCHEMAS[tool_name]
-    allowed = (
-        set(schema["properties"])
-        | legacy_optional[tool_name]
-    )
+    allowed = set(schema["properties"])
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise ActionValidationError(
@@ -533,16 +527,6 @@ def _arguments(tool_name: str, value: Any) -> Dict[str, Any]:
     return dict(value)
 
 
-def _current_frame(value: Any, latest_frame_id: str) -> str:
-    if value is None:
-        return latest_frame_id
-    frame_id = _required_text(value, "frame_id")
-    if frame_id not in {latest_frame_id, latest_frame_id[:16]}:
-        raise ActionValidationError(
-            "stale_frame",
-            f"frame_id {frame_id!r} is stale; latest frame is {latest_frame_id!r}",
-        )
-    return latest_frame_id
 
 
 def validate_action_tool_call(
@@ -570,51 +554,35 @@ def validate_action_tool_call(
         )
     latest = _required_text(latest_frame_id, "latest_frame_id")
     values = _arguments(name, arguments)
-    frame_id = _current_frame(values.get("frame_id"), latest)
+    frame_id = latest
     review = _review(previous_tool_review)
 
     if name == "click":
         target = _required_text(values.get("target"), "target")
         point = _point(values.get("point_1000"))
-        bbox = _bbox(values.get("temporary_bbox_1000"))
-        if bbox is not None and not (
-            bbox[0] <= point[0] <= bbox[2]
-            and bbox[1] <= point[1] <= bbox[3]
-        ):
-            raise ActionValidationError(
-                "point_outside_bbox",
-                "point_1000 must lie inside temporary_bbox_1000",
-            )
         entry_id = str(values.get("entry_id") or "").strip()
         normalized = {
             "target": target,
             "entry_id": entry_id,
             "point_1000": list(point),
         }
-        if any(name in values for name in (
-                "temporary_bbox_1000", "current_value",
-                "expected_new_value", "restore_required")):
-            restore_required = bool(values.get("restore_required"))
-            current_value = str(values.get("current_value") or "").strip()
-            expected_new_value = str(
-                values.get("expected_new_value") or "").strip()
-            if restore_required and (
-                not current_value or not expected_new_value
-                or _normalized_key(current_value) == _normalized_key(
-                    expected_new_value)
-            ):
-                raise ActionValidationError(
-                    "invalid_state_contract",
-                    "a reversible click requires distinct current and expected values",
-                )
-            normalized.update({
-                "temporary_bbox_1000": (
-                    list(bbox) if bbox is not None else None),
-                "current_value": current_value,
-                "expected_new_value": expected_new_value,
-                "restore_required": restore_required,
-            })
         operation = "click"
+    elif name == "input_text":
+        text = values.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ActionValidationError(
+                "invalid_text", "text must be a non-empty string")
+        if len(text) > 200 or "\n" in text or "\r" in text:
+            raise ActionValidationError(
+                "invalid_text",
+                "text must be a single line no longer than 200 characters",
+            )
+        normalized = {
+            "target": _required_text(values.get("target"), "target"),
+            "point_1000": list(_point(values.get("point_1000"))),
+            "text": text,
+        }
+        operation = "input_text"
     elif name == "hover":
         normalized = {
             "target": _required_text(values.get("target"), "target"),
@@ -642,8 +610,6 @@ def validate_action_tool_call(
             "direction": direction,
             "amount": amount,
         }
-        if "purpose" in values:
-            normalized["purpose"] = _text(values.get("purpose"), "purpose")
         operation = "scroll"
     elif name == "navigate":
         operation = str(values.get("operation") or "").strip().casefold()
@@ -652,10 +618,7 @@ def validate_action_tool_call(
                 "invalid_navigation",
                 "navigate operation must be back or wait",
             )
-        normalized = (
-            {"purpose": _text(values.get("purpose"), "purpose")}
-            if "purpose" in values else {}
-        )
+        normalized = {}
     elif name == "gesture":
         operation = str(values.get("operation") or "").strip().casefold()
         if operation not in GESTURE_OPERATIONS:
@@ -729,7 +692,7 @@ def build_action_result(
         point_1000=(
             list(action.arguments["point_1000"])
             if action.operation in POINTER_GESTURE_OPERATIONS | {
-                    "hover", "scroll"}
+                    "input_text", "hover", "scroll"}
             else None
         ),
         moved=moved,

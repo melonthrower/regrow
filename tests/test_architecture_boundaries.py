@@ -144,21 +144,60 @@ def test_scroll_and_stitch_are_canonical_grounding_modules() -> None:
         encoding="utf-8").splitlines()) < 10
 
     from gui_rewalk.src.core.visual_traversal.grounding.locate import (
-        LocateContext, LocateRuntime, SCROLL_MAP_WHEEL_STEP,
+        LocateContext, LocateRuntime,
+    )
+    from gui_rewalk.src.core.visual_traversal.state.resolver import (
+        identify_existing_frame,
     )
     from gui_rewalk.src.core.visual_traversal.visual_engine import (
-        SCROLL_MAP_WHEEL_STEP as EngineScrollMapWheelStep,
         VisualTraversalEngine,
     )
 
     assert LocateContext.__module__.endswith("grounding.locate")
     assert LocateRuntime.__module__.endswith("grounding.locate")
-    assert EngineScrollMapWheelStep == SCROLL_MAP_WHEEL_STEP
     assert len(inspect.getsource(
         VisualTraversalEngine._map_goto).splitlines()) <= 4
+    assert identify_existing_frame.__module__.endswith("state.resolver")
+    assert len(inspect.getsource(
+        VisualTraversalEngine._frame_state_id).splitlines()) <= 4
     assert not hasattr(VisualTraversalEngine, "_scroll_locate")
     assert len((base / "visual_engine.py").read_text(
         encoding="utf-8-sig").splitlines()) < 2800
+
+
+def test_foreground_recovery_is_canonical_runtime_behavior() -> None:
+    base = ROOT / "gui_rewalk" / "src" / "core" / "visual_traversal"
+    from gui_rewalk.src.core.visual_traversal.runtime.recovery import (
+        dismiss_interruptions, ensure_on_app,
+    )
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    assert ensure_on_app.__module__.endswith("runtime.recovery")
+    assert dismiss_interruptions.__module__.endswith("runtime.recovery")
+    assert len(inspect.getsource(
+        VisualTraversalEngine._ensure_on_app).splitlines()) <= 4
+    assert len(inspect.getsource(
+        VisualTraversalEngine._dismiss_interruptions).splitlines()) <= 7
+    assert not hasattr(VisualTraversalEngine, "_ensure_on_app_after_action")
+    execution_source = (base / "runtime" / "execution.py").read_text(
+        encoding="utf-8-sig")
+    assert "_ensure_on_app_after_action" not in execution_source
+
+
+def test_stateful_resume_parser_is_canonical_shared_behavior() -> None:
+    from gui_rewalk.src.core.visual_traversal.stateful import (
+        resume_stateful_probe_state,
+    )
+    from gui_rewalk.src.core.visual_traversal.visual_engine import (
+        VisualTraversalEngine,
+    )
+
+    assert resume_stateful_probe_state.__module__.endswith("stateful")
+    rebuild_source = inspect.getsource(VisualTraversalEngine._rebuild_from_graph)
+    assert "resume_stateful_probe_state(" in rebuild_source
+    assert "unresolved_stateful_probe_requires_restore(" not in rebuild_source
 
 
 def test_agent_roles_are_canonical_and_old_module_is_identity_shim() -> None:
@@ -191,8 +230,20 @@ def test_runtime_and_state_stage_boundaries() -> None:
     base = ROOT / "gui_rewalk" / "src" / "core" / "visual_traversal"
     assert {path.name for path in (base / "runtime").glob("*.py")} == {
         "__init__.py", "bootstrap.py", "completion.py", "contracts.py",
-        "agent_tools.py", "autonomous_loop.py", "element_task.py",
-        "execution.py", "landing.py", "recovery.py",
+        "agent_tools.py", "autonomous_action_execution.py",
+        "autonomous_agent.py", "autonomous_completion.py",
+        "autonomous_context.py",
+        "autonomous_entry_commit.py", "autonomous_entry_review.py",
+        "autonomous_loop.py",
+        "autonomous_map.py", "autonomous_page_commit.py",
+        "autonomous_page_update.py", "autonomous_prompt.py",
+        "autonomous_qwen.py", "autonomous_protocol.py",
+        "autonomous_recovery.py",
+        "autonomous_runtime.py", "autonomous_scheduling.py",
+        "autonomous_schema.py", "autonomous_turn.py",
+        "autonomous_action_tools.py", "autonomous_entry_tools.py",
+        "autonomous_region_tools.py", "element_task.py", "execution.py",
+        "landing.py", "recovery.py",
         "region_observation.py", "runner.py", "scheduling.py",
     }
     assert {path.name for path in (base / "state").glob("*.py")} == {
@@ -460,7 +511,9 @@ def test_startup_reset_signature_and_order() -> None:
     from gui_rewalk.src.core import app_lifecycle
 
     signature = inspect.signature(app_lifecycle.startup_reset_app)
-    assert list(signature.parameters) == ["env", "app_name", "appear_check"]
+    assert list(signature.parameters) == [
+        "env", "app_name", "appear_check", "desktop_window_owner",
+    ]
     calls: list[tuple] = []
     env = object()
     checker = object()

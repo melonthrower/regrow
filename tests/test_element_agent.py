@@ -416,7 +416,7 @@ def test_element_task_codex_backend_uses_action_choice_schema(
         run,
     )
     explorer = ExplorerAgent(
-        None, codex_model="gpt-5.6-luna", codex_temp_root=str(tmp_path))
+        None, codex_model="codex-fixture-model", codex_temp_root=str(tmp_path))
     result = explorer.explore_target(b"screen", {
         "goal": {"target": "Add attachment"},
         "page_graph": {"text": "CURRENT: p0\nPAGES:\np0 | Settings",

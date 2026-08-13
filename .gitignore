@@ -13,6 +13,9 @@ OmniParser/
 *.pid
 .codex_current_*.txt
 .pytest_cache/
+/.codex-temp/
+/.codex_tmp/
+/.tmp_test_*/
 *.tar.gz
 *.zip
 *.rar

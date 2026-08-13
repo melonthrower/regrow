@@ -1288,24 +1288,6 @@ def _explorer_entry_record(host, state_id: str, element, *,
     return record
 
 
-def _route_step_element(state_data, step):
-    """Resolve the first verified route step to a current stable element."""
-    wanted_id = str((step or {}).get("element_id") or "")
-    wanted_name = str((step or {}).get("target") or "").strip().casefold()
-    for element in state_data.get("elements") or []:
-        if wanted_id and str(getattr(element, "id", "") or "") == wanted_id:
-            return element
-    if wanted_name:
-        matches = [
-            element for element in state_data.get("elements") or []
-            if str(getattr(element, "name", "") or "").strip().casefold()
-            == wanted_name
-        ]
-        if len(matches) == 1:
-            return matches[0]
-    return None
-
-
 def _apply_verified_stable_control_coverage(
         host: TraversalRuntimeHost, state_id: str) -> bool:
     """Reuse an exact non-stateful control result after VLM Region mapping."""

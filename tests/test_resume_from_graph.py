@@ -12,6 +12,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
 
 from gui_rewalk.src.core.graph.state_graph import StateGraph
+from gui_rewalk.src.core.scenario.capability_induction import (
+    project_autonomous_inventory,
+)
 from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
 from gui_rewalk.src.core.visual_traversal import visual_engine as visual_engine_module
 from gui_rewalk.src.core.visual_traversal.visual_resume import (
@@ -232,6 +235,61 @@ def test_resume_restores_semantic_region_table_and_perception_mode():
         }]
         assert engine._state_data["A"]["perception_mode"] == \
             "semantic_inventory"
+
+
+def test_resume_preserves_external_variant_and_projected_inventory():
+    with tempfile.TemporaryDirectory() as tmp:
+        graph = StateGraph("clock")
+        graph.add_state(
+            "auto-state", [], os.path.join(tmp, "auto-state.png"), "clock",
+            page_name="Alarms", page_id="auto-page",
+            variant_id="auto-state",
+            observed_facts={"summary": "Alarms"},
+            perception_mode="autonomous_vlm",
+        )
+        project_autonomous_inventory(
+            graph,
+            {
+                "entries": [{
+                    "entry_id": "ae1",
+                    "page_name": "Alarms",
+                    "region_name": "Toolbar",
+                    "target": "Add alarm",
+                    "status": "discovered",
+                    "source_state_id": "auto-state",
+                    "task_eligible": True,
+                }],
+                "pending_actions": [],
+            },
+            {
+                "region_groups": {
+                    "groups": [{
+                        "region_ref": "rg1",
+                        "representative": {
+                            "page_name": "Alarms",
+                            "region_name": "Toolbar",
+                        },
+                        "occurrences": [],
+                    }],
+                },
+            },
+        )
+        path = os.path.join(tmp, "collection-graph.json")
+        graph.save(path)
+
+        engine = _build_engine(tmp)
+        assert engine.resume_from_graph(StateGraph.load(path))
+        state = engine._state_data["auto-state"]
+        assert state["page_id"] == "auto-page"
+        assert state["variant_id"] == "auto-state"
+        assert engine.registry.variant_id_of("auto-state") == "auto-state"
+        assert state["elements"][0].uid == "autonomous-entry:ae1"
+        assert "rg1" in engine.region_registry._regions
+
+        resumed_path = os.path.join(tmp, "resumed-collection-graph.json")
+        engine.graph.save(resumed_path)
+        assert not runtime_state_consistency_issues(
+            engine.graph, engine._state_data, registry=engine.registry)
 
 
 def test_resume_reopens_legacy_shared_terminal_marker():

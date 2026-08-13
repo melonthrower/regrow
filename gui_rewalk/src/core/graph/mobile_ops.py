@@ -31,7 +31,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Optional
 
 from ...config.config import (
     ANDROID_CLEAR_DATA_APPS,
@@ -41,9 +41,6 @@ from ...config.config import (
 
 logger = logging.getLogger("desktopenv.graph.mobile")
 
-# 一次回溯里最多按几次 BACK（再多说明返回栈对不上，直接走 hard reset）
-MAX_BACK_PRESSES = 5
-BACK_SETTLE_S = 1.5
 MOBILE_FIXTURE_APP_NAME = "mingle"
 MOBILE_FIXTURE_PACKAGE = "com.guirewalk.mingle"
 MOBILE_FIXTURE_APK = (
@@ -55,10 +52,6 @@ MOBILE_FIXTURE_APK = (
 
 def is_android_env(env) -> bool:
     return getattr(env, "platform", "") == "android"
-
-
-def is_android_app(app_name: str) -> bool:
-    return bool(get_android_package(app_name))
 
 
 # ── App lifecycle ──────────────────────────────────────────────────────────
@@ -245,61 +238,3 @@ def run_vm_command(env, command, timeout: float = 10) -> str:
     if isinstance(command, (list, tuple)):
         command = " ".join(str(c) for c in command)
     return env.controller.adb_shell(str(command), timeout=timeout)
-
-
-# ── BACK-key backtracking tier ─────────────────────────────────────────────
-
-def try_back_navigation(
-    env,
-    app_name: str,
-    target_state: str,
-    compute_state_id: Callable[[Dict[str, Any]], Optional[str]],
-    visual_match: Callable[[str, str], bool],
-) -> tuple[bool, Optional[Dict[str, Any]]]:
-    """利用 Android 返回栈回溯：按 BACK 并核对状态，命中目标则免去
-    hard-reset + 重放（手机端最大的遍历加速点）。
-
-    Args:
-        env: AndroidGUIGenEnv。
-        app_name: 目标应用逻辑名。
-        target_state: 目标状态 ID。
-        compute_state_id: obs → state_id 的回调（由 traversal 传入，
-            避免本模块反向依赖 traversal）。
-        visual_match: (state_id, target_state) → bool 的模糊匹配回调。
-
-    Returns:
-        (success, obs)；失败时 obs 为最后一次观察（可能为 None）。
-    """
-    package = get_android_package(app_name)
-    obs: Optional[Dict[str, Any]] = None
-
-    for press in range(MAX_BACK_PRESSES):
-        env.controller.press_back()
-        time.sleep(BACK_SETTLE_S)
-
-        current = env.controller.current_activity()
-        if package and current and not _is_foreground_app_flow(
-                env, current, package):
-            # BACK 把应用退出了 → 返回栈走完，交给 hard reset
-            logger.info(
-                "BACK navigation left the app after %d presses (now '%s')",
-                press + 1, current,
-            )
-            return False, None
-
-        obs = env._get_obs()
-        state_id = compute_state_id(obs)
-        if not state_id:
-            continue
-        if state_id == target_state or visual_match(state_id, target_state):
-            logger.info(
-                "BACK navigation reached target %s after %d press(es)",
-                target_state[:8], press + 1,
-            )
-            return True, obs
-
-    logger.info(
-        "BACK navigation did not reach %s within %d presses",
-        target_state[:8], MAX_BACK_PRESSES,
-    )
-    return False, obs

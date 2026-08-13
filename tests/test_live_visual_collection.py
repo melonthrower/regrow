@@ -16,6 +16,7 @@ from gui_rewalk.src.core.scenario.live_visual_collection import (  # noqa: E402
 class Element:
     id: int
     name: str
+    uid: str = ""
     el_type: str = "button"
     region: str = "content"
     region_id: str = ""
@@ -264,6 +265,52 @@ def test_dynamic_recipe_targets_the_region_created_by_an_earlier_step():
         "CLICK", "CLICK"]
 
 
+def test_selector_bound_input_refocuses_fresh_element_before_typing():
+    env = Env()
+    engine = Engine()
+    query = engine._state_data["root"]["elements"][1]
+    query.uid = "autonomous-element:city-query"
+    query.region_id = "rg-city-search"
+    adapter = EngineVisualAdapter(env, engine, "clock", pause=0)
+
+    grounded = adapter.ground({
+        "action_type": "TYPING",
+        "parameters": {"x": 999, "y": 999, "text": "Oslo"},
+        "selector": {
+            "element_id": "autonomous-element:city-query",
+            "region_ids": ["rg-city-search"],
+        },
+    }, env.obs)
+
+    assert grounded["actions"] == [
+        {
+            "action_type": "CLICK",
+            "parameters": {"x": 122, "y": 82, "button": "left"},
+        },
+        {"action_type": "TYPE", "parameters": {"text": "Oslo"}},
+    ]
+    assert grounded["gui_action_count"] == 2
+    assert grounded["element_id"] == "autonomous-element:city-query"
+    assert grounded["grounding_source"] == "type_input_live_relocation"
+
+    android_alias = adapter.ground({
+        "action_type": "input_text",
+        "text": "Paris",
+        "selector": {
+            "element_id": "autonomous-element:city-query",
+            "region_ids": ["rg-city-search"],
+        },
+    }, env.obs)
+    assert android_alias["actions"][1] == {
+        "action_type": "TYPE", "parameters": {"text": "Paris"}}
+
+    assert adapter.ground({
+        "action_type": "TYPE",
+        "text": "must not type",
+        "selector": {"element_label": "Open Details"},
+    }, env.obs) is None
+
+
 def main() -> int:
     env, engine = Env(), Engine()
     adapter = EngineVisualAdapter(env, engine, "demo", pause=0)
@@ -272,6 +319,7 @@ def main() -> int:
         "kind": "graph_edge", "source_node": "root",
         "edge": {
             "element_id": "1", "element_label": "Open Details",
+            "region": "full_screen",
             "action": {"action_type": "CLICK",
                        "parameters": {"x": 999, "y": 999}},
         },

@@ -19,6 +19,11 @@ Android 与桌面共享视觉遍历、视觉 StateGraph、Router、capability �
 | `graph/mobile_ops.py` | package/activity 映射、foreground/reset/launch 工具 |
 | `ops/run_mobile_queue_traverse.sh` | seeded AVD 并发队列 runner；每 app 独立恢复、预算/超时覆盖、完成证书与失败汇总 |
 
+The retired a11y graph traversal's callback-based `try_back_navigation` helper
+is no longer part of this module. Current screenshot traversal emits the
+normalized `navigate_back` action and verifies the resulting landing through
+its ordinary execution/recovery path.
+
 不再存在 Android UI-tree converter 或 tree observation。`AndroidWorldController(..., install_a11y_forwarding_app=False)` 是显式禁止上游安装辅助 app 的构造开关。
 
 ADB daemon 是本机模拟器控制通道，不是宿主机互联网连接。目标 serial 不在线时，环境启动前会
@@ -46,8 +51,9 @@ Router restart 继续使用保留数据的 kill/launch 路径。
 
 fixture 的真值位于 `synthetic_mobile_app/oracle.json`：8 个 Page、42 个页面级 control、3 个长页面、
 3 个 active surface，并覆盖聊天列表、长会话、联系人、个人页、设置、新建聊天、附件和确认 dialog。
-`inspector.html` 供人工查看，`validate_graph.py` 对比实际图，17 个 Qwen-shaped observation 复用当前
-prompt/parser 字段但不含坐标。真实运行不读取 oracle；这些 fixture 工具不改变图 schema、Router、
+`inspector.html` 供人工查看，`validate_graph.py` 对比实际图，17 个无坐标 legacy observation 通过
+parser 的 block/element 兼容入口测试语义归一化；它们不是当前 live `areas/controls` Prompt 的原始回复。
+真实运行不读取 oracle；这些 fixture 工具不改变图 schema、Router、
 completion policy 或生产应用适配边界。
 
 ## Settings/批量 runner 边界
@@ -91,3 +97,11 @@ names directly in addition to the historical common aliases. In particular,
 preserves content-direction semantics. `keyboard_enter`, `navigate_back`,
 `navigate_home`, and `open_app` translate to the existing ADB primitives. The
 graph keeps the original native action; translation occurs only at dispatch.
+
+Qwen autonomous now exposes `input_text(target, point_1000, text)` only during
+`probe_region`. The existing Click Reviewer must approve the visible input field
+and exact non-sensitive query text. The writer emits native AndroidWorld
+`input_text` with current-frame `x/y`; `AndroidController` taps that point before
+typing. It never presses Enter and does not turn the input into an Entry. This is
+covered only by offline controller/runtime contracts so far; no fresh emulator
+or Qwen acceptance is claimed.

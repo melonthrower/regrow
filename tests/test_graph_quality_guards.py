@@ -89,15 +89,8 @@ def test_qwen_center_is_only_click_coordinate() -> None:
         el_type="link", category="navigation")
     stored._template = object()
 
-    reloc = sys.modules[VisualTraversalEngine.__module__]._reloc
-    original = reloc.relocate_near
-    reloc.relocate_near = lambda *_args: (_ for _ in ()).throw(
-        AssertionError("template must not authorize a click"))
-    try:
-        assert eng._live_center_for(
-            stored, {"screenshot": _frame()}) == [170, 120]
-    finally:
-        reloc.relocate_near = original
+    assert eng._live_center_for(
+        stored, {"screenshot": _frame()}) == [170, 120]
     assert eng.perception.calls == [False]
     assert eng.reviewer.calls == [[(0, [170, 120])]]
 

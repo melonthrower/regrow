@@ -1,0 +1,881 @@
+"""Autonomous exploration task scheduling and repeat-action policy.
+
+This module owns survey, Entry and Region-probe task selection, the dynamic
+tool set, exact same-frame repeat guards and old-stage action deferral after
+accepted evidence advances the phase. It does not call Qwen, review a target,
+execute GUI actions, or commit graph transitions.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence
+
+from .autonomous_action_tools import action_tool_catalog
+from .autonomous_agent import INTERRUPTION_ROUND_LIMIT
+from .autonomous_context import (
+    _probe_attempt_count,
+    _region_probe_capability_evidence,
+    _region_probe_ref,
+    _region_state,
+)
+from .autonomous_entry_review import _current_entry_review_record
+from .autonomous_protocol import (
+    TOOL_NAMES,
+    ToolEvidence,
+    available_tool_catalog,
+)
+from .autonomous_region_tools import _region_for_point, screenshot_frame_id
+from .autonomous_runtime import (
+    AutonomousTraversalRuntime,
+    _current_page_state_id,
+)
+from .autonomous_turn import (
+    AutonomousDecision,
+    ExplorationTask,
+    PendingAction,
+    _exploration_task_key,
+    _page_key,
+)
+
+
+SURVEY_TASK_TOOL_NAMES = set(TOOL_NAMES) - {
+    "reuse_entry_result", "complete_region_probe", "input_text",
+}
+EXPLORE_TASK_TOOL_NAMES = {
+    "page_identity", "report_record_error",
+    "finish_exploration", "reuse_entry_result",
+    "handle_interruption", "click", "hover", "scroll", "navigate",
+    "gesture",
+}
+PROBE_TASK_TOOL_NAMES = {
+    "page_identity", "report_record_error", "finish_exploration",
+    "complete_region_probe", "handle_interruption", "click", "hover",
+    "input_text", "scroll", "navigate", "gesture",
+}
+
+
+def _covered_entry_click_issue(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    decision: AutonomousDecision,
+) -> str:
+    if decision.tool_name not in {"click", "gesture"}:
+        return ""
+    if host.exploration_task is not None:
+        try:
+            task_record = host.entry_ledger.get(
+                host.exploration_task.entry_id)
+        except KeyError:
+            task_record = None
+        if (task_record is not None
+                and task_record.status.value not in {"verified", "inferred"}):
+            return ""
+    entry_id = str(decision.tool_arguments.get("entry_id") or "").strip()
+    if not entry_id:
+        return ""
+    try:
+        record = host.entry_ledger.get(entry_id)
+    except KeyError:
+        return ""
+    if record.status.value not in {"verified", "inferred"}:
+        return ""
+    return (
+        f"entry {entry_id} is already {record.status.value}; no exploration_task "
+        "requires another functional probe"
+    )
+
+
+def _survey_entry_click_issue(
+    host: AutonomousTraversalRuntime,
+    decision: AutonomousDecision,
+) -> str:
+    """Keep page survey from consuming an entry task it only registered."""
+    if (decision.tool_name not in {"click", "gesture"}
+            or host.exploration_task is None
+            or host.exploration_task.task_type != "survey_page"):
+        return ""
+    entry_id = str(decision.tool_arguments.get("entry_id") or "").strip()
+    if not entry_id:
+        return ""
+    return (
+        f"survey_page only registers entry {entry_id}; its functional probe "
+        "must wait for a later explore_entry task"
+    )
+
+
+def _region_probe_action_issue(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    decision: AutonomousDecision,
+) -> str:
+    """Bind Region-probe pointer actions to the exact assigned Region."""
+    task = host.exploration_task
+    if (task is None or task.task_type != "probe_region"
+            or task.phase != "probe_region"):
+        return ""
+    entry_id = str(decision.tool_arguments.get("entry_id") or "").strip()
+    if entry_id:
+        return (
+            "probe_region explores internal operations without creating or "
+            f"executing Entry {entry_id}; leave entry_id empty"
+        )
+    if _page_key(page_name) != _page_key(task.page_name):
+        return (
+            f"probe_region is assigned to Page {task.page_name!r}, not "
+            f"{page_name!r}"
+        )
+    if decision.point_1000 is None:
+        return ""
+    region_name = _region_for_point(
+        _region_state(host, page_name), decision.point_1000)
+    if _page_key(region_name) != _page_key(task.region_name):
+        return (
+            f"the pointer is inside Region {region_name!r}, but the assigned "
+            f"capability probe is restricted to {task.region_name!r}"
+        )
+    return ""
+
+
+def _page_survey_need(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    state_id: str = "",
+) -> tuple[str, str, str]:
+    """Return reason, target Region and phase for one incomplete page survey."""
+    pending_entry_review = host.pending_entry_review
+    if (
+        isinstance(pending_entry_review, dict)
+        and _page_key(pending_entry_review.get("page_name"))
+        == _page_key(page_name)
+    ):
+        return "entry_review_pending", "", "review_entries"
+    pending_corrections = host.page_update_corrections.get(
+        _page_key(page_name)) or {}
+    if pending_corrections:
+        if any(
+            item.get("error_code") == "region_equivalence_review_required"
+            for item in pending_corrections.values()
+        ):
+            return (
+                "region_equivalence_review_pending",
+                "",
+                "review_region_equivalence",
+            )
+        first = next(iter(pending_corrections.values()))
+        region_name = str(first.get("region_name") or "").strip()
+        state = host.region_states.get(_page_key(page_name))
+        known_region = (
+            state.region(region_name) if state is not None and region_name
+            else None
+        )
+        return (
+            "page_update_correction_pending",
+            region_name if known_region is not None else "",
+            "survey_region" if known_region is not None else "record_regions",
+        )
+    if _page_key(page_name) in host.pending_page_resurveys:
+        return "same_page_functional_surface_changed", "", "record_regions"
+    if (
+        state_id
+        and not host.region_registry.has_state_occurrence(
+            page_name, state_id)
+    ):
+        return "material_variant_has_no_region_occurrence", "", "record_regions"
+    state = host.region_states.get(_page_key(page_name))
+    if state is None:
+        return "page_has_no_region_map", "", "record_regions"
+    snapshot = state.snapshot()
+    regions = list(snapshot.get("regions") or [])
+    if not regions:
+        return "page_has_no_region_map", "", "record_regions"
+    for region in regions:
+        if not region.get("coverage_complete"):
+            return (
+                "region_has_not_been_fully_inspected",
+                str(region.get("name") or ""),
+                "survey_region",
+            )
+    return "", "", ""
+
+
+def _survey_task(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    *,
+    reason: str,
+    region_name: str,
+    phase: str,
+) -> ExplorationTask:
+    return ExplorationTask(
+        task_type="survey_page",
+        task_id=f"survey:{page_name or 'current_visible_page'}",
+        page_name=page_name,
+        region_name=region_name,
+        target=region_name or page_name or "current visible page",
+        goal="discover_page_entries",
+        phase=phase,
+        reason=reason,
+        route_hint=(host.protocol_map.route_hint(page_name) if page_name else []),
+    )
+
+
+def _region_probe_evidence_priority(
+    host: AutonomousTraversalRuntime, region_ref: str,
+) -> int:
+    evidence = _region_probe_capability_evidence(host, region_ref)
+    levels = {item["verification_level"] for item in evidence}
+    if "discovered" in levels:
+        return 0
+    if "executable" in levels:
+        return 1
+    return 2 if not evidence else 3
+
+
+def _region_probe_reason(
+    host: AutonomousTraversalRuntime, region_ref: str,
+) -> str:
+    evidence = _region_probe_capability_evidence(host, region_ref)
+    needs_repeat = [
+        str(item["name"]) for item in evidence
+        if item["verification_level"] == "discovered"
+    ]
+    if needs_repeat:
+        names = ", ".join(needs_repeat[:3])
+        return (
+            f"{names} currently has only one supported before/after effect "
+            "observation for one repeatable recipe. If the state can be "
+            "restored safely, independently repeat that semantic operation "
+            "once; otherwise explain the visible obstacle and continue with "
+            "another core operation or close this Region."
+        )
+    needs_discrimination = [
+        str(item["name"]) for item in evidence
+        if item["verification_level"] == "executable"
+    ]
+    if needs_discrimination:
+        names = ", ".join(needs_discrimination[:3])
+        return (
+            f"{names} has repeated execution evidence, but its visible effect "
+            "is not stable enough for effect verification. Use at most one "
+            "safe, visually grounded discriminating check; do not enumerate "
+            "homogeneous choices. Otherwise continue or close the Region with "
+            "the concrete visual reason."
+        )
+    if evidence:
+        return (
+            "Previously observed capabilities in this Region are already "
+            "effect-verified. Do not repeat them solely to add evidence; probe "
+            "another safe visible core operation or close the Region with a "
+            "concrete visual reason."
+        )
+    return (
+        "This formal Region has no supported business-effect observation yet. "
+        "Probe one safe visible core operation or close it with a concrete "
+        "visual reason when none exists."
+    )
+
+
+def _region_probe_task(
+    host: AutonomousTraversalRuntime, candidate: Dict[str, Any],
+) -> ExplorationTask:
+    region_ref = str(candidate["region_ref"])
+    attempt_number = _probe_attempt_count(
+        host.region_probe_progress.get(region_ref) or {}) + 1
+    page_name = str(candidate["page_name"])
+    region_name = str(candidate["region_name"])
+    return ExplorationTask(
+        task_type="probe_region",
+        task_id=f"probe:{region_ref}:{attempt_number}",
+        page_name=page_name,
+        region_name=region_name,
+        target=region_name,
+        goal="discover_region_capabilities",
+        phase=(
+            "probe_region"
+            if _page_key(host.protocol_map.current_page) == _page_key(page_name)
+            else "route_to_page"
+        ),
+        reason=_region_probe_reason(host, region_ref),
+        route_hint=host.protocol_map.route_hint(page_name),
+    )
+
+
+def _region_probe_candidates(
+    host: AutonomousTraversalRuntime, *, include_suspended: bool = False,
+) -> List[Dict[str, Any]]:
+    bound = _page_key(host.protocol_map.current_page)
+    best_by_ref: Dict[str, Dict[str, Any]] = {}
+    for page_order, page_name in enumerate(host.protocol_map.pages):
+        state = host.region_states.get(_page_key(page_name))
+        audits = host.entry_review_audits.get(_page_key(page_name)) or {}
+        if state is None:
+            continue
+        for region_order, region in enumerate(state.snapshot().get("regions") or []):
+            region_name = str(region.get("name") or "").strip()
+            if (not region_name or not region.get("coverage_complete")
+                    or (audits.get(_page_key(region_name)) or {}).get("status")
+                    != "complete"):
+                continue
+            region_ref = _region_probe_ref(host, page_name, region_name)
+            progress = host.region_probe_progress.get(region_ref) or {}
+            if not region_ref or progress.get("status") == "complete":
+                continue
+            task_id = (
+                f"probe:{region_ref}:"
+                f"{_probe_attempt_count(progress) + 1}"
+            )
+            if not include_suspended and task_id in host.suspended_task_keys:
+                continue
+            candidate = {
+                "region_ref": region_ref,
+                "page_name": page_name,
+                "region_name": region_name,
+                "task_id": task_id,
+                "evidence_priority": _region_probe_evidence_priority(
+                    host, region_ref),
+                "local": 0 if _page_key(page_name) == bound else 1,
+                "distance": len(host.protocol_map.route_hint(page_name)) or 10**6,
+                "page_order": page_order,
+                "region_order": region_order,
+            }
+            prior = best_by_ref.get(region_ref)
+            sort_key = lambda item: (
+                item["evidence_priority"], item["local"], item["distance"],
+                item["page_order"], item["region_order"],
+            )
+            if prior is None or sort_key(candidate) < sort_key(prior):
+                best_by_ref[region_ref] = candidate
+    return sorted(best_by_ref.values(), key=lambda item: (
+        item["evidence_priority"], item["local"], item["distance"],
+        item["page_order"], item["region_order"],
+    ))
+
+
+def _region_probe_has_started(
+    host: AutonomousTraversalRuntime, task_id: str,
+) -> bool:
+    return any(
+        attempt.get("committed") is True
+        and isinstance(attempt.get("evidence"), dict)
+        and attempt["evidence"].get("region_probe_task") is True
+        and str(attempt["evidence"].get("exploration_task_id") or "") == task_id
+        for edge in host.graph.action_edges if isinstance(edge, dict)
+        for attempt in edge.get("attempts") or [] if isinstance(attempt, dict)
+    )
+
+
+def _defer_action_after_stage_transition(
+    history: List[Dict[str, Any]],
+    task_before_sync: Optional[ExplorationTask],
+    decision: AutonomousDecision,
+    before_stage: Sequence[str],
+    after_stage: Sequence[str],
+) -> AutonomousDecision:
+    """Freeze an action chosen for a stage that accepted evidence just closed."""
+    if tuple(after_stage) == tuple(before_stage):
+        return decision
+    requested_tool = decision.tool_name if decision.action == "CALL_TOOL" else ""
+    history.append({
+        "kind": "stage_transition",
+        "outcome": "stage_advanced",
+        "from_stage": before_stage[0],
+        "to_stage": after_stage[0],
+        "deferred_tool": requested_tool,
+        "deferred_status": "not_executed" if requested_tool else "",
+        "deferred_entry_attempt_created": (
+            False
+            if requested_tool
+            and task_before_sync is not None
+            and task_before_sync.task_type == "explore_entry"
+            else None
+        ),
+        "detail": (
+            "The current observation completed or changed the stage; the "
+            "requested tool in this response was not executed and created no "
+            "new entry attempt. The next stage will receive a fresh prompt "
+            "before any new tool executes."
+            if requested_tool else
+            "The current observation completed or changed the stage; the next "
+            "stage will receive a fresh prompt before any new tool executes."
+        ),
+    })
+    return AutonomousDecision(
+        action="NONE",
+        target="",
+        point_1000=None,
+        direction="",
+        reason="stage changed after accepted evidence",
+    )
+
+
+def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
+    """Keep exactly one survey, Entry, or Region-probe task while running."""
+    bound_state_id = _current_page_state_id(host)
+    current = host.exploration_task
+    if _exploration_task_key(current) in host.suspended_task_keys:
+        host.exploration_task = None
+        current = None
+    if current is not None and current.task_type == "explore_entry":
+        try:
+            record = host.entry_ledger.get(current.entry_id)
+        except KeyError:
+            host.exploration_task = None
+        else:
+            if (not record.task_eligible
+                    or record.representative_entry_id
+                    or record.status.value in {"verified", "inferred"}):
+                host.exploration_task = None
+            else:
+                phase = (
+                    "locate_entry"
+                    if _page_key(host.protocol_map.current_page)
+                    == _page_key(current.page_name)
+                    else "route_to_source"
+                )
+                route_hint = host.protocol_map.route_hint(current.page_name)
+                if phase != current.phase or route_hint != current.route_hint:
+                    host.exploration_task = ExplorationTask(
+                        task_type="explore_entry",
+                        task_id=current.task_id,
+                        entry_id=current.entry_id,
+                        page_name=current.page_name,
+                        region_name=current.region_name,
+                        target=current.target,
+                        goal=current.goal,
+                        phase=phase,
+                        reason=current.reason,
+                        route_hint=route_hint,
+                    )
+                return
+    elif current is not None and current.task_type == "survey_page":
+        target_page = current.page_name or host.protocol_map.current_page
+        if target_page:
+            reason, region_name, phase = _page_survey_need(
+                host,
+                target_page,
+                state_id=(
+                    bound_state_id if _page_key(target_page)
+                    == _page_key(host.protocol_map.current_page) else ""),
+            )
+            if reason:
+                host.exploration_task = _survey_task(
+                    host,
+                    target_page,
+                    reason=reason,
+                    region_name=region_name,
+                    phase=(
+                        phase
+                        if _page_key(host.protocol_map.current_page)
+                        == _page_key(target_page)
+                        else "route_to_page"
+                    ),
+                )
+                return
+        host.exploration_task = None
+    elif current is not None and current.task_type == "probe_region":
+        region_ref = _region_probe_ref(
+            host, current.page_name, current.region_name)
+        progress = host.region_probe_progress.get(region_ref) or {}
+        if not region_ref or progress.get("status") == "complete":
+            host.exploration_task = None
+        else:
+            host.exploration_task = _region_probe_task(host, {
+                "region_ref": region_ref,
+                "page_name": current.page_name,
+                "region_name": current.region_name,
+            })
+            return
+
+    pages = list(host.protocol_map.pages)
+    if not pages:
+        initial_task = _survey_task(
+            host,
+            "",
+            reason="initial_page_identity_and_structure_are_unknown",
+            region_name="",
+            phase="identify_page",
+        )
+        if _exploration_task_key(initial_task) in host.suspended_task_keys:
+            host.exploration_task = None
+            host.graph.stop_reason = "all_remaining_work_suspended"
+        else:
+            host.exploration_task = initial_task
+        return
+
+    bound = _page_key(host.protocol_map.current_page)
+    survey_candidates: List[Dict[str, Any]] = []
+    for order, page_name in enumerate(pages):
+        reason, region_name, phase = _page_survey_need(
+            host,
+            page_name,
+            state_id=(
+                bound_state_id if _page_key(page_name) == bound else ""),
+        )
+        if not reason:
+            continue
+        if f"survey:{page_name}" in host.suspended_task_keys:
+            continue
+        survey_candidates.append({
+            "local": 0 if _page_key(page_name) == bound else 1,
+            "distance": len(host.protocol_map.route_hint(page_name)) or 10**6,
+            "order": order,
+            "page_name": page_name,
+            "reason": reason,
+            "region_name": region_name,
+            "phase": phase,
+        })
+    if survey_candidates:
+        selected = min(
+            survey_candidates,
+            key=lambda item: (
+                item["local"], item["distance"], item["order"],
+            ),
+        )
+        page_name = str(selected["page_name"])
+        host.exploration_task = _survey_task(
+            host,
+            page_name,
+            reason=str(selected["reason"]),
+            region_name=str(selected["region_name"]),
+            phase=(
+                str(selected["phase"])
+                if _page_key(page_name) == bound else "route_to_page"
+            ),
+        )
+        return
+
+    all_entry_candidates = list(host.entry_ledger.task_candidates())
+    candidates = [
+        item for item in all_entry_candidates
+        if f"explore:{item.entry_id}" not in host.suspended_task_keys
+    ]
+    if candidates:
+        candidates.sort(key=lambda item: (
+            0 if _page_key(item.page_name) == bound else 1,
+            len(host.protocol_map.route_hint(item.page_name)) or 10**6,
+            int(item.entry_id[2:]) if item.entry_id.startswith("ae")
+            and item.entry_id[2:].isdigit() else 10**9,
+        ))
+        entry = candidates[0]
+        host.exploration_task = ExplorationTask(
+            task_type="explore_entry",
+            task_id=f"explore:{entry.entry_id}",
+            entry_id=entry.entry_id,
+            page_name=entry.page_name,
+            region_name=entry.region_name,
+            target=entry.target,
+            goal="explore_function",
+            phase=(
+                "locate_entry" if _page_key(entry.page_name) == bound
+                else "route_to_source"
+            ),
+            reason="registered_entry_awaits_real_function_probe",
+            route_hint=host.protocol_map.route_hint(entry.page_name),
+        )
+        return
+    all_probe_candidates = (
+        _region_probe_candidates(host, include_suspended=True)
+        if host.enable_region_probes and not host.target_edge_scope else []
+    )
+    probe_candidates = (
+        _region_probe_candidates(host)
+        if all_probe_candidates else []
+    )
+    if probe_candidates:
+        host.exploration_task = _region_probe_task(
+            host, probe_candidates[0])
+        return
+
+    suspended_survey_work = any(
+        _page_survey_need(
+            host,
+            page_name,
+            state_id=(
+                bound_state_id if _page_key(page_name) == bound else ""),
+        )[0]
+        and f"survey:{page_name}" in host.suspended_task_keys
+        for page_name in pages
+    )
+    suspended_entry_work = any(
+        f"explore:{item.entry_id}" in host.suspended_task_keys
+        for item in all_entry_candidates
+    )
+    suspended_probe_work = any(
+        str(item.get("task_id") or "") in host.suspended_task_keys
+        for item in all_probe_candidates
+    )
+    if (suspended_survey_work or suspended_entry_work
+            or suspended_probe_work):
+        host.exploration_task = None
+        host.graph.stop_reason = "all_remaining_work_suspended"
+        return
+    current_page = host.protocol_map.current_page or pages[0]
+    host.exploration_task = _survey_task(
+        host,
+        current_page,
+        reason="all_known_survey_and_entry_queues_are_complete",
+        region_name="",
+        phase="completion_ready",
+    )
+
+
+def _dynamic_tool_catalog(
+    host: AutonomousTraversalRuntime,
+    screenshot: bytes,
+    history: Sequence[Dict[str, Any]] = (),
+) -> List[Dict[str, Any]]:
+    task_type = (
+        host.exploration_task.task_type
+        if host.exploration_task is not None else "survey_page"
+    )
+    if task_type == "survey_page":
+        allowed_names = SURVEY_TASK_TOOL_NAMES
+    elif task_type == "probe_region":
+        allowed_names = PROBE_TASK_TOOL_NAMES
+    else:
+        allowed_names = EXPLORE_TASK_TOOL_NAMES
+    catalog = [
+        item for item in available_tool_catalog(pending_identity=False)
+        if item.get("name") in allowed_names
+    ]
+    if _current_entry_review_record(
+        history,
+        page_name=host.protocol_map.current_page,
+        frame_id=screenshot_frame_id(screenshot),
+    ) is None:
+        catalog = [
+            item for item in catalog
+            if item.get("name") != "review_entry_record"
+        ]
+    catalog.extend(
+        item for item in action_tool_catalog(platform=host.platform)
+        if item.get("name") in allowed_names)
+    task_key = _exploration_task_key(host.exploration_task) or "unassigned"
+    if (
+        host.interruption_task_key == task_key
+        and host.interruption_rounds >= INTERRUPTION_ROUND_LIMIT
+    ):
+        catalog = [
+            item for item in catalog
+            if item.get("name") != "handle_interruption"
+        ]
+    return catalog
+
+
+def _repeat_no_change_scroll_issue(
+    history: Sequence[Dict[str, Any]],
+    validated_action: Any,
+    current_frame_id: str,
+) -> str:
+    """Reject only an exact scroll repeat on its unchanged result frame."""
+    if (validated_action is None
+            or validated_action.operation != "scroll"):
+        return ""
+    previous: Optional[Dict[str, Any]] = None
+    for record in reversed(history):
+        if (record.get("kind") == "action"
+                and isinstance(record.get("action_tool_result"), dict)):
+            previous = record
+            break
+    if previous is None:
+        return ""
+    result = previous["action_tool_result"]
+    if (result.get("status") != "observed"
+            or result.get("operation") != "scroll"
+            or result.get("moved") is not False
+            or result.get("before_frame_id") != result.get("after_frame_id")
+            or result.get("after_frame_id") != current_frame_id):
+        return ""
+    previous_action = previous.get("validated_action")
+    if not isinstance(previous_action, dict):
+        return ""
+    previous_arguments = previous_action.get("arguments")
+    if (previous_action.get("operation") != "scroll"
+            or not isinstance(previous_arguments, dict)):
+        return ""
+    current_arguments = validated_action.arguments
+    fields = ("container_hint", "point_1000", "direction", "amount")
+    if any(previous_arguments.get(field) != current_arguments.get(field)
+           for field in fields):
+        return ""
+    return (
+        "The identical normalized scroll was already executed on this "
+        "byte-identical frame and produced no frame change. Change "
+        "container_hint, point_1000, direction, or amount; choose another "
+        "action; or report a concrete blocker."
+    )
+
+
+def _repeat_task_frame_action_issue(
+    history: Sequence[Dict[str, Any]],
+    validated_action: Any,
+    task_id: str,
+    task_phase: str,
+) -> str:
+    """Reject a real GUI state-action pair already visited in this phase."""
+    if (validated_action is None
+            or not validated_action.env_action
+            or not task_id
+            or not task_phase):
+        return ""
+    current = validated_action.to_dict()
+    for record in reversed(history):
+        if (record.get("kind") != "action"
+                or record.get("exploration_task_id") != task_id
+                or record.get("exploration_task_phase") != task_phase):
+            continue
+        result = record.get("action_tool_result")
+        if (not isinstance(result, dict)
+                or result.get("status") != "observed"
+                or not result.get("env_action")):
+            continue
+        previous = record.get("validated_action")
+        if not isinstance(previous, dict):
+            continue
+        if all(previous.get(field) == current.get(field) for field in (
+                "tool_name", "operation", "frame_id", "arguments")):
+            return (
+                "This exact normalized GUI action was already executed from "
+                "this byte-identical frame during the current exploration "
+                "phase. Choose a different action or point, wait for genuinely "
+                "new state, or report a concrete blocker."
+            )
+    return ""
+
+
+def _repeat_task_frame_record_error_issue(
+    history: Sequence[Dict[str, Any]],
+    *,
+    task_id: str,
+    frame_id: str,
+    error_kind: str,
+) -> str:
+    """Reject rewording the same diagnostic without new task/frame evidence."""
+    if not task_id or not frame_id or not error_kind:
+        return ""
+    for record in reversed(history):
+        if (record.get("kind") != "tool"
+                or record.get("tool_name") != "report_record_error"
+                or record.get("outcome") != "reported"):
+            continue
+        arguments = record.get("tool_arguments")
+        if not isinstance(arguments, dict):
+            continue
+        if (
+            record.get("exploration_task_id") == task_id
+            and record.get("frame_id") == frame_id
+            and str(arguments.get("kind") or "").strip().casefold()
+            == error_kind
+        ):
+            return (
+                f"A {error_kind} record error was already saved for task "
+                f"{task_id!r} on this byte-identical frame. Changing its "
+                "subject or wording is not new evidence. Choose another "
+                "available action or tool, or report again after the frame, "
+                "task, or error kind changes."
+            )
+    return ""
+
+
+def _repeat_wait_issue(
+    history: Sequence[Dict[str, Any]],
+    *,
+    task_id: str,
+    frame_id: str,
+) -> str:
+    """Reject WAIT when neither the task nor screenshot has changed."""
+    if not task_id or not frame_id:
+        return ""
+    for record in reversed(history):
+        if record.get("kind") != "action":
+            continue
+        if record.get("exploration_task_id") != task_id:
+            continue
+        if record.get("action") != "WAIT":
+            break
+        if record.get("frame_id") == frame_id:
+            return (
+                "WAIT was already requested for this task on the same "
+                "byte-identical frame. Choose an available action or tool, "
+                "or report a concrete blocker."
+            )
+        break
+    return ""
+def _complete_region_probe(
+    host: AutonomousTraversalRuntime, arguments: Dict[str, Any],
+) -> ToolEvidence:
+    task = host.exploration_task
+    reason = str(arguments.get("reason") or "").strip()
+    if (task is None or task.task_type != "probe_region"
+            or task.phase != "probe_region"):
+        return ToolEvidence("rejected", {
+            "feedback": (
+                "No Region capability probe is active on the current Page. "
+                "Continue the assigned task instead of closing another Region."
+            ),
+        })
+    if _page_key(host.protocol_map.current_page) != _page_key(task.page_name):
+        return ToolEvidence("rejected", {
+            "feedback": (
+                f"The assigned Region belongs to {task.page_name!r}, but the "
+                "current Page is different. Route back before judging its "
+                "remaining internal operations."
+            ),
+        })
+    if not reason:
+        return ToolEvidence("invalid_arguments", {
+            "feedback": (
+                "Explain from the current screenshot why no additional safe, "
+                "user-visible core operation remains in the assigned Region."
+            ),
+        })
+    region_ref = _region_probe_ref(
+        host, task.page_name, task.region_name)
+    if not region_ref:
+        return ToolEvidence("rejected", {
+            "feedback": (
+                "The assigned Region no longer has an exact committed Region "
+                "binding. Re-survey it before closing capability probing."
+            ),
+        })
+    progress = host.region_probe_progress.setdefault(region_ref, {})
+    progress.update({
+        "status": "complete",
+        "page_name": task.page_name,
+        "region_name": task.region_name,
+        "reason": reason,
+    })
+    progress.setdefault("completed_attempts", 0)
+    return ToolEvidence("completed", {
+        "page_name": task.page_name,
+        "region_name": task.region_name,
+        "feedback": (
+            f"Capability probing is complete for Region {task.region_name!r} "
+            f"on Page {task.page_name!r}. Recorded reason: {reason}"
+        ),
+    })
+
+
+def _record_region_probe_attempt(
+    host: AutonomousTraversalRuntime, pending: PendingAction,
+) -> None:
+    evidence = pending.evidence
+    if evidence.get("region_probe_task") is not True:
+        return
+    region_ref = str(evidence.get("source_region_ref") or "").strip()
+    task_id = str(evidence.get("exploration_task_id") or "").strip()
+    if not region_ref or not task_id:
+        return
+    progress = host.region_probe_progress.setdefault(region_ref, {})
+    if str(progress.get("last_completed_task_id") or "") == task_id:
+        return
+    progress.update({
+        "status": "pending",
+        "page_name": str(evidence.get("source_page") or ""),
+        "region_name": str(evidence.get("source_region") or ""),
+        "completed_attempts": _probe_attempt_count(progress) + 1,
+        "last_completed_task_id": task_id,
+    })
+    if (host.exploration_task is not None
+            and host.exploration_task.task_id == task_id):
+        host.exploration_task = None

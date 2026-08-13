@@ -674,12 +674,7 @@ def execute_candidate(host: TraversalRuntimeHost, cursor: RunCursor,
         save_attempt_shot(
             _event_index, "after",
             (obs or {}).get("screenshot"))
-    ensure_after_action = getattr(host, "_ensure_on_app_after_action", None)
-    if callable(ensure_after_action):
-        obs, relaunched, on_app = ensure_after_action(
-            obs, _before_shot, elem, current_id)
-    else:
-        obs, relaunched, on_app = host._ensure_on_app(obs)
+    obs, relaunched, on_app = host._ensure_on_app(obs)
     current_obs = obs
     next_cursor = RunCursor(
         current_id, current_obs, list(cursor.path),

@@ -1,4 +1,4 @@
-"""Generate geometry-free expected replies for the active Qwen inventory prompt."""
+"""Generate geometry-free legacy replies accepted by the current Qwen parser."""
 
 from __future__ import annotations
 
@@ -54,6 +54,8 @@ def element(
 def block(role: str, note: str, scrollable: bool, *elements: dict[str, Any]) -> dict[str, Any]:
     return {
         "role": role,
+        "scope": "target_app",
+        "interaction": "direct",
         "note": note,
         "scrollable": scrollable,
         "elements": list(elements),
@@ -189,7 +191,7 @@ def build_responses() -> dict[str, dict[str, Any]]:
                     stateful=True,
                     state_key="reviewed",
                     state_value="on" if reviewed else "off",
-                    effect_scope="local_control",
+                    effect_scope="data_only",
                     reversible=True,
                     risk="none",
                 ),
@@ -264,7 +266,7 @@ def build_responses() -> dict[str, dict[str, Any]]:
                     stateful=True,
                     state_key="daily_tips",
                     state_value="on" if enabled else "off",
-                    effect_scope="local_control",
+                    effect_scope="data_only",
                     reversible=True,
                     risk="none",
                 ),

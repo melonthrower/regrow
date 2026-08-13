@@ -26,7 +26,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 import networkx as nx
 
@@ -91,7 +91,9 @@ class CapabilityExecutionRef:
     ) -> "CapabilityExecutionRef":
         app_id = str(raw.get("app_id") or raw.get("app") or default_app_id or "").strip()
         node_id = str(raw.get("node_id") or raw.get("entry_node") or "").strip()
-        target_node = str(raw.get("target_node") or node_id).strip()
+        target_node = (
+            str(raw.get("target_node") or "").strip()
+            if "target_node" in raw else node_id)
         name = str(raw.get("name") or raw.get("capability") or "").strip()
         ref_id = str(
             raw.get("ref_id")

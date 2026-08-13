@@ -2,10 +2,74 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, Optional
 
+from .block_identity import semantic_region_set
+from .identity import signature_names
 from .map_guided import page_candidate_payloads
+
+
+logger = logging.getLogger(__name__)
+
+
+def identify_existing_frame(
+    host: Any,
+    observation: Optional[Dict[str, Any]],
+    elements: Optional[list[Any]] = None,
+) -> Optional[str]:
+    """Resolve one observed frame against existing States without mutation.
+
+    A semantic frame uses its stable Region occurrences; the legacy path uses
+    the host's current Region observation. With no Region evidence, the Registry
+    accepts only one unique exact-frame match. Folded element wording supports
+    functional arbitration but never selects an old State by itself.
+    """
+    if not isinstance(observation, dict):
+        return None
+    screenshot = observation.get("screenshot")
+    if not screenshot:
+        return None
+
+    names = signature_names(elements) if elements else None
+    if not names:
+        names = None
+    temporary_path = host._screenshot_to_tmp(screenshot)
+    if elements and bool(getattr(
+            getattr(host, "perception", None),
+            "use_semantic_inventory", False)):
+        blocks = list(getattr(
+            host.perception, "last_semantic_blocks", []) or [])
+        if not blocks:
+            blocks = [{"region_id": getattr(element, "region_id", "")}
+                      for element in elements]
+        region_set = semantic_region_set(blocks, elements)
+    else:
+        region_set = (
+            host._arrival_region_set(observation, elements)
+            if elements else set()
+        )
+    try:
+        return host.registry.identify(
+            screenshot,
+            temporary_path,
+            button_names=names,
+            region_set=region_set,
+            judge=host._judge_same_page,
+            page_name=str(getattr(
+                getattr(host, "perception", None),
+                "last_page_name", "") or ""),
+        )
+    except Exception as exc:
+        logger.debug("frame identity check failed (%s)", exc)
+        return None
+    finally:
+        try:
+            os.unlink(temporary_path)
+        except OSError:
+            pass
 
 
 @dataclass(frozen=True)
@@ -20,6 +84,7 @@ class IdentityResolution:
     @property
     def known(self) -> bool:
         return self.verdict == "known" and bool(self.state_id)
+
 
 class IdentityResolver:
     """Resolve a screenshot as KNOWN, NEW, or UNRESOLVED.
@@ -133,4 +198,8 @@ class IdentityResolver:
         )
 
 
-__all__ = ["IdentityResolution", "IdentityResolver"]
+__all__ = [
+    "IdentityResolution",
+    "IdentityResolver",
+    "identify_existing_frame",
+]

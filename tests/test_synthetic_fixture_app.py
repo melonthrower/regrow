@@ -206,7 +206,11 @@ def test_fixture_responses_remain_legacy_and_document_live_contract() -> None:
         assert response["surface_kind"] in {"page", "dialog", "popup_menu"}
         check_no_geometry(response)
         for block in response["blocks"]:
-            assert set(block) == {"role", "note", "scrollable", "elements"}
+            assert set(block) == {
+                "role", "scope", "interaction", "note", "scrollable", "elements",
+            }
+            assert block["scope"] == "target_app"
+            assert block["interaction"] == "direct"
             for item in block["elements"]:
                 assert set(item) == required_element
                 assert item["category"] in {"navigation", "shallow", "dangerous", "display"}

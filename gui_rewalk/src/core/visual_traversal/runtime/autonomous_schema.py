@@ -1,0 +1,478 @@
+"""Strict Qwen main-turn response schema and validation helpers."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any, Dict, List, Sequence
+
+VALID_OUTCOMES = {
+    "not_applicable", "changed", "no_visible_change", "uncertain",
+}
+
+BUSINESS_EFFECT_KINDS = (
+    "state_change", "object_creation", "object_removal", "query_result",
+)
+
+
+_BBOX_SCHEMA = {"anyOf": [{"type": "array", "items": {"type": "number"},
+                            "minItems": 4, "maxItems": 4}, {"type": "null"}]}
+_ENTRY_OCCURRENCE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "target": {"type": "string"},
+        "bbox_1000": _BBOX_SCHEMA,
+    },
+    "required": ["target"],
+    "additionalProperties": False,
+}
+_NEW_ENTRY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "target": {
+            "type": "string",
+            "description": (
+                "Name the actual visible, pointable interactive target. Do not "
+                "name inferred functions, static content, or disabled controls."
+            ),
+        },
+        "bbox_1000": _BBOX_SCHEMA,
+        "equivalent_occurrences": {
+            "type": "array", "items": _ENTRY_OCCURRENCE_SCHEMA,
+        },
+        "equivalent_to_entry_id": {
+            "type": "string",
+            "description": (
+                "Optional exact verified entry ID exposed on this Region "
+                "candidate. Use it only when the visible control has stable "
+                "equivalent semantics; otherwise leave it empty."
+            ),
+        },
+    },
+    "required": ["target"],
+    "additionalProperties": False,
+}
+_PAGE_REGION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "name": {
+            "type": "string",
+            "description": (
+                "Stable natural-language Region name that distinguishes its "
+                "main function from nearby Regions; do not name it from a "
+                "generic layout slot, position, sequence, or changing value."
+            ),
+        },
+        "summary": {"type": "string"},
+        "survey_memory": {"type": "string"},
+        "bbox_1000": _BBOX_SCHEMA,
+        "equivalent_to_region_ref": {
+            "type": "string",
+            "description": (
+                "Use a provided Region ref only when the main visible "
+                "inner components and entry semantics correspond. A shared "
+                "outer content container or layout slot is not enough; "
+                "otherwise leave it empty."
+            ),
+        },
+        "equivalence_reason": {
+            "type": "string",
+            "description": (
+                "Briefly name the corresponding components, or explain the "
+                "key conflict when keeping a new Region separate."
+            ),
+        },
+        "coverage_complete": {"type": "boolean"},
+        "entries": {
+            "type": "array",
+            "items": _NEW_ENTRY_SCHEMA,
+            "description": (
+                "Visible independent function entries owned by this Region. "
+                "The framework binds them to this Region automatically."
+            ),
+        },
+    },
+    "required": ["name", "coverage_complete"],
+    "additionalProperties": False,
+}
+_PAGE_UPDATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "page_name": {"type": "string"},
+        "regions": {
+            "type": "array", "items": _PAGE_REGION_SCHEMA,
+        },
+    },
+    "required": ["page_name"],
+    "additionalProperties": False,
+}
+_ENTRY_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "independent_entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "region_name": {"type": "string"},
+                    "target": {"type": "string"},
+                },
+                "required": ["region_name", "target"],
+                "additionalProperties": False,
+            },
+            "description": (
+                "Exhaustive Region and target pairs for every visible "
+                "independent primary-function entry in the audited Regions. "
+                "Include both exact pending candidates that remain valid and "
+                "new visible targets omitted from candidates; a new target "
+                "must use an existing audited Region name. Entries open or "
+                "switch to a primary-function Page, dialog, menu, panel, or "
+                "hidden functional Region. Review every "
+                "visible interactive titlebar or toolbar control except "
+                "minimize, maximize/restore, and close, but retain it only when "
+                "it serves the application's primary functionality."
+            ),
+        },
+        "deferred_entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "region_name": {"type": "string"},
+                    "target": {"type": "string"},
+                },
+                "required": ["region_name", "target"],
+                "additionalProperties": False,
+            },
+            "description": (
+                "Exact pending candidate pairs that cannot be judged from the "
+                "current screenshot because the actual control is obscured, "
+                "cropped, or visually unclear. Do not defer candidates that "
+                "are visibly auxiliary, internal, or window-management controls."
+            ),
+        },
+        "deferred_regions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Exact names from pending_entry_review.regions whose entry "
+                "coverage cannot be checked reliably because that Region is "
+                "obscured, cropped, or visually unclear, including when a "
+                "covered part of a continuous interactive layout could contain "
+                "peer entries. Region coverage is not candidate visibility: "
+                "if a foreground surface covers a continuous Region area large "
+                "enough to hide a normal control, defer it even when all named "
+                "candidates remain visible. Do not defer when the obstruction "
+                "is outside the Region or too small to hide a control."
+            ),
+        },
+    },
+    "required": [
+        "independent_entries", "deferred_entries", "deferred_regions",
+    ],
+    "additionalProperties": False,
+}
+ENTRY_REVIEW_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **deepcopy(_ENTRY_REVIEW_SCHEMA["properties"]),
+        "reason_consistent": {
+            "type": "boolean",
+            "description": (
+                "Whether the main Agent's stated reason agrees with the latest "
+                "screenshot and the reviewer's keep/drop/defer decisions. Return "
+                "false when the reason calls a dropped candidate explorable or "
+                "calls a retained candidate non-explorable, or claims complete "
+                "coverage for a deferred Region."
+            ),
+        },
+        "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": (
+                "Brief visual and functional justification for the retained, "
+                "added, dropped, and deferred entries or Regions."
+            ),
+        },
+    },
+    "required": [
+        "independent_entries", "deferred_entries", "deferred_regions",
+        "reason_consistent", "reason",
+    ],
+    "additionalProperties": False,
+}
+RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "screen": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": (
+                        "Canonical Page-node name for the current functional "
+                        "surface, not the most prominent header, app-shell, "
+                        "parent-container, or Region label."
+                    ),
+                },
+                "identity": {"type": "string", "enum": [
+                    "new", "known", "uncertain"]},
+                "variant": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": (
+                                "Stable natural name for the current material "
+                                "Variant within this Page."
+                            ),
+                        },
+                        "identity": {
+                            "type": "string",
+                            "enum": ["new", "known", "uncertain"],
+                        },
+                        "visible_predicates": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Short current-screen facts that distinguish "
+                                "this Variant for future re-identification. "
+                                "Do not include bbox or click coordinates."
+                            ),
+                        },
+                    },
+                    "required": [
+                        "name", "identity", "visible_predicates",
+                    ],
+                    "additionalProperties": False,
+                    "description": (
+                        "Material operable condition inside the stable Page. "
+                        "Do not split scroll, hover, focus, time, passive data, "
+                        "temporary obstruction, or ordinary content sections."
+                    ),
+                },
+            },
+            "required": ["name", "identity", "variant"],
+            "additionalProperties": False,
+        },
+        "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": (
+                "Concise natural-language reason for the current Page judgment, "
+                "stage conclusion, and chosen tool or lack of action."
+            ),
+        },
+        "previous_action": {
+            "type": "object",
+            "properties": {
+                "outcome": {"type": "string", "enum": sorted(VALID_OUTCOMES)},
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": (
+                        "Natural-language explanation of the observed result. "
+                        "When it differs from the expected result, state the "
+                        "most likely contextual cause and visible evidence."
+                    ),
+                },
+                "matches_intent": {
+                    "type": "boolean",
+                    "description": (
+                        "The Reviewer-bound target is fixed. True only when "
+                        "the visible result satisfies that pending entry or "
+                        "action. During discovery, a coherent immediate "
+                        "transition is that target's observed result even when "
+                        "the destination was not known or another entry shares "
+                        "it. task.page is the before-action source, not a "
+                        "required landing Page; do not predict a destination "
+                        "from the target name."
+                    ),
+                },
+                "failure_kind": {
+                    "anyOf": [
+                        {"type": "string", "enum": [
+                            "temporarily_unavailable", "not_interactive",
+                        ]},
+                        {"type": "null"},
+                    ],
+                    "description": (
+                        "Set a non-null value only when the main Agent explicitly "
+                        "decides that a Reviewer-confirmed exact entry attempt "
+                        "should stop: the real control is temporarily unavailable "
+                        "or the target is not interactive. Use null while the "
+                        "entry should remain retryable or for other outcomes."
+                    ),
+                },
+                "business_effect": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "effect_kind": {
+                                    "type": "string",
+                                    "enum": list(BUSINESS_EFFECT_KINDS),
+                                    "description": (
+                                        "The visible business result produced by "
+                                        "the just-settled action."
+                                    ),
+                                },
+                                "region_name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": (
+                                        "Exact approved Region on the source Page "
+                                        "where the changed fact is visible."
+                                    ),
+                                },
+                                "capability_name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": (
+                                        "Concise user-facing function whose "
+                                        "state was visibly changed."
+                                    ),
+                                },
+                                "fact": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": (
+                                        "Stable observable property that changed; "
+                                        "name the state, not the click target."
+                                    ),
+                                },
+                                "before_value": {
+                                    "type": "string", "minLength": 1,
+                                },
+                                "after_value": {
+                                    "type": "string", "minLength": 1,
+                                },
+                                "parameter_bindings": {
+                                    "type": "object",
+                                    "additionalProperties": {"type": "string"},
+                                    "description": (
+                                        "Concrete input or selected values used "
+                                        "by this action; use an empty object when "
+                                        "the result has no parameter. Names use "
+                                        "portable identifiers such as city_query."
+                                    ),
+                                },
+                            },
+                            "required": [
+                                "effect_kind", "region_name",
+                                "capability_name", "fact", "before_value",
+                                "after_value", "parameter_bindings",
+                            ],
+                            "additionalProperties": False,
+                        },
+                        {"type": "null"},
+                    ],
+                    "description": (
+                        "Observed user-visible business effect in one exact "
+                        "approved Region on the source Page, caused by the just-"
+                        "settled action. Report a property change, object creation "
+                        "or removal, or query result only when its before and after facts "
+                        "are both visually grounded. Use null for navigation, "
+                        "menus, dialogs, Region reveals, passive or dynamic "
+                        "changes, or a hidden or merely expected result."
+                    ),
+                },
+            },
+            "required": [
+                "outcome", "reason", "matches_intent", "failure_kind",
+                "business_effect",
+            ],
+            "additionalProperties": False,
+        },
+        "previous_tool_review": {"anyOf": [{
+                "type": "object",
+                "properties": {
+                    "decision": {"type": "string", "enum": [
+                        "accept", "reject", "uncertain"]},
+                    "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": (
+                            "Natural-language reason for accepting, rejecting, "
+                            "or leaving the specialist proposal uncertain."
+                        ),
+                    },
+                },
+                "required": ["decision", "reason"],
+                "additionalProperties": False,
+            }, {"type": "null"}]},
+        "page_update": {"anyOf": [_PAGE_UPDATE_SCHEMA, {"type": "null"}]},
+        "entry_review": {"anyOf": [_ENTRY_REVIEW_SCHEMA, {"type": "null"}]},
+        "action": {
+            "type": "object",
+            "properties": {
+                "tool_name": {"type": "string"},
+                "tool_arguments": {
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
+                    "additionalProperties": False,
+                },
+            },
+            "required": ["tool_name", "tool_arguments"],
+            "additionalProperties": False,
+        },
+    },
+    "required": ["screen", "reason", "action"],
+    "additionalProperties": False,
+}
+
+
+def response_schema_for_tools(
+    tool_catalog: Sequence[Dict[str, Any]],
+    *,
+    has_previous: bool = False,
+    requires_tool_review: bool = False,
+    requires_entry_review: bool = False,
+) -> Dict[str, Any]:
+    """Build the smallest state-specific response schema for this turn."""
+    variants: List[Dict[str, Any]] = []
+    base_action = RESPONSE_SCHEMA["properties"]["action"]
+    for item in tool_catalog:
+        name = str(item.get("name") or "").strip()
+        arguments = item.get("input_schema")
+        if not name or not isinstance(arguments, dict):
+            continue
+        variant = deepcopy(base_action)
+        variant["properties"]["tool_name"] = {
+            "type": "string", "enum": [name],
+        }
+        variant["properties"]["tool_arguments"] = deepcopy(arguments)
+        variants.append(variant)
+    if not variants:
+        raise ValueError("at least one strict tool schema must be exposed")
+    schema = deepcopy(RESPONSE_SCHEMA)
+    schema["properties"]["action"] = {"anyOf": [*variants, {"type": "null"}]}
+    if not has_previous:
+        schema["properties"].pop("previous_action", None)
+    if not requires_tool_review:
+        schema["properties"].pop("previous_tool_review", None)
+    if requires_entry_review:
+        schema["properties"].pop("page_update", None)
+        schema["properties"]["action"] = {"type": "null"}
+    else:
+        schema["properties"].pop("entry_review", None)
+    schema["required"] = ["screen", "reason", "action"]
+    if has_previous:
+        schema["required"].append("previous_action")
+    if requires_tool_review:
+        schema["required"].append("previous_tool_review")
+    if requires_entry_review:
+        schema["required"].append("entry_review")
+    return schema
+
+
+def _require_model_reason(
+    payload: Dict[str, Any],
+    *,
+    role: str,
+) -> Dict[str, Any]:
+    """Reject a model judgment that gives no human-readable rationale."""
+    if not str(payload.get("reason") or "").strip():
+        raise RuntimeError(f"{role} returned no non-empty reason")
+    return payload

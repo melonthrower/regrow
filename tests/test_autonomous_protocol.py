@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 
-import pytest
 from PIL import Image
 
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_protocol import (
@@ -67,7 +66,12 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "也必须作为候选登记" in SURVEY_PAGE_PROMPT
     assert "不要填写新 entry_id" in SURVEY_PAGE_PROMPT
     assert "未写入项及其可读原因" in SURVEY_PAGE_PROMPT
-    assert "bbox 是可选当前帧观察，不是滚动执行门" in SURVEY_PAGE_PROMPT
+    assert "active interaction surface" in SURVEY_PAGE_PROMPT
+    assert "始终排除桌面顶栏" in SURVEY_PAGE_PROMPT
+    assert "Region 是否成立不取决于" in SURVEY_PAGE_PROMPT
+    assert "首次 record_regions 提议的每个新 Region" in SURVEY_PAGE_PROMPT
+    assert "相邻 Region 可以接边" in SURVEY_PAGE_PROMPT
+    assert "后续只更新既有 Region" in SURVEY_PAGE_PROMPT
     assert "不等于其下方 Region 已观察完整" in SURVEY_PAGE_PROMPT
     assert "不要求它是已登记 Region" in SURVEY_PAGE_PROMPT
     assert "last_scroll_result" in PROTOCOL_PROMPT
@@ -75,11 +79,13 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "不得原样重试" in PROTOCOL_PROMPT
     assert "连续重复相同动作且没有可见变化时必须换方向" in PROTOCOL_PROMPT
     assert "coverage_complete=true" in PROTOCOL_PROMPT
-    assert "screen.name 是当前功能页面在全局图中的规范节点名" in PROTOCOL_PROMPT
+    assert "screen.name 是稳定功能位置的 Page 规范名" in PROTOCOL_PROMPT
+    assert "screen.variant" in PROTOCOL_PROMPT
+    assert "material Variant" in PROTOCOL_PROMPT
     assert "每轮回复都必须填写一个非空的顶层 reason" in PROTOCOL_PROMPT
-    assert "直接属于该干扰本身的可见可交互控件" in PROTOCOL_PROMPT
-    assert "不得臆造控件或借用" in PROTOCOL_PROMPT
-    assert "不能描述想达到的效果" in PROTOCOL_PROMPT
+    assert "恢复策略交给独立 specialist" in PROTOCOL_PROMPT
+    assert "不要直接猜测关闭控件、悬停位置或借用其他界面的" in PROTOCOL_PROMPT
+    assert "也不要把干扰登记为应用功能" in PROTOCOL_PROMPT
     assert "没有遮挡、阻止或使当前阶段目标无法可靠判断" in PROTOCOL_PROMPT
     assert "不要为了清理界面而主动关闭" in PROTOCOL_PROMPT
     assert "仅位于不同 Page 不是重新点击的理由" in EXPLORE_ENTRY_PROMPT
@@ -117,6 +123,10 @@ def test_protocol_prompt_exposes_only_the_current_stage_contract() -> None:
     record = protocol_prompt_for("survey_page", "record_regions")
     assert "一次 page_update 批量登记" in record
     assert "不要把所有 Region 机械拆成逐个调查轮次" in record
+    assert "每个 Region 都必须填写" in record
+    assert "只划分该 active surface" in record
+    assert "提交前逐一删除应用外表面、窗口管理控件" in record
+    assert "不要输出一个已知不合规 Region" in record
     assert "当前阶段是 record_regions" not in survey
 
     equivalence = protocol_prompt_for(
@@ -156,6 +166,10 @@ def test_entry_reviewer_uses_primary_function_candidate_boundary() -> None:
     assert "最小化、最大化/还原和关闭" in prompt
     assert "deferred_regions" in prompt
     assert "不能只因现有候选清晰" in prompt
+    assert "不要求已存在于 candidates" in prompt
+    assert "missed_entries" not in prompt
+    assert "不是可见控件的封闭清单" in prompt
+    assert "不得声称没有其他入口或覆盖完整" in prompt
     assert "Help" not in prompt
     assert "Clock" not in prompt
 
@@ -207,6 +221,10 @@ def test_observe_registers_natural_page_and_merges_local_control_memory() -> Non
         "summary": "Recent conversations",
         "surface_kind": "main",
         "identity_status": "known",
+            "variants": [{
+                "name": "default",
+                "visible_predicates": [],
+            }],
     }]
     assert "regions" not in shown["pages"][0]
     details = natural_map.serializable()["page_details"][0]
@@ -367,6 +385,9 @@ def test_page_identity_receives_current_frame_map_and_returns_evidence() -> None
     assert evidence.data == {
         "page_name": "Chats",
         "matched_page_name": "Chats",
+        "variant_name": "default",
+        "variant_identity": "known",
+        "visible_predicates": [],
         "surface_kind": "page",
         "summary": "The chat list is visible.",
         "supporting_evidence": ["same navigation and list layout"],
@@ -375,13 +396,12 @@ def test_page_identity_receives_current_frame_map_and_returns_evidence() -> None
         "reason": "Dynamic content changed but the operable page did not.",
     }
     assert requests[0]["current_screenshot"] == current
-    assert requests[0]["registered_pages"][0][
+    assert requests[0]["registered_pages"][0]["variants"][0][
         "representative_screenshot"] == representative
     assert requests[0]["registered_page_count"] == 1
     assert requests[0]["arrival_context"]["source_page"] == "Home"
     assert requests[0]["arrival_context"]["via_control"] == "Open chats"
-    assert "共同背景" in requests[0]["specialist_prompt"]
-    assert "临时弹窗" in requests[0]["specialist_prompt"]
+    assert "specialist_prompt" not in requests[0]
     assert requests[0]["previous_tool_feedback"]["correction"] == (
         "compare the foreground dialog")
 
@@ -393,6 +413,9 @@ def test_page_identity_has_no_interruption_identity_status() -> None:
     assert PAGE_IDENTITY_RESPONSE_SCHEMA["properties"]["reason"][
         "minLength"
     ] == 1
+    assert PAGE_IDENTITY_RESPONSE_SCHEMA["properties"]["variant_identity"][
+        "enum"
+    ] == ["known", "new", "uncertain"]
     assert "不负责识别、分类或关闭临时弹窗" in PAGE_IDENTITY_SPECIALIST_PROMPT
 
 
@@ -415,7 +438,7 @@ def test_page_identity_without_reason_is_returned_as_uncertain() -> None:
 
     assert evidence.status == "uncertain"
     assert evidence.data["reason"] == (
-        "page identity resolver returned no non-empty reason"
+        "独立 Page Identity specialist 没有说明判断依据，页面身份保持未决。"
     )
 
 
@@ -451,7 +474,7 @@ def test_page_identity_allows_clear_root_page_without_old_candidates() -> None:
     assert evidence.data["page_name"] == "Chats"
     assert requests[0]["registered_page_count"] == 0
     assert requests[0]["registered_pages"] == []
-    assert "根页面初始化" in requests[0]["specialist_prompt"]
+    assert "specialist_prompt" not in requests[0]
 
 
 def test_unknown_suspected_names_fall_back_to_registered_pages() -> None:
@@ -524,6 +547,76 @@ def test_unresolved_identity_and_duplicate_new_name_do_not_pollute_map() -> None
         screenshot=_png("black"))
     assert "existing natural name" in issue
     assert len(natural_map.prompt_view()["pages"]) == 1
+
+
+def test_material_variants_are_page_scoped_and_fail_closed() -> None:
+    natural_map = NaturalExplorationMap()
+    page_name, issue = natural_map.observe(
+        name="World",
+        summary="World clock",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=_png("white"),
+        variant_name="world.empty",
+        variant_identity="new",
+        visible_predicates=["City list is empty"],
+    )
+    assert (page_name, issue) == ("World", "")
+    first_id = natural_map.variant_id("World", "world.empty")
+
+    page_name, issue = natural_map.observe(
+        name="World",
+        summary="World clock",
+        identity="known",
+        matched_page_name="World",
+        surface_kind="dialog",
+        regions=(),
+        screenshot=_png("blue"),
+        variant_name="world.add_dialog",
+        variant_identity="new",
+        visible_predicates=["City search input is visible"],
+    )
+    assert (page_name, issue) == ("World", "")
+    second_id = natural_map.variant_id("World", "world.add_dialog")
+    assert first_id and second_id and first_id != second_id
+    assert len(natural_map.pages["World"]["variants"]) == 2
+    assert "identity_status" not in natural_map.variant_facts(
+        "World", "world.add_dialog")
+    assert natural_map.variant_id("World", "world.unknown") == ""
+    assert natural_map.variant_facts("World", "world.unknown") == {}
+
+
+    _page_name, duplicate_issue = natural_map.observe(
+        name="World",
+        summary="World clock",
+        identity="known",
+        matched_page_name="World",
+        surface_kind="dialog",
+        regions=(),
+        screenshot=_png("blue"),
+        variant_name="world.add_dialog",
+        variant_identity="new",
+        visible_predicates=["City search input is visible"],
+    )
+    assert "reuses an existing natural name" in duplicate_issue
+    assert len(natural_map.pages["World"]["variants"]) == 2
+
+    _page_name, unknown_issue = natural_map.observe(
+        name="World",
+        summary="World clock",
+        identity="known",
+        matched_page_name="World",
+        surface_kind="page",
+        regions=(),
+        screenshot=_png("green"),
+        variant_name="world.unknown",
+        variant_identity="known",
+        visible_predicates=["Unknown state"],
+    )
+    assert "known variant is not registered" in unknown_issue
+    assert len(natural_map.pages["World"]["variants"]) == 2
 
 
 def test_page_map_does_not_bind_identity_by_screenshot_bytes() -> None:

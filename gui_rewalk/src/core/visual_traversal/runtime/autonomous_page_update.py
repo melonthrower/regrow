@@ -1,0 +1,870 @@
+"""Qwen autonomous Page-update validation and correction ledger."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import asdict
+from typing import Any, Dict, List, Optional, Sequence
+
+from .autonomous_agent import REGION_REVIEW_ATTEMPT_LIMIT
+from .autonomous_context import _region_group_candidates
+from .autonomous_prompt import _rejection_feedback
+from .autonomous_region_tools import screenshot_frame_id
+from .autonomous_runtime import (
+    AutonomousTraversalRuntime,
+    _register_scene,
+)
+from .autonomous_turn import (
+    AutonomousTurn,
+    ObservedScene,
+    PageUpdate,
+    PendingAction,
+    PendingPageIdentity,
+    _optional_bbox,
+    _page_key,
+)
+
+
+def _reject_no_change_identity_conflict(
+    pending: Optional[PendingAction],
+    turn: AutonomousTurn,
+    settlement_page: str,
+    reported_variant: str,
+    history: List[Dict[str, Any]],
+) -> bool:
+    """Reject no-change when the same turn binds another Page or Variant."""
+    if (
+        pending is None
+        or pending.assessment is None
+        or pending.assessment.outcome != "no_visible_change"
+        or not settlement_page
+    ):
+        return False
+    source = pending.source
+    if (
+        _page_key(settlement_page) == _page_key(source.page_name)
+        and (
+            not source.variant_name
+            or _page_key(reported_variant) == _page_key(source.variant_name)
+        )
+    ):
+        return False
+    detail = (
+        "previous_action reports no_visible_change, but the same turn places "
+        "the current screenshot on a different Page or material Variant: "
+        f"source={source.page_name!r}/{source.variant_name!r}, reported="
+        f"{settlement_page!r}/{reported_variant!r}."
+    )
+    history.append({
+        "kind": "previous_action_feedback",
+        "screen": turn.screen_name,
+        "target": pending.target,
+        "outcome": "assessment_rejected",
+        "detail": detail,
+        "rejection": _rejection_feedback(
+            "previous_action_page_conflict",
+            detail,
+            retry_after="previous_action_and_page_reassessed",
+            correction=(
+                f"Keep screen.name={source.page_name!r} and "
+                f"screen.variant.name={source.variant_name!r} when the "
+                "pending action produced no visible change. If the source "
+                "binding is disputed, report uncertain and call page_identity "
+                "or report "
+                "the identity-ledger error; do not bind a different known/new "
+                "identity."
+            ),
+        ),
+    })
+    pending.assessment = None
+    return True
+
+
+def _page_update_item_rejection(
+    kind: str,
+    index: int,
+    raw: Any,
+    *,
+    error_code: str,
+    field_name: str,
+    reason: str,
+) -> Dict[str, Any]:
+    result: Dict[str, Any] = {
+        "kind": kind,
+        "index": index,
+        "error_code": error_code,
+        "field": field_name,
+        "reason": reason[:300],
+    }
+    if isinstance(raw, dict):
+        region_name = raw.get("name") if kind == "region" else raw.get(
+            "region_name")
+        target = raw.get("target") if kind == "new_entry" else None
+        if isinstance(region_name, str) and region_name.strip():
+            result["region_name"] = region_name.strip()[:160]
+        if isinstance(target, str) and target.strip():
+            result["target"] = target.strip()[:160]
+    return result
+
+
+def _normalize_page_region_item(
+    raw: Any,
+    index: int,
+) -> tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    if not isinstance(raw, dict):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_item", field_name="",
+            reason="Region item must be an object")
+    allowed = {
+        "name", "summary", "survey_memory", "bbox_1000",
+        "coverage_complete", "equivalent_to_region_ref",
+        "equivalence_reason",
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="unsupported_field",
+            field_name=unknown[0],
+            reason=f"unsupported field(s): {', '.join(unknown)}")
+    name = raw.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="missing_required",
+            field_name="name", reason="name must be a non-empty string")
+    summary = raw.get("summary", "")
+    if not isinstance(summary, str):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_type",
+            field_name="summary", reason="summary must be a string")
+    survey_memory = raw.get("survey_memory", "")
+    if not isinstance(survey_memory, str):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_type",
+            field_name="survey_memory",
+            reason="survey_memory must be a string")
+    equivalent_to_region_ref = raw.get("equivalent_to_region_ref", "")
+    if equivalent_to_region_ref is None:
+        equivalent_to_region_ref = ""
+    if not isinstance(equivalent_to_region_ref, str):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_type",
+            field_name="equivalent_to_region_ref",
+            reason="equivalent_to_region_ref must be a string")
+    equivalence_reason = raw.get("equivalence_reason", "")
+    if not isinstance(equivalence_reason, str):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_type",
+            field_name="equivalence_reason",
+            reason="equivalence_reason must be a string")
+    bbox, error = _optional_bbox(raw.get("bbox_1000"), "bbox_1000")
+    if error:
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_bbox",
+            field_name="bbox_1000", reason=error)
+    complete = raw.get("coverage_complete")
+    if not isinstance(complete, bool):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_type",
+            field_name="coverage_complete",
+            reason="coverage_complete must be a boolean")
+    return {
+        "name": name.strip()[:160],
+        "summary": summary.strip()[:500],
+        "survey_memory": survey_memory.strip()[:1200],
+        "equivalent_to_region_ref": (
+            equivalent_to_region_ref.strip()[:80]),
+        "equivalence_reason": equivalence_reason.strip()[:500],
+        "bbox_1000": bbox,
+        "coverage_complete": complete,
+    }, None
+
+
+def _normalize_new_entry_item(
+    raw: Any,
+    index: int,
+) -> tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    if not isinstance(raw, dict):
+        return None, _page_update_item_rejection(
+            "new_entry", index, raw, error_code="invalid_item", field_name="",
+            reason="new_entry item must be an object")
+    allowed = {
+        "region_name", "target", "bbox_1000", "equivalent_occurrences",
+        "equivalent_to_entry_id",
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        return None, _page_update_item_rejection(
+            "new_entry", index, raw, error_code="unsupported_field",
+            field_name=unknown[0],
+            reason=f"unsupported field(s): {', '.join(unknown)}")
+    region_name = raw.get("region_name")
+    target = raw.get("target")
+    for field_name, value in (("region_name", region_name), ("target", target)):
+        if not isinstance(value, str) or not value.strip():
+            return None, _page_update_item_rejection(
+                "new_entry", index, raw, error_code="missing_required",
+                field_name=field_name,
+                reason=f"{field_name} must be a non-empty string")
+    bbox, error = _optional_bbox(raw.get("bbox_1000"), "bbox_1000")
+    if error:
+        return None, _page_update_item_rejection(
+            "new_entry", index, raw, error_code="invalid_bbox",
+            field_name="bbox_1000", reason=error)
+    occurrences = raw.get("equivalent_occurrences", [])
+    if not isinstance(occurrences, list):
+        return None, _page_update_item_rejection(
+            "new_entry", index, raw, error_code="invalid_type",
+            field_name="equivalent_occurrences",
+            reason="equivalent_occurrences must be an array")
+    normalized_occurrences: List[Dict[str, Any]] = []
+    for occurrence_index, occurrence in enumerate(occurrences):
+        field_prefix = f"equivalent_occurrences[{occurrence_index}]"
+        if not isinstance(occurrence, dict):
+            return None, _page_update_item_rejection(
+                "new_entry", index, raw, error_code="invalid_item",
+                field_name=field_prefix, reason="occurrence must be an object")
+        unknown = sorted(set(occurrence) - {"target", "bbox_1000"})
+        if unknown:
+            return None, _page_update_item_rejection(
+                "new_entry", index, raw, error_code="unsupported_field",
+                field_name=f"{field_prefix}.{unknown[0]}",
+                reason=f"unsupported occurrence field(s): {', '.join(unknown)}")
+        occurrence_target = occurrence.get("target")
+        if not isinstance(occurrence_target, str) or not occurrence_target.strip():
+            return None, _page_update_item_rejection(
+                "new_entry", index, raw, error_code="missing_required",
+                field_name=f"{field_prefix}.target",
+                reason="occurrence target must be a non-empty string")
+        occurrence_bbox, error = _optional_bbox(
+            occurrence.get("bbox_1000"), f"{field_prefix}.bbox_1000")
+        if error:
+            return None, _page_update_item_rejection(
+                "new_entry", index, raw, error_code="invalid_bbox",
+                field_name=f"{field_prefix}.bbox_1000", reason=error)
+        normalized_occurrences.append({
+            "target": occurrence_target.strip()[:160],
+            "bbox_1000": occurrence_bbox,
+        })
+    equivalent_to_entry_id = raw.get("equivalent_to_entry_id", "")
+    if equivalent_to_entry_id is None:
+        equivalent_to_entry_id = ""
+    if not isinstance(equivalent_to_entry_id, str):
+        return None, _page_update_item_rejection(
+            "new_entry", index, raw, error_code="invalid_type",
+            field_name="equivalent_to_entry_id",
+            reason="equivalent_to_entry_id must be a string")
+    return {
+        "region_name": region_name.strip()[:160],
+        "target": target.strip()[:160],
+        "bbox_1000": bbox,
+        "equivalent_occurrences": normalized_occurrences,
+        "equivalent_to_entry_id": equivalent_to_entry_id.strip()[:80],
+    }, None
+
+
+def _page_update_item_key(item: Dict[str, Any]) -> str:
+    kind = str(item.get("kind") or "").strip()
+    region_key = _page_key(item.get("region_name"))
+    if kind == "region":
+        if region_key:
+            return f"region:{region_key}"
+        return f"invalid_region:{item.get('index', -1)}"
+    target_key = _page_key(item.get("target"))
+    if kind == "new_entry":
+        if region_key and target_key:
+            return f"entry:{region_key}:{target_key}"
+        return f"invalid_entry:{item.get('index', -1)}"
+    if kind == "page_update":
+        return "page_update"
+    return ""
+
+
+def _update_page_corrections(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    *,
+    accepted_keys: Sequence[str],
+    rejected_items: Sequence[Dict[str, Any]],
+    resolved_keys: Sequence[str] = (),
+) -> None:
+    page_key = _page_key(page_name)
+    pending = dict(host.page_update_corrections.get(page_key) or {})
+    for item_key in resolved_keys:
+        pending.pop(str(item_key), None)
+    for item_key in accepted_keys:
+        pending.pop(str(item_key), None)
+    accepted_entry_targets = {
+        str(item_key).split(":", 2)[2]
+        for item_key in accepted_keys
+        if str(item_key).startswith("entry:")
+        and len(str(item_key).split(":", 2)) == 3
+    }
+    for item_key, item in list(pending.items()):
+        if (
+            item.get("kind") == "new_entry"
+            and item.get("field") == "region_name"
+            and _page_key(item.get("target")) in accepted_entry_targets
+        ):
+            # A valid replacement for the same entry target closes a rejected
+            # Region binding even though the corrected Region changes its key.
+            pending.pop(item_key, None)
+    for item in rejected_items:
+        item_key = _page_update_item_key(item)
+        if item_key:
+            pending[item_key] = {
+                key: item.get(key) for key in (
+                    "kind", "region_name", "target", "field",
+                    "error_code", "reason", "region_ref", "canonical_name",
+                    "proposed_regions", "proposed_entries",
+                    "review", "frame_id", "review_attempt",
+                    "review_exhausted",
+                ) if item.get(key) not in (None, "")
+            }
+    if pending:
+        host.page_update_corrections[page_key] = pending
+    else:
+        host.page_update_corrections.pop(page_key, None)
+
+
+def _region_review_required(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+) -> bool:
+    """Review only new Region partitions or new shared-Region bindings."""
+    if (
+        update.regions
+        and _page_key(update.page_name) in host.pending_page_resurveys
+    ):
+        # A same-Page action may have revealed a new active surface. Reusing
+        # only old Region names is not proof that the current partition is
+        # still complete, so the independent partition review must see it.
+        return True
+    state = host.region_states.get(_page_key(update.page_name))
+    existing = {
+        _page_key(item.get("name")): item
+        for item in (state.snapshot().get("regions") if state else []) or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    for index, raw in enumerate(update.regions):
+        normalized, rejection = _normalize_page_region_item(raw, index)
+        if rejection is not None or normalized is None:
+            continue
+        current = existing.get(_page_key(normalized.get("name"))) or {}
+        requested_ref = str(
+            normalized.get("equivalent_to_region_ref") or "").strip()
+        if not current:
+            return True
+        if requested_ref and requested_ref != str(
+                current.get("region_ref") or "").strip():
+            return True
+    return False
+
+
+def _reject_misaligned_survey_region_update(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+    history: List[Dict[str, Any]],
+) -> str:
+    """Reject sibling-only writes while one Region survey is assigned."""
+    task = host.exploration_task
+    if (
+        task is None
+        or task.task_type != "survey_page"
+        or task.phase != "survey_region"
+        or not task.region_name
+        or _page_key(task.page_name) != _page_key(update.page_name)
+    ):
+        return ""
+
+    submitted_names = []
+    submitted_names.extend(
+        str(item.get("name") or "").strip()
+        for item in update.regions
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    )
+    submitted_names.extend(
+        str(item.get("region_name") or "").strip()
+        for item in update.new_entries
+        if isinstance(item, dict)
+        and str(item.get("region_name") or "").strip()
+    )
+    if _page_key(task.region_name) in {
+            _page_key(name) for name in submitted_names}:
+        return ""
+
+    submitted = ", ".join(dict.fromkeys(submitted_names)) or "no Region"
+    reason = (
+        f"survey_region currently assigns Region {task.region_name!r}, but "
+        f"page_update touched {submitted} and omitted the assigned Region. "
+        "No Region or entry facts from this update were written. Include the "
+        "assigned Region; same-frame sibling updates may accompany it."
+    )
+    rejected = {
+        "kind": "region",
+        "index": -1,
+        "region_name": task.region_name,
+        "error_code": "survey_region_target_missing",
+        "field": "regions",
+        "reason": reason[:500],
+    }
+    history.append({
+        "kind": "page_update_result",
+        "screen": task.page_name,
+        "status": "rejected",
+        "accepted_regions": [],
+        "created_entries": [],
+        "rejected_items": [rejected],
+        "rejection": _rejection_feedback(
+            "survey_region_target_missing",
+            reason,
+            retry_after="assigned_region_is_included",
+            correction=(
+                "Update the Region named by the current survey task. Other "
+                "visible Regions may be included only in the same update."
+            ),
+        ),
+    })
+    return reason
+
+
+def _region_review_rejection(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+    scene: Optional[ObservedScene],
+    history: List[Dict[str, Any]],
+    *,
+    reason: str,
+    review: Optional[Dict[str, Any]] = None,
+    review_attempt: int,
+) -> str:
+    page_name = scene.page_name if scene is not None else update.page_name
+    exhausted = review_attempt >= REGION_REVIEW_ATTEMPT_LIMIT
+    rejected = {
+        "kind": "page_update",
+        "index": -1,
+        "error_code": (
+            "region_review_exhausted" if exhausted
+            else "region_review_rejected"
+        ),
+        "field": "regions",
+        "reason": str(reason or "Region review rejected the proposal")[:800],
+        "proposed_regions": deepcopy(update.regions),
+        "proposed_entries": deepcopy(update.new_entries),
+        "review": deepcopy(review) if isinstance(review, dict) else {},
+        "frame_id": (
+            screenshot_frame_id(scene.screenshot) if scene is not None else ""
+        ),
+        "review_attempt": review_attempt,
+        "review_exhausted": exhausted,
+    }
+    _update_page_corrections(
+        host, page_name, accepted_keys=(), rejected_items=[rejected])
+    history.append({
+        "kind": "region_review_result",
+        "screen": page_name,
+        "status": "final_rejected" if exhausted else "rejected",
+        "review_attempt": review_attempt,
+        "review_attempt_limit": REGION_REVIEW_ATTEMPT_LIMIT,
+        "detail": rejected["reason"],
+        **({"review": deepcopy(review)} if review else {}),
+        "rejection": _rejection_feedback(
+            rejected["error_code"],
+            rejected["reason"],
+            retry_after=(
+                "none_region_review_final_rejection" if exhausted
+                else "main_agent_resubmits_region_partition"
+            ),
+            correction=(
+                "The Region discussion reached its third Reviewer decision, so "
+                "this proposal is finally rejected and cannot be committed."
+                if exhausted else
+                "Compare the complete Reviewer verdict with the latest screenshot, "
+                "then resubmit a complete revised Region partition and explain "
+                "which Reviewer points were accepted or disputed."
+            ),
+        ),
+    })
+    return rejected["reason"]
+
+def _review_region_proposal(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+    scene: Optional[ObservedScene],
+    screenshot: bytes,
+    history: List[Dict[str, Any]],
+    *,
+    main_agent_reason: str,
+) -> tuple[Optional[PageUpdate], str]:
+    """Run at most three independent Region reviews for one discussion."""
+    alignment_issue = _reject_misaligned_survey_region_update(
+        host, update, history)
+    if alignment_issue:
+        return None, alignment_issue
+    if not _region_review_required(host, update):
+        return update, ""
+    page_key = _page_key(update.page_name)
+    page_corrections = host.page_update_corrections.get(page_key, {}) or {}
+    pending_record = page_corrections.get("page_update") or {}
+    previous_attempt = int(pending_record.get("review_attempt") or 0)
+    if pending_record.get("review_exhausted") is True:
+        rejected_frame_id = str(pending_record.get("frame_id") or "")
+        current_frame_id = screenshot_frame_id(screenshot)
+        if (
+            rejected_frame_id
+            and current_frame_id
+            and rejected_frame_id != current_frame_id
+        ):
+            page_corrections.pop("page_update", None)
+            if page_corrections:
+                host.page_update_corrections[page_key] = page_corrections
+            else:
+                host.page_update_corrections.pop(page_key, None)
+            history.append({
+                "kind": "region_review_discussion_reopened",
+                "screen": update.page_name,
+                "outcome": "new_visual_evidence",
+                "detail": (
+                    "The prior final Region rejection belonged to an older "
+                    "screenshot. A new Region discussion may now start from "
+                    "the latest visual evidence."
+                ),
+            })
+            pending_record = {}
+            previous_attempt = 0
+        else:
+            return None, str(
+                pending_record.get("reason")
+                or "Region review discussion is finally rejected"
+            )
+    review_attempt = previous_attempt + 1
+    previous_review = (
+        deepcopy(pending_record.get("review") or {})
+        if previous_attempt else {}
+    )
+    if scene is None:
+        return update, ""
+    canonical_page = host.protocol_map.canonical_page_name(update.page_name)
+    if not canonical_page or _page_key(canonical_page) != _page_key(
+            scene.page_name):
+        return update, ""
+    if not callable(host.region_reviewer):
+        reason = "independent Region Reviewer is unavailable"
+        return None, _region_review_rejection(
+            host, update, scene, history, reason=reason,
+            review_attempt=review_attempt,
+        )
+
+    all_candidates = _region_group_candidates(host)
+    available_refs = {
+        str(item.get("region_ref") or "").strip()
+        for item in all_candidates
+        if str(item.get("region_ref") or "").strip()
+    }
+    referenced_pairs: Dict[tuple[str, str], Dict[str, Any]] = {}
+    requested_refs: set[str] = set()
+    for raw in update.regions:
+        if not isinstance(raw, dict):
+            continue
+        region_name = str(raw.get("name") or "").strip()
+        region_ref = str(
+            raw.get("equivalent_to_region_ref") or "").strip()
+        if (
+            not region_name
+            or not region_ref
+            or region_ref not in available_refs
+        ):
+            continue
+        key = (_page_key(region_name), region_ref)
+        referenced_pairs[key] = {
+            "region_name": region_name,
+            "region_ref": region_ref,
+        }
+        requested_refs.add(region_ref)
+
+    candidates = [
+        deepcopy(item) for item in all_candidates
+        if str(item.get("region_ref") or "").strip() in requested_refs
+    ]
+    state = host.region_states.get(_page_key(canonical_page))
+    existing_regions = (
+        deepcopy(state.snapshot().get("regions") or []) if state else []
+    )
+    request = {
+        "current_screenshot": screenshot,
+        "page_name": canonical_page,
+        "main_agent_reason": str(main_agent_reason or "").strip(),
+        "existing_regions": existing_regions,
+        "proposed_regions": deepcopy(update.regions),
+        "proposed_entries": deepcopy(update.new_entries),
+        "equivalence_candidates": candidates,
+        "review_attempt": review_attempt,
+        "review_attempt_limit": REGION_REVIEW_ATTEMPT_LIMIT,
+        "previous_review": previous_review,
+    }
+    try:
+        result = host.region_reviewer(request)
+    except Exception as exc:
+        reason = (
+            "独立 Region Reviewer 本轮没有返回可用判断；当前 Region 提案和"
+            "正式账本均未改变。请根据同一截图重新复核。")
+        return None, _region_review_rejection(
+            host, update, scene, history, reason=reason,
+            review_attempt=review_attempt,
+        )
+    if not isinstance(result, dict):
+        reason = (
+            "独立 Region Reviewer 本轮没有给出完整裁决；当前提案未写账。")
+        return None, _region_review_rejection(
+            host, update, scene, history, reason=reason,
+            review_attempt=review_attempt,
+        )
+
+    decision = str(result.get("decision") or "").strip().casefold()
+    review_reason = str(result.get("reason") or "").strip()
+    partition_issues = result.get("partition_issues")
+    checks = result.get("equivalence_checks")
+    invalid_review_shape = (
+        decision not in {"approve", "reject", "uncertain"}
+        or not isinstance(partition_issues, list)
+        or not isinstance(checks, list)
+        or not review_reason
+    )
+    if not isinstance(partition_issues, list):
+        partition_issues = []
+    if not isinstance(checks, list):
+        checks = []
+    normalized_partition_issues: List[str] = []
+    for item in partition_issues:
+        issue = str(item).strip() if isinstance(item, str) else ""
+        if not issue:
+            invalid_review_shape = True
+            continue
+        normalized_partition_issues.append(issue[:800])
+
+    checked_pairs: Dict[tuple[str, str], Dict[str, Any]] = {}
+    invalid_check = False
+    for raw in checks:
+        if not isinstance(raw, dict):
+            invalid_check = True
+            continue
+        region_name = str(raw.get("region_name") or "").strip()
+        region_ref = str(raw.get("region_ref") or "").strip()
+        verdict = str(raw.get("verdict") or "").strip().casefold()
+        reason = str(raw.get("reason") or "").strip()
+        key = (_page_key(region_name), region_ref)
+        if (not region_name or not region_ref
+                or verdict not in {"same", "different", "uncertain"}
+                or not reason or key in checked_pairs):
+            invalid_check = True
+            continue
+        checked_pairs[key] = {
+            "region_name": region_name,
+            "region_ref": region_ref,
+            "verdict": verdict,
+            "reason": reason[:800],
+        }
+    pair_mismatch = set(checked_pairs) != set(referenced_pairs)
+    uncertain_equivalence = any(
+        item["verdict"] == "uncertain" for item in checked_pairs.values())
+    approved = (
+        decision == "approve"
+        and not normalized_partition_issues
+        and not invalid_review_shape
+        and not invalid_check
+        and not pair_mismatch
+        and not uncertain_equivalence
+        and bool(review_reason)
+    )
+    if not approved:
+        details: List[str] = []
+        details.extend(
+            f"partition issue: {item}"
+            for item in normalized_partition_issues[:4]
+        )
+        if invalid_review_shape:
+            details.append("Region Reviewer returned an invalid result shape")
+        if invalid_check or pair_mismatch:
+            details.append("equivalence checks do not match the proposal")
+        if uncertain_equivalence:
+            details.append("Region equivalence remains uncertain")
+        if review_reason:
+            details.append(f"Reviewer: {review_reason}")
+        reason = "; ".join(details) or "Region Reviewer did not approve"
+        return None, _region_review_rejection(
+            host, update, scene, history, reason=reason, review=result,
+            review_attempt=review_attempt,
+        )
+
+    # Approval covers the current complete Region partition, so it supersedes
+    # older Region-item corrections even when the Agent renamed a Region.
+    # Entry corrections remain independent, and later runtime validation can
+    # add fresh Region corrections using the current proposal names.
+    resolved_correction_keys = ["page_update"]
+    resolved_correction_keys.extend(
+        key for key, item in (
+            host.page_update_corrections.get(
+                _page_key(canonical_page), {}) or {}
+        ).items()
+        if item.get("kind") == "region"
+    )
+    _update_page_corrections(
+        host, canonical_page,
+        accepted_keys=resolved_correction_keys, rejected_items=(),
+    )
+    reviewed_regions: List[Any] = []
+    for raw in update.regions:
+        if not isinstance(raw, dict):
+            reviewed_regions.append(deepcopy(raw))
+            continue
+        reviewed = deepcopy(raw)
+        region_name = str(reviewed.get("name") or "").strip()
+        region_ref = str(
+            reviewed.get("equivalent_to_region_ref") or "").strip()
+        check = checked_pairs.get((_page_key(region_name), region_ref))
+        if check is not None:
+            if check["verdict"] == "different":
+                reviewed["equivalent_to_region_ref"] = ""
+            reviewed["equivalence_reason"] = check["reason"]
+        reviewed_regions.append(reviewed)
+    reviewed_update = PageUpdate(
+        page_name=update.page_name,
+        regions=reviewed_regions,
+        new_entries=deepcopy(update.new_entries),
+    )
+    history.append({
+        "kind": "region_review_result",
+        "screen": canonical_page,
+        "status": "accepted",
+        "review_attempt": review_attempt,
+        "review_attempt_limit": REGION_REVIEW_ATTEMPT_LIMIT,
+        "detail": review_reason[:800],
+        "review": deepcopy(result),
+    })
+    return reviewed_update, ""
+def _pending_identity_view(
+    pending: Optional[PendingPageIdentity],
+) -> Optional[Dict[str, Any]]:
+    if pending is None:
+        return None
+    return {"feedback": _page_identity_feedback(
+        pending.status, pending.data, pending_review=True)}
+
+
+def _page_identity_feedback(
+    status: str,
+    data: Dict[str, Any],
+    *,
+    pending_review: bool,
+) -> str:
+    """Translate a specialist result into one readable message for the Agent."""
+    page_name = str(
+        data.get("matched_page_name") or data.get("page_name") or ""
+    ).strip()
+    variant_name = str(data.get("variant_name") or "").strip()
+    variant_identity = str(
+        data.get("variant_identity") or "uncertain").strip()
+    if status == "known":
+        page_verdict = f"当前界面属于已登记 Page“{page_name}”"
+    elif status == "new":
+        page_verdict = f"当前界面是尚未登记的新 Page“{page_name}”"
+    else:
+        page_verdict = "目前无法可靠确定当前 Page"
+    variant_verdict = {
+        "known": f"并匹配已登记 Variant“{variant_name}”",
+        "new": f"其中“{variant_name}”是新的 material Variant",
+        "uncertain": "且 Variant 身份仍不确定",
+    }.get(variant_identity, "且 Variant 身份仍不确定")
+    parts = [
+        f"Page Identity specialist 判断：{page_verdict}，{variant_verdict}。"
+    ]
+    reason = str(data.get("reason") or "").strip()
+    if reason:
+        parts.append(f"理由：{reason}")
+    supporting = [
+        str(item).strip() for item in data.get("supporting_evidence") or []
+        if str(item).strip()
+    ][:3]
+    conflicting = [
+        str(item).strip() for item in data.get("conflicting_evidence") or []
+        if str(item).strip()
+    ][:3]
+    if supporting:
+        parts.append("支持证据：" + "；".join(supporting))
+    if conflicting:
+        parts.append("冲突证据：" + "；".join(conflicting))
+    if pending_review:
+        parts.append(
+            "该判断尚未写入 Page/Variant 地图；请结合当前截图接受、拒绝或保留不确定。"
+        )
+    else:
+        parts.append("Page/Variant 地图未作更改。")
+    return " ".join(parts)
+
+
+def _pending_tool_view(
+    host: AutonomousTraversalRuntime,
+) -> Optional[Dict[str, Any]]:
+    return _pending_identity_view(host.pending_page_identity)
+
+
+def _review_page_identity(
+    host: AutonomousTraversalRuntime,
+    turn: AutonomousTurn,
+    screenshot: bytes,
+    history: List[Dict[str, Any]],
+) -> tuple[Optional[ObservedScene], str, bool]:
+    pending = host.pending_page_identity
+    if pending is None:
+        return None, "", False
+    review = turn.previous_tool_review
+    if review is None:
+        return None, "pending page_identity requires previous_tool_review", True
+    record = {
+        "kind": "tool_review",
+        "screen": turn.screen_name,
+        "tool_name": "page_identity",
+        "identity_review": asdict(review),
+        "reviewed_result": {
+            "status": pending.status,
+            "data": dict(pending.data),
+        },
+    }
+    history.append(record)
+    if review.decision == "reject":
+        host.identity_feedback = {
+            "decision": "reject",
+            "reason": review.reason,
+        }
+        host.pending_page_identity = None
+        record["outcome"] = "rejected"
+        return None, "", True
+    if review.decision == "uncertain":
+        record["outcome"] = "unresolved"
+        return None, "", True
+
+    data = pending.data
+    page_name = str(data.get("page_name") or "").strip()
+    canonical_page, issue = host.protocol_map.observe(
+        name=page_name,
+        summary=str(data.get("summary") or turn.screen_name),
+        identity=pending.status,
+        matched_page_name=str(data.get("matched_page_name") or ""),
+        surface_kind=str(data.get("surface_kind") or "other"),
+        regions=(),
+        screenshot=screenshot,
+        variant_name=str(data.get("variant_name") or ""),
+        variant_identity=str(data.get("variant_identity") or "uncertain"),
+        visible_predicates=list(data.get("visible_predicates") or []),
+        commit_regions=False,
+    )
+    host.pending_page_identity = None
+    if issue:
+        host.identity_feedback = {
+            "decision": "reject",
+            "reason": "accepted proposal could not be committed",
+            "correction": issue,
+        }
+        record.update({"outcome": "commit_rejected", "detail": issue})
+        return None, issue, True
+    record["outcome"] = "accepted"
+    return _register_scene(host, screenshot, turn, canonical_page), "", True

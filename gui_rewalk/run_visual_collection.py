@@ -9,6 +9,7 @@ its environment; this CLI has no credential arguments.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -77,6 +78,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--node-dir", action="append", required=True, metavar="APP_ID=NODE_DIR",
         help="Directory containing */page_capabilities.json; repeat per app.")
+    parser.add_argument(
+        "--capability-graph", action="append", default=[],
+        metavar="APP_ID=CAPABILITY_GRAPH_JSON",
+        help="Independent evidence-backed capability graph; when supplied it is "
+             "the capability authority for that app.")
     parser.add_argument(
         "--launch-name", action="append", default=[], metavar="APP_ID=APP_NAME",
         help="Lifecycle launch name when it differs from APP_ID.")
@@ -155,10 +161,347 @@ def _load_json_object(path: Path, label: str) -> Dict[str, Any]:
         raise ValueError(f"{label} must be a JSON object: {path}")
     return value
 
+def _load_capability_graph_authority(path: Path, app_id: str) -> Dict[str, Any]:
+    from gui_rewalk.src.core.scenario.capability_induction import (
+        CAPABILITY_GRAPH_SCHEMA,
+    )
+
+    payload = _load_json_object(path, "capability graph")
+    if payload.get("schema_version") != CAPABILITY_GRAPH_SCHEMA:
+        raise ValueError(f"unsupported capability graph schema: {path}")
+    claimed_app = str(payload.get("app_id") or "").strip()
+    if claimed_app and claimed_app != app_id:
+        raise ValueError(
+            f"capability graph app_id {claimed_app!r} conflicts with {app_id!r}")
+    capabilities = payload.get("capabilities")
+    if not isinstance(capabilities, list):
+        raise ValueError(f"capability graph capabilities must be a list: {path}")
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for raw in capabilities:
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"capability graph capabilities must contain objects: {path}")
+        capability_id = str(raw.get("capability_id") or "").strip()
+        if not capability_id or capability_id in by_id:
+            raise ValueError(
+                f"capability graph needs unique non-empty capability_id values: {path}")
+        by_id[capability_id] = dict(raw)
+    source_graph_digest = str(payload.get("source_graph_digest") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", source_graph_digest):
+        raise ValueError(
+            f"capability graph needs a sha256 source_graph_digest: {path}")
+    return {
+        "path": str(path),
+        "source_graph_digest": source_graph_digest,
+        "by_id": by_id,
+    }
+
+
+def _semantic_key(value: Any) -> str:
+    return re.sub(
+        r"[^0-9a-z\u4e00-\u9fff]+", "", str(value or "").casefold())
+
+
+def _stable_json(value: Any) -> str:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _parameter_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _mapping_list(value: Any, label: str, *, non_empty: bool = False) -> List[Dict[str, Any]]:
+    if not isinstance(value, list) or (non_empty and not value):
+        requirement = "a non-empty list" if non_empty else "a list"
+        raise ValueError(f"{label} must be {requirement}")
+    if not all(isinstance(item, Mapping) for item in value):
+        raise ValueError(f"{label} must contain objects")
+    return [dict(item) for item in value]
+
+
+def _validate_collection_surface(
+    app_graph: Any,
+    node_id: str,
+    surface: Mapping[str, Any],
+    capability_id: str,
+) -> None:
+    node = app_graph.graph.nodes[node_id]
+    for field in ("page_id", "variant_id"):
+        declared = str(surface.get(field) or "").strip()
+        actual = str(node.get(field) or "").strip()
+        if declared and declared != actual:
+            raise ValueError(
+                f"capability {capability_id!r} {field} {declared!r} "
+                f"conflicts with entry State {node_id!r}")
+
+    region_ref = str(surface.get("region_ref") or "").strip()
+    if not region_ref:
+        raise ValueError(
+            f"capability {capability_id!r} entry surface needs region_ref")
+    elements = [
+        item for item in (node.get("elements") or [])
+        if isinstance(item, Mapping)
+    ]
+    blocks = [
+        item for item in (node.get("semantic_blocks") or [])
+        if isinstance(item, Mapping)
+    ]
+    if not any(
+            str(item.get("region_id") or "") == region_ref
+            for item in [*elements, *blocks]):
+        raise ValueError(
+            f"collection graph State {node_id!r} lacks source Region "
+            f"{region_ref!r} for capability {capability_id!r}")
+
+    element_uid = str(surface.get("element_uid") or "").strip()
+    if element_uid:
+        element_matches = [
+            item for item in elements
+            if str(item.get("region_id") or "") == region_ref
+            and str(item.get("uid") or "") == element_uid
+        ]
+        if len(element_matches) != 1:
+            raise ValueError(
+                f"collection graph State {node_id!r} does not uniquely "
+                f"project Element {element_uid!r} for capability "
+                f"{capability_id!r}")
+
+    entry_id = str(surface.get("entry_id") or "").strip()
+    if not entry_id:
+        return
+    selector = surface.get("selector")
+    label = (
+        str(selector.get("element_label") or "").strip()
+        if isinstance(selector, Mapping) else "")
+    if not label:
+        raise ValueError(
+            f"capability {capability_id!r} Entry {entry_id!r} needs a selector")
+    matches = [
+        item for item in elements
+        if str(item.get("region_id") or "") == region_ref
+        and _semantic_key(item.get("name")) == _semantic_key(label)
+    ]
+    if str(node.get("perception_mode") or "") in {
+            "autonomous_vlm", "luna_autonomous"}:
+        from gui_rewalk.src.core.scenario.capability_induction import (
+            AUTONOMOUS_ENTRY_UID_PREFIX,
+        )
+        expected_uid = AUTONOMOUS_ENTRY_UID_PREFIX + entry_id
+        if element_uid and element_uid != expected_uid:
+            raise ValueError(
+                f"capability {capability_id!r} Entry {entry_id!r} "
+                "references a different Element UID")
+        matches = [
+            item for item in matches
+            if str(item.get("uid") or "")
+            == expected_uid
+        ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"collection graph State {node_id!r} does not uniquely project "
+            f"Entry {entry_id!r} for capability {capability_id!r}")
+
+
+def _hydrate_capability_graph_ref(
+    raw: Mapping[str, Any],
+    index: int,
+    app_id: str,
+    authority: Mapping[str, Any],
+    app_graph: Any,
+) -> Dict[str, Any]:
+    from gui_rewalk.src.core.scenario.capability_instruction_gen import (
+        TASK_ELIGIBLE_VERIFICATION_LEVELS,
+    )
+
+    capability_id = str(raw.get("capability_id") or "").strip()
+    identifier = capability_id
+    if identifier.startswith(f"{app_id}::"):
+        identifier = identifier.split("::", 1)[1]
+    if not identifier:
+        raise ValueError(
+            f"capability_refs[{index}] needs capability_id for capability-graph resolution")
+    capability = (authority.get("by_id") or {}).get(identifier)
+    if capability is None:
+        raise ValueError(
+            f"capability_refs[{index}] does not resolve in {app_id!r}: "
+            f"unknown capability_id {identifier!r}")
+    verification_level = str(
+        capability.get("verification_level") or "").strip().casefold()
+    if verification_level not in TASK_ELIGIBLE_VERIFICATION_LEVELS:
+        raise ValueError(
+            f"capability_refs[{index}] resolves to {verification_level or 'unknown'} "
+            f"capability {identifier!r}; formal collection requires "
+            "effect_verified or composable evidence")
+
+    surfaces = _mapping_list(
+        capability.get("entry_surfaces"),
+        f"capability {identifier!r} entry_surfaces",
+        non_empty=True,
+    )
+    surface_by_state = {
+        str(surface.get("state_id") or "").strip(): surface
+        for surface in surfaces
+        if str(surface.get("state_id") or "").strip()
+    }
+    graph = app_graph.graph
+    reachable_states = [
+        state_id for state_id in surface_by_state if state_id in graph
+    ]
+    if not reachable_states:
+        raise ValueError(
+            f"capability {identifier!r} has no entry surface in app graph {app_id!r}")
+    supplied_node = str(raw.get("node_id") or "").strip()
+    if supplied_node:
+        if supplied_node not in surface_by_state:
+            raise ValueError(
+                f"capability_refs[{index}] node {supplied_node!r} is not a "
+                f"declared entry surface of {identifier!r}")
+        if supplied_node not in graph:
+            raise ValueError(
+                f"capability_refs[{index}] entry node {supplied_node!r} "
+                f"is absent from {app_id!r}")
+        node_id = supplied_node
+    else:
+        node_id = reachable_states[0]
+    surface = surface_by_state[node_id]
+    _validate_collection_surface(app_graph, node_id, surface, identifier)
+
+    parameter_specs = _mapping_list(
+        capability.get("parameters") or [],
+        f"capability {identifier!r} parameters",
+    )
+    params = raw.get("params") or {}
+    if not isinstance(params, Mapping):
+        raise ValueError(f"capability_refs[{index}].params must be an object")
+    params = dict(params)
+    parameter_names = set()
+    parameter_domains: Dict[str, List[Any]] = {}
+    for parameter in parameter_specs:
+        name = str(parameter.get("name") or "").strip()
+        domain = parameter.get("domain")
+        values = domain.get("values") if isinstance(domain, Mapping) else None
+        if not name or name in parameter_names or not isinstance(values, list) or not values:
+            raise ValueError(
+                f"capability {identifier!r} has an invalid confirmed parameter domain")
+        parameter_names.add(name)
+        parameter_domains[name] = list(values)
+        if name not in params:
+            raise ValueError(
+                f"capability_refs[{index}] is missing parameter {name!r}")
+        if _stable_json(params[name]) not in {_stable_json(value) for value in values}:
+            raise ValueError(
+                f"capability_refs[{index}] parameter {name!r} is outside its "
+                "confirmed domain")
+    unknown_params = sorted(set(str(key) for key in params) - parameter_names)
+    if unknown_params:
+        raise ValueError(
+            f"capability_refs[{index}] has unknown parameters: {unknown_params}")
+
+
+    raw_examples = capability.get("parameter_examples")
+    if raw_examples is not None or len(parameter_names) > 1:
+        if not isinstance(raw_examples, list) or not raw_examples:
+            raise ValueError(
+                f"capability {identifier!r} needs non-empty parameter_examples "
+                "for its multi-parameter contract")
+        examples: List[Dict[str, Any]] = []
+        for raw_example in raw_examples:
+            if (not isinstance(raw_example, Mapping)
+                    or {str(key) for key in raw_example} != parameter_names):
+                raise ValueError(
+                    f"capability {identifier!r} parameter_examples must bind "
+                    "every declared parameter exactly")
+            example = {
+                str(key): value for key, value in raw_example.items()}
+            if any(
+                _stable_json(example[name]) not in {
+                    _stable_json(value)
+                    for value in parameter_domains[name]}
+                for name in parameter_names
+            ):
+                raise ValueError(
+                    f"capability {identifier!r} parameter_examples contains "
+                    "a value outside its confirmed domain")
+            examples.append(example)
+        if _stable_json(params) not in {
+                _stable_json(example) for example in examples}:
+            raise ValueError(
+                f"capability_refs[{index}] params are not an observed "
+                "parameter combination")
+    recipe = _mapping_list(
+        capability.get("execution_recipe"),
+        f"capability {identifier!r} execution_recipe",
+        non_empty=True,
+    )
+    effects = _mapping_list(
+        capability.get("effects"),
+        f"capability {identifier!r} effects",
+        non_empty=True,
+    )
+    predicate = capability.get("success_predicate")
+    if not isinstance(predicate, Mapping) or not predicate.get("all"):
+        raise ValueError(
+            f"capability {identifier!r} needs a structured success_predicate")
+    preconditions = _mapping_list(
+        capability.get("preconditions") or [],
+        f"capability {identifier!r} preconditions",
+    )
+    depends_on = raw.get("depends_on") or []
+    if isinstance(depends_on, str):
+        depends_on = [depends_on]
+    if not isinstance(depends_on, list):
+        raise ValueError(f"capability_refs[{index}].depends_on must be a list")
+
+    slot = next(iter(parameter_names)) if len(parameter_names) == 1 else ""
+    value = _parameter_text(params[slot]) if slot else ""
+    hydrated = {
+        "ref_id": str(raw.get("ref_id") or identifier),
+        "app_id": app_id,
+        "capability_id": identifier,
+        "node_id": node_id,
+        "target_node": "",
+        "page_name": str(surface.get("page_id") or node_id),
+        "region": str(surface.get("region_ref") or ""),
+        "name": str(capability.get("name") or "").strip(),
+        "param_type": "enum" if parameter_names else "none",
+        "slot": slot,
+        "value": value,
+        "runtime": False,
+        "params": params,
+        "requires": preconditions,
+        "depends_on": [str(value) for value in depends_on],
+        "effects": effects,
+        "success_predicate": dict(predicate),
+        "execution_recipe": recipe,
+        "availability_status": "verified",
+        "verification_level": verification_level,
+        "action_steps": len(recipe),
+        "entry_surfaces": surfaces,
+        "evidence_refs": _mapping_list(
+            capability.get("evidence_refs") or [],
+            f"capability {identifier!r} evidence_refs"),
+        "effect_refs": _mapping_list(
+            capability.get("effect_refs") or [],
+            f"capability {identifier!r} effect_refs"),
+        "source_path": str(authority.get("path") or ""),
+        "source_graph_digest": str(authority.get("source_graph_digest") or ""),
+    }
+    if "desired_outcome" in raw:
+        hydrated["desired_outcome"] = raw.get("desired_outcome")
+    return hydrated
+
+
 
 def _hydrate_instruction(
-    instruction: Mapping[str, Any], catalog: Any, app_graphs: Mapping[str, Any]
+    instruction: Mapping[str, Any],
+    catalog: Any,
+    app_graphs: Mapping[str, Any],
+    capability_graphs: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
+    capability_graphs = capability_graphs or {}
     refs = instruction.get("capability_refs") or []
     if not isinstance(refs, list) or not refs:
         raise ValueError("instruction.capability_refs must be a non-empty list")
@@ -170,6 +513,15 @@ def _hydrate_instruction(
         if app_id not in app_graphs:
             raise ValueError(
                 f"capability_refs[{index}] names unknown app {app_id!r}")
+        if app_id in capability_graphs:
+            hydrated.append(_hydrate_capability_graph_ref(
+                raw,
+                index,
+                app_id,
+                capability_graphs[app_id],
+                app_graphs[app_id],
+            ))
+            continue
         capability_id = str(raw.get("capability_id") or "").strip()
         identifier = capability_id
         if identifier.startswith(f"{app_id}::"):
@@ -251,6 +603,16 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
 
     graph_paths = _assignment_map(args.graph, "--graph", path_kind="file")
     node_dirs = _assignment_map(args.node_dir, "--node-dir", path_kind="dir")
+    capability_graph_paths = _assignment_map(
+        getattr(args, "capability_graph", []) or [],
+        "--capability-graph",
+        path_kind="file",
+    )
+    unknown_capability_graphs = sorted(set(capability_graph_paths) - set(graph_paths))
+    if unknown_capability_graphs:
+        raise ValueError(
+            "--capability-graph contains unknown apps: "
+            f"{unknown_capability_graphs}")
     if set(graph_paths) != set(node_dirs):
         raise ValueError(
             "--graph and --node-dir must name the same app ids; "
@@ -271,15 +633,39 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
             raise ValueError(f"graph for {app_id!r} has no nodes")
         app_graphs[app_id] = graph
 
-    catalog = FederatedCapabilityCatalog.from_node_dirs(node_dirs)
-    capability_count = len(catalog.all_atoms())
+    capability_graphs = {
+        app_id: _load_capability_graph_authority(path, app_id)
+        for app_id, path in capability_graph_paths.items()
+    }
+    for app_id, authority in capability_graphs.items():
+        expected = str(authority["source_graph_digest"])
+        try:
+            actual = hashlib.sha256(graph_paths[app_id].read_bytes()).hexdigest()
+        except OSError as exc:
+            raise ValueError(
+                f"cannot digest graph for {app_id!r}: {exc}") from exc
+        if actual != expected:
+            raise ValueError(
+                f"capability graph for {app_id!r} was induced from a different "
+                "collection graph")
+    legacy_node_dirs = {
+        app_id: path for app_id, path in node_dirs.items()
+        if app_id not in capability_graphs
+    }
+    catalog = FederatedCapabilityCatalog.from_node_dirs(legacy_node_dirs)
+    capability_count = len(catalog.all_atoms()) + sum(
+        len(authority["by_id"]) for authority in capability_graphs.values())
     if capability_count == 0:
-        raise ValueError("capability catalogs contain no page_capabilities.json atoms")
+        raise ValueError("capability inputs contain no capability records")
     instruction_path = Path(args.instruction).expanduser().resolve()
     if not instruction_path.is_file():
         raise ValueError(f"instruction JSON does not exist: {instruction_path}")
     instruction = _hydrate_instruction(
-        _load_json_object(instruction_path, "instruction"), catalog, app_graphs)
+        _load_json_object(instruction_path, "instruction"),
+        catalog,
+        app_graphs,
+        capability_graphs,
+    )
     initial_app = str(args.initial_app or "")
     if initial_app and initial_app not in app_graphs:
         raise ValueError(f"--initial-app names unknown app {initial_app!r}")

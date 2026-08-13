@@ -36,10 +36,6 @@ def _names(lst, total, n=3):
     return f"{head} 等{total}个" if int(total) > len(flat[:n]) else head
 
 
-def _reg(name, names, total):
-    """区块名(VLM,可能为空) + 成员按钮名。'「隐私」:A/B/C 等N个' 或 ':A/B/C'。"""
-    lbl = f"「{name.strip()}」" if (name or "").strip() else ""
-    return f"{lbl}:{_names(names, total)}"
 
 
 # 日志行 -> (标签, 自然语言) 规则。按顺序匹配,第一个命中即用。

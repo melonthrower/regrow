@@ -89,8 +89,8 @@ def assign_element_uids(screenshot_bytes: bytes, elements) -> None:
         el.uid = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
-# Ubiquitous chrome labels that appear on MANY pages — too weak to identify a
-# node by, so they are dropped from the button-set identity / coverage universe.
+# Ubiquitous chrome labels that appear on many pages are excluded from the
+# folded functional summary and coverage universe.
 _GENERIC_BUTTONS = frozenset({
     "back", "navigate up", "up", "more options", "more", "menu", "close", "ok",
     "cancel", "done", "next", "search",

@@ -1,14 +1,11 @@
 ﻿"""Canonical visual state registry and region-set reconciliation."""
 from __future__ import annotations
 
-import copy
 import logging
 import os
-import tempfile
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 import imagehash
-from PIL import Image
 
 from .identity import (
     _canonical_fact_value, _merge_observed_variant_facts, canonical_page_name,
@@ -16,9 +13,8 @@ from .identity import (
     semantic_page_key, signature_names,
  )
 from .matching import (
-    PHASH_DISTANCE_THRESHOLD, SSIM_CONFIRM_THRESHOLD, _to_pil,
-    normalize_button_names,
- )
+    PHASH_DISTANCE_THRESHOLD, SSIM_CONFIRM_THRESHOLD, normalize_button_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,14 +41,13 @@ class VisualStateRegistry:
         # state_id -> (phash object, screenshot_path). pHash is retained for
         # diagnostics and change evidence, never for identity selection.
         self._states: Dict[str, Tuple[imagehash.ImageHash, str]] = {}
-        # state_id -> group-folded coverage summary. It is retained for reporting
-        # and legacy exports only; semantic State identity never reads it.
+        # state_id -> group-folded functional summary. It supports Variant facts,
+        # function-set comparison and shared-chrome reporting; semantic State
+        # selection never reads it by itself.
         self._buttons: Dict[str, frozenset] = {}
-        # [§1+§7] state_id -> FULL element-name set for the COVERAGE ledger (every
-        # meaningful button to click). SEPARATE from _buttons because identity
-        # FOLDS group members while coverage must KEEP each app/item name so the
-        # explorer can drain them (group collapse is the explorer's job, via its
-        # _explored_groups ledger — not identity's).
+        # state_id -> full element-name set for the coverage ledger. It stays
+        # separate because the functional summary folds repeated group members,
+        # while coverage must retain every app/item name for the explorer.
         self._coverage: Dict[str, frozenset] = {}
         # state_id -> set of button names already clicked (the ledger's progress).
         self._clicked: Dict[str, set] = {}
@@ -436,12 +431,10 @@ class VisualStateRegistry:
         if len(exact_ids) == 1:
             return _result(exact_ids[0], False)
 
-        # [2026-07-07 用户] REGION-SET IDENTITY = the SOLE merge discriminator; pHash
-        # does NOT merge (it false-merged similar-layout pages — Privacy≈Bluetooth
-        # pHash-dist 4 -> stranded-click desync). same set -> merge; ±1 region (seg
-        # jitter) -> VLM arbitrates; all-different -> NEW. Empty region_set (modal /
-        # sparse / touch) falls through to the legacy pHash+button+VLM path below.
-        # revert: delete this whole `if region_set:` block.
+        # Legacy callers without an explicit semantic State decision may still
+        # use an authoritative Region set. Production semantic registration
+        # supplies preferred_state_id or force_new, so observation structure
+        # cannot silently override the VLM-selected Page/Variant.
         if region_set and region_set_authoritative:
             rs = set(region_set)
             ambiguous_sids = []
@@ -527,15 +520,12 @@ class VisualStateRegistry:
                         sorted(rs), new_id[:8])
             return _result(new_id, True)
 
-        # [方向1 2026-07-08 用户] region_set 为空(触屏 mobile / 模态 / 稀疏 / seg 失败)。
-        # pHash 不再判"异同/近似"—— 只保留【完全相同】(dist==0)这一条: 同一帧完全没变
-        # (动作没生效 / 精确重访)当然是同一节点, 这是用户明确允许的 pHash 用法。其余
-        # 一律用【内容】判身份: 按钮+内容标签集(signature_names 已含 CONTENT-TEXT),
-        # 与 desktop 的区块集判据同源。都不中 -> 从内容集派生新 id(无像素参与)。
-        logger.info("[region-id] register: EMPTY region_set -> 内容(按钮+标签)身份")
-
-        # 2. Legacy callers without a VLM decision may derive a fresh id from
-        # content, but content wording never merges into an existing State.
+        # Without an authoritative Region set or semantic State decision, only
+        # the unique exact-frame match above may reuse a State. Content supplies
+        # a readable deterministic base for a new id; it never selects an old
+        # State, and a collision receives a suffix instead of merging.
+        logger.info(
+            "[region-id] register: no semantic state decision -> mint new state")
         base_id = _button_set_id(button_names) if button_names else phash_hex
         new_id = base_id
         n = 2
@@ -544,22 +534,22 @@ class VisualStateRegistry:
             n += 1
         self._states[new_id] = (ph, screenshot_path)   # 存 pHash: 仅供诊断/全同判定, 不判身份
         self._page_names[new_id] = str(page_name or "")
-        logger.info("[region-id] register: 内容身份无匹配 -> NEW %s", new_id[:8])
+        logger.info("[region-id] register: minted unbound state %s", new_id[:8])
         return _result(new_id, True)
 
-    # ── button-set identity + coverage ledger ────────────────────────────
+    # ── functional summary + coverage ledger ─────────────────────────────
     def set_buttons(self, state_id: str, elements) -> None:
-        """Record a node's IDENTITY signature (group-FOLDED) AND its COVERAGE
-        universe (FULL names) from its grounded ``elements`` (VisualElement with
-        ``.name`` / ``.group``; bare name strings also accepted, for the revisit
-        top-up path). Two SEPARATE ledgers (see __init__): identity folds group
-        members so list data / dropdown expansion can't split the page (§1+§7);
-        coverage keeps each name so the explorer can drain them. Call once the full
-        element set is known (after scroll-aggregate / stitch)."""
+        """Record a folded functional summary and the full coverage universe.
+
+        ``elements`` may contain VisualElements or bare names from a revisit
+        top-up. Repeated group members collapse in the summary used by Variant
+        facts and function comparison, while coverage keeps every name for
+        exploration. Neither ledger independently selects a semantic State.
+        """
         # [REGION-SCROLL CHANGE 3a] UNION, not overwrite: a revisit / later scroll
         # that reveals more rows must EXTEND both ledgers, never clobber them with a
         # partial viewport. First call seeds (empty | set = set); top-ups grow.
-        sig = signature_names(elements)                              # identity (folded)
+        sig = signature_names(elements)                    # functional summary
         full = [(e if isinstance(e, str) else getattr(e, "name", ""))
                 for e in (elements or [])]                           # coverage (full)
         self._buttons[state_id] = (self._buttons.get(state_id, frozenset())
@@ -616,8 +606,7 @@ class VisualStateRegistry:
         return len(clicked), len(total)
 
     def common_buttons(self) -> frozenset:
-        """The shared-chrome button set (sidebar / toolbar) deduped out of identity
-        and per-node coverage — exposed for the engine's global coverage view."""
+        """Shared chrome excluded from functional comparison and node coverage."""
         return self._common_buttons()
 
     def known_path(self, state_id: str) -> Optional[str]:
@@ -648,11 +637,9 @@ class VisualStateRegistry:
             the SOLE judge (``region_set_verdict`` == 'same'). pHash does NOT
             decide here — it false-confirmed Privacy as Bluetooth (pHash-dist 4)
             and caused stranded-click desync, which is exactly what this replaced.
-          * region_set EMPTY (touch / modal / sparse): fall back to content —
-            an EXACT pHash duplicate (dist==0), OR a tight-neighbour pHash that
-            ALSO passes SSIM and a button/label content-overlap veto, OR button-
-            set containment. This tier is NOT loose pHash gating; pHash alone
-            never nominates a near-match.
+          * region_set EMPTY (touch / modal / sparse): only one unique exact
+            normalized-pixel match is accepted. Content wording never selects
+            an existing State.
         """
         from gui_rewalk.src.core.graph.state_graph import StateGraph
 
@@ -695,9 +682,8 @@ class VisualStateRegistry:
                         except Exception as e:
                             logger.debug("identify ambiguous judge errored: %s", e)
             return None
-        # [方向1 2026-07-08 用户] region_set 为空(触屏 / 模态 / 稀疏)的只读身份查询。
-        # pHash 不判身份；严格截图哈希和内容证据仍可服务 legacy caller。
-        # 1. Only strict normalized-pixel equality may bypass the VLM.
+        # Without a Region set, only strict normalized-pixel equality may bypass
+        # semantic Page/Variant identity.
         exact_ids = self.exact_frame_state_ids(screenshot_bytes)
         if len(exact_ids) == 1:
             return exact_ids[0]

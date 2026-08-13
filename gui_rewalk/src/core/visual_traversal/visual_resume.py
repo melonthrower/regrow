@@ -200,11 +200,17 @@ def _rebuild_registry_node(
             namespace=str(node_data.get("app_name", "") or ""),
             persisted_page_id=persisted_page,
         )
-        strict_identity = str(node_data.get("page_identity_version") or "") in {
+        identity_version = str(
+            node_data.get("page_identity_version") or "")
+        strict_identity = identity_version in {
             "semantic_page_variant_v1", "hierarchical_page_identity_v1"}
+        # External ids are issued by the autonomous Page/State producer. They
+        # are authoritative opaque ids, not hashes of the collection
+        # projection's reconstructed element inventory.
+        producer_identity = strict_identity or identity_version == "external"
         page_id, variant_id = rebuilt_page, rebuilt_variant
         persisted_facts = node_data.get("observed_facts")
-        if (strict_identity and persisted_variant
+        if (producer_identity and persisted_variant
                 and isinstance(persisted_facts, Mapping)):
             # A revisit can enrich one node's persisted functional inventory
             # without keeping every historical alias in ``elements``. Rebuilding
@@ -215,13 +221,14 @@ def _rebuild_registry_node(
             # closed; only a lossy element re-derivation is bypassed.
             from .visual_state import compute_variant_id
 
-            expected_variant = compute_variant_id(
-                persisted_page or rebuilt_page, persisted_facts)
-            if expected_variant != persisted_variant:
-                raise ValueError(
-                    f"persisted variant facts mismatch for {state_id}: "
-                    f"{persisted_variant} != {expected_variant}"
-                )
+            if strict_identity:
+                expected_variant = compute_variant_id(
+                    persisted_page or rebuilt_page, persisted_facts)
+                if expected_variant != persisted_variant:
+                    raise ValueError(
+                        f"persisted variant facts mismatch for {state_id}: "
+                        f"{persisted_variant} != {expected_variant}"
+                    )
             if rebuilt_variant != persisted_variant:
                 rebuilt_members = registry._variant_states.get(rebuilt_variant)
                 if rebuilt_members is not None:

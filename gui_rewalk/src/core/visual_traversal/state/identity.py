@@ -357,16 +357,3 @@ def signature_names(elements) -> list:
             if n and not _is_volatile_text(n):
                 out.append(n)
     return out
-
-
-# ── Signature-based identity decider (2026-07-06 用户) ─────────────────────────
-# The identity signature (discriminating button + CONTENT-TEXT names, chrome
-# removed, group-folded) can decide MOST pages by itself — same page (high
-# overlap), different page (low overlap), INCLUDING sparse pages (their content
-# titles "Bluetooth Turned Off" vs "No Thunderbolt support" differ). The VLM
-# page-identity judge is then only needed for the AMBIGUOUS MIDDLE band, where
-# grounding non-determinism makes the overlap unreliable. Overlap coefficient
-# |A∩B|/min(|A|,|B|) so a mid-scroll/small-window SUBSET (overlap 1.0) reads same.
-SIG_SAME_OVERLAP = 0.70    # >= this: clearly the same page (no VLM)
-SIG_DIFF_OVERLAP = 0.30    # <= this: clearly a different page (no VLM)
-SIG_MIN_TERMS = 2          # need >= this many discriminating names each side to decide

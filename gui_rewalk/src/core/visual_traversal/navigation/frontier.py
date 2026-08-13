@@ -52,27 +52,6 @@ class FrontierContext:
         lambda _state_id, _element: False)
 
 
-def is_data_control(elem: Any) -> bool:
-    """Legacy helper retained for stateful return-probe safety only."""
-    category = " ".join((getattr(elem, "category", "") or "").casefold().split())
-    if category in {"navigation", "nav"}:
-        return False
-    if elem.is_safe_stateful_surface():
-        return False
-    typ = " ".join((getattr(elem, "el_type", "") or "").lower().split())
-    return typ in {
-        "input", "textbox", "text field", "text_field", "checkbox",
-        "radio", "radio button", "switch", "toggle", "slider",
-        "combobox", "combo box", "select", "dropdown",
-    }
-
-
-def is_navigation_frontier_candidate(elem: Any) -> bool:
-    """Legacy semantic helper; Explorer scheduling no longer calls it."""
-    category = " ".join((getattr(elem, "category", "") or "").casefold().split())
-    return category in {"navigation", "nav"}
-
-
 def unvisited_candidates(state_id: str, context: FrontierContext) -> List[Any]:
     """Return source-local work without making Explorer's semantic decision.
 

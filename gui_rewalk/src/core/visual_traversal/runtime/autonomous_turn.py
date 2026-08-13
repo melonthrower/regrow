@@ -1,0 +1,580 @@
+"""Parsed Qwen turns and autonomous runtime value objects."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence
+
+from ...graph.effect_observation import valid_parameter_name
+from .autonomous_action_tools import PreviousToolReview
+from .autonomous_protocol import TOOL_NAMES
+from .autonomous_schema import BUSINESS_EFFECT_KINDS, VALID_OUTCOMES
+
+
+def _page_key(page_name: str) -> str:
+    return " ".join(str(page_name or "").strip().casefold().split())
+
+
+@dataclass(frozen=True)
+class ObservedBusinessEffect:
+    effect_kind: str
+    region_name: str
+    capability_name: str
+    fact: str
+    before_value: str
+    after_value: str
+    parameter_bindings: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PreviousAssessment:
+    outcome: str
+    reason: str
+    matches_intent: bool = True
+    failure_kind: str = ""
+    business_effect: Optional[ObservedBusinessEffect] = None
+
+
+@dataclass(frozen=True)
+class AutonomousDecision:
+    action: str
+    target: str
+    point_1000: Optional[List[float]]
+    direction: str
+    reason: str
+    tool_name: str = ""
+    tool_arguments: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SurfaceRegistration:
+    identity: str = "uncertain"
+    matched_page_name: str = ""
+    variant_name: str = ""
+    variant_identity: str = "uncertain"
+    visible_predicates: List[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ExplorationTask:
+    task_type: str = "explore_entry"
+    task_id: str = ""
+    entry_id: str = ""
+    page_name: str = ""
+    region_name: str = ""
+    target: str = ""
+    goal: str = "explore_function"
+    phase: str = ""
+    reason: str = ""
+    route_hint: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def _exploration_task_key(task: Optional[ExplorationTask]) -> str:
+    if task is None:
+        return ""
+    if task.task_id:
+        return task.task_id
+    if task.task_type == "explore_entry":
+        return f"explore:{task.entry_id}"
+    return f"survey:{task.page_name or 'current_visible_page'}"
+
+
+@dataclass(frozen=True)
+class PageUpdate:
+    page_name: str
+    regions: List[Any] = field(default_factory=list)
+    new_entries: List[Any] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class EntryReview:
+    independent_entries: List[Dict[str, str]] = field(default_factory=list)
+    deferred_entries: List[Dict[str, str]] = field(default_factory=list)
+    deferred_regions: List[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AutonomousTurn:
+    screen_name: str
+    previous: PreviousAssessment
+    decision: AutonomousDecision
+    registration: SurfaceRegistration = field(default_factory=SurfaceRegistration)
+    previous_tool_review: Optional[PreviousToolReview] = None
+    page_update: Optional[PageUpdate] = None
+    entry_review: Optional[EntryReview] = None
+
+
+@dataclass(frozen=True)
+class ObservedScene:
+    state_id: str
+    screenshot: bytes
+    page_name: str
+    variant_name: str = ""
+    is_new: bool = False
+
+
+@dataclass
+class PendingAction:
+    source: ObservedScene
+    event_index: int
+    primitive: Dict[str, Any]
+    target: str
+    reason: str
+    history_index: int
+    evidence: Dict[str, Any]
+    entry_action_id: str = ""
+    before_frame_id: str = ""
+    validated_action: Any = None
+    assessment: Optional[PreviousAssessment] = None
+
+
+def _reviewed_pending_target(pending: PendingAction) -> str:
+    review = pending.evidence.get("click_review")
+    if not isinstance(review, dict):
+        return ""
+    if (str(review.get("decision") or "").casefold() != "approve"
+            or review.get("point_matches_target") is not True
+            or review.get("target_matches_request") is not True
+            or str(review.get("risk") or "").casefold() != "safe"):
+        return ""
+    return str(review.get("observed_target") or "").strip()[:160]
+
+
+@dataclass(frozen=True)
+class PendingPageIdentity:
+    status: str
+    data: Dict[str, Any]
+    arguments: Dict[str, Any]
+
+
+def _point(value: Any) -> tuple[Optional[List[float]], str]:
+    if value is None:
+        return None, ""
+    if not isinstance(value, list) or len(value) != 2:
+        return None, "point_1000 must be [x,y] or null"
+    try:
+        point = [float(value[0]), float(value[1])]
+    except (TypeError, ValueError):
+        return None, "point_1000 values must be numbers"
+    if not all(0.0 <= coordinate <= 1000.0 for coordinate in point):
+        return None, "point_1000 is outside the full-screen 0..1000 range"
+    return point, ""
+
+
+def _optional_bbox(value: Any, field_name: str) -> tuple[Optional[List[float]], str]:
+    if value is None:
+        return None, ""
+    if not isinstance(value, list) or len(value) != 4:
+        return None, f"{field_name} must be [x1,y1,x2,y2] or null"
+    try:
+        bbox = [float(item) for item in value]
+    except (TypeError, ValueError):
+        return None, f"{field_name} values must be numbers"
+    if not (0 <= bbox[0] < bbox[2] <= 1000
+            and 0 <= bbox[1] < bbox[3] <= 1000):
+        return None, f"{field_name} is outside the full-screen 0..1000 range"
+    return bbox, ""
+
+
+def _parse_page_update(value: Any) -> tuple[Optional[PageUpdate], str]:
+    if value is None:
+        return None, ""
+    if not isinstance(value, dict):
+        return None, "page_update must be an object or null"
+    unknown = sorted(set(value) - {"page_name", "regions"})
+    if unknown:
+        return None, f"page_update has unsupported fields: {unknown}"
+    page_name_value = value.get("page_name")
+    if not isinstance(page_name_value, str) or not page_name_value.strip():
+        return None, "page_update.page_name must be a non-empty string"
+    page_name = page_name_value.strip()
+    raw_regions = value.get("regions", [])
+    if not isinstance(raw_regions, list):
+        return None, "page_update.regions must be an array"
+    parsed_regions: List[Any] = []
+    raw_entries: List[Any] = []
+    for region_index, raw_region in enumerate(raw_regions):
+        if not isinstance(raw_region, dict):
+            parsed_regions.append(deepcopy(raw_region))
+            continue
+        region = deepcopy(raw_region)
+        entries = region.pop("entries", [])
+        if not isinstance(entries, list):
+            return None, (
+                f"page_update.regions[{region_index}].entries must be an array")
+        region_name = region.get("name")
+        for entry_index, raw_entry in enumerate(entries):
+            if isinstance(raw_entry, dict):
+                if "region_name" in raw_entry:
+                    return None, (
+                        "page_update Region entries inherit their owner and must "
+                        f"not repeat region_name at regions[{region_index}]."
+                        f"entries[{entry_index}]")
+                entry = deepcopy(raw_entry)
+                entry["region_name"] = region_name
+                raw_entries.append(entry)
+            else:
+                raw_entries.append(deepcopy(raw_entry))
+        parsed_regions.append(region)
+    return PageUpdate(
+        page_name=page_name[:160],
+        regions=parsed_regions,
+        new_entries=raw_entries,
+    ), ""
+
+
+def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
+    if value is None:
+        return None, ""
+    if not isinstance(value, dict):
+        return None, "entry_review must be an object or null"
+    fields = ("independent_entries", "deferred_entries")
+    unknown = sorted(set(value) - {*fields, "deferred_regions"})
+    if unknown:
+        return None, f"entry_review has unsupported fields: {unknown}"
+    parsed: Dict[str, List[Dict[str, str]]] = {}
+    for field_name in fields:
+        raw_entries = value.get(field_name)
+        if not isinstance(raw_entries, list):
+            return None, f"entry_review.{field_name} must be an array"
+        entries: List[Dict[str, str]] = []
+        for index, raw in enumerate(raw_entries):
+            if not isinstance(raw, dict):
+                return None, (
+                    f"entry_review.{field_name}[{index}] must be an object")
+            unknown_item = sorted(set(raw) - {"region_name", "target"})
+            if unknown_item:
+                return None, (
+                    f"entry_review.{field_name}[{index}] has unsupported "
+                    f"fields: {unknown_item}")
+            region_name = str(raw.get("region_name") or "").strip()
+            target = str(raw.get("target") or "").strip()
+            if not region_name or not target:
+                return None, (
+                    "entry_review entries require non-empty region_name and "
+                    "target")
+            entries.append({
+                "region_name": region_name[:160],
+                "target": target[:160],
+            })
+        parsed[field_name] = entries
+    raw_deferred_regions = value.get("deferred_regions")
+    if not isinstance(raw_deferred_regions, list):
+        return None, "entry_review.deferred_regions must be an array"
+    deferred_regions: List[str] = []
+    for index, raw in enumerate(raw_deferred_regions):
+        if not isinstance(raw, str) or not raw.strip():
+            return None, (
+                f"entry_review.deferred_regions[{index}] must be a non-empty string")
+        deferred_regions.append(raw.strip()[:160])
+    return EntryReview(
+        independent_entries=parsed["independent_entries"],
+        deferred_entries=parsed["deferred_entries"],
+        deferred_regions=deferred_regions,
+    ), ""
+
+
+def parse_turn(
+    payload: Any,
+    *,
+    has_previous: bool,
+    requires_tool_review: bool = False,
+    requires_entry_review: bool = False,
+    available_tools: Optional[Sequence[str]] = None,
+) -> tuple[
+        Optional[AutonomousTurn], str]:
+    if not isinstance(payload, dict):
+        return None, "response must be a JSON object"
+    screen = payload.get("screen")
+    previous = payload.get("previous_action")
+    previous_tool_review = payload.get("previous_tool_review")
+    page_update_value = payload.get("page_update")
+    entry_review_value = payload.get("entry_review")
+    action = payload.get("action")
+    if not isinstance(screen, dict):
+        return None, "screen must be an object"
+    response_reason = str(payload.get("reason") or "").strip()
+    if not response_reason:
+        return None, (
+            "reason is required and must explain the current Page judgment, "
+            "stage conclusion, and chosen tool or lack of action"
+        )
+    if has_previous and not isinstance(previous, dict):
+        return None, "a pending GUI action requires previous_action"
+    if not isinstance(previous, dict):
+        previous = {
+            "outcome": "not_applicable",
+            "reason": "",
+            "matches_intent": True,
+        }
+    if has_previous:
+        expected_previous_fields = {
+            "outcome", "reason", "matches_intent", "failure_kind",
+            "business_effect",
+        }
+        unknown_previous_fields = sorted(
+            set(previous) - expected_previous_fields)
+        if unknown_previous_fields:
+            return None, (
+                "previous_action has unsupported fields: "
+                f"{unknown_previous_fields}"
+            )
+    if "action" not in payload:
+        return None, "action must be present (object or null)"
+    if action is not None and not isinstance(action, dict):
+        return None, "action must be an object or null"
+    page_update, page_update_error = _parse_page_update(page_update_value)
+    if page_update_error:
+        return None, page_update_error
+    entry_review, entry_review_error = _parse_entry_review(entry_review_value)
+    if entry_review_error:
+        return None, entry_review_error
+    if requires_entry_review and entry_review is None:
+        return None, "pending entry candidates require entry_review"
+    if requires_entry_review and page_update is not None:
+        return None, "page_update is not valid during entry review"
+    if requires_entry_review and action is not None:
+        return None, "action must be null during entry review"
+    if not requires_entry_review and entry_review is not None:
+        return None, "entry_review is only valid while candidate review is pending"
+    if previous_tool_review is not None and not isinstance(
+            previous_tool_review, dict):
+        return None, "previous_tool_review must be an object"
+    if requires_tool_review and not isinstance(previous_tool_review, dict):
+        return None, "pending analysis proposal requires previous_tool_review"
+
+    screen_name = str(screen.get("name") or "").strip()
+    if not screen_name:
+        return None, "screen name is required"
+    identity = str(screen.get("identity") or "").strip().lower()
+    if identity not in {"new", "known", "uncertain"}:
+        return None, "invalid screen identity"
+    matched_page_name = screen_name if identity == "known" else ""
+    raw_variant = screen.get("variant")
+    if not isinstance(raw_variant, dict):
+        return None, "screen.variant is required"
+    variant_name = str(raw_variant.get("name") or "").strip()
+    if not variant_name:
+        return None, "screen.variant.name is required"
+    variant_identity = str(
+        raw_variant.get("identity") or "").strip().casefold()
+    if variant_identity not in {"new", "known", "uncertain"}:
+        return None, "invalid screen.variant.identity"
+    raw_predicates = raw_variant.get("visible_predicates")
+    if not isinstance(raw_predicates, list) or not all(
+            isinstance(item, str) for item in raw_predicates):
+        return None, "screen.variant.visible_predicates must be an array of strings"
+    visible_predicates = []
+    for raw_predicate in raw_predicates:
+        predicate = raw_predicate.strip()[:240]
+        if predicate and predicate not in visible_predicates:
+            visible_predicates.append(predicate)
+    if identity == "new" and variant_identity != "new":
+        return None, "a new Page requires a new initial Variant"
+    if identity == "uncertain" and variant_identity != "uncertain":
+        return None, (
+            "an uncertain Page requires an uncertain Variant identity")
+
+    outcome = str(previous.get("outcome") or "").strip()
+    if outcome not in VALID_OUTCOMES:
+        return None, "invalid previous_action outcome"
+    if has_previous and outcome == "not_applicable":
+        # Preserve the executed action and continue with an unresolved result.
+        # Whether the visual outcome matched the intent belongs to the VLM; an
+        # omitted assessment must not invalidate the whole turn.
+        outcome = "uncertain"
+    if not has_previous and outcome != "not_applicable":
+        outcome = "not_applicable"
+    raw_matches_intent = previous.get("matches_intent", True)
+    if not isinstance(raw_matches_intent, bool):
+        return None, "previous_action.matches_intent must be a boolean"
+    matches_intent = bool(raw_matches_intent) if has_previous else True
+    previous_reason = str(previous.get("reason") or "").strip()
+    if has_previous and not previous_reason:
+        return None, (
+            "previous_action.reason is required and must explain the result "
+            "from the attached before/after screenshots"
+        )
+    raw_failure_kind = previous.get("failure_kind")
+    failure_kind = (
+        str(raw_failure_kind or "").strip().casefold()
+        if raw_failure_kind is not None else ""
+    )
+    if failure_kind not in {
+        "", "temporarily_unavailable", "not_interactive",
+    }:
+        return None, "invalid previous_action.failure_kind"
+    business_effect: Optional[ObservedBusinessEffect] = None
+    raw_business_effect = previous.get("business_effect")
+    if raw_business_effect is not None:
+        if not isinstance(raw_business_effect, dict):
+            return None, (
+                "previous_action.business_effect must be an object or null"
+            )
+        expected_fields = {
+            "effect_kind", "region_name", "capability_name", "fact",
+            "before_value", "after_value", "parameter_bindings",
+        }
+        unknown_fields = sorted(set(raw_business_effect) - expected_fields)
+        if unknown_fields:
+            return None, (
+                "previous_action.business_effect has unsupported fields: "
+                f"{unknown_fields}"
+            )
+        effect_kind = str(
+            raw_business_effect.get("effect_kind") or "").strip().casefold()
+        if effect_kind not in BUSINESS_EFFECT_KINDS:
+            return None, "invalid previous_action.business_effect.effect_kind"
+        text_fields = {
+            "region_name", "capability_name", "fact",
+            "before_value", "after_value",
+        }
+        effect_values = {
+            field_name: str(
+                raw_business_effect.get(field_name) or "").strip()
+            for field_name in text_fields
+        }
+        missing_fields = sorted(
+            field_name for field_name, value in effect_values.items()
+            if not value
+        )
+        if missing_fields:
+            return None, (
+                "previous_action.business_effect requires non-empty fields: "
+                f"{missing_fields}"
+            )
+        raw_bindings = raw_business_effect.get("parameter_bindings")
+        if not isinstance(raw_bindings, dict):
+            return None, (
+                "previous_action.business_effect.parameter_bindings must be "
+                "an object"
+            )
+        parameter_bindings: Dict[str, str] = {}
+        for raw_key, raw_value in raw_bindings.items():
+            if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+                return None, (
+                    "business-effect parameter names and values must be strings"
+                )
+            key = raw_key.strip()[:80]
+            value = raw_value.strip()[:200]
+            if (not valid_parameter_name(key) or not value
+                    or key in parameter_bindings):
+                return None, (
+                    "business-effect parameter names must be portable unique "
+                    "identifiers and values must be non-empty"
+                )
+            parameter_bindings[key] = value
+        if outcome != "changed":
+            return None, (
+                "previous_action.business_effect requires outcome=changed"
+            )
+        if _page_key(effect_values["before_value"]) == _page_key(
+                effect_values["after_value"]):
+            return None, (
+                "previous_action.business_effect requires distinct "
+                "before/after values"
+            )
+        business_effect = ObservedBusinessEffect(
+            effect_kind=effect_kind,
+            region_name=effect_values["region_name"][:160],
+            capability_name=effect_values["capability_name"][:160],
+            fact=effect_values["fact"][:160],
+            before_value=effect_values["before_value"][:200],
+            after_value=effect_values["after_value"][:200],
+            parameter_bindings=parameter_bindings,
+        )
+
+    action_name = "NONE"
+    target = ""
+    point: Optional[List[float]] = None
+    direction = ""
+    tool_name = ""
+    tool_arguments: Dict[str, Any] = {}
+    if isinstance(action, dict):
+        action_name = "CALL_TOOL"
+        tool_name = str(action.get("tool_name") or "").strip()
+        raw_tool_arguments = action.get("tool_arguments")
+        if not isinstance(raw_tool_arguments, dict):
+            return None, "action.tool_arguments must be an object"
+        tool_arguments = dict(raw_tool_arguments)
+        target = str(
+            tool_arguments.get("target")
+            or tool_arguments.get("container_hint")
+            or tool_arguments.get("region_name")
+            or tool_arguments.get("operation")
+            or tool_arguments.get("target_page")
+            or tool_arguments.get("proposed_new_name")
+            or tool_arguments.get("subject")
+            or ("exploration" if tool_name == "finish_exploration" else "")
+        ).strip()
+        point, point_error = _point(tool_arguments.get("point_1000"))
+        if point_error:
+            return None, point_error
+        direction = str(
+            tool_arguments.get("direction") or "").strip().lower()
+        allowed_tools = set(
+            TOOL_NAMES if available_tools is None else available_tools)
+        if tool_name not in allowed_tools:
+            return None, "CALL_TOOL requires a tool exposed in the current turn"
+    if action_name == "CALL_TOOL" and tool_name == "page_identity":
+        suspected = tool_arguments.get("suspected_pages")
+        proposed_name = tool_arguments.get("proposed_new_name")
+        if not isinstance(suspected, list) or not all(
+                isinstance(item, str) for item in suspected):
+            return None, "page_identity requires suspected_pages"
+        if not isinstance(proposed_name, str):
+            return None, "page_identity requires proposed_new_name"
+        if not isinstance(tool_arguments.get("reason"), str) or not str(
+                tool_arguments.get("reason") or "").strip():
+            return None, "page_identity requires a non-empty reason"
+    review = None
+    if isinstance(previous_tool_review, dict):
+        review_decision = str(
+            previous_tool_review.get("decision") or ""
+        ).strip().casefold()
+        if review_decision not in {"accept", "reject", "uncertain"}:
+            return None, "invalid previous_tool_review decision"
+        review_reason = str(
+            previous_tool_review.get("reason") or ""
+        ).strip()
+        if not review_reason:
+            return None, (
+                "previous_tool_review.reason is required and must explain "
+                "the review decision"
+            )
+        review = PreviousToolReview(
+            review_decision, review_reason[:500])
+
+    return AutonomousTurn(
+        screen_name=screen_name[:160],
+        previous=PreviousAssessment(
+            outcome=outcome,
+            business_effect=business_effect,
+            reason=str(
+                previous_reason
+                or outcome
+            ).strip()[:500],
+            matches_intent=matches_intent,
+            failure_kind=failure_kind,
+        ),
+        decision=AutonomousDecision(
+            action=action_name,
+            target=target[:160],
+            point_1000=point,
+            direction=direction,
+            reason=response_reason[:500],
+            tool_name=tool_name,
+            tool_arguments=dict(tool_arguments),
+        ),
+        registration=SurfaceRegistration(
+            identity=identity,
+            matched_page_name=matched_page_name[:160],
+            variant_name=variant_name[:160],
+            variant_identity=variant_identity,
+            visible_predicates=visible_predicates[:12],
+        ),
+        previous_tool_review=review,
+        page_update=page_update,
+        entry_review=entry_review,
+    ), ""

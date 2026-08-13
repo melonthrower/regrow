@@ -17,12 +17,11 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field, asdict
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .capability_discovery import normalize_semantic_text
 from .stateful import normalize_state_key
 from .prompts.grounding import (
     SCROLL_MAP_TARGET_PROMPT,
@@ -1963,7 +1962,7 @@ class VisualPerception:
             meta.get("surface_scrollable"))
         self.last_is_system_dialog = bool(meta.get("is_system_dialog"))
         # [2026-07-08] grounding 路径此前漏设 is_interruption(只 reset 不赋值)→
-        # dismisser 门(engine:_dismiss_interruptions)永远看到 False、从不触发关闭浮层。
+        # dismisser 恢复门永远看到 False、从不触发关闭浮层。
         # 补上后, VLM 判定的更新/cookie/欢迎页等打断浮层才会被真正点掉再重看。
         self.last_is_interruption = bool(meta.get("is_interruption"))
         self.last_page_name = (str(meta.get("page") or "").strip() or None)
@@ -2142,7 +2141,7 @@ class VisualPerception:
         from .visual_filter import (
             center_in_window, in_system_ui_band, should_record_node_local,
             candidate_priority, is_enqueueable, effective_category,
-            window_ratio_to_px, keyboard_key_indices, form_field_indices,
+            window_ratio_to_px, keyboard_key_indices,
             NAVIGATION_CATEGORY, candidate_access_outcome)
 
         # Remember the source frame so _name_with_vlm can pHash-key its cache.

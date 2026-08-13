@@ -91,22 +91,17 @@ def test_frontier_leaves_category_interpretation_to_explorer() -> None:
         state_value="off",
     )
 
-    assert VisualTraversalEngine._is_navigation_frontier_candidate(navigation)
-    assert VisualTraversalEngine._is_navigation_frontier_candidate(nav_alias)
-    assert not VisualTraversalEngine._is_navigation_frontier_candidate(
-        shallow_button)
-    assert not VisualTraversalEngine._is_navigation_frontier_candidate(
-        display_row)
-    assert not VisualTraversalEngine._is_navigation_frontier_candidate(
-        unknown_stateful)
-
     engine = _engine([navigation, nav_alias, shallow_button, display_row,
                       unknown_stateful])
-    assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == [
-        navigation, nav_alias, shallow_button, display_row, unknown_stateful]
+    assert VisualTraversalEngine._unvisited_candidates(
+        engine, "settings") == [unknown_stateful]
+    unknown_stateful.exploration_status = "complete"
+    assert VisualTraversalEngine._unvisited_candidates(
+        engine, "settings") == [navigation, nav_alias, shallow_button]
+    assert display_row.exploration_status == "semantic_only"
 
 
-def test_frontier_does_not_promote_or_demote_stateful_targets() -> None:
+def test_frontier_prioritizes_one_safe_stateful_axis() -> None:
     safe_toggle = _element(
         7,
         "Show advanced controls",
@@ -130,14 +125,9 @@ def test_frontier_does_not_promote_or_demote_stateful_targets() -> None:
         state_value="off",
     )
 
-    assert not VisualTraversalEngine._is_navigation_frontier_candidate(
-        safe_toggle)
-    assert VisualTraversalEngine._is_navigation_frontier_candidate(
-        navigation_toggle)
-
     engine = _engine([safe_toggle, navigation_toggle])
-    assert VisualTraversalEngine._unvisited_candidates(engine, "settings") == [
-        safe_toggle, navigation_toggle]
+    assert VisualTraversalEngine._unvisited_candidates(
+        engine, "settings") == [safe_toggle]
 
 
 def test_peer_navigation_group_does_not_collapse_sibling_destinations() -> None:

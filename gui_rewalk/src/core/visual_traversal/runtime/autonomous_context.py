@@ -1,0 +1,764 @@
+"""Runtime-ledger projection for Qwen autonomous context."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence
+
+from ...scenario.capability_induction import induce_capability_graph
+from .autonomous_prompt import (
+    _model_page_correction_text,
+    _natural_history_result,
+)
+from .autonomous_region_tools import AutonomousRegionState
+from .autonomous_runtime import AutonomousTraversalRuntime
+from .autonomous_turn import (
+    PendingAction,
+    _page_key,
+    _reviewed_pending_target,
+)
+
+
+def _region_state(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+) -> AutonomousRegionState:
+    key = _page_key(page_name) or "__unbound__"
+    state = host.region_states.get(key)
+    if state is None:
+        state = AutonomousRegionState()
+        host.region_states[key] = state
+    return state
+
+
+def _arrival_context_view(
+    host: AutonomousTraversalRuntime,
+    pending: Optional[PendingAction],
+    history: Sequence[Dict[str, Any]] = (),
+) -> Dict[str, Any]:
+    bound_page = host.protocol_map.current_page
+    source_page = pending.source.page_name if pending is not None else bound_page
+    context = {
+        "source_page": source_page,
+        "via_action": (
+            str(pending.primitive.get("action_type") or "")
+            if pending is not None else ""
+        ),
+        "via_control": pending.target if pending is not None else "",
+        "source_neighbors": [{
+            key: edge.get(key) for key in ("from", "via", "to")
+        } for edge in host.protocol_map.neighboring_connections(source_page)],
+    }
+    source_region_state = host.region_states.get(_page_key(source_page))
+    if source_region_state is not None:
+        source_regions = [{
+            "name": region.get("name"),
+            **({"summary": str(region.get("summary") or "")[:180]}
+               if region.get("summary") else {}),
+        } for region in source_region_state.snapshot().get("regions") or []
+            if region.get("name")]
+        if source_regions:
+            context["source_regions"] = source_regions
+    if pending is None:
+        recent_action = _latest_gui_action_context(history)
+        if recent_action:
+            context["recent_action"] = recent_action
+    return context
+
+
+def _probe_attempt_count(record: Dict[str, Any]) -> int:
+    try:
+        return max(0, int(record.get("completed_attempts") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _region_probe_ref(
+    host: AutonomousTraversalRuntime, page_name: str, region_name: str,
+) -> str:
+    state = host.region_states.get(_page_key(page_name))
+    region = state.region(region_name) if state is not None else None
+    registry_ref = host.region_registry.region_ref(page_name, region_name)
+    if (region is None or not registry_ref
+            or str(region.get("region_ref") or "") != registry_ref):
+        return ""
+    return registry_ref
+
+
+def _region_probe_capability_evidence(
+    host: AutonomousTraversalRuntime, region_ref: str,
+) -> List[Dict[str, Any]]:
+    """Return the canonical capability levels induced for one probe Region."""
+    capability_graph = induce_capability_graph(
+        host.graph, region_probe_source_ref=region_ref)
+    return [
+        {
+            "name": str(item.get("name") or ""),
+            "effect": str(item.get("predicate_description") or ""),
+            "verification_level": str(
+                item.get("verification_level") or "discovered"),
+        }
+        for item in capability_graph.get("capabilities") or []
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+
+
+def _current_stage_name(host: AutonomousTraversalRuntime) -> str:
+    if host.pending_page_identity is not None:
+        return "review_identity"
+    task = host.exploration_task
+    if task is None:
+        return "identify_page"
+    if task.phase:
+        return task.phase
+    if task.task_type == "survey_page":
+        return "record_regions"
+    if task.task_type == "probe_region":
+        return "probe_region"
+    return "locate_entry"
+
+
+def _stage_signature(host: AutonomousTraversalRuntime) -> tuple[str, ...]:
+    task = host.exploration_task
+    return (
+        _current_stage_name(host),
+        str(task.task_type if task is not None else ""),
+        str(task.task_id if task is not None else ""),
+        str(task.page_name if task is not None else ""),
+        str(task.region_name if task is not None else ""),
+        str(task.entry_id if task is not None else ""),
+    )
+
+
+def _region_group_candidates(
+    host: AutonomousTraversalRuntime,
+) -> List[Dict[str, Any]]:
+    """Return only the semantic facts needed to cite a Region group."""
+    result: List[Dict[str, Any]] = []
+    for group in host.region_registry.candidates():
+        region_ref = str(group.get("region_ref") or "").strip()
+        representative = group.get("representative") or {}
+        if not region_ref or not isinstance(representative, dict):
+            continue
+        representative_page = str(
+            representative.get("page_name") or "").strip()
+        canonical_name = str(
+            representative.get("region_name") or "").strip()
+        representative_key = (
+            _page_key(representative_page), _page_key(canonical_name))
+        entry_targets = list(dict.fromkeys(
+            entry.target for entry in host.entry_ledger.entries
+            if (_page_key(entry.page_name), _page_key(entry.region_name))
+            == representative_key
+        ))
+        candidate: Dict[str, Any] = {
+            "region_ref": region_ref,
+            "canonical_name": canonical_name,
+            "representative_page": representative_page,
+        }
+        signature_parts: List[str] = []
+        if group.get("summary"):
+            signature_parts.append(
+                "主要内容/组件：" + _memory_clip(group.get("summary"), 220))
+        if entry_targets:
+            signature_parts.append(
+                "主要入口：" + "、".join(
+                    str(target)[:100] for target in entry_targets[:6]))
+        if signature_parts:
+            candidate["component_signature"] = "；".join(signature_parts)
+        occurrence_keys = {
+            (_page_key(item.get("page_name")), _page_key(item.get("region_name")))
+            for item in group.get("occurrences") or []
+            if isinstance(item, dict)
+        }
+        verified_entries: List[Dict[str, Any]] = []
+        seen_entry_ids: set[str] = set()
+        for entry in host.entry_ledger.entries:
+            if (_page_key(entry.page_name), _page_key(entry.region_name)) \
+                    not in occurrence_keys:
+                continue
+            try:
+                representative_id = host.entry_ledger.canonical_entry_id(
+                    entry.entry_id)
+                representative = host.entry_ledger.get(representative_id)
+            except (KeyError, ValueError):
+                continue
+            if (representative.entry_id in seen_entry_ids
+                    or representative.status.value != "verified"):
+                continue
+            seen_entry_ids.add(representative.entry_id)
+            item: Dict[str, Any] = {
+                "entry_id": representative.entry_id,
+                "target": representative.target,
+                "source_page": representative.page_name,
+                "last_result": _entry_memory_line(representative),
+            }
+            if representative.destination_page:
+                item["destination"] = representative.destination_page
+            verified_entries.append(item)
+        if verified_entries:
+            candidate["verified_entries"] = verified_entries
+        result.append(candidate)
+    return result
+
+
+def _entry_equivalence_candidates(
+    host: AutonomousTraversalRuntime,
+    current: Any,
+) -> List[Dict[str, Any]]:
+    """Expose peer outcomes only for the currently dispatched exact entry."""
+    region_ref = host.region_registry.region_ref(
+        current.page_name, current.region_name)
+    if not region_ref:
+        return []
+    group = next((
+        item for item in host.region_registry.candidates()
+        if item.get("region_ref") == region_ref
+    ), None)
+    if group is None:
+        return []
+    occurrence_keys = {
+        (_page_key(item.get("page_name")), _page_key(item.get("region_name")))
+        for item in group.get("occurrences") or []
+        if isinstance(item, dict)
+    }
+    result: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in host.entry_ledger.entries:
+        if entry.entry_id == current.entry_id:
+            continue
+        if (_page_key(entry.page_name), _page_key(entry.region_name)) \
+                not in occurrence_keys:
+            continue
+        try:
+            representative_id = host.entry_ledger.canonical_entry_id(
+                entry.entry_id)
+            representative = host.entry_ledger.get(representative_id)
+        except (KeyError, ValueError):
+            continue
+        if (representative.entry_id == current.entry_id
+                or representative.entry_id in seen
+                or representative.status.value != "verified"):
+            continue
+        seen.add(representative.entry_id)
+        candidate: Dict[str, Any] = {
+            "entry_id": representative.entry_id,
+            "page": representative.page_name,
+            "region": representative.region_name,
+            "target": representative.target,
+            "last_result": _entry_memory_line(representative),
+        }
+        if representative.destination_page:
+            candidate["destination"] = representative.destination_page
+        result.append(candidate)
+    return result
+
+
+def _memory_clip(value: Any, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[:max(0, limit - 1)].rstrip() + "…"
+
+
+def _entry_memory_line(entry: Any) -> str:
+    latest = (
+        entry.recent_results[-1]
+        if getattr(entry, "recent_results", None) else {}
+    )
+    outcome = str(
+        latest.get("classification")
+        or latest.get("outcome")
+        or getattr(getattr(entry, "status", None), "value", "")
+        or ""
+    ).strip()
+    destination = str(
+        latest.get("destination_page")
+        or getattr(entry, "destination_page", "")
+        or ""
+    ).strip()
+    result = _memory_clip(latest.get("result") or "", 100)
+    parts = [str(getattr(entry, "target", "") or "入口").strip()]
+    natural_outcome = _natural_history_result(outcome)
+    if natural_outcome:
+        parts.append(natural_outcome)
+    if destination:
+        parts.append(f"到达 {destination}")
+    if result:
+        parts.append(result)
+    return "：".join(parts)
+
+
+def _page_memory_summary(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+) -> str:
+    """Return a few durable outgoing Page routes."""
+    page_key = _page_key(page_name)
+    if not page_key:
+        return ""
+    lines: List[str] = []
+    seen: set[tuple[str, str]] = set()
+    for edge in host.protocol_map.connections:
+        if _page_key(edge.get("from")) != page_key:
+            continue
+        via = str(edge.get("via") or "").strip()
+        target = str(edge.get("to") or "").strip()
+        signature = (_page_key(via), _page_key(target))
+        if not via or not target or signature in seen:
+            continue
+        seen.add(signature)
+        lines.append(_memory_clip(f"通过“{via}”到“{target}”", 120))
+        if len(lines) >= 4:
+            break
+    return _memory_clip("；".join(lines), 520)
+
+
+def _page_entry_history(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+) -> str:
+    """Describe every registered Entry on one Page in natural language."""
+    page_key = _page_key(page_name)
+    if not page_key:
+        return ""
+    status_labels = {
+        "discovered": "已登记、尚未验证",
+        "attempted": "正在尝试",
+        "verified": "已验证",
+        "unresolved": "尚未解决",
+        "inferred": "已推断",
+    }
+    lines: List[str] = []
+    for entry in host.entry_ledger.entries:
+        if (
+            _page_key(entry.page_name) != page_key
+            or entry.discovery_source == "direct_action_backfill"
+        ):
+            continue
+        status = str(getattr(entry.status, "value", entry.status) or "")
+        line = (
+            f"{entry.entry_id} 是 {entry.region_name or '未绑定 Region'} 中的"
+            f"“{entry.target}”，{status_labels.get(status, status or '状态未知')}"
+        )
+        if entry.representative_entry_id:
+            line += f"，等价代表为 {entry.representative_entry_id}"
+        if entry.destination_page:
+            line += f"，已知结果到达 {entry.destination_page}"
+        if entry.last_result:
+            line += f"；最近结果：{_memory_clip(entry.last_result, 140)}"
+        lines.append(line + "。")
+    if not lines:
+        return ""
+    return (
+        f"当前 Page“{page_name}”之前已登记的入口如下：\n"
+        + "\n".join(lines)
+    )
+
+
+def _region_memory_summary(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    region_name: str,
+    *,
+    current_entry_id: str = "",
+) -> str:
+    """Summarize one Region's survey and entry outcomes for task reuse."""
+    page_key = _page_key(page_name)
+    region_key = _page_key(region_name)
+    if not page_key or not region_key:
+        return ""
+    lines: List[str] = []
+    state = host.region_states.get(page_key)
+    if state is not None:
+        snapshot = state.snapshot()
+        region = next((
+            item for item in snapshot.get("regions") or []
+            if _page_key(item.get("name")) == region_key
+        ), None)
+        if region is not None:
+            lines.append(
+                "主要范围已观察" if region.get("coverage_complete")
+                else "主要范围仍在观察"
+            )
+            survey_memory = _memory_clip(region.get("survey_memory") or "", 140)
+            if survey_memory:
+                lines.append(survey_memory)
+    current_canonical = ""
+    if current_entry_id:
+        try:
+            current_canonical = host.entry_ledger.canonical_entry_id(
+                current_entry_id)
+        except (KeyError, ValueError):
+            current_canonical = ""
+    ranked: List[tuple[int, int, Any]] = []
+    for index, entry in enumerate(host.entry_ledger.entries):
+        if (
+            _page_key(entry.page_name) != page_key
+            or _page_key(entry.region_name) != region_key
+            or entry.entry_id == current_entry_id
+        ):
+            continue
+        if not entry.recent_results:
+            continue
+        try:
+            entry_canonical = host.entry_ledger.canonical_entry_id(
+                entry.entry_id)
+        except (KeyError, ValueError):
+            entry_canonical = ""
+        latest = entry.recent_results[-1]
+        outcome = str(latest.get("outcome") or "").strip().casefold()
+        classification = str(
+            latest.get("classification") or "").strip().casefold()
+        if current_canonical and entry_canonical == current_canonical:
+            priority = 0
+        elif classification in {
+                "not_interactive", "temporarily_unavailable"} or outcome in {
+                "no_visible_change", "unresolved", "unsafe", "unreachable"}:
+            priority = 1
+        else:
+            priority = 2
+        ranked.append((priority, -index, entry))
+    for _priority, _neg_index, entry in sorted(ranked)[:4]:
+        lines.append(_memory_clip(_entry_memory_line(entry), 150))
+    return _memory_clip("；".join(lines), 760)
+
+
+def _region_probe_effect_memory(
+    host: AutonomousTraversalRuntime, region_ref: str,
+) -> List[Dict[str, Any]]:
+    """Return compact, actionable effect evidence for one Region."""
+    remembered: List[Dict[str, Any]] = []
+    for item in _region_probe_capability_evidence(host, region_ref):
+        level = item["verification_level"]
+        if level == "discovered":
+            evidence = (
+                "Only one independent supported observation exists; repeat "
+                "this operation once when it is safe and reversible."
+            )
+        elif level == "executable":
+            evidence = (
+                "Execution repeated, but the visible effect is not stable "
+                "enough for verification; use one discriminating check only."
+            )
+        else:
+            evidence = (
+                "The repeated recipe and visible effect already agree; do not "
+                "repeat this operation solely to add evidence."
+            )
+        remembered.append({
+            "name": item["name"],
+            "effect": item["effect"],
+            "evidence": evidence,
+        })
+    return remembered[-6:]
+
+
+def _exploration_map_view(
+    host: AutonomousTraversalRuntime,
+    pending: Optional[PendingAction],
+    current_screenshot: bytes = b"",
+) -> Dict[str, Any]:
+    """Project only the graph or local ledger needed by the current stage."""
+    bound_page = host.protocol_map.current_page
+    task = host.exploration_task
+    task_type = task.task_type if task is not None else "survey_page"
+    phase = _current_stage_name(host)
+    # While an action is pending, the bound Page is its source rather than the
+    # identity of the latest screenshot. Calling it current_page anchors the
+    # model to the before-action frame and can corrupt landing settlement.
+    view: Dict[str, Any] = (
+        {} if pending is not None else {
+            "current_page": bound_page,
+            "current_variant": host.protocol_map.current_variant,
+        }
+    )
+    natural_pages = host.protocol_map.prompt_view()["pages"]
+    variant_owner = (
+        pending.source.page_name if pending is not None else bound_page)
+    variant_page = next((
+        page for page in natural_pages
+        if _page_key(page.get("name")) == _page_key(variant_owner)
+    ), None)
+    if variant_page is not None:
+        view["known_variants"] = list(variant_page.get("variants") or [])
+
+    if phase in {"identify_page", "review_identity"}:
+        view["pages"] = natural_pages
+        view["connections"] = [{
+            key: edge.get(key) for key in ("from", "via", "to")
+        } for edge in host.protocol_map.connections]
+    if phase in {
+        "identify_page", "review_identity", "route_to_page",
+        "route_to_source",
+    } or pending is not None:
+        view["arrival_context"] = _arrival_context_view(host, pending)
+
+    if pending is not None:
+        validated = pending.validated_action
+        view["pending_action"] = {
+            "operation": (
+                str(validated.operation)
+                if validated is not None
+                else str(pending.primitive.get("action_type") or "")
+            ),
+            "target": pending.target,
+            "source_page": pending.source.page_name,
+            "source_variant": pending.source.variant_name,
+        }
+        reviewed_target = _reviewed_pending_target(pending)
+        if reviewed_target:
+            view["pending_action"]["reviewed_target"] = reviewed_target
+        if (
+            validated is not None
+            and validated.operation == "input_text"
+        ):
+            view["pending_action"]["text"] = str(
+                validated.arguments.get("text") or "")
+    validated_action = pending.validated_action if pending is not None else None
+    if (
+        validated_action is not None
+        and validated_action.operation == "scroll"
+        and current_screenshot
+    ):
+        arguments = validated_action.arguments
+        view["last_scroll_result"] = {
+            "container_hint": arguments.get("container_hint") or "",
+            "direction": arguments.get("direction") or "",
+            "point_1000": arguments.get("point_1000"),
+            "frame_changed": pending.source.screenshot != current_screenshot,
+        }
+    if phase == "completion_ready":
+        temporary_states = [
+            {
+                key: state.get(key) for key in (
+                    "page_name", "control", "before", "current",
+                ) if state.get(key) not in (None, "")
+            }
+            for state in host.temporary_states.values()
+            if state.get("status") == "needs_restore"
+        ]
+        if temporary_states:
+            view["temporary_states"] = temporary_states
+    if task_type == "explore_entry" and task is not None and task.entry_id:
+        task_view: Dict[str, Any] = {
+            "task_id": task.task_id,
+            "type": task.task_type,
+            "entry_id": task.entry_id,
+            "page": task.page_name,
+            "region": task.region_name,
+            "target": task.target,
+            "phase": phase,
+        }
+        if phase == "review_identity":
+            task_view["resume_phase"] = task.phase
+        if task.route_hint and phase == "route_to_source":
+            task_view["route"] = [{
+                key: edge.get(key) for key in ("from", "via", "to")
+            } for edge in task.route_hint]
+        try:
+            entry = host.entry_ledger.get(task.entry_id)
+        except KeyError:
+            pass
+        else:
+            task_view["attempt_count"] = entry.attempt_count
+            if entry.recent_results:
+                task_view["last_result"] = _entry_memory_line(entry)
+            equivalent_candidates = _entry_equivalence_candidates(host, entry)
+            if equivalent_candidates:
+                task_view["equivalent_entry_candidates"] = (
+                    equivalent_candidates)
+        page_memory = _page_memory_summary(host, task.page_name)
+        if page_memory:
+            task_view["page_memory"] = page_memory
+        page_history = _page_entry_history(
+            host, bound_page or task.page_name)
+        if page_history:
+            task_view["page_history"] = page_history
+        region_memory = _region_memory_summary(
+            host,
+            task.page_name,
+            task.region_name,
+            current_entry_id=task.entry_id,
+        )
+        if region_memory:
+            task_view["region_memory"] = region_memory
+        view["task"] = task_view
+        return view
+
+    if task is not None:
+        task_view = {
+            "task_id": task.task_id,
+            "type": task.task_type,
+            "page": task.page_name,
+            "phase": phase,
+        }
+        if task.reason == "same_page_functional_surface_changed":
+            task_view["reason"] = (
+                "最近一次操作没有切换到新的 Page，但当前 Page 显露或改变了"
+                "一个可独立调查的功能表面；只补充这次新出现的 Region 和入口。")
+        elif task.task_type == "probe_region" and task.reason:
+            task_view["reason"] = task.reason
+        if phase == "review_identity":
+            task_view["resume_phase"] = task.phase
+        if task.region_name:
+            task_view["region"] = task.region_name
+        if task.route_hint and phase == "route_to_page":
+            task_view["route"] = [{
+                key: edge.get(key) for key in ("from", "via", "to")
+            } for edge in task.route_hint]
+        page_memory = _page_memory_summary(host, task.page_name)
+        if page_memory:
+            task_view["page_memory"] = page_memory
+        if task.region_name:
+            region_memory = _region_memory_summary(
+                host, task.page_name, task.region_name)
+            if region_memory:
+                task_view["region_memory"] = region_memory
+        if task.task_type == "probe_region":
+            region_ref = _region_probe_ref(
+                host, task.page_name, task.region_name)
+            progress = host.region_probe_progress.get(region_ref) or {}
+            task_view["probe_progress"] = {
+                "completed_attempts": _probe_attempt_count(progress),
+            }
+            known_capabilities = _region_probe_effect_memory(
+                host, region_ref)
+            if known_capabilities:
+                task_view["known_capabilities"] = known_capabilities
+        view["task"] = task_view
+
+    if phase == "review_entries":
+        pending_review = host.pending_entry_review
+        if isinstance(pending_review, dict):
+            view["pending_entry_review"] = {
+                "page_name": pending_review.get("page_name"),
+                "regions": [
+                    {
+                        "name": item.get("name"),
+                        **({"summary": _memory_clip(
+                            item.get("summary"), 180)}
+                           if item.get("summary") else {}),
+                    }
+                    for item in pending_review.get("regions") or []
+                    if isinstance(item, dict) and item.get("name")
+                ],
+                "candidates": [
+                    {
+                        "region_name": item.get("region_name"),
+                        "target": item.get("target"),
+                    }
+                    for item in pending_review.get("candidates") or []
+                    if isinstance(item, dict)
+                ],
+            }
+        return view
+
+    if phase not in {
+        "record_regions", "review_region_equivalence", "survey_region",
+        "completion_ready",
+    }:
+        return view
+
+    page_name = (
+        task.page_name if task is not None and task.page_name else bound_page)
+    if not page_name:
+        return view
+    state = _region_state(host, page_name)
+    snapshot = state.snapshot()
+    regions = []
+    for region in snapshot.get("regions") or []:
+        if (phase == "survey_region" and task is not None
+                and task.region_name
+                and _page_key(region.get("name")) != _page_key(task.region_name)):
+            continue
+        item = {
+            "name": region.get("name"),
+            "complete": bool(region.get("coverage_complete")),
+        }
+        if region.get("summary"):
+            item["summary"] = _memory_clip(region.get("summary"), 180)
+        if region.get("survey_memory"):
+            item["survey_memory"] = _memory_clip(
+                region.get("survey_memory"), 240)
+        if phase == "survey_region" and not item["complete"]:
+            last_frame_id = str(
+                region.get("last_incomplete_frame_id") or "")
+            item["distinct_frame_since_incomplete"] = bool(
+                last_frame_id
+                and last_frame_id != str(snapshot.get("current_frame_id") or "")
+            )
+        regions.append(item)
+    page_entries = [
+        entry for entry in host.entry_ledger.entries
+        if _page_key(entry.page_name) == _page_key(page_name)
+    ]
+    view["survey_page_fact"] = {
+        "regions": regions,
+    }
+    pending_corrections = list(
+        (host.page_update_corrections.get(_page_key(page_name)) or {}).values())
+    model_corrections = [
+        _model_page_correction_text(item)
+        for item in pending_corrections if isinstance(item, dict)
+    ]
+    if model_corrections:
+        view["survey_page_fact"]["pending_corrections"] = model_corrections
+    known_entries = []
+    for record in page_entries:
+        item = {
+            "target": record.target,
+        }
+        if record.region_name:
+            item["region"] = record.region_name
+        if record.destination_page:
+            item["destination"] = record.destination_page
+        known_entries.append(item)
+    if known_entries:
+        view["survey_page_fact"]["known_entries"] = known_entries
+    region_candidates = _region_group_candidates(host)
+    if region_candidates:
+        view["survey_page_fact"]["known_region_candidates"] = (
+            region_candidates)
+    return view
+
+
+def _latest_gui_action_context(
+    history: Sequence[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Return compact semantic context for the latest settled GUI action."""
+    for record in reversed(history):
+        if record.get("kind") != "action":
+            continue
+        result = record.get("action_tool_result")
+        if not isinstance(result, dict):
+            continue
+        before_frame = str(result.get("before_frame_id") or "")
+        after_frame = str(result.get("after_frame_id") or "")
+        if not before_frame or not after_frame:
+            continue
+        validated = record.get("validated_action")
+        arguments = (
+            validated.get("arguments")
+            if isinstance(validated, dict)
+            and isinstance(validated.get("arguments"), dict)
+            else {}
+        )
+        return {
+            "source_page": str(record.get("screen") or ""),
+            "operation": str(
+                result.get("operation")
+                or (validated or {}).get("operation")
+                or record.get("action")
+                or ""
+            ).casefold(),
+            "target": str(
+                record.get("target")
+                or arguments.get("container_hint")
+                or arguments.get("target")
+                or ""
+            ),
+            "landed_page": str(record.get("landed_screen") or ""),
+            "frame_changed": before_frame != after_frame,
+            "result_reason": str(record.get("detail") or "")[:500],
+        }
+    return None

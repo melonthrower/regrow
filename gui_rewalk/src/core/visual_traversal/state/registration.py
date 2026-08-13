@@ -1221,11 +1221,10 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
     # None -> 误判迷路 hard-reset。现在两边对称。
     _judge = self._judge_same_page
 
-    # Ground the arrival frame for BUTTON-SET identity: a mid-scroll revisit
-    # hashes differently from the registered top frame, but its buttons are a
-    # subset of the page's full set, so register() can re-identify it (no new
-    # node). Cheap on a pHash-matchable frame (perception reuse-hook returns
-    # cached elements for free); only a genuinely-unseen frame pays a VLM call.
+    # Ground the legacy arrival frame so Region-set arbitration has a functional
+    # summary and the traversal has a fresh coverage inventory. Semantic mode
+    # returned above; this fallback never treats button wording alone as State
+    # identity.
     if arrival_els is None and getattr(
             self.perception, "use_vlm_grounding", False):
         try:
@@ -1373,7 +1372,6 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
         # [2026-07-07 用户A] reviewer SELF-HEAL before committing: re-ground modal
         # frames whose boxes the reviewer flags wrong (Qwen mislocation) so bad
         # coords never reach set_buttons / graph / the click path. revert: delete.
-        _pre_heal_elements = elements
         _initial_review = (
             _merged_rev
             if (_merged_rev is not None
@@ -1383,8 +1381,6 @@ def register_observation(self: RegistrationHost, obs: Dict[str, Any], path: List
         elements, som_for_writer, _heal_review = self._heal_grounding_via_review(
             shot, elements, som_for_writer,
             initial_review=_initial_review)
-        if self._region_dedup and elements is not _pre_heal_elements:
-            elements = self._retag_healed_regions(shot, elements, state_id)
         # Re-number so every element in THIS node carries a unique, contiguous
         # id. detect_and_name numbers each frame 0..N independently, so the
         # scroll-aggregate above CONCATENATES several 0..N runs -> duplicate

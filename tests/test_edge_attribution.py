@@ -2,8 +2,7 @@
 
 The historical edge corruption happened when two sibling tabs had high SSIM but
 different semantic content.  The current runtime protects the edge source with
-``VisualStateRegistry.identify`` and the real run-loop quarantine is exercised in
-``test_visual_run_state_machine.py``.  This file keeps the synthetic sibling-tab
+``VisualStateRegistry.identify``.  This file keeps the synthetic sibling-tab
 fixture and verifies the registry side of that contract without VM, A11y or VLM.
 """
 

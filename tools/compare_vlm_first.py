@@ -29,7 +29,6 @@ defaults to result_logs_0427_v3/gen_data/Doubao/0
 from __future__ import annotations
 
 import json
-import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -59,9 +58,6 @@ def _bbox_iou(a: Dict[str, float], b: Dict[str, float]) -> float:
     return inter / (area_a + area_b - inter + 1e-6)
 
 
-def _key_for_elem(name: str, x: float, y: float) -> str:
-    """Stable identity for diffing element sets across the two pathways."""
-    return f"{(name or '').strip().lower()}|{int(x)}|{int(y)}"
 
 
 def _match_by_coord(a: List[Dict[str, Any]], b: List[Dict[str, Any]], tol: float = 25.0) -> Tuple[List[int], List[int], List[Tuple[int, int]]]:

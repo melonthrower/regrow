@@ -13,34 +13,6 @@
 # limitations under the License.
 
 import pandas as pd
-import argparse
-import os
-import shutil
-from datetime import datetime
-
-def backup_file(file_path):
-    """
-    备份原始文件
-
-    参数:
-    file_path: 要备份的文件路径
-
-    返回:
-    备份文件路径
-    """
-    if not os.path.exists(file_path):
-        print(f"错误: 文件 {file_path} 不存在")
-        return None
-
-    # 创建备份文件名（添加时间戳）
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = f"{file_path}.{timestamp}."
-
-    # 复制文件
-    shutil.copy2(file_path, backup_path)
-    print(f"已创建备份: {backup_path}")
-
-    return backup_path
 
 
 # 备份文件（如果需要）

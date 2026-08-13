@@ -568,6 +568,9 @@ class PythonController:
         elif action_type in ("TYPE", "TYPING"):
             if "text" not in parameters:
                 raise Exception(f"Unknown parameters: {parameters}")
+            if "x" in parameters and "y" in parameters:
+                self.execute_python_command(
+                    f"pyautogui.click(x={parameters['x']}, y={parameters['y']})")
             # deal with special ' and \ characters
             # text = parameters["text"].replace("\\", "\\\\").replace("'", "\\'")
             # self.execute_python_command(f"pyautogui.typewrite('{text}')")

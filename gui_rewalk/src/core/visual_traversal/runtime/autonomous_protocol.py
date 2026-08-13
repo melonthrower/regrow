@@ -1,30 +1,29 @@
-"""Natural-language map and evidence tools for autonomous exploration."""
+"""Qwen task prompts and tool catalog for autonomous exploration."""
 
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass, field
-import json
-import os
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List
 
-MAP_TOOL_NAMES = {
-    "page_identity", "report_record_error", "finish_exploration",
-}
+from .autonomous_map import (
+    MAP_TOOL_NAMES,
+    NaturalExplorationMap,
+    ToolEvidence,
+)
 
 TOOL_NAMES = MAP_TOOL_NAMES | {
-    "handle_interruption", "click", "hover", "scroll", "navigate",
-    "gesture", "reuse_entry_result", "review_entry_record",
+    "handle_interruption", "click", "input_text", "hover", "scroll",
+    "navigate", "gesture", "reuse_entry_result", "review_entry_record",
+    "complete_region_probe",
 }
 
 TOOL_CATALOG = [
     {
         "name": "page_identity",
         "description": (
-            "当当前最前景界面不能由刚执行的已知边和视觉证据可靠定位时，调用独立 specialist 判断它是"
-            "候选已知页面、新页面或不确定页面；自然地图为空时也用它登记清晰可辨的根页面。"
+            "当当前最前景界面的 Page 或 material Variant 不能由已知边和视觉证据可靠定位时，调用独立 "
+            "specialist 与候选 Page/Variant 代表截图比较；自然地图为空时也用它登记清晰根界面。"
             "临时弹窗或提示不单独分类：只要仍有足够页面证据就继续判断身份，只有遮挡使身份确实不可判断"
-            "时才返回 uncertain。不要用它代替明显的邻接落地判断。"
+            "时才返回 uncertain。同一已知 Page 上提出新 Variant 时必须调用；reason 说明具体视觉争议。"
         ),
         "input_schema": {
             "type": "object",
@@ -33,8 +32,9 @@ TOOL_CATALOG = [
                     "type": "array", "items": {"type": "string"},
                 },
                 "proposed_new_name": {"type": "string"},
+                "reason": {"type": "string", "minLength": 1},
             },
-            "required": ["suspected_pages", "proposed_new_name"],
+            "required": ["suspected_pages", "proposed_new_name", "reason"],
             "additionalProperties": False,
         },
         "effect": "analysis_proposal",
@@ -48,8 +48,11 @@ TOOL_CATALOG = [
         "name": "report_record_error",
         "description": (
             "当截图与框架账本冲突时上报具体错误，例如页面误合并、Region 不准、入口被错标已探索。"
-            "只保存争议，不直接删除或覆盖已有证据。页面身份争议会在同一次调用中触发独立页面复核；"
+            "争议默认只保存，不直接删除或覆盖已有证据。页面身份争议会在同一次调用中触发独立页面复核；"
             "specialist 的判断和理由会以自然语言返回，known/new 结果仍需你下一轮审核后才会写入地图。"
+            "当前精确 explore_entry 若从最新截图可确认只是当前功能的内部控件，可令 kind=entry、"
+            "subject=当前 entry_id；框架会用同一截图触发独立 Entry Reviewer，并把完整判断用自然语言返回。"
+            "单次复核只形成争议证据，不会直接停用已有 Entry 或覆盖其历史。"
         ),
         "input_schema": {
             "type": "object",
@@ -65,8 +68,8 @@ TOOL_CATALOG = [
             "additionalProperties": False,
         },
         "effect": "ledger_dispute",
-        "returns": "说明争议是否已记录；页面身份争议还会返回独立 specialist 的判断和理由",
-        "requires_review": "page_identity_specialist_known_or_new",
+        "returns": "说明争议是否已记录；Page 身份或精确 Entry 争议还会返回独立 specialist 的判断和理由",
+        "requires_review": "page_identity_or_exact_entry_specialist",
         "executes_gui": False,
     },
     {
@@ -163,6 +166,32 @@ TOOL_CATALOG = [
         "executes_gui": False,
     },
     {
+        "name": "complete_region_probe",
+        "description": (
+            "Use only for the assigned probe_region task after checking the "
+            "latest screenshot, the Region's known capabilities, and its visible "
+            "internal controls. It means no additional safe, user-visible core "
+            "operation remains to probe in this Region. Give the concrete visual "
+            "reason. Do not use it merely because one capability succeeded or "
+            "because a control is inconvenient to locate."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "reason": {"type": "string", "minLength": 1},
+            },
+            "required": ["reason"],
+            "additionalProperties": False,
+        },
+        "effect": "region_probe_coverage_decision",
+        "returns": (
+            "Natural-language confirmation of the exact Page and Region whose "
+            "capability probing was closed, or the concrete binding error."
+        ),
+        "requires_review": False,
+        "executes_gui": False,
+    },
+    {
         "name": "finish_exploration",
         "description": (
             "只有在已检查当前页、其他主入口、未恢复状态和已知未覆盖项后才提出结束。"
@@ -179,16 +208,16 @@ TOOL_CATALOG = [
                     "items": {
                         "type": "object",
                         "properties": {
-                            "page_name": {"type": "string"},
+                            "page_name": {"type": "string", "minLength": 1},
                             "entry_id": {
-                                "type": "string",
+                                "type": "string", "minLength": 1,
                                 "description": (
                                     "入口任务必须填写框架派发的精确 entry_id；"
                                     "页面或 Region 级证据填空字符串。"
                                 ),
                             },
-                            "subject": {"type": "string"},
-                            "evidence": {"type": "string"},
+                            "subject": {"type": "string", "minLength": 1},
+                            "evidence": {"type": "string", "minLength": 1},
                         },
                         "required": [
                             "page_name", "entry_id", "subject", "evidence",
@@ -209,32 +238,31 @@ TOOL_CATALOG = [
 
 
 PAGE_IDENTITY_SPECIALIST_PROMPT = """\
-你是独立 Page Identity specialist，只判断当前完整截图属于哪个目标应用页面或可交互功能表面，不规划动作，
-也不负责识别、分类或关闭临时弹窗。框架会提供当前完整截图、主 Agent 怀疑的已登记页面、候选代表完整截图
-和自然语言描述、到达来源页面/入口/邻接关系，以及上一次否决纠正。到达上下文只用于缩小候选，不能凌驾于
-当前截图和候选代表截图的视觉证据。
+你是独立 Page Identity specialist，只判断当前完整截图属于哪个目标应用 Page 及其 material Variant，不规划动作，
+也不负责识别、分类或关闭临时弹窗。框架会提供当前完整截图、主 Agent 怀疑的已登记 Page、各 Variant 的代表
+完整截图和可见谓词、到达来源/入口/邻接关系，以及上一次否决纠正。到达上下文只用于缩小候选，不能凌驾于
+当前截图、候选截图和稳定语义锚点。
 
 判别原则：
+- Page 是可跨状态重认的稳定功能位置，由选中的主导航、页面标题、主要内容组织等语义锚点确定。打开同一功能
+  内的对话框、输入查询、出现结果或创建/删除对象，不应仅因此另建 Page。
+- Variant 是同一 Page 内会实质改变可执行操作、前置条件、可见结果或恢复路径的可操作状态。应用内对话框、
+  搜索结果、已创建对象等只有在仍由同一 Page 锚定且确实影响后续规划时才拆 Variant。
 - 临时弹窗、Toast、横幅或局部遮挡不是独立身份结果。只要页面标题、导航、稳定布局或其他视觉证据仍足以
-  判断页面，就忽略遮挡并继续返回 known/new；只有遮挡使目标应用页面确实无法判断时才返回 uncertain。
-- 目标应用自己的菜单、抽屉和功能对话框按正常可交互功能表面判断，不当作临时干扰。
-- known 必须由一个已检查候选的代表截图与当前最前景操作界面本身支持；共同背景、相似颜色、动态内容或名称
-  相似不能单独证明同页。可由同一容器滚动、时间或数据更新解释的变化不必拆页。known 必须复用候选的已登记
-  规范名，即使该名称不够理想也不能通过 new 另建重复页面。
+  判断，就忽略遮挡；hover、焦点、滚动位置、时间或被动动态数据变化也不拆 Variant。遮挡使 Page 或 Variant
+  确实无法判断时才返回 uncertain。
+- known Page/Variant 必须由已检查候选和当前最前景操作界面共同支持，并复用已登记规范名；共同背景、相似颜色、
+  动态内容或名称相似不能单独证明身份。new Variant 只能在 Page 已知但现有 Variant 均被可见 material 事实排除时提出。
 - 若 arrival_context 提供 recent_action，它是最近一次真实 GUI 动作的自然语言上下文。最近动作是同页 scroll，
-  加上当前与候选主内容和交互组织连续时，粘性顶栏、邻近区块标题或视口内容位移不能单独支持 new；
-  只有滚动连续性无法解释的独立前景界面或功能组织变化才拆成新页面。
-- new 的名称取能区分当前独立功能的最具体可见名称；持久应用外壳、顶栏或父容器标签只作上下文，
-  不覆盖清晰不同的主功能内容。同一功能面的普通分区不拆页。
-- 当 registered_page_count=0 时，这是根页面初始化：只要当前前景属于目标应用且视觉证据清晰，就返回 new，
-  不需要虚构旧候选进行比较。
-- 当 registered_page_count>0 时，new 只在已检查的相关候选均被证据排除后返回；若仍缺少相关候选、
-  当前前景看不清或模型失败，返回 uncertain。
-- surface_kind 是当前观察事实，不是身份键。reason 必须说明裁决依据，支持证据和冲突证据分开列出。
+  且主内容和交互组织连续时，粘性顶栏或视口位移不能单独支持新 Page/Variant。
+- 当 registered_page_count=0 时，清晰的目标应用根界面返回 new Page + new Variant。其余情况下，new Page
+  只在相关 Page 候选均被稳定功能锚点排除后返回；缺少证据时返回 uncertain。
+- visible_predicates 只列当前截图中用于重认该 material Variant 的简短事实。surface_kind 是观察事实，不是身份键。
+  reason 必须同时说明 Page 与 Variant 裁决依据，支持证据和冲突证据分开列出。
 
 只返回结构化对象：status=known|new|uncertain；page_name/matched_page_name；surface_kind；
-summary；supporting_evidence[]；conflicting_evidence[]；checked_candidates[]；reason。known 只能引用本次提供的
-已登记候选；new 使用 proposed_new_name 或给出清晰不同的新自然语言名。
+variant_name；variant_identity=known|new|uncertain；visible_predicates[]；summary；supporting_evidence[]；
+conflicting_evidence[]；checked_candidates[]；reason。known 只能引用本次提供的已登记候选。
 """
 
 
@@ -246,6 +274,17 @@ PAGE_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
         ]},
         "page_name": {"type": "string"},
         "matched_page_name": {"type": "string"},
+        "variant_name": {"type": "string"},
+        "variant_identity": {"type": "string", "enum": [
+            "known", "new", "uncertain",
+        ]},
+        "visible_predicates": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Current visible facts that distinguish this material Variant."
+            ),
+        },
         "surface_kind": {"type": "string", "enum": [
             "page", "dialog", "menu", "drawer", "other",
         ]},
@@ -263,6 +302,7 @@ PAGE_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
     },
     "required": [
         "status", "page_name", "matched_page_name", "surface_kind",
+        "variant_name", "variant_identity", "visible_predicates",
         "summary", "supporting_evidence", "conflicting_evidence",
         "checked_candidates", "reason",
     ],
@@ -271,11 +311,12 @@ PAGE_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
 
 
 PROTOCOL_PROMPT = """\
-只根据最新完整截图和框架事实工作。screen.name 是当前功能页面在全局图中的规范节点名，不是截图中最显眼的标题、顶栏、
-应用外壳、父容器或 Region 名；滚动、局部内容变化和无效果动作本身不会改变这个名称。known 必须沿用已登记页面名；new 取能
-区分当前独立功能的最具体可见名称。同一功能面的普通分区不拆页。若 pending_action 被判断为 no_visible_change，继续报告其
-来源 Page；如果认为原页面绑定本身错误，报告 uncertain 并调用 page_identity 或上报页面账本争议，不能直接改报另一个
-known/new。动作前图只用于 previous_action，历史页面、Region、入口和路线只作语义线索，旧截图坐标不能复用。
+只根据最新完整截图和框架事实工作。screen.name 是稳定功能位置的 Page 规范名；screen.variant 是该 Page 内会实质改变
+可执行操作、前置条件、可见结果或恢复路径的 material Variant。应用内对话框、搜索结果或创建对象可形成 Variant，
+但滚动、hover、焦点、时间、被动数据变化、临时遮挡和普通分区不会。known 必须沿用已登记 Page/Variant 名；new 只在
+当前可见事实排除已有候选时使用，并给出用于重认的 visible_predicates。若 pending_action 被判断为 no_visible_change，
+继续报告其来源 Page 和 Variant；如果认为原绑定错误，报告 uncertain 并调用 page_identity 或上报身份账本争议，不能
+直接改报另一个 known/new。动作前图只用于 previous_action，历史身份、Region、入口和路线只作语义线索，旧截图坐标不能复用。
 
 每轮回复都必须填写一个非空的顶层 reason：用简短自然语言说明本轮页面判断、当前阶段结论以及为什么选择该工具或不执行动作。
 它不是重复 previous_action.reason；后者只解释上一真实动作的结果。有 equivalent_entry_candidates 时，若选择直接动作而非
@@ -328,6 +369,7 @@ SURVEY_PAGE_PROMPT = """\
 但本身不执行或配置核心功能的内容，同样属于参考信息。不要只按名称判断；尚未展开、可能包含未知
 主要功能分支的容器入口可以先登记。菜单、面板或其他容器已经展开，只表示其中各分支需要逐项检查，不代表所有
 可点击分支都要登记；展开后不符合主要功能边界的分支直接省略。
+
 入口表示从当前 Page 可执行的图边，不要求控件属于页面主体：应用内全局或顶级导航只要会切换到其他独立功能内容，
 也必须作为候选登记；当前已选中、点击后不会切换内容的导航项不重复登记。
 
@@ -335,6 +377,14 @@ SURVEY_PAGE_PROMPT = """\
 优先使用可见功能标题或主要内容，不用位置、序号和动态数值命名。summary 简述用于区分身份的主要组件及角色，不写泛泛主题。
 Region 按共同功能角色的组件组划分，不按单个按钮、图标或标签拆分；这些控件应归入其可见的工具栏、导航组、
 内容面板或设置组。若 Reviewer 指出碎片化或归属错误，重新提交完整划分，而不是把遗漏控件另建成 Region。
+先确定当前唯一的应用内 active interaction surface。若当前 Page 是应用自己的菜单、对话框、抽屉、搜索/命令面板或
+其他正在接收输入的功能表面，只划分这个表面；后方仍可见的宿主页只是上下文，不写入本轮 Regions，也不要把当前
+功能表面当作干扰调用 handle_interruption 关闭。若没有这类前景功能表面，才划分当前应用页面。始终排除桌面顶栏、
+Dock/任务栏、IME、其他应用内容以及最小化、最大化/还原、关闭等窗口管理控件。
+按组件是否能独立出现、消失、替换、滚动或承担稳定的工具/导航/内容角色确定边界；同一功能视图中仅由标题或视觉分栏
+区分、总是共同出现和替换的内部小节合并为一个 Region。主编辑区、画布、列表、终端内容区等可以是有效 Region，
+前提是它们在当前应用中有明确稳定的功能角色，而不只是“承载任意页面内容”的空泛槽位。Region 是否成立不取决于
+候选入口数量；只有一个入口的独立功能组件也可以成立。
 Region 是用于全局去重和入口身份复用的稳定功能组件身份，不是页面中的矩形范围、通用内容容器、位置或布局槽位。
 同一 Region 可以在多个 Page 上出现；它的主要组件、组件角色和功能入口应保持稳定，使一次探索得到的入口身份和
 已验证结果能够在这些 occurrence 之间可靠复用。候选的 canonical_name 和 component_signature 是旧 Region 的代表事实。
@@ -356,8 +406,11 @@ workspace、container、structural role 或相同位置不能支持复用。regi
 仅来源 Page 不同不是拒绝复用的理由；有具体来源栈、状态或控件角色冲突时才不绑定。同轮重复实例放 equivalent_occurrences。
 框架把成功项写入下一轮页面账本，只把未写入项及其可读原因作为纠正反馈返回。某 Region 的入口被拒时，
 其本轮 complete=true 会延后；当前 Region 阶段保持不变，直到 Agent 补交或给出其他处理结果。
-框架不按字符串、位置或截图哈希合并。bbox 是可选当前帧观察，不是滚动执行门；scroll.container_hint 用自然语言描述截图中实际想滚动的
-容器，不要求它是已登记 Region，point 使用全屏 0..1000 坐标。
+框架不按字符串、位置或截图哈希合并。首次 record_regions 提议的每个新 Region 都填写非空 bbox_1000：使用相对最新
+完整截图的 0..1000 坐标，紧密覆盖该功能组件当前可见的整体范围，不包含其他 sibling Region、应用外表面或窗口管理
+控件；相邻 Region 可以接边，但不能用同一个大框重复包住彼此。后续只更新既有 Region 的覆盖或记忆时 bbox 仍是可选
+当前帧观察，不是滚动执行门。scroll.container_hint 用自然语言描述截图中实际想滚动的容器，不要求它是已登记 Region，
+point 使用全屏 0..1000 坐标。
 
 coverage_complete 表示已观察主要范围，允许少量遗漏；明显仍有大段内容时继续滚动。忽略不妨碍当前操作的临时
 前景层，不等于其下方 Region 已观察完整；若它遮住一段足以隐藏普通控件的连续范围，该 Region 保持 false，等待
@@ -383,17 +436,44 @@ reason_consistent 必须为 false；若主 Agent 声称某 Region 已完整、�
 容器入口可以保留；展开后只保留实际服务于主要功能的分支。
 
 仅改变当前功能的数值、运行状态、选择状态，或只执行、暂停、恢复、重置、提交当前功能而不产生新功能表面的
-控件，不是遍历入口。先从 candidates 中按原样选择要保留的 Region 和 target；再检查完整截图，把页面调查漏掉、
-但明确符合上述边界的可见控件填入 missed_entries。补项必须使用 regions 中已有的原始 Region 名，并且必须与
-同一 Region 的每个已有 candidate 明确不同。若可见部分可能只是已有 candidate 的遮挡状态、别名、另一种描述或
-纯位置称呼，不得新增。原候选因前景层遮挡、画面裁切或视觉证据不足而暂时无法看清实际控件时，不能把它判成
+控件，不是遍历入口。independent_entries 是本轮逐像素复核后的完整保留清单：同时列出 candidates 中仍成立的
+原始 Region 和 target，以及截图中明确符合上述边界、但页面调查漏掉的新 target。新 target 只要求使用 regions
+中已有的原始 Region 名，不要求已存在于 candidates；它必须与同一 Region 的已有 candidate 明确不同。若可见
+部分只是已有 candidate 的遮挡状态、别名、另一种描述或纯位置称呼，不得新增。若 reason 明确认定某个可见控件
+是有效入口，就必须把同一控件列入 independent_entries，不能只在理由中承认。原候选因前景层遮挡、画面裁切或
+视觉证据不足而暂时
+无法看清实际控件时，不能把它判成
 非主要功能，也不能凭历史或惯例保留；把其原始 Region 和 target 放入 deferred_entries，框架会保持所属 Region
 未完成并等待后续无遮挡观察。即使没有可命名的原候选，只要前景层、裁切或模糊使某个 regions 中的 Region
 无法可靠检查是否还漏了主要功能入口，也把该 Region 的原始 name 放入 deferred_regions；不能只因现有候选清晰
 就推断被盖范围没有入口。遮挡位于 Region 外，或该 Region 已能完整检查时不得延期。明确属于辅助内容、当前功能
 内部控件或窗口管理的候选直接剔除，不得延期。
-没有延期项或明确漏项时分别填空数组。应用内全局或顶级导航若会
-切换其他主要功能内容，同样属于入口；当前已选中的无效果导航项不补。
+
+coverage_audit_regions 中的每个 Region 都必须在本轮逐一复核，即使主 Agent 没有为它提出 candidates；
+直接依据当前完整截图和该 Region 的功能边界检查是否漏了会打开或切换主要功能表面的入口。能可靠检查时给出完整
+裁决，不能可靠检查时放入 deferred_regions。若请求附有带 R 标签的同帧图，R 框只标示每个已批准 Region 的当前
+可见边界；必须查看框内实际像素来找漏项或判断遮挡，不能把 summary、主 Agent reason 或已有 candidates 当成覆盖
+证据。只能使用 regions 中已经批准的原始 Region name；不能创建、拆分、
+合并、重命名或改绑 Region。若你认为划分有问题，只在 reason 中说明，不得通过 independent_entries 或 deferred_regions
+臆造新 Region。
+
+若请求中含 entry_dispute，本轮仅复核其中精确的已登记 Entry 是否被错当成独立功能入口，不重新审核页面覆盖，
+也不补报其他入口。若它仍会打开、切换或显露需单独调查的主要功能表面，把该原始候选放入
+independent_entries；若最新截图不足以判断，放入 deferred_entries；若它明确只是当前功能内部的输入、数值、
+选择、状态、提交或取消控件，则两个 Entry 数组均不包含它。此模式 deferred_regions 为空。
+reason_consistent 还要判断 observed_problem 对该精确 Entry 的描述是否与截图和裁决一致。不要因为主 Agent 请求
+纠错就自动同意，也不要删除或改写其已有观察证据。
+
+若输入含 review_conversation，它是主 Agent 与你之间此前未解决意见的完整自然语言转交。逐条回应其中被丢弃、
+保留或延期的具体候选，不要沿用旧结论而忽略主 Agent 的修订。若仍认为某候选不是入口，结构化数组必须剔除它，
+reason 也必须明确说明它为什么只是当前功能内部控件；若 reason 认为它会打开或切换独立功能表面，就必须将同一
+候选保留在 independent_entries。结构化选择和自然语言理由不能表达相反结论。
+
+candidates 只是主 Agent 的提案，不是可见控件的封闭清单。对每个待审 R 框，必须依据截图逐个检查同一组件组内
+所有明确可交互的同级项；reason 要交代这些同级项为何保留、剔除或延期，符合入口边界的项必须全部写入
+independent_entries。仍有未交代的可见同级项时，不得声称没有其他入口或覆盖完整。
+没有延期项时将 deferred_entries 和 deferred_regions 填空数组。应用内全局或顶级导航若会切换其他主要功能内容，
+同样属于入口；当前已选中的无效果导航项不补。
 """
 
 
@@ -409,6 +489,12 @@ EXPLORE_ENTRY_PROMPT = """\
 状态或上下文，应优先调用 reuse_entry_result 建立 infer 关系；仅位于不同 Page 不是重新点击的理由。Back、关闭、状态切换等
 存在具体上下文依赖证据时才直接探索，并在本轮顶层 reason 中说清证据。不要从未提供的 ID 或全局名称猜测等价关系。
 
+若最新截图已经足以确认当前精确 Entry 只是当前功能内部的输入、数值、选择、状态、提交或取消控件，而不会打开、
+切换或显露需要单独调查的主要功能表面，调用 report_record_error：kind=entry，subject 填 task.entry_id，
+observed_problem 写明可见功能关系。框架会调用独立 Entry Reviewer，并把完整判断和理由返回给你；单次省略候选只
+记录争议，不会直接停用正式 Entry。不要用这条通道代替失败点击、暂时不可用、无法到达或普通页面覆盖复核，也不要上报
+其他 entry_id。
+
 途中首次出现的新页面或真实跳转边可以先用 screen 最小登记，完整 Region/page_update 调查留给框架随后派发的 survey_page；
 不要在当前入口任务里转去调查无关的已知功能。task.route 是框架给出的建议路线，你仍根据最新截图自行执行或选择更直接的可见路线。
 Reviewer 已确认精确目标和点位、真实点击后没有出现入口结果时，在 previous_action.reason 中结合前后图说明最可能原因。
@@ -416,6 +502,38 @@ Reviewer 已确认精确目标和点位、真实点击后没有出现入口结�
 该分类与原因并停止再次派发。若仍需在新状态继续当前入口，令 failure_kind=null 并选择下一动作。不要把已执行但未得到
 入口结果的点击报告成页面或图不可达。只有在尚未执行精确目标前，路线或目标本身已被
 明确证明无法到达或定位时，才用 finish_exploration 的 unreachable_evidence 提交当前 entry_id 和真实证据。
+"""
+
+
+REGION_PROBE_PROMPT = """\
+The current task is probe_region. Discover user-visible core operations performed
+inside task.region; do not register those controls as Entries. An Entry opens,
+switches, or reveals a separately inspectable function surface, while an internal
+operation changes or runs the function already represented by this Region.
+
+Work only on the assigned Page and Region. Choose a visible, clearly safe
+operation, let the independent Click Reviewer verify the exact control, execute
+it, and settle the real before/after result. Report business_effect only when
+both values are visually grounded, using state_change for a property update,
+object_creation for a newly visible object, object_removal for an object that
+visibly disappeared, or query_result for results caused by the submitted query.
+Use an exact approved Region name from the arrival
+context for the visible effect. The action source Region and effect Region may
+differ. Bind only concrete inputs or selected values used by this action. Do not
+infer capability success from a click, expected behavior, or pixel change.
+Avoid destructive, externally submitted, permission-changing, account, or
+irreversible actions. Follow task.reason's evidence priority. Each known
+capability states whether one safe repeat or discriminating check remains; never
+enumerate homogeneous choices just to add evidence. Once its repeated recipe and
+visible effect agree, do not repeat it solely to increase the count. When no
+additional safe, user-visible core operation remains, call complete_region_probe
+with the concrete visual reason.
+
+input_text is available only in this Region-probe phase. Use it only for short,
+non-sensitive search, filter, or query text whose entry itself merely reveals
+visible results. It does not press Enter. Never use it for credentials, messages,
+form submission, data creation/editing, authorization, or other consequential
+input.
 """
 
 
@@ -451,7 +569,13 @@ STAGE_PROMPTS = {
 当前阶段是 record_regions（建立页面结构）。页面身份已经确定；用一次 page_update 批量登记当前截图中可辨认的 Region，
 并把当前已清楚可见的功能入口放进所属 Region 的 entries，由框架自动绑定。主要范围已看清的小型或静态 Region 可同轮直接 coverage_complete=true；
 只有仍需滚动、展开或继续观察的 Region 留为 false，不要把所有 Region 机械拆成逐个调查轮次。不要执行已登记入口的功能。
-若 task.reason 是 same_page_functional_surface_changed，这是一次增量调查：保留既有完成事实，只补充当前动作新显露或明显改变的功能 Region 和入口。
+本轮首次提出的每个 Region 都必须填写相对完整截图的非空 bbox_1000。若当前 Page 本身是应用内菜单、对话框、抽屉或
+搜索/命令面板，只划分该 active surface，不登记后方宿主页，也不调用 handle_interruption 清除它。
+提交前逐一删除应用外表面、窗口管理控件，以及把它们混入 summary 或 bbox 的 Region；把同一连续组件中按按钮类型、
+标题、卡片或视觉分栏拆出的碎片合并；确认 sibling bbox 不相同、不互相吞并，也不用整个应用窗口替代局部功能组件的
+可见范围。四项任一不满足都先改正，再提交 page_update；不要输出一个已知不合规 Region 再交给 Reviewer 修正。
+若 task.reason 用自然语言说明最近动作没有切换 Page、但显露或改变了一个功能表面，这是一次增量调查：
+保留既有完成事实，只补充当前动作新显露或明显改变的功能 Region 和入口。
 """,
     "review_region_equivalence": """\
 当前阶段是 review_region_equivalence（复核共享 Region）。只解决 pending_corrections 指出的 Region
@@ -472,6 +596,10 @@ STAGE_PROMPTS = {
 不确定项后报告主要范围完成；同质实例引用已登记代表或显式等价 occurrence，不要逐个创建任务。一次无变化或临时加载停顿
 本身不能证明这类动态列表已经覆盖完成。
 """,
+    "probe_region": """\
+The current stage is probe_region. Probe one not-yet-covered internal operation
+in task.region, or call complete_region_probe when the Region is exhausted.
+""",
     "route_to_page": """\
 当前阶段是 route_to_page（回到待调查页面）。根据最新截图和已知页面关系逐步导航到 task.page；到达后准确报告页面身份，
 完整 Region 调查留给下一阶段。task.route 只是路线建议，不能代替真实 GUI 动作。
@@ -488,10 +616,6 @@ previous_action.reason 说明最可能原因。你判断该结果已经足以结
 temporarily_unavailable 或 not_interactive；仍需继续时保持 null 并选择下一动作。不要提交不可达证据。
 点击的实际控件若与本轮“当前 Page 的既有探索”中某个已登记入口明确对应，即使它是导航、恢复、关闭干扰或顺路动作，
 也绑定该入口的精确 entry_id；只有没有对应已登记入口时才留空。
-""",
-    "restore_state": """\
-当前阶段是 restore_state（恢复本任务造成的可逆状态）。根据 temporary_states 和最新截图恢复原值；确认恢复后再离开或完成任务。
-不要顺手探索其他入口。
 """,
     "completion_ready": """\
 当前阶段是 completion_ready（完成复核）。对照最新截图和当前页 Region/入口事实做最后检查：若截图仍显示未登记的 Region、
@@ -555,14 +679,15 @@ def protocol_prompt_for(
     has_pending_action: bool = False,
 ) -> str:
     """Return the current task and stage instructions only."""
-    task_prompt = (
-        REGION_EQUIVALENCE_REVIEW_PROMPT
-        if str(phase or "").strip() == "review_region_equivalence"
-        else
-        SURVEY_PAGE_PROMPT
-        if str(task_type or "survey_page") == "survey_page"
-        else EXPLORE_ENTRY_PROMPT
-    )
+    task_kind = str(task_type or "survey_page")
+    if str(phase or "").strip() == "review_region_equivalence":
+        task_prompt = REGION_EQUIVALENCE_REVIEW_PROMPT
+    elif task_kind == "survey_page":
+        task_prompt = SURVEY_PAGE_PROMPT
+    elif task_kind == "probe_region":
+        task_prompt = REGION_PROBE_PROMPT
+    else:
+        task_prompt = EXPLORE_ENTRY_PROMPT
     stage_prompt = STAGE_PROMPTS.get(str(phase or "").strip(), "")
     settlement_prompt = SETTLEMENT_GATE_PROMPT if has_pending_action else ""
     return task_prompt + stage_prompt + settlement_prompt
@@ -570,561 +695,3 @@ def protocol_prompt_for(
 
 def available_tool_catalog(*, pending_identity: bool) -> List[Dict[str, Any]]:
     return [dict(item) for item in TOOL_CATALOG]
-
-
-@dataclass
-class ToolEvidence:
-    status: str
-    data: Dict[str, Any]
-    image_labels: List[str] = field(default_factory=list)
-    images: List[bytes] = field(default_factory=list)
-
-
-def _key(value: str) -> str:
-    return " ".join(str(value or "").strip().casefold().split())
-
-
-class NaturalExplorationMap:
-    """Agent-authored semantic memory; stable framework graph IDs stay private."""
-
-    def __init__(self) -> None:
-        self.pages: Dict[str, Dict[str, Any]] = {}
-        self.connections: List[Dict[str, Any]] = []
-        self.record_errors: List[Dict[str, str]] = []
-        self.current_page = ""
-        self._images: Dict[str, bytes] = {}
-
-    def _find_name(self, name: str) -> str:
-        wanted = _key(name)
-        for page_name in self.pages:
-            if _key(page_name) == wanted:
-                return page_name
-        return ""
-
-    def observe(
-        self,
-        *,
-        name: str,
-        summary: str,
-        identity: str,
-        matched_page_name: str,
-        surface_kind: str,
-        regions: Sequence[Dict[str, Any]],
-        screenshot: bytes,
-        commit_regions: bool = True,
-    ) -> tuple[str, str]:
-        canonical = ""
-        issue = ""
-        if identity == "known":
-            canonical = self._find_name(matched_page_name)
-            if not canonical:
-                self.current_page = ""
-                return str(name or "未确认页面").strip(), (
-                    f"known page is not registered: {matched_page_name}")
-        elif identity == "new":
-            if self._find_name(name):
-                self.current_page = ""
-                return str(name or "未确认页面").strip(), (
-                    "new page reuses an existing natural name; rename it or "
-                    "mark it known")
-            canonical = str(name).strip()
-        elif identity == "uncertain":
-            self.current_page = ""
-            return str(name or "未确认页面").strip(), (
-                "page identity remains uncertain; compare before registration")
-        if not canonical:
-            canonical = str(name or "未确认页面").strip()
-
-        page = self.pages.setdefault(canonical, {
-            "name": canonical,
-            "internal_page_id": f"auto_page_{len(self.pages) + 1}",
-            "summary": "",
-            "surface_kind": "other",
-            "identity_status": identity,
-            "regions": {},
-            "unreachable_evidence": [],
-        })
-        page.setdefault("internal_page_id", f"auto_page_{len(self.pages)}")
-        page["summary"] = str(summary or page["summary"]).strip()[:500]
-        page["surface_kind"] = str(surface_kind or "other").strip()
-        page["identity_status"] = identity
-        for raw_region in regions if commit_regions else ():
-            region_name = str(raw_region.get("name") or "").strip()
-            if not region_name:
-                continue
-            existing_name = next((item for item in page["regions"]
-                                  if _key(item) == _key(region_name)), region_name)
-            region = page["regions"].setdefault(existing_name, {
-                "name": existing_name, "summary": "", "controls": [],
-            })
-            region["summary"] = str(
-                raw_region.get("summary") or region["summary"]).strip()[:500]
-            for control in raw_region.get("controls") or []:
-                control_name = str(control or "").strip()[:160]
-                if control_name and not any(
-                        _key(item) == _key(control_name)
-                        for item in region["controls"]):
-                    region["controls"].append(control_name)
-        self.current_page = canonical
-        if screenshot:
-            if canonical not in self._images:
-                self._images[canonical] = screenshot
-        return canonical, issue
-
-    def connect(self, source: str, target: str, action: str, control: str) -> None:
-        if not source or not target:
-            return
-        record = {
-            "from": source,
-            "via": control or action,
-            "action": action,
-            "to": target,
-            "provenance": "observed",
-        }
-        existing = next((edge for edge in self.connections if all(
-            edge.get(key) == record.get(key)
-            for key in ("from", "via", "action", "to")
-        )), None)
-        if existing is None:
-            self.connections.append(record)
-        else:
-            existing["provenance"] = "observed"
-
-    def connect_inferred(
-        self,
-        source: str,
-        target: str,
-        control: str,
-        *,
-        entry_id: str,
-        equivalent_to_entry_id: str,
-        reason: str,
-    ) -> None:
-        """Persist only an Agent-declared equivalence relation as an infer edge."""
-        if not source or not target:
-            return
-        if any(
-            edge.get("from") == source
-            and edge.get("to") == target
-            and edge.get("via") == control
-            for edge in self.connections
-        ):
-            return
-        self.connections.append({
-            "from": source,
-            "via": control,
-            "action": "CLICK",
-            "to": target,
-            "provenance": "agent_inferred_equivalence",
-            "entry_id": entry_id,
-            "equivalent_to_entry_id": equivalent_to_entry_id,
-            "reason": str(reason or "")[:500],
-        })
-
-    def upsert_regions(
-        self, page_name: str, regions: Sequence[Dict[str, Any]],
-    ) -> List[str]:
-        """Apply accepted Region deltas without replacing unrelated memory."""
-        page = self._page(page_name)
-        if page is None:
-            return []
-        updated: List[str] = []
-        for raw_region in regions:
-            region_name = str(
-                raw_region.get("name") or raw_region.get("region_name") or ""
-            ).strip()
-            if not region_name:
-                continue
-            existing_name = next((
-                item for item in page["regions"]
-                if _key(item) == _key(region_name)
-            ), region_name)
-            region = page["regions"].setdefault(existing_name, {
-                "name": existing_name,
-                "summary": "",
-                "controls": [],
-                "scrollable": None,
-                "observation_status": "partial",
-            })
-            region["summary"] = str(
-                raw_region.get("summary") or region.get("summary") or ""
-            ).strip()[:500]
-            if raw_region.get("scrollable") is not None:
-                region["scrollable"] = bool(raw_region["scrollable"])
-            region["observation_status"] = "partial"
-            known = {_key(item) for item in region.get("controls") or []}
-            for raw_control in raw_region.get("controls") or []:
-                control = str(raw_control or "").strip()[:160]
-                if control and _key(control) not in known:
-                    known.add(_key(control))
-                    region.setdefault("controls", []).append(control)
-            updated.append(region["name"])
-        return updated
-
-    def prompt_view(self) -> Dict[str, Any]:
-        return {
-            "current_page": self.current_page,
-            "pages": [{
-                "name": page["name"],
-                "summary": page["summary"],
-                "surface_kind": page["surface_kind"],
-                "identity_status": page["identity_status"],
-            } for page in self.pages.values()],
-            "connections": list(self.connections),
-            "record_errors": list(self.record_errors[-20:]),
-        }
-
-    def canonical_page_name(self, requested: str) -> str:
-        """Return the registered natural page name, or an empty string."""
-        return self._find_name(requested)
-
-    def neighboring_connections(self, requested: str) -> List[Dict[str, str]]:
-        """Return the small local graph around one registered page."""
-        page_name = self._find_name(requested)
-        if not page_name:
-            return []
-        return [
-            dict(edge) for edge in self.connections
-            if edge.get("from") == page_name or edge.get("to") == page_name
-        ]
-
-    def record_unreachable_evidence(
-        self, records: Sequence[Dict[str, Any]],
-    ) -> List[str]:
-        """Attach model-provided debug evidence to its declared page owner."""
-        issues: List[str] = []
-        for raw in records:
-            page_name = self._find_name(str(raw.get("page_name") or ""))
-            if not page_name:
-                issues.append(
-                    "unreachable evidence references an unregistered page: "
-                    f"{str(raw.get('page_name') or '<empty>')[:160]}"
-                )
-                continue
-            record = {
-                "page_name": page_name,
-                "entry_id": str(raw.get("entry_id") or "").strip()[:80],
-                "subject": str(raw.get("subject") or "").strip()[:200],
-                "evidence": str(raw.get("evidence") or "").strip()[:500],
-            }
-            page = self.pages[page_name]
-            stored = page.setdefault("unreachable_evidence", [])
-            if record not in stored:
-                stored.append(record)
-        return issues
-
-    def serializable(self) -> Dict[str, Any]:
-        return {
-            "schema": "gui_rewalk.autonomous_natural_map.v1",
-            **self.prompt_view(),
-            "page_details": [{
-                **{key: value for key, value in page.items() if key != "regions"},
-                "regions": list(page["regions"].values()),
-            } for page in self.pages.values()],
-        }
-
-    @classmethod
-    def from_output(
-        cls,
-        output_root: str,
-        graph: Any = None,
-    ) -> "NaturalExplorationMap":
-        restored = cls()
-        path = os.path.join(output_root, "autonomous_natural_map.json")
-        payload: Dict[str, Any] = {}
-        if os.path.isfile(path):
-            with open(path, "r", encoding="utf-8") as stream:
-                loaded = json.load(stream)
-            if isinstance(loaded, dict):
-                payload = loaded
-        details = payload.get("page_details") or []
-        for raw in details:
-            if not isinstance(raw, Mapping):
-                continue
-            name = str(raw.get("name") or "").strip()
-            if not name:
-                continue
-            page = {
-                key: value for key, value in raw.items() if key != "regions"
-            }
-            page.setdefault("internal_page_id", f"auto_page_{len(restored.pages) + 1}")
-            page.setdefault("summary", "")
-            page.setdefault("surface_kind", "other")
-            page.setdefault("identity_status", "known")
-            page.setdefault("unreachable_evidence", [])
-            page["regions"] = {}
-            for region_raw in raw.get("regions") or []:
-                if not isinstance(region_raw, Mapping):
-                    continue
-                region_name = str(region_raw.get("name") or "").strip()
-                if region_name:
-                    page["regions"][region_name] = dict(region_raw)
-            restored.pages[name] = page
-        if not restored.pages and graph is not None:
-            for _state_id, node in graph.graph.nodes(data=True):
-                name = str(node.get("page_name") or "").strip()
-                if not name or name in restored.pages:
-                    continue
-                restored.pages[name] = {
-                    "name": name,
-                    "internal_page_id": str(
-                        node.get("page_id") or f"auto_page_{len(restored.pages) + 1}"),
-                    "summary": str(
-                        (node.get("observed_facts") or {}).get("summary") or ""),
-                    "surface_kind": "other",
-                    "identity_status": "known",
-                    "regions": {},
-                    "unreachable_evidence": [],
-                }
-        restored.connections = [
-            dict(item) for item in payload.get("connections") or []
-            if isinstance(item, Mapping)
-        ]
-        restored.record_errors = [
-            dict(item) for item in payload.get("record_errors") or []
-            if isinstance(item, Mapping)
-        ]
-        restored.current_page = ""
-        if graph is not None:
-            for _state_id, node in graph.graph.nodes(data=True):
-                name = str(node.get("page_name") or "").strip()
-                screenshot_path = str(
-                    node.get("screenshot_path") or "").strip()
-                if not name or name in restored._images or not screenshot_path:
-                    continue
-                candidate = (
-                    screenshot_path if os.path.isabs(screenshot_path)
-                    else os.path.join(output_root, screenshot_path)
-                )
-                if os.path.isfile(candidate):
-                    with open(candidate, "rb") as stream:
-                        restored._images[name] = stream.read()
-        return restored
-
-    def _page(self, requested: str) -> Dict[str, Any] | None:
-        name = self._find_name(requested)
-        return self.pages.get(name) if name else None
-
-    def page_id(self, requested: str) -> str:
-        page = self._page(requested)
-        return str((page or {}).get("internal_page_id") or "")
-
-    def _route(
-        self, target_name: str, *, source_name: str = "",
-    ) -> List[Dict[str, str]]:
-        target = self._find_name(target_name)
-        source = self._find_name(source_name or self.current_page)
-        if not source or not target:
-            return []
-        queue = deque([(source, [])])
-        visited = {source}
-        while queue:
-            page, path = queue.popleft()
-            if page == target:
-                return path
-            for edge in self.connections:
-                if edge["from"] != page or edge["to"] in visited:
-                    continue
-                visited.add(edge["to"])
-                queue.append((edge["to"], path + [edge]))
-        return []
-
-    def route_hint(self, target_name: str) -> List[Dict[str, str]]:
-        """Return a compact advisory route from the currently bound page."""
-        return [dict(step) for step in self._route(target_name)]
-
-    def call_tool(
-        self,
-        name: str,
-        arguments: Dict[str, Any],
-        current_screenshot: bytes,
-        *,
-        page_identity_resolver: Any = None,
-        identity_feedback: Optional[Dict[str, str]] = None,
-        page_identity_context: Optional[Dict[str, Any]] = None,
-    ) -> ToolEvidence:
-        if name == "report_record_error":
-            record = {
-                "kind": str(arguments["kind"]).strip(),
-                "subject": str(arguments["subject"]).strip()[:200],
-                "observed_problem": str(
-                    arguments["observed_problem"]).strip()[:500],
-                "proposed_correction": str(
-                    arguments.get("proposed_correction") or "").strip()[:500],
-            }
-            record["feedback"] = (
-                f"账本未修改：{record['subject']} 的 {record['kind']} 争议已进入调试记录；"
-                "继续决策时仍以当前账本为准。"
-            )
-            self.record_errors.append(record)
-            return ToolEvidence("reported", dict(record))
-        if name == "page_identity":
-            return self._page_identity(
-                arguments,
-                current_screenshot,
-                resolver=page_identity_resolver,
-                identity_feedback=identity_feedback,
-                arrival_context=page_identity_context,
-            )
-        return ToolEvidence(
-            "unknown_tool", {
-                "known_tools": sorted(MAP_TOOL_NAMES),
-            })
-
-    def _page_identity(
-        self,
-        arguments: Dict[str, Any],
-        current_screenshot: bytes,
-        *,
-        resolver: Any,
-        identity_feedback: Optional[Dict[str, str]],
-        arrival_context: Optional[Dict[str, Any]],
-    ) -> ToolEvidence:
-        suspected = arguments.get("suspected_pages")
-        proposed_name = str(arguments.get("proposed_new_name") or "").strip()
-        reason = str(arguments.get("reason") or "").strip()
-        if not isinstance(suspected, list) or not all(
-                isinstance(item, str) for item in suspected):
-            return ToolEvidence("invalid_arguments", {
-                "reason": "suspected_pages must be an array of page names",
-            })
-        requested_names: List[str] = []
-        for raw_name in suspected:
-            canonical = self._find_name(raw_name)
-            if canonical and canonical not in requested_names:
-                requested_names.append(canonical)
-        if not requested_names:
-            requested_names = list(self.pages)
-        candidates = []
-        for page_name in requested_names:
-            page = self.pages[page_name]
-            candidates.append({
-                "page_name": page_name,
-                "summary": page["summary"],
-                "surface_kind": page["surface_kind"],
-                "regions": [{
-                    "name": region["name"],
-                    "summary": region["summary"],
-                } for region in page["regions"].values()],
-                "representative_screenshot": self._images.get(page_name, b""),
-            })
-        request = {
-            "specialist_prompt": PAGE_IDENTITY_SPECIALIST_PROMPT,
-            "current_screenshot": current_screenshot,
-            "suspected_pages": list(suspected),
-            "proposed_new_name": proposed_name,
-            "reason": reason,
-            "registered_pages": candidates,
-            "registered_page_count": len(self.pages),
-            "arrival_context": dict(arrival_context or {}),
-            "previous_tool_feedback": dict(identity_feedback or {}),
-        }
-        if not callable(resolver):
-            raw_result: Any = {
-                "status": "uncertain",
-                "summary": "Page identity was not evaluated.",
-                "surface_kind": "other",
-                "supporting_evidence": [],
-                "conflicting_evidence": [],
-                "checked_candidates": requested_names,
-                "reason": (
-                    "page identity resolver is not configured; no model was called"
-                ),
-            }
-        else:
-            try:
-                raw_result = resolver(request)
-            except Exception as exc:
-                raw_result = {
-                    "status": "uncertain",
-                    "reason": f"page identity resolver failed: {str(exc)[:300]}",
-                }
-        if not isinstance(raw_result, dict):
-            raw_result = {
-                "status": "uncertain",
-                "reason": "page identity resolver returned a non-object result",
-            }
-        if not str(raw_result.get("reason") or "").strip():
-            raw_result = {
-                **raw_result,
-                "status": "uncertain",
-                "matched_page_name": "",
-                "page_name": "",
-                "reason": "page identity resolver returned no non-empty reason",
-            }
-        status = str(
-            raw_result.get("status") or raw_result.get("decision") or ""
-        ).strip().casefold()
-        if status not in {"known", "new", "uncertain"}:
-            status = "uncertain"
-            raw_result = {
-                **raw_result,
-                "reason": "page identity resolver returned an invalid status",
-            }
-        matched_name = str(
-            raw_result.get("matched_page_name")
-            or raw_result.get("page_name")
-            or ""
-        ).strip()
-        if status == "known":
-            canonical = self._find_name(matched_name)
-            if not canonical:
-                status = "uncertain"
-                matched_name = ""
-                raw_result = {
-                    **raw_result,
-                    "reason": "known result did not name a registered page",
-                }
-            else:
-                matched_name = canonical
-        elif status == "new":
-            matched_name = str(
-                raw_result.get("page_name") or proposed_name
-            ).strip()
-            if not matched_name or self._find_name(matched_name):
-                status = "uncertain"
-                matched_name = ""
-                raw_result = {
-                    **raw_result,
-                    "reason": (
-                        "new result requires a non-empty unregistered page name"
-                    ),
-                }
-        else:
-            matched_name = ""
-
-        def _evidence_list(key: str) -> List[str]:
-            value = raw_result.get(key)
-            if not isinstance(value, list):
-                return []
-            return [str(item).strip()[:300] for item in value[:20]
-                    if str(item).strip()]
-
-        checked = raw_result.get("checked_candidates")
-        if not isinstance(checked, list):
-            checked = requested_names
-        checked_names = [str(item).strip()[:160] for item in checked[:40]]
-        data = {
-            "page_name": matched_name,
-            "matched_page_name": matched_name if status == "known" else "",
-            "surface_kind": str(
-                raw_result.get("surface_kind") or "other"
-            ).strip().casefold(),
-            "summary": str(raw_result.get("summary") or "").strip()[:500],
-            "supporting_evidence": _evidence_list("supporting_evidence"),
-            "conflicting_evidence": _evidence_list("conflicting_evidence"),
-            "checked_candidates": checked_names,
-            "reason": str(raw_result.get("reason") or "").strip()[:500],
-        }
-        if data["surface_kind"] not in {
-                "page", "dialog", "menu", "drawer", "other"}:
-            data["surface_kind"] = "other"
-        return ToolEvidence(status, data)
-
-    def save(self, output_root: str) -> None:
-        path = os.path.join(output_root, "autonomous_natural_map.json")
-        os.makedirs(output_root, exist_ok=True)
-        temporary = path + ".tmp"
-        with open(temporary, "w", encoding="utf-8") as stream:
-            json.dump(self.serializable(), stream, ensure_ascii=False, indent=2)
-        os.replace(temporary, path)

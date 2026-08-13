@@ -1,4 +1,4 @@
-"""Offline contracts for Luna-led screenshot exploration."""
+"""Offline contracts for Qwen-led screenshot exploration."""
 
 from __future__ import annotations
 
@@ -8,8 +8,73 @@ from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image
+from gui_rewalk.src.core.scenario.capability_induction import (
+    AUTONOMOUS_ENTRY_UID_PREFIX,
+    induce_capability_graph,
+)
 
 from gui_rewalk.src.core.visual_traversal.runtime import autonomous_loop as loop
+from gui_rewalk.src.core.visual_traversal.runtime import (
+    autonomous_recovery,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
+    RUN_REJECTION_LIMIT,
+    TASK_REJECTION_LIMIT,
+    _finish_rejection_record,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_execution import (
+    _action_element_uid,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_context import (
+    _region_group_candidates,
+    _region_probe_capability_evidence,
+    _region_probe_effect_memory,
+    _region_probe_ref,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_tools import (
+    PreviousToolReview,
+    action_tool_catalog,
+    validate_action_tool_call,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_prompt import (
+    AUTONOMOUS_PROMPT,
+    _history_summary,
+    build_prompt,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_page_update import (
+    _normalize_new_entry_item,
+    _normalize_page_region_item,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_protocol import (
+    PAGE_IDENTITY_RESPONSE_SCHEMA,
+    available_tool_catalog,
+    protocol_prompt_for,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_region_tools import (
+    AutonomousRegionState,
+    RegionProtocolError,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_runtime import (
+    _page_state_id,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_schema import (
+    BUSINESS_EFFECT_KINDS,
+    RESPONSE_SCHEMA,
+    response_schema_for_tools,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
+    _page_survey_need,
+    _region_probe_candidates,
+    _region_probe_task,
+    _repeat_task_frame_action_issue,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_turn import (
+    ExplorationTask,
+    ObservedBusinessEffect,
+    PreviousAssessment,
+    SurfaceRegistration,
+    parse_turn,
+)
 
 
 def _png(color: str) -> bytes:
@@ -30,15 +95,71 @@ def _simple_page_update(page_name: str) -> loop.PageUpdate:
     )
 
 
-def _complete_fixture_survey(runtime, page_name: str, screenshot: bytes) -> None:
+def _complete_fixture_survey(
+    runtime,
+    page_name: str,
+    screenshot: bytes,
+    *,
+    region_names: tuple[str, ...] = ("Main",),
+) -> None:
     state = loop._region_state(runtime, page_name)
     frame_id = loop.screenshot_frame_id(screenshot)
-    state.observe_frame(frame_id)
-    state.apply_agent_update([{
-        "name": "Main", "summary": "Visible fixture content",
-        "bbox_1000": [0, 0, 1000, 1000],
-        "coverage_complete": True,
-    }], frame_id=frame_id)
+    state_id = loop._current_page_state_id(runtime)
+    if (
+        not state_id
+        and loop._page_key(runtime.protocol_map.current_page)
+        == loop._page_key(page_name)
+        and runtime.protocol_map.current_variant
+    ):
+        state_id = _page_state_id(
+            runtime, page_name, runtime.protocol_map.current_variant)
+    state.observe_frame(frame_id, state_id)
+    state.apply_agent_update([
+        {
+            "name": region_name,
+            "summary": "Visible fixture content",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "coverage_complete": True,
+        }
+        for region_name in region_names
+    ], frame_id=frame_id)
+    page_audits = runtime.entry_review_audits.setdefault(
+        loop._page_key(page_name), {})
+    for region_name in region_names:
+        region_ref, _ = runtime.region_registry.bind(
+            page_name=page_name,
+            region_name=region_name,
+            state_id=state_id,
+            summary="Visible fixture content",
+        )
+        state.set_region_ref(region_name, region_ref)
+        page_audits[loop._page_key(region_name)] = {
+            "page_name": page_name,
+            "region_name": region_name,
+            "frame_id": frame_id,
+            "status": "complete",
+            "coverage_basis": "fixture",
+        }
+    runtime.protocol_map.upsert_regions(
+        page_name, state.snapshot().get("regions") or [])
+
+
+def _register_reviewed_main_region(
+    runtime,
+    page_name: str,
+    scene: loop.ObservedScene,
+    screenshot: bytes,
+) -> None:
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        _simple_page_update(page_name),
+        scene,
+        screenshot,
+        [],
+        allow_same_frame_completion=True,
+        region_reviewed=True,
+    ) == ""
+    _complete_fixture_survey(runtime, page_name, screenshot)
 
 
 def _bind_incomplete_page(runtime, page_name: str, screenshot: bytes) -> None:
@@ -71,21 +192,21 @@ def _turn(
     outcome: str = "not_applicable",
     corrected_target: str = "",
     matches_intent: bool = True,
-    safety: str = "safe",
     tool_name: str = "",
     tool_arguments=None,
     identity: str = "new",
-    regions=(),
     tool_review=None,
     page_update=None,
     entry_review=None,
     previous_reason: str = "",
     failure_kind: str = "",
+    variant_name: str = "default",
+    variant_identity: str = "",
+    visible_predicates=None,
 ):
     return loop.AutonomousTurn(
         screen_name=screen,
-        screen_summary=f"Visible {screen}",
-        previous=loop.PreviousAssessment(
+        previous=PreviousAssessment(
             outcome=outcome,
             reason=(
                 previous_reason
@@ -101,19 +222,18 @@ def _turn(
             point_1000=point,
             direction="down" if action == "SCROLL" else "",
             reason=f"Explore {target or screen}",
-            expected_result="Observe the next screen",
-            safety=safety,
             tool_name=tool_name,
             tool_arguments=dict(tool_arguments or {}),
         ),
-        registration=loop.SurfaceRegistration(
+        registration=SurfaceRegistration(
             identity=identity,
             matched_page_name=(screen if identity == "known" else ""),
-            surface_kind="page",
-            regions=list(regions),
+            variant_name=variant_name,
+            variant_identity=(variant_identity or identity),
+            visible_predicates=list(visible_predicates or []),
         ),
         previous_tool_review=(
-            loop.PreviousToolReview(**tool_review)
+            PreviousToolReview(**tool_review)
             if tool_review else None
         ),
         page_update=page_update,
@@ -125,7 +245,7 @@ def _turn(
 
 
 class _Agent:
-    model = "gpt-5.6-luna"
+    model = "qwen-fixture"
 
     def __init__(self, turns):
         self.turns = iter(turns)
@@ -169,7 +289,6 @@ class _Agent:
         self.entry_review_calls.append(dict(request))
         return {
             "independent_entries": candidates,
-            "missed_entries": [],
             "deferred_entries": [],
             "deferred_regions": [],
             "reason_consistent": True,
@@ -220,6 +339,7 @@ class _Env:
 def _runtime(
     tmp_path, initial, turns, results=(), *, max_actions=6,
     identity_resolver=None, target_edge_scope=None,
+    enable_region_probes=False,
 ):
     agent = _Agent(turns)
     env = _Env(initial, results)
@@ -232,8 +352,484 @@ def _runtime(
         max_actions=max_actions,
         identity_resolver=identity_resolver,
         target_edge_scope=target_edge_scope,
+        enable_region_probes=enable_region_probes,
     )
     return runtime, env, agent
+
+
+def test_clock_world_writer_keeps_four_material_variants_and_real_edges(
+    tmp_path,
+) -> None:
+    from gui_rewalk.src.core.graph.state_graph import StateGraph
+
+    frames = [
+        _png("white"), _png("silver"), _png("blue"), _png("green"),
+    ]
+    variants = [
+        ("world.empty", ["City list is empty", "Add city is available"]),
+        (
+            "world.add_dialog",
+            ["City search input and dismiss control are visible"],
+        ),
+        (
+            "world.search_results",
+            ["A city query and at least one result row are visible"],
+        ),
+        (
+            "world.populated",
+            ["The city list contains the city created in this run"],
+        ),
+    ]
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": frames[0]}, [])
+    scenes = []
+    for index, ((variant_name, predicates), screenshot) in enumerate(
+        zip(variants, frames)
+    ):
+        page_identity = "new" if index == 0 else "known"
+        page_name, issue = runtime.protocol_map.observe(
+            name="World",
+            summary="World clock city management",
+            identity=page_identity,
+            matched_page_name="World" if index else "",
+            surface_kind="dialog" if index in {1, 2} else "page",
+            regions=(),
+            screenshot=screenshot,
+            variant_name=variant_name,
+            variant_identity="new",
+            visible_predicates=predicates,
+            commit_regions=False,
+        )
+        assert issue == ""
+        turn = _turn(
+            "World",
+            action="NONE",
+            identity=page_identity,
+            variant_name=variant_name,
+            variant_identity="new",
+            visible_predicates=predicates,
+        )
+        scenes.append(loop._register_scene(
+            runtime, screenshot, turn, page_name))
+
+    toolbar_ref, _created = runtime.region_registry.bind(
+        page_name="World",
+        region_name="World Toolbar",
+        state_id=scenes[0].state_id,
+        summary="Owns the stable Add city entry.",
+    )
+    dialog_ref, _created = runtime.region_registry.bind(
+        page_name="World",
+        region_name="Add City Dialog",
+        state_id=scenes[1].state_id,
+        summary="Owns the city query and result controls.",
+    )
+    runtime.region_registry.bind(
+        page_name="World",
+        region_name="Add City Dialog",
+        state_id=scenes[2].state_id,
+    )
+    city_list_ref, _created = runtime.region_registry.bind(
+        page_name="World",
+        region_name="World City List",
+        state_id=scenes[0].state_id,
+        summary="Owns created city rows and their cleanup controls.",
+    )
+    runtime.region_registry.bind(
+        page_name="World",
+        region_name="World City List",
+        state_id=scenes[3].state_id,
+    )
+    runtime.entry_ledger.record_agent_update(
+        page_name="World",
+        region_name="World Toolbar",
+        frame_id=loop.screenshot_frame_id(frames[0]),
+        observations=[{"target": "Add city"}],
+        source_state_id=scenes[0].state_id,
+    )
+    runtime.entry_ledger.record_agent_update(
+        page_name="World",
+        region_name="Add City Dialog",
+        frame_id=loop.screenshot_frame_id(frames[1]),
+        observations=[{"target": "Dismiss dialog"}],
+        source_state_id=scenes[1].state_id,
+    )
+    runtime.entry_ledger.record_agent_update(
+        page_name="World",
+        region_name="Add City Dialog",
+        frame_id=loop.screenshot_frame_id(frames[2]),
+        observations=[{"target": "Dismiss dialog"}],
+        source_state_id=scenes[2].state_id,
+    )
+    runtime.entry_ledger.record_agent_update(
+        page_name="World",
+        region_name="World City List",
+        frame_id=loop.screenshot_frame_id(frames[3]),
+        observations=[{"target": "Delete city"}],
+        source_state_id=scenes[3].state_id,
+    )
+    assert toolbar_ref and dialog_ref and city_list_ref
+    assert toolbar_ref != "Add city"
+
+    labels = ["Add city", "Enter city query", "Select city result"]
+    region_labels = ["World Toolbar", "Add City Dialog", "Add City Dialog"]
+    for index, label in enumerate(labels):
+        event_index = runtime.graph.record_action_event(
+            source=scenes[index].state_id,
+            action={"action_type": "CLICK"},
+            element_label=label,
+            region=region_labels[index],
+            evidence={
+                "before_frame_id": loop.screenshot_frame_id(frames[index]),
+                "after_frame_id": loop.screenshot_frame_id(frames[index + 1]),
+            },
+        )
+        runtime.graph.update_action_event(
+            event_index,
+            target=scenes[index + 1].state_id,
+            outcome="transitioned",
+            landing_verified=True,
+            target_page_name="World",
+            committed=True,
+        )
+
+    assert list(runtime.protocol_map.pages) == ["World"]
+    assert list(runtime.protocol_map.pages["World"]["variants"]) == [
+        item[0] for item in variants
+    ]
+    assert runtime.graph.graph.number_of_nodes() == 4
+    assert {
+        node["perception_mode"]
+        for _state_id, node in runtime.graph.graph.nodes(data=True)
+    } == {"autonomous_vlm"}
+    page_id = runtime.protocol_map.page_id("World")
+    assert len(runtime.graph.pages[page_id]["variants"]) == 4
+    assert len(runtime.graph.action_edges) == 3
+    assert {
+        edge["source_variant_id"] for edge in runtime.graph.action_edges
+    } == {
+        runtime.graph.graph.nodes[scene.state_id]["variant_id"]
+        for scene in scenes[:-1]
+    }
+    assert {
+        edge["target_variant_id"] for edge in runtime.graph.action_edges
+    } == {
+        runtime.graph.graph.nodes[scene.state_id]["variant_id"]
+        for scene in scenes[1:]
+    }
+
+    loop._checkpoint(runtime, [])
+    loaded = StateGraph.load(runtime.graph_path)
+    assert len(loaded.pages[page_id]["variants"]) == 4
+
+    from gui_rewalk.src.core.scenario.capability_induction import (
+        compile_collection_bundle,
+    )
+
+    saved_entries = json.loads(
+        (Path(tmp_path) / "autonomous_entries.json").read_text("utf-8"))
+    saved_regions = json.loads(
+        (Path(tmp_path) / "autonomous_regions.json").read_text("utf-8"))
+    annotated_path = Path(tmp_path) / "annotated_graph.json"
+    capability_path = Path(tmp_path) / "capability_graph.json"
+    bundle = compile_collection_bundle(
+        runtime.graph_path,
+        str(capability_path),
+        annotated_graph_path=str(annotated_path),
+        entries_path=str(Path(tmp_path) / "autonomous_entries.json"),
+        regions_path=str(Path(tmp_path) / "autonomous_regions.json"),
+    )
+    assert bundle["projected_elements"] == 3
+    loaded = StateGraph.load(str(annotated_path))
+    assert len(loaded.pages[page_id]["variants"]) == 4
+    assert {
+        scene.state_id: [
+            item["name"]
+            for item in loaded.graph.nodes[scene.state_id]["elements"]
+        ]
+        for scene in scenes
+    } == {
+        scenes[0].state_id: ["Add city"],
+        scenes[1].state_id: ["Dismiss dialog"],
+        scenes[2].state_id: ["Dismiss dialog"],
+        scenes[3].state_id: ["Delete city"],
+    }
+    capability_graph = json.loads(capability_path.read_text("utf-8"))
+    assert capability_graph["source_graph_digest"] == bundle[
+        "source_graph_digest"]
+    assert capability_graph["capabilities"] == []
+
+
+    resumed, _env, _agent = _runtime(
+        tmp_path, {"screenshot": frames[-1]}, [])
+    resumed.restore(str(annotated_path))
+    assert list(resumed.protocol_map.pages["World"]["variants"]) == [
+        item[0] for item in variants
+    ]
+    assert len(resumed.graph.pages[page_id]["variants"]) == 4
+    assert resumed.region_registry.has_state_occurrence(
+        "World", scenes[2].state_id)
+    assert resumed.entry_ledger.get("ae2").source_state_ids == [
+        scenes[1].state_id, scenes[2].state_id]
+    assert saved_regions["schema"] == (
+        "gui_rewalk.autonomous_regions_by_page.v5")
+    assert saved_regions["region_groups"]["schema"] == (
+        "gui_rewalk.autonomous_region_groups.v2")
+    requests = []
+
+    def resolve_restored(request):
+        requests.append(request)
+        return {
+            "status": "known",
+            "page_name": "World",
+            "matched_page_name": "World",
+            "variant_name": "world.populated",
+            "variant_identity": "known",
+            "visible_predicates": variants[-1][1],
+            "surface_kind": "page",
+            "summary": "The populated World Page is visible.",
+            "supporting_evidence": ["The created city row is visible."],
+            "conflicting_evidence": [],
+            "checked_candidates": ["World"],
+            "reason": "The Page anchors and populated Variant both match.",
+        }
+
+    evidence = resumed.protocol_map.call_tool(
+        "page_identity",
+        {
+            "suspected_pages": ["World"],
+            "proposed_new_name": "",
+            "reason": "Re-identify the restored World screenshot.",
+        },
+        frames[-1],
+        page_identity_resolver=resolve_restored,
+    )
+    assert evidence.status == "known"
+    restored_variants = requests[0]["registered_pages"][0]["variants"]
+    assert [item["variant_name"] for item in restored_variants] == [
+        item[0] for item in variants
+    ]
+    assert all(item["representative_screenshot"] for item in restored_variants)
+
+
+def test_new_material_variant_requires_its_own_region_occurrence(
+    tmp_path,
+) -> None:
+    first = _png("white")
+    second = _png("silver")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": first}, [])
+
+    page_name, issue = runtime.protocol_map.observe(
+        name="World",
+        summary="World clock",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=first,
+        variant_name="world.empty",
+        variant_identity="new",
+        visible_predicates=["The city list is empty"],
+        commit_regions=False,
+    )
+    assert issue == ""
+    first_scene = loop._register_scene(
+        runtime,
+        first,
+        _turn(
+            "World",
+            action="NONE",
+            identity="new",
+            variant_name="world.empty",
+            variant_identity="new",
+            visible_predicates=["The city list is empty"],
+        ),
+        page_name,
+    )
+    _complete_fixture_survey(runtime, "World", first)
+
+    page_name, issue = runtime.protocol_map.observe(
+        name="World",
+        summary="World clock",
+        identity="known",
+        matched_page_name="World",
+        surface_kind="dialog",
+        regions=(),
+        screenshot=second,
+        variant_name="world.add_dialog",
+        variant_identity="new",
+        visible_predicates=["The Add city dialog is visible"],
+        commit_regions=False,
+    )
+    assert issue == ""
+    second_scene = loop._register_scene(
+        runtime,
+        second,
+        _turn(
+            "World",
+            action="NONE",
+            identity="known",
+            variant_name="world.add_dialog",
+            variant_identity="new",
+            visible_predicates=["The Add city dialog is visible"],
+        ),
+        page_name,
+    )
+
+    assert runtime.region_registry.has_state_occurrence(
+        "World", first_scene.state_id)
+    assert _page_survey_need(
+        runtime, "World", second_scene.state_id) == (
+            "material_variant_has_no_region_occurrence",
+            "",
+            "record_regions",
+        )
+
+    main_ref = runtime.region_registry.region_ref("World", "Main")
+    runtime.region_registry.bind(
+        page_name="World",
+        region_name="Main",
+        state_id=second_scene.state_id,
+        equivalent_to_region_ref=main_ref,
+    )
+    assert _page_survey_need(
+        runtime, "World", second_scene.state_id) == ("", "", "")
+
+
+def test_unreviewed_new_variant_does_not_create_a_state(tmp_path) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path,
+        {"screenshot": screenshot},
+        [_turn(
+            "World",
+            action="NONE",
+            identity="known",
+            variant_name="world.add_dialog",
+            variant_identity="new",
+            visible_predicates=["City search input is visible"],
+        )],
+    )
+    page_name, issue = runtime.protocol_map.observe(
+        name="World",
+        summary="World clock",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=screenshot,
+        variant_name="world.empty",
+        variant_identity="new",
+        visible_predicates=["City list is empty"],
+        commit_regions=False,
+    )
+    assert issue == ""
+    loop._register_scene(
+        runtime,
+        screenshot,
+        _turn(
+            "World", action="NONE", identity="new",
+            variant_name="world.empty", variant_identity="new",
+            visible_predicates=["City list is empty"],
+        ),
+        page_name,
+    )
+
+    graph = loop.run_autonomous_traversal(
+        runtime, {"screenshot": screenshot})
+
+    assert graph.graph.number_of_nodes() == 1
+    trace = json.loads(
+        (tmp_path / "autonomous_trace.json").read_text("utf-8"))
+    assert any(
+        item.get("rejection", {}).get("code")
+        == "variant_identity_requires_review"
+        for item in trace["history"]
+    )
+
+
+def test_reviewed_new_variant_is_committed_under_the_known_page(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("white")}
+    resolver_calls = []
+
+    def resolver(request):
+        resolver_calls.append(request)
+        return {
+            "status": "known",
+            "page_name": "World",
+            "matched_page_name": "World",
+            "variant_name": "world.add_dialog",
+            "variant_identity": "new",
+            "visible_predicates": ["City search input is visible"],
+            "surface_kind": "dialog",
+            "summary": "World add-city dialog",
+            "reason": "The dialog changes the available operations.",
+        }
+
+    turns = [
+        _turn(
+            "World", action="CALL_TOOL", identity="known",
+            variant_name="world.empty", variant_identity="known",
+            tool_name="page_identity", tool_arguments={
+                "suspected_pages": ["World"],
+                "proposed_new_name": "",
+                "reason": "Check whether this is a material World Variant.",
+            },
+        ),
+        _turn(
+            "World", action="NONE", identity="known",
+            variant_name="world.add_dialog", variant_identity="new",
+            visible_predicates=["City search input is visible"],
+            tool_review={
+                "decision": "accept",
+                "reason": "The specialist evidence supports a new Variant.",
+            },
+        ),
+    ]
+    runtime, env, _agent = _runtime(
+        tmp_path, screen, turns, max_actions=1,
+        identity_resolver=resolver,
+    )
+    page_name, issue = runtime.protocol_map.observe(
+        name="World",
+        summary="World clock",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=screen["screenshot"],
+        variant_name="world.empty",
+        variant_identity="new",
+        visible_predicates=["City list is empty"],
+        commit_regions=False,
+    )
+    assert issue == ""
+    loop._register_scene(
+        runtime,
+        screen["screenshot"],
+        _turn(
+            "World", action="NONE", identity="new",
+            variant_name="world.empty", variant_identity="new",
+            visible_predicates=["City list is empty"],
+        ),
+        page_name,
+    )
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert len(resolver_calls) == 1
+    assert len(env.actions) == 0
+    assert runtime.pending_page_identity is None
+    assert list(runtime.protocol_map.pages) == ["World"]
+    assert list(runtime.protocol_map.pages["World"]["variants"]) == [
+        "world.empty", "world.add_dialog",
+    ]
+    assert graph.graph.number_of_nodes() == 2
+    page_id = runtime.protocol_map.page_id("World")
+    assert len(graph.pages[page_id]["variants"]) == 2
 
 
 def _identity_arguments(name: str) -> dict:
@@ -258,7 +854,7 @@ def test_android_system_surface_never_reaches_agent_or_page_registration(
         runtime.platform = "android"
         results = iter(verdicts)
         monkeypatch.setattr(
-            loop, "is_app_foreground",
+            autonomous_recovery, "is_app_foreground",
             lambda _env, _app: next(results),
         )
 
@@ -327,7 +923,7 @@ def test_android_external_entry_is_semantic_terminal_then_app_reopens(
     env.vm_platform = "android"
     runtime.platform = "android"
     monkeypatch.setattr(
-        loop, "is_app_foreground",
+        autonomous_recovery, "is_app_foreground",
         lambda _env, _app: env.current["screenshot"] != external["screenshot"],
     )
 
@@ -335,7 +931,8 @@ def test_android_external_entry_is_semantic_terminal_then_app_reopens(
         env.current = home
         return True
 
-    monkeypatch.setattr(loop, "restart_app_preserving_data", restart)
+    monkeypatch.setattr(
+        autonomous_recovery, "restart_app_preserving_data", restart)
 
     graph = loop.run_autonomous_traversal(runtime, home)
 
@@ -355,7 +952,7 @@ def test_android_external_entry_is_semantic_terminal_then_app_reopens(
     )
 
 
-def test_same_natural_page_reuses_one_graph_node_until_agent_finishes(
+def test_same_known_variant_reuses_one_graph_node_until_agent_finishes(
     tmp_path,
 ) -> None:
     before = {"screenshot": _png("navy")}
@@ -373,18 +970,15 @@ def test_same_natural_page_reuses_one_graph_node_until_agent_finishes(
         _turn(
             "Home", action="CALL_TOOL", identity="known", target="Refresh",
             tool_name="click", tool_arguments={
-                "frame_id": loop.screenshot_frame_id(before["screenshot"]),
                 "target": "Refresh", "point_1000": [500, 500],
-                "temporary_bbox_1000": None, "entry_id": "",
-                "current_value": "", "expected_new_value": "",
-                "restore_required": False,
+                "entry_id": "",
             },
         ),
         _turn(
             "Home", action="CALL_TOOL", identity="known",
             outcome="changed", corrected_target="Refresh",
             tool_name="finish_exploration", tool_arguments={
-                "reason": "The same natural page has been observed.",
+                "reason": "The same known Variant has been observed.",
                 "unreachable_evidence": [],
             },
         ),
@@ -399,39 +993,40 @@ def test_same_natural_page_reuses_one_graph_node_until_agent_finishes(
 
 
 def test_main_prompt_requires_before_after_grounded_landing_assessment() -> None:
-    assert "所附动作前图与最新图" in loop.AUTONOMOUS_PROMPT
-    assert "点击目标由 pending_action 和 Reviewer 固定" in loop.AUTONOMOUS_PROMPT
-    assert "不能根据落地页把它改成另一个按钮" in loop.AUTONOMOUS_PROMPT
-    assert "不要根据按钮名称预测尚未登记的目的地" in loop.AUTONOMOUS_PROMPT
-    assert "另一个入口也到同一页面" in loop.AUTONOMOUS_PROMPT
-    settlement = loop.protocol_prompt_for(
+    assert "所附动作前图与最新图" in AUTONOMOUS_PROMPT
+    assert "点击目标由 pending_action 和 Reviewer 固定" in AUTONOMOUS_PROMPT
+    assert "不能根据落地页把它改成另一个按钮" in AUTONOMOUS_PROMPT
+    assert "不要根据按钮名称预测尚未登记的目的地" in AUTONOMOUS_PROMPT
+    assert "另一个入口也到同一页面" in AUTONOMOUS_PROMPT
+    settlement = protocol_prompt_for(
         "explore_entry", "locate_entry", has_pending_action=True)
     assert "task.page is its before-action" in settlement
     assert "Settle the result before routing back" in " ".join(settlement.split())
-    assert "即使画面已经变化" in loop.AUTONOMOUS_PROMPT
-    assert "screen.name 是当前功能页面在全局图中的规范节点名" in loop.AUTONOMOUS_PROMPT
-    assert "每轮回复都必须填写一个非空的顶层 reason" in loop.AUTONOMOUS_PROMPT
-    assert "控件是否可用可能取决于当前环境" in loop.AUTONOMOUS_PROMPT
-    assert "在 reason 中说明最可能的原因" in loop.AUTONOMOUS_PROMPT
-    matches_description = loop.RESPONSE_SCHEMA["properties"][
+    assert "即使画面已经变化" in AUTONOMOUS_PROMPT
+    assert "screen.name 是稳定功能位置的 Page 规范名" in AUTONOMOUS_PROMPT
+    assert "screen.variant" in AUTONOMOUS_PROMPT
+    assert "每轮回复都必须填写一个非空的顶层 reason" in AUTONOMOUS_PROMPT
+    assert "控件是否可用可能取决于当前环境" in AUTONOMOUS_PROMPT
+    assert "在 reason 中说明最可能的原因" in AUTONOMOUS_PROMPT
+    matches_description = RESPONSE_SCHEMA["properties"][
         "previous_action"
     ]["properties"]["matches_intent"]["description"]
     assert "pending entry or action" in matches_description
-    previous_schema = loop.RESPONSE_SCHEMA["properties"]["previous_action"]
+    previous_schema = RESPONSE_SCHEMA["properties"]["previous_action"]
     assert "reason" in previous_schema["required"]
     assert "target_name" not in previous_schema["properties"]
-    assert set(loop.RESPONSE_SCHEMA["properties"]["screen"][
-        "properties"]) == {"name", "identity"}
+    assert set(RESPONSE_SCHEMA["properties"]["screen"][
+        "properties"]) == {"name", "identity", "variant"}
 
 
 def test_prompt_keeps_current_task_scoped_without_blocking_intermediate_edges() -> None:
-    survey = loop.build_prompt(
+    survey = build_prompt(
         [], app_name="fixture", platform="local_html",
         exploration_map={"exploration_task": {
             "task_type": "survey_page", "phase": "survey_region",
         }},
     )
-    entry = loop.build_prompt(
+    entry = build_prompt(
         [], app_name="fixture", platform="local_html",
         exploration_map={"exploration_task": {
             "task_type": "explore_entry", "phase": "locate_entry",
@@ -463,14 +1058,9 @@ def test_stage_transition_defers_tool_until_fresh_stage_prompt(tmp_path) -> None
                 "Home", action="CALL_TOOL", target="Open details",
                 page_update=_simple_page_update("Home"),
                 tool_name="click", tool_arguments={
-                    "frame_id": frame_id,
                     "target": "Open details",
                     "point_1000": [500, 500],
-                    "temporary_bbox_1000": None,
                     "entry_id": "",
-                    "current_value": "",
-                    "expected_new_value": "",
-                    "restore_required": False,
                 },
             ),
             _turn(
@@ -512,7 +1102,7 @@ def test_stage_transition_defers_tool_until_fresh_stage_prompt(tmp_path) -> None
 
 
 def test_history_summary_omits_internal_stage_transition_from_agent_context() -> None:
-    summary = loop._history_summary([{
+    summary = _history_summary([{
         "kind": "stage_transition",
         "outcome": "stage_advanced",
         "from_stage": "locate_entry",
@@ -540,14 +1130,14 @@ def test_prompt_moves_latest_rejection_to_salient_correction_block() -> None:
         }],
     }]
 
-    summary = loop._history_summary(history)
+    summary = _history_summary(history)
     assert summary["recent_results"] == []
     feedback = summary["active_rejection"]["feedback"]
     assert "Results" in feedback
     assert "No new visual evidence" in feedback
     assert "coverage_same_frame_without_new_evidence" not in feedback
 
-    prompt = loop.build_prompt(
+    prompt = build_prompt(
         history,
         app_name="fixture",
         platform="local_html",
@@ -586,7 +1176,7 @@ def test_prompt_drops_rejection_bound_to_previous_entry_task() -> None:
         },
     ]
 
-    prompt = loop.build_prompt(
+    prompt = build_prompt(
         history,
         app_name="fixture",
         platform="local_html",
@@ -644,7 +1234,7 @@ def test_prompt_drops_click_review_superseded_by_later_pointer_action() -> None:
         "pending_action": {"operation": "click", "target": "Open notes"},
     }
 
-    pending_prompt = loop.build_prompt(
+    pending_prompt = build_prompt(
         history,
         app_name="fixture",
         platform="local_html",
@@ -655,7 +1245,7 @@ def test_prompt_drops_click_review_superseded_by_later_pointer_action() -> None:
 
     history[-1]["outcome"] = "observed_change"
     exploration_map.pop("pending_action")
-    settled_prompt = loop.build_prompt(
+    settled_prompt = build_prompt(
         history,
         app_name="fixture",
         platform="local_html",
@@ -675,7 +1265,7 @@ def test_prompt_keeps_four_short_results_for_the_current_task() -> None:
         "exploration_task_id": "explore:ae6",
     } for index in range(1, 6)]
 
-    prompt = loop.build_prompt(
+    prompt = build_prompt(
         history,
         app_name="fixture",
         platform="local_html",
@@ -702,7 +1292,7 @@ def test_history_records_are_bound_to_the_turn_task() -> None:
         "target": "Ginger vegetable soup card",
         "outcome": "no_effect_observed",
     }]
-    task = loop.ExplorationTask(
+    task = ExplorationTask(
         task_type="explore_entry",
         task_id="explore:ae3",
         entry_id="ae3",
@@ -775,7 +1365,7 @@ def test_entry_task_gets_short_page_and_prioritized_region_memory(
         result="The card stayed visually unchanged and appears static.",
         classification="not_interactive",
     )
-    runtime.exploration_task = loop.ExplorationTask(
+    runtime.exploration_task = ExplorationTask(
         task_type="explore_entry",
         task_id="explore:ae6",
         entry_id="ae6",
@@ -791,7 +1381,7 @@ def test_entry_task_gets_short_page_and_prioritized_region_memory(
 
     assert "Back button" in task["page_memory"]
     assert "Ginger vegetable soup card" in task["region_memory"]
-    assert "not_interactive" in task["region_memory"]
+    assert "没有表现为可交互的功能入口" in task["region_memory"]
     assert "Tomato soup card" in task["region_memory"]
     assert "Lentil stew card" in task["region_memory"]
     assert "Citrus salad card" in task["region_memory"]
@@ -801,7 +1391,7 @@ def test_entry_task_gets_short_page_and_prioritized_region_memory(
     assert len(task["page_memory"]) <= 520
     assert len(task["region_memory"]) <= 760
 
-    prompt = loop.build_prompt(
+    prompt = build_prompt(
         [], app_name="fixture", platform="local_html",
         exploration_map=view,
     )
@@ -834,19 +1424,21 @@ def test_entry_task_gets_natural_language_history_for_all_page_entries(
         frame_id=frame_id,
         observations=[{"target": "Cancel button"}],
     )
-    backfilled = runtime.entry_ledger.begin_direct_action(
-        page_name=page_name,
-        region_name="full_screen",
-        target="Temporary notification close button",
-        frame_id=frame_id,
-    )
-    runtime.entry_ledger.finish_action(
-        backfilled.action_id,
-        action_executed=True,
-        outcome_verified=True,
-        result="Notification closed.",
-    )
-    runtime.exploration_task = loop.ExplorationTask(
+    legacy_payload = runtime.entry_ledger.snapshot()
+    legacy_payload["entries"].append({
+        "entry_id": "ae3",
+        "page_name": page_name,
+        "region_name": "full_screen",
+        "target": "Temporary notification close button",
+        "control_type": "control",
+        "status": "verified",
+        "discovery_source": "direct_action_backfill",
+        "task_eligible": False,
+        "last_result": "Notification closed.",
+    })
+    runtime.entry_ledger = type(runtime.entry_ledger).from_snapshot(
+        legacy_payload)
+    runtime.exploration_task = ExplorationTask(
         task_type="explore_entry",
         task_id="explore:ae1",
         entry_id="ae1",
@@ -866,7 +1458,7 @@ def test_entry_task_gets_natural_language_history_for_all_page_entries(
     assert "已登记、尚未验证" in page_history
     assert "Temporary notification close button" not in page_history
 
-    prompt = loop.build_prompt(
+    prompt = build_prompt(
         [], app_name="Clocks", platform="desktop",
         exploration_map=view,
     )
@@ -909,12 +1501,26 @@ def test_survey_catalog_has_no_region_specialist_and_scroll_uses_current_point(
     names = {item["name"] for item in catalog}
     scroll = next(item for item in catalog if item["name"] == "scroll")
 
+    assert "complete_region_probe" not in names
+    assert "input_text" not in names
+    runtime.exploration_task = ExplorationTask(
+        task_type="probe_region", task_id="probe:r1:1",
+        page_name="Clock", region_name="Controls",
+        phase="probe_region",
+    )
+    probe_names = {
+        item["name"] for item in loop._dynamic_tool_catalog(
+            runtime, screen["screenshot"])
+    }
+    assert "complete_region_probe" in probe_names
+    assert "input_text" in probe_names
+    assert "reuse_entry_result" not in probe_names
     assert not ({"map_regions", "inspect_region", "reconcile_regions"} & names)
     assert set(scroll["input_schema"]["properties"]) == {
         "container_hint", "point_1000", "direction", "amount",
     }
     assert "region_scan_id" not in scroll["input_schema"]["required"]
-    page_update = loop.RESPONSE_SCHEMA["properties"]["page_update"]["anyOf"][0]
+    page_update = RESPONSE_SCHEMA["properties"]["page_update"]["anyOf"][0]
     assert set(page_update["properties"]) == {
         "page_name", "regions",
     }
@@ -954,7 +1560,7 @@ def test_page_update_can_register_then_scroll_and_completed_survey_switches_task
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-home", screenshot=screen["screenshot"],
-        page_name=page_name, summary="Fixture", is_new=True,
+        page_name=page_name, is_new=True,
     )
     frame_id = loop.screenshot_frame_id(screen["screenshot"])
     update = loop.PageUpdate(
@@ -964,6 +1570,7 @@ def test_page_update_can_register_then_scroll_and_completed_survey_switches_task
             "survey_memory": (
                 "Started from Open result; continue along the visible list."),
             "coverage_complete": False,
+            "bbox_1000": [100, 100, 900, 900],
         }],
         new_entries=[{
             "region_name": "Results", "target": "Open result",
@@ -976,17 +1583,14 @@ def test_page_update_can_register_then_scroll_and_completed_survey_switches_task
     converted, error = loop._convert_action_tool(
         runtime,
         screen["screenshot"],
-        "Home",
         loop.AutonomousDecision(
             action="CALL_TOOL", target="Results", point_1000=None,
-            direction="", reason="Continue the Region.", expected_result="",
-            safety="safe", tool_name="scroll", tool_arguments={
-                "frame_id": frame_id,
+            direction="", reason="Continue the Region.",
+            tool_name="scroll", tool_arguments={
                 "container_hint": "outer results viewport",
                 "point_1000": [950, 950],
                 "direction": "down",
                 "amount": 600,
-                "purpose": "Continue the Region.",
             },
         ),
         None,
@@ -1025,14 +1629,19 @@ def test_one_page_update_can_complete_multiple_small_regions(tmp_path) -> None:
         loop.PageUpdate(
             page_name="Home",
             regions=[
-                {"name": "Navigation", "coverage_complete": True},
-                {"name": "Status", "coverage_complete": True},
-                {"name": "Quick actions", "coverage_complete": True},
+                {
+                    "name": "Navigation", "bbox_1000": [0, 0, 1000, 200],
+                    "coverage_complete": True,
+                },
+                {"name": "Status", "bbox_1000": [0, 200, 1000, 600],
+                 "coverage_complete": True},
+                {"name": "Quick actions", "bbox_1000": [0, 600, 1000, 1000],
+                 "coverage_complete": True},
             ],
         ),
         loop.ObservedScene(
             state_id="state-home", screenshot=screenshot,
-            page_name=page_name, summary="Fixture", is_new=True,
+            page_name=page_name, is_new=True,
         ),
         screenshot,
         history,
@@ -1089,7 +1698,7 @@ def test_region_reviewer_rejects_bad_partition_and_bad_reason(
         update,
         loop.ObservedScene(
             state_id="state-world", screenshot=screenshot,
-            page_name=page_name, summary="World clocks", is_new=True,
+            page_name=page_name, is_new=True,
         ),
         screenshot,
         history,
@@ -1107,6 +1716,64 @@ def test_region_reviewer_rejects_bad_partition_and_bad_reason(
     assert history[-1]["rejection"]["code"] == "region_review_rejected"
 
 
+def test_unknown_region_ref_does_not_create_impossible_reviewer_check(
+    tmp_path,
+) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Stopwatch", summary="Stopwatch", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    assert issue == ""
+    requests = []
+
+    def reviewer(request):
+        requests.append(request)
+        return {
+            "decision": "approve",
+            "partition_issues": [],
+            "equivalence_checks": [],
+            "reason": "The visible component partition is coherent.",
+        }
+
+    runtime.region_reviewer = reviewer
+    scene = loop.ObservedScene(
+        state_id="state-stopwatch", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    proposal = loop.PageUpdate(
+        page_name=page_name,
+        regions=[{
+            "name": "Stopwatch controls",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "equivalent_to_region_ref": "invented-region-ref",
+            "coverage_complete": True,
+        }],
+    )
+    history = []
+
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, proposal, scene, screenshot, history,
+        main_agent_reason="The stopwatch controls form one component.",
+    )
+
+    assert review_issue == ""
+    assert reviewed == proposal
+    assert requests[0]["equivalence_candidates"] == []
+    apply_issue = loop._apply_main_agent_page_update(
+        runtime, reviewed, scene, screenshot, history,
+        region_reviewed=True,
+    )
+    assert apply_issue == ""
+    correction = runtime.page_update_corrections[
+        "stopwatch"]["region:stopwatch controls"]
+    assert correction["error_code"] == "invalid_region_ref"
+    assert history[-1]["status"] == "rejected"
+
+
 def test_approved_region_resubmission_clears_old_partition_correction(
     tmp_path,
 ) -> None:
@@ -1121,7 +1788,7 @@ def test_approved_region_resubmission_clears_old_partition_correction(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clocks", is_new=True,
+        page_name=page_name, is_new=True,
     )
     responses = iter([
         {
@@ -1200,7 +1867,7 @@ def test_region_review_discussion_passes_prior_verdict_and_accepts_revision(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clocks", is_new=True,
+        page_name=page_name, is_new=True,
     )
     requests = []
     responses = iter([
@@ -1253,7 +1920,7 @@ def test_region_review_discussion_passes_prior_verdict_and_accepts_revision(
         corrected,
         loop.ObservedScene(
             state_id="state-world", screenshot=changed_screenshot,
-            page_name=page_name, summary="World clocks", is_new=False,
+            page_name=page_name, is_new=False,
         ),
         changed_screenshot,
         history,
@@ -1286,7 +1953,7 @@ def test_third_region_review_rejection_is_final(tmp_path) -> None:
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clocks", is_new=True,
+        page_name=page_name, is_new=True,
     )
     requests = []
 
@@ -1334,6 +2001,41 @@ def test_third_region_review_rejection_is_final(tmp_path) -> None:
     assert len(requests) == 3
     assert loop._region_state(runtime, "World").snapshot()["regions"] == []
 
+    reopened_requests = []
+
+    def approve_after_new_visual_evidence(request):
+        reopened_requests.append(request)
+        return {
+            "decision": "approve",
+            "partition_issues": [],
+            "equivalence_checks": [],
+            "reason": "The unobstructed screenshot supports this partition.",
+        }
+
+    runtime.region_reviewer = approve_after_new_visual_evidence
+    changed_screenshot = _png("black")
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime,
+        proposal,
+        loop.ObservedScene(
+            state_id="state-world", screenshot=changed_screenshot,
+            page_name=page_name, is_new=False,
+        ),
+        changed_screenshot,
+        history,
+        main_agent_reason=(
+            "The obstruction was dismissed and the visible evidence changed."
+        ),
+    )
+
+    assert review_issue == "" and reviewed == proposal
+    assert len(reopened_requests) == 1
+    assert reopened_requests[0]["review_attempt"] == 1
+    assert reopened_requests[0]["previous_review"] == {}
+    assert history[-2]["kind"] == "region_review_discussion_reopened"
+    assert history[-1]["status"] == "accepted"
+    assert "world" not in runtime.page_update_corrections
+
 
 def test_approved_renamed_region_clears_old_item_correction(tmp_path) -> None:
     screenshot = _png("white")
@@ -1347,7 +2049,7 @@ def test_approved_renamed_region_clears_old_item_correction(tmp_path) -> None:
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clocks", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     assert loop._apply_main_agent_page_update(
@@ -1356,7 +2058,7 @@ def test_approved_renamed_region_clears_old_item_correction(tmp_path) -> None:
             page_name="World",
             regions=[{
                 "name": "Top Navigation Bar",
-                "equivalent_to_region_ref": None,
+                "equivalent_to_region_ref": 17,
                 "coverage_complete": True,
             }],
         ),
@@ -1375,6 +2077,7 @@ def test_approved_renamed_region_clears_old_item_correction(tmp_path) -> None:
     corrected = loop.PageUpdate(
         page_name="World",
         regions=[{
+            "bbox_1000": [0, 0, 1000, 1000],
             "name": "Top Navigation Tabs",
             "equivalent_to_region_ref": "",
             "coverage_complete": True,
@@ -1408,7 +2111,7 @@ def test_rejected_renamed_region_keeps_old_item_correction(tmp_path) -> None:
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clocks", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     assert loop._apply_main_agent_page_update(
@@ -1417,7 +2120,7 @@ def test_rejected_renamed_region_keeps_old_item_correction(tmp_path) -> None:
             page_name="World",
             regions=[{
                 "name": "Top Navigation Bar",
-                "equivalent_to_region_ref": None,
+                "equivalent_to_region_ref": 17,
                 "coverage_complete": True,
             }],
         ),
@@ -1466,7 +2169,7 @@ def test_approved_partition_replaces_old_region_error_with_current_error(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clocks", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     assert loop._apply_main_agent_page_update(
@@ -1475,7 +2178,7 @@ def test_approved_partition_replaces_old_region_error_with_current_error(
             page_name="World",
             regions=[{
                 "name": "Top Navigation Bar",
-                "equivalent_to_region_ref": None,
+                "equivalent_to_region_ref": 17,
                 "coverage_complete": True,
             }],
         ),
@@ -1495,7 +2198,7 @@ def test_approved_partition_replaces_old_region_error_with_current_error(
             {"name": "Main content", "coverage_complete": True},
             {
                 "name": "Top Navigation Tabs",
-                "equivalent_to_region_ref": None,
+                "equivalent_to_region_ref": 17,
                 "coverage_complete": True,
             },
         ],
@@ -1542,7 +2245,7 @@ def test_region_reviewer_invalid_shape_fails_closed(tmp_path) -> None:
         ),
         loop.ObservedScene(
             state_id="state-home", screenshot=screenshot,
-            page_name=page_name, summary="Home", is_new=True,
+            page_name=page_name, is_new=True,
         ),
         screenshot,
         [],
@@ -1583,6 +2286,7 @@ def test_region_reviewer_resolves_different_without_merging(tmp_path) -> None:
         page_name="Alarms",
         regions=[{
             "name": "New Alarm Modal",
+            "bbox_1000": [0, 0, 1000, 1000],
             "equivalent_to_region_ref": region_ref,
             "equivalence_reason": "Both are central content.",
             "coverage_complete": True,
@@ -1593,7 +2297,7 @@ def test_region_reviewer_resolves_different_without_merging(tmp_path) -> None:
     history = []
     scene = loop.ObservedScene(
         state_id="state-alarms", screenshot=screenshot,
-        page_name=page_name, summary="Alarms", is_new=True,
+        page_name=page_name, is_new=True,
     )
     reviewed, review_issue = loop._review_region_proposal(
         runtime,
@@ -1635,11 +2339,12 @@ def test_existing_region_update_does_not_call_region_reviewer(tmp_path) -> None:
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-home", screenshot=screenshot,
-        page_name=page_name, summary="Fixture", is_new=True,
+        page_name=page_name, is_new=True,
     )
     initial = loop.PageUpdate(
         page_name="Home",
-        regions=[{"name": "Main", "coverage_complete": False}],
+        regions=[{"name": "Main", "bbox_1000": [0, 0, 1000, 1000],
+                  "coverage_complete": False}],
     )
     assert loop._apply_main_agent_page_update(
         runtime, initial, scene, screenshot, []) == ""
@@ -1693,13 +2398,14 @@ def test_region_reviewer_same_commits_shared_region_binding(tmp_path) -> None:
         page_name="Other",
         regions=[{
             "name": "Page navigation",
+            "bbox_1000": [0, 0, 1000, 1000],
             "equivalent_to_region_ref": region_ref,
             "coverage_complete": True,
         }],
     )
     scene = loop.ObservedScene(
         state_id="state-other", screenshot=screenshot,
-        page_name=page_name, summary="Other", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
 
@@ -1741,7 +2447,8 @@ def test_target_edge_scope_schedules_only_exact_discovered_button(tmp_path) -> N
         runtime,
         loop.PageUpdate(
             page_name=page_name,
-            regions=[{"name": "Actions", "coverage_complete": True}],
+            regions=[{"name": "Actions", "bbox_1000": [0, 0, 1000, 1000],
+                      "coverage_complete": True}],
             new_entries=[
                 {"region_name": "Actions", "target": "Browse recipes"},
                 {"region_name": "Actions", "target": "Open recipe"},
@@ -1749,7 +2456,7 @@ def test_target_edge_scope_schedules_only_exact_discovered_button(tmp_path) -> N
         ),
         loop.ObservedScene(
             state_id="state-notes", screenshot=screenshot,
-            page_name=page_name, summary="", is_new=True,
+            page_name=page_name, is_new=True,
         ),
         screenshot,
         history,
@@ -1783,7 +2490,7 @@ def test_target_edge_scope_reports_discovery_failure_after_source_survey(
         },
     )
     runtime.region_states["kitchen notes"] = (
-        loop.AutonomousRegionState.from_snapshot({
+            AutonomousRegionState.from_snapshot({
             "regions": [{
                 "name": "Actions",
                 "observations": [{"frame_id": "frame-1"}],
@@ -1816,13 +2523,13 @@ def test_target_edge_scope_passes_only_after_real_verified_action(tmp_path) -> N
             "expected_destination": "Recipe collection",
         },
     )
-    delta = runtime.entry_ledger.inspect_region(
+    delta = runtime.entry_ledger.record_agent_update(
         page_name="Kitchen notes",
         region_name="Actions",
         frame_id="frame-1",
         observations=[{
             "target": "Browse recipes",
-            "temporary_bbox_1000": [100, 100, 300, 200],
+            "bbox_1000": [100, 100, 300, 200],
         }],
     )
     assert loop._target_edge_terminal_result(runtime) is None
@@ -1866,7 +2573,7 @@ def test_page_update_commits_good_items_and_defers_completion_for_bad_entry(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-home", screenshot=screenshot,
-        page_name=page_name, summary="Fixture", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
 
@@ -1875,7 +2582,8 @@ def test_page_update_commits_good_items_and_defers_completion_for_bad_entry(
         loop.PageUpdate(
             page_name="Home",
             regions=[
-                {"name": "Main", "coverage_complete": True},
+                {"name": "Main", "bbox_1000": [0, 0, 1000, 1000],
+                 "coverage_complete": True},
                 {"name": "Broken", "coverage_complete": "yes"},
             ],
             new_entries=[
@@ -1925,6 +2633,82 @@ def test_page_update_commits_good_items_and_defers_completion_for_bad_entry(
     assert [entry.entry_id for entry in runtime.entry_ledger.entries] == ["ae1"]
 
 
+
+def test_new_region_requires_bbox_but_existing_update_may_omit_it(
+    tmp_path,
+) -> None:
+    screenshot = _png("navy")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Home", summary="Fixture", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-home", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+
+    issue = loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Home",
+            regions=[
+                {"name": "Missing geometry", "coverage_complete": False},
+                {
+                    "name": "Visible component",
+                    "bbox_1000": [100, 100, 900, 900],
+                    "coverage_complete": False,
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        history,
+    )
+
+    assert issue == ""
+    assert history[-1]["status"] == "partial"
+    assert history[-1]["accepted_regions"] == ["Visible component"]
+    rejected = history[-1]["rejected_items"]
+    assert any(
+        item.get("region_name") == "Missing geometry"
+        and item.get("error_code") == "missing_required"
+        and item.get("field") == "bbox_1000"
+        for item in rejected
+    )
+    state = loop._region_state(runtime, "Home")
+    assert state.region("Missing geometry") is None
+    original_bbox = state.snapshot()["current_bboxes"][
+        "visible component"
+    ]["bbox_1000"]
+
+    follow_up_history = []
+    issue = loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Home",
+            regions=[{
+                "name": "Visible component",
+                "summary": "Updated without repeating current geometry",
+                "coverage_complete": False,
+            }],
+        ),
+        scene,
+        screenshot,
+        follow_up_history,
+    )
+
+    assert issue == ""
+    assert follow_up_history[-1]["status"] == "accepted"
+    assert state.snapshot()["current_bboxes"][
+        "visible component"
+    ]["bbox_1000"] == original_bbox
+
+
 def test_rejected_page_update_item_keeps_region_stage_for_correction(
     tmp_path,
 ) -> None:
@@ -1939,6 +2723,7 @@ def test_rejected_page_update_item_keeps_region_stage_for_correction(
                 page_name="Home",
                 regions=[{
                     "name": "Main",
+                    "bbox_1000": [0, 0, 1000, 1000],
                     "coverage_complete": True,
                 }],
                 new_entries=[{
@@ -1955,6 +2740,7 @@ def test_rejected_page_update_item_keeps_region_stage_for_correction(
                 page_name="Home",
                 regions=[{
                     "name": "Delivery journey",
+                    "bbox_1000": [0, 0, 1000, 1000],
                     "coverage_complete": True,
                 }],
                 new_entries=[{
@@ -1970,7 +2756,7 @@ def test_rejected_page_update_item_keeps_region_stage_for_correction(
 
     loop.run_autonomous_traversal(runtime, {"screenshot": current})
 
-    assert len(agent.entry_review_calls) == 2
+    assert len(agent.entry_review_calls) == 1
     second_task = agent.calls[1][2]["exploration_map"]["task"]
     assert second_task["phase"] == "record_regions"
     assert "region" not in second_task
@@ -1989,7 +2775,7 @@ def test_corrected_entry_region_closes_old_region_binding_rejection(
     _bind_incomplete_page(runtime, "Home", screenshot)
     scene = loop.ObservedScene(
         state_id="state-home", screenshot=screenshot,
-        page_name="Home", summary="Home", is_new=False,
+        page_name="Home", is_new=False,
     )
     history = []
 
@@ -2024,6 +2810,7 @@ def test_corrected_entry_region_closes_old_region_binding_rejection(
             page_name="Home",
             regions=[{
                 "name": "Page header controls",
+                "bbox_1000": [0, 0, 1000, 1000],
                 "coverage_complete": False,
             }],
             new_entries=[{
@@ -2051,6 +2838,7 @@ def test_completion_ready_accepts_late_visible_region_and_entry(tmp_path) -> Non
                 page_name="Home",
                 regions=[{
                     "name": "Newly revealed section",
+                    "bbox_1000": [0, 0, 1000, 1000],
                     "coverage_complete": True,
                 }],
                 new_entries=[{
@@ -2138,7 +2926,7 @@ def test_region_cannot_flip_incomplete_to_complete_on_same_frame(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-home", screenshot=screenshot,
-        page_name=page_name, summary="Fixture", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
 
@@ -2146,13 +2934,14 @@ def test_region_cannot_flip_incomplete_to_complete_on_same_frame(
         runtime,
         loop.PageUpdate(
             page_name="Home",
-            regions=[{"name": "Main", "coverage_complete": False}],
+            regions=[{"name": "Main", "bbox_1000": [0, 0, 1000, 1000],
+                      "coverage_complete": False}],
         ),
         scene,
         screenshot,
         history,
     )
-    runtime.exploration_task = loop.ExplorationTask(
+    runtime.exploration_task = ExplorationTask(
         task_type="survey_page", task_id="survey:Home",
         page_name="Home", region_name="Main", phase="survey_region",
     )
@@ -2195,6 +2984,101 @@ def test_region_cannot_flip_incomplete_to_complete_on_same_frame(
         "Main")["coverage_complete"] is True
 
 
+def test_survey_region_rejects_sibling_only_update_without_ledger_progress(
+    tmp_path,
+) -> None:
+    screenshot = _png("navy")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Help", summary="Help", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-help", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Help",
+            regions=[
+                {"name": "Top navigation", "bbox_1000": [0, 0, 1000, 200],
+                 "coverage_complete": False},
+                {"name": "Document content", "bbox_1000": [0, 200, 1000, 1000],
+                 "coverage_complete": True},
+            ],
+        ),
+        scene,
+        screenshot,
+        history,
+        allow_same_frame_completion=True,
+    )
+    runtime.exploration_task = ExplorationTask(
+        task_type="survey_page", task_id="survey:Help",
+        page_name="Help", region_name="Top navigation",
+        phase="survey_region",
+    )
+    runtime.page_update_corrections["help"] = {
+        "region:top navigation": {
+            "kind": "region",
+            "region_name": "Top navigation",
+            "error_code": "coverage_same_frame_without_new_evidence",
+        },
+    }
+    regions_before = loop._region_state(runtime, "Help").snapshot()
+    corrections_before = json.loads(json.dumps(
+        runtime.page_update_corrections))
+    progress_before = loop._rejection_progress_token(runtime)
+
+    reviewed_update, issue = loop._review_region_proposal(
+        runtime,
+        loop.PageUpdate(
+            page_name="Help",
+            regions=[{
+                "name": "Document content",
+                "coverage_complete": True,
+            }],
+        ),
+        scene,
+        screenshot,
+        history,
+        main_agent_reason="The document content is already complete.",
+    )
+
+    assert reviewed_update is None
+    assert "omitted the assigned Region" in issue
+    assert history[-1]["status"] == "rejected"
+    assert history[-1]["rejected_items"][0]["error_code"] == (
+        "survey_region_target_missing")
+    assert loop._region_state(runtime, "Help").snapshot() == regions_before
+    assert runtime.page_update_corrections == corrections_before
+    assert loop._rejection_progress_token(runtime) == progress_before
+
+    history_length = len(history)
+    aligned_update = loop.PageUpdate(
+        page_name="Help",
+        regions=[
+            {"name": "Top navigation", "coverage_complete": False},
+            {"name": "Document content", "coverage_complete": True},
+        ],
+    )
+    reviewed_update, issue = loop._review_region_proposal(
+        runtime,
+        aligned_update,
+        scene,
+        screenshot,
+        history,
+        main_agent_reason="Both visible Regions were checked.",
+    )
+    assert issue == ""
+    assert reviewed_update == aligned_update
+    assert len(history) == history_length
+
+
 def test_no_change_scroll_can_be_agent_evidence_for_same_frame_completion(
     tmp_path,
 ) -> None:
@@ -2209,14 +3093,15 @@ def test_no_change_scroll_can_be_agent_evidence_for_same_frame_completion(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-home", screenshot=screenshot,
-        page_name=page_name, summary="Fixture", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     loop._apply_main_agent_page_update(
         runtime,
         loop.PageUpdate(
             page_name="Home",
-            regions=[{"name": "Main", "coverage_complete": False}],
+            regions=[{"name": "Main", "bbox_1000": [0, 0, 1000, 1000],
+                      "coverage_complete": False}],
         ),
         scene,
         screenshot,
@@ -2254,11 +3139,11 @@ def test_task_local_reuse_links_entry_only_after_explicit_region_merge(
         equivalent_to_region_ref=first_ref,
         reason="The Agent judged both Regions to expose the same controls.",
     )
-    runtime.entry_ledger.inspect_region(
+    runtime.entry_ledger.record_agent_update(
         page_name="Home", region_name="Main", frame_id=frame_id,
         observations=[{"target": "Representative"}],
     )
-    runtime.entry_ledger.inspect_region(
+    runtime.entry_ledger.record_agent_update(
         page_name="Other", region_name="Main", frame_id=frame_id,
         observations=[{"target": "Equivalent occurrence"}],
     )
@@ -2272,7 +3157,7 @@ def test_task_local_reuse_links_entry_only_after_explicit_region_merge(
         destination_page="Settings",
         destination_state_id="state-settings",
     )
-    runtime.exploration_task = loop.ExplorationTask(
+    runtime.exploration_task = ExplorationTask(
         task_type="explore_entry", task_id="entry:ae2", entry_id="ae2",
         page_name="Other", region_name="Main",
         target="Equivalent occurrence",
@@ -2302,7 +3187,7 @@ def test_region_candidate_uses_representative_component_signature_only(
         region_name="Team inbox",
         summary="Questions and decisions waiting for review with an item badge.",
     )
-    runtime.entry_ledger.inspect_region(
+    runtime.entry_ledger.record_agent_update(
         page_name="Today overview", region_name="Team inbox",
         frame_id=frame_id,
         observations=[{"target": "Open weekly review"}],
@@ -2314,13 +3199,13 @@ def test_region_candidate_uses_representative_component_signature_only(
         equivalent_to_region_ref=region_ref,
         reason="An intentionally bad prior merge for regression coverage.",
     )
-    runtime.entry_ledger.inspect_region(
+    runtime.entry_ledger.record_agent_update(
         page_name="Weekly review", region_name="Today's focus",
         frame_id=frame_id,
         observations=[{"target": "Open today overview"}],
     )
 
-    candidates = loop._region_group_candidates(runtime)
+    candidates = _region_group_candidates(runtime)
 
     assert candidates == [{
         "region_ref": region_ref,
@@ -2346,7 +3231,7 @@ def test_region_candidate_exposes_verified_entry_for_batch_reuse(
         region_name="Team inbox",
         summary="Questions and decisions waiting for review.",
     )
-    delta = runtime.entry_ledger.inspect_region(
+    delta = runtime.entry_ledger.record_agent_update(
         page_name="Today overview", region_name="Team inbox",
         frame_id=frame_id,
         observations=[{"target": "Open weekly review"}],
@@ -2362,14 +3247,14 @@ def test_region_candidate_exposes_verified_entry_for_batch_reuse(
         destination_state_id="state-review",
     )
 
-    candidate = loop._region_group_candidates(runtime)[0]
+    candidate = _region_group_candidates(runtime)[0]
 
     assert candidate["region_ref"] == region_ref
     assert candidate["verified_entries"] == [{
         "entry_id": "ae1",
         "target": "Open weekly review",
         "source_page": "Today overview",
-        "last_result": "Open weekly review：verified：到达 Weekly review：Opened Weekly review",
+        "last_result": "Open weekly review：已经由实际界面结果验证：到达 Weekly review：Opened Weekly review",
         "destination": "Weekly review",
     }]
 
@@ -2388,7 +3273,7 @@ def test_nested_region_entry_batch_reuse_auto_binds_owner(tmp_path) -> None:
         page_name="Today overview", region_name="Team inbox",
         summary="Questions and decisions waiting for review.",
     )
-    delta = runtime.entry_ledger.inspect_region(
+    delta = runtime.entry_ledger.record_agent_update(
         page_name="Today overview", region_name="Team inbox",
         frame_id=frame_id,
         observations=[{"target": "Open weekly review"}],
@@ -2410,12 +3295,19 @@ def test_nested_region_entry_batch_reuse_auto_binds_owner(tmp_path) -> None:
     )
     assert issue == ""
     payload = {
-        "screen": {"name": page_name, "identity": "known"},
+            "screen": {
+                "name": page_name, "identity": "known",
+                "variant": {
+                    "name": "default", "identity": "known",
+                    "visible_predicates": ["Project workspace is visible"],
+                },
+            },
         "reason": "The shared Team inbox card and its entry match the verified candidate.",
         "page_update": {
             "page_name": page_name,
             "regions": [{
                 "name": "Team inbox",
+                "bbox_1000": [0, 0, 1000, 1000],
                 "equivalent_to_region_ref": region_ref,
                 "equivalence_reason": "The card components and roles match.",
                 "coverage_complete": True,
@@ -2427,7 +3319,7 @@ def test_nested_region_entry_batch_reuse_auto_binds_owner(tmp_path) -> None:
         },
         "action": None,
     }
-    turn, error = loop.parse_turn(payload, has_previous=False)
+    turn, error = parse_turn(payload, has_previous=False)
     assert error == ""
     assert turn is not None and turn.page_update is not None
     assert turn.page_update.new_entries == [{
@@ -2441,7 +3333,7 @@ def test_nested_region_entry_batch_reuse_auto_binds_owner(tmp_path) -> None:
         turn.page_update,
         loop.ObservedScene(
             state_id="state-workspace", screenshot=screenshot,
-            page_name=page_name, summary="Workspace", is_new=True,
+            page_name=page_name, is_new=True,
         ),
         screenshot,
         history,
@@ -2450,7 +3342,7 @@ def test_nested_region_entry_batch_reuse_auto_binds_owner(tmp_path) -> None:
     assert history[-1]["rejected_items"][0]["error_code"] == (
         "region_equivalence_review_required")
     assert runtime.entry_ledger.entries == (runtime.entry_ledger.get("ae1"),)
-    assert loop._page_survey_need(runtime, page_name) == (
+    assert _page_survey_need(runtime, page_name) == (
         "region_equivalence_review_pending", "",
         "review_region_equivalence",
     )
@@ -2460,7 +3352,7 @@ def test_nested_region_entry_batch_reuse_auto_binds_owner(tmp_path) -> None:
         turn.page_update,
         loop.ObservedScene(
             state_id="state-workspace", screenshot=screenshot,
-            page_name=page_name, summary="Workspace", is_new=True,
+            page_name=page_name, is_new=True,
         ),
         screenshot,
         history,
@@ -2492,7 +3384,7 @@ def test_region_reference_requires_focused_review_before_binding(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-review", screenshot=screenshot,
-        page_name=page_name, summary="Fixture", is_new=True,
+        page_name=page_name, is_new=True,
     )
     region_ref, _ = runtime.region_registry.bind(
         page_name="Today overview",
@@ -2507,6 +3399,7 @@ def test_region_reference_requires_focused_review_before_binding(
             page_name="Weekly review",
             regions=[{
                 "name": "Today's focus",
+                "bbox_1000": [0, 0, 1000, 1000],
                 "summary": "Commitments needing attention.",
                 "equivalent_to_region_ref": region_ref,
                 "equivalence_reason": "Both have an item badge.",
@@ -2525,7 +3418,7 @@ def test_region_reference_requires_focused_review_before_binding(
     assert result["rejected_items"][0]["canonical_name"] == "Team inbox"
     assert "has not been committed" in (
         result["rejected_items"][0]["reason"])
-    assert loop._page_survey_need(runtime, "Weekly review") == (
+    assert _page_survey_need(runtime, "Weekly review") == (
         "region_equivalence_review_pending", "",
         "review_region_equivalence",
     )
@@ -2538,6 +3431,7 @@ def test_region_reference_requires_focused_review_before_binding(
             page_name="Weekly review",
             regions=[{
                 "name": "Today's focus",
+                "bbox_1000": [0, 0, 1000, 1000],
                 "summary": "Commitments needing attention.",
                 "equivalent_to_region_ref": "",
                 "equivalence_reason": (
@@ -2571,7 +3465,7 @@ def test_page_update_reports_exact_entry_replay_as_existing(tmp_path) -> None:
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-home", screenshot=screenshot,
-        page_name=page_name, summary="Fixture", is_new=True,
+        page_name=page_name, is_new=True,
     )
     frame_id = loop.screenshot_frame_id(screenshot)
     state = loop._region_state(runtime, "Home")
@@ -2579,9 +3473,13 @@ def test_page_update_reports_exact_entry_replay_as_existing(tmp_path) -> None:
     state.apply_agent_update([{
         "name": "Main", "coverage_complete": False,
     }], frame_id=frame_id)
+    region_ref, _ = runtime.region_registry.bind(
+        page_name="Home", region_name="Main", state_id=scene.state_id)
+    state.set_region_ref("Main", region_ref)
     runtime.entry_ledger.record_agent_update(
         page_name="Home", region_name="Main", frame_id=frame_id,
         observations=[{"target": "Open details"}],
+        source_state_id=scene.state_id,
     )
     history = []
 
@@ -2614,7 +3512,7 @@ def test_finish_requires_explicit_main_agent_region_coverage(
 ) -> None:
     screen = {"screenshot": _png("navy")}
     runtime, _env, _agent = _runtime(tmp_path, screen, [])
-    runtime.region_states["setup"] = loop.AutonomousRegionState.from_snapshot({
+    runtime.region_states["setup"] = AutonomousRegionState.from_snapshot({
         "regions": [{
             "name": "Alarm Preferences List",
             "observations": [{"frame_id": "frame-1"}],
@@ -2630,7 +3528,7 @@ def test_finish_requires_explicit_main_agent_region_coverage(
 
 
 def test_prompt_gives_history_without_candidate_contract() -> None:
-    prompt = loop.build_prompt(
+    prompt = build_prompt(
         [{
             "kind": "action", "screen": "Home", "action": "CLICK",
             "target": "Settings", "outcome": "no_visible_change",
@@ -2672,7 +3570,8 @@ def test_prompt_gives_history_without_candidate_contract() -> None:
     assert "应用外界面" in prompt
     assert "previous_tool_review 接受后才写账本" in prompt
     assert "所附动作前图与最新图" in prompt
-    assert "screen.name 是当前功能页面在全局图中的规范节点名" in prompt
+    assert "screen.name 是稳定功能位置的 Page 规范名" in prompt
+    assert "screen.variant" in prompt
     assert "每轮回复都必须填写一个非空的顶层 reason" in prompt
     assert "外部提交" in prompt
     assert "selected_entry_id" not in prompt
@@ -2684,10 +3583,10 @@ def test_prompt_gives_history_without_candidate_contract() -> None:
     assert "共同背景" not in prompt
     assert "已检查的相关候选" not in prompt
     assert "自然语言全局地图" in prompt
-    tool_arguments = loop.RESPONSE_SCHEMA["properties"]["action"][
+    tool_arguments = RESPONSE_SCHEMA["properties"]["action"][
         "properties"]["tool_arguments"]
     assert tool_arguments["additionalProperties"] is False
-    lean_schema = loop.response_schema_for_tools([{
+    lean_schema = response_schema_for_tools([{
         "name": "navigate",
         "description": "wait",
         "input_schema": {
@@ -2700,7 +3599,7 @@ def test_prompt_gives_history_without_candidate_contract() -> None:
     assert "previous_tool_review" not in lean_schema["properties"]
     assert "task_progress" not in lean_schema["properties"]
     assert "page_identity" in {
-        item["name"] for item in loop.available_tool_catalog(
+        item["name"] for item in available_tool_catalog(
             pending_identity=True)
     }
 
@@ -2714,7 +3613,7 @@ def test_history_summary_keeps_only_recent_records() -> None:
         "outcome": "no_visible_change",
     } for index in range(12)]
 
-    summary = loop._history_summary(history)
+    summary = _history_summary(history)
 
     assert len(summary["recent_results"]) == 5
     assert summary["recent_results"][0]["target"] == "target-7"
@@ -2724,7 +3623,7 @@ def test_history_summary_keeps_only_recent_records() -> None:
 
 
 def test_history_summary_returns_region_comparison_resolution_to_agent() -> None:
-    summary = loop._history_summary([{
+    summary = _history_summary([{
         "kind": "page_update_result",
         "screen": "Alarms",
         "status": "accepted",
@@ -2775,7 +3674,7 @@ def test_prompt_preserves_full_entry_reviewer_verdict_and_reason() -> None:
         "exploration_task_id": "survey:alarms",
     }]
 
-    summary = loop._history_summary(history)
+    summary = _history_summary(history)
     feedback = summary["recent_results"][0]["entry_review_feedback"]
     assert "New Alarm Modal / Ring Duration dropdown" in feedback
     assert "New Alarm Modal / Cancel button" in feedback
@@ -2784,7 +3683,7 @@ def test_prompt_preserves_full_entry_reviewer_verdict_and_reason() -> None:
     assert "Reviewer 对主 Agent 理由的一致性判断：不一致" in feedback
     assert reviewer_reason in feedback
 
-    prompt = loop.build_prompt(
+    prompt = build_prompt(
         history,
         app_name="Clocks",
         platform="desktop",
@@ -2815,6 +3714,23 @@ def test_review_entry_record_reads_and_corrects_only_current_deferred_items(
     region_key = loop._page_key("New Alarm Modal")
     runtime.entry_review_deferred_frames = {
         loop._page_key("Alarms"): {region_key: frame_id},
+    }
+    page_key = loop._page_key("Alarms")
+    matching_correction = "entry:new alarm modal:1 minute option"
+    unrelated_correction = "entry:new alarm modal:search field"
+    runtime.page_update_corrections[page_key] = {
+        matching_correction: {
+            "kind": "new_entry",
+            "region_name": "New Alarm Modal",
+            "target": "1 minute option",
+            "field": "equivalent_to_entry_id",
+        },
+        unrelated_correction: {
+            "kind": "new_entry",
+            "region_name": "New Alarm Modal",
+            "target": "Search field",
+            "field": "equivalent_to_entry_id",
+        },
     }
     deferred = [{
         "region_name": "New Alarm Modal",
@@ -2865,6 +3781,10 @@ def test_review_entry_record_reads_and_corrects_only_current_deferred_items(
     first = history[-1]["tool_result"]
     assert first["status"] == "corrected"
     assert first["data"]["remaining_deferred_entries"] == [deferred[1]]
+    assert first["data"]["cleared_page_update_corrections"] == [
+        matching_correction]
+    assert set(runtime.page_update_corrections[page_key]) == {
+        unrelated_correction}
     assert runtime.entry_review_deferred_frames[
         loop._page_key("Alarms")][region_key] == frame_id
 
@@ -2934,7 +3854,7 @@ def test_review_entry_record_rejects_non_deferred_candidate_without_mutation(
 
 
 def test_history_summary_returns_finish_gap_items_to_the_agent() -> None:
-    summary = loop._history_summary([{
+    summary = _history_summary([{
         "kind": "finish_gap",
         "screen": "Settings",
         "outcome": "finish_rejected",
@@ -2959,14 +3879,14 @@ def test_history_summary_returns_finish_gap_items_to_the_agent() -> None:
 def test_finish_rejections_use_one_general_evidence_error(tmp_path) -> None:
     screen = {"screenshot": _png("navy")}
     runtime, _env, _agent = _runtime(tmp_path, screen, [])
-    runtime.exploration_task = loop.ExplorationTask(
+    runtime.exploration_task = ExplorationTask(
         task_type="survey_page", task_id="survey:Home", page_name="Home",
     )
     gaps = ["Home: Region Results has coverage_complete=false"]
 
-    first = loop._finish_rejection_record(
+    first = _finish_rejection_record(
         runtime, screen_name="Home", gaps=gaps)
-    repeated = loop._finish_rejection_record(
+    repeated = _finish_rejection_record(
         runtime, screen_name="Home", gaps=gaps)
 
     assert first["rejection"]["code"] == "completion_evidence_missing"
@@ -2983,13 +3903,13 @@ def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> No
         commit_regions=False,
     )
     _complete_fixture_survey(runtime, "Home", screen["screenshot"])
-    entry_delta = runtime.entry_ledger.inspect_region(
+    entry_delta = runtime.entry_ledger.record_agent_update(
         page_name="Home",
         region_name="Main",
         frame_id=loop.screenshot_frame_id(screen["screenshot"]),
         observations=[
-            {"target": "First function", "status": "discovered"},
-            {"target": "Second function", "status": "discovered"},
+            {"target": "First function"},
+            {"target": "Second function"},
         ],
     )
     entries = [runtime.entry_ledger.get(entry_id) for entry_id in entry_delta.added]
@@ -2998,7 +3918,7 @@ def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> No
     assert first_task_id == f"explore:{entries[0].entry_id}"
 
     history = []
-    for _index in range(loop.TASK_REJECTION_LIMIT):
+    for _index in range(TASK_REJECTION_LIMIT):
         rejected = {
             "kind": "protocol_feedback",
             "rejection": {
@@ -3012,12 +3932,12 @@ def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> No
 
     assert first_task_id in runtime.suspended_task_keys
     assert runtime.exploration_task is None
-    assert runtime.run_rejection_streak == loop.TASK_REJECTION_LIMIT
+    assert runtime.run_rejection_streak == TASK_REJECTION_LIMIT
     assert history[-1]["kind"] == "task_suspended"
 
     loop._sync_exploration_task(runtime)
     assert runtime.exploration_task.task_id == f"explore:{entries[1].entry_id}"
-    for _index in range(loop.RUN_REJECTION_LIMIT - loop.TASK_REJECTION_LIMIT):
+    for _index in range(RUN_REJECTION_LIMIT - TASK_REJECTION_LIMIT):
         rejected = {
             "kind": "protocol_feedback",
             "rejection": {
@@ -3037,7 +3957,7 @@ def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> No
 def test_real_progress_resets_both_rejection_streaks(tmp_path) -> None:
     screen = {"screenshot": _png("navy")}
     runtime, _env, _agent = _runtime(tmp_path, screen, [])
-    runtime.exploration_task = loop.ExplorationTask(
+    runtime.exploration_task = ExplorationTask(
         task_type="survey_page", task_id="survey:Home", page_name="Home",
     )
     rejected = {
@@ -3091,7 +4011,7 @@ def test_repeated_failed_entry_attempts_are_not_stable_progress(tmp_path) -> Non
         commit_regions=False,
     )
     frame_id = loop.screenshot_frame_id(screenshot)
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Home", region_name="Main", frame_id=frame_id,
         observations=[{"target": "Open details"}],
     ).added[0]
@@ -3117,7 +4037,7 @@ def test_action_null_without_stage_or_ledger_progress_hits_shared_boundary(
         screen,
         [
             _turn("Home", action="NONE", identity="known")
-            for _index in range(loop.RUN_REJECTION_LIMIT)
+            for _index in range(RUN_REJECTION_LIMIT)
         ],
     )
     _bind_incomplete_page(runtime, "Home", screen["screenshot"])
@@ -3133,7 +4053,7 @@ def test_action_null_without_stage_or_ledger_progress_hits_shared_boundary(
         if item.get("rejection", {}).get("code")
         == "stage_incomplete_no_action"
     ]
-    assert len(stalled) == loop.TASK_REJECTION_LIMIT
+    assert len(stalled) == TASK_REJECTION_LIMIT
     assert any(item.get("kind") == "task_suspended"
                for item in trace["history"])
 
@@ -3141,7 +4061,7 @@ def test_action_null_without_stage_or_ledger_progress_hits_shared_boundary(
 def test_route_stage_no_action_feedback_names_first_known_step(tmp_path) -> None:
     screen = {"screenshot": _png("navy")}
     runtime, _env, _agent = _runtime(tmp_path, screen, [])
-    runtime.exploration_task = loop.ExplorationTask(
+    runtime.exploration_task = ExplorationTask(
         task_type="explore_entry",
         task_id="explore:ae8",
         entry_id="ae8",
@@ -3203,7 +4123,7 @@ def test_reworded_record_error_on_same_task_frame_hits_shared_boundary(
         == "duplicate_record_error_same_frame"
     ]
     assert len(accepted) == 1
-    assert len(duplicates) == loop.TASK_REJECTION_LIMIT
+    assert len(duplicates) == TASK_REJECTION_LIMIT
     assert all(item.get("outcome") == "not_executed" for item in duplicates)
 
 
@@ -3225,16 +4145,16 @@ def test_history_summary_warns_after_same_tool_result_repeats() -> None:
             },
         }])
 
-    summary = loop._history_summary(history)
+    summary = _history_summary(history)
 
     assert summary["repeat_warning"] == (
         "刚才的 page_identity 连续得到相同结果；不要原样重试。"
     )
 
 
-def test_page_identity_specialist_uses_stateless_luna_adapter(tmp_path) -> None:
+def test_page_identity_specialist_uses_stateless_codex_adapter(tmp_path) -> None:
     agent = loop.CodexAutonomousAgent(
-        "gpt-5.6-luna", str(tmp_path), timeout=1)
+        "codex-fixture-model", str(tmp_path), timeout=1)
     captured = {}
 
     def invoke_specialist(**values):
@@ -3245,7 +4165,6 @@ def test_page_identity_specialist_uses_stateless_luna_adapter(tmp_path) -> None:
     current = _png("navy")
     candidate = _png("orange")
     result = agent.resolve_page_identity({
-        "specialist_prompt": "identity rules",
         "current_screenshot": current,
         "suspected_pages": ["Home"],
         "proposed_new_name": "Settings",
@@ -3255,41 +4174,147 @@ def test_page_identity_specialist_uses_stateless_luna_adapter(tmp_path) -> None:
             "summary": "Main page",
             "surface_kind": "page",
             "regions": [],
-            "representative_screenshot": candidate,
+            "variants": [{
+                "variant_name": "default",
+                "visible_predicates": ["Main page is visible"],
+                "representative_screenshot": candidate,
+            }],
         }],
-        "previous_tool_feedback": {},
+        "previous_tool_feedback": {
+            "decision": "reject",
+            "reason": "The proposal described the background.",
+            "correction": "Judge the foreground Settings dialog.",
+        },
         "arrival_context": {
             "source_page": "Home",
             "via_action": "CLICK",
             "via_control": "Settings",
             "source_neighbors": [],
+            "recent_action": {
+                "operation": "click",
+                "target": "Settings",
+                "result_reason": "Settings opened.",
+            },
         },
     })
 
     assert result == {"status": "uncertain"}
     assert captured["tool_name"] == "page_identity"
     assert captured["screenshots"] == [current, candidate]
-    assert captured["response_schema"] is loop.PAGE_IDENTITY_RESPONSE_SCHEMA
-    assert "候选页面“Home”代表截图" in captured["prompt"]
-    assert '"source_page": "Home"' in captured["prompt"]
-    assert '"via_control": "Settings"' in captured["prompt"]
+    assert captured["response_schema"] is PAGE_IDENTITY_RESPONSE_SCHEMA
+    assert "共同背景" in captured["prompt"]
+    assert "临时弹窗" in captured["prompt"]
+    assert "候选 Page “Home”的 Variant “default”代表截图" in captured["prompt"]
+    assert "此前位于页面 Home" in captured["prompt"]
+    assert "最近通过点击可见控件“Settings”" in captured["prompt"]
+    assert "最近一次 GUI 动作" in captured["prompt"]
+    assert "Settings opened." in captured["prompt"]
+    assert "previous_tool_feedback" not in captured["prompt"]
+    assert "The proposal described the background." in captured["prompt"]
+    assert "Judge the foreground Settings dialog." in captured["prompt"]
+    assert '"decision": "reject"' not in captured["prompt"]
+    assert '"via_action": "CLICK"' not in captured["prompt"]
+
+
+def test_page_identity_adapter_compares_source_and_variant_screenshots(
+    tmp_path,
+) -> None:
+    agent = loop.CodexAutonomousAgent(
+        "codex-fixture-model", str(tmp_path), timeout=1)
+    captured = {}
+    agent.invoke_specialist = lambda **values: (
+        captured.update(values) or {"status": "uncertain"}
+    )
+    current = _png("green")
+    source = _png("white")
+    empty = _png("silver")
+    dialog = _png("blue")
+
+    agent.resolve_page_identity({
+        "current_screenshot": current,
+        "source_screenshot": source,
+        "suspected_pages": ["World"],
+        "proposed_new_name": "",
+        "reason": "Determine the material World Variant.",
+        "registered_page_count": 1,
+        "registered_pages": [{
+            "page_name": "World",
+            "summary": "World clock",
+            "surface_kind": "page",
+            "regions": [],
+            "variants": [
+                {
+                    "variant_name": "world.empty",
+                    "visible_predicates": ["City list is empty"],
+                    "representative_screenshot": empty,
+                },
+                {
+                    "variant_name": "world.add_dialog",
+                    "visible_predicates": ["City search input is visible"],
+                    "representative_screenshot": dialog,
+                },
+            ],
+        }],
+    })
+
+    assert captured["screenshots"] == [current, source, empty, dialog]
+    assert "source/before" in captured["prompt"]
+    assert "world.empty" in captured["prompt"]
+    assert "world.add_dialog" in captured["prompt"]
+
+
+def test_codex_backend_exit_detail_stays_out_of_retry_prompt(tmp_path) -> None:
+    screenshot = _png("navy")
+    agent = loop.CodexAutonomousAgent(
+        "codex-fixture-model", str(tmp_path), timeout=1)
+    prompts = []
+
+    def fail_backend(prompt, screenshots):
+        prompts.append(prompt)
+        raise RuntimeError(
+            "codex CLI exited 3: backend-secret-diagnostic")
+
+    agent._invoke = fail_backend
+    catalog = [
+        item for item in action_tool_catalog()
+        if item["name"] == "navigate"
+    ]
+
+    result = agent.decide(
+        screenshot,
+        [],
+        app_name="fixture",
+        platform="local_html",
+        tool_catalog=catalog,
+    )
+
+    assert result is None
+    assert len(prompts) == 2
+    assert "codex CLI exited 3" not in prompts[1]
+    assert "backend-secret-diagnostic" not in prompts[1]
+    assert "上一份回复没有形成可执行、可解析的本轮判断" in prompts[1]
+    debug = [
+        json.loads(line)
+        for line in (tmp_path / "_autonomous_debug.jsonl").read_text(
+            encoding="utf-8").splitlines()
+    ]
+    assert "codex CLI exited 3" in debug[0]["error"]
 
 
 def test_qwen_api_agent_handles_main_turn_and_specialist(tmp_path) -> None:
     current = _png("navy")
-    frame_id = loop.screenshot_frame_id(current)
     turn_response = {
         "screen": {
             "name": "Chats", "summary": "Chat list", "identity": "new",
             "matched_page_name": "", "surface_kind": "page", "regions": [],
+            "variant": {
+                "name": "default", "identity": "new",
+                "visible_predicates": ["Chat list is visible"],
+            },
         },
         "reason": "The chat list is a clear new Page and waiting is the current safe step.",
         "previous_action": {
             "outcome": "not_applicable", "summary": "",
-            "temporary_state": {
-                "status": "not_applicable", "page_name": "",
-                "control": "", "before_value": "", "current_value": "",
-            },
         },
         "task_progress": {"status": "working", "summary": "Finding Search"},
         "loop_assessment": {"status": "progress", "summary": ""},
@@ -3297,15 +4322,17 @@ def test_qwen_api_agent_handles_main_turn_and_specialist(tmp_path) -> None:
         "page_update": None,
         "action": {
             "type": "CALL_TOOL", "target": "wait", "point_1000": None,
-            "direction": None, "reason": "", "expected_result": "",
-            "safety": "safe", "tool_name": "navigate",
+            "direction": None, "reason": "",
+            "tool_name": "navigate",
             "tool_arguments": {
-                "frame_id": frame_id, "operation": "wait", "purpose": "",
+                "operation": "wait",
             },
         },
     }
     identity_response = {
         "status": "new", "page_name": "Chats", "matched_page_name": "",
+            "variant_name": "default", "variant_identity": "new",
+            "visible_predicates": ["Chat list is visible"],
         "surface_kind": "page", "summary": "Chat list",
         "supporting_evidence": ["Chats title"], "conflicting_evidence": [],
         "checked_candidates": [], "reason": "Clear initial page",
@@ -3315,7 +4342,7 @@ def test_qwen_api_agent_handles_main_turn_and_specialist(tmp_path) -> None:
     ])
     agent = loop.QwenAutonomousAgent(
         "qwen3.7-plus", str(tmp_path), transport, timeout=10)
-    catalog = [item for item in loop.action_tool_catalog(frame_id)
+    catalog = [item for item in action_tool_catalog()
                if item["name"] == "navigate"]
 
     turn = agent.decide(
@@ -3326,7 +4353,6 @@ def test_qwen_api_agent_handles_main_turn_and_specialist(tmp_path) -> None:
         tool_catalog=catalog,
     )
     identity = agent.resolve_page_identity({
-        "specialist_prompt": "identity rules",
         "current_screenshot": current,
         "suspected_pages": [],
         "proposed_new_name": "Chats",
@@ -3376,10 +4402,16 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
         "main_agent_reason": (
             "Top navigation is global switching and will not be recorded."
         ),
-        "existing_regions": [],
+        "existing_regions": [{
+            "name": "Existing content",
+            "coverage_complete": False,
+            "acceptance_status": "partial",
+            "last_incomplete_frame_id": "internal-frame-id",
+        }],
         "proposed_regions": [{
             "name": "World Clock List Area",
             "coverage_complete": True,
+            "bbox_1000": [100, 100, 900, 900],
         }],
         "proposed_entries": [{
             "region_name": "World Clock List Area",
@@ -3395,16 +4427,26 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
     })
 
     assert result == response
-    assert transport.calls[0]["images"] == [screenshot]
+    assert transport.calls[0]["images"][0] == screenshot
+    assert len(transport.calls[0]["images"]) == 2
+    overlay = Image.open(io.BytesIO(transport.calls[0]["images"][1]))
+    assert overlay.size == (100, 80)
+    assert overlay.getpixel((50, 71)) != (255, 255, 255)
+    assert "bbox_overlay_legend" in transport.calls[0]["prompt"]
     prompt = transport.calls[0]["prompt"]
     assert "main_agent_reason" in prompt
     assert "Top navigation is global switching" in prompt
     assert "World Clock List Area" in prompt
     assert "partition_issues" in prompt
     assert "missing_regions" not in prompt
-    assert '"review_attempt": 2' in prompt
-    assert '"review_attempt_limit": 3' in prompt
+    assert "第 2 次复核，最多 3 次" in prompt
+    assert '"review_attempt"' not in prompt
+    assert '"review_attempt_limit"' not in prompt
+    assert '"previous_review"' not in prompt
     assert "The first proposal omitted the visible navigation." in prompt
+    assert "当前仍需检查主要功能入口覆盖" in prompt
+    assert "acceptance_status" not in prompt
+    assert "last_incomplete_frame_id" not in prompt
     debug = [json.loads(line) for line in (
         tmp_path / "_autonomous_debug.jsonl").read_text(
             encoding="utf-8").splitlines()]
@@ -3418,7 +4460,6 @@ def test_qwen_entry_reviewer_is_stateless_and_checks_main_reason(tmp_path) -> No
             "region_name": "Top navigation",
             "target": "Timer tab",
         }],
-        "missed_entries": [],
         "deferred_entries": [],
         "deferred_regions": [],
         "reason_consistent": False,
@@ -3432,21 +4473,45 @@ def test_qwen_entry_reviewer_is_stateless_and_checks_main_reason(tmp_path) -> No
         "current_screenshot": screenshot,
         "page_name": "World",
         "main_agent_reason": "Every toolbar control is an entry.",
-        "regions": [{"name": "Top navigation"}],
+        "regions": [{
+            "name": "Top navigation",
+            "bbox_1000": [100, 100, 900, 900],
+            "coverage_complete": False,
+            "acceptance_status": "partial",
+            "last_incomplete_frame_id": "internal-frame-id",
+        }],
         "candidates": [
             {"region_name": "Top navigation", "target": "Timer tab"},
             {"region_name": "Top navigation", "target": "maximize button"},
         ],
         "known_entries": [],
+        "previous_rejection": {
+            "code": "entry_review_invalid",
+            "reason": "The prior response selected a non-candidate pair.",
+            "correction": "Select only exact pending candidate pairs.",
+        },
     })
 
     assert result == response
-    assert transport.calls[0]["images"] == [screenshot]
+    assert transport.calls[0]["images"][0] == screenshot
+    assert len(transport.calls[0]["images"]) == 2
+    overlay = Image.open(io.BytesIO(transport.calls[0]["images"][1]))
+    assert overlay.size == (100, 80)
+    assert overlay.getpixel((50, 71)) != (255, 255, 255)
+    assert "bbox_overlay_legend" in transport.calls[0]["prompt"]
     prompt = transport.calls[0]["prompt"]
     assert "main_agent_reason" in prompt
     assert "Every toolbar control is an entry" in prompt
     assert "主要功能" in prompt
     assert "必须检查”不等于“必须保留" in prompt
+    assert "上一份 Reviewer 回复没有被框架采用" in prompt
+    assert "previous_rejection" not in prompt
+    assert "entry_review_invalid" not in prompt
+    assert "Select only exact pending candidate pairs." in prompt
+    assert "The prior response selected a non-candidate pair." in prompt
+    assert "当前仍需检查主要功能入口覆盖" in prompt
+    assert "acceptance_status" not in prompt
+    assert "last_incomplete_frame_id" not in prompt
     debug = [json.loads(line) for line in (
         tmp_path / "_autonomous_debug.jsonl").read_text(
             encoding="utf-8").splitlines()]
@@ -3486,10 +4551,14 @@ def test_qwen_interruption_handler_receives_task_observation_and_screenshot(
     assert result == response
     assert transport.calls[0]["images"] == [screenshot]
     prompt = transport.calls[0]["prompt"]
-    assert "current_task" in prompt
-    assert "survey_page" in prompt
+    assert "current_assignment" in prompt
+    assert "调查当前页面的 Region 与主要功能入口" in prompt
     assert "main_agent_observation" in prompt
     assert "It covers the Alarms tab" in prompt
+    assert "第 1 次判断，最多允许 3 次" in prompt
+    assert '"current_task"' not in prompt
+    assert '"handling_round"' not in prompt
+    assert '"handling_round_limit"' not in prompt
     assert "ignore" in prompt and "hover" in prompt
     debug = [json.loads(line) for line in (
         tmp_path / "_autonomous_debug.jsonl").read_text(
@@ -3497,7 +4566,7 @@ def test_qwen_interruption_handler_receives_task_observation_and_screenshot(
     assert debug[0]["role"] == "autonomous_interruption_handler_specialist"
 
 
-def test_click_reviewer_compares_visible_owner_without_agent_intent_fields(
+def test_click_reviewer_prompt_contains_only_visible_owner_evidence(
     tmp_path,
 ) -> None:
     stream = io.BytesIO()
@@ -3517,14 +4586,11 @@ def test_click_reviewer_compares_visible_owner_without_agent_intent_fields(
 
     result = agent.review_click({
         "current_screenshot": current,
-        "frame_id": loop.screenshot_frame_id(current),
         "target": "Done",
-        "purpose": "Complete the setup wizard.",
-        "expected_result": "Save the configured schedule.",
         "point_1000": [800, 900],
-        "tool_name": "click",
+        "operation": "click",
         "requested_entry": {
-            "entry_id": "ae9", "page_name": "Setup",
+            "page_name": "Setup",
             "region_name": "Wizard Footer", "target": "Done",
             "control_type": "button", "current_value": "enabled",
         },
@@ -3533,8 +4599,6 @@ def test_click_reviewer_compares_visible_owner_without_agent_intent_fields(
     assert result["decision"] == "reject"
     prompt = transport.calls[0]["prompt"]
     assert "只发现功能、不执行功能" in prompt
-    assert '"purpose"' not in prompt
-    assert '"expected_result"' not in prompt
     assert '"point_1000"' not in prompt
     assert '"region_name": "Wizard Footer"' in prompt
     assert "实际控件及其直接归属" in prompt
@@ -3550,6 +4614,37 @@ def test_click_reviewer_compares_visible_owner_without_agent_intent_fields(
     assert "中心像素是唯一拟点击点" in prompt
     assert "physical mouse cursor" in prompt
     assert "hover-expanded menus" in prompt
+
+
+def test_click_reviewer_receives_exact_input_text_without_point_in_prompt(
+    tmp_path,
+) -> None:
+    current = _png("white")
+    response = {
+        "decision": "approve",
+        "observed_target": "City search field in Search panel",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "risk": "safe",
+        "reason": "This is a visible non-sensitive query field.",
+    }
+    transport = _QwenTransport([json.dumps(response)])
+    agent = loop.QwenAutonomousAgent(
+        "qwen3.7-plus", str(tmp_path), transport, timeout=10)
+
+    result = agent.review_click({
+        "current_screenshot": current,
+        "target": "City search field in Search panel",
+        "point_1000": [500, 500],
+        "operation": "input_text",
+        "requested_text": "Oslo",
+    })
+
+    assert result["decision"] == "approve"
+    prompt = transport.calls[0]["prompt"]
+    assert '"operation": "input_text"' in prompt
+    assert '"requested_text": "Oslo"' in prompt
+    assert '"point_1000"' not in prompt
 
 
 def test_click_reviewer_without_reason_is_not_accepted(tmp_path) -> None:
@@ -3573,8 +4668,6 @@ def test_click_reviewer_without_reason_is_not_accepted(tmp_path) -> None:
         target="Open workspace",
         point_1000=[500, 500],
         reason="Open the assigned workspace entry.",
-        expected_result="Workspace opens.",
-        safety="safe",
         direction="",
         tool_name="click",
         tool_arguments={"entry_id": ""},
@@ -3587,8 +4680,9 @@ def test_click_reviewer_without_reason_is_not_accepted(tmp_path) -> None:
     assert review["decision"] == "uncertain"
     assert review["reason"] == "click reviewer returned no non-empty reason"
     assert captured["target"] == "Open workspace"
-    assert "purpose" not in captured
-    assert "expected_result" not in captured
+    assert set(captured) == {
+        "current_screenshot", "target", "point_1000", "operation",
+    }
 
 
 def test_parse_turn_accepts_tool_call_envelope() -> None:
@@ -3597,16 +4691,17 @@ def test_parse_turn_accepts_tool_call_envelope() -> None:
             "name": "Chats", "summary": "Chat list is visible",
             "identity": "new", "matched_page_name": "",
             "surface_kind": "page",
+            "variant": {
+                "name": "default",
+                "identity": "new",
+                "visible_predicates": ["Chat list is visible"],
+            },
         },
         "reason": "Chats is a new Page and Weekend Plan is the selected visible entry.",
         "previous_action": {
             "outcome": "not_applicable",
             "summary": "No previous action",
             "matches_intent": True,
-            "temporary_state": {
-                "status": "not_applicable", "page_name": "",
-                "control": "", "before_value": "", "current_value": "",
-            },
         },
         "task_progress": {
             "status": "working", "summary": "Open one conversation",
@@ -3618,18 +4713,15 @@ def test_parse_turn_accepts_tool_call_envelope() -> None:
             "type": "CALL_TOOL", "target": "Weekend Plan",
             "point_1000": None, "direction": None,
             "reason": "Open an unexplored conversation",
-            "expected_result": "Conversation opens", "safety": "safe",
             "tool_name": "click", "tool_arguments": {
-                "frame_id": "frame-latest", "target": "Weekend Plan",
-                "point_1000": [420, 315], "temporary_bbox_1000": None,
+                "target": "Weekend Plan",
+                "point_1000": [420, 315],
                 "entry_id": "ae1",
-                "current_value": "", "expected_new_value": "",
-                "restore_required": False,
             },
         },
     }
 
-    turn, error = loop.parse_turn(payload, has_previous=False)
+    turn, error = parse_turn(payload, has_previous=False)
 
     assert error == ""
     assert turn is not None
@@ -3637,21 +4729,25 @@ def test_parse_turn_accepts_tool_call_envelope() -> None:
     assert turn.decision.tool_name == "click"
     assert turn.decision.reason == payload["reason"]
     assert turn.decision.tool_arguments["point_1000"] == [420, 315]
-    assert "exploration_memory" not in loop.RESPONSE_SCHEMA["properties"]
-    assert turn.registration.regions == []
-    assert "regions" not in loop.RESPONSE_SCHEMA["properties"]["screen"][
+    assert "exploration_memory" not in RESPONSE_SCHEMA["properties"]
+    assert not hasattr(turn, "screen_summary")
+    assert not hasattr(turn.decision, "safety")
+    assert "summary" not in loop.ObservedScene.__dataclass_fields__
+    assert not hasattr(turn.registration, "regions")
+    assert not hasattr(turn.decision, "expected_result")
+    assert not hasattr(turn.registration, "surface_kind")
+    assert "regions" not in RESPONSE_SCHEMA["properties"]["screen"][
         "properties"]
 
     payload["previous_tool_review"] = {
         "decision": "accept", "reason": "The proposal matches.",
-        "correction": "",
     }
-    reviewed, error = loop.parse_turn(
+    reviewed, error = parse_turn(
         payload, has_previous=False, requires_tool_review=True)
     assert error == ""
     assert reviewed is not None
-    assert reviewed.previous_tool_review == loop.PreviousToolReview(
-        "accept", "The proposal matches.", "")
+    assert reviewed.previous_tool_review == PreviousToolReview(
+        "accept", "The proposal matches.")
 
     payload["action"].update({
         "type": "CALL_TOOL", "target": "identity", "point_1000": None,
@@ -3662,7 +4758,7 @@ def test_parse_turn_accepts_tool_call_envelope() -> None:
             "reason": "Check the page.",
         },
     })
-    hidden, error = loop.parse_turn(
+    hidden, error = parse_turn(
         payload,
         has_previous=False,
         requires_tool_review=True,
@@ -3672,7 +4768,7 @@ def test_parse_turn_accepts_tool_call_envelope() -> None:
     assert "exposed" in error
 
     payload.pop("previous_tool_review")
-    missing, error = loop.parse_turn(
+    missing, error = parse_turn(
         payload, has_previous=False, requires_tool_review=True)
     assert missing is None
     assert "previous_tool_review" in error
@@ -3687,7 +4783,7 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
             "additionalProperties": False,
         },
     }]
-    schema = loop.response_schema_for_tools(catalog)
+    schema = response_schema_for_tools(catalog)
 
     assert schema["required"] == ["screen", "reason", "action"]
     assert "previous_action" not in schema["properties"]
@@ -3696,13 +4792,13 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
     assert "page_update" in schema["properties"]
     assert "loop_assessment" not in schema["properties"]
 
-    turn, error = loop.parse_turn({
+    turn, error = parse_turn({
         "screen": {
-            "name": "Settings",
-            "summary": "Settings sidebar and panel",
-            "identity": "new",
-            "matched_page_name": "",
-            "surface_kind": "page",
+            "name": "Settings", "identity": "new",
+            "variant": {
+                "name": "default", "identity": "new",
+                "visible_predicates": ["Settings content is visible"],
+            },
         },
         "reason": "Settings remains the current Page and no GUI action is needed.",
         "action": None,
@@ -3712,12 +4808,13 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
     assert turn is not None
     assert turn.decision.action == "NONE"
     assert turn.previous.outcome == "not_applicable"
-    assert turn.task_progress == loop.TaskProgress(status="working")
-    assert turn.loop_assessment == loop.LoopAssessment(status="progress")
+    assert not hasattr(turn.previous, "temporary_state")
+    assert not hasattr(turn, "task_progress")
+    assert not hasattr(turn, "loop_assessment")
     assert turn.previous_tool_review is None
     assert turn.page_update is None
 
-    pending_schema = loop.response_schema_for_tools(
+    pending_schema = response_schema_for_tools(
         catalog, has_previous=True, requires_tool_review=True)
     assert pending_schema["required"] == [
         "screen", "reason", "action", "previous_action", "previous_tool_review",
@@ -3726,8 +4823,23 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
         "required"
     ] == ["decision", "reason"]
 
+    previous_schema = pending_schema["properties"]["previous_action"]
+    assert previous_schema["required"] == [
+        "outcome", "reason", "matches_intent", "failure_kind",
+        "business_effect",
+    ]
+    assert "temporary_state" not in previous_schema["properties"]
+    effect_schema = previous_schema["properties"]["business_effect"]
+    assert effect_schema["anyOf"][1] == {"type": "null"}
+    assert effect_schema["anyOf"][0]["required"] == [
+        "effect_kind", "region_name", "capability_name", "fact",
+        "before_value", "after_value", "parameter_bindings",
+    ]
+    assert effect_schema["anyOf"][0]["properties"]["effect_kind"][
+        "enum"] == list(BUSINESS_EFFECT_KINDS)
 
-def test_entry_review_turn_only_selects_pending_candidates() -> None:
+
+def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     catalog = [{
         "name": "navigate",
         "description": "wait",
@@ -3736,28 +4848,32 @@ def test_entry_review_turn_only_selects_pending_candidates() -> None:
             "additionalProperties": False,
         },
     }]
-    schema = loop.response_schema_for_tools(
+    schema = response_schema_for_tools(
         catalog, requires_entry_review=True)
 
     assert schema["required"] == ["screen", "reason", "action", "entry_review"]
     assert schema["properties"]["action"] == {"type": "null"}
     assert "page_update" not in schema["properties"]
     assert schema["properties"]["entry_review"]["anyOf"][0]["required"] == [
-        "independent_entries", "missed_entries", "deferred_entries",
-        "deferred_regions",
+        "independent_entries", "deferred_entries", "deferred_regions",
     ]
-    missed_description = schema["properties"]["entry_review"]["anyOf"][0][
+    review_properties = schema["properties"]["entry_review"]["anyOf"][0][
         "properties"
-    ]["missed_entries"]["description"]
-    assert "clearly distinct from every candidate" in missed_description
-    assert "position-only names" in missed_description
-    assert "partially obscured views" in missed_description
+    ]
+    independent_description = review_properties["independent_entries"]["description"]
+    deferred_description = review_properties["deferred_entries"]["description"]
+    assert "Exhaustive" in independent_description
+    assert "new visible targets omitted from candidates" in independent_description
+    assert "obscured, cropped, or visually unclear" in deferred_description
+    assert "missed_entries" not in review_properties
 
     payload = {
         "screen": {
-            "name": "Timer", "summary": "Timer setup controls",
-            "identity": "known", "matched_page_name": "Timer",
-            "surface_kind": "page",
+            "name": "Timer", "identity": "known",
+            "variant": {
+                "name": "default", "identity": "known",
+                "visible_predicates": ["Timer controls are visible"],
+            },
         },
         "reason": (
             "The preset and value controls only configure the current Timer "
@@ -3765,25 +4881,1016 @@ def test_entry_review_turn_only_selects_pending_candidates() -> None:
         ),
         "entry_review": {
             "independent_entries": [],
-            "missed_entries": [],
             "deferred_entries": [],
             "deferred_regions": [],
         },
         "action": None,
     }
-    turn, error = loop.parse_turn(
+    turn, error = parse_turn(
         payload, has_previous=False, requires_entry_review=True)
 
     assert error == ""
     assert turn is not None
     assert turn.entry_review == loop.EntryReview(
-        independent_entries=[], missed_entries=[], deferred_entries=[],
-        deferred_regions=[])
+        independent_entries=[], deferred_entries=[], deferred_regions=[])
     assert turn.page_update is None
     assert turn.decision.action == "NONE"
+    assert turn.registration.matched_page_name == "Timer"
 
 
-def test_entry_candidates_are_not_scheduled_until_entry_reviewer_keeps_them(
+def test_complete_region_without_candidates_waits_for_entry_coverage_audit(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    update = loop.PageUpdate(
+        page_name=page_name,
+        regions=[{
+            "name": "Timer controls",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "coverage_complete": True,
+        }],
+    )
+    history = []
+
+    review_regions = loop._entry_review_region_names(runtime, update)
+    issue = loop._stage_main_agent_page_update(
+        runtime,
+        update,
+        scene,
+        screenshot,
+        history,
+        review_region_names=review_regions,
+    )
+
+    assert issue == ""
+    assert review_regions == ["Timer controls"]
+    assert runtime.pending_entry_review["candidates"] == []
+    assert runtime.pending_entry_review[
+        "coverage_audit_regions"] == ["Timer controls"]
+    region = loop._region_state(runtime, page_name).region("Timer controls")
+    assert region is not None and region["coverage_complete"] is False
+
+    issue = loop._apply_entry_review(
+        runtime, loop.EntryReview(), scene, screenshot, history,
+        reviewer_reason="The visible Region contains no independent entry.",
+        reason_consistent=True,
+    )
+
+    assert issue == ""
+    region = loop._region_state(runtime, page_name).region("Timer controls")
+    assert region is not None and region["coverage_complete"] is True
+    audit = runtime.entry_review_audits["timer"]["timer controls"]
+    assert audit["status"] == "complete"
+    assert audit["coverage_basis"] == "visual_entry_reviewer"
+    assert not any(
+        "entry-coverage audit" in gap
+        for gap in loop._completion_gaps(runtime)
+    )
+
+
+def test_completed_entry_audit_clears_stale_unknown_owner_correction(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="World", summary="World clock", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-world", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Header Bar",
+                "summary": "Application navigation and add action",
+                "bbox_1000": [50, 50, 950, 180],
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Header Bar",
+                "target": "Add button (+)",
+            }],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+
+    page_key = loop._page_key(page_name)
+    stale_key = "entry:header bar:+ button"
+    runtime.page_update_corrections[page_key] = {
+        stale_key: {
+            "kind": "new_entry",
+            "region_name": "Header Bar",
+            "target": "+ button",
+            "field": "region_name",
+            "error_code": "unknown_region_reference",
+        },
+    }
+
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(independent_entries=[{
+            "region_name": "Header Bar",
+            "target": "Add button (+)",
+        }]),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason="The add control is a visible application entry.",
+        reason_consistent=True,
+    ) == ""
+
+    assert page_key not in runtime.page_update_corrections
+    assert [entry.target for entry in runtime.entry_ledger.entries] == [
+        "Add button (+)",
+    ]
+    region = loop._region_state(runtime, page_name).region("Header Bar")
+    assert region is not None and region["coverage_complete"] is True
+    assert runtime.entry_review_audits[page_key]["header bar"]["status"] == (
+        "complete"
+    )
+    assert _page_survey_need(runtime, page_name) == ("", "", "")
+
+
+def test_entry_review_resume_keeps_exact_material_variant_state(
+    tmp_path, monkeypatch,
+) -> None:
+    empty = _png("white")
+    dialog = _png("blue")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": empty}, [])
+    scenes = []
+    for index, (variant_name, screenshot) in enumerate([
+        ("world.empty", empty),
+        ("world.add_dialog", dialog),
+    ]):
+        identity = "new" if index == 0 else "known"
+        page_name, issue = runtime.protocol_map.observe(
+            name="World",
+            summary="World clock",
+            identity=identity,
+            matched_page_name="World" if index else "",
+            surface_kind="dialog" if index else "page",
+            regions=(),
+            screenshot=screenshot,
+            variant_name=variant_name,
+            variant_identity="new",
+            visible_predicates=[f"{variant_name} is visible"],
+            commit_regions=False,
+        )
+        assert issue == ""
+        scenes.append(loop._register_scene(
+            runtime,
+            screenshot,
+            _turn(
+                "World",
+                action="NONE",
+                identity=identity,
+                variant_name=variant_name,
+                variant_identity="new",
+                visible_predicates=[f"{variant_name} is visible"],
+            ),
+            page_name,
+        ))
+
+    runtime.pending_entry_review = {
+        "page_name": "World",
+        "variant_name": scenes[1].variant_name,
+        "state_id": scenes[1].state_id,
+        "frame_id": loop.screenshot_frame_id(dialog),
+        "regions": [],
+        "candidates": [],
+        "coverage_audit_regions": [],
+    }
+    loop._checkpoint(runtime, [])
+    graph_path = str(tmp_path / "graph.json")
+
+    resumed, _env, _agent = _runtime(
+        tmp_path, {"screenshot": dialog}, [])
+    resumed.restore(graph_path)
+    assert resumed.protocol_map.current_page == ""
+    assert resumed.protocol_map.current_variant == ""
+    resumed.entry_reviewer = lambda _request: {
+        "independent_entries": [],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "No entries were proposed in this focused fixture.",
+    }
+    captured_scenes = []
+
+    def capture_scene(_host, _review, scene, _screenshot, _history, **_values):
+        captured_scenes.append(scene)
+        return ""
+
+    monkeypatch.setattr(loop, "_apply_entry_review", capture_scene)
+    assert loop._review_pending_entries(resumed, dialog, []) == ""
+    assert len(captured_scenes) == 1
+    assert captured_scenes[0].state_id == scenes[1].state_id
+    assert captured_scenes[0].variant_name == "world.add_dialog"
+
+    legacy, _env, _agent = _runtime(
+        tmp_path, {"screenshot": dialog}, [])
+    legacy.restore(graph_path)
+    legacy.pending_entry_review.pop("state_id")
+    legacy.pending_entry_review.pop("variant_name")
+    legacy_reviewer_calls = []
+    legacy.entry_reviewer = lambda request: (
+        legacy_reviewer_calls.append(request) or {}
+    )
+    legacy_history = []
+
+    issue = loop._review_pending_entries(legacy, dialog, legacy_history)
+
+    assert "has 2 candidate States" in issue
+    assert legacy.pending_entry_review is None
+    assert legacy_reviewer_calls == []
+    assert legacy_history[-1]["rejection"]["code"] == (
+        "entry_review_source_variant_ambiguous"
+    )
+
+
+def test_entry_reviewer_receives_exact_previous_rejection_on_retry(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Timer controls",
+                "target": "Start button",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+    ) == ""
+    requests = []
+    responses = iter([{
+        "independent_entries": [{
+            "region_name": "Top navigation",
+            "target": "World tab",
+        }],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "The World tab is an application function.",
+    }, {
+        "independent_entries": [],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "Start only controls the current Timer function.",
+    }])
+
+    def reviewer(request):
+        requests.append(request)
+        return next(responses)
+
+    runtime.entry_reviewer = reviewer
+    stable_token = loop._rejection_progress_token(runtime)
+    history = []
+    first_issue = loop._review_pending_entries(
+        runtime, screenshot, history)
+
+    assert "outside this coverage audit" in first_issue
+    assert requests[0]["previous_rejection"] == {}
+    assert runtime.pending_entry_review["previous_rejection"]["code"] == (
+        "entry_review_invalid")
+    assert loop._rejection_progress_token(runtime) == stable_token
+
+    second_issue = loop._review_pending_entries(
+        runtime, screenshot, history)
+
+    assert second_issue == ""
+    assert requests[1]["previous_rejection"]["message"] == first_issue
+    assert "List every valid entry in independent_entries" in (
+        requests[1]["previous_rejection"]["feedback"])
+    assert runtime.pending_entry_review is None
+
+
+def test_completion_rejects_completed_region_without_entry_coverage_audit(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    state = loop._region_state(runtime, "Timer")
+    frame_id = loop.screenshot_frame_id(screenshot)
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Timer controls",
+        "coverage_complete": True,
+    }], frame_id=frame_id)
+
+    assert any(
+        "Region Timer controls has no accepted entry-coverage audit" in gap
+        for gap in loop._completion_gaps(runtime)
+    )
+
+
+def test_entry_review_preserves_main_agent_incomplete_coverage_intent(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": False,
+            }],
+            new_entries=[{
+                "region_name": "Timer controls",
+                "target": "Open preset",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+    ) == ""
+    assert runtime.pending_entry_review["coverage_requested"] == {
+        "timer controls": False,
+    }
+
+    runtime.entry_reviewer = lambda _request: {
+        "independent_entries": [{
+            "region_name": "Timer controls",
+            "target": "Open preset",
+        }],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "The preset opens a function surface, but survey continues.",
+    }
+    assert loop._review_pending_entries(runtime, screenshot, []) == ""
+
+    region = loop._region_state(runtime, page_name).region("Timer controls")
+    assert region is not None and region["coverage_complete"] is False
+    assert runtime.entry_review_audits[
+        "timer"]["timer controls"]["status"] == "partial"
+    assert [entry.target for entry in runtime.entry_ledger.entries] == [
+        "Open preset",
+    ]
+
+
+def test_entry_reviewer_cannot_defer_a_formal_region_outside_its_audit(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[
+                {
+                    "name": "Top navigation",
+                    "bbox_1000": [0, 0, 1000, 200],
+                    "coverage_complete": False,
+                },
+                {
+                    "name": "Timer controls",
+                    "bbox_1000": [0, 200, 1000, 1000],
+                    "coverage_complete": True,
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        [],
+    ) == ""
+    assert runtime.pending_entry_review[
+        "coverage_audit_regions"] == ["Timer controls"]
+
+    runtime.entry_reviewer = lambda _request: {
+        "independent_entries": [],
+        "deferred_entries": [],
+        "deferred_regions": ["Top navigation"],
+        "reason_consistent": True,
+        "reason": "Attempted to defer a Region outside this audit.",
+    }
+    issue = loop._review_pending_entries(runtime, screenshot, [])
+
+    assert "deferred Regions that were not in this coverage audit" in issue
+    assert runtime.pending_entry_review is not None
+    assert loop._region_state(
+        runtime, page_name).region("Top navigation")["coverage_complete"] is False
+    assert loop._region_state(
+        runtime, page_name).region("Timer controls")["coverage_complete"] is False
+
+
+def test_region_binding_failure_rolls_back_and_skips_entry_review(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    registry_before = runtime.region_registry.snapshot()
+
+    def reject_binding(**_kwargs):
+        raise RegionProtocolError("synthetic binding failure")
+
+    runtime.region_registry.bind = reject_binding
+    issue = loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": True,
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+    )
+
+    assert "entry review was not staged" in issue
+    assert runtime.pending_entry_review is None
+    assert loop._region_state(
+        runtime, page_name).snapshot()["regions"] == []
+    assert runtime.region_registry.snapshot() == registry_before
+
+
+def test_cross_page_region_merge_failure_restores_transient_state(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    scenes = {}
+    for page_name in ("A", "B", "C"):
+        canonical, issue = runtime.protocol_map.observe(
+            name=page_name,
+            summary=f"Page {page_name}",
+            identity="new",
+            matched_page_name="",
+            surface_kind="page",
+            regions=(),
+            screenshot=screenshot,
+            commit_regions=False,
+        )
+        assert (canonical, issue) == (page_name, "")
+        scenes[page_name] = loop.ObservedScene(
+            state_id=f"state-{page_name.lower()}",
+            screenshot=screenshot,
+            page_name=page_name,
+            is_new=True,
+        )
+
+    def record(page_name: str, region_ref: str = "") -> None:
+        assert loop._apply_main_agent_page_update(
+            runtime,
+            loop.PageUpdate(
+                page_name=page_name,
+                regions=[{
+                    "name": "Shared",
+                    "bbox_1000": [0, 0, 1000, 1000],
+                    "coverage_complete": False,
+                    "equivalent_to_region_ref": region_ref,
+                    "equivalence_reason": (
+                        "The visible component was directly compared."),
+                }],
+            ),
+            scenes[page_name],
+            screenshot,
+            [],
+            region_reviewed=True,
+        ) == ""
+
+    record("A")
+    record("B")
+    ref_a = runtime.region_registry.region_ref("A", "Shared")
+    ref_b = runtime.region_registry.region_ref("B", "Shared")
+    assert ref_a and ref_b and ref_a != ref_b
+    record("C", ref_b)
+
+    states_before = {
+        key: state.snapshot()
+        for key, state in runtime.region_states.items()
+    }
+    registry_before = runtime.region_registry.snapshot()
+    c_state = runtime.region_states["c"]
+    original_remap = c_state.remap_region_ref
+
+    def fail_after_remap(old_ref: str, new_ref: str) -> None:
+        original_remap(old_ref, new_ref)
+        raise RegionProtocolError(
+            "synthetic post-merge remap failure")
+
+    c_state.remap_region_ref = fail_after_remap
+    history = []
+    record_update = loop.PageUpdate(
+        page_name="B",
+        regions=[{
+            "name": "Shared",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "coverage_complete": False,
+            "equivalent_to_region_ref": ref_a,
+            "equivalence_reason": (
+                "The visible component was directly compared."),
+        }],
+    )
+
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        record_update,
+        scenes["B"],
+        screenshot,
+        history,
+        region_reviewed=True,
+    ) == ""
+
+    assert history[-1]["status"] == "rejected"
+    assert history[-1]["rejected_items"][0]["error_code"] == (
+        "region_group_binding_rejected")
+    assert {
+        key: state.snapshot()
+        for key, state in runtime.region_states.items()
+    } == states_before
+    assert runtime.region_registry.snapshot() == registry_before
+
+
+def test_entry_reviewer_cannot_change_the_formal_region_partition(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[
+                {
+                    "name": "Top navigation",
+                    "bbox_1000": [0, 0, 1000, 200],
+                    "coverage_complete": True,
+                },
+                {
+                    "name": "Timer controls",
+                    "bbox_1000": [0, 200, 1000, 1000],
+                    "coverage_complete": True,
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        [],
+    ) == ""
+    region_snapshot_before = loop._region_state(runtime, page_name).snapshot()
+    formal_before = [
+        (item["name"], item["region_ref"])
+        for item in region_snapshot_before["regions"]
+    ]
+    groups_before = runtime.region_registry.snapshot()
+    review_calls = []
+
+    def reviewer(request):
+        review_calls.append(request)
+        new_entries = (
+            [{
+                "region_name": "Invented Reviewer Region",
+                "target": "Fake entry",
+            }]
+            if len(review_calls) == 1 else []
+        )
+        return {
+            "independent_entries": new_entries,
+            "deferred_entries": [],
+            "deferred_regions": [],
+            "reason_consistent": True,
+            "reason": "The full screenshot was checked Region by Region.",
+        }
+
+    runtime.entry_reviewer = reviewer
+    issue = loop._review_pending_entries(runtime, screenshot, [])
+    assert "added entries under Regions outside this coverage audit" in issue
+    assert runtime.pending_entry_review is not None
+    assert runtime.region_registry.snapshot() == groups_before
+    assert [
+        (item["name"], item["region_ref"])
+        for item in loop._region_state(runtime, page_name).snapshot()["regions"]
+    ] == formal_before
+
+    review_screenshot = _png("blue")
+    assert loop._review_pending_entries(runtime, review_screenshot, []) == ""
+    assert review_calls[0]["coverage_audit_regions"] == [
+        "Top navigation", "Timer controls",
+    ]
+    assert runtime.region_registry.snapshot() == groups_before
+    assert [
+        (item["name"], item["region_ref"])
+        for item in loop._region_state(runtime, page_name).snapshot()["regions"]
+    ] == formal_before
+    region_snapshot_after = loop._region_state(runtime, page_name).snapshot()
+    assert region_snapshot_after["current_frame_id"] == (
+        region_snapshot_before["current_frame_id"])
+    assert region_snapshot_after["current_bboxes"] == (
+        region_snapshot_before["current_bboxes"])
+    audits = runtime.entry_review_audits["timer"]
+    assert set(audits) == {"top navigation", "timer controls"}
+    assert all(audit["status"] == "complete" for audit in audits.values())
+
+
+def test_stage_rejects_candidate_owned_by_unknown_region_without_mutation(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    _register_reviewed_main_region(
+        runtime, page_name, scene, screenshot)
+    state_before = loop._region_state(runtime, page_name).snapshot()
+    registry_before = runtime.region_registry.snapshot()
+
+    issue = loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[],
+            new_entries=[{
+                "region_name": "Ghost",
+                "target": "Open ghost",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+    )
+
+    assert "must already be accepted and bound" in issue
+    assert runtime.pending_entry_review is None
+    assert loop._region_state(runtime, page_name).snapshot() == state_before
+    assert runtime.region_registry.snapshot() == registry_before
+    correction = runtime.page_update_corrections["timer"][
+        "entry:ghost:open ghost"]
+    assert correction["error_code"] == "unknown_region_reference"
+    assert any(
+        "page-update correction" in gap
+        for gap in loop._completion_gaps(runtime)
+    )
+
+
+def test_stage_rejects_malformed_entry_without_mutation(tmp_path) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    _register_reviewed_main_region(
+        runtime, page_name, scene, screenshot)
+    state_before = loop._region_state(runtime, page_name).snapshot()
+    registry_before = runtime.region_registry.snapshot()
+    history = []
+
+    issue = loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[],
+            new_entries=[{"region_name": "Main"}],
+        ),
+        scene,
+        screenshot,
+        history,
+    )
+
+    assert issue == ""
+    assert runtime.pending_entry_review is None
+    assert loop._region_state(runtime, page_name).snapshot() == state_before
+    assert runtime.region_registry.snapshot() == registry_before
+    correction = runtime.page_update_corrections["timer"]["invalid_entry:0"]
+    assert correction["error_code"] == "missing_required"
+    assert correction["field"] == "target"
+    assert history[-1]["status"] == "rejected"
+    assert any(
+        "page-update correction" in gap
+        for gap in loop._completion_gaps(runtime)
+    )
+
+
+def test_ownerless_rejected_entry_keeps_every_audited_region_partial(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[
+                {
+                    "name": "Navigation",
+                    "bbox_1000": [0, 0, 1000, 200],
+                    "coverage_complete": True,
+                },
+                {
+                    "name": "Timer controls",
+                    "bbox_1000": [0, 200, 1000, 1000],
+                    "coverage_complete": True,
+                },
+            ],
+            new_entries=[{}],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+    assert runtime.pending_entry_review[
+        "pre_rejected_entry_all_audits"] is True
+
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+
+    state = loop._region_state(runtime, page_name)
+    assert state.region("Navigation")["coverage_complete"] is False
+    assert state.region("Timer controls")["coverage_complete"] is False
+    audits = runtime.entry_review_audits["timer"]
+    assert audits["navigation"]["status"] == "partial"
+    assert audits["timer controls"]["status"] == "partial"
+    assert runtime.page_update_corrections["timer"][
+        "invalid_entry:0"]["error_code"] == "missing_required"
+    gaps = loop._completion_gaps(runtime)
+    assert any("Region Navigation has coverage_complete=false" in gap
+               for gap in gaps)
+    assert any("Region Timer controls has coverage_complete=false" in gap
+               for gap in gaps)
+
+
+def test_stage_validates_region_before_changing_formal_partition(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    _register_reviewed_main_region(
+        runtime, page_name, scene, screenshot)
+    regions_before = loop._region_state(
+        runtime, page_name).snapshot()["regions"]
+    registry_before = runtime.region_registry.snapshot()
+    history = []
+
+    issue = loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{"name": "Main"}],
+            new_entries=[],
+        ),
+        scene,
+        screenshot,
+        history,
+    )
+
+    assert issue == ""
+    assert runtime.pending_entry_review is None
+    assert loop._region_state(
+        runtime, page_name).snapshot()["regions"] == regions_before
+    assert runtime.region_registry.snapshot() == registry_before
+    correction = runtime.page_update_corrections["timer"]["region:main"]
+    assert correction["error_code"] == "invalid_type"
+    assert correction["field"] == "coverage_complete"
+    assert history[-1]["status"] == "rejected"
+    assert any(
+        "page-update correction" in gap
+        for gap in loop._completion_gaps(runtime)
+    )
+
+
+def test_entry_reviewer_drop_resolves_only_matching_stale_correction(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="World", summary="World clocks", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-world", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Add world clock modal",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Add world clock modal",
+                "target": "Cancel button",
+            }],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+    page_key = loop._page_key(page_name)
+    cancel_key = "entry:add world clock modal:cancel button"
+    other_key = "entry:add world clock modal:search field"
+    runtime.page_update_corrections[page_key] = {
+        cancel_key: {
+            "kind": "new_entry",
+            "region_name": "Add world clock modal",
+            "target": "Cancel button",
+            "field": "equivalent_to_entry_id",
+        },
+        other_key: {
+            "kind": "new_entry",
+            "region_name": "Add world clock modal",
+            "target": "Search field",
+            "field": "equivalent_to_entry_id",
+        },
+    }
+
+    assert loop._apply_entry_review(
+        runtime, loop.EntryReview(), scene, screenshot, history) == ""
+
+    assert set(runtime.page_update_corrections[page_key]) == {
+        cancel_key, other_key,
+    }
+    assert history[-1]["status"] == "disagreement"
+    assert runtime.entry_ledger.entries == ()
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Add world clock modal",
+                "coverage_complete": True,
+            }],
+            new_entries=[],
+        ),
+        scene,
+        screenshot,
+        history,
+        main_agent_reason=(
+            "I accept that Cancel only closes the current modal, so it is not "
+            "a separate function entry."
+        ),
+    ) == ""
+    assert runtime.pending_entry_review["review_attempt"] == 2
+    assert loop._apply_entry_review(
+        runtime, loop.EntryReview(), scene, screenshot, history,
+        reviewer_reason="The revised proposal matches the visible modal.",
+        reason_consistent=True,
+    ) == ""
+
+    assert set(runtime.page_update_corrections[page_key]) == {other_key}
+    assert runtime.entry_ledger.entries == ()
+    runtime.page_update_corrections.clear()
+    assert _page_survey_need(runtime, page_name) == ("", "", "")
+
+
+def test_dropped_entry_candidates_require_main_agent_revision_before_coverage(
     tmp_path,
 ) -> None:
     screenshot = _png("orange")
@@ -3797,7 +5904,7 @@ def test_entry_candidates_are_not_scheduled_until_entry_reviewer_keeps_them(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-timer", screenshot=screenshot,
-        page_name=page_name, summary="Timer setup", is_new=True,
+        page_name=page_name, is_new=True,
     )
     internal_targets = [
         "1 minute preset", "2 minute preset", "3 minute preset",
@@ -3811,6 +5918,7 @@ def test_entry_candidates_are_not_scheduled_until_entry_reviewer_keeps_them(
         page_name="Timer",
         regions=[{
             "name": "Timer setup controls",
+            "bbox_1000": [0, 0, 1000, 1000],
             "summary": "Presets and duration controls",
             "coverage_complete": True,
         }],
@@ -3845,11 +5953,185 @@ def test_entry_candidates_are_not_scheduled_until_entry_reviewer_keeps_them(
     assert runtime.pending_entry_review is None
     assert runtime.entry_ledger.entries == ()
     region = loop._region_state(runtime, "Timer").snapshot()["regions"][0]
-    assert region["coverage_complete"] is True
-    assert history[-1]["status"] == "accepted"
+    assert region["coverage_complete"] is False
+    assert history[-1]["status"] == "disagreement"
     assert len(history[-1]["dropped"]) == 14
 
+    revised = loop.PageUpdate(
+        page_name="Timer",
+        regions=[{
+            "name": "Timer setup controls",
+            "summary": "Presets and duration controls",
+            "coverage_complete": True,
+        }],
+        new_entries=[],
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        revised,
+        scene,
+        screenshot,
+        history,
+        main_agent_reason=(
+            "The minute presets and duration steppers only configure the "
+            "current Timer and do not open separate functional surfaces."
+        ),
+    ) == ""
+    assert runtime.pending_entry_review["review_attempt"] == 2
+    assert runtime.pending_entry_review["previous_review"]["dropped"]
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason="The revised proposal now matches the visible controls.",
+        reason_consistent=True,
+    ) == ""
+    region = loop._region_state(runtime, "Timer").snapshot()["regions"][0]
+    assert region["coverage_complete"] is True
+    assert history[-1]["status"] == "accepted"
 
+
+
+
+def test_entry_review_three_round_limit_survives_resume_and_dynamic_frames(
+    tmp_path,
+) -> None:
+    first_screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": first_screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer setup", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=first_screenshot, commit_regions=False,
+    )
+    assert issue == ""
+
+    def scene_for(screenshot):
+        return loop.ObservedScene(
+            state_id="state-timer",
+            screenshot=screenshot,
+            page_name=page_name,
+            is_new=False,
+        )
+
+    update = loop.PageUpdate(
+        page_name=page_name,
+        regions=[
+            {
+                "name": "Timer setup controls",
+                "bbox_1000": [0, 0, 1000, 500],
+                "coverage_complete": True,
+            },
+            {
+                "name": "Timer status panel",
+                "bbox_1000": [0, 500, 1000, 1000],
+                "coverage_complete": True,
+            },
+        ],
+        new_entries=[{
+            "region_name": "Timer setup controls",
+            "target": "1 minute preset",
+        }],
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        update,
+        scene_for(first_screenshot),
+        first_screenshot,
+        history,
+        main_agent_reason="The preset opens a separate function.",
+        review_region_names=["Timer setup controls"],
+    ) == ""
+    assert runtime.pending_entry_review["review_attempt"] == 1
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(),
+        scene_for(first_screenshot),
+        first_screenshot,
+        history,
+        reviewer_reason=(
+            "The preset only changes the current Timer duration and opens no "
+            "separate functional surface."
+        ),
+        reason_consistent=True,
+    ) == ""
+    assert history[-1]["status"] == "disagreement"
+
+    loop._checkpoint(runtime, history)
+    resumed, _env, _agent = _runtime(
+        tmp_path, {"screenshot": _png("purple")}, [])
+    resumed.restore(str(tmp_path / "graph.json"))
+    assert resumed.action_count == 0
+    assert resumed.entry_review_evidence_generation == 0
+
+    second_screenshot = _png("purple")
+    second_history = []
+    assert loop._stage_main_agent_page_update(
+        resumed,
+        update,
+        scene_for(second_screenshot),
+        second_screenshot,
+        second_history,
+        main_agent_reason=(
+            "The clock pixels changed, but I still consider the preset an entry."
+        ),
+        review_region_names=[
+            "Timer setup controls", "Timer status panel",
+        ],
+    ) == ""
+    assert resumed.pending_entry_review["review_attempt"] == 2
+    assert loop._apply_entry_review(
+        resumed,
+        loop.EntryReview(),
+        scene_for(second_screenshot),
+        second_screenshot,
+        second_history,
+        reviewer_reason="It still only changes the current duration.",
+        reason_consistent=True,
+    ) == ""
+
+    third_screenshot = _png("blue")
+    assert loop._stage_main_agent_page_update(
+        resumed,
+        update,
+        scene_for(third_screenshot),
+        third_screenshot,
+        second_history,
+        main_agent_reason=(
+            "Another dynamic pixel change does not alter my candidate decision."
+        ),
+        review_region_names=["Timer setup controls"],
+    ) == ""
+    assert resumed.pending_entry_review["review_attempt"] == 3
+    assert loop._apply_entry_review(
+        resumed,
+        loop.EntryReview(),
+        scene_for(third_screenshot),
+        third_screenshot,
+        second_history,
+        reviewer_reason="The preset remains an internal parameter selector.",
+        reason_consistent=True,
+    ) == ""
+    assert second_history[-1]["status"] == "final_disagreement"
+    assert resumed.entry_ledger.entries == ()
+    region = loop._region_state(
+        resumed, page_name).region("Timer setup controls")
+    assert region is not None and region["coverage_complete"] is False
+
+    fourth_issue = loop._stage_main_agent_page_update(
+        resumed,
+        update,
+        scene_for(_png("white")),
+        _png("white"),
+        second_history,
+        main_agent_reason="Resubmit the same unresolved proposal.",
+        review_region_names=["Timer setup controls"],
+    )
+    assert "three allowed reviews" in fourth_issue
+    assert resumed.pending_entry_review is None
 def test_entry_review_defers_obscured_candidate_and_reopens_owner_region(
     tmp_path,
 ) -> None:
@@ -3864,7 +6146,7 @@ def test_entry_review_defers_obscured_candidate_and_reopens_owner_region(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clock", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     issue = loop._stage_main_agent_page_update(
@@ -3873,6 +6155,7 @@ def test_entry_review_defers_obscured_candidate_and_reopens_owner_region(
             page_name="World",
             regions=[{
                 "name": "Top Navigation Bar",
+                "bbox_1000": [0, 0, 1000, 1000],
                 "summary": "Primary page switches",
                 "coverage_complete": True,
             }],
@@ -3943,7 +6226,7 @@ def test_entry_review_defers_obscured_region_when_missing_entry_is_not_named(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clock", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     issue = loop._stage_main_agent_page_update(
@@ -3952,6 +6235,7 @@ def test_entry_review_defers_obscured_region_when_missing_entry_is_not_named(
             page_name="World",
             regions=[{
                 "name": "Top Header Bar",
+                "bbox_1000": [0, 0, 1000, 1000],
                 "summary": "Visible actions and partly covered navigation",
                 "coverage_complete": True,
             }],
@@ -4008,7 +6292,7 @@ def test_entry_review_cannot_complete_deferred_region_on_same_frame(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clock", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     issue = loop._stage_main_agent_page_update(
@@ -4017,6 +6301,7 @@ def test_entry_review_cannot_complete_deferred_region_on_same_frame(
             page_name="World",
             regions=[{
                 "name": "Top Navigation Bar",
+                "bbox_1000": [0, 0, 1000, 1000],
                 "coverage_complete": True,
             }],
             new_entries=[{
@@ -4054,6 +6339,7 @@ def test_entry_review_cannot_complete_deferred_region_on_same_frame(
                 },
                 {
                     "name": "World Clock Content Area",
+                    "bbox_1000": [0, 200, 1000, 1000],
                     "coverage_complete": True,
                 },
             ],
@@ -4090,7 +6376,7 @@ def test_entry_review_cannot_complete_deferred_region_on_same_frame(
     fresh_screenshot = _png("green")
     fresh_scene = loop.ObservedScene(
         state_id="state-world", screenshot=fresh_screenshot,
-        page_name=page_name, summary="World clock", is_new=False,
+        page_name=page_name, is_new=False,
     )
     issue = loop._apply_main_agent_page_update(
         runtime,
@@ -4126,7 +6412,7 @@ def test_entry_review_can_add_visible_entries_omitted_by_page_survey(
     assert issue == ""
     scene = loop.ObservedScene(
         state_id="state-world", screenshot=screenshot,
-        page_name=page_name, summary="World clock", is_new=True,
+        page_name=page_name, is_new=True,
     )
     history = []
     issue = loop._stage_main_agent_page_update(
@@ -4136,11 +6422,13 @@ def test_entry_review_can_add_visible_entries_omitted_by_page_survey(
             regions=[
                 {
                     "name": "Top Navigation Bar",
+                    "bbox_1000": [0, 0, 1000, 200],
                     "summary": "Primary page switches",
                     "coverage_complete": True,
                 },
                 {
                     "name": "World Clock Content",
+                    "bbox_1000": [0, 200, 1000, 1000],
                     "summary": "World clock actions",
                     "coverage_complete": True,
                 },
@@ -4165,11 +6453,11 @@ def test_entry_review_can_add_visible_entries_omitted_by_page_survey(
     issue = loop._apply_entry_review(
         runtime,
         loop.EntryReview(
-            independent_entries=[{
-                "region_name": "World Clock Content",
-                "target": "Add World Clock button",
-            }],
-            missed_entries=[
+            independent_entries=[
+                {
+                    "region_name": "World Clock Content",
+                    "target": "Add World Clock button",
+                },
                 {
                     "region_name": "Top Navigation Bar",
                     "target": "Alarms tab",
@@ -4200,6 +6488,10 @@ def test_parse_turn_accepts_page_update_without_a_gui_action() -> None:
             "name": "Alarm", "summary": "Alarm list with one card",
             "identity": "known", "matched_page_name": "Alarm",
             "surface_kind": "page",
+            "variant": {
+                "name": "default", "identity": "known",
+                "visible_predicates": ["Alarm list is visible"],
+            },
         },
         "reason": "Alarm is the known Page and its visible structure can be registered now.",
         "page_update": {
@@ -4213,7 +6505,7 @@ def test_parse_turn_accepts_page_update_without_a_gui_action() -> None:
         "action": None,
     }
 
-    turn, error = loop.parse_turn(payload, has_previous=False)
+    turn, error = parse_turn(payload, has_previous=False)
 
     assert error == ""
     assert turn is not None
@@ -4234,6 +6526,10 @@ def test_parse_turn_preserves_independent_invalid_page_update_item() -> None:
             "name": "Alarm", "summary": "Alarm list",
             "identity": "known", "matched_page_name": "Alarm",
             "surface_kind": "page",
+            "variant": {
+                "name": "default", "identity": "known",
+                "visible_predicates": ["Alarm list is visible"],
+            },
         },
         "reason": "Alarm is the known Page; preserve the independent valid update item.",
         "page_update": {
@@ -4249,7 +6545,7 @@ def test_parse_turn_preserves_independent_invalid_page_update_item() -> None:
         "action": None,
     }
 
-    turn, error = loop.parse_turn(payload, has_previous=False)
+    turn, error = parse_turn(payload, has_previous=False)
 
     assert error == ""
     assert turn is not None and turn.page_update is not None
@@ -4263,38 +6559,37 @@ def test_parse_turn_keeps_semantic_judgment_with_vlm() -> None:
             "name": "Chats", "summary": "", "identity": "known",
             "matched_page_name": "Chats", "surface_kind": "page",
             "regions": [],
+            "variant": {
+                "name": "default", "identity": "known",
+                "visible_predicates": ["Chat list is visible"],
+            },
         },
         "reason": "Chats is still the current Page, but the identity proposal needs correction.",
         "previous_action": {
             "outcome": "not_applicable",
             "reason": "The screenshots do not provide enough evidence.",
             "matches_intent": True,
-            "temporary_state": {
-                "status": "not_applicable", "page_name": "",
-                "control": "", "before_value": "", "current_value": "",
-            },
+
         },
         "task_progress": {"status": "working", "summary": ""},
         "loop_assessment": {"status": "progress", "summary": ""},
         "previous_tool_review": {
             "decision": "reject",
             "reason": "The proposal lacks enough visual evidence.",
-            "correction": "",
         },
         "page_update": None,
         "action": {
             "type": "CALL_TOOL", "target": "identity",
             "point_1000": None, "direction": None, "reason": "",
-            "expected_result": "", "safety": "safe",
             "tool_name": "page_identity", "tool_arguments": {
                 "suspected_pages": ["Chats"],
                 "proposed_new_name": "",
-                "reason": "",
+                    "reason": "Compare the current foreground with Chats.",
             },
         },
     }
 
-    turn, error = loop.parse_turn(
+    turn, error = parse_turn(
         payload,
         has_previous=True,
         requires_tool_review=True,
@@ -4307,14 +6602,20 @@ def test_parse_turn_keeps_semantic_judgment_with_vlm() -> None:
     assert turn.previous.reason == (
         "The screenshots do not provide enough evidence."
     )
-    assert turn.task_progress == loop.TaskProgress(status="working")
-    assert turn.previous_tool_review == loop.PreviousToolReview(
-        "reject", "The proposal lacks enough visual evidence.", "")
+    assert not hasattr(turn, "task_progress")
+    assert turn.previous_tool_review == PreviousToolReview(
+        "reject", "The proposal lacks enough visual evidence.")
 
 
 def test_parse_turn_requires_reason_for_abnormal_previous_action() -> None:
     payload = {
-        "screen": {"name": "Recipes", "identity": "known"},
+        "screen": {
+            "name": "Recipes", "identity": "known",
+            "variant": {
+                "name": "default", "identity": "known",
+                "visible_predicates": ["Recipe list is visible"],
+            },
+        },
         "reason": "Recipes remains the current Page after the attempted click.",
         "previous_action": {
             "outcome": "no_visible_change",
@@ -4324,14 +6625,93 @@ def test_parse_turn_requires_reason_for_abnormal_previous_action() -> None:
         "action": None,
     }
 
-    turn, error = loop.parse_turn(payload, has_previous=True)
+    turn, error = parse_turn(payload, has_previous=True)
 
     assert turn is None
     assert "previous_action.reason is required" in error
 
 
+def test_parse_turn_accepts_business_effect_kinds_and_rejects_old_key() -> None:
+    payload = {
+        "screen": {
+            "name": "World",
+            "identity": "known",
+            "variant": {
+                "name": "search results",
+                "identity": "known",
+                "visible_predicates": ["Tokyo appears in the result list"],
+            },
+        },
+        "reason": "The submitted query produced a visible Tokyo result.",
+        "previous_action": {
+            "outcome": "changed",
+            "reason": "No result was visible before; Tokyo is visible now.",
+            "matches_intent": True,
+            "failure_kind": None,
+            "business_effect": {
+                "effect_kind": "query_result",
+                "region_name": "City search results",
+                "capability_name": "Search cities",
+                "fact": "city.search_result",
+                "before_value": "none",
+                "after_value": "Tokyo",
+                "parameter_bindings": {"query": "Tokyo"},
+            },
+        },
+        "action": None,
+    }
+
+    turn, error = parse_turn(payload, has_previous=True)
+
+    assert error == ""
+    assert turn is not None
+    assert turn.previous.business_effect == ObservedBusinessEffect(
+        effect_kind="query_result",
+        region_name="City search results",
+        capability_name="Search cities",
+        fact="city.search_result",
+        before_value="none",
+        after_value="Tokyo",
+        parameter_bindings={"query": "Tokyo"},
+    )
+
+    removal_payload = json.loads(json.dumps(payload))
+    removal_payload["previous_action"]["business_effect"].update({
+        "effect_kind": "object_removal",
+        "capability_name": "Delete city",
+        "fact": "city.row",
+        "before_value": "Tokyo",
+        "after_value": "absent",
+        "parameter_bindings": {"city": "Tokyo"},
+    })
+    removal_turn, removal_error = parse_turn(
+        removal_payload, has_previous=True)
+
+    assert removal_error == ""
+    assert removal_turn is not None
+    assert removal_turn.previous.business_effect is not None
+    assert removal_turn.previous.business_effect.effect_kind == "object_removal"
+
+    invalid_binding = json.loads(json.dumps(payload))
+    invalid_binding["previous_action"]["business_effect"][
+        "parameter_bindings"] = {"city query": "Tokyo"}
+    invalid_turn, invalid_error = parse_turn(
+        invalid_binding, has_previous=True)
+
+    assert invalid_turn is None
+    assert "portable unique identifiers" in invalid_error
+
+    old_previous = dict(payload["previous_action"])
+    old_previous["state_change"] = old_previous.pop("business_effect")
+    old_payload = {**payload, "previous_action": old_previous}
+    old_turn, old_error = parse_turn(old_payload, has_previous=True)
+
+    assert old_turn is None
+    assert "unsupported fields: ['state_change']" in old_error
+
+
 def test_parse_turn_requires_reason_for_every_main_turn() -> None:
-    turn, error = loop.parse_turn({
+    turn, error = parse_turn({
         "screen": {"name": "Recipes", "identity": "known"},
         "action": None,
     }, has_previous=False)
@@ -4346,15 +6726,16 @@ def test_parse_turn_rejects_removed_direct_click_interface() -> None:
             "name": "Chats", "summary": "Chat list is visible",
             "identity": "new", "matched_page_name": "",
             "surface_kind": "page", "regions": [],
+            "variant": {
+                "name": "default", "identity": "new",
+                "visible_predicates": ["Chat list is visible"],
+            },
         },
         "reason": "Chats is a new Page and Weekend Plan is the next visible entry.",
         "previous_action": {
             "outcome": "not_applicable",
             "summary": "No previous action",
-            "temporary_state": {
-                "status": "not_applicable", "page_name": "",
-                "control": "", "before_value": "", "current_value": "",
-            },
+
         },
         "task_progress": {
             "status": "working", "summary": "Open one conversation",
@@ -4365,8 +6746,7 @@ def test_parse_turn_rejects_removed_direct_click_interface() -> None:
         "action": {
             "type": "CLICK", "target": "Weekend Plan",
             "point_1000": [1200, 315], "direction": None,
-            "reason": "Open it", "expected_result": "It opens",
-            "safety": "safe",
+            "reason": "Open it",
             "tool_name": "", "tool_arguments": {
                 "page_name": "", "region_name": "", "bbox_1000": None,
                 "suspected_pages": [], "proposed_new_name": "", "reason": "",
@@ -4374,7 +6754,7 @@ def test_parse_turn_rejects_removed_direct_click_interface() -> None:
         },
     }
 
-    turn, error = loop.parse_turn(payload, has_previous=False)
+    turn, error = parse_turn(payload, has_previous=False)
 
     assert turn is None
     assert error == "CALL_TOOL requires a tool exposed in the current turn"
@@ -4441,7 +6821,7 @@ def test_model_observes_dialog_and_directly_clicks_without_grounder(tmp_path) ->
 
     trace = json.loads(
         (Path(tmp_path) / "autonomous_trace.json").read_text(encoding="utf-8"))
-    assert trace["model"] == "gpt-5.6-luna"
+    assert trace["model"] == "qwen-fixture"
     assert trace["stop_reason"] == "model_finished"
     assert list((Path(tmp_path) / "action_attempts").rglob("before.png"))
     assert list((Path(tmp_path) / "action_attempts").rglob("after.png"))
@@ -4490,45 +6870,6 @@ def test_previous_assessment_cannot_rewrite_pending_target(tmp_path) -> None:
     assert attempt["evidence"]["corrected_target"] == "Plus"
 
 
-def test_model_marked_unsafe_action_is_not_executed(tmp_path) -> None:
-    screen = {"screenshot": _png("black")}
-    runtime, env, _agent = _runtime(
-        tmp_path,
-        screen,
-            [
-                _turn(
-                    "Account", action="CALL_TOOL", identity="known",
-                    target="Delete account",
-                    safety="unsafe", tool_name="click", tool_arguments={
-                        "frame_id": loop.screenshot_frame_id(
-                            screen["screenshot"]),
-                        "target": "Delete account",
-                        "point_1000": [500, 800],
-                        "temporary_bbox_1000": None,
-                        "entry_id": "",
-                        "current_value": "", "expected_new_value": "",
-                        "restore_required": False,
-                    }),
-                _turn(
-                    "Account", action="CALL_TOOL", identity="known",
-                    tool_name="finish_exploration", tool_arguments={
-                        "reason": "No safe entry remains.",
-                        "unreachable_evidence": [],
-                    }),
-        ],
-    )
-    runtime.protocol_map.observe(
-        name="Account", summary="Visible Account", identity="new",
-        matched_page_name="", surface_kind="page", regions=(),
-        screenshot=screen["screenshot"], commit_regions=False,
-    )
-    _complete_fixture_survey(runtime, "Account", screen["screenshot"])
-
-    graph = loop.run_autonomous_traversal(runtime, screen)
-
-    assert graph.stop_reason == "model_finished"
-    assert env.actions == []
-    assert graph.action_edges == []
 
 
 def test_reviewer_unsafe_task_is_recorded_without_repeated_dispatch(
@@ -4542,12 +6883,14 @@ def test_reviewer_unsafe_task_is_recorded_without_repeated_dispatch(
         matched_page_name="", surface_kind="page", regions=(),
         screenshot=screen["screenshot"],
     )
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Alarm", region_name="Alarm List",
         frame_id=frame_id,
         observations=[{"target": "Delete Button"}],
     ).added[0]
-    _complete_fixture_survey(runtime, "Alarm", screen["screenshot"])
+    _complete_fixture_survey(
+        runtime, "Alarm", screen["screenshot"],
+        region_names=("Main", "Alarm List"))
     reviews = []
 
     def reject_unsafe(request):
@@ -4567,22 +6910,15 @@ def test_reviewer_unsafe_task_is_recorded_without_repeated_dispatch(
             "Alarm", action="CALL_TOOL", target="Delete Button",
             identity="known", page_update=_simple_page_update("Alarm"),
             tool_name="click", tool_arguments={
-                "frame_id": frame_id,
                 "target": "Delete Button",
                 "point_1000": [500, 600],
-                "temporary_bbox_1000": None,
                 "entry_id": entry_id,
-                "current_value": "", "expected_new_value": "",
-                "restore_required": False,
             }),
         _turn(
             "Alarm", action="CALL_TOOL", identity="known",
             tool_name="finish_exploration", tool_arguments={
-                "reason": "The unsafe entry is recorded.",
-                "unreachable_evidence": [{
-                    "page_name": "Alarm", "subject": entry_id,
-                    "evidence": "Independent review found direct deletion risk.",
-                }],
+                "reason": "The unsafe entry is already retired by review.",
+                "unreachable_evidence": [],
             }),
     ])
 
@@ -4635,13 +6971,13 @@ def test_finish_with_unverified_entries_is_rejected_with_factual_gaps(tmp_path) 
             ),
         ],
     )
-    runtime.entry_ledger.inspect_region(
+    runtime.entry_ledger.record_agent_update(
         page_name="Chats",
         region_name="Main",
         frame_id=loop.screenshot_frame_id(screen["screenshot"]),
         observations=[
-            {"target": "Contacts", "status": "discovered"},
-            {"target": "Explore", "status": "discovered"},
+            {"target": "Contacts"},
+            {"target": "Explore"},
         ],
     )
     runtime.protocol_map.observe(
@@ -4658,12 +6994,14 @@ def test_finish_with_unverified_entries_is_rejected_with_factual_gaps(tmp_path) 
     gap = next(item for item in trace["history"]
                if item.get("kind") == "finish_gap")
     assert gap["remaining"] == [
-        "Chats: entry Contacts is discovered",
-        "Chats: entry Explore is discovered",
+        "Chats: 入口 Contacts 已经登记但尚未探索",
+        "Chats: 入口 Explore 已经登记但尚未探索",
     ]
 
 
-def test_finish_unreachable_evidence_retires_only_the_exact_entry(tmp_path) -> None:
+def test_finish_text_only_unreachable_evidence_does_not_retire_entry(
+    tmp_path,
+) -> None:
     screen = {"screenshot": _png("purple")}
     runtime, _env, _agent = _runtime(
         tmp_path,
@@ -4690,11 +7028,11 @@ def test_finish_unreachable_evidence_retires_only_the_exact_entry(tmp_path) -> N
             ),
         ],
     )
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Chats",
         region_name="Main",
         frame_id=loop.screenshot_frame_id(screen["screenshot"]),
-        observations=[{"target": "Contacts", "status": "discovered"}],
+        observations=[{"target": "Contacts"}],
     ).added[0]
     runtime.protocol_map.observe(
         name="Chats", summary="Visible Chats", identity="new",
@@ -4705,24 +7043,24 @@ def test_finish_unreachable_evidence_retires_only_the_exact_entry(tmp_path) -> N
     graph = loop.run_autonomous_traversal(runtime, screen)
 
     assert entry_id == "ae1"
-    assert graph.stop_reason == "model_finished"
+    assert graph.stop_reason != "model_finished"
     record = runtime.entry_ledger.get(entry_id)
-    assert record.status.value == "unresolved"
-    assert record.task_eligible is False
+    assert record.status.value == "discovered"
+    assert record.task_eligible is True
     trace = json.loads(
         (Path(tmp_path) / "autonomous_trace.json").read_text(encoding="utf-8"))
     evidence = next(
         item for item in trace["history"]
         if item.get("kind") == "unreachable_evidence")
-    assert evidence["entry_dispositions"] == [{
-        "entry_id": "ae1",
-        "status": "unresolved",
-        "task_eligible": False,
-        "reason": "Repeated clicks landed on the same wrong page.",
-    }]
+    assert evidence["accepted_records"] == []
+    assert evidence["entry_dispositions"] == []
+    assert any(
+        "needs at least two executed GUI attempts" in issue
+        for issue in evidence["issues"]
+    )
 
 
-def test_no_visible_change_is_preserved_as_luna_assessment(tmp_path) -> None:
+def test_no_visible_change_is_preserved_as_qwen_assessment(tmp_path) -> None:
     screen = {"screenshot": _png("yellow")}
     runtime, env, _agent = _runtime(
         tmp_path,
@@ -4732,13 +7070,8 @@ def test_no_visible_change_is_preserved_as_luna_assessment(tmp_path) -> None:
                     "Search", action="CALL_TOOL", identity="known",
                     target="Message",
                     tool_name="click", tool_arguments={
-                        "frame_id": loop.screenshot_frame_id(
-                            screen["screenshot"]),
                         "target": "Message", "point_1000": [500, 500],
-                        "temporary_bbox_1000": None,
                         "entry_id": "",
-                        "current_value": "", "expected_new_value": "",
-                        "restore_required": False,
                     }),
                 _turn(
                     "Search", action="CALL_TOOL", identity="known",
@@ -4776,26 +7109,18 @@ def test_identical_frames_reject_changed_assessment_before_next_action(
                 "Timer", action="CALL_TOOL", identity="known",
                 target="00 Shortcut Button",
                 tool_name="click", tool_arguments={
-                    "frame_id": frame_id,
                     "target": "00 Shortcut Button",
                     "point_1000": [300, 600],
-                    "temporary_bbox_1000": None,
                     "entry_id": "",
-                    "current_value": "", "expected_new_value": "",
-                    "restore_required": False,
                 }),
             _turn(
                 "Timer", action="CALL_TOOL", identity="known",
                 outcome="changed", corrected_target="Backspace Button",
                 target="Backspace Button", tool_name="click",
                 tool_arguments={
-                    "frame_id": frame_id,
                     "target": "Backspace Button",
                     "point_1000": [700, 600],
-                    "temporary_bbox_1000": None,
                     "entry_id": "",
-                    "current_value": "", "expected_new_value": "",
-                    "restore_required": False,
                 }),
             _turn(
                 "Timer", action="CALL_TOOL", identity="known",
@@ -4958,24 +7283,22 @@ def test_no_visible_change_verifies_bound_entry_and_closes_task(tmp_path) -> Non
         matched_page_name="", surface_kind="page", regions=(),
         screenshot=screen["screenshot"],
     )
-    added = runtime.entry_ledger.inspect_region(
+    added = runtime.entry_ledger.record_agent_update(
         page_name="Timer", region_name="Numeric Keypad",
         frame_id=frame_id,
         observations=[{"target": "00 Shortcut Button"}],
     ).added[0]
-    _complete_fixture_survey(runtime, "Timer", screen["screenshot"])
+    _complete_fixture_survey(
+        runtime, "Timer", screen["screenshot"],
+        region_names=("Main", "Numeric Keypad"))
     runtime.decision_agent.turns = iter([
         _turn(
             "Timer", action="CALL_TOOL", target="00 Shortcut Button",
             identity="known", page_update=_simple_page_update("Timer"),
             tool_name="click", tool_arguments={
-                "frame_id": frame_id,
                 "target": "00 Shortcut Button",
                 "point_1000": [300, 600],
-                "temporary_bbox_1000": None,
                 "entry_id": added,
-                "current_value": "", "expected_new_value": "",
-                "restore_required": False,
             }),
         _turn(
             "Timer", action="CALL_TOOL", identity="known",
@@ -5018,7 +7341,7 @@ def test_changed_result_cannot_rename_reviewer_bound_entry(
         matched_page_name="", surface_kind="page", regions=(),
         screenshot=expanded["screenshot"],
     )
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Alarm", region_name="Alarm Card",
         frame_id=frame_id,
         observations=[{"target": "Vibrate Toggle"}],
@@ -5028,13 +7351,9 @@ def test_changed_result_cannot_rename_reviewer_bound_entry(
         _turn(
             "Alarm", action="CALL_TOOL", target="Vibrate Toggle",
             identity="known", tool_name="click", tool_arguments={
-                "frame_id": frame_id,
                 "target": "Vibrate Toggle",
                 "point_1000": [880, 580],
-                "temporary_bbox_1000": None,
                 "entry_id": entry_id,
-                "current_value": "", "expected_new_value": "",
-                "restore_required": False,
             }),
         _turn(
             "Alarm", action="CALL_TOOL", identity="known",
@@ -5176,7 +7495,6 @@ def test_page_identity_can_propose_a_new_page_without_hash_authority(
             tool_review={
                 "decision": "accept",
                 "reason": "The specialist evidence supports a distinct Page.",
-                "correction": "",
             },
         ),
     ]
@@ -5261,7 +7579,6 @@ def test_page_identity_dispute_returns_readable_specialist_feedback(
             "Recipe collection", action="CALL_TOOL", identity="known",
             tool_review={
                 "decision": "accept", "reason": "The specialist matched it.",
-                "correction": "",
             },
             tool_name="navigate", tool_arguments={"operation": "back"},
         ),
@@ -5307,7 +7624,7 @@ def test_page_identity_dispute_returns_readable_specialist_feedback(
     assert "Recipe collection" in feedback
     assert "The content matches the registered Page" in feedback
     assert "report_id" not in report["tool_result"]["data"]
-    model_view = loop._history_summary([report])["recent_results"][0]
+    model_view = _history_summary([report])["recent_results"][0]
     assert model_view == {"feedback": feedback}
     assert report["tool_result"]["pending_review"] is True
     assert not any(
@@ -5379,11 +7696,11 @@ def test_page_identity_dispute_preserves_new_proposal_for_agent_review(
     assert review["status"] == "new"
     assert review["data"]["page_name"] == "Pantry"
     assert "new Page" not in result["data"]["feedback"]
-    assert "新页面“Pantry”" in result["data"]["feedback"]
+    assert "新 Page“Pantry”" in result["data"]["feedback"]
     pending_view = loop._pending_tool_view(runtime)
     assert pending_view is not None
     assert set(pending_view) == {"feedback"}
-    assert "新页面“Pantry”" in pending_view["feedback"]
+    assert "新 Page“Pantry”" in pending_view["feedback"]
     assert "The shell title says Pantry" in pending_view["feedback"]
     origin = resolver_calls[0]["arrival_context"]["recent_action"]
     assert origin == {
@@ -5398,7 +7715,7 @@ def test_page_identity_dispute_preserves_new_proposal_for_agent_review(
 
 def test_same_task_rejects_exact_visited_frame_action_pair() -> None:
     frame_id = loop.screenshot_frame_id(_png("teal"))
-    action = loop.validate_action_tool_call(
+    action = validate_action_tool_call(
         "click",
         {"target": "Back button", "entry_id": "", "point_1000": [60, 35]},
         latest_frame_id=frame_id,
@@ -5415,24 +7732,24 @@ def test_same_task_rejects_exact_visited_frame_action_pair() -> None:
         },
     }]
 
-    issue = loop._repeat_task_frame_action_issue(
+    issue = _repeat_task_frame_action_issue(
         history, action, "explore:ae16", "locate_entry")
 
     assert "already executed" in issue
-    assert loop._repeat_task_frame_action_issue(
+    assert _repeat_task_frame_action_issue(
         history, action, "explore:another", "locate_entry") == ""
-    assert loop._repeat_task_frame_action_issue(
+    assert _repeat_task_frame_action_issue(
         history, action, "explore:ae16", "route_to_source") == ""
-    changed_point = loop.validate_action_tool_call(
+    changed_point = validate_action_tool_call(
         "click",
         {"target": "Back button", "entry_id": "", "point_1000": [80, 35]},
         latest_frame_id=frame_id,
     )
-    assert loop._repeat_task_frame_action_issue(
+    assert _repeat_task_frame_action_issue(
         history, changed_point, "explore:ae16", "locate_entry") == ""
-    wait = loop.validate_action_tool_call(
+    wait = validate_action_tool_call(
         "navigate", {"operation": "wait"}, latest_frame_id=frame_id)
-    assert loop._repeat_task_frame_action_issue(
+    assert _repeat_task_frame_action_issue(
         history, wait, "explore:ae16", "locate_entry") == ""
 
 
@@ -5449,7 +7766,7 @@ def test_reviewer_bound_target_wins_over_redundant_settlement_name(
         surface_kind="page", regions=(), screenshot=home["screenshot"],
         commit_regions=False,
     )
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Home", region_name="Main", frame_id=frame_id,
         observations=[{"target": "Browse library"}],
     ).added[0]
@@ -5507,7 +7824,7 @@ def test_verified_same_page_entry_requests_one_delta_region_survey(
         surface_kind="page", regions=(), screenshot=closed["screenshot"],
         commit_regions=False,
     )
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Home", region_name="Main", frame_id=frame_id,
         observations=[{"target": "Application menu"}],
     ).added[0]
@@ -5538,6 +7855,7 @@ def test_verified_same_page_entry_requests_one_delta_region_survey(
                 page_name="Home",
                 regions=[{
                     "name": "Application menu panel",
+                    "bbox_1000": [0, 0, 1000, 1000],
                     "summary": "Newly revealed menu commands.",
                     "coverage_complete": True,
                 }],
@@ -5567,7 +7885,9 @@ def test_verified_same_page_entry_requests_one_delta_region_survey(
         "type": "survey_page",
         "page": "Home",
         "phase": "record_regions",
-        "reason": "same_page_functional_surface_changed",
+        "reason": (
+            "最近一次操作没有切换到新的 Page，但当前 Page 显露或改变了一个可独立调查的"
+            "功能表面；只补充这次新出现的 Region 和入口。"),
     }
     trace = json.loads(
         (Path(tmp_path) / "autonomous_trace.json").read_text(encoding="utf-8"))
@@ -5588,12 +7908,14 @@ def test_reviewed_exact_entry_no_effect_closes_the_probe_without_retry(
         matched_page_name="", surface_kind="page", regions=(),
         screenshot=screen["screenshot"], commit_regions=False,
     )
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Recipe collection", region_name="Recipe list",
         frame_id=frame_id,
         observations=[{"target": "Garden bowl card"}],
     ).added[0]
-    _complete_fixture_survey(runtime, "Recipe collection", screen["screenshot"])
+    _complete_fixture_survey(
+        runtime, "Recipe collection", screen["screenshot"],
+        region_names=("Main", "Recipe list"))
     runtime.click_reviewer = lambda _request: {
         "decision": "approve",
         "observed_target": "Garden bowl card",
@@ -5639,6 +7961,17 @@ def test_reviewed_exact_entry_no_effect_closes_the_probe_without_retry(
         "the before and after screenshots show no response."
     )
     assert graph.graph.number_of_edges() == 0
+    attempt = graph.action_edges[0]["attempts"][0]
+    attempt_evidence = attempt["evidence"]
+    assert attempt_evidence["source_region_ref"] == (
+        runtime.region_registry.region_ref(
+            "Recipe collection", "Recipe list"))
+    assert attempt_evidence["exploration_task_id"] == f"explore:{entry_id}"
+    effect = attempt_evidence["effect_observations"][0]
+    assert effect["effect_kind"] == "no_effect"
+    assert effect["verdict"] == "refuted"
+
+
     trace = json.loads(
         (Path(tmp_path) / "autonomous_trace.json").read_text(encoding="utf-8"))
     probes = [
@@ -5661,6 +7994,128 @@ def test_reviewed_exact_entry_no_effect_closes_the_probe_without_retry(
     )
 
 
+def test_public_object_creation_report_feeds_capability_induction(
+    tmp_path,
+) -> None:
+    from gui_rewalk.src.core.scenario.capability_induction import (
+        induce_capability_graph,
+    )
+
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("green")}
+    runtime, env, agent = _runtime(
+        tmp_path, before, [], [after], max_actions=1)
+    runtime.protocol_map.observe(
+        name="Notes", summary="Notes page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before["screenshot"], commit_regions=False,
+    )
+    _complete_fixture_survey(
+        runtime, "Notes", before["screenshot"],
+        region_names=("Toolbar", "Notes list"),
+    )
+    entry_id = runtime.entry_ledger.record_agent_update(
+        page_name="Notes",
+        region_name="Toolbar",
+        frame_id=loop.screenshot_frame_id(before["screenshot"]),
+        observations=[{"target": "Create quick note"}],
+    ).added[0]
+    loop._sync_exploration_task(runtime)
+    runtime.click_reviewer = lambda _request: {
+        "decision": "approve",
+        "observed_target": "Create quick note",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "risk": "safe",
+        "reason": "The point is on the exact requested note action.",
+    }
+    settled, error = parse_turn({
+        "screen": {
+            "name": "Notes",
+            "summary": "The Notes page and new draft remain visible.",
+            "identity": "known",
+            "matched_page_name": "Notes",
+            "surface_kind": "page",
+                "variant": {
+                    "name": "default", "identity": "known",
+                    "visible_predicates": ["A Draft A note is visible"],
+                },
+        },
+        "reason": "The requested Draft A note is visible; no next action is needed.",
+        "previous_action": {
+            "outcome": "changed",
+            "reason": "Draft A was absent before and is now visible in the note list.",
+            "matches_intent": True,
+            "failure_kind": None,
+            "business_effect": {
+                "effect_kind": "object_creation",
+                "region_name": "Notes list",
+                "capability_name": "Create quick note",
+                "fact": "note.title",
+                "before_value": "absent",
+                "after_value": "Draft A",
+                "parameter_bindings": {"title": "Draft A"},
+            },
+        },
+        "action": None,
+    }, has_previous=True)
+    assert error == ""
+    assert settled is not None
+    runtime.decision_agent.turns = iter([
+        _turn(
+            "Notes", action="CALL_TOOL", identity="known",
+            target="Create quick note", tool_name="click", tool_arguments={
+                "target": "Create quick note",
+                "entry_id": entry_id,
+                "point_1000": [500, 500],
+            },
+        ),
+        settled,
+    ])
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+    arrival = agent.calls[1][2]["exploration_map"]["arrival_context"]
+    assert [item["name"] for item in arrival["source_regions"]] == [
+        "Toolbar", "Notes list",
+    ]
+
+    assert len(env.actions) == 1
+    attempt = graph.action_edges[0]["attempts"][0]
+    evidence = attempt["evidence"]
+    assert evidence["source_region"] == "Toolbar"
+    assert evidence["source_region_ref"] == (
+        runtime.region_registry.region_ref("Notes", "Toolbar"))
+    expected_element_uid = AUTONOMOUS_ENTRY_UID_PREFIX + entry_id
+    assert attempt["element_id"] == expected_element_uid
+    assert attempt["region"] == "Toolbar"
+    assert evidence["discovery_source"] == "main_agent_page_update"
+    assert evidence["exploration_task_id"] == f"explore:{entry_id}"
+    effect = evidence["effect_observations"][0]
+    assert effect["effect_kind"] == "object_creation"
+    assert effect["verdict"] == "supported"
+    assert effect["observed_changes"] == [{
+        "scope": {"region_ref": runtime.region_registry.region_ref(
+            "Notes", "Notes list")},
+        "fact": "note.title",
+        "before": "absent",
+        "after": "Draft A",
+    }]
+    assert effect["parameter_bindings"] == {"title": "Draft A"}
+    induced = induce_capability_graph(graph)
+    assert [item["name"] for item in induced["capabilities"]] == [
+        "Create quick note",
+    ]
+    assert induced["capabilities"][0]["verification_level"] == "discovered"
+    assert induced["capabilities"][0]["entry_surfaces"][0][
+        "element_uid"] == expected_element_uid
+    assert induced["capabilities"][0]["execution_recipe"][0]["selector"][
+        "element_id"] == expected_element_uid
+    assert induced["capabilities"][0]["execution_recipe"][0]["selector"][
+        "region_ids"] == [evidence["source_region_ref"]]
+    assert induced["capabilities"][0]["parameter_candidates"] == {
+        "title": ["Draft A"]}
+
+
 def test_changed_foreground_does_not_terminalize_reviewed_entry(tmp_path) -> None:
     before = {"screenshot": _png("#ffffff")}
     after = {"screenshot": _png("#fffffe")}
@@ -5673,7 +8128,7 @@ def test_changed_foreground_does_not_terminalize_reviewed_entry(tmp_path) -> Non
         matched_page_name="", surface_kind="page", regions=(),
         screenshot=before["screenshot"], commit_regions=False,
     )
-    entry_id = runtime.entry_ledger.inspect_region(
+    entry_id = runtime.entry_ledger.record_agent_update(
         page_name="Project workspace", region_name="Page header",
         frame_id=frame_id,
         observations=[{"target": "Project view button"}],
@@ -5770,153 +8225,50 @@ def test_route_to_is_not_a_public_tool(tmp_path) -> None:
     assert "route_to" not in names
 
 
-def test_sequential_temporary_actions_share_one_restore_chain(tmp_path) -> None:
-    stopped = {"screenshot": _png("yellow")}
-    running = {"screenshot": _png("green")}
-    paused = {"screenshot": _png("blue")}
-
-    def assessed(turn, *, status, control, before, current):
-        return replace(
-            turn,
-            previous=replace(
-                turn.previous,
-                temporary_state=loop.TemporaryStateReport(
-                    status=status,
-                    page_name="Stopwatch",
-                    control=control,
-                    before_value=before,
-                    current_value=current,
-                ),
-            ),
-        )
-
-    runtime, env, _agent = _runtime(
-        tmp_path,
-        stopped,
-        [],
-        [running, paused, stopped],
-    )
-    runtime.protocol_map.observe(
-        name="Stopwatch", summary="Stopwatch page", identity="new",
-        matched_page_name="", surface_kind="page", regions=(),
-        screenshot=stopped["screenshot"],
-    )
-    _complete_fixture_survey(runtime, "Stopwatch", stopped["screenshot"])
-    runtime.decision_agent.turns = iter([
-        _turn(
-            "Stopwatch", action="CALL_TOOL", target="Start Button",
-            identity="known",
-            tool_name="click", tool_arguments={
-                "frame_id": loop.screenshot_frame_id(stopped["screenshot"]),
-                "target": "Start Button", "point_1000": [500, 760],
-                "temporary_bbox_1000": None, "entry_id": "",
-                "current_value": "Stopped",
-                "expected_new_value": "Running",
-                "restore_required": True,
-            }),
-        assessed(
-            _turn(
-                "Stopwatch", action="NONE",
-                identity="known", outcome="changed",
-                corrected_target="Start Button",
-            ),
-            status="still_changed", control="Stopwatch Timer",
-            before="Stopped (00:00)", current="Running (02:02)",
-        ),
-        _turn(
-            "Stopwatch", action="CALL_TOOL", target="Pause Button",
-            identity="known", tool_name="click",
-            tool_arguments={
-                "frame_id": loop.screenshot_frame_id(
-                    running["screenshot"]),
-                "target": "Pause Button", "point_1000": [500, 780],
-                "temporary_bbox_1000": None, "entry_id": "",
-                "current_value": "Running",
-                "expected_new_value": "Paused",
-                "restore_required": True,
-            }),
-        assessed(
-            _turn(
-                "Stopwatch", action="CALL_TOOL", target="Reset Button",
-                identity="known", outcome="changed",
-                corrected_target="Pause Button", tool_name="click",
-                tool_arguments={
-                    "frame_id": loop.screenshot_frame_id(
-                        paused["screenshot"]),
-                    "target": "Reset Button", "point_1000": [215, 765],
-                    "temporary_bbox_1000": None, "entry_id": "",
-                    "current_value": "Paused (20:81)",
-                    "expected_new_value": "Stopped (00:00)",
-                    "restore_required": True,
-                }),
-            status="still_changed", control="Stopwatch Running State",
-            before="Running", current="Paused (20:81)",
-        ),
-        assessed(
-            _turn(
-                "Stopwatch", action="NONE", identity="known",
-                outcome="changed", corrected_target="Reset Button",
-            ),
-            status="restored", control="Stopwatch Timer State",
-            before="Paused (20:81)", current="Stopped (00:00)",
-        ),
-        _turn(
-            "Stopwatch", action="CALL_TOOL", identity="known",
-            tool_name="finish_exploration", tool_arguments={
-                "reason": "The stopwatch was restored.",
-                "unreachable_evidence": [],
-            }),
-    ])
-
-    graph = loop.run_autonomous_traversal(runtime, stopped)
-
-    assert graph.stop_reason == "model_finished"
-    assert len(env.actions) == 3
-    assert list(runtime.temporary_states.values()) == [{
-        "page_name": "Stopwatch",
-        "control": "Start Button",
-        "before": "Stopped",
-        "current": "Stopped (00:00)",
-        "status": "restored",
-    }]
-
-
-def test_nested_restore_claim_cannot_close_the_original_state_chain(
+def test_legacy_temporary_state_checkpoint_is_read_only_audit_evidence(
     tmp_path,
 ) -> None:
-    screen = {"screenshot": _png("navy")}
+    screen = {"screenshot": _png("yellow")}
     runtime, _env, _agent = _runtime(tmp_path, screen, [])
-    state_key = "bedtime mode::activation mode"
-    runtime.temporary_states[state_key] = {
-        "page_name": "Bedtime mode",
-        "control": "Activation mode",
-        "before": "Based on schedule",
-        "current": "Off",
-        "status": "needs_restore",
-    }
-    history = []
-
-    loop._apply_temporary_state_report(
-        runtime,
-        loop.TemporaryStateReport(
-            status="restored",
-            page_name="Bedtime mode",
-            control="While charging at bedtime Radio Button",
-            before_value="Off",
-            current_value="While charging at bedtime",
-        ),
-        history,
-        preferred_state_key=state_key,
+    runtime.protocol_map.observe(
+        name="Clock", summary="Clock page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], commit_regions=False,
     )
-
-    assert runtime.temporary_states[state_key] == {
-        "page_name": "Bedtime mode",
-        "control": "Activation mode",
-        "before": "Based on schedule",
-        "current": "While charging at bedtime",
+    _complete_fixture_survey(runtime, "Clock", screen["screenshot"])
+    legacy_state = {
+        "page_name": "Clock",
+        "control": "Overflow menu",
+        "before": "closed",
+        "current": "open",
         "status": "needs_restore",
     }
-    assert history[-1]["outcome"] == "restore_did_not_reach_original_value"
+    runtime.temporary_states["clock::overflow menu"] = dict(legacy_state)
+    loop._checkpoint(runtime, [])
+
+    restored, _env, _agent = _runtime(tmp_path, screen, [])
+    restored.restore(str(Path(tmp_path) / "graph.json"))
+
+    assert restored.temporary_states == {
+        "clock::overflow menu": legacy_state,
+    }
+    loop._sync_exploration_task(restored)
+    assert restored.exploration_task is not None
+    assert restored.exploration_task.task_type == "survey_page"
+    assert restored.exploration_task.phase == "completion_ready"
+    assert loop._completion_gaps(restored) == [
+        "Clock: 旧 checkpoint 记录的临时状态“Overflow menu”仍未恢复"
+        "（原值“closed”，记录值“open”）；当前严格协议只保留"
+        "这条审计证据，不会自动修改界面",
+    ]
+
+    loop._checkpoint(restored, [])
+    saved = json.loads(
+        (Path(tmp_path) / "autonomous_temporary_states.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert saved["states"] == [legacy_state]
 
 
 def test_new_page_identity_commits_only_after_accept(tmp_path) -> None:
@@ -5952,7 +8304,6 @@ def test_new_page_identity_commits_only_after_accept(tmp_path) -> None:
                 tool_review={
                     "decision": "accept",
                     "reason": "The proposal matches the current screenshot.",
-                    "correction": "",
                 },
             ),
             _turn("Home", action="FINISH", identity="known"),
@@ -5974,7 +8325,7 @@ def test_new_page_identity_commits_only_after_accept(tmp_path) -> None:
     assert review["outcome"] == "accepted"
 
 
-def test_rejected_identity_is_not_committed_and_correction_reaches_retry(
+def test_rejected_identity_is_not_committed_and_reason_reaches_retry(
     tmp_path,
 ) -> None:
     screen = {"screenshot": _png("gray")}
@@ -6003,8 +8354,10 @@ def test_rejected_identity_is_not_committed_and_correction_reaches_retry(
                 "Settings", action="WAIT", target="identity correction",
                 tool_review={
                     "decision": "reject",
-                    "reason": "The proposal described the background.",
-                    "correction": "Judge the foreground Settings dialog.",
+                    "reason": (
+                        "The proposal described the background. "
+                        "Judge the foreground Settings dialog."
+                    ),
                 },
             ),
             _turn(
@@ -6017,7 +8370,6 @@ def test_rejected_identity_is_not_committed_and_correction_reaches_retry(
                 tool_review={
                     "decision": "accept",
                     "reason": "The corrected foreground identity is right.",
-                    "correction": "",
                 },
             ),
             _turn("Settings", action="FINISH", identity="known"),
@@ -6031,8 +8383,10 @@ def test_rejected_identity_is_not_committed_and_correction_reaches_retry(
     assert list(runtime.protocol_map.pages) == ["Settings"]
     assert requests[1]["previous_tool_feedback"] == {
         "decision": "reject",
-        "reason": "The proposal described the background.",
-        "correction": "Judge the foreground Settings dialog.",
+        "reason": (
+            "The proposal described the background. "
+            "Judge the foreground Settings dialog."
+        ),
     }
 
 
@@ -6067,7 +8421,6 @@ def test_uncertain_review_keeps_identity_pending_until_later_accept(
                 tool_review={
                     "decision": "uncertain",
                     "reason": "I need another comparison before accepting.",
-                    "correction": "",
                 },
             ),
             _turn(
@@ -6075,7 +8428,6 @@ def test_uncertain_review_keeps_identity_pending_until_later_accept(
                 tool_review={
                     "decision": "accept",
                     "reason": "The additional map check found no conflict.",
-                    "correction": "",
                 },
             ),
             _turn("Details", action="FINISH", identity="known"),
@@ -6132,7 +8484,6 @@ def test_pending_identity_can_be_reviewed_after_passive_frame_change(
             tool_review={
                 "decision": "accept",
                 "reason": "Only dynamic pixels changed; the surface is the same.",
-                "correction": "",
             },
         ),
     ])
@@ -6151,3 +8502,991 @@ def test_pending_identity_can_be_reviewed_after_passive_frame_change(
                    for item in trace["history"])
     assert any(item.get("outcome") == "accepted"
                for item in trace["history"])
+
+
+def _reviewable_entry_dispute_runtime(tmp_path):
+    screenshot = _png("teal")
+    screen = {"screenshot": screenshot}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    canonical, issue = runtime.protocol_map.observe(
+        name="Alarm editor",
+        summary="Alarm settings",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=screenshot,
+        commit_regions=False,
+    )
+    assert (canonical, issue) == ("Alarm editor", "")
+    scene = loop.ObservedScene(
+        state_id="state-alarm-editor",
+        screenshot=screenshot,
+        page_name="Alarm editor",
+        is_new=False,
+    )
+    _register_reviewed_main_region(
+        runtime, "Alarm editor", scene, screenshot)
+    entry_id = runtime.entry_ledger.record_agent_update(
+        page_name="Alarm editor",
+        region_name="Main",
+        frame_id=loop.screenshot_frame_id(screenshot),
+        observations=[{
+            "target": "Name input field",
+        }],
+    ).added[0]
+    runtime.exploration_task = ExplorationTask(
+        task_type="explore_entry",
+        task_id=f"explore:{entry_id}",
+        entry_id=entry_id,
+        page_name="Alarm editor",
+        region_name="Main",
+        target="Name input field",
+        phase="locate_entry",
+    )
+    return runtime, screenshot, entry_id
+
+
+def test_exact_entry_dispute_needs_reconciliation_before_ledger_change(
+    tmp_path,
+) -> None:
+    runtime, screenshot, entry_id = _reviewable_entry_dispute_runtime(
+        tmp_path)
+    requests = []
+
+    def reviewer(request):
+        requests.append(request)
+        return {
+            "independent_entries": [],
+            "deferred_entries": [],
+            "deferred_regions": [],
+            "reason_consistent": True,
+            "reason": (
+                "The visible text field only edits the current alarm and "
+                "opens no separate functional surface."
+            ),
+        }
+
+    runtime.entry_reviewer = reviewer
+    turn = _turn(
+        "Alarm editor",
+        action="CALL_TOOL",
+        identity="known",
+        tool_name="report_record_error",
+        tool_arguments={
+            "kind": "entry",
+            "subject": entry_id,
+            "observed_problem": (
+                "The visible Name field edits the current alarm; it is not a "
+                "separate function entry."
+            ),
+        },
+    )
+    history = []
+
+    loop._dispatch_tool_call(
+        runtime, turn, screenshot, "Alarm editor", history)
+
+    assert len(requests) == 1
+    assert requests[0]["entry_dispute"]["entry_id"] == entry_id
+    assert requests[0]["candidates"] == [{
+        "region_name": "Main", "target": "Name input field",
+    }]
+    record = runtime.entry_ledger.get(entry_id)
+    assert record.status.value == "discovered"
+    assert record.task_eligible is True
+    assert record.target == "Name input field"
+    review = history[-1]["tool_result"]["data"]["entry_review"]
+    assert review["verdict"] == "needs_reconciliation"
+    assert review["ledger_changed"] is False
+    assert history[-1]["tool_result"]["status"] == "reported"
+    assert runtime.protocol_map.record_errors[-1]["subject"] == entry_id
+
+    loop._sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "explore_entry"
+    assert runtime.exploration_task.entry_id == entry_id
+    assert any(
+        "Name input field" in gap and "尚未探索" in gap
+        for gap in loop._completion_gaps(runtime))
+
+
+def test_entry_dispute_reviewer_retention_preserves_task(
+    tmp_path,
+) -> None:
+    runtime, screenshot, entry_id = _reviewable_entry_dispute_runtime(
+        tmp_path)
+    runtime.entry_reviewer = lambda _request: {
+        "independent_entries": [{
+            "region_name": "Main", "target": "Name input field",
+        }],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "The control opens a separate editor surface.",
+    }
+    turn = _turn(
+        "Alarm editor",
+        action="CALL_TOOL",
+        identity="known",
+        tool_name="report_record_error",
+        tool_arguments={
+            "kind": "entry",
+            "subject": entry_id,
+            "observed_problem": "The control appears internal.",
+        },
+    )
+    history = []
+
+    loop._dispatch_tool_call(
+        runtime, turn, screenshot, "Alarm editor", history)
+
+    record = runtime.entry_ledger.get(entry_id)
+    assert record.status.value == "discovered"
+    assert record.task_eligible is True
+    review = history[-1]["tool_result"]["data"]["entry_review"]
+    assert review["verdict"] == "retained_entry"
+    assert review["ledger_changed"] is False
+
+
+def test_entry_dispute_cannot_reclassify_a_different_task_entry(
+    tmp_path,
+) -> None:
+    runtime, screenshot, entry_id = _reviewable_entry_dispute_runtime(
+        tmp_path)
+    reviewer_calls = []
+    runtime.entry_reviewer = lambda request: reviewer_calls.append(request)
+    turn = _turn(
+        "Alarm editor",
+        action="CALL_TOOL",
+        identity="known",
+        tool_name="report_record_error",
+        tool_arguments={
+            "kind": "entry",
+            "subject": "ae999",
+            "observed_problem": "This is not the dispatched Entry.",
+        },
+    )
+    history = []
+
+    loop._dispatch_tool_call(
+        runtime, turn, screenshot, "Alarm editor", history)
+
+    assert reviewer_calls == []
+    record = runtime.entry_ledger.get(entry_id)
+    assert record.status.value == "discovered"
+    assert record.task_eligible is True
+    review = history[-1]["tool_result"]["data"]["entry_review"]
+    assert review["verdict"] == "not_reviewed"
+    assert review["ledger_changed"] is False
+
+
+def test_existing_region_identity_fields_are_stable_and_resurvey_forces_review(
+    tmp_path,
+) -> None:
+    screenshot = _png("teal")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Home", summary="Home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-home", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name=page_name, regions=[{
+            "name": "Primary actions",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "summary": "Reviewed primary application actions.",
+            "equivalence_reason": "Reviewed as one stable functional component.",
+            "coverage_complete": False,
+        }]),
+        scene,
+        screenshot,
+        history,
+        region_reviewed=True,
+    ) == ""
+
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name=page_name, regions=[{
+            "name": "Primary actions",
+            "summary": "A newly worded summary.",
+            "equivalence_reason": "A newly worded identity reason.",
+            "coverage_complete": False,
+        }]),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+
+    region = loop._region_state(runtime, page_name).region("Primary actions")
+    assert region is not None
+    assert region["summary"] == "Reviewed primary application actions."
+    assert region["equivalence_reason"] == (
+        "Reviewed as one stable functional component.")
+    assert "summary" in history[-1]["feedback"]
+    runtime.pending_page_resurveys[loop._page_key(page_name)] = {
+        "page_name": page_name,
+    }
+    assert loop._region_review_required(
+        runtime,
+        loop.PageUpdate(page_name=page_name, regions=[{
+            "name": "Primary actions",
+            "coverage_complete": False,
+        }]),
+    ) is True
+
+
+def test_page_update_cannot_reuse_entry_evidence_across_region_refs(
+    tmp_path,
+) -> None:
+    screenshot = _png("olive")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Home", summary="Home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-home", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name=page_name, regions=[
+            {"name": "Navigation", "bbox_1000": [0, 0, 1000, 200],
+             "coverage_complete": False},
+            {"name": "Content", "bbox_1000": [0, 200, 1000, 1000],
+             "coverage_complete": False},
+        ]),
+        scene,
+        screenshot,
+        [],
+        region_reviewed=True,
+    ) == ""
+    representative_id = runtime.entry_ledger.record_agent_update(
+        page_name=page_name,
+        region_name="Navigation",
+        frame_id=loop.screenshot_frame_id(screenshot),
+        observations=[{"target": "Settings"}],
+    ).added[0]
+    pending = runtime.entry_ledger.begin_explicit_action(
+        representative_id,
+        frame_id=loop.screenshot_frame_id(screenshot),
+        page_name=page_name,
+    )
+    runtime.entry_ledger.finish_action(
+        pending.action_id,
+        action_executed=True,
+        outcome_verified=True,
+        result="Settings opened",
+    )
+
+    result = {}
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name=page_name, new_entries=[{
+            "region_name": "Content",
+            "target": "Settings shortcut",
+            "equivalent_to_entry_id": representative_id,
+        }]),
+        scene,
+        screenshot,
+        [],
+        result_out=result,
+    ) == ""
+
+    assert result["created_entries"] == []
+    assert result["rejected_items"][0]["error_code"] == (
+        "entry_region_scope_mismatch")
+
+
+def test_inconsistent_entry_review_commits_neither_entries_nor_coverage(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Timer controls",
+                "target": "Start button",
+            }],
+        ),
+        scene,
+        screenshot,
+        history,
+        review_region_names=["Timer controls"],
+    ) == ""
+    runtime.pending_page_resurveys[loop._page_key(page_name)] = {
+        "page_name": page_name,
+    }
+
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(independent_entries=[{
+            "region_name": "Timer controls",
+            "target": "Start button",
+        }]),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason="The stated coverage reason contradicts the screenshot.",
+        reason_consistent=False,
+    ) == ""
+
+    region = loop._region_state(runtime, page_name).region("Timer controls")
+    assert region is not None and region["coverage_complete"] is False
+    assert runtime.entry_ledger.entries == ()
+    assert loop._page_key(page_name) in runtime.pending_page_resurveys
+    audit = runtime.entry_review_audits["timer"]["timer controls"]
+    assert audit["status"] == "disagreement"
+    assert history[-1]["status"] == "disagreement"
+    assert history[-1]["ledger_committed"] is False
+    assert any(
+        "disagrees with the main survey reason" in gap
+        for gap in loop._completion_gaps(runtime)
+    )
+
+
+def test_repeated_wait_on_same_task_and_frame_is_rejected() -> None:
+    history = [{
+        "kind": "action",
+        "action": "WAIT",
+        "exploration_task_id": "survey:Home",
+        "frame_id": "frame-1",
+    }]
+    assert "already requested" in loop._repeat_wait_issue(
+        history,
+        task_id="survey:Home",
+        frame_id="frame-1",
+    )
+    assert loop._repeat_wait_issue(
+        history,
+        task_id="survey:Home",
+        frame_id="frame-2",
+    ) == ""
+
+
+
+def test_finish_accepts_exact_active_entry_after_two_recorded_attempts(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("purple")}
+    runtime, _env, _agent = _runtime(
+        tmp_path,
+        screen,
+        [_turn(
+            "Chats", action="CALL_TOOL", identity="known",
+            tool_name="finish_exploration", tool_arguments={
+                "reason": "The exact active entry remained unreachable.",
+                "unreachable_evidence": [{
+                    "page_name": "Chats",
+                    "entry_id": "ae1",
+                    "subject": "Contacts",
+                    "evidence": "Two recorded route attempts could not locate it.",
+                }],
+            },
+        )],
+    )
+    runtime.protocol_map.observe(
+        name="Chats", summary="Visible Chats", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], commit_regions=False,
+    )
+    _complete_fixture_survey(runtime, "Chats", screen["screenshot"])
+    entry_id = runtime.entry_ledger.record_agent_update(
+        page_name="Chats",
+        region_name="Main",
+        frame_id=loop.screenshot_frame_id(screen["screenshot"]),
+        observations=[{"target": "Contacts"}],
+    ).added[0]
+    runtime.resume_history = [
+        {
+            "kind": "action",
+            "action": "SCROLL",
+            "outcome": "no_visible_change",
+            "exploration_task_id": f"explore:{entry_id}",
+        },
+        {
+            "kind": "action",
+            "action": "CLICK",
+            "outcome": "observed_change",
+            "exploration_task_id": f"explore:{entry_id}",
+        },
+    ]
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert graph.stop_reason == "model_finished"
+    record = runtime.entry_ledger.get(entry_id)
+    assert record.status.value == "unresolved"
+    assert record.task_eligible is False
+    trace = json.loads(
+        (Path(tmp_path) / "autonomous_trace.json").read_text(encoding="utf-8"))
+    evidence = next(
+        item for item in trace["history"]
+        if item.get("kind") == "unreachable_evidence")
+    assert evidence["accepted_records"][0]["entry_id"] == entry_id
+
+
+def test_optional_equivalence_nulls_are_normalized_as_absent() -> None:
+    region, region_rejection = _normalize_page_region_item({
+        "name": "Courier information card",
+        "coverage_complete": True,
+        "equivalent_to_region_ref": None,
+    }, 0)
+    entry, entry_rejection = _normalize_new_entry_item({
+        "region_name": "Courier information card",
+        "target": "View courier button",
+        "equivalent_to_entry_id": None,
+    }, 0)
+
+    assert region_rejection is None
+    assert region is not None
+    assert region["equivalent_to_region_ref"] == ""
+    assert entry_rejection is None
+    assert entry is not None
+    assert entry["equivalent_to_entry_id"] == ""
+
+
+def test_region_probe_records_effect_without_creating_entry(tmp_path) -> None:
+    before = {"screenshot": _png("navy")}
+    after = {"screenshot": _png("green")}
+    changed_turn = _turn(
+        "Stopwatch", action="CALL_TOOL", identity="known",
+        tool_name="complete_region_probe",
+        tool_arguments={"reason": "Settle the completed Start probe."},
+        outcome="changed",
+        previous_reason="Start visibly changed the running status.",
+    )
+    changed_turn = replace(
+        changed_turn,
+        previous=replace(
+            changed_turn.previous,
+            business_effect=ObservedBusinessEffect(
+                effect_kind="state_change",
+                region_name="Stopwatch controls",
+                capability_name="Start stopwatch",
+                fact="stopwatch.status",
+                before_value="stopped",
+                after_value="running",
+                parameter_bindings={},
+            ),
+        ),
+    )
+    runtime, env, _agent = _runtime(
+        tmp_path, before, [
+            _turn(
+                "Stopwatch", action="CALL_TOOL", identity="known",
+                target="Start", tool_name="click",
+                tool_arguments={
+                    "target": "Start", "entry_id": "",
+                    "point_1000": [500, 500],
+                },
+            ),
+            changed_turn,
+            _turn(
+                "Stopwatch", action="CALL_TOOL", identity="known",
+                tool_name="complete_region_probe",
+                tool_arguments={
+                    "reason": (
+                        "The only remaining visible control stops the already "
+                        "covered running state; no new core operation remains."
+                    ),
+                },
+            ),
+            _turn(
+                "Stopwatch", action="CALL_TOOL", identity="known",
+                tool_name="finish_exploration",
+                tool_arguments={
+                    "reason": "The formal Region probe is complete.",
+                    "unreachable_evidence": [],
+                },
+            ),
+        ], [after], enable_region_probes=True,
+    )
+    runtime.protocol_map.observe(
+        name="Stopwatch", summary="Visible stopwatch", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before["screenshot"], commit_regions=False,
+    )
+    loop._register_scene(
+        runtime,
+        before["screenshot"],
+        _turn("Stopwatch", action="NONE", identity="known"),
+        "Stopwatch",
+    )
+    _complete_fixture_survey(
+        runtime, "Stopwatch", before["screenshot"],
+        region_names=("Stopwatch controls",),
+    )
+    runtime.click_reviewer = lambda _request: {
+        "decision": "approve",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "observed_target": "Start",
+        "risk": "safe",
+        "reason": "The point is centered on the visible Start control.",
+    }
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "model_finished"
+    assert len(env.actions) == 1
+    assert not runtime.entry_ledger.entries
+    attempt = graph.action_edges[0]["attempts"][0]
+    evidence = attempt["evidence"]
+    expected_region_ref = runtime.region_registry.region_ref(
+        "Stopwatch", "Stopwatch controls")
+    expected_element_uid = _action_element_uid(
+        expected_region_ref, "Start")
+    assert attempt["element_id"] == expected_element_uid
+    assert attempt["region"] == "Stopwatch controls"
+    assert evidence["region_probe_task"] is True
+    assert evidence["region_probe_start"] is True
+    assert evidence.get("entry_id", "") == ""
+    assert evidence["effect_observations"][0]["verdict"] == "supported"
+    capability_graph = induce_capability_graph(graph)
+    assert len(capability_graph["capabilities"]) == 1
+    capability = capability_graph["capabilities"][0]
+    assert capability["name"] == "Start stopwatch"
+    assert capability["entry_surfaces"][0]["entry_id"] == ""
+    assert capability["entry_surfaces"][0]["region_ref"]
+    assert capability["entry_surfaces"][0]["element_uid"] == (
+        expected_element_uid)
+    assert capability["execution_recipe"][0]["action_type"] == "CLICK"
+    assert capability["execution_recipe"][0]["selector"]["element_id"] == (
+        expected_element_uid)
+    assert capability["execution_recipe"][0]["selector"]["region_ids"] == [
+        expected_region_ref]
+    progress = next(iter(runtime.region_probe_progress.values()))
+    assert progress["status"] == "complete"
+    assert progress["completed_attempts"] == 1
+
+
+def test_region_probe_input_text_records_reviewed_input_and_query_recipe(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("white")}
+    after = {"screenshot": _png("blue")}
+    changed_turn = _turn(
+        "Search", action="CALL_TOOL", identity="known",
+        tool_name="complete_region_probe",
+        tool_arguments={"reason": "The visible query result was recorded."},
+        outcome="changed",
+        previous_reason="Typing Oslo visibly revealed matching results.",
+    )
+    changed_turn = replace(
+        changed_turn,
+        previous=replace(
+            changed_turn.previous,
+            business_effect=ObservedBusinessEffect(
+                effect_kind="query_result",
+                region_name="Search panel",
+                capability_name="Search cities",
+                fact="city.search_results",
+                before_value="empty",
+                after_value="Oslo result visible",
+                parameter_bindings={"query": "Oslo"},
+            ),
+        ),
+    )
+    runtime, env, _agent = _runtime(
+        tmp_path, before, [
+            _turn(
+                "Search", action="CALL_TOOL", identity="known",
+                target="City search field in Search panel",
+                tool_name="input_text",
+                tool_arguments={
+                    "target": "City search field in Search panel",
+                    "point_1000": [500, 500],
+                    "text": "Oslo",
+                },
+            ),
+            changed_turn,
+            _turn(
+                "Search", action="CALL_TOOL", identity="known",
+                tool_name="complete_region_probe",
+                tool_arguments={
+                    "reason": "No other safe core operation remains.",
+                },
+            ),
+            _turn(
+                "Search", action="CALL_TOOL", identity="known",
+                tool_name="finish_exploration",
+                tool_arguments={
+                    "reason": "The formal Region probe is complete.",
+                    "unreachable_evidence": [],
+                },
+            ),
+        ], [after], enable_region_probes=True,
+    )
+    runtime.protocol_map.observe(
+        name="Search", summary="Visible search", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before["screenshot"], commit_regions=False,
+    )
+    loop._register_scene(
+        runtime,
+        before["screenshot"],
+        _turn("Search", action="NONE", identity="known"),
+        "Search",
+    )
+    _complete_fixture_survey(
+        runtime, "Search", before["screenshot"],
+        region_names=("Search panel",),
+    )
+    review_requests = []
+
+    def review(request):
+        review_requests.append(dict(request))
+        return {
+            "decision": "approve",
+            "point_matches_target": True,
+            "target_matches_request": True,
+            "observed_target": "City search field in Search panel",
+            "risk": "safe",
+            "reason": "The point is inside the visible non-sensitive query field.",
+        }
+
+    runtime.click_reviewer = review
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "model_finished"
+    assert env.actions[0][0] == {
+        "action_type": "TYPING",
+        "parameters": {"x": 50, "y": 40, "text": "Oslo"},
+    }
+    assert review_requests == [{
+        "current_screenshot": before["screenshot"],
+        "target": "City search field in Search panel",
+        "point_1000": [500.0, 500.0],
+        "operation": "input_text",
+        "requested_text": "Oslo",
+    }]
+    assert not runtime.entry_ledger.entries
+    attempt = graph.action_edges[0]["attempts"][0]
+    region_ref = runtime.region_registry.region_ref(
+        "Search", "Search panel")
+    assert attempt["element_id"] == _action_element_uid(
+        region_ref, "City search field in Search panel")
+    assert attempt["region"] == "Search panel"
+    assert attempt["evidence"]["region_probe_task"] is True
+    assert attempt["evidence"]["validated_action"]["arguments"]["text"] == (
+        "Oslo")
+    action_record = next(
+        item for item in json.loads(
+            (Path(tmp_path) / "autonomous_trace.json").read_text("utf-8")
+        )["history"]
+        if item.get("kind") == "action"
+        and item.get("action") == "INPUT_TEXT"
+    )
+    assert action_record["action_tool_result"]["operation"] == "input_text"
+    assert action_record["action_tool_result"]["point_1000"] == [500.0, 500.0]
+    capability = induce_capability_graph(graph)["capabilities"][0]
+    assert capability["name"] == "Search cities"
+    assert capability["execution_recipe"][0]["action_type"] == "TYPING"
+    assert capability["execution_recipe"][0]["parameters"]["text"] == (
+        "{{query}}")
+    assert capability["execution_recipe"][0]["selector"] == {
+        "element_id": attempt["element_id"],
+        "element_label": "City search field in Search panel",
+        "region": "Search panel",
+        "region_ids": [region_ref],
+        "description": (
+            "enter reviewed query text in visible target "
+            "City search field in Search panel"
+        ),
+    }
+
+
+def test_region_probe_prioritizes_one_evidence_gap_then_moves_on(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("silver")}
+    runtime, _env, _agent = _runtime(
+        tmp_path, screen, [], enable_region_probes=True)
+    runtime.protocol_map.observe(
+        name="Clock", summary="Visible clock", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], commit_regions=False,
+    )
+    _complete_fixture_survey(
+        runtime, "Clock", screen["screenshot"],
+        region_names=("Untouched controls", "Observed controls"),
+    )
+    untouched_ref = _region_probe_ref(
+        runtime, "Clock", "Untouched controls")
+    observed_ref = _region_probe_ref(
+        runtime, "Clock", "Observed controls")
+
+    def append_supported_probe(probe_id: str, action_index: int) -> None:
+        runtime.graph.action_edges.append({
+            "action_edge_id": f"edge-{action_index}",
+            "attempts": [{
+                "attempt_id": f"attempt-{action_index}",
+                "action_index": action_index,
+                "committed": True,
+                "action": {
+                    "action_type": "CLICK",
+                    "selector": {"element_label": "Start"},
+                },
+                "evidence": {
+                    "region_probe_task": True,
+                    "region_probe_start": True,
+                    "probe_id": probe_id,
+                    "source_region_ref": observed_ref,
+                    "effect_observations": [{
+                        "capability_name": "Start stopwatch",
+                        "reason": (
+                            "The visible status changed from stopped to running."
+                        ),
+                        "effect_kind": "state_change",
+                        "observed_changes": [{
+                            "scope": {"region_ref": untouched_ref},
+                            "fact": "stopwatch.status",
+                            "before": "stopped",
+                            "after": "running",
+                        }],
+                        "parameter_bindings": {},
+                        "predicate_candidate": (
+                            "The stopwatch status visibly reads running."
+                        ),
+                        "verdict": "supported",
+                    }],
+                },
+            }],
+        })
+
+    append_supported_probe(f"probe:{observed_ref}:1", 1)
+    candidates = _region_probe_candidates(runtime)
+
+    assert candidates[0]["region_ref"] == observed_ref
+    assert _region_probe_capability_evidence(
+        runtime, untouched_ref) == []
+    runtime.exploration_task = _region_probe_task(
+        runtime, candidates[0])
+    task_view = loop._exploration_map_view(
+        runtime, None, screen["screenshot"])["task"]
+    assert "only one supported" in task_view["reason"]
+    assert task_view["known_capabilities"] == [{
+        "name": "Start stopwatch",
+        "effect": "The stopwatch status visibly reads running.",
+        "evidence": (
+            "Only one independent supported observation exists; repeat this "
+            "operation once when it is safe and reversible."
+        ),
+    }]
+
+    append_supported_probe(f"probe:{observed_ref}:2", 2)
+    candidates = _region_probe_candidates(runtime)
+
+    assert candidates[0]["region_ref"] == untouched_ref
+    repeated = _region_probe_effect_memory(runtime, observed_ref)
+    assert repeated[0]["evidence"].startswith(
+        "The repeated recipe and visible effect already agree")
+
+    runtime.region_probe_progress[observed_ref] = {"status": "complete"}
+    assert observed_ref not in {
+        item["region_ref"] for item in _region_probe_candidates(runtime)
+    }
+
+
+def test_complete_region_probe_closes_exact_region_without_gui_action(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("purple")}
+    runtime, env, _agent = _runtime(
+        tmp_path, screen, [
+            _turn(
+                "Clock", action="CALL_TOOL", identity="known",
+                tool_name="complete_region_probe",
+                tool_arguments={
+                    "reason": (
+                        "This Region only displays the current status and has "
+                        "no safe visible operation."
+                    ),
+                },
+            ),
+            _turn(
+                "Clock", action="CALL_TOOL", identity="known",
+                tool_name="finish_exploration",
+                tool_arguments={
+                    "reason": "All formal Region probes are closed.",
+                    "unreachable_evidence": [],
+                },
+            ),
+        ], enable_region_probes=True,
+    )
+    runtime.protocol_map.observe(
+        name="Clock", summary="Visible clock", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], commit_regions=False,
+    )
+    _complete_fixture_survey(
+        runtime, "Clock", screen["screenshot"],
+        region_names=("Status",),
+    )
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert graph.stop_reason == "model_finished"
+    assert env.actions == []
+    progress = next(iter(runtime.region_probe_progress.values()))
+    assert progress["status"] == "complete"
+    assert progress["completed_attempts"] == 0
+    saved = json.loads(
+        (Path(tmp_path) / "autonomous_regions.json").read_text("utf-8"))
+    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v5"
+    assert next(iter(saved["region_probe_progress"].values()))["status"] == (
+        "complete")
+
+
+def test_region_probe_records_reviewer_bound_no_effect(tmp_path) -> None:
+    screen = {"screenshot": _png("teal")}
+    runtime, _env, _agent = _runtime(
+        tmp_path, screen, [
+            _turn(
+                "Timer", action="CALL_TOOL", identity="known",
+                target="Pause", tool_name="click",
+                tool_arguments={
+                    "target": "Pause", "entry_id": "",
+                    "point_1000": [500, 500],
+                },
+            ),
+            _turn(
+                "Timer", action="CALL_TOOL", identity="known",
+                tool_name="complete_region_probe",
+                tool_arguments={"reason": "Settle the no-effect attempt."},
+                outcome="no_visible_change", matches_intent=False,
+                failure_kind="not_interactive",
+                previous_reason="Pause was activated but nothing changed.",
+            ),
+            _turn(
+                "Timer", action="CALL_TOOL", identity="known",
+                tool_name="complete_region_probe",
+                tool_arguments={
+                    "reason": (
+                        "No additional safe visible core operation remains "
+                        "after the exact Pause control had no effect."
+                    ),
+                },
+            ),
+            _turn(
+                "Timer", action="CALL_TOOL", identity="known",
+                tool_name="finish_exploration",
+                tool_arguments={
+                    "reason": "The Region probe is closed.",
+                    "unreachable_evidence": [],
+                },
+            ),
+        ], [screen], enable_region_probes=True,
+    )
+    runtime.protocol_map.observe(
+        name="Timer", summary="Visible timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], commit_regions=False,
+    )
+    loop._register_scene(
+        runtime,
+        screen["screenshot"],
+        _turn("Timer", action="NONE", identity="known"),
+        "Timer",
+    )
+    _complete_fixture_survey(
+        runtime, "Timer", screen["screenshot"],
+        region_names=("Timer controls",),
+    )
+    runtime.click_reviewer = lambda _request: {
+        "decision": "approve",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "observed_target": "Pause",
+        "risk": "safe",
+        "reason": "The point is centered on the visible Pause control.",
+    }
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert graph.stop_reason == "model_finished"
+    evidence = graph.action_edges[0]["attempts"][0]["evidence"]
+    effect = evidence["effect_observations"][0]
+    assert effect["effect_kind"] == "no_effect"
+    assert effect["verdict"] == "refuted"
+    assert induce_capability_graph(graph)["capabilities"] == []
+    progress = next(iter(runtime.region_probe_progress.values()))
+    assert progress["completed_attempts"] == 1
+    assert not runtime.entry_ledger.entries
+
+
+def test_region_probe_progress_survives_resume(tmp_path) -> None:
+    screen = {"screenshot": _png("orange")}
+    runtime, _env, _agent = _runtime(
+        tmp_path, screen, [], enable_region_probes=True)
+    runtime.protocol_map.observe(
+        name="Clock", summary="Visible clock", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], commit_regions=False,
+    )
+    _complete_fixture_survey(
+        runtime, "Clock", screen["screenshot"],
+        region_names=("Controls",),
+    )
+    region_ref = _region_probe_ref(runtime, "Clock", "Controls")
+    runtime.region_probe_progress[region_ref] = {
+        "status": "pending",
+        "page_name": "Clock",
+        "region_name": "Controls",
+        "completed_attempts": 2,
+        "successful_probes": 1,
+        "last_result": "One more safe visible operation may remain.",
+    }
+    loop._checkpoint(runtime, [])
+
+    restored, _env, _agent = _runtime(
+        tmp_path, screen, [], enable_region_probes=True)
+    restored.restore(str(Path(tmp_path) / "graph.json"))
+
+    expected_progress = {
+        region_ref: {
+            key: value
+            for key, value in runtime.region_probe_progress[region_ref].items()
+            if key not in {"successful_probes", "last_result"}
+        },
+    }
+    assert restored.region_probe_progress == expected_progress
+    loop._sync_exploration_task(restored)
+    assert restored.exploration_task is not None
+    assert restored.exploration_task.task_type == "probe_region"
+    assert restored.exploration_task.task_id.endswith(":3")

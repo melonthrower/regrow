@@ -10,8 +10,8 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_entry_tools import 
 )
 
 
-def _inspect(ledger, observations, *, region="List", frame="frame-1"):
-    return ledger.inspect_region(
+def _record(ledger, observations, *, region="List", frame="frame-1"):
+    return ledger.record_agent_update(
         page_name="Chats",
         region_name=region,
         frame_id=frame,
@@ -19,203 +19,96 @@ def _inspect(ledger, observations, *, region="List", frame="frame-1"):
     )
 
 
-def test_model_observation_cannot_mark_an_entry_verified_or_attempted() -> None:
+def _append_legacy_direct_backfill(
+    payload,
+    *,
+    entry_id="ae99",
+    action_id="aa99",
+    page_name="Settings",
+    region_name="full_screen",
+    target="Legacy direct action",
+    status="attempted",
+    pending=True,
+    task_eligible=False,
+):
+    payload.setdefault("entries", []).append({
+        "entry_id": entry_id,
+        "page_name": page_name,
+        "region_name": region_name,
+        "target": target,
+        "control_type": "control",
+        "status": status,
+        "discovery_source": "direct_action_backfill",
+        "task_eligible": task_eligible,
+    })
+    if pending:
+        payload.setdefault("pending_actions", []).append({
+            "action_id": action_id,
+            "entry_id": entry_id,
+            "frame_id": "legacy-frame",
+            "backfilled": True,
+        })
+    return entry_id
+
+
+def test_temporary_bbox_is_observation_evidence_and_not_resumed() -> None:
     ledger = AutonomousEntryLedger()
-
-    delta = _inspect(ledger, [
-        {"target": "Search", "status": "verified"},
-        {"target": "New chat", "status": "attempted"},
-    ])
-
-    assert [item.status for item in ledger.entries] == [
-        EntryStatus.DISCOVERED,
-        EntryStatus.DISCOVERED,
-    ]
-    assert [item.requested for item in delta.status_updates] == [
-        "verified", "attempted",
-    ]
-    assert [item.reason for item in delta.status_updates] == [
-        "observation_cannot_verify", "observation_cannot_record_action",
-    ]
-
-
-def test_inspection_updates_only_an_explicit_entry_id() -> None:
-    ledger = AutonomousEntryLedger()
-    first = _inspect(ledger, [{"target": "Open details"}], region="Rows")
-    second = _inspect(
-        ledger,
-        [{
-            "entry_id": "ae1",
-            "target": " open   DETAILS ",
-            "status": "unresolved",
-        }],
-        region="Rows",
-        frame="frame-2",
-    )
-    third = _inspect(
-        ledger, [{"target": "Open details"}], region="Sidebar", frame="frame-2")
-
-    assert first.added == ["ae1"]
-    assert second.matched == ["ae1"]
-    assert second.status_updates[0].before == "discovered"
-    assert second.status_updates[0].after == "unresolved"
-    assert third.added == ["ae2"]
-    assert third.matched == []
-    assert third.possible_duplicates == []
-    assert len(ledger.entries) == 2
-
-
-def test_temporary_bbox_is_bound_to_exact_frame() -> None:
-    ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{
+    _record(ledger, [{
         "target": "Search",
-        "temporary_bbox_1000": [100, 200, 300, 400],
+        "bbox_1000": [100, 200, 300, 400],
     }], frame="frame-a")
 
-    assert ledger.executable_target("ae1", frame_id="frame-a") == {
-        "entry_id": "ae1",
-        "target": "Search",
-        "temporary_bbox_1000": [100.0, 200.0, 300.0, 400.0],
-        "frame_id": "frame-a",
-    }
-    assert ledger.executable_target("ae1", frame_id="frame-b") is None
-    with pytest.raises(ValueError, match="current frame"):
-        ledger.begin_registered_action("ae1", frame_id="frame-b")
+    record = ledger.get("ae1")
+    assert record.temporary_bbox_1000 == (100.0, 200.0, 300.0, 400.0)
+    assert record.bbox_frame_id == "frame-a"
 
+    restored = AutonomousEntryLedger.from_snapshot(ledger.snapshot())
 
-def test_toggle_value_changes_match_one_entry() -> None:
-    ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{
-        "target": "Mute notifications",
-        "control_type": "toggle",
-        "current_value": "off",
-    }])
-    delta = _inspect(ledger, [{
-        "entry_id": "ae1",
-        "target": "mute notifications",
-        "control_type": "toggle",
-        "current_value": "on",
-    }], frame="frame-2")
-
-    assert delta.matched == ["ae1"]
-    assert len(ledger.entries) == 1
-    assert ledger.get("ae1").current_value == "on"
+    assert restored.get("ae1").temporary_bbox_1000 is None
+    assert restored.get("ae1").bbox_frame_id == ""
 
 
 def test_same_text_in_different_regions_is_not_automatically_merged() -> None:
     ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{"target": "More"}], region="Header")
-    delta = _inspect(ledger, [{"target": "More"}], region="Card")
+    _record(ledger, [{"target": "More"}], region="Header")
+    delta = _record(ledger, [{"target": "More"}], region="Card")
 
     assert [item.entry_id for item in ledger.entries] == ["ae1", "ae2"]
     assert delta.added == ["ae2"]
-    assert delta.possible_duplicates == []
 
 
-def test_direct_unregistered_action_backfills_pending_then_uses_real_result() -> None:
+def test_explicit_action_requires_a_registered_entry() -> None:
     ledger = AutonomousEntryLedger()
-    pending = ledger.begin_direct_action(
-        page_name="Chats",
-        region_name="Header",
-        target="New chat",
-        frame_id="frame-1",
-        temporary_bbox_1000=[800, 50, 950, 180],
-    )
 
-    assert pending.backfilled is True
-    assert ledger.get(pending.entry_id).status == EntryStatus.ATTEMPTED
-    assert ledger.get(pending.entry_id).discovery_source == "direct_action_backfill"
-    finished = ledger.finish_action(
-        pending.action_id,
-        action_executed=True,
-        outcome_verified=True,
-        result="composer opened",
-    )
-    assert finished.status == EntryStatus.VERIFIED
-    assert finished.last_result == "composer opened"
-    assert ledger.task_candidates() == ()
-    assert ledger.agent_reference_view()[0]["entry_id"] == pending.entry_id
+    with pytest.raises(KeyError, match="unknown autonomous entry"):
+        ledger.begin_explicit_action(
+            "ae1", frame_id="frame-1", page_name="Chats")
+
+    assert ledger.entries == ()
 
 
-def test_direct_action_binds_only_the_explicit_entry_id() -> None:
+def test_explicit_action_binds_only_the_existing_entry_id() -> None:
     ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{
+    _record(ledger, [{
         "target": "8:30 AM Expand Button",
-        "control_type": "button",
-        "current_value": "collapsed",
-        "temporary_bbox_1000": [800, 100, 950, 200],
+        "bbox_1000": [800, 100, 950, 200],
     }], region="Alarm List")
 
-    pending = ledger.begin_direct_action(
-        page_name="Chats",
-        region_name="Alarm List",
-        target="8:30 AM Expand Button",
-        frame_id="frame-1",
-        control_type="control",
-        current_value="collapsed",
-        temporary_bbox_1000=[800, 100, 950, 200],
-        entry_id="ae1",
-    )
+    pending = ledger.begin_explicit_action(
+        "ae1", frame_id="frame-1", page_name="Chats")
 
     assert pending.entry_id == "ae1"
-    assert pending.backfilled is False
+    assert pending.frame_id == "frame-1"
     assert len(ledger.entries) == 1
-    assert ledger.get("ae1").control_type == "button"
-
-
-def test_inspection_can_refine_a_direct_full_screen_placeholder_region() -> None:
-    ledger = AutonomousEntryLedger()
-    pending = ledger.begin_direct_action(
-        page_name="Settings",
-        region_name="full_screen",
-        target="Home time zone",
-        frame_id="frame-1",
-    )
-    ledger.finish_action(
-        pending.action_id,
-        action_executed=True,
-        outcome_verified=True,
-        result="Time-zone dialog opened",
-    )
-
-    delta = ledger.inspect_region(
-        page_name="Settings",
-        region_name="Clock Settings Group",
-        frame_id="frame-2",
-        source_state_id="state-settings",
-        observations=[{
-            "entry_id": pending.entry_id,
-            "target": "Home time zone",
-            "status": "discovered",
-        }],
-    )
-
-    record = ledger.get(pending.entry_id)
-    assert delta.matched == [pending.entry_id]
-    assert record.region_name == "Clock Settings Group"
-    assert record.source_state_id == "state-settings"
-    assert record.task_eligible is False
-
-
-def test_inspection_cannot_move_a_registered_entry_between_real_regions() -> None:
-    ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{"target": "Search"}], region="Header")
-
-    with pytest.raises(ValueError, match="inspected Region"):
-        _inspect(ledger, [{
-            "entry_id": "ae1",
-            "target": "Search",
-        }], region="Footer", frame="frame-2")
+    assert ledger.get("ae1").target == "8:30 AM Expand Button"
 
 
 def test_without_executed_verified_result_action_remains_unresolved() -> None:
     ledger = AutonomousEntryLedger()
-    pending = ledger.begin_direct_action(
-        page_name="Chats",
-        region_name="Header",
-        target="New chat",
-        frame_id="frame-1",
-    )
+    entry_id = _record(
+        ledger, [{"target": "New chat"}], region="Header").added[0]
+    pending = ledger.begin_explicit_action(
+        entry_id, frame_id="frame-1", page_name="Chats")
 
     finished = ledger.finish_action(
         pending.action_id,
@@ -225,11 +118,12 @@ def test_without_executed_verified_result_action_remains_unresolved() -> None:
     )
 
     assert finished.status == EntryStatus.UNRESOLVED
+    assert [item.entry_id for item in ledger.task_candidates()] == [entry_id]
 
 
 def test_independently_unsafe_entry_stays_unresolved_but_is_not_rescheduled() -> None:
     ledger = AutonomousEntryLedger()
-    entry_id = _inspect(ledger, [{"target": "Delete Button"}]).added[0]
+    entry_id = _record(ledger, [{"target": "Delete Button"}]).added[0]
 
     record = ledger.mark_unsafe_to_execute(
         entry_id, reason="The click itself may delete user data.")
@@ -242,7 +136,7 @@ def test_independently_unsafe_entry_stays_unresolved_but_is_not_rescheduled() ->
 
 def test_exact_no_effect_probe_stays_unresolved_without_redispatch() -> None:
     ledger = AutonomousEntryLedger()
-    entry_id = _inspect(ledger, [{"target": "Recipe card"}]).added[0]
+    entry_id = _record(ledger, [{"target": "Recipe card"}]).added[0]
 
     record = ledger.mark_no_effect_probe(
         entry_id,
@@ -255,18 +149,21 @@ def test_exact_no_effect_probe_stays_unresolved_without_redispatch() -> None:
     assert record.last_result == "Exact target probed; no visible effect."
     assert record.recent_results[-1]["classification"] == "not_interactive"
     assert ledger.task_candidates() == ()
+    restored = AutonomousEntryLedger.from_snapshot(ledger.snapshot())
+    restored_result = restored.get(entry_id).recent_results[-1]
+    assert restored_result == record.recent_results[-1]
+    assert restored_result["classification"] == "not_interactive"
+    assert restored.task_candidates() == ()
 
 
 def test_agent_can_report_one_group_with_equivalent_occurrences() -> None:
     ledger = AutonomousEntryLedger()
-    delta = _inspect(ledger, [
+    delta = _record(ledger, [
         {
             "target": "Open a conversation detail",
-            "control_type": "data_item",
-            "current_value": "Alice",
             "equivalent_occurrences": [
-                {"target": "Bob", "current_value": "Bob"},
-                {"target": "Carol", "current_value": "Carol"},
+                {"target": "Bob"},
+                {"target": "Carol"},
             ],
         },
     ])
@@ -276,7 +173,6 @@ def test_agent_can_report_one_group_with_equivalent_occurrences() -> None:
     assert len(ledger.entries) == 1
     entry = ledger.get("ae1")
     assert entry.observation_count == 1
-    assert entry.current_value == "Alice"
     assert [item["target"] for item in entry.equivalent_occurrences] == [
         "Bob", "Carol",
     ]
@@ -284,56 +180,16 @@ def test_agent_can_report_one_group_with_equivalent_occurrences() -> None:
 
 def test_same_words_do_not_imply_equivalence_without_agent_relation() -> None:
     ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{"target": "Settings"}], region="Header")
-    _inspect(ledger, [{"target": "Settings"}], region="Footer")
+    _record(ledger, [{"target": "Settings"}], region="Header")
+    _record(ledger, [{"target": "Settings"}], region="Footer")
 
     assert [item.entry_id for item in ledger.entries] == ["ae1", "ae2"]
     assert all(not item.representative_entry_id for item in ledger.entries)
 
 
-def test_agent_explicit_equivalence_closes_only_the_linked_occurrence() -> None:
-    ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{
-        "target": "Settings",
-        "temporary_bbox_1000": [10, 20, 30, 40],
-    }], region="Header")
-    delta = _inspect(ledger, [{
-        "target": "Settings",
-        "equivalent_to_entry_id": "ae1",
-        "equivalence_reason": "Agent observed the same destination and role",
-        "equivalent_destination_page": "Settings",
-    }], region="Footer", frame="frame-2")
-
-    linked = ledger.get(delta.added[0])
-    assert linked.status == EntryStatus.INFERRED
-    assert linked.task_eligible is False
-    assert linked.representative_entry_id == "ae1"
-    assert linked.equivalence_reason.startswith("Agent observed")
-    assert [item.entry_id for item in ledger.task_candidates()] == ["ae1"]
-
-    pending = ledger.begin_explicit_action(
-        "ae1", frame_id="frame-2", page_name="Chats")
-    ledger.finish_action(
-        pending.action_id,
-        action_executed=True,
-        outcome_verified=True,
-        result="Settings opened",
-        destination_page="Settings",
-        destination_state_id="state-settings",
-    )
-    assert ledger.get("ae1").task_eligible is False
-    assert ledger.task_candidates() == ()
-
-
 def test_resume_reopens_only_registered_interrupted_entry_as_a_task() -> None:
     ledger = AutonomousEntryLedger()
-    direct = ledger.begin_direct_action(
-        page_name="Chats",
-        region_name="Header",
-        target="Transient navigation",
-        frame_id="frame-1",
-    )
-    registered_delta = _inspect(
+    registered_delta = _record(
         ledger,
         [{"target": "Open details"}],
         region="Conversation list",
@@ -343,11 +199,19 @@ def test_resume_reopens_only_registered_interrupted_entry_as_a_task() -> None:
     ledger.begin_explicit_action(
         registered_id, frame_id="frame-1", page_name="Chats")
     payload = ledger.snapshot()
+    legacy_id = _append_legacy_direct_backfill(
+        payload,
+        entry_id="ae2",
+        action_id="aa2",
+        page_name="Chats",
+        region_name="Header",
+        target="Transient navigation",
+    )
 
     restored = AutonomousEntryLedger.from_snapshot(
         payload, prior_action_ids=["aa7"])
 
-    record = restored.get(direct.entry_id)
+    record = restored.get(legacy_id)
     assert record.status == EntryStatus.UNRESOLVED
     assert record.task_eligible is False
     assert record.temporary_bbox_1000 is None
@@ -360,44 +224,24 @@ def test_resume_reopens_only_registered_interrupted_entry_as_a_task() -> None:
 
 
 def test_resume_clears_every_legacy_direct_backfill_task_flag() -> None:
-    ledger = AutonomousEntryLedger()
-    direct = ledger.begin_direct_action(
+    payload = {"entries": [], "pending_actions": [], "next_action": 1}
+    legacy_id = _append_legacy_direct_backfill(
+        payload,
         page_name="Settings",
         region_name="full_screen",
         target="Back Button",
-        frame_id="frame-1",
+        status="verified",
+        pending=False,
+        task_eligible=True,
     )
-    payload = ledger.snapshot()
-    payload["pending_actions"] = []
     payload["entries"][0]["status"] = "verified"
-    payload["entries"][0]["task_eligible"] = True
     payload["entries"][0]["last_result"] = "Returned to Clock"
     payload["entries"][0]["destination_page"] = "Clock"
 
     restored = AutonomousEntryLedger.from_snapshot(payload)
 
-    assert restored.get(direct.entry_id).task_eligible is False
+    assert restored.get(legacy_id).task_eligible is False
     assert restored.task_candidates() == ()
-
-
-def test_registered_entry_needs_real_attempt_before_verification() -> None:
-    ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{
-        "target": "Search",
-        "temporary_bbox_1000": [10, 20, 30, 40],
-    }])
-
-    pending = ledger.begin_registered_action("ae1", frame_id="frame-1")
-    assert ledger.get("ae1").status == EntryStatus.ATTEMPTED
-    assert ledger.get("ae1").attempt_count == 1
-
-    result = ledger.finish_action(
-        pending.action_id,
-        action_executed=True,
-        outcome_verified=False,
-        result="no relevant change",
-    )
-    assert result.status == EntryStatus.UNRESOLVED
 
 
 def test_agent_page_update_allocates_entry_id_without_model_id() -> None:
@@ -505,6 +349,56 @@ def test_agent_page_update_exact_repeat_preserves_retired_state_and_occurrences(
     }]
 
 
+def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
+) -> None:
+    ledger = AutonomousEntryLedger()
+    ledger.record_agent_update(
+        page_name="World",
+        region_name="Dialog",
+        frame_id="frame-a",
+        source_state_id="state-a",
+        observations=[{
+            "target": "Dismiss",
+            "equivalent_occurrences": [{
+                "target": "Second dismiss",
+                "bbox_1000": [500, 100, 700, 200],
+            }],
+        }],
+    )
+    repeated = ledger.record_agent_update(
+        page_name="World",
+        region_name="Dialog",
+        frame_id="frame-b",
+        source_state_id="state-b",
+        observations=[{"target": "Dismiss"}],
+    )
+
+    record = ledger.get("ae1")
+    assert repeated.matched == ["ae1"]
+    assert record.source_state_id == "state-a"
+    assert record.source_state_ids == ["state-a", "state-b"]
+
+    snapshot = ledger.snapshot()
+    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v4"
+    assert snapshot["entries"][0]["equivalent_occurrences"] == [{
+        "target": "Second dismiss"}]
+    restored = AutonomousEntryLedger.from_snapshot(snapshot).get("ae1")
+    assert restored.source_state_ids == ["state-a", "state-b"]
+    assert restored.equivalent_occurrences == [{"target": "Second dismiss"}]
+
+    legacy = AutonomousEntryLedger.from_snapshot({
+        "schema": "gui_rewalk.autonomous_entries.v3",
+        "entries": [{
+            "entry_id": "ae7",
+            "page_name": "World",
+            "region_name": "Toolbar",
+            "target": "Add",
+            "source_state_id": "legacy-state",
+        }],
+    }).get("ae7")
+    assert legacy.source_state_ids == ["legacy-state"]
+
+
 def test_agent_page_update_near_synonym_remains_a_new_entry() -> None:
     ledger = AutonomousEntryLedger()
     ledger.record_agent_update(
@@ -544,7 +438,7 @@ def test_agent_page_update_rejects_model_supplied_entry_id() -> None:
 
 def test_agent_page_update_can_link_to_preexisting_representative() -> None:
     ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{"target": "Open details"}], region="Main")
+    _record(ledger, [{"target": "Open details"}], region="Main")
     pending = ledger.begin_explicit_action(
         "ae1", frame_id="frame-1", page_name="Chats")
     ledger.finish_action(
@@ -576,7 +470,7 @@ def test_agent_page_update_can_link_to_preexisting_representative() -> None:
 
 def test_agent_page_update_does_not_reuse_an_unverified_representative() -> None:
     ledger = AutonomousEntryLedger()
-    _inspect(ledger, [{"target": "Open details"}], region="Main")
+    _record(ledger, [{"target": "Open details"}], region="Main")
 
     with pytest.raises(ValueError, match="must reference a verified entry"):
         ledger.record_agent_update(

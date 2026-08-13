@@ -6,8 +6,11 @@ from copy import deepcopy
 import hashlib
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ..prompts.interface_scope import CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH
+from .autonomous_turn import _page_key
 
-REGION_REVIEW_PROMPT = """\
+
+REGION_REVIEW_PROMPT = f"""\
 你是独立 Region Reviewer，只复核主探索 Agent 在最新完整截图上提出的 Region 划分，不规划动作，也不替主 Agent
 虚构截图中不存在的组件。框架会提供主 Agent 的顶层 reason、拟登记 Regions/entries、当前已登记 Regions，以及本次
 被引用的共享 Region 候选。
@@ -18,9 +21,19 @@ Region 是用于全局去重和入口身份复用的稳定功能组件身份，�
 功能身份必须来自容器内具体、稳定的主要组件和入口语义。“承载当前页面内容”“中心工作区”或“主视图容器”只描述
 外层布局槽位，不是足以合并 Region 的功能角色；比较时必须越过外层矩形，检查里面实际执行什么功能。
 
-若 review_attempt 大于 1，previous_review 是你上一轮的完整裁决。主 Agent 已看到它，并用新的完整 proposal 和
-main_agent_reason 回应。结合最新截图判断它是否真正修正了缺口，或用具体视觉证据说明为什么仍不成立；不要仅重复
-上一轮结论。最多进行三次 Reviewer 裁决，第三次仍不能 approve 时框架以拒绝结束。
+先按以下共享定义确定当前唯一的目标应用 active interaction surface：
+{CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH}
+只展示状态、说明或反馈，用户忽略后仍可继续当前页面操作、且不产生新操作路径的内容属于 passive visual information；
+它不属于当前操作界面，也不能登记为 Region。若它遮挡 proposed Region，只影响本轮能否可靠审核被遮挡组件：看不清
+时返回 uncertain，不得为了覆盖遮挡物而创建 Region。应用自己的菜单、对话框、抽屉、搜索/命令面板等，只有实际成为
+上述当前操作界面时才单独审核；短暂出现本身既不能证明、也不能否定 Region。普通应用页只审核应用窗口自身；桌面
+顶栏、Dock/任务栏、IME、其他应用内容以及最小化、最大化/还原、关闭等窗口管理控件永远不属于目标应用 Region。
+
+若输入含 review_conversation，其中会用自然语言完整转交上一轮裁决、具体问题、Reviewer 理由，以及这是同一讨论中
+的第几次复核。主 Agent 已看到这些内容，并用新的完整 proposal 和 main_agent_reason 回应。结合最新截图判断它是否
+真正修正了缺口，或用具体视觉证据说明为什么仍不成立；不要仅重复上一轮结论。最多进行三次 Reviewer 裁决，第三次
+仍不能 approve 时框架以拒绝结束。每一轮都从最新截图重新审核整份 proposal；旧争议只是待核验的上下文，不是本轮
+应维持的答案，也不能因主 Agent 声称“已修正”就奖励性 approve。
 
 只完成两项检查：
 1. partition：判断当前 proposal 是否把截图中的主要功能表面划分成合理的组件组。你不逐按钮审核入口覆盖，
@@ -30,11 +43,24 @@ main_agent_reason 回应。结合最新截图判断它是否真正修正了缺�
    多个碎片 Region，在 partition_issues 中直接说明划分问题。只有截图中确有一个尚无归属、可独立调查的功能表面
    时，才报告缺少组件组，不能用按钮名代替组件组名称。
 
-   不要求把装饰、静态留白或不影响判断的临时横幅拆成 Region。应用内全局或顶级导航若会切换独立功能内容，
-   应作为一个功能组件组纳入划分；不能仅因为它属于顶栏、应用外壳或全局切换而省略。当前已选中的无效果标签
-   可以不登记为入口，但不能据此忽略整个导航组。最小化、最大化/还原和关闭属于窗口管理，不构成应用功能
-   Region，也不要求后续探索；其余可见应用控件应能归属于某个合理的功能组件组，但是否遗漏具体入口仍交给
-   Entry Reviewer。
+   先确认表面属于当前操作界面，再用粗粒度组件边界判断：能独立出现、消失、替换、滚动，或承担稳定工具、导航、
+   内容角色可以帮助划分边界，但“能独立出现或消失”不能单独证明 Region 身份。同一功能视图中仅由标题、卡片或
+   视觉分栏区分、总是共同出现和替换的内部小节应合并。主编辑区、画布、列表、终端内容区等只要有明确稳定的应用
+   功能角色，就是有效 Region，不能仅因它承载动态内容就责为通用布局槽位。Region 是否成立不取决于入口数量；
+   只有一个入口的独立功能组件同样可以成立。
+
+   完整新划分中的每个 proposed Region 都应有非空 bbox_1000，近似紧密覆盖该组件在完整截图中的当前可见范围。
+   bbox_1000 固定使用相对完整截图的 [left, top, right, bottom] 归一化坐标，不是 [x, y, width, height]。
+   审核 bbox 时逐个查看 R 框实际圈入的最外侧 UI 内容；summary 或 reason 声称“已排除”不能代替视觉核对。
+   任一窗口管理控件实际落入 R 框就是 partition issue。sibling Region 可以接边或有轻微边界误差，但不能使用
+   相同大框、明显重复覆盖，或让一个外层 Page/对话框框吞并其他 sibling。其他几何问题只在明显不成立时报告，
+   不要求像素级精确。
+
+   partition_issues 只能要求改变 Region 集合、组件边界、active-surface 归属或跨页等价关系。proposed_entries 只帮助
+   理解 owner，不能把具体入口的增删、改名或遗漏变成划分问题；只要一个控件能归入某个 proposed Region，就必须留给
+   Entry Reviewer。只有截图中存在无法合理归属到任何 proposed Region 的独立功能组件组时，才报告 missing component
+   group。应用内全局或顶级导航若会切换独立功能内容，应作为一个功能组件组纳入划分；不能仅因为它属于顶栏、应用
+   外壳或全局切换而省略。最小化、最大化/还原和关闭属于窗口管理，不构成应用功能 Region，也不要求后续探索。
 2. equivalence：逐一复核 proposal 中引用 equivalent_to_region_ref 的 Region。same 的必要条件是候选
    component_signature 中列出的具体主要组件及关键入口功能与当前可见组件对应。若候选的具体入口在当前由服务不同
    功能的入口取代，或主要组件已经换成另一组控件，必须判 different；不能把“都是空状态加主按钮”“都是控件面板”
@@ -48,9 +74,8 @@ main_agent_reason 回应。结合最新截图判断它是否真正修正了缺�
    工具栏或导航组件组中的入口可以承担不同动作，不能只因某个入口是创建动作、其他入口是切换动作就把该入口拆成新 Region。
 
 同时检查主 Agent 的 reason 是否与截图、proposal 和上述划分规则一致。若理由与视觉证据或 proposal 矛盾，
-把具体矛盾写入 partition_issues；不再另设一致性布尔值。被通知、弹窗或其他前景层完全遮住的组件不能根据主 Agent
-描述、应用惯例或历史画面补全为当前可见。若遮挡使组件边界无法可靠判断，返回 uncertain；不要把入口级遗漏
-升级成 Region 划分问题，也不要只做关键词匹配。
+把具体矛盾写入 partition_issues；不再另设一致性布尔值。不能根据主 Agent 描述、应用惯例或历史画面补全被完全遮住的
+组件，也不要只做关键词匹配。
 
 decision=approve 仅当 partition_issues 为空，且每条等价检查都有明确 same 或 different 结论。划分不合理或理由矛盾时
 reject；关键视觉证据不足时 uncertain。equivalence_checks 必须与本次 proposal 中实际引用的
@@ -117,6 +142,34 @@ def screenshot_frame_id(screenshot: bytes) -> str:
     return hashlib.sha256(screenshot).hexdigest()
 
 
+def _region_for_point(
+    state: "AutonomousRegionState",
+    point_1000: Optional[Sequence[float]],
+) -> str:
+    """Resolve one current-frame point to the smallest containing Region."""
+    if point_1000 is None:
+        return "full_screen"
+    x, y = float(point_1000[0]), float(point_1000[1])
+    snapshot = state.snapshot()
+    names = {
+        _page_key(region.get("name")): str(region.get("name") or "")
+        for region in snapshot.get("regions") or []
+    }
+    matches = []
+    for key, bound in (snapshot.get("current_bboxes") or {}).items():
+        if bound.get("frame_id") != state.current_frame_id:
+            continue
+        bbox = bound.get("bbox_1000") or []
+        if len(bbox) != 4 or not (
+                bbox[0] <= x <= bbox[2] and bbox[1] <= y <= bbox[3]):
+            continue
+        matches.append(((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]), key))
+    if not matches:
+        return "full_screen"
+    _area, key = min(matches)
+    return names.get(key) or "full_screen"
+
+
 def _text(value: Any, *, limit: int) -> str:
     return " ".join(str(value or "").strip().split())[:limit]
 
@@ -144,6 +197,7 @@ class AutonomousRegionState:
 
     def __init__(self) -> None:
         self.current_frame_id = ""
+        self.current_state_id = ""
         self._regions: Dict[str, Dict[str, Any]] = {}
         self._current_bboxes: Dict[str, Dict[str, Any]] = {}
 
@@ -181,13 +235,20 @@ class AutonomousRegionState:
             }
         return state
 
-    def observe_frame(self, frame_id: str) -> Dict[str, Any]:
+    def observe_frame(
+        self, frame_id: str, state_id: str = "",
+    ) -> Dict[str, Any]:
         frame_id = _text(frame_id, limit=128)
+        state_id = _text(state_id, limit=160)
         if not frame_id:
             raise RegionProtocolError("frame_id must be non-empty")
-        if frame_id == self.current_frame_id:
+        if (
+            frame_id == self.current_frame_id
+            and state_id == self.current_state_id
+        ):
             return {"changed": False}
         self.current_frame_id = frame_id
+        self.current_state_id = state_id
         self._current_bboxes.clear()
         return {"changed": True}
 
@@ -247,6 +308,7 @@ class AutonomousRegionState:
         bbox = patch["bbox_1000"]
         if bbox is not None:
             self._current_bboxes[region_key] = {
+                "state_id": self.current_state_id,
                 "frame_id": frame_id,
                 "bbox_1000": list(bbox),
             }
@@ -302,6 +364,7 @@ class AutonomousRegionState:
                 "complete" if region["coverage_complete"] else "partial")
         return {
             "schema": "gui_rewalk.autonomous_regions.v5",
+            "current_state_id": self.current_state_id,
             "current_frame_id": self.current_frame_id,
             "regions": regions,
             "current_bboxes": deepcopy(self._current_bboxes),
@@ -338,6 +401,7 @@ class AutonomousRegionRegistry:
         *,
         page_name: str,
         region_name: str,
+        state_id: str = "",
         summary: str = "",
         equivalent_to_region_ref: str = "",
         reason: str = "",
@@ -345,6 +409,7 @@ class AutonomousRegionRegistry:
         """Bind an occurrence; return ``(kept_ref, merged_old_ref)``."""
         page_name = _text(page_name, limit=160)
         region_name = _text(region_name, limit=160)
+        state_id = _text(state_id, limit=160)
         if not page_name or not region_name:
             raise RegionProtocolError(
                 "Region group binding requires page_name and region_name")
@@ -382,6 +447,7 @@ class AutonomousRegionRegistry:
         occurrence = {
             "page_name": page_name,
             "region_name": region_name,
+            "state_ids": [state_id] if state_id else [],
         }
         if reason:
             occurrence["reason"] = _text(reason, limit=500)
@@ -392,8 +458,11 @@ class AutonomousRegionRegistry:
         ), None)
         if existing is None:
             group["occurrences"].append(occurrence)
-        elif reason:
-            existing["reason"] = occurrence["reason"]
+        else:
+            if state_id and state_id not in existing.get("state_ids", []):
+                existing.setdefault("state_ids", []).append(state_id)
+            if reason:
+                existing["reason"] = occurrence["reason"]
         self._occurrences[key] = region_ref
         return region_ref, merged_old_ref
 
@@ -407,7 +476,7 @@ class AutonomousRegionRegistry:
         if not keep.get("summary") and drop.get("summary"):
             keep["summary"] = drop["summary"]
         known = {
-            self._occurrence_key(item.get("page_name"), item.get("region_name"))
+            self._occurrence_key(item.get("page_name"), item.get("region_name")): item
             for item in keep.get("occurrences") or []
         }
         for occurrence in drop.get("occurrences") or []:
@@ -415,16 +484,33 @@ class AutonomousRegionRegistry:
                 occurrence.get("page_name"), occurrence.get("region_name"))
             if key not in known:
                 keep["occurrences"].append(deepcopy(occurrence))
-                known.add(key)
+                known[key] = keep["occurrences"][-1]
+            else:
+                target = known[key]
+                for state_id in occurrence.get("state_ids") or []:
+                    if state_id and state_id not in target.setdefault(
+                            "state_ids", []):
+                        target["state_ids"].append(state_id)
             self._occurrences[key] = keep_ref
         del self._groups[drop_ref]
+
+    def has_state_occurrence(self, page_name: str, state_id: str) -> bool:
+        """Return whether one accepted Region occurrence belongs to this State."""
+        page_key = _key(page_name)
+        state_id = _text(state_id, limit=160)
+        return any(
+            _key(item.get("page_name")) == page_key
+            and state_id in (item.get("state_ids") or [])
+            for group in self._groups.values()
+            for item in group.get("occurrences") or []
+        )
 
     def candidates(self) -> List[Dict[str, Any]]:
         return [deepcopy(group) for group in self._groups.values()]
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_region_groups.v1",
+            "schema": "gui_rewalk.autonomous_region_groups.v2",
             "next_region": self._next_region,
             "groups": self.candidates(),
         }
@@ -466,9 +552,24 @@ class AutonomousRegionRegistry:
                 region_name = _text(occurrence.get("region_name"), limit=160)
                 if not page_name or not region_name:
                     continue
+                state_ids = []
+                raw_state_ids = occurrence.get("state_ids") or []
+                if not isinstance(raw_state_ids, list):
+                    raw_state_ids = []
+                legacy_state_id = _text(
+                    occurrence.get("state_id"), limit=160)
+                values = (
+                    ([legacy_state_id] if legacy_state_id else [])
+                    + raw_state_ids
+                )
+                for value in values:
+                    state_id = _text(value, limit=160)
+                    if state_id and state_id not in state_ids:
+                        state_ids.append(state_id)
                 normalized = {
                     "page_name": page_name,
                     "region_name": region_name,
+                    "state_ids": state_ids,
                 }
                 if occurrence.get("reason"):
                     normalized["reason"] = _text(
@@ -509,6 +610,7 @@ __all__ = [
     "AutonomousRegionState",
     "RegionProtocolError",
     "StaleFrameError",
+    "_region_for_point",
     "normalize_bbox_1000",
     "screenshot_frame_id",
 ]

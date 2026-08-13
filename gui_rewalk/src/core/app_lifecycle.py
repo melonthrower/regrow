@@ -9,7 +9,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import re
 import time
 from dataclasses import dataclass
@@ -260,29 +259,6 @@ def _get_app_window_bbox(env, app_name: str):
     return None
 
 
-def _active_window_wm_class(env) -> str:
-    """Return the WM_CLASS of the active desktop window, or an empty string."""
-    if mobile_ops.is_android_env(env):
-        return ""
-    try:
-        payload = json.dumps({
-            "command": ["bash", "-lc",
-                        "xprop -id $(xprop -root _NET_ACTIVE_WINDOW | "
-                        "grep -o '0x[0-9a-f]*') WM_CLASS"],
-            "shell": False,
-        })
-        resp = requests.post(
-            env.controller.http_server + "/execute",
-            headers={"Content-Type": "application/json"},
-            data=payload, timeout=10,
-        )
-        out = resp.json().get("output", "") or ""
-        if "=" in out:
-            return out.split("=", 1)[1].strip()
-        return out.strip()
-    except Exception as e:
-        logger.debug("_active_window_wm_class failed: %s", e)
-        return ""
 
 
 @dataclass(frozen=True)

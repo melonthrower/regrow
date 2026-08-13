@@ -1,4 +1,4 @@
-"""Offline current-prompt response stub for the Mingle fixture."""
+"""Offline legacy response stub accepted by the current Qwen parser."""
 
 from __future__ import annotations
 

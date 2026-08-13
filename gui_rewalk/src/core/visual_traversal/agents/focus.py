@@ -52,6 +52,3 @@ class AppFocusGuard:
             else "unknown"
         )
         return verdict
-
-
-# ── Exploration memory (semantic, cross-page) ─────────────────────────────

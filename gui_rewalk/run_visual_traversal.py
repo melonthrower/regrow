@@ -7,8 +7,8 @@ Two modes:
                                      screenshot and write structured artifacts.
                                      No VM is started.
 
-  --autonomous-agent                Let one Codex multimodal model observe,
-                                     act and assess results directly.
+  --autonomous-agent                Let the autonomous VLM (Qwen by default)
+                                     observe, act and assess results directly.
 
   (default)                         Guided semantic visual traversal.
 
@@ -110,10 +110,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max_actions", type=int, default=100)
     p.add_argument(
         "--require_complete", action="store_true",
-        help="Return a non-zero exit code unless the persisted schema-v3 graph "
-             "passes the traversal completion certificate (frontier, scrolling, "
-             "controls, state restoration, Page/Variant, routing and capability "
-             "checks)")
+        help="Return a non-zero exit code unless the selected traversal mode "
+             "closes its persisted completion checks. Guided runs use the "
+             "schema-v3 certificate; autonomous runs use ledger closure.")
     p.add_argument(
         "--no_navigation_effect_verify", dest="verify_navigation_effect",
         action="store_false", default=True,
@@ -255,6 +254,53 @@ def write_completion_certificate(graph, output_root: str) -> dict:
         "traversal completion certificate: status=%s failed_checks=%s -> %s",
         certificate.get("status"), failed, destination)
     return certificate
+
+
+def write_autonomous_completion_report(graph, output_root: str) -> dict:
+    """Persist an autonomous ledger-closure report without claiming certification."""
+    gaps = [
+        str(item)[:300]
+        for item in (
+            getattr(graph, "autonomous_completion_gaps", None) or []
+        )
+        if str(item)
+    ]
+    stop_reason = str(getattr(graph, "stop_reason", "") or "")
+    model_finished = stop_reason == "model_finished"
+    ledger_closed = model_finished and not gaps
+    report = {
+        "schema": "gui_rewalk.autonomous_completion.v1",
+        "status": "ledger_closed" if ledger_closed else "incomplete",
+        "stop_reason": stop_reason,
+        "checks": {
+            "model_finished": {
+                "passed": model_finished,
+                "detail": (
+                    "the model proposed FINISH and framework gap checks accepted it"
+                    if model_finished else
+                    f"run stopped with {stop_reason or 'no stop reason'}"
+                ),
+            },
+            "completion_gaps_empty": {
+                "passed": not gaps,
+                "details": gaps,
+            },
+        },
+    }
+    bundle = getattr(graph, "autonomous_collection_bundle", None)
+    if isinstance(bundle, dict) and bundle:
+        report["collection_bundle"] = dict(bundle)
+
+    destination = os.path.join(output_root, "autonomous_completion.json")
+    temporary = destination + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+    os.replace(temporary, destination)
+    logger.info(
+        "autonomous ledger closure: status=%s stop=%s gaps=%d -> %s",
+        report["status"], stop_reason, len(gaps), destination)
+    return report
 
 
 def run_perception_only(args) -> int:
@@ -672,7 +718,44 @@ def run_full(args) -> int:
                 getattr(graph, "stop_reason", ""), output_root)
             if getattr(args, "autonomous_test_target_edge", None):
                 return 0 if graph.stop_reason == "target_edge_verified" else 3
-            return 0
+            current_gaps = list(
+                getattr(graph, "autonomous_completion_gaps", None) or [])
+            if (
+                str(getattr(graph, "stop_reason", "") or "")
+                == "model_finished"
+                and not current_gaps
+            ):
+                from gui_rewalk.src.core.scenario.capability_induction import (
+                    compile_collection_bundle,
+                )
+
+                raw_graph_path = (
+                    resume_graph_path
+                    or os.path.join(output_root, "graph.json")
+                )
+                try:
+                    graph.autonomous_collection_bundle = (
+                        compile_collection_bundle(
+                            raw_graph_path,
+                            os.path.join(output_root, "capability_graph.json"),
+                            annotated_graph_path=os.path.join(
+                                output_root, "annotated_graph.json"),
+                            entries_path=os.path.join(
+                                output_root, "autonomous_entries.json"),
+                            regions_path=os.path.join(
+                                output_root, "autonomous_regions.json"),
+                        )
+                    )
+                except (OSError, ValueError) as exc:
+                    logger.error(
+                        "autonomous collection bundle compilation failed: %s",
+                        exc,
+                    )
+                    graph.autonomous_completion_gaps = [
+                        f"collection bundle compilation failed: {exc}"
+                    ]
+            report = write_autonomous_completion_report(graph, output_root)
+            return 0 if report.get("status") == "ledger_closed" else 3
         graph = visual_engine.run(
             env=env, agent=agent, perception=perception, app_name=args.app_name,
             output_root=output_root, initial_obs=obs,
@@ -719,11 +802,6 @@ def main() -> int:
     if args.autonomous_agent:
         if args.perception_only:
             logger.error("--autonomous-agent is a traversal mode")
-            return 2
-        if args.require_complete:
-            logger.error(
-                "--autonomous-agent records the model stop and does not claim "
-                "the guided completion certificate")
             return 2
         if not str(args.autonomous_model or "").strip():
             logger.error("--autonomous-model cannot be empty")

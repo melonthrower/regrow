@@ -17,7 +17,7 @@
   `ActionEdge`；不会修改同一旧边上的其他历史 attempt。
 - `merge_action_event_evidence(action_index, evidence)`：把 Region transition、Observer
   等独立事实合并进同一 attempt，不覆盖此前已经记录的执行或状态证据。
-- `add_transition(...) -> action_index`：提交真实落地动作，更新对应 `ActionEdge`，并在 `landing_verified is True` 时允许能力晋升和路由引用。
+- `add_transition(...) -> action_index`：提交真实落地动作，更新对应 `ActionEdge`；`landing_verified is True` 只记录入口执行与路由引用，不晋升业务 effect 或 capability。
 - `routing_graph` / `routing_view()`：派生只含 `routing_verified=true` 动作边的 NetworkX `DiGraph`，供 Router 与 M13 使用。
 - `transition_events`：从 `action_edges[].attempts` 生成的只读 schema v2 兼容视图；不能赋值，也不会写入 v3 JSON。
 - `record_abnormal_button(...)`、`mark_unreachable(...)`：保存终态异常与可达性，不伪造成功路由。
@@ -90,6 +90,9 @@ VM, VLM, device, or live traversal validation.
 The graph persists the Page ID assigned by map-guided registration. Re-observing
 a State may merge new elements, Regions, facts, or Variant material, but
 `add_state()` does not derive a replacement Page ID from those observations.
+Likewise, grounded Region sets and folded element wording do not select an old
+State: only a unique strict-frame match or an accepted Page Identity result may
+reuse one.
 Resume installs the persisted Page ID and validates the remaining Variant
 materials. New nodes and `state_meta.json` no longer contain
 `page_anchor_tokens`, and the graph no longer emits
@@ -126,6 +129,30 @@ node, graph node, registry, and node metadata.
 
 执行节点至少包含 `state_id/page_id/variant_id/page_identity_version`，以及 `page_name/observed_facts/variant_signature/visible_capabilities`。同一 `page_id` 下可以有多个 `variant_id`；例如闹钟空列表与已有闹钟、蓝牙关闭与打开分别是同一页面的不同变体。`state_id` 仍是 Router 执行时识别和落地的具体节点，不是页面级聚合 id。
 
+autonomous writer 现在把 accepted material Variant 写成同一 `page_id` 下不同的
+framework-owned `variant_id/state_id`。`autonomous_natural_map.v2` 保存自然 Variant 名、
+可见谓词与每 Variant 代表截图；节点的 `variant_signature/observed_facts` 保存相同语义，
+resume 会恢复 Page 的全部 Variant，而不是折叠回单 State。当前每个 autonomous Variant
+仍只对应一个 State，新 writer 使用 `perception_mode=autonomous_vlm`，raw 节点的
+`elements/semantic_blocks/visible_capabilities` 仍为空。
+
+Region group sidecar 为 occurrence 保存其真实 `state_ids`，Entry sidecar 保存
+`source_state_ids`。Qwen point-targeted action（包括受限 `input_text`）经 Click Reviewer 精确批准并绑定正式 Region 后，
+writer 还会在 ActionAttempt 顶层保存稳定 `element_id/element_label/region`；Entry 动作复用
+`autonomous-entry:<entry_id>`，普通已执行控件使用 `autonomous-element:<digest>`。
+collection compile 在 annotated copy 中只向这些精确 State 投影正式 Region
+`semantic_blocks`、Entry Element 和 action-backed Element，不改变
+Page/Variant/State 或 ActionEdge/Attempt；同一稳定身份可在多个 State 复用同一
+Element UID。旧 sidecar
+缺少 State membership 时仅在 Page 恰有一个 State 时兼容，multi-State 歧义 fail closed。
+Entry 仍不是 schema-v3 一等实体；未实际动作的 input/result/object/cleanup、非 pointer
+输入与效果对象 occurrence 也尚未由该窄投影补齐。
+
+resume 将 `page_identity_version=external` 的 Page/Variant ID 视为 producer-issued opaque
+identity；投影后新增的 semantic Element 不会触发 Variant 重算。严格
+`semantic_page_variant_v1` / `hierarchical_page_identity_v1` 身份仍按持久 facts 校验，
+因此这不是对普通图身份一致性的放宽。
+
 一个 `ActionEdge` 至少包含：
 
 - 稳定 `action_edge_id`；
@@ -151,8 +178,9 @@ identity。
 
 同页新变体的节点可保存 `region_partition_mapping` 与 `region_transition`。后者的
 `introduced_regions[].introduced_by_attempt_id` 是“哪个真实动作引入了哪个 Region”
-的审计事实；同一结构也合并到该 attempt 的 `evidence.region_transition`。验证通过的
-capability 将可用的 `introduced_region` 暴露为 `region_ref` observable，供后续采集引用。
+的审计事实；同一结构也合并到该 attempt 的 `evidence.region_transition`。它不会仅凭
+landing 自动把 `introduced_region` 变成 capability 的 `region_ref` observable；业务 effect
+必须由显式 Phase 1 effect observation 与离线 induction 另行建立。
 
 真实 CLICK 的 attempt 必须先于 `env.step()` 入账；调用返回后先更新为 `executed`，随后再补 target、effect 和 landing。若后端抛错，即使点击可能已经送达，原 attempt 也保留并更新为 `execution_error`、`landing_verified=false`，不能因异常丢失真实操作，也不能进入路由。
 
@@ -273,3 +301,22 @@ Engine 的正常 no-effect/relaunch 路径先完成页面和结构化状态等�
 ## 2026-07-10 历史修改
 
 删除旧 UI-tree hash/match/serializer/path helper，同时修复 load 未恢复 `stop_reason`。`tools/test_architecture_boundaries.py` 覆盖 round-trip。
+
+## Phase 1 effect-observation and induction boundary (2026-08-09)
+
+`landing_verified=True` is only a verified Entry execution/landing fact. It may
+populate source capability `entry_execution_evidence` and routing provenance, but
+it never proves a business effect or upgrades a capability on its own.
+
+`ActionAttempt` remains the only raw action ledger. The public
+`append_effect_observation(action_index, observation)` normalizes and appends a
+`gui_rewalk.effect_observation.v1` record at
+`attempt.evidence.effect_observations[]`; it leaves `outcome`,
+`landing_verified`, and `committed` unchanged. The raw graph stores no derived
+Phase-1 capability graph and Region/Entry sidecars remain their traversal ledgers.
+The induction CLI may compile those already-approved identities into a separate
+annotated graph copy by adding semantic Region blocks and Entry Elements and by
+filling a missing source Region ref. It never overwrites the raw graph or invokes
+Region bind/merge. Exact Region `state_ids` and Entry `source_state_ids` may
+legitimately target multiple States on one Page; conflicting Page ownership,
+missing owner Region occurrences and legacy multi-State ambiguity fail closed.

@@ -8,9 +8,6 @@ def _norm(value: Any) -> str:
     return " ".join(str(value or "").strip().casefold().split())
 
 
-def _name(element: Any) -> str:
-    return _norm(element.get("name") if isinstance(element, dict)
-                 else getattr(element, "name", ""))
 
 
 def _template(element: Any):

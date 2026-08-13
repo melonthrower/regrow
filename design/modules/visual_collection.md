@@ -4,6 +4,12 @@
 
 旧 `ScenarioExecutor` 已删除。现役 M13 从 capability-backed instruction 和每个应用独立的视觉图开始，在桌面或 Android 的实时截图上执行最少 GUI 操作路径，并输出带图 provenance 的 screenshot-only episode。
 
+旧的 `trajectory_verifier.py` 与 `reward_evaluator.py` 没有接入该入口，已经删除。
+现役质量门不是独立的 1–5 分 LLM reward：每个 GUI primitive 都通过 source、
+grounding、landing/effect 与 commit gate，轨迹另做确定性 `agent_trajectory_audit`，
+整条 instruction 最后再做 fresh screenshot verification。未经过这些门的旧
+`action_json + annotation` 轨迹不能作为 M13 质量结果。
+
 核心文件：
 
 - `src/core/scenario/visual_collection_executor.py`：计划、依赖、app 边界、重规划、前置与完成 gate；
@@ -17,8 +23,9 @@
 ```powershell
 python gui_rewalk/run_visual_collection.py `
   --instruction instruction.json `
-  --graph settings=path/to/settings/graph.json `
+  --graph settings=path/to/settings/annotated_graph.json `
   --node-dir settings=path/to/settings/node_artifacts `
+  --capability-graph settings=path/to/settings/capability_graph.json `
   --graph calendar=path/to/calendar/graph.json `
   --node-dir calendar=path/to/calendar/node_artifacts `
   --initial-app settings `
@@ -26,12 +33,33 @@ python gui_rewalk/run_visual_collection.py `
   --path-to-vm path/to/machine.vmx
 ```
 
-每个 `app_id` 必须同时有一份可 load、非空 `graph.json` 与包含 `*/page_capabilities.json` 的 node dir。Instruction 的每个 ref 必须能在联邦 catalog 中唯一解析，且 `node_id/target_node` 必须属于相应 app 图。`--validate-only` 只验证这些静态契约，不启动 VM、模型或执行动作。CLI 不接受 credential 参数；现有模型 transport 只从环境读取凭据。
+正式 autonomous 输入是 collection-ready bundle：annotated schema-v3 graph、
+独立 `gui_rewalk.capability_graph.v1`、node artifacts 与截图/trace 证据。raw
+`graph.json`、autonomous Region/Entry sidecars 和 Attempt 内 effect evidence 只是
+induction 的编译输入；M13 不读取这些 sidecar，也不接受任何模型或应用自定义目标图
+替代 `StateGraph`。无 gap 的 Qwen autonomous 完成门会在同一 run 目录自动写
+`annotated_graph.json` 与 `capability_graph.json`；未完成 run 只保留 raw 账本，
+不能冒充 collection-ready 输出。
 
-正式 M13 hydration 还要求每个解析后的 capability 明确满足
-`availability_status=verified`。`discovered`、`unknown`、缺失状态或其他非 verified
-记录都会在启动 VM 和执行 GUI 动作之前失败关闭；看到入口或由单张截图生成描述不能替代
-真实动作及 landing 证据。
+每个 `app_id` 必须同时有一份可 load、非空 graph 和 node dir。node dir 仍提供实时
+识别/定位所需的节点 sidecar。能力权威有两条明确路径：未提供
+`--capability-graph` 的历史应用继续从 `*/page_capabilities.json` 联邦 catalog
+解析；提供该参数的应用只从独立能力图解析，不回退 sidecar 能力描述。M13 会计算
+`--graph` 的 SHA-256，并要求它与能力图的 `source_graph_digest` 完全一致。
+
+历史 sidecar 路径仍要求 `availability_status=verified`。独立能力图路径只接受
+`verification_level=effect_verified|composable`，并重新检查能力 ID、入口
+Page/Variant/State、formal Region、projected Entry、参数域、完整 observed parameter
+tuple、recipe、effects 与 structured success predicate。entry surface 声明 `element_uid` 时，该 UID 必须在
+指定 State/Region 下唯一命中一个 projected Element；Entry 还必须精确命中
+`uid=autonomous-entry:<entry_id>`，Region probe 等普通已执行控件可以引用
+`uid=autonomous-element:<digest>`。`luna_autonomous` 只作为旧图读取兼容。未投影的
+raw graph 会在启动 GUI 前失败关闭。历史 bbox/click point 不参与这一校验或运行时定位。
+`discovered`、`executable`、未知或不完整记录同样失败；instruction 自带的
+recipe/effects/predicate 不能覆盖能力图事实。
+
+`--validate-only` 验证上述 bundle、任务引用与 digest，不启动 VM、模型或执行动作。
+CLI 不接受 credential 参数；现有模型 transport 只从环境读取凭据。
 
 ## Instruction / 计划语义
 
@@ -43,6 +71,13 @@ python gui_rewalk/run_visual_collection.py `
 4. 跨 app switch 是显式 1 GUI step，并记录 `graphs_merged=false`；
 5. `fixed_order=true` 时严格保持 ref 顺序，不能为了省一步破坏用户语义。
 
+`cleanup_cycle` 不增加专用执行分支。能力图中的 relation 先由 task synthesis 转成
+两个普通 capability ref：source 在前、cleanup 在后，后者显式依赖前者，并设置
+`fixed_order=true`。M13 仍按相同 authority hydration 逐一核对两个 capability 的
+digest、entry surface、Region/Element、参数域、recipe 与 effect contract，运行时也
+分别在 fresh screenshot 上 grounding 和验证。relation 中的历史 State/effect cycle
+只证明这两个能力曾形成可恢复关系；`--validate-only` 只证明合同可消费，不证明 fresh
+GUI 上已经完成创建、删除或 baseline restoration。
 这保证的是**在现有图、已声明成本和依赖约束内**的最少 GUI 操作路径，不声称解决未知 UI 状态上的全局最优控制。
 
 ## 前置资源与解锁
@@ -72,6 +107,12 @@ capture before
 
 grounding 缺失、source 不符、unknown landing、错误 target、VLM parse/transport failure 或 `complete=false` 都不提交完成。图路由每一跳都用动作后的新截图独立识别实际落点；偏航时记录 predicted/actual/进入上下文、修正地图并从实际落点重规划，最多 `max_replans`。该次 instruction 可以继续走完以发现同一路径上的更多失配，但整条轨迹标记为 `route_tainted`，结束后不进入数据集；执行器默认从修正后的地图完整重采一次，只返回无失配轨迹，连续失配超过 `max_route_correction_retries` 时失败关闭。verified 与共享预测边不增加额外信任权重。capability 有 `execution_recipe` 时，每个 semantic step 都重新 capture、绑定参数槽、实时 ground、执行和 settle；某一步失败立即停止后续步骤，并把已经执行的 primitive 数量/截图作为未提交轨迹保留。每个 capability ref 通过后，整条 instruction 还要做一次截图 VLM final verification。
 
+独立能力图 ref 的 `target_node` 显式为空：动作后仍必须识别出一个真实 State，
+但状态设置或对象创建可以落到同一 Page 的新 Variant，而不被错误要求返回源 State。
+此时提交由该能力的 effects/success predicate 验收决定。历史 sidecar ref 仍使用
+其声明的 `target_node`，因此该规则不会放宽普通图路由或旧 capability 的落点
+检查。
+
 ## 统一桌面/移动视觉动作边界
 
 `EngineVisualAdapter` 不读取 A11y，也不直接重放 graph 中的历史坐标。graph edge、capability 和 prerequisite pointer action 都必须通过 `engine._live_center_for()` 重新定位，落点若超出源 `region_bbox` 则拒绝。
@@ -79,12 +120,26 @@ grounding 缺失、source 不符、unknown landing、错误 target、VLM parse/t
 当前标准动作：
 
 - pointer：`CLICK`, `RIGHT_CLICK/RIGHT_SINGLE`, `DOUBLE_CLICK`, `LONG_PRESS`；
+- semantic input：`TYPE/TYPING/input_text` 带 selector 时，先在 fresh screenshot 上按稳定
+  Element UID 或 label+formal Region 定位 input，再生成 `CLICK + TYPE`；历史 focus 和坐标均不复用；
 - semantic drag：`DRAG`（兼容 `DRAG_DROP/DRAG_AND_DROP`），必须同时给 `source_selector` 与 `target_selector`；二者在同一当前帧独立实时 relocation，起点/终点各自必须落在所属 region bbox；
-- direct：`TYPE`, `PRESS`, `HOTKEY`, `SCROLL`, `BACK`；
+- direct：没有 selector 的兼容 `TYPE`, `PRESS`, `HOTKEY`, `SCROLL`, `BACK`；
 - Android：另支持 `HOME`；
 - desktop：`BACK → Alt+Left`，方向 scroll 转为 wheel `dy`。
 
-没有显式 recipe 的文本 capability 可回退 ground 为 `CLICK + TYPE`，实际两步都计入 `gui_action_count`。有 `execution_recipe` 时 selector/参数槽（`{{slot_name}}`）逐步绑定；recipe 中持久化的 x/y/bbox 等 geometry 会被剔除，pointer 仍只接受实时 element id/label/region grounding。DRAG 也忽略 recipe 坐标，只从当前可见 source/target 元素生成 `x1/y1/x2/y2`。prerequisite recipe 使用同一 primitive grounder。当前未覆盖自由轨迹、多指手势、不可见拖拽目标以及所有应用专属复合控件。
+没有显式 recipe 的文本 capability 可回退 ground 为 `CLICK + TYPE`，实际两步都计入
+`gui_action_count`。有 `execution_recipe` 时 selector/参数槽（`{{slot_name}}`）逐步
+绑定；autonomous induction 只有在至少两个不同真实值都精确进入原动作
+selector/parameters（或 Android `input_text.text`）后才生成该槽，效果说明中的孤立绑定不能授权动作。多个参数还
+必须整体命中能力图中的一个 `parameter_examples`；分别落在各自 domain 但从未共同
+出现的组合会在 GUI 启动前被拒绝。recipe 中持久化的 x/y/bbox 等 geometry 会被剔除，
+pointer 仍只接受实时 element id/label/region grounding。DRAG 也忽略 recipe 坐标，
+只从当前可见 source/target 元素生成 `x1/y1/x2/y2`。prerequisite recipe 使用同一
+primitive grounder。当前未覆盖自由轨迹、多指手势、不可见拖拽目标以及所有应用专属复合控件。
+
+Autonomous recipe 中的 `region=full_screen` 只表示本步不限制 formal Region，grounder
+把它作为全屏语义通配符；它不是一个 Region 身份，也不能携带或恢复历史 bbox。其他
+Region 名称/ID 仍按当前截图中的正式 Region 精确约束。
 
 动态 recipe 可以在产生对象的步骤写 `bind_result: "<name>"`，随后在 selector 中写
 `region_ref: "<name>"`。M13 在前一步 settle 并识别真实落地后，只从该目标 State 的

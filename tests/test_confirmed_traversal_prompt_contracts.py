@@ -142,7 +142,7 @@ def test_explorer_can_use_codex_cli_model(monkeypatch, tmp_path):
         )
         return SimpleNamespace(
             returncode=0,
-            stdout='{"type":"thread.started","thread_id":"luna-thread"}\n',
+            stdout='{"type":"thread.started","thread_id":"codex-thread"}\n',
             stderr="",
         )
 
@@ -150,7 +150,7 @@ def test_explorer_can_use_codex_cli_model(monkeypatch, tmp_path):
         "gui_rewalk.src.core.visual_traversal.agents.explorer.subprocess.run",
         run)
     explorer = ExplorerAgent(
-        None, codex_model="gpt-5.6-luna",
+        None, codex_model="codex-fixture-model",
         codex_temp_root=str(tmp_path))
     result = explorer.choose(
         _png(),
@@ -162,11 +162,11 @@ def test_explorer_can_use_codex_cli_model(monkeypatch, tmp_path):
 
     assert result["selected_entry_id"] == "e0"
     assert captured["command"][:4] == [
-        "codex-test", "exec", "-m", "gpt-5.6-luna"]
+        "codex-test", "exec", "-m", "codex-fixture-model"]
     assert explorer.last_backend_runs == [{
         "backend": "codex_cli",
-        "model": "gpt-5.6-luna",
-        "thread_id": "luna-thread",
+        "model": "codex-fixture-model",
+        "thread_id": "codex-thread",
         "returncode": 0,
     }]
 

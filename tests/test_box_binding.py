@@ -125,20 +125,21 @@ def test_false_clickable_not_pruned():
     for i, e in enumerate(els):
         e.uid = f"uid{i}"
         e.visited = False
-    shim = _Shim()
-    shim._state_data = {"S": {"elements": els}}
-    shim._visited_uids = set()
-    shim._explored_groups = set()
-    shim.mem = ExplorationMemory()
-    shim.review_debug = _NoDebug()
-    shim.region_registry = _NoRegions()
-    shim._unvisited_candidates = \
-        VisualTraversalEngine._unvisited_candidates.__get__(shim)
-    shim._is_data_control = VisualTraversalEngine._is_data_control
-    shim._is_generic_name = VisualTraversalEngine._is_generic_name
-    shim._is_chrome_name = VisualTraversalEngine._is_chrome_name
+    engine = object.__new__(VisualTraversalEngine)
+    engine._state_data = {"S": {"elements": els}}
+    engine._visited_uids = set()
+    engine._explored_groups = set()
+    engine._abnormal_buttons = set()
+    engine.mem = ExplorationMemory()
+    engine.review_debug = type(
+        "NoDebug", (), {"enabled": False, "record_event": lambda *_a, **_k: None}
+    )()
+    engine.region_registry = type("NoRegions", (), {})()
+    engine.router = type(
+        "NoRoutes", (), {"has_direct_edge": lambda *_a, **_k: False}
+    )()
 
-    cands = shim._unvisited_candidates("S")
+    cands = engine._unvisited_candidates("S")
     names = {e.name for e in cands}
     # "Fix & manage" is interactive=False (OCR-Falsed bottom-nav tab) but is a
     # genuinely-detected, named control -> must still reach the frontier.

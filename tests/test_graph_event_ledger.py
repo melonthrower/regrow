@@ -247,6 +247,74 @@ def test_action_attempt_evidence_merges_independent_observers() -> None:
     assert evidence["region_transition"]["introduced_regions"] == ["r-new"]
 
 
+def test_effect_observation_append_preserves_attempt_truth_and_round_trip() -> None:
+    graph = StateGraph("clock")
+    graph.add_state("alarm-off", [], "alarm-off.png", "clock")
+    graph.add_state("alarm-on", [], "alarm-on.png", "clock")
+    existing = {
+        "schema_version": "gui_rewalk.effect_observation.v1",
+        "capability_name": "",
+        "reason": "",
+        "effect_kind": "no_effect",
+        "observed_changes": [],
+        "parameter_bindings": {},
+        "predicate_candidate": "",
+        "verdict": "supported",
+        "observation_index": 0,
+    }
+    event = graph.record_action_event(
+        source="alarm-off",
+        action={"action_type": "CLICK", "selector": {"element_label": "Alarm"}},
+        evidence={
+            "execution": {"dispatched": True},
+            "effect_observations": [copy.deepcopy(existing)],
+        },
+    )
+    graph.add_transition(
+        "alarm-off", "alarm-on",
+        {"action_type": "CLICK", "selector": {"element_label": "Alarm"}},
+        effect_verdict="transitioned_consistent", landing_verified=True,
+        event_index=event,
+    )
+    before = copy.deepcopy(graph.action_attempt(event))
+
+    appended = graph.append_effect_observation(event, {
+        "capability_name": " Toggle alarm ",
+        "reason": " Alarm state changed ",
+        "effect_kind": "STATE_CHANGE",
+        "observed_changes": [{
+            "scope": {"region_ref": " rg-alarm ", "page_id": " alarm "},
+            "fact": " alarm.enabled ", "before": False, "after": True,
+        }],
+        "parameter_bindings": {"enabled": True},
+        "predicate_candidate": " Alarm is enabled ",
+        "verdict": "SUPPORTED",
+    })
+
+    after = graph.action_attempt(event)
+    immutable_fields = (
+        "action_index", "attempt_id", "action_edge_id", "action", "source",
+        "target", "outcome", "landing_verified", "committed",
+    )
+    assert {key: after[key] for key in immutable_fields} == {
+        key: before[key] for key in immutable_fields
+    }
+    assert after["evidence"]["execution"] == before["evidence"]["execution"]
+    assert after["evidence"]["effect_observations"][0] == existing
+    assert after["evidence"]["effect_observations"][1] == appended
+    assert appended["observation_index"] == 1
+    assert appended["capability_name"] == "Toggle alarm"
+    assert appended["observed_changes"][0]["scope"] == {
+        "region_ref": "rg-alarm", "page_id": "alarm",
+    }
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = Path(tmp_dir) / "graph.json"
+        graph.save(str(path))
+        loaded = StateGraph.load(str(path))
+    assert loaded.action_attempt(event) == after
+
+
 def test_uncommitted_attempt_can_move_to_corrected_semantic_edge() -> None:
     graph = StateGraph("calendar")
     graph.add_state("source", [], "source.png", "calendar")
@@ -335,7 +403,7 @@ def test_page_variant_refinement_removes_stale_membership() -> None:
     assert graph.pages["page"]["variants"]["new"]["state_ids"] == ["state"]
 
 
-def test_verified_action_promotes_only_its_grounded_element() -> None:
+def test_verified_action_records_only_its_grounded_entry_execution() -> None:
     graph = StateGraph("demo")
     graph.add_state(
         "source", [], "source.png", "demo",
@@ -365,11 +433,15 @@ def test_verified_action_promotes_only_its_grounded_element() -> None:
         effect_verdict="transitioned_consistent", landing_verified=True,
     )
 
-    assert graph.capabilities["edit_one"]["status"] == "verified"
+    executed = graph.capabilities["edit_one"]
+    assert executed["status"] == "discovered"
+    assert executed["action_edge_ids"]
+    assert executed["entry_execution_evidence"][0]["landing_verified"] is True
+    assert "effects" not in executed and "success_predicate" not in executed
     assert graph.capabilities["edit_two"]["status"] == "discovered"
 
 
-def test_verified_creation_exposes_the_introduced_region_as_an_observable():
+def test_verified_landing_does_not_create_region_effect_observable():
     graph = StateGraph("clock")
     graph.add_state(
         "empty", [], "empty.png", "clock",
@@ -409,10 +481,10 @@ def test_verified_creation_exposes_the_introduced_region_as_an_observable():
     )
 
     capability = graph.capabilities["create_alarm"]
-    effect = capability["effects"][0]
-    assert effect["kind"] == "region_introduction"
-    assert effect["result_binding"]["region_ids"] == ["new-alarm"]
-    assert capability["observables"][0]["type"] == "region_ref"
+    assert capability["status"] == "discovered"
+    assert capability["entry_execution_evidence"][0]["introduced_regions"][0]["region_id"] == "new-alarm"
+    assert "effects" not in capability and "success_predicate" not in capability
+    assert "observables" not in capability
 
 
 def test_portable_selector_disambiguates_same_label_actions() -> None:
@@ -578,10 +650,11 @@ def main() -> int:
     test_schema_v3_groups_attempts_without_collapsing_actions()
     test_schema_v2_migrates_events_and_requires_explicit_landing()
     test_failed_attempt_is_adopted_by_later_verified_edge()
+    test_effect_observation_append_preserves_attempt_truth_and_round_trip()
     test_uncommitted_attempt_can_move_to_corrected_semantic_edge()
     test_committed_attempt_semantics_cannot_be_rewritten()
     test_page_variant_refinement_removes_stale_membership()
-    test_verified_action_promotes_only_its_grounded_element()
+    test_verified_action_records_only_its_grounded_entry_execution()
     test_portable_selector_disambiguates_same_label_actions()
     test_variant_refinement_cascades_to_edges_and_capabilities()
     test_provisional_state_removal_retargets_only_uncommitted_attempt()

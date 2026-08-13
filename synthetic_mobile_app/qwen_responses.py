@@ -1,4 +1,4 @@
-"""Generate current-prompt Qwen-shaped replies for the Mingle mobile fixture."""
+"""Generate geometry-free legacy replies accepted by the current Qwen parser."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ def _element(
     stateful: bool = False,
     state_key: str = "",
     state_value: str = "unknown",
+    effect_scope: str = "unknown",
     back: bool = False,
 ) -> dict[str, Any]:
     return {
@@ -38,7 +39,7 @@ def _element(
         "stateful": stateful,
         "state_key": state_key,
         "state_value": state_value,
-        "effect_scope": "local_control" if stateful else "unknown",
+        "effect_scope": effect_scope if stateful else "unknown",
         "reversible": True if stateful else None,
         "risk": "none" if stateful else "unknown",
         "identity_anchor": True,
@@ -83,11 +84,14 @@ def _page_response(
                 stateful=stateful,
                 state_key=control["id"].split(".")[-1] if stateful else "",
                 state_value=(state_values or {}).get(control["id"], "unknown"),
+                effect_scope=control.get("effect_scope", "unknown"),
                 back=control["id"].endswith(".back"),
             ))
         if elements:
             blocks.append({
                 "role": block["role"],
+                "scope": "target_app",
+                "interaction": "direct",
                 "note": f"Visible {block['role'].replace('_', ' ')}",
                 "scrollable": block.get("scrollable", False),
                 "elements": elements,
@@ -126,6 +130,8 @@ def _surface_response(
         "is_interruption": False,
         "blocks": [{
             "role": surface["kind"],
+            "scope": "target_app",
+            "interaction": "direct",
             "note": "Active surface only; background excluded",
             "scrollable": False,
             "elements": elements,

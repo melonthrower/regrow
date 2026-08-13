@@ -7,7 +7,7 @@ fake adapters expose opaque observations and deterministic visual identities.
 from __future__ import annotations
 
 import sys
-from collections import defaultdict, deque
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
@@ -191,6 +191,25 @@ def test_directional_outcome_is_recorded_and_audited() -> None:
         "had_effect": True,
     }
     assert step["verification"]["outcome_match"] is True
+
+def test_blank_target_uses_effect_verification_for_variant_landing() -> None:
+    adapter = _Adapter("app", "before", {"save": "after"})
+    graph = _graph()
+    graph.add_nodes_from(["before", "after"])
+    executor = VisualCollectionExecutor(
+        {"app": graph}, {"app": adapter}, _Verifier()
+    )
+    ref = _ref("save", "app", "before", action="save")
+    ref["target_node"] = ""
+
+    result = executor.execute(
+        {"instruction": "save the change", "capability_refs": [ref]},
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert result["ref_results"][0]["arrived_node"] == "after"
+
 
 
 def test_inverse_direction_fails_ref_and_agent_audit() -> None:

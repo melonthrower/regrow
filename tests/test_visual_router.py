@@ -1429,9 +1429,13 @@ def test_nearest_unexplored_node_batches_frontier_route_planning() -> None:
     engine.graph.graph.add_nodes_from(
         ["current", "first", "blocked", "empty", "second"])
     engine._route_blocked_targets = {"blocked"}
-    work = {"first", "blocked", "second"}
-    engine._unvisited_candidates = (
-        lambda state_id: [state_id] if state_id in work else [])
+    work = {
+        state_id: SimpleNamespace(
+            uid=state_id, name=state_id, region_id="", region="")
+        for state_id in ("first", "blocked", "second")
+    }
+    engine._unvisited_candidates = lambda state_id: (
+        [work[state_id]] if state_id in work else [])
     calls = []
 
     def nearest(current, targets):
@@ -2061,7 +2065,6 @@ def test_return_probe_policy_skips_same_page_variant() -> None:
             "with-banner": {"page_id": "p-clock"},
             "without-banner": {"page_id": "p-clock"},
         },
-        _is_data_control=lambda _element: False,
     )
     element = SimpleNamespace(risk="none")
 
@@ -2086,7 +2089,6 @@ def test_return_probe_policy_does_not_press_back_twice() -> None:
             "sound": {"page_id": "sound"},
             "alarms": {"page_id": "alarms"},
         },
-        _is_data_control=lambda _element: False,
     )
     element = SimpleNamespace(back=True, risk="none")
 
@@ -2169,7 +2171,6 @@ def test_return_probe_policy_verifies_same_page_overlay_transition() -> None:
             "more-menu": {
                 "page_id": "p-clock", "surface_kind": "popup_menu"},
         },
-        _is_data_control=lambda _element: False,
     )
     element = SimpleNamespace(risk="none")
 

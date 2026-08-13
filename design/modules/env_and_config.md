@@ -54,7 +54,7 @@ activity/task ownership。
 
 启动语义必须区分：
 
-- `startup_reset_app()`：kill + 清缓存/应用状态 + launch；只在全新遍历显式传 `--clean_start` 时使用。
+- `startup_reset_app()`：kill + 清缓存/应用状态 + launch；只在全新遍历显式传 `--clean_start` 时使用。桌面端可传现行可选 `desktop_window_owner`，让 launch/wait 绑定并核验目标应用窗口。
 - `restart_app_preserving_data()`：kill + launch，不调用 cache clear；用于 `--resume`、Focus Guard/off-app 恢复和 Router hard reset，保留当前 run 中普通 Create/Add/Save 动作产生的数据，使后续 Page/Variant 仍可到达。
 
 独立遍历不再构造 domain prerequisite resolver，也没有 `--no_discovery_prerequisites` 开关。Create/Add 是普通 frontier 控件，创建、编辑、保存和删除等中间页面逐个登记；遍历不会预先生成“若资源不存在则创建”的任务分支。`--clean_start` 只控制 fresh traversal 是否先清目标 app 数据，默认保留已有数据以暴露更多页面变体。
@@ -78,10 +78,10 @@ inspector 和 Qwen-shaped 回复，图验证器再独立核对页面、控件与
 `--clean_start` 只删除 fixture profile；同一 run 的 data-preserving restart 保留其 localStorage
 状态。普通 Chrome profile 和其他应用数据不在此清理范围内。
 
-`synthetic_app/qwen_responses.json` 是当前 `SEMANTIC_INVENTORY_PROMPT` 的 15 个几何无关预期
-回复，字段、block/element 结构和 active-surface 排除规则与现有 Qwen parser 相同；长页只列当前
-viewport 可见元素。真实运行仍调用原 prompt/模型，不读取 oracle。`QwenFixtureStub` 只供显式选择
-已知 observation 的离线 parser 测试，不做截图识别，不能冒充 live Qwen 验证。
+`synthetic_app/qwen_responses.json` 保存 15 个无坐标的 legacy block/element 回复；每个 block 明确
+`scope=target_app` 和 `interaction=direct`，通过现有 parser 的兼容入口测试语义归一化与 active-surface
+排除。它不是当前 live `areas/controls` Prompt 的预期原始输出。真实运行仍调用原 prompt/模型，不读取
+oracle；`QwenFixtureStub` 只供显式选择已知 observation 的离线 parser 测试，不能冒充 live Qwen 验证。
 
 ### Mingle Android fixture
 
@@ -92,8 +92,8 @@ Android 环境另提供仓库自带的通讯应用 `app_name="mingle"`，包名
 `ANDROID_CLEAR_DATA_APPS` 白名单内，显式 `--clean_start` 可执行 `pm clear`。
 
 `synthetic_mobile_app/` 同时保存 8 Page、42 个页面控件、3 个长滚动范围、3 个 active surface 的
-oracle、人工 inspector、17 个 current-prompt Qwen-shaped 预期回复、graph validator、Playwright
-smoke/reference capture 与 Android 工程。真实遍历继续调用原 prompt/模型，不读取 oracle；APK 编译、
+oracle、人工 inspector、17 个无坐标 legacy parser 回复、graph validator、Playwright
+smoke/reference capture 与 Android 工程。真实遍历继续调用当前 `areas/controls` prompt/模型，不读取 oracle；APK 编译、
 headless 浏览器和离线 parser 测试不能替代已连接 emulator 上的真实 Qwen、点击与完成证书验证。
 
 ### Local HTML visual backend

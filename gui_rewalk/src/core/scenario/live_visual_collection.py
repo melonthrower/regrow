@@ -22,6 +22,13 @@ _POINTER_ACTIONS = {
     "CLICK", "RIGHT_CLICK", "RIGHT_SINGLE", "DOUBLE_CLICK", "LONG_PRESS",
 }
 _DIRECT_ACTIONS = {"TYPE", "PRESS", "HOTKEY", "SCROLL", "BACK", "HOME"}
+_ACTION_ALIASES = {
+    "TAP": "CLICK", "LEFT_CLICK": "CLICK", "RIGHTCLICK": "RIGHT_CLICK",
+    "DOUBLECLICK": "DOUBLE_CLICK", "LONGPRESS": "LONG_PRESS",
+    "LONG_CLICK": "LONG_PRESS", "DRAG_DROP": "DRAG",
+    "DRAG_AND_DROP": "DRAG", "KEY": "PRESS", "KEYBOARD": "PRESS",
+    "TYPING": "TYPE", "INPUT_TEXT": "TYPE", "GO_BACK": "BACK",
+}
 _PARAM_PLACEHOLDER = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_.-]*)\}\}")
 _PERSISTED_GEOMETRY_KEYS = {
     "x", "y", "x1", "y1", "x2", "y2", "start_x", "start_y",
@@ -420,16 +427,59 @@ class EngineVisualAdapter:
             "grounding_source": "capability_element_live_relocation",
         }
 
+    def _ground_text_input_action(
+        self, primitive: Mapping[str, Any], obs: Any
+    ) -> Any:
+        """Refocus one selector-bound input before typing on a fresh frame."""
+        parameters = primitive.get("parameters")
+        parameters = (
+            dict(parameters) if isinstance(parameters, Mapping) else {})
+        text = parameters.get(
+            "text", primitive.get("text", primitive.get("value")))
+        if text is None:
+            return None
+        current_node = self.identify(obs)
+        if not current_node:
+            return None
+        self.grounded_elements(obs)
+        target = self._live_or_stored_element(
+            current_node,
+            element_ids=[primitive.get("element_id")],
+            labels=[
+                primitive.get("element_label"),
+                primitive.get("name"),
+                primitive.get("label"),
+            ],
+            region=str(primitive.get("region") or ""),
+            region_ids=primitive.get("region_ids") or [],
+            element_type=str(primitive.get("element_type") or "input"),
+        )
+        input_types = {_norm(value) for value in _INPUT_TYPES}
+        if target is None or _norm(
+                getattr(target, "el_type", "")) not in input_types:
+            return None
+        focus = self._click_for(target, obs)
+        if focus is None:
+            return None
+        return {
+            "actions": [
+                focus,
+                {
+                    "action_type": "TYPE",
+                    "parameters": {"text": str(text)},
+                },
+            ],
+            "gui_action_count": 2,
+            "element_id": str(getattr(target, "uid", "") or getattr(
+                target, "id", "")),
+            "element_name": str(getattr(target, "name", "") or ""),
+            "grounding_source": "type_input_live_relocation",
+        }
+
     def _ground_prerequisite_action(
         self, spec: Mapping[str, Any], obs: Any
     ) -> Any:
-        """Ground one setup/cleanup primitive; reject coordinate replay.
-
-        VLM recipes may use either the native ``action_type`` shape or compact
-        forms such as ``{"action":"click","element_label":"Unlock"}``.
-        Pointer actions always bind an id/label to a live element. Supplied x/y
-        values are deliberately ignored and cannot authorize a click.
-        """
+        """Ground one setup/cleanup primitive from semantic selectors only."""
         nested = spec.get("action")
         if isinstance(nested, Mapping):
             primitive = dict(nested)
@@ -470,20 +520,7 @@ class EngineVisualAdapter:
         if not raw_type:
             raw_type = nested if isinstance(nested, str) else primitive.get("verb")
         action_type = str(raw_type or "").strip().upper().replace(" ", "_")
-        aliases = {
-            "TAP": "CLICK",
-            "LEFT_CLICK": "CLICK",
-            "RIGHTCLICK": "RIGHT_CLICK",
-            "DOUBLECLICK": "DOUBLE_CLICK",
-            "LONGPRESS": "LONG_PRESS",
-            "LONG_CLICK": "LONG_PRESS",
-            "DRAG_DROP": "DRAG",
-            "DRAG_AND_DROP": "DRAG",
-            "KEY": "PRESS",
-            "KEYBOARD": "PRESS",
-            "GO_BACK": "BACK",
-        }
-        action_type = aliases.get(action_type, action_type)
+        action_type = _ACTION_ALIASES.get(action_type, action_type)
         if action_type == "SET_SLIDER":
             current_node = self.identify(obs)
             if not current_node:
@@ -594,6 +631,9 @@ class EngineVisualAdapter:
                     getattr(destination_target, "name", "") or ""),
                 "grounding_source": "semantic_drag_live_relocation",
             }
+        if action_type == "TYPE" and isinstance(selector, Mapping) and selector:
+            return self._ground_text_input_action(primitive, obs)
+
         if action_type in _POINTER_ACTIONS:
             current_node = self.identify(obs)
             if not current_node:
@@ -704,7 +744,10 @@ class EngineVisualAdapter:
             if not _element_matches_scope(
                     element, region, element_type, wanted_region_ids):
                 continue
-            if wanted_ids and str(getattr(element, "id", "")) in wanted_ids:
+            if wanted_ids and (
+                str(getattr(element, "id", "")) in wanted_ids
+                or str(getattr(element, "uid", "")) in wanted_ids
+            ):
                 return element
             name = _norm(getattr(element, "name", ""))
             if any(name == label or name in label or label in name
@@ -739,7 +782,8 @@ class EngineVisualAdapter:
             str(value) for value in region_ids if value not in (None, "")}
         if wanted_ids:
             for element in elements:
-                if str(getattr(element, "id", "")) in wanted_ids \
+                if (str(getattr(element, "id", "")) in wanted_ids
+                        or str(getattr(element, "uid", "")) in wanted_ids) \
                         and _element_matches_scope(
                             element, region, element_type, wanted_region_ids):
                     return element
@@ -889,7 +933,9 @@ def _element_matches_scope(
     if wanted_region_ids and str(
             getattr(element, "region_id", "") or "") not in wanted_region_ids:
         return False
-    if region and _norm(getattr(element, "region", "")) != _norm(region):
+    wanted_region = _norm(region)
+    if (wanted_region and wanted_region != "fullscreen"
+            and _norm(getattr(element, "region", "")) != wanted_region):
         return False
     if not element_type:
         return True

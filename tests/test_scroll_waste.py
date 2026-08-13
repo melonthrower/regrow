@@ -15,7 +15,7 @@ sys.path.insert(0, ".")
 
 from gui_rewalk.src.core.visual_traversal.visual_agents import (  # noqa: E402
     classify_scroll_waste)
-from gui_rewalk.src.core.visual_traversal.visual_engine import (  # noqa: E402
+from gui_rewalk.src.core.visual_traversal.grounding.scroll import (  # noqa: E402
     _region_scroll_moved,
 )
 

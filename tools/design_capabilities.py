@@ -79,13 +79,6 @@ def _resolve_function(elem: Dict[str, Any]) -> str:
     return ""
 
 
-def _short_action(action: Any) -> str:
-    if isinstance(action, dict):
-        t = action.get("type") or "click"
-        return str(t)
-    if isinstance(action, list):
-        return "+".join(str((a or {}).get("type", "?")) for a in action)
-    return "click"
 
 
 def _is_inferred(action: Any) -> bool:

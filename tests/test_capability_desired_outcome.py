@@ -76,3 +76,39 @@ def test_generator_preserves_per_ref_desired_outcome(tmp_path: Path) -> None:
     ref = instructions[0].capability_refs[0]
     assert ref.desired_outcome is False
     assert ref.to_dict()["desired_outcome"] is False
+
+class _InventingAgent:
+    def predict_mm(self, _prompt, _images):
+        return json.dumps({
+            "instructions": [{
+                "type": "single",
+                "instruction": "Turn notifications off and enable an imaginary mode.",
+                "capability_refs": [
+                    "Settings::Set notifications",
+                    "Settings::Imaginary mode",
+                ],
+                "params": {},
+                "runtime_slots": [],
+            }],
+        }), None
+
+
+def test_generator_rejects_instruction_when_any_ref_is_unknown(
+    tmp_path: Path,
+) -> None:
+    node = tmp_path / "settings"
+    node.mkdir()
+    (node / "page_capabilities.json").write_text(json.dumps({
+        "app_id": "mingle",
+        "page_name": "Settings",
+        "capabilities": [{
+            "capability_id": "cap_notifications",
+            "name": "Set notifications",
+            "param": {"type": "none"},
+            "availability_status": "verified",
+        }],
+    }), encoding="utf-8")
+    generator = CapabilityInstructionGenerator(
+        str(tmp_path), _InventingAgent(), app_id="mingle")
+
+    assert generator.generate(n=1) == []

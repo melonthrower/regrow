@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 
 def normalize_state_key(value: Any) -> str:
@@ -60,6 +60,61 @@ def unresolved_stateful_probe_requires_restore(
     )
 
 
+def resume_stateful_probe_state(
+    transition_events: Iterable[Mapping[str, Any]],
+) -> tuple[set[tuple[str, str, str]], dict[str, Any] | None]:
+    """Rebuild open reversible-probe state from persisted action evidence."""
+    open_mutations: dict[str, dict[str, Any]] = {}
+    probe_sources: set[tuple[str, str, str]] = set()
+    for event in transition_events:
+        evidence = event.get("evidence") or {}
+        unresolved_probe = unresolved_stateful_probe_requires_restore(
+            evidence,
+            outcome=event.get("outcome"),
+            committed=bool(event.get("committed")),
+        )
+        if ((not event.get("committed") and not unresolved_probe)
+                or not evidence.get("stateful")):
+            continue
+        mutation_id = str(evidence.get("mutation_id") or "")
+        if not mutation_id:
+            continue
+        purpose = str(evidence.get("purpose") or "").strip().lower()
+        if purpose == "probe":
+            source = str(event.get("source") or "")
+            state_key = str(evidence.get("state_key") or "")
+            before_value = str(evidence.get("before_value") or "unknown")
+            probe_sources.add((source, state_key, before_value))
+            open_mutations[mutation_id] = {
+                "mutation_id": mutation_id,
+                "source_state": source,
+                "mutated_state": str(event.get("target") or ""),
+                "state_key": state_key,
+                "before_value": before_value,
+                "after_value": (
+                    "unknown" if unresolved_probe else
+                    str(evidence.get("after_value") or "unknown")),
+                "baseline_frame_phash": str(
+                    evidence.get("baseline_frame_phash") or ""),
+                "probe_candidate_key": str(
+                    evidence.get("probe_candidate_key") or ""),
+                "restore_candidate_key": str(
+                    evidence.get("restore_candidate_key") or ""),
+                "restore_before_value": str(
+                    evidence.get("restore_before_value") or ""),
+                "baseline_candidates": list(
+                    evidence.get("baseline_candidates") or []),
+                "explore_local_functions": bool(
+                    False if unresolved_probe else
+                    evidence.get("explore_local_functions", True)),
+            }
+        elif purpose == "restore":
+            open_mutations.pop(mutation_id, None)
+    active_mutation = (
+        list(open_mutations.values())[-1] if open_mutations else None)
+    return probe_sources, active_mutation
+
+
 def is_active_restore_candidate(
     active: Mapping[str, Any] | None,
     element: Any,
@@ -113,6 +168,7 @@ def is_active_restore_candidate(
 __all__ = [
     "is_active_restore_candidate",
     "normalize_state_key",
+    "resume_stateful_probe_state",
     "stateful_candidate_keys_match",
     "unresolved_stateful_probe_requires_restore",
 ]

@@ -28,30 +28,22 @@ from ..app_lifecycle import (
 )
 from .navigation.frontier import (
     FrontierContext,
-    is_data_control as frontier_is_data_control,
-    is_navigation_frontier_candidate as frontier_is_navigation_candidate,
     unvisited_candidates as frontier_unvisited_candidates,
 )
-from .navigation.router import is_peer_navigation_role
 from .visual_perception import (
-    ACTIVE_OVERLAY_SURFACE_KINDS,
     VisualElement,
     VisualPerception,
-    _normalize_surface_kind,
 )
 from .stateful import (
     is_active_restore_candidate,
     normalize_state_key,
-    unresolved_stateful_probe_requires_restore,
+    resume_stateful_probe_state,
 )
-from .visual_state import (VisualStateRegistry, ElementMatcher,
-                           assign_element_uids, compute_variant_signature,
-                           signature_names)
-from .capability_discovery import discover_capabilities
+from .visual_state import VisualStateRegistry
+from .state.resolver import IdentityResolver, identify_existing_frame
 # (VisualBacktracker removed 2026-07-05 — the graph router is the sole backtrack
 #  mechanism; route_to self-handles no-path via hard-reset-to-root.)
 from .artifacts import ArtifactWriter
-from . import visual_relocate as _reloc
 from . import live_targeting as _live
 # [REGION-SCROLL CHANGE 8] region-dedup (node→region→button). Only used when the
 # region_dedup flag is on; import is harmless otherwise. revert: remove this import.
@@ -60,33 +52,30 @@ from .grounding.region import (
     assign_elements_to_regions,
     element_is_action,
     element_member_token,
-    norm_names,
 )
 from .grounding.scroll import (
-    DESKTOP_MAX_SCROLL_STEPS, DESKTOP_WHEEL_CLICKS, GROUND_STRIDE_DISTANCE,
-    MAX_BELOW_FOLD_ON_RUNAWAY, MAX_SCROLL_STEPS, SCROLL_PATIENCE,
-    STITCH_MAX_SCROLL_STEPS, STITCH_SCROLL_FRAC, VIEW_STABLE_DISTANCE,
-    ScrollContext, ScrollRuntime, _region_scroll_moved, _scroll_action,
+    VIEW_STABLE_DISTANCE,
+    ScrollContext,
+    ScrollRuntime,
 )
 from .grounding.region.scroll import RegionScrollContext, RegionScrollRuntime
-from .grounding.locate import (
-    SCROLL_MAP_ENABLED, SCROLL_MAP_MAX_FRAMES, SCROLL_MAP_SERVO_BUDGET,
-    SCROLL_MAP_STRIPS_AGREE, SCROLL_MAP_STRIP_SCORE, SCROLL_MAP_WHEEL_STEP,
-    LocateContext, LocateRuntime,
-)
+from .grounding.locate import LocateContext, LocateRuntime
 from .grounding.stitch import (
     STITCH_TILE_OVERLAP_PX, STITCH_VLM_MAX_H, StitchContext, StitchRuntime,
 )
 from .runtime.contracts import PerceptionUnavailable
 from .runtime.runner import run_traversal
 from .runtime.scheduling import available_unvisited_candidates
-from .runtime.recovery import adopt_relaunch_landing
+from .runtime.recovery import (
+    adopt_relaunch_landing,
+    dismiss_interruptions,
+    ensure_on_app,
+)
 from .state.registration import register_observation, retry_semantic_scroll_audit
 from .visual_resume import (
     VisualResumeRebuilder,
     abnormal_button_key as resume_abnormal_button_key,
     assert_runtime_state_consistent,
-    region_set_from_elements as resume_region_set_from_elements,
     sync_live_to_graph as resume_sync_live_to_graph,
 )
 
@@ -102,9 +91,8 @@ def _element_id_text(value) -> str:
     return "" if value is None else str(value)
 
 
-# Scroll/stitch constants are canonical in ``grounding`` and re-exported above.
+# Scroll/stitch constants are canonical in ``grounding``.
 SETTLE_MAX_POLLS = 4
-INTERRUPTION_MAX_ROUNDS = 3
 SETTLE_PAUSE = 0.6
 
 # ── [SCROLL-MAP CHANGE 18] map-based desktop goto (flag-guarded, default OFF) ──
@@ -193,41 +181,6 @@ def _region_action_names(elements) -> List[str]:
     return [e.name for e in elements if element_is_action(e)]
 
 
-def _click_action(elem: VisualElement) -> Dict[str, Any]:
-    return {
-        "action_type": "CLICK",
-        "parameters": {"x": int(elem.center[0]), "y": int(elem.center[1]), "button": "left"},
-    }
-
-
-def reconcile_verdict(cur_rset, believed_rset, verdict_fn, thrash_count, thrash_limit):
-    """[2026-07-07 用户 问题1] 串页自纠决策核心 — 纯函数, 完整性优先.
-
-    在原地点候选前(或回溯落点后)核对 "引擎以为的页" 与 "当前帧真实区块集":
-      cur_rset      当前帧几何区块集 (region:<rid>)
-      believed_rset current_id 的存储区块集 (region_registry.regions_of)
-      verdict_fn    region_set_verdict(a,b) -> "same"/"different"/"ambiguous"
-      thrash_count  这条 (believed→cur) 串页边已触发过的次数
-      thrash_limit  达此次数才隔离该边 (默认 3)
-
-    返回:
-      "ok"         放行 — 自洽, 或无法判定则不误伤 (交下游像素兜底)
-      "resync"     串页 — 只重定位 current_id, 候选留在原页账本, 绝不标死页
-      "quarantine" 同一串页边反复 >= thrash_limit — 隔离这条边 (是边不是页)
-
-    fail-open: cur_rset 为空 (几何切分失败 / 模态弹窗) -> "ok", 不误伤。
-    below-fold 不影响: 比的是区块集 rid 身份, 滚动不改 rid, 所以首屏没滚全也不误伤。
-    """
-    if not cur_rset or not believed_rset:             # 几何失败/模态/无身份 -> 放行
-        return "ok"
-    v = verdict_fn(cur_rset, believed_rset)
-    if v in ("same", "ambiguous"):                    # 自洽 / 不确定 -> 放行
-        return "ok"
-    if thrash_count + 1 >= thrash_limit:              # 反复横跳同一边 -> 隔离边
-        return "quarantine"
-    return "resync"                                   # 首次串页 -> 只重定位
-
-
 class VisualTraversalEngine:
     def __init__(
         self,
@@ -251,7 +204,6 @@ class VisualTraversalEngine:
         desktop_window_owner: Optional[DesktopWindowOwner] = None,
     ):
         from gui_rewalk.src.core.graph.state_graph import StateGraph
-        from gui_rewalk.src.core.reverse.image_ssim_calculator import get_image_ssim
 
         self.env = env
         self.agent = agent
@@ -394,9 +346,6 @@ class VisualTraversalEngine:
         self.review_debug = ReviewDebugSink(_dbg_path)
         # [spec B] (src, button-name) -> first dst, for non-deterministic edge detect
         self._edge_dsts: Dict[Any, Any] = {}
-        # region-集合身份 (observer): node_id -> {"region:<rid>"} set
-        from .visual_state import region_set_verdict as _rsv
-        self._region_set_verdict = staticmethod(_rsv).__func__
         if self.review_debug.enabled:
             logger.info("review DEBUG sink ON -> %s", _dbg_path)
         # Let perception reuse the same pHash cache for its naming call so a
@@ -447,12 +396,10 @@ class VisualTraversalEngine:
         self._last_off_app_kind = ""
         self._last_off_app_reason = ""
         self._last_off_app_recovered_by_back = False
-        # [2026-07-07 用户 问题1] 串页自纠状态: 上一帧真实区块集(自检免费复用)、
-        # 每条串页边触发计数、隔离边集(router 规划绕开)。
+        # The latest real Region set supports arrival reconciliation; quarantined
+        # edges remain excluded from Router planning.
         self._last_arrival_rset: set = set()
-        self._reconcile_counts: dict = {}
         self._quarantined_edges: set = set()
-        self.RECONCILE_THRASH_LIMIT = 3
         # [homogeneous-group cross-frame dedup] (state_id, group) pairs whose ONE
         # representative was already explored. Survives re-detection, so a
         # same-kind list (app-notification items backups/files/…, alarms, songs)
@@ -503,7 +450,6 @@ class VisualTraversalEngine:
             attempt_outcome_fn=self._record_router_attempt_outcome,
             register_landing_fn=self._router_register_actual_landing,
             quarantined_edges=self._quarantined_edges)   # [问题1] 绕开串页隔离边
-        from .state.resolver import IdentityResolver
         self.identity_resolver = IdentityResolver(
             registry=self.registry,
             state_data=self._state_data,
@@ -582,68 +528,7 @@ class VisualTraversalEngine:
     def _frame_state_id(self, obs: Optional[Dict[str, Any]],
                         elements: Optional[List["VisualElement"]] = None
                         ) -> Optional[str]:
-        """Read-only identity of ``obs``'s frame: which EXISTING state is it?
-
-        Thin wrapper over ``registry.identify`` (VLM-free, no mutation) that
-        handles the SSIM temp-file. Returns the matched state_id or None when the
-        frame is not a confident match to any known state. Used only to VERIFY the
-        engine's believed position before recording an edge (transition-
-        attribution fix) — never to register or rename a state.
-
-        IDENTITY SIGNAL: this passes BOTH the frame's REGION SET (``_arrival_
-        region_set``, geometric) and its element name signature to identify().
-        When the region set is non-empty (desktop / segmented pages) it is the
-        SOLE signal inside identify() — pHash does NOT decide, so a pixel-near but
-        structurally-different sibling (Privacy≈Bluetooth, Search≈Screen) can no
-        longer false-confirm and corrupt the edge dst. Only an empty region set
-        (touch / modal / sparse) falls back to identify()'s content tier
-        (exact-pHash / tight-pHash+SSIM+overlap-veto / button-set containment).
-        See ``VisualStateRegistry.identify`` for the exact branch order.
-        """
-        if not isinstance(obs, dict):
-            return None
-        shot = obs.get("screenshot")
-        if not shot:
-            return None
-        names = None
-        if elements:
-            names = signature_names(elements)  # §1+§7: group-folded identity signature
-            if not names:
-                names = None
-        tmp_path = self._screenshot_to_tmp(shot)
-        # [2026-07-07 用户] region-set identity for the router-hop / pre-click "where
-        # am I" check: compute THIS frame's region set (geometric, from its grounded
-        # els) and hand it to identify() as the SOLE signal — so the router no longer
-        # false-confirms a pHash-near sibling (Privacy≈Bluetooth) as the target.
-        # Empty (touch/modal/sparse) -> identify falls back to its legacy pHash+veto.
-        if (elements
-                and bool(getattr(self.perception, "use_semantic_inventory", False))):
-            from .state.block_identity import semantic_region_set
-            _blocks = list(getattr(self.perception, "last_semantic_blocks", []) or [])
-            if not _blocks:
-                _blocks = [{"region_id": getattr(element, "region_id", "")}
-                           for element in elements]
-            _rset = semantic_region_set(_blocks, elements)
-        else:
-            _rset = self._arrival_region_set(obs, elements) if elements else set()
-        try:
-            # [2026-07-08 用户 根因C] 传 judge:region_set 判 ambiguous(±1 区块抖动)时,
-            # identify 交同一个 VLM judge 仲裁而非直接 None —— back 落到抖了一格的已知页
-            # 能认回, 不再误判迷路触发 hard-reset。
-            return self.registry.identify(shot, tmp_path, button_names=names,
-                                          region_set=_rset,
-                                          judge=self._judge_same_page,
-                                          page_name=(getattr(
-                                              self.perception,
-                                              "last_page_name", "") or ""))
-        except Exception as e:
-            logger.debug("frame identity check failed (%s)", e)
-            return None
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+        return identify_existing_frame(self, obs, elements)
 
     @staticmethod
     def _renumber_unique(elements: List[VisualElement]) -> None:
@@ -701,138 +586,9 @@ class VisualTraversalEngine:
                                force_first: bool = False,
                                page_identity_flagged: bool = False
                                ) -> Dict[str, Any]:
-        """Close interruption popups overlaying the real page so the node we
-        register is the app itself, not the popup (task #42: boot wizard / cookie /
-        update / rating / permission / ad). Two-layer (用户): the grounding agent
-        flags ``is_interruption``; the InterruptionDismisser agent picks the control
-        that closes it (NO hard-coded close-word list — the VLM decides, so
-        non-standard keys / multi-step / decline-don't-accept all work). Bounded
-        loop dismiss -> re-observe -> re-check so stacked popups clear and a
-        mis-judged frame can't loop forever. Flag-guarded; fails safe (returns the
-        latest obs on any error). A Page Identity trigger is allowed to block
-        registration when the interruption cannot be removed.
-
-        force_first (用户 2026-07-08): at app startup, ASK THE DISMISSER on the very
-        first frame even if the grounder did NOT flag is_interruption. Geometry-blind
-        welcome/update overlays are exactly the frames the grounder may mis-tag as a
-        functional modal; the dismisser's own prompt judges semantically and safely
-        returns ``done`` on a genuinely normal page, so an unconditional first look
-        can't register a welcome page as the root node. Later rounds still gate on
-        the flag (cheap, avoids a VLM call once the app is clean)."""
-        self._startup_surface_unresolved = False
-        if (
-            not force_first
-            and not page_identity_flagged
-            and bool(getattr(self.perception, "use_semantic_inventory", False))
-            and os.environ.get("GUIWALK_REGION_LAZY_INVENTORY", "1") == "1"
-        ):
-            # Region-lazy traversal registers the frontmost operable surface as
-            # observed.  A welcome/dialog surface is therefore handled through
-            # its own Region controls instead of paying for the legacy all-in-one
-            # semantic inventory before State identity is even known.
-            return obs
-        if not getattr(self, "_dismiss_enabled", True) or self.interruption is None:
-            return obs
-        force_refresh_inventory = False
-        for _round in range(INTERRUPTION_MAX_ROUNDS):
-            shot = obs.get("screenshot")
-            if not shot:
-                return obs
-            try:
-                if getattr(self.perception, "use_semantic_inventory", False):
-                    cached_shot = getattr(self.perception, "_cur_frame_bytes", None)
-                    cached = list(getattr(
-                        self.perception, "last_all_elements", []) or [])
-                    els = (cached if (not force_refresh_inventory
-                                      and cached_shot == shot and cached)
-                           else self.perception.semantic_inventory(
-                               shot, force_refresh=force_refresh_inventory))
-                else:
-                    els = self.perception.detect_and_name(shot)
-                force_refresh_inventory = False
-            except Exception as e:
-                logger.debug("dismiss: perception failed (%s)", e)
-                return obs
-            flagged = bool(getattr(
-                self.perception, "last_is_interruption", False))
-            if page_identity_flagged and _round == 0:
-                flagged = True
-            # first startup frame: consult the dismiser regardless of the grounder
-            # flag (it returns done on a normal page); afterwards trust the flag.
-            if not flagged and not force_first and not page_identity_flagged:
-                return obs  # no (longer an) interruption popup -> settled
-            decision = self.interruption.decide(shot, els)
-            btn = decision.get("button")
-            # [agent transcript] record the关窗工 verdict (what it closes, or why not).
-            self.review_debug.record_agent(
-                "dismisser", step=self._action_count,
-                verdict=(getattr(btn, "name", "") if btn else "no-control"),
-                reason=str(decision.get("reason", ""))[:120], round=_round + 1)
-            if decision.get("action") != "click" or btn is None:
-                usable_controls = any(
-                    bool(getattr(el, "interactive", False))
-                    and getattr(el, "enabled", None) is not False
-                    for el in els
-                )
-                passive_startup = force_first and not usable_controls
-                if (flagged or passive_startup) and (
-                        _round + 1 < INTERRUPTION_MAX_ROUNDS):
-                    # A splash/loading frame has nothing safe to click. Wait for
-                    # the application to replace it, then force a fresh semantic
-                    # read even if the pixels happen to hash/cache identically.
-                    import time as _time
-                    logger.info(
-                        "dismiss: waiting for passive startup/interruption "
-                        "(round %d/%d)", _round + 1,
-                        INTERRUPTION_MAX_ROUNDS)
-                    _time.sleep(DEFAULT_PAUSE)
-                    try:
-                        obs = self.env._get_obs()
-                        if self._settle_enabled:
-                            obs = self._settle(obs)
-                    except Exception as e:
-                        logger.warning("dismiss: passive wait failed (%s)", e)
-                        if flagged:
-                            self._startup_surface_unresolved = True
-                        return obs
-                    force_refresh_inventory = True
-                    continue
-                if flagged:
-                    self._startup_surface_unresolved = True
-                if decision.get("action") == "done" and not flagged:
-                    logger.info("dismiss: normal frame confirmed; no interruption")
-                elif flagged:
-                    logger.info("dismiss: interruption flagged but no safe control "
-                                "chosen — leaving frame as-is")
-                else:
-                    logger.info("dismiss: no dismissal requested — leaving frame as-is")
-                return obs
-            center = self._live_center_for(btn, obs)
-            if center is None:
-                logger.info(
-                    "dismiss: '%s' could not be rebound and reviewed; no click",
-                    btn.name)
-                if flagged:
-                    self._startup_surface_unresolved = True
-                return obs
-            cx, cy = center
-            logger.info("dismiss: closing interruption via '%s' (round %d/%d)",
-                        btn.name, _round + 1, INTERRUPTION_MAX_ROUNDS)
-            try:
-                obs = self.env.step(
-                    {"action_type": "CLICK",
-                     "parameters": {"x": cx, "y": cy, "button": "left"}},
-                    pause=DEFAULT_PAUSE)
-                if self._settle_enabled:
-                    obs = self._settle(obs)
-            except Exception as e:
-                logger.warning("dismiss: click failed (%s)", e)
-                return obs
-        logger.info("dismiss: still flagged after %d rounds — giving up",
-                    INTERRUPTION_MAX_ROUNDS)
-        self._startup_surface_unresolved = bool(
-            getattr(self.perception, "last_is_interruption", False))
-        return obs
+        return dismiss_interruptions(
+            self, obs, pause=DEFAULT_PAUSE, force_first=force_first,
+            page_identity_flagged=page_identity_flagged)
 
     def _record_scroll_evidence(self, **payload: Any) -> None:
         recorder = getattr(getattr(self, "graph", None),
@@ -972,10 +728,6 @@ class VisualTraversalEngine:
     def _stabilize_region_observations(self, regions, elements):
         return self._new_region_scroll_runtime()._stabilize_region_observations(
             regions, elements)
-
-    def _retag_healed_regions(self, shot, elements, state_id):
-        return self._new_region_scroll_runtime()._retag_healed_regions(
-            shot, elements, state_id)
 
     def _regional_scroll_dedup(self, obs, first_elements, state_id):
         return self._new_region_scroll_runtime(segment_override=self._segment_regions)._regional_scroll_dedup(obs, first_elements, state_id)
@@ -1476,12 +1228,6 @@ class VisualTraversalEngine:
             "reclassification (no click attempted)", elem.name)
         return True
 
-    @staticmethod
-    def _is_data_control(elem: VisualElement) -> bool:
-        return frontier_is_data_control(elem)
-    @staticmethod
-    def _is_navigation_frontier_candidate(elem: VisualElement) -> bool:
-        return frontier_is_navigation_candidate(elem)
     @staticmethod
     def _stateful_target_value(elem: VisualElement) -> str:
         return {"off": "on", "on": "off"}.get(
@@ -2028,7 +1774,6 @@ class VisualTraversalEngine:
                             return intended_target
                 resolver = getattr(self, "identity_resolver", None)
                 if resolver is None:
-                    from .state.resolver import IdentityResolver
                     resolver = IdentityResolver(
                         registry=self.registry,
                         state_data=getattr(self, "_state_data", {}),
@@ -2613,13 +2358,17 @@ class VisualTraversalEngine:
         target_types = {
             "click", "double_tap", "long_press", "input_text",
             "MOVE_TO", "CLICK", "RIGHT_CLICK", "DOUBLE_CLICK",
+            "TYPE", "TYPING",
         }
         if name and action_type in target_types:
             state = self._state_data.get(str(step.get("source_id") or "")) or {}
             stable_id = _element_id_text(step.get("element_id"))
             matches = [element for element in state.get("elements", [])
-                       if ((stable_id and _element_id_text(
-                                getattr(element, "id", None)) == stable_id)
+                       if ((stable_id and (
+                                _element_id_text(
+                                    getattr(element, "id", None)) == stable_id
+                                or str(getattr(
+                                    element, "uid", "") or "") == stable_id))
                            or (not stable_id and _rnorm(getattr(
                                element, "name", "")) == _rnorm(name)))
                        and (not region_id or str(getattr(
@@ -2875,148 +2624,10 @@ class VisualTraversalEngine:
         except Exception as exc:
             logger.debug("window-crop refresh failed: %s", exc)
 
-    def _ensure_on_app_after_action(
-        self, obs: Dict[str, Any], before_shot: Optional[bytes],
-        element, source_id: str,
-    ) -> Tuple[Dict[str, Any], bool, bool]:
-        """Check system-owned foreground state after an action."""
-        del before_shot, element, source_id
-        return self._ensure_on_app(obs)
-
     def _ensure_on_app(
         self, obs: Dict[str, Any],
     ) -> Tuple[Dict[str, Any], bool, bool]:
-        """Guarantee ``obs`` is a screen INSIDE the target app.
-
-        If the focus guard reports we left the app (launcher/home, recents,
-        power menu, crash dialog, a different app), relaunch the target app and
-        re-observe — up to ``MAX_RELAUNCH_ATTEMPTS`` times — so off-app screens
-        are never handed to ``_register`` (and thus never become nodes).
-
-        Returns ``(obs, relaunched, on_app)``:
-          * ``relaunched`` — True iff at least one relaunch happened, in which
-            case the obs is the app ROOT (callers should treat its path as
-            empty, not the click that led off-app).
-          * ``on_app`` — True iff the FINAL obs is judged inside the target app.
-            This is the critical signal: when relaunch cannot recover (app
-            crashed for good, app not installed, unrecoverable off-app state)
-            we exhaust attempts and return ``on_app=False`` so callers can
-            REFUSE to register the off-app screen (fail-CLOSED, no junk node)
-            and abort the run instead of looping forever.
-
-        When system ownership remains unavailable after one stable re-read,
-        return ``on_app=False`` with ``focus_unknown`` and do not mutate the GUI.
-        """
-        self._last_off_app_kind = ""
-        self._last_off_app_reason = ""
-        self._last_off_app_recovered_by_back = False
-        if self.focus_guard is None:
-            return obs, False, True
-        shot = obs.get("screenshot")
-        if not shot:
-            # A dispatched action can enter an OS-protected surface that returns
-            # no pixels while the app and device remain healthy.  Treat the frame
-            # as unobservable, then use the same bounded BACK/relaunch recovery as
-            # every other off-app result.  Never register the blank frame.
-            self._last_off_app_kind = "screenshot_unavailable"
-            self._last_off_app_reason = "observation has no screenshot"
-            on_app = False
-        else:
-            on_app = self._is_target_app_foreground(shot)
-        # Window/task metadata can be transiently false or unavailable while an
-        # action settles. Re-read once before any recovery mutation.
-        if on_app is not True and shot:
-            try:
-                settled = self._settle(obs) if self._settle_enabled else obs
-                s2 = settled.get("screenshot") if settled else None
-                if s2:
-                    on_app = self._is_target_app_foreground(s2)
-                    obs = settled
-                    shot = s2
-            except Exception:
-                pass
-        if on_app is None:
-            self._last_off_app_kind = "focus_unknown"
-            self._last_off_app_reason = (
-                getattr(self.focus_guard, "last_reason", "")
-                or "system foreground ownership unavailable")
-            self.review_debug.record_event(
-                "system_app_focus", step=self._action_count,
-                verdict="focus_unknown", reason=self._last_off_app_reason)
-            return obs, False, False
-        if on_app is False and shot:
-            self._last_off_app_kind = getattr(
-                self.focus_guard, "last_kind", "external_app") or "external_app"
-            self._last_off_app_reason = getattr(
-                self.focus_guard, "last_reason", "") or "left target app"
-        self.review_debug.record_event(
-            "system_app_focus", step=self._action_count,
-            verdict=("on_app" if on_app else "off_app"),
-            reason=getattr(self.focus_guard, "last_reason", ""))
-        # Cheap dismiss first: an OS permission dialog or a GMS/Google sign-in
-        # overlay popped ON TOP of the target app is usually closed by a single
-        # BACK, leaving us right where we were — far cheaper than a kill+relaunch
-        # that throws away our position. Try BACK once and re-judge; only fall
-        # back to relaunch if that didn't return us on-app. (reviewer #3)
-        if not on_app:
-            try:
-                action = (
-                    {"action_type": "navigate_back"}
-                    if getattr(self, "_is_touch", True) else
-                    {"action_type": "PRESS", "parameters": {"key": "esc"}}
-                )
-                obs = self.env.step(action, pause=DEFAULT_PAUSE)
-                shot = obs.get("screenshot")
-                after_back = (
-                    self._is_target_app_foreground(shot) if shot else False)
-                if after_back is True:
-                    logger.info("focus guard: BACK dismissed an off-app overlay "
-                                "(OS/GMS dialog) — stayed in '%s'", self.app_name)
-                    on_app = True
-                    self._last_off_app_recovered_by_back = True
-                elif after_back is None:
-                    self._last_off_app_kind = "focus_unknown"
-                    self._last_off_app_reason = (
-                        getattr(self.focus_guard, "last_reason", "")
-                        or "system foreground ownership unavailable")
-                    return obs, False, False
-                elif shot:
-                    self._last_off_app_kind = getattr(
-                        self.focus_guard, "last_kind", "unknown") or "unknown"
-                    self._last_off_app_reason = getattr(
-                        self.focus_guard, "last_reason", "") or ""
-            except Exception as e:
-                logger.debug("focus guard: BACK-dismiss failed (%s)", e)
-        attempts = 0
-        relaunched = False
-        if not on_app and self.relaunch_fn is None:
-            return obs, False, False
-        while attempts < self.MAX_RELAUNCH_ATTEMPTS and not on_app:
-            attempts += 1
-            self._relaunch_attempts += 1
-            logger.warning("focus guard: off-app detected, relaunching '%s' "
-                           "(attempt %d)", self.app_name, attempts)
-            try:
-                obs = self.relaunch_fn()
-            except Exception as e:
-                logger.warning("focus guard: relaunch failed: %s", e)
-                return obs, relaunched, False
-            relaunched = True
-            shot = obs.get("screenshot")
-            if not shot:
-                return obs, relaunched, False
-            on_app = self._is_target_app_foreground(shot)
-            if on_app is None:
-                self._last_off_app_kind = "focus_unknown"
-                self._last_off_app_reason = (
-                    getattr(self.focus_guard, "last_reason", "")
-                    or "system foreground ownership unavailable")
-                return obs, relaunched, False
-        if not on_app:
-            logger.warning("focus guard: still OFF-APP after %d relaunch attempts "
-                           "for '%s' — refusing to register off-app screen",
-                           attempts, self.app_name)
-        return obs, relaunched, on_app
+        return ensure_on_app(self, obs, pause=DEFAULT_PAUSE)
 
     def _is_target_app_foreground(
         self, shot: bytes,
@@ -3545,56 +3156,11 @@ class VisualTraversalEngine:
         self._abnormal_buttons = rebuilt.abnormal_buttons
         self._bfs_queue = rebuilt.frontier
         self._action_count = rebuilt.action_count
-        open_mutations: Dict[str, Dict[str, Any]] = {}
-        probe_sources: set[tuple[str, str, str]] = set()
-        for event in list(getattr(graph, "transition_events", []) or []):
-            evidence = event.get("evidence") or {}
-            unresolved_probe = unresolved_stateful_probe_requires_restore(
-                evidence,
-                outcome=event.get("outcome"),
-                committed=bool(event.get("committed")),
-            )
-            if ((not event.get("committed") and not unresolved_probe)
-                    or not evidence.get("stateful")):
-                continue
-            mutation_id = str(evidence.get("mutation_id") or "")
-            if not mutation_id:
-                continue
-            purpose = str(evidence.get("purpose") or "").strip().lower()
-            if purpose == "probe":
-                source = str(event.get("source") or "")
-                state_key = str(evidence.get("state_key") or "")
-                before_value = str(evidence.get("before_value") or "unknown")
-                probe_sources.add((source, state_key, before_value))
-                open_mutations[mutation_id] = {
-                    "mutation_id": mutation_id,
-                    "source_state": source,
-                    "mutated_state": str(event.get("target") or ""),
-                    "state_key": state_key,
-                    "before_value": before_value,
-                    "after_value": (
-                        "unknown" if unresolved_probe else
-                        str(evidence.get("after_value") or "unknown")),
-                    "baseline_frame_phash": str(
-                        evidence.get("baseline_frame_phash") or ""),
-                    "probe_candidate_key": str(
-                        evidence.get("probe_candidate_key") or ""),
-                    "restore_candidate_key": str(
-                        evidence.get("restore_candidate_key") or ""),
-                    "restore_before_value": str(
-                        evidence.get("restore_before_value") or ""),
-                    "baseline_candidates": list(
-                        evidence.get("baseline_candidates") or []),
-                    "explore_local_functions": bool(
-                        False if unresolved_probe else
-                        evidence.get("explore_local_functions", True)),
-                }
-            elif purpose == "restore":
-                open_mutations.pop(mutation_id, None)
+        probe_sources, active_mutation = resume_stateful_probe_state(
+            list(getattr(graph, "transition_events", []) or []))
         self._stateful_probe_sources = probe_sources
         self._stateful_probe_count = len(probe_sources)
-        self._active_state_mutation = (
-            list(open_mutations.values())[-1] if open_mutations else None)
+        self._active_state_mutation = active_mutation
         self._stateful_inflight = None
         getattr(self, "_targeting_corrections", {}).clear()
         self._route_blocked_targets.clear()
@@ -3619,13 +3185,6 @@ class VisualTraversalEngine:
                     len(self.region_registry._regions), len(self._visited_uids),
                     len(self._abnormal_buttons), self._action_count,
                     bool(self._active_state_mutation))
-
-    @staticmethod
-    def _region_set_from_elements(els) -> set:
-        """Compatibility wrapper for persisted region-set reconstruction."""
-        return resume_region_set_from_elements(
-            els, _IDENTITY_CHROME_ROLES, _norm_name
-        )
 
     def _sync_live_to_graph(self, graph) -> None:
         """Compatibility callback used by ``StateGraph.save`` before JSON output."""

@@ -40,6 +40,3 @@ def _parse_json(raw: str) -> Optional[Any]:
 def _norm_fn(name: str) -> str:
     """Normalise a button name into a semantic function key for dedup."""
     return re.sub(r"\s+", " ", (name or "").strip().lower())
-
-
-# ── Page identity ─────────────────────────────────────────────────────────

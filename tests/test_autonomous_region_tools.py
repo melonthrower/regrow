@@ -216,6 +216,8 @@ def test_region_registry_accumulates_exact_state_occurrences_through_merge(
         region_name="Toolbar",
         state_id="state-empty",
     )
+    registry.mark_state_visible(
+        page_name="World", region_name="Toolbar", state_id="state-empty")
     registry.bind(
         page_name="World",
         region_name="Toolbar",
@@ -226,6 +228,8 @@ def test_region_registry_accumulates_exact_state_occurrences_through_merge(
         region_name="Toolbar",
         state_id="state-dialog",
     )
+    registry.mark_state_visible(
+        page_name="Dialog", region_name="Toolbar", state_id="state-dialog")
     assert separate_ref != shared_ref
     registry.bind(
         page_name="Dialog",
@@ -235,18 +239,31 @@ def test_region_registry_accumulates_exact_state_occurrences_through_merge(
     )
 
     snapshot = registry.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v3"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v4"
     occurrences = snapshot["groups"][0]["occurrences"]
     by_page = {item["page_name"]: item["state_ids"] for item in occurrences}
     assert by_page == {
         "World": ["state-empty", "state-populated"],
         "Dialog": ["state-dialog", "state-results"],
     }
+    visible_by_page = {
+        item["page_name"]: item["visible_state_ids"]
+        for item in occurrences
+    }
+    assert visible_by_page == {
+        "World": ["state-empty"],
+        "Dialog": ["state-dialog"],
+    }
 
     restored = AutonomousRegionRegistry.from_snapshot(snapshot)
     assert restored.has_state_occurrence("World", "state-empty")
     assert restored.has_state_occurrence("World", "state-populated")
     assert restored.has_state_occurrence("Dialog", "state-results")
+    restored_occurrences = restored.snapshot()["groups"][0]["occurrences"]
+    assert {
+        item["page_name"]: item["visible_state_ids"]
+        for item in restored_occurrences
+    } == visible_by_page
 
 
 def test_shared_region_coverage_versions_require_the_same_entry_signature() -> None:

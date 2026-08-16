@@ -752,8 +752,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Page 保存供 debug，不能找到页面归属时作为缺口退回。自主模式保存
   `autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、trace/debug、前后截图和内部 graph，不生成
-  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v6 中的 Region group v3 为每个 occurrence
-  保存真实 `state_ids`、覆盖版本/来源，并保存 Entry Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；
+  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v6 中的 Region group v4 为每个 occurrence
+  保存身份延续 `state_ids`、经 Entry Reviewer 确认可见的 `visible_state_ids`、覆盖版本/来源，并保存 Entry
+  Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；
   `autonomous_entries.json` v4 为稳定 Entry 保存 `source_state_ids`。Region bbox 只在当前运行的同一 State 内临时沿用，
   State 变化或 resume 后不复用；entry bbox/frame 仍只属于当前帧 observation。
   证据代数只在真实 GUI 动作被主 Agent 判为 changed，且动作前后完整 PNG 字节确有变化时增加；动态像素、
@@ -1594,9 +1595,10 @@ An ambiguous multi-State legacy review is discarded for fresh observation
 instead of silently binding its Entry evidence to the first Variant.
 
 This closes autonomous multi-Variant State production and the minimum exact
-Region/Entry occurrence projection. A Region group occurrence accumulates only
-the `state_ids` where that stable Region was actually observed. A repeated
-stable Entry likewise accumulates `source_state_ids`; its first scalar source
+Region/Entry occurrence projection. A Region group occurrence uses `state_ids`
+for stable identity continuity and accumulates `visible_state_ids` only when
+the independent Entry Reviewer audited that Region as visible in the State. A
+repeated stable Entry likewise accumulates `source_state_ids`; its first scalar source
 is retained only for the source-local inferred-edge compatibility path.
 Re-observing the same identity in another Variant does not create a new stable ID.
 
@@ -1664,11 +1666,13 @@ as a partial-completion gap. Final autonomous completion is emitted by the
 framework, not a model finish call; suspended work and unverified-route work
 remain concrete gaps.
 
-An incomplete Region survey is routed to one of that Region's recorded State
-occurrences, not merely to any State with the same Page name. If the current
-Variant hides the Region, the scheduler follows the shortest landing-verified
-State path before asking for another survey; without such a path it reports the
-gap instead of repeatedly accepting the same current-frame page update.
+An incomplete Region survey is routed to one of that Region's independently
+reviewed `visible_state_ids`, not merely to an identity-continuity `state_id` or
+any State with the same Page name. If the current Variant hides the Region, the
+scheduler follows the shortest landing-verified State path before asking for
+another survey; without such a path it reports the gap instead of repeatedly
+accepting the same current-frame page update. Legacy snapshots without the new
+field recover visibility only from exact coverage-version source States.
 
 ### Deferred Entry prerequisites
 

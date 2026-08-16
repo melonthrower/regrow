@@ -180,6 +180,11 @@ def _stage_main_agent_page_update(
             if not version:
                 continue
             region_name = str(record.get("region_name") or "")
+            host.region_registry.mark_state_visible(
+                page_name=scene.page_name,
+                region_name=region_name,
+                state_id=scene.state_id,
+            )
             state.set_coverage_complete(region_name, True)
             state.set_coverage_evidence(
                 region_name, version=version, basis="batch_region_mapping")
@@ -820,6 +825,17 @@ def _apply_entry_review(
         )
     ):
         rejected_entry_region_keys.update(audit_region_keys)
+    for region_name in coverage_audit_regions:
+        region_key = _page_key(region_name)
+        if (
+            region_key not in same_frame_deferred_keys
+            and region_key not in rejected_entry_region_keys
+        ):
+            host.region_registry.mark_state_visible(
+                page_name=pending_page,
+                region_name=region_name,
+                state_id=scene.state_id,
+            )
     resolved_correction_keys = ([
         _page_update_item_key({
             "kind": "new_entry",

@@ -788,7 +788,7 @@ def test_clock_world_writer_keeps_four_material_variants_and_real_edges(
     assert saved_regions["schema"] == (
         "gui_rewalk.autonomous_regions_by_page.v6")
     assert saved_regions["region_groups"]["schema"] == (
-        "gui_rewalk.autonomous_region_groups.v3")
+        "gui_rewalk.autonomous_region_groups.v4")
     requests = []
 
     def resolve_restored(request):

@@ -304,6 +304,24 @@ def _region_probe_state_ids(
         if _page_key(item.get("page_name")) == _page_key(page_name)
         and _page_key(item.get("region_name")) == _page_key(region_name)
     ), None)
+    visible_state_ids = {
+        str(state_id).strip()
+        for state_id in (occurrence or {}).get("visible_state_ids") or []
+        if str(state_id).strip()
+    }
+    if not visible_state_ids:
+        visible_state_ids = {
+            str(source.get("state_id") or "").strip()
+            for version in (group or {}).get("coverage_versions") or []
+            if isinstance(version, dict)
+            for source in [version.get("source") or {}]
+            if isinstance(source, dict)
+            and _page_key(source.get("page_name")) == _page_key(page_name)
+            and _page_key(source.get("region_name")) == _page_key(region_name)
+            and str(source.get("state_id") or "").strip()
+        }
+    if visible_state_ids:
+        return sorted(visible_state_ids)
     return sorted({
         str(state_id).strip()
         for state_id in (occurrence or {}).get("state_ids") or []

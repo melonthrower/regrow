@@ -11,6 +11,9 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_runtime import (
     AutonomousTraversalRuntime,
     _checkpoint,
 )
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_region_tools import (
+    AutonomousRegionRegistry,
+)
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_context import (
     _exploration_map_view,
 )
@@ -115,6 +118,11 @@ def _register_complete_page(
         state_id=scene.state_id,
         summary="Fixture controls",
     )
+    runtime.region_registry.mark_state_visible(
+        page_name=page_name,
+        region_name="Main",
+        state_id=scene.state_id,
+    )
     state.set_region_ref("Main", region_ref)
     runtime.entry_review_audits.setdefault("main" if page_name == "Main" else page_name.casefold(), {})[
         "main"
@@ -149,6 +157,11 @@ def _add_region(
         region_name=name,
         state_id=state_id,
         summary=f"{name} controls",
+    )
+    runtime.region_registry.mark_state_visible(
+        page_name=page_name,
+        region_name=name,
+        state_id=state_id,
     )
     state.set_region_ref(name, region_ref)
     runtime.entry_review_audits.setdefault(page_name.casefold(), {})[
@@ -484,7 +497,32 @@ def test_hidden_incomplete_region_routes_to_its_recorded_state(tmp_path) -> None
         target_page_name="Alarm",
         effect_verdict="observed_change",
     )
+    overflow_ref = runtime.region_registry.region_ref(
+        "Alarm", "Overflow menu")
+    runtime.region_registry.bind(
+        page_name="Alarm",
+        region_name="Overflow menu",
+        state_id=default_state.state_id,
+        equivalent_to_region_ref=overflow_ref,
+        reason="Stable identity continued while the menu was hidden.",
+    )
     assert default_state.state_id != menu_state.state_id
+    assert _region_probe_state_ids(
+        runtime, "Alarm", "Overflow menu") == [menu_state.state_id]
+    runtime.region_registry.publish_coverage(
+        region_ref=overflow_ref,
+        page_name="Alarm",
+        region_name="Overflow menu",
+        state_id=menu_state.state_id,
+        frame_id="menu-visible-frame",
+        entry_signature=["control:settings"],
+    )
+    legacy_snapshot = runtime.region_registry.snapshot()
+    for group in legacy_snapshot["groups"]:
+        for occurrence in group.get("occurrences") or []:
+            occurrence.pop("visible_state_ids", None)
+    runtime.region_registry = AutonomousRegionRegistry.from_snapshot(
+        legacy_snapshot)
     assert _region_probe_state_ids(
         runtime, "Alarm", "Overflow menu") == [menu_state.state_id]
 

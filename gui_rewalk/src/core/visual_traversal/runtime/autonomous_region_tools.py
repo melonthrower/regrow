@@ -574,6 +574,7 @@ class AutonomousRegionRegistry:
             "page_name": page_name,
             "region_name": region_name,
             "state_ids": [state_id] if state_id else [],
+            "visible_state_ids": [],
         }
         if reason:
             occurrence["reason"] = _text(reason, limit=500)
@@ -591,6 +592,28 @@ class AutonomousRegionRegistry:
                 existing["reason"] = occurrence["reason"]
         self._occurrences[key] = region_ref
         return region_ref, merged_old_ref
+
+    def mark_state_visible(
+        self,
+        *,
+        page_name: str,
+        region_name: str,
+        state_id: str,
+    ) -> None:
+        """Record reviewed evidence that this Region is visible in State."""
+        region_ref = self.region_ref(page_name, region_name)
+        group = self._groups.get(region_ref)
+        if group is None:
+            raise RegionProtocolError("visible Region is not a bound occurrence")
+        occurrence = self._occurrence(group, page_name, region_name)
+        if occurrence is None:
+            raise RegionProtocolError("visible Region is not a bound occurrence")
+        normalized_state_id = _text(state_id, limit=160)
+        if not normalized_state_id:
+            raise RegionProtocolError("visible Region requires state_id")
+        visible_state_ids = occurrence.setdefault("visible_state_ids", [])
+        if normalized_state_id not in visible_state_ids:
+            visible_state_ids.append(normalized_state_id)
 
     def _occurrence(
         self, group: Dict[str, Any], page_name: str, region_name: str,
@@ -626,6 +649,11 @@ class AutonomousRegionRegistry:
         occurrence = self._occurrence(group, page_name, region_name)
         if occurrence is None:
             raise RegionProtocolError("coverage source is not a bound occurrence")
+        self.mark_state_visible(
+            page_name=page_name,
+            region_name=region_name,
+            state_id=state_id,
+        )
         signature = self._entry_signature(entry_signature)
         versions = group.setdefault("coverage_versions", [])
         version_record = next((
@@ -760,6 +788,10 @@ class AutonomousRegionRegistry:
                     if state_id and state_id not in target.setdefault(
                             "state_ids", []):
                         target["state_ids"].append(state_id)
+                for state_id in occurrence.get("visible_state_ids") or []:
+                    if state_id and state_id not in target.setdefault(
+                            "visible_state_ids", []):
+                        target["visible_state_ids"].append(state_id)
                 if (
                     not _nonnegative_int(target.get("coverage_version"))
                     and _nonnegative_int(occurrence.get("coverage_version"))
@@ -786,7 +818,7 @@ class AutonomousRegionRegistry:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_region_groups.v3",
+            "schema": "gui_rewalk.autonomous_region_groups.v4",
             "next_region": self._next_region,
             "groups": self.candidates(),
         }
@@ -869,10 +901,23 @@ class AutonomousRegionRegistry:
                     state_id = _text(value, limit=160)
                     if state_id and state_id not in state_ids:
                         state_ids.append(state_id)
+                visible_state_ids = []
+                raw_visible_state_ids = occurrence.get(
+                    "visible_state_ids") or []
+                if not isinstance(raw_visible_state_ids, list):
+                    raw_visible_state_ids = []
+                for value in raw_visible_state_ids:
+                    visible_state_id = _text(value, limit=160)
+                    if (
+                        visible_state_id
+                        and visible_state_id not in visible_state_ids
+                    ):
+                        visible_state_ids.append(visible_state_id)
                 normalized = {
                     "page_name": page_name,
                     "region_name": region_name,
                     "state_ids": state_ids,
+                    "visible_state_ids": visible_state_ids,
                 }
                 coverage_version = _nonnegative_int(
                     occurrence.get("coverage_version"))

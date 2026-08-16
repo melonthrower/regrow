@@ -311,8 +311,9 @@ Entry 补全仍只有 2/3；符合 Region 合同、把稳定导航组件写入�
 一次已结算的 input 操作按受审核 Element UID 记为遍历覆盖；同一控件仅更换输入值会被拒绝为同质实例，但同一
 Region 的其他控件和其他操作仍可继续探索。`complete_region_probe` 只接受当前 Page@Variant State 上存在正式
 occurrence 的目标 Region；若该 Region 只登记在同 Page 的另一 material Variant，当前不可见不是完成证据，Agent
-必须先经可见安全 Entry 或已知路线恢复其所属表面。调度器按 occurrence 的 `state_ids` 判断是否到达；当前 State
-不在该集合时，即使 Page 名相同，任务仍保持 `route_to_page`。若 verified 图已有路径，`task.route` 会给出带
+必须先经可见安全 Entry 或已知路线恢复其所属表面。`state_ids` 只记录稳定 Region 身份延续到哪些 State；
+调度器按 Entry Reviewer 已确认当前可见的 `visible_state_ids` 判断是否到达。当前 State 不在该集合时，即使 Page
+名相同，任务仍保持 `route_to_page`。若 verified 图已有路径，`task.route` 会给出带
 自然语言 Variant 的逐步路线，并在能解析正式 Entry 时携带其精确 `entry_id`；只有到达目标 State 后才进入
 `probe_region`。所有 point-targeted 动作必须落在派发 Region 内。Android 按原平台合同额外显示 `gesture`。`explore_entry` 的 finish 只在精确目标
 尚未执行、路线或目标本身已被证明无法到达或定位时，承担按精确 entry_id 提交不可达证据、退出当前入口任务的通道；
@@ -617,8 +618,9 @@ pending Entry Review 同时保存精确 source State 与语义 Variant；resume 
 回退到首个 Variant。旧 checkpoint 仅在该 Page 唯一对应一个 State 时兼容恢复，
 多 State 歧义会丢弃旧复核并要求重新观察。
 
-Region group occurrence 现在累积其真实出现过的 `state_ids`，Entry occurrence 累积
-`source_state_ids`；稳定 Region/Entry 身份不因 Variant 改变，bbox/frame 仍只属于
+Region group occurrence 的 `state_ids` 累积稳定身份延续到的 State，`visible_state_ids` 只累积 Entry Reviewer
+已确认该 Region 当前可见的 State；Entry occurrence 累积 `source_state_ids`。稳定 Region/Entry 身份不因 Variant
+改变，bbox/frame 仍只属于
 当前帧 observation。一个新 material Variant 若尚无 Region occurrence，会先回到
 `record_regions`，不能借用同 Page 其他 Variant 的覆盖结果。Qwen 已实际选择、
 Click Reviewer 精确批准且绑定正式 Region 的 point-targeted action（包括受限 `input_text`），会由 writer 在
@@ -1218,8 +1220,9 @@ unapproved-Region reports remain absent.
   certificate。输出 `graph.json`、`autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、`autonomous_trace.json`、
   `_autonomous_debug.jsonl` 及每个实际动作的 `action_attempts/<序号>/{before,after}.png`。
-  `autonomous_regions.json` 当前顶层 schema 为 v6；其中 Region group schema v3 保存 occurrence 的
-  `state_ids`、覆盖版本/来源、`entry_review_audits` 与 Region probe progress；后者可保存已结算 input Element 的
+  `autonomous_regions.json` 当前顶层 schema 为 v6；其中 Region group schema v4 保存 occurrence 的
+  `state_ids`、经独立覆盖复核确认的 `visible_state_ids`、覆盖版本/来源、`entry_review_audits` 与 Region probe
+  progress；后者可保存已结算 input Element 的
   `covered_operations`，用于阻止仅更换参数值的同质重复。`autonomous_entries.json` v4 保存 Entry 的
   `source_state_ids`。resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
   缺少 accepted audit 的 completed Region 也会重新进入覆盖复核。

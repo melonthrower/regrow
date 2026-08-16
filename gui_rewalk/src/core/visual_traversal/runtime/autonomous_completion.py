@@ -17,7 +17,10 @@ from .autonomous_prompt import (
     _rejection_feedback,
 )
 from .autonomous_runtime import AutonomousTraversalRuntime
-from .autonomous_scheduling import _region_probe_candidates
+from .autonomous_scheduling import (
+    _region_probe_candidates,
+    _verified_page_route_hint,
+)
 from .autonomous_turn import (
     AutonomousDecision,
     ExplorationTask,
@@ -69,6 +72,9 @@ def _completion_gaps(
     host: AutonomousTraversalRuntime,
 ) -> List[str]:
     gaps: List[str] = []
+    for task_key in sorted(host.suspended_task_keys):
+        gaps.append(
+            f"{task_key}: task is blocked after repeated framework rejections")
     if host.pending_page_identity is not None:
         gaps.append("Page Identity proposal still awaits review")
     if host.pending_landing_page is not None:
@@ -113,7 +119,7 @@ def _completion_gaps(
                 host, include_suspended=True):
             gaps.append(
                 f"{candidate.get('page_name')}: Region "
-                f"{candidate.get('region_name')} capability probe remains "
+                f"{candidate.get('region_name')} internal-operation task remains "
                 "open")
     for edge in host.graph.action_edges:
         for attempt in edge.get("attempts") or []:
@@ -163,6 +169,14 @@ def _completion_gaps(
                 or "仍未得到可靠验证")
             gaps.append(
                 f"{entry.page_name}: 入口 {entry.target} {entry_state}")
+            if (
+                _page_key(entry.page_name)
+                != _page_key(host.protocol_map.current_page)
+                and not _verified_page_route_hint(host, entry.page_name)
+            ):
+                gaps.append(
+                    f"{entry.page_name}: 入口 {entry.target} has no verified "
+                    "graph route from the current Page@state")
     for state in host.temporary_states.values():
         if state.get("status") != "restored":
             gaps.append(
@@ -366,7 +380,16 @@ def _rejection_progress_token(host: AutonomousTraversalRuntime) -> str:
         "pending_page_resurveys": deepcopy(host.pending_page_resurveys),
         "pending_entry_review": deepcopy(host.pending_entry_review),
         "entry_review_audits": deepcopy(host.entry_review_audits),
-        "region_probe_progress": deepcopy(host.region_probe_progress),
+        "region_probe_progress": {
+            region_ref: {
+                "status": str(value.get("status") or ""),
+                "covered_operations": sorted({
+                    str(item) for item in value.get("covered_operations") or []
+                    if str(item)
+                }),
+            }
+            for region_ref, value in sorted(host.region_probe_progress.items())
+        },
     }
     if isinstance(payload["pending_entry_review"], dict):
         payload["pending_entry_review"].pop("previous_rejection", None)

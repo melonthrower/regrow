@@ -1640,3 +1640,56 @@ element positions and templates may help bring a target into view, but the
 final click coordinate still comes only from reviewed current-frame grounding;
 Region visual confirmation continues through `match_region_view` and
 `relocate_unique`.
+
+## Autonomous task pool and verified-route scheduling (2026-08-17)
+
+`exploration_task` is a durable assignment, not a one-turn recommendation.
+While its owning Page remains current, verified-route navigation, scroll,
+locating and interruption recovery remain part of that task. A pending GUI
+action is always settled first. If its real landing changes Page, the framework
+reselects from the global pool so local work at the new landing can precede a
+remote backtrack. A Region internal-operation task is bound to its exact
+`Region@Page@state`; it remains open after each settled operation and closes
+only when its latest eligible main-Agent round returns `action=null`, with no
+pending action and no restoration.
+
+Whenever selection is required, survey, Entry and Region tasks are compared in
+one pool by shortest edge count in `StateGraph.routing_graph`. This view contains
+only committed landing-verified transitions. Equal distances use the persisted
+task creation order and never a task-kind preference. A different Page or
+Variant with no verified path has infinite distance: runtime does not hand it
+to the Agent as speculative navigation, and reports the missing verified route
+as a partial-completion gap. Final autonomous completion is emitted by the
+framework, not a model finish call; suspended work and unverified-route work
+remain concrete gaps.
+
+## Autonomous Prompt transport and role split (2026-08-17)
+
+The Qwen main Agent no longer receives one repeated monolithic Prompt. Its
+system message is the stable Chinese role/safety prefix plus the active tool
+meanings and strict output schema. Its user message contains the current
+task/stage, latest screenshot order, the smallest stage-specific ledger view,
+corrections and every chronological record belonging to the current task.
+History records retain the actual operation parameters, visible outcome,
+Action Reviewer result and concrete rejection reason. A pending GUI action
+points to that history number and is not duplicated as a second action record.
+
+Page identity and Page-state-version identity use separate stateless
+specialists. Region partition and Entry review stay separate because they may
+be called independently. The Action Reviewer has one stateless system Prompt
+with exactly one mode per call: review a proposed action, or choose a minimal
+interruption recovery. Before/after Region comparison is one batch specialist
+call over both reviewed Region catalogs; its complete assignment supports
+one-to-one, one-to-many, many-to-one and many-to-many groups. The current
+Region ledger commits only one-to-one continuity and keeps grouped results as
+audit evidence.
+
+The main `page_update` wire form is
+`regions[{name,summary,coverage_complete,entries[{target}]}]`; Page ownership
+comes from the current reviewed screenshot. A GUI action separately carries
+`purpose` (`navigation`, `locating`, `entry_attempt`,
+`interruption_recovery`, `region_survey` or `operation_attempt`). Region
+internal buttons are discovered and attempted in the same `explore_region`
+task. The model-visible `finish_exploration` and `complete_region_probe` tools
+are removed; the framework derives task and run completion from ledger,
+settlement and restoration state.

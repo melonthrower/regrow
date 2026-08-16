@@ -266,18 +266,20 @@ def write_autonomous_completion_report(graph, output_root: str) -> dict:
         if str(item)
     ]
     stop_reason = str(getattr(graph, "stop_reason", "") or "")
-    model_finished = stop_reason == "model_finished"
-    ledger_closed = model_finished and not gaps
+    framework_finished = stop_reason in {"framework_complete", "model_finished"}
+    ledger_closed = framework_finished and not gaps
     report = {
-        "schema": "gui_rewalk.autonomous_completion.v1",
+        "schema": "gui_rewalk.autonomous_completion.v2",
         "status": "ledger_closed" if ledger_closed else "incomplete",
         "stop_reason": stop_reason,
         "checks": {
-            "model_finished": {
-                "passed": model_finished,
+            "framework_finished": {
+                "passed": framework_finished,
                 "detail": (
-                    "the model proposed FINISH and framework gap checks accepted it"
-                    if model_finished else
+                    "the framework found no open task and no completion gap"
+                    if stop_reason == "framework_complete" else
+                    "legacy model FINISH was accepted by framework gap checks"
+                    if stop_reason == "model_finished" else
                     f"run stopped with {stop_reason or 'no stop reason'}"
                 ),
             },
@@ -722,7 +724,7 @@ def run_full(args) -> int:
                 getattr(graph, "autonomous_completion_gaps", None) or [])
             if (
                 str(getattr(graph, "stop_reason", "") or "")
-                == "model_finished"
+                in {"framework_complete", "model_finished"}
                 and not current_gaps
             ):
                 from gui_rewalk.src.core.scenario.capability_induction import (

@@ -147,8 +147,8 @@ def _current_stage_name(
         return task.phase
     if task.task_type == "survey_page":
         return "record_regions"
-    if task.task_type == "probe_region":
-        return "probe_region"
+    if task.task_type == "explore_region":
+        return "explore_region"
     return "locate_entry"
 
 
@@ -165,91 +165,6 @@ def _stage_signature(
         str(task.region_name if task is not None else ""),
         str(task.entry_id if task is not None else ""),
     )
-
-
-def _region_group_candidates(
-    host: AutonomousTraversalRuntime,
-) -> List[Dict[str, Any]]:
-    """Return only the semantic facts needed to cite a Region group."""
-    result: List[Dict[str, Any]] = []
-    current_state_id = _current_page_state_id(host)
-    for group in host.region_registry.candidates():
-        region_ref = str(group.get("region_ref") or "").strip()
-        representative = group.get("representative") or {}
-        if not region_ref or not isinstance(representative, dict):
-            continue
-        representative_page = str(
-            representative.get("page_name") or "").strip()
-        canonical_name = str(
-            representative.get("region_name") or "").strip()
-        representative_key = (
-            _page_key(representative_page), _page_key(canonical_name))
-        entry_targets = list(dict.fromkeys(
-            entry.target for entry in host.entry_ledger.entries
-            if (_page_key(entry.page_name), _page_key(entry.region_name))
-            == representative_key
-        ))
-        candidate: Dict[str, Any] = {
-            "region_ref": region_ref,
-            "canonical_name": canonical_name,
-            "representative_page": representative_page,
-        }
-        signature_parts: List[str] = []
-        if group.get("summary"):
-            signature_parts.append(
-                "主要内容/组件：" + _memory_clip(group.get("summary"), 220))
-        if entry_targets:
-            signature_parts.append(
-                "主要入口：" + "、".join(
-                    str(target)[:100] for target in entry_targets[:6]))
-        if signature_parts:
-            candidate["component_signature"] = "；".join(signature_parts)
-        occurrence_keys = {
-            (_page_key(item.get("page_name")), _page_key(item.get("region_name")))
-            for item in group.get("occurrences") or []
-            if isinstance(item, dict)
-        }
-        if not current_state_id:
-            result.append(candidate)
-            continue
-        verified_entries: List[Dict[str, Any]] = []
-        seen_entry_ids: set[str] = set()
-        for entry in host.entry_ledger.entries:
-            if (_page_key(entry.page_name), _page_key(entry.region_name)) \
-                    not in occurrence_keys:
-                continue
-            try:
-                representative_id = host.entry_ledger.canonical_entry_id(
-                    entry.entry_id)
-                representative = host.entry_ledger.get(representative_id)
-            except (KeyError, ValueError):
-                continue
-            if (representative.entry_id in seen_entry_ids
-                    or representative.status.value != "verified"):
-                continue
-            source_state_ids = {
-                str(state_id).strip()
-                for state_id in representative.source_state_ids
-                if str(state_id).strip()
-            }
-            if representative.source_state_id:
-                source_state_ids.add(representative.source_state_id)
-            if current_state_id in source_state_ids:
-                continue
-            seen_entry_ids.add(representative.entry_id)
-            item: Dict[str, Any] = {
-                "entry_id": representative.entry_id,
-                "target": representative.target,
-                "source_page": representative.page_name,
-                "last_result": _entry_memory_line(representative),
-            }
-            if representative.destination_page:
-                item["destination"] = representative.destination_page
-            verified_entries.append(item)
-        if verified_entries:
-            candidate["verified_entries"] = verified_entries
-        result.append(candidate)
-    return result
 
 
 def _entry_equivalence_candidates(
@@ -551,6 +466,7 @@ def _exploration_map_view(
     if pending is not None and pending.assessment is None:
         validated = pending.validated_action
         view["pending_action"] = {
+            "history_number": pending.history_index + 1,
             "operation": (
                 str(validated.operation)
                 if validated is not None
@@ -559,6 +475,8 @@ def _exploration_map_view(
             "target": pending.target,
             "source_page": pending.source.page_name,
         }
+        if validated is not None and validated.purpose:
+            view["pending_action"]["purpose"] = validated.purpose
         if phase not in {"identify_page", "review_page_identity"}:
             view["pending_action"]["source_variant"] = (
                 pending.source.variant_name)
@@ -571,19 +489,6 @@ def _exploration_map_view(
         ):
             view["pending_action"]["text"] = str(
                 validated.arguments.get("text") or "")
-    validated_action = pending.validated_action if pending is not None else None
-    if (
-        validated_action is not None
-        and validated_action.operation == "scroll"
-        and current_screenshot
-    ):
-        arguments = validated_action.arguments
-        view["last_scroll_result"] = {
-            "container_hint": arguments.get("container_hint") or "",
-            "direction": arguments.get("direction") or "",
-            "point_1000": arguments.get("point_1000"),
-            "frame_changed": pending.source.screenshot != current_screenshot,
-        }
     if phase in {
         "identify_page", "identify_variant", "review_page_identity",
         "review_variant_identity", "review_identity",
@@ -632,7 +537,6 @@ def _exploration_map_view(
         except KeyError:
             pass
         else:
-            task_view["attempt_count"] = entry.attempt_count
             if entry.recent_results:
                 task_view["last_result"] = _entry_memory_line(entry)
             equivalent_candidates = _entry_equivalence_candidates(host, entry)
@@ -668,7 +572,7 @@ def _exploration_map_view(
             task_view["reason"] = (
                 "最近一次操作没有切换到新的 Page，但当前 Page 显露或改变了"
                 "一个可独立调查的功能表面；只补充这次新出现的 Region 和入口。")
-        elif task.task_type == "probe_region" and task.reason:
+        elif task.task_type == "explore_region" and task.reason:
             task_view["reason"] = task.reason
         if phase in {
             "review_identity", "review_page_identity",
@@ -691,13 +595,10 @@ def _exploration_map_view(
                 host, task.page_name, task.region_name)
             if region_memory:
                 task_view["region_memory"] = region_memory
-        if task.task_type == "probe_region":
+        if task.task_type == "explore_region":
             region_ref = _region_probe_ref(
                 host, task.page_name, task.region_name)
             progress = host.region_probe_progress.get(region_ref) or {}
-            task_view["probe_progress"] = {
-                "completed_attempts": _probe_attempt_count(progress),
-            }
             known_capabilities = _region_probe_effect_memory(
                 host, region_ref)
             if known_capabilities:
@@ -792,10 +693,6 @@ def _exploration_map_view(
         known_entries.append(item)
     if known_entries:
         view["survey_page_fact"]["known_entries"] = known_entries
-    region_candidates = _region_group_candidates(host)
-    if region_candidates:
-        view["survey_page_fact"]["known_region_candidates"] = (
-            region_candidates)
     return view
 
 

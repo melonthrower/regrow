@@ -43,6 +43,7 @@ class AutonomousDecision:
     point_1000: Optional[List[float]]
     direction: str
     reason: str
+    purpose: str = ""
     tool_name: str = ""
     tool_arguments: Dict[str, Any] = field(default_factory=dict)
 
@@ -77,6 +78,8 @@ def _exploration_task_key(task: Optional[ExplorationTask]) -> str:
         return task.task_id
     if task.task_type == "explore_entry":
         return f"explore:{task.entry_id}"
+    if task.task_type == "explore_region":
+        return f"explore-region:{task.page_name}:{task.region_name}"
     return f"survey:{task.page_name or 'current_visible_page'}"
 
 
@@ -195,9 +198,9 @@ def _parse_page_update(value: Any) -> tuple[Optional[PageUpdate], str]:
     if unknown:
         return None, f"page_update has unsupported fields: {unknown}"
     page_name_value = value.get("page_name")
-    if not isinstance(page_name_value, str) or not page_name_value.strip():
-        return None, "page_update.page_name must be a non-empty string"
-    page_name = page_name_value.strip()
+    if page_name_value is not None and not isinstance(page_name_value, str):
+        return None, "page_update.page_name must be a string when supplied"
+    page_name = str(page_name_value or "").strip()
     raw_regions = value.get("regions", [])
     if not isinstance(raw_regions, list):
         return None, "page_update.regions must be an array"
@@ -350,6 +353,8 @@ def parse_turn(
         return None, "action must be null during entry review"
     if not requires_entry_review and entry_review is not None:
         return None, "entry_review is only valid while candidate review is pending"
+    if page_update is not None and action is not None:
+        return None, "page_update and a new action must be submitted in separate turns"
     if previous_tool_review is not None and not isinstance(
             previous_tool_review, dict):
         return None, "previous_tool_review must be an object"
@@ -550,10 +555,19 @@ def parse_turn(
     point: Optional[List[float]] = None
     direction = ""
     tool_name = ""
+    purpose = ""
     tool_arguments: Dict[str, Any] = {}
     if isinstance(action, dict):
+        unknown_action_fields = sorted(
+            set(action) - {"purpose", "tool_name", "tool_arguments"})
+        if unknown_action_fields:
+            return None, (
+                "action has unsupported fields: "
+                f"{unknown_action_fields}"
+            )
         action_name = "CALL_TOOL"
         tool_name = str(action.get("tool_name") or "").strip()
+        purpose = str(action.get("purpose") or "").strip().casefold()
         raw_tool_arguments = action.get("tool_arguments")
         if not isinstance(raw_tool_arguments, dict):
             return None, "action.tool_arguments must be an object"
@@ -577,6 +591,17 @@ def parse_turn(
             TOOL_NAMES if available_tools is None else available_tools)
         if tool_name not in allowed_tools:
             return None, "CALL_TOOL requires a tool exposed in the current turn"
+        action_tools = {
+            "click", "input_text", "hover", "scroll", "navigate", "gesture",
+        }
+        purposes = {
+            "navigation", "locating", "entry_attempt",
+            "interruption_recovery", "region_survey", "operation_attempt",
+        }
+        if tool_name in action_tools and purpose not in purposes:
+            return None, "GUI action requires a valid action.purpose"
+        if tool_name not in action_tools and purpose:
+            return None, "action.purpose is only valid for GUI action tools"
     if action_name == "CALL_TOOL" and tool_name == "page_identity":
         suspected = tool_arguments.get("suspected_pages")
         proposed_name = tool_arguments.get("proposed_new_name")
@@ -606,6 +631,12 @@ def parse_turn(
         review = PreviousToolReview(
             review_decision, review_reason[:500])
 
+    if page_update is not None and not page_update.page_name:
+        page_update = PageUpdate(
+            page_name=screen_name,
+            regions=page_update.regions,
+            new_entries=page_update.new_entries,
+        )
     return AutonomousTurn(
         screen_name=screen_name[:160],
         previous=PreviousAssessment(
@@ -624,6 +655,7 @@ def parse_turn(
             point_1000=point,
             direction=direction,
             reason=response_reason[:500],
+            purpose=purpose,
             tool_name=tool_name,
             tool_arguments=dict(tool_arguments),
         ),

@@ -25,6 +25,109 @@ from .autonomous_runtime import (
 from .autonomous_turn import ObservedScene, PageUpdate, _page_key
 
 
+def _apply_batch_region_mapping(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+    scene: ObservedScene,
+    screenshot: bytes,
+    history: List[Dict[str, Any]],
+) -> PageUpdate:
+    """Apply only exact one-to-one identities from one validated batch map."""
+    context = host.pending_region_mapping_context
+    if not isinstance(context, dict) or not callable(host.region_mapper):
+        return update
+    if (
+        context.get("after_screenshot") != screenshot
+        or _page_key(context.get("after_page")) != _page_key(scene.page_name)
+    ):
+        host.pending_region_mapping_context = None
+        return update
+    before_regions = [
+        item for item in context.get("before_regions") or []
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    after_region_items = [
+        (index, item)
+        for index, item in enumerate(update.regions)
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    after_regions = [item for _index, item in after_region_items]
+    if not before_regions or not after_regions:
+        host.pending_region_mapping_context = None
+        return update
+    request = {
+        **context,
+        "after_regions": deepcopy(after_regions),
+    }
+    try:
+        mapping = host.region_mapper(request)
+    except Exception as exc:
+        history.append({
+            "kind": "region_mapping_result",
+            "screen": scene.page_name,
+            "outcome": "uncertain",
+            "detail": (
+                "Batch Region mapping returned no valid complete assignment; "
+                "the reviewed after Regions remain new identities."
+            ),
+        })
+        host.pending_region_mapping_context = None
+        return update
+    mapped_regions = deepcopy(update.regions)
+    applied: List[Dict[str, str]] = []
+    for match in mapping.get("matches") or []:
+        before_ids = list(match.get("before") or [])
+        after_ids = list(match.get("after") or [])
+        if len(before_ids) != 1 or len(after_ids) != 1:
+            continue
+        try:
+            before_index = int(before_ids[0][1:]) - 1
+            after_index = int(after_ids[0][1:]) - 1
+            before_region = before_regions[before_index]
+            mapped_index = after_region_items[after_index][0]
+            after_region = mapped_regions[mapped_index]
+        except (ValueError, IndexError, TypeError):
+            continue
+        if not isinstance(after_region, dict):
+            continue
+        region_ref = str(before_region.get("region_ref") or "").strip()
+        if not region_ref:
+            region_ref = host.region_registry.region_ref(
+                str(context.get("before_page") or ""),
+                str(before_region.get("name") or ""),
+            )
+        if not region_ref:
+            continue
+        after_region["equivalent_to_region_ref"] = region_ref
+        after_region["equivalence_reason"] = str(
+            match.get("reason") or "").strip()[:800]
+        applied.append({
+            "before": before_ids[0],
+            "after": after_ids[0],
+            "region_ref": region_ref,
+        })
+    history.append({
+        "kind": "region_mapping_result",
+        "screen": scene.page_name,
+        "outcome": "mapped",
+        "matches": deepcopy(mapping.get("matches") or []),
+        "new": list(mapping.get("new") or []),
+        "uncertain": deepcopy(mapping.get("uncertain") or []),
+        "applied_one_to_one": applied,
+        "detail": (
+            "The batch mapper classified every after Region exactly once. "
+            "Only exact one-to-one continuity was applied to the current "
+            "one-Region-one-ref ledger; grouped matches remain audit evidence."
+        ),
+    })
+    host.pending_region_mapping_context = None
+    return PageUpdate(
+        page_name=update.page_name,
+        regions=mapped_regions,
+        new_entries=deepcopy(update.new_entries),
+    )
+
+
 def _apply_main_agent_page_update(
     host: AutonomousTraversalRuntime,
     update: Optional[PageUpdate],
@@ -88,6 +191,9 @@ def _apply_main_agent_page_update(
             f"page_update belongs to {canonical_page!r}, but the latest screenshot "
             f"is registered as {scene.page_name!r}"
         ))
+
+    update = _apply_batch_region_mapping(
+        host, update, scene, screenshot, history)
 
     state = _region_state(host, canonical_page)
     frame_id = screenshot_frame_id(screenshot)

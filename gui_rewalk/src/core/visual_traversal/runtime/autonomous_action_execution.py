@@ -8,6 +8,7 @@ environment; those decisions remain in the autonomous loop.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict
 import hashlib
 import io
@@ -74,17 +75,6 @@ def _convert_action_tool(
     review: Optional[PreviousToolReview],
 ) -> tuple[Optional[AutonomousDecision], str]:
     """Validate one action tool call and convert it to an internal decision."""
-    if (decision.action == "CALL_TOOL"
-            and decision.tool_name == "finish_exploration"):
-        return AutonomousDecision(
-            action="FINISH",
-            target="exploration",
-            point_1000=None,
-            direction="",
-            reason="finish proposed",
-            tool_name="finish_exploration",
-            tool_arguments=dict(decision.tool_arguments),
-        ), ""
     if decision.action != "CALL_TOOL" or decision.tool_name not in {
             "click", "input_text", "hover", "scroll", "navigate",
             "gesture"}:
@@ -96,6 +86,7 @@ def _convert_action_tool(
             latest_frame_id=screenshot_frame_id(screenshot),
             previous_tool_review=(asdict(review) if review else None),
             platform=host.platform,
+            purpose=decision.purpose,
         )
     except ActionValidationError as exc:
         return None, f"{exc.code}: {str(exc)}"
@@ -106,6 +97,7 @@ def _convert_action_tool(
             point_1000=list(validated.arguments["point_1000"]),
             direction="",
             reason=f"click visible target {validated.arguments['target']}",
+            purpose=decision.purpose,
             tool_name="click",
             tool_arguments=dict(decision.tool_arguments),
         ), ""
@@ -119,6 +111,7 @@ def _convert_action_tool(
                 "enter reviewed query text in visible target "
                 f"{validated.arguments['target']}"
             ),
+            purpose=decision.purpose,
             tool_name="input_text",
             tool_arguments=dict(decision.tool_arguments),
         ), ""
@@ -129,6 +122,7 @@ def _convert_action_tool(
             point_1000=list(validated.arguments["point_1000"]),
             direction="",
             reason=f"hover visible surface {validated.arguments['target']}",
+            purpose=decision.purpose,
             tool_name="hover",
             tool_arguments=dict(decision.tool_arguments),
         ), ""
@@ -139,29 +133,21 @@ def _convert_action_tool(
             point_1000=list(validated.arguments["point_1000"]),
             direction=str(validated.arguments["direction"]),
             reason="inspect more content in the described scroll container",
+            purpose=decision.purpose,
             tool_name="scroll",
             tool_arguments=dict(decision.tool_arguments),
         ), ""
     if validated.tool_name == "gesture":
-        if validated.operation in {"double_tap", "long_press"}:
-            return AutonomousDecision(
-                action=validated.operation.upper(),
-                target=str(validated.arguments["target"]),
-                point_1000=list(validated.arguments["point_1000"]),
-                direction="",
-                reason=(
-                    f"{validated.operation} visible target "
-                    f"{validated.arguments['target']}"
-                ),
-                tool_name="gesture",
-                tool_arguments=dict(decision.tool_arguments),
-            ), ""
         return AutonomousDecision(
-            action="SWIPE",
-            target=f"swipe {validated.arguments['direction']}",
-            point_1000=None,
-            direction=str(validated.arguments["direction"]),
-            reason="perform the requested Android directional gesture",
+            action=validated.operation.upper(),
+            target=str(validated.arguments["target"]),
+            point_1000=list(validated.arguments["point_1000"]),
+            direction="",
+            reason=(
+                f"{validated.operation} visible target "
+                f"{validated.arguments['target']}"
+            ),
+            purpose=decision.purpose,
             tool_name="gesture",
             tool_arguments=dict(decision.tool_arguments),
         ), ""
@@ -172,6 +158,7 @@ def _convert_action_tool(
         point_1000=None,
         direction="",
         reason="navigate within the assigned traversal task",
+        purpose=decision.purpose,
         tool_name="navigate",
         tool_arguments=dict(decision.tool_arguments),
     ), ""
@@ -330,6 +317,25 @@ def _capture_pending_assessment(
             ),
         })
         return False
+    purpose = str(
+        pending.validated_action.purpose
+        if pending.validated_action is not None else ""
+    ).strip().casefold()
+    if turn.previous.failure_kind and purpose != "entry_attempt":
+        detail = (
+            "failure_kind is valid only for a settled entry_attempt; the "
+            f"pending action purpose is {purpose or 'unspecified'}."
+        )
+        history.append({
+            "kind": "previous_action_feedback",
+            "screen": turn.screen_name,
+            "target": pending.target,
+            "outcome": "assessment_rejected",
+            "detail": detail,
+            "rejection": _rejection_feedback(
+                "failure_kind_outside_entry_attempt", detail),
+        })
+        return False
     pending.assessment = turn.previous
     pending.evidence["first_model_assessment"] = asdict(turn.previous)
     return True
@@ -381,6 +387,7 @@ def _prepare_action_attempt(
                 if previous_tool_review else None
             ),
             platform=host.platform,
+            purpose=decision.purpose,
         )
     repeat_scroll_issue = _repeat_no_change_scroll_issue(
         history, validated_action, screenshot_frame_id(screenshot))
@@ -434,8 +441,8 @@ def _prepare_action_attempt(
         evidence["exploration_task_id"] = task_id
     probe_task = host.exploration_task
     if (task_id and probe_task is not None
-            and probe_task.task_type == "probe_region"
-            and probe_task.phase == "probe_region"):
+            and probe_task.task_type == "explore_region"
+            and probe_task.phase == "explore_region"):
         source_region_ref = _region_probe_ref(
             host, probe_task.page_name, probe_task.region_name)
         if source_region_ref:
@@ -522,9 +529,10 @@ def _prepare_action_attempt(
     probe_operation_key = ""
     if (evidence.get("region_probe_task") is True
             and validated_action is not None
-            and validated_action.operation == "input_text"
             and source_element_uid):
-        probe_operation_key = f"input_text:{source_element_uid}"
+        probe_operation_key = (
+            f"{validated_action.operation}:{source_element_uid}"
+        )
         covered_probe_issue = _covered_region_probe_operation_issue(
             host, probe_operation_key)
         if covered_probe_issue:
@@ -595,6 +603,7 @@ def _prepare_action_attempt(
         "exploration_task_phase": task_phase,
         "validated_action": (
             validated_action.to_dict() if validated_action else None),
+        "action_review": deepcopy(click_review) if click_review else {},
     })
     prepared.history_index = len(history) - 1
     return prepared
@@ -714,6 +723,8 @@ def _settle_pending_action(
     action_target = reviewed_target or pending.target
     exact_no_effect_probe = bool(
         pending.entry_action_id
+        and pending.validated_action is not None
+        and pending.validated_action.purpose == "entry_attempt"
         and reviewed_target
         and assessment.outcome == "no_visible_change"
         and not assessment.matches_intent
@@ -740,11 +751,42 @@ def _settle_pending_action(
         and pending.source.screenshot != scene.screenshot
     ):
         host.entry_review_evidence_generation += 1
+        before_region_state = host.region_states.get(_page_key(source_page))
+        before_regions = (
+            before_region_state.snapshot().get("regions") or []
+            if before_region_state is not None else []
+        )
+        if before_regions:
+            host.pending_region_mapping_context = {
+                "before_screenshot": pending.source.screenshot,
+                "after_screenshot": scene.screenshot,
+                "before_page": source_page,
+                "after_page": scene.page_name,
+                "before_regions": deepcopy(before_regions),
+                "action": {
+                    "purpose": (
+                        pending.validated_action.purpose
+                        if pending.validated_action is not None else ""
+                    ),
+                    "operation": (
+                        pending.validated_action.operation
+                        if pending.validated_action is not None else action_name
+                    ),
+                    "target": action_target,
+                    "parameters": (
+                        dict(pending.validated_action.arguments)
+                        if pending.validated_action is not None else {}
+                    ),
+                },
+                "event_index": pending.event_index,
+            }
     _commit_pending(
         host, pending, scene, assessment, history,
         actual_target=action_target,
         record_transition=not exact_no_effect_probe,
     )
+    if region_probe_action:
+        _record_region_probe_attempt(host, pending)
     if exact_no_effect_probe or exact_region_no_effect:
         host.graph.append_effect_observation(
             pending.event_index, {
@@ -754,8 +796,6 @@ def _settle_pending_action(
                 "verdict": "refuted",
                 "reason": assessment.reason,
             })
-        if exact_region_no_effect:
-            _record_region_probe_attempt(host, pending)
     elif assessment.business_effect is not None:
         business_effect = assessment.business_effect
         source_region_ref = str(
@@ -798,8 +838,6 @@ def _settle_pending_action(
                     ),
                     "verdict": "supported",
                 })
-            if region_probe_action:
-                _record_region_probe_attempt(host, pending)
     if pending.validated_action is not None:
         moved = pending.source.screenshot != scene.screenshot
         result = build_action_result(

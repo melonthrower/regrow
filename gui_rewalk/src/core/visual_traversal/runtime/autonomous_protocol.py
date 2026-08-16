@@ -314,8 +314,11 @@ PAGE_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
 
 
 PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT = """\
-只判断当前完整截图属于哪个稳定功能 Page，不判断 Variant，也不规划动作。known 必须复用提供的 Page 规范名；
-new 只能在相关候选都被稳定页面锚点排除后提出；证据不足返回 uncertain。到达上下文只用于缩小候选，不能替代截图。
+你是独立页面身份复核器。只判断当前完整截图属于哪个稳定功能页面，不判断页面状态版本，也不规划动作。
+
+同一页面必须保持相同的主要功能界面和导航上下文。滚动位置、普通状态值、动态内容、局部展开或焦点变化都不会单独产生新页面。临时弹窗、提示或遮挡不是页面；如果遮挡导致标题、导航、主要容器等页面证据不足，返回 uncertain。
+
+known 只能引用本次提供的候选页面；只有当前截图中的稳定功能锚点明确排除全部候选时才返回 new。reason 必须点名截图中的标题、选中导航、主要内容容器或其他独特证据，并说明它支持哪个候选或排除了哪些候选；不能只写“布局相同”或“结构相似”。
 """
 
 
@@ -352,8 +355,11 @@ PAGE_ONLY_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
 
 
 VARIANT_ONLY_IDENTITY_SPECIALIST_PROMPT = """\
-Page 已确认；只判断当前完整截图属于该 Page 的哪个 material Variant，不重新判断 Page，也不规划动作。
-known 必须复用提供的 Variant 规范名；只有可见 material 状态排除全部候选时才提出 new；证据不足返回 uncertain。
+当前页面已经确认。你是独立页面状态版本复核器，只判断当前完整截图是否属于该页面已有的实质状态版本，不重新判断页面，也不规划动作。
+
+只有当前状态会实质改变后续可执行操作、操作前置条件、规划所需的可见结果或恢复路径时，才建立新的页面状态版本。滚动、悬停、焦点、时间、动画、被动数据、普通数值变化和临时遮挡都不是新状态版本。
+
+known 只能引用本次提供的候选状态版本；只有当前截图中的实质可操作状态明确排除全部候选时才返回 new。reason 必须说明具体哪些可执行操作、前置条件、可见结果或恢复路径发生了差异；证据不足返回 uncertain。
 """
 
 
@@ -763,6 +769,80 @@ task.page.
 """
 
 
+# Compact main-Agent task contracts. Detailed visual criteria stay in the
+# corresponding stateless specialist instead of being repeated here.
+PROTOCOL_PROMPT = """\
+只推进框架提供的当前任务和当前阶段。页面、页面状态版本、功能区域、入口与动作结果只有在相应复核或真实操作后才成为事实。最新完整截图优先于历史；历史只用于理解已经尝试的路线、参数、结果和拒绝理由，旧坐标不得复用。
+"""
+
+SURVEY_PAGE_PROMPT = """\
+当前任务是调查页面。先确认当前页面及页面状态版本，再用 page_update 提交当前可见功能区域和独立功能入口。功能区域是共同承担一个稳定功能角色的组件组，不是单个按钮或矩形位置。入口是打开、切换或显露需要单独调查的主要功能表面的可见控件；只改变当前功能数值、状态或执行当前功能的内部控件不是入口。page_update 只提交结构事实，不与新的界面动作同时请求。
+"""
+
+EXPLORE_ENTRY_PROMPT = """\
+当前任务是探索一个已经登记的入口。只处理 task.entry_id 对应的可见控件；必要时可连续导航、定位和恢复，直到真正尝试该入口。导航或定位动作失败只结算该局部步骤，不能把目标入口判为不可用。目标入口动作使用 purpose=entry_attempt，其他中间动作按实际作用填写 purpose。
+"""
+
+REGION_PROBE_PROMPT = """\
+当前任务是调查一个功能区域内的操作。内部按钮不预先登记为入口：在最新截图中发现一个尚未尝试、可见且安全的内部操作时，立即返回对应界面动作，并使用 purpose=operation_attempt。不同取值的同一控件通常是同一种操作，不要为了增加样例重复执行。当前完整任务历史列出了已尝试控件、参数、真实结果和拒绝理由。若最新截图中没有合适的未尝试内部操作，令 action=null；框架在覆盖、结算和恢复条件满足后自动结束本区域任务。
+"""
+
+ENTRY_REVIEW_SPECIALIST_PROMPT = """\
+你是独立功能入口复核器。只审核最新完整截图中入口候选是否成立、归属哪个已经复核通过的功能区域，以及当前可见入口覆盖是否足够；不判断页面身份，不重新划分功能区域，也不规划动作。
+
+入口必须是当前可见、可指向的控件，并会打开、切换或显露需要单独调查的主要功能表面。只改变当前功能的数值或选择状态，或执行、暂停、恢复、重置当前功能的控件不是入口。应用内全局导航可以是入口；系统、桌面、其他应用和窗口管理控件不是入口。
+
+每个入口只能归属一个功能区域，按它实际服务的功能确定归属，不能按距离猜测。同一个可见控件只保留一次；不同控件即使到达相似页面也不能因此合并。覆盖判断只依据最新截图，不猜测隐藏控件。
+
+independent_entries 返回仍成立以及截图中明确漏报的入口，使用已提供的原始区域名和可见 target。deferred_entries 只放因遮挡、裁切或模糊而无法判断的原候选；deferred_regions 只放因此无法可靠检查入口覆盖的区域。reason 必须逐项说明保留、剔除、补充或延期的具体功能依据；主 Agent 理由与裁决矛盾时令 reason_consistent=false。
+"""
+
+STAGE_PROMPTS = {
+    "identify_page": "当前阶段是确认页面身份。只判断当前截图属于已知页面、新页面或确实不确定；需要候选复核时调用页面身份工具。本轮不判断页面状态版本，也不执行其他动作。\n",
+    "identify_variant": "当前页面已经确认。本轮只判断当前截图属于该页面的哪个实质页面状态版本；需要候选复核时调用状态版本身份工具，不重新判断页面。\n",
+    "review_page_identity": "只复核页面身份专家的结论，不执行其他动作。\n",
+    "review_variant_identity": "只复核页面状态版本专家的结论，不执行其他动作。\n",
+    "review_identity": "只复核待处理的身份专家结论，不执行其他动作。\n",
+    "record_regions": "当前阶段是建立页面结构。一次提交当前可见功能区域以及各区域中当前可见的独立功能入口；主要范围已经看清的区域可直接标记 coverage_complete=true。只提交 page_update，action=null。\n",
+    "review_region_equivalence": "只根据框架返回的具体复核意见修正当前页面的功能区域提案。\n",
+    "survey_region": "当前阶段是继续调查 task.region。可通过滚动或局部展开取得新视觉证据；结构事实用 page_update 提交，新的界面动作与 page_update 分开请求。主要范围看清后将 coverage_complete 设为 true。\n",
+    "explore_region": "当前阶段是调查 task.region 的内部操作。发现一个合适的未尝试内部按钮就直接请求动作；没有时令 action=null，由框架判断区域任务是否结束。\n",
+    "route_to_page": "根据最新截图和已验证路线逐步导航到 task.page；一次只执行一个实际可见步骤。\n",
+    "route_to_source": "根据最新截图和已验证路线逐步回到入口来源页面；一次只执行一个实际可见步骤。\n",
+    "locate_entry": "在来源功能区域中定位并尝试 task.entry_id 对应的控件；必要时可连续滚动或局部展开，真正尝试入口时使用 purpose=entry_attempt。\n",
+}
+
+SETTLEMENT_GATE_PROMPT = """\
+当前有一项已经执行但尚未评价结果的界面操作。本段只判断这一个操作产生的真实可见结果，不判断整个探索任务是否完成。当前任务可能需要跨越多个页面并连续执行多个操作；尚未完成的路线、定位和调查步骤继续保留。
+
+只比较动作前截图和最新截图。操作目标及其在当前任务中的作用已经由框架提供，不得根据落地结果将它改写成其他控件或其他任务步骤。
+
+如果这只是导航、定位、临时干扰处理或区域调查，应只判断这一步是否产生了对应的局部结果，不得据此结束目标入口的探索。
+
+只有这次操作明确是在尝试目标入口时，才判断它是否呈现了该入口的真实结果。探索未知入口时，不要预先猜测它应该到达哪个页面；对已确认目标执行后出现的连贯即时变化，是本次入口尝试的观察结果，但后续仍可能需要页面识别和继续调查。
+
+若本次操作没有实现其局部目标，应根据前后截图说明最可能的原因。只有对目标入口的真实尝试已经发生，并且证据足以停止继续尝试时，才填写入口的终止原因。中间导航或定位动作失败，不能把目标入口判为不可用或不可交互。
+
+如果动作结算使当前阶段完成或发生变化，本轮不再请求下一动作；如果结算后仍处于同一阶段，可以根据最新截图继续下一步。
+"""
+
+_MAIN_TOOL_DESCRIPTIONS = {
+    "page_identity": "当前页面或页面状态版本无法可靠确定时，请求对应的独立身份复核。候选和代表截图由框架提供，reason 说明当前截图中的具体争议。",
+    "report_record_error": "最新截图与正式账本冲突时，报告页面、状态版本、功能区域、入口、覆盖或导航中的具体记录问题；普通动作失败不属于记录错误。",
+    "handle_interruption": "疑似临时表面确实遮挡或阻止当前阶段时，请求独立行动复核器判断是否需要一个可见、低风险的恢复动作。",
+    "reuse_entry_result": "当前任务明确给出等价入口候选，且可见控件角色、上下文和已验证结果一致时，复用该精确代表入口的结果。",
+}
+TOOL_CATALOG = [
+    {
+        **item,
+        "description": _MAIN_TOOL_DESCRIPTIONS.get(
+            str(item.get("name") or ""), str(item.get("description") or "")),
+    }
+    for item in TOOL_CATALOG
+    if item.get("name") in _MAIN_TOOL_DESCRIPTIONS
+]
+
+
 def protocol_prompt_for(
     task_type: str,
     phase: str = "",
@@ -771,15 +851,21 @@ def protocol_prompt_for(
 ) -> str:
     """Return the current task and stage instructions only."""
     task_kind = str(task_type or "survey_page")
-    if str(phase or "").strip() == "review_region_equivalence":
+    phase_name = str(phase or "").strip()
+    if phase_name in {
+        "identify_page", "identify_variant", "review_page_identity",
+        "review_variant_identity", "review_identity",
+    }:
+        task_prompt = ""
+    elif phase_name == "review_region_equivalence":
         task_prompt = REGION_EQUIVALENCE_REVIEW_PROMPT
     elif task_kind == "survey_page":
         task_prompt = SURVEY_PAGE_PROMPT
-    elif task_kind == "probe_region":
+    elif task_kind in {"probe_region", "explore_region"}:
         task_prompt = REGION_PROBE_PROMPT
     else:
         task_prompt = EXPLORE_ENTRY_PROMPT
-    stage_prompt = STAGE_PROMPTS.get(str(phase or "").strip(), "")
+    stage_prompt = STAGE_PROMPTS.get(phase_name, "")
     settlement_prompt = SETTLEMENT_GATE_PROMPT if has_pending_action else ""
     return task_prompt + stage_prompt + settlement_prompt
 

@@ -7,7 +7,6 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence
 
 from .autonomous_agent import REGION_REVIEW_ATTEMPT_LIMIT
-from .autonomous_context import _region_group_candidates
 from .autonomous_prompt import _rejection_feedback
 from .autonomous_region_tools import screenshot_frame_id
 from .autonomous_runtime import (
@@ -599,37 +598,6 @@ def _review_region_proposal(
             review_attempt=review_attempt,
         )
 
-    all_candidates = _region_group_candidates(host)
-    available_refs = {
-        str(item.get("region_ref") or "").strip()
-        for item in all_candidates
-        if str(item.get("region_ref") or "").strip()
-    }
-    referenced_pairs: Dict[tuple[str, str], Dict[str, Any]] = {}
-    requested_refs: set[str] = set()
-    for raw in update.regions:
-        if not isinstance(raw, dict):
-            continue
-        region_name = str(raw.get("name") or "").strip()
-        region_ref = str(
-            raw.get("equivalent_to_region_ref") or "").strip()
-        if (
-            not region_name
-            or not region_ref
-            or region_ref not in available_refs
-        ):
-            continue
-        key = (_page_key(region_name), region_ref)
-        referenced_pairs[key] = {
-            "region_name": region_name,
-            "region_ref": region_ref,
-        }
-        requested_refs.add(region_ref)
-
-    candidates = [
-        deepcopy(item) for item in all_candidates
-        if str(item.get("region_ref") or "").strip() in requested_refs
-    ]
     state = host.region_states.get(_page_key(canonical_page))
     existing_regions = (
         deepcopy(state.snapshot().get("regions") or []) if state else []
@@ -640,8 +608,6 @@ def _review_region_proposal(
         "main_agent_reason": str(main_agent_reason or "").strip(),
         "existing_regions": existing_regions,
         "proposed_regions": deepcopy(update.regions),
-        "proposed_entries": deepcopy(update.new_entries),
-        "equivalence_candidates": candidates,
         "review_attempt": review_attempt,
         "review_attempt_limit": REGION_REVIEW_ATTEMPT_LIMIT,
         "previous_review": previous_review,
@@ -666,59 +632,25 @@ def _review_region_proposal(
 
     decision = str(result.get("decision") or "").strip().casefold()
     review_reason = str(result.get("reason") or "").strip()
-    partition_issues = result.get("partition_issues")
-    checks = result.get("equivalence_checks")
+    issues = result.get("issues")
     invalid_review_shape = (
-        decision not in {"approve", "reject", "uncertain"}
-        or not isinstance(partition_issues, list)
-        or not isinstance(checks, list)
+        decision not in {"accept", "revise", "uncertain"}
+        or not isinstance(issues, list)
         or not review_reason
     )
-    if not isinstance(partition_issues, list):
-        partition_issues = []
-    if not isinstance(checks, list):
-        checks = []
+    if not isinstance(issues, list):
+        issues = []
     normalized_partition_issues: List[str] = []
-    for item in partition_issues:
+    for item in issues:
         issue = str(item).strip() if isinstance(item, str) else ""
         if not issue:
             invalid_review_shape = True
             continue
         normalized_partition_issues.append(issue[:800])
-
-    checked_pairs: Dict[tuple[str, str], Dict[str, Any]] = {}
-    invalid_check = False
-    for raw in checks:
-        if not isinstance(raw, dict):
-            invalid_check = True
-            continue
-        region_name = str(raw.get("region_name") or "").strip()
-        region_ref = str(raw.get("region_ref") or "").strip()
-        verdict = str(raw.get("verdict") or "").strip().casefold()
-        reason = str(raw.get("reason") or "").strip()
-        key = (_page_key(region_name), region_ref)
-        if (not region_name or not region_ref
-                or verdict not in {"same", "different", "uncertain"}
-                or not reason or key in checked_pairs):
-            invalid_check = True
-            continue
-        checked_pairs[key] = {
-            "region_name": region_name,
-            "region_ref": region_ref,
-            "verdict": verdict,
-            "reason": reason[:800],
-        }
-    pair_mismatch = set(checked_pairs) != set(referenced_pairs)
-    uncertain_equivalence = any(
-        item["verdict"] == "uncertain" for item in checked_pairs.values())
     approved = (
-        decision == "approve"
+        decision == "accept"
         and not normalized_partition_issues
         and not invalid_review_shape
-        and not invalid_check
-        and not pair_mismatch
-        and not uncertain_equivalence
-        and bool(review_reason)
     )
     if not approved:
         details: List[str] = []
@@ -728,10 +660,6 @@ def _review_region_proposal(
         )
         if invalid_review_shape:
             details.append("Region Reviewer returned an invalid result shape")
-        if invalid_check or pair_mismatch:
-            details.append("equivalence checks do not match the proposal")
-        if uncertain_equivalence:
-            details.append("Region equivalence remains uncertain")
         if review_reason:
             details.append(f"Reviewer: {review_reason}")
         reason = "; ".join(details) or "Region Reviewer did not approve"
@@ -756,24 +684,9 @@ def _review_region_proposal(
         host, canonical_page,
         accepted_keys=resolved_correction_keys, rejected_items=(),
     )
-    reviewed_regions: List[Any] = []
-    for raw in update.regions:
-        if not isinstance(raw, dict):
-            reviewed_regions.append(deepcopy(raw))
-            continue
-        reviewed = deepcopy(raw)
-        region_name = str(reviewed.get("name") or "").strip()
-        region_ref = str(
-            reviewed.get("equivalent_to_region_ref") or "").strip()
-        check = checked_pairs.get((_page_key(region_name), region_ref))
-        if check is not None:
-            if check["verdict"] == "different":
-                reviewed["equivalent_to_region_ref"] = ""
-            reviewed["equivalence_reason"] = check["reason"]
-        reviewed_regions.append(reviewed)
     reviewed_update = PageUpdate(
         page_name=update.page_name,
-        regions=reviewed_regions,
+        regions=deepcopy(update.regions),
         new_entries=deepcopy(update.new_entries),
     )
     resurvey = host.pending_page_resurveys.get(page_key)

@@ -61,7 +61,6 @@ from .autonomous_prompt import (
     _stage_incomplete_no_action_detail,
 )
 from .autonomous_completion import (
-    _apply_finish_proposal,
     _bind_history_records_to_task,
     _completion_gaps,
     _rejection_progress_token,
@@ -76,7 +75,7 @@ from .autonomous_runtime import (
     _target_edge_terminal_result,
 )
 from .autonomous_scheduling import (
-    _complete_region_probe,
+    _complete_region_task_from_no_action,
     _covered_entry_click_issue,
     _defer_action_after_stage_transition,
     _dynamic_tool_catalog,
@@ -261,9 +260,6 @@ def _dispatch_tool_call(
     )
     if decision.tool_name == "reuse_entry_result":
         evidence = _reuse_entry_result(host, decision.tool_arguments)
-    elif decision.tool_name == "complete_region_probe":
-        evidence = _complete_region_probe(
-            host, decision.tool_arguments)
     elif decision.tool_name == "review_entry_record":
         evidence = _review_entry_record(
             host,
@@ -414,6 +410,7 @@ def _review_click(
     request = {
         "current_screenshot": screenshot,
         "target": decision.target,
+        "purpose": decision.purpose,
         "point_1000": list(decision.point_1000 or []),
         "operation": str(
             decision.tool_arguments.get("operation")
@@ -479,7 +476,10 @@ def _execute_pre_registration_interruption(
 ) -> Optional[Dict[str, Any]]:
     """Execute reviewed recovery without registering the obstructed frame."""
     click_review: Dict[str, Any] = {}
-    if decision.action == "CLICK":
+    if (
+        decision.action == "CLICK"
+        and decision.purpose != "interruption_recovery"
+    ):
         approved, click_review = _review_click(host, screenshot, decision)
         if not approved:
             detail = str(
@@ -546,6 +546,7 @@ def _execute_pre_registration_interruption(
         "source_page": source_page,
         "action": decision.action,
         "target": decision.target,
+        "purpose": decision.purpose,
         "reason": decision.reason,
         "outcome": "executed",
         "pre_registration_recovery": True,
@@ -624,8 +625,12 @@ def run_autonomous_traversal(
                 and host.action_count >= host.max_actions):
             host.graph.stop_reason = "max_actions"
             break
-        _sync_exploration_task(host)
-        if host.graph.stop_reason == "all_remaining_work_suspended":
+        if pending is None:
+            _sync_exploration_task(host)
+        if (
+            pending is None
+            and host.graph.stop_reason == "all_remaining_work_suspended"
+        ):
             history.append({
                 "kind": "traversal_stopped",
                 "outcome": "all_remaining_work_suspended",
@@ -634,6 +639,22 @@ def run_autonomous_traversal(
                     "reached the shared per-task rejection limit"
                 ),
             })
+            break
+        if pending is None and host.exploration_task is None:
+            gaps = _completion_gaps(host)
+            history.append({
+                "kind": "framework_completion",
+                "outcome": "complete" if not gaps else "partial",
+                "remaining": gaps,
+                "detail": (
+                    "The framework found no open exploration task."
+                    if not gaps else
+                    "No runnable task remains, but evidence gaps are still open."
+                ),
+            })
+            host.graph.stop_reason = (
+                "framework_complete" if not gaps else "framework_partial"
+            )
             break
         identity_stage = _identity_stage(host, pending)
         stage_before_turn = _stage_signature(host, pending)
@@ -962,6 +983,29 @@ def run_autonomous_traversal(
 
         task_before_sync = host.exploration_task
 
+        if (
+            decision.action == "NONE"
+            and pending is None
+            and task_before_sync is not None
+            and task_before_sync.task_type == "explore_region"
+            and task_before_sync.phase == "explore_region"
+            and not page_update_issue
+            and not any(
+                state.get("status") == "needs_restore"
+                for state in host.temporary_states.values()
+            )
+            and _complete_region_task_from_no_action(
+                host, reason=turn.decision.reason)
+        ):
+            history.append({
+                "kind": "region_operation_task",
+                "screen": task_before_sync.page_name,
+                "region": task_before_sync.region_name,
+                "outcome": "complete",
+                "detail": turn.decision.reason,
+                "exploration_task_id": task_before_sync.task_id,
+            })
+
         _apply_target_edge_scope(host)
         target_edge_result = _target_edge_terminal_result(host)
         if target_edge_result is not None:
@@ -973,6 +1017,23 @@ def run_autonomous_traversal(
             break
 
         _sync_exploration_task(host)
+        if pending is None and host.exploration_task is None:
+            gaps = _completion_gaps(host)
+            history.append({
+                "kind": "framework_completion",
+                "outcome": "complete" if not gaps else "partial",
+                "remaining": gaps,
+                "detail": (
+                    "The framework found no open exploration task."
+                    if not gaps else
+                    "No runnable task remains, but evidence gaps are still open."
+                ),
+            })
+            if not gaps:
+                host.graph.stop_reason = "framework_complete"
+            elif not host.graph.stop_reason:
+                host.graph.stop_reason = "framework_partial"
+            break
         stage_after_observation = _stage_signature(host, pending)
         decision = _defer_action_after_stage_transition(
             history,
@@ -1310,12 +1371,6 @@ def run_autonomous_traversal(
             observation = host.fresh_observation(observation)
             _checkpoint(host, history)
             continue
-        if decision.action == "FINISH":
-            if not _apply_finish_proposal(host, scene, decision, history):
-                observation = host.fresh_observation(observation)
-                _checkpoint(host, history)
-                continue
-            break
         if decision.action == "WAIT":
             history.append({
                 "kind": "action",
@@ -1407,8 +1462,12 @@ def run_autonomous_traversal(
             continue
 
         click_review: Dict[str, Any] = {}
-        if decision.action in {
-                "CLICK", "INPUT_TEXT", "DOUBLE_TAP", "LONG_PRESS"}:
+        if (
+            decision.action in {
+                "CLICK", "INPUT_TEXT", "DOUBLE_TAP", "LONG_PRESS",
+            }
+            and decision.purpose != "interruption_recovery"
+        ):
             approved, click_review = _review_click(
                 host, screenshot, decision)
             if not approved:

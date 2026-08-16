@@ -19,29 +19,14 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_tools import
 
 
 LATEST_FRAME = "frame-latest"
-def test_click_reviewer_rejects_read_only_regions_even_when_safe() -> None:
-    assert "时间/数值显示" in CLICK_REVIEW_PROMPT
-    assert "即使点击安全" in CLICK_REVIEW_PROMPT
-    assert "必须 reject" in CLICK_REVIEW_PROMPT
-    assert "target_matches_request" in CLICK_REVIEW_PROMPT
-    assert "When requested_entry is present" in CLICK_REVIEW_PROMPT
-    assert "实际控件及其直接归属" in CLICK_REVIEW_PROMPT
-    assert "不得根据请求文字补全或臆造" in CLICK_REVIEW_PROMPT
-    assert "风险必须按截图中实际控件判断" in CLICK_REVIEW_PROMPT
-    assert "不得根据应用惯例猜测" in CLICK_REVIEW_PROMPT
-    assert "后续确认或撤销不构成" in CLICK_REVIEW_PROMPT
-    assert "target 是需要核验的事实声明" in CLICK_REVIEW_PROMPT
-    assert "其他控件解释成请求目标" in CLICK_REVIEW_PROMPT
-    assert "observed_target` 与匹配结论矛盾" in CLICK_REVIEW_PROMPT
-    assert "关闭普通广告、更新提示" not in CLICK_REVIEW_PROMPT
-    assert "physical mouse cursor" in CLICK_REVIEW_PROMPT
-    assert "never markers for the proposed click point" in CLICK_REVIEW_PROMPT
-    assert "four magenta corner marks" in CLICK_REVIEW_PROMPT
-    assert "Keep hover-expanded menus" in CLICK_REVIEW_PROMPT
-    assert "tooltip fully obscures the exact center" in CLICK_REVIEW_PROMPT
-    assert "For input_text, review the combined focus-and-type action" in (
-        CLICK_REVIEW_PROMPT)
-    assert "requested_text is the exact text" in CLICK_REVIEW_PROMPT
+def test_action_reviewer_has_one_mode_and_no_action_rewrite_authority() -> None:
+    assert "每次调用只完成请求中指定的一项工作" in CLICK_REVIEW_PROMPT
+    assert "不判断动作结果" in CLICK_REVIEW_PROMPT
+    assert "点位关系、任务作用和风险依据" in CLICK_REVIEW_PROMPT
+    assert "不得替主 Agent 改目标、改坐标或换动作" in CLICK_REVIEW_PROMPT
+    assert "这里提出的恢复动作已经完成行动复核" in (
+        INTERRUPTION_REVIEW_PROMPT)
+    assert CLICK_REVIEW_PROMPT == INTERRUPTION_REVIEW_PROMPT
     assert CLICK_REVIEW_SCHEMA["properties"]["reason"]["minLength"] == 1
 
 
@@ -135,15 +120,14 @@ def test_android_catalog_adds_one_strict_gesture_tool() -> None:
     assert [item["name"] for item in catalog] == [
         "click", "input_text", "scroll", "navigate", "gesture"]
     schema = catalog[-1]["input_schema"]
-    pointer, swipe = schema["oneOf"]
-    assert set(pointer["properties"]) == {
+    assert set(schema["properties"]) == {
         "operation", "target", "entry_id", "point_1000",
     }
-    assert set(pointer["required"]) == set(pointer["properties"])
-    assert set(swipe["properties"]) == {"operation", "direction"}
-    assert set(swipe["required"]) == set(swipe["properties"])
-    assert pointer["additionalProperties"] is False
-    assert swipe["additionalProperties"] is False
+    assert set(schema["required"]) == set(schema["properties"])
+    assert set(schema["properties"]["operation"]["enum"]) == {
+        "double_tap", "long_press",
+    }
+    assert schema["additionalProperties"] is False
 
 
 def test_gesture_is_rejected_outside_android() -> None:
@@ -219,15 +203,13 @@ def test_input_text_binds_exact_field_point_and_single_line_text() -> None:
         assert error.value.code == "invalid_text"
 
 
-def test_interruption_specialist_keeps_hover_and_click_as_distinct_evidence() -> None:
+def test_interruption_mode_has_only_directly_executable_strategies() -> None:
     assert set(INTERRUPTION_REVIEW_SCHEMA["properties"]["strategy"]["enum"]) == {
-        "ignore", "wait", "hover", "click", "back", "unresolved",
+        "ignore", "click", "back", "unresolved",
     }
-    assert "hover 只用于显露新的" in INTERRUPTION_REVIEW_PROMPT
-    assert "click 仍会交给另一个独立 Click Reviewer" in (
-        INTERRUPTION_REVIEW_PROMPT
-    )
-    assert "不得借用应用窗口" in INTERRUPTION_REVIEW_PROMPT
+    assert "只能从最新截图中选择一个低风险、可恢复且直接可见" in (
+        INTERRUPTION_REVIEW_PROMPT)
+    assert "不再进行第二次复核" in INTERRUPTION_REVIEW_PROMPT
     assert INTERRUPTION_REVIEW_SCHEMA["properties"]["reason"]["minLength"] == 1
 
 
@@ -254,16 +236,16 @@ def test_android_pointer_gesture_keeps_target_entry_and_point(operation) -> None
     assert result.to_dict()["point_1000"] == [250.0, 750.0]
 
 
-def test_android_swipe_keeps_only_native_direction() -> None:
-    action = validate_action_tool_call(
-        "gesture",
-        {"operation": "swipe", "direction": "LEFT"},
-        latest_frame_id=LATEST_FRAME,
-        platform="androidworld",
-    )
+def test_android_swipe_is_rejected_in_favour_of_scroll() -> None:
+    with pytest.raises(ActionValidationError) as error:
+        validate_action_tool_call(
+            "gesture",
+            {"operation": "swipe", "direction": "LEFT"},
+            latest_frame_id=LATEST_FRAME,
+            platform="androidworld",
+        )
 
-    assert action.operation == "swipe"
-    assert action.arguments == {"direction": "left"}
+    assert error.value.code == "invalid_arguments"
 
 
 @pytest.mark.parametrize("arguments", [

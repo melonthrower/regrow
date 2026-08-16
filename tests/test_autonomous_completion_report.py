@@ -19,7 +19,7 @@ def test_autonomous_completion_report_fails_closed_with_runtime_gaps(
     report = write_autonomous_completion_report(graph, str(tmp_path))
 
     assert report["status"] == "incomplete"
-    assert report["checks"]["model_finished"]["passed"] is False
+    assert report["checks"]["framework_finished"]["passed"] is False
     assert report["checks"]["completion_gaps_empty"] == {
         "passed": False,
         "details": ["Home: Region Main is incomplete"],
@@ -30,11 +30,11 @@ def test_autonomous_completion_report_fails_closed_with_runtime_gaps(
     assert persisted == report
 
 
-def test_autonomous_completion_report_accepts_only_closed_model_finish(
+def test_autonomous_completion_report_accepts_closed_framework_finish(
     tmp_path,
 ) -> None:
     graph = SimpleNamespace(
-        stop_reason="model_finished",
+        stop_reason="framework_complete",
         autonomous_completion_gaps=[],
         autonomous_collection_bundle={
             "annotated_graph_path": "annotated_graph.json",

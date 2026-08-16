@@ -7,17 +7,45 @@ import json
 from typing import Any, Dict, List, Optional, Sequence
 
 from .autonomous_protocol import (
-    PROTOCOL_PROMPT,
     available_tool_catalog,
     protocol_prompt_for,
 )
 
 
 AUTONOMOUS_PROMPT = """\
-你是 GUI 应用的全遍历探索主 Agent。目标是在安全边界内发现目标应用所有可到达的页面、前景功能表面、Region 和
-独立功能入口，并维护可复核的页面关系与动作证据。你理解界面、选择工具、规划路线、处理干扰和循环；框架执行动作、
-保存证据、维护账本并返回事实缺口。框架记录可以被你质疑，但你的观察在复核和真实动作证据落账前不是认证事实。
-""" + PROTOCOL_PROMPT
+你是 GUI 应用自主遍历主 Agent。根据最新完整截图、当前任务和当前任务历史，发现可到达的页面、功能区域与独立功能入口，选择本轮需要使用的工具，并报告真实可见结果。
+
+本轮只推进框架提供的当前任务，以及“当前阶段”指定的本轮子目标。理由中简要说明当前页面判断、阶段结论和工具选择。当前阶段已经完成时，不执行其他动作，等待框架提供下一阶段。
+
+最新完整截图是当前界面的依据。当前任务历史用于理解已经尝试的路线、操作参数、可见结果和复核意见。执行新操作时必须依据最新截图，不能复用旧截图中的坐标。
+
+只有经真实操作或复核确认的观察才能写入探索事实。截图或历史证据不足时，应报告不确定并请求对应复核，不要为了完成当前阶段而猜测页面、区域、入口或动作结果。
+
+不要请求不可逆、外部提交、敏感或明显危险的操作。临时表面只有在确实遮挡或阻止当前阶段时才需要处理；需要处理时请求行动复核，不要自行猜测关闭位置，也不要把临时表面登记为目标应用的功能。
+"""
+
+
+def build_system_prompt(
+    *,
+    app_name: str,
+    platform: str,
+    task_type: str,
+    phase: str,
+    has_pending_action: bool,
+    pending_identity: bool,
+    tool_catalog: Sequence[Dict[str, Any]],
+) -> str:
+    """Return one stable prefix for an exact main-Agent stage profile."""
+    tool_definitions = _tool_prompt_view(
+        tool_catalog,
+        include_input_schemas=False,
+    )
+    return (
+        AUTONOMOUS_PROMPT
+        + "\n以下是主 Agent 可用工具的固定语义定义。具体参数和回复字段以本 system "
+          "消息末尾的 JSON Schema 为准。\n"
+        + json.dumps(tool_definitions, ensure_ascii=False)
+    )
 
 
 def _entry_review_feedback_text(record: Dict[str, Any]) -> str:
@@ -109,7 +137,9 @@ def _model_page_correction_text(item: Dict[str, Any]) -> str:
     if isinstance(review, dict):
         issues = [
             str(value).strip()
-            for value in review.get("partition_issues") or []
+            for value in (
+                review.get("issues") or review.get("partition_issues") or []
+            )
             if str(value).strip()
         ]
         if issues:
@@ -255,6 +285,15 @@ def _history_summary(
             and validated_action["arguments"]
         ):
             view["parameters"] = validated_action["arguments"]
+            if validated_action.get("purpose"):
+                view["purpose"] = validated_action["purpose"]
+        action_review = record.get("action_review")
+        if isinstance(action_review, dict) and action_review:
+            view["review"] = {
+                key: action_review.get(key)
+                for key in ("decision", "observed_target", "risk", "reason")
+                if action_review.get(key) not in (None, "")
+            }
         if record.get("tool_name"):
             view["tool"] = record["tool_name"]
         tool_result = record.get("tool_result")
@@ -301,7 +340,7 @@ def _history_summary(
                     rejected_view[key] = record[key]
             return rejected_view
         elif record.get("detail"):
-            view["detail"] = str(record.get("detail"))[:300]
+            view["detail"] = str(record.get("detail"))[:800]
         return view
 
     scoped_history = list(history)
@@ -313,78 +352,16 @@ def _history_summary(
             == task_id
         ]
 
-    # Once a later pointer action passed review and was dispatched, an older
-    # click-review rejection in the same task is settled. Keep it in the trace
-    # for audit, but do not present it as a correction for the newer action.
-    last_pointer_action = -1
-    for index, record in enumerate(scoped_history):
-        if (
-            record.get("kind") == "action"
-            and str(record.get("action") or "").upper()
-            in {"CLICK", "DOUBLE_TAP", "LONG_PRESS"}
-            and str(record.get("outcome") or "").strip()
-            not in {"", "not_executed"}
-        ):
-            last_pointer_action = index
-
     useful = [
-        record for index, record in enumerate(scoped_history)
-        if record.get("kind") not in {
-            "observation", "observation_unregistered", "stage_transition",
-        }
-        and not (
-            record.get("kind") == "click_review"
-            and index < last_pointer_action
-        )
-        and not (
-            record.get("kind") == "action"
-            and record.get("outcome") == "awaiting_observation"
-        )
-        and not (
-            record.get("kind") == "page_update_result"
-            and not record.get("rejected_items")
-            and not record.get("feedback")
-        )
+        record for record in scoped_history
+        if record.get("kind") != "stage_transition"
     ]
-    recent = list(useful)
-    active_rejection: Optional[Dict[str, Any]] = None
-    for record in reversed(recent):
-        if record.get("rejected_items") or record.get("rejection"):
-            active_rejection = record
-            break
-    if active_rejection is not None:
-        recent.remove(active_rejection)
     summary: Dict[str, Any] = {
-        "recent_results": [compact(record) for record in recent],
+        "recent_results": [
+            {"history_number": index, **compact(record)}
+            for index, record in enumerate(useful, start=1)
+        ],
     }
-    if active_rejection is not None:
-        summary["active_rejection"] = compact(active_rejection)
-    recent_tools = [
-        record for record in scoped_history[-8:]
-        if record.get("kind") == "tool"
-    ]
-    if recent_tools:
-        latest = recent_tools[-1]
-        signature = (
-            latest.get("tool_name"),
-            latest.get("outcome"),
-            json.dumps(latest.get("tool_result") or {}, sort_keys=True),
-        )
-        repeated = 0
-        for record in reversed(recent_tools):
-            candidate = (
-                record.get("tool_name"),
-                record.get("outcome"),
-                json.dumps(record.get("tool_result") or {}, sort_keys=True),
-            )
-            if candidate != signature:
-                break
-            repeated += 1
-        if repeated >= 2:
-            summary["repeat_warning"] = (
-                f"刚才的 {latest.get('tool_name') or '工具'} 连续得到相同结果；"
-                "不要原样重试。"
-            )
     return summary
 
 
@@ -429,6 +406,9 @@ def _history_action_context(record: Dict[str, Any]) -> str:
         return ""
     target = str(record.get("target") or "").strip()
     context = " ".join(item for item in (action, target) if item)
+    purpose = str(record.get("purpose") or "").strip()
+    if purpose:
+        context += f" purpose={purpose}"
     parameters = record.get("parameters")
     if isinstance(parameters, dict) and parameters:
         context += " parameters=" + json.dumps(
@@ -440,18 +420,19 @@ def _history_memory_text(records: Sequence[Dict[str, Any]]) -> str:
     """Render compact model-facing memory without ledger-shaped JSON."""
     lines: List[str] = []
     for record in records:
+        prefix = f"{record.get('history_number', len(lines) + 1)}. "
         entry_review_feedback = str(
             record.get("entry_review_feedback") or ""
         ).strip()
         if entry_review_feedback:
-            lines.append(entry_review_feedback)
+            lines.append(prefix + entry_review_feedback)
             continue
         feedback = str(record.get("feedback") or "").strip()
         if feedback:
             context = _history_action_context(record)
             lines.append(
-                f"- {context}: {feedback[:260]}" if context
-                else f"- {feedback[:260]}"
+                prefix + (f"{context}: {feedback[:500]}" if context
+                          else feedback[:500])
             )
             continue
         subject = _history_action_context(record) or str(
@@ -466,6 +447,18 @@ def _history_memory_text(records: Sequence[Dict[str, Any]]) -> str:
         detail = str(
             record.get("detail") or record.get("result_reason") or ""
         ).strip()
+        review = record.get("review")
+        if isinstance(review, dict) and review:
+            review_text = "，".join(
+                str(review.get(key) or "").strip()
+                for key in ("decision", "observed_target", "risk", "reason")
+                if str(review.get(key) or "").strip()
+            )
+            if review_text:
+                detail = (
+                    f"行动复核：{review_text}"
+                    + (f"；{detail}" if detail else "")
+                )
         landed = str(
             record.get("landed_screen") or record.get("landed_page") or ""
         ).strip()
@@ -475,11 +468,11 @@ def _history_memory_text(records: Sequence[Dict[str, Any]]) -> str:
         if landed:
             parts.append(f"到达 {landed}")
         if detail:
-            parts.append(detail[:160])
+            parts.append(detail[:500])
         if len(parts) == 1:
             parts.append("框架记录了这项结果，详情请结合当前截图判断")
-        lines.append("- " + "：".join(parts))
-    return "\n".join(lines) if lines else "- 暂无与当前任务相关的新结果。"
+        lines.append(prefix + "：".join(parts))
+    return "\n".join(lines) if lines else "当前任务尚无历史记录。"
 
 
 def _rejection_memory_text(record: Dict[str, Any]) -> str:
@@ -629,6 +622,11 @@ def build_prompt(
     pending_identity: Optional[Dict[str, Any]] = None,
     tool_catalog: Optional[Sequence[Dict[str, Any]]] = None,
     include_tool_input_schemas: bool = True,
+    include_static_prefix: bool = True,
+    include_task_instructions: bool = True,
+    include_app_context: bool = True,
+    include_tool_catalog: bool = True,
+    tool_names_only: bool = False,
 ) -> str:
     task = (
         (exploration_map or {}).get("task")
@@ -649,11 +647,28 @@ def build_prompt(
         "不要依赖猜测补写页面身份或动作结果。\n" + task_instructions
         if continuation else AUTONOMOUS_PROMPT + task_instructions
     )
+    if not continuation and not include_static_prefix:
+        instructions = task_instructions if include_task_instructions else ""
     current_task_id = str(task.get("task_id") or "").strip()
     history_view = _history_summary(
         history, current_task_id=current_task_id)
     active_rejection = history_view.pop("active_rejection", None)
     model_map = deepcopy(exploration_map or {})
+    pending_action = model_map.get("pending_action")
+    pending_operation = (
+        str(pending_action.get("operation") or "").strip().casefold()
+        if isinstance(pending_action, dict) else ""
+    )
+    if isinstance(pending_action, dict):
+        pending_history_number = next((
+            int(item.get("history_number") or 0)
+            for item in reversed(history_view.get("recent_results") or [])
+            if item.get("outcome") == "awaiting_observation"
+            or "awaiting_observation" in str(item.get("detail") or "")
+        ), 0)
+        model_map["pending_action"] = {
+            "history_number": pending_history_number,
+        }
     model_task = model_map.get("task")
     page_history = ""
     if isinstance(model_task, dict):
@@ -661,25 +676,42 @@ def build_prompt(
         for redundant_key in (
                 "type", "phase", "resume_phase", "task_id"):
             model_task.pop(redundant_key, None)
-    prompt = (
-        instructions
-        + f"\n当前应用：{app_name or 'unknown'}\n运行平台：{platform or 'unknown'}"
-        + "\n\n自然语言全局地图（页面和页面联系，不含内部 ID）：\n"
-        + json.dumps(model_map, ensure_ascii=False)
-        + "\n\n当前任务的简短执行记忆：\n"
-        + _history_memory_text(history_view.get("recent_results") or [])
-        + "\n\n本轮动态可用工具目录：\n"
-        + json.dumps(
-            _tool_prompt_view(
-                list(tool_catalog) if tool_catalog is not None
-                else available_tool_catalog(pending_identity=False),
-                include_input_schemas=include_tool_input_schemas,
-            ),
-            ensure_ascii=False,
+    prompt = instructions
+    if include_app_context:
+        prompt += (
+            f"\n当前应用：{app_name or '未知'}"
+            f"\n运行平台：{platform or '未知'}"
         )
+    prompt += (
+        "\n\n自然语言全局地图（页面和页面联系，不含内部编号）：\n"
+        + json.dumps(model_map, ensure_ascii=False)
+        + "\n\n当前任务的完整历史（按时间顺序）：\n"
+        + _history_memory_text(history_view.get("recent_results") or [])
     )
+    if pending_operation == "scroll":
+        prompt += (
+            "\n\n本次待结算操作是滚动。请根据动作前后截图判断实际内容是否移动、"
+            "是否出现新的相关内容，以及这次滚动是否推进了当前阶段。"
+            "单纯的像素变化不代表任务取得进展。"
+        )
+    if include_tool_catalog:
+        prompt += (
+            "\n\n本轮动态可用工具目录：\n"
+            + json.dumps(
+                [str(item.get("name") or "") for item in (
+                    list(tool_catalog) if tool_catalog is not None
+                    else available_tool_catalog(pending_identity=False)
+                )]
+                if tool_names_only else _tool_prompt_view(
+                    list(tool_catalog) if tool_catalog is not None
+                    else available_tool_catalog(pending_identity=False),
+                    include_input_schemas=include_tool_input_schemas,
+                ),
+                ensure_ascii=False,
+            )
+        )
     if page_history:
-        prompt += "\n\n当前 Page 的既有探索：\n" + page_history
+        prompt += "\n\n当前页面的既有探索：\n" + page_history
     if active_rejection:
         prompt += (
             "\n\n本轮必须先处理的最新拒绝（对应操作未执行或事实未写账；"

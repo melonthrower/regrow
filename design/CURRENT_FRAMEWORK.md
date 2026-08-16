@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-16
+最后更新：2026-08-17
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -1388,6 +1388,49 @@ nor falsely retired. Exhausting all other work produces
   State is created until the following Variant step succeeds. New Page names
   describe the independent function content rather than a shared application
   shell, while `known` always reuses the registered canonical name.
+
+### Autonomous task-pool routing (2026-08-17)
+
+- The autonomous scheduler keeps one selected exploration task through local
+  navigation, scrolling, locating and recovery on its owning Page. A GUI
+  action is never displaced while its landing remains unsettled. After a real
+  landing changes Page, the scheduler returns to the global pool so nearer
+  work on the new Page can run before a remote backtrack. A Region task closes
+  only after an eligible on-surface main-Agent round returns `action=null`
+  with no pending action or restoration.
+- When a new choice is needed, all open page-survey, Entry and Region tasks
+  share one pool. The only priority is the shortest number of edges in
+  `StateGraph.routing_graph`, whose edges are committed landing-verified
+  transitions. Equal distances retain stable task creation order; task class
+  has no priority. A target with no verified route is not sent to the Agent as
+  a guessed navigation task and remains a concrete incomplete-route gap.
+- Framework completion is framework-owned: it requires no runnable/open task,
+  no pending GUI settlement or restoration, and no ledger gap. Rejection-suspended
+  tasks and targets without a verified route are reported as partial gaps.
+
+### Autonomous Prompt and specialist protocol (2026-08-17)
+
+- Qwen main-Agent calls use a stable Chinese system prefix containing the main
+  role, safety boundary, active tool meanings and strict response schema. The
+  user message contains only the current task/stage, latest screenshot order,
+  current ledger projection, corrections and the complete chronological
+  history of that task. A pending action is referenced once by its history
+  number rather than copied into another history object.
+- Page identity and Page-state-version identity are separate stateless
+  specialist calls. Region partition review, Entry review, the two-mode Action
+  Reviewer and batch before/after Region mapping are also stateless roles with
+  role-specific system prompts and response schemas.
+- Main-Agent `page_update` is limited to
+  `regions[{name,summary,coverage_complete,entries[{target}]}]`. GUI action
+  calls carry one explicit purpose. Android gesture exposes only double-tap
+  and long-press; scrolling uses the scroll tool.
+- Region internal controls are discovered and acted on in the same Region
+  task. There is no model-visible per-button task, Region-complete tool or
+  finish tool. After a reviewed before/after change, the batch mapper assigns
+  every after-Region exactly once to a correspondence group, new, or
+  uncertain; only exact one-to-one continuity is automatically committed to
+  the current one-Region-one-ref ledger, while grouped mappings stay as audit
+  evidence.
 
 
 ### Autonomous ledger-closure invariants (2026-08-09)

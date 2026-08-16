@@ -11,9 +11,10 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_protocol import (
     EXPLORE_ENTRY_PROMPT,
     NaturalExplorationMap,
     PAGE_IDENTITY_RESPONSE_SCHEMA,
-    PAGE_IDENTITY_SPECIALIST_PROMPT,
+    PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT,
     PROTOCOL_PROMPT,
     SURVEY_PAGE_PROMPT,
+    VARIANT_ONLY_IDENTITY_SPECIALIST_PROMPT,
     protocol_prompt_for,
 )
 
@@ -55,60 +56,32 @@ def _revisit(natural_map: NaturalExplorationMap, name: str) -> None:
 
 
 def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
-    assert "临时弹窗、Toast、横幅或局部遮挡不是独立身份结果" in (
-        PAGE_IDENTITY_SPECIALIST_PROMPT)
-    assert "recent_action" in PAGE_IDENTITY_SPECIALIST_PROMPT
-    assert "exact_frame" not in PAGE_IDENTITY_SPECIALIST_PROMPT
-    assert "粘性顶栏" in PAGE_IDENTITY_SPECIALIST_PROMPT
-    assert "只作语义线索" in PROTOCOL_PROMPT
-    assert "具体操作页" in SURVEY_PAGE_PROMPT
-    assert "应用内全局或顶级导航" in SURVEY_PAGE_PROMPT
-    assert "也必须作为候选登记" in SURVEY_PAGE_PROMPT
-    assert "不要填写新 entry_id" in SURVEY_PAGE_PROMPT
-    assert "未写入项及其可读原因" in SURVEY_PAGE_PROMPT
-    assert "active interaction surface" in SURVEY_PAGE_PROMPT
-    assert "始终排除桌面顶栏" in SURVEY_PAGE_PROMPT
-    assert "Region 是否成立不取决于" in SURVEY_PAGE_PROMPT
-    assert "Region 按共同功能角色的组件组划分" in SURVEY_PAGE_PROMPT
-    assert "不是页面中的矩形范围" in SURVEY_PAGE_PROMPT
-    assert "同一 Region 可以在多个 Page 上出现" in SURVEY_PAGE_PROMPT
-    assert "不等于其下方 Region 已观察完整" in SURVEY_PAGE_PROMPT
-    assert "不要求它是已登记 Region" in SURVEY_PAGE_PROMPT
-    assert "last_scroll_result" in PROTOCOL_PROMPT
-    assert "是否出现新内容、是否到达边界" in PROTOCOL_PROMPT
-    assert "不得原样重试" in PROTOCOL_PROMPT
-    assert "连续重复相同动作且没有可见变化时必须换方向" in PROTOCOL_PROMPT
-    assert "coverage_complete=true" in PROTOCOL_PROMPT
-    assert "普通阶段用 screen.name 报告稳定功能位置的 Page 规范名" in (
-        PROTOCOL_PROMPT)
-    assert "screen.variant" in PROTOCOL_PROMPT
-    assert "material Variant" in PROTOCOL_PROMPT
-    assert "每轮回复都必须填写一个非空的顶层 reason" in PROTOCOL_PROMPT
-    assert "恢复策略交给独立 specialist" in PROTOCOL_PROMPT
-    assert "不要直接猜测关闭控件、悬停位置或借用其他界面的" in PROTOCOL_PROMPT
-    assert "也不要把干扰登记为应用功能" in PROTOCOL_PROMPT
-    assert "没有遮挡、阻止或使当前阶段目标无法可靠判断" in PROTOCOL_PROMPT
-    assert "不要为了清理界面而主动关闭" in PROTOCOL_PROMPT
-    assert "仅位于不同 Page 不是重新点击的理由" in EXPLORE_ENTRY_PROMPT
-    assert "本轮顶层 reason 中说清证据" in EXPLORE_ENTRY_PROMPT
+    assert "不判断页面状态版本" in PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT
+    assert "滚动位置、普通状态值、动态内容" in (
+        PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT)
+    assert "标题、选中导航、主要内容容器" in (
+        PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT)
+    assert "实质改变后续可执行操作" in (
+        VARIANT_ONLY_IDENTITY_SPECIALIST_PROMPT)
+    assert "滚动、悬停、焦点、时间" in (
+        VARIANT_ONLY_IDENTITY_SPECIALIST_PROMPT)
+    assert "只推进框架提供的当前任务和当前阶段" in PROTOCOL_PROMPT
+    assert "最新完整截图优先于历史" in PROTOCOL_PROMPT
+    assert "旧坐标不得复用" in PROTOCOL_PROMPT
+    assert "共同承担一个稳定功能角色的组件组" in SURVEY_PAGE_PROMPT
+    assert "不是单个按钮或矩形位置" in SURVEY_PAGE_PROMPT
+    assert "只改变当前功能数值、状态" in SURVEY_PAGE_PROMPT
+    assert "page_update 只提交结构事实" in SURVEY_PAGE_PROMPT
+    assert "必要时可连续导航、定位和恢复" in EXPLORE_ENTRY_PROMPT
+    assert "purpose=entry_attempt" in EXPLORE_ENTRY_PROMPT
     assert "RegionScan" not in SURVEY_PAGE_PROMPT
     assert "inspect_region" not in SURVEY_PAGE_PROMPT
 
 
-def test_region_prompts_define_global_reuse_identity() -> None:
-    assert "全局去重和入口身份复用" in SURVEY_PAGE_PROMPT
-    assert "不是页面中的矩形范围" in SURVEY_PAGE_PROMPT
-    assert "入口身份和已验证结果应用到当前 Region" in SURVEY_PAGE_PROMPT
-    assert "必须越过外层容器比较内部功能组件" in SURVEY_PAGE_PROMPT
-    assert "不要把这个外层槽位提议为共享 Region" in SURVEY_PAGE_PROMPT
-    assert "理由必须点名候选签名" in SURVEY_PAGE_PROMPT
-
-    equivalence = protocol_prompt_for(
-        "survey_page", "review_region_equivalence")
-    assert "全局去重和入口身份复用" in equivalence
-    assert "已验证结果应用到当前 Region" in equivalence
-    assert "应保留为不同 Region" in equivalence
-    assert "必须越过外层容器" in equivalence
+def test_main_prompt_does_not_make_cross_page_region_identity_decisions() -> None:
+    assert "跨页面" not in SURVEY_PAGE_PROMPT
+    assert "equivalent_to_region_ref" not in SURVEY_PAGE_PROMPT
+    assert "全局去重" not in SURVEY_PAGE_PROMPT
 
 
 def test_protocol_prompt_exposes_only_the_current_stage_contract() -> None:
@@ -117,63 +90,33 @@ def test_protocol_prompt_exposes_only_the_current_stage_contract() -> None:
     settlement = protocol_prompt_for(
         "explore_entry", "locate_entry", has_pending_action=True)
 
-    assert "当前阶段是 survey_region" in survey
-    assert "survey_memory" in survey
-    assert "不要预设顶部/中部/底部或固定段数" in survey
-    assert "其他小型 Region" in survey
+    assert "当前阶段是继续调查 task.region" in survey
+    assert "滚动或局部展开" in survey
+    assert "coverage_complete" in survey
     record = protocol_prompt_for("survey_page", "record_regions")
-    assert "一次 page_update 批量登记" in record
-    assert "不要把所有 Region 机械拆成逐个调查轮次" in record
-    assert "为每个 Region 取一个" in record
-    assert "只划分该 active surface" in record
-    assert "提交前逐一删除应用外表面和窗口管理控件" in record
-    assert "Region 按共同功能角色的组件组划分" in record
+    assert "一次提交当前可见功能区域" in record
+    assert "只提交 page_update" in record
     assert "bbox_1000" not in record
-    assert "当前阶段是 record_regions" not in survey
-
-    equivalence = protocol_prompt_for(
-        "survey_page", "review_region_equivalence")
-    assert "只复核一条新的共享 Region 关系" in equivalence
-    assert "全局去重和入口身份复用" in equivalence
-    assert "当前阶段是 review_region_equivalence" in equivalence
-    assert "当前任务是 survey_page" not in equivalence
-    assert "当前阶段是 route_to_source" in route
-    assert "当前阶段是 locate_entry" not in route
-    assert "若目标当前不可见，留在来源页" in settlement
-    assert "通过滚动或与目标 Region 直接相关的局部" in settlement
-    assert "先结算 pending_action" in settlement
-    assert "同轮附带的下一阶段动作不会执行" in settlement
-    assert "容器边缘明显被截断或仍向外延续" in survey
-    assert "action=null is not progress" in route
-    assert "after screenshot must remain" in settlement
+    assert "根据最新截图和已验证路线" in route
+    assert "一次只执行一个实际可见步骤" in route
+    assert "只判断这一个操作产生的真实可见结果" in settlement
+    assert "中间导航或定位动作失败" in settlement
+    assert "尚未完成的路线、定位和调查步骤继续保留" in settlement
     assert "review_scroll_frontier" not in survey
 
 
 def test_entry_reviewer_uses_primary_function_candidate_boundary() -> None:
     prompt = ENTRY_REVIEW_SPECIALIST_PROMPT
 
-    assert "目标应用的主要功能" in SURVEY_PAGE_PROMPT
-    assert "辅助内容不登记为入口" in SURVEY_PAGE_PROMPT
-    assert "本身不执行或配置核心功能" in SURVEY_PAGE_PROMPT
-    assert "尚未展开、可能包含未知" in SURVEY_PAGE_PROMPT
-    assert "不代表所有" in SURVEY_PAGE_PROMPT
-    assert "逐项检查" in SURVEY_PAGE_PROMPT
-    assert "独立 Entry Reviewer" in prompt
-    assert "主要功能" in prompt
-    assert "必须进入" in prompt
-    assert "“必须检查”不等于“必须保留”" in prompt
-    assert "仅解释" in prompt
-    assert "辅助内容，不进入功能图" in prompt
-    assert "也属于参考信息" in prompt
-    assert "最小化、最大化/还原和关闭" in prompt
+    assert "独立功能入口复核器" in prompt
+    assert "打开、切换或显露需要单独调查的主要功能表面" in prompt
+    assert "只改变当前功能的数值或选择状态" in prompt
+    assert "应用内全局导航可以是入口" in prompt
+    assert "每个入口只能归属一个功能区域" in prompt
+    assert "不能按距离猜测" in prompt
     assert "deferred_regions" in prompt
-    assert "不能只因现有候选清晰" in prompt
-    assert "不要求已存在于 candidates" in prompt
-    assert "missed_entries" not in prompt
-    assert "不是可见控件的封闭清单" in prompt
-    assert "不得声称没有其他入口或覆盖完整" in prompt
-    assert "Help" not in prompt
-    assert "Clock" not in prompt
+    assert "截图中明确漏报的入口" in prompt
+    assert "覆盖判断只依据最新截图" in prompt
 
 
 def test_observe_registers_natural_page_and_merges_local_control_memory() -> None:
@@ -568,7 +511,8 @@ def test_page_identity_has_no_interruption_identity_status() -> None:
     assert PAGE_IDENTITY_RESPONSE_SCHEMA["properties"]["variant_identity"][
         "enum"
     ] == ["known", "new", "uncertain"]
-    assert "不负责识别、分类或关闭临时弹窗" in PAGE_IDENTITY_SPECIALIST_PROMPT
+    assert "临时弹窗、提示或遮挡不是页面" in (
+        PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT)
 
 
 def test_page_identity_without_reason_is_returned_as_uncertain() -> None:

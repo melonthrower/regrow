@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from gui_rewalk.src.core.visual_traversal.prompts.interface_scope import (
-    CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH,
-)
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_region_tools import (
     AutonomousRegionRegistry,
     AutonomousRegionState,
+    REGION_MAPPING_PROMPT,
+    REGION_MAPPING_SCHEMA,
     REGION_REVIEW_PROMPT,
     REGION_REVIEW_SCHEMA,
     RegionProtocolError,
@@ -34,41 +33,31 @@ def _update(
 
 
 def test_region_reviewer_uses_shared_surface_and_stable_region_contract() -> None:
-    normalized_prompt = " ".join(REGION_REVIEW_PROMPT.split())
-    assert CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH in REGION_REVIEW_PROMPT
-    assert "passive visual information" in REGION_REVIEW_PROMPT
-    assert "也不能登记为 Region" in REGION_REVIEW_PROMPT
-    assert "不得为了覆盖遮挡物而创建 Region" in REGION_REVIEW_PROMPT
-    assert "短暂出现本身既不能证明、也不能否定 Region" in REGION_REVIEW_PROMPT
-    assert "不能单独证明 Region 身份" in REGION_REVIEW_PROMPT
-    assert "partition" in REGION_REVIEW_PROMPT
-    assert "equivalence" in REGION_REVIEW_PROMPT
-    assert "partition_issues" in REGION_REVIEW_PROMPT
-    assert "全局去重和入口身份复用" in REGION_REVIEW_PROMPT
-    assert "不是页面中的矩形范围" in REGION_REVIEW_PROMPT
-    assert "只能要求改变 Region 集合" in REGION_REVIEW_PROMPT
-    assert "必须留给 Entry Reviewer" in normalized_prompt
-    assert "最小化、最大化/还原和关闭属于窗口管理" in REGION_REVIEW_PROMPT
-    assert "入口身份和已验证结果应用到当前 Region" in REGION_REVIEW_PROMPT
-    assert "必须判 different" in REGION_REVIEW_PROMPT
-    assert "每条 same 的 reason 必须点名候选签名" in REGION_REVIEW_PROMPT
-    assert "Dock/任务栏、IME、其他应用内容" in REGION_REVIEW_PROMPT
-    assert "每一轮都从最新截图重新审核" in REGION_REVIEW_PROMPT
-    assert "Region proposal 不包含矩形几何" in REGION_REVIEW_PROMPT
-    assert "不要求主 Agent 补框或裁框" in REGION_REVIEW_PROMPT
-    assert "only the outer container or layout slot remains" in (
-        REGION_REVIEW_SCHEMA["properties"]["equivalence_checks"]
-        ["items"]["properties"]["verdict"]["description"]
-    )
-    assert "review_conversation" in REGION_REVIEW_PROMPT
-    assert "previous_review" not in REGION_REVIEW_PROMPT
-    assert "最多进行三次 Reviewer 裁决" in REGION_REVIEW_PROMPT
+    assert "只复核最新完整截图上的当前区域划分" in REGION_REVIEW_PROMPT
+    assert "不做跨页面区域映射" in REGION_REVIEW_PROMPT
+    assert "不是矩形范围、位置或单个按钮" in REGION_REVIEW_PROMPT
+    assert "默认保留当前页面已经复核通过的区域划分" in REGION_REVIEW_PROMPT
+    assert "局部增量处理" in REGION_REVIEW_PROMPT
+    assert "证据不足时返回 uncertain" in REGION_REVIEW_PROMPT
     assert set(REGION_REVIEW_SCHEMA["required"]) == {
-        "decision", "partition_issues", "equivalence_checks", "reason",
+        "decision", "issues", "reason",
     }
-    assert "missing_regions" not in REGION_REVIEW_SCHEMA["properties"]
-    assert "coverage_complete" not in REGION_REVIEW_SCHEMA["properties"]
-    assert "reason_consistent" not in REGION_REVIEW_SCHEMA["properties"]
+    assert set(REGION_REVIEW_SCHEMA["properties"]) == {
+        "decision", "issues", "reason",
+    }
+
+
+def test_batch_region_mapper_requires_complete_after_partition() -> None:
+    assert "一对一、一对多、多对一或多对多" in REGION_MAPPING_PROMPT
+    assert "不能单独证明两个区域相同" in REGION_MAPPING_PROMPT
+    assert "不得因为覆盖了原区域的位置" in REGION_MAPPING_PROMPT
+    assert "动作后的每个区域必须且只能出现一次" in REGION_MAPPING_PROMPT
+    assert set(REGION_MAPPING_SCHEMA["required"]) == {
+        "matches", "new", "uncertain",
+    }
+    assert set(REGION_MAPPING_SCHEMA["properties"]) == {
+        "matches", "new", "uncertain",
+    }
 
 
 def test_simple_region_can_finish_from_one_main_agent_update() -> None:

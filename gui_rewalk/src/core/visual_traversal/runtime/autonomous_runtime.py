@@ -157,6 +157,8 @@ def _checkpoint(
             "entry_review_evidence_generation": (
                 host.entry_review_evidence_generation),
             "region_probe_progress": deepcopy(host.region_probe_progress),
+            "task_creation_order": deepcopy(host.task_creation_order),
+            "next_task_creation_order": host.next_task_creation_order,
         },
     )
     host.writer._write_json_atomic(
@@ -250,6 +252,8 @@ class AutonomousTraversalRuntime:
         )
         self.region_reviewer = getattr(
             decision_agent, "review_region_proposal", None)
+        self.region_mapper = getattr(
+            decision_agent, "map_region_partitions", None)
         self.entry_reviewer = getattr(
             decision_agent, "review_entry_candidates", None)
         self.click_reviewer = getattr(decision_agent, "review_click", None)
@@ -282,6 +286,9 @@ class AutonomousTraversalRuntime:
         self.entry_review_audits: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.entry_review_evidence_generation = 0
         self.region_probe_progress: Dict[str, Dict[str, Any]] = {}
+        self.task_creation_order: Dict[str, int] = {}
+        self.next_task_creation_order = 1
+        self.pending_region_mapping_context: Optional[Dict[str, Any]] = None
         self.entry_ledger = AutonomousEntryLedger()
         self.temporary_states: Dict[str, Dict[str, Any]] = {}
         self.graph = StateGraph(app_name)
@@ -419,6 +426,23 @@ class AutonomousTraversalRuntime:
                     for region_ref, record in probe_progress.items()
                     if str(region_ref).strip() and isinstance(record, dict)
                 }
+            task_creation_order = region_payload.get("task_creation_order")
+            if isinstance(task_creation_order, dict):
+                self.task_creation_order = {
+                    str(task_key): int(order)
+                    for task_key, order in task_creation_order.items()
+                    if str(task_key).strip()
+                    and isinstance(order, int)
+                    and not isinstance(order, bool)
+                    and order > 0
+                }
+            stored_next_order = region_payload.get("next_task_creation_order")
+            if isinstance(stored_next_order, int) and not isinstance(
+                    stored_next_order, bool):
+                self.next_task_creation_order = max(
+                    stored_next_order,
+                    max(self.task_creation_order.values(), default=0) + 1,
+                )
 
         entries_path = os.path.join(
             self.output_root, "autonomous_entries.json")

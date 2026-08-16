@@ -59,18 +59,6 @@ _NEW_ENTRY_SCHEMA = {
                 "name inferred functions, static content, or disabled controls."
             ),
         },
-        "bbox_1000": _BBOX_SCHEMA,
-        "equivalent_occurrences": {
-            "type": "array", "items": _ENTRY_OCCURRENCE_SCHEMA,
-        },
-        "equivalent_to_entry_id": {
-            "type": "string",
-            "description": (
-                "Optional exact verified entry ID exposed on this Region "
-                "candidate. Use it only when the visible control has stable "
-                "equivalent semantics; otherwise leave it empty."
-            ),
-        },
     },
     "required": ["target"],
     "additionalProperties": False,
@@ -86,24 +74,7 @@ _PAGE_REGION_SCHEMA = {
                 "generic layout slot, position, sequence, or changing value."
             ),
         },
-        "summary": {"type": "string"},
-        "survey_memory": {"type": "string"},
-        "equivalent_to_region_ref": {
-            "type": "string",
-            "description": (
-                "Use a provided Region ref only when the main visible "
-                "inner components and entry semantics correspond. A shared "
-                "outer content container or layout slot is not enough; "
-                "otherwise leave it empty."
-            ),
-        },
-        "equivalence_reason": {
-            "type": "string",
-            "description": (
-                "Briefly name the corresponding components, or explain the "
-                "key conflict when keeping a new Region separate."
-            ),
-        },
+        "summary": {"type": "string", "minLength": 1},
         "coverage_complete": {"type": "boolean"},
         "entries": {
             "type": "array",
@@ -114,18 +85,17 @@ _PAGE_REGION_SCHEMA = {
             ),
         },
     },
-    "required": ["name", "coverage_complete"],
+    "required": ["name", "summary", "coverage_complete", "entries"],
     "additionalProperties": False,
 }
 _PAGE_UPDATE_SCHEMA = {
     "type": "object",
     "properties": {
-        "page_name": {"type": "string"},
         "regions": {
             "type": "array", "items": _PAGE_REGION_SCHEMA,
         },
     },
-    "required": ["page_name"],
+    "required": ["regions"],
     "additionalProperties": False,
 }
 _ENTRY_REVIEW_SCHEMA = {
@@ -429,6 +399,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
         "action": {
             "type": "object",
             "properties": {
+                "purpose": {"type": "string"},
                 "tool_name": {"type": "string"},
                 "tool_arguments": {
                     "type": "object",
@@ -467,6 +438,21 @@ def response_schema_for_tools(
             "type": "string", "enum": [name],
         }
         variant["properties"]["tool_arguments"] = deepcopy(arguments)
+        if name in {"click", "input_text", "hover", "scroll", "navigate", "gesture"}:
+            variant["properties"]["purpose"] = {
+                "type": "string",
+                "enum": [
+                    "navigation", "locating", "entry_attempt",
+                    "interruption_recovery", "region_survey",
+                    "operation_attempt",
+                ],
+                "description": "这一步界面动作在当前任务中的实际作用。",
+            }
+            variant["required"] = [
+                "purpose", "tool_name", "tool_arguments",
+            ]
+        else:
+            variant["properties"].pop("purpose", None)
         variants.append(variant)
     if not variants:
         raise ValueError("at least one strict tool schema must be exposed")

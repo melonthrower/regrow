@@ -21,6 +21,7 @@ while still proving the retry COUNT and the fast-fail / safe-default behaviour.
 import os
 import sys
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -53,6 +54,19 @@ class _FakeCompletions:
             # here we just sleep briefly to prove wall-clock stays bounded.
             time.sleep(self._parent.sleep_s)
             raise httpx.ReadTimeout("simulated slow then timeout")
+        if self._parent.mode == "success":
+            return SimpleNamespace(
+                usage=SimpleNamespace(
+                    prompt_tokens=10,
+                    completion_tokens=2,
+                    prompt_tokens_details=SimpleNamespace(
+                        cached_tokens=7,
+                        cache_creation_input_tokens=3,
+                    ),
+                ),
+                choices=[SimpleNamespace(
+                    message=SimpleNamespace(content="{}"))],
+            )
         raise AssertionError("unexpected mode")
 
 
@@ -192,6 +206,54 @@ def test_role_owned_attempt_budget_prevents_nested_retries():
     assert counter == 2
     assert fake.last_options["timeout"].read == 150
     print("[4] grounding policy -> 1 transport attempt with 150s timeout  OK")
+
+
+def test_system_prompt_precedes_multimodal_user_message():
+    agent = _make_agent()
+    captured = {}
+
+    def fake_get_api_info(messages, model, timeout_seconds=None):
+        captured["messages"] = messages
+        captured["model"] = model
+        captured["timeout_seconds"] = timeout_seconds
+        return "{}", 10, 2
+
+    agent.get_api_info = fake_get_api_info
+    response, *_ = agent.predict_mm_with_policy(
+        "dynamic turn",
+        [__import__("numpy").zeros((4, 4, 3), "uint8")],
+        max_attempts=1,
+        system_prompt="stable contract",
+    )
+
+    assert response == "{}"
+    assert captured["messages"][0] == {
+        "role": "system", "content": "stable contract",
+    }
+    user = captured["messages"][1]
+    assert user["role"] == "user"
+    assert user["content"][0] == {"type": "text", "text": "dynamic turn"}
+    assert user["content"][1]["type"] == "image_url"
+
+
+def test_prompt_cache_usage_is_exposed_for_debugging():
+    agent = _make_agent()
+    agent.model_client = FakeClient(mode="success")
+
+    response, prompt_tokens, completion_tokens, _ = agent.predict_mm_with_policy(
+        "dynamic turn",
+        [__import__("numpy").zeros((4, 4, 3), "uint8")],
+        max_attempts=1,
+        system_prompt="stable contract",
+    )
+
+    assert response == "{}"
+    assert prompt_tokens == 10
+    assert completion_tokens == 2
+    assert agent.last_prompt_tokens_details == {
+        "cached_tokens": 7,
+        "cache_creation_input_tokens": 3,
+    }
 
 
 def main():

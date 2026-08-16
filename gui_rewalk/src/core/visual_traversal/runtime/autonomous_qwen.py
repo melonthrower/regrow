@@ -11,6 +11,7 @@ from .autonomous_prompt import (
     _model_retry_correction,
     _requires_entry_review,
     build_prompt,
+    build_system_prompt,
 )
 from .autonomous_protocol import available_tool_catalog
 from .autonomous_schema import (
@@ -57,11 +58,23 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
 
     @staticmethod
     def _schema_instruction(schema: Dict[str, Any]) -> str:
+        def compact(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {
+                    key: compact(item)
+                    for key, item in value.items()
+                    if key not in {"description", "title", "$comment"}
+                }
+            if isinstance(value, list):
+                return [compact(item) for item in value]
+            return value
+
         return (
             "\n\n只输出一个 JSON 对象，不要 Markdown、代码围栏或额外说明。"
             "所有 required 字段都必须出现；无内容时使用 schema 允许的空字符串、空数组或 null。"
             "本轮 JSON Schema：\n"
-            + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+            + json.dumps(
+                compact(schema), ensure_ascii=False, separators=(",", ":"))
         )
 
     def _call_qwen(
@@ -70,6 +83,7 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
         screenshots: Sequence[bytes],
         *,
         role: str,
+        system_prompt: str = "",
     ) -> tuple[Dict[str, Any], str, Dict[str, Any]]:
         response, prompt_tokens, completion_tokens, attempts = (
             self.transport.predict_mm_with_policy(
@@ -77,6 +91,7 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
                 list(screenshots),
                 max_attempts=1,
                 timeout_seconds=float(self.timeout),
+                system_prompt=system_prompt,
             )
         )
         raw = str(response or "")
@@ -88,6 +103,10 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             "completion_tokens": completion_tokens,
             "transport_attempts": attempts,
         }
+        prompt_details = getattr(
+            self.transport, "last_prompt_tokens_details", {})
+        if isinstance(prompt_details, dict) and prompt_details:
+            backend["prompt_tokens_details"] = dict(prompt_details)
         try:
             payload = self.transport.parse_json(raw)
         except Exception as exc:
@@ -111,8 +130,13 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
         prompt: str,
         screenshots: Sequence[bytes],
         response_schema: Dict[str, Any],
+        system_prompt: str = "",
     ) -> Dict[str, Any]:
         role = f"autonomous_{tool_name}_specialist"
+        role_system_prompt = (
+            str(system_prompt or "")
+            + self._schema_instruction(response_schema)
+        )
         raw = ""
         backend: Dict[str, Any] = {
             "backend": "qwen_api", "role": role,
@@ -121,11 +145,14 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
         error = ""
         try:
             payload, raw, backend = self._call_qwen(
-                prompt + self._schema_instruction(response_schema),
+                prompt,
                 screenshots,
                 role=role,
+                system_prompt=role_system_prompt,
             )
-            return _require_model_reason(payload, role=role)
+            if "reason" in (response_schema.get("required") or []):
+                return _require_model_reason(payload, role=role)
+            return payload
         except _QwenResponseContractError as exc:
             raw = exc.raw_response
             backend = exc.backend
@@ -138,6 +165,7 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             self.backend_runs.append(dict(backend))
             self._record_debug({
                 "role": role,
+                "system_prompt": role_system_prompt,
                 "prompt": prompt,
                 "backend": backend,
                 "raw_response": raw,
@@ -188,6 +216,22 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             requires_entry_review=requires_entry_review,
             identity_stage=identity_stage,
         )
+        task = (
+            (exploration_map or {}).get("task")
+            or (exploration_map or {}).get("exploration_task")
+            or {}
+        )
+        system_prompt = build_system_prompt(
+            app_name=app_name,
+            platform=platform,
+            task_type=str(
+                task.get("type") or task.get("task_type") or "survey_page"),
+            phase=str(task.get("phase") or ""),
+            has_pending_action=bool(
+                (exploration_map or {}).get("pending_action")),
+            pending_identity=bool(pending_identity),
+            tool_catalog=catalog,
+        ) + self._schema_instruction(schema)
         for attempt in range(2):
             prompt = build_prompt(
                 history,
@@ -202,7 +246,11 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
                 pending_identity=pending_identity,
                 tool_catalog=catalog,
                 include_tool_input_schemas=False,
-            ) + self._schema_instruction(schema)
+                include_static_prefix=False,
+                include_task_instructions=True,
+                include_app_context=True,
+                include_tool_catalog=False,
+            )
             raw = ""
             backend: Dict[str, Any] = {
                 "backend": "qwen_api",
@@ -213,7 +261,11 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             error_kind = ""
             try:
                 payload, raw, backend = self._call_qwen(
-                    prompt, screenshots, role="autonomous_explorer")
+                    prompt,
+                    screenshots,
+                    role="autonomous_explorer",
+                    system_prompt=system_prompt,
+                )
             except _QwenResponseContractError as exc:
                 turn = None
                 raw = exc.raw_response
@@ -246,6 +298,7 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             self._record_debug({
                 "role": "autonomous_explorer",
                 "attempt": attempt + 1,
+                "system_prompt": system_prompt,
                 "prompt": prompt,
                 "raw_response": raw,
                 "backend": backend,

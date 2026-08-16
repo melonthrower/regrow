@@ -19,7 +19,7 @@ ACTION_TOOL_NAMES = frozenset({
 })
 SCROLL_DIRECTIONS = frozenset({"up", "down", "left", "right"})
 NAVIGATION_OPERATIONS = frozenset({"back", "wait"})
-GESTURE_OPERATIONS = frozenset({"double_tap", "long_press", "swipe"})
+GESTURE_OPERATIONS = frozenset({"double_tap", "long_press"})
 POINTER_GESTURE_OPERATIONS = frozenset({"double_tap", "long_press"})
 TOOL_REVIEW_DECISIONS = frozenset({"accept", "reject", "uncertain"})
 
@@ -195,6 +195,7 @@ class ValidatedAction:
     operation: str
     frame_id: str
     arguments: Dict[str, Any]
+    purpose: str = ""
     previous_tool_review: Optional[PreviousToolReview] = None
 
     @property
@@ -212,6 +213,7 @@ class ValidatedAction:
             "operation": self.operation,
             "frame_id": self.frame_id,
             "arguments": dict(self.arguments),
+            "purpose": self.purpose,
             "previous_tool_review": (
                 asdict(self.previous_tool_review)
                 if self.previous_tool_review is not None else None
@@ -351,35 +353,18 @@ _ARGUMENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
     },
 }
 _GESTURE_SCHEMA: Dict[str, Any] = {
-    "oneOf": [
-        {
-            "type": "object",
-            "properties": {
-                "operation": {
-                    "type": "string",
-                    "enum": sorted(POINTER_GESTURE_OPERATIONS),
-                },
-                "target": {"type": "string"},
-                "entry_id": {"type": "string"},
-                "point_1000": _POINT_SCHEMA,
-            },
-            "required": [
-                "operation", "target", "entry_id", "point_1000",
-            ],
-            "additionalProperties": False,
+    "type": "object",
+    "properties": {
+        "operation": {
+            "type": "string",
+            "enum": sorted(POINTER_GESTURE_OPERATIONS),
         },
-        {
-            "type": "object",
-            "properties": {
-                "operation": {"type": "string", "enum": ["swipe"]},
-                "direction": {
-                    "type": "string", "enum": sorted(SCROLL_DIRECTIONS),
-                },
-            },
-            "required": ["operation", "direction"],
-            "additionalProperties": False,
-        },
-    ],
+        "target": {"type": "string"},
+        "entry_id": {"type": "string"},
+        "point_1000": _POINT_SCHEMA,
+    },
+    "required": ["operation", "target", "entry_id", "point_1000"],
+    "additionalProperties": False,
 }
 
 
@@ -477,8 +462,8 @@ def action_tool_catalog(
             "wait 只刷新截图，不执行 GUI 动作。"
         ),
         "gesture": (
-            "仅 Android：对最新截图中的目标执行 long_press/double_tap，"
-            "或按方向执行 swipe；普通进入入口仍优先 click，Region 浏览优先 scroll。"
+            "仅 Android：对最新截图中的目标执行 long_press/double_tap；"
+            "普通进入入口仍优先 click，滚动浏览使用 scroll。"
         ),
     }
     catalog = []
@@ -510,15 +495,10 @@ def _arguments(tool_name: str, value: Any) -> Dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ActionValidationError(
             "invalid_arguments", f"{tool_name} arguments must be an object")
-    if tool_name == "gesture":
-        operation = str(value.get("operation") or "").strip().casefold()
-        schema = (
-            _GESTURE_SCHEMA["oneOf"][0]
-            if operation in POINTER_GESTURE_OPERATIONS
-            else _GESTURE_SCHEMA["oneOf"][1]
-        )
-    else:
-        schema = _ARGUMENT_SCHEMAS[tool_name]
+    schema = (
+        _GESTURE_SCHEMA if tool_name == "gesture"
+        else _ARGUMENT_SCHEMAS[tool_name]
+    )
     allowed = set(schema["properties"])
     unknown = sorted(set(value) - allowed)
     if unknown:
@@ -541,6 +521,7 @@ def validate_action_tool_call(
     latest_frame_id: str,
     previous_tool_review: Any = None,
     platform: str = "",
+    purpose: str = "",
 ) -> ValidatedAction:
     """Validate one explicit action request without dispatching it."""
     name = str(tool_name or "").strip().casefold()
@@ -629,27 +610,19 @@ def validate_action_tool_call(
         if operation not in GESTURE_OPERATIONS:
             raise ActionValidationError(
                 "invalid_gesture",
-                "gesture operation must be double_tap, long_press, or swipe",
+                "gesture operation must be double_tap or long_press",
             )
-        if operation in POINTER_GESTURE_OPERATIONS:
-            normalized = {
-                "target": _required_text(values.get("target"), "target"),
-                "entry_id": str(values.get("entry_id") or "").strip(),
-                "point_1000": list(_point(values.get("point_1000"))),
-            }
-        else:
-            direction = str(values.get("direction") or "").strip().casefold()
-            if direction not in SCROLL_DIRECTIONS:
-                raise ActionValidationError(
-                    "invalid_direction",
-                    "direction must be up, down, left, or right",
-                )
-            normalized = {"direction": direction}
+        normalized = {
+            "target": _required_text(values.get("target"), "target"),
+            "entry_id": str(values.get("entry_id") or "").strip(),
+            "point_1000": list(_point(values.get("point_1000"))),
+        }
     return ValidatedAction(
         tool_name=name,
         operation=operation,
         frame_id=frame_id,
         arguments=normalized,
+        purpose=str(purpose or "").strip().casefold(),
         previous_tool_review=review,
     )
 
@@ -705,8 +678,45 @@ def build_action_result(
     )
 
 
+ACTION_REVIEW_PROMPT = """\
+你是独立行动复核器。每次调用只完成请求中指定的一项工作，不判断动作结果，不判断页面身份，也不划分功能区域。
+
+任务一是复核主 Agent 提出的精确界面动作。以最新完整截图为准，检查目标是否真实可见，坐标是否位于该控件的可交互范围内，是否误落到相邻控件、背景或遮挡层，操作类型是否适合该控件，动作在当前任务中的作用是否一致，以及动作本身是否安全。只能批准、拒绝或报告不确定；不得替主 Agent 改目标、改坐标或换动作。
+
+任务二是处理疑似临时干扰。先判断该表面是否真的阻挡当前任务；不阻挡就忽略。确实阻挡时，只能从最新截图中选择一个低风险、可恢复且直接可见的关闭、取消或返回动作；看不见合适控件时报告不确定，不得根据其他界面或应用惯例猜坐标。这里提出的恢复动作已经完成行动复核，框架可以直接执行，不再进行第二次复核。
+
+理由必须具体说明截图中的实际目标、直接所属界面、点位关系、任务作用和风险依据，不能只写“目标匹配”或“安全”。
+"""
+
+# The same stateless specialist serves two explicit modes with different
+# response schemas.  Keeping aliases avoids a second visual-policy prompt.
+CLICK_REVIEW_PROMPT = ACTION_REVIEW_PROMPT
+INTERRUPTION_REVIEW_PROMPT = ACTION_REVIEW_PROMPT
+INTERRUPTION_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "surface_is_temporary": {"type": "boolean"},
+        "blocks_current_target": {"type": "boolean"},
+        "strategy": {
+            "type": "string",
+            "enum": ["ignore", "click", "back", "unresolved"],
+        },
+        "target": {"type": "string"},
+        "point_1000": {"anyOf": [_POINT_SCHEMA, {"type": "null"}]},
+        "target_is_close_control": {"type": "boolean"},
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "surface_is_temporary", "blocks_current_target", "strategy",
+        "target", "point_1000", "target_is_close_control", "reason",
+    ],
+    "additionalProperties": False,
+}
+
+
 __all__ = [
     "ACTION_TOOL_NAMES",
+    "ACTION_REVIEW_PROMPT",
     "CLICK_REVIEW_PROMPT",
     "CLICK_REVIEW_SCHEMA",
     "INTERRUPTION_REVIEW_PROMPT",

@@ -124,6 +124,92 @@ REGION_REVIEW_SCHEMA: Dict[str, Any] = {
 }
 
 
+REGION_REVIEW_PROMPT = """\
+你是独立功能区域复核器。只复核最新完整截图上的当前区域划分，不判断页面身份，不审核入口是否完整，也不做跨页面区域映射。
+
+功能区域是共同承担一个稳定功能角色的组件组，不是矩形范围、位置或单个按钮。只有一个独立入口的功能组件也可以是一个区域。只审核目标应用当前正在接收操作的表面；排除系统界面、桌面、其他应用和临时干扰表面。
+
+默认保留当前页面已经复核通过的区域划分。位置、外观、普通状态、动态文字或内容数值变化都不是重新划分的理由；只有截图显示功能结构确实改变，或现有划分与可见组件明确矛盾时才修改。滚动或局部展开出现的新内容应作为局部增量处理，不要重新划分整页。
+
+检查是否包含应用外内容，是否把一个组件组拆成单按钮碎片，是否把无关组件合并，是否遗漏一个可独立调查的功能组件，以及名称或摘要是否与截图中的实际功能矛盾。证据不足时返回 uncertain，不要为了覆盖而猜测。
+
+只返回 decision=accept|revise|uncertain、issues 数组和具体 reason。issues 必须引用提案中的区域名称或截图中的明确组件。
+"""
+
+REGION_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "decision": {
+            "type": "string", "enum": ["accept", "revise", "uncertain"],
+        },
+        "issues": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": ["decision", "issues", "reason"],
+    "additionalProperties": False,
+}
+
+
+REGION_MAPPING_PROMPT = """\
+你是批量区域映射器。根据动作前后的两张完整截图、实际执行的动作和两份已经复核通过的区域目录，判断动作前后哪些区域属于同一持续存在的内容容器或对象。
+
+你不重新划分区域，不修改区域名称，也不检查功能入口。只能使用输入目录中的临时区域编号。
+
+位置相近、覆盖原位置、外观相似、功能相近或由同一个动作触发，都不能单独证明两个区域相同。只有同一内容容器或同一对象在界面变化中持续存在，才能建立对应关系。
+
+对应关系可以是一对一、一对多、多对一或多对多。只有多个区域共同表示同一个持续存在的完整内容时，才能把它们放入同一个对应组。
+
+新出现的菜单、对话框、抽屉或其他前景表面，不得因为覆盖了原区域的位置，就与后方区域建立对应关系。
+
+动作后明确出现、且不属于任何动作前区域延续的内容，标记为新增。证据不足以确认来源的区域，标记为不确定，不要强行对应。
+
+动作后的每个区域必须且只能出现一次：要么属于一个对应组，要么标记为新增，要么标记为不确定。动作前没有对应结果的区域可以自然消失，不需要单独输出。
+"""
+
+REGION_MAPPING_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "matches": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "before": {
+                        "type": "array", "items": {"type": "string"},
+                        "minItems": 1,
+                    },
+                    "after": {
+                        "type": "array", "items": {"type": "string"},
+                        "minItems": 1,
+                    },
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": ["before", "after", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        "new": {"type": "array", "items": {"type": "string"}},
+        "uncertain": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "after": {"type": "string"},
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": ["after", "reason"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["matches", "new", "uncertain"],
+    "additionalProperties": False,
+}
+
+
 class RegionProtocolError(ValueError):
     """A main-Agent Region update does not satisfy the ledger contract."""
 
@@ -610,6 +696,10 @@ class AutonomousRegionRegistry:
 __all__ = [
     "AutonomousRegionRegistry",
     "AutonomousRegionState",
+    "REGION_MAPPING_PROMPT",
+    "REGION_MAPPING_SCHEMA",
+    "REGION_REVIEW_PROMPT",
+    "REGION_REVIEW_SCHEMA",
     "RegionProtocolError",
     "StaleFrameError",
     "_region_for_point",

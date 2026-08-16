@@ -40,6 +40,8 @@ from .autonomous_protocol import (
     available_tool_catalog,
 )
 from .autonomous_region_tools import (
+    REGION_MAPPING_PROMPT,
+    REGION_MAPPING_SCHEMA,
     REGION_REVIEW_PROMPT,
     REGION_REVIEW_SCHEMA,
 )
@@ -235,6 +237,7 @@ class CodexAutonomousAgent:
         prompt: str,
         screenshots: Sequence[bytes],
         response_schema: Dict[str, Any],
+        system_prompt: str = "",
     ) -> Dict[str, Any]:
         """Run one stateless specialist call without altering the main thread."""
         if not self.model:
@@ -260,7 +263,12 @@ class CodexAutonomousAgent:
             ]
             for image_path in image_paths:
                 command.extend(["-i", image_path])
-            command.extend(["-o", output_path, prompt])
+            request_prompt = (
+                str(system_prompt or "")
+                + ("\n\n" if system_prompt else "")
+                + prompt
+            )
+            command.extend(["-o", output_path, request_prompt])
             completed = subprocess.run(
                 command,
                 cwd=temporary,
@@ -301,6 +309,7 @@ class CodexAutonomousAgent:
                     f"codex CLI did not write valid final JSON: {exc}") from exc
             self._record_debug({
                 "role": f"autonomous_{tool_name}_specialist",
+                "system_prompt": system_prompt,
                 "prompt": prompt,
                 "backend": backend,
                 "raw_response": raw,
@@ -437,8 +446,7 @@ class CodexAutonomousAgent:
             "variant": VARIANT_ONLY_IDENTITY_RESPONSE_SCHEMA,
         }.get(identity_stage, PAGE_IDENTITY_RESPONSE_SCHEMA)
         prompt = (
-            specialist_prompt
-            + "\n\n图片顺序：\n"
+            "图片顺序：\n"
             + json.dumps(image_labels, ensure_ascii=False)
             + "\n\n本次身份问题：\n"
             + json.dumps(question, ensure_ascii=False)
@@ -448,6 +456,7 @@ class CodexAutonomousAgent:
             prompt=prompt,
             screenshots=screenshots,
             response_schema=response_schema,
+            system_prompt=specialist_prompt,
         )
 
     def review_click(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -502,10 +511,11 @@ class CodexAutonomousAgent:
         stream = io.BytesIO()
         zoom.save(stream, format="PNG")
         prompt = (
-            CLICK_REVIEW_PROMPT
-            + "\n\n本次审核：\n"
+            "本次审核：\n"
             + json.dumps({
+                "review_mode": "proposed_action",
                 "target": request.get("target") or "",
+                "purpose": request.get("purpose") or "",
                 "requested_entry": request.get("requested_entry") or {},
                 "operation": operation,
                 **({
@@ -523,6 +533,7 @@ class CodexAutonomousAgent:
             prompt=prompt,
             screenshots=[bytes(current), stream.getvalue()],
             response_schema=CLICK_REVIEW_SCHEMA,
+            system_prompt=CLICK_REVIEW_PROMPT,
         )
 
     def review_interruption(
@@ -572,9 +583,9 @@ class CodexAutonomousAgent:
             int(request.get("handling_round_limit") or INTERRUPTION_ROUND_LIMIT),
         )
         prompt = (
-            INTERRUPTION_REVIEW_PROMPT
-            + "\n\n本次干扰判断：\n"
+            "本次干扰判断：\n"
             + json.dumps({
+                "review_mode": "temporary_interruption",
                 "platform": request.get("platform") or "",
                 "current_page": request.get("current_page") or "",
                 "current_assignment": task_text,
@@ -591,6 +602,7 @@ class CodexAutonomousAgent:
             prompt=prompt,
             screenshots=[bytes(current)],
             response_schema=INTERRUPTION_REVIEW_SCHEMA,
+            system_prompt=INTERRUPTION_REVIEW_PROMPT,
         )
 
     def review_region_proposal(
@@ -608,22 +620,9 @@ class CodexAutonomousAgent:
                 for item in request.get("existing_regions") or []
             ],
             "proposed_regions": request.get("proposed_regions") or [],
-            "proposed_entries": request.get("proposed_entries") or [],
-            "equivalence_candidates": (
-                request.get("equivalence_candidates") or []
-            ),
             "image_order": ["图1：当前最新完整截图"],
         }
         screenshots = [bytes(current)]
-        overlay_image, overlay_labels = _region_bbox_overlay(
-            bytes(current), proposal["proposed_regions"])
-        if overlay_image is not None:
-            screenshots.append(overlay_image)
-            proposal["image_order"].append(
-                "Image 2: the same screenshot with only the proposed Region "
-                "bbox borders and R labels drawn; these marks are not UI content."
-            )
-            proposal["bbox_overlay_legend"] = overlay_labels
         attempt = max(1, int(request.get("review_attempt") or 1))
         limit = max(
             attempt,
@@ -633,8 +632,8 @@ class CodexAutonomousAgent:
         previous_review = request.get("previous_review")
         if isinstance(previous_review, dict) and previous_review:
             decision_text = {
-                "approve": "上一轮认为整份划分可以采用",
-                "reject": "上一轮认为整份划分不能采用",
+                "accept": "上一轮认为整份划分可以采用",
+                "revise": "上一轮认为整份划分需要修改",
                 "uncertain": "上一轮认为截图证据不足",
             }.get(
                 str(previous_review.get("decision") or "").strip(),
@@ -646,19 +645,14 @@ class CodexAutonomousAgent:
             ]
             issues = [
                 str(value).strip()
-                for value in previous_review.get("partition_issues") or []
+                for value in (
+                    previous_review.get("issues")
+                    or previous_review.get("partition_issues") or []
+                )
                 if str(value).strip()
             ]
             if issues:
                 conversation.append("上一轮指出的划分问题：" + "；".join(issues))
-            for check in previous_review.get("equivalence_checks") or []:
-                if not isinstance(check, dict):
-                    continue
-                name = str(check.get("region_name") or "").strip()
-                reason = str(check.get("reason") or "").strip()
-                if name and reason:
-                    conversation.append(
-                        f"上一轮对 Region“{name}”的等价判断理由：{reason}")
             old_reason = str(previous_review.get("reason") or "").strip()
             if old_reason:
                 conversation.append("上一轮 Reviewer 的完整理由：" + old_reason)
@@ -672,8 +666,7 @@ class CodexAutonomousAgent:
                 "审核整份提案，并用自然语言解释本轮结论。"
             )
         prompt = (
-            REGION_REVIEW_PROMPT
-            + "\n\n本次 Region 提案：\n"
+            "本次 Region 提案：\n"
             + json.dumps(proposal, ensure_ascii=False)
         )
         return self.invoke_specialist(
@@ -681,7 +674,106 @@ class CodexAutonomousAgent:
             prompt=prompt,
             screenshots=screenshots,
             response_schema=REGION_REVIEW_SCHEMA,
+            system_prompt=REGION_REVIEW_PROMPT,
         )
+
+    def map_region_partitions(
+        self, request: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Map two already reviewed Region catalogs in one stateless call."""
+        before_screenshot = request.get("before_screenshot")
+        after_screenshot = request.get("after_screenshot")
+        if not isinstance(before_screenshot, bytes) or not before_screenshot:
+            raise RuntimeError("Region mapping before screenshot is unavailable")
+        if not isinstance(after_screenshot, bytes) or not after_screenshot:
+            raise RuntimeError("Region mapping after screenshot is unavailable")
+
+        before_catalog = [
+            {
+                "id": f"A{index}",
+                "name": str(item.get("name") or ""),
+                "summary": str(item.get("summary") or ""),
+            }
+            for index, item in enumerate(request.get("before_regions") or [], 1)
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        ]
+        after_catalog = [
+            {
+                "id": f"B{index}",
+                "name": str(item.get("name") or ""),
+                "summary": str(item.get("summary") or ""),
+            }
+            for index, item in enumerate(request.get("after_regions") or [], 1)
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        ]
+        prompt = (
+            "图片顺序：图1为动作前完整截图，图2为动作后完整截图。\n\n"
+            "实际执行的动作：\n"
+            + json.dumps(request.get("action") or {}, ensure_ascii=False)
+            + "\n\n动作前页面与区域目录：\n"
+            + json.dumps({
+                "page": request.get("before_page") or "",
+                "regions": before_catalog,
+            }, ensure_ascii=False)
+            + "\n\n动作后页面与区域目录：\n"
+            + json.dumps({
+                "page": request.get("after_page") or "",
+                "regions": after_catalog,
+            }, ensure_ascii=False)
+        )
+        result = self.invoke_specialist(
+            tool_name="region_mapping",
+            prompt=prompt,
+            screenshots=[before_screenshot, after_screenshot],
+            response_schema=REGION_MAPPING_SCHEMA,
+            system_prompt=REGION_MAPPING_PROMPT,
+        )
+        before_ids = {item["id"] for item in before_catalog}
+        after_ids = {item["id"] for item in after_catalog}
+        used_before: set[str] = set()
+        used_after: set[str] = set()
+        matches: List[Dict[str, Any]] = []
+        for item in result.get("matches") or []:
+            if not isinstance(item, dict):
+                raise RuntimeError("Region mapping match must be an object")
+            before = [str(value) for value in item.get("before") or []]
+            after = [str(value) for value in item.get("after") or []]
+            reason = str(item.get("reason") or "").strip()
+            if (
+                not before or not after or not reason
+                or len(before) != len(set(before))
+                or len(after) != len(set(after))
+                or not set(before) <= before_ids
+                or not set(after) <= after_ids
+                or used_before.intersection(before)
+                or used_after.intersection(after)
+            ):
+                raise RuntimeError("Region mapping contains an invalid match")
+            used_before.update(before)
+            used_after.update(after)
+            matches.append({"before": before, "after": after, "reason": reason})
+        new = [str(value) for value in result.get("new") or []]
+        uncertain = [
+            {
+                "after": str(item.get("after") or ""),
+                "reason": str(item.get("reason") or "").strip(),
+            }
+            for item in result.get("uncertain") or []
+            if isinstance(item, dict)
+        ]
+        new_set = set(new)
+        uncertain_ids = {item["after"] for item in uncertain}
+        if (
+            len(new) != len(new_set)
+            or len(uncertain) != len(uncertain_ids)
+            or any(not item["reason"] for item in uncertain)
+            or new_set.intersection(uncertain_ids)
+            or used_after.intersection(new_set | uncertain_ids)
+            or used_after | new_set | uncertain_ids != after_ids
+        ):
+            raise RuntimeError(
+                "Every after Region must appear exactly once in the mapping")
+        return {"matches": matches, "new": new, "uncertain": uncertain}
 
     def review_entry_candidates(
         self, request: Dict[str, Any],
@@ -747,8 +839,7 @@ class CodexAutonomousAgent:
                 + " 请按这段说明修正回复格式和候选引用。"
             )
         prompt = (
-            ENTRY_REVIEW_SPECIALIST_PROMPT
-            + "\n\n本次入口提案：\n"
+            "本次入口提案：\n"
             + json.dumps(proposal, ensure_ascii=False)
         )
         return self.invoke_specialist(
@@ -756,6 +847,7 @@ class CodexAutonomousAgent:
             prompt=prompt,
             screenshots=screenshots,
             response_schema=ENTRY_REVIEW_RESPONSE_SCHEMA,
+            system_prompt=ENTRY_REVIEW_SPECIALIST_PROMPT,
         )
 
     def decide(

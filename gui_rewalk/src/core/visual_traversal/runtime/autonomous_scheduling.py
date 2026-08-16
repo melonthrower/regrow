@@ -1,6 +1,6 @@
 """Autonomous exploration task scheduling and repeat-action policy.
 
-This module owns survey, Entry and Region-probe task selection, the dynamic
+This module owns survey, Entry and Region-operation task selection, the dynamic
 tool set, exact same-frame repeat guards and old-stage action deferral after
 accepted evidence advances the phase. It does not call Qwen, review a target,
 execute GUI actions, or commit graph transitions.
@@ -23,7 +23,6 @@ from .autonomous_context import (
 from .autonomous_entry_review import _current_entry_review_record
 from .autonomous_protocol import (
     TOOL_NAMES,
-    ToolEvidence,
     available_tool_catalog,
 )
 from .autonomous_region_tools import _region_for_point, screenshot_frame_id
@@ -41,17 +40,17 @@ from .autonomous_turn import (
 
 
 SURVEY_TASK_TOOL_NAMES = set(TOOL_NAMES) - {
-    "reuse_entry_result", "complete_region_probe", "input_text",
+    "reuse_entry_result", "input_text",
 }
 EXPLORE_TASK_TOOL_NAMES = {
     "page_identity", "report_record_error",
-    "finish_exploration", "reuse_entry_result",
+    "reuse_entry_result",
     "handle_interruption", "click", "hover", "scroll", "navigate",
     "gesture",
 }
 PROBE_TASK_TOOL_NAMES = {
-    "page_identity", "report_record_error", "finish_exploration",
-    "complete_region_probe", "handle_interruption", "click", "hover",
+    "page_identity", "report_record_error",
+    "handle_interruption", "click", "hover",
     "input_text", "scroll", "navigate", "gesture",
 }
 
@@ -120,18 +119,26 @@ def _region_probe_action_issue(
 ) -> str:
     """Bind Region-probe pointer actions to the exact assigned Region."""
     task = host.exploration_task
-    if (task is None or task.task_type != "probe_region"
-            or task.phase != "probe_region"):
+    if (task is None or task.task_type != "explore_region"
+            or task.phase != "explore_region"):
         return ""
     entry_id = str(decision.tool_arguments.get("entry_id") or "").strip()
     if entry_id:
         return (
-            "probe_region explores internal operations without creating or "
+            "explore_region performs internal operations without creating or "
             f"executing Entry {entry_id}; leave entry_id empty"
+        )
+    if (
+        decision.tool_name in {"click", "input_text", "gesture"}
+        and decision.purpose != "operation_attempt"
+    ):
+        return (
+            "an internal Region control must use purpose=operation_attempt; "
+            f"received {decision.purpose or '<empty>'}"
         )
     if _page_key(page_name) != _page_key(task.page_name):
         return (
-            f"probe_region is assigned to Page {task.page_name!r}, not "
+            f"explore_region is assigned to Page {task.page_name!r}, not "
             f"{page_name!r}"
         )
     if decision.point_1000 is None:
@@ -230,7 +237,8 @@ def _survey_task(
         goal="discover_page_entries",
         phase=phase,
         reason=reason,
-        route_hint=(host.protocol_map.route_hint(page_name) if page_name else []),
+        route_hint=(
+            _verified_page_route_hint(host, page_name) if page_name else []),
     )
 
 
@@ -352,12 +360,27 @@ def _region_probe_state_route_hint(
     return route
 
 
+def _verified_page_route_hint(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+) -> List[Dict[str, Any]]:
+    """Return a shortest route on committed, landing-verified graph edges only."""
+    current_state_id = _current_page_state_id(host)
+    if not current_state_id or _page_key(host.protocol_map.current_page) == _page_key(
+            page_name):
+        return []
+    target_state_ids = [
+        str(state_id)
+        for state_id, node in host.graph.routing_graph.nodes(data=True)
+        if _page_key(node.get("page_name")) == _page_key(page_name)
+    ]
+    return _region_probe_state_route_hint(host, target_state_ids)
+
+
 def _region_probe_task(
     host: AutonomousTraversalRuntime, candidate: Dict[str, Any],
 ) -> ExplorationTask:
     region_ref = str(candidate["region_ref"])
-    attempt_number = _probe_attempt_count(
-        host.region_probe_progress.get(region_ref) or {}) + 1
     page_name = str(candidate["page_name"])
     region_name = str(candidate["region_name"])
     current_state_id = _current_page_state_id(host)
@@ -371,17 +394,17 @@ def _region_probe_task(
     route_hint = (
         _region_probe_state_route_hint(host, target_state_ids)
         if needs_state_route
-        else host.protocol_map.route_hint(page_name)
+        else _verified_page_route_hint(host, page_name)
     )
     return ExplorationTask(
-        task_type="probe_region",
-        task_id=f"probe:{region_ref}:{attempt_number}",
+        task_type="explore_region",
+        task_id=f"explore-region:{region_ref}",
         page_name=page_name,
         region_name=region_name,
         target=region_name,
         goal="discover_region_capabilities",
         phase=(
-            "probe_region"
+            "explore_region"
             if _page_key(host.protocol_map.current_page) == _page_key(page_name)
             and not needs_state_route
             else "route_to_page"
@@ -411,10 +434,7 @@ def _region_probe_candidates(
             progress = host.region_probe_progress.get(region_ref) or {}
             if not region_ref or progress.get("status") == "complete":
                 continue
-            task_id = (
-                f"probe:{region_ref}:"
-                f"{_probe_attempt_count(progress) + 1}"
-            )
+            task_id = f"explore-region:{region_ref}"
             if not include_suspended and task_id in host.suspended_task_keys:
                 continue
             candidate = {
@@ -500,83 +520,8 @@ def _defer_action_after_stage_transition(
 
 
 def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
-    """Keep exactly one survey, Entry, or Region-probe task while running."""
+    """Choose the graph-nearest open task, independent of task category."""
     bound_state_id = _current_page_state_id(host)
-    current = host.exploration_task
-    if _exploration_task_key(current) in host.suspended_task_keys:
-        host.exploration_task = None
-        current = None
-    if current is not None and current.task_type == "explore_entry":
-        try:
-            record = host.entry_ledger.get(current.entry_id)
-        except KeyError:
-            host.exploration_task = None
-        else:
-            if (not record.task_eligible
-                    or record.representative_entry_id
-                    or record.status.value in {"verified", "inferred"}):
-                host.exploration_task = None
-            else:
-                phase = (
-                    "locate_entry"
-                    if _page_key(host.protocol_map.current_page)
-                    == _page_key(current.page_name)
-                    else "route_to_source"
-                )
-                route_hint = host.protocol_map.route_hint(current.page_name)
-                if phase != current.phase or route_hint != current.route_hint:
-                    host.exploration_task = ExplorationTask(
-                        task_type="explore_entry",
-                        task_id=current.task_id,
-                        entry_id=current.entry_id,
-                        page_name=current.page_name,
-                        region_name=current.region_name,
-                        target=current.target,
-                        goal=current.goal,
-                        phase=phase,
-                        reason=current.reason,
-                        route_hint=route_hint,
-                    )
-                return
-    elif current is not None and current.task_type == "survey_page":
-        target_page = current.page_name or host.protocol_map.current_page
-        if target_page:
-            reason, region_name, phase = _page_survey_need(
-                host,
-                target_page,
-                state_id=(
-                    bound_state_id if _page_key(target_page)
-                    == _page_key(host.protocol_map.current_page) else ""),
-            )
-            if reason:
-                host.exploration_task = _survey_task(
-                    host,
-                    target_page,
-                    reason=reason,
-                    region_name=region_name,
-                    phase=(
-                        phase
-                        if _page_key(host.protocol_map.current_page)
-                        == _page_key(target_page)
-                        else "route_to_page"
-                    ),
-                )
-                return
-        host.exploration_task = None
-    elif current is not None and current.task_type == "probe_region":
-        region_ref = _region_probe_ref(
-            host, current.page_name, current.region_name)
-        progress = host.region_probe_progress.get(region_ref) or {}
-        if not region_ref or progress.get("status") == "complete":
-            host.exploration_task = None
-        else:
-            host.exploration_task = _region_probe_task(host, {
-                "region_ref": region_ref,
-                "page_name": current.page_name,
-                "region_name": current.region_name,
-            })
-            return
-
     pages = list(host.protocol_map.pages)
     if not pages:
         initial_task = _survey_task(
@@ -594,8 +539,116 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
         return
 
     bound = _page_key(host.protocol_map.current_page)
-    survey_candidates: List[Dict[str, Any]] = []
-    for order, page_name in enumerate(pages):
+
+    # A task is not a one-turn suggestion while it remains on its owning Page:
+    # local scroll, locating and recovery actions continue the same exact
+    # target.  After a real landing changes Page, return to the global pool so
+    # nearer work on the new Page can be selected before a remote backtrack.
+    current = host.exploration_task
+    current_key = _exploration_task_key(current)
+    if (
+        current is not None
+        and current_key not in host.suspended_task_keys
+        and _page_key(current.page_name) == bound
+    ):
+        if current.task_type == "explore_entry":
+            try:
+                record = host.entry_ledger.get(current.entry_id)
+            except KeyError:
+                record = None
+            if (
+                record is not None
+                and record.task_eligible
+                and not record.representative_entry_id
+                and record.status.value not in {"verified", "inferred"}
+            ):
+                phase = (
+                    "locate_entry"
+                    if _page_key(record.page_name) == bound else "route_to_source"
+                )
+                refreshed = ExplorationTask(
+                    task_type="explore_entry",
+                    task_id=current.task_id,
+                    entry_id=record.entry_id,
+                    page_name=record.page_name,
+                    region_name=record.region_name,
+                    target=record.target,
+                    goal=current.goal,
+                    phase=phase,
+                    reason=current.reason,
+                    route_hint=_verified_page_route_hint(host, record.page_name),
+                )
+                if phase == "locate_entry" or refreshed.route_hint:
+                    host.exploration_task = refreshed
+                    host.graph.stop_reason = ""
+                    return
+        elif current.task_type == "survey_page":
+            target_page = current.page_name or host.protocol_map.current_page
+            if target_page:
+                reason, region_name, phase = _page_survey_need(
+                    host,
+                    target_page,
+                    state_id=(
+                        bound_state_id
+                        if _page_key(target_page) == bound else ""),
+                )
+                if reason:
+                    refreshed = _survey_task(
+                        host,
+                        target_page,
+                        reason=reason,
+                        region_name=region_name,
+                        phase=(
+                            phase if _page_key(target_page) == bound
+                            else "route_to_page"
+                        ),
+                    )
+                    if refreshed.phase != "route_to_page" or refreshed.route_hint:
+                        host.exploration_task = refreshed
+                        host.graph.stop_reason = ""
+                        return
+        elif current.task_type == "explore_region":
+            region_ref = _region_probe_ref(
+                host, current.page_name, current.region_name)
+            progress = host.region_probe_progress.get(region_ref) or {}
+            candidate = next((
+                item for item in _region_probe_candidates(
+                    host, include_suspended=True)
+                if item.get("region_ref") == region_ref
+            ), None)
+            if region_ref and progress.get("status") != "complete" and candidate:
+                refreshed = _region_probe_task(host, candidate)
+                if refreshed.phase != "route_to_page" or refreshed.route_hint:
+                    host.exploration_task = refreshed
+                    host.graph.stop_reason = ""
+                    return
+        host.exploration_task = None
+
+    candidates: List[Dict[str, Any]] = []
+    all_task_keys: List[str] = []
+    def add(task: ExplorationTask) -> None:
+        task_key = _exploration_task_key(task)
+        all_task_keys.append(task_key)
+        if task_key not in host.task_creation_order:
+            host.task_creation_order[task_key] = host.next_task_creation_order
+            host.next_task_creation_order += 1
+        route_distance = len(task.route_hint) if task.route_hint else 10**6
+        distance = (
+            0
+            if task.phase not in {"route_to_page", "route_to_source"}
+            else route_distance
+        )
+        if (
+            task_key not in host.suspended_task_keys
+            and distance < 10**6
+        ):
+            candidates.append({
+                "distance": distance,
+                "order": host.task_creation_order[task_key],
+                "task": task,
+            })
+
+    for page_name in pages:
         reason, region_name, phase = _page_survey_need(
             host,
             page_name,
@@ -604,51 +657,20 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
         )
         if not reason:
             continue
-        if f"survey:{page_name}" in host.suspended_task_keys:
-            continue
-        survey_candidates.append({
-            "local": 0 if _page_key(page_name) == bound else 1,
-            "distance": len(host.protocol_map.route_hint(page_name)) or 10**6,
-            "order": order,
-            "page_name": page_name,
-            "reason": reason,
-            "region_name": region_name,
-            "phase": phase,
-        })
-    if survey_candidates:
-        selected = min(
-            survey_candidates,
-            key=lambda item: (
-                item["local"], item["distance"], item["order"],
-            ),
-        )
-        page_name = str(selected["page_name"])
-        host.exploration_task = _survey_task(
+        add(_survey_task(
             host,
             page_name,
-            reason=str(selected["reason"]),
-            region_name=str(selected["region_name"]),
+            reason=reason,
+            region_name=region_name,
             phase=(
-                str(selected["phase"])
+                phase
                 if _page_key(page_name) == bound else "route_to_page"
             ),
-        )
-        return
+        ))
 
     all_entry_candidates = list(host.entry_ledger.task_candidates())
-    candidates = [
-        item for item in all_entry_candidates
-        if f"explore:{item.entry_id}" not in host.suspended_task_keys
-    ]
-    if candidates:
-        candidates.sort(key=lambda item: (
-            0 if _page_key(item.page_name) == bound else 1,
-            len(host.protocol_map.route_hint(item.page_name)) or 10**6,
-            int(item.entry_id[2:]) if item.entry_id.startswith("ae")
-            and item.entry_id[2:].isdigit() else 10**9,
-        ))
-        entry = candidates[0]
-        host.exploration_task = ExplorationTask(
+    for entry in all_entry_candidates:
+        add(ExplorationTask(
             task_type="explore_entry",
             task_id=f"explore:{entry.entry_id}",
             entry_id=entry.entry_id,
@@ -661,53 +683,34 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
                 else "route_to_source"
             ),
             reason="registered_entry_awaits_real_function_probe",
-            route_hint=host.protocol_map.route_hint(entry.page_name),
-        )
-        return
+            route_hint=_verified_page_route_hint(host, entry.page_name),
+        ))
     all_probe_candidates = (
         _region_probe_candidates(host, include_suspended=True)
         if host.enable_region_probes and not host.target_edge_scope else []
     )
-    probe_candidates = (
-        _region_probe_candidates(host)
-        if all_probe_candidates else []
-    )
-    if probe_candidates:
-        host.exploration_task = _region_probe_task(
-            host, probe_candidates[0])
+    for candidate in all_probe_candidates:
+        add(_region_probe_task(host, candidate))
+
+    if candidates:
+        selected = min(
+            candidates,
+            key=lambda item: (item["distance"], item["order"]),
+        )
+        host.exploration_task = selected["task"]
+        host.graph.stop_reason = ""
         return
 
-    suspended_survey_work = any(
-        _page_survey_need(
-            host,
-            page_name,
-            state_id=(
-                bound_state_id if _page_key(page_name) == bound else ""),
-        )[0]
-        and f"survey:{page_name}" in host.suspended_task_keys
-        for page_name in pages
-    )
-    suspended_entry_work = any(
-        f"explore:{item.entry_id}" in host.suspended_task_keys
-        for item in all_entry_candidates
-    )
-    suspended_probe_work = any(
-        str(item.get("task_id") or "") in host.suspended_task_keys
-        for item in all_probe_candidates
-    )
-    if (suspended_survey_work or suspended_entry_work
-            or suspended_probe_work):
+    if all_task_keys and all(
+            task_key in host.suspended_task_keys for task_key in all_task_keys):
         host.exploration_task = None
         host.graph.stop_reason = "all_remaining_work_suspended"
         return
-    current_page = host.protocol_map.current_page or pages[0]
-    host.exploration_task = _survey_task(
-        host,
-        current_page,
-        reason="all_known_survey_and_entry_queues_are_complete",
-        region_name="",
-        phase="completion_ready",
-    )
+    if all_task_keys:
+        host.exploration_task = None
+        host.graph.stop_reason = "unverified_route_remaining"
+        return
+    host.exploration_task = None
 
 
 def _dynamic_tool_catalog(
@@ -730,7 +733,7 @@ def _dynamic_tool_catalog(
     )
     if task_type == "survey_page":
         allowed_names = SURVEY_TASK_TOOL_NAMES
-    elif task_type == "probe_region":
+    elif task_type == "explore_region":
         allowed_names = PROBE_TASK_TOOL_NAMES
     else:
         allowed_names = EXPLORE_TASK_TOOL_NAMES
@@ -850,8 +853,8 @@ def _covered_region_probe_operation_issue(
     """Reject a settled value-input operation already covered in this Region."""
     task = host.exploration_task
     if (not operation_key or task is None
-            or task.task_type != "probe_region"
-            or task.phase != "probe_region"):
+            or task.task_type != "explore_region"
+            or task.phase != "explore_region"):
         return ""
     region_ref = _region_probe_ref(host, task.page_name, task.region_name)
     progress = host.region_probe_progress.get(region_ref) or {}
@@ -860,8 +863,8 @@ def _covered_region_probe_operation_issue(
     return (
         "This reviewed input operation is already covered for traversal. "
         "Changing only its input value is another homogeneous example, not a "
-        "new core operation. Probe a different visible operation or call "
-        "complete_region_probe when none remains."
+        "new core operation. Choose a different visible operation, or return "
+        "action=null when none remains."
     )
 
 
@@ -923,73 +926,41 @@ def _repeat_wait_issue(
             )
         break
     return ""
-def _complete_region_probe(
-    host: AutonomousTraversalRuntime, arguments: Dict[str, Any],
-) -> ToolEvidence:
+
+
+def _complete_region_task_from_no_action(
+    host: AutonomousTraversalRuntime,
+    *,
+    reason: str,
+) -> bool:
+    """Close the exact active Region task after one no-action main round."""
     task = host.exploration_task
-    reason = str(arguments.get("reason") or "").strip()
-    if (task is None or task.task_type != "probe_region"
-            or task.phase != "probe_region"):
-        return ToolEvidence("rejected", {
-            "feedback": (
-                "No Region capability probe is active on the current Page. "
-                "Continue the assigned task instead of closing another Region."
-            ),
-        })
+    if (task is None or task.task_type != "explore_region"
+            or task.phase != "explore_region"):
+        return False
     if _page_key(host.protocol_map.current_page) != _page_key(task.page_name):
-        return ToolEvidence("rejected", {
-            "feedback": (
-                f"The assigned Region belongs to {task.page_name!r}, but the "
-                "current Page is different. Route back before judging its "
-                "remaining internal operations."
-            ),
-        })
-    if not reason:
-        return ToolEvidence("invalid_arguments", {
-            "feedback": (
-                "Explain from the current screenshot why no additional safe, "
-                "user-visible core operation remains in the assigned Region."
-            ),
-        })
-    region_ref = _region_probe_ref(
-        host, task.page_name, task.region_name)
+        return False
+    region_ref = _region_probe_ref(host, task.page_name, task.region_name)
     if not region_ref:
-        return ToolEvidence("rejected", {
-            "feedback": (
-                "The assigned Region no longer has an exact committed Region "
-                "binding. Re-survey it before closing capability probing."
-            ),
-        })
+        return False
     current_state_id = _current_page_state_id(host)
-    if current_state_id:
-        occurrence_states = _region_probe_state_ids(
-            host, task.page_name, task.region_name)
-        if occurrence_states and current_state_id not in occurrence_states:
-            return ToolEvidence("rejected", {
-                "feedback": (
-                    f"Region {task.region_name!r} is registered on another "
-                    "material Variant of this Page, not the current Variant. "
-                    "Its absence here is not completion evidence. Use a "
-                    "visible safe Entry or known route to reveal that Region, "
-                    "then judge its remaining internal operations."
-                ),
-            })
+    occurrence_states = _region_probe_state_ids(
+        host, task.page_name, task.region_name)
+    if (
+        current_state_id
+        and occurrence_states
+        and current_state_id not in occurrence_states
+    ):
+        return False
     progress = host.region_probe_progress.setdefault(region_ref, {})
     progress.update({
         "status": "complete",
         "page_name": task.page_name,
         "region_name": task.region_name,
-        "reason": reason,
+        "reason": str(reason or "").strip()[:800],
     })
     progress.setdefault("completed_attempts", 0)
-    return ToolEvidence("completed", {
-        "page_name": task.page_name,
-        "region_name": task.region_name,
-        "feedback": (
-            f"Capability probing is complete for Region {task.region_name!r} "
-            f"on Page {task.page_name!r}. Recorded reason: {reason}"
-        ),
-    })
+    return True
 
 
 def _record_region_probe_attempt(
@@ -1003,14 +974,15 @@ def _record_region_probe_attempt(
     if not region_ref or not task_id:
         return
     progress = host.region_probe_progress.setdefault(region_ref, {})
-    if str(progress.get("last_completed_task_id") or "") == task_id:
+    if progress.get("last_completed_event_index") == pending.event_index:
         return
     progress.update({
-        "status": "pending",
+        "status": "open",
         "page_name": str(evidence.get("source_page") or ""),
         "region_name": str(evidence.get("source_region") or ""),
         "completed_attempts": _probe_attempt_count(progress) + 1,
         "last_completed_task_id": task_id,
+        "last_completed_event_index": pending.event_index,
     })
     operation_key = str(
         evidence.get("region_probe_operation_key") or "").strip()
@@ -1018,6 +990,3 @@ def _record_region_probe_attempt(
         covered = progress.setdefault("covered_operations", [])
         if operation_key not in covered:
             covered.append(operation_key)
-    if (host.exploration_task is not None
-            and host.exploration_task.task_id == task_id):
-        host.exploration_task = None

@@ -104,6 +104,7 @@ class GUIGenAgent:
         self.thoughts: list[Any] = []
         self.actions: list[Any] = []
         self.observations: list[Any] = []
+        self.last_prompt_tokens_details: dict[str, int] = {}
 
         api_key = str(os.environ.get("DASHSCOPE_API_KEY") or "")
         api_key = api_key.strip().lstrip("\ufeff").strip()
@@ -127,6 +128,7 @@ class GUIGenAgent:
         images: list[np.ndarray],
         max_attempts: int,
         timeout_seconds: Optional[float] = None,
+        system_prompt: str = "",
     ) -> tuple[str, Optional[int], Optional[int], int]:
         """Run a request with a caller-owned transport-attempt budget.
 
@@ -138,6 +140,7 @@ class GUIGenAgent:
             images,
             max(1, int(max_attempts)),
             timeout_seconds=timeout_seconds,
+            system_prompt=system_prompt,
         )
 
     def _predict_mm(
@@ -146,6 +149,7 @@ class GUIGenAgent:
         images: list[np.ndarray],
         max_attempts: int,
         timeout_seconds: Optional[float] = None,
+        system_prompt: str = "",
     ) -> tuple[str, Optional[int], Optional[int], int]:
         content: list[dict[str, Any]] = [{"type": "text", "text": text_prompt}]
         for image in images:
@@ -153,8 +157,12 @@ class GUIGenAgent:
                 "type": "image_url",
                 "image_url": {"url": f"data:image/jpeg;base64,{encode_image(image)}"},
             })
-        messages = [{"role": "user", "content": content}]
+        messages: list[dict[str, Any]] = []
+        if str(system_prompt or "").strip():
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": content})
 
+        self.last_prompt_tokens_details = {}
         prompt_total = 0
         completion_total = 0
         counter = 1
@@ -203,6 +211,25 @@ class GUIGenAgent:
             extra_body=extra_body,
         )
         usage = completion.usage
+        details = (
+            usage.get("prompt_tokens_details")
+            if isinstance(usage, dict)
+            else getattr(usage, "prompt_tokens_details", None)
+        )
+        if hasattr(details, "model_dump"):
+            details = details.model_dump()
+        if not isinstance(details, dict):
+            details = {
+                key: getattr(details, key, None)
+                for key in ("cached_tokens", "cache_creation_input_tokens")
+                if getattr(details, key, None) is not None
+            }
+        self.last_prompt_tokens_details = {
+            key: int(value)
+            for key, value in details.items()
+            if key in {"cached_tokens", "cache_creation_input_tokens"}
+            and isinstance(value, int)
+        }
         if isinstance(usage, dict):
             prompt_tokens = usage.get("prompt_tokens", 0)
             completion_tokens = usage.get("completion_tokens", 0)

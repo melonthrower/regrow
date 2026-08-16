@@ -193,7 +193,7 @@ def _interruption_plan(
     result = dict(raw) if isinstance(raw, dict) else {}
     reason = str(result.get("reason") or error).strip()
     strategy = str(result.get("strategy") or "unresolved").strip().casefold()
-    allowed = {"ignore", "wait", "hover", "click", "back", "unresolved"}
+    allowed = {"ignore", "click", "back", "unresolved"}
     if not reason:
         reason = "interruption specialist returned no non-empty reason"
         strategy = "unresolved"
@@ -224,7 +224,7 @@ def _interruption_plan(
         if len(values) == 2:
             point = values
 
-    action_strategy = strategy in {"wait", "hover", "click", "back"}
+    action_strategy = strategy in {"click", "back"}
     if action_strategy and not (
             surface_is_temporary and blocks_current_target):
         reason = (
@@ -233,10 +233,7 @@ def _interruption_plan(
             + reason
         )[:800]
         strategy = "unresolved"
-    if strategy == "hover" and platform_is_android(host.platform):
-        reason = "Hover is unavailable on Android; no action was executed."
-        strategy = "unresolved"
-    if strategy in {"hover", "click"} and (not target or point is None):
+    if strategy == "click" and (not target or point is None):
         reason = (
             f"The {strategy} strategy did not bind a visible target and valid "
             "point; no action was executed."
@@ -257,7 +254,7 @@ def _interruption_plan(
         )
         strategy = "unresolved"
 
-    planned = strategy in {"wait", "hover", "click", "back"}
+    planned = strategy in {"click", "back"}
     feedback = (
         f"Interruption specialist selected {strategy}"
         + (f" on {target}" if target else "")
@@ -275,8 +272,8 @@ def _interruption_plan(
                 "surface_is_temporary": surface_is_temporary,
                 "blocks_current_target": blocks_current_target,
                 "strategy": strategy,
-                "target": target if strategy in {"hover", "click"} else "",
-                "point_1000": point if strategy in {"hover", "click"} else None,
+                "target": target if strategy == "click" else "",
+                "point_1000": point if strategy == "click" else None,
                 "target_is_close_control": (
                     target_is_close_control if strategy == "click" else False
                 ),
@@ -299,16 +296,8 @@ def _interruption_plan(
     common = {
         "direction": "",
         "reason": reason,
+        "purpose": "interruption_recovery",
     }
-    if strategy == "hover":
-        return AutonomousDecision(
-            action="HOVER",
-            target=target,
-            point_1000=point,
-            tool_name="hover",
-            tool_arguments={"target": target, "point_1000": point},
-            **common,
-        )
     if strategy == "click":
         return AutonomousDecision(
             action="CLICK",
@@ -320,9 +309,9 @@ def _interruption_plan(
             },
             **common,
         )
-    if strategy in {"wait", "back"}:
+    if strategy == "back":
         return AutonomousDecision(
-            action=strategy.upper() if strategy == "back" else "WAIT",
+            action="BACK",
             target=strategy,
             point_1000=None,
             tool_name="navigate",

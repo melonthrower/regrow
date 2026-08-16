@@ -1670,6 +1670,8 @@ def run(
     identity_resolver: Any = None,
     target_edge_scope: Optional[Dict[str, str]] = None,
     resume_path: str = "",
+    relaunch_fn: Any = None,
+    desktop_window_owner: Any = None,
 ):
     backend_name = str(backend or "").strip().casefold()
     if backend_name == "qwen_api":
@@ -1691,6 +1693,8 @@ def run(
         fixture_audit=fixture_audit,
         identity_resolver=identity_resolver,
         target_edge_scope=target_edge_scope,
+        relaunch_fn=relaunch_fn,
+        desktop_window_owner=desktop_window_owner,
     )
     if str(resume_path or "").strip():
         runtime.restore(str(resume_path))

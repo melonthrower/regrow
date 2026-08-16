@@ -227,6 +227,8 @@ class AutonomousTraversalRuntime:
         identity_resolver: Any = None,
         target_edge_scope: Optional[Dict[str, str]] = None,
         enable_region_probes: bool = True,
+        relaunch_fn: Any = None,
+        desktop_window_owner: Any = None,
     ) -> None:
         from gui_rewalk.src.core.graph.state_graph import StateGraph
         from ..artifacts import ArtifactWriter
@@ -250,6 +252,8 @@ class AutonomousTraversalRuntime:
             if target_edge_scope else None
         )
         self.enable_region_probes = bool(enable_region_probes)
+        self.relaunch_fn = relaunch_fn
+        self.desktop_window_owner = desktop_window_owner
         if self.target_edge_scope and not all(self.target_edge_scope.values()):
             raise ValueError("target edge scope requires source_page and target")
         self.target_edge_excluded_ids: set[str] = set()

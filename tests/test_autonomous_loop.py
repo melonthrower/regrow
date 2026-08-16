@@ -1084,6 +1084,107 @@ def test_android_system_surface_never_reaches_agent_or_page_registration(
         assert trace["history"][-1]["outcome"] == expected_stop
 
 
+def test_desktop_external_surface_never_reaches_agent_or_page_registration(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("navy")}
+    runtime, env, agent = _runtime(tmp_path, screen, [])
+
+    class _Owner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def is_foreground(self):
+            self.calls += 1
+            return False
+
+    owner = _Owner()
+    runtime.platform = "desktop"
+    runtime.desktop_window_owner = owner
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert graph.stop_reason == "left_target_app"
+    assert graph.graph.number_of_nodes() == 0
+    assert agent.calls == []
+    assert env.actions == []
+    assert owner.calls == 2
+
+
+def test_autonomous_run_keeps_desktop_focus_dependencies(
+    tmp_path, monkeypatch,
+) -> None:
+    screen = {"screenshot": _png("navy")}
+    env = _Env(screen)
+    owner = object()
+    relaunch = lambda: screen
+    monkeypatch.setattr(
+        loop,
+        "run_autonomous_traversal",
+        lambda runtime, _initial_obs: runtime,
+    )
+
+    runtime = loop.run(
+        env=env,
+        app_name="fixture",
+        output_root=str(tmp_path),
+        initial_obs=screen,
+        transport_agent=_QwenTransport([]),
+        desktop_window_owner=owner,
+        relaunch_fn=relaunch,
+    )
+
+    assert runtime.desktop_window_owner is owner
+    assert runtime.relaunch_fn is relaunch
+
+
+def test_desktop_external_entry_uses_bound_relaunch(tmp_path) -> None:
+    before = {"screenshot": _png("navy")}
+    recovered = {"screenshot": _png("blue")}
+    runtime, _env, _agent = _runtime(tmp_path, before, [])
+
+    class _Owner:
+        @staticmethod
+        def is_foreground():
+            return False
+
+    runtime.platform = "desktop"
+    runtime.desktop_window_owner = _Owner()
+    relaunch_calls = []
+
+    def relaunch():
+        relaunch_calls.append(True)
+        return recovered
+
+    runtime.relaunch_fn = relaunch
+    event_index = runtime.graph.record_action_event(
+        source="clock", action={"action_type": "CLICK"},
+        element_label="Open link", region="Help",
+    )
+    history = [{"kind": "action", "outcome": "executed"}]
+    pending = loop.PendingAction(
+        source=loop.ObservedScene(
+            state_id="clock", screenshot=before["screenshot"],
+            page_name="Clock",
+        ),
+        event_index=event_index,
+        primitive={"action_type": "CLICK"},
+        target="Open link",
+        reason="Open help",
+        history_index=0,
+        evidence={},
+    )
+
+    status, observation = autonomous_recovery._handle_outside_target_app(
+        runtime, pending, history)
+
+    assert status == "recovered"
+    assert observation == recovered
+    assert relaunch_calls == [True]
+    assert history[0]["outcome"] == "left_target_app"
+    assert runtime.protocol_map.pages == {}
+
+
 def test_android_external_entry_is_semantic_terminal_then_app_reopens(
     tmp_path, monkeypatch,
 ) -> None:

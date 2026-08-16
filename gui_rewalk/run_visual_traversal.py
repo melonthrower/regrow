@@ -738,6 +738,8 @@ def run_full(args) -> int:
                 target_edge_scope=getattr(
                     args, "autonomous_test_target_edge", None),
                 resume_path=resume_graph_path or "",
+                relaunch_fn=relaunch_fn,
+                desktop_window_owner=desktop_window_owner,
             )
             logger.info(
                 "autonomous exploration stopped (%s) -> %s",

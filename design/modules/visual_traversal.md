@@ -81,7 +81,7 @@ Transition verdict 描述：
 | `runtime/autonomous_prompt.py` | Qwen 主 Prompt 组装、当前任务历史压缩和 Reviewer/拒绝事实的自然语言投影 |
 | `runtime/autonomous_protocol.py` | autonomous 阶段 Prompt、Qwen 工具目录与 pending Page Identity 合同 |
 | `runtime/autonomous_qwen.py` | 正式 DashScope-compatible Qwen transport；复用共享 specialist，默认生产后端 |
-| `runtime/autonomous_recovery.py` | Android 目标应用前景检查、外部语义终点/无数据重启及临时干扰三轮 specialist 策略；绑定恢复决策但不直接执行 pointer 动作 |
+| `runtime/autonomous_recovery.py` | Android/桌面目标应用前景检查、外部语义终点/无数据重启及临时干扰三轮 specialist 策略；绑定恢复决策但不直接执行 pointer 动作 |
 | `runtime/autonomous_runtime.py` | autonomous 运行宿主、Page/Variant State 登记、graph/各 sidecar checkpoint 与恢复、显式 Agent 等价推断边投影及 Local HTML 单目标边验收状态；不调用 Qwen 或执行 GUI |
 | `runtime/autonomous_scheduling.py` | Page survey、Entry exploration 的单任务调度、动态工具目录、精确重复门和阶段推进后的同轮旧动作冻结；不调用 Qwen、Reviewer 或 GUI |
 | `runtime/autonomous_schema.py` | Qwen 主回合严格回复 Schema 与按 phase 缩减的 response-format 校验；无运行时状态 |
@@ -1474,7 +1474,7 @@ and a new material Variant under a known Page requires that comparison.
 
 Target-application ownership is part of the VLM Region contract. The main Agent omits environment surfaces outside the target application from `page_update`. This is a general model judgment, not an application/control-name blacklist.
 
-The autonomous Android loop also enforces the harder application boundary with system foreground metadata before a screenshot can reach the Agent or any page/Region registration path. Two unavailable verdicts still stop as `focus_unknown`. When a real pending entry action gets two non-target verdicts, its external destination is stored as a semantic-only terminal outcome without creating an external Page; the entry is settled, the target app is reopened with the data-preserving hard-reset path, and traversal continues from a freshly identified in-app screenshot. If there is no pending action, or the restart cannot produce an in-app screenshot, the run still stops. This ownership check does not classify in-app dialogs or delegated Activities in the target task as external.
+The autonomous loop also enforces the harder application boundary with system foreground metadata before a screenshot can reach the Agent or any page/Region registration path. Android reads foreground activity/task ownership; desktop reuses the `DesktopWindowOwner` bound during launch. Two unavailable verdicts still stop as `focus_unknown`. When a real pending entry action gets two non-target verdicts, its external destination is stored as a semantic-only terminal outcome without creating an external Page; the entry is settled, the existing data-preserving relaunch callback reopens and rebinds the target app, and traversal continues from a fresh in-app screenshot. If there is no pending action, or the relaunch cannot produce a screenshot, the run still stops. In-app Android surfaces in the target task and desktop dialogs owned by the bound target process/window remain eligible.
 
 `finish_exploration` treats a Region as complete only when the main Agent explicitly reports `coverage_complete=true`. All Regions complete closes survey automatically; adding an incomplete Region reopens it.
 

@@ -23,13 +23,18 @@ def _handle_outside_target_app(
     pending: Optional[PendingAction],
     history: List[Dict[str, Any]],
 ) -> tuple[str, Optional[Dict[str, Any]]]:
-    """Keep external Android frames out of the map and recover an executed entry."""
-    if not platform_is_android(host.platform):
+    """Keep external platform-owned frames out of the autonomous map."""
+    is_android = platform_is_android(host.platform)
+    desktop_window_owner = getattr(host, "desktop_window_owner", None)
+    if not is_android and desktop_window_owner is None:
         return "inside", None
     verdicts: List[Optional[bool]] = []
     for _attempt in range(2):
         try:
-            verdicts.append(is_app_foreground(host.env, host.app_name))
+            verdicts.append(
+                is_app_foreground(host.env, host.app_name)
+                if is_android else desktop_window_owner.is_foreground()
+            )
         except Exception:
             verdicts.append(None)
         if verdicts[-1] is True:
@@ -38,12 +43,14 @@ def _handle_outside_target_app(
         "left_target_app" if any(item is False for item in verdicts)
         else "focus_unknown"
     )
+    platform_name = "Android" if is_android else "Desktop"
     detail = (
-        f"Android foreground ownership is outside target app {host.app_name!r}; "
+        f"{platform_name} foreground ownership is outside target app "
+        f"{host.app_name!r}; "
         "the visible system/other-app frame was not registered."
         if stop_reason == "left_target_app"
         else (
-            "Android foreground ownership was unavailable after two system "
+            f"{platform_name} foreground ownership was unavailable after two system "
             "queries; the visible frame was not registered."
         )
     )
@@ -95,12 +102,26 @@ def _handle_outside_target_app(
     host.pending_page_identity = None
     host.pending_landing_page = None
     if stop_reason == "left_target_app" and pending is not None:
+        recovered_observation: Dict[str, Any] = {}
         try:
-            restarted = restart_app_preserving_data(host.env, host.app_name)
+            relaunch_fn = getattr(host, "relaunch_fn", None)
+            if callable(relaunch_fn):
+                recovered_observation = relaunch_fn() or {}
+                restarted = bool(recovered_observation.get("screenshot"))
+            elif desktop_window_owner is None:
+                restarted = restart_app_preserving_data(
+                    host.env, host.app_name)
+            else:
+                restarted = restart_app_preserving_data(
+                    host.env,
+                    host.app_name,
+                    desktop_window_owner=desktop_window_owner,
+                )
         except Exception as exc:
             restarted = False
             detail = f"{detail} Data-preserving app restart failed: {str(exc)[:300]}"
-        recovered_observation = host.fresh_observation({}) if restarted else {}
+        if restarted and not recovered_observation:
+            recovered_observation = host.fresh_observation({})
         if (recovered_observation or {}).get("screenshot"):
             history.append({
                 "kind": "app_scope_recovery",

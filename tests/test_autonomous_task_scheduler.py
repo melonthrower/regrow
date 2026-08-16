@@ -382,6 +382,39 @@ def test_deferred_entry_waits_for_unlock_then_becomes_runnable_again(tmp_path) -
     assert "最新截图" in view["task"]["前置重新检查"]["注意"]
 
 
+def test_entry_can_defer_to_visible_prerequisite_before_attempt(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    alarm = _register_complete_page(
+        runtime, "Alarm", _png("white"), identity="new")
+    clock_tab, cancel_button = runtime.entry_ledger.record_agent_update(
+        page_name="Alarm",
+        region_name="Main",
+        frame_id="alarm-dialog-frame",
+        observations=[{"target": "Clock tab"}, {"target": "Cancel button"}],
+        source_state_id=alarm.state_id,
+    ).added
+
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == clock_tab
+    assessment = PreviousAssessment(
+        outcome="not_applicable",
+        reason="The modal visibly blocks the Clock tab before any attempt.",
+    )
+
+    assert _defer_current_task(
+        runtime,
+        {
+            "prerequisite_target": "Cancel button",
+            "reason": "The visible time dialog blocks the Clock tab.",
+        },
+        assessment=assessment,
+    ) == ""
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == cancel_button
+
+
 def test_defer_rejects_empty_and_cyclic_prerequisites_and_propagates_blocker(
     tmp_path,
 ) -> None:

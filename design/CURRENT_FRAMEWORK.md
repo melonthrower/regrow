@@ -1420,9 +1420,9 @@ nor falsely retired. Exhausting all other work produces
 - Framework completion is framework-owned: it requires no runnable/open task,
   no pending GUI settlement or restoration, and no ledger gap. Rejection-suspended
   tasks and targets without a verified route are reported as partial gaps.
-- A reviewed exact Entry attempt with no visible result is not automatically a
-  terminal failure. When the current screenshot shows that it is blocked by one
-  exact open prerequisite Entry, the main Agent may use
+- A reviewed exact Entry that is visibly blocked before an attempt, or whose
+  exact attempt had no visible result, is not automatically a terminal failure.
+  When the current screenshot shows one exact open prerequisite Entry, the main Agent may use
   `defer_current_task(prerequisite_target, reason)`. The dependent is omitted
   from routing until that prerequisite has been actually handled. A real
   verified result, an unexpected real result, or a real no-visible-change
@@ -1434,7 +1434,7 @@ nor falsely retired. Exhausting all other work produces
   blocked prerequisites create one named root gap plus traceable affected-child
   gaps. One recheck may replace its prerequisite with a different exact Entry,
   but cannot loop back to the same handled Entry on the same evidence. Empty,
-  ambiguous, self and cyclic dependencies are rejected. Dependency/recheck
+  ambiguous, non-Entry surface names, self and cyclic dependencies are rejected. Dependency/recheck
   facts are checkpointed; resume preserves them but never guesses satisfaction
   without a new live target observation.
 

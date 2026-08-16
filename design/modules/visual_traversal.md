@@ -1666,9 +1666,10 @@ remain concrete gaps.
 
 ### Deferred Entry prerequisites
 
-After an exact reviewed Entry action settles as `no_visible_change`, the main
-Agent may defer the current `explore_entry` only when the new screenshot shows
-one concrete visible prerequisite control. `defer_current_task` carries only
+The main Agent may defer the current `explore_entry` when the latest screenshot
+shows one concrete visible prerequisite control, either before an unsafe or
+impossible target attempt or after an exact attempt settles as
+`no_visible_change`. `defer_current_task` carries only
 that prerequisite target and a visual reason. Runtime binds it to exactly one
 open formal Entry, rejects empty, ambiguous, self-referential and cyclic links,
 and preserves the defer record in the current task history. Deferred tasks do

@@ -559,7 +559,7 @@ def _defer_current_task(
     *,
     assessment: PreviousAssessment,
 ) -> str:
-    """Defer a just-settled Entry until one exact open Entry is explored."""
+    """Defer a blocked Entry until one exact open Entry is explored."""
     task = host.exploration_task
     target = str(arguments.get("prerequisite_target") or "").strip()
     reason = str(arguments.get("reason") or "").strip()
@@ -572,14 +572,20 @@ def _defer_current_task(
         return "defer_current_task is only valid for the visible assigned Entry"
     if not target or not reason:
         return "defer_current_task requires a concrete prerequisite target and reason"
-    if (
-        assessment.outcome != "no_visible_change"
-        or assessment.matches_intent
-        or assessment.failure_kind
-    ):
+    settled_without_visible_effect = (
+        assessment.outcome == "no_visible_change"
+        and not assessment.matches_intent
+        and not assessment.failure_kind
+    )
+    blocked_before_attempt = (
+        assessment.outcome == "not_applicable"
+        and not assessment.failure_kind
+    )
+    if not settled_without_visible_effect and not blocked_before_attempt:
         return (
-            "defer_current_task requires the latest exact Entry attempt to have "
-            "no visible result, with failure_kind=null"
+            "defer_current_task requires either a visible blocker before the "
+            "exact Entry attempt or a latest exact attempt with no visible "
+            "result and failure_kind=null"
         )
     current_key = _exploration_task_key(task)
     matching_entries = [

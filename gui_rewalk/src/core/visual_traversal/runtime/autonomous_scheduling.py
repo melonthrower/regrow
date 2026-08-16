@@ -213,10 +213,20 @@ def _page_survey_need(
         return "page_has_no_region_map", "", "record_regions"
     for region in regions:
         if not region.get("coverage_complete"):
+            region_name = str(region.get("name") or "")
+            occurrence_state_ids = _region_probe_state_ids(
+                host, page_name, region_name)
             return (
                 "region_has_not_been_fully_inspected",
-                str(region.get("name") or ""),
-                "survey_region",
+                region_name,
+                (
+                    "route_to_page"
+                    if (
+                        state_id
+                        and occurrence_state_ids
+                        and state_id not in occurrence_state_ids
+                    ) else "survey_region"
+                ),
             )
     return "", "", ""
 
@@ -229,6 +239,10 @@ def _survey_task(
     region_name: str,
     phase: str,
 ) -> ExplorationTask:
+    target_state_ids = (
+        _region_probe_state_ids(host, page_name, region_name)
+        if region_name else []
+    )
     return ExplorationTask(
         task_type="survey_page",
         task_id=f"survey:{page_name or 'current_visible_page'}",
@@ -239,7 +253,12 @@ def _survey_task(
         phase=phase,
         reason=reason,
         route_hint=(
-            _verified_page_route_hint(host, page_name) if page_name else []),
+            _region_probe_state_route_hint(host, target_state_ids)
+            if target_state_ids else (
+                _verified_page_route_hint(host, page_name)
+                if page_name else []
+            )
+        ),
     )
 
 

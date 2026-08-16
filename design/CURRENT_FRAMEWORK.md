@@ -1437,6 +1437,9 @@ nor falsely retired. Exhausting all other work produces
   ambiguous, non-Entry surface names, self and cyclic dependencies are rejected. Dependency/recheck
   facts are checkpointed; resume preserves them but never guesses satisfaction
   without a new live target observation.
+- Region 父任务同样绑定已记录的 `Region@Page@state` occurrence。当前 Page 的另一状态版本若隐藏了未完成 Region，
+  scheduler 不在当前截图上重复提交同一 page update，而是按 landing-verified State 图的最短跳数返回该 Region 的
+  已记录状态；没有已验证路线时保留明确 gap。到达 occurrence 后才重新调查该 Region。
 
 ### Autonomous Prompt and specialist protocol (2026-08-17)
 

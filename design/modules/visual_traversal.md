@@ -1664,6 +1664,12 @@ as a partial-completion gap. Final autonomous completion is emitted by the
 framework, not a model finish call; suspended work and unverified-route work
 remain concrete gaps.
 
+An incomplete Region survey is routed to one of that Region's recorded State
+occurrences, not merely to any State with the same Page name. If the current
+Variant hides the Region, the scheduler follows the shortest landing-verified
+State path before asking for another survey; without such a path it reports the
+gap instead of repeatedly accepting the same current-frame page update.
+
 ### Deferred Entry prerequisites
 
 The main Agent may defer the current `explore_entry` when the latest screenshot

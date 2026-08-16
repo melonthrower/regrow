@@ -21,6 +21,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
     _defer_current_task,
+    _region_probe_state_ids,
     _sync_exploration_task,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_turn import (
@@ -413,6 +414,89 @@ def test_entry_can_defer_to_visible_prerequisite_before_attempt(tmp_path) -> Non
     _sync_exploration_task(runtime)
     assert runtime.exploration_task is not None
     assert runtime.exploration_task.entry_id == cancel_button
+
+
+def test_hidden_incomplete_region_routes_to_its_recorded_state(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    menu_state = _register_complete_page(
+        runtime, "Alarm", _png("white"), identity="new")
+    _add_region(
+        runtime,
+        "Alarm",
+        menu_state.state_id,
+        "Overflow menu",
+        coverage_complete=False,
+    )
+    default_screen = _png("blue")
+    canonical, issue = runtime.protocol_map.observe(
+        name="Alarm",
+        summary="Visible Alarm",
+        identity="known",
+        matched_page_name="Alarm",
+        surface_kind="page",
+        regions=(),
+        screenshot=default_screen,
+        variant_name="default without menu",
+        variant_identity="new",
+        visible_predicates=["The overflow menu is closed"],
+        commit_regions=False,
+    )
+    assert (canonical, issue) == ("Alarm", "")
+    default_state = loop._register_scene(
+        runtime,
+        default_screen,
+        AutonomousTurn(
+            screen_name="Alarm",
+            previous=PreviousAssessment(
+                outcome="not_applicable", reason="fixture observation"),
+            decision=AutonomousDecision(
+                action="NONE", target="", point_1000=None, direction="",
+                reason="fixture observation"),
+            registration=SurfaceRegistration(
+                identity="known",
+                matched_page_name="Alarm",
+                variant_name="default without menu",
+                variant_identity="new",
+                visible_predicates=["The overflow menu is closed"],
+            ),
+        ),
+        "Alarm",
+    )
+    state = loop._region_state(runtime, "Alarm")
+    frame_id = loop.screenshot_frame_id(default_screen)
+    state.observe_frame(frame_id, default_state.state_id)
+    main_ref, _ = runtime.region_registry.bind(
+        page_name="Alarm",
+        region_name="Main",
+        state_id=default_state.state_id,
+        summary="Fixture controls",
+    )
+    state.set_region_ref("Main", main_ref)
+    runtime.protocol_map.upsert_regions(
+        "Alarm", state.snapshot().get("regions") or [])
+    runtime.graph.add_transition(
+        default_state.state_id,
+        menu_state.state_id,
+        {"action_type": "CLICK", "selector": {"element_label": "More"}},
+        element_id="fixture-open-menu",
+        element_label="More",
+        landing_verified=True,
+        target_page_name="Alarm",
+        effect_verdict="observed_change",
+    )
+    assert default_state.state_id != menu_state.state_id
+    assert _region_probe_state_ids(
+        runtime, "Alarm", "Overflow menu") == [menu_state.state_id]
+
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_id == "survey:Alarm"
+    assert runtime.exploration_task.region_name == "Overflow menu"
+    assert runtime.exploration_task.phase == "route_to_page"
+    assert runtime.exploration_task.route_hint[-1]["via"] == "More"
+    assert runtime.exploration_task.route_hint[-1]["provenance"] == (
+        "landing_verified")
 
 
 def test_defer_rejects_empty_and_cyclic_prerequisites_and_propagates_blocker(

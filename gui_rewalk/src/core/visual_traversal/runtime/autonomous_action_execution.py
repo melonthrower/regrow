@@ -888,6 +888,18 @@ def _settle_pending_action(
                 "classification": assessment.failure_kind,
                 "detail": entry_record.last_result,
             })
+        elif (
+            assessment.outcome == "no_visible_change"
+            and assessment.matches_intent
+        ):
+            history.append({
+                "kind": "entry_probe",
+                "screen": scene.page_name,
+                "entry_id": entry_record.entry_id,
+                "target": action_target,
+                "outcome": "explored_no_visible_effect",
+                "detail": entry_record.last_result,
+            })
         elif not assessment.matches_intent:
             detail = (
                 f"Reviewer-confirmed target {action_target!r} was executed "

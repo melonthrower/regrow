@@ -579,6 +579,7 @@ def parse_turn(
             or tool_arguments.get("operation")
             or tool_arguments.get("target_page")
             or tool_arguments.get("proposed_new_name")
+            or tool_arguments.get("prerequisite_target")
             or tool_arguments.get("subject")
             or ("exploration" if tool_name == "finish_exploration" else "")
         ).strip()
@@ -613,6 +614,16 @@ def parse_turn(
         if not isinstance(tool_arguments.get("reason"), str) or not str(
                 tool_arguments.get("reason") or "").strip():
             return None, "page_identity requires a non-empty reason"
+    if action_name == "CALL_TOOL" and tool_name == "defer_current_task":
+        if set(tool_arguments) != {"prerequisite_target", "reason"}:
+            return None, (
+                "defer_current_task requires only prerequisite_target and reason")
+        if not all(
+                isinstance(tool_arguments.get(field), str)
+                and str(tool_arguments.get(field) or "").strip()
+                for field in ("prerequisite_target", "reason")):
+            return None, (
+                "defer_current_task requires non-empty prerequisite_target and reason")
     review = None
     if isinstance(previous_tool_review, dict):
         review_decision = str(

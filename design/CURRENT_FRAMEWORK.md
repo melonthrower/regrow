@@ -1391,13 +1391,13 @@ nor falsely retired. Exhausting all other work produces
 
 ### Autonomous task-pool routing (2026-08-17)
 
-- The autonomous scheduler keeps one selected exploration task through local
-  navigation, scrolling, locating and recovery on its owning Page. A GUI
-  action is never displaced while its landing remains unsettled. After a real
-  landing changes Page, the scheduler returns to the global pool so nearer
-  work on the new Page can run before a remote backtrack. A Region task closes
-  only after an eligible on-surface main-Agent round returns `action=null`
-  with no pending action or restoration.
+- The autonomous scheduler keeps a selected exact Entry through verified-route
+  navigation, scrolling, locating and recovery, including intermediate landings
+  on other Pages. A GUI action is never displaced while its landing remains
+  unsettled. The global pool is selected again only after that exact Entry has
+  settled, deferred to a prerequisite, or been explicitly suspended/terminal.
+  A Region task closes only after an eligible on-surface main-Agent round returns
+  `action=null` with no pending action or restoration.
 - When a new choice is needed, all open page-survey, Entry and Region tasks
   share one pool. The only priority is the shortest number of edges in
   `StateGraph.routing_graph`, whose edges are committed landing-verified
@@ -1407,6 +1407,14 @@ nor falsely retired. Exhausting all other work produces
 - Framework completion is framework-owned: it requires no runnable/open task,
   no pending GUI settlement or restoration, and no ledger gap. Rejection-suspended
   tasks and targets without a verified route are reported as partial gaps.
+- A reviewed exact Entry attempt with no visible result is not automatically a
+  terminal failure. When the current screenshot shows that it is blocked by one
+  exact open prerequisite Entry, the main Agent may use
+  `defer_current_task(prerequisite_target, reason)`. The dependent is omitted
+  from routing until that prerequisite verifies; a skipped or blocked prerequisite
+  leaves a named prerequisite gap. Empty, ambiguous, self and cyclic dependencies
+  are rejected. An exact interactive action with no visible effect remains an
+  `explored_no_visible_effect` action record rather than an invented dependency.
 
 ### Autonomous Prompt and specialist protocol (2026-08-17)
 

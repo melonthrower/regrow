@@ -1644,11 +1644,11 @@ Region visual confirmation continues through `match_region_view` and
 ## Autonomous task pool and verified-route scheduling (2026-08-17)
 
 `exploration_task` is a durable assignment, not a one-turn recommendation.
-While its owning Page remains current, verified-route navigation, scroll,
-locating and interruption recovery remain part of that task. A pending GUI
-action is always settled first. If its real landing changes Page, the framework
-reselects from the global pool so local work at the new landing can precede a
-remote backtrack. A Region internal-operation task is bound to its exact
+For an exact Entry, verified-route navigation, scroll, locating and interruption
+recovery remain part of that task even while intermediate landings change Page.
+A pending GUI action is always settled first. The framework reselects from the
+global pool only after the exact Entry settles, defers to a prerequisite, or is
+explicitly suspended/terminal. A Region internal-operation task is bound to its exact
 `Region@Page@state`; it remains open after each settled operation and closes
 only when its latest eligible main-Agent round returns `action=null`, with no
 pending action and no restoration.
@@ -1662,6 +1662,22 @@ to the Agent as speculative navigation, and reports the missing verified route
 as a partial-completion gap. Final autonomous completion is emitted by the
 framework, not a model finish call; suspended work and unverified-route work
 remain concrete gaps.
+
+### Deferred Entry prerequisites
+
+After an exact reviewed Entry action settles as `no_visible_change`, the main
+Agent may defer the current `explore_entry` only when the new screenshot shows
+one concrete visible prerequisite control. `defer_current_task` carries only
+that prerequisite target and a visual reason. Runtime binds it to exactly one
+open formal Entry, rejects empty, ambiguous, self-referential and cyclic links,
+and preserves the defer record in the current task history. Deferred tasks do
+not participate in nearest-task selection. Once the prerequisite has a verified
+or inferred result, the original Entry returns to the pool and is judged again
+on the then-current Page@state. If the prerequisite is skipped, unsafe or
+blocked, completion reports the dependent's named prerequisite gap. A real
+exact action that is interactive but visibly has no effect is instead recorded
+as `explored_no_visible_effect`; evidence that does not show a concrete
+prerequisite cannot create a dependency.
 
 ## Autonomous Prompt transport and role split (2026-08-17)
 

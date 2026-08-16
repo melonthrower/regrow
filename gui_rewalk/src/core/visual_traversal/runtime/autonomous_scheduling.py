@@ -34,6 +34,7 @@ from .autonomous_turn import (
     AutonomousDecision,
     ExplorationTask,
     PendingAction,
+    PreviousAssessment,
     _exploration_task_key,
     _page_key,
 )
@@ -44,7 +45,7 @@ SURVEY_TASK_TOOL_NAMES = set(TOOL_NAMES) - {
 }
 EXPLORE_TASK_TOOL_NAMES = {
     "page_identity", "report_record_error",
-    "reuse_entry_result",
+    "reuse_entry_result", "defer_current_task",
     "handle_interruption", "click", "hover", "scroll", "navigate",
     "gesture",
 }
@@ -377,6 +378,95 @@ def _verified_page_route_hint(
     return _region_probe_state_route_hint(host, target_state_ids)
 
 
+def _task_dependency_status(
+    host: AutonomousTraversalRuntime,
+    task_key: str,
+) -> str:
+    """Refresh and return one minimal prerequisite dependency state."""
+    dependency = host.task_dependencies.get(task_key)
+    if not isinstance(dependency, dict):
+        return "ready"
+    prerequisite_id = str(dependency.get("prerequisite_entry_id") or "")
+    try:
+        prerequisite = host.entry_ledger.get(prerequisite_id)
+    except KeyError:
+        dependency["status"] = "blocked"
+        return "blocked"
+    if prerequisite.status.value in {"verified", "inferred"}:
+        dependency["status"] = "resolved"
+        return "ready"
+    if not prerequisite.task_eligible:
+        dependency["status"] = "blocked"
+        return "blocked"
+    dependency["status"] = "deferred"
+    return "deferred"
+
+
+def _refresh_task_dependencies(host: AutonomousTraversalRuntime) -> None:
+    for task_key in sorted(host.task_dependencies):
+        _task_dependency_status(host, task_key)
+
+
+def _defer_current_task(
+    host: AutonomousTraversalRuntime,
+    arguments: Dict[str, Any],
+    *,
+    assessment: PreviousAssessment,
+) -> str:
+    """Defer a just-settled Entry until one exact open Entry is explored."""
+    task = host.exploration_task
+    target = str(arguments.get("prerequisite_target") or "").strip()
+    reason = str(arguments.get("reason") or "").strip()
+    if (
+        task is None
+        or task.task_type != "explore_entry"
+        or task.phase != "locate_entry"
+        or not task.entry_id
+    ):
+        return "defer_current_task is only valid for the visible assigned Entry"
+    if not target or not reason:
+        return "defer_current_task requires a concrete prerequisite target and reason"
+    if (
+        assessment.outcome != "no_visible_change"
+        or assessment.matches_intent
+        or assessment.failure_kind
+    ):
+        return (
+            "defer_current_task requires the latest exact Entry attempt to have "
+            "no visible result, with failure_kind=null"
+        )
+    candidates = [
+        entry for entry in host.entry_ledger.task_candidates()
+        if _page_key(entry.target) == _page_key(target)
+    ]
+    if len(candidates) != 1:
+        return (
+            "prerequisite_target must identify exactly one currently open Entry; "
+            f"found {len(candidates)} matches for {target!r}"
+        )
+    prerequisite = candidates[0]
+    current_key = _exploration_task_key(task)
+    prerequisite_key = f"explore:{prerequisite.entry_id}"
+    if prerequisite_key == current_key:
+        return "an Entry cannot defer itself to itself"
+    cursor = prerequisite_key
+    seen: set[str] = set()
+    while cursor and cursor not in seen:
+        if cursor == current_key:
+            return "prerequisite dependency would create a cycle"
+        seen.add(cursor)
+        next_dependency = host.task_dependencies.get(cursor) or {}
+        cursor = str(next_dependency.get("prerequisite_task_id") or "")
+    host.task_dependencies[current_key] = {
+        "prerequisite_task_id": prerequisite_key,
+        "prerequisite_entry_id": prerequisite.entry_id,
+        "prerequisite_target": prerequisite.target,
+        "reason": reason[:500],
+        "status": "deferred",
+    }
+    return ""
+
+
 def _region_probe_task(
     host: AutonomousTraversalRuntime, candidate: Dict[str, Any],
 ) -> ExplorationTask:
@@ -418,6 +508,7 @@ def _region_probe_candidates(
     host: AutonomousTraversalRuntime, *, include_suspended: bool = False,
 ) -> List[Dict[str, Any]]:
     bound = _page_key(host.protocol_map.current_page)
+    _refresh_task_dependencies(host)
     best_by_ref: Dict[str, Dict[str, Any]] = {}
     for page_order, page_name in enumerate(host.protocol_map.pages):
         state = host.region_states.get(_page_key(page_name))
@@ -540,16 +631,16 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
 
     bound = _page_key(host.protocol_map.current_page)
 
-    # A task is not a one-turn suggestion while it remains on its owning Page:
-    # local scroll, locating and recovery actions continue the same exact
-    # target.  After a real landing changes Page, return to the global pool so
-    # nearer work on the new Page can be selected before a remote backtrack.
+    # A task is not a one-turn suggestion: route, scroll, locating and recovery
+    # remain intermediate work toward the same exact target. A new global choice
+    # happens only after that target settles, the task becomes dependent, or it
+    # is explicitly suspended.
     current = host.exploration_task
     current_key = _exploration_task_key(current)
     if (
         current is not None
         and current_key not in host.suspended_task_keys
-        and _page_key(current.page_name) == bound
+        and _task_dependency_status(host, current_key) == "ready"
     ):
         if current.task_type == "explore_entry":
             try:
@@ -626,6 +717,8 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
 
     candidates: List[Dict[str, Any]] = []
     all_task_keys: List[str] = []
+    deferred_task_keys: List[str] = []
+    blocked_task_keys: List[str] = []
     def add(task: ExplorationTask) -> None:
         task_key = _exploration_task_key(task)
         all_task_keys.append(task_key)
@@ -638,6 +731,13 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
             if task.phase not in {"route_to_page", "route_to_source"}
             else route_distance
         )
+        dependency_status = _task_dependency_status(host, task_key)
+        if dependency_status == "deferred":
+            deferred_task_keys.append(task_key)
+            return
+        if dependency_status == "blocked":
+            blocked_task_keys.append(task_key)
+            return
         if (
             task_key not in host.suspended_task_keys
             and distance < 10**6
@@ -705,6 +805,16 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
             task_key in host.suspended_task_keys for task_key in all_task_keys):
         host.exploration_task = None
         host.graph.stop_reason = "all_remaining_work_suspended"
+        return
+    if all_task_keys and blocked_task_keys and len(blocked_task_keys) == len(
+            all_task_keys):
+        host.exploration_task = None
+        host.graph.stop_reason = "prerequisite_blocked"
+        return
+    if all_task_keys and deferred_task_keys and len(deferred_task_keys) == len(
+            all_task_keys):
+        host.exploration_task = None
+        host.graph.stop_reason = "prerequisite_pending"
         return
     if all_task_keys:
         host.exploration_task = None

@@ -157,6 +157,7 @@ def _checkpoint(
             "entry_review_evidence_generation": (
                 host.entry_review_evidence_generation),
             "region_probe_progress": deepcopy(host.region_probe_progress),
+            "task_dependencies": deepcopy(host.task_dependencies),
             "task_creation_order": deepcopy(host.task_creation_order),
             "next_task_creation_order": host.next_task_creation_order,
         },
@@ -286,6 +287,7 @@ class AutonomousTraversalRuntime:
         self.entry_review_audits: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.entry_review_evidence_generation = 0
         self.region_probe_progress: Dict[str, Dict[str, Any]] = {}
+        self.task_dependencies: Dict[str, Dict[str, str]] = {}
         self.task_creation_order: Dict[str, int] = {}
         self.next_task_creation_order = 1
         self.pending_region_mapping_context: Optional[Dict[str, Any]] = None
@@ -425,6 +427,19 @@ class AutonomousTraversalRuntime:
                     }
                     for region_ref, record in probe_progress.items()
                     if str(region_ref).strip() and isinstance(record, dict)
+                }
+            dependencies = region_payload.get("task_dependencies")
+            if isinstance(dependencies, dict):
+                self.task_dependencies = {
+                    str(task_key): {
+                        field: str(record.get(field) or "")[:500]
+                        for field in (
+                            "prerequisite_task_id", "prerequisite_entry_id",
+                            "prerequisite_target", "reason", "status",
+                        )
+                    }
+                    for task_key, record in dependencies.items()
+                    if str(task_key).strip() and isinstance(record, dict)
                 }
             task_creation_order = region_payload.get("task_creation_order")
             if isinstance(task_creation_order, dict):

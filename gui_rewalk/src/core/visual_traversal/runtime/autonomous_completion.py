@@ -19,6 +19,7 @@ from .autonomous_prompt import (
 from .autonomous_runtime import AutonomousTraversalRuntime
 from .autonomous_scheduling import (
     _region_probe_candidates,
+    _task_dependency_status,
     _verified_page_route_hint,
 )
 from .autonomous_turn import (
@@ -75,6 +76,17 @@ def _completion_gaps(
     for task_key in sorted(host.suspended_task_keys):
         gaps.append(
             f"{task_key}: task is blocked after repeated framework rejections")
+    for task_key, dependency in sorted(host.task_dependencies.items()):
+        if not isinstance(dependency, dict):
+            continue
+        status = _task_dependency_status(host, task_key)
+        if status == "blocked":
+            gaps.append(
+                f"{task_key}: prerequisite “{dependency.get('prerequisite_target')}” "
+                "was skipped or blocked; dependent task cannot run")
+        elif status == "deferred":
+            gaps.append(
+                f"{task_key}: awaits prerequisite “{dependency.get('prerequisite_target')}”")
     if host.pending_page_identity is not None:
         gaps.append("Page Identity proposal still awaits review")
     if host.pending_landing_page is not None:
@@ -390,6 +402,7 @@ def _rejection_progress_token(host: AutonomousTraversalRuntime) -> str:
             }
             for region_ref, value in sorted(host.region_probe_progress.items())
         },
+        "task_dependencies": deepcopy(host.task_dependencies),
     }
     if isinstance(payload["pending_entry_review"], dict):
         payload["pending_entry_review"].pop("previous_rejection", None)

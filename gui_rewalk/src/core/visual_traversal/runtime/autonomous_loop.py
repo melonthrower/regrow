@@ -77,6 +77,7 @@ from .autonomous_runtime import (
 from .autonomous_scheduling import (
     _complete_region_task_from_no_action,
     _covered_entry_click_issue,
+    _defer_current_task,
     _defer_action_after_stage_transition,
     _dynamic_tool_catalog,
     _region_probe_action_issue,
@@ -1161,6 +1162,45 @@ def run_autonomous_traversal(
                 if host.exploration_task is not None else ""
             )
             frame_id = screenshot_frame_id(screenshot)
+            if decision.tool_name == "defer_current_task":
+                defer_issue = _defer_current_task(
+                    host,
+                    decision.tool_arguments,
+                    assessment=turn.previous,
+                )
+                dependency = deepcopy(host.task_dependencies.get(task_id) or {})
+                history.append({
+                    "kind": "tool",
+                    "screen": (
+                        scene.page_name if scene is not None else turn.screen_name
+                    ),
+                    "frame_id": frame_id,
+                    "tool_name": "defer_current_task",
+                    "tool_arguments": dict(decision.tool_arguments),
+                    "target": str(
+                        decision.tool_arguments.get("prerequisite_target") or ""),
+                    "exploration_task_id": task_id,
+                    "outcome": "deferred" if not defer_issue else "rejected",
+                    "tool_result": {
+                        "status": "deferred" if not defer_issue else "rejected",
+                        "data": dependency if not defer_issue else {
+                            "feedback": defer_issue,
+                        },
+                    },
+                    "detail": (
+                        str(dependency.get("reason") or "")
+                        if not defer_issue else defer_issue
+                    ),
+                    **({} if not defer_issue else {
+                        "rejection": _rejection_feedback(
+                            "invalid_task_defer", defer_issue,
+                            retry_after="latest_exact_entry_attempt_has_visible_prerequisite_evidence",
+                        ),
+                    }),
+                })
+                observation = host.fresh_observation(observation)
+                _checkpoint(host, history)
+                continue
             if decision.tool_name == "report_record_error":
                 repeat_report_issue = _repeat_task_frame_record_error_issue(
                     history,

@@ -310,6 +310,7 @@ def _history_summary(
                         key: data.get(key) for key in (
                             "from", "to", "steps", "reported_current_page",
                             "framework_current_page", "reason",
+                            "prerequisite_target", "status",
                         ) if data.get(key) not in (None, "", [], {})
                     }
                     if kept:

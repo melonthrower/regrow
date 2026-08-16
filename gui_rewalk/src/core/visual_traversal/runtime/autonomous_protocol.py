@@ -13,7 +13,7 @@ from .autonomous_map import (
 TOOL_NAMES = MAP_TOOL_NAMES | {
     "handle_interruption", "click", "input_text", "hover", "scroll",
     "navigate", "gesture", "reuse_entry_result", "review_entry_record",
-    "complete_region_probe",
+    "complete_region_probe", "defer_current_task",
 }
 
 TOOL_CATALOG = [
@@ -831,6 +831,7 @@ _MAIN_TOOL_DESCRIPTIONS = {
     "report_record_error": "最新截图与正式账本冲突时，报告页面、状态版本、功能区域、入口、覆盖或导航中的具体记录问题；普通动作失败不属于记录错误。",
     "handle_interruption": "疑似临时表面确实遮挡或阻止当前阶段时，请求独立行动复核器判断是否需要一个可见、低风险的恢复动作。",
     "reuse_entry_result": "当前任务明确给出等价入口候选，且可见控件角色、上下文和已验证结果一致时，复用该精确代表入口的结果。",
+    "defer_current_task": "仅在当前已派发入口刚被精确执行、没有可见结果，且最新截图明确显示它受一个可见前置控件阻断时使用；给出此前置控件名称和可见理由。",
 }
 TOOL_CATALOG = [
     {
@@ -840,7 +841,23 @@ TOOL_CATALOG = [
     }
     for item in TOOL_CATALOG
     if item.get("name") in _MAIN_TOOL_DESCRIPTIONS
-]
+] + [{
+    "name": "defer_current_task",
+    "description": _MAIN_TOOL_DESCRIPTIONS["defer_current_task"],
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "prerequisite_target": {"type": "string", "minLength": 1},
+            "reason": {"type": "string", "minLength": 1},
+        },
+        "required": ["prerequisite_target", "reason"],
+        "additionalProperties": False,
+    },
+    "effect": "defer_current_entry_until_prerequisite_settles",
+    "returns": "当前入口的延期记录，或拒绝原因",
+    "requires_review": False,
+    "executes_gui": False,
+}]
 
 
 def protocol_prompt_for(

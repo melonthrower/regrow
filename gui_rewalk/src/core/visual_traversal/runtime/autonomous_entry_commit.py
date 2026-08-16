@@ -593,15 +593,24 @@ def _apply_entry_review(
         str(name).strip() for name in review.deferred_regions
         if str(name).strip()
     ]
-    unknown_deferred_regions = sorted({
+    ignored_deferred_regions = sorted({
         name for name in deferred_region_names
         if _page_key(name) not in audit_region_keys
     })
-    if unknown_deferred_regions:
-        return reject(
-            "entry_review deferred Regions that were not in this coverage "
-            f"audit: {unknown_deferred_regions[:4]}"
-        )
+    if ignored_deferred_regions:
+        history.append({
+            "kind": "entry_review_scope_normalized",
+            "screen": pending_page,
+            "ignored_deferred_regions": ignored_deferred_regions,
+            "detail": (
+                "Ignored conservative Region deferrals outside this focused "
+                "coverage audit; they cannot change formal coverage facts."
+            ),
+        })
+        deferred_region_names = [
+            name for name in deferred_region_names
+            if _page_key(name) in audit_region_keys
+        ]
     missed_by_key = {
         key: item for key, item in independent_by_key.items()
         if key not in candidate_keys

@@ -5985,7 +5985,7 @@ def test_entry_review_preserves_main_agent_incomplete_coverage_intent(
     ]
 
 
-def test_entry_reviewer_cannot_defer_a_formal_region_outside_its_audit(
+def test_entry_reviewer_ignores_formal_region_deferral_outside_its_audit(
     tmp_path,
 ) -> None:
     screenshot = _png("orange")
@@ -6032,14 +6032,17 @@ def test_entry_reviewer_cannot_defer_a_formal_region_outside_its_audit(
         "reason_consistent": True,
         "reason": "Attempted to defer a Region outside this audit.",
     }
-    issue = loop._review_pending_entries(runtime, screenshot, [])
+    history = []
+    issue = loop._review_pending_entries(runtime, screenshot, history)
 
-    assert "deferred Regions that were not in this coverage audit" in issue
-    assert runtime.pending_entry_review is not None
+    assert issue == ""
+    assert runtime.pending_entry_review is None
     assert loop._region_state(
         runtime, page_name).region("Top navigation")["coverage_complete"] is False
     assert loop._region_state(
-        runtime, page_name).region("Timer controls")["coverage_complete"] is False
+        runtime, page_name).region("Timer controls")["coverage_complete"] is True
+    assert history[-2]["kind"] == "entry_review_scope_normalized"
+    assert history[-2]["ignored_deferred_regions"] == ["Top navigation"]
 
 
 def test_region_binding_failure_rolls_back_and_skips_entry_review(

@@ -281,10 +281,12 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   结果写入 `quick_acceptance.json`；模型自己提出完成或单独存在完整图均不能替代这些断言。
 - 每轮主 Agent 接收最新完整截图、只有自然页面名与 `from/via/to` 联系的页面图、当前任务和任务相关的简短
   记忆。完整历史和动作证据继续写 trace；每条本轮记录在内部绑定产生它的 task 与 Page，但内部 task ID 不进入
-  Prompt。模型只看到当前 task 最近四条自然语言结果和至多一条同 task 拒绝，旧任务拒绝不会串入新任务。
+  Prompt。模型看到当前 task 的全部模型相关记录，不再按最近条数截断；内部 observation、阶段切换、待观察动作和
+  没有反馈的成功账本写入仍过滤。真实动作保留 operation、target、已有 validated arguments、结果、落点和简短原因；
+  最新同 task 拒绝单独提升为纠正，旧任务历史和拒绝不会串入新任务。
   Page 路线记忆最多保留四条已知出边；Region 记忆保留覆盖/调查摘要，并按显式等价、异常结果、最近结果的顺序选取
   最多四条同区入口经验。入口任务还收到当前绑定 Page 全部正式 Entry 的自然语言历史，每项说明精确 ID、所属 Region、控件、状态及简短结果；
-  `direct_action_backfill`、坐标、frame 和原始历史 JSON 不回灌。
+  `direct_action_backfill`、frame、路径和原始历史 JSON 不回灌。
   `survey_page` 只回传目标页的精简 Region ledger 和一份去重后的 `known_entries`；每项只保留 ID、名称、可选
   Region/来源页/落点/显式代表关系，供 Agent 避免重复登记或引用等价代表。`explore_entry` 回传派发入口的身份、来源、尝试次数、最近结果和已知落点，
   以及上述自然语言 Page 历史，不重复整页结构化按钮记录。`probe_region` 回传精确 Page/Region、已完成的
@@ -317,7 +319,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   逐错误 Prompt 映射表，也不把 raw response、URL、frame/hash、路径或内部状态投影给模型。
   Region 事实由主 Agent 直接写入正式账本；entry 先作为候选进入一次独立 Entry Reviewer 的批量复核，保留项才写入
   入口账本。Reviewer 同时核对主 Agent 理由中的功能结论；这次无状态调用替换原主 Agent 复核回合，因此不增加调用
-  总数。最近历史只保留精简框架记录，但最近一次成功 Entry Review 是例外：下一轮逐类收到全部保留、补充、丢弃、
+  总数。当前 task 历史保留全部精简框架记录，最近一次成功 Entry Review 仍是内容完整度例外：下一轮逐类收到全部保留、补充、丢弃、
   延期候选与延期 Region，同时原样收到 Reviewer 理由和 `reason_consistent` 判断，不再把它压缩为候选数量。原始
   debug trace 和 checkpoint history 仍保留完整响应。若该同截图记录仍有延期候选，`survey_page` 动态显示
   `review_entry_record`：主 Agent 可读取临时记录，或按精确 `(Region,target)` 丢弃其中不合理的延期项；工具不改

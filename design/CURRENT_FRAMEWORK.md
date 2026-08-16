@@ -205,10 +205,12 @@ Qwen 主响应失败按来源分流：API/transport 异常只在 debug 保存原
 不从异常文本前缀猜测；原始回复、URL、frame/hash、路径和内部状态不进入 Prompt。该流程直接复用解析器的受控错误，
 不维护逐错误 Prompt 规则表，也不增加完整 JSON Schema 二次校验。
 完整 history 仍保存在 trace/checkpoint，但每条本轮记录会在内部绑定产生它的 exploration task 和 Page，内部 task ID
-不进入模型输入。Prompt 只把当前 task 的最近两条结果写成简短自然语言，并只把同 task 的拒绝提升为本轮纠正；任务切换后，
-旧拒绝不会继续压过新任务。同一 task 的 Click Reviewer 拒绝在后续真实指针动作已经发出后也只留在 trace，不再作为待纠正
-事实回灌。持久 Page 记忆只投影最多四条已知出边，Region 记忆只投影覆盖/调查摘要以及按“显式等价、异常结果、
-最近结果”排序的最多四条同区入口经验；原始动作流水、坐标、frame 和大段 JSON 不回灌。Prompt 也不再输出全局
+不进入模型输入。Prompt 投影当前 task 的全部模型相关记录，不再按最近条数截断；`observation`、阶段切换、待观察动作和
+没有反馈的成功账本写入等内部流水仍过滤。真实动作以简短自然语言保留 operation、target、已有 validated arguments、
+结果、落点和原因；最新同 task 拒绝从普通历史中移出并提升为本轮纠正。任务切换后，旧任务历史和拒绝不会串入新任务。
+同一 task 的 Click Reviewer 拒绝在后续真实指针动作已经发出后也只留在 trace，不再作为待纠正事实回灌。持久 Page
+记忆只投影最多四条已知出边，Region 记忆只投影覆盖/调查摘要以及按“显式等价、异常结果、最近结果”排序的最多四条
+同区入口经验；frame、路径和原始历史 JSON 不回灌。Prompt 也不再输出全局
 `covered/remaining/problems`；完整事实仍来自自然页面图和 Page/Region/entry 账本。
 主 Agent 只登记会进入或切换应用主要功能内容、展开隐藏主要功能内容或解除功能限制的入口。仅解释应用、提供参考
 信息或展示非功能元信息且不承载核心操作的辅助内容不进入功能图；不按控件名称直接判断。若 Region

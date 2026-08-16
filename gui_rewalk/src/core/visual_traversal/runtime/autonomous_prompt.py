@@ -247,6 +247,14 @@ def _history_summary(
                 "matched_entries", "rejected_items", "remaining", "feedback",
             ) if record.get(key) not in (None, "", [], {})
         }
+        validated_action = record.get("validated_action")
+        if (
+            record.get("kind") == "action"
+            and isinstance(validated_action, dict)
+            and isinstance(validated_action.get("arguments"), dict)
+            and validated_action["arguments"]
+        ):
+            view["parameters"] = validated_action["arguments"]
         if record.get("tool_name"):
             view["tool"] = record["tool_name"]
         tool_result = record.get("tool_result")
@@ -285,6 +293,9 @@ def _history_summary(
             rejected_view: Dict[str, Any] = {
                 "feedback": rejection_text[:1000],
             }
+            for key in ("action", "target", "parameters"):
+                if view.get(key) not in (None, "", [], {}):
+                    rejected_view[key] = view[key]
             for key in ("remaining", "rejected_items"):
                 if record.get(key) not in (None, "", [], {}):
                     rejected_view[key] = record[key]
@@ -335,17 +346,12 @@ def _history_summary(
             and not record.get("feedback")
         )
     ]
-    recent = list(useful[-5:])
+    recent = list(useful)
     active_rejection: Optional[Dict[str, Any]] = None
     for record in reversed(recent):
-        if record.get("rejected_items"):
+        if record.get("rejected_items") or record.get("rejection"):
             active_rejection = record
             break
-    if active_rejection is None:
-        for record in reversed(recent):
-            if record.get("rejection"):
-                active_rejection = record
-                break
     if active_rejection is not None:
         recent.remove(active_rejection)
     summary: Dict[str, Any] = {
@@ -354,7 +360,7 @@ def _history_summary(
     if active_rejection is not None:
         summary["active_rejection"] = compact(active_rejection)
     recent_tools = [
-        record for record in list(history)[-8:]
+        record for record in scoped_history[-8:]
         if record.get("kind") == "tool"
     ]
     if recent_tools:
@@ -417,10 +423,23 @@ def _natural_history_result(value: Any) -> str:
     return _NATURAL_HISTORY_RESULTS.get(label.casefold(), "")
 
 
+def _history_action_context(record: Dict[str, Any]) -> str:
+    action = str(record.get("action") or "").strip()
+    if not action:
+        return ""
+    target = str(record.get("target") or "").strip()
+    context = " ".join(item for item in (action, target) if item)
+    parameters = record.get("parameters")
+    if isinstance(parameters, dict) and parameters:
+        context += " parameters=" + json.dumps(
+            parameters, ensure_ascii=False, separators=(",", ":"))
+    return context
+
+
 def _history_memory_text(records: Sequence[Dict[str, Any]]) -> str:
     """Render compact model-facing memory without ledger-shaped JSON."""
     lines: List[str] = []
-    for record in list(records)[-4:]:
+    for record in records:
         entry_review_feedback = str(
             record.get("entry_review_feedback") or ""
         ).strip()
@@ -429,11 +448,14 @@ def _history_memory_text(records: Sequence[Dict[str, Any]]) -> str:
             continue
         feedback = str(record.get("feedback") or "").strip()
         if feedback:
-            lines.append(f"- {feedback[:260]}")
+            context = _history_action_context(record)
+            lines.append(
+                f"- {context}: {feedback[:260]}" if context
+                else f"- {feedback[:260]}"
+            )
             continue
-        subject = str(
+        subject = _history_action_context(record) or str(
             record.get("target")
-            or record.get("action")
             or record.get("tool")
             or record.get("screen")
             or record.get("kind")
@@ -465,7 +487,12 @@ def _rejection_memory_text(record: Dict[str, Any]) -> str:
     if entry_review_feedback:
         return entry_review_feedback
     feedback = _natural_rejection_text(record)
-    lines = [feedback[:500] if feedback else "当前请求未被执行，请按反馈修正。"]
+    lines: List[str] = []
+    context = _history_action_context(record)
+    if context:
+        lines.append(context)
+    lines.append(
+        feedback[:500] if feedback else "当前请求未被执行，请按反馈修正。")
     remaining = [
         str(item).strip() for item in record.get("remaining") or []
         if str(item).strip()

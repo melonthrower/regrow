@@ -1205,6 +1205,60 @@ def test_prompt_moves_latest_rejection_to_salient_correction_block() -> None:
     assert "本轮必须先处理的最新拒绝" in prompt
 
 
+def test_prompt_keeps_full_task_history_and_latest_action_rejection() -> None:
+    history = [{
+        "kind": "page_update_result",
+        "screen": "Alarm",
+        "status": "rejected",
+        "rejected_items": [{
+            "kind": "region",
+            "reason": "Earlier Region correction remains relevant.",
+        }],
+        "exploration_task_id": "survey:alarm",
+    }]
+    history.extend({
+        "kind": "action",
+        "screen": "Alarm",
+        "action": "CLICK",
+        "target": f"target-{index}",
+        "outcome": "observed_change",
+        "exploration_task_id": "survey:alarm",
+    } for index in range(6))
+    history.append({
+        "kind": "action",
+        "screen": "Alarm",
+        "action": "CLICK",
+        "target": "Overflow menu button",
+        "outcome": "not_executed",
+        "exploration_task_id": "survey:alarm",
+        "validated_action": {
+            "operation": "click",
+            "arguments": {"point_1000": [930, 80]},
+        },
+        "rejection": loop._rejection_feedback(
+            "latest_action_rejected",
+            "The overflow click must use a different visible point.",
+        ),
+    })
+
+    prompt = build_prompt(
+        history,
+        app_name="clock",
+        platform="android",
+        exploration_map={"task": {
+            "task_id": "survey:alarm",
+            "type": "survey_page",
+            "page": "Alarm",
+            "phase": "record_regions",
+        }},
+    )
+
+    assert all(f"target-{index}" in prompt for index in range(6))
+    assert "Earlier Region correction remains relevant" in prompt
+    assert "The overflow click must use a different visible point" in prompt
+    assert 'CLICK Overflow menu button parameters={"point_1000":[930,80]}' in prompt
+
+
 def test_prompt_drops_rejection_bound_to_previous_entry_task() -> None:
     history = [
         {
@@ -1310,7 +1364,7 @@ def test_prompt_drops_click_review_superseded_by_later_pointer_action() -> None:
     assert "本轮必须先处理的最新拒绝" not in settled_prompt
 
 
-def test_prompt_keeps_four_short_results_for_the_current_task() -> None:
+def test_prompt_keeps_all_short_results_for_the_current_task() -> None:
     history = [{
         "kind": "entry_probe",
         "screen": "Recipe collection",
@@ -1335,8 +1389,7 @@ def test_prompt_keeps_four_short_results_for_the_current_task() -> None:
         }},
     )
 
-    assert "Current-task result 1" not in prompt
-    for index in range(2, 6):
+    for index in range(1, 6):
         assert f"Current-task result {index}" in prompt
 
 
@@ -3884,22 +3937,45 @@ def test_prompt_gives_history_without_candidate_contract() -> None:
     }
 
 
-def test_history_summary_keeps_only_recent_records() -> None:
+def test_history_summary_keeps_all_current_task_records() -> None:
     history = [{
         "kind": "action",
         "screen": "Home",
         "action": "CLICK",
         "target": f"target-{index}",
         "outcome": "no_visible_change",
+        "exploration_task_id": "survey:home",
+        "validated_action": {
+            "operation": "click",
+            "arguments": {
+                "target": f"target-{index}",
+                "point_1000": [index, index],
+            },
+        },
     } for index in range(12)]
 
-    summary = _history_summary(history)
+    summary = _history_summary(
+        history, current_task_id="survey:home")
 
-    assert len(summary["recent_results"]) == 5
-    assert summary["recent_results"][0]["target"] == "target-7"
+    assert len(summary["recent_results"]) == 12
+    assert summary["recent_results"][0]["target"] == "target-0"
     assert "latest_exploration_memory" not in summary
     assert "observed_screens" not in summary
     assert "tried_actions" not in summary
+
+    prompt = build_prompt(
+        history,
+        app_name="fixture",
+        platform="local_html",
+        exploration_map={"task": {
+            "task_id": "survey:home",
+            "type": "survey_page",
+            "page": "Home",
+            "phase": "record_regions",
+        }},
+    )
+    assert all(f"target-{index}" in prompt for index in range(12))
+    assert 'parameters={"target":"target-0","point_1000":[0,0]}' in prompt
 
 
 def test_history_summary_returns_region_comparison_resolution_to_agent() -> None:
@@ -4504,6 +4580,28 @@ def test_history_summary_warns_after_same_tool_result_repeats() -> None:
     assert summary["repeat_warning"] == (
         "刚才的 page_identity 连续得到相同结果；不要原样重试。"
     )
+
+
+def test_history_summary_does_not_carry_tool_repetition_across_tasks() -> None:
+    history = [{
+        "kind": "tool",
+        "tool_name": "page_identity",
+        "outcome": "uncertain",
+        "tool_result": {"status": "uncertain"},
+        "exploration_task_id": "survey:old",
+    } for _ in range(2)]
+    history.append({
+        "kind": "tool",
+        "tool_name": "page_identity",
+        "outcome": "uncertain",
+        "tool_result": {"status": "uncertain"},
+        "exploration_task_id": "survey:current",
+    })
+
+    summary = _history_summary(
+        history, current_task_id="survey:current")
+
+    assert "repeat_warning" not in summary
 
 
 def test_page_identity_specialist_uses_stateless_codex_adapter(tmp_path) -> None:

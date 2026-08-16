@@ -872,6 +872,7 @@ def test_dynamic_catalog_combines_page_and_action_without_empty_fallback(
     assert not ({"map_regions", "inspect_region", "reconcile_regions"} & names)
     assert "scroll" in names
     assert "input_text" not in names
+    assert "defer_current_task" not in names
     assert build_prompt(
         [], app_name="fixture", platform="local_html", tool_catalog=[]
     ).rstrip().endswith("[]")

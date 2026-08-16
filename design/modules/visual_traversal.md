@@ -429,8 +429,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
 - 公开协议每轮允许一个 `CALL_TOOL`；若只需报告观察或当前页增量，`action` 可以为 `null`。两类任务共享
   `page_identity/report_record_error/handle_interruption/click/hover/scroll/navigate`；`explore_entry` 另有
   `reuse_entry_result/defer_current_task`，且仅在该精确 Entry 的 `control_type=input` 时开放 `input_text`。
-  `survey_page` 在当前同截图存在 Entry Review 延期项时动态增加 `review_entry_record`；Android 动态增加
-  `gesture(long_press|double_tap/swipe)`。完成由框架推导，旧 `finish_exploration`、`complete_region_probe`、
+  `defer_current_task` 不向 `survey_page` 暴露；Android 动态增加
+  `gesture(long_press|double_tap)`。完成由框架推导，旧 `finish_exploration`、`complete_region_probe`、
   `show_map/recall_page/find_route/compare_page` 和直接 `CLICK/SCROLL/BACK/WAIT/FINISH` 已删除。显式绑定 Entry 的
   功能 pointer action 在 survey 中会以 `survey_does_not_execute_entry` 拒绝；途中陌生页可最小登记，完整 Region
   调查留给随后 survey。Page Identity pending 仍用 `previous_tool_review` 复核；Region 新划分使用独立 Region
@@ -1670,9 +1670,10 @@ one concrete visible prerequisite control. `defer_current_task` carries only
 that prerequisite target and a visual reason. Runtime binds it to exactly one
 open formal Entry, rejects empty, ambiguous, self-referential and cyclic links,
 and preserves the defer record in the current task history. Deferred tasks do
-not participate in nearest-task selection. Once the prerequisite has a verified
-or inferred result, the original Entry returns to the pool and is judged again
-on the then-current Page@state. If the prerequisite is skipped, unsafe or
+not participate in nearest-task selection. Once the prerequisite has an
+actually settled result, the original Entry returns to the pool and is judged
+again on the then-current Page@state. Inferred equivalence does not prove a
+current-State prerequisite effect. If the prerequisite is skipped, unsafe or
 blocked, completion reports the dependent's named prerequisite gap. A real
 exact action that is interactive but visibly has no effect is instead recorded
 as `explored_no_visible_effect`; evidence that does not show a concrete
@@ -1701,10 +1702,13 @@ audit evidence.
 
 The main `page_update` wire form is
 `regions[{name,summary,coverage_complete,entries[{target}]}]`; Page ownership
-comes from the current reviewed screenshot. A GUI action separately carries
+comes from the current reviewed screenshot. It carries no manual shared-Region
+reference fields; cross-page continuity is settled later by the batch
+before/after Region mapper. A GUI action separately carries
 `purpose` (`navigation`, `locating`, `entry_attempt`,
-`interruption_recovery`, `region_survey` or `operation_attempt`). Region
-internal buttons are discovered and attempted in the same `explore_region`
-task. The model-visible `finish_exploration` and `complete_region_probe` tools
-are removed; the framework derives task and run completion from ledger,
-settlement and restoration state.
+`interruption_recovery`, `region_survey` or `operation_attempt`).
+Region-internal controls are discovered during the owner Region survey and,
+after Entry Review, each receives the same durable `explore_entry` task used by
+navigation entries. The model-visible `finish_exploration` and
+`complete_region_probe` tools are removed; the framework derives Region and run
+completion from the ledger, settlement and restoration state.

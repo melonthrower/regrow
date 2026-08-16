@@ -444,10 +444,8 @@ def action_tool_catalog(
             "handle_interruption。"
         ),
         "input_text": (
-            "Focus one visible editable field on the latest screenshot and "
-            "enter exact short, non-sensitive, single-line search/filter/query "
-            "text. It never presses Enter; do not use it to submit, send, "
-            "create, edit, authorize, or enter credentials."
+            "聚焦最新截图中一个可见的可编辑输入框，输入准确、简短、非敏感的单行搜索、筛选或查询文本。"
+            "此工具不会按回车；不得用于提交、发送、创建、编辑、授权或输入凭据。"
         ),
         "hover": (
             "仅桌面：把鼠标移到最新截图中的可见表面并短暂停留，再保存新截图；"

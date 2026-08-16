@@ -1263,8 +1263,8 @@ def test_prompt_keeps_current_task_scoped_without_blocking_intermediate_edges() 
     assert "功能区域是共同承担一个稳定功能角色的组件组" in survey
     assert "当前阶段是继续调查 task.region" in survey
     assert "当前任务是探索一个已经登记的入口" in entry
-    assert "必要时可连续导航、定位和恢复" in entry
-    assert "定位并尝试 task.entry_id" in entry
+    assert "路线、定位、恢复和真正尝试都属于这条任务" in entry
+    assert "当前阶段是定位并尝试入口" in entry
     assert "purpose=entry_attempt" in entry
 
 

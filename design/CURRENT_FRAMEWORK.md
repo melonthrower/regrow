@@ -35,8 +35,7 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
 survey 优先于入口点击。每轮可返回一个 `CALL_TOOL`，也可用 `action=null` 只提交观察或页面增量；
 两类任务共享 `page_identity/report_record_error/handle_interruption/click/hover/scroll/navigate`；精确
 `explore_entry` 任务另开放 `reuse_entry_result/defer_current_task`，且仅在精确输入 Entry 时开放 `input_text`；
-`survey_page` 在当前同截图仍有 Entry Reviewer 临时延期项时另开放
-`review_entry_record`；Android 当轮再开放 `gesture`，承载 `long_press/double_tap/swipe`。旧
+Android 当轮再开放 `gesture`，承载 `long_press/double_tap`。旧
 `show_map/recall_page/find_route/compare_page` 和直接 `CLICK/SCROLL/BACK/WAIT/FINISH` 不再属于自主协议。
 
 主 Prompt 由一段共享角色/事实/安全合同，加当前唯一任务对应的短段组成；不会同时重复两类任务细则。
@@ -1453,9 +1452,11 @@ nor falsely retired. Exhausting all other work produces
   `regions[{name,summary,coverage_complete,entries[{target}]}]`. GUI action
   calls carry one explicit purpose. Android gesture exposes only double-tap
   and long-press; scrolling uses the scroll tool.
-- Region internal controls are discovered and acted on in the same Region
-  task. There is no model-visible per-button task, Region-complete tool or
-  finish tool. After a reviewed before/after change, the batch mapper assigns
+- Region-internal controls are discovered during their owner Region survey,
+  independently reviewed, and then explored by the same durable
+  `explore_entry` lifecycle as navigation entries. There is no free
+  multi-operation Region task or model-visible Region-complete/run-finish tool.
+  After a reviewed before/after change, the batch mapper assigns
   every after-Region exactly once to a correspondence group, new, or
   uncertain; only exact one-to-one continuity is automatically committed to
   the current one-Region-one-ref ledger, while grouped mappings stay as audit

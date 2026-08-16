@@ -1448,6 +1448,10 @@ nor falsely retired. Exhausting all other work produces
   specialist calls. Region partition review, Entry review, the two-mode Action
   Reviewer and batch before/after Region mapping are also stateless roles with
   role-specific system prompts and response schemas.
+- Outside identity and pending-action settlement, the main Agent does not
+  repeat the already reviewed Page/Variant in its response. The strict schema
+  omits `screen`, and the parser binds the current ledger identity. A suspected
+  mismatch still goes through `page_identity` or `report_record_error`.
 - Main-Agent `page_update` is limited to
   `regions[{name,summary,coverage_complete,entries[{target}]}]`. GUI action
   calls carry one explicit purpose. Android gesture exposes only double-tap
@@ -1461,6 +1465,11 @@ nor falsely retired. Exhausting all other work produces
   uncertain; only exact one-to-one continuity is automatically committed to
   the current one-Region-one-ref ledger, while grouped mappings stay as audit
   evidence.
+- Entry routing is State-aware. A retained Entry on the same Page is directly
+  locatable only in one of its recorded source States. Otherwise the scheduler
+  uses the shortest verified State route; when no such route exists, the
+  current material Variant is surveyed first so Region and Entry occurrences
+  are recorded before the exact Entry action executes.
 
 
 ### Autonomous ledger-closure invariants (2026-08-09)

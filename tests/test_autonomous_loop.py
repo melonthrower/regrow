@@ -4937,6 +4937,41 @@ def test_qwen_main_turn_uses_page_then_variant_identity_schemas(tmp_path) -> Non
     assert transport.calls[1]["system_prompt"].startswith(AUTONOMOUS_PROMPT)
 
 
+def test_qwen_record_regions_uses_fixed_reviewed_identity(tmp_path) -> None:
+    response = {
+        "reason": "The corrected proposal includes the add control.",
+        "page_update": {"regions": []},
+        "action": None,
+    }
+    transport = _QwenTransport([json.dumps(response)])
+    agent = loop.QwenAutonomousAgent(
+        "qwen3.7-plus", str(tmp_path), transport, timeout=10)
+    catalog = [
+        item for item in available_tool_catalog(pending_identity=False)
+        if item["name"] == "page_identity"
+    ]
+
+    turn = agent.decide(
+        _png("white"),
+        [],
+        app_name="clocks",
+        platform="Linux",
+        exploration_map={
+            "current_page": "World Clock Empty State",
+            "current_variant": "World Clock Empty State",
+            "task": {"type": "survey_page", "phase": "record_regions"},
+        },
+        tool_catalog=catalog,
+    )
+
+    assert turn is not None
+    assert turn.screen_name == "World Clock Empty State"
+    assert turn.registration.variant_name == "World Clock Empty State"
+    schema_text = transport.calls[0]["system_prompt"].split(
+        "本轮 JSON Schema", 1)[1]
+    assert '"screen"' not in schema_text
+
+
 def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
     tmp_path,
 ) -> None:
@@ -5444,6 +5479,55 @@ def test_page_and_variant_identity_stages_use_disjoint_screen_fields() -> None:
     assert variant_turn.screen_name == "Timer"
     assert variant_turn.registration.matched_page_name == "Timer"
     assert variant_turn.registration.variant_name == "initial_state"
+
+
+def test_ordinary_stage_omits_and_injects_reviewed_screen_identity() -> None:
+    catalog = [{
+        "name": "page_identity",
+        "description": "resolve identity",
+        "input_schema": {
+            "type": "object", "properties": {}, "required": [],
+            "additionalProperties": False,
+        },
+    }]
+    schema = response_schema_for_tools(catalog, fixed_identity=True)
+
+    assert "screen" not in schema["properties"]
+    assert schema["required"] == ["reason", "action"]
+
+    turn, error = parse_turn({
+        "reason": "The corrected Region proposal includes every control.",
+        "page_update": {"regions": []},
+        "action": None,
+    },
+        has_previous=False,
+        fixed_page_name="World Clock Empty State",
+        fixed_variant_name="World Clock Empty State",
+    )
+    assert error == ""
+    assert turn is not None
+    assert turn.screen_name == "World Clock Empty State"
+    assert turn.registration.matched_page_name == "World Clock Empty State"
+    assert turn.registration.variant_name == "World Clock Empty State"
+    assert turn.registration.variant_identity == "known"
+
+    repeated, repeated_error = parse_turn({
+        "screen": {
+            "name": "World Clock Empty State", "identity": "known",
+            "variant": {
+                "name": "Default Empty View", "identity": "known",
+                "visible_predicates": [],
+            },
+        },
+        "reason": "This repeats the already reviewed identity.",
+        "action": None,
+    },
+        has_previous=False,
+        fixed_page_name="World Clock Empty State",
+        fixed_variant_name="World Clock Empty State",
+    )
+    assert repeated is None
+    assert "screen is not accepted" in repeated_error
 
 
 def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:

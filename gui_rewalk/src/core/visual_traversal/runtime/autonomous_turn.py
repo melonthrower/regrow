@@ -305,6 +305,8 @@ def parse_turn(
     identity_stage: str = "",
     selected_page_name: str = "",
     selected_page_identity: str = "",
+    fixed_page_name: str = "",
+    fixed_variant_name: str = "",
 ) -> tuple[
         Optional[AutonomousTurn], str]:
     if not isinstance(payload, dict):
@@ -315,13 +317,29 @@ def parse_turn(
     page_update_value = payload.get("page_update")
     entry_review_value = payload.get("entry_review")
     action = payload.get("action")
-    if not isinstance(screen, dict):
+    fixed_identity = bool(
+        str(fixed_page_name or "").strip()
+        and str(fixed_variant_name or "").strip()
+    )
+    if fixed_identity:
+        if "screen" in payload:
+            return None, "screen is not accepted when current identity is fixed"
+        screen = {
+            "name": str(fixed_page_name).strip(),
+            "identity": "known",
+            "variant": {
+                "name": str(fixed_variant_name).strip(),
+                "identity": "known",
+                "visible_predicates": [],
+            },
+        }
+    elif not isinstance(screen, dict):
         return None, "screen must be an object"
     response_reason = str(payload.get("reason") or "").strip()
     if not response_reason:
         return None, (
-            "reason is required and must explain the current Page judgment, "
-            "stage conclusion, and chosen tool or lack of action"
+            "reason is required and must explain the stage conclusion and "
+            "chosen tool or lack of action"
         )
     if has_previous and not isinstance(previous, dict):
         return None, "a pending GUI action requires previous_action"

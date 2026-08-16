@@ -1712,3 +1712,12 @@ after Entry Review, each receives the same durable `explore_entry` task used by
 navigation entries. The model-visible `finish_exploration` and
 `complete_region_probe` tools are removed; the framework derives Region and run
 completion from the ledger, settlement and restoration state.
+
+In ordinary phases with no pending GUI action, Page/Variant ownership is
+already a framework fact and `screen` is absent from the main-Agent response
+schema. Identity stages still return their own minimal Page-only or
+Variant-only shape, and pending-action settlement still reports the real
+landing identity. A same-Page Entry is not assumed to exist on every material
+Variant: scheduling uses its recorded source State IDs and verified graph
+routes, and surveys an unrecorded current Variant before allowing the exact
+Entry attempt.

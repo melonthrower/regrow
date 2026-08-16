@@ -266,6 +266,68 @@ def test_scheduler_uses_stable_creation_order_for_equal_verified_distances(
     assert runtime.exploration_task.entry_id == first
 
 
+def test_same_page_new_state_surveys_before_retained_entry(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    first = _register_complete_page(
+        runtime, "Clock", _png("white"), identity="new")
+    entry_id = runtime.entry_ledger.record_agent_update(
+        page_name="Clock",
+        region_name="Main",
+        frame_id="clock-default-frame",
+        observations=[{"target": "Alarm tab"}],
+        source_state_id=first.state_id,
+    ).added[0]
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == entry_id
+
+    second_screen = _png("silver")
+    canonical, issue = runtime.protocol_map.observe(
+        name="Clock",
+        summary="Visible Clock",
+        identity="known",
+        matched_page_name="Clock",
+        surface_kind="page",
+        regions=(),
+        screenshot=second_screen,
+        variant_name="clean",
+        variant_identity="new",
+        visible_predicates=["The clean Clock surface is visible"],
+        commit_regions=False,
+    )
+    assert (canonical, issue) == ("Clock", "")
+    second = loop._register_scene(
+        runtime,
+        second_screen,
+        AutonomousTurn(
+            screen_name="Clock",
+            previous=PreviousAssessment(
+                outcome="not_applicable", reason="fixture observation"),
+            decision=AutonomousDecision(
+                action="NONE", target="", point_1000=None, direction="",
+                reason="fixture observation"),
+            registration=SurfaceRegistration(
+                identity="known", matched_page_name="Clock",
+                variant_name="clean", variant_identity="new",
+                visible_predicates=["The clean Clock surface is visible"],
+            ),
+        ),
+        "Clock",
+    )
+    assert second.state_id != first.state_id
+    assert not runtime.region_registry.has_state_occurrence(
+        "Clock", second.state_id)
+
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.page_name == "Clock"
+    assert runtime.exploration_task.phase == "record_regions"
+    assert runtime.exploration_task.reason == (
+        "material_variant_has_no_region_occurrence")
+
+
 def test_deferred_entry_waits_for_unlock_then_becomes_runnable_again(tmp_path) -> None:
     runtime = _runtime(tmp_path)
     home = _register_complete_page(runtime, "Home", _png("white"), identity="new")

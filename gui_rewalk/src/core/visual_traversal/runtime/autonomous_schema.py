@@ -38,6 +38,27 @@ def identity_stage_from_context(
     )
 
 
+def fixed_identity_from_context(
+    exploration_map: Mapping[str, Any] | None,
+) -> tuple[str, str]:
+    """Return the reviewed identity for ordinary main-Agent stages."""
+    context = exploration_map if isinstance(exploration_map, Mapping) else {}
+    task = context.get("task")
+    phase = str(
+        task.get("phase") if isinstance(task, Mapping) else ""
+    ).strip().casefold()
+    if phase in {
+        "identify_page", "identify_variant", "review_page_identity",
+        "review_variant_identity", "review_identity",
+    } or context.get("pending_action"):
+        return "", ""
+    page_name = str(context.get("current_page") or "").strip()
+    variant_name = str(context.get("current_variant") or "").strip()
+    if not page_name or not variant_name:
+        return "", ""
+    return page_name, variant_name
+
+
 _BBOX_SCHEMA = {"anyOf": [{"type": "array", "items": {"type": "number"},
                             "minItems": 4, "maxItems": 4}, {"type": "null"}]}
 _ENTRY_OCCURRENCE_SCHEMA = {
@@ -265,8 +286,8 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Concise natural-language reason for the current Page judgment, "
-                "stage conclusion, and chosen tool or lack of action."
+                "Concise natural-language reason for the stage conclusion and "
+                "chosen tool or lack of action."
             ),
         },
         "previous_action": {
@@ -437,6 +458,7 @@ def response_schema_for_tools(
     requires_tool_review: bool = False,
     requires_entry_review: bool = False,
     identity_stage: str = "",
+    fixed_identity: bool = False,
 ) -> Dict[str, Any]:
     """Build the smallest state-specific response schema for this turn."""
     variants: List[Dict[str, Any]] = []
@@ -500,6 +522,8 @@ def response_schema_for_tools(
             "required": ["variant"],
             "additionalProperties": False,
         }
+    elif fixed_identity:
+        schema["properties"].pop("screen", None)
     schema["properties"]["action"] = {"anyOf": [*variants, {"type": "null"}]}
     if not has_previous:
         schema["properties"].pop("previous_action", None)
@@ -513,7 +537,9 @@ def response_schema_for_tools(
     if identity_stage in {"page", "variant"}:
         schema["properties"].pop("page_update", None)
         schema["properties"].pop("entry_review", None)
-    schema["required"] = ["screen", "reason", "action"]
+    schema["required"] = ["reason", "action"]
+    if not fixed_identity:
+        schema["required"].insert(0, "screen")
     if has_previous:
         schema["required"].append("previous_action")
     if requires_tool_review:

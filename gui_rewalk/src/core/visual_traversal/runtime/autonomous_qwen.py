@@ -16,6 +16,7 @@ from .autonomous_prompt import (
 from .autonomous_protocol import available_tool_catalog
 from .autonomous_schema import (
     _require_model_reason,
+    fixed_identity_from_context,
     identity_stage_from_context,
     response_schema_for_tools,
 )
@@ -209,12 +210,17 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
         identity_stage, selected_page_name, selected_page_identity = (
             identity_stage_from_context(exploration_map)
         )
+        fixed_page_name, fixed_variant_name = fixed_identity_from_context(
+            exploration_map)
+        if pending_identity:
+            fixed_page_name, fixed_variant_name = "", ""
         schema = response_schema_for_tools(
             catalog,
             has_previous=previous_screenshot is not None,
             requires_tool_review=bool(pending_identity),
             requires_entry_review=requires_entry_review,
             identity_stage=identity_stage,
+            fixed_identity=bool(fixed_page_name and fixed_variant_name),
         )
         task = (
             (exploration_map or {}).get("task")
@@ -291,6 +297,8 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
                     identity_stage=identity_stage,
                     selected_page_name=selected_page_name,
                     selected_page_identity=selected_page_identity,
+                    fixed_page_name=fixed_page_name,
+                    fixed_variant_name=fixed_variant_name,
                 )
                 if turn is None:
                     error = parse_error

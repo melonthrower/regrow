@@ -378,6 +378,34 @@ def _verified_page_route_hint(
     return _region_probe_state_route_hint(host, target_state_ids)
 
 
+def _entry_source_route(
+    host: AutonomousTraversalRuntime,
+    entry: Any,
+) -> tuple[bool, List[Dict[str, Any]]]:
+    """Return whether the Entry is at a known source State and a route to one."""
+    current_state_id = _current_page_state_id(host)
+    source_state_ids = []
+    for raw_state_id in (
+        [getattr(entry, "source_state_id", "")]
+        + list(getattr(entry, "source_state_ids", ()) or ())
+    ):
+        state_id = str(raw_state_id or "").strip()
+        if state_id and state_id not in source_state_ids:
+            source_state_ids.append(state_id)
+    if source_state_ids and current_state_id:
+        if current_state_id in source_state_ids:
+            return True, []
+        return False, _region_probe_state_route_hint(host, source_state_ids)
+    on_source_page = (
+        _page_key(host.protocol_map.current_page)
+        == _page_key(getattr(entry, "page_name", ""))
+    )
+    return on_source_page, (
+        [] if on_source_page
+        else _verified_page_route_hint(host, getattr(entry, "page_name", ""))
+    )
+
+
 def _task_dependency_status(
     host: AutonomousTraversalRuntime,
     task_key: str,
@@ -804,10 +832,8 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
                 and record.status.value not in {"verified", "inferred"}
                 and _entry_owner_is_ready(host, record)
             ):
-                phase = (
-                    "locate_entry"
-                    if _page_key(record.page_name) == bound else "route_to_source"
-                )
+                on_source_state, route_hint = _entry_source_route(host, record)
+                phase = "locate_entry" if on_source_state else "route_to_source"
                 refreshed = ExplorationTask(
                     task_type="explore_entry",
                     task_id=current.task_id,
@@ -818,7 +844,7 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
                     goal=current.goal,
                     phase=phase,
                     reason=current.reason,
-                    route_hint=_verified_page_route_hint(host, record.page_name),
+                    route_hint=route_hint,
                 )
                 if phase == "locate_entry" or refreshed.route_hint:
                     host.exploration_task = refreshed
@@ -912,6 +938,7 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
 
     all_entry_candidates = list(host.entry_ledger.task_candidates())
     for entry in all_entry_candidates:
+        on_source_state, route_hint = _entry_source_route(host, entry)
         entry_task = ExplorationTask(
             task_type="explore_entry",
             task_id=f"explore:{entry.entry_id}",
@@ -920,12 +947,9 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
             region_name=entry.region_name,
             target=entry.target,
             goal="explore_function",
-            phase=(
-                "locate_entry" if _page_key(entry.page_name) == bound
-                else "route_to_source"
-            ),
+            phase="locate_entry" if on_source_state else "route_to_source",
             reason="registered_entry_awaits_real_function_probe",
-            route_hint=_verified_page_route_hint(host, entry.page_name),
+            route_hint=route_hint,
         )
         # Keep the durable child task known to completion, but its owning Region
         # survey/audit is a hard execution gate rather than a soft priority.

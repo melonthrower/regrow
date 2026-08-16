@@ -49,6 +49,7 @@ from .autonomous_schema import (
     ENTRY_REVIEW_RESPONSE_SCHEMA,
     RESPONSE_SCHEMA,
     _require_model_reason,
+    fixed_identity_from_context,
     identity_stage_from_context,
     response_schema_for_tools,
 )
@@ -872,6 +873,10 @@ class CodexAutonomousAgent:
         identity_stage, selected_page_name, selected_page_identity = (
             identity_stage_from_context(exploration_map)
         )
+        fixed_page_name, fixed_variant_name = fixed_identity_from_context(
+            exploration_map)
+        if pending_identity:
+            fixed_page_name, fixed_variant_name = "", ""
         screenshots = (
             [previous_screenshot, current_screenshot]
             if previous_screenshot else [current_screenshot]
@@ -908,6 +913,8 @@ class CodexAutonomousAgent:
                     requires_tool_review=bool(pending_identity),
                     requires_entry_review=requires_entry_review,
                     identity_stage=identity_stage,
+                    fixed_identity=bool(
+                        fixed_page_name and fixed_variant_name),
                 )
                 payload, raw, backend = self._invoke(prompt, screenshots)
                 turn, error = parse_turn(
@@ -922,6 +929,8 @@ class CodexAutonomousAgent:
                     identity_stage=identity_stage,
                     selected_page_name=selected_page_name,
                     selected_page_identity=selected_page_identity,
+                    fixed_page_name=fixed_page_name,
+                    fixed_variant_name=fixed_variant_name,
                 )
             except Exception as exc:
                 turn, error = None, str(exc)[:500]

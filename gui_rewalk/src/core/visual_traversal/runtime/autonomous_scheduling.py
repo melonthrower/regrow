@@ -382,7 +382,7 @@ def _task_dependency_status(
     host: AutonomousTraversalRuntime,
     task_key: str,
 ) -> str:
-    """Refresh and return one minimal prerequisite dependency state."""
+    """Refresh one prerequisite, without claiming that it unlocked its child."""
     dependency = host.task_dependencies.get(task_key)
     if not isinstance(dependency, dict):
         return "ready"
@@ -391,15 +391,90 @@ def _task_dependency_status(
         prerequisite = host.entry_ledger.get(prerequisite_id)
     except KeyError:
         dependency["status"] = "blocked"
+        dependency["failure_kind"] = "missing_prerequisite"
         return "blocked"
-    if prerequisite.status.value in {"verified", "inferred"}:
-        dependency["status"] = "resolved"
+    if (
+        dependency.get("status") == "recheck_after_prerequisite"
+        and dependency.get("rechecked_prerequisite_entry_id")
+        == prerequisite.entry_id
+    ):
+        return "ready"
+    if prerequisite.status.value == "inferred":
+        # An equivalent Entry reuses a semantic result.  It never proves that
+        # this occurrence changed the current State, so a dependent cannot
+        # treat it as an unlock.
+        dependency["status"] = "blocked"
+        dependency["failure_kind"] = "inferred_not_current_state_effect"
+        dependency["prerequisite_result"] = prerequisite.last_result[:500]
+        return "blocked"
+    if prerequisite.status.value == "verified":
+        dependency["status"] = "recheck_after_prerequisite"
+        dependency["recheck_count"] = int(
+            dependency.get("recheck_count") or 0) + 1
+        dependency["rechecked_prerequisite_entry_id"] = prerequisite.entry_id
+        dependency["prerequisite_result"] = _entry_dependency_result(
+            prerequisite)
+        dependency["prerequisite_release_consumed"] = False
+        return "ready"
+    latest = _entry_dependency_result(prerequisite)
+    if (
+        prerequisite.status.value == "unresolved"
+        and getattr(prerequisite, "attempt_count", 0) > 0
+        and _entry_latest_outcome(prerequisite) == "unresolved"
+    ):
+        # The exact prerequisite action happened but its own expected outcome
+        # was wrong.  Preserve that unresolved work, yet let the dependent
+        # inspect the fresh target once because the original dependency theory
+        # may have been wrong too.
+        dependency["status"] = "recheck_after_prerequisite"
+        dependency["recheck_count"] = int(
+            dependency.get("recheck_count") or 0) + 1
+        dependency["rechecked_prerequisite_entry_id"] = prerequisite.entry_id
+        dependency["prerequisite_result"] = latest
+        dependency["prerequisite_release_consumed"] = False
+        return "ready"
+    if (
+        not prerequisite.task_eligible
+        and _entry_latest_outcome(prerequisite) == "no_visible_change"
+    ):
+        # The prerequisite was really tried and did not visibly change the
+        # frame.  The original hypothesis may have been wrong, so give the
+        # dependent exactly one fresh observation rather than fabricate a
+        # satisfied condition.
+        dependency["status"] = "recheck_after_prerequisite"
+        dependency["recheck_count"] = int(
+            dependency.get("recheck_count") or 0) + 1
+        dependency["rechecked_prerequisite_entry_id"] = prerequisite.entry_id
+        dependency["prerequisite_result"] = latest
+        dependency["prerequisite_release_consumed"] = False
         return "ready"
     if not prerequisite.task_eligible:
         dependency["status"] = "blocked"
+        dependency["failure_kind"] = "prerequisite_terminal_skip"
+        dependency["prerequisite_result"] = latest
         return "blocked"
     dependency["status"] = "deferred"
     return "deferred"
+
+
+def _entry_latest_outcome(entry: Any) -> str:
+    results = getattr(entry, "recent_results", ()) or ()
+    latest = results[-1] if results else {}
+    return str(latest.get("outcome") or "").strip().casefold()
+
+
+def _entry_dependency_result(entry: Any) -> str:
+    """Keep the one factual prerequisite result needed for a child recheck."""
+    results = getattr(entry, "recent_results", ()) or ()
+    latest = results[-1] if results else {}
+    outcome = _entry_latest_outcome(entry)
+    result = str(latest.get("result") or getattr(entry, "last_result", "") or "")
+    parts = [str(getattr(entry, "target", "") or "前置入口").strip()]
+    if outcome:
+        parts.append(outcome)
+    if result:
+        parts.append(result.strip())
+    return "：".join(part for part in parts if part)[:500]
 
 
 def _entry_owner_survey_status(
@@ -433,6 +508,23 @@ def _refresh_task_dependencies(host: AutonomousTraversalRuntime) -> None:
         _task_dependency_status(host, task_key)
 
 
+def _entry_released_a_dependent(
+    host: AutonomousTraversalRuntime,
+    entry_id: str,
+) -> bool:
+    released = False
+    for dependency in host.task_dependencies.values():
+        if (
+            isinstance(dependency, dict)
+            and dependency.get("status") == "recheck_after_prerequisite"
+            and dependency.get("rechecked_prerequisite_entry_id") == entry_id
+            and not dependency.get("prerequisite_release_consumed")
+        ):
+            dependency["prerequisite_release_consumed"] = True
+            released = True
+    return released
+
+
 def _defer_current_task(
     host: AutonomousTraversalRuntime,
     arguments: Dict[str, Any],
@@ -461,9 +553,26 @@ def _defer_current_task(
             "defer_current_task requires the latest exact Entry attempt to have "
             "no visible result, with failure_kind=null"
         )
-    candidates = [
-        entry for entry in host.entry_ledger.task_candidates()
+    current_key = _exploration_task_key(task)
+    matching_entries = [
+        entry for entry in host.entry_ledger.entries
         if _page_key(entry.target) == _page_key(target)
+    ]
+    previous_dependency = host.task_dependencies.get(current_key) or {}
+    if (
+        len(matching_entries) == 1
+        and str(previous_dependency.get("status") or "")
+        == "recheck_after_prerequisite"
+        and str(previous_dependency.get("rechecked_prerequisite_entry_id") or "")
+        == matching_entries[0].entry_id
+    ):
+        return (
+            "the same prerequisite was already handled for this Entry; use the "
+            "fresh target evidence to name a different concrete prerequisite"
+        )
+    candidates = [
+        entry for entry in matching_entries
+        if entry in host.entry_ledger.task_candidates()
     ]
     if len(candidates) != 1:
         return (
@@ -471,7 +580,6 @@ def _defer_current_task(
             f"found {len(candidates)} matches for {target!r}"
         )
     prerequisite = candidates[0]
-    current_key = _exploration_task_key(task)
     prerequisite_key = f"explore:{prerequisite.entry_id}"
     if prerequisite_key == current_key:
         return "an Entry cannot defer itself to itself"
@@ -489,6 +597,10 @@ def _defer_current_task(
         "prerequisite_target": prerequisite.target,
         "reason": reason[:500],
         "status": "deferred",
+        "previous_prerequisite_entry_id": str(
+            previous_dependency.get("rechecked_prerequisite_entry_id") or ""),
+        "recheck_count": 0,
+        "prerequisite_release_consumed": False,
     }
     return ""
 
@@ -638,6 +750,7 @@ def _defer_action_after_stage_transition(
 
 def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
     """Choose the graph-nearest open task, independent of task category."""
+    _refresh_task_dependencies(host)
     bound_state_id = _current_page_state_id(host)
     pages = list(host.protocol_map.pages)
     if not pages:
@@ -663,6 +776,17 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
     # is explicitly suspended.
     current = host.exploration_task
     current_key = _exploration_task_key(current)
+    if (
+        current is not None
+        and current.task_type == "explore_entry"
+        and _entry_released_a_dependent(host, current.entry_id)
+    ):
+        # A real prerequisite result, even one that contradicted its own
+        # expected outcome, gives its dependent one fresh recheck before this
+        # prerequisite is retried.
+        host.exploration_task = None
+        current = None
+        current_key = ""
     if (
         current is not None
         and current_key not in host.suspended_task_keys
@@ -755,6 +879,12 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
             and distance < 10**6
         ):
             candidates.append({
+                "dependency_priority": (
+                    0 if (
+                        host.task_dependencies.get(task_key, {}).get("status")
+                        == "recheck_after_prerequisite"
+                    ) else 1
+                ),
                 "distance": distance,
                 "order": host.task_creation_order[task_key],
                 "task": task,
@@ -810,6 +940,7 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
 
     if candidates:
         selected = min(candidates, key=lambda item: (
+            item["dependency_priority"],
             item["distance"],
             # At equal graph distance, finish an incomplete Region survey on
             # the current Page before leaving through a ready child Entry.

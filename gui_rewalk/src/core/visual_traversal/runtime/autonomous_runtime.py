@@ -24,6 +24,13 @@ from .autonomous_turn import (
 )
 
 
+def _nonnegative_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _page_state_id(
     host: "AutonomousTraversalRuntime", page_name: str,
     variant_name: str,
@@ -287,7 +294,7 @@ class AutonomousTraversalRuntime:
         self.entry_review_audits: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.entry_review_evidence_generation = 0
         self.region_probe_progress: Dict[str, Dict[str, Any]] = {}
-        self.task_dependencies: Dict[str, Dict[str, str]] = {}
+        self.task_dependencies: Dict[str, Dict[str, Any]] = {}
         self.task_creation_order: Dict[str, int] = {}
         self.next_task_creation_order = 1
         self.pending_region_mapping_context: Optional[Dict[str, Any]] = None
@@ -436,7 +443,14 @@ class AutonomousTraversalRuntime:
                         for field in (
                             "prerequisite_task_id", "prerequisite_entry_id",
                             "prerequisite_target", "reason", "status",
+                            "previous_prerequisite_entry_id",
+                            "rechecked_prerequisite_entry_id",
+                            "prerequisite_result", "failure_kind",
+                            "prerequisite_release_consumed",
                         )
+                    } | {
+                        "recheck_count": _nonnegative_int(
+                            record.get("recheck_count"))
                     }
                     for task_key, record in dependencies.items()
                     if str(task_key).strip() and isinstance(record, dict)

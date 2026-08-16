@@ -9,6 +9,10 @@ from PIL import Image
 from gui_rewalk.src.core.visual_traversal.runtime import autonomous_loop as loop
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_runtime import (
     AutonomousTraversalRuntime,
+    _checkpoint,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_context import (
+    _exploration_map_view,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
     _completion_gaps,
@@ -307,7 +311,12 @@ def test_deferred_entry_waits_for_unlock_then_becomes_runnable_again(tmp_path) -
 
     assert runtime.exploration_task is not None
     assert runtime.exploration_task.entry_id == input_entry
-    assert runtime.task_dependencies[f"explore:{input_entry}"]["status"] == "resolved"
+    dependency = runtime.task_dependencies[f"explore:{input_entry}"]
+    assert dependency["status"] == "recheck_after_prerequisite"
+    assert "Unlock" in dependency["prerequisite_result"]
+    view = _exploration_map_view(runtime, None)
+    assert view["task"]["前置重新检查"]["目标"] == "Unlock"
+    assert "最新截图" in view["task"]["前置重新检查"]["注意"]
 
 
 def test_defer_rejects_empty_and_cyclic_prerequisites_and_propagates_blocker(
@@ -346,17 +355,159 @@ def test_defer_rejects_empty_and_cyclic_prerequisites_and_propagates_blocker(
         assessment=assessment,
     ) == "prerequisite dependency would create a cycle"
 
-    runtime.entry_ledger.mark_no_effect_probe(
-        unlock_entry,
-        result="Unlock is visibly disabled too.",
-        classification="temporarily_unavailable",
-    )
+    runtime.entry_ledger.mark_unsafe_to_execute(
+        unlock_entry, reason="Unlock is blocked by the safety reviewer.")
     gaps = _completion_gaps(runtime)
 
+    assert any("prerequisite root “Unlock”" in gap for gap in gaps)
     assert any(
-        f"explore:{input_entry}: prerequisite “Unlock” was skipped or blocked"
-        in gap for gap in gaps
-    )
+        f"explore:{input_entry}: affected by prerequisite root “Unlock”"
+        in gap for gap in gaps)
+
+
+def test_prerequisite_no_visible_result_rechecks_once_but_inferred_does_not(
+    tmp_path,
+) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    target, prerequisite = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Disabled input"}, {"target": "Unlock"}],
+        source_state_id=home.state_id,
+    ).added
+    assessment = PreviousAssessment(
+        outcome="no_visible_change", reason="Input is disabled.",
+        matches_intent=False)
+    _sync_exploration_task(runtime)
+    assert _defer_current_task(
+        runtime, {"prerequisite_target": "Unlock", "reason": "Unlock is required."},
+        assessment=assessment) == ""
+    runtime.entry_ledger.mark_no_effect_probe(
+        prerequisite, result="Unlock was clicked without visible change.",
+        classification="temporarily_unavailable")
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == target
+    assert runtime.task_dependencies[f"explore:{target}"]["status"] == \
+        "recheck_after_prerequisite"
+
+    # An inferred representative is semantic reuse, not current-State evidence.
+    dependency = runtime.task_dependencies[f"explore:{target}"]
+    dependency["status"] = "deferred"
+    record = runtime.entry_ledger.get(prerequisite)
+    record.status = type(record.status).INFERRED
+    record.task_eligible = False
+    _sync_exploration_task(runtime)
+    assert runtime.task_dependencies[f"explore:{target}"]["status"] == "blocked"
+    assert runtime.task_dependencies[f"explore:{target}"]["failure_kind"] == \
+        "inferred_not_current_state_effect"
+
+
+def test_unexpected_prerequisite_result_releases_one_target_recheck(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    target, prerequisite = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Disabled input"}, {"target": "Unlock"}],
+        source_state_id=home.state_id).added
+    assessment = PreviousAssessment(
+        outcome="no_visible_change", reason="Input is disabled.",
+        matches_intent=False)
+    _sync_exploration_task(runtime)
+    assert _defer_current_task(
+        runtime, {"prerequisite_target": "Unlock", "reason": "Unlock is required."},
+        assessment=assessment) == ""
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == prerequisite
+    pending = runtime.entry_ledger.begin_explicit_action(
+        prerequisite, frame_id="home-frame", page_name="Home")
+    runtime.entry_ledger.finish_action(
+        pending.action_id, action_executed=True, outcome_verified=False,
+        result="Unlock opened an unexpected help panel.", destination_page="Home",
+        destination_state_id=home.state_id)
+    # The target recheck outranks the still-retryable prerequisite even when
+    # the prerequisite was created first.
+    runtime.task_creation_order[f"explore:{prerequisite}"] = 1
+    runtime.task_creation_order[f"explore:{target}"] = 2
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == target
+    dependency = runtime.task_dependencies[f"explore:{target}"]
+    assert dependency["status"] == "recheck_after_prerequisite"
+    assert dependency["prerequisite_release_consumed"] is True
+
+
+def test_rechecked_target_can_switch_to_new_prerequisite_not_repeat_old_one(
+    tmp_path,
+) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    target, first, second = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[
+            {"target": "Disabled input"}, {"target": "Unlock"},
+            {"target": "Enable editing"},
+        ], source_state_id=home.state_id).added
+    assessment = PreviousAssessment(
+        outcome="no_visible_change", reason="Input remains disabled.",
+        matches_intent=False)
+    _sync_exploration_task(runtime)
+    assert _defer_current_task(
+        runtime, {"prerequisite_target": "Unlock", "reason": "Unlock is required."},
+        assessment=assessment) == ""
+    pending = runtime.entry_ledger.begin_explicit_action(
+        first, frame_id="home-frame", page_name="Home")
+    runtime.entry_ledger.finish_action(
+        pending.action_id, action_executed=True, outcome_verified=True,
+        result="Unlock completed.", destination_page="Home",
+        destination_state_id=home.state_id)
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == target
+    assert _defer_current_task(
+        runtime, {"prerequisite_target": "Unlock", "reason": "Still disabled."},
+        assessment=assessment).startswith("the same prerequisite was already handled")
+    assert _defer_current_task(
+        runtime,
+        {"prerequisite_target": "Enable editing", "reason": "Visible edit lock remains."},
+        assessment=assessment) == ""
+    assert runtime.task_dependencies[f"explore:{target}"]["prerequisite_entry_id"] == second
+
+
+def test_prerequisite_recheck_survives_checkpoint_and_resume(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    target, prerequisite = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Disabled input"}, {"target": "Unlock"}],
+        source_state_id=home.state_id).added
+    assessment = PreviousAssessment(
+        outcome="no_visible_change", reason="Input is disabled.",
+        matches_intent=False)
+    _sync_exploration_task(runtime)
+    assert _defer_current_task(
+        runtime, {"prerequisite_target": "Unlock", "reason": "Unlock is required."},
+        assessment=assessment) == ""
+    pending = runtime.entry_ledger.begin_explicit_action(
+        prerequisite, frame_id="home-frame", page_name="Home")
+    runtime.entry_ledger.finish_action(
+        pending.action_id, action_executed=True, outcome_verified=True,
+        result="Unlock completed.", destination_page="Home",
+        destination_state_id=home.state_id)
+    _sync_exploration_task(runtime)
+    _checkpoint(runtime, [])
+
+    resumed = _runtime(tmp_path)
+    resumed.restore(str(tmp_path / "graph.json"))
+    dependency = resumed.task_dependencies[f"explore:{target}"]
+    assert dependency["status"] == "recheck_after_prerequisite"
+    assert dependency["rechecked_prerequisite_entry_id"] == prerequisite
+    _sync_exploration_task(resumed)
+    # A checkpoint has no fresh cursor screenshot.  Resume preserves the
+    # recheck fact but must not guess a route until the loop binds one.
+    assert resumed.exploration_task is None
+    assert resumed.graph.stop_reason == "unverified_route_remaining"
 
 
 def test_entry_waits_for_owner_survey_then_releases_after_review(tmp_path) -> None:

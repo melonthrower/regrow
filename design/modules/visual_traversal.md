@@ -1,6 +1,6 @@
 # 视觉遍历模块当前状态
 
-最后更新：2026-08-16
+最后更新：2026-08-17
 
 本文是 `gui_rewalk/src/core/visual_traversal/` 的当前真值。历史设计、旧实验和旧版超长
 模块文档已归档到 `design/changelog/visual_traversal_history_through_2026-07-19.md`。
@@ -242,6 +242,12 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Region 调查或 Entry Review 是入口任务的硬门槛：目标可早期建账，但不会进入可执行候选。调度先按 verified StateGraph
   最短跳数；同距离时仅当前 Page 的 Region 调查优先于 ready Entry，再按持久创建顺序，远处未调查 Region 不形成全局
   屏障。旧 Region probe progress 继续保存已结算操作证据及同质参数重复防护，但不再产生自由执行多个内部操作的任务。
+  当精确入口因当前截图的可见阻断而延后到另一个精确入口时，前置入口的实际结算不直接证明目标已解锁：真实
+  verified 结果、意外的真实结果或真实无可见变化结果只会把目标改为 `recheck_after_prerequisite`。该目标先于普通
+  ready 任务恢复，并沿已验证路线返回；同一主 Agent 在最新截图上重新定位和尝试目标。等价 inferred 只复用语义，
+  不能当作当前 State 的前置效果；安全阻断、不可达或其他终态跳过会
+  形成可追溯的根前置 gap 和受影响目标 gap。目标在一次重新检查后可改指向另一个精确前置，但不能反复指向同一个
+  已处理前置。该依赖/重新检查事实进入 checkpoint；resume 不从旧证据猜测条件已经满足。
   主 Agent继续负责观察、页面/浮层理解、实际路线、中间动作、干扰恢复、循环判断和完成提议；该任务复用现有主 Agent、
   Click Reviewer 和动作结算，不新增 specialist 调用。stateless specialist 仍只在 Page Identity、Region、Entry、
   Interruption Handler 或 Click Reviewer 的原有局部边界调用。`--autonomous-backend codex_cli` 仅保留为显式调试路径，

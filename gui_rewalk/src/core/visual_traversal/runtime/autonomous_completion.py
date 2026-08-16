@@ -106,6 +106,7 @@ def _completion_gaps(
     host: AutonomousTraversalRuntime,
 ) -> List[str]:
     gaps: List[str] = []
+    reported_prerequisite_roots: set[str] = set()
     for task_key in sorted(host.suspended_task_keys):
         gaps.append(
             f"{task_key}: task is blocked after repeated framework rejections")
@@ -114,9 +115,20 @@ def _completion_gaps(
             continue
         status = _task_dependency_status(host, task_key)
         if status == "blocked":
+            prerequisite_target = str(
+                dependency.get("prerequisite_target") or "前置入口")
+            prerequisite_entry_id = str(
+                dependency.get("prerequisite_entry_id") or "")
+            root_key = prerequisite_entry_id or prerequisite_target
+            if root_key not in reported_prerequisite_roots:
+                reported_prerequisite_roots.add(root_key)
+                result = str(dependency.get("prerequisite_result") or "")
+                gaps.append(
+                    f"prerequisite root “{prerequisite_target}” failed or was skipped"
+                    + (f": {result}" if result else ""))
             gaps.append(
-                f"{task_key}: prerequisite “{dependency.get('prerequisite_target')}” "
-                "was skipped or blocked; dependent task cannot run")
+                f"{task_key}: affected by prerequisite root “{prerequisite_target}”; "
+                "dependent task cannot run")
         elif status == "deferred":
             gaps.append(
                 f"{task_key}: awaits prerequisite “{dependency.get('prerequisite_target')}”")

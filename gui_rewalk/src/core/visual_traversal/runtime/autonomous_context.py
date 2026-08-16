@@ -538,6 +538,15 @@ def _exploration_map_view(
             and owner_audit.get("status") == "complete"
             else "未完成"
         )
+        dependency = host.task_dependencies.get(task.task_id) or {}
+        if dependency.get("status") == "recheck_after_prerequisite":
+            task_view["前置重新检查"] = {
+                "目标": str(
+                    dependency.get("prerequisite_target") or ""),
+                "真实结果": str(
+                    dependency.get("prerequisite_result") or ""),
+                "注意": "按最新截图重新判断当前目标；前置已处理不等于条件已满足。",
+            }
         if phase in {
             "review_identity", "review_page_identity",
             "review_variant_identity",

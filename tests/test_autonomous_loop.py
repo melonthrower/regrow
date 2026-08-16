@@ -6397,6 +6397,113 @@ def test_entry_reviewer_cannot_change_the_formal_region_partition(
     assert "timer" not in runtime.entry_review_deferred_frames
 
 
+def test_focused_entry_review_ignores_exact_existing_entries_from_other_region(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[
+                {
+                    "name": "Time display",
+                    "bbox_1000": [0, 0, 1000, 400],
+                    "coverage_complete": True,
+                },
+                {
+                    "name": "Clock dial",
+                    "bbox_1000": [0, 400, 1000, 1000],
+                    "coverage_complete": False,
+                },
+            ],
+            new_entries=[{
+                "region_name": "Time display",
+                "target": "Hour display",
+                "control_type": "input",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+        region_reviewed=True,
+        review_region_names=["Time display"],
+    ) == ""
+    runtime.entry_reviewer = lambda _request: {
+        "independent_entries": [{
+            "region_name": "Time display",
+            "target": "Hour display",
+            "control_type": "input",
+        }],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "The exact visible input remains valid.",
+    }
+    assert loop._review_pending_entries(runtime, screenshot, []) == ""
+    assert len(runtime.entry_ledger.entries) == 1
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Clock dial",
+                "bbox_1000": [0, 400, 1000, 1000],
+                "coverage_complete": True,
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+        region_reviewed=True,
+        review_region_names=["Clock dial"],
+    ) == ""
+    runtime.entry_reviewer = lambda _request: {
+        "independent_entries": [{
+            "region_name": "Time display",
+            "target": "Hour display",
+            "control_type": "input",
+        }],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": (
+            "The full-page exhaustive list repeats the known input; "
+            "the focused dial has no discrete entry."
+        ),
+    }
+    history = []
+
+    assert loop._review_pending_entries(runtime, screenshot, history) == ""
+    assert runtime.pending_entry_review is None
+    assert len(runtime.entry_ledger.entries) == 1
+    assert history[-1]["status"] == "accepted"
+    normalized = next(
+        item for item in history
+        if item.get("kind") == "entry_review_scope_normalized"
+    )
+    assert normalized["ignored_existing_entries"] == [{
+        "region_name": "Time display",
+        "target": "Hour display",
+        "entry_id": "ae1",
+    }]
+    assert runtime.entry_review_audits["timer"]["clock dial"][
+        "status"] == "complete"
+
+
 def test_same_batch_entry_waits_for_owner_region_without_own_correction(
     tmp_path,
 ) -> None:

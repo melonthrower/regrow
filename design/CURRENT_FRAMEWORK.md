@@ -105,6 +105,8 @@ Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保�
 不能用后续波动结论重新完成该 Region，新帧到来后才能复查并清除标记。
 `deferred_regions` 只对本轮 `coverage_audit_regions` 生效；Reviewer 若保守地附带了审计范围外的 Region，runtime
 将其记录为无效的越界延期并忽略，不改写该 Region 原有的 incomplete/complete 事实，也不因此重试同一 Reviewer。
+聚焦复核中若穷尽列表重复返回审计范围外、但已在当前 Page 正式 Entry 账本中存在且 `control_type` 一致的精确
+`(Region,target)`，runtime 同样只记录 normalization 并忽略；真正新的、类型冲突或未知 Region 条目仍拒绝，不能借此跨审计范围补写事实。
 Entry Reviewer 直接查看当前完整截图、精确的正式 Region、主 Agent 候选和已有入口；它必须逐一检查
 `coverage_audit_regions`，不能把“主 Agent 没报候选”当成“没有入口”。这条路径不接入 OmniParser、本地控件检测框、
 SoM 或第二套视觉 inventory，Region 与入口结论仍来自 VLM 对整图和框架账本的裁决。每个

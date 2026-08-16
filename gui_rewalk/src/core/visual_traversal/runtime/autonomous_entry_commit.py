@@ -620,6 +620,41 @@ def _apply_entry_review(
         key: item for key, item in independent_by_key.items()
         if key not in candidate_keys
     }
+    existing_entry_by_key = {
+        _entry_review_key({
+            "region_name": entry.region_name,
+            "target": entry.target,
+        }): entry
+        for entry in host.entry_ledger.entries
+        if _page_key(entry.page_name) == _page_key(pending_page)
+    }
+    ignored_existing_outside_scope = []
+    for key, item in list(missed_by_key.items()):
+        if _page_key(item.get("region_name")) in audit_region_keys:
+            continue
+        existing = existing_entry_by_key.get(key)
+        if (
+            existing is None
+            or str(item.get("control_type") or "control").strip()
+            != str(existing.control_type or "control").strip()
+        ):
+            continue
+        ignored_existing_outside_scope.append({
+            "region_name": existing.region_name,
+            "target": existing.target,
+            "entry_id": existing.entry_id,
+        })
+        missed_by_key.pop(key, None)
+    if ignored_existing_outside_scope:
+        history.append({
+            "kind": "entry_review_scope_normalized",
+            "screen": pending_page,
+            "ignored_existing_entries": ignored_existing_outside_scope,
+            "detail": (
+                "Ignored exact existing Entries repeated outside this focused "
+                "coverage audit; no Entry or coverage fact was changed."
+            ),
+        })
     unknown_regions = sorted({
         str(item.get("region_name") or "")
         for item in missed_by_key.values()

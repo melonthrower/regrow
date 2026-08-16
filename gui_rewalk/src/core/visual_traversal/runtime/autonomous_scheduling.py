@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence
 
+import networkx as nx
+
 from .autonomous_action_tools import action_tool_catalog
 from .autonomous_agent import INTERRUPTION_ROUND_LIMIT
 from .autonomous_context import (
@@ -79,6 +81,14 @@ def _covered_entry_click_issue(
         return ""
     if record.status.value not in {"verified", "inferred"}:
         return ""
+    task = host.exploration_task
+    if (
+        task is not None
+        and task.phase in {"route_to_page", "route_to_source"}
+        and task.route_hint
+        and str(task.route_hint[0].get("entry_id") or "").strip() == entry_id
+    ):
+        return ""
     return (
         f"entry {entry_id} is already {record.status.value}; no exploration_task "
         "requires another functional probe"
@@ -126,8 +136,13 @@ def _region_probe_action_issue(
         )
     if decision.point_1000 is None:
         return ""
-    region_name = _region_for_point(
-        _region_state(host, page_name), decision.point_1000)
+    region_state = _region_state(host, page_name)
+    region_bbox = (region_state.snapshot().get("current_bboxes") or {}).get(
+        _page_key(task.region_name)
+    )
+    if not isinstance(region_bbox, dict) or not region_bbox.get("bbox_1000"):
+        return ""
+    region_name = _region_for_point(region_state, decision.point_1000)
     if _page_key(region_name) != _page_key(task.region_name):
         return (
             f"the pointer is inside Region {region_name!r}, but the assigned "
@@ -223,56 +238,118 @@ def _region_probe_evidence_priority(
     host: AutonomousTraversalRuntime, region_ref: str,
 ) -> int:
     evidence = _region_probe_capability_evidence(host, region_ref)
-    levels = {item["verification_level"] for item in evidence}
-    if "discovered" in levels:
-        return 0
-    if "executable" in levels:
-        return 1
-    return 2 if not evidence else 3
+    return 0 if not evidence else 1
 
 
 def _region_probe_reason(
     host: AutonomousTraversalRuntime, region_ref: str,
 ) -> str:
     evidence = _region_probe_capability_evidence(host, region_ref)
-    needs_repeat = [
-        str(item["name"]) for item in evidence
-        if item["verification_level"] == "discovered"
-    ]
-    if needs_repeat:
-        names = ", ".join(needs_repeat[:3])
-        return (
-            f"{names} currently has only one supported before/after effect "
-            "observation for one repeatable recipe. If the state can be "
-            "restored safely, independently repeat that semantic operation "
-            "once; otherwise explain the visible obstacle and continue with "
-            "another core operation or close this Region."
-        )
-    needs_discrimination = [
-        str(item["name"]) for item in evidence
-        if item["verification_level"] == "executable"
-    ]
-    if needs_discrimination:
-        names = ", ".join(needs_discrimination[:3])
-        return (
-            f"{names} has repeated execution evidence, but its visible effect "
-            "is not stable enough for effect verification. Use at most one "
-            "safe, visually grounded discriminating check; do not enumerate "
-            "homogeneous choices. Otherwise continue or close the Region with "
-            "the concrete visual reason."
-        )
     if evidence:
+        names = ", ".join(str(item["name"]) for item in evidence[:3])
         return (
-            "Previously observed capabilities in this Region are already "
-            "effect-verified. Do not repeat them solely to add evidence; probe "
-            "another safe visible core operation or close the Region with a "
-            "concrete visual reason."
+            f"{names} already demonstrates its operation type for traversal "
+            "coverage. Its separate evidence-verification level does not "
+            "require another GUI action. Do not repeat the same control with "
+            "different homogeneous values; probe a distinct safe visible core "
+            "operation, or close this Region when none remains."
         )
     return (
         "This formal Region has no supported business-effect observation yet. "
         "Probe one safe visible core operation or close it with a concrete "
         "visual reason when none exists."
     )
+
+
+def _region_probe_state_ids(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    region_name: str,
+) -> List[str]:
+    region_ref = _region_probe_ref(host, page_name, region_name)
+    group = next((
+        item for item in host.region_registry.candidates()
+        if str(item.get("region_ref") or "").strip() == region_ref
+    ), None)
+    occurrence = next((
+        item for item in (group or {}).get("occurrences") or []
+        if _page_key(item.get("page_name")) == _page_key(page_name)
+        and _page_key(item.get("region_name")) == _page_key(region_name)
+    ), None)
+    return sorted({
+        str(state_id).strip()
+        for state_id in (occurrence or {}).get("state_ids") or []
+        if str(state_id).strip()
+    })
+
+
+def _region_probe_state_route_hint(
+    host: AutonomousTraversalRuntime,
+    target_state_ids: Sequence[str],
+) -> List[Dict[str, Any]]:
+    current_state_id = _current_page_state_id(host)
+    if not current_state_id or current_state_id in target_state_ids:
+        return []
+    graph = host.graph.routing_graph
+    paths: List[List[str]] = []
+    for target_state_id in target_state_ids:
+        try:
+            paths.append(nx.shortest_path(
+                graph, current_state_id, str(target_state_id)))
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            continue
+    if not paths:
+        return []
+    path = min(paths, key=lambda item: (len(item), item[-1]))
+
+    def state_name(state_id: str) -> str:
+        node = graph.nodes[state_id]
+        page_name = str(node.get("page_name") or "current page").strip()
+        facts = node.get("observed_facts") or {}
+        signature = node.get("variant_signature") or {}
+        variant_name = str(
+            facts.get("variant_name")
+            or signature.get("variant_name")
+            or ""
+        ).strip()
+        return (
+            f"{page_name} ({variant_name})" if variant_name else page_name
+        )
+
+    route: List[Dict[str, Any]] = []
+    for source_state_id, target_state_id in zip(path, path[1:]):
+        edge = graph[source_state_id][target_state_id]
+        element_id = str(edge.get("element_id") or "").strip()
+        entry_id = (
+            element_id.split(":", 1)[1]
+            if element_id.startswith("autonomous-entry:") else ""
+        )
+        if entry_id:
+            try:
+                entry = host.entry_ledger.get(entry_id)
+            except KeyError:
+                entry_id = ""
+            else:
+                if entry.status.value not in {"verified", "inferred"}:
+                    entry_id = ""
+        action = edge.get("action") or {}
+        selector = action.get("selector") or {}
+        step = {
+            "from": state_name(source_state_id),
+            "via": str(
+                edge.get("element_label")
+                or selector.get("element_label")
+                or edge.get("semantic_description")
+                or "visible verified route control"
+            ).strip(),
+            "action": str(action.get("action_type") or "CLICK").strip(),
+            "to": state_name(target_state_id),
+            "provenance": "landing_verified",
+        }
+        if entry_id:
+            step["entry_id"] = entry_id
+        route.append(step)
+    return route
 
 
 def _region_probe_task(
@@ -283,6 +360,19 @@ def _region_probe_task(
         host.region_probe_progress.get(region_ref) or {}) + 1
     page_name = str(candidate["page_name"])
     region_name = str(candidate["region_name"])
+    current_state_id = _current_page_state_id(host)
+    target_state_ids = _region_probe_state_ids(
+        host, page_name, region_name)
+    needs_state_route = bool(
+        current_state_id
+        and target_state_ids
+        and current_state_id not in target_state_ids
+    )
+    route_hint = (
+        _region_probe_state_route_hint(host, target_state_ids)
+        if needs_state_route
+        else host.protocol_map.route_hint(page_name)
+    )
     return ExplorationTask(
         task_type="probe_region",
         task_id=f"probe:{region_ref}:{attempt_number}",
@@ -293,10 +383,11 @@ def _region_probe_task(
         phase=(
             "probe_region"
             if _page_key(host.protocol_map.current_page) == _page_key(page_name)
+            and not needs_state_route
             else "route_to_page"
         ),
         reason=_region_probe_reason(host, region_ref),
-        route_hint=host.protocol_map.route_hint(page_name),
+        route_hint=route_hint,
     )
 
 
@@ -623,7 +714,16 @@ def _dynamic_tool_catalog(
     host: AutonomousTraversalRuntime,
     screenshot: bytes,
     history: Sequence[Dict[str, Any]] = (),
+    *,
+    identity_stage: str = "",
 ) -> List[Dict[str, Any]]:
+    if str(identity_stage or "").strip().casefold() in {"page", "variant"}:
+        return [
+            item for item in available_tool_catalog(pending_identity=False)
+            if item.get("name") in {
+                "page_identity", "report_record_error", "handle_interruption",
+            }
+        ]
     task_type = (
         host.exploration_task.task_type
         if host.exploration_task is not None else "survey_page"
@@ -743,6 +843,28 @@ def _repeat_task_frame_action_issue(
     return ""
 
 
+def _covered_region_probe_operation_issue(
+    host: AutonomousTraversalRuntime,
+    operation_key: str,
+) -> str:
+    """Reject a settled value-input operation already covered in this Region."""
+    task = host.exploration_task
+    if (not operation_key or task is None
+            or task.task_type != "probe_region"
+            or task.phase != "probe_region"):
+        return ""
+    region_ref = _region_probe_ref(host, task.page_name, task.region_name)
+    progress = host.region_probe_progress.get(region_ref) or {}
+    if operation_key not in (progress.get("covered_operations") or []):
+        return ""
+    return (
+        "This reviewed input operation is already covered for traversal. "
+        "Changing only its input value is another homogeneous example, not a "
+        "new core operation. Probe a different visible operation or call "
+        "complete_region_probe when none remains."
+    )
+
+
 def _repeat_task_frame_record_error_issue(
     history: Sequence[Dict[str, Any]],
     *,
@@ -838,6 +960,20 @@ def _complete_region_probe(
                 "binding. Re-survey it before closing capability probing."
             ),
         })
+    current_state_id = _current_page_state_id(host)
+    if current_state_id:
+        occurrence_states = _region_probe_state_ids(
+            host, task.page_name, task.region_name)
+        if occurrence_states and current_state_id not in occurrence_states:
+            return ToolEvidence("rejected", {
+                "feedback": (
+                    f"Region {task.region_name!r} is registered on another "
+                    "material Variant of this Page, not the current Variant. "
+                    "Its absence here is not completion evidence. Use a "
+                    "visible safe Entry or known route to reveal that Region, "
+                    "then judge its remaining internal operations."
+                ),
+            })
     progress = host.region_probe_progress.setdefault(region_ref, {})
     progress.update({
         "status": "complete",
@@ -876,6 +1012,12 @@ def _record_region_probe_attempt(
         "completed_attempts": _probe_attempt_count(progress) + 1,
         "last_completed_task_id": task_id,
     })
+    operation_key = str(
+        evidence.get("region_probe_operation_key") or "").strip()
+    if operation_key:
+        covered = progress.setdefault("covered_operations", [])
+        if operation_key not in covered:
+            covered.append(operation_key)
     if (host.exploration_task is not None
             and host.exploration_task.task_id == task_id):
         host.exploration_task = None

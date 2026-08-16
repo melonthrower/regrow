@@ -19,14 +19,17 @@ from .autonomous_recovery import (
 
 from .autonomous_action_execution import (
     _capture_pending_assessment,
+    _close_unverified_pending_action,
     _convert_action_tool,
     _prepare_action_attempt,
+    _primitive,
     _settle_pending_action,
 )
 from .autonomous_region_tools import screenshot_frame_id
 from .autonomous_context import (
     _arrival_context_view,
     _exploration_map_view,
+    _identity_stage,
     _latest_gui_action_context,
     _region_state,
     _stage_signature,
@@ -43,12 +46,14 @@ from .autonomous_entry_commit import (
 )
 from .autonomous_page_commit import _apply_main_agent_page_update
 from .autonomous_page_update import (
+    _commit_landing_variant,
     _page_identity_feedback,
     _pending_tool_view,
     _reject_no_change_identity_conflict,
     _review_page_identity,
     _region_review_required,
     _review_region_proposal,
+    _select_landing_page,
 )
 from .autonomous_prompt import (
     _invalid_turn_correction,
@@ -248,6 +253,9 @@ def _dispatch_tool_call(
     page_identity_context: Optional[Dict[str, Any]] = None,
 ) -> None:
     decision = turn.decision
+    identity_stage = str(
+        (page_identity_context or {}).get("identity_stage") or "combined"
+    ).strip().casefold()
     feedback = (
         host.identity_feedback if decision.tool_name == "page_identity" else None
     )
@@ -291,11 +299,25 @@ def _dispatch_tool_call(
             error_kind == "page_identity"
         ):
             challenge_context = dict(page_identity_context or {})
-            challenge_context["page_identity_dispute"] = {
-                "framework_current_page": current_page,
+            reopened_from_variant = bool(
+                challenge_context.pop("_reopened_from_variant", False))
+            disputed_staged_page = str(
+                challenge_context.pop("_disputed_staged_page", "")
+                or ""
+            ).strip()
+            dispute_context = {
                 "observed_problem": str(
                     decision.tool_arguments.get("observed_problem") or ""),
             }
+            if disputed_staged_page:
+                dispute_context.update({
+                    "disputed_staged_page": disputed_staged_page,
+                    "trusted_source_page": current_page,
+                })
+                evidence.data["disputed_staged_page"] = disputed_staged_page
+            else:
+                dispute_context["framework_current_page"] = current_page
+            challenge_context["page_identity_dispute"] = dispute_context
             recent_action = _latest_gui_action_context(history)
             if recent_action:
                 challenge_context["recent_action"] = recent_action
@@ -303,7 +325,11 @@ def _dispatch_tool_call(
                 "suspected_pages": list(host.protocol_map.pages),
                 "proposed_new_name": (
                     turn.screen_name
-                    if _page_key(turn.screen_name) != _page_key(current_page)
+                    if (
+                        not reopened_from_variant
+                        and _page_key(turn.screen_name)
+                        != _page_key(current_page)
+                    )
                     else ""
                 ),
                 "reason": str(
@@ -327,6 +353,7 @@ def _dispatch_tool_call(
                 identity_evidence.status,
                 identity_evidence.data,
                 pending_review=identity_pending,
+                stage=identity_stage,
             )
             evidence.data["feedback"] = (
                 str(evidence.data.get("feedback") or "").strip()
@@ -338,6 +365,7 @@ def _dispatch_tool_call(
                     status=identity_evidence.status,
                     data=dict(identity_evidence.data),
                     arguments=identity_arguments,
+                    stage=identity_stage,
                 )
     if decision.tool_name == "page_identity":
         host.identity_feedback = None
@@ -345,12 +373,14 @@ def _dispatch_tool_call(
             evidence.status,
             evidence.data,
             pending_review=evidence.status in {"known", "new"},
+            stage=identity_stage,
         )
         if evidence.status in {"known", "new"}:
             host.pending_page_identity = PendingPageIdentity(
                 status=evidence.status,
                 data=dict(evidence.data),
                 arguments=dict(decision.tool_arguments),
+                stage=identity_stage,
             )
     host.tool_images = list(evidence.images)
     host.tool_image_labels = list(evidence.image_labels)
@@ -437,6 +467,96 @@ def _review_click(
     return approved, dict(result)
 
 
+def _execute_pre_registration_interruption(
+    host: AutonomousTraversalRuntime,
+    screenshot: bytes,
+    decision: AutonomousDecision,
+    history: List[Dict[str, Any]],
+    *,
+    pending: Optional[PendingAction],
+    screen_name: str,
+    source_page: str,
+) -> Optional[Dict[str, Any]]:
+    """Execute reviewed recovery without registering the obstructed frame."""
+    click_review: Dict[str, Any] = {}
+    if decision.action == "CLICK":
+        approved, click_review = _review_click(host, screenshot, decision)
+        if not approved:
+            detail = str(
+                click_review.get("reason")
+                or "independent click review rejected the interruption target"
+            )
+            history.append({
+                "kind": "click_review",
+                "screen": screen_name,
+                "action": decision.action,
+                "target": decision.target,
+                "outcome": "not_executed",
+                "detail": detail,
+                "review": click_review,
+                "pre_registration_recovery": True,
+                "rejection": _rejection_feedback(
+                    "click_review_rejected", detail),
+            })
+            return None
+    primitive = _primitive(host, screenshot, decision)
+    if primitive is None:
+        history.append({
+            "kind": "action",
+            "screen": screen_name,
+            "action": decision.action,
+            "target": decision.target,
+            "outcome": "not_executed",
+            "detail": "the interruption action could not be converted",
+            "pre_registration_recovery": True,
+        })
+        return None
+    try:
+        observation = host.env.step(primitive, pause=2.0)
+        if not (observation or {}).get("screenshot"):
+            observation = host.fresh_observation(observation or {})
+    except Exception as exc:
+        history.append({
+            "kind": "action",
+            "screen": screen_name,
+            "action": decision.action,
+            "target": decision.target,
+            "outcome": "execution_error",
+            "detail": str(exc)[:500],
+            "pre_registration_recovery": True,
+        })
+        return None
+    frame_changed = bool(
+        (observation or {}).get("screenshot")
+        and observation["screenshot"] != screenshot
+    )
+    if frame_changed:
+        host.pending_page_identity = None
+        host.pending_landing_page = None
+        host.identity_feedback = None
+        host.protocol_map.current_page = ""
+        host.protocol_map.current_variant = ""
+        if pending is not None:
+            pending.assessment = None
+            pending.evidence.pop("first_model_assessment", None)
+    host.action_count += 1
+    history.append({
+        "kind": "action",
+        "screen": screen_name,
+        "source_page": source_page,
+        "action": decision.action,
+        "target": decision.target,
+        "reason": decision.reason,
+        "outcome": "executed",
+        "pre_registration_recovery": True,
+        "obstructed_frame_registered": False,
+        "frame_changed": frame_changed,
+        "semantic_graph_recorded": False,
+        "click_review": click_review,
+    })
+    return observation
+
+
 def run_autonomous_traversal(
     host: AutonomousTraversalRuntime,
     initial_obs: Dict[str, Any],
@@ -464,17 +584,20 @@ def run_autonomous_traversal(
             history,
             turn_records,
             progress_made=(current_progress_token != rejection_progress_token),
+            pending_action=pending is not None,
         )
         rejection_history_cursor = len(history)
         rejection_progress_token = current_progress_token
         if should_stop:
             if pending is not None:
-                host.graph.update_action_event(
-                    pending.event_index,
-                    outcome="assessment_unavailable",
-                    detail="Traversal stopped after repeated rejected Agent turns",
-                    landing_verified=False,
-                    committed=False,
+                _close_unverified_pending_action(
+                    host,
+                    pending,
+                    history,
+                    detail=(
+                        "The GUI action was executed, but repeated rejected "
+                        "Agent turns left its landing unverified."
+                    ),
                 )
             break
         app_scope_status, recovered_observation = _handle_outside_target_app(
@@ -484,6 +607,7 @@ def run_autonomous_traversal(
         if app_scope_status == "recovered":
             observation = recovered_observation or observation
             pending = None
+            host.pending_landing_page = None
             _checkpoint(host, history)
             continue
         current_frame_id = screenshot_frame_id(screenshot)
@@ -496,6 +620,7 @@ def run_autonomous_traversal(
         if (host.max_actions > 0
                 and pending is None
                 and host.pending_entry_review is None
+                and not _identity_stage(host, pending)
                 and host.action_count >= host.max_actions):
             host.graph.stop_reason = "max_actions"
             break
@@ -510,7 +635,8 @@ def run_autonomous_traversal(
                 ),
             })
             break
-        stage_before_turn = _stage_signature(host)
+        identity_stage = _identity_stage(host, pending)
+        stage_before_turn = _stage_signature(host, pending)
         if stage_before_turn[0] == "review_entries":
             decisions += 1
             _review_pending_entries(host, screenshot, history)
@@ -522,6 +648,13 @@ def run_autonomous_traversal(
             host,
             screenshot,
             history,
+            identity_stage=identity_stage,
+        )
+        exploration_view = _exploration_map_view(
+            host, pending, current_screenshot=screenshot)
+        previous_screenshot = (
+            pending.source.screenshot
+            if pending is not None and pending.assessment is None else None
         )
 
         turn = host.decision_agent.decide(
@@ -531,9 +664,8 @@ def run_autonomous_traversal(
             platform=host.platform,
             actions_used=host.action_count,
             max_actions=host.max_actions,
-            previous_screenshot=(pending.source.screenshot if pending else None),
-            exploration_map=_exploration_map_view(
-                host, pending, current_screenshot=screenshot),
+            previous_screenshot=previous_screenshot,
+            exploration_map=exploration_view,
             tool_images=host.tool_images,
             tool_image_labels=host.tool_image_labels,
             pending_identity=_pending_tool_view(host),
@@ -548,8 +680,13 @@ def run_autonomous_traversal(
                 getattr(host.decision_agent, "last_error", "")
                 or "The model did not return a valid Agent turn."
             )[:500]
+            model_error_kind = str(
+                getattr(host.decision_agent, "last_error_kind", "")
+                or ""
+            )[:40]
             correction = _invalid_turn_correction(
                 model_error=model_error,
+                model_error_kind=model_error_kind,
             )
             history.append({
                 "kind": "model_error",
@@ -574,6 +711,10 @@ def run_autonomous_traversal(
             continue
 
         decision = turn.decision
+        interruption_call = (
+            decision.action == "CALL_TOOL"
+            and decision.tool_name == "handle_interruption"
+        )
         reported_page = host.protocol_map.canonical_page_name(
             turn.registration.matched_page_name)
         reported_variant = (
@@ -591,12 +732,13 @@ def run_autonomous_traversal(
                 if turn.registration.identity in {"known", "new"} else ""
             )
         )
-        if _reject_no_change_identity_conflict(
+        if not interruption_call and _reject_no_change_identity_conflict(
             pending,
             turn,
             settlement_page,
             reported_variant,
             history,
+            compare_variant=identity_stage != "page",
         ):
             observation = host.fresh_observation(observation)
             _checkpoint(host, history)
@@ -612,18 +754,23 @@ def run_autonomous_traversal(
             .strip().casefold() == "page_identity"
         )
         identity_resolution_call = identity_tool_call or identity_dispute_call
+        registration_deferral_call = (
+            identity_resolution_call
+            or (interruption_call and identity_stage in {"page", "variant"})
+        )
         current_page = host.protocol_map.current_page
         current_variant = host.protocol_map.current_variant
         unreviewed_variant_proposal = bool(
             host.pending_page_identity is None
             and turn.registration.identity == "known"
             and turn.registration.variant_identity == "new"
-            and not identity_resolution_call)
+            and not registration_deferral_call)
         semantic_identity_conflict = bool(
-            pending is None
+            not identity_stage
+            and pending is None
             and host.pending_page_identity is None
             and current_page
-            and not identity_resolution_call
+            and not registration_deferral_call
             and (
                 turn.registration.identity != "known"
                 or reported_page != current_page
@@ -682,22 +829,40 @@ def run_autonomous_traversal(
             _checkpoint(host, history)
             continue
         if (scene is None and not page_review_handled
-                and not identity_resolution_call):
-            canonical_page, identity_issue = host.protocol_map.observe(
-                name=turn.screen_name,
-                summary=turn.screen_name,
-                identity=turn.registration.identity,
-                matched_page_name=turn.registration.matched_page_name,
-                surface_kind="other",
-                regions=(),
-                screenshot=screenshot,
-                variant_name=turn.registration.variant_name,
-                variant_identity=turn.registration.variant_identity,
-                visible_predicates=turn.registration.visible_predicates,
-                commit_regions=False,
-            )
-            if not identity_issue:
-                scene = _register_scene(host, screenshot, turn, canonical_page)
+                and not registration_deferral_call):
+            if identity_stage == "page":
+                identity_issue = _select_landing_page(host, turn)
+                page_review_handled = True
+            elif identity_stage == "variant":
+                scene, identity_issue = _commit_landing_variant(
+                    host, turn, screenshot)
+            else:
+                known_page = host.protocol_map.canonical_page_name(
+                    turn.registration.matched_page_name
+                )
+                page_facts = (
+                    host.protocol_map.pages.get(known_page, {})
+                    if turn.registration.identity == "known"
+                    else {}
+                )
+                canonical_page, identity_issue = host.protocol_map.observe(
+                    name=turn.screen_name,
+                    summary=str(
+                        page_facts.get("summary") or turn.screen_name),
+                    identity=turn.registration.identity,
+                    matched_page_name=turn.registration.matched_page_name,
+                    surface_kind=str(
+                        page_facts.get("surface_kind") or "other"),
+                    regions=(),
+                    screenshot=screenshot,
+                    variant_name=turn.registration.variant_name,
+                    variant_identity=turn.registration.variant_identity,
+                    visible_predicates=turn.registration.visible_predicates,
+                    commit_regions=False,
+                )
+                if not identity_issue:
+                    scene = _register_scene(
+                        host, screenshot, turn, canonical_page)
         if (scene is not None and not identity_issue
                 and host.pending_connection):
             host.protocol_map.connect(
@@ -731,7 +896,7 @@ def run_autonomous_traversal(
                 host,
                 pending,
                 scene,
-                turn.previous,
+                pending.assessment or turn.previous,
                 history,
                 identity_issue=identity_issue,
             )
@@ -808,7 +973,7 @@ def run_autonomous_traversal(
             break
 
         _sync_exploration_task(host)
-        stage_after_observation = _stage_signature(host)
+        stage_after_observation = _stage_signature(host, pending)
         decision = _defer_action_after_stage_transition(
             history,
             task_before_sync,
@@ -826,6 +991,7 @@ def run_autonomous_traversal(
         if (host.max_actions > 0
                 and pending is None
                 and host.pending_entry_review is None
+                and not _identity_stage(host, pending)
                 and host.action_count >= host.max_actions):
             host.graph.stop_reason = "max_actions"
             break
@@ -867,7 +1033,7 @@ def run_autonomous_traversal(
 
         if decision.action == "NONE":
             no_stage_progress = (
-                _stage_signature(host) == stage_before_turn
+                _stage_signature(host, pending) == stage_before_turn
                 and _rejection_progress_token(host) == current_progress_token
             )
             record = {
@@ -978,9 +1144,92 @@ def run_autonomous_traversal(
                     _checkpoint(host, history)
                     continue
                 decision = planned_action
+                if (
+                    scene is None
+                    and identity_stage in {"page", "variant"}
+                    and decision.action == "WAIT"
+                ):
+                    host.pending_page_identity = None
+                    host.identity_feedback = None
+                    if pending is not None:
+                        pending.assessment = None
+                        pending.evidence.pop("first_model_assessment", None)
+                if (
+                    scene is None
+                    and identity_stage in {"page", "variant"}
+                    and decision.action in {"CLICK", "HOVER", "BACK"}
+                ):
+                    if (
+                        host.max_actions > 0
+                        and host.action_count >= host.max_actions
+                    ):
+                        history.append({
+                            "kind": "action",
+                            "screen": turn.screen_name,
+                            "action": decision.action,
+                            "target": decision.target,
+                            "outcome": "not_executed",
+                            "detail": (
+                                "the action budget is exhausted; only the "
+                                "pending landing may still be settled"
+                            ),
+                            "pre_registration_recovery": True,
+                            "rejection": _rejection_feedback(
+                                "max_actions_reached",
+                                "the action budget is exhausted",
+                            ),
+                        })
+                        observation = host.fresh_observation(observation)
+                        _checkpoint(host, history)
+                        continue
+                    recovered = _execute_pre_registration_interruption(
+                        host,
+                        screenshot,
+                        decision,
+                        history,
+                        pending=pending,
+                        screen_name=turn.screen_name,
+                        source_page=(
+                            pending.source.page_name
+                            if pending is not None
+                            else host.protocol_map.current_page
+                        ),
+                    )
+                    observation = (
+                        recovered
+                        if recovered is not None
+                        else host.fresh_observation(observation)
+                    )
+                    _checkpoint(host, history)
+                    continue
             else:
+                disputed_staged_page = ""
+                if (
+                    identity_stage == "variant"
+                    and decision.tool_name == "report_record_error"
+                    and str(decision.tool_arguments.get("kind") or "")
+                    .strip().casefold() == "page_identity"
+                ):
+                    if host.pending_landing_page is not None:
+                        disputed_staged_page = (
+                            host.pending_landing_page.page_name)
+                    host.pending_landing_page = None
+                    host.pending_page_identity = None
+                    host.identity_feedback = None
+                    identity_stage = "page"
                 page_identity_context = _arrival_context_view(
                     host, pending, history)
+                page_identity_context["identity_stage"] = identity_stage
+                if disputed_staged_page:
+                    page_identity_context.update({
+                        "_reopened_from_variant": True,
+                        "_disputed_staged_page": disputed_staged_page,
+                    })
+                if host.pending_landing_page is not None:
+                    page_identity_context["selected_page"] = {
+                        "page_name": host.pending_landing_page.page_name,
+                        "identity": host.pending_landing_page.identity,
+                    }
                 if pending is not None:
                     page_identity_context["source_screenshot"] = (
                         pending.source.screenshot)
@@ -1163,6 +1412,21 @@ def run_autonomous_traversal(
             approved, click_review = _review_click(
                 host, screenshot, decision)
             if not approved:
+                review_reason = str(
+                    click_review.get("reason")
+                    or "independent click review rejected the point"
+                )
+                rejected_operation = str(
+                    decision.tool_arguments.get("operation")
+                    or decision.action
+                    or "click"
+                ).strip().casefold()
+                rejected_point = list(decision.point_1000 or [])
+                rejected_request = (
+                    f"Rejected {rejected_operation} request for target "
+                    f"{decision.target!r} at point_1000={rejected_point}. "
+                    f"Reviewer: {review_reason}"
+                )
                 entry_disposition: Dict[str, Any] = {}
                 entry_id = str(
                     decision.tool_arguments.get("entry_id") or "").strip()
@@ -1198,24 +1462,19 @@ def run_autonomous_traversal(
                     "action": decision.action,
                     "target": decision.target,
                     "outcome": "not_executed",
-                    "detail": str(
-                        click_review.get("reason")
-                        or "independent click review rejected the point"
-                    ),
+                    "detail": review_reason,
                     "review": click_review,
                     "entry_disposition": entry_disposition,
                     "rejection": _rejection_feedback(
                         "click_review_rejected",
-                        str(
-                            click_review.get("reason")
-                            or "independent click review rejected the point"
-                        ),
+                        rejected_request,
                         retry_after="review_reason_addressed",
                         correction=(
-                            "Use the latest screenshot, reviewer evidence, and "
-                            "current tool catalog to choose a corrected safe "
-                            "action. Retry the pointer action only when its "
-                            "target, point, or operation was the actual problem."
+                            "Do not reuse the rejected point. Re-read the latest "
+                            "screenshot and reviewer reason. If the requested "
+                            "operation or field is disallowed, choose a different "
+                            "safe operation or control; otherwise choose a visibly "
+                            "different point inside the requested control."
                         ),
                     ),
                 })
@@ -1233,7 +1492,20 @@ def run_autonomous_traversal(
             previous_tool_review=turn.previous_tool_review,
         )
         if prepared is None:
-            observation = host.fresh_observation(observation)
+            fresh_observation = host.fresh_observation(observation)
+            fresh_screenshot = (fresh_observation or {}).get("screenshot")
+            if (
+                decision.action == "WAIT"
+                and identity_stage in {"page", "variant"}
+                and fresh_screenshot
+                and fresh_screenshot != screenshot
+            ):
+                host.pending_page_identity = None
+                host.pending_landing_page = None
+                host.identity_feedback = None
+                host.protocol_map.current_page = ""
+                host.protocol_map.current_variant = ""
+            observation = fresh_observation
             _checkpoint(host, history)
             continue
         event_index = prepared.event_index
@@ -1257,6 +1529,7 @@ def run_autonomous_traversal(
                 host.graph.update_action_event(event_index, evidence=evidence)
             host.action_count += 1
             pending = prepared
+            host.pending_landing_page = None
         except Exception as exc:
             detail = str(exc)[:500]
             host.graph.update_action_event(

@@ -10,7 +10,10 @@ from .autonomous_prompt import (
     _natural_history_result,
 )
 from .autonomous_region_tools import AutonomousRegionState
-from .autonomous_runtime import AutonomousTraversalRuntime
+from .autonomous_runtime import (
+    AutonomousTraversalRuntime,
+    _current_page_state_id,
+)
 from .autonomous_turn import (
     PendingAction,
     _page_key,
@@ -102,9 +105,41 @@ def _region_probe_capability_evidence(
     ]
 
 
-def _current_stage_name(host: AutonomousTraversalRuntime) -> str:
+def _identity_stage(
+    host: AutonomousTraversalRuntime,
+    pending: Optional[PendingAction] = None,
+) -> str:
+    identity = host.pending_page_identity
+    if identity is not None and identity.stage in {"page", "variant"}:
+        return identity.stage
+    if host.pending_landing_page is not None:
+        return "variant"
+    if not host.protocol_map.current_page:
+        return "page"
+    task = host.exploration_task
+    if pending is not None or (
+        task is not None and task.phase == "identify_page"
+    ):
+        return "page"
+    return ""
+
+
+def _current_stage_name(
+    host: AutonomousTraversalRuntime,
+    pending: Optional[PendingAction] = None,
+) -> str:
     if host.pending_page_identity is not None:
+        if host.pending_page_identity.stage == "page":
+            return "review_page_identity"
+        if host.pending_page_identity.stage == "variant":
+            return "review_variant_identity"
         return "review_identity"
+    if host.pending_landing_page is not None:
+        return "identify_variant"
+    if not host.protocol_map.current_page:
+        return "identify_page"
+    if pending is not None:
+        return "identify_page"
     task = host.exploration_task
     if task is None:
         return "identify_page"
@@ -117,10 +152,13 @@ def _current_stage_name(host: AutonomousTraversalRuntime) -> str:
     return "locate_entry"
 
 
-def _stage_signature(host: AutonomousTraversalRuntime) -> tuple[str, ...]:
+def _stage_signature(
+    host: AutonomousTraversalRuntime,
+    pending: Optional[PendingAction] = None,
+) -> tuple[str, ...]:
     task = host.exploration_task
     return (
-        _current_stage_name(host),
+        _current_stage_name(host, pending),
         str(task.task_type if task is not None else ""),
         str(task.task_id if task is not None else ""),
         str(task.page_name if task is not None else ""),
@@ -134,6 +172,7 @@ def _region_group_candidates(
 ) -> List[Dict[str, Any]]:
     """Return only the semantic facts needed to cite a Region group."""
     result: List[Dict[str, Any]] = []
+    current_state_id = _current_page_state_id(host)
     for group in host.region_registry.candidates():
         region_ref = str(group.get("region_ref") or "").strip()
         representative = group.get("representative") or {}
@@ -170,6 +209,9 @@ def _region_group_candidates(
             for item in group.get("occurrences") or []
             if isinstance(item, dict)
         }
+        if not current_state_id:
+            result.append(candidate)
+            continue
         verified_entries: List[Dict[str, Any]] = []
         seen_entry_ids: set[str] = set()
         for entry in host.entry_ledger.entries:
@@ -184,6 +226,15 @@ def _region_group_candidates(
                 continue
             if (representative.entry_id in seen_entry_ids
                     or representative.status.value != "verified"):
+                continue
+            source_state_ids = {
+                str(state_id).strip()
+                for state_id in representative.source_state_ids
+                if str(state_id).strip()
+            }
+            if representative.source_state_id:
+                source_state_ids.add(representative.source_state_id)
+            if current_state_id in source_state_ids:
                 continue
             seen_entry_ids.add(representative.entry_id)
             item: Dict[str, Any] = {
@@ -429,22 +480,11 @@ def _region_probe_effect_memory(
     """Return compact, actionable effect evidence for one Region."""
     remembered: List[Dict[str, Any]] = []
     for item in _region_probe_capability_evidence(host, region_ref):
-        level = item["verification_level"]
-        if level == "discovered":
-            evidence = (
-                "Only one independent supported observation exists; repeat "
-                "this operation once when it is safe and reversible."
-            )
-        elif level == "executable":
-            evidence = (
-                "Execution repeated, but the visible effect is not stable "
-                "enough for verification; use one discriminating check only."
-            )
-        else:
-            evidence = (
-                "The repeated recipe and visible effect already agree; do not "
-                "repeat this operation solely to add evidence."
-            )
+        evidence = (
+            "This operation type is covered for traversal. Its separate "
+            f"evidence level is {item['verification_level']}; do not repeat "
+            "the same control solely to upgrade that level."
+        )
         remembered.append({
             "name": item["name"],
             "effect": item["effect"],
@@ -462,38 +502,53 @@ def _exploration_map_view(
     bound_page = host.protocol_map.current_page
     task = host.exploration_task
     task_type = task.task_type if task is not None else "survey_page"
-    phase = _current_stage_name(host)
+    phase = _current_stage_name(host, pending)
     # While an action is pending, the bound Page is its source rather than the
     # identity of the latest screenshot. Calling it current_page anchors the
     # model to the before-action frame and can corrupt landing settlement.
     view: Dict[str, Any] = (
-        {} if pending is not None else {
-            "current_page": bound_page,
-            "current_variant": host.protocol_map.current_variant,
-        }
+        {} if pending is not None else {"current_page": bound_page}
     )
+    if (
+        pending is None
+        and phase not in {"identify_page", "review_page_identity"}
+    ):
+        view["current_variant"] = host.protocol_map.current_variant
     natural_pages = host.protocol_map.prompt_view()["pages"]
-    variant_owner = (
-        pending.source.page_name if pending is not None else bound_page)
-    variant_page = next((
-        page for page in natural_pages
-        if _page_key(page.get("name")) == _page_key(variant_owner)
-    ), None)
-    if variant_page is not None:
-        view["known_variants"] = list(variant_page.get("variants") or [])
+    page_candidates = [{
+        key: value for key, value in page.items() if key != "variants"
+    } for page in natural_pages]
 
-    if phase in {"identify_page", "review_identity"}:
-        view["pages"] = natural_pages
+    if phase in {"identify_page", "review_page_identity", "review_identity"}:
+        view["pages"] = page_candidates
         view["connections"] = [{
             key: edge.get(key) for key in ("from", "via", "to")
         } for edge in host.protocol_map.connections]
+    if phase in {"identify_variant", "review_variant_identity"}:
+        selected = host.pending_landing_page
+        if selected is not None:
+            view["selected_page"] = {
+                "name": selected.page_name,
+                "identity": selected.identity,
+            }
+            selected_page = next((
+                page for page in natural_pages
+                if _page_key(page.get("name")) == _page_key(
+                    selected.page_name)
+            ), None)
+            view["variant_candidates"] = (
+                list(selected_page.get("variants") or [])
+                if selected_page is not None and selected.identity == "known"
+                else []
+            )
     if phase in {
-        "identify_page", "review_identity", "route_to_page",
+        "identify_page", "identify_variant", "review_page_identity",
+        "review_variant_identity", "review_identity", "route_to_page",
         "route_to_source",
     } or pending is not None:
         view["arrival_context"] = _arrival_context_view(host, pending)
 
-    if pending is not None:
+    if pending is not None and pending.assessment is None:
         validated = pending.validated_action
         view["pending_action"] = {
             "operation": (
@@ -503,8 +558,10 @@ def _exploration_map_view(
             ),
             "target": pending.target,
             "source_page": pending.source.page_name,
-            "source_variant": pending.source.variant_name,
         }
+        if phase not in {"identify_page", "review_page_identity"}:
+            view["pending_action"]["source_variant"] = (
+                pending.source.variant_name)
         reviewed_target = _reviewed_pending_target(pending)
         if reviewed_target:
             view["pending_action"]["reviewed_target"] = reviewed_target
@@ -527,6 +584,18 @@ def _exploration_map_view(
             "point_1000": arguments.get("point_1000"),
             "frame_changed": pending.source.screenshot != current_screenshot,
         }
+    if phase in {
+        "identify_page", "identify_variant", "review_page_identity",
+        "review_variant_identity", "review_identity",
+    }:
+        identity_task: Dict[str, Any] = {
+            "type": task_type,
+            "phase": phase,
+        }
+        if phase.startswith("review_") and task is not None:
+            identity_task["resume_phase"] = task.phase
+        view["task"] = identity_task
+        return view
     if phase == "completion_ready":
         temporary_states = [
             {
@@ -549,7 +618,10 @@ def _exploration_map_view(
             "target": task.target,
             "phase": phase,
         }
-        if phase == "review_identity":
+        if phase in {
+            "review_identity", "review_page_identity",
+            "review_variant_identity",
+        }:
             task_view["resume_phase"] = task.phase
         if task.route_hint and phase == "route_to_source":
             task_view["route"] = [{
@@ -598,13 +670,18 @@ def _exploration_map_view(
                 "一个可独立调查的功能表面；只补充这次新出现的 Region 和入口。")
         elif task.task_type == "probe_region" and task.reason:
             task_view["reason"] = task.reason
-        if phase == "review_identity":
+        if phase in {
+            "review_identity", "review_page_identity",
+            "review_variant_identity",
+        }:
             task_view["resume_phase"] = task.phase
         if task.region_name:
             task_view["region"] = task.region_name
         if task.route_hint and phase == "route_to_page":
             task_view["route"] = [{
-                key: edge.get(key) for key in ("from", "via", "to")
+                key: edge.get(key)
+                for key in ("from", "via", "to", "entry_id")
+                if edge.get(key) not in (None, "")
             } for edge in task.route_hint]
         page_memory = _page_memory_summary(host, task.page_name)
         if page_memory:

@@ -18,6 +18,7 @@ from .autonomous_turn import (
     AutonomousTurn,
     ExplorationTask,
     ObservedScene,
+    PendingLandingPage,
     PendingPageIdentity,
     _page_key,
 )
@@ -268,6 +269,7 @@ class AutonomousTraversalRuntime:
         self.resume_history: List[Dict[str, Any]] = []
         self.pending_connection: Optional[Dict[str, str]] = None
         self.pending_page_identity: Optional[PendingPageIdentity] = None
+        self.pending_landing_page: Optional[PendingLandingPage] = None
         self.identity_feedback: Optional[Dict[str, str]] = None
         self.region_states: Dict[str, AutonomousRegionState] = {}
         self.region_registry = AutonomousRegionRegistry()

@@ -69,9 +69,9 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "active interaction surface" in SURVEY_PAGE_PROMPT
     assert "始终排除桌面顶栏" in SURVEY_PAGE_PROMPT
     assert "Region 是否成立不取决于" in SURVEY_PAGE_PROMPT
-    assert "首次 record_regions 提议的每个新 Region" in SURVEY_PAGE_PROMPT
-    assert "相邻 Region 可以接边" in SURVEY_PAGE_PROMPT
-    assert "后续只更新既有 Region" in SURVEY_PAGE_PROMPT
+    assert "Region 按共同功能角色的组件组划分" in SURVEY_PAGE_PROMPT
+    assert "不是页面中的矩形范围" in SURVEY_PAGE_PROMPT
+    assert "同一 Region 可以在多个 Page 上出现" in SURVEY_PAGE_PROMPT
     assert "不等于其下方 Region 已观察完整" in SURVEY_PAGE_PROMPT
     assert "不要求它是已登记 Region" in SURVEY_PAGE_PROMPT
     assert "last_scroll_result" in PROTOCOL_PROMPT
@@ -79,7 +79,8 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "不得原样重试" in PROTOCOL_PROMPT
     assert "连续重复相同动作且没有可见变化时必须换方向" in PROTOCOL_PROMPT
     assert "coverage_complete=true" in PROTOCOL_PROMPT
-    assert "screen.name 是稳定功能位置的 Page 规范名" in PROTOCOL_PROMPT
+    assert "普通阶段用 screen.name 报告稳定功能位置的 Page 规范名" in (
+        PROTOCOL_PROMPT)
     assert "screen.variant" in PROTOCOL_PROMPT
     assert "material Variant" in PROTOCOL_PROMPT
     assert "每轮回复都必须填写一个非空的顶层 reason" in PROTOCOL_PROMPT
@@ -123,10 +124,11 @@ def test_protocol_prompt_exposes_only_the_current_stage_contract() -> None:
     record = protocol_prompt_for("survey_page", "record_regions")
     assert "一次 page_update 批量登记" in record
     assert "不要把所有 Region 机械拆成逐个调查轮次" in record
-    assert "每个 Region 都必须填写" in record
+    assert "为每个 Region 取一个" in record
     assert "只划分该 active surface" in record
-    assert "提交前逐一删除应用外表面、窗口管理控件" in record
-    assert "不要输出一个已知不合规 Region" in record
+    assert "提交前逐一删除应用外表面和窗口管理控件" in record
+    assert "Region 按共同功能角色的组件组划分" in record
+    assert "bbox_1000" not in record
     assert "当前阶段是 record_regions" not in survey
 
     equivalence = protocol_prompt_for(
@@ -404,6 +406,156 @@ def test_page_identity_receives_current_frame_map_and_returns_evidence() -> None
     assert "specialist_prompt" not in requests[0]
     assert requests[0]["previous_tool_feedback"]["correction"] == (
         "compare the foreground dialog")
+
+
+def test_staged_page_identity_hides_variants_until_page_is_selected() -> None:
+    natural_map = NaturalExplorationMap()
+    natural_map.observe(
+        name="Alarms",
+        summary="Alarm list",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=_png("red"),
+        variant_name="empty_state",
+        variant_identity="new",
+    )
+    natural_map.observe(
+        name="Timer",
+        summary="Timer setup",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=_png("blue"),
+        variant_name="initial_state",
+        variant_identity="new",
+    )
+    requests = []
+
+    def page_resolver(request):
+        requests.append(request)
+        return {
+            "status": "known",
+            "page_name": "Timer",
+            "matched_page_name": "Timer",
+            "surface_kind": "page",
+            "summary": "Timer setup is visible.",
+            "supporting_evidence": ["Timer navigation is selected."],
+            "conflicting_evidence": [],
+            "checked_candidates": ["Alarms", "Timer"],
+            "reason": "The stable Timer page anchors match.",
+        }
+
+    page_result = natural_map.call_tool(
+        "page_identity",
+        {
+            "suspected_pages": ["Alarms", "Timer"],
+            "proposed_new_name": "Timer",
+            "reason": "Resolve the landing Page.",
+        },
+        _png("cyan"),
+        page_identity_resolver=page_resolver,
+        page_identity_context={"identity_stage": "page"},
+    )
+
+    assert page_result.status == "known"
+    assert page_result.data["page_name"] == "Timer"
+    assert page_result.data["variant_name"] == ""
+    assert all("variants" not in page for page in requests[0]["registered_pages"])
+
+    def variant_resolver(request):
+        requests.append(request)
+        return {
+            "variant_name": "initial_state",
+            "variant_identity": "known",
+            "visible_predicates": ["Select Duration is visible."],
+            "supporting_evidence": ["The duration picker matches."],
+            "conflicting_evidence": [],
+            "checked_candidates": ["initial_state"],
+            "reason": "The registered Timer initial state matches.",
+        }
+
+    variant_result = natural_map.call_tool(
+        "page_identity",
+        {
+            "suspected_pages": [],
+            "proposed_new_name": "",
+            "reason": "Resolve the selected Page Variant.",
+        },
+        _png("cyan"),
+        page_identity_resolver=variant_resolver,
+        page_identity_context={
+            "identity_stage": "variant",
+            "selected_page": {
+                "page_name": "Timer",
+                "identity": "known",
+            },
+        },
+    )
+
+    assert variant_result.status == "known"
+    assert variant_result.data["page_name"] == "Timer"
+    assert variant_result.data["variant_name"] == "initial_state"
+    assert [
+        page["page_name"] for page in requests[1]["registered_pages"]
+    ] == ["Timer"]
+    assert [
+        item["variant_name"]
+        for item in requests[1]["registered_pages"][0]["variants"]
+    ] == ["initial_state"]
+
+
+def test_new_page_variant_stage_has_no_registered_variant_candidates() -> None:
+    natural_map = NaturalExplorationMap()
+    natural_map.observe(
+        name="Alarms",
+        summary="Alarm list",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=_png("red"),
+        variant_name="empty_state",
+        variant_identity="new",
+    )
+    requests = []
+
+    def resolver(request):
+        requests.append(request)
+        return {
+            "variant_name": "initial_state",
+            "variant_identity": "new",
+            "visible_predicates": ["The stopwatch controls are visible."],
+            "supporting_evidence": ["No Variant exists on this new Page."],
+            "conflicting_evidence": [],
+            "checked_candidates": [],
+            "reason": "This is the new Page's initial material Variant.",
+        }
+
+    result = natural_map.call_tool(
+        "page_identity",
+        {
+            "suspected_pages": [],
+            "proposed_new_name": "",
+            "reason": "Resolve the new Page's initial Variant.",
+        },
+        _png("green"),
+        page_identity_resolver=resolver,
+        page_identity_context={
+            "identity_stage": "variant",
+            "selected_page": {
+                "page_name": "Stopwatch",
+                "identity": "new",
+            },
+        },
+    )
+
+    assert requests[0]["registered_pages"] == []
+    assert result.status == "new"
+    assert result.data["page_name"] == "Stopwatch"
+    assert result.data["variant_name"] == "initial_state"
 
 
 def test_page_identity_has_no_interruption_identity_status() -> None:

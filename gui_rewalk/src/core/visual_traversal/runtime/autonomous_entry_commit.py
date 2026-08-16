@@ -141,6 +141,11 @@ def _stage_main_agent_page_update(
     audit_region_keys = {
         _page_key(name) for name in coverage_audit_regions
     }
+    proposed_region_keys = {
+        _page_key(item.get("name"))
+        for item in update.regions
+        if isinstance(item, dict) and _page_key(item.get("name"))
+    }
     invalid_candidate_regions = sorted({
         str(item.get("region_name") or "")
         for item in candidates
@@ -150,6 +155,13 @@ def _stage_main_agent_page_update(
         invalid_candidate_keys = {
             _page_key(name) for name in invalid_candidate_regions
         }
+        deferred_candidate_keys = (
+            invalid_candidate_keys & proposed_region_keys
+        )
+        rejected_candidate_regions = [
+            name for name in invalid_candidate_regions
+            if _page_key(name) not in deferred_candidate_keys
+        ]
         candidate_rejections = [
             _page_update_item_rejection(
                 "new_entry",
@@ -163,22 +175,32 @@ def _stage_main_agent_page_update(
             )
             for index, candidate in enumerate(candidates)
             if _page_key(candidate.get("region_name"))
-            in invalid_candidate_keys
+            in invalid_candidate_keys - deferred_candidate_keys
         ]
         if candidate_rejections:
             _update_page_corrections(
                 host, scene.page_name, accepted_keys=(),
                 rejected_items=candidate_rejections)
-        reason = (
-            "entry review was not staged because every audited or candidate "
-            "Region must already be accepted and bound in the formal Region "
-            f"partition; audit={invalid_audit_regions[:4]}, "
-            f"candidates={invalid_candidate_regions[:4]}"
-        )
+        if candidate_rejections:
+            reason = (
+                "entry review was not staged because candidate Regions must "
+                "already be accepted and bound unless they are proposed in "
+                "this page_update; unknown candidates="
+                f"{rejected_candidate_regions[:4]}"
+            )
+            status = "rejected"
+        else:
+            reason = (
+                "entry review was not staged; candidates owned by Regions in "
+                "this page_update remain deferred until those Regions are "
+                "accepted and bound in the formal partition; "
+                f"regions={invalid_audit_regions[:4] or invalid_candidate_regions[:4]}"
+            )
+            status = "deferred"
         history.append({
             "kind": "entry_review_result",
             "screen": scene.page_name,
-            "status": "rejected",
+            "status": status,
             "detail": reason,
         })
         return reason
@@ -812,4 +834,3 @@ def _apply_entry_review(
         "reviewer_reason": str(reviewer_reason or "").strip(),
     })
     return ""
-

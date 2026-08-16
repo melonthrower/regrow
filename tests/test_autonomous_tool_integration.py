@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,6 +49,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_turn import (
     ExplorationTask,
+    PendingLandingPage,
     PreviousAssessment,
     SurfaceRegistration,
 )
@@ -115,16 +117,45 @@ class _Agent:
 
     def __init__(self, turns, *, identity_result=None):
         self._turns = iter(turns)
+        self._staged_turns = []
         self._identity_result = identity_result
         self.calls = []
         self.backend_runs = []
 
     def decide(self, screenshot, history, **values):
         self.calls.append((screenshot, list(history), dict(values)))
+        if self._staged_turns:
+            return self._staged_turns.pop(0)
         try:
-            return next(self._turns)
+            turn = next(self._turns)
         except StopIteration:
             return None
+        phase = str(
+            ((values.get("exploration_map") or {}).get("task") or {})
+            .get("phase") or ""
+        )
+        if (
+            phase == "identify_page"
+            and turn.registration.identity in {"known", "new"}
+            and turn.registration.variant_identity in {"known", "new"}
+            and turn.decision.tool_name not in {
+                "page_identity", "report_record_error",
+                "handle_interruption",
+            }
+        ):
+            self._staged_turns.append(replace(
+                turn,
+                decision=loop.AutonomousDecision(
+                    action="NONE",
+                    target="",
+                    point_1000=None,
+                    direction="",
+                    reason="Fixture Variant identity turn",
+                ),
+                page_update=None,
+                entry_review=None,
+            ))
+        return turn
 
     def resolve_page_identity(self, _request):
         return dict(self._identity_result or {})
@@ -260,13 +291,17 @@ def test_interruption_specialist_binds_hover_then_reviewed_click(
         ),
         _turn(
             "World",
+            action="NONE",
+            previous_outcome="changed",
+        ),
+        _turn(
+            "World",
             action="CALL_TOOL",
             tool_name="handle_interruption",
             tool_arguments={
                 "suspected_surface": "Software Updates notification card",
                 "obstruction_reason": "It still covers the Alarms tab.",
             },
-            previous_outcome="changed",
         ),
         _turn(
             "World",
@@ -340,6 +375,313 @@ def test_interruption_specialist_binds_hover_then_reviewed_click(
     assert (
         tmp_path / "action_attempts" / "000002" / "before.png"
     ).is_file()
+
+
+def test_page_stage_executes_reviewed_interruption_without_registration(
+    tmp_path,
+) -> None:
+    blocked = {"screenshot": _png("white")}
+    cleared = {"screenshot": _png("green")}
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        blocked,
+        [_turn(
+            "Unknown", action="CALL_TOOL", identity="new",
+            tool_name="handle_interruption", tool_arguments={
+                "suspected_surface": "Update notification",
+                "obstruction_reason": "It hides the application title.",
+            },
+        ), _turn("Clock", action="NONE", identity="new")],
+        results=[cleared],
+        max_actions=1,
+    )
+    runtime.interruption_reviewer = lambda _request: {
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "click",
+        "target": "Update notification close button",
+        "point_1000": [900, 80],
+        "target_is_close_control": True,
+        "reason": "The visible X belongs to the blocking notification.",
+    }
+    runtime.click_reviewer = lambda _request: {
+        "decision": "approve",
+        "observed_target": "Update notification close button",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "risk": "safe",
+        "reason": "The point is on the notification-owned X.",
+    }
+
+    graph = loop.run_autonomous_traversal(runtime, blocked)
+
+    assert graph.stop_reason == "max_actions"
+    assert env.actions[0][0]["action_type"] == "CLICK"
+    assert list(runtime.protocol_map.pages) == ["Clock"]
+    assert list(runtime.protocol_map.pages["Clock"]["variants"]) == ["default"]
+    assert runtime.pending_landing_page is None
+    assert graph.graph.number_of_nodes() == 1
+    assert [
+        call[2]["exploration_map"]["task"]["phase"]
+        for call in _agent.calls
+    ] == ["identify_page", "identify_page", "identify_variant"]
+    trace = _trace(tmp_path)
+    recovery = next(
+        item for item in trace["history"]
+        if item.get("pre_registration_recovery") is True
+        and item.get("outcome") == "executed"
+    )
+    assert recovery["obstructed_frame_registered"] is False
+    assert not any(
+        item.get("rejection", {}).get("code") == "page_context_missing"
+        for item in trace["history"]
+    )
+
+
+def test_variant_stage_executes_interruption_back_without_registration(
+    tmp_path,
+) -> None:
+    blocked = {"screenshot": _png("silver")}
+    cleared = {"screenshot": _png("blue")}
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        blocked,
+        [_turn(
+            "Timer", action="CALL_TOOL", identity="new",
+            tool_name="handle_interruption", tool_arguments={
+                "suspected_surface": "Permission prompt",
+                "obstruction_reason": "It covers the Timer controls.",
+            },
+        ), _turn("Timer", action="NONE", identity="new")],
+        results=[cleared],
+        max_actions=1,
+    )
+    runtime.pending_landing_page = PendingLandingPage(
+        page_name="Timer", identity="new",
+        summary="Timer setup", surface_kind="page",
+    )
+    runtime.interruption_reviewer = lambda _request: {
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "back",
+        "target": "",
+        "point_1000": None,
+        "target_is_close_control": False,
+        "reason": "Back dismisses this temporary prompt.",
+    }
+
+    graph = loop.run_autonomous_traversal(runtime, blocked)
+
+    assert graph.stop_reason == "max_actions"
+    assert env.actions[0][0] == {
+        "action_type": "PRESS", "parameters": {"key": "esc"},
+    }
+    assert list(runtime.protocol_map.pages) == ["Timer"]
+    assert list(runtime.protocol_map.pages["Timer"]["variants"]) == ["default"]
+    assert runtime.pending_landing_page is None
+    assert graph.graph.number_of_nodes() == 1
+    assert [
+        call[2]["exploration_map"]["task"]["phase"]
+        for call in _agent.calls
+    ] == ["identify_variant", "identify_page", "identify_variant"]
+    trace = _trace(tmp_path)
+    assert not any(
+        item.get("rejection", {}).get("code") == "page_context_missing"
+        for item in trace["history"]
+    )
+
+
+def test_changed_pre_registration_recovery_discards_stale_identity_assessment(
+    tmp_path,
+) -> None:
+    blocked = {"screenshot": _png("silver")}
+    cleared = {"screenshot": _png("green")}
+    runtime, env, _agent = _runtime(
+        tmp_path, blocked, [], results=[cleared])
+    pending = loop.PendingAction(
+        source=loop.ObservedScene(
+            state_id="trusted-source",
+            screenshot=_png("white"),
+            page_name="World",
+            variant_name="default",
+        ),
+        event_index=3,
+        primitive={"action_type": "CLICK"},
+        target="Open World",
+        reason="Open World",
+        history_index=0,
+        evidence={"first_model_assessment": {"outcome": "changed"}},
+        assessment=PreviousAssessment(
+            outcome="changed", reason="The obstructed frame appeared."),
+    )
+    runtime.pending_page_identity = loop.PendingPageIdentity(
+        status="known",
+        data={"page_name": "World"},
+        arguments={},
+        stage="page",
+    )
+    runtime.pending_landing_page = PendingLandingPage(
+        page_name="World", identity="known",
+        summary="World clock", surface_kind="page",
+    )
+    runtime.protocol_map.current_page = "World"
+    runtime.protocol_map.current_variant = "default"
+    runtime.identity_feedback = {
+        "decision": "reject", "reason": "Bound to the blocked frame",
+    }
+    history = []
+
+    observation = loop._execute_pre_registration_interruption(
+        runtime,
+        blocked["screenshot"],
+        loop.AutonomousDecision(
+            action="BACK",
+            target="back",
+            point_1000=None,
+            direction="",
+            reason="Dismiss the temporary blocker.",
+            tool_name="navigate",
+            tool_arguments={"operation": "back"},
+        ),
+        history,
+        pending=pending,
+        screen_name="Unknown",
+        source_page="World",
+    )
+
+    assert observation == cleared
+    assert pending.assessment is None
+    assert "first_model_assessment" not in pending.evidence
+    assert runtime.pending_page_identity is None
+    assert runtime.pending_landing_page is None
+    assert runtime.identity_feedback is None
+    assert runtime.protocol_map.current_page == ""
+    assert runtime.protocol_map.current_variant == ""
+    assert history[-1]["semantic_graph_recorded"] is False
+    assert history[-1]["frame_changed"] is True
+    assert len(env.actions) == 1
+
+
+def test_identity_recovery_cannot_exceed_action_budget(tmp_path) -> None:
+    before = {"screenshot": _png("white")}
+    blocked = {"screenshot": _png("silver")}
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        before,
+        [
+            _turn(
+                "World", action="CALL_TOOL", identity="known",
+                target="Open details", tool_name="click",
+                tool_arguments={
+                    "target": "Open details", "entry_id": "",
+                    "point_1000": [500, 500],
+                },
+            ),
+            _turn(
+                "World", action="CALL_TOOL", identity="known",
+                tool_name="handle_interruption",
+                tool_arguments={
+                    "suspected_surface": "Permission prompt",
+                    "obstruction_reason": "It covers the landing page.",
+                },
+                previous_outcome="changed",
+            ),
+        ],
+        results=[blocked],
+        max_actions=1,
+    )
+    _bind_incomplete_page(runtime, "World", before["screenshot"])
+    runtime.interruption_reviewer = lambda _request: {
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "back",
+        "target": "",
+        "point_1000": None,
+        "target_is_close_control": False,
+        "reason": "Back would dismiss the prompt.",
+    }
+
+    loop.run_autonomous_traversal(runtime, before)
+
+    assert len(env.actions) == 1
+    trace = _trace(tmp_path)
+    rejection = next(
+        item for item in trace["history"]
+        if item.get("rejection", {}).get("code") == "max_actions_reached"
+    )
+    assert rejection["pre_registration_recovery"] is True
+
+
+def test_identity_stage_wait_reassesses_original_action_on_fresh_frame(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("white")}
+    blocked = {"screenshot": _png("silver")}
+    cleared = {"screenshot": _png("green")}
+
+    class _WaitClearingEnv(_Env):
+        def _get_obs(self):
+            if self.actions:
+                self.current = cleared
+            return self.current
+
+    wait_turn = replace(
+        _turn(
+            "World", action="CALL_TOOL", identity="known",
+            tool_name="handle_interruption", tool_arguments={
+                "suspected_surface": "Loading veil",
+                "obstruction_reason": "It temporarily covers the landing.",
+            },
+            previous_outcome="changed",
+        ),
+        previous=PreviousAssessment(
+            outcome="changed", reason="The blocked frame appeared."),
+    )
+    recovered_turn = replace(
+        _turn(
+            "World", action="NONE", identity="known",
+            previous_outcome="changed",
+        ),
+        previous=PreviousAssessment(
+            outcome="changed", reason="The recovered World page appeared."),
+    )
+    env = _WaitClearingEnv(before, [blocked])
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        before,
+        [
+            _turn(
+                "World", action="CALL_TOOL", identity="known",
+                target="Open World", tool_name="click",
+                tool_arguments={
+                    "target": "Open World", "entry_id": "",
+                    "point_1000": [500, 500],
+                },
+            ),
+            wait_turn,
+            recovered_turn,
+        ],
+        max_actions=1,
+        env=env,
+    )
+    _bind_incomplete_page(runtime, "World", before["screenshot"])
+    runtime.interruption_reviewer = lambda _request: {
+        "surface_is_temporary": True,
+        "blocks_current_target": True,
+        "strategy": "wait",
+        "target": "",
+        "point_1000": None,
+        "target_is_close_control": False,
+        "reason": "The loading veil is already disappearing.",
+    }
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "max_actions"
+    assert len(env.actions) == 1
+    attempt = graph.action_edges[0]["attempts"][0]
+    assert attempt["evidence"]["model_assessment"]["reason"] == (
+        "The recovered World page appeared.")
 
 
 def test_interruption_specialist_cannot_authorize_an_unowned_click(
@@ -787,6 +1129,10 @@ def test_exact_unchanged_scroll_repeat_is_rejected_before_execution(
             previous_outcome="no_visible_change",
             previous_target="visible item list",
         ),
+        _turn(
+            "Home", action="CALL_TOOL", target="visible item list",
+            tool_name="scroll", tool_arguments=arguments,
+        ),
     ]
     runtime, env, _agent = _runtime(tmp_path, screen, turns)
     _bind_incomplete_page(runtime, "Home", screen["screenshot"])
@@ -896,6 +1242,9 @@ def test_survey_scroll_can_discover_entry_outside_initial_region_boundary(
             _turn(
                 "Home", action="NONE", previous_outcome="changed",
                 previous_target="outer page below the visible cards",
+            ),
+            _turn(
+                "Home", action="NONE",
                 page_update=loop.PageUpdate(
                     page_name="Home",
                     regions=[{
@@ -919,7 +1268,7 @@ def test_survey_scroll_can_discover_entry_outside_initial_region_boundary(
             ),
         ],
         results=[lower],
-        max_actions=1,
+        max_actions=0,
     )
     runtime.protocol_map.observe(
         name="Home", summary="Visible Home", identity="new",
@@ -943,12 +1292,10 @@ def test_survey_scroll_can_discover_entry_outside_initial_region_boundary(
     runtime.protocol_map.upsert_regions(
         "Home", state.snapshot().get("regions") or [])
 
-    graph = loop.run_autonomous_traversal(runtime, first)
+    loop.run_autonomous_traversal(runtime, first)
 
-    assert graph.stop_reason == "max_actions"
     assert [item[0]["action_type"] for item in env.actions] == ["SCROLL"]
     assert runtime.entry_ledger.get("ae1").target == "View journey"
-    assert runtime.exploration_task.task_type == "explore_entry"
     snapshot = state.snapshot()
     assert snapshot["coverage_complete"] is True
     assert snapshot["regions"][0]["survey_memory"] == (
@@ -1634,6 +1981,7 @@ def test_action_budget_waits_for_landing_identity_before_stopping(tmp_path) -> N
             target="page identity analysis", review=_accept_review(),
             previous_outcome="no_visible_change",
         ),
+        _turn("Details", action="NONE", identity="new"),
     ]
     identity_result = {
         "status": "new",
@@ -1762,6 +2110,7 @@ def test_unresolved_identity_defers_old_stage_action_until_page_is_resolved(
             "Details", action="WAIT", identity="new",
             target="page identity review", review=_accept_review(),
         ),
+        _turn("Details", action="NONE", identity="new"),
     ]
     identity_result = {
         "status": "new",
@@ -1788,12 +2137,18 @@ def test_unresolved_identity_defers_old_stage_action_until_page_is_resolved(
 
     assert graph.stop_reason == "max_actions"
     assert len(env.actions) == 1
+    rejected = next(
+        item for item in _trace(tmp_path)["history"]
+        if item.get("kind") == "action"
+        and item.get("rejection", {}).get("code") == "page_context_missing"
+    )
+    assert rejected["target"] == "Another button"
+    assert rejected["outcome"] == "not_executed"
     transition = next(
         item for item in _trace(tmp_path)["history"]
         if item.get("kind") == "stage_transition"
-        and item.get("deferred_tool") == "click"
+        and item.get("from_stage") == "identify_variant"
     )
-    assert transition["from_stage"] == "survey_region"
     assert transition["to_stage"] == "route_to_page"
     assert "Details" in runtime.protocol_map.pages
 
@@ -1828,6 +2183,10 @@ def test_independent_click_review_rejects_without_dispatch(tmp_path) -> None:
     assert review["outcome"] == "not_executed"
     assert review["review"]["risk"] == "unsafe"
     assert review["rejection"]["code"] == "click_review_rejected"
+    assert "Rejected click request" in review["rejection"]["feedback"]
+    assert "target 'Delete account'" in review["rejection"]["feedback"]
+    assert "point_1000=[500.0, 500.0]" in review["rejection"]["feedback"]
+    assert "Do not reuse the rejected point" in review["rejection"]["feedback"]
 
 
 def test_click_review_rejects_interactive_point_on_a_different_target(

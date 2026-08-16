@@ -19,6 +19,7 @@ from .autonomous_turn import (
     ObservedScene,
     PageUpdate,
     PendingAction,
+    PendingLandingPage,
     PendingPageIdentity,
     _optional_bbox,
     _page_key,
@@ -31,6 +32,8 @@ def _reject_no_change_identity_conflict(
     settlement_page: str,
     reported_variant: str,
     history: List[Dict[str, Any]],
+    *,
+    compare_variant: bool = True,
 ) -> bool:
     """Reject no-change when the same turn binds another Page or Variant."""
     if (
@@ -44,17 +47,39 @@ def _reject_no_change_identity_conflict(
     if (
         _page_key(settlement_page) == _page_key(source.page_name)
         and (
+            not compare_variant
+            or
             not source.variant_name
             or _page_key(reported_variant) == _page_key(source.variant_name)
         )
     ):
         return False
-    detail = (
-        "previous_action reports no_visible_change, but the same turn places "
-        "the current screenshot on a different Page or material Variant: "
-        f"source={source.page_name!r}/{source.variant_name!r}, reported="
-        f"{settlement_page!r}/{reported_variant!r}."
-    )
+    if compare_variant:
+        detail = (
+            "previous_action reports no_visible_change, but the same turn "
+            "places the current screenshot on a different Page or material "
+            f"Variant: source={source.page_name!r}/{source.variant_name!r}, "
+            f"reported={settlement_page!r}/{reported_variant!r}."
+        )
+        correction = (
+            f"Keep screen.name={source.page_name!r} and "
+            f"screen.variant.name={source.variant_name!r} when the pending "
+            "action produced no visible change. If the source binding is "
+            "disputed, report uncertain and call page_identity or report the "
+            "identity-ledger error; do not bind a different known/new identity."
+        )
+    else:
+        detail = (
+            "previous_action reports no_visible_change, but the Page stage "
+            "places the current screenshot on a different Page: "
+            f"source={source.page_name!r}, reported={settlement_page!r}."
+        )
+        correction = (
+            f"Keep screen.name={source.page_name!r} when the pending action "
+            "produced no visible change. This stage does not judge Variant. "
+            "If the Page binding is disputed, report uncertain and call "
+            "page_identity or report the identity-ledger error."
+        )
     history.append({
         "kind": "previous_action_feedback",
         "screen": turn.screen_name,
@@ -65,15 +90,7 @@ def _reject_no_change_identity_conflict(
             "previous_action_page_conflict",
             detail,
             retry_after="previous_action_and_page_reassessed",
-            correction=(
-                f"Keep screen.name={source.page_name!r} and "
-                f"screen.variant.name={source.variant_name!r} when the "
-                "pending action produced no visible change. If the source "
-                "binding is disputed, report uncertain and call page_identity "
-                "or report "
-                "the identity-ledger error; do not bind a different known/new "
-                "identity."
-            ),
+            correction=correction,
         ),
     })
     pending.assessment = None
@@ -773,13 +790,83 @@ def _review_region_proposal(
         "review": deepcopy(result),
     })
     return reviewed_update, ""
+
+
+def _select_landing_page(
+    host: AutonomousTraversalRuntime,
+    turn: AutonomousTurn,
+) -> str:
+    """Validate and hold one Page decision without exposing Variant choices."""
+    identity = turn.registration.identity
+    requested = str(turn.screen_name or "").strip()
+    if identity == "known":
+        canonical = host.protocol_map.canonical_page_name(requested)
+        if not canonical:
+            return f"known page is not registered: {requested}"
+        page = host.protocol_map.pages[canonical]
+        host.pending_landing_page = PendingLandingPage(
+            page_name=canonical,
+            identity="known",
+            summary=str(page.get("summary") or canonical),
+            surface_kind=str(page.get("surface_kind") or "other"),
+        )
+        return ""
+    if identity == "new":
+        if host.protocol_map.canonical_page_name(requested):
+            return (
+                "new page reuses an existing natural name; rename it or "
+                "mark it known"
+            )
+        host.pending_landing_page = PendingLandingPage(
+            page_name=requested,
+            identity="new",
+            summary=requested,
+        )
+        return ""
+    return "page identity remains uncertain; compare before registration"
+
+
+def _commit_landing_variant(
+    host: AutonomousTraversalRuntime,
+    turn: AutonomousTurn,
+    screenshot: bytes,
+) -> tuple[Optional[ObservedScene], str]:
+    """Commit Variant only after its owning Page has been resolved."""
+    selected = host.pending_landing_page
+    if selected is None:
+        return None, "variant identity has no resolved Page owner"
+    canonical_page, issue = host.protocol_map.observe(
+        name=selected.page_name,
+        summary=selected.summary or selected.page_name,
+        identity=selected.identity,
+        matched_page_name=(
+            selected.page_name if selected.identity == "known" else ""
+        ),
+        surface_kind=selected.surface_kind or "other",
+        regions=(),
+        screenshot=screenshot,
+        variant_name=turn.registration.variant_name,
+        variant_identity=turn.registration.variant_identity,
+        visible_predicates=turn.registration.visible_predicates,
+        commit_regions=False,
+    )
+    if issue:
+        return None, issue
+    host.pending_landing_page = None
+    return _register_scene(host, screenshot, turn, canonical_page), ""
+
+
 def _pending_identity_view(
     pending: Optional[PendingPageIdentity],
 ) -> Optional[Dict[str, Any]]:
     if pending is None:
         return None
     return {"feedback": _page_identity_feedback(
-        pending.status, pending.data, pending_review=True)}
+        pending.status,
+        pending.data,
+        pending_review=True,
+        stage=pending.stage,
+    )}
 
 
 def _page_identity_feedback(
@@ -787,28 +874,45 @@ def _page_identity_feedback(
     data: Dict[str, Any],
     *,
     pending_review: bool,
+    stage: str = "combined",
 ) -> str:
     """Translate a specialist result into one readable message for the Agent."""
     page_name = str(
         data.get("matched_page_name") or data.get("page_name") or ""
     ).strip()
+    stage = str(stage or "combined").strip().casefold()
     variant_name = str(data.get("variant_name") or "").strip()
     variant_identity = str(
         data.get("variant_identity") or "uncertain").strip()
-    if status == "known":
-        page_verdict = f"当前界面属于已登记 Page“{page_name}”"
-    elif status == "new":
-        page_verdict = f"当前界面是尚未登记的新 Page“{page_name}”"
+    if stage == "variant":
+        variant_verdict = {
+            "known": f"匹配已登记 Variant“{variant_name}”",
+            "new": f"“{variant_name}”是新的 material Variant",
+            "uncertain": "Variant 身份仍不确定",
+        }.get(variant_identity, "Variant 身份仍不确定")
+        parts = [
+            f"Page Identity specialist 判断：Page“{page_name}”下的"
+            f"{variant_verdict}。"
+        ]
     else:
-        page_verdict = "目前无法可靠确定当前 Page"
-    variant_verdict = {
-        "known": f"并匹配已登记 Variant“{variant_name}”",
-        "new": f"其中“{variant_name}”是新的 material Variant",
-        "uncertain": "且 Variant 身份仍不确定",
-    }.get(variant_identity, "且 Variant 身份仍不确定")
-    parts = [
-        f"Page Identity specialist 判断：{page_verdict}，{variant_verdict}。"
-    ]
+        if status == "known":
+            page_verdict = f"当前界面属于已登记 Page“{page_name}”"
+        elif status == "new":
+            page_verdict = f"当前界面是尚未登记的新 Page“{page_name}”"
+        else:
+            page_verdict = "目前无法可靠确定当前 Page"
+        if stage == "page":
+            parts = [f"Page Identity specialist 判断：{page_verdict}。"]
+        else:
+            variant_verdict = {
+                "known": f"并匹配已登记 Variant“{variant_name}”",
+                "new": f"其中“{variant_name}”是新的 material Variant",
+                "uncertain": "且 Variant 身份仍不确定",
+            }.get(variant_identity, "且 Variant 身份仍不确定")
+            parts = [
+                f"Page Identity specialist 判断：{page_verdict}，"
+                f"{variant_verdict}。"
+            ]
     reason = str(data.get("reason") or "").strip()
     if reason:
         parts.append(f"理由：{reason}")
@@ -825,8 +929,14 @@ def _page_identity_feedback(
     if conflicting:
         parts.append("冲突证据：" + "；".join(conflicting))
     if pending_review:
+        pending_object = (
+            "Page" if stage == "page"
+            else "Variant" if stage == "variant"
+            else "Page/Variant"
+        )
         parts.append(
-            "该判断尚未写入 Page/Variant 地图；请结合当前截图接受、拒绝或保留不确定。"
+            f"该判断尚未写入 {pending_object} 地图；请结合当前截图接受、"
+            "拒绝或保留不确定。"
         )
     else:
         parts.append("Page/Variant 地图未作更改。")
@@ -875,6 +985,72 @@ def _review_page_identity(
         return None, "", True
 
     data = pending.data
+    if pending.stage == "page":
+        page_name = str(
+            data.get("matched_page_name") or data.get("page_name") or ""
+        ).strip()
+        host.pending_page_identity = None
+        if pending.status == "known":
+            canonical = host.protocol_map.canonical_page_name(page_name)
+            if not canonical:
+                issue = f"known page is not registered: {page_name}"
+                record.update({"outcome": "commit_rejected", "detail": issue})
+                return None, issue, True
+            page_name = canonical
+            page = host.protocol_map.pages[canonical]
+            summary = str(page.get("summary") or canonical)
+            surface_kind = str(page.get("surface_kind") or "other")
+        elif pending.status == "new":
+            if not page_name or host.protocol_map.canonical_page_name(page_name):
+                issue = (
+                    "new page reuses an existing natural name; rename it or "
+                    "mark it known"
+                )
+                record.update({"outcome": "commit_rejected", "detail": issue})
+                return None, issue, True
+            summary = str(data.get("summary") or page_name)
+            surface_kind = str(data.get("surface_kind") or "other")
+        else:
+            record["outcome"] = "unresolved"
+            return None, "page identity remains uncertain", True
+        host.pending_landing_page = PendingLandingPage(
+            page_name=page_name,
+            identity=pending.status,
+            summary=summary,
+            surface_kind=surface_kind,
+        )
+        record["outcome"] = "accepted"
+        return None, "", True
+    if pending.stage == "variant":
+        selected = host.pending_landing_page
+        host.pending_page_identity = None
+        if selected is None:
+            issue = "variant identity has no resolved Page owner"
+            record.update({"outcome": "commit_rejected", "detail": issue})
+            return None, issue, True
+        canonical_page, issue = host.protocol_map.observe(
+            name=selected.page_name,
+            summary=selected.summary or selected.page_name,
+            identity=selected.identity,
+            matched_page_name=(
+                selected.page_name if selected.identity == "known" else ""
+            ),
+            surface_kind=selected.surface_kind or "other",
+            regions=(),
+            screenshot=screenshot,
+            variant_name=str(data.get("variant_name") or ""),
+            variant_identity=str(
+                data.get("variant_identity") or pending.status),
+            visible_predicates=list(data.get("visible_predicates") or []),
+            commit_regions=False,
+        )
+        if issue:
+            record.update({"outcome": "commit_rejected", "detail": issue})
+            return None, issue, True
+        host.pending_landing_page = None
+        record["outcome"] = "accepted"
+        return _register_scene(
+            host, screenshot, turn, canonical_page), "", True
     page_name = str(data.get("page_name") or "").strip()
     canonical_page, issue = host.protocol_map.observe(
         name=page_name,

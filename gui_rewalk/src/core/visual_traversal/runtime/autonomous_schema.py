@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Mapping, Sequence
 
 VALID_OUTCOMES = {
     "not_applicable", "changed", "no_visible_change", "uncertain",
@@ -12,6 +12,30 @@ VALID_OUTCOMES = {
 BUSINESS_EFFECT_KINDS = (
     "state_change", "object_creation", "object_removal", "query_result",
 )
+
+
+def identity_stage_from_context(
+    exploration_map: Mapping[str, Any] | None,
+) -> tuple[str, str, str]:
+    """Return the staged identity response mode and its selected Page."""
+    context = exploration_map if isinstance(exploration_map, Mapping) else {}
+    task = context.get("task")
+    phase = str(
+        task.get("phase") if isinstance(task, Mapping) else ""
+    ).strip().casefold()
+    stage = ""
+    if phase in {"identify_page", "review_page_identity"}:
+        stage = "page"
+    elif phase in {"identify_variant", "review_variant_identity"}:
+        stage = "variant"
+    selected = context.get("selected_page")
+    if not isinstance(selected, Mapping):
+        selected = {}
+    return (
+        stage,
+        str(selected.get("name") or "").strip(),
+        str(selected.get("identity") or "").strip().casefold(),
+    )
 
 
 _BBOX_SCHEMA = {"anyOf": [{"type": "array", "items": {"type": "number"},
@@ -64,7 +88,6 @@ _PAGE_REGION_SCHEMA = {
         },
         "summary": {"type": "string"},
         "survey_memory": {"type": "string"},
-        "bbox_1000": _BBOX_SCHEMA,
         "equivalent_to_region_ref": {
             "type": "string",
             "description": (
@@ -342,10 +365,10 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                     ),
                                 },
                                 "before_value": {
-                                    "type": "string", "minLength": 1,
+                                    "type": "string",
                                 },
                                 "after_value": {
-                                    "type": "string", "minLength": 1,
+                                    "type": "string",
                                 },
                                 "parameter_bindings": {
                                     "type": "object",
@@ -429,6 +452,7 @@ def response_schema_for_tools(
     has_previous: bool = False,
     requires_tool_review: bool = False,
     requires_entry_review: bool = False,
+    identity_stage: str = "",
 ) -> Dict[str, Any]:
     """Build the smallest state-specific response schema for this turn."""
     variants: List[Dict[str, Any]] = []
@@ -447,6 +471,36 @@ def response_schema_for_tools(
     if not variants:
         raise ValueError("at least one strict tool schema must be exposed")
     schema = deepcopy(RESPONSE_SCHEMA)
+    identity_stage = str(identity_stage or "").strip().casefold()
+    if identity_stage == "page":
+        schema["properties"]["screen"] = {
+            "type": "object",
+            "properties": {
+                "name": deepcopy(
+                    RESPONSE_SCHEMA["properties"]["screen"]["properties"][
+                        "name"
+                    ]
+                ),
+                "identity": {"type": "string", "enum": [
+                    "new", "known", "uncertain",
+                ]},
+            },
+            "required": ["name", "identity"],
+            "additionalProperties": False,
+        }
+    elif identity_stage == "variant":
+        schema["properties"]["screen"] = {
+            "type": "object",
+            "properties": {
+                "variant": deepcopy(
+                    RESPONSE_SCHEMA["properties"]["screen"]["properties"][
+                        "variant"
+                    ]
+                ),
+            },
+            "required": ["variant"],
+            "additionalProperties": False,
+        }
     schema["properties"]["action"] = {"anyOf": [*variants, {"type": "null"}]}
     if not has_previous:
         schema["properties"].pop("previous_action", None)
@@ -456,6 +510,9 @@ def response_schema_for_tools(
         schema["properties"].pop("page_update", None)
         schema["properties"]["action"] = {"type": "null"}
     else:
+        schema["properties"].pop("entry_review", None)
+    if identity_stage in {"page", "variant"}:
+        schema["properties"].pop("page_update", None)
         schema["properties"].pop("entry_review", None)
     schema["required"] = ["screen", "reason", "action"]
     if has_previous:

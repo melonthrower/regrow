@@ -136,20 +136,6 @@ def _apply_main_agent_page_update(
         requested_complete = bool(normalized["coverage_complete"])
         region_key = _page_key(normalized["name"])
         existing_region = existing_region_records.get(region_key) or {}
-        if not existing_region and normalized.get("bbox_1000") is None:
-            rejected_items.append(_page_update_item_rejection(
-                "region", index, raw,
-                error_code="missing_required",
-                field_name="bbox_1000",
-                reason=(
-                    "A new Region requires a non-empty bbox_1000 using "
-                    "[left, top, right, bottom] coordinates on the latest full "
-                    "screenshot. Existing Region updates may omit current-frame "
-                    "geometry."
-                ),
-            ))
-            rejected_region_keys.add(region_key)
-            continue
         last_observation_frame = str(
             existing_region.get("last_incomplete_frame_id") or "")
         if (
@@ -590,4 +576,3 @@ def _apply_main_agent_page_update(
     if result_out is not None:
         result_out.update(deepcopy(result))
     return ""
-

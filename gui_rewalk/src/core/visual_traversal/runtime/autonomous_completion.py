@@ -71,6 +71,11 @@ def _completion_gaps(
     gaps: List[str] = []
     if host.pending_page_identity is not None:
         gaps.append("Page Identity proposal still awaits review")
+    if host.pending_landing_page is not None:
+        gaps.append(
+            f"{host.pending_landing_page.page_name}: Variant identity remains "
+            "unresolved"
+        )
     if host.pending_entry_review is not None:
         gaps.append("Page entry coverage still awaits independent review")
     for page_key, corrections in host.page_update_corrections.items():
@@ -110,6 +115,12 @@ def _completion_gaps(
                 f"{candidate.get('page_name')}: Region "
                 f"{candidate.get('region_name')} capability probe remains "
                 "open")
+    for edge in host.graph.action_edges:
+        for attempt in edge.get("attempts") or []:
+            if attempt.get("outcome") == "assessment_unavailable":
+                gaps.append(
+                    "an executed GUI action remains unverified because its "
+                    "post-action assessment was unavailable")
     for entry in host.entry_ledger.entries:
         owner_state = host.region_states.get(_page_key(entry.page_name))
         owner_region = (
@@ -404,6 +415,7 @@ def _update_rejection_boundary(
     turn_records: Sequence[Dict[str, Any]],
     *,
     progress_made: bool,
+    pending_action: bool = False,
 ) -> bool:
     """Apply one shared 5-per-task / 10-per-run rejection boundary."""
     rejected = any(_record_is_framework_rejection(item) for item in turn_records)
@@ -438,7 +450,7 @@ def _update_rejection_boundary(
             "outcome": "framework_rejection_limit",
             "detail": (
                 f"{RUN_REJECTION_LIMIT} consecutive Agent turns were rejected "
-                "without a real GUI action or committed Page/Region/Entry fact"
+                "without an accepted stable Page/Region/Entry fact"
             ),
             "rejection_streak": counts,
         })
@@ -446,6 +458,19 @@ def _update_rejection_boundary(
         return True
 
     if host.task_rejection_streak >= TASK_REJECTION_LIMIT:
+        if pending_action:
+            history.append({
+                "kind": "traversal_stopped",
+                "outcome": "pending_action_assessment_limit",
+                "detail": (
+                    "The current task has an executed GUI action, but "
+                    f"{TASK_REJECTION_LIMIT} consecutive Agent turns did not "
+                    "produce an accepted stable assessment."
+                ),
+                "rejection_streak": counts,
+            })
+            host.graph.stop_reason = "pending_action_assessment_limit"
+            return True
         if task_key != "unassigned":
             host.suspended_task_keys.add(task_key)
         history.append({

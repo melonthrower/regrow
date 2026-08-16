@@ -39,6 +39,7 @@ from .autonomous_runtime import (
     _record_agent_inferred_edges,
 )
 from .autonomous_scheduling import (
+    _covered_region_probe_operation_issue,
     _region_probe_has_started,
     _record_region_probe_attempt,
     _repeat_no_change_scroll_issue,
@@ -518,6 +519,32 @@ def _prepare_action_attempt(
                     source_region_ref, reviewed_target)
                 source_element_name = reviewed_target
 
+    probe_operation_key = ""
+    if (evidence.get("region_probe_task") is True
+            and validated_action is not None
+            and validated_action.operation == "input_text"
+            and source_element_uid):
+        probe_operation_key = f"input_text:{source_element_uid}"
+        covered_probe_issue = _covered_region_probe_operation_issue(
+            host, probe_operation_key)
+        if covered_probe_issue:
+            history.append({
+                "kind": "action",
+                "screen": scene.page_name,
+                "action": decision.action,
+                "target": decision.target,
+                "outcome": "not_executed",
+                "detail": covered_probe_issue,
+                "exploration_task_id": task_id,
+                "exploration_task_phase": task_phase,
+                "rejection": _rejection_feedback(
+                    "covered_region_probe_operation",
+                    covered_probe_issue,
+                ),
+            })
+            return None
+        evidence["region_probe_operation_key"] = probe_operation_key
+
     frame_id = screenshot_frame_id(screenshot)
     evidence.update({
         "before_frame_id": frame_id,
@@ -881,3 +908,42 @@ def _settle_pending_action(
             host.protocol_map.connect(
                 source_page, scene.page_name, action_name, action_target)
     return settled_no_change_scroll
+
+
+def _close_unverified_pending_action(
+    host: AutonomousTraversalRuntime,
+    pending: PendingAction,
+    history: List[Dict[str, Any]],
+    *,
+    detail: str,
+) -> None:
+    """Preserve an executed action whose assessment could not be accepted."""
+    host.graph.update_action_event(
+        pending.event_index,
+        outcome="assessment_unavailable",
+        detail=detail,
+        landing_verified=False,
+        committed=False,
+    )
+    if 0 <= pending.history_index < len(history):
+        history[pending.history_index].update({
+            "outcome": "assessment_unavailable",
+            "detail": detail,
+        })
+    if pending.entry_action_id:
+        entry_record = host.entry_ledger.finish_action(
+            pending.entry_action_id,
+            action_executed=True,
+            outcome_verified=False,
+            result=detail,
+        )
+        entry_record.task_eligible = False
+    history.append({
+        "kind": "pending_action_unverified",
+        "screen": pending.source.page_name,
+        "action": str(pending.primitive.get("action") or ""),
+        "target": pending.target,
+        "outcome": "assessment_unavailable",
+        "detail": detail,
+        "entry_action_id": pending.entry_action_id or None,
+    })

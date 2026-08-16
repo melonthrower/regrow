@@ -15,9 +15,25 @@ from .autonomous_prompt import (
 from .autonomous_protocol import available_tool_catalog
 from .autonomous_schema import (
     _require_model_reason,
+    identity_stage_from_context,
     response_schema_for_tools,
 )
 from .autonomous_turn import AutonomousTurn, parse_turn
+
+
+class _QwenResponseContractError(ValueError):
+    """A safe response-envelope error with debug-only raw evidence."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        raw_response: str,
+        backend: Dict[str, Any],
+    ) -> None:
+        super().__init__(message)
+        self.raw_response = raw_response
+        self.backend = dict(backend)
 
 
 class QwenAutonomousAgent(CodexAutonomousAgent):
@@ -64,7 +80,6 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             )
         )
         raw = str(response or "")
-        payload = self.transport.parse_json(raw)
         backend = {
             "backend": "qwen_api",
             "role": role,
@@ -73,8 +88,20 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             "completion_tokens": completion_tokens,
             "transport_attempts": attempts,
         }
+        try:
+            payload = self.transport.parse_json(raw)
+        except Exception as exc:
+            raise _QwenResponseContractError(
+                "response must contain one valid JSON object",
+                raw_response=raw,
+                backend=backend,
+            ) from exc
         if not isinstance(payload, dict):
-            raise RuntimeError("Qwen API did not return a JSON object")
+            raise _QwenResponseContractError(
+                "response must be a JSON object",
+                raw_response=raw,
+                backend=backend,
+            )
         return payload, raw, backend
 
     def invoke_specialist(
@@ -99,6 +126,11 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
                 role=role,
             )
             return _require_model_reason(payload, role=role)
+        except _QwenResponseContractError as exc:
+            raw = exc.raw_response
+            backend = exc.backend
+            error = str(exc)[:500]
+            raise
         except Exception as exc:
             error = str(exc)[:500]
             raise
@@ -129,6 +161,7 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
         tool_catalog: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Optional[AutonomousTurn]:
         self.last_error = ""
+        self.last_error_kind = ""
         correction = ""
         requires_entry_review = _requires_entry_review(exploration_map)
         screenshots = (
@@ -145,11 +178,15 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
             tool_catalog if tool_catalog is not None
             else available_tool_catalog(pending_identity=False)
         )
+        identity_stage, selected_page_name, selected_page_identity = (
+            identity_stage_from_context(exploration_map)
+        )
         schema = response_schema_for_tools(
             catalog,
             has_previous=previous_screenshot is not None,
             requires_tool_review=bool(pending_identity),
             requires_entry_review=requires_entry_review,
+            identity_stage=identity_stage,
         )
         for attempt in range(2):
             prompt = build_prompt(
@@ -172,19 +209,40 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
                 "role": "autonomous_explorer",
                 "requested_model": self.model,
             }
+            error = ""
+            error_kind = ""
             try:
                 payload, raw, backend = self._call_qwen(
                     prompt, screenshots, role="autonomous_explorer")
-                turn, error = parse_turn(
+            except _QwenResponseContractError as exc:
+                turn = None
+                raw = exc.raw_response
+                backend = exc.backend
+                error = str(exc)[:500]
+                error_kind = "contract"
+            except Exception as exc:
+                # Provider/transport detail is retained only in debug.  The
+                # model-facing retry receives the generic safe correction.
+                turn = None
+                error = str(exc)[:500]
+                error_kind = "backend"
+            else:
+                # parse_turn returns a safe contract error instead of raising;
+                # keep it separate so field-level feedback reaches retry two.
+                turn, parse_error = parse_turn(
                     payload,
                     has_previous=previous_screenshot is not None,
                     requires_tool_review=bool(pending_identity),
                     requires_entry_review=requires_entry_review,
                     available_tools=[str(item.get("name") or "")
                                      for item in catalog],
+                    identity_stage=identity_stage,
+                    selected_page_name=selected_page_name,
+                    selected_page_identity=selected_page_identity,
                 )
-            except Exception as exc:
-                turn, error = None, str(exc)[:500]
+                if turn is None:
+                    error = parse_error
+                    error_kind = "contract"
             self._record_debug({
                 "role": "autonomous_explorer",
                 "attempt": attempt + 1,
@@ -192,10 +250,15 @@ class QwenAutonomousAgent(CodexAutonomousAgent):
                 "raw_response": raw,
                 "backend": backend,
                 "error": error,
+                "error_kind": error_kind,
             })
             self.backend_runs.append(dict(backend))
             if turn is not None:
                 return turn
-            correction = _model_retry_correction(error)
+            correction = _model_retry_correction(
+                error,
+                contract_error=error_kind == "contract",
+            )
         self.last_error = correction
+        self.last_error_kind = error_kind
         return None

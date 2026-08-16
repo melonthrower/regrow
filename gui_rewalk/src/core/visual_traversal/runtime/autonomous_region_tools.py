@@ -49,12 +49,9 @@ Region 是用于全局去重和入口身份复用的稳定功能组件身份，�
    功能角色，就是有效 Region，不能仅因它承载动态内容就责为通用布局槽位。Region 是否成立不取决于入口数量；
    只有一个入口的独立功能组件同样可以成立。
 
-   完整新划分中的每个 proposed Region 都应有非空 bbox_1000，近似紧密覆盖该组件在完整截图中的当前可见范围。
-   bbox_1000 固定使用相对完整截图的 [left, top, right, bottom] 归一化坐标，不是 [x, y, width, height]。
-   审核 bbox 时逐个查看 R 框实际圈入的最外侧 UI 内容；summary 或 reason 声称“已排除”不能代替视觉核对。
-   任一窗口管理控件实际落入 R 框就是 partition issue。sibling Region 可以接边或有轻微边界误差，但不能使用
-   相同大框、明显重复覆盖，或让一个外层 Page/对话框框吞并其他 sibling。其他几何问题只在明显不成立时报告，
-   不要求像素级精确。
+   Region proposal 不包含矩形几何。只根据 name、summary、entries、active-surface 归属和当前完整截图审核功能组件划分；
+   不要求主 Agent 补框或裁框。只有 proposal 把桌面、Dock、其他应用或窗口管理控件当成目标应用功能时，才报告
+   partition issue。
 
    partition_issues 只能要求改变 Region 集合、组件边界、active-surface 归属或跨页等价关系。proposed_entries 只帮助
    理解 owner，不能把具体入口的增删、改名或遗漏变成划分问题；只要一个控件能归入某个 proposed Region，就必须留给
@@ -70,7 +67,7 @@ Region 是用于全局去重和入口身份复用的稳定功能组件身份，�
    入口语义和迁移结果都明确对应时才判 same。明确不同判 different；看不清判 uncertain。
    每条 same 的 reason 必须点名候选签名和当前截图中至少一个功能相同的具体内部组件或入口；若理由只能说 workspace、
    container、structural role 或相同位置，则没有满足 same 的必要条件，应判 different。等价检查只比较应用功能组件；
-   bbox 覆盖窗口管理控件或 summary 误提它们属于 partition_issues，不会单独把其他稳定功能组件判成 different。同一稳定
+   summary 或入口把窗口管理控件当成应用功能属于 partition_issues，不会单独把其他稳定功能组件判成 different。同一稳定
    工具栏或导航组件组中的入口可以承担不同动作，不能只因某个入口是创建动作、其他入口是切换动作就把该入口拆成新 Region。
 
 同时检查主 Agent 的 reason 是否与截图、proposal 和上述划分规则一致。若理由与视觉证据或 proposal 矛盾，
@@ -132,11 +129,11 @@ class RegionProtocolError(ValueError):
 
 
 class StaleFrameError(RegionProtocolError):
-    """A Region update or temporary geometry belongs to an older screenshot."""
+    """A Region update belongs to an older screenshot."""
 
 
 def screenshot_frame_id(screenshot: bytes) -> str:
-    """Create the frame identity used to bind temporary Region geometry."""
+    """Create the exact frame identity used by observation and action evidence."""
     if not isinstance(screenshot, bytes) or not screenshot:
         raise RegionProtocolError("screenshot must be non-empty bytes")
     return hashlib.sha256(screenshot).hexdigest()
@@ -146,7 +143,7 @@ def _region_for_point(
     state: "AutonomousRegionState",
     point_1000: Optional[Sequence[float]],
 ) -> str:
-    """Resolve one current-frame point to the smallest containing Region."""
+    """Resolve one point to the smallest containing Region in the current State."""
     if point_1000 is None:
         return "full_screen"
     x, y = float(point_1000[0]), float(point_1000[1])
@@ -193,7 +190,7 @@ def normalize_bbox_1000(value: Any) -> Optional[List[float]]:
 
 
 class AutonomousRegionState:
-    """Main-Agent Region facts plus current-frame temporary geometry."""
+    """Main-Agent Region facts plus temporary geometry for the current State."""
 
     def __init__(self) -> None:
         self.current_frame_id = ""
@@ -247,9 +244,14 @@ class AutonomousRegionState:
             and state_id == self.current_state_id
         ):
             return {"changed": False}
+        state_changed = state_id != self.current_state_id
         self.current_frame_id = frame_id
         self.current_state_id = state_id
-        self._current_bboxes.clear()
+        if state_changed:
+            self._current_bboxes.clear()
+        else:
+            for bound in self._current_bboxes.values():
+                bound["frame_id"] = frame_id
         return {"changed": True}
 
     def apply_agent_update(

@@ -84,6 +84,11 @@ submit, send, create, edit, authorize, or expose user data. Reject password,
 credential, message, form-submission, data-editing, and other consequential
 fields. Do not assume a later Enter key or confirmation: input_text only focuses
 the marked field and enters requested_text.
+Classify the visible requested field's purpose from Fig 1 independently of point
+geometry. If it is clearly a name or other form/data-editing field, reject the
+input_text operation as unsafe even when the marked point misses the field, and
+state that operation mismatch in the reason so the next correction changes the
+operation or control rather than only guessing another coordinate.
 """
 
 

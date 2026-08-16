@@ -64,11 +64,13 @@ class NaturalExplorationMap:
             canonical = self._find_name(matched_page_name)
             if not canonical:
                 self.current_page = ""
+                self.current_variant = ""
                 return str(name or "未确认页面").strip(), (
                     f"known page is not registered: {matched_page_name}")
         elif identity == "new":
             if self._find_name(name):
                 self.current_page = ""
+                self.current_variant = ""
                 return str(name or "未确认页面").strip(), (
                     "new page reuses an existing natural name; rename it or "
                     "mark it known")
@@ -583,6 +585,23 @@ class NaturalExplorationMap:
         suspected = arguments.get("suspected_pages")
         proposed_name = str(arguments.get("proposed_new_name") or "").strip()
         reason = str(arguments.get("reason") or "").strip()
+        context = dict(arrival_context or {})
+        identity_stage = str(
+            context.get("identity_stage") or "combined"
+        ).strip().casefold()
+        if identity_stage not in {"page", "variant"}:
+            identity_stage = "combined"
+        selected_page = context.get("selected_page")
+        if not isinstance(selected_page, dict):
+            selected_page = {}
+        selected_page_name = str(
+            selected_page.get("page_name")
+            or selected_page.get("name")
+            or ""
+        ).strip()
+        selected_page_identity = str(
+            selected_page.get("identity") or ""
+        ).strip().casefold()
         if not isinstance(suspected, list) or not all(
                 isinstance(item, str) for item in suspected):
             return ToolEvidence("invalid_arguments", {
@@ -595,6 +614,13 @@ class NaturalExplorationMap:
                 requested_names.append(canonical)
         if not requested_names:
             requested_names = list(self.pages)
+        if identity_stage == "variant":
+            canonical_selected = self._find_name(selected_page_name)
+            requested_names = (
+                [canonical_selected]
+                if selected_page_identity == "known" and canonical_selected
+                else []
+            )
         candidates = []
         for page_name in requested_names:
             page = self.pages[page_name]
@@ -606,15 +632,23 @@ class NaturalExplorationMap:
                     "name": region["name"],
                     "summary": region["summary"],
                 } for region in page["regions"].values()],
-                "variants": [{
+            }
+            if identity_stage == "page":
+                candidate["representative_screenshot"] = next((
+                    self._variant_images.get((page_name, variant_name), b"")
+                    for variant_name in (page.get("variants") or {})
+                    if self._variant_images.get(
+                        (page_name, variant_name), b"")
+                ), b"")
+            else:
+                candidate["variants"] = [{
                     "variant_name": variant_name,
                     "visible_predicates": list(
                         variant.get("visible_predicates") or []),
                     "representative_screenshot": self._variant_images.get(
                         (page_name, variant_name), b""),
                 } for variant_name, variant
-                in (page.get("variants") or {}).items()],
-            }
+                in (page.get("variants") or {}).items()]
             candidates.append(candidate)
         request = {
             "current_screenshot": current_screenshot,
@@ -624,12 +658,16 @@ class NaturalExplorationMap:
             "registered_pages": candidates,
             "registered_page_count": len(self.pages),
             "arrival_context": {
-                key: value for key, value in dict(arrival_context or {}).items()
-                if key != "source_screenshot"
+                key: value for key, value in context.items()
+                if key not in {
+                    "source_screenshot", "identity_stage", "selected_page",
+                }
             },
             "source_screenshot": (
-                dict(arrival_context or {}).get("source_screenshot") or b""),
+                context.get("source_screenshot") or b""),
             "previous_tool_feedback": dict(identity_feedback or {}),
+            "identity_stage": identity_stage,
+            "selected_page": dict(selected_page),
         }
         if not callable(resolver):
             raw_result: Any = {
@@ -669,107 +707,170 @@ class NaturalExplorationMap:
                 "reason": (
                     "独立 Page Identity specialist 没有说明判断依据，页面身份保持未决。"),
             }
-        status = str(
-            raw_result.get("status") or raw_result.get("decision") or ""
-        ).strip().casefold()
-        if status not in {"known", "new", "uncertain"}:
-            status = "uncertain"
-            raw_result = {
-                **raw_result,
-                "reason": "page identity resolver returned an invalid status",
-            }
-        matched_name = str(
-            raw_result.get("matched_page_name")
-            or raw_result.get("page_name")
-            or ""
-        ).strip()
-        if status == "known":
-            canonical = self._find_name(matched_name)
-            if not canonical:
-                status = "uncertain"
-                matched_name = ""
+        if identity_stage == "variant":
+            page_identity_status = selected_page_identity
+            matched_name = selected_page_name
+            status = str(
+                raw_result.get("variant_identity")
+                or raw_result.get("status")
+                or ""
+            ).strip().casefold()
+            variant_identity = status
+            variant_name = str(
+                raw_result.get("variant_name") or "").strip()[:160]
+            if (
+                page_identity_status not in {"known", "new"}
+                or not matched_name
+            ):
+                status = variant_identity = "uncertain"
                 raw_result = {
                     **raw_result,
-                    "reason": "known result did not name a registered page",
+                    "reason": "variant identity has no resolved Page owner",
                 }
-            else:
-                matched_name = canonical
-        elif status == "new":
-            matched_name = str(
-                raw_result.get("page_name") or proposed_name
-            ).strip()
-            if not matched_name or self._find_name(matched_name):
-                status = "uncertain"
-                matched_name = ""
-                raw_result = {
-                    **raw_result,
-                    "reason": (
-                        "new result requires a non-empty unregistered page name"
-                    ),
-                }
-        else:
-            matched_name = ""
-
-        variant_identity = str(
-            raw_result.get("variant_identity") or "").strip().casefold()
-        variant_name = str(
-            raw_result.get("variant_name") or "").strip()[:160]
-        if status in {"known", "new"} and not variant_identity:
-            variant_identity = "new" if status == "new" else "known"
-        if status == "known" and not variant_name:
-            variant_name = next(iter(
-                (self._page(matched_name) or {}).get("variants") or {}
-            ), "")
-        elif status == "new" and not variant_name:
-            variant_name = "default"
-        if status in {"known", "new"}:
-            if status == "new" and variant_identity != "new":
-                status = "uncertain"
-                raw_result = {
-                    **raw_result,
-                    "reason": "a new Page requires a new initial Variant",
-                }
-            elif variant_identity == "known":
+            elif status == "known":
                 canonical_variant = self.canonical_variant_name(
                     matched_name, variant_name)
-                if not canonical_variant:
-                    status = "uncertain"
+                if page_identity_status != "known" or not canonical_variant:
+                    status = variant_identity = "uncertain"
                     raw_result = {
                         **raw_result,
                         "reason": (
                             "known Variant did not name a registered Variant "
-                            "on the matched Page"
+                            "on the selected Page"
                         ),
                     }
                 else:
                     variant_name = canonical_variant
-            elif variant_identity == "new":
+            elif status == "new":
                 if (
                     not variant_name
-                    or (
-                        status == "known"
-                        and self.canonical_variant_name(
-                            matched_name, variant_name)
-                    )
+                    or self.canonical_variant_name(
+                        matched_name, variant_name)
                 ):
-                    status = "uncertain"
+                    status = variant_identity = "uncertain"
                     raw_result = {
                         **raw_result,
                         "reason": (
                             "new Variant requires a non-empty unregistered "
-                            "name on the matched Page"
+                            "name on the selected Page"
                         ),
                     }
             else:
+                status = variant_identity = "uncertain"
+                variant_name = ""
+                raw_result = {
+                    **raw_result,
+                    "reason": "variant identity resolver returned an invalid status",
+                }
+        else:
+            status = str(
+                raw_result.get("status") or raw_result.get("decision") or ""
+            ).strip().casefold()
+            if status not in {"known", "new", "uncertain"}:
                 status = "uncertain"
                 raw_result = {
                     **raw_result,
-                    "reason": "variant identity remains uncertain",
+                    "reason": "page identity resolver returned an invalid status",
                 }
-        if status == "uncertain":
-            matched_name = ""
-            variant_name = ""
-            variant_identity = "uncertain"
+            page_identity_status = status
+            matched_name = str(
+                raw_result.get("matched_page_name")
+                or raw_result.get("page_name")
+                or ""
+            ).strip()
+            if status == "known":
+                canonical = self._find_name(matched_name)
+                if not canonical:
+                    status = page_identity_status = "uncertain"
+                    matched_name = ""
+                    raw_result = {
+                        **raw_result,
+                        "reason": "known result did not name a registered page",
+                    }
+                else:
+                    matched_name = canonical
+            elif status == "new":
+                matched_name = str(
+                    raw_result.get("page_name") or proposed_name
+                ).strip()
+                if not matched_name or self._find_name(matched_name):
+                    status = page_identity_status = "uncertain"
+                    matched_name = ""
+                    raw_result = {
+                        **raw_result,
+                        "reason": (
+                            "new result requires a non-empty unregistered "
+                            "page name"
+                        ),
+                    }
+            else:
+                matched_name = ""
+
+            variant_identity = str(
+                raw_result.get("variant_identity") or "").strip().casefold()
+            variant_name = str(
+                raw_result.get("variant_name") or "").strip()[:160]
+            if identity_stage == "page":
+                variant_identity = ""
+                variant_name = ""
+            else:
+                if status in {"known", "new"} and not variant_identity:
+                    variant_identity = "new" if status == "new" else "known"
+                if status == "known" and not variant_name:
+                    variant_name = next(iter(
+                        (self._page(matched_name) or {}).get("variants") or {}
+                    ), "")
+                elif status == "new" and not variant_name:
+                    variant_name = "default"
+                if status in {"known", "new"}:
+                    if status == "new" and variant_identity != "new":
+                        status = page_identity_status = "uncertain"
+                        raw_result = {
+                            **raw_result,
+                            "reason": "a new Page requires a new initial Variant",
+                        }
+                    elif variant_identity == "known":
+                        canonical_variant = self.canonical_variant_name(
+                            matched_name, variant_name)
+                        if not canonical_variant:
+                            status = page_identity_status = "uncertain"
+                            raw_result = {
+                                **raw_result,
+                                "reason": (
+                                    "known Variant did not name a registered "
+                                    "Variant on the matched Page"
+                                ),
+                            }
+                        else:
+                            variant_name = canonical_variant
+                    elif variant_identity == "new":
+                        if (
+                            not variant_name
+                            or (
+                                status == "known"
+                                and self.canonical_variant_name(
+                                    matched_name, variant_name)
+                            )
+                        ):
+                            status = page_identity_status = "uncertain"
+                            raw_result = {
+                                **raw_result,
+                                "reason": (
+                                    "new Variant requires a non-empty "
+                                    "unregistered name on the matched Page"
+                                ),
+                            }
+                    else:
+                        status = page_identity_status = "uncertain"
+                        raw_result = {
+                            **raw_result,
+                            "reason": "variant identity remains uncertain",
+                        }
+            if status == "uncertain":
+                matched_name = ""
+                variant_name = ""
+                variant_identity = (
+                    "" if identity_stage == "page" else "uncertain")
 
         def _evidence_list(key: str) -> List[str]:
             value = raw_result.get(key)
@@ -784,7 +885,9 @@ class NaturalExplorationMap:
         checked_names = [str(item).strip()[:160] for item in checked[:40]]
         data = {
             "page_name": matched_name,
-            "matched_page_name": matched_name if status == "known" else "",
+            "matched_page_name": (
+                matched_name if page_identity_status == "known" else ""
+            ),
             "variant_name": variant_name,
             "variant_identity": variant_identity,
             "visible_predicates": [
@@ -801,6 +904,8 @@ class NaturalExplorationMap:
             "checked_candidates": checked_names,
             "reason": str(raw_result.get("reason") or "").strip()[:500],
         }
+        if identity_stage != "combined":
+            data["identity_stage"] = identity_stage
         if data["surface_kind"] not in {
                 "page", "dialog", "menu", "drawer", "other"}:
             data["surface_kind"] = "other"

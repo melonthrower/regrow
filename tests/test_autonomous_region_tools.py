@@ -12,6 +12,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_region_tools import
     REGION_REVIEW_SCHEMA,
     RegionProtocolError,
     StaleFrameError,
+    _region_for_point,
 )
 
 
@@ -53,11 +54,8 @@ def test_region_reviewer_uses_shared_surface_and_stable_region_contract() -> Non
     assert "每条 same 的 reason 必须点名候选签名" in REGION_REVIEW_PROMPT
     assert "Dock/任务栏、IME、其他应用内容" in REGION_REVIEW_PROMPT
     assert "每一轮都从最新截图重新审核" in REGION_REVIEW_PROMPT
-    assert "每个 proposed Region 都应有非空 bbox_1000" in REGION_REVIEW_PROMPT
-    assert "[left, top, right, bottom]" in REGION_REVIEW_PROMPT
-    assert "summary 或 reason 声称“已排除”不能代替视觉核对" in (
-        REGION_REVIEW_PROMPT
-    )
+    assert "Region proposal 不包含矩形几何" in REGION_REVIEW_PROMPT
+    assert "不要求主 Agent 补框或裁框" in REGION_REVIEW_PROMPT
     assert "only the outer container or layout slot remains" in (
         REGION_REVIEW_SCHEMA["properties"]["equivalence_checks"]
         ["items"]["properties"]["verdict"]["description"]
@@ -89,7 +87,7 @@ def test_simple_region_can_finish_from_one_main_agent_update() -> None:
 
 def test_long_region_stays_incomplete_until_main_agent_explicitly_finishes() -> None:
     state = AutonomousRegionState()
-    state.observe_frame("frame-top")
+    state.observe_frame("frame-top", "state-settings")
     _update(
         state,
         "frame-top",
@@ -98,8 +96,10 @@ def test_long_region_stays_incomplete_until_main_agent_explicitly_finishes() -> 
             "Started from Clock style; current open frontier continues down."),
     )
 
-    state.observe_frame("frame-lower")
-    assert state.snapshot()["current_bboxes"] == {}
+    state.observe_frame("frame-lower", "state-settings")
+    retained_bbox = state.snapshot()["current_bboxes"]["main"]
+    assert retained_bbox["frame_id"] == "frame-lower"
+    assert retained_bbox["bbox_1000"] == [0.0, 0.0, 1000.0, 1000.0]
     _update(
         state,
         "frame-lower",
@@ -274,3 +274,23 @@ def test_region_bbox_is_bound_to_state_even_when_frame_hash_matches() -> None:
 
     assert state.observe_frame("same-frame", "state-b") == {"changed": True}
     assert state.snapshot()["current_bboxes"] == {}
+
+
+def test_region_bbox_survives_passive_pixel_changes_in_same_state() -> None:
+    state = AutonomousRegionState()
+    state.observe_frame("frame-before-passive-change", "state-search-dialog")
+    state.apply_agent_update([{
+        "name": "Search Results",
+        "summary": "Search field and result surface",
+        "bbox_1000": [300, 200, 700, 800],
+        "coverage_complete": True,
+    }], frame_id="frame-before-passive-change")
+
+    assert state.observe_frame(
+        "frame-after-passive-change", "state-search-dialog",
+    ) == {"changed": True}
+
+    bbox = state.snapshot()["current_bboxes"]["search results"]
+    assert bbox["frame_id"] == "frame-after-passive-change"
+    assert bbox["state_id"] == "state-search-dialog"
+    assert _region_for_point(state, [500, 300]) == "Search Results"

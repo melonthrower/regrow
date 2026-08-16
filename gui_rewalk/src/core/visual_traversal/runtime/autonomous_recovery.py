@@ -90,8 +90,10 @@ def _handle_outside_target_app(
         "event_index": pending.event_index if pending is not None else None,
     })
     host.protocol_map.current_page = ""
+    host.protocol_map.current_variant = ""
     host.pending_connection = None
     host.pending_page_identity = None
+    host.pending_landing_page = None
     if stop_reason == "left_target_app" and pending is not None:
         try:
             restarted = restart_app_preserving_data(host.env, host.app_name)

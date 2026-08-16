@@ -172,8 +172,11 @@ TOOL_CATALOG = [
             "latest screenshot, the Region's known capabilities, and its visible "
             "internal controls. It means no additional safe, user-visible core "
             "operation remains to probe in this Region. Give the concrete visual "
-            "reason. Do not use it merely because one capability succeeded or "
-            "because a control is inconvenient to locate."
+            "reason. One representative success is sufficient when it accounts "
+            "for the Region's only remaining visible core operation; different "
+            "values on the same control are homogeneous examples, not new "
+            "operations. Do not use it merely because another distinct visible "
+            "operation is inconvenient to locate."
         ),
         "input_schema": {
             "type": "object",
@@ -310,8 +313,82 @@ PAGE_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
 }
 
 
+PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT = """\
+只判断当前完整截图属于哪个稳定功能 Page，不判断 Variant，也不规划动作。known 必须复用提供的 Page 规范名；
+new 只能在相关候选都被稳定页面锚点排除后提出；证据不足返回 uncertain。到达上下文只用于缩小候选，不能替代截图。
+"""
+
+
+PAGE_ONLY_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": [
+            "known", "new", "uncertain",
+        ]},
+        "page_name": {"type": "string"},
+        "matched_page_name": {"type": "string"},
+        "surface_kind": {"type": "string", "enum": [
+            "page", "dialog", "menu", "drawer", "other",
+        ]},
+        "summary": {"type": "string"},
+        "supporting_evidence": {
+            "type": "array", "items": {"type": "string"},
+        },
+        "conflicting_evidence": {
+            "type": "array", "items": {"type": "string"},
+        },
+        "checked_candidates": {
+            "type": "array", "items": {"type": "string"},
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "status", "page_name", "matched_page_name", "surface_kind",
+        "summary", "supporting_evidence", "conflicting_evidence",
+        "checked_candidates", "reason",
+    ],
+    "additionalProperties": False,
+}
+
+
+VARIANT_ONLY_IDENTITY_SPECIALIST_PROMPT = """\
+Page 已确认；只判断当前完整截图属于该 Page 的哪个 material Variant，不重新判断 Page，也不规划动作。
+known 必须复用提供的 Variant 规范名；只有可见 material 状态排除全部候选时才提出 new；证据不足返回 uncertain。
+"""
+
+
+VARIANT_ONLY_IDENTITY_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "variant_name": {"type": "string"},
+        "variant_identity": {"type": "string", "enum": [
+            "known", "new", "uncertain",
+        ]},
+        "visible_predicates": {
+            "type": "array", "items": {"type": "string"},
+        },
+        "supporting_evidence": {
+            "type": "array", "items": {"type": "string"},
+        },
+        "conflicting_evidence": {
+            "type": "array", "items": {"type": "string"},
+        },
+        "checked_candidates": {
+            "type": "array", "items": {"type": "string"},
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "variant_name", "variant_identity", "visible_predicates",
+        "supporting_evidence", "conflicting_evidence",
+        "checked_candidates", "reason",
+    ],
+    "additionalProperties": False,
+}
+
+
 PROTOCOL_PROMPT = """\
-只根据最新完整截图和框架事实工作。screen.name 是稳定功能位置的 Page 规范名；screen.variant 是该 Page 内会实质改变
+只根据最新完整截图和框架事实工作。普通阶段用 screen.name 报告稳定功能位置的 Page 规范名，用 screen.variant 报告该 Page 内会实质改变
 可执行操作、前置条件、可见结果或恢复路径的 material Variant。应用内对话框、搜索结果或创建对象可形成 Variant，
 但滚动、hover、焦点、时间、被动数据变化、临时遮挡和普通分区不会。known 必须沿用已登记 Page/Variant 名；new 只在
 当前可见事实排除已有候选时使用，并给出用于重认的 visible_predicates。若 pending_action 被判断为 no_visible_change，
@@ -377,6 +454,9 @@ SURVEY_PAGE_PROMPT = """\
 优先使用可见功能标题或主要内容，不用位置、序号和动态数值命名。summary 简述用于区分身份的主要组件及角色，不写泛泛主题。
 Region 按共同功能角色的组件组划分，不按单个按钮、图标或标签拆分；这些控件应归入其可见的工具栏、导航组、
 内容面板或设置组。若 Reviewer 指出碎片化或归属错误，重新提交完整划分，而不是把遗漏控件另建成 Region。
+同一审核讨论中的修订只修改框架或 Reviewer 明确指出的问题；未被指出且与最新截图不冲突的 Region name、entry target
+和归属保持不变。不要在修正 bbox、coverage、summary 或其他局部字段时顺带改名或改绑。只有最新截图证明原身份或归属
+错误，或 Reviewer 明确要求改变 Region 集合、身份或归属时才修改，并在顶层 reason 中说明具体依据。
 先确定当前唯一的应用内 active interaction surface。若当前 Page 是应用自己的菜单、对话框、抽屉、搜索/命令面板或
 其他正在接收输入的功能表面，只划分这个表面；后方仍可见的宿主页只是上下文，不写入本轮 Regions，也不要把当前
 功能表面当作干扰调用 handle_interruption 关闭。若没有这类前景功能表面，才划分当前应用页面。始终排除桌面顶栏、
@@ -406,11 +486,8 @@ workspace、container、structural role 或相同位置不能支持复用。regi
 仅来源 Page 不同不是拒绝复用的理由；有具体来源栈、状态或控件角色冲突时才不绑定。同轮重复实例放 equivalent_occurrences。
 框架把成功项写入下一轮页面账本，只把未写入项及其可读原因作为纠正反馈返回。某 Region 的入口被拒时，
 其本轮 complete=true 会延后；当前 Region 阶段保持不变，直到 Agent 补交或给出其他处理结果。
-框架不按字符串、位置或截图哈希合并。首次 record_regions 提议的每个新 Region 都填写非空 bbox_1000：使用相对最新
-完整截图的 0..1000 坐标，紧密覆盖该功能组件当前可见的整体范围，不包含其他 sibling Region、应用外表面或窗口管理
-控件；相邻 Region 可以接边，但不能用同一个大框重复包住彼此。后续只更新既有 Region 的覆盖或记忆时 bbox 仍是可选
-当前帧观察，不是滚动执行门。scroll.container_hint 用自然语言描述截图中实际想滚动的容器，不要求它是已登记 Region，
-point 使用全屏 0..1000 坐标。
+框架不按字符串、位置或截图哈希合并。record_regions 阶段只登记稳定的功能组件身份、入口及其语义归属。
+scroll.container_hint 用自然语言描述截图中实际想滚动的容器，不要求它是已登记 Region；point 使用全屏 0..1000 坐标。
 
 coverage_complete 表示已观察主要范围，允许少量遗漏；明显仍有大段内容时继续滚动。忽略不妨碍当前操作的临时
 前景层，不等于其下方 Region 已观察完整；若它遮住一段足以隐藏普通控件的连续范围，该 Region 保持 false，等待
@@ -522,12 +599,15 @@ context for the visible effect. The action source Region and effect Region may
 differ. Bind only concrete inputs or selected values used by this action. Do not
 infer capability success from a click, expected behavior, or pixel change.
 Avoid destructive, externally submitted, permission-changing, account, or
-irreversible actions. Follow task.reason's evidence priority. Each known
-capability states whether one safe repeat or discriminating check remains; never
-enumerate homogeneous choices just to add evidence. Once its repeated recipe and
-visible effect agree, do not repeat it solely to increase the count. When no
-additional safe, user-visible core operation remains, call complete_region_probe
-with the concrete visual reason.
+irreversible actions. Follow task.reason's coverage priority. One representative
+result covers that operation type for traversal even when its separate evidence
+verification level remains discovered. Never repeat the same control with
+different homogeneous values merely to add evidence. Inspect the latest
+screenshot for a distinct safe, user-visible core operation. If the assigned
+Region is registered on another material Variant but is absent now, reveal that
+known surface through a visible safe Entry or route; absence from the current
+Variant is not completion evidence. When no distinct operation remains on the
+observed Region, call complete_region_probe with the concrete visual reason.
 
 input_text is available only in this Region-probe phase. Use it only for short,
 non-sensitive search, filter, or query text whose entry itself merely reveals
@@ -559,7 +639,16 @@ equivalence_reason 中点明实际对应组件。若组件不同，保留有区�
 STAGE_PROMPTS = {
     "identify_page": """\
 当前阶段是 identify_page（确认页面身份）。只判断当前截图属于清晰的 known/new 页面，或在确实不确定时调用 page_identity。
-完成条件是当前截图已绑定到一个页面；本阶段不登记 Region、不探索入口，也不预先点击下一阶段目标。
+本轮不判断 Variant；Page 确认后，下一轮只提供该 Page 的 Variant。
+""",
+    "identify_variant": """\
+当前 Page 已确认；本轮只判断其 material Variant，完成后继续自主探索。
+""",
+    "review_page_identity": """\
+只复核 specialist 的 Page 判断；接受后下一轮再判断该 Page 的 Variant。
+""",
+    "review_variant_identity": """\
+Page 已确认；只复核 specialist 对该 Page 的 Variant 判断，完成后继续自主探索。
 """,
     "review_identity": """\
 当前阶段是 review_identity（复核 Page Identity 提案）。只根据当前截图和 specialist 证据提交 previous_tool_review。
@@ -569,11 +658,9 @@ STAGE_PROMPTS = {
 当前阶段是 record_regions（建立页面结构）。页面身份已经确定；用一次 page_update 批量登记当前截图中可辨认的 Region，
 并把当前已清楚可见的功能入口放进所属 Region 的 entries，由框架自动绑定。主要范围已看清的小型或静态 Region 可同轮直接 coverage_complete=true；
 只有仍需滚动、展开或继续观察的 Region 留为 false，不要把所有 Region 机械拆成逐个调查轮次。不要执行已登记入口的功能。
-本轮首次提出的每个 Region 都必须填写相对完整截图的非空 bbox_1000。若当前 Page 本身是应用内菜单、对话框、抽屉或
-搜索/命令面板，只划分该 active surface，不登记后方宿主页，也不调用 handle_interruption 清除它。
-提交前逐一删除应用外表面、窗口管理控件，以及把它们混入 summary 或 bbox 的 Region；把同一连续组件中按按钮类型、
-标题、卡片或视觉分栏拆出的碎片合并；确认 sibling bbox 不相同、不互相吞并，也不用整个应用窗口替代局部功能组件的
-可见范围。四项任一不满足都先改正，再提交 page_update；不要输出一个已知不合规 Region 再交给 Reviewer 修正。
+若当前 Page 本身是应用内菜单、对话框、抽屉或搜索/命令面板，只划分该 active surface，不登记后方宿主页，也不调用
+handle_interruption 清除它。提交前逐一删除应用外表面和窗口管理控件的语义 Region 或入口；把同一连续组件中按按钮
+类型、标题、卡片或视觉分栏拆出的碎片合并。
 若 task.reason 用自然语言说明最近动作没有切换 Page、但显露或改变了一个功能表面，这是一次增量调查：
 保留既有完成事实，只补充当前动作新显露或明显改变的功能 Region 和入口。
 """,
@@ -598,11 +685,15 @@ STAGE_PROMPTS = {
 """,
     "probe_region": """\
 The current stage is probe_region. Probe one not-yet-covered internal operation
-in task.region, or call complete_region_probe when the Region is exhausted.
+in task.region, or call complete_region_probe when no distinct visible core
+operation remains. Different values on the same control are not distinct
+operations.
 """,
     "route_to_page": """\
 当前阶段是 route_to_page（回到待调查页面）。根据最新截图和已知页面关系逐步导航到 task.page；到达后准确报告页面身份，
-完整 Region 调查留给下一阶段。task.route 只是路线建议，不能代替真实 GUI 动作。
+若当前任务绑定 Region 且 task.route 指向同一 Page 的另一个 material Variant，Page 名相同仍不算到达，须恢复到
+路线所示 Variant。路线步骤带 entry_id 时，它是已验证导航入口：点击该步骤应绑定这个精确 ID，不把导航动作记为
+目标 Region 的内部操作。完整 Region 调查留给下一阶段。task.route 只是路线建议，不能代替真实 GUI 动作。
 """,
     "route_to_source": """\
 当前阶段是 route_to_source（回到入口来源页）。只把当前界面导航到 task.page；途中真实出现的新页面或边可以最小登记，

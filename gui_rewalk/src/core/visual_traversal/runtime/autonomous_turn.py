@@ -146,6 +146,15 @@ class PendingPageIdentity:
     status: str
     data: Dict[str, Any]
     arguments: Dict[str, Any]
+    stage: str = "combined"
+
+
+@dataclass(frozen=True)
+class PendingLandingPage:
+    page_name: str
+    identity: str
+    summary: str = ""
+    surface_kind: str = "other"
 
 
 def _point(value: Any) -> tuple[Optional[List[float]], str]:
@@ -282,6 +291,9 @@ def parse_turn(
     requires_tool_review: bool = False,
     requires_entry_review: bool = False,
     available_tools: Optional[Sequence[str]] = None,
+    identity_stage: str = "",
+    selected_page_name: str = "",
+    selected_page_identity: str = "",
 ) -> tuple[
         Optional[AutonomousTurn], str]:
     if not isinstance(payload, dict):
@@ -344,35 +356,65 @@ def parse_turn(
     if requires_tool_review and not isinstance(previous_tool_review, dict):
         return None, "pending analysis proposal requires previous_tool_review"
 
-    screen_name = str(screen.get("name") or "").strip()
-    if not screen_name:
-        return None, "screen name is required"
-    identity = str(screen.get("identity") or "").strip().lower()
-    if identity not in {"new", "known", "uncertain"}:
-        return None, "invalid screen identity"
-    matched_page_name = screen_name if identity == "known" else ""
+    identity_stage = str(identity_stage or "").strip().casefold()
+    if identity_stage == "variant":
+        screen_name = str(selected_page_name or "").strip()
+        identity = str(selected_page_identity or "").strip().casefold()
+        if not screen_name or identity not in {"new", "known"}:
+            return None, "variant identity requires one resolved Page"
+        matched_page_name = screen_name if identity == "known" else ""
+        unexpected_screen_fields = sorted(set(screen) - {"variant"})
+        if unexpected_screen_fields:
+            return None, (
+                "variant stage screen has unsupported fields: "
+                f"{unexpected_screen_fields}"
+            )
+    else:
+        screen_name = str(screen.get("name") or "").strip()
+        if not screen_name:
+            return None, "screen name is required"
+        identity = str(screen.get("identity") or "").strip().lower()
+        if identity not in {"new", "known", "uncertain"}:
+            return None, "invalid screen identity"
+        matched_page_name = screen_name if identity == "known" else ""
+        if identity_stage == "page":
+            unexpected_screen_fields = sorted(
+                set(screen) - {"name", "identity"})
+            if unexpected_screen_fields:
+                return None, (
+                    "page stage screen has unsupported fields: "
+                    f"{unexpected_screen_fields}"
+                )
+
     raw_variant = screen.get("variant")
-    if not isinstance(raw_variant, dict):
-        return None, "screen.variant is required"
-    variant_name = str(raw_variant.get("name") or "").strip()
-    if not variant_name:
-        return None, "screen.variant.name is required"
-    variant_identity = str(
-        raw_variant.get("identity") or "").strip().casefold()
-    if variant_identity not in {"new", "known", "uncertain"}:
-        return None, "invalid screen.variant.identity"
-    raw_predicates = raw_variant.get("visible_predicates")
-    if not isinstance(raw_predicates, list) or not all(
-            isinstance(item, str) for item in raw_predicates):
-        return None, "screen.variant.visible_predicates must be an array of strings"
+    if identity_stage == "page":
+        variant_name = ""
+        variant_identity = "uncertain"
+        raw_predicates: Any = []
+    else:
+        if not isinstance(raw_variant, dict):
+            return None, "screen.variant is required"
+        variant_name = str(raw_variant.get("name") or "").strip()
+        if not variant_name:
+            return None, "screen.variant.name is required"
+        variant_identity = str(
+            raw_variant.get("identity") or "").strip().casefold()
+        if variant_identity not in {"new", "known", "uncertain"}:
+            return None, "invalid screen.variant.identity"
+        raw_predicates = raw_variant.get("visible_predicates")
+        if not isinstance(raw_predicates, list) or not all(
+                isinstance(item, str) for item in raw_predicates):
+            return None, (
+                "screen.variant.visible_predicates must be an array of strings"
+            )
     visible_predicates = []
     for raw_predicate in raw_predicates:
         predicate = raw_predicate.strip()[:240]
         if predicate and predicate not in visible_predicates:
             visible_predicates.append(predicate)
-    if identity == "new" and variant_identity != "new":
+    if identity_stage != "page" and identity == "new" and variant_identity != "new":
         return None, "a new Page requires a new initial Variant"
-    if identity == "uncertain" and variant_identity != "uncertain":
+    if identity_stage != "page" and identity == "uncertain" and variant_identity != "uncertain":
         return None, (
             "an uncertain Page requires an uncertain Variant identity")
 
@@ -426,18 +468,36 @@ def parse_turn(
             raw_business_effect.get("effect_kind") or "").strip().casefold()
         if effect_kind not in BUSINESS_EFFECT_KINDS:
             return None, "invalid previous_action.business_effect.effect_kind"
-        text_fields = {
-            "region_name", "capability_name", "fact",
-            "before_value", "after_value",
-        }
+        value_fields = {"before_value", "after_value"}
+        missing_value_fields = sorted(
+            value_fields - raw_business_effect.keys())
+        if missing_value_fields:
+            return None, (
+                "previous_action.business_effect requires fields: "
+                f"{missing_value_fields}"
+            )
+        non_string_value_fields = sorted(
+            field_name for field_name in value_fields
+            if not isinstance(raw_business_effect[field_name], str)
+        )
+        if non_string_value_fields:
+            return None, (
+                "previous_action.business_effect value fields must be strings: "
+                f"{non_string_value_fields}"
+            )
+        text_fields = {"region_name", "capability_name", "fact"}
         effect_values = {
             field_name: str(
                 raw_business_effect.get(field_name) or "").strip()
             for field_name in text_fields
         }
+        effect_values.update({
+            field_name: raw_business_effect[field_name].strip()
+            for field_name in value_fields
+        })
         missing_fields = sorted(
-            field_name for field_name, value in effect_values.items()
-            if not value
+            field_name for field_name in text_fields
+            if not effect_values[field_name]
         )
         if missing_fields:
             return None, (

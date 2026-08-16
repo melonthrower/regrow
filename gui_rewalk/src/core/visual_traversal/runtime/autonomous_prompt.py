@@ -136,7 +136,7 @@ def _model_region_record(item: Any) -> Dict[str, Any]:
         key: deepcopy(item.get(key))
         for key in (
             "name", "summary", "survey_memory", "region_ref",
-            "equivalence_reason", "bbox_1000",
+            "equivalence_reason",
         )
         if item.get(key) not in (None, "", [], {})
     }
@@ -148,17 +148,36 @@ def _model_region_record(item: Any) -> Dict[str, Any]:
     return view
 
 
-def _model_retry_correction(error: Any) -> str:
-    """Give a model actionable prose while keeping backend errors in debug."""
-    text = str(error or "").casefold()
-    if "previous_action" in text:
-        return (
-            "上一份回复没有完整、可靠地说明前一 GUI 动作的可见结果。"
-            "请重新比较动作前截图和当前截图，再填写本轮要求的前序动作判断。"
-        )
-    return (
+SAFE_CONTRACT_CORRECTION_PREFIX = "上一份回复违反了当前响应合同："
+
+
+def _model_retry_correction(
+    error: Any,
+    *,
+    contract_error: bool = False,
+) -> str:
+    """Return specific parser feedback without exposing backend diagnostics."""
+    generic = (
         "上一份回复没有形成可执行、可解析的本轮判断。请根据同一截图重新检查"
         "本轮必填内容、可用工具和自然语言理由，不要沿用未验证的结论。"
+    )
+    text = " ".join(str(error or "").split())
+    if not text:
+        return generic
+    if not contract_error:
+        if text == generic:
+            return text
+        if "previous_action" in text.casefold():
+            return (
+                "上一份回复没有完整、可靠地说明前一 GUI 动作的可见结果。"
+                "请重新比较动作前截图和当前截图，再填写本轮要求的前序动作判断。"
+            )
+        return generic
+    if text.startswith(SAFE_CONTRACT_CORRECTION_PREFIX):
+        return text[:1000]
+    return (
+        f"{SAFE_CONTRACT_CORRECTION_PREFIX}{text[:500]}。"
+        "请只修正这个字段或当前阶段要求，保留未被指出且仍与截图一致的内容。"
     )
 
 
@@ -520,9 +539,24 @@ def _stage_incomplete_no_action_detail(
 
 
 def _invalid_turn_correction(
-    *, model_error: str,
+    *,
+    model_error: str,
+    model_error_kind: str = "",
 ) -> str:
+    if str(model_error_kind).strip() != "contract":
+        return (
+            "Return one valid turn using a declared tool and its argument schema, "
+            "or action=null when only reporting a page_update or observation. "
+            "If the previous call was rejected, use its factual reason and retry "
+            "condition instead of repeating the same request."
+        )
+    safe_error = _model_retry_correction(
+        model_error,
+        contract_error=True,
+    )
     return (
+        "Previous model turn was rejected. "
+        f"Use this factual reason: {safe_error} "
         "Return one valid turn using a declared tool and its argument schema, "
         "or action=null when only reporting a page_update or observation. "
         "If the previous call was rejected, use its factual reason and retry "

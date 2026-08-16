@@ -31,8 +31,12 @@ from .autonomous_prompt import (
 )
 from .autonomous_protocol import (
     ENTRY_REVIEW_SPECIALIST_PROMPT,
+    PAGE_ONLY_IDENTITY_RESPONSE_SCHEMA,
+    PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT,
     PAGE_IDENTITY_RESPONSE_SCHEMA,
     PAGE_IDENTITY_SPECIALIST_PROMPT,
+    VARIANT_ONLY_IDENTITY_RESPONSE_SCHEMA,
+    VARIANT_ONLY_IDENTITY_SPECIALIST_PROMPT,
     available_tool_catalog,
 )
 from .autonomous_region_tools import (
@@ -43,6 +47,7 @@ from .autonomous_schema import (
     ENTRY_REVIEW_RESPONSE_SCHEMA,
     RESPONSE_SCHEMA,
     _require_model_reason,
+    identity_stage_from_context,
     response_schema_for_tools,
 )
 from .autonomous_turn import AutonomousTurn, parse_turn
@@ -306,6 +311,11 @@ class CodexAutonomousAgent:
 
     def resolve_page_identity(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Adapt the Page Identity request to a stateless model call."""
+        identity_stage = str(
+            request.get("identity_stage") or "combined"
+        ).strip().casefold()
+        if identity_stage not in {"page", "variant"}:
+            identity_stage = "combined"
         current = request.get("current_screenshot")
         if not isinstance(current, (bytes, bytearray)) or not current:
             raise RuntimeError("page_identity current screenshot is unavailable")
@@ -321,10 +331,24 @@ class CodexAutonomousAgent:
                 continue
             summary = {
                 key: value for key, value in candidate.items()
-                if key != "variants"
+                if key not in {"variants", "representative_screenshot"}
             }
+            representative = candidate.get("representative_screenshot")
+            if (
+                identity_stage == "page"
+                and isinstance(representative, (bytes, bytearray))
+                and representative
+            ):
+                screenshots.append(bytes(representative))
+                image_labels.append(
+                    f"图{len(screenshots)}：候选 Page “"
+                    f"{summary.get('page_name', '')}”的代表截图")
+                summary["image_number"] = len(screenshots)
             variant_summaries = []
-            for variant in candidate.get("variants") or []:
+            for variant in (
+                candidate.get("variants") or []
+                if identity_stage != "page" else []
+            ):
                 if not isinstance(variant, dict):
                     continue
                 variant_image = variant.get("representative_screenshot")
@@ -346,14 +370,24 @@ class CodexAutonomousAgent:
             if variant_summaries:
                 summary["variants"] = variant_summaries
             candidates.append(summary)
-        question = {
-            "suspected_pages": request.get("suspected_pages") or [],
-            "proposed_new_name": request.get("proposed_new_name") or "",
-            "reason": request.get("reason") or "",
-            "registered_page_count": int(
-                request.get("registered_page_count") or 0),
-            "registered_candidates": candidates,
-        }
+        if identity_stage == "variant":
+            question = {
+                "selected_page": dict(request.get("selected_page") or {}),
+                "variant_candidates": (
+                    list(candidates[0].get("variants") or [])
+                    if candidates else []
+                ),
+                "reason": request.get("reason") or "",
+            }
+        else:
+            question = {
+                "suspected_pages": request.get("suspected_pages") or [],
+                "proposed_new_name": request.get("proposed_new_name") or "",
+                "reason": request.get("reason") or "",
+                "registered_page_count": int(
+                    request.get("registered_page_count") or 0),
+                "registered_candidates": candidates,
+            }
         arrival = request.get("arrival_context")
         if isinstance(arrival, dict) and arrival:
             arrival_lines: List[str] = []
@@ -394,8 +428,16 @@ class CodexAutonomousAgent:
                 "上一轮页面判断没有被主 Agent 采用，具体原因和修正建议是："
                 + previous_feedback
             )
+        specialist_prompt = {
+            "page": PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT,
+            "variant": VARIANT_ONLY_IDENTITY_SPECIALIST_PROMPT,
+        }.get(identity_stage, PAGE_IDENTITY_SPECIALIST_PROMPT)
+        response_schema = {
+            "page": PAGE_ONLY_IDENTITY_RESPONSE_SCHEMA,
+            "variant": VARIANT_ONLY_IDENTITY_RESPONSE_SCHEMA,
+        }.get(identity_stage, PAGE_IDENTITY_RESPONSE_SCHEMA)
         prompt = (
-            PAGE_IDENTITY_SPECIALIST_PROMPT
+            specialist_prompt
             + "\n\n图片顺序：\n"
             + json.dumps(image_labels, ensure_ascii=False)
             + "\n\n本次身份问题：\n"
@@ -405,7 +447,7 @@ class CodexAutonomousAgent:
             tool_name="page_identity",
             prompt=prompt,
             screenshots=screenshots,
-            response_schema=PAGE_IDENTITY_RESPONSE_SCHEMA,
+            response_schema=response_schema,
         )
 
     def review_click(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -735,6 +777,9 @@ class CodexAutonomousAgent:
         self.last_error = ""
         correction = ""
         requires_entry_review = _requires_entry_review(exploration_map)
+        identity_stage, selected_page_name, selected_page_identity = (
+            identity_stage_from_context(exploration_map)
+        )
         screenshots = (
             [previous_screenshot, current_screenshot]
             if previous_screenshot else [current_screenshot]
@@ -770,6 +815,7 @@ class CodexAutonomousAgent:
                     has_previous=previous_screenshot is not None,
                     requires_tool_review=bool(pending_identity),
                     requires_entry_review=requires_entry_review,
+                    identity_stage=identity_stage,
                 )
                 payload, raw, backend = self._invoke(prompt, screenshots)
                 turn, error = parse_turn(
@@ -781,6 +827,9 @@ class CodexAutonomousAgent:
                         str(item.get("name") or "")
                         for item in (tool_catalog or [])
                     ],
+                    identity_stage=identity_stage,
+                    selected_page_name=selected_page_name,
+                    selected_page_identity=selected_page_identity,
                 )
             except Exception as exc:
                 turn, error = None, str(exc)[:500]

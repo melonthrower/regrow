@@ -147,7 +147,7 @@ def _checkpoint(
     host.writer._write_json_atomic(
         os.path.join(host.output_root, "autonomous_regions.json"),
         {
-            "schema": "gui_rewalk.autonomous_regions_by_page.v5",
+            "schema": "gui_rewalk.autonomous_regions_by_page.v6",
             "pages": {
                 page_key: state.snapshot()
                 for page_key, state in host.region_states.items()

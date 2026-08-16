@@ -786,9 +786,9 @@ def test_clock_world_writer_keeps_four_material_variants_and_real_edges(
     assert resumed.entry_ledger.get("ae2").source_state_ids == [
         scenes[1].state_id, scenes[2].state_id]
     assert saved_regions["schema"] == (
-        "gui_rewalk.autonomous_regions_by_page.v5")
+        "gui_rewalk.autonomous_regions_by_page.v6")
     assert saved_regions["region_groups"]["schema"] == (
-        "gui_rewalk.autonomous_region_groups.v2")
+        "gui_rewalk.autonomous_region_groups.v3")
     requests = []
 
     def resolve_restored(request):
@@ -2860,6 +2860,88 @@ def test_batch_region_mapping_applies_only_exact_one_to_one_matches(
     assert mapping_record["applied_one_to_one"] == [{
         "before": "A1", "after": "B1", "region_ref": shared_ref,
     }]
+
+
+def test_exact_batch_mapping_inherits_reviewed_region_coverage_version(
+    tmp_path,
+) -> None:
+    before = _png("white")
+    after = _png("black")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": after}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=after, commit_regions=False)
+    assert (page_name, issue) == ("Alarm", "")
+    shared_ref, _ = runtime.region_registry.bind(
+        page_name="Clock", region_name="Navigation",
+        state_id="state-clock")
+    assert runtime.region_registry.publish_coverage(
+        region_ref=shared_ref,
+        page_name="Clock",
+        region_name="Navigation",
+        state_id="state-clock",
+        frame_id="frame-clock",
+        entry_signature=["control:timer"],
+    ) == 1
+    runtime.pending_region_mapping_context = {
+        "before_screenshot": before,
+        "after_screenshot": after,
+        "before_page": "Clock",
+        "after_page": "Alarm",
+        "before_regions": [{
+            "name": "Navigation", "region_ref": shared_ref,
+        }],
+        "action": {"operation": "click", "target": "Alarm"},
+    }
+    runtime.region_mapper = lambda _request: {
+        "matches": [{
+            "before": ["A1"], "after": ["B1"],
+            "reason": "The same navigation component remains visible.",
+        }],
+        "new": [],
+        "uncertain": [],
+    }
+    scene = loop.ObservedScene(
+        state_id="state-alarm", screenshot=after,
+        page_name="Alarm", is_new=True)
+    history = []
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Alarm",
+            regions=[{
+                "name": "Navigation",
+                "summary": "Shared navigation destinations",
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Navigation",
+                "target": "Timer",
+                "control_type": "control",
+            }],
+        ),
+        scene,
+        after,
+        history,
+        region_reviewed=True,
+        main_agent_reason="The mapped navigation remains fully visible.",
+    ) == ""
+
+    region = runtime.region_states["alarm"].region("Navigation")
+    assert region is not None
+    assert region["coverage_complete"] is True
+    assert region["coverage_version"] == 1
+    assert region["coverage_basis"] == "batch_region_mapping"
+    assert runtime.pending_entry_review is None
+    audit = runtime.entry_review_audits["alarm"]["navigation"]
+    assert audit["status"] == "complete"
+    assert audit["coverage_basis"] == "shared_region_mapping"
+    assert any(
+        item.get("kind") == "shared_region_coverage_inherited"
+        for item in history)
 
 
 def test_target_edge_scope_schedules_only_exact_discovered_button(tmp_path) -> None:
@@ -6091,12 +6173,27 @@ def test_entry_reviewer_cannot_change_the_formal_region_partition(
         for item in loop._region_state(runtime, page_name).snapshot()["regions"]
     ] == formal_before
 
+    runtime.entry_review_deferred_frames["timer"] = {
+        "top navigation": "older-frame",
+        "timer controls": "older-frame",
+    }
     review_screenshot = _png("blue")
     assert loop._review_pending_entries(runtime, review_screenshot, []) == ""
     assert review_calls[0]["coverage_audit_regions"] == [
         "Top navigation", "Timer controls",
     ]
-    assert runtime.region_registry.snapshot() == groups_before
+    def group_identity(payload):
+        return [(
+            item["region_ref"],
+            item["representative"],
+            [(
+                occurrence["page_name"], occurrence["region_name"],
+                occurrence["state_ids"],
+            ) for occurrence in item["occurrences"]],
+        ) for item in payload["groups"]]
+
+    assert group_identity(runtime.region_registry.snapshot()) == group_identity(
+        groups_before)
     assert [
         (item["name"], item["region_ref"])
         for item in loop._region_state(runtime, page_name).snapshot()["regions"]
@@ -6109,6 +6206,7 @@ def test_entry_reviewer_cannot_change_the_formal_region_partition(
     audits = runtime.entry_review_audits["timer"]
     assert set(audits) == {"top navigation", "timer controls"}
     assert all(audit["status"] == "complete" for audit in audits.values())
+    assert "timer" not in runtime.entry_review_deferred_frames
 
 
 def test_same_batch_entry_waits_for_owner_region_without_own_correction(
@@ -10213,7 +10311,7 @@ def test_region_task_closes_on_no_action_without_gui_action(
     assert runtime.region_probe_progress == {}
     saved = json.loads(
         (Path(tmp_path) / "autonomous_regions.json").read_text("utf-8"))
-    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v5"
+    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v6"
     assert saved["region_probe_progress"] == {}
 
 

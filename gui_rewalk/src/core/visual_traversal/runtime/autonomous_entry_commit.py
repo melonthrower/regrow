@@ -24,6 +24,22 @@ from .autonomous_runtime import AutonomousTraversalRuntime
 from .autonomous_turn import EntryReview, ObservedScene, PageUpdate, _page_key
 
 
+def _coverage_entry_signature(items: Sequence[Any]) -> List[str]:
+    """Return the stable target/control set used by one coverage version."""
+    signature = set()
+    for item in items:
+        if isinstance(item, dict):
+            target = item.get("target")
+            control_type = item.get("control_type")
+        else:
+            target = getattr(item, "target", "")
+            control_type = getattr(item, "control_type", "")
+        target_key = _page_key(target)
+        if target_key:
+            signature.add(f"{str(control_type or 'control').strip()}:{target_key}")
+    return sorted(signature)
+
+
 def _stage_main_agent_page_update(
     host: AutonomousTraversalRuntime,
     update: PageUpdate,
@@ -83,6 +99,145 @@ def _stage_main_agent_page_update(
     )
     if issue or scene is None:
         return issue
+    mapped_sources = apply_result.get("mapped_region_sources") or {}
+    initially_rejected_region_keys = {
+        _page_key(item.get("region_name"))
+        for item in apply_result.get("rejected_items") or []
+        if isinstance(item, dict) and item.get("region_name")
+    }
+    inherited: Dict[str, Dict[str, Any]] = {}
+    for requested_name in requested_audit_regions:
+        region_key = _page_key(requested_name)
+        source = mapped_sources.get(region_key)
+        if (
+            requested_coverage_by_key.get(region_key) is not True
+            or not isinstance(source, dict)
+            or region_key in initially_rejected_region_keys
+        ):
+            continue
+        region_candidates = [
+            item for item in candidates
+            if _page_key(item.get("region_name")) == region_key
+        ]
+        signature = _coverage_entry_signature(region_candidates)
+        version = host.region_registry.mapped_coverage_version(
+            region_ref=str(source.get("region_ref") or ""),
+            source_page=str(source.get("source_page") or ""),
+            source_region=str(source.get("source_region") or ""),
+            target_page=scene.page_name,
+            target_region=requested_name,
+            entry_signature=signature,
+        )
+        if version:
+            inherited[region_key] = {
+                **source,
+                "region_name": requested_name,
+                "entry_signature": signature,
+                "coverage_version": version,
+                "candidates": region_candidates,
+            }
+    if inherited:
+        inherited_candidates = [
+            item for item in candidates
+            if _page_key(item.get("region_name")) in inherited
+        ]
+        inherited_apply: Dict[str, Any] = {}
+        if inherited_candidates:
+            issue = _apply_main_agent_page_update(
+                host,
+                PageUpdate(
+                    page_name=update.page_name,
+                    regions=[],
+                    new_entries=inherited_candidates,
+                ),
+                scene,
+                screenshot,
+                history,
+                result_out=inherited_apply,
+            )
+            if issue:
+                return issue
+        rejected_inherited = {
+            _page_key(item.get("region_name"))
+            for item in inherited_apply.get("rejected_items") or []
+            if isinstance(item, dict) and item.get("region_name")
+        }
+        state = host.region_states.get(_page_key(scene.page_name))
+        page_audits = host.entry_review_audits.setdefault(
+            _page_key(scene.page_name), {})
+        inherited_keys = set()
+        for region_key, record in inherited.items():
+            if region_key in rejected_inherited or state is None:
+                continue
+            version = host.region_registry.inherit_mapped_coverage(
+                region_ref=str(record.get("region_ref") or ""),
+                source_page=str(record.get("source_page") or ""),
+                source_region=str(record.get("source_region") or ""),
+                target_page=scene.page_name,
+                target_region=str(record.get("region_name") or ""),
+                entry_signature=record.get("entry_signature") or [],
+            )
+            if not version:
+                continue
+            region_name = str(record.get("region_name") or "")
+            state.set_coverage_complete(region_name, True)
+            state.set_coverage_evidence(
+                region_name, version=version, basis="batch_region_mapping")
+            page_audits[region_key] = {
+                "page_name": scene.page_name,
+                "region_name": region_name,
+                "frame_id": screenshot_frame_id(screenshot),
+                "status": "complete",
+                "coverage_basis": "shared_region_mapping",
+                "coverage_version": version,
+                "source_page": str(record.get("source_page") or ""),
+                "source_region": str(record.get("source_region") or ""),
+                "mapping_reason": str(record.get("reason") or ""),
+                "kept": [{
+                    "region_name": item.get("region_name"),
+                    "target": item.get("target"),
+                } for item in record.get("candidates") or []],
+                "added": [],
+                "dropped": [],
+                "deferred": [],
+                "deferred_regions": [],
+            }
+            inherited_keys.add(region_key)
+            history.append({
+                "kind": "shared_region_coverage_inherited",
+                "screen": scene.page_name,
+                "region_name": region_name,
+                "region_ref": str(record.get("region_ref") or ""),
+                "coverage_version": version,
+                "source_page": str(record.get("source_page") or ""),
+                "source_region": str(record.get("source_region") or ""),
+                "detail": (
+                    "Exact one-to-one batch Region mapping reused a reviewed "
+                    "coverage version with the same Entry signature."
+                ),
+            })
+        if inherited_keys:
+            candidates = [
+                item for item in candidates
+                if _page_key(item.get("region_name")) not in inherited_keys
+            ]
+            requested_audit_regions = [
+                name for name in requested_audit_regions
+                if _page_key(name) not in inherited_keys
+            ]
+            requested_audit_keys.difference_update(inherited_keys)
+            snapshot = state.snapshot() if state is not None else {}
+            host.protocol_map.upsert_regions(
+                scene.page_name, snapshot.get("regions") or [])
+            if (
+                _page_key(scene.page_name) in host.pending_page_resurveys
+                and all(
+                    bool(region.get("coverage_complete"))
+                    for region in snapshot.get("regions") or []
+                )
+            ):
+                host.pending_page_resurveys.pop(
+                    _page_key(scene.page_name), None)
     if not candidates and not requested_audit_regions:
         return ""
 
@@ -709,6 +864,31 @@ def _apply_entry_review(
         _page_key(pending_page), {})
     coverage_basis = "visual_entry_reviewer"
     completed_audit_region_keys: set[str] = set()
+    coverage_versions: Dict[str, int] = {}
+    for region_name in coverage_audit_regions:
+        region_key = _page_key(region_name)
+        reviewed_region = reviewed_region_by_key.get(region_key) or {}
+        if reviewed_region.get("coverage_complete") is not True:
+            continue
+        region_ref = host.region_registry.region_ref(
+            pending_page, region_name)
+        signature = _coverage_entry_signature([
+            entry for entry in host.entry_ledger.entries
+            if entry.discovery_source != "direct_action_backfill"
+            and _page_key(entry.page_name) == _page_key(pending_page)
+            and _page_key(entry.region_name) == region_key
+        ])
+        version = host.region_registry.publish_coverage(
+            region_ref=region_ref,
+            page_name=pending_page,
+            region_name=region_name,
+            state_id=scene.state_id,
+            frame_id=frame_id,
+            entry_signature=signature,
+        )
+        state.set_coverage_evidence(
+            region_name, version=version, basis=coverage_basis)
+        coverage_versions[region_key] = version
     for region_name in coverage_audit_regions:
         region_key = _page_key(region_name)
         reviewed_region = reviewed_region_by_key.get(region_key) or {}
@@ -728,6 +908,8 @@ def _apply_entry_review(
             "frame_id": frame_id,
             "status": audit_status,
             "coverage_basis": coverage_basis,
+            **({"coverage_version": coverage_versions[region_key]}
+               if region_key in coverage_versions else {}),
             "reason_consistent": reason_consistent,
             "reviewer_reason": str(reviewer_reason or "").strip()[:800],
             "coverage_audit_regions": deepcopy(coverage_audit_regions),
@@ -754,6 +936,10 @@ def _apply_entry_review(
             and deferred_frames.get(region_key) != frame_id
         ):
             deferred_frames.pop(region_key, None)
+    if coverage_versions:
+        refreshed = state.snapshot()
+        host.protocol_map.upsert_regions(
+            pending_page, refreshed.get("regions") or [])
     if completed_audit_region_keys:
         pending_corrections = host.page_update_corrections.get(
             _page_key(pending_page), {}) or {}

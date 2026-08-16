@@ -267,10 +267,22 @@ def write_autonomous_completion_report(graph, output_root: str) -> dict:
     ]
     stop_reason = str(getattr(graph, "stop_reason", "") or "")
     framework_finished = stop_reason in {"framework_complete", "model_finished"}
-    ledger_closed = framework_finished and not gaps
+    traversal_status = (
+        "complete" if framework_finished and not gaps else "partial")
+    bundle = getattr(graph, "autonomous_collection_bundle", None)
+    bundle_status = str(
+        getattr(graph, "autonomous_bundle_status", "") or "")
+    if not bundle_status:
+        bundle_status = (
+            "compiled" if isinstance(bundle, dict) and bundle
+            else "not_compiled")
+    ledger_closed = (
+        traversal_status == "complete" and bundle_status == "compiled")
     report = {
-        "schema": "gui_rewalk.autonomous_completion.v2",
+        "schema": "gui_rewalk.autonomous_completion.v3",
         "status": "ledger_closed" if ledger_closed else "incomplete",
+        "traversal_status": traversal_status,
+        "bundle_status": bundle_status,
         "stop_reason": stop_reason,
         "checks": {
             "framework_finished": {
@@ -287,11 +299,23 @@ def write_autonomous_completion_report(graph, output_root: str) -> dict:
                 "passed": not gaps,
                 "details": gaps,
             },
+            "bundle_compiled": {
+                "passed": bundle_status == "compiled",
+                "detail": (
+                    "the partial or complete evidence bundle compiled"
+                    if bundle_status == "compiled" else
+                    str(getattr(graph, "autonomous_bundle_error", "") or
+                        "bundle compilation was not completed")
+                ),
+            },
         },
     }
-    bundle = getattr(graph, "autonomous_collection_bundle", None)
     if isinstance(bundle, dict) and bundle:
         report["collection_bundle"] = dict(bundle)
+    completion_summary = getattr(
+        graph, "autonomous_completion_summary", None)
+    if isinstance(completion_summary, dict):
+        report["exploration_summary"] = dict(completion_summary)
 
     destination = os.path.join(output_root, "autonomous_completion.json")
     temporary = destination + ".tmp"
@@ -720,42 +744,33 @@ def run_full(args) -> int:
                 getattr(graph, "stop_reason", ""), output_root)
             if getattr(args, "autonomous_test_target_edge", None):
                 return 0 if graph.stop_reason == "target_edge_verified" else 3
-            current_gaps = list(
-                getattr(graph, "autonomous_completion_gaps", None) or [])
-            if (
-                str(getattr(graph, "stop_reason", "") or "")
-                in {"framework_complete", "model_finished"}
-                and not current_gaps
-            ):
-                from gui_rewalk.src.core.scenario.capability_induction import (
-                    compile_collection_bundle,
-                )
+            from gui_rewalk.src.core.scenario.capability_induction import (
+                compile_collection_bundle,
+            )
 
-                raw_graph_path = (
-                    resume_graph_path
-                    or os.path.join(output_root, "graph.json")
+            raw_graph_path = (
+                resume_graph_path
+                or os.path.join(output_root, "graph.json")
+            )
+            try:
+                graph.autonomous_collection_bundle = compile_collection_bundle(
+                    raw_graph_path,
+                    os.path.join(output_root, "capability_graph.json"),
+                    annotated_graph_path=os.path.join(
+                        output_root, "annotated_graph.json"),
+                    entries_path=os.path.join(
+                        output_root, "autonomous_entries.json"),
+                    regions_path=os.path.join(
+                        output_root, "autonomous_regions.json"),
                 )
-                try:
-                    graph.autonomous_collection_bundle = (
-                        compile_collection_bundle(
-                            raw_graph_path,
-                            os.path.join(output_root, "capability_graph.json"),
-                            annotated_graph_path=os.path.join(
-                                output_root, "annotated_graph.json"),
-                            entries_path=os.path.join(
-                                output_root, "autonomous_entries.json"),
-                            regions_path=os.path.join(
-                                output_root, "autonomous_regions.json"),
-                        )
-                    )
-                except (OSError, ValueError) as exc:
-                    logger.error(
-                        "autonomous collection bundle compilation failed: %s",
-                        exc,
-                    )
-                    graph.autonomous_completion_gaps = [
-                        f"collection bundle compilation failed: {exc}"
-                    ]
+                graph.autonomous_bundle_status = "compiled"
+            except (OSError, ValueError) as exc:
+                logger.error(
+                    "autonomous collection bundle compilation failed: %s",
+                    exc,
+                )
+                graph.autonomous_bundle_status = "compile_failed"
+                graph.autonomous_bundle_error = str(exc)[:500]
             report = write_autonomous_completion_report(graph, output_root)
             return 0 if report.get("status") == "ledger_closed" else 3
         graph = visual_engine.run(

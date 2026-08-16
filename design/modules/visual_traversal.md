@@ -253,11 +253,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Interruption Handler 或 Click Reviewer 的原有局部边界调用。`--autonomous-backend codex_cli` 仅保留为显式调试路径，
   默认和本轮验证都不调用 Luna。
 - Qwen 提交的 Page/Variant、Region/Entry、ActionAttempt 和 effect 先写 raw graph 与
-  sidecar。只有 `model_finished` 且框架 completion gap 为空时，入口才用同一
-  evidence-only compiler 自动写 `annotated_graph.json` 和
+  sidecar。遍历停止后入口会用同一 evidence-only compiler 自动写 `annotated_graph.json` 和
   `capability_graph.json`。compiler 会重新 `StateGraph.load` raw graph、投影
   exact State occurrences、保存并重载 annotated graph，再按其精确字节绑定 digest；
-  任一步失败都会成为 completion gap 并让 CLI 返回非零。该步骤不调用 Qwen，也不允许
+  partial 遍历同样编译当前证据，遍历 gap 与 bundle 编译失败分开报告；任一未闭合都会让 CLI 返回非零。该步骤不调用 Qwen，也不允许
   外部 effect batch 补写语义。
 - 独立 Entry Reviewer 只返回一份穷尽的 `independent_entries`：既包含仍成立的原始候选，也包含待审正式 Region
   中页面调查漏掉的新可见入口。runtime 用它与原候选的交集/差集推导保留项和补项，不再要求模型把同一类有效入口
@@ -751,8 +750,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Page 保存供 debug，不能找到页面归属时作为缺口退回。自主模式保存
   `autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、trace/debug、前后截图和内部 graph，不生成
-  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v5 中的 Region group v2 为每个 occurrence
-  保存真实 `state_ids`，并保存 Entry Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；
+  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v6 中的 Region group v3 为每个 occurrence
+  保存真实 `state_ids`、覆盖版本/来源，并保存 Entry Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；
   `autonomous_entries.json` v4 为稳定 Entry 保存 `source_state_ids`。Region bbox 只在当前运行的同一 State 内临时沿用，
   State 变化或 resume 后不复用；entry bbox/frame 仍只属于当前帧 observation。
   证据代数只在真实 GUI 动作被主 Agent 判为 changed，且动作前后完整 PNG 字节确有变化时增加；动态像素、
@@ -1452,6 +1451,8 @@ they never create, shortlist or merge Page, Variant or Region identity.
 
 Autonomous Region memory has two ledgers. Each Page keeps its local Region occurrences and coverage; `AutonomousRegionRegistry` keeps cross-Page shared groups. During Page survey the model may cite a framework-provided `region_ref` and a semantic reason to merge an occurrence. The framework never merges by string, position, bbox or screenshot similarity. A shared-Region candidate exposes compact verified entry results only after the current exact State is bound. A representative already observed in that State is omitted, while representatives from other States or Variants remain available; an unbound State exposes no entry result. The model may bind a newly visible entry to one exact pre-existing verified representative with `equivalent_to_entry_id` in the owning Region's `entries`, or later use `reuse_entry_result` in an exact `explore_entry` task. When visible control role, verified destination and recent result agree and the screenshot shows no concrete source-stack, state or context dependency, reuse is preferred; merely appearing on a different Page is not grounds for another click. A direct probe remains valid for context-sensitive controls such as Back, close or state changes, but the main turn's required top-level `reason` records the concrete evidence instead of relying on an unobservable special field.
 
+Each accepted Entry Review publishes a coverage version from the Region's normalized control/target signature. Only an exact one-to-one before/after batch Region Mapping may inherit that version, and only when the mapped occurrence reports the identical signature. A changed signature takes the ordinary local Entry Review path and publishes another version; ordinary shared-name or semantic binding alone never inherits coverage. This reuses a persistent static navigation component without treating layout similarity or a changed content surface as proof. Entry result reuse remains the existing explicit verified-representative contract.
+
 Partially accepted Page updates keep their rejected items as pending corrections while preserving accepted facts. Every entry inherits its owner from the enclosing Region; an entry cannot repeat or override `region_name`. A rejected nested entry can be corrected under the same Region while unrelated accepted facts remain preserved. `completion_ready` still accepts late visible Regions and entries and includes the current Page's compact Region/entry ledger for final visual review. A byte-identical no-change scroll may support the Agent's boundary judgment; the same-frame incomplete-to-complete flip remains rejected without that real scroll evidence. After one Reviewer-confirmed exact entry click, the main Agent decides whether the entry remains retryable: `failure_kind=null` keeps it unresolved/task-eligible, while explicit `temporarily_unavailable|not_interactive` stores the reason and removes it from the current task queue without being mislabeled as unreachable or producing a success edge. The framework does not infer this disposition from screenshot pixels.
 
 Post-action identity settlement also has a narrow staged consistency boundary.
@@ -1549,9 +1550,11 @@ text and an empty Entry ID cannot close formal work.
 WAIT is allowed once to obtain a fresh observation. A second WAIT on the same
 byte-identical frame and task returns `repeat_wait_same_frame`, enters the
 shared rejection boundary, and cannot loop indefinitely. Ordinary autonomous
-runs persist `autonomous_completion.json` after the final checkpoint:
-`ledger_closed` requires `model_finished` plus an empty structural gap list;
-otherwise status is `incomplete` and the CLI exits 3. This report intentionally
+runs persist `autonomous_completion.json` v3 after the final checkpoint. It
+separates `traversal_status` from `bundle_status`, derives Page/Region/Entry
+counts from the ledgers, and attempts bundle compilation for partial runs too.
+`ledger_closed` requires a framework/model finish, an empty structural gap list
+and a compiled bundle; otherwise status is `incomplete` and the CLI exits 3. This report intentionally
 does not claim the guided traversal certificate. Target-edge diagnostic mode
 keeps its separate pass/fail exit contract.
 

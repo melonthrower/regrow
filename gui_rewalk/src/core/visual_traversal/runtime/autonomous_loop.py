@@ -63,6 +63,7 @@ from .autonomous_prompt import (
 from .autonomous_completion import (
     _bind_history_records_to_task,
     _completion_gaps,
+    _completion_summary,
     _rejection_progress_token,
     _update_rejection_boundary,
 )
@@ -1649,6 +1650,7 @@ def run_autonomous_traversal(
         history[rejection_history_cursor:], host.exploration_task)
     host.audit_fixture(None, "final")
     host.graph.autonomous_completion_gaps = _completion_gaps(host)
+    host.graph.autonomous_completion_summary = _completion_summary(host)
     _checkpoint(host, history)
     return host.graph
 

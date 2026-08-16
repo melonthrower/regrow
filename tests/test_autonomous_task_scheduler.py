@@ -16,6 +16,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_context import (
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
     _completion_gaps,
+    _completion_summary,
     _region_exploration_status,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
@@ -536,6 +537,34 @@ def test_entry_waits_for_owner_survey_then_releases_after_review(tmp_path) -> No
 
     assert runtime.exploration_task is not None
     assert runtime.exploration_task.entry_id == entry
+
+
+def test_completion_summary_derives_region_children_without_agent_status(
+    tmp_path,
+) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    complete_entry, gap_entry = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Open"}, {"target": "Unavailable"}],
+        source_state_id=home.state_id,
+    ).added
+    pending = runtime.entry_ledger.begin_explicit_action(
+        complete_entry, frame_id="home-frame", page_name="Home")
+    runtime.entry_ledger.finish_action(
+        pending.action_id, action_executed=True, outcome_verified=True,
+        result="Opened.", destination_page="Home",
+        destination_state_id=home.state_id)
+    runtime.entry_ledger.mark_no_effect_probe(
+        gap_entry, result="Unavailable stayed disabled.",
+        classification="temporarily_unavailable")
+
+    summary = _completion_summary(runtime)
+
+    assert summary["entry_totals"] == {"complete": 1, "open": 0, "gap": 1}
+    region = summary["pages"][0]["regions"][0]
+    assert region["status"] == "partial"
+    assert summary["pages"][0]["status"] == "partial"
 
 
 def test_equal_distance_current_page_survey_precedes_ready_entry(tmp_path) -> None:

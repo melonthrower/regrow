@@ -261,6 +261,13 @@ def _key(value: Any) -> str:
     return _text(value, limit=160).casefold()
 
 
+def _nonnegative_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def normalize_bbox_1000(value: Any) -> Optional[List[float]]:
     if value is None:
         return None
@@ -315,6 +322,10 @@ class AutonomousRegionState:
                     limit=128,
                 ),
                 "coverage_complete": bool(raw.get("coverage_complete")),
+                "coverage_version": _nonnegative_int(
+                    raw.get("coverage_version")),
+                "coverage_basis": _text(
+                    raw.get("coverage_basis"), limit=80),
             }
         return state
 
@@ -384,6 +395,8 @@ class AutonomousRegionState:
             "equivalence_reason": "",
             "last_incomplete_frame_id": "",
             "coverage_complete": False,
+            "coverage_version": 0,
+            "coverage_basis": "",
         })
         if patch["summary"]:
             region["summary"] = patch["summary"]
@@ -401,6 +414,9 @@ class AutonomousRegionState:
                 "bbox_1000": list(bbox),
             }
         region["coverage_complete"] = patch["coverage_complete"]
+        if not patch["coverage_complete"]:
+            region["coverage_version"] = 0
+            region["coverage_basis"] = ""
         region["last_incomplete_frame_id"] = (
             "" if patch["coverage_complete"] else frame_id
         )
@@ -420,6 +436,27 @@ class AutonomousRegionState:
         region["coverage_complete"] = complete
         if complete:
             region["last_incomplete_frame_id"] = ""
+        else:
+            region["coverage_version"] = 0
+            region["coverage_basis"] = ""
+
+    def set_coverage_evidence(
+        self,
+        region_name: str,
+        *,
+        version: int,
+        basis: str,
+    ) -> None:
+        """Attach one reviewed or mapped shared-Region coverage version."""
+        region = self._regions.get(_key(region_name))
+        if region is None:
+            raise RegionProtocolError("unknown Region")
+        version = max(0, int(version or 0))
+        if not region.get("coverage_complete") or version <= 0:
+            raise RegionProtocolError(
+                "coverage evidence requires a complete Region and positive version")
+        region["coverage_version"] = version
+        region["coverage_basis"] = _text(basis, limit=80)
 
     def set_region_ref(
         self, region_name: str, region_ref: str, *, reason: str = "",
@@ -451,7 +488,7 @@ class AutonomousRegionState:
             region["acceptance_status"] = (
                 "complete" if region["coverage_complete"] else "partial")
         return {
-            "schema": "gui_rewalk.autonomous_regions.v5",
+            "schema": "gui_rewalk.autonomous_regions.v6",
             "current_state_id": self.current_state_id,
             "current_frame_id": self.current_frame_id,
             "regions": regions,
@@ -527,6 +564,7 @@ class AutonomousRegionRegistry:
                 },
                 "summary": "",
                 "occurrences": [],
+                "coverage_versions": [],
             }
 
         group = self._groups[region_ref]
@@ -554,6 +592,123 @@ class AutonomousRegionRegistry:
         self._occurrences[key] = region_ref
         return region_ref, merged_old_ref
 
+    def _occurrence(
+        self, group: Dict[str, Any], page_name: str, region_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        key = self._occurrence_key(page_name, region_name)
+        return next((
+            item for item in group.get("occurrences") or []
+            if self._occurrence_key(
+                item.get("page_name"), item.get("region_name")) == key
+        ), None)
+
+    @staticmethod
+    def _entry_signature(values: Sequence[str]) -> List[str]:
+        return sorted({
+            _text(value, limit=240).casefold()
+            for value in values if _text(value, limit=240)
+        })
+
+    def publish_coverage(
+        self,
+        *,
+        region_ref: str,
+        page_name: str,
+        region_name: str,
+        state_id: str,
+        frame_id: str,
+        entry_signature: Sequence[str],
+    ) -> int:
+        """Publish or reuse one independently reviewed coverage version."""
+        group = self._groups.get(str(region_ref or "").strip())
+        if group is None:
+            raise RegionProtocolError("unknown Region coverage group")
+        occurrence = self._occurrence(group, page_name, region_name)
+        if occurrence is None:
+            raise RegionProtocolError("coverage source is not a bound occurrence")
+        signature = self._entry_signature(entry_signature)
+        versions = group.setdefault("coverage_versions", [])
+        version_record = next((
+            item for item in versions
+            if item.get("entry_signature") == signature
+        ), None)
+        if version_record is None:
+            version_record = {
+                "version": max(
+                    [_nonnegative_int(item.get("version"))
+                     for item in versions] or [0]
+                ) + 1,
+                "entry_signature": signature,
+                "source": {
+                    "page_name": _text(page_name, limit=160),
+                    "region_name": _text(region_name, limit=160),
+                    "state_id": _text(state_id, limit=160),
+                    "frame_id": _text(frame_id, limit=128),
+                },
+            }
+            versions.append(version_record)
+        version = int(version_record["version"])
+        occurrence["coverage_version"] = version
+        occurrence["coverage_basis"] = "visual_entry_reviewer"
+        return version
+
+    def mapped_coverage_version(
+        self,
+        *,
+        region_ref: str,
+        source_page: str,
+        source_region: str,
+        target_page: str,
+        target_region: str,
+        entry_signature: Sequence[str],
+    ) -> int:
+        """Return a reusable version for one exact batch-mapped continuation."""
+        group = self._groups.get(str(region_ref or "").strip())
+        if group is None:
+            return 0
+        source = self._occurrence(group, source_page, source_region)
+        target = self._occurrence(group, target_page, target_region)
+        if source is None or target is None:
+            return 0
+        version = _nonnegative_int(source.get("coverage_version"))
+        signature = self._entry_signature(entry_signature)
+        version_record = next((
+            item for item in group.get("coverage_versions") or []
+            if _nonnegative_int(item.get("version")) == version
+            and item.get("entry_signature") == signature
+        ), None)
+        if version_record is None:
+            return 0
+        return version
+
+    def inherit_mapped_coverage(
+        self,
+        *,
+        region_ref: str,
+        source_page: str,
+        source_region: str,
+        target_page: str,
+        target_region: str,
+        entry_signature: Sequence[str],
+    ) -> int:
+        """Commit coverage reuse after the mapped entries were accepted."""
+        version = self.mapped_coverage_version(
+            region_ref=region_ref,
+            source_page=source_page,
+            source_region=source_region,
+            target_page=target_page,
+            target_region=target_region,
+            entry_signature=entry_signature,
+        )
+        if not version:
+            return 0
+        group = self._groups[str(region_ref or "").strip()]
+        target = self._occurrence(group, target_page, target_region)
+        assert target is not None
+        target["coverage_version"] = version
+        target["coverage_basis"] = "batch_region_mapping"
+        return version
+
     def _merge(self, keep_ref: str, drop_ref: str) -> None:
         if keep_ref == drop_ref:
             return
@@ -563,15 +718,41 @@ class AutonomousRegionRegistry:
             raise RegionProtocolError("Region group merge references unknown group")
         if not keep.get("summary") and drop.get("summary"):
             keep["summary"] = drop["summary"]
+        version_map: Dict[int, int] = {}
+        keep_versions = keep.setdefault("coverage_versions", [])
+        for dropped_version in drop.get("coverage_versions") or []:
+            old_version = _nonnegative_int(dropped_version.get("version"))
+            signature = self._entry_signature(
+                dropped_version.get("entry_signature") or [])
+            matching = next((
+                item for item in keep_versions
+                if item.get("entry_signature") == signature
+            ), None)
+            if matching is None:
+                matching = deepcopy(dropped_version)
+                matching["version"] = max(
+                    [_nonnegative_int(item.get("version"))
+                     for item in keep_versions] or [0]
+                ) + 1
+                matching["entry_signature"] = signature
+                keep_versions.append(matching)
+            if old_version:
+                version_map[old_version] = _nonnegative_int(
+                    matching.get("version"))
         known = {
             self._occurrence_key(item.get("page_name"), item.get("region_name")): item
             for item in keep.get("occurrences") or []
         }
-        for occurrence in drop.get("occurrences") or []:
+        for raw_occurrence in drop.get("occurrences") or []:
+            occurrence = deepcopy(raw_occurrence)
+            old_version = _nonnegative_int(
+                occurrence.get("coverage_version"))
+            if old_version in version_map:
+                occurrence["coverage_version"] = version_map[old_version]
             key = self._occurrence_key(
                 occurrence.get("page_name"), occurrence.get("region_name"))
             if key not in known:
-                keep["occurrences"].append(deepcopy(occurrence))
+                keep["occurrences"].append(occurrence)
                 known[key] = keep["occurrences"][-1]
             else:
                 target = known[key]
@@ -579,6 +760,13 @@ class AutonomousRegionRegistry:
                     if state_id and state_id not in target.setdefault(
                             "state_ids", []):
                         target["state_ids"].append(state_id)
+                if (
+                    not _nonnegative_int(target.get("coverage_version"))
+                    and _nonnegative_int(occurrence.get("coverage_version"))
+                ):
+                    target["coverage_version"] = occurrence["coverage_version"]
+                    target["coverage_basis"] = str(
+                        occurrence.get("coverage_basis") or "")
             self._occurrences[key] = keep_ref
         del self._groups[drop_ref]
 
@@ -598,7 +786,7 @@ class AutonomousRegionRegistry:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_region_groups.v2",
+            "schema": "gui_rewalk.autonomous_region_groups.v3",
             "next_region": self._next_region,
             "groups": self.candidates(),
         }
@@ -629,7 +817,34 @@ class AutonomousRegionRegistry:
                 },
                 "summary": _text(raw.get("summary"), limit=500),
                 "occurrences": [],
+                "coverage_versions": [],
             }
+            for raw_version in raw.get("coverage_versions") or []:
+                if not isinstance(raw_version, dict):
+                    continue
+                try:
+                    version = int(raw_version.get("version") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if version <= 0:
+                    continue
+                source = raw_version.get("source") or {}
+                if not isinstance(source, dict):
+                    source = {}
+                raw_signature = raw_version.get("entry_signature") or []
+                if not isinstance(raw_signature, list):
+                    raw_signature = []
+                group["coverage_versions"].append({
+                    "version": version,
+                    "entry_signature": registry._entry_signature(
+                        raw_signature),
+                    "source": {
+                        "page_name": _text(source.get("page_name"), limit=160),
+                        "region_name": _text(source.get("region_name"), limit=160),
+                        "state_id": _text(source.get("state_id"), limit=160),
+                        "frame_id": _text(source.get("frame_id"), limit=128),
+                    },
+                })
             registry._groups[region_ref] = group
             if region_ref.startswith("rg") and region_ref[2:].isdigit():
                 max_ref = max(max_ref, int(region_ref[2:]))
@@ -659,6 +874,12 @@ class AutonomousRegionRegistry:
                     "region_name": region_name,
                     "state_ids": state_ids,
                 }
+                coverage_version = _nonnegative_int(
+                    occurrence.get("coverage_version"))
+                if coverage_version:
+                    normalized["coverage_version"] = coverage_version
+                    normalized["coverage_basis"] = _text(
+                        occurrence.get("coverage_basis"), limit=80)
                 if occurrence.get("reason"):
                     normalized["reason"] = _text(
                         occurrence.get("reason"), limit=500)

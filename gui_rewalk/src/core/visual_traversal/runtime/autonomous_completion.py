@@ -246,6 +246,56 @@ def _completion_gaps(
     return list(dict.fromkeys(str(item)[:300] for item in gaps if str(item)))
 
 
+def _completion_summary(host: AutonomousTraversalRuntime) -> Dict[str, Any]:
+    """Project the Page -> Region -> Entry terminal state without Agent judgment."""
+    pages = []
+    totals = {"complete": 0, "open": 0, "gap": 0}
+    for page_name in host.protocol_map.pages:
+        state = host.region_states.get(_page_key(page_name))
+        regions = []
+        for region in (
+            state.snapshot().get("regions") or [] if state is not None else []
+        ):
+            region_name = str(region.get("name") or "")
+            children = [
+                entry for entry in host.entry_ledger.entries
+                if entry.discovery_source != "direct_action_backfill"
+                and _page_key(entry.page_name) == _page_key(page_name)
+                and _page_key(entry.region_name) == _page_key(region_name)
+            ]
+            counts = {
+                "complete": sum(
+                    entry.status.value in {"verified", "inferred"}
+                    for entry in children),
+                "open": sum(
+                    entry.task_eligible
+                    and entry.status.value not in {"verified", "inferred"}
+                    for entry in children),
+                "gap": sum(
+                    not entry.task_eligible
+                    and entry.status.value not in {"verified", "inferred"}
+                    for entry in children),
+            }
+            for key in totals:
+                totals[key] += counts[key]
+            regions.append({
+                "region": region_name,
+                "status": _region_exploration_status(
+                    host, page_name, region_name),
+                "entries": counts,
+            })
+        pages.append({
+            "page": page_name,
+            "status": (
+                "complete"
+                if regions and all(item["status"] == "complete" for item in regions)
+                else "partial"
+            ),
+            "regions": regions,
+        })
+    return {"pages": pages, "entry_totals": totals}
+
+
 def _finish_rejection_record(
     host: AutonomousTraversalRuntime,
     *,

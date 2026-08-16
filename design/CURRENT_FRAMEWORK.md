@@ -602,9 +602,10 @@ M13 最终输入。没有独立的外部 effect batch producer。
 `gui_rewalk.effect_observation.v1` 不改写 raw outcome/landing/commit。当前
 `run_capability_induction.py` 可在 annotated copy 中补 source Region ref，并把
 formal Region/Entry 投影为 semantic blocks/elements；它不覆盖 raw graph、不调用
-Region bind/merge，也不复制旧 bbox/frame。autonomous 完成门无 gap 时会自动调用
+Region bind/merge，也不复制旧 bbox/frame。autonomous run 结束时会自动调用
 同一 compiler，在 run 目录写 `annotated_graph.json` 和 `capability_graph.json`；
-编译失败会加入 completion gap 并让入口返回非零，离线 CLI 只保留为确定性重编译入口。
+partial 遍历也编译当前证据。遍历 gap 与 bundle 编译失败分开报告，任一未闭合仍让入口返回非零；
+离线 CLI 只保留为确定性重编译入口。
 
 Autonomous writer 已能把同一 Page 的 accepted material Variant 写成不同
 framework-owned Variant/State；`autonomous_natural_map.v2` 保存各 Variant 的可见谓词
@@ -691,7 +692,7 @@ as a homogeneous repeat and does not become probe progress.
 Supported effects still require a separately resolved formal effect Region, a
 matching same-Page result and changed before/after bytes. The action-source
 Region may differ from the effect Region. Probe progress is keyed by canonical
-`region_ref`, is checkpointed in `autonomous_regions.json` v5 and participates
+`region_ref`, is checkpointed in `autonomous_regions.json` v6 and participates
 in completion gaps. This reuses the existing main Agent, Click Reviewer and
 settlement path and adds no specialist call. It never infers a business effect
 from navigation, landing or pixel change; unsupported, ambiguous or
@@ -1194,6 +1195,11 @@ unapproved-Region reports remain absent.
   相同、但内部功能组件或关键入口已变化时留空并登记新区块。框架不按名称、位置或截图相似度自动合并。共享 Region 中已有 verified 入口时，只有对应 `explore_entry` 任务会收到候选入口的
   精确 ID 与一条最近真实结果摘要，并可调用 `reuse_entry_result` 建立 infer 关系；页面调查时也可在对应
   `regions[].entries[]` 中用候选给出的精确 `equivalent_to_entry_id` 批量建立 infer 关系。两条路径都只接受已真实验证且在本次更新前存在的代表。
+  accepted Entry Review 会为共享 Region 发布一个按 `control_type + target` 归一化的覆盖版本。只有动作前后批量 Region
+  Mapping 明确给出一对一持续关系，且新 occurrence 报告的入口签名与来源版本完全一致时，才继承该调查/审核覆盖；普通
+  名称相同、位置相近、相似布局或单独的跨页等价声明均不会继承。新增、缺少或改变核心入口时仍进入当前页 Entry Review，
+  并在通过后形成另一覆盖版本；状态值、选中态或动态内容变化本身不改版本。继承只省去重复 Region 调查/审核，不绕过
+  已有 Entry 结果复用与独立动作任务合同。
   若可见控件角色、已验证落点和最近结果一致，且截图没有来源栈、状态或上下文会改变语义的具体证据，Agent 应优先复用；仅位于不同 Page 不构成重新点击的理由。选择直接探索时由本轮顶层 `reason` 记录具体上下文证据。完成复核会收到当前页精简 Region/入口账本，并允许补交新发现；一次准确点击的无可见变化
   会记录主 Agent 根据前后图给出的原因，并停止本轮再次派发该入口；它仍是 unresolved/no-effect，不生成成功边，
   同时保存 `temporarily_unavailable|not_interactive` 二选一分类，也不要求 Agent 把已执行但无效果的点击提交为不可达。
@@ -1211,8 +1217,8 @@ unapproved-Region reports remain absent.
   certificate。输出 `graph.json`、`autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、`autonomous_trace.json`、
   `_autonomous_debug.jsonl` 及每个实际动作的 `action_attempts/<序号>/{before,after}.png`。
-  `autonomous_regions.json` 当前顶层 schema 为 v5；其中 Region group schema v2 保存 occurrence 的
-  `state_ids`、`entry_review_audits` 与 Region probe progress；后者可保存已结算 input Element 的
+  `autonomous_regions.json` 当前顶层 schema 为 v6；其中 Region group schema v3 保存 occurrence 的
+  `state_ids`、覆盖版本/来源、`entry_review_audits` 与 Region probe progress；后者可保存已结算 input Element 的
   `covered_operations`，用于阻止仅更换参数值的同质重复。`autonomous_entries.json` v4 保存 Entry 的
   `source_state_ids`。resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
   缺少 accepted audit 的 completed Region 也会重新进入覆盖复核。
@@ -1496,9 +1502,13 @@ nor falsely retired. Exhausting all other work produces
   all fields non-empty and at least two executed GUI attempts already recorded
   for that task. Repeating WAIT on an unchanged task/frame is a framework
   rejection rather than an unbounded re-observation loop.
-- Normal autonomous runs now write `autonomous_completion.json`. It reports
-  `ledger_closed` only for `stop_reason=model_finished` with zero runtime gaps;
-  every other stop reports `incomplete` and returns exit code 3. This is an
+- Normal autonomous runs write `autonomous_completion.json` v3. It separately
+  reports `traversal_status=complete|partial` and
+  `bundle_status=compiled|compile_failed|not_compiled`; partial runs still try
+  to compile their current evidence. Legacy `status=ledger_closed` requires a
+  framework/model finish, zero runtime gaps and a compiled bundle; every other
+  result is `incomplete` and returns exit code 3. The report also derives a
+  Page -> Region -> Entry complete/open/gap summary from framework ledgers. This is an
   autonomous ledger-closure report, not the guided `completion.json`
   certificate. The earlier Clock artifact containing five
   `direct_action_backfill` Entries remains historical pre-fix evidence and has

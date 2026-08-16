@@ -31,6 +31,8 @@ def _apply_batch_region_mapping(
     scene: ObservedScene,
     screenshot: bytes,
     history: List[Dict[str, Any]],
+    *,
+    mapping_out: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> PageUpdate:
     """Apply only exact one-to-one identities from one validated batch map."""
     context = host.pending_region_mapping_context
@@ -106,6 +108,13 @@ def _apply_batch_region_mapping(
             "after": after_ids[0],
             "region_ref": region_ref,
         })
+        if mapping_out is not None:
+            mapping_out[_page_key(after_region.get("name"))] = {
+                "region_ref": region_ref,
+                "source_page": str(context.get("before_page") or ""),
+                "source_region": str(before_region.get("name") or ""),
+                "reason": str(match.get("reason") or "").strip()[:800],
+            }
     history.append({
         "kind": "region_mapping_result",
         "screen": scene.page_name,
@@ -192,8 +201,10 @@ def _apply_main_agent_page_update(
             f"is registered as {scene.page_name!r}"
         ))
 
+    mapped_region_sources: Dict[str, Dict[str, str]] = {}
     update = _apply_batch_region_mapping(
-        host, update, scene, screenshot, history)
+        host, update, scene, screenshot, history,
+        mapping_out=mapped_region_sources)
 
     state = _region_state(host, canonical_page)
     frame_id = screenshot_frame_id(screenshot)
@@ -677,6 +688,8 @@ def _apply_main_agent_page_update(
         **({"feedback": " ".join(region_equivalence_feedback)}
            if region_equivalence_feedback else {}),
         **({"target_edge_scope": scope_delta} if scope_delta else {}),
+        **({"mapped_region_sources": mapped_region_sources}
+           if mapped_region_sources else {}),
     }
     history.append(result)
     if result_out is not None:

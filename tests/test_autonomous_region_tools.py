@@ -71,7 +71,7 @@ def test_simple_region_can_finish_from_one_main_agent_update() -> None:
     assert snapshot["regions"][0]["acceptance_status"] == "complete"
     assert "scans" not in snapshot
     assert "pending" not in snapshot
-    assert snapshot["schema"] == "gui_rewalk.autonomous_regions.v5"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_regions.v6"
 
 
 def test_long_region_stays_incomplete_until_main_agent_explicitly_finishes() -> None:
@@ -235,7 +235,7 @@ def test_region_registry_accumulates_exact_state_occurrences_through_merge(
     )
 
     snapshot = registry.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v2"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v3"
     occurrences = snapshot["groups"][0]["occurrences"]
     by_page = {item["page_name"]: item["state_ids"] for item in occurrences}
     assert by_page == {
@@ -247,6 +247,61 @@ def test_region_registry_accumulates_exact_state_occurrences_through_merge(
     assert restored.has_state_occurrence("World", "state-empty")
     assert restored.has_state_occurrence("World", "state-populated")
     assert restored.has_state_occurrence("Dialog", "state-results")
+
+
+def test_shared_region_coverage_versions_require_the_same_entry_signature() -> None:
+    registry = AutonomousRegionRegistry()
+    region_ref, _ = registry.bind(
+        page_name="Clock", region_name="Navigation", state_id="state-clock")
+    registry.bind(
+        page_name="Alarm", region_name="Navigation", state_id="state-alarm",
+        equivalent_to_region_ref=region_ref)
+
+    version = registry.publish_coverage(
+        region_ref=region_ref,
+        page_name="Clock",
+        region_name="Navigation",
+        state_id="state-clock",
+        frame_id="frame-clock",
+        entry_signature=["control:alarm", "control:timer"],
+    )
+
+    assert version == 1
+    assert registry.mapped_coverage_version(
+        region_ref=region_ref,
+        source_page="Clock",
+        source_region="Navigation",
+        target_page="Alarm",
+        target_region="Navigation",
+        entry_signature=["control:timer", "control:alarm"],
+    ) == 1
+    assert registry.mapped_coverage_version(
+        region_ref=region_ref,
+        source_page="Clock",
+        source_region="Navigation",
+        target_page="Alarm",
+        target_region="Navigation",
+        entry_signature=["control:alarm", "control:stopwatch"],
+    ) == 0
+    assert registry.inherit_mapped_coverage(
+        region_ref=region_ref,
+        source_page="Clock",
+        source_region="Navigation",
+        target_page="Alarm",
+        target_region="Navigation",
+        entry_signature=["control:alarm", "control:timer"],
+    ) == 1
+
+    restored = AutonomousRegionRegistry.from_snapshot(registry.snapshot())
+    group = restored.snapshot()["groups"][0]
+    assert group["coverage_versions"][0]["entry_signature"] == [
+        "control:alarm", "control:timer",
+    ]
+    by_page = {
+        item["page_name"]: item for item in group["occurrences"]
+    }
+    assert by_page["Clock"]["coverage_basis"] == "visual_entry_reviewer"
+    assert by_page["Alarm"]["coverage_basis"] == "batch_region_mapping"
 
 
 def test_region_bbox_is_bound_to_state_even_when_frame_hash_matches() -> None:

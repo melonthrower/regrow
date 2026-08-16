@@ -179,7 +179,9 @@ Reviewer 未单独延期 Region 时才清除帧标记。工具不删除正式 En
 该待办进入 checkpoint 和 completion gap，不把整页旧 Region 重新置为未完成。当前真实动作证据代中的首份
 增量划分仍须经 Region Reviewer；一旦批准，随后仅为协调 Entry 覆盖而更新既有 Region 的 coverage/调查记忆时复用
 该划分裁决，并保持本证据代已批准的 occurrence 几何。新增 Region、新的共享 Region 绑定或新的真实 changed 动作
-都会重新要求 Region Review；待办仍只在一致的 Entry Review 接受所显露表面的覆盖后关闭。
+都会重新要求 Region Review；待办在一致的 Entry Review 接受本轮聚焦 `coverage_audit_regions` 的覆盖后关闭，
+不要求同一 Page 中当前被模态遮住或留待其 recorded State 调查的其他 Region 同时完成。那些未完成 Region 随后按各自
+可见 State 路由继续调度。
 自主 `page_identity` 只返回 `known|new|uncertain`，不再识别或输出 `interruption`：局部弹窗不妨碍页面
 判断时直接忽略；只有页面身份本身确实无法判断才返回 `uncertain`。来源页、触发入口和来源页邻接关系
 会直接传给 specialist 作为候选线索，但不能覆盖当前截图与候选代表截图的视觉证据。

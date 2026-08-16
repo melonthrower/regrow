@@ -40,6 +40,21 @@ def _coverage_entry_signature(items: Sequence[Any]) -> List[str]:
     return sorted(signature)
 
 
+def _focused_coverage_is_complete(
+    snapshot: Dict[str, Any], region_names: Sequence[str],
+) -> bool:
+    region_keys = {_page_key(name) for name in region_names if _page_key(name)}
+    regions = {
+        _page_key(item.get("name")): item
+        for item in snapshot.get("regions") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    return bool(region_keys) and all(
+        bool((regions.get(region_key) or {}).get("coverage_complete"))
+        for region_key in region_keys
+    )
+
+
 def _stage_main_agent_page_update(
     host: AutonomousTraversalRuntime,
     update: PageUpdate,
@@ -236,10 +251,7 @@ def _stage_main_agent_page_update(
                 scene.page_name, snapshot.get("regions") or [])
             if (
                 _page_key(scene.page_name) in host.pending_page_resurveys
-                and all(
-                    bool(region.get("coverage_complete"))
-                    for region in snapshot.get("regions") or []
-                )
+                and _focused_coverage_is_complete(snapshot, inherited_keys)
             ):
                 host.pending_page_resurveys.pop(
                     _page_key(scene.page_name), None)
@@ -1031,9 +1043,8 @@ def _apply_entry_review(
     if (
         review_consistent
         and _page_key(pending_page) in host.pending_page_resurveys
-        and all(
-            bool(region.get("coverage_complete"))
-            for region in final_snapshot.get("regions") or []
+        and _focused_coverage_is_complete(
+            final_snapshot, coverage_audit_regions,
         )
     ):
         completed_resurvey = host.pending_page_resurveys.pop(

@@ -419,7 +419,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   明显改变的功能 Region/入口。普通未绑定动作不触发。当前真实 changed-action 证据代中的首份增量划分仍经 Region
   Reviewer；批准后，Entry 协调期间只更新既有 Region coverage/调查记忆的提案复用该裁决，不重复调用 Reviewer，
   并保留本证据代已经批准的 occurrence bbox。新增 Region、新的共享 Region 绑定或新的真实 changed 动作会重新触发
-  复核；待办在一致 Entry Review 接受覆盖后关闭。
+  复核；待办在一致 Entry Review 接受本轮聚焦 Region 的覆盖后关闭，不等待同 Page 中被当前模态遮住、需要返回其
+  recorded State 才能调查的 sibling Region。它们随后作为各自 Region 调查继续调度。
 - Region 不是天然逐个派发的独立模型任务。`record_regions` 可在一次 `page_update.regions[]` 中批量登记并完成当前
   截图已看清的多个小型/静态 Region；只有需要滚动、展开或仍不确定者保持 incomplete。调查一个未完成 Region 时，
   同屏其他已看清的小 Region 也可在同一 update 中完成；只有不同滚动容器的真实滚动动作需要分别执行。
@@ -1511,7 +1512,9 @@ evidence generation even if the proposal reuses old names. Once accepted,
 existing-Region coverage and survey-memory updates reuse the partition verdict
 and preserve its accepted occurrence geometry until a new Region, new shared
 binding or later real changed action appears. The resurvey remains pending until
-a consistent Entry Review accepts coverage;
+a consistent Entry Review accepts the focused coverage audit. It does not wait
+for sibling Regions hidden by the current modal; those remain ordinary
+State-routed Region work;
 `reason_consistent=false` records an `inconsistent` audit and commits neither
 selected/missed candidates nor coverage.
 

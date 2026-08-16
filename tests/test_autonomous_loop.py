@@ -10122,6 +10122,88 @@ def test_inconsistent_entry_review_commits_neither_entries_nor_coverage(
     )
 
 
+def test_focused_resurvey_closes_without_reopening_hidden_regions(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-alarm-modal", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name=page_name, regions=[
+            {
+                "name": "Alarm list",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": False,
+            },
+            {
+                "name": "Time picker modal",
+                "bbox_1000": [100, 100, 900, 900],
+                "coverage_complete": False,
+            },
+        ]),
+        scene,
+        screenshot,
+        [],
+        region_reviewed=True,
+    ) == ""
+    runtime.pending_page_resurveys["alarm"] = {
+        "page_name": "Alarm",
+        "entry_id": "ae-add",
+        "target": "Add alarm",
+    }
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Time picker modal",
+                "bbox_1000": [100, 100, 900, 900],
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Time picker modal",
+                "target": "Cancel",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+        region_reviewed=True,
+        review_region_names=["Time picker modal"],
+    ) == ""
+    history = []
+
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(independent_entries=[{
+            "region_name": "Time picker modal",
+            "target": "Cancel",
+        }]),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason="The visible modal entry is complete.",
+        reason_consistent=True,
+    ) == ""
+    assert runtime.pending_page_resurveys == {}
+    assert loop._region_state(runtime, page_name).region(
+        "Time picker modal")["coverage_complete"] is True
+    assert loop._region_state(runtime, page_name).region(
+        "Alarm list")["coverage_complete"] is False
+    assert history[-1]["completed_resurvey"]["target"] == "Add alarm"
+
+
 def test_repeated_wait_on_same_task_and_frame_is_rejected() -> None:
     history = [{
         "kind": "action",

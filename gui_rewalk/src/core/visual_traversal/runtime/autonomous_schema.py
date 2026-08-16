@@ -59,6 +59,13 @@ _NEW_ENTRY_SCHEMA = {
                 "name inferred functions, static content, or disabled controls."
             ),
         },
+        "control_type": {
+            "type": "string", "enum": ["control", "input"],
+            "description": (
+                "Use input only for a visible text/query field that requires "
+                "input_text; omit or use control for other targets."
+            ),
+        },
     },
     "required": ["target"],
     "additionalProperties": False,
@@ -80,7 +87,7 @@ _PAGE_REGION_SCHEMA = {
             "type": "array",
             "items": _NEW_ENTRY_SCHEMA,
             "description": (
-                "Visible independent function entries owned by this Region. "
+                "Visible, safe, distinct interaction targets owned by this Region. "
                 "The framework binds them to this Region automatically."
             ),
         },
@@ -108,18 +115,21 @@ _ENTRY_REVIEW_SCHEMA = {
                 "properties": {
                     "region_name": {"type": "string"},
                     "target": {"type": "string"},
+                    "control_type": {
+                        "type": "string", "enum": ["control", "input"],
+                    },
                 },
                 "required": ["region_name", "target"],
                 "additionalProperties": False,
             },
             "description": (
-                "Exhaustive Region and target pairs for every visible "
-                "independent primary-function entry in the audited Regions. "
+                "Exhaustive Region and target pairs for every visible safe "
+                "primary-function interaction target in the audited Regions. "
                 "Include both exact pending candidates that remain valid and "
                 "new visible targets omitted from candidates; a new target "
-                "must use an existing audited Region name. Entries open or "
-                "switch to a primary-function Page, dialog, menu, panel, or "
-                "hidden functional Region. Review every "
+                "must use an existing audited Region name. Targets may open or "
+                "switch a primary-function surface, or perform one safe core "
+                "operation in their current Region. Review every "
                 "visible interactive titlebar or toolbar control except "
                 "minimize, maximize/restore, and close, but retain it only when "
                 "it serves the application's primary functionality."
@@ -132,6 +142,9 @@ _ENTRY_REVIEW_SCHEMA = {
                 "properties": {
                     "region_name": {"type": "string"},
                     "target": {"type": "string"},
+                    "control_type": {
+                        "type": "string", "enum": ["control", "input"],
+                    },
                 },
                 "required": ["region_name", "target"],
                 "additionalProperties": False,
@@ -140,7 +153,7 @@ _ENTRY_REVIEW_SCHEMA = {
                 "Exact pending candidate pairs that cannot be judged from the "
                 "current screenshot because the actual control is obscured, "
                 "cropped, or visually unclear. Do not defer candidates that "
-                "are visibly auxiliary, internal, or window-management controls."
+                "are visibly auxiliary, dangerous, or window-management controls."
             ),
         },
         "deferred_regions": {

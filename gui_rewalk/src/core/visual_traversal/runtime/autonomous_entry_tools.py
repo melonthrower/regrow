@@ -141,7 +141,8 @@ class AutonomousEntryLedger:
                 raise ValueError("each Agent entry update must be an object")
             unknown = sorted(set(raw) - {
                 "region_name", "target", "bbox_1000",
-                "equivalent_to_entry_id", "equivalent_occurrences",
+                "control_type", "equivalent_to_entry_id",
+                "equivalent_occurrences",
             })
             if unknown:
                 raise ValueError(
@@ -182,6 +183,9 @@ class AutonomousEntryLedger:
                     ),
                 })
             target_key = _key(_required_text(raw.get("target"), "target"))
+            control_type = str(raw.get("control_type") or "control").strip()
+            if control_type not in {"control", "input"}:
+                raise ValueError("control_type must be control or input")
             exact_existing = next((
                 entry for entry in self._entries.values()
                 if (_key(entry.page_name) == _key(page_name)
@@ -202,6 +206,8 @@ class AutonomousEntryLedger:
                             source_state_id)
                 if "equivalent_occurrences" in raw:
                     exact_existing.equivalent_occurrences = normalized_occurrences
+                if control_type != "control":
+                    exact_existing.control_type = control_type
                 if equivalent_to:
                     if representative_id == exact_existing.entry_id:
                         raise ValueError("entry cannot be equivalent to itself")
@@ -223,6 +229,7 @@ class AutonomousEntryLedger:
                 page_name=page_name,
                 region_name=region_name,
                 target=_required_text(raw.get("target"), "target"),
+                control_type=control_type,
                 temporary_bbox_1000=bbox,
                 bbox_frame_id=frame_id if bbox is not None else "",
                 discovery_source="main_agent_page_update",

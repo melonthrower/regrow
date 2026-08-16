@@ -411,7 +411,6 @@ def _review_click(
     request = {
         "current_screenshot": screenshot,
         "target": decision.target,
-        "purpose": decision.purpose,
         "point_1000": list(decision.point_1000 or []),
         "operation": str(
             decision.tool_arguments.get("operation")
@@ -419,6 +418,8 @@ def _review_click(
             or "click"
         ).strip().casefold(),
     }
+    if decision.purpose != "interruption_recovery":
+        request["purpose"] = decision.purpose
     if decision.action == "INPUT_TEXT":
         request["requested_text"] = str(
             decision.tool_arguments.get("text") or "")
@@ -477,10 +478,7 @@ def _execute_pre_registration_interruption(
 ) -> Optional[Dict[str, Any]]:
     """Execute reviewed recovery without registering the obstructed frame."""
     click_review: Dict[str, Any] = {}
-    if (
-        decision.action == "CLICK"
-        and decision.purpose != "interruption_recovery"
-    ):
+    if decision.action == "CLICK":
         approved, click_review = _review_click(host, screenshot, decision)
         if not approved:
             detail = str(
@@ -1246,8 +1244,7 @@ def run_autonomous_traversal(
                     continue
                 decision = planned_action
                 if (
-                    scene is None
-                    and identity_stage in {"page", "variant"}
+                    identity_stage in {"page", "variant"}
                     and decision.action == "WAIT"
                 ):
                     host.pending_page_identity = None
@@ -1502,12 +1499,9 @@ def run_autonomous_traversal(
             continue
 
         click_review: Dict[str, Any] = {}
-        if (
-            decision.action in {
+        if decision.action in {
                 "CLICK", "INPUT_TEXT", "DOUBLE_TAP", "LONG_PRESS",
-            }
-            and decision.purpose != "interruption_recovery"
-        ):
+        }:
             approved, click_review = _review_click(
                 host, screenshot, decision)
             if not approved:

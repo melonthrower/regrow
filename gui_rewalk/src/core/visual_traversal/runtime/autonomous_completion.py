@@ -18,7 +18,6 @@ from .autonomous_prompt import (
 )
 from .autonomous_runtime import AutonomousTraversalRuntime
 from .autonomous_scheduling import (
-    _region_probe_candidates,
     _task_dependency_status,
     _verified_page_route_hint,
 )
@@ -33,6 +32,40 @@ from .autonomous_turn import (
 
 TASK_REJECTION_LIMIT = 5
 RUN_REJECTION_LIMIT = 10
+
+
+def _region_exploration_status(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    region_name: str,
+) -> str:
+    """Derive closure of one Region from its survey and owned Entry tasks."""
+    state = host.region_states.get(_page_key(page_name))
+    region = state.region(region_name) if state is not None else None
+    audit = (host.entry_review_audits.get(_page_key(page_name)) or {}).get(
+        _page_key(region_name)) or {}
+    if (
+        region is None
+        or not region.get("coverage_complete")
+        or audit.get("status") != "complete"
+    ):
+        return "waiting_survey"
+    children = [
+        entry for entry in host.entry_ledger.entries
+        if entry.discovery_source != "direct_action_backfill"
+        and _page_key(entry.page_name) == _page_key(page_name)
+        and _page_key(entry.region_name) == _page_key(region_name)
+    ]
+    if any(
+        entry.task_eligible
+        and entry.status.value not in {"verified", "inferred"}
+        for entry in children
+    ):
+        return "open"
+    if any(entry.status.value not in {"verified", "inferred"}
+           for entry in children):
+        return "partial"
+    return "complete"
 
 
 def _request_same_page_resurvey(
@@ -126,13 +159,14 @@ def _completion_gaps(
                 gaps.append(
                     f"{page_key}: Region {region.get('name')} has no accepted "
                     "entry-coverage audit")
-    if host.enable_region_probes and not host.target_edge_scope:
-        for candidate in _region_probe_candidates(
-                host, include_suspended=True):
-            gaps.append(
-                f"{candidate.get('page_name')}: Region "
-                f"{candidate.get('region_name')} internal-operation task remains "
-                "open")
+    for page_key, state in host.region_states.items():
+        for region in state.snapshot().get("regions") or []:
+            region_name = str(region.get("name") or "").strip()
+            status = _region_exploration_status(host, page_key, region_name)
+            if status == "partial":
+                gaps.append(
+                    f"{page_key}: Region {region_name} exploration is partial; "
+                    "at least one owned Entry ended without a verified result")
     for edge in host.graph.action_edges:
         for attempt in edge.get("attempts") or []:
             if attempt.get("outcome") == "assessment_unavailable":

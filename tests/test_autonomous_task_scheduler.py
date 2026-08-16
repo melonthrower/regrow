@@ -12,6 +12,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_runtime import (
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
     _completion_gaps,
+    _region_exploration_status,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
     _defer_current_task,
@@ -75,6 +76,8 @@ def _register_complete_page(
     screenshot: bytes,
     *,
     identity: str,
+    coverage_complete: bool = True,
+    entry_review_complete: bool = True,
 ):
     canonical, issue = runtime.protocol_map.observe(
         name=page_name,
@@ -98,7 +101,7 @@ def _register_complete_page(
     state.apply_agent_update([{
         "name": "Main",
         "summary": "Fixture controls",
-        "coverage_complete": True,
+        "coverage_complete": coverage_complete,
     }], frame_id=frame_id)
     region_ref, _ = runtime.region_registry.bind(
         page_name=page_name,
@@ -112,11 +115,41 @@ def _register_complete_page(
     ] = {
         "page_name": page_name,
         "region_name": "Main",
-        "status": "complete",
+        "status": "complete" if entry_review_complete else "pending",
     }
     runtime.protocol_map.upsert_regions(
         page_name, state.snapshot().get("regions") or [])
     return scene
+
+
+def _add_region(
+    runtime: AutonomousTraversalRuntime,
+    page_name: str,
+    state_id: str,
+    name: str,
+    *,
+    coverage_complete: bool,
+) -> None:
+    state = loop._region_state(runtime, page_name)
+    frame_id = f"{page_name.casefold()}-{name.casefold()}-frame"
+    state.observe_frame(frame_id, state_id)
+    state.apply_agent_update([{
+        "name": name,
+        "summary": f"{name} controls",
+        "coverage_complete": coverage_complete,
+    }], frame_id=frame_id)
+    region_ref, _ = runtime.region_registry.bind(
+        page_name=page_name,
+        region_name=name,
+        state_id=state_id,
+        summary=f"{name} controls",
+    )
+    state.set_region_ref(name, region_ref)
+    runtime.entry_review_audits.setdefault(page_name.casefold(), {})[
+        name.casefold()
+    ] = {"page_name": page_name, "region_name": name, "status": "complete"}
+    runtime.protocol_map.upsert_regions(
+        page_name, state.snapshot().get("regions") or [])
 
 
 def test_scheduler_requires_verified_route_and_keeps_selected_entry_task(
@@ -324,3 +357,117 @@ def test_defer_rejects_empty_and_cyclic_prerequisites_and_propagates_blocker(
         f"explore:{input_entry}: prerequisite “Unlock” was skipped or blocked"
         in gap for gap in gaps
     )
+
+
+def test_entry_waits_for_owner_survey_then_releases_after_review(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(
+        runtime, "Home", _png("white"), identity="new",
+        coverage_complete=False, entry_review_complete=False)
+    entry = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Open detail"}], source_state_id=home.state_id,
+    ).added[0]
+
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.region_name == "Main"
+
+    state = loop._region_state(runtime, "Home")
+    state.observe_frame("home-reviewed-frame", home.state_id)
+    state.apply_agent_update([{
+        "name": "Main", "summary": "Fixture controls",
+        "coverage_complete": True,
+    }], frame_id="home-reviewed-frame")
+    runtime.entry_review_audits["home"]["main"]["status"] = "complete"
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == entry
+
+
+def test_equal_distance_current_page_survey_precedes_ready_entry(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    _register_complete_page(runtime, "Home", _png("white"), identity="known")
+    entry = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Ready entry"}], source_state_id=home.state_id,
+    ).added[0]
+    _add_region(runtime, "Home", home.state_id, "Later", coverage_complete=False)
+
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.region_name == "Later"
+    assert runtime.exploration_task.entry_id != entry
+
+
+def test_remote_survey_does_not_block_local_ready_entry(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    detail = _register_complete_page(
+        runtime, "Detail", _png("blue"), identity="new", coverage_complete=False)
+    _register_complete_page(runtime, "Home", _png("white"), identity="known")
+    entry = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Ready entry"}], source_state_id=home.state_id,
+    ).added[0]
+
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == entry
+    assert detail.state_id
+
+
+def test_held_entry_is_not_preempted_by_new_current_page_survey(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    _register_complete_page(runtime, "Home", _png("white"), identity="known")
+    entry = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Held entry"}], source_state_id=home.state_id,
+    ).added[0]
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == entry
+
+    _add_region(runtime, "Home", home.state_id, "New area", coverage_complete=False)
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == entry
+
+
+def test_region_closure_is_derived_from_owned_entry_terminal_states(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    first, second = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "First"}, {"target": "Second"}],
+        source_state_id=home.state_id,
+    ).added
+
+    assert _region_exploration_status(runtime, "Home", "Main") == "open"
+    for entry_id in (first, second):
+        pending = runtime.entry_ledger.begin_explicit_action(
+            entry_id, frame_id="home-frame", page_name="Home")
+        runtime.entry_ledger.finish_action(
+            pending.action_id, action_executed=True, outcome_verified=True,
+            result="Verified.", destination_page="Home",
+            destination_state_id=home.state_id)
+    assert _region_exploration_status(runtime, "Home", "Main") == "complete"
+
+    runtime = _runtime(tmp_path / "partial")
+    home = _register_complete_page(runtime, "Home", _png("white"), identity="new")
+    entry = runtime.entry_ledger.record_agent_update(
+        page_name="Home", region_name="Main", frame_id="home-frame",
+        observations=[{"target": "Unavailable"}], source_state_id=home.state_id,
+    ).added[0]
+    runtime.entry_ledger.mark_no_effect_probe(
+        entry, result="Disabled.", classification="temporarily_unavailable")
+
+    assert _region_exploration_status(runtime, "Home", "Main") == "partial"

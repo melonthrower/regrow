@@ -402,6 +402,32 @@ def _task_dependency_status(
     return "deferred"
 
 
+def _entry_owner_survey_status(
+    host: AutonomousTraversalRuntime,
+    entry: Any,
+) -> str:
+    """Return whether an Entry's owning Region has a completed survey/audit."""
+    page_name = str(getattr(entry, "page_name", "") or "")
+    region_name = str(getattr(entry, "region_name", "") or "")
+    state = host.region_states.get(_page_key(page_name))
+    region = state.region(region_name) if state is not None else None
+    if region is None or not region.get("coverage_complete"):
+        return "waiting_region_survey"
+    audit = (host.entry_review_audits.get(_page_key(page_name)) or {}).get(
+        _page_key(region_name)) or {}
+    if audit.get("status") != "complete":
+        return "waiting_entry_review"
+    return "ready"
+
+
+def _entry_owner_is_ready(
+    host: AutonomousTraversalRuntime,
+    entry: Any,
+) -> bool:
+    """An exact Entry cannot run before its owner Region survey is accepted."""
+    return _entry_owner_survey_status(host, entry) == "ready"
+
+
 def _refresh_task_dependencies(host: AutonomousTraversalRuntime) -> None:
     for task_key in sorted(host.task_dependencies):
         _task_dependency_status(host, task_key)
@@ -652,6 +678,7 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
                 and record.task_eligible
                 and not record.representative_entry_id
                 and record.status.value not in {"verified", "inferred"}
+                and _entry_owner_is_ready(host, record)
             ):
                 phase = (
                     "locate_entry"
@@ -698,21 +725,6 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
                         host.exploration_task = refreshed
                         host.graph.stop_reason = ""
                         return
-        elif current.task_type == "explore_region":
-            region_ref = _region_probe_ref(
-                host, current.page_name, current.region_name)
-            progress = host.region_probe_progress.get(region_ref) or {}
-            candidate = next((
-                item for item in _region_probe_candidates(
-                    host, include_suspended=True)
-                if item.get("region_ref") == region_ref
-            ), None)
-            if region_ref and progress.get("status") != "complete" and candidate:
-                refreshed = _region_probe_task(host, candidate)
-                if refreshed.phase != "route_to_page" or refreshed.route_hint:
-                    host.exploration_task = refreshed
-                    host.graph.stop_reason = ""
-                    return
         host.exploration_task = None
 
     candidates: List[Dict[str, Any]] = []
@@ -770,7 +782,7 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
 
     all_entry_candidates = list(host.entry_ledger.task_candidates())
     for entry in all_entry_candidates:
-        add(ExplorationTask(
+        entry_task = ExplorationTask(
             task_type="explore_entry",
             task_id=f"explore:{entry.entry_id}",
             entry_id=entry.entry_id,
@@ -784,19 +796,29 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
             ),
             reason="registered_entry_awaits_real_function_probe",
             route_hint=_verified_page_route_hint(host, entry.page_name),
-        ))
-    all_probe_candidates = (
-        _region_probe_candidates(host, include_suspended=True)
-        if host.enable_region_probes and not host.target_edge_scope else []
-    )
-    for candidate in all_probe_candidates:
-        add(_region_probe_task(host, candidate))
+        )
+        # Keep the durable child task known to completion, but its owning Region
+        # survey/audit is a hard execution gate rather than a soft priority.
+        if not _entry_owner_is_ready(host, entry):
+            task_key = _exploration_task_key(entry_task)
+            all_task_keys.append(task_key)
+            if task_key not in host.task_creation_order:
+                host.task_creation_order[task_key] = host.next_task_creation_order
+                host.next_task_creation_order += 1
+            continue
+        add(entry_task)
 
     if candidates:
-        selected = min(
-            candidates,
-            key=lambda item: (item["distance"], item["order"]),
-        )
+        selected = min(candidates, key=lambda item: (
+            item["distance"],
+            # At equal graph distance, finish an incomplete Region survey on
+            # the current Page before leaving through a ready child Entry.
+            0 if (
+                item["task"].task_type == "survey_page"
+                and _page_key(item["task"].page_name) == bound
+            ) else 1,
+            item["order"],
+        ))
         host.exploration_task = selected["task"]
         host.graph.stop_reason = ""
         return
@@ -843,8 +865,6 @@ def _dynamic_tool_catalog(
     )
     if task_type == "survey_page":
         allowed_names = SURVEY_TASK_TOOL_NAMES
-    elif task_type == "explore_region":
-        allowed_names = PROBE_TASK_TOOL_NAMES
     else:
         allowed_names = EXPLORE_TASK_TOOL_NAMES
     catalog = [
@@ -863,6 +883,15 @@ def _dynamic_tool_catalog(
     catalog.extend(
         item for item in action_tool_catalog(platform=host.platform)
         if item.get("name") in allowed_names)
+    if task_type == "explore_entry" and host.exploration_task is not None:
+        try:
+            entry = host.entry_ledger.get(host.exploration_task.entry_id)
+        except KeyError:
+            entry = None
+        if entry is not None and entry.control_type == "input":
+            catalog.extend(
+                item for item in action_tool_catalog(platform=host.platform)
+                if item.get("name") == "input_text")
     task_key = _exploration_task_key(host.exploration_task) or "unassigned"
     if (
         host.interruption_task_key == task_key

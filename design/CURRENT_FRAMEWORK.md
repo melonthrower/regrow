@@ -33,9 +33,9 @@ GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
 已登记事实中一次派发一个 `exploration_task`，运行期间任务不为空且只有两类：`survey_page` 先登记或补齐
 页面身份、Region、滚动范围和不同质入口，`explore_entry` 再路由到一个已登记入口并记录真实效果；新页面的
 survey 优先于入口点击。每轮可返回一个 `CALL_TOOL`，也可用 `action=null` 只提交观察或页面增量；
-两类任务共享 8 个跨平台工具：`page_identity/report_record_error/finish_exploration`、
-`handle_interruption`、`click/hover/scroll/navigate`；精确 `explore_entry` 任务另开放
-`reuse_entry_result`；`survey_page` 在当前同截图仍有 Entry Reviewer 临时延期项时另开放
+两类任务共享 `page_identity/report_record_error/handle_interruption/click/hover/scroll/navigate`；精确
+`explore_entry` 任务另开放 `reuse_entry_result/defer_current_task`，且仅在精确输入 Entry 时开放 `input_text`；
+`survey_page` 在当前同截图仍有 Entry Reviewer 临时延期项时另开放
 `review_entry_record`；Android 当轮再开放 `gesture`，承载 `long_press/double_tap/swipe`。旧
 `show_map/recall_page/find_route/compare_page` 和直接 `CLICK/SCROLL/BACK/WAIT/FINISH` 不再属于自主协议。
 
@@ -1201,6 +1201,12 @@ unapproved-Region reports remain absent.
   目标；无论旧记录是 unresolved 还是 verified，它都只保留动作/图证据而不成为功能任务。旧快照中所有这类
   错误 task flag 会在加载时清除；verified/inferred 的普通 Region entry 也不再保留当前任务资格，只有非
   backfill 的显式中断入口才会重新开放。
+  每个通过 Entry Reviewer 的正式入口都是其 Page/Region occurrence 下唯一、持久的 `explore_entry` 子任务：路由、定位、
+  滚动、等待、动作与验证都持续归属这条任务，直到它结算、延期或终止。Region 的 `coverage_complete` 加 accepted Entry
+  audit 只表示“区块调查完成”；只有全部子入口均已终态时，框架才推导该 occurrence 的“区块探索关闭”，任一非 verified/inferred
+  终态令它为 partial。未完成调查或 review 的 owner Region 是 Entry 的硬门槛，不会把早期登记目标派给 Agent；同距离时当前
+  Page 的未完成 Region 调查优先于 ready Entry，远处 Region 不构成全局屏障。旧 Region probe progress 仍保留为已结算
+  操作证据和同质参数重复防护，但不再创建可自由点击多个内部操作的任务。
   该协议不使用额外开关，也不使用 fixture inventory/grounding 或 guided completion
   certificate。输出 `graph.json`、`autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、`autonomous_trace.json`、

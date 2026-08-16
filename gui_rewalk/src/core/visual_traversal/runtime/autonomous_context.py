@@ -475,7 +475,7 @@ def _exploration_map_view(
             "target": pending.target,
             "source_page": pending.source.page_name,
         }
-        if validated is not None and validated.purpose:
+        if validated is not None and getattr(validated, "purpose", ""):
             view["pending_action"]["purpose"] = validated.purpose
         if phase not in {"identify_page", "review_page_identity"}:
             view["pending_action"]["source_variant"] = (
@@ -523,6 +523,21 @@ def _exploration_map_view(
             "target": task.target,
             "phase": phase,
         }
+        owner_state = host.region_states.get(_page_key(task.page_name))
+        owner_region = (
+            owner_state.region(task.region_name)
+            if owner_state is not None else None
+        )
+        owner_audit = (
+            host.entry_review_audits.get(_page_key(task.page_name)) or {}
+        ).get(_page_key(task.region_name)) or {}
+        task_view["region_survey"] = (
+            "已完成"
+            if owner_region is not None
+            and owner_region.get("coverage_complete")
+            and owner_audit.get("status") == "complete"
+            else "未完成"
+        )
         if phase in {
             "review_identity", "review_page_identity",
             "review_variant_identity",

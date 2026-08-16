@@ -102,6 +102,14 @@ def _convert_action_tool(
             tool_arguments=dict(decision.tool_arguments),
         ), ""
     if validated.tool_name == "input_text":
+        task = host.exploration_task
+        entry_purpose = (
+            "entry_attempt"
+            if task is not None
+            and task.task_type == "explore_entry"
+            and task.entry_id
+            else decision.purpose
+        )
         return AutonomousDecision(
             action="INPUT_TEXT",
             target=str(validated.arguments["target"]),
@@ -111,7 +119,7 @@ def _convert_action_tool(
                 "enter reviewed query text in visible target "
                 f"{validated.arguments['target']}"
             ),
-            purpose=decision.purpose,
+            purpose=entry_purpose,
             tool_name="input_text",
             tool_arguments=dict(decision.tool_arguments),
         ), ""
@@ -463,6 +471,13 @@ def _prepare_action_attempt(
             "CLICK", "INPUT_TEXT", "DOUBLE_TAP", "LONG_PRESS"}:
         explicit_entry_id = str(
             decision.tool_arguments.get("entry_id") or "").strip()
+        if (
+            not explicit_entry_id
+            and decision.action == "INPUT_TEXT"
+            and host.exploration_task is not None
+            and host.exploration_task.task_type == "explore_entry"
+        ):
+            explicit_entry_id = host.exploration_task.entry_id
         region_state = _region_state(host, scene.page_name)
         region_name = _region_for_point(region_state, decision.point_1000)
         evidence["explicit_entry_task"] = bool(explicit_entry_id)

@@ -255,7 +255,8 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
             if not isinstance(raw, dict):
                 return None, (
                     f"entry_review.{field_name}[{index}] must be an object")
-            unknown_item = sorted(set(raw) - {"region_name", "target"})
+            unknown_item = sorted(set(raw) - {
+                "region_name", "target", "control_type"})
             if unknown_item:
                 return None, (
                     f"entry_review.{field_name}[{index}] has unsupported "
@@ -266,10 +267,17 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
                 return None, (
                     "entry_review entries require non-empty region_name and "
                     "target")
-            entries.append({
+            control_type = str(raw.get("control_type") or "control").strip()
+            if control_type not in {"control", "input"}:
+                return None, (
+                    "entry_review.control_type must be control or input")
+            entry = {
                 "region_name": region_name[:160],
                 "target": target[:160],
-            })
+            }
+            if control_type != "control":
+                entry["control_type"] = control_type
+            entries.append(entry)
         parsed[field_name] = entries
     raw_deferred_regions = value.get("deferred_regions")
     if not isinstance(raw_deferred_regions, list):

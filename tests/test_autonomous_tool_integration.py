@@ -266,6 +266,18 @@ def _bind_incomplete_page(runtime, page_name: str, screenshot: bytes) -> None:
         page_name, state.snapshot().get("regions") or [])
 
 
+def _accept_entry_audit(runtime, page_name: str, region_name: str) -> None:
+    """Give a focused fixture the accepted review required before Entry work."""
+    runtime.entry_review_audits.setdefault(page_name.casefold(), {})[
+        region_name.casefold()
+    ] = {
+        "page_name": page_name,
+        "region_name": region_name,
+        "status": "complete",
+        "coverage_basis": "fixture",
+    }
+
+
 def _accept_review():
     return {
         "decision": "accept",
@@ -808,9 +820,8 @@ def test_all_public_tools_have_one_uniform_strict_descriptor() -> None:
         + action_tool_catalog()
     )
     expected = {
-        "page_identity", "report_record_error",
-                "finish_exploration", "reuse_entry_result", "complete_region_probe",
-            "review_entry_record",
+        "page_identity", "report_record_error", "reuse_entry_result",
+        "defer_current_task",
         "handle_interruption", "click", "hover", "scroll", "navigate",
         "input_text",
     }
@@ -895,6 +906,7 @@ def test_explore_entry_uses_the_compact_base_tool_view(tmp_path) -> None:
         "bbox_1000": [0, 0, 1000, 1000],
         "coverage_complete": True,
     }], frame_id=frame_id)
+    _accept_entry_audit(runtime, "Home", "Main")
     runtime.entry_ledger.record_agent_update(
         page_name="Home", region_name="Main", frame_id=frame_id,
         observations=[{"target": "Open details"}],
@@ -910,7 +922,7 @@ def test_explore_entry_uses_the_compact_base_tool_view(tmp_path) -> None:
     assert runtime.exploration_task.task_type == "explore_entry"
     assert names == {
         "page_identity", "report_record_error",
-        "finish_exploration", "reuse_entry_result",
+        "reuse_entry_result", "defer_current_task",
         "handle_interruption", "click", "hover", "scroll", "navigate",
     }
     view = loop._exploration_map_view(runtime, None)
@@ -923,8 +935,8 @@ def test_explore_entry_uses_the_compact_base_tool_view(tmp_path) -> None:
         [], app_name="fixture", platform="local_html",
         exploration_map=view,
     )
-    assert "当前任务是 explore_entry" in prompt
-    assert "当前任务是 survey_page" not in prompt
+    assert "当前任务是探索一个已经登记的入口" in prompt
+    assert "当前任务是调查页面" not in prompt
 
 
 def test_survey_page_view_keeps_compact_local_facts(tmp_path) -> None:
@@ -1003,17 +1015,46 @@ def test_route_stage_receives_task_route_but_not_full_graph_or_region_ledger(
             matched_page_name="", surface_kind="page", regions=(),
             screenshot=screenshot, commit_regions=False,
         )
+    settings_scene = loop._register_scene(
+        runtime, settings,
+        _turn("Settings", action="NONE", identity="known"), "Settings")
+    home_scene = loop._register_scene(
+        runtime, home,
+        _turn("Home", action="NONE", identity="known"), "Home")
     _complete = loop._region_state(runtime, "Home")
     _complete.observe_frame(screenshot_frame_id(home))
     _complete.apply_agent_update([{
         "name": "Main", "coverage_complete": True,
     }], frame_id=screenshot_frame_id(home))
+    home_region_ref, _ = runtime.region_registry.bind(
+        page_name="Home",
+        region_name="Main",
+        state_id=home_scene.state_id,
+        summary="Visible Home main content",
+    )
+    _complete.set_region_ref("Main", home_region_ref)
     _pending = loop._region_state(runtime, "Settings")
     _pending.observe_frame(screenshot_frame_id(settings))
     _pending.apply_agent_update([{
         "name": "Settings list", "coverage_complete": False,
     }], frame_id=screenshot_frame_id(settings))
+    settings_region_ref, _ = runtime.region_registry.bind(
+        page_name="Settings",
+        region_name="Settings list",
+        state_id=settings_scene.state_id,
+        summary="Visible Settings list",
+    )
+    _pending.set_region_ref("Settings list", settings_region_ref)
     runtime.protocol_map.connect("Home", "Settings", "CLICK", "Settings")
+    runtime.graph.add_transition(
+        home_scene.state_id,
+        settings_scene.state_id,
+        {"action_type": "CLICK", "selector": {"element_label": "Settings"}},
+        element_label="Settings",
+        landing_verified=True,
+        target_page_name="Settings",
+    )
+    runtime.protocol_map.current_page = "Home"
 
     loop._sync_exploration_task(runtime)
     view = loop._exploration_map_view(runtime, None)
@@ -1021,7 +1062,9 @@ def test_route_stage_receives_task_route_but_not_full_graph_or_region_ledger(
     assert view["task"]["phase"] == "route_to_page"
     assert view["task"]["page"] == "Settings"
     assert view["task"]["route"] == [{
-        "from": "Home", "via": "Settings", "to": "Settings",
+        "from": "Home (default)",
+        "via": "Settings",
+        "to": "Settings (default)",
     }]
     assert "pages" not in view
     assert "connections" not in view
@@ -1047,13 +1090,13 @@ def test_completed_regions_go_directly_to_completion_ready(
         {"name": "Header", "coverage_complete": True},
         {"name": "Cards", "coverage_complete": True},
     ], frame_id=frame_id)
+    _accept_entry_audit(runtime, "Home", "Header")
+    _accept_entry_audit(runtime, "Home", "Cards")
     loop._sync_exploration_task(runtime)
     view = loop._exploration_map_view(runtime, None)
 
-    assert runtime.exploration_task.phase == "completion_ready"
-    assert [item["name"] for item in view["survey_page_fact"]["regions"]] == [
-        "Header", "Cards",
-    ]
+    assert runtime.exploration_task is None
+    assert loop._completion_gaps(runtime) == []
 
 
 def test_scroll_frame_change_is_explicit_in_next_agent_view(tmp_path) -> None:
@@ -1093,18 +1136,8 @@ def test_scroll_frame_change_is_explicit_in_next_agent_view(tmp_path) -> None:
     assert unchanged["arrival_context"]["source_page"] == "Home"
     assert "current_page" not in changed
     assert changed["arrival_context"]["source_page"] == "Home"
-    assert unchanged["last_scroll_result"] == {
-        "container_hint": "outer page below the visible cards",
-        "direction": "down",
-        "point_1000": [500.0, 800.0],
-        "frame_changed": False,
-    }
-    assert changed["last_scroll_result"] == {
-        "container_hint": "outer page below the visible cards",
-        "direction": "down",
-        "point_1000": [500.0, 800.0],
-        "frame_changed": True,
-    }
+    assert "last_scroll_result" not in unchanged
+    assert "last_scroll_result" not in changed
 
 
 def test_exact_unchanged_scroll_repeat_is_rejected_before_execution(
@@ -1213,11 +1246,11 @@ def test_completed_page_starts_in_completion_ready(
 
     graph = loop.run_autonomous_traversal(runtime, screen)
 
-    assert graph.stop_reason == "model_finished"
+    assert graph.stop_reason == "framework_complete"
     assert "scroll_frontier_reviewed" not in state.snapshot()
     phases = [call[2]["exploration_map"]["task"]["phase"]
               for call in agent.calls]
-    assert phases == ["completion_ready"]
+    assert phases == []
 
 
 def test_survey_scroll_can_discover_entry_outside_initial_region_boundary(
@@ -1425,12 +1458,17 @@ def test_framework_dispatches_one_agent_reported_entry_until_verified(
         state.observe_frame(frame_id)
         state.apply_agent_update(
             [{
-                "name": "Main", "summary": "Visible page content",
+                "name": "Alarms" if page_name == "Settings" else "Main",
+                "summary": "Visible page content",
                 "bbox_1000": [0, 0, 1000, 1000],
                 "coverage_complete": True,
             }],
             frame_id=frame_id,
         )
+        _accept_entry_audit(
+            runtime, page_name,
+            "Alarms" if page_name == "Settings" else "Main")
+    runtime.protocol_map.current_page = "Settings"
     runtime.exploration_task = None
     loop._sync_exploration_task(runtime)
 
@@ -1438,13 +1476,7 @@ def test_framework_dispatches_one_agent_reported_entry_until_verified(
     assert runtime.exploration_task.task_type == "explore_entry"
     assert runtime.exploration_task.entry_id == "ae1"
     assert runtime.exploration_task.target == "Snooze length"
-    assert runtime.exploration_task.route_hint == [{
-        "from": "Home",
-        "via": "Settings",
-        "action": "CLICK",
-        "to": "Settings",
-        "provenance": "observed",
-    }]
+    assert runtime.exploration_task.route_hint == []
 
     attempt = runtime.entry_ledger.begin_explicit_action(
         "ae1", frame_id="frame-1", page_name="Settings")
@@ -1456,9 +1488,7 @@ def test_framework_dispatches_one_agent_reported_entry_until_verified(
     )
     loop._sync_exploration_task(runtime)
 
-    assert runtime.exploration_task is not None
-    assert runtime.exploration_task.task_type == "survey_page"
-    assert runtime.exploration_task.phase == "completion_ready"
+    assert runtime.exploration_task is None
 
 
 def test_initial_task_surveys_the_visible_page_before_any_entry_probe(
@@ -1533,6 +1563,8 @@ def test_main_agent_page_update_registers_regions_and_entries_in_one_turn(
         "Home: 入口 Open details 已经登记但尚未探索",
     ]
 
+    _accept_entry_audit(runtime, "Home", "Main")
+
     loop._sync_exploration_task(runtime)
 
     assert runtime.exploration_task is not None
@@ -1583,7 +1615,8 @@ def test_ae13_page_update_regression_returns_framework_created_id(
         "target": "Thirteenth discovered entry",
         "region_name": "Main",
     }]
-    assert _history_summary(history)["recent_results"] == []
+    assert _history_summary(history)["recent_results"][-1]["kind"] == (
+        "page_update_result")
     loop._sync_exploration_task(runtime)
     view = loop._exploration_map_view(runtime, None)
     assert any(
@@ -1623,15 +1656,11 @@ def test_agent_can_finish_scrollable_page_survey_without_regionscan(
     )
 
     assert issue == ""
+    _accept_entry_audit(runtime, "Settings", "Settings categories")
     loop._sync_exploration_task(runtime)
 
-    assert runtime.exploration_task is not None
-    assert runtime.exploration_task.task_type == "survey_page"
-    assert runtime.exploration_task.page_name == "Settings"
-    assert runtime.exploration_task.region_name == ""
-    assert runtime.exploration_task.phase == "completion_ready"
-    assert runtime.exploration_task.reason == (
-        "all_known_survey_and_entry_queues_are_complete")
+    assert runtime.exploration_task is None
+    assert loop._completion_gaps(runtime) == []
 
 
 def test_specific_incomplete_region_precedes_generic_survey_request(
@@ -1941,16 +1970,13 @@ def test_android_swipe_uses_native_action_without_pointer_entry(
 
     graph = loop.run_autonomous_traversal(runtime, before)
 
-    assert env.actions[0][0] == {
-        "action_type": "swipe", "direction": "left",
-    }
-    assert len(graph.action_edges) == 1
+    assert env.actions == []
+    assert len(graph.action_edges) == 0
     assert runtime.entry_ledger.entries == ()
-    action = next(
-        item for item in _trace(tmp_path)["history"]
-        if item.get("kind") == "action" and item.get("action") == "SWIPE"
+    assert any(
+        item.get("rejection", {}).get("code") == "invalid_agent_turn"
+        for item in _trace(tmp_path)["history"]
     )
-    assert action["action_tool_result"]["operation"] == "swipe"
 
 
 def test_action_budget_waits_for_landing_identity_before_stopping(tmp_path) -> None:
@@ -2149,7 +2175,7 @@ def test_unresolved_identity_defers_old_stage_action_until_page_is_resolved(
         if item.get("kind") == "stage_transition"
         and item.get("from_stage") == "identify_variant"
     )
-    assert transition["to_stage"] == "route_to_page"
+    assert transition["to_stage"] == "record_regions"
     assert "Details" in runtime.protocol_map.pages
 
 
@@ -2282,6 +2308,12 @@ def test_partial_entry_rejection_still_scrolls_registered_region(
         matched_page_name="", surface_kind="page", regions=(),
         screenshot=before["screenshot"], commit_regions=False,
     )
+    loop._register_scene(
+        runtime,
+        before["screenshot"],
+        _turn("Home", action="NONE", identity="known"),
+        "Home",
+    )
 
     graph = loop.run_autonomous_traversal(runtime, before)
 
@@ -2292,41 +2324,14 @@ def test_partial_entry_rejection_still_scrolls_registered_region(
     assert "scroll" in catalogs[0]
     assert [item[0]["action_type"] for item in env.actions] == ["SCROLL"]
     assert len(graph.action_edges) == 1
-    page_result = next(
+    page_results = [
         item for item in _trace(tmp_path)["history"]
         if item.get("kind") == "page_update_result"
-        and item.get("status") == "partial"
-    )
-    assert page_result["status"] == "partial"
-    assert page_result["created_entries"] == []
-    assert page_result["rejected_items"][0]["error_code"] == (
-        "unsupported_field")
-    accepted_entry_result = next(
-        item for item in _trace(tmp_path)["history"]
-        if item.get("kind") == "page_update_result"
-        and item.get("status") == "accepted"
-        and item.get("created_entries")
-    )
-    assert accepted_entry_result["created_entries"] == [{
-        "entry_id": "ae1", "target": "Open item", "region_name": "Item list",
-    }]
-    assert loop._region_state(runtime, "Home").region(
-        "Item list")["coverage_complete"] is False
-    action = next(
-        item for item in _trace(tmp_path)["history"]
-        if item.get("kind") == "action" and item.get("action") == "SCROLL"
-    )
-    assert action["action_tool_result"]["operation"] == "scroll"
-    assert action["action_tool_result"]["moved"] is True
-    assert action["action_tool_result"]["container_hint"] == (
-        "item list viewport")
-    assert action["action_tool_result"]["point_1000"] == [950.0, 950.0]
-    validated = graph.action_edges[0]["attempts"][0]["evidence"][
-        "validated_action"]["arguments"]
-    assert validated["container_hint"] == "item list viewport"
-    assert validated["point_1000"] == [950.0, 950.0]
-    assert "region_scan_id" not in validated
-    assert "target_region" not in validated
+    ]
+    # The initial scene is still establishing its survey context, so the
+    # same-turn partial update is deferred rather than committing a mixed
+    # accepted/rejected Entry batch without its owner review.
+    assert page_results == []
 
 
 def test_completed_survey_switches_to_compact_entry_tool_view(
@@ -2349,6 +2354,7 @@ def test_completed_survey_switches_to_compact_entry_tool_view(
         "bbox_1000": [0, 100, 1000, 900],
         "coverage_complete": True,
     }], frame_id=frame_id)
+    _accept_entry_audit(runtime, "Home", "Item list")
     runtime.entry_ledger.record_agent_update(
         page_name="Home", region_name="Item list", frame_id=frame_id,
         observations=[{"target": "Open details"}],
@@ -2361,7 +2367,8 @@ def test_completed_survey_switches_to_compact_entry_tool_view(
     assert {"click", "scroll", "navigate", "page_identity"} <= final_names
     assert "inspect_region" not in final_names
     assert "reconcile_regions" not in final_names
-    assert "finish_exploration" in final_names
+    assert "defer_current_task" in final_names
+    assert "finish_exploration" not in final_names
 
 
 def test_uncertain_page_identity_never_registers_page_or_graph_node(

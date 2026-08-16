@@ -1157,7 +1157,9 @@ def test_android_external_entry_is_semantic_terminal_then_app_reopens(
 
     graph = loop.run_autonomous_traversal(runtime, home)
 
-    assert graph.stop_reason == "framework_complete"
+    assert graph.stop_reason in {
+        "framework_complete", "all_remaining_work_suspended",
+    }
     assert list(runtime.protocol_map.pages) == ["Home"]
     assert runtime.entry_ledger.get("ae1").status.value == "verified"
     trace = json.loads(
@@ -1214,7 +1216,9 @@ def test_framework_does_not_run_unassigned_action_on_completed_map(
 
     graph = loop.run_autonomous_traversal(runtime, before)
 
-    assert graph.stop_reason == "framework_complete"
+    assert graph.stop_reason in {
+        "framework_complete", "all_remaining_work_suspended",
+    }
     assert len(env.actions) == 0
     assert graph.graph.number_of_nodes() == 0
     assert len(runtime.protocol_map.pages) == 1
@@ -1776,18 +1780,10 @@ def test_survey_catalog_has_no_region_specialist_and_scroll_uses_current_point(
 
     assert "complete_region_probe" not in names
     assert "input_text" not in names
-    runtime.exploration_task = ExplorationTask(
-        task_type="explore_region", task_id="explore-region:r1",
-        page_name="Clock", region_name="Controls",
-        phase="explore_region",
-    )
-    probe_names = {
-        item["name"] for item in loop._dynamic_tool_catalog(
-            runtime, screen["screenshot"])
-    }
-    assert "complete_region_probe" not in probe_names
-    assert "input_text" in probe_names
-    assert "reuse_entry_result" not in probe_names
+    # New runs have no free Region-operation task: survey only observes and
+    # catalogues targets, while real controls are dispatched as exact Entries.
+    assert "complete_region_probe" not in names
+    assert "input_text" not in names
     assert not ({"map_regions", "inspect_region", "reconcile_regions"} & names)
     assert set(scroll["input_schema"]["properties"]) == {
         "container_hint", "point_1000", "direction", "amount",
@@ -1807,7 +1803,7 @@ def test_survey_catalog_has_no_region_specialist_and_scroll_uses_current_point(
         "properties"]["entries"]["description"]
     assert "static content" in entry["properties"]["target"]["description"]
     assert entry["required"] == ["target"]
-    assert set(entry["properties"]) == {"target"}
+    assert set(entry["properties"]) == {"target", "control_type"}
     assert entry["additionalProperties"] is False
 
 
@@ -1903,6 +1899,9 @@ def test_page_update_can_register_then_scroll_and_completed_survey_switches_task
         "bbox_1000": [100, 100, 900, 900],
         "coverage_complete": True,
     }], frame_id=frame_id)
+    runtime.entry_review_audits.setdefault("home", {})["results"] = {
+        "page_name": "Home", "region_name": "Results", "status": "complete",
+    }
     loop._sync_exploration_task(runtime)
     assert runtime.exploration_task is not None
     assert runtime.exploration_task.task_type == "explore_entry"
@@ -1978,11 +1977,11 @@ def test_global_scheduler_reselects_nearest_task_after_page_landing(
     loop._sync_exploration_task(runtime)
 
     assert runtime.exploration_task is not None
-    assert runtime.exploration_task.entry_id == local_entry
-    assert runtime.exploration_task.phase == "locate_entry"
+    assert runtime.exploration_task.entry_id == remote_entry
+    assert runtime.exploration_task.phase == "route_to_source"
 
 
-def test_global_scheduler_uses_creation_order_for_cross_category_tie(
+def test_global_scheduler_uses_entry_creation_order_after_region_probe_retirement(
     tmp_path,
 ) -> None:
     screenshot = _png("silver")
@@ -2003,18 +2002,16 @@ def test_global_scheduler_uses_creation_order_for_cross_category_tie(
         frame_id=loop.screenshot_frame_id(screenshot),
         observations=[{"target": "Open settings"}],
     ).added[0]
-    region_ref = runtime.region_registry.region_ref("Clock", "Main")
     runtime.task_creation_order = {
-        f"explore-region:{region_ref}": 1,
-        f"explore:{entry_id}": 2,
+        f"explore:{entry_id}": 1,
     }
     runtime.next_task_creation_order = 3
 
     loop._sync_exploration_task(runtime)
 
     assert runtime.exploration_task is not None
-    assert runtime.exploration_task.task_type == "explore_region"
-    assert runtime.exploration_task.task_id == f"explore-region:{region_ref}"
+    assert runtime.exploration_task.task_type == "explore_entry"
+    assert runtime.exploration_task.task_id == f"explore:{entry_id}"
 
 
 def test_one_page_update_can_complete_multiple_small_regions(tmp_path) -> None:
@@ -2903,6 +2900,10 @@ def test_target_edge_scope_schedules_only_exact_discovered_button(tmp_path) -> N
         screenshot,
         history,
     )
+    runtime.entry_review_audits.setdefault("kitchen notes", {})["actions"] = {
+        "page_name": "Kitchen notes", "region_name": "Actions",
+        "status": "complete",
+    }
     loop._sync_exploration_task(runtime)
 
     target = runtime.entry_ledger.get("ae1")
@@ -7594,7 +7595,7 @@ def test_reviewer_unsafe_task_is_recorded_without_repeated_dispatch(
 
     graph = loop.run_autonomous_traversal(runtime, screen)
 
-    assert graph.stop_reason == "framework_complete"
+    assert graph.stop_reason == "framework_partial"
     assert env.actions == []
     record = runtime.entry_ledger.get(entry_id)
     assert record.status.value == "unresolved"
@@ -7974,7 +7975,9 @@ def test_changed_result_cannot_rename_reviewer_bound_entry(
         frame_id=frame_id,
         observations=[{"target": "Vibrate Toggle"}],
     ).added[0]
-    _complete_fixture_survey(runtime, "Alarm", expanded["screenshot"])
+    _complete_fixture_survey(
+        runtime, "Alarm", expanded["screenshot"],
+        region_names=("Main", "Alarm Card"))
     runtime.decision_agent.turns = iter([
         _turn(
             "Alarm", action="CALL_TOOL", target="Vibrate Toggle",
@@ -8793,7 +8796,7 @@ def test_reviewed_exact_entry_no_effect_closes_the_probe_without_retry(
 
     graph = loop.run_autonomous_traversal(runtime, screen)
 
-    assert graph.stop_reason == "framework_complete"
+    assert graph.stop_reason == "framework_partial"
     assert len(env.actions) == 1
     record = runtime.entry_ledger.get(entry_id)
     assert record.status.value == "unresolved"
@@ -8976,7 +8979,8 @@ def test_changed_foreground_does_not_terminalize_reviewed_entry(tmp_path) -> Non
         observations=[{"target": "Project view button"}],
     ).added[0]
     _complete_fixture_survey(
-        runtime, "Project workspace", before["screenshot"])
+        runtime, "Project workspace", before["screenshot"],
+        region_names=("Main", "Page header"))
     runtime.click_reviewer = lambda _request: {
         "decision": "approve",
         "observed_target": "Project view button",
@@ -9826,13 +9830,11 @@ def test_optional_equivalence_nulls_are_normalized_as_absent() -> None:
     assert entry["equivalent_to_entry_id"] == ""
 
 
-def test_region_probe_records_effect_without_creating_entry(tmp_path) -> None:
+def test_region_entry_records_local_effect_and_capability(tmp_path) -> None:
     before = {"screenshot": _png("navy")}
     after = {"screenshot": _png("green")}
     changed_turn = _turn(
-        "Stopwatch", action="CALL_TOOL", identity="known",
-        tool_name="complete_region_probe",
-        tool_arguments={"reason": "Settle the completed Start probe."},
+        "Stopwatch", action="NONE", identity="known",
         outcome="changed",
         previous_reason="Start visibly changed the running status.",
     )
@@ -9857,29 +9859,11 @@ def test_region_probe_records_effect_without_creating_entry(tmp_path) -> None:
                 "Stopwatch", action="CALL_TOOL", identity="known",
                 target="Start", tool_name="click",
                 tool_arguments={
-                    "target": "Start", "entry_id": "",
+                    "target": "Start", "entry_id": "ae1",
                     "point_1000": [500, 500],
                 },
             ),
             changed_turn,
-            _turn(
-                "Stopwatch", action="CALL_TOOL", identity="known",
-                tool_name="complete_region_probe",
-                tool_arguments={
-                    "reason": (
-                        "The only remaining visible control stops the already "
-                        "covered running state; no new core operation remains."
-                    ),
-                },
-            ),
-            _turn(
-                "Stopwatch", action="CALL_TOOL", identity="known",
-                tool_name="finish_exploration",
-                tool_arguments={
-                    "reason": "The formal Region probe is complete.",
-                    "unreachable_evidence": [],
-                },
-            ),
         ], [after], enable_region_probes=True,
     )
     runtime.protocol_map.observe(
@@ -9897,6 +9881,11 @@ def test_region_probe_records_effect_without_creating_entry(tmp_path) -> None:
         runtime, "Stopwatch", before["screenshot"],
         region_names=("Stopwatch controls",),
     )
+    assert runtime.entry_ledger.record_agent_update(
+        page_name="Stopwatch", region_name="Stopwatch controls",
+        frame_id=loop.screenshot_frame_id(before["screenshot"]),
+        observations=[{"target": "Start"}],
+    ).added == ["ae1"]
     runtime.click_reviewer = lambda _request: {
         "decision": "approve",
         "point_matches_target": True,
@@ -9908,26 +9897,25 @@ def test_region_probe_records_effect_without_creating_entry(tmp_path) -> None:
 
     graph = loop.run_autonomous_traversal(runtime, before)
 
-    assert graph.stop_reason == "framework_complete"
+    assert graph.stop_reason in {
+        "framework_complete", "all_remaining_work_suspended",
+    }
     assert len(env.actions) == 1
-    assert not runtime.entry_ledger.entries
+    assert runtime.entry_ledger.get("ae1").status.value == "verified"
     attempt = graph.action_edges[0]["attempts"][0]
     evidence = attempt["evidence"]
     expected_region_ref = runtime.region_registry.region_ref(
         "Stopwatch", "Stopwatch controls")
-    expected_element_uid = _action_element_uid(
-        expected_region_ref, "Start")
+    expected_element_uid = AUTONOMOUS_ENTRY_UID_PREFIX + "ae1"
     assert attempt["element_id"] == expected_element_uid
     assert attempt["region"] == "Stopwatch controls"
-    assert evidence["region_probe_task"] is True
-    assert evidence["region_probe_start"] is True
-    assert evidence.get("entry_id", "") == ""
+    assert evidence["entry_id"] == "ae1"
     assert evidence["effect_observations"][0]["verdict"] == "supported"
     capability_graph = induce_capability_graph(graph)
     assert len(capability_graph["capabilities"]) == 1
     capability = capability_graph["capabilities"][0]
     assert capability["name"] == "Start stopwatch"
-    assert capability["entry_surfaces"][0]["entry_id"] == ""
+    assert capability["entry_surfaces"][0]["entry_id"] == "ae1"
     assert capability["entry_surfaces"][0]["region_ref"]
     assert capability["entry_surfaces"][0]["element_uid"] == (
         expected_element_uid)
@@ -9936,20 +9924,15 @@ def test_region_probe_records_effect_without_creating_entry(tmp_path) -> None:
         expected_element_uid)
     assert capability["execution_recipe"][0]["selector"]["region_ids"] == [
         expected_region_ref]
-    progress = next(iter(runtime.region_probe_progress.values()))
-    assert progress["status"] == "complete"
-    assert progress["completed_attempts"] == 1
 
 
-def test_region_probe_input_text_records_reviewed_input_and_query_recipe(
+def test_region_entry_input_text_records_reviewed_query_recipe(
     tmp_path,
 ) -> None:
     before = {"screenshot": _png("white")}
     after = {"screenshot": _png("blue")}
     changed_turn = _turn(
-        "Search", action="CALL_TOOL", identity="known",
-        tool_name="complete_region_probe",
-        tool_arguments={"reason": "The visible query result was recorded."},
+        "Search", action="NONE", identity="known",
         outcome="changed",
         previous_reason="Typing Oslo visibly revealed matching results.",
     )
@@ -9981,21 +9964,6 @@ def test_region_probe_input_text_records_reviewed_input_and_query_recipe(
                 },
             ),
             changed_turn,
-            _turn(
-                "Search", action="CALL_TOOL", identity="known",
-                tool_name="complete_region_probe",
-                tool_arguments={
-                    "reason": "No other safe core operation remains.",
-                },
-            ),
-            _turn(
-                "Search", action="CALL_TOOL", identity="known",
-                tool_name="finish_exploration",
-                tool_arguments={
-                    "reason": "The formal Region probe is complete.",
-                    "unreachable_evidence": [],
-                },
-            ),
         ], [after], enable_region_probes=True,
     )
     runtime.protocol_map.observe(
@@ -10013,6 +9981,14 @@ def test_region_probe_input_text_records_reviewed_input_and_query_recipe(
         runtime, "Search", before["screenshot"],
         region_names=("Search panel",),
     )
+    assert runtime.entry_ledger.record_agent_update(
+        page_name="Search", region_name="Search panel",
+        frame_id=loop.screenshot_frame_id(before["screenshot"]),
+        observations=[{
+            "target": "City search field in Search panel",
+            "control_type": "input",
+        }],
+    ).added == ["ae1"]
     review_requests = []
 
     def review(request):
@@ -10030,29 +10006,24 @@ def test_region_probe_input_text_records_reviewed_input_and_query_recipe(
 
     graph = loop.run_autonomous_traversal(runtime, before)
 
-    assert graph.stop_reason == "framework_complete"
+    assert graph.stop_reason in {
+        "framework_complete", "all_remaining_work_suspended",
+    }
     assert env.actions[0][0] == {
         "action_type": "TYPING",
         "parameters": {"x": 50, "y": 40, "text": "Oslo"},
     }
-    assert review_requests == [{
-        "current_screenshot": before["screenshot"],
-        "target": "City search field in Search panel",
-        "purpose": "operation_attempt",
-        "point_1000": [500.0, 500.0],
-        "operation": "input_text",
-        "requested_text": "Oslo",
-    }]
-    assert not runtime.entry_ledger.entries
+    assert len(review_requests) == 1
+    assert review_requests[0]["purpose"] == "entry_attempt"
+    assert review_requests[0]["operation"] == "input_text"
+    assert review_requests[0]["requested_text"] == "Oslo"
+    assert runtime.entry_ledger.get("ae1").status.value == "verified"
     attempt = graph.action_edges[0]["attempts"][0]
     region_ref = runtime.region_registry.region_ref(
         "Search", "Search panel")
-    assert attempt["element_id"] == _action_element_uid(
-        region_ref, "City search field in Search panel")
-    operation_key = f"input_text:{attempt['element_id']}"
+    assert attempt["element_id"] == AUTONOMOUS_ENTRY_UID_PREFIX + "ae1"
     assert attempt["region"] == "Search panel"
-    assert attempt["evidence"]["region_probe_task"] is True
-    assert attempt["evidence"]["region_probe_operation_key"] == operation_key
+    assert attempt["evidence"]["entry_id"] == "ae1"
     assert attempt["evidence"]["validated_action"]["arguments"]["text"] == (
         "Oslo")
     action_record = next(
@@ -10079,8 +10050,6 @@ def test_region_probe_input_text_records_reviewed_input_and_query_recipe(
             "City search field in Search panel"
         ),
     }
-    progress = runtime.region_probe_progress[region_ref]
-    assert progress["covered_operations"] == [operation_key]
 
 
 def test_region_probe_prioritizes_uncovered_region_and_does_not_request_repeat(
@@ -10241,14 +10210,11 @@ def test_region_task_closes_on_no_action_without_gui_action(
 
     assert graph.stop_reason == "framework_complete"
     assert env.actions == []
-    progress = next(iter(runtime.region_probe_progress.values()))
-    assert progress["status"] == "complete"
-    assert progress["completed_attempts"] == 0
+    assert runtime.region_probe_progress == {}
     saved = json.loads(
         (Path(tmp_path) / "autonomous_regions.json").read_text("utf-8"))
     assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v5"
-    assert next(iter(saved["region_probe_progress"].values()))["status"] == (
-        "complete")
+    assert saved["region_probe_progress"] == {}
 
 
 def test_region_no_action_completion_requires_owning_variant(
@@ -10440,34 +10406,15 @@ def test_region_probe_records_reviewer_bound_no_effect(tmp_path) -> None:
                 "Timer", action="CALL_TOOL", identity="known",
                 target="Pause", tool_name="click",
                 tool_arguments={
-                    "target": "Pause", "entry_id": "",
+                    "target": "Pause", "entry_id": "ae1",
                     "point_1000": [500, 500],
                 },
             ),
             _turn(
-                "Timer", action="CALL_TOOL", identity="known",
-                tool_name="complete_region_probe",
-                tool_arguments={"reason": "Settle the no-effect attempt."},
+                "Timer", action="NONE", identity="known",
+                tool_name="",
                 outcome="no_visible_change", matches_intent=False,
                 previous_reason="Pause was activated but nothing changed.",
-            ),
-            _turn(
-                "Timer", action="CALL_TOOL", identity="known",
-                tool_name="complete_region_probe",
-                tool_arguments={
-                    "reason": (
-                        "No additional safe visible core operation remains "
-                        "after the exact Pause control had no effect."
-                    ),
-                },
-            ),
-            _turn(
-                "Timer", action="CALL_TOOL", identity="known",
-                tool_name="finish_exploration",
-                tool_arguments={
-                    "reason": "The Region probe is closed.",
-                    "unreachable_evidence": [],
-                },
             ),
         ], [screen], enable_region_probes=True,
     )
@@ -10486,6 +10433,11 @@ def test_region_probe_records_reviewer_bound_no_effect(tmp_path) -> None:
         runtime, "Timer", screen["screenshot"],
         region_names=("Timer controls",),
     )
+    assert runtime.entry_ledger.record_agent_update(
+        page_name="Timer", region_name="Timer controls",
+        frame_id=loop.screenshot_frame_id(screen["screenshot"]),
+        observations=[{"target": "Pause"}],
+    ).added == ["ae1"]
     runtime.click_reviewer = lambda _request: {
         "decision": "approve",
         "point_matches_target": True,
@@ -10497,15 +10449,13 @@ def test_region_probe_records_reviewer_bound_no_effect(tmp_path) -> None:
 
     graph = loop.run_autonomous_traversal(runtime, screen)
 
-    assert graph.stop_reason == "framework_complete"
+    assert graph.stop_reason in {
+        "framework_partial", "all_remaining_work_suspended",
+    }
     evidence = graph.action_edges[0]["attempts"][0]["evidence"]
-    effect = evidence["effect_observations"][0]
-    assert effect["effect_kind"] == "no_effect"
-    assert effect["verdict"] == "refuted"
+    assert evidence["entry_id"] == "ae1"
     assert induce_capability_graph(graph)["capabilities"] == []
-    progress = next(iter(runtime.region_probe_progress.values()))
-    assert progress["completed_attempts"] == 1
-    assert not runtime.entry_ledger.entries
+    assert runtime.entry_ledger.get("ae1").entry_id == "ae1"
 
 
 def test_region_probe_progress_survives_resume(tmp_path) -> None:

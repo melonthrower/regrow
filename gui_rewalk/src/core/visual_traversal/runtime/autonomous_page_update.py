@@ -205,7 +205,7 @@ def _normalize_new_entry_item(
             reason="new_entry item must be an object")
     allowed = {
         "region_name", "target", "bbox_1000", "equivalent_occurrences",
-        "equivalent_to_entry_id",
+        "equivalent_to_entry_id", "control_type",
     }
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -269,12 +269,19 @@ def _normalize_new_entry_item(
             "new_entry", index, raw, error_code="invalid_type",
             field_name="equivalent_to_entry_id",
             reason="equivalent_to_entry_id must be a string")
+    control_type = str(raw.get("control_type") or "control").strip()
+    if control_type not in {"control", "input"}:
+        return None, _page_update_item_rejection(
+            "new_entry", index, raw, error_code="invalid_type",
+            field_name="control_type",
+            reason="control_type must be control or input")
     return {
         "region_name": region_name.strip()[:160],
         "target": target.strip()[:160],
         "bbox_1000": bbox,
         "equivalent_occurrences": normalized_occurrences,
         "equivalent_to_entry_id": equivalent_to_entry_id.strip()[:80],
+        "control_type": control_type,
     }, None
 
 

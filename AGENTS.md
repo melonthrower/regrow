@@ -85,6 +85,31 @@ unless code changed after verification, the result failed or is incomplete, an
 important environment difference exists, or the user explicitly requests an
 independent rerun.
 
+## Verified-change checkpointing
+
+At the start of every change task, record `git status --porcelain` and treat all
+pre-existing modifications as user-owned state. After the task's requested
+success criteria, required documentation updates, and smallest sufficient
+verification tier all pass, create a local Git commit without waiting for a
+separate save request.
+
+Stage only the exact task-owned paths or hunks. Never use `git add .` or
+`git add -A`, and do not include pre-existing changes, unrelated edits, runtime
+artifacts, caches, or temporary test directories. Before committing, inspect the
+staged path list and summary and run `git diff --cached --check`.
+
+Do not commit when required verification failed or remains incomplete, when the
+task's changes cannot be separated safely from pre-existing work, or when the
+staged scope contains an unexpected path. Report that condition instead. An
+offline Tier 1, 2, or 3 task may still be committed when that is the required
+verification scope; record any live or full-gate validation that was not run.
+Create an incomplete checkpoint only when the user explicitly requests one.
+
+Automatic saving means a local commit only. Do not push, open a pull request,
+tag a release, or modify a remote unless the user separately requests it. Report
+the commit hash, committed scope, verification result, and remaining worktree
+state at handoff.
+
 ## Remote evidence transfer safety
 
 Never recursively download an entire remote run root with `scp -r`. Remote

@@ -13,6 +13,8 @@ OmniParser/
 *.pid
 .codex_current_*.txt
 .pytest_cache/
+/.pytest-*/
+/.pytest_tmp_*/
 /.codex-temp/
 /.codex_tmp/
 /.tmp_test_*/

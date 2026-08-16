@@ -4434,6 +4434,42 @@ def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> No
     assert history[-1]["kind"] == "traversal_stopped"
 
 
+def test_rejected_tool_result_counts_toward_task_rejection_limit(
+    tmp_path,
+) -> None:
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": _png("navy")}, [])
+    runtime.exploration_task = ExplorationTask(
+        task_type="explore_entry",
+        task_id="explore:ae1",
+        entry_id="ae1",
+        page_name="Home",
+        region_name="Main",
+        target="Open menu",
+    )
+    history = []
+
+    for _index in range(TASK_REJECTION_LIMIT):
+        rejected = {
+            "kind": "tool",
+            "tool_name": "reuse_entry_result",
+            "tool_result": {
+                "status": "rejected",
+                "data": {
+                    "feedback": "The cited entry is not a current candidate.",
+                },
+            },
+        }
+        history.append(rejected)
+        assert loop._update_rejection_boundary(
+            runtime, history, [rejected], progress_made=False,
+        ) is False
+
+    assert "explore:ae1" in runtime.suspended_task_keys
+    assert runtime.exploration_task is None
+    assert history[-1]["kind"] == "task_suspended"
+
+
 def test_pending_action_rejection_limit_stops_without_rescheduling_or_retry(
     tmp_path,
 ) -> None:

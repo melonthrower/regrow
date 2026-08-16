@@ -519,6 +519,7 @@ def _record_is_framework_rejection(record: Dict[str, Any]) -> bool:
     result = record.get("tool_result")
     status = result.get("status") if isinstance(result, dict) else ""
     return status in {
+        "rejected",
         "current_page_not_registered", "current_page_mismatch",
         "invalid_arguments", "no_route", "not_found", "unknown_tool",
     }

@@ -764,7 +764,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   multi-State 旧 occurrence 缺少 State 归属时也不会被猜测性复用。
 - `finish_exploration` 始终可见。finish 被拒后，`remaining` 和结构化 rejection 给出事实缺口；主 Agent 根据
   最新截图、账本和历史决定下一步，框架不通过隐藏 finish 或强制某条路线推进。重复 finish 不再有专用状态机；
-  无真实 GUI/Page/Region/entry 进展的任何框架拒绝均进入同一计数器。无待结算动作时，当前任务连续 5 次暂停并
+  无真实 GUI/Page/Region/entry 进展的任何框架拒绝均进入同一计数器，包括工具统一返回的 `status=rejected`。无待结算动作时，当前任务连续 5 次暂停并
   调度其他任务，跨任务连续 10 次停止遍历；若真实动作已经执行但后验判断连续 5 次未被接受，则不切换任务，
   以 `pending_action_assessment_limit` 停止，把动作保存为 `assessment_unavailable`，将绑定 Entry 结算为
   unresolved/non-eligible 并清空 pending，同时保留 completion gap，避免误报成功或 resume 重复执行。

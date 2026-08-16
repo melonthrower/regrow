@@ -432,7 +432,7 @@ Region 级不可达证据把 `entry_id` 留空，不通过 subject 字符串猜�
 以及途中首次遇到的页面和真实跳转边。与任务无关的已知功能留给框架后续派发。finish 被拒后仍保持可见，
 框架通过 `remaining` 和结构化拒绝说明缺口，不以隐藏工具强制下一步。若 Agent 在任务/页面、缺口、
 所有框架拒绝使用同一停机边界，不再给重复 finish 单设控制逻辑：若一轮没有真实 GUI 动作，也没有
-Page/Region/entry 身份或账本提交，且框架拒绝了该轮，则当前任务连续计数一次。没有待结算动作时，连续 5 次暂停
+Page/Region/entry 身份或账本提交，且框架拒绝了该轮（包括工具统一返回 `status=rejected`），则当前任务连续计数一次。没有待结算动作时，连续 5 次暂停
 当前任务并调度其他工作；跨任务连续 10 次停止遍历。若真实 GUI 动作已经执行但仍待结算，连续 5 次被拒响应不会
 暂停当前任务或切到其他入口，而以 `pending_action_assessment_limit` 停止：图中保留该真实动作并标为
 `assessment_unavailable/landing_verified=false/committed=false`，显式 Entry 保持 unresolved 且不再派发，ledger pending

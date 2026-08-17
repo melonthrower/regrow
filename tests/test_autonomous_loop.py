@@ -2643,6 +2643,23 @@ def test_region_revision_can_explicitly_omit_registered_baseline_region(
     )
     assert reviewed is None and review_issue
 
+    invalid_omission = loop.PageUpdate(
+        page_name=page_name,
+        regions=[dict(item) for item in first.regions],
+        omitted_regions=[{
+            "name": "System Dock",
+            "reason": "This is outside the application.",
+        }],
+    )
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, invalid_omission, scene, screenshot, history,
+        main_agent_reason="I excluded the system dock.",
+    )
+    assert reviewed is None and "System Dock" in review_issue
+    correction = history[-1]["rejection"]["correction"]
+    assert "从 omitted_regions 删除上述无效声明" in correction
+    assert "不能为了让声明合法而新建同名区域" in correction
+
     reviewed, review_issue = loop._review_region_proposal(
         runtime, corrected, scene, screenshot, history,
         main_agent_reason=(

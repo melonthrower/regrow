@@ -678,11 +678,21 @@ def _reject_unaccounted_region_omissions(
         )
     details.extend(invalid_declarations[:4])
     reason = "；".join(details)
-    correction = (
-        "保留这些区域的精确旧名称；若确需删除或由新区域替换，请在 "
-        "page_update.omitted_regions 中逐项填写上一版精确名称和具体理由。"
-        "本次框架退回不消耗区域复核次数。"
-    )
+    correction_parts = []
+    if invalid_declarations:
+        correction_parts.append(
+            "从 omitted_regions 删除上述无效声明；这里只能填写本轮待修订的"
+            "正式旧区域或上一版提案中的精确名称，不能为了让声明合法而新建"
+            "同名区域。若只是从保留区域的摘要或入口中排除某个控件，直接修订"
+            "该区域即可"
+        )
+    if unaccounted:
+        correction_parts.append(
+            "保留上述静默消失区域的精确旧名称；若确需删除或由新区域替换，"
+            "请在 omitted_regions 中逐项填写其精确名称和具体理由"
+        )
+    correction_parts.append("本次框架退回不消耗区域复核次数")
+    correction = "；".join(correction_parts) + "。"
     page_key = _page_key(update.page_name)
     preserved = deepcopy(pending_record)
     preserved["reason"] = reason

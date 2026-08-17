@@ -5173,6 +5173,119 @@ def test_qwen_main_turn_uses_page_then_variant_identity_schemas(tmp_path) -> Non
     assert transport.calls[1]["system_prompt"].startswith(AUTONOMOUS_PROMPT)
 
 
+def test_page_stage_normalizes_one_unique_variant_name_to_its_owner(
+    tmp_path,
+) -> None:
+    screen = {"screenshot": _png("navy")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm list", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], variant_name="Collapsed",
+        variant_identity="new", commit_regions=False,
+    )
+    runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm list", identity="known",
+        matched_page_name="Alarm", surface_kind="page", regions=(),
+        screenshot=_png("blue"), variant_name="Alarm - Expanded Card",
+        variant_identity="new", commit_regions=False,
+    )
+    turn = _turn(
+        "Alarm - Expanded Card", action="NONE", identity="known",
+        variant_identity="uncertain",
+    )
+    history = []
+
+    normalized = loop._normalize_variant_named_page(
+        runtime, turn, history, identity_stage="page")
+
+    assert normalized.screen_name == "Alarm"
+    assert normalized.registration.matched_page_name == "Alarm"
+    assert history[-1]["outcome"] == "variant_name_mapped_to_owner_page"
+    assert history[-1]["reported_name"] == "Alarm - Expanded Card"
+
+    runtime.protocol_map.observe(
+        name="Schedules", summary="Schedules", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=_png("green"), variant_name="Alarm - Expanded Card",
+        variant_identity="new", commit_regions=False,
+    )
+    ambiguous_history = []
+    ambiguous = loop._normalize_variant_named_page(
+        runtime, turn, ambiguous_history, identity_stage="page")
+
+    assert ambiguous == turn
+    assert ambiguous_history == []
+
+
+def test_variant_named_page_does_not_block_pending_action_settlement(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("blue")}
+    after = {"screenshot": _png("gray")}
+    frame_id = loop.screenshot_frame_id(before["screenshot"])
+    runtime, env, _agent = _runtime(
+        tmp_path, before, [], [after], max_actions=1)
+    runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm list", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before["screenshot"],
+        variant_name="Alarm - Expanded Card", variant_identity="new",
+        commit_regions=False,
+    )
+    entry_id = runtime.entry_ledger.record_agent_update(
+        page_name="Alarm", region_name="Alarm list", frame_id=frame_id,
+        observations=[{"target": "8:30 alarm enabled switch"}],
+    ).added[0]
+    _complete_fixture_survey(
+        runtime, "Alarm", before["screenshot"],
+        region_names=("Main", "Alarm list"))
+    runtime.click_reviewer = lambda _request: {
+        "decision": "approve",
+        "observed_target": "8:30 alarm enabled switch",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "risk": "safe",
+        "reason": "The point is on the requested visible switch.",
+    }
+    runtime.decision_agent.turns = iter([
+        _turn(
+            "Alarm", action="CALL_TOOL", identity="known",
+            variant_name="Alarm - Expanded Card", variant_identity="known",
+            target="8:30 alarm enabled switch", tool_name="click",
+            tool_arguments={
+                "target": "8:30 alarm enabled switch",
+                "entry_id": entry_id, "point_1000": [850, 300],
+            },
+        ),
+        _turn(
+            "Alarm - Expanded Card", action="NONE", identity="known",
+            variant_name="Alarm - Expanded Card", variant_identity="known",
+            outcome="changed", matches_intent=True,
+            previous_reason="The enabled switch changed from on to off.",
+        ),
+    ])
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "max_actions"
+    assert len(env.actions) == 1
+    entry = runtime.entry_ledger.get(entry_id)
+    assert entry.status.value == "verified"
+    assert entry.task_eligible is False
+    trace = json.loads(
+        (Path(tmp_path) / "autonomous_trace.json").read_text(
+            encoding="utf-8"))
+    assert any(
+        item.get("outcome") == "variant_name_mapped_to_owner_page"
+        for item in trace["history"]
+    )
+    assert not any(
+        item.get("outcome") == "pending_action_assessment_limit"
+        for item in trace["history"]
+    )
+
+
 def test_qwen_record_regions_uses_fixed_reviewed_identity(tmp_path) -> None:
     response = {
         "reason": "The corrected proposal includes the add control.",

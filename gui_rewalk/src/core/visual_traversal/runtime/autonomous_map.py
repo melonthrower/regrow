@@ -287,6 +287,20 @@ class NaturalExplorationMap:
         """Return the registered natural page name, or an empty string."""
         return self._find_name(requested)
 
+    def unique_variant_owner(self, requested: str) -> str:
+        """Return one Page owning this Variant name, or empty if ambiguous."""
+        wanted = _key(requested)
+        if not wanted:
+            return ""
+        owners = [
+            page_name for page_name, page in self.pages.items()
+            if any(
+                _key(variant_name) == wanted
+                for variant_name in (page.get("variants") or {})
+            )
+        ]
+        return owners[0] if len(owners) == 1 else ""
+
     def neighboring_connections(self, requested: str) -> List[Dict[str, str]]:
         """Return the small local graph around one registered page."""
         page_name = self._find_name(requested)

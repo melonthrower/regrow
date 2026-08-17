@@ -1413,6 +1413,11 @@ nor falsely retired. Exhausting all other work produces
   State is created until the following Variant step succeeds. New Page names
   describe the independent function content rather than a shared application
   shell, while `known` always reuses the registered canonical name.
+- During the Page-only landing step, a `known` name that is not a registered
+  Page but uniquely matches one registered Variant is normalized to that
+  Variant's owning Page. Variant identity is still handled by the following
+  Variant step. A Variant name shared by multiple Pages remains rejected as
+  ambiguous; the framework does not guess an owner.
 
 ### Autonomous task-pool routing (2026-08-17)
 

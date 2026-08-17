@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Dict, List, Optional
 
 from .autonomous_agent import (
@@ -100,6 +100,47 @@ from .autonomous_turn import (
     _page_key,
     _parse_entry_review,
 )
+
+
+def _normalize_variant_named_page(
+    host: AutonomousTraversalRuntime,
+    turn: AutonomousTurn,
+    history: List[Dict[str, Any]],
+    *,
+    identity_stage: str,
+) -> AutonomousTurn:
+    """Map one uniquely known Variant name back to its owning Page."""
+    if (
+        identity_stage != "page"
+        or turn.registration.identity != "known"
+    ):
+        return turn
+    requested = str(
+        turn.registration.matched_page_name or turn.screen_name or ""
+    ).strip()
+    if not requested or host.protocol_map.canonical_page_name(requested):
+        return turn
+    owner = host.protocol_map.unique_variant_owner(requested)
+    if not owner:
+        return turn
+    history.append({
+        "kind": "page_identity_normalized",
+        "screen": owner,
+        "outcome": "variant_name_mapped_to_owner_page",
+        "reported_name": requested,
+        "detail": (
+            f"Known Variant {requested!r} uniquely belongs to Page {owner!r}; "
+            "the Page stage kept the registered Page/Variant layers separate."
+        ),
+    })
+    return replace(
+        turn,
+        screen_name=owner,
+        registration=replace(
+            turn.registration,
+            matched_page_name=owner,
+        ),
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -730,6 +771,9 @@ def run_autonomous_traversal(
             observation = host.fresh_observation(observation)
             _checkpoint(host, history)
             continue
+
+        turn = _normalize_variant_named_page(
+            host, turn, history, identity_stage=identity_stage)
 
         decision = turn.decision
         interruption_call = (

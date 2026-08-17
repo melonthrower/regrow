@@ -1462,7 +1462,7 @@ Autonomous Region memory has two ledgers. Each Page keeps its local Region occur
 
 Each accepted Entry Review publishes a coverage version from the Region's normalized control/target signature. Only an exact one-to-one before/after batch Region Mapping may inherit that version, and only when the mapped occurrence reports the identical signature. A changed signature takes the ordinary local Entry Review path and publishes another version; ordinary shared-name or semantic binding alone never inherits coverage. This reuses a persistent static navigation component without treating layout similarity or a changed content surface as proof. Entry result reuse remains the existing explicit verified-representative contract.
 
-Partially accepted Page updates keep their rejected items as pending corrections while preserving accepted facts. Every entry inherits its owner from the enclosing Region; an entry cannot repeat or override `region_name`. A rejected nested entry can be corrected under the same Region while unrelated accepted facts remain preserved. `completion_ready` still accepts late visible Regions and entries and includes the current Page's compact Region/entry ledger for final visual review. A byte-identical no-change scroll may support the Agent's boundary judgment; the same-frame incomplete-to-complete flip remains rejected without that real scroll evidence. After one Reviewer-confirmed exact entry click, the main Agent decides whether the entry remains retryable: `failure_kind=null` keeps it unresolved/task-eligible, while explicit `temporarily_unavailable|not_interactive` stores the reason and removes it from the current task queue without being mislabeled as unreachable or producing a success edge. The framework does not infer this disposition from screenshot pixels.
+Partially accepted Page updates keep their rejected items as pending corrections while preserving accepted facts. Every entry inherits its owner from the enclosing Region; an entry cannot repeat or override `region_name`. A rejected nested entry can be corrected under the same Region while unrelated accepted facts remain preserved. `completion_ready` still accepts late visible Regions and entries and includes the current Page's compact Region/entry ledger for final visual review. A byte-identical no-change scroll may support the Agent's boundary judgment; the same-frame incomplete-to-complete flip remains rejected without that real scroll evidence. After one Reviewer-confirmed exact Entry action, an explicit `temporarily_unavailable|not_interactive` assessment or a semantic `no_visible_change` with a byte-identical frame records one unresolved terminal no-effect result. A changed frame still requires normal settlement and remains retryable; no success edge is produced from the no-effect result.
 
 Post-action identity settlement also has a narrow staged consistency boundary.
 During Page identity, a pending action cannot be reported as `no_visible_change`
@@ -1477,6 +1477,10 @@ independent function content instead of a shell label shared across Pages;
 not silently duplicated. The framework does not infer identity from title or
 control strings; the Agent may call the current-stage specialist when uncertain,
 and a new material Variant under a known Page requires that comparison.
+If a Page-stage `known` name is not a Page but uniquely equals one registered
+Variant name, runtime normalizes it to that Variant's owning Page and leaves
+Variant classification to the next stage. A name shared by Variants under more
+than one Page stays ambiguous and is rejected rather than guessed.
 
 Target-application ownership is part of the VLM Region contract. The main Agent omits environment surfaces outside the target application from `page_update`. This is a general model judgment, not an application/control-name blacklist.
 

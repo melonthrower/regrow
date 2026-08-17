@@ -258,12 +258,29 @@ def _entry_review_region_names(
         if isinstance(item, dict) and item.get("name")
     }
     audits = host.entry_review_audits.get(page_key) or {}
+    formal_entry_keys = {
+        (
+            _page_key(entry.region_name),
+            _page_key(entry.target),
+            str(entry.control_type or "control").strip().casefold(),
+        )
+        for entry in host.entry_ledger.entries
+        if (
+            _page_key(entry.page_name) == page_key
+            and entry.discovery_source != "direct_action_backfill"
+        )
+    }
     candidate_region_keys = {
         _page_key(item.get("region_name"))
         for item in update.new_entries
         if isinstance(item, dict)
         and str(item.get("region_name") or "").strip()
         and str(item.get("target") or "").strip()
+        and (
+            _page_key(item.get("region_name")),
+            _page_key(item.get("target")),
+            str(item.get("control_type") or "control").strip().casefold(),
+        ) not in formal_entry_keys
     }
     resurvey = host.pending_page_resurveys.get(page_key) or {}
     resurvey_region_key = _page_key(resurvey.get("region_name"))

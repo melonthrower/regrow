@@ -426,6 +426,10 @@ temporarily_unavailable 表示它是真控件但当前状态、前置条件或�
 静态内容而不是功能控件。no_effect 是框架记录的动作事实，unreachable 只用于尚未执行目标时的导航/定位问题，二者都
 不是 failure_kind 选项。仍需继续当前入口、需要在新状态重试或证据不足时令 failure_kind=null，并在 reason 中说明依据；
 框架会保留入口待办，并执行你本轮选择的下一动作。
+若 pending_action 提供 same_region_pending_entries，且这次入口动作真实产生了符合意图的区块内状态变化，
+可以在 business_effect.same_operation_entry_ids 中列出其中仅参数值不同、属于同一控件组操作的精确入口编号，
+并用 same_operation_reason 说明共同控件组和参数差异。不要包含返回、菜单、添加、来源切换、不同页面入口或效果不同的控件；
+当前已选项导致的无变化动作也不能作为覆盖依据。框架只把实际执行入口记为真实验证，列表中的入口记为同质推断覆盖。
 若前后图已经发生可见变化，但变化只来自前景菜单、弹层或其他临时表面消失，而派发目标的结果尚未出现，报告
 outcome=changed、matches_intent=false、failure_kind=null；这不是目标控件无效果。先结算这个真实变化，再由你根据
 最新无遮挡截图决定是否继续尝试当前入口。

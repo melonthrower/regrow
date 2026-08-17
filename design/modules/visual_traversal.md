@@ -524,6 +524,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   重放作为幂等命中；已有 ID 仍从最新页面账本返回，不单独回放内部 match 状态；
   不创建新 entry、不推断语义等价，也不匹配近义名称。幂等命中只累计观察并刷新本帧非空 bbox，保留已有
   `status/task_eligible/target/equivalent_occurrences`；仅当 Agent 本轮显式提交等价字段时才更新对应关系。
+  同一页面、正式 Region、target 和 `control_type` 完全一致的重复候选本身不触发 Entry Reviewer；新的 target、
+  `control_type` 冲突或区块覆盖审计请求仍按原路径复核。
   同 Region 的不同同名控件需要 Agent 给出可区分描述。
 - 新 Region 与首次 `equivalent_to_region_ref` 由同一次独立 Region Reviewer 调用复核。Reviewer 对照完整截图、整份
   划分、主 Agent reason、候选规范名、组件签名与 verified entries；返回
@@ -1478,6 +1480,12 @@ digests remain internal evidence for freshness and byte-identical retry checks;
 they never create, shortlist or merge Page, Variant or Region identity.
 
 自主区块记忆分为两层：每个页面保存本地可见实例及其覆盖情况，`AutonomousRegionRegistry` 保存跨页共享区块。页面调查时，模型可以引用框架提供的 `region_ref` 并说明合并理由；框架不会根据文字、位置、边界框或截图相似度自动合并。共享关系提交后，入口审核器会收到该精确区块的精简 `shared_region_entries`；每组只包含当前正式区块的名称、描述和其中已有的入口。页面实例、内部区块编号和证据来源继续由框架保存，不重复发送。审核器可用 `equivalent_to_entry_id` 将当前可见候选绑定到本轮前已有的规范入口：尚待探索的代表与当前实例共用一条任务，已验证代表还可以提供推断结果。精确 `explore_entry` 阶段的后备工具 `reuse_entry_result` 仍只接受已验证代表。
+
+精确入口的真实动作等待结算时，主 Agent 会收到同一页面、同一 owner Region、同一控件类型下仍待探索入口的精简
+`entry_id/target` 列表。只有动作前后截图确实变化、结果符合入口意图、页面未改变且变化范围为 `owner_state` 时，
+动作结算中的 `business_effect` 才能附带同组入口编号和具体理由。框架校验引用项仍是该正式区块中的待办入口，
+实际执行项保持 `verified`，未执行项标记为同质推断覆盖并持久化其来源和理由。该推断不会设置
+`representative_entry_id`，不会生成 `agent_inferred_equivalence` 图边，也不会伪装成多个真实动作。
 
 每次通过的入口审核都会根据区块内归一化的控件类型和目标签名发布覆盖版本。只有动作前后批量区块映射明确给出一对一延续关系，而且新页面实例报告完全相同的签名时，才继承该版本。签名改变后仍执行普通的本地入口审核并发布新版本；名称相同或普通语义绑定本身不继承覆盖。入口身份共享与已验证结果复用始终是两个独立的显式裁决。
 

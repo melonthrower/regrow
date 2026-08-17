@@ -71,6 +71,8 @@ class EntryRecord:
     destination_state_id: str = ""
     representative_entry_id: str = ""
     equivalence_reason: str = ""
+    same_operation_source_entry_id: str = ""
+    same_operation_reason: str = ""
     equivalent_occurrences: List[Dict[str, Any]] = field(default_factory=list)
     inferred_edge_recorded: bool = False
     task_eligible: bool = True
@@ -414,6 +416,70 @@ class AutonomousEntryLedger:
         )
         return record
 
+    def cover_same_operation(
+        self,
+        source_entry_id: str,
+        *,
+        entry_ids: Sequence[str],
+        reason: str,
+    ) -> List[EntryRecord]:
+        """Close same-Region parameter instances from one verified action."""
+        source = self.get(source_entry_id)
+        if source.status is not EntryStatus.VERIFIED:
+            raise ValueError("same-operation source entry must be verified")
+        if (
+            source.discovery_source == "direct_action_backfill"
+            or not source.owner_region_ref
+            or source.representative_entry_id
+            or source.same_operation_source_entry_id
+        ):
+            raise ValueError(
+                "same-operation source must be one exact formal Region entry"
+            )
+        reason = _required_text(reason, "same_operation_reason")[:500]
+        requested_ids = [str(item or "").strip() for item in entry_ids]
+        if not requested_ids or any(not item for item in requested_ids):
+            raise ValueError("same-operation entry IDs must be non-empty")
+        if len(set(requested_ids)) != len(requested_ids):
+            raise ValueError("same-operation entry IDs must be unique")
+        records = [self.get(entry_id) for entry_id in requested_ids]
+        for record in records:
+            if record.entry_id == source.entry_id:
+                raise ValueError("same-operation coverage cannot cite itself")
+            if (
+                _key(record.page_name) != _key(source.page_name)
+                or _key(record.region_name) != _key(source.region_name)
+                or record.owner_region_ref != source.owner_region_ref
+            ):
+                raise ValueError(
+                    "same-operation entries must share the source Page and Region"
+                )
+            if (
+                not record.task_eligible
+                or record.status not in {
+                    EntryStatus.DISCOVERED, EntryStatus.UNRESOLVED,
+                }
+                or record.discovery_source == "direct_action_backfill"
+                or record.representative_entry_id
+                or record.same_operation_source_entry_id
+                or _key(record.control_type) != _key(source.control_type)
+            ):
+                raise ValueError(
+                    "same-operation coverage accepts only pending formal entries"
+                )
+        for record in records:
+            record.status = EntryStatus.INFERRED
+            record.task_eligible = False
+            record.same_operation_source_entry_id = source.entry_id
+            record.same_operation_reason = reason
+            record.last_result = reason
+            self._remember_result(
+                record,
+                outcome="inferred_same_operation",
+                result=reason,
+            )
+        return records
+
     def link_shared_region_occurrence(
         self,
         entry_id: str,
@@ -670,6 +736,10 @@ class AutonomousEntryLedger:
                 representative_entry_id=str(
                     raw.get("representative_entry_id") or "").strip(),
                 equivalence_reason=str(raw.get("equivalence_reason") or "").strip(),
+                same_operation_source_entry_id=str(
+                    raw.get("same_operation_source_entry_id") or "").strip(),
+                same_operation_reason=str(
+                    raw.get("same_operation_reason") or "").strip(),
                 equivalent_occurrences=[
                     dict(item) for item in raw.get("equivalent_occurrences") or []
                     if isinstance(item, Mapping)
@@ -684,6 +754,8 @@ class AutonomousEntryLedger:
             if record.discovery_source == "direct_action_backfill":
                 record.task_eligible = False
             if record.representative_entry_id:
+                record.task_eligible = False
+            if record.same_operation_source_entry_id:
                 record.task_eligible = False
             ledger._entries[entry_id] = record
             if entry_id.startswith("ae") and entry_id[2:].isdigit():
@@ -703,6 +775,8 @@ class AutonomousEntryLedger:
                     ledger._entries[entry_id].discovery_source
                     != "direct_action_backfill"
                     and not ledger._entries[entry_id].representative_entry_id
+                    and not ledger._entries[
+                        entry_id].same_operation_source_entry_id
                 ):
                     ledger._entries[entry_id].task_eligible = True
         ledger._next_entry = max_entry + 1

@@ -329,6 +329,11 @@ def _page_entry_history(
         )
         if entry.representative_entry_id:
             line += f"，等价代表为 {entry.representative_entry_id}"
+        if entry.same_operation_source_entry_id:
+            line += (
+                "，由同质操作 "
+                f"{entry.same_operation_source_entry_id} 覆盖"
+            )
         if entry.destination_page:
             line += f"，已知结果到达 {entry.destination_page}"
         if entry.last_result:
@@ -496,6 +501,52 @@ def _exploration_map_view(
             "target": pending.target,
             "source_page": pending.source.page_name,
         }
+        if (
+            task is not None
+            and task.task_type == "explore_entry"
+            and task.entry_id
+            and pending.entry_action_id
+            and pending.evidence.get("explicit_entry_task") is True
+        ):
+            source_entry_id = str(
+                pending.evidence.get("entry_id") or "").strip()
+            try:
+                source_entry = host.entry_ledger.get(source_entry_id)
+            except KeyError:
+                source_entry = None
+            same_region_pending_entries = []
+            if (
+                source_entry is not None
+                and source_entry.entry_id == task.entry_id
+                and source_entry.owner_region_ref
+            ):
+                same_region_pending_entries = [
+                    {"entry_id": entry.entry_id, "target": entry.target}
+                    for entry in host.entry_ledger.entries
+                    if (
+                        entry.entry_id != source_entry.entry_id
+                        and _page_key(entry.page_name)
+                        == _page_key(source_entry.page_name)
+                        and _page_key(entry.region_name)
+                        == _page_key(source_entry.region_name)
+                        and entry.owner_region_ref
+                        == source_entry.owner_region_ref
+                        and _page_key(entry.control_type)
+                        == _page_key(source_entry.control_type)
+                        and entry.task_eligible
+                        and entry.status.value in {"discovered", "unresolved"}
+                        and not entry.representative_entry_id
+                        and not entry.same_operation_source_entry_id
+                        and entry.discovery_source
+                        != "direct_action_backfill"
+                    )
+                ]
+            if same_region_pending_entries:
+                view["pending_action"][
+                    "source_region"] = source_entry.region_name
+                view["pending_action"][
+                    "same_region_pending_entries"
+                ] = same_region_pending_entries
         if validated is not None and getattr(validated, "purpose", ""):
             view["pending_action"]["purpose"] = validated.purpose
         if phase not in {"identify_page", "review_page_identity"}:

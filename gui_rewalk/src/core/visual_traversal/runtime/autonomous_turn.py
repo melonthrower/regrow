@@ -25,6 +25,8 @@ class ObservedBusinessEffect:
     before_value: str
     after_value: str
     parameter_bindings: Dict[str, str] = field(default_factory=dict)
+    same_operation_entry_ids: List[str] = field(default_factory=list)
+    same_operation_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -514,6 +516,7 @@ def parse_turn(
         expected_fields = {
             "effect_kind", "region_name", "capability_name", "fact",
             "before_value", "after_value", "parameter_bindings",
+            "same_operation_entry_ids", "same_operation_reason",
         }
         unknown_fields = sorted(set(raw_business_effect) - expected_fields)
         if unknown_fields:
@@ -582,6 +585,31 @@ def parse_turn(
                     "identifiers and values must be non-empty"
                 )
             parameter_bindings[key] = value
+        raw_same_operation_ids = raw_business_effect.get(
+            "same_operation_entry_ids", [])
+        if not isinstance(raw_same_operation_ids, list) or not all(
+                isinstance(item, str) for item in raw_same_operation_ids):
+            return None, (
+                "previous_action.business_effect.same_operation_entry_ids "
+                "must be an array of strings"
+            )
+        same_operation_entry_ids: List[str] = []
+        for raw_entry_id in raw_same_operation_ids:
+            entry_id = raw_entry_id.strip()[:80]
+            if not entry_id or entry_id in same_operation_entry_ids:
+                return None, (
+                    "same_operation_entry_ids must contain unique non-empty "
+                    "entry IDs"
+                )
+            same_operation_entry_ids.append(entry_id)
+        same_operation_reason = str(
+            raw_business_effect.get("same_operation_reason") or ""
+        ).strip()[:500]
+        if bool(same_operation_entry_ids) != bool(same_operation_reason):
+            return None, (
+                "same_operation_entry_ids and same_operation_reason must be "
+                "provided together"
+            )
         if outcome != "changed":
             return None, (
                 "previous_action.business_effect requires outcome=changed"
@@ -600,6 +628,8 @@ def parse_turn(
             before_value=effect_values["before_value"][:200],
             after_value=effect_values["after_value"][:200],
             parameter_bindings=parameter_bindings,
+            same_operation_entry_ids=same_operation_entry_ids,
+            same_operation_reason=same_operation_reason,
         )
 
     action_name = "NONE"

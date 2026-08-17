@@ -5935,6 +5935,9 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
     assert effect_schema["anyOf"][0]["properties"]["after_value"] == {
         "type": "string",
     }
+    assert effect_schema["anyOf"][0]["properties"][
+        "same_operation_entry_ids"]["items"] == {"type": "string"}
+    assert "same_operation_reason" in effect_schema["anyOf"][0]["properties"]
 
 
 def test_page_and_variant_identity_stages_use_disjoint_screen_fields() -> None:
@@ -6158,6 +6161,44 @@ def test_complete_region_without_candidates_waits_for_entry_coverage_audit(
         "entry-coverage audit" in gap
         for gap in loop._completion_gaps(runtime)
     )
+
+
+def test_repeated_formal_entry_does_not_reopen_incomplete_region_review(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    _bind_incomplete_page(runtime, "Alarm sound", screenshot)
+    runtime.entry_ledger.record_agent_update(
+        page_name="Alarm sound",
+        region_name="Main",
+        frame_id=loop.screenshot_frame_id(screenshot),
+        observations=[{"target": "Argon"}],
+    )
+    repeated = loop.PageUpdate(
+        page_name="Alarm sound",
+        regions=[{"name": "Main", "coverage_complete": False}],
+        new_entries=[{"region_name": "Main", "target": "Argon"}],
+    )
+
+    assert loop._entry_review_region_names(runtime, repeated) == []
+
+    changed_type = replace(
+        repeated,
+        new_entries=[{
+            "region_name": "Main",
+            "target": "Argon",
+            "control_type": "input",
+        }],
+    )
+    assert loop._entry_review_region_names(runtime, changed_type) == ["Main"]
+
+    new_target = replace(
+        repeated,
+        new_entries=[{"region_name": "Main", "target": "Barium"}],
+    )
+    assert loop._entry_review_region_names(runtime, new_target) == ["Main"]
 
 
 def test_completed_entry_audit_clears_stale_unknown_owner_correction(
@@ -8256,6 +8297,23 @@ def test_parse_turn_accepts_business_effect_kinds_and_rejects_old_key() -> None:
     assert removal_turn is not None
     assert removal_turn.previous.business_effect is not None
     assert removal_turn.previous.business_effect.effect_kind == "object_removal"
+
+    same_operation_payload = json.loads(json.dumps(payload))
+    same_operation_payload["previous_action"]["business_effect"].update({
+        "same_operation_entry_ids": ["ae2", "ae3"],
+        "same_operation_reason": (
+            "Both entries are parameter values of one reviewed control group."
+        ),
+    })
+    same_operation_turn, same_operation_error = parse_turn(
+        same_operation_payload, has_previous=True)
+
+    assert same_operation_error == ""
+    assert same_operation_turn is not None
+    assert same_operation_turn.previous.business_effect is not None
+    assert same_operation_turn.previous.business_effect.same_operation_entry_ids == [
+        "ae2", "ae3",
+    ]
 
     invalid_binding = json.loads(json.dumps(payload))
     invalid_binding["previous_action"]["business_effect"][
@@ -11091,6 +11149,135 @@ def test_region_entry_input_text_records_reviewed_query_recipe(
             "City search field in Search panel"
         ),
     }
+
+
+def test_verified_entry_covers_same_operation_parameter_siblings(
+    tmp_path,
+) -> None:
+    before = {"screenshot": _png("navy")}
+    after = {"screenshot": _png("green")}
+    changed_turn = _turn(
+        "Alarm sound", action="NONE", identity="known",
+        outcome="changed",
+        previous_reason="Selecting Argon visibly replaced Default.",
+        visible_effect="owner_state",
+    )
+    changed_turn = replace(
+        changed_turn,
+        previous=replace(
+            changed_turn.previous,
+            business_effect=ObservedBusinessEffect(
+                effect_kind="state_change",
+                region_name="Device sounds",
+                capability_name="Choose device sound",
+                fact="selected device sound",
+                before_value="Default",
+                after_value="Argon",
+                parameter_bindings={"sound": "Argon"},
+                same_operation_entry_ids=["ae2", "ae3"],
+                same_operation_reason=(
+                    "Silent and Barium are values in the same device-sound "
+                    "single-choice list; only the selected sound differs."
+                ),
+            ),
+        ),
+    )
+    runtime, env, _agent = _runtime(
+        tmp_path,
+        before,
+        [
+            _turn(
+                "Alarm sound", action="CALL_TOOL", identity="known",
+                target="Argon", tool_name="click",
+                tool_arguments={
+                    "target": "Argon",
+                    "entry_id": "ae1",
+                    "point_1000": [500, 700],
+                },
+            ),
+            changed_turn,
+        ],
+        [after],
+        enable_region_probes=True,
+    )
+    runtime.protocol_map.observe(
+        name="Alarm sound", summary="Alarm sound", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before["screenshot"], commit_regions=False,
+    )
+    loop._register_scene(
+        runtime,
+        before["screenshot"],
+        _turn("Alarm sound", action="NONE", identity="known"),
+        "Alarm sound",
+    )
+    _complete_fixture_survey(
+        runtime,
+        "Alarm sound",
+        before["screenshot"],
+        region_names=("Device sounds",),
+    )
+    device_sounds_ref = runtime.region_registry.region_ref(
+        "Alarm sound", "Device sounds")
+    assert runtime.entry_ledger.record_agent_update(
+        page_name="Alarm sound",
+        region_name="Device sounds",
+        frame_id=loop.screenshot_frame_id(before["screenshot"]),
+        owner_region_ref=device_sounds_ref,
+        observations=[
+            {"target": "Argon"},
+            {"target": "Silent"},
+            {"target": "Barium"},
+        ],
+    ).added == ["ae1", "ae2", "ae3"]
+    runtime.click_reviewer = lambda _request: {
+        "decision": "approve",
+        "point_matches_target": True,
+        "target_matches_request": True,
+        "observed_target": "Argon",
+        "risk": "safe",
+        "reason": "The point is centered on the visible Argon row.",
+    }
+
+    graph = loop.run_autonomous_traversal(runtime, before)
+
+    assert graph.stop_reason == "framework_complete"
+    assert len(env.actions) == 1
+    assert runtime.entry_ledger.get("ae1").status.value == "verified"
+    for entry_id in ("ae2", "ae3"):
+        record = runtime.entry_ledger.get(entry_id)
+        assert record.status.value == "inferred"
+        assert record.task_eligible is False
+        assert record.same_operation_source_entry_id == "ae1"
+        assert record.representative_entry_id == ""
+    pending_views = [
+        values["exploration_map"]["pending_action"]
+        for _screenshot, _history, values in _agent.calls
+        if (values.get("exploration_map") or {}).get("pending_action")
+    ]
+    assert pending_views[-1]["same_region_pending_entries"] == [
+        {"entry_id": "ae2", "target": "Silent"},
+        {"entry_id": "ae3", "target": "Barium"},
+    ]
+    restored = type(runtime.entry_ledger).from_snapshot(
+        runtime.entry_ledger.snapshot())
+    for entry_id in ("ae2", "ae3"):
+        record = restored.get(entry_id)
+        assert record.status.value == "inferred"
+        assert record.task_eligible is False
+        assert record.same_operation_source_entry_id == "ae1"
+        assert record.same_operation_reason
+    assert {entry.entry_id for entry in restored.task_candidates()} == set()
+    assert not any(
+        edge.get("provenance") == "agent_inferred_equivalence"
+        for edge in runtime.protocol_map.connections
+    )
+    assert not any(
+        (attempt.get("evidence") or {}).get("provenance")
+        == "agent_inferred_equivalence"
+        for edge in graph.action_edges
+        for attempt in edge.get("attempts") or []
+    )
 
 
 def test_region_probe_prioritizes_uncovered_region_and_does_not_request_repeat(

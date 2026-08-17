@@ -406,6 +406,25 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                         "portable identifiers such as city_query."
                                     ),
                                 },
+                                "same_operation_entry_ids": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "maxItems": 32,
+                                    "description": (
+                                        "Exact IDs from pending_action."
+                                        "same_region_pending_entries that are "
+                                        "the same control-group operation and "
+                                        "differ only by parameter value. Omit "
+                                        "when none are proven by this action."
+                                    ),
+                                },
+                                "same_operation_reason": {
+                                    "type": "string",
+                                    "description": (
+                                        "Concrete visual reason that the listed "
+                                        "entries share this operation template."
+                                    ),
+                                },
                             },
                             "required": [
                                 "effect_kind", "region_name",

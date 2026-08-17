@@ -897,6 +897,75 @@ def _settle_pending_action(
             destination_page=scene.page_name,
             destination_state_id=scene.state_id,
         )
+        same_operation_ids = (
+            list(assessment.business_effect.same_operation_entry_ids)
+            if assessment.business_effect is not None else []
+        )
+        if same_operation_ids:
+            same_operation_issue = ""
+            business_effect = assessment.business_effect
+            source_region_ref = str(
+                pending.evidence.get("source_region_ref") or "").strip()
+            source_region_state = host.region_states.get(
+                _page_key(source_page))
+            effect_region = (
+                source_region_state.region(business_effect.region_name)
+                if source_region_state is not None else None
+            )
+            effect_region_ref = host.region_registry.region_ref(
+                source_page, business_effect.region_name)
+            if not (
+                entry_record.status.value == "verified"
+                and assessment.outcome == "changed"
+                and assessment.matches_intent
+                and pending.source.screenshot != scene.screenshot
+                and pending.evidence.get("explicit_entry_task") is True
+                and _page_key(source_page) == _page_key(scene.page_name)
+                and visible_effect == "owner_state"
+                and _page_key(business_effect.region_name)
+                == _page_key(entry_record.region_name)
+                and source_region_ref
+                and source_region_ref == entry_record.owner_region_ref
+                and effect_region_ref == source_region_ref
+                and effect_region is not None
+                and str(effect_region.get("region_ref") or "")
+                == effect_region_ref
+            ):
+                same_operation_issue = (
+                    "same-operation coverage requires one verified changed "
+                    "entry result confined to its owner Region"
+                )
+            else:
+                try:
+                    covered_entries = host.entry_ledger.cover_same_operation(
+                        entry_record.entry_id,
+                        entry_ids=same_operation_ids,
+                        reason=business_effect.same_operation_reason,
+                    )
+                except (KeyError, ValueError) as exc:
+                    same_operation_issue = str(exc)
+                else:
+                    history.append({
+                        "kind": "same_operation_coverage",
+                        "screen": scene.page_name,
+                        "region_name": entry_record.region_name,
+                        "source_entry_id": entry_record.entry_id,
+                        "covered_entry_ids": [
+                            item.entry_id for item in covered_entries
+                        ],
+                        "outcome": "inferred",
+                        "detail": business_effect.same_operation_reason,
+                    })
+            if same_operation_issue:
+                history.append({
+                    "kind": "same_operation_coverage",
+                    "screen": scene.page_name,
+                    "region_name": entry_record.region_name,
+                    "source_entry_id": entry_record.entry_id,
+                    "covered_entry_ids": same_operation_ids,
+                    "outcome": "rejected",
+                    "detail": same_operation_issue,
+                })
         local_transition = None
         if (
             owner_local_effect

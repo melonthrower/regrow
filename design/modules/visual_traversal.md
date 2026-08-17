@@ -491,7 +491,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   候选只提供代表 occurrence 的 `canonical_name` 和 `component_signature`；只有主要组件、组件角色和关键入口对应且没有
   关键冲突时，才沿用规范名并引用 `region_ref`。Agent 必须先判断候选入口身份和已验证结果迁移到当前 occurrence 后是否仍
   准确；若只有中心工作区、外层容器或布局槽位相同，而内部功能组件或关键入口已变化，则登记新区块。仅主题、布局或出口
-  相似不足以合并；不确定时登记新区块。`survey_memory` 是该 Region 的自由文本累计
+  相似不足以合并；不确定时登记新区块。同一完整 Page 提案内的不同 Region 不得共用一个 `region_ref`。若显式引用或
+  动作前后批量映射把已有 ref 指向该提案中另一个 Region，提交层清空冲突引用、保留原 Region 身份，并让新 Region 获得
+  独立 ref；对应的批量 coverage 继承同时取消。`survey_memory` 是该 Region 的自由文本累计
   调查记忆，由 Agent 用实际语义锚点、连续滚动或展开轨迹、跳跃/不确定区间和仍待检查方向自行压缩。框架保存完整值，
   但只在对应 `survey_region` 或该 Region 的入口任务中回传短摘要；不按顶部/中部/底部、固定段数或滚动次数解释覆盖，
   也不重复完整 entry ledger。

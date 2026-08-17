@@ -2963,6 +2963,98 @@ def test_batch_region_mapping_applies_only_exact_one_to_one_matches(
     }]
 
 
+def test_batch_region_mapping_cannot_swap_two_regions_on_the_same_page(
+    tmp_path,
+) -> None:
+    before = _png("white")
+    after = _png("black")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": after}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before, commit_regions=False,
+    )
+    assert (page_name, issue) == ("Timer", "")
+    before_scene = loop.ObservedScene(
+        state_id="state-before", screenshot=before,
+        page_name="Timer", is_new=True,
+    )
+    initial = loop.PageUpdate(
+        page_name="Timer",
+        regions=[
+            {"name": "Bottom Navigation", "coverage_complete": False},
+            {"name": "Timer Action Area", "coverage_complete": False},
+        ],
+    )
+    assert loop._apply_main_agent_page_update(
+        runtime, initial, before_scene, before, [],
+        region_reviewed=True,
+    ) == ""
+    navigation_ref = runtime.region_registry.region_ref(
+        "Timer", "Bottom Navigation")
+    action_ref = runtime.region_registry.region_ref(
+        "Timer", "Timer Action Area")
+    assert navigation_ref and action_ref and navigation_ref != action_ref
+
+    runtime.pending_region_mapping_context = {
+        "before_screenshot": before,
+        "after_screenshot": after,
+        "before_page": "Timer",
+        "after_page": "Timer",
+        "before_regions": [
+            {"name": "Bottom Navigation", "region_ref": navigation_ref},
+            {"name": "Timer Action Area", "region_ref": action_ref},
+        ],
+        "action": {"operation": "click", "target": "Open menu"},
+    }
+    runtime.region_mapper = lambda _request: {
+        "matches": [
+            {"before": ["A1"], "after": ["B1"],
+             "reason": "Incorrectly matched by position."},
+            {"before": ["A2"], "after": ["B2"],
+             "reason": "Incorrectly matched by position."},
+        ],
+        "new": [],
+        "uncertain": [],
+    }
+    history = []
+    update = loop.PageUpdate(
+        page_name="Timer",
+        regions=[
+            {"name": "Timer Action Area", "coverage_complete": False},
+            {"name": "Bottom Navigation", "coverage_complete": False},
+        ],
+    )
+
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        update,
+        loop.ObservedScene(
+            state_id="state-after", screenshot=after,
+            page_name="Timer", is_new=False,
+        ),
+        after,
+        history,
+        region_reviewed=True,
+    ) == ""
+
+    assert runtime.region_registry.region_ref(
+        "Timer", "Bottom Navigation") == navigation_ref
+    assert runtime.region_registry.region_ref(
+        "Timer", "Timer Action Area") == action_ref
+    groups = runtime.region_registry.snapshot()["groups"]
+    assert all(not {
+        item["region_name"] for item in group["occurrences"]
+        if item["page_name"] == "Timer"
+    }.issuperset({"Bottom Navigation", "Timer Action Area"})
+               for group in groups)
+    result = next(
+        item for item in history if item.get("kind") == "page_update_result")
+    assert result["status"] == "accepted"
+    assert "Two co-present formal Regions cannot share" in result["feedback"]
+
+
 def test_exact_batch_mapping_inherits_reviewed_region_coverage_version(
     tmp_path,
 ) -> None:

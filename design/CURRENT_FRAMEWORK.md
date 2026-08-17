@@ -1199,7 +1199,9 @@ unapproved-Region reports remain absent.
   全局去重和入口身份复用的稳定功能组件身份；同一身份可在多个 Page 出现，但不是矩形范围、通用内容容器、位置或布局槽位。
   其具体内部主要组件、组件角色和入口语义必须稳定，使一次探索得到的身份与验证结果可在 occurrence 间可靠复用。复用
   `region_ref` 时必须沿用规范名，并确认候选入口身份/结果迁移到当前 occurrence 后不会对应错；只有中心工作区或外层容器
-  相同、但内部功能组件或关键入口已变化时留空并登记新区块。框架不按名称、位置或截图相似度自动合并。共享 Region 中已有 verified 入口时，只有对应 `explore_entry` 任务会收到候选入口的
+  相同、但内部功能组件或关键入口已变化时留空并登记新区块。框架不按名称、位置或截图相似度自动合并。完整 Page 提案中
+  两个不同 Region 不能占用同一个 `region_ref`：若显式或动作前后批量映射把已有 ref 指向同提案中的另一 Region，提交层
+  保留两者原有独立身份（新 Region 分配新 ref），并取消该错误映射的 coverage 继承。共享 Region 中已有 verified 入口时，只有对应 `explore_entry` 任务会收到候选入口的
   精确 ID 与一条最近真实结果摘要，并可调用 `reuse_entry_result` 建立 infer 关系；页面调查时也可在对应
   `regions[].entries[]` 中用候选给出的精确 `equivalent_to_entry_id` 批量建立 infer 关系。两条路径都只接受已真实验证且在本次更新前存在的代表。
   accepted Entry Review 会为共享 Region 发布一个按 `control_type + target` 归一化的覆盖版本。只有动作前后批量 Region

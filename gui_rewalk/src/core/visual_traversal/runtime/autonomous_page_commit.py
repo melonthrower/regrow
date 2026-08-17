@@ -220,6 +220,21 @@ def _apply_main_agent_page_update(
         _page_key(region.get("name")): region
         for region in state.snapshot().get("regions") or []
     }
+    proposed_region_names = {
+        _page_key(region.get("name")): str(region.get("name") or "").strip()
+        for region in update.regions
+        if isinstance(region, dict) and str(region.get("name") or "").strip()
+    }
+    proposed_ref_requests: Dict[str, set[str]] = {}
+    for region in update.regions:
+        if not isinstance(region, dict):
+            continue
+        region_key = _page_key(region.get("name"))
+        requested_ref = str(
+            region.get("equivalent_to_region_ref") or "").strip()
+        if region_key and requested_ref:
+            proposed_ref_requests.setdefault(requested_ref, set()).add(
+                region_key)
     accepted_region_keys: Dict[str, str] = {}
     rejected_region_keys = set()
     completion_candidates: List[Dict[str, Any]] = []
@@ -371,6 +386,36 @@ def _apply_main_agent_page_update(
             rejected_items.append(rejected)
             rejected_region_keys.add(region_key)
             continue
+        conflicting_region_names = {
+            proposed_region_names.get(other_key, other_key)
+            for other_key, record in existing_region_records.items()
+            if other_key != region_key
+            and other_key in proposed_region_names
+            and str(record.get("region_ref") or "").strip()
+            == requested_region_ref
+        }
+        conflicting_region_names.update(
+            proposed_region_names.get(other_key, other_key)
+            for other_key in proposed_ref_requests.get(
+                requested_region_ref, set())
+            if other_key != region_key
+        )
+        if requested_region_ref and conflicting_region_names:
+            conflicting_names = ", ".join(sorted(conflicting_region_names))
+            region_equivalence_feedback.append((
+                f"Region {normalized['name']!r} stayed independent because "
+                f"{requested_region_ref} is also assigned to a different "
+                f"Region in this same Page proposal ({conflicting_names}). "
+                "Two co-present formal Regions cannot share one Region "
+                "occurrence identity."
+            )[:800])
+            mapped_region_sources.pop(region_key, None)
+            requested_region_ref = ""
+            normalized["equivalence_reason"] = (
+                "Kept as an independent Region because the proposed shared "
+                "identity already belongs to another Region in this Page "
+                "proposal."
+            )
         applied = dict(normalized)
         applied.pop("equivalent_to_region_ref", None)
         applied["region_ref"] = (

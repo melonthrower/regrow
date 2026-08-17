@@ -71,6 +71,7 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "共同承担一个稳定功能角色的组件组" in SURVEY_PAGE_PROMPT
     assert "不是单个按钮或矩形位置" in SURVEY_PAGE_PROMPT
     assert "复核意见若与此冲突" in SURVEY_PAGE_PROMPT
+    assert "不得靠改名为工具栏或操作区绕过" in SURVEY_PAGE_PROMPT
     assert "共享同一交互模板、用户意图和预期效果" in SURVEY_PAGE_PROMPT
     assert "same_group_as" in SURVEY_PAGE_PROMPT
     assert "operation 简短描述用户操作" in SURVEY_PAGE_PROMPT

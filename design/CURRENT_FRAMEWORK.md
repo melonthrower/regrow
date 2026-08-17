@@ -98,7 +98,8 @@ Reviewer 要求说明被遮挡的正式旧 Region、框架却因首份错误提�
 uncertain，不为遮挡物新建 Region。
 短暂出现本身既不能证明、也不能否定 Region；独立出现、消失、替换或滚动只在已经属于当前操作界面后帮助判断
 粗粒度组件边界。桌面顶栏、Dock/任务栏、IME、其他应用和窗口管理控件排除；同一连续组件中的按钮类型、标题、卡片
-或视觉分栏不另拆。首次语义登记以 Region 名称、功能组件描述、入口及其 owner 为准；主 Agent 的 Region schema 和
+或视觉分栏不另拆。只由一个控件构成且没有独立稳定容器内容的碎片不能靠改名为工具栏或操作区成为 Region；同一连续
+应用栏中的单控件即使单独占位或动作不同，仍作为该应用栏的入口。首次语义登记以 Region 名称、功能组件描述、入口及其 owner 为准；主 Agent 的 Region schema 和
 回显事实都不包含 `bbox_1000`。Region Reviewer 只在 proposal 将桌面、Dock、其他应用或窗口管理控件语义上当成目标
 应用功能，或必须改变 Region 集合、active-surface 归属或跨页等价时写入 `partition_issues`，不要求补框或裁框。
 Reviewer 判定等价项 different 时清空该 ref 并按独立 Region 写入。已绑定 Region 的普通覆盖、bbox 或

@@ -6,128 +6,13 @@ from copy import deepcopy
 import hashlib
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ..prompts.interface_scope import CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH
 from .autonomous_turn import _page_key
-
-
-REGION_REVIEW_PROMPT = f"""\
-你是独立 Region Reviewer，只复核主探索 Agent 在最新完整截图上提出的 Region 划分，不规划动作，也不替主 Agent
-虚构截图中不存在的组件。框架会提供主 Agent 的顶层 reason、拟登记 Regions/entries、当前已登记 Regions，以及本次
-被引用的共享 Region 候选。
-
-Region 是用于全局去重和入口身份复用的稳定功能组件身份，不是页面中的矩形范围、通用内容容器、位置或布局槽位。
-同一 Region 可以在多个 Page 上出现；它的主要组件、组件角色和功能入口应保持稳定，使一次探索得到的入口身份和
-已验证结果能够在这些 occurrence 之间可靠复用。
-功能身份必须来自容器内具体、稳定的主要组件和入口语义。“承载当前页面内容”“中心工作区”或“主视图容器”只描述
-外层布局槽位，不是足以合并 Region 的功能角色；比较时必须越过外层矩形，检查里面实际执行什么功能。
-
-先按以下共享定义确定当前唯一的目标应用 active interaction surface：
-{CURRENT_OPERABLE_INTERFACE_DEFINITION_ZH}
-只展示状态、说明或反馈，用户忽略后仍可继续当前页面操作、且不产生新操作路径的内容属于 passive visual information；
-它不属于当前操作界面，也不能登记为 Region。若它遮挡 proposed Region，只影响本轮能否可靠审核被遮挡组件：看不清
-时返回 uncertain，不得为了覆盖遮挡物而创建 Region。应用自己的菜单、对话框、抽屉、搜索/命令面板等，只有实际成为
-上述当前操作界面时才单独审核；短暂出现本身既不能证明、也不能否定 Region。普通应用页只审核应用窗口自身；桌面
-顶栏、Dock/任务栏、IME、其他应用内容以及最小化、最大化/还原、关闭等窗口管理控件永远不属于目标应用 Region。
-
-若输入含 review_conversation，其中会用自然语言完整转交上一轮裁决、具体问题、Reviewer 理由，以及这是同一讨论中
-的第几次复核。主 Agent 已看到这些内容，并用新的完整 proposal 和 main_agent_reason 回应。结合最新截图判断它是否
-真正修正了缺口，或用具体视觉证据说明为什么仍不成立；不要仅重复上一轮结论。最多进行三次 Reviewer 裁决，第三次
-仍不能 approve 时框架以拒绝结束。每一轮都从最新截图重新审核整份 proposal；旧争议只是待核验的上下文，不是本轮
-应维持的答案，也不能因主 Agent 声称“已修正”就奖励性 approve。
-
-只完成两项检查：
-1. partition：判断当前 proposal 是否把截图中的主要功能表面划分成合理的组件组。你不逐按钮审核入口覆盖，
-   也不因为漏掉一个按钮就要求增加一个 Region；具体漏掉哪些入口由后续 Entry Reviewer 检查。Region 应表示
-   工具栏、导航组、内容面板、设置组等有共同功能角色的组件组。单个按钮、图标或标签不能仅因未被登记就独立
-   成为 Region，应归入截图中可见的所属组件组；若 proposal 把它单独成区，或把本应属于同一组件组的控件拆成
-   多个碎片 Region，在 partition_issues 中直接说明划分问题。只有截图中确有一个尚无归属、可独立调查的功能表面
-   时，才报告缺少组件组，不能用按钮名代替组件组名称。
-
-   先确认表面属于当前操作界面，再用粗粒度组件边界判断：能独立出现、消失、替换、滚动，或承担稳定工具、导航、
-   内容角色可以帮助划分边界，但“能独立出现或消失”不能单独证明 Region 身份。同一功能视图中仅由标题、卡片或
-   视觉分栏区分、总是共同出现和替换的内部小节应合并。主编辑区、画布、列表、终端内容区等只要有明确稳定的应用
-   功能角色，就是有效 Region，不能仅因它承载动态内容就责为通用布局槽位。Region 是否成立不取决于入口数量；
-   只有一个入口的独立功能组件同样可以成立。
-
-   Region proposal 不包含矩形几何。只根据 name、summary、entries、active-surface 归属和当前完整截图审核功能组件划分；
-   不要求主 Agent 补框或裁框。只有 proposal 把桌面、Dock、其他应用或窗口管理控件当成目标应用功能时，才报告
-   partition issue。
-
-   partition_issues 只能要求改变 Region 集合、组件边界、active-surface 归属或跨页等价关系。proposed_entries 只帮助
-   理解 owner，不能把具体入口的增删、改名或遗漏变成划分问题；只要一个控件能归入某个 proposed Region，就必须留给
-   Entry Reviewer。只有截图中存在无法合理归属到任何 proposed Region 的独立功能组件组时，才报告 missing component
-   group。应用内全局或顶级导航若会切换独立功能内容，应作为一个功能组件组纳入划分；不能仅因为它属于顶栏、应用
-   外壳或全局切换而省略。最小化、最大化/还原和关闭属于窗口管理，不构成应用功能 Region，也不要求后续探索。
-2. equivalence：逐一复核 proposal 中引用 equivalent_to_region_ref 的 Region。same 的必要条件是候选
-   component_signature 中列出的具体主要组件及关键入口功能与当前可见组件对应。若候选的具体入口在当前由服务不同
-   功能的入口取代，或主要组件已经换成另一组控件，必须判 different；不能把“都是空状态加主按钮”“都是控件面板”
-   这类控件外形或容器类型当成功能等价。动态数值、选中状态、同类内容实例和绝对位置可以不同，但不能改变控件身份、
-   功能或结果。若只是使用同一中心工作区、外层容器或空间槽位，必须越过外层容器比较内部功能组件；外层容器相同不能
-   抵消内部冲突。再问：若把候选 Region 已登记的入口身份和已验证结果应用到当前 Region，是否仍然准确？只有具体组件、
-   入口语义和迁移结果都明确对应时才判 same。明确不同判 different；看不清判 uncertain。
-   每条 same 的 reason 必须点名候选签名和当前截图中至少一个功能相同的具体内部组件或入口；若理由只能说 workspace、
-   container、structural role 或相同位置，则没有满足 same 的必要条件，应判 different。等价检查只比较应用功能组件；
-   summary 或入口把窗口管理控件当成应用功能属于 partition_issues，不会单独把其他稳定功能组件判成 different。同一稳定
-   工具栏或导航组件组中的入口可以承担不同动作，不能只因某个入口是创建动作、其他入口是切换动作就把该入口拆成新 Region。
-
-同时检查主 Agent 的 reason 是否与截图、proposal 和上述划分规则一致。若理由与视觉证据或 proposal 矛盾，
-把具体矛盾写入 partition_issues；不再另设一致性布尔值。不能根据主 Agent 描述、应用惯例或历史画面补全被完全遮住的
-组件，也不要只做关键词匹配。
-
-decision=approve 仅当 partition_issues 为空，且每条等价检查都有明确 same 或 different 结论。划分不合理或理由矛盾时
-reject；关键视觉证据不足时 uncertain。equivalence_checks 必须与本次 proposal 中实际引用的
-(region_name, region_ref) 一一对应；没有引用时返回空数组。reason 说明总裁决依据。
-"""
-
-
-REGION_REVIEW_SCHEMA: Dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "decision": {"type": "string", "enum": [
-            "approve", "reject", "uncertain",
-        ]},
-        "partition_issues": {
-            "type": "array",
-            "items": {"type": "string", "minLength": 1},
-        },
-        "equivalence_checks": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "region_name": {"type": "string"},
-                    "region_ref": {"type": "string"},
-                    "verdict": {
-                        "type": "string",
-                        "enum": ["same", "different", "uncertain"],
-                        "description": (
-                            "Use same only when concrete inner functional "
-                            "components and entry semantics correspond. Use "
-                            "different when only the outer container or layout "
-                            "slot remains while inner functions change."
-                        ),
-                    },
-                    "reason": {"type": "string", "minLength": 1},
-                },
-                "required": [
-                    "region_name", "region_ref", "verdict", "reason",
-                ],
-                "additionalProperties": False,
-            },
-        },
-        "reason": {"type": "string", "minLength": 1},
-    },
-    "required": [
-        "decision", "partition_issues", "equivalence_checks", "reason",
-    ],
-    "additionalProperties": False,
-}
 
 
 REGION_REVIEW_PROMPT = """\
 你是独立功能区域复核器。只复核最新完整截图上的当前区域划分，不判断页面身份，不审核入口是否完整，也不做跨页面区域映射。
 
-功能区域是共同承担一个稳定功能角色的组件组，不是矩形范围、位置或单个按钮。只有一个独立入口的功能组件也可以是一个区域。只审核目标应用当前正在接收操作的表面；排除系统界面、桌面、其他应用和临时干扰表面。
+功能区域是共同承担一个稳定功能角色的组件组，不是矩形范围、位置或单个按钮。一个独立功能表面即使只有一个入口也可以是区域；但能归入可见工具栏、导航组、内容面板或设置组的单个按钮仍只是该区域的入口，不能仅因动作不同或本次漏报就拆成新区域。只审核目标应用当前正在接收操作的表面；排除系统界面、桌面、其他应用和临时干扰表面。
 
 同一页面中重复出现、功能相同但可各自展开或改变状态的实例应保持为多个区域；若后续实例用 same_group_as 指向首个实例，只在它们确为同一可复用功能类型时接受该分组。
 

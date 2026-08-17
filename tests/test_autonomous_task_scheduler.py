@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 
 from PIL import Image
 
@@ -20,16 +21,20 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_context import (
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
     _completion_gaps,
     _completion_summary,
+    _rejection_progress_token,
     _region_exploration_status,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
     _defer_current_task,
+    _page_survey_need,
     _region_probe_state_ids,
     _sync_exploration_task,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_turn import (
     AutonomousDecision,
     AutonomousTurn,
+    ExplorationTask,
+    PageUpdate,
     PreviousAssessment,
     SurfaceRegistration,
 )
@@ -340,6 +345,82 @@ def test_same_page_new_state_surveys_before_retained_entry(tmp_path) -> None:
     assert runtime.exploration_task.phase == "record_regions"
     assert runtime.exploration_task.reason == (
         "material_variant_has_no_region_occurrence")
+
+
+def test_empty_static_page_survey_is_a_persisted_completion_fact(
+    tmp_path,
+) -> None:
+    screenshot = _png("black")
+    runtime = _runtime(tmp_path)
+    canonical, issue = runtime.protocol_map.observe(
+        name="Screen saver",
+        summary="Static clock display",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=screenshot,
+        variant_name="default",
+        variant_identity="new",
+        visible_predicates=[],
+        commit_regions=False,
+    )
+    assert (canonical, issue) == ("Screen saver", "")
+    scene = loop._register_scene(
+        runtime, screenshot,
+        _turn("Screen saver", identity="new"),
+        "Screen saver",
+    )
+    runtime.exploration_task = ExplorationTask(
+        task_type="survey_page",
+        task_id="survey:Screen saver",
+        page_name="Screen saver",
+        target="Screen saver",
+        goal="discover_page_entries",
+        phase="record_regions",
+        reason="material_variant_has_no_region_occurrence",
+    )
+    result = {}
+    progress_before = _rejection_progress_token(runtime)
+
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        PageUpdate(page_name="Screen saver", regions=[]),
+        scene,
+        screenshot,
+        [],
+        result_out=result,
+    ) == ""
+
+    assert result["empty_region_survey_completed"] == scene.state_id
+    assert _rejection_progress_token(runtime) != progress_before
+    assert runtime.empty_region_surveys == {
+        "screen saver": {scene.state_id},
+    }
+    assert _page_survey_need(
+        runtime, "Screen saver", scene.state_id) == ("", "", "")
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is None
+    assert not any(
+        "page survey has no Regions" in gap
+        for gap in _completion_gaps(runtime)
+    )
+    assert _completion_summary(runtime)["pages"] == [{
+        "page": "Screen saver",
+        "status": "complete",
+        "regions": [],
+    }]
+
+    _checkpoint(runtime, [])
+    saved = json.loads(
+        (tmp_path / "autonomous_regions.json").read_text("utf-8"))
+    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v7"
+    assert saved["empty_region_surveys"] == {
+        "screen saver": [scene.state_id],
+    }
+    resumed = _runtime(tmp_path)
+    resumed.restore(runtime.graph_path)
+    assert resumed.empty_region_surveys == runtime.empty_region_surveys
 
 
 def test_deferred_entry_waits_for_unlock_then_becomes_runnable_again(tmp_path) -> None:

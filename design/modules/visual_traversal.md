@@ -354,7 +354,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Region 执行当前主要功能的安全核心操作（执行、暂停、恢复、重置、开关或查询输入）；它们统一进入同一条持久
   `explore_entry` 生命周期。静态展示、危险/不确定控件和只改变同一控件参数值的重复实例不登记；输入框仅标记
   `control_type=input`。`entries=[]` 合法，静态内容不能回退合成为任务。同质 Entry 须由 Agent 显式给出 occurrence
-  或已登记代表关系；框架不按
+  或已登记代表关系。若当前精确 State 整页没有功能 Region，`record_regions` 中无纠正的 `regions=[]` 会登记该 State
+  的空 Region 调查完成；框架不创建占位 Region，随后返回全局任务池。新的 material Variant 不继承这条空结论。框架不按
   名称、控件类型、位置、模板或字符串相似度推断，推断关系也不冒充真实点击证据。
 - 入口是当前 Page 的可执行出边，不要求控件位于页面主体。应用内全局/顶级导航若会切换到另一独立功能内容，
   仍须作为候选；当前已选中且不会切换内容的导航项不重复登记。这个边界按功能结果定义，不按控件所在外壳
@@ -747,8 +748,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `tool_name/operation/arguments` 与此前已执行且已观察的真实 GUI 动作完全一致，runtime 在 dispatch 前返回
   `repeat_task_action_on_same_frame`。该 visited state-action 边界覆盖真实 click/scroll/navigate/gesture，排除
   `navigate(wait)` 和分析工具；换任务、换帧或修改规范化动作均不受影响。框架不判断 Back、目标或路线语义。
-- `finish_exploration` 是提议。框架只返回页面 survey/Region/entry/restore 的事实缺口；任何已登记页面
-  尚无 Region 时也属于明确缺口。主 Agent 根据
+- `finish_exploration` 是提议。框架只返回页面 survey/Region/entry/restore 的事实缺口；已登记页面
+  尚无 Region 且没有精确 State 的空 Region 调查证书时属于明确缺口。主 Agent 根据
   `attempt_count` 与重复真实结果判断某入口已经 `stuck` 后，不再重复同一路线/坐标；它先用
   `report_record_error` 保存争议，再在 `unreachable_evidence` 中提交该任务的精确 `entry_id`。框架只校验
   ID 是否存在、是否属于所声明 Page、是否尚未 covered；通过后入口保持 unresolved 证据但停止调度，其他缺口
@@ -756,9 +757,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Page 保存供 debug，不能找到页面归属时作为缺口退回。自主模式保存
   `autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、trace/debug、前后截图和内部 graph，不生成
-  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v6 中的 Region group v4 为每个 occurrence
+  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v7 中的 Region group v4 为每个 occurrence
   保存身份延续 `state_ids`、经 Entry Reviewer 确认可见的 `visible_state_ids`、覆盖版本/来源，并保存 Entry
-  Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；
+  Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；顶层 `empty_region_surveys` 保存无纠正空提案
+  确认没有功能 Region 的精确 State；
   `autonomous_entries.json` v4 为稳定 Entry 保存 `source_state_ids`。Region bbox 只在当前运行的同一 State 内临时沿用，
   State 变化或 resume 后不复用；entry bbox/frame 仍只属于当前帧 observation。
   证据代数只在真实 GUI 动作被主 Agent 判为 changed，且动作前后完整 PNG 字节确有变化时增加；动态像素、

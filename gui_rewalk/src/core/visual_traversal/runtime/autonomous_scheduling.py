@@ -198,6 +198,10 @@ def _page_survey_need(
         )
     if _page_key(page_name) in host.pending_page_resurveys:
         return "same_page_functional_surface_changed", "", "record_regions"
+    empty_state_ids = host.empty_region_surveys.get(
+        _page_key(page_name), set())
+    if state_id and state_id in empty_state_ids:
+        return "", "", ""
     if (
         state_id
         and not host.region_registry.has_state_occurrence(
@@ -210,6 +214,8 @@ def _page_survey_need(
     snapshot = state.snapshot()
     regions = list(snapshot.get("regions") or [])
     if not regions:
+        if empty_state_ids:
+            return "", "", ""
         return "page_has_no_region_map", "", "record_regions"
     for region in regions:
         if not region.get("coverage_complete"):

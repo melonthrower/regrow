@@ -698,6 +698,13 @@ def _apply_main_agent_page_update(
             region for region in snapshot.get("regions") or []
             if _page_key(region.get("name")) in accepted_region_keys
         ])
+        empty_surveys = host.empty_region_surveys.get(
+            _page_key(canonical_page))
+        if empty_surveys is not None:
+            empty_surveys.discard(scene.state_id)
+            if not empty_surveys:
+                host.empty_region_surveys.pop(
+                    _page_key(canonical_page), None)
     if created_entries:
         _record_agent_inferred_edges(host)
     scope_delta = _apply_target_edge_scope(host)
@@ -707,6 +714,22 @@ def _apply_main_agent_page_update(
         status = "partial" if accepted_regions or created_entries else "rejected"
     else:
         status = "accepted"
+    task = host.exploration_task
+    empty_region_survey_completed = bool(
+        status == "accepted"
+        and not update.regions
+        and not update.new_entries
+        and not state.snapshot().get("regions")
+        and not host.page_update_corrections.get(_page_key(canonical_page))
+        and task is not None
+        and task.task_type == "survey_page"
+        and task.phase == "record_regions"
+        and _page_key(task.page_name) == _page_key(canonical_page)
+    )
+    if empty_region_survey_completed:
+        host.empty_region_surveys.setdefault(
+            _page_key(canonical_page), set()).add(scene.state_id)
+        host.pending_page_resurveys.pop(_page_key(canonical_page), None)
     if update.regions and not rejected_items:
         accepted_correction_keys.update(
             key for key in (
@@ -735,6 +758,8 @@ def _apply_main_agent_page_update(
         **({"target_edge_scope": scope_delta} if scope_delta else {}),
         **({"mapped_region_sources": mapped_region_sources}
            if mapped_region_sources else {}),
+        **({"empty_region_survey_completed": scene.state_id}
+           if empty_region_survey_completed else {}),
     }
     history.append(result)
     if result_out is not None:

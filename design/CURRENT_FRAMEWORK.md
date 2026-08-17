@@ -221,6 +221,9 @@ Qwen 主响应失败按来源分流：API/transport 异常只在 debug 保存原
 信息或展示非功能元信息且不承载核心操作的辅助内容不进入功能图；不按控件名称直接判断。若 Region
 已经是某项功能的具体操作界面，其中只用于完成该功能、改变数值或切换状态的内部控件不进入遍历任务；
 确认不会打开、切换或展开新功能内容的控件也不登记。没有符合边界的入口时允许 `entries=[]`。
+若当前精确 State 整页只有静态展示、连功能 Region 都不存在，`record_regions` 中一次无纠正的 `regions=[]`
+会登记“空 Region 调查完成”；框架不合成占位 Region，后续直接调度其他全局任务。该事实按 State 保存，新的 material
+Variant 仍须独立调查。
 入口是从当前 Page 可执行的图边，不要求控件属于页面主体；应用内全局或顶级导航只要会切换到另一独立
 功能内容，也必须成为候选。当前已选中且不会切换内容的导航项不重复登记。
 页面调查提出的 `entries` 只是待审候选；`review_entries` 将候选、本轮已登记 Region、主 Agent 理由和最新整图交给
@@ -699,7 +702,7 @@ as a homogeneous repeat and does not become probe progress.
 Supported effects still require a separately resolved formal effect Region, a
 matching same-Page result and changed before/after bytes. The action-source
 Region may differ from the effect Region. Probe progress is keyed by canonical
-`region_ref`, is checkpointed in `autonomous_regions.json` v6 and participates
+`region_ref`, is checkpointed in `autonomous_regions.json` v7 and participates
 in completion gaps. This reuses the existing main Agent, Click Reviewer and
 settlement path and adds no specialist call. It never infers a business effect
 from navigation, landing or pixel change; unsupported, ambiguous or
@@ -1226,9 +1229,9 @@ unapproved-Region reports remain absent.
   certificate。输出 `graph.json`、`autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、`autonomous_trace.json`、
   `_autonomous_debug.jsonl` 及每个实际动作的 `action_attempts/<序号>/{before,after}.png`。
-  `autonomous_regions.json` 当前顶层 schema 为 v6；其中 Region group schema v4 保存 occurrence 的
+  `autonomous_regions.json` 当前顶层 schema 为 v7；其中 Region group schema v4 保存 occurrence 的
   `state_ids`、经独立覆盖复核确认的 `visible_state_ids`、覆盖版本/来源、`entry_review_audits` 与 Region probe
-  progress；后者可保存已结算 input Element 的
+  progress；顶层 `empty_region_surveys` 保存经无纠正空提案确认没有功能 Region 的精确 State。后者可保存已结算 input Element 的
   `covered_operations`，用于阻止仅更换参数值的同质重复。`autonomous_entries.json` v4 保存 Entry 的
   `source_state_ids`。resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
   缺少 accepted audit 的 completed Region 也会重新进入覆盖复核。

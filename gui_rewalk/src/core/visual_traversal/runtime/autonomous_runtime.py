@@ -147,7 +147,7 @@ def _checkpoint(
     host.writer._write_json_atomic(
         os.path.join(host.output_root, "autonomous_regions.json"),
         {
-            "schema": "gui_rewalk.autonomous_regions_by_page.v6",
+            "schema": "gui_rewalk.autonomous_regions_by_page.v7",
             "pages": {
                 page_key: state.snapshot()
                 for page_key, state in host.region_states.items()
@@ -156,6 +156,12 @@ def _checkpoint(
             "pending_corrections": deepcopy(
                 host.page_update_corrections),
             "pending_resurveys": deepcopy(host.pending_page_resurveys),
+            "empty_region_surveys": {
+                page_key: sorted(state_ids)
+                for page_key, state_ids in sorted(
+                    host.empty_region_surveys.items())
+                if state_ids
+            },
             "pending_entry_review": deepcopy(host.pending_entry_review),
             "entry_review_deferred_frames": deepcopy(
                 host.entry_review_deferred_frames),
@@ -291,6 +297,7 @@ class AutonomousTraversalRuntime:
         self.region_registry = AutonomousRegionRegistry()
         self.page_update_corrections: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.pending_page_resurveys: Dict[str, Dict[str, str]] = {}
+        self.empty_region_surveys: Dict[str, set[str]] = {}
         self.pending_entry_review: Optional[Dict[str, Any]] = None
         self.entry_review_deferred_frames: Dict[
             str, Dict[str, str]
@@ -383,6 +390,19 @@ class AutonomousTraversalRuntime:
                     }
                     for page_key, record in pending_resurveys.items()
                     if isinstance(record, dict)
+                }
+            empty_region_surveys = (
+                region_payload.get("empty_region_surveys")
+                if isinstance(region_payload, dict) else None
+            )
+            if isinstance(empty_region_surveys, dict):
+                self.empty_region_surveys = {
+                    str(page_key): {
+                        str(state_id) for state_id in state_ids
+                        if str(state_id).strip()
+                    }
+                    for page_key, state_ids in empty_region_surveys.items()
+                    if isinstance(state_ids, list)
                 }
             pending_entry_review = (
                 region_payload.get("pending_entry_review")

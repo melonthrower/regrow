@@ -152,7 +152,10 @@ def _completion_gaps(
     for page_name in host.protocol_map.pages:
         page_key = _page_key(page_name)
         state = host.region_states.get(page_key)
-        if state is None or not state.snapshot().get("regions"):
+        if (
+            (state is None or not state.snapshot().get("regions"))
+            and not host.empty_region_surveys.get(page_key)
+        ):
             gaps.append(f"{page_name}: page survey has no Regions")
     for page_key, state in host.region_states.items():
         snapshot = state.snapshot()
@@ -288,7 +291,15 @@ def _completion_summary(host: AutonomousTraversalRuntime) -> Dict[str, Any]:
             "page": page_name,
             "status": (
                 "complete"
-                if regions and all(item["status"] == "complete" for item in regions)
+                if (
+                    (regions and all(
+                        item["status"] == "complete" for item in regions))
+                    or (
+                        not regions
+                        and bool(host.empty_region_surveys.get(
+                            _page_key(page_name)))
+                    )
+                )
                 else "partial"
             ),
             "regions": regions,
@@ -486,6 +497,12 @@ def _rejection_progress_token(host: AutonomousTraversalRuntime) -> str:
                 host.page_update_corrections.items())
         },
         "pending_page_resurveys": deepcopy(host.pending_page_resurveys),
+        "empty_region_surveys": {
+            page_key: sorted(state_ids)
+            for page_key, state_ids in sorted(
+                host.empty_region_surveys.items())
+            if state_ids
+        },
         "pending_entry_review": deepcopy(host.pending_entry_review),
         "entry_review_audits": deepcopy(host.entry_review_audits),
         "region_probe_progress": {

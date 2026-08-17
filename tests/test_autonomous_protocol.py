@@ -80,6 +80,8 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "路线、定位、恢复和真正尝试都属于这条任务" in (
         EXPLORE_ENTRY_PROMPT)
     assert "purpose=entry_attempt" in EXPLORE_ENTRY_PROMPT
+    assert "真正尝试必须使用 input_text" in EXPLORE_ENTRY_PROMPT
+    assert "点击聚焦只能作为 locating 中间步骤" in EXPLORE_ENTRY_PROMPT
     assert "RegionScan" not in SURVEY_PAGE_PROMPT
     assert "inspect_region" not in SURVEY_PAGE_PROMPT
 

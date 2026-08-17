@@ -37,6 +37,8 @@ survey 优先于入口点击。每轮可返回一个 `CALL_TOOL`，也可用 `ac
 `explore_entry` 任务另开放 `reuse_entry_result/defer_current_task`，且仅在精确输入 Entry 时开放 `input_text`；
 Android 当轮再开放 `gesture`，承载 `long_press/double_tap`。旧
 `show_map/recall_page/find_route/compare_page` 和直接 `CLICK/SCROLL/BACK/WAIT/FINISH` 不再属于自主协议。
+精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
+`entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
 
 主 Prompt 由一段共享角色/事实/安全合同，加当前唯一任务对应的短段组成；不会同时重复两类任务细则。
 `survey_page` 段只解释页面/Region/滚动/入口登记，`explore_entry` 段只解释精确入口的导航、执行、落地与恢复。

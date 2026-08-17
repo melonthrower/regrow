@@ -672,6 +672,8 @@ def _exploration_map_view(
         else:
             task_view["operation"] = entry.operation or entry.target
             task_view["subject"] = entry.subject or entry.region_name
+            if entry.control_type == "input":
+                task_view["control_type"] = "input"
             page_modes = host.scope_state_ledger.page_mode_context(
                 task.page_name)
             if page_modes:

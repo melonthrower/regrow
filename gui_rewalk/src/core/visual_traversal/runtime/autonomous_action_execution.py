@@ -272,6 +272,26 @@ def _convert_action_tool(
         )
     except ActionValidationError as exc:
         return None, f"{exc.code}: {str(exc)}"
+    task = host.exploration_task
+    if (
+        validated.tool_name != "input_text"
+        and decision.purpose == "entry_attempt"
+        and task is not None
+        and task.task_type == "explore_entry"
+        and task.entry_id
+    ):
+        try:
+            task_entry = host.entry_ledger.get(task.entry_id)
+        except KeyError:
+            task_entry = None
+        if task_entry is not None and task_entry.control_type == "input":
+            return None, (
+                "input_entry_requires_input_text: Input Entry "
+                f"{task.entry_id} requires tool_name=input_text for "
+                "purpose=entry_attempt. A click may use purpose=locating "
+                "to focus or reveal the field, but it cannot settle the "
+                "input operation."
+            )
     if validated.tool_name == "click":
         return AutonomousDecision(
             action="CLICK",
@@ -284,7 +304,6 @@ def _convert_action_tool(
             tool_arguments=dict(decision.tool_arguments),
         ), ""
     if validated.tool_name == "input_text":
-        task = host.exploration_task
         entry_purpose = (
             "entry_attempt"
             if task is not None

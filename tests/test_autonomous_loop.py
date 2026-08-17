@@ -2040,6 +2040,74 @@ def test_page_update_can_register_then_scroll_and_completed_survey_switches_task
     assert runtime.exploration_task.task_type == "explore_entry"
 
 
+def test_input_entry_click_cannot_settle_the_input_operation(tmp_path) -> None:
+    screen = {"screenshot": _png("white")}
+    runtime, _env, _agent = _runtime(tmp_path, screen, [])
+    _page_name, issue = runtime.protocol_map.observe(
+        name="Alarm",
+        summary="Alarm editor",
+        identity="new",
+        matched_page_name="",
+        surface_kind="page",
+        regions=(),
+        screenshot=screen["screenshot"],
+    )
+    assert issue == ""
+    assert runtime.entry_ledger.record_agent_update(
+        page_name="Alarm",
+        region_name="Alarm settings",
+        frame_id=loop.screenshot_frame_id(screen["screenshot"]),
+        observations=[{
+            "target": "Name field",
+            "operation": "输入名称",
+            "subject": "闹钟名称",
+            "control_type": "input",
+        }],
+    ).added == ["ae1"]
+    runtime.exploration_task = ExplorationTask(
+        task_type="explore_entry",
+        task_id="entry:ae1",
+        entry_id="ae1",
+        page_name="Alarm",
+        region_name="Alarm settings",
+        target="Name field",
+        phase="locate_entry",
+    )
+    entry_attempt = loop.AutonomousDecision(
+        action="CALL_TOOL",
+        target="Name field",
+        point_1000=[500, 500],
+        direction="",
+        reason="Try the assigned input operation.",
+        purpose="entry_attempt",
+        tool_name="click",
+        tool_arguments={
+            "target": "Name field",
+            "entry_id": "ae1",
+            "point_1000": [500, 500],
+        },
+    )
+
+    converted, error = loop._convert_action_tool(
+        runtime, screen["screenshot"], entry_attempt, None)
+
+    assert converted is None
+    assert error.startswith("input_entry_requires_input_text:")
+    locating, error = loop._convert_action_tool(
+        runtime,
+        screen["screenshot"],
+        replace(entry_attempt, purpose="locating"),
+        None,
+    )
+    assert error == ""
+    assert locating is not None
+    assert locating.action == "CLICK"
+    assert locating.purpose == "locating"
+
+    task_view = loop._exploration_map_view(runtime, None)["task"]
+    assert task_view["control_type"] == "input"
+
+
 def test_global_scheduler_reselects_nearest_task_after_page_landing(
     tmp_path,
 ) -> None:

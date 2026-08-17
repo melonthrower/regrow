@@ -662,7 +662,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `target/entry_id/point_1000`，与 click 共用独立坐标/目标/安全 Reviewer 和入口结算；`swipe` 只携带方向，
   不绑定按钮入口。三者直接规范化为 MobileWorld 小写顶层原生动作。普通入口仍优先 `click`，Region 内容调查
   仍优先 `scroll`。`input_text` 只含当前可见输入框的 `target/point_1000` 与短的非敏感单行 `text`，不含
-  `entry_id`，只在 `probe_region` 开放；它不按 Enter，也不得提交、发送、创建/编辑数据、授权或输入凭证。
+  `entry_id`，只在精确输入 Entry 的 `explore_entry` 中开放；它不按 Enter，也不得提交、发送、创建/编辑数据、授权或输入凭证。
+  任务上下文会显式标明 `control_type=input`；该任务只有 `input_text` 能以 `entry_attempt` 结算，点击输入框
+  只能作为 `locating` 的聚焦或显露步骤，不能完成输入操作。
   Click Reviewer 从完整截图独立判断请求字段用途；清晰的名称或其他表单/数据编辑字段即使拟操作点未落入
   输入框，也会按 input_text operation 不适用拒绝，避免只返回几何错误后重复猜点。
   Enter、Home 和 `open_app` 仍未向自主 Agent 开放。

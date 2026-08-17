@@ -774,7 +774,7 @@ SURVEY_PAGE_PROMPT = """\
 """
 
 EXPLORE_ENTRY_PROMPT = """\
-当前任务是探索一个已经登记的操作。task.operation 是要验证的用户操作，task.subject 是操作对象，task.target 是本次可点击的代表目标。只处理 task.entry_id 对应的可见控件；task.region 是它所属区块，region_survey 已由框架确认完成。路线、定位、恢复和真正尝试都属于这条任务；中间步骤失败只结算该步骤，不能结束这条操作任务。真正尝试时使用 purpose=entry_attempt，其他动作按实际作用填写 purpose。不要顺路执行同一区块的其他目标。
+当前任务是探索一个已经登记的操作。task.operation 是要验证的用户操作，task.subject 是操作对象，task.target 是本次可点击的代表目标。只处理 task.entry_id 对应的可见控件；task.region 是它所属区块，region_survey 已由框架确认完成。路线、定位、恢复和真正尝试都属于这条任务；中间步骤失败只结算该步骤，不能结束这条操作任务。真正尝试时使用 purpose=entry_attempt，其他动作按实际作用填写 purpose。task.control_type=input 时，真正尝试必须使用 input_text；点击聚焦只能作为 locating 中间步骤，不能完成输入操作。不要顺路执行同一区块的其他目标。
 task 给出等价入口候选时，若当前控件角色、参数意义和已验证结果一致且没有具体状态冲突，调用结果复用工具；若仍需真实操作，理由必须说明截图中的具体差异。
 """
 

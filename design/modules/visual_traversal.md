@@ -509,6 +509,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `route_hint` 回传当前 Page、目标 Page 和第一条已知 `from/via/to`；没有路线的同 Page 状态准备则由 task 上下文明确
   当前目标仍未满足。Agent 根据最新截图决定直接执行、先定位，或以 `report_record_error` 质疑记录。框架不自动重放
   动作、不生成坐标、不隐藏工具，也不强制 `action` 非空。
+- resume 后的持久化地图不带 current Page/Variant 绑定；主循环先用 live 截图完成身份确认，才调度任务或判断无可运行工作。
 - `report_record_error` 的首次调用按原合同保存。若同一 task、同一字节 frame、同一 error kind 已有一条
   `reported` 记录，后续只改 `subject/observed_problem` 的调用以 `duplicate_record_error_same_frame` 拒绝，
   并进入共享 5/10 边界；subject 不参与去重，frame/task/kind 任一变化后重新允许。它不判断报告真假，

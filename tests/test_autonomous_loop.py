@@ -9651,6 +9651,39 @@ def test_unbound_restored_map_reenters_page_stage_without_variant_facts(
     assert "initial_state" not in json.dumps(view, ensure_ascii=False)
 
 
+def test_unbound_resume_identifies_live_frame_before_completion(
+    tmp_path, monkeypatch,
+) -> None:
+    screen = {"screenshot": _png("cyan")}
+    runtime, _env, agent = _runtime(tmp_path, screen, [
+        _turn(
+            "Timer", action="NONE", identity="known",
+            variant_name="initial_state", variant_identity="known",
+        ),
+    ])
+    runtime.protocol_map.observe(
+        name="Timer", summary="Timer setup", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screen["screenshot"], variant_name="initial_state",
+        variant_identity="new", commit_regions=False,
+    )
+    runtime.protocol_map.current_page = ""
+    runtime.protocol_map.current_variant = ""
+    monkeypatch.setattr(loop, "_sync_exploration_task", lambda _host: None)
+    monkeypatch.setattr(
+        loop, "_completion_gaps", lambda _host: ["one deferred Region"])
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert agent.calls
+    phases = [
+        call[2]["exploration_map"]["task"]["phase"]
+        for call in agent.calls
+    ]
+    assert phases[0] == "identify_page"
+    assert "identify_variant" in phases
+
+
 def test_page_stage_never_commits_injected_variant_fields_in_same_turn(
     tmp_path,
 ) -> None:

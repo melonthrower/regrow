@@ -698,7 +698,8 @@ def run_autonomous_traversal(
                 and host.action_count >= host.max_actions):
             host.graph.stop_reason = "max_actions"
             break
-        if pending is None:
+        identity_required = bool(_identity_stage(host, pending))
+        if pending is None and not identity_required:
             _sync_exploration_task(host)
         if (
             pending is None
@@ -713,7 +714,11 @@ def run_autonomous_traversal(
                 ),
             })
             break
-        if pending is None and host.exploration_task is None:
+        if (
+            pending is None
+            and host.exploration_task is None
+            and not identity_required
+        ):
             gaps = _completion_gaps(host)
             history.append({
                 "kind": "framework_completion",
@@ -1098,8 +1103,15 @@ def run_autonomous_traversal(
             host.graph.stop_reason = str(target_edge_result["stop_reason"])
             break
 
-        _sync_exploration_task(host)
-        if pending is None and host.exploration_task is None:
+        identity_pending_after_observation = bool(
+            _identity_stage(host, pending))
+        if not identity_pending_after_observation:
+            _sync_exploration_task(host)
+        if (
+            pending is None
+            and host.exploration_task is None
+            and not identity_pending_after_observation
+        ):
             gaps = _completion_gaps(host)
             history.append({
                 "kind": "framework_completion",

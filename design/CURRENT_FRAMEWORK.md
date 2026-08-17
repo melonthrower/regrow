@@ -500,6 +500,8 @@ Page/Region/entry 身份或账本提交，且框架拒绝了该轮（包括工�
 `route_to_source/route_to_page` 阶段若 Agent 返回空动作且没有稳定事实进展，已有路线时拒绝消息会直接带当前 Page、目标 Page
 和第一条边；同 Page 暂无路线时，任务上下文说明目标条件和需要自主寻找一个安全可见步骤。这些都不自动执行动作、
 不指定坐标，也不强制下一工具。
+显式 resume 恢复账本后会先用当前完整截图重新确认 Page/Variant，再计算调度与完成缺口；持久化地图未绑定 current Page 时，
+不得在身份阶段之前直接结束为 `framework_partial`。
 同一任务还保存已经真实执行的精确状态—动作对。若 `task_id`、完整 before-frame 字节和规范化 GUI 动作
 全部相同，后续原样重放以 `repeat_task_action_on_same_frame` 在执行前拒绝；不同任务、画面、点位或动作仍开放，
 `navigate(wait)` 与分析工具不进入该集合。它不判断按钮语义，只阻止当前任务重访已经执行过的确定分支。

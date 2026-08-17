@@ -149,10 +149,10 @@ def _model_page_correction_text(item: Dict[str, Any]) -> str:
             if str(value).strip()
         ]
         if issues:
-            lines.append("Reviewer 指出的划分问题：" + "；".join(issues))
+            lines.append("Reviewer 提出的待核对划分问题：" + "；".join(issues))
         reviewer_reason = str(review.get("reason") or "").strip()
         if reviewer_reason:
-            lines.append("Reviewer 的完整理由：" + reviewer_reason)
+            lines.append("Reviewer 的待核对理由：" + reviewer_reason)
     proposed_regions = [
         str(region.get("name") or "").strip()
         for region in item.get("proposed_regions") or []
@@ -160,7 +160,10 @@ def _model_page_correction_text(item: Dict[str, Any]) -> str:
     ]
     if proposed_regions:
         lines.append("上一份提案中的 Region：" + "；".join(proposed_regions))
-    lines.append("请根据当前截图和 Reviewer 理由修订后，重新提交完整提案。")
+    lines.append(
+        "请先独立说明当前截图中的相关可见事实，再逐项接受或反驳 Reviewer "
+        "意见，并重新提交完整提案。"
+    )
     return "\n".join(lines)
 
 

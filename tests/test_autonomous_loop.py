@@ -41,6 +41,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_prompt import (
     AUTONOMOUS_PROMPT,
     _entry_review_feedback_text,
     _history_summary,
+    _model_page_correction_text,
     build_prompt,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_page_update import (
@@ -1346,6 +1347,11 @@ def test_main_prompt_requires_before_after_grounded_landing_assessment() -> None
         ENTRY_REVIEW_SPECIALIST_PROMPT)
     assert "必须同时写入 deferred_entries" in (
         ENTRY_REVIEW_SPECIALIST_PROMPT)
+    region_feedback = _model_page_correction_text({
+        "review": {"reason": "The old content may be obscured."},
+    })
+    assert "Reviewer 的待核对理由" in region_feedback
+    assert "请先独立说明当前截图" in region_feedback
     assert "当前阶段已经完成时，不执行其他动作" in AUTONOMOUS_PROMPT
     settlement = protocol_prompt_for(
         "explore_entry", "locate_entry", has_pending_action=True)
@@ -2568,6 +2574,88 @@ def test_region_revision_rejects_silent_loss_of_unreviewed_region(
     assert [
         item["name"] for item in requests[1]["previous_proposed_regions"]
     ] == ["Top Navigation Bar", "Add World Clock Action"]
+
+
+def test_region_revision_can_explicitly_omit_registered_baseline_region(
+    tmp_path,
+) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Alarms", summary="Alarm list", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-alarms", screenshot=screenshot,
+        page_name=page_name, is_new=False,
+    )
+    state = loop._region_state(runtime, page_name)
+    frame_id = loop.screenshot_frame_id(screenshot)
+    state.observe_frame(frame_id)
+    state.apply_agent_update([{
+        "name": "Top Navigation Bar",
+        "coverage_complete": True,
+    }, {
+        "name": "Main Content Area - Empty State",
+        "coverage_complete": True,
+    }], frame_id=frame_id)
+
+    requests = []
+    responses = iter([{
+        "decision": "revise",
+        "issues": ["Main Content Area - Empty State"],
+        "reason": "The modal obscures the old main content Region.",
+    }, {
+        "decision": "accept",
+        "issues": [],
+        "reason": "The revision explicitly accounts for the obscured Region.",
+    }])
+
+    def reviewer(request):
+        requests.append(request)
+        return next(responses)
+
+    runtime.region_reviewer = reviewer
+    first = loop.PageUpdate(
+        page_name=page_name,
+        regions=[{
+            "name": "Top Navigation Bar", "coverage_complete": True,
+        }, {
+            "name": "New Alarm Modal", "coverage_complete": True,
+        }],
+    )
+    corrected = loop.PageUpdate(
+        page_name=page_name,
+        regions=[dict(item) for item in first.regions],
+        omitted_regions=[{
+            "name": "Main Content Area - Empty State",
+            "reason": "The visible modal temporarily obscures this Region.",
+        }],
+    )
+    history = []
+
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, first, scene, screenshot, history,
+        main_agent_reason="The modal is the current operation surface.",
+    )
+    assert reviewed is None and review_issue
+
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, corrected, scene, screenshot, history,
+        main_agent_reason=(
+            "The screenshot shows the modal obscuring the old main content, "
+            "so I explicitly omitted that registered Region."
+        ),
+    )
+
+    assert review_issue == "" and reviewed == corrected
+    assert len(requests) == 2
+    assert [
+        item["name"] for item in requests[1]["existing_regions"]
+    ] == ["Top Navigation Bar", "Main Content Area - Empty State"]
 
 
 def test_resurvey_reuses_accepted_region_review_within_evidence_generation(

@@ -85,7 +85,9 @@ resume/restart 若没有可信 `current_page`，会同时清除旧 `current_vari
 同一次拒绝后的修订还会带上上一版完整 Region 提案。上一版中未被 Reviewer 指出问题的 Region 不能静默消失：主 Agent
 必须保留它，或在 `omitted_regions` 中用原名称说明删除或替换理由；否则框架在再次调用 Reviewer 前精确拒绝该修订，且
 不消耗审核轮次。下一轮 Reviewer 同时看到上一版、当前版和明确省略项，逐项检查旧 Region 是否得到保留、已被上一轮否定，
-或有可信的删除/替换依据。
+或有可信的删除/替换依据。`omitted_regions` 的合法旧名称来自本轮复核开始时的正式 Region 集合与上一版提案的并集，避免
+Reviewer 要求说明被遮挡的正式旧 Region、框架却因首份错误提案已经漏掉它而拒绝说明。Reviewer 意见只作为待核对主张；
+主 Agent 必须先独立陈述当前截图事实，再用具体可见证据接受或反驳。
 首次 `record_regions` 按共享“当前操作界面”定义，只划分实际接收用户下一步操作的目标应用界面。视觉上位于前景、
 面积较大或由上一动作产生，都不能单独改变该身份。应用内菜单、对话框、抽屉或搜索/命令面板只有实际成为当前操作
 界面时才单独审核；只展示状态、说明或反馈，用户忽略后仍能继续且不产生新操作路径的 passive visual information
@@ -278,7 +280,9 @@ Variant 仍须独立调查。
 `reason_consistent`。same 才保留 ref；different 清空 ref 并建立独立 Region；uncertain、划分问题或不合理 reason 均不写正式账本。拒绝会把完整 Region/entry 提案、Reviewer
 裁决、当前 frame 和轮次暂存。主 Agent收到完整理由后重新提交整份划分和回应理由；修订还须保留上一版中未被指出的
 Region，或在 `omitted_regions` 中用原名称给出删除/替换理由。无说明的静默遗漏由框架在 Reviewer 调用前拒绝，不消耗
-审核轮次。下一轮 Reviewer同时收到上一轮完整提案、当前提案、明确省略项和完整裁决，不做无状态重复审核。初审加两次
+审核轮次；明确省略可引用复核开始时已正式登记、但被首份错误提案漏掉的 Region。下一轮 Reviewer同时收到上一轮完整
+提案、当前提案、明确省略项和完整裁决，不做无状态重复审核。主 Agent 先按截图独立判断，再把裁决作为待核对意见逐项
+回应。初审加两次
 讨论复核最多调用 Reviewer 三次；任一轮 approve 才落账，第三次仍为
 reject/uncertain、非法回复或调用失败时记录 `region_review_exhausted` 并最终拒绝，之后不再调用 Reviewer，也不存在主
 Agent强制接受旁路。单个按钮、图标或标签不能被 Reviewer 另造为 Region，只能

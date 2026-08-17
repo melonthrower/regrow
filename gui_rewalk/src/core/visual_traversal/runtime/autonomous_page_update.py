@@ -379,7 +379,7 @@ def _update_page_corrections(
                     "kind", "region_name", "target", "field",
                     "error_code", "reason", "region_ref", "canonical_name",
                     "proposed_regions", "proposed_entries",
-                    "omitted_regions",
+                    "omitted_regions", "baseline_regions",
                     "review", "frame_id", "review_attempt",
                     "review_exhausted",
                 ) if item.get(key) not in (None, "")
@@ -522,6 +522,20 @@ def _region_review_rejection(
     review_attempt: int,
 ) -> str:
     page_name = scene.page_name if scene is not None else update.page_name
+    page_key = _page_key(page_name)
+    pending_record = (
+        (host.page_update_corrections.get(page_key) or {}).get("page_update")
+        or {}
+    )
+    baseline_regions = deepcopy(
+        pending_record.get("baseline_regions") or []
+    )
+    if not baseline_regions:
+        state = host.region_states.get(page_key)
+        baseline_regions = (
+            deepcopy(state.snapshot().get("regions") or [])
+            if state is not None else []
+        )
     exhausted = review_attempt >= REGION_REVIEW_ATTEMPT_LIMIT
     rejected = {
         "kind": "page_update",
@@ -535,6 +549,7 @@ def _region_review_rejection(
         "proposed_regions": deepcopy(update.regions),
         "proposed_entries": deepcopy(update.new_entries),
         "omitted_regions": deepcopy(update.omitted_regions),
+        "baseline_regions": baseline_regions,
         "review": deepcopy(review) if isinstance(review, dict) else {},
         "frame_id": (
             screenshot_frame_id(scene.screenshot) if scene is not None else ""
@@ -563,9 +578,10 @@ def _region_review_rejection(
                 "The Region discussion reached its third Reviewer decision, so "
                 "this proposal is finally rejected and cannot be committed."
                 if exhausted else
-                "Compare the complete Reviewer verdict with the latest screenshot, "
-                "then resubmit a complete revised Region partition and explain "
-                "which Reviewer points were accepted or disputed."
+                "First state the relevant facts independently visible in the "
+                "latest screenshot. Then treat each Reviewer point as a claim: "
+                "accept or dispute it with concrete visual evidence and resubmit "
+                "one complete revised Region partition."
             ),
         ),
     })
@@ -607,8 +623,13 @@ def _reject_unaccounted_region_omissions(
     invalid_declarations: List[str] = []
     previous_names = {
         _page_key(item.get("name")): str(item.get("name") or "").strip()
-        for item in previous_regions
+        for item in pending_record.get("baseline_regions") or []
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
     }
+    previous_names.update({
+        _page_key(item.get("name")): str(item.get("name") or "").strip()
+        for item in previous_regions
+    })
     for index, raw in enumerate(update.omitted_regions):
         if not isinstance(raw, dict):
             invalid_declarations.append(
@@ -624,7 +645,8 @@ def _reject_unaccounted_region_omissions(
         name_key = _page_key(name)
         if name_key not in previous_names:
             invalid_declarations.append(
-                f"omitted_regions[{index}] 的 {name!r} 不在上一版提案中")
+                f"omitted_regions[{index}] 的 {name!r} 不在本轮待修订的"
+                "旧区域或上一版提案中")
             continue
         if name_key in current_region_keys:
             invalid_declarations.append(

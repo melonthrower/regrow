@@ -690,14 +690,19 @@ operation remains. Different values on the same control are not distinct
 operations.
 """,
     "route_to_page": """\
-当前阶段是 route_to_page（回到待调查页面）。根据最新截图和已知页面关系逐步导航到 task.page；到达后准确报告页面身份，
+当前阶段是 route_to_page（到达待调查页面或目标区域可调查的页面状态）。根据最新截图和已知页面关系逐步导航到 task.page；到达后准确报告页面身份，
 若当前任务绑定 Region 且 task.route 指向同一 Page 的另一个 material Variant，Page 名相同仍不算到达，须恢复到
 路线所示 Variant。路线步骤带 entry_id 时，它是已验证导航入口：点击该步骤应绑定这个精确 ID，不把导航动作记为
-目标 Region 的内部操作。完整 Region 调查留给下一阶段。task.route 只是路线建议，不能代替真实 GUI 动作。
+目标 Region 的内部操作。若当前 Page 已是 task.page 但 task.route 为空，说明目标区域在当前状态下不可完整调查且暂无
+已验证状态转换；根据最新截图自行寻找一个安全、可见的局部导航或恢复步骤，不要把缺少已知路线直接判断为不可达。
+每次只执行一步并观察真实落点，框架会记录动作边并重新计算。完整 Region 调查留给下一阶段。task.route 只是路线建议，
+不能代替真实 GUI 动作。
 """,
     "route_to_source": """\
 当前阶段是 route_to_source（回到入口来源页）。只把当前界面导航到 task.page；途中真实出现的新页面或边可以最小登记，
-但不调查无关功能。当前页确认等于来源页后，本阶段完成。
+但不调查无关功能。若当前 Page 已是 task.page 但 task.route 为空，说明入口所需页面状态尚未满足且暂无已验证状态转换；
+根据最新截图自行寻找一个安全、可见的局部导航或恢复步骤，每次只执行一步并观察真实落点。当前页及入口来源状态满足后，
+本阶段完成。
 """,
     "locate_entry": """\
 当前阶段是 locate_entry（定位并尝试派发入口）。只处理 task.entry_id 对应的 target：在来源 Region 中重新按最新截图定位，

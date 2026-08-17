@@ -373,8 +373,11 @@ occurrence 的目标 Region；若该 Region 只登记在同 Page 的另一 mater
 必须先经可见安全 Entry 或已知路线恢复其所属表面。`state_ids` 只记录稳定 Region 身份延续到哪些 State；
 调度器按 Entry Reviewer 已确认当前可见的 `visible_state_ids` 判断是否到达。当前 State 不在该集合时，即使 Page
 名相同，任务仍保持 `route_to_page`。若 verified 图已有路径，`task.route` 会给出带
-自然语言 Variant 的逐步路线，并在能解析正式 Entry 时携带其精确 `entry_id`；只有到达目标 State 后才进入
-`probe_region`。所有 point-targeted 动作必须落在派发 Region 内。Android 按原平台合同额外显示 `gesture`。`explore_entry` 的 finish 只在精确目标
+自然语言 Variant 的逐步路线，并在能解析正式 Entry 时携带其精确 `entry_id`。若仍在同一 Page 但没有已验证的
+State 路线，任务不会在调用主 Agent 前被过滤；它保持原精确目标并明确说明暂无路线，由主 Agent 根据最新截图逐步寻找
+安全的局部导航或恢复动作。每个真实步骤仍经点击复核、前后截图结算并写入动作边，落到任一满足目标 Region/Entry
+可见条件的 State 后继续原任务，不要求机械恢复到最初 State。跨 Page 的未知路线仍不开放猜测。所有 point-targeted
+动作必须落在派发 Region 内。Android 按原平台合同额外显示 `gesture`。`explore_entry` 的 finish 只在精确目标
 尚未执行、路线或目标本身已被证明无法到达或定位时，承担按精确 entry_id 提交不可达证据、退出当前入口任务的通道；
 `probe_region` 则用自己的完成工具关闭精确 Region。途中新页先最小登记，完整 Region 调查留给随后派发的 survey。
 工具可见不等于当前状态允许执行：Region/页面归属、坐标与参数前提仍由运行时返回具体拒绝原因。
@@ -494,8 +497,9 @@ Page/Region/entry 身份或账本提交，且框架拒绝了该轮（包括工�
 被清空，同时留下 completion gap，既不假成功也不在 resume 后重复执行。任何真实动作或正式账本进展都会把两级计数清零；一轮中多个
 被拒字段仍只计一次；只读查询、等待或错误报告不是遍历进展，不会单独清零。暂停只属于当前进程，不把入口
 伪装成 covered、unreachable 或已完成。
-`route_to_source/route_to_page` 阶段若 Agent 返回空动作且没有稳定事实进展，拒绝消息会直接带当前 Page、目标 Page
-和已有路线的第一条边；这只是失败后的具体事实反馈，不自动执行该边、不指定坐标，也不强制下一工具。
+`route_to_source/route_to_page` 阶段若 Agent 返回空动作且没有稳定事实进展，已有路线时拒绝消息会直接带当前 Page、目标 Page
+和第一条边；同 Page 暂无路线时，任务上下文说明目标条件和需要自主寻找一个安全可见步骤。这些都不自动执行动作、
+不指定坐标，也不强制下一工具。
 同一任务还保存已经真实执行的精确状态—动作对。若 `task_id`、完整 before-frame 字节和规范化 GUI 动作
 全部相同，后续原样重放以 `repeat_task_action_on_same_frame` 在执行前拒绝；不同任务、画面、点位或动作仍开放，
 `navigate(wait)` 与分析工具不进入该集合。它不判断按钮语义，只阻止当前任务重访已经执行过的确定分支。

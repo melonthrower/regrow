@@ -421,6 +421,19 @@ def _region_probe_state_route_hint(
     return route
 
 
+def _can_discover_same_page_route(
+    host: AutonomousTraversalRuntime,
+    task: ExplorationTask,
+) -> bool:
+    """Let the Agent discover a missing local state transition from fresh pixels."""
+    return bool(
+        task.phase in {"route_to_page", "route_to_source"}
+        and task.page_name
+        and _page_key(task.page_name) == _page_key(host.protocol_map.current_page)
+        and _current_page_state_id(host)
+    )
+
+
 def _verified_page_route_hint(
     host: AutonomousTraversalRuntime,
     page_name: str,
@@ -967,7 +980,11 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
                     reason=current.reason,
                     route_hint=route_hint,
                 )
-                if phase == "locate_entry" or refreshed.route_hint:
+                if (
+                    phase == "locate_entry"
+                    or refreshed.route_hint
+                    or _can_discover_same_page_route(host, refreshed)
+                ):
                     host.exploration_task = refreshed
                     host.graph.stop_reason = ""
                     return
@@ -998,7 +1015,11 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
                             else "route_to_page"
                         ),
                     )
-                    if refreshed.phase != "route_to_page" or refreshed.route_hint:
+                    if (
+                        refreshed.phase != "route_to_page"
+                        or refreshed.route_hint
+                        or _can_discover_same_page_route(host, refreshed)
+                    ):
                         host.exploration_task = refreshed
                         host.graph.stop_reason = ""
                         return
@@ -1014,7 +1035,11 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
         if task_key not in host.task_creation_order:
             host.task_creation_order[task_key] = host.next_task_creation_order
             host.next_task_creation_order += 1
-        route_distance = len(task.route_hint) if task.route_hint else 10**6
+        discover_same_page_route = _can_discover_same_page_route(host, task)
+        route_distance = (
+            len(task.route_hint)
+            if task.route_hint else (1 if discover_same_page_route else 10**6)
+        )
         distance = (
             0
             if task.phase not in {"route_to_page", "route_to_source"}

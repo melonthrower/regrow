@@ -494,7 +494,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `semantic_graph_recorded=false`，不伪装成可遍历功能边；`max_actions` 已满时不得借此多执行一次 GUI 动作，
   但最后恢复动作之后的纯身份结算仍会完成。
 - 已知路线由 scheduler 直接放入 `task.route`；它仍只是建议，主 Agent 可按最新截图走更短路径，不再另占一轮
-  调用只读 `route_to`。
+  调用只读 `route_to`。同一 Page 内若目标 Region/Entry 只在其他已登记 State 可用而图中暂无转换，任务仍以空
+  `task.route` 派给主 Agent，并明确要求根据最新截图逐步发现一个安全局部转换；真实动作继续写入普通动作边，落到任一
+  满足目标条件的 State 后重新调度。跨 Page 未验证路线仍保持关闭。
 - 框架拒绝工具或动作时，完整 `detail` 留在 trace，下一轮只附
   `rejection={status,code,message}`。主 Agent 先按该事实反馈纠正，
   不原样重试。反馈不会额外改变所属任务的固定工具视图；下一步仍由主 Agent 决定。Click
@@ -504,8 +506,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   LONG_PRESS，该旧 Reviewer 拒绝只保留在 trace，不再进入模型的最近纠正历史。`finish_exploration` 被拒绝时，具体 `remaining` 缺口清单
   与 rejection 一起进入短期历史，不能只回传笼统的 `completion_evidence_missing`。
 - `route_to_source/route_to_page` 中空 `action` 且无稳定进展时，`stage_incomplete_no_action` 会从当前 task 的
-  `route_hint` 回传当前 Page、目标 Page 和第一条已知 `from/via/to`；Agent 根据最新截图决定直接执行、先定位，
-  或以 `report_record_error` 质疑路线。框架不自动重放该边、不生成坐标、不隐藏工具，也不强制 `action` 非空。
+  `route_hint` 回传当前 Page、目标 Page 和第一条已知 `from/via/to`；没有路线的同 Page 状态准备则由 task 上下文明确
+  当前目标仍未满足。Agent 根据最新截图决定直接执行、先定位，或以 `report_record_error` 质疑记录。框架不自动重放
+  动作、不生成坐标、不隐藏工具，也不强制 `action` 非空。
 - `report_record_error` 的首次调用按原合同保存。若同一 task、同一字节 frame、同一 error kind 已有一条
   `reported` 记录，后续只改 `subject/observed_problem` 的调用以 `duplicate_record_error_same_frame` 拒绝，
   并进入共享 5/10 边界；subject 不参与去重，frame/task/kind 任一变化后重新允许。它不判断报告真假，

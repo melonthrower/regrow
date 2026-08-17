@@ -57,7 +57,13 @@ class _Agent:
     backend_runs = []
 
 
-def _turn(page_name: str, *, identity: str) -> AutonomousTurn:
+def _turn(
+    page_name: str,
+    *,
+    identity: str,
+    variant_name: str = "default",
+    variant_identity: str = "",
+) -> AutonomousTurn:
     return AutonomousTurn(
         screen_name=page_name,
         previous=PreviousAssessment(
@@ -68,8 +74,10 @@ def _turn(page_name: str, *, identity: str) -> AutonomousTurn:
         registration=SurfaceRegistration(
             identity=identity,
             matched_page_name=page_name if identity == "known" else "",
-            variant_name="default",
-            variant_identity="new" if identity == "new" else "known",
+            variant_name=variant_name,
+            variant_identity=(
+                variant_identity or ("new" if identity == "new" else "known")
+            ),
         ),
     )
 
@@ -717,6 +725,58 @@ def test_hidden_incomplete_region_routes_to_its_recorded_state(tmp_path) -> None
     assert runtime.exploration_task.route_hint[-1]["via"] == "More"
     assert runtime.exploration_task.route_hint[-1]["provenance"] == (
         "landing_verified")
+
+
+def test_same_page_missing_state_route_is_dispatched_to_agent(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    target_state = _register_complete_page(
+        runtime, "Alarm", _png("white"), identity="new")
+    _add_region(
+        runtime,
+        "Alarm",
+        target_state.state_id,
+        "Time Setting Area",
+        coverage_complete=False,
+    )
+    target_ref = runtime.region_registry.region_ref(
+        "Alarm", "Time Setting Area")
+    overlay_screen = _png("blue")
+    canonical, issue = runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm with an open menu", identity="known",
+        matched_page_name="Alarm", surface_kind="page", regions=(),
+        screenshot=overlay_screen, variant_name="menu open",
+        variant_identity="new", visible_predicates=[], commit_regions=False)
+    assert (canonical, issue) == ("Alarm", "")
+    overlay_state = loop._register_scene(
+        runtime, overlay_screen, _turn(
+            "Alarm", identity="known", variant_name="menu open",
+            variant_identity="new"), "Alarm")
+    state = loop._region_state(runtime, "Alarm")
+    state.observe_frame(
+        loop.screenshot_frame_id(overlay_screen), overlay_state.state_id)
+    runtime.region_registry.bind(
+        page_name="Alarm",
+        region_name="Time Setting Area",
+        state_id=overlay_state.state_id,
+        equivalent_to_region_ref=target_ref,
+        reason="The same controls continue beneath the open menu.",
+    )
+
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_id == "survey:Alarm"
+    assert runtime.exploration_task.region_name == "Time Setting Area"
+    assert runtime.exploration_task.phase == "route_to_page"
+    assert runtime.exploration_task.route_hint == []
+    task_view = _exploration_map_view(
+        runtime, None, overlay_screen)["task"]
+    assert "没有已验证的状态转换路线" in task_view["route_status"]
+    assert "安全的可见步骤" in task_view["route_status"]
+    assert task_view["target_condition"] == (
+        "使“Time Setting Area”区域重新完整可见并可调查；"
+        "任一真实满足该条件的页面状态均可。"
+    )
 
 
 def test_unreachable_incomplete_region_does_not_mask_visible_sibling(

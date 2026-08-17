@@ -665,6 +665,14 @@ def _exploration_map_view(
             task_view["route"] = [{
                 key: edge.get(key) for key in ("from", "via", "to")
             } for edge in task.route_hint]
+        elif (
+            phase == "route_to_source"
+            and _page_key(task.page_name) == _page_key(bound_page)
+        ):
+            task_view["route_status"] = (
+                "当前页面已经是入口所属页面，但当前状态尚不满足入口定位条件，"
+                "且没有已验证的状态转换路线；请根据最新截图寻找一个安全的可见步骤。"
+            )
         try:
             entry = host.entry_ledger.get(task.entry_id)
         except KeyError:
@@ -672,6 +680,11 @@ def _exploration_map_view(
         else:
             task_view["operation"] = entry.operation or entry.target
             task_view["subject"] = entry.subject or entry.region_name
+            task_view["target_condition"] = (
+                f"使“{entry.operation or entry.target}”（对象："
+                f"{entry.subject or entry.region_name}）在“{entry.region_name}”"
+                "区域中重新清楚可见并可定位。"
+            )
             if entry.control_type == "input":
                 task_view["control_type"] = "input"
             page_modes = host.scope_state_ledger.page_mode_context(
@@ -735,6 +748,10 @@ def _exploration_map_view(
             task_view["resume_phase"] = task.phase
         if task.region_name:
             task_view["region"] = task.region_name
+            task_view["target_condition"] = (
+                f"使“{task.region_name}”区域重新完整可见并可调查；"
+                "任一真实满足该条件的页面状态均可。"
+            )
         page_modes = host.scope_state_ledger.page_mode_context(
             task.page_name)
         if page_modes:
@@ -755,6 +772,14 @@ def _exploration_map_view(
                 for key in ("from", "via", "to", "entry_id")
                 if edge.get(key) not in (None, "")
             } for edge in task.route_hint]
+        elif (
+            phase == "route_to_page"
+            and _page_key(task.page_name) == _page_key(bound_page)
+        ):
+            task_view["route_status"] = (
+                "当前页面名称已经符合任务，但目标区域在当前状态下尚不可完整调查，"
+                "且没有已验证的状态转换路线；请根据最新截图寻找一个安全的可见步骤。"
+            )
         page_memory = _page_memory_summary(host, task.page_name)
         if page_memory:
             task_view["page_memory"] = page_memory

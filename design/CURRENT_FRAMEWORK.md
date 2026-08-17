@@ -113,8 +113,8 @@ SoM 或第二套视觉 inventory，Region 与入口结论仍来自 VLM 对整图
 `coverage_complete=true` Region 必须有 accepted audit 才能完成；审计及其 `coverage_basis` 持久化在
 `autonomous_regions.json` v4 的 `entry_review_audits`。
 若当前正式区块已与其他页面实例共享 `region_ref`，入口审核器还会收到该区块下本轮前已存在的
-规范入口精简列表 `shared_region_entries`；列表以唯一共享区块为单位，明确当前页面实例、共同的 `region_ref` 和规范区块名。
-每个入口的 `evidence_page` 只记录证据来自哪个页面，不构成另一套区块或入口版本。审核器只有在当前可见候选确实是其中某个入口的另一页面实例时，
+规范入口精简列表 `shared_region_entries`；每组只包含当前正式区块的名称、描述和其中已有的入口。
+页面实例、内部区块编号和证据来源继续由框架保存，不重复发送给审核器。审核器只有在当前可见候选确实是其中某个入口的另一页面实例时，
 才回传其精确 `equivalent_to_entry_id` 和具体功能对应理由；框架再校验该编号确实由当前共享区块提供。
 规范入口即使尚待探索也可被绑定，因而不会因换页重复建任务；已验证代表才允许直接继承结果并形成推断证据。
 页面、文字或布局相似不自动建立关系，也没有新增专门模型角色。

@@ -274,8 +274,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   但不自动保留。Reviewer 只保留服务于应用主要用途、会展开或切换独立功能表面的入口；纯说明、参考或
   非功能元信息不进入功能图。未知容器可先保留，展开后的分支再按该边界裁决。
   当前待审区块若已映射到跨页共享 `region_ref`，请求还包含该区块中本轮前已有的
-  `shared_region_entries`。每组明确当前页面实例、共同的 `region_ref` 和规范区块名；入口中的 `evidence_page` 仅表示
-  证据来源，不形成来源区块或另一版本。审核器可用精确 `equivalent_to_entry_id` 把当前可见候选登记为同一规范入口的
+  `shared_region_entries`。每组只包含当前正式区块的名称、描述和其中已有的入口；页面实例、内部区块编号和证据来源
+  继续由框架保存，不重复发送。审核器可用精确 `equivalent_to_entry_id` 把当前可见候选登记为同一规范入口的
   页面状态实例；框架校验该编号来自当前共享区块。代表尚未验证时只共享原 `explore_entry` 任务，
   代表验证后页面实例才同步为推断覆盖；这不会把区块相同或文本相似当作入口相同，也不增加模型调用。
 - Local HTML fresh run 可选
@@ -1477,7 +1477,7 @@ backed by a private State and representative screenshot. Exact screenshot
 digests remain internal evidence for freshness and byte-identical retry checks;
 they never create, shortlist or merge Page, Variant or Region identity.
 
-自主区块记忆分为两层：每个页面保存本地可见实例及其覆盖情况，`AutonomousRegionRegistry` 保存跨页共享区块。页面调查时，模型可以引用框架提供的 `region_ref` 并说明合并理由；框架不会根据文字、位置、边界框或截图相似度自动合并。共享关系提交后，入口审核器会收到该精确区块的精简 `shared_region_entries`。每组明确当前页面实例、共同的 `region_ref` 和规范区块名；入口中的 `evidence_page` 只表示证据来源，不形成来源区块或另一版本。审核器可用 `equivalent_to_entry_id` 将当前可见候选绑定到本轮前已有的规范入口：尚待探索的代表与当前实例共用一条任务，已验证代表还可以提供推断结果。页面记录仍只负责截图、状态和覆盖证据。精确 `explore_entry` 阶段的后备工具 `reuse_entry_result` 仍只接受已验证代表。
+自主区块记忆分为两层：每个页面保存本地可见实例及其覆盖情况，`AutonomousRegionRegistry` 保存跨页共享区块。页面调查时，模型可以引用框架提供的 `region_ref` 并说明合并理由；框架不会根据文字、位置、边界框或截图相似度自动合并。共享关系提交后，入口审核器会收到该精确区块的精简 `shared_region_entries`；每组只包含当前正式区块的名称、描述和其中已有的入口。页面实例、内部区块编号和证据来源继续由框架保存，不重复发送。审核器可用 `equivalent_to_entry_id` 将当前可见候选绑定到本轮前已有的规范入口：尚待探索的代表与当前实例共用一条任务，已验证代表还可以提供推断结果。精确 `explore_entry` 阶段的后备工具 `reuse_entry_result` 仍只接受已验证代表。
 
 每次通过的入口审核都会根据区块内归一化的控件类型和目标签名发布覆盖版本。只有动作前后批量区块映射明确给出一对一延续关系，而且新页面实例报告完全相同的签名时，才继承该版本。签名改变后仍执行普通的本地入口审核并发布新版本；名称相同或普通语义绑定本身不继承覆盖。入口身份共享与已验证结果复用始终是两个独立的显式裁决。
 

@@ -780,7 +780,7 @@ ENTRY_REVIEW_SPECIALIST_PROMPT = """\
 
 每个入口只能归属一个功能区域，按它实际服务的功能确定归属，不能按距离猜测。同一个可见控件只保留一次；不同控件即使到达相似页面也不能因此合并。覆盖判断只依据最新截图，不猜测隐藏控件。
 
-shared_region_entries 按唯一共享区块列出已有规范入口，current_region 是当前页面上的区块实例，shared_region_ref/shared_region_name 是它们共同的区块身份；evidence_page 只说明入口证据首次来自哪个页面，不代表另一版本。代表可能仍待探索。当前候选是其中某个入口在本页的另一次出现，且控件角色、参数意义和功能一致时，在 independent_entries 的该项填写精确 equivalent_to_entry_id 和具体 equivalence_reason；它将共享同一条探索任务，已验证结果才会直接复用。仅页面不同或当前选中态不同不要求新建任务。同属一个区块、文字相似或到达相似页面都不足以绑定，存在来源上下文或状态依赖冲突时不要填写等价字段。
+shared_region_entries 按当前正式区块列出区块名称、描述及其中已有的规范入口；页面实例、内部区块编号和证据来源不在这里重复。代表可能仍待探索。当前候选是其中某个入口在本页的另一次出现，且控件角色、参数意义和功能一致时，在 independent_entries 的该项填写精确 equivalent_to_entry_id 和具体 equivalence_reason；它将共享同一条探索任务，已验证结果才会直接复用。仅页面不同或当前选中态不同不要求新建任务。同属一个区块、文字相似或到达相似页面都不足以绑定，存在来源上下文或状态依赖冲突时不要填写等价字段。
 
 independent_entries 返回仍成立以及截图中明确漏报的入口，使用已提供的原始区域名和可见 target。deferred_entries 只放因遮挡、裁切或模糊而无法判断的原候选；deferred_regions 只放因此无法可靠检查入口覆盖的区域。reason 必须逐项说明保留、剔除、补充或延期的具体功能依据；主 Agent 理由与裁决矛盾时令 reason_consistent=false。
 """

@@ -502,30 +502,18 @@ def _stage_main_agent_page_update(
             resolved_drop_keys.add(item_key)
     shared_region_entries = []
     for region_name in coverage_audit_regions:
-        region_ref = host.region_registry.region_ref(
-            scene.page_name, region_name)
-        region_group = next((
-            item for item in host.region_registry.candidates()
-            if item.get("region_ref") == region_ref
-        ), {})
-        representative_region = region_group.get("representative") or {}
-        entries = []
-        for candidate in _shared_region_entry_candidates(
+        entries = [{
+            key: value for key, value in candidate.items()
+            if key not in {"page", "region"}
+        } for candidate in _shared_region_entry_candidates(
             host, scene.page_name, region_name,
-        ):
-            entries.append({
-                "evidence_page": candidate.get("page") or "",
-                **{
-                    key: value for key, value in candidate.items()
-                    if key not in {"page", "region"}
-                },
-            })
+        )]
         if entries:
+            formal_region = formal_by_key.get(_page_key(region_name)) or {}
             shared_region_entries.append({
-                "current_region": region_name,
-                "shared_region_ref": region_ref,
-                "shared_region_name": str(
-                    representative_region.get("region_name") or region_name),
+                "region_name": region_name,
+                "description": str(
+                    formal_region.get("summary") or "").strip(),
                 "entries": entries,
             })
     host.pending_entry_review = {
@@ -624,7 +612,7 @@ def _apply_entry_review(
     for region_group in pending.get("shared_region_entries") or []:
         if not isinstance(region_group, dict):
             continue
-        region_key = _page_key(region_group.get("current_region"))
+        region_key = _page_key(region_group.get("region_name"))
         if not region_key:
             continue
         for candidate in region_group.get("entries") or []:

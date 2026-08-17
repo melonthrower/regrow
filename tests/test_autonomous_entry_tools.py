@@ -71,27 +71,28 @@ def test_temporary_bbox_is_observation_evidence_and_not_resumed() -> None:
     assert restored.get("ae1").bbox_frame_id == ""
 
 
-def test_coverage_signature_uses_exact_operation_subject_and_control_type(
+def test_coverage_signature_keeps_distinct_visible_entry_targets(
 ) -> None:
     assert _coverage_entry_signature([
         {
-            "target": "Photo 1",
-            "operation": "Open media item",
-            "subject": "Media item",
+            "target": "Primary trigger",
+            "operation": "Open item",
+            "subject": "Item",
         },
         {
-            "target": "Photo 2",
-            "operation": "Open media item",
-            "subject": "Media item",
+            "target": "Secondary trigger",
+            "operation": "Open item",
+            "subject": "Item",
         },
         {
-            "target": "Photo 1",
-            "operation": "Select media item",
-            "subject": "Media item",
+            "target": "Primary trigger",
+            "operation": "Select item",
+            "subject": "Item",
         },
     ]) == [
-        "control:open media item:media item",
-        "control:select media item:media item",
+        "control:open item:item:primary trigger",
+        "control:open item:item:secondary trigger",
+        "control:select item:item:primary trigger",
     ]
 
 

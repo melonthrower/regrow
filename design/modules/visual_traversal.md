@@ -427,11 +427,12 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Region State 写入、Registry bind 和全局 ref remap 以同一内存事务执行；异常时恢复所有 Page 的完整 State（包括
   当前 frame/bbox）及 Registry，不能用会主动丢弃瞬时几何的 resume restore 充当事务回滚。
   每项正式 Entry 用简短 `operation` 表示用户操作、`subject` 表示语义对象，`target` 只保存当前可点击的代表目标。
-  重复邮件、照片等内容实例，或仅改变同一控件参数值的重复实例，只登记一种操作和一个代表目标；执行/暂停/恢复/重置/
+  共享同一交互模板、用户意图和预期效果，且仅内容实例或参数值不同的目标，只登记一种操作和一个代表目标；执行/暂停/恢复/重置/
   切换当前功能等效果不同的安全核心操作保持为独立 Entry。当前模型响应必须提供三个字段；旧 checkpoint 和 fixture
   分别从 `target`、所属 Region 回退 `operation`、`subject`。
   `operation` 和 `subject` 会投影给入口审核器、主 Agent 当前任务、共享 Region 候选、同 Region 待办、点击复核和可读历史。
-  共享 Region 覆盖签名精确使用 `operation + subject + control_type`，框架不做模糊文字归并。
+  共享 Region 覆盖签名精确使用 `operation + subject + control_type + target`，框架不做模糊文字归并；语义相同但入口身份不同的
+  可见控件仍分别保留，只有主 Agent 或复核器根据通用同质条件显式裁决后才复用结果。
   keep/add/defer 都为空合法。
   补项不能在复核阶段新建 Region。框架不按字符串替 Reviewer 分类，也不逐项调 specialist；但完成检查要求每个
   `coverage_complete=true` Region 在 `autonomous_regions.json.entry_review_audits` 中有 accepted audit。显式正数

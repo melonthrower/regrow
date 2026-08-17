@@ -1234,7 +1234,7 @@ unapproved-Region reports remain absent.
   `shared_region_entries` 中本轮前已存在的精确编号绑定同一规范入口：未验证代表只合并任务身份，已验证代表才同时
   复用真实结果。若一个已经登记但尚未绑定的精确 `explore_entry` 任务后来取得了已验证候选，它仍可调用
   `reuse_entry_result` 建立推断关系。两条路径都要求明确的主代理或审核器裁决和相同 `region_ref`，框架不按字符串猜测。
-  accepted Entry Review 会为共享 Region 发布一个按 `operation + subject + control_type` 精确归一化的覆盖版本，
+  accepted Entry Review 会为共享 Region 发布一个按 `operation + subject + control_type + target` 精确归一化的覆盖版本，
   不按文字相近程度猜测同质关系。只有动作前后批量 Region
   Mapping 明确给出一对一持续关系，且新 occurrence 报告的入口签名与来源版本完全一致时，才继承该调查/审核覆盖；普通
   名称相同、位置相近、相似布局或单独的跨页等价声明均不会继承。新增、缺少或改变核心入口时仍进入当前页 Entry Review，

@@ -26,7 +26,7 @@ from .autonomous_turn import EntryReview, ObservedScene, PageUpdate, _page_key
 
 
 def _coverage_entry_signature(items: Sequence[Any]) -> List[str]:
-    """Return the stable operation/subject set used by one coverage version."""
+    """Return the exact visible Entry set used by one coverage version."""
     signature = set()
     for item in items:
         if isinstance(item, dict):
@@ -44,10 +44,11 @@ def _coverage_entry_signature(items: Sequence[Any]) -> List[str]:
             control_type = getattr(item, "control_type", "")
         operation_key = _page_key(operation)
         subject_key = _page_key(subject)
-        if operation_key and subject_key:
+        target_key = _page_key(target)
+        if operation_key and subject_key and target_key:
             signature.add(
                 f"{str(control_type or 'control').strip()}:"
-                f"{operation_key}:{subject_key}")
+                f"{operation_key}:{subject_key}:{target_key}")
     return sorted(signature)
 
 

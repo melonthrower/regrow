@@ -1335,9 +1335,16 @@ def test_main_prompt_requires_before_after_grounded_landing_assessment() -> None
     assert "当前任务历史用于理解已经尝试的路线、操作参数" in AUTONOMOUS_PROMPT
     assert "不能复用旧截图中的坐标" in AUTONOMOUS_PROMPT
     assert "复核意见用于讨论，不会替代你的视觉观察" in AUTONOMOUS_PROMPT
-    assert "不同意时用具体可见证据说明并保留相应候选" in (
+    assert "不能复述成“最新截图显示”" in AUTONOMOUS_PROMPT
+    assert "先独立描述最新截图中的争议对象" in (
         _entry_review_feedback_text({"status": "disagreement"}))
+    assert "不能用 omitted_regions 删除" in _entry_review_feedback_text({
+        "status": "disagreement",
+        "deferred_regions": ["Top Navigation Bar"],
+    })
     assert "候选控件在最新截图中清楚可见时" in (
+        ENTRY_REVIEW_SPECIALIST_PROMPT)
+    assert "必须同时写入 deferred_entries" in (
         ENTRY_REVIEW_SPECIALIST_PROMPT)
     assert "当前阶段已经完成时，不执行其他动作" in AUTONOMOUS_PROMPT
     settlement = protocol_prompt_for(

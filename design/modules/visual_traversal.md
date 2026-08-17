@@ -313,9 +313,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `name/identity`；下一轮 Variant `screen` 只含 material Variant 的 `name/identity/visible_predicates`；普通阶段才同时回显
   已确认的 Page 与 Variant。顶层 reason 用简短自然语言解释当前判断、阶段结论和本轮选择，保存到结构化 trace；
   框架只检查非空，不用关键词审核真值。
-  复核意见不替代主 Agent 对最新截图的直接观察；若两者冲突，主 Agent 要在 reason 中点名争议对象和具体可见证据，
-  据此保留或修订提案，再交回复核器继续同一讨论。入口复核器不能以“未显示”剔除最新截图中清楚可见的候选；
-  看不清时必须延期，不能断言候选不存在。
+  复核意见不替代主 Agent 对最新截图的直接观察；若两者冲突，主 Agent 先独立说明截图事实，再点名争议对象逐项比较。
+  复核器提到但截图中看不到的对象不能被复述成当前可见事实。入口复核器不能以“未显示”剔除清楚可见的候选；
+  若用视觉不足解释原候选，结构化结果必须将它延期而不是删除。延期区域和候选保持待办，取得新的清晰截图后再复核，
+  不能用 `omitted_regions` 删除或据此关闭覆盖。
   `identity=known` 时内部 matched Page 直接派生为 `screen.name`；主响应中的旧 `matched_page_name` 输入不再
   覆盖这项合同。Page Identity specialist 的独立候选比较和 matched 证据仍走专用结果。
   当前 turn 的内部 Page binding 不再携带恒为空的 Region 数组、恒为 `other` 的 surface kind，也不保留始终等于

@@ -61,9 +61,10 @@ survey/entry/completion，避免部分提交把纠正轮提前推入 `completion
 完成阶段才收到全局复核事实以及旧 checkpoint 中仍未解决的只读审计警告；不再每轮同时发送全局图和
 整页 Region 账本。
 Qwen 的工具目录不再重复参数 schema；参数只在同轮输出结构中出现一次。
-各复核器的结论是带具体理由的讨论意见，不覆盖主 Agent 对最新截图的直接观察。两者冲突时，主 Agent 必须点名
-争议对象和可见证据，据此保留或修订提案；不能只因复核器这样判断就照抄或删除。入口复核器也不能把最新截图中
-清楚可见的候选说成“未显示”；确实看不清时应延期，而不是断言不存在。
+各复核器的结论是带具体理由的讨论意见，不覆盖主 Agent 对最新截图的直接观察。两者冲突时，主 Agent 先独立说明
+截图事实，再点名争议对象并逐项比较；复核器提到但截图中看不到的对象不能被复述成当前可见事实。入口复核器不能把
+清楚可见的候选说成“未显示”；若用视觉不足解释原候选，结构化结果必须将它延期而不是删除。延期区域和候选保持待办，
+取得新的清晰截图后再复核，不能据此从页面划分中删除。
 Page Identity 与 Click Reviewer 的完整判别细则位于各工具 description/内部 specialist Prompt。身份采用两步协议：
 `identify_page` 的 `screen` 只有 Page `name/identity`，不接收或输出 Variant；确认后 `identify_variant` 的 `screen`
 只有 material Variant，Page 由框架保存的选择给定。已知 Page 只投影自己的 Variant；新 Page 投影空候选。

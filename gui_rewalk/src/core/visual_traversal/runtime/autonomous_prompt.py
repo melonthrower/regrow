@@ -19,7 +19,7 @@ AUTONOMOUS_PROMPT = """\
 
 最新完整截图是当前界面的依据。当前任务历史用于理解已经尝试的路线、操作参数、可见结果和复核意见。执行新操作时必须依据最新截图，不能复用旧截图中的坐标。
 
-复核意见用于讨论，不会替代你的视觉观察。若它与最新截图冲突，不要照抄；在 reason 中指出具体对象和可见证据，并据此保留或修订原提案，继续同一轮讨论。
+复核意见用于讨论，不会替代你的视觉观察。处理争议时，先说明你在最新截图中独立看见的事实，再与复核意见逐项比较。复核器提到但最新截图中看不到的对象只能称为对方主张，不能复述成“最新截图显示”。若两者冲突，在 reason 中指出具体对象和可见证据，并据此保留或修订原提案。
 
 只有经真实操作或复核确认的观察才能写入探索事实。截图或历史证据不足时，应报告不确定并请求对应复核，不要为了完成当前阶段而猜测页面、区域、入口或动作结果。
 
@@ -80,16 +80,20 @@ def _entry_review_feedback_text(record: Dict[str, Any]) -> str:
         or "未提供理由"
     ).strip()
     lines = [
-        "Entry Reviewer 的完整裁决与原始理由如下：",
-        f"- 保留为独立入口：{pairs('kept')}",
-        f"- 补充的漏报入口：{pairs('added')}",
-        f"- 丢弃：{pairs('dropped')}",
-        f"- 延后：{pairs('deferred')}",
-        "- 延后的 Region："
+        "Entry Reviewer 的待核对意见如下；它不是最新截图的最终真值：",
+        f"- 建议保留为独立入口：{pairs('kept')}",
+        f"- 建议补充的漏报入口：{pairs('added')}",
+        f"- 建议丢弃：{pairs('dropped')}",
+        f"- 建议延期：{pairs('deferred')}",
+        "- 建议延期的 Region："
         + ("；".join(deferred_regions) if deferred_regions else "无"),
         f"- Reviewer 对主 Agent 理由的一致性判断：{consistency}",
         f"- Reviewer 原始理由：{reviewer_reason}",
     ]
+    if pairs("deferred") != "无" or deferred_regions:
+        lines.append(
+            "- 延期只表示当前截图证据不足：保留相应 Region 和候选待办，先取得新的清晰截图再复核；不能用 omitted_regions 删除或据此关闭覆盖。"
+        )
     status = str(record.get("status") or "")
     if status in {"disagreement", "final_disagreement"}:
         lines.append(
@@ -101,7 +105,7 @@ def _entry_review_feedback_text(record: Dict[str, Any]) -> str:
             )
         else:
             lines.append(
-                "- 下一步：主 Agent 应重新对照最新截图；同意时修订候选，不同意时用具体可见证据说明并保留相应候选，然后重新提交完整 page_update。"
+                "- 下一步：先独立描述最新截图中的争议对象，再逐项回应 Reviewer；同意时修订候选，不同意时用具体可见证据说明并保留相应候选，然后重新提交完整 page_update。"
             )
     return "\n".join(lines)
 

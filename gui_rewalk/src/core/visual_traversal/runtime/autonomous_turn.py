@@ -559,12 +559,32 @@ def parse_turn(
             return None, f"invalid {prefix}.scope_type"
         if change_kind not in {"structure", "state", "value"}:
             return None, f"invalid {prefix}.change_kind"
-        text_values: Dict[str, str] = {}
-        for field_name in ("scope_name", "before_value", "after_value"):
-            value = raw_scope_effect.get(field_name)
-            if not isinstance(value, str) or not value.strip():
-                return None, f"{prefix}.{field_name} must be a non-empty string"
-            text_values[field_name] = value.strip()
+        scope_name = raw_scope_effect.get("scope_name")
+        if not isinstance(scope_name, str) or not scope_name.strip():
+            return None, f"{prefix}.scope_name must be a non-empty string"
+        value_fields = {"before_value", "after_value"}
+        missing_value_fields = sorted(
+            value_fields - raw_scope_effect.keys())
+        if missing_value_fields:
+            return None, (
+                f"{prefix} requires fields: {missing_value_fields}")
+        non_string_value_fields = sorted(
+            field_name for field_name in value_fields
+            if not isinstance(raw_scope_effect[field_name], str)
+        )
+        if non_string_value_fields:
+            return None, (
+                f"{prefix} value fields must be strings: "
+                f"{non_string_value_fields}"
+            )
+        text_values = {
+            "scope_name": scope_name.strip(),
+            "before_value": raw_scope_effect["before_value"].strip(),
+            "after_value": raw_scope_effect["after_value"].strip(),
+        }
+        if _page_key(text_values["before_value"]) == _page_key(
+                text_values["after_value"]):
+            return None, f"{prefix} requires distinct before/after values"
         raw_selected = raw_scope_effect.get("selected_region_names", [])
         if not isinstance(raw_selected, list) or not all(
                 isinstance(item, str) for item in raw_selected):

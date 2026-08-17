@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import networkx as nx
@@ -25,6 +26,9 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scope_state import 
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
     _entry_source_route,
 )
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_schema import (
+    RESPONSE_SCHEMA,
+)
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_turn import (
     ObservedScene,
     ObservedScopeEffect,
@@ -47,7 +51,7 @@ def _pending() -> PendingAction:
 
 
 def test_scope_effect_parser_accepts_multiple_generic_scopes() -> None:
-    turn, error = parse_turn({
+    payload = {
         "screen": {
             "name": "Page", "identity": "known",
             "variant": {
@@ -65,7 +69,7 @@ def test_scope_effect_parser_accepts_multiple_generic_scopes() -> None:
             "effects": [
                 {
                     "scope_type": "region", "scope_name": "First",
-                    "change_kind": "value", "before_value": "1",
+                    "change_kind": "value", "before_value": "",
                     "after_value": "2",
                 },
                 {
@@ -76,12 +80,26 @@ def test_scope_effect_parser_accepts_multiple_generic_scopes() -> None:
             ],
         },
         "action": None,
-    }, has_previous=True)
+    }
+    turn, error = parse_turn(payload, has_previous=True)
 
     assert error == ""
     assert turn is not None
     assert [effect.scope_type for effect in turn.previous.effects] == [
         "region", "app_state"]
+    assert turn.previous.effects[0].before_value == ""
+    effect_properties = RESPONSE_SCHEMA["properties"]["previous_action"][
+        "properties"]["effects"]["items"]["properties"]
+    assert "minLength" not in effect_properties["before_value"]
+    assert "minLength" not in effect_properties["after_value"]
+
+    unchanged_payload = deepcopy(payload)
+    unchanged_payload["previous_action"]["effects"][0]["after_value"] = ""
+    unchanged_turn, unchanged_error = parse_turn(
+        unchanged_payload, has_previous=True)
+    assert unchanged_turn is None
+    assert unchanged_error == (
+        "previous_action.effects[0] requires distinct before/after values")
 
 
 def test_only_structure_effects_invalidate_the_named_regions() -> None:

@@ -61,6 +61,9 @@ survey/entry/completion，避免部分提交把纠正轮提前推入 `completion
 完成阶段才收到全局复核事实以及旧 checkpoint 中仍未解决的只读审计警告；不再每轮同时发送全局图和
 整页 Region 账本。
 Qwen 的工具目录不再重复参数 schema；参数只在同轮输出结构中出现一次。
+各复核器的结论是带具体理由的讨论意见，不覆盖主 Agent 对最新截图的直接观察。两者冲突时，主 Agent 必须点名
+争议对象和可见证据，据此保留或修订提案；不能只因复核器这样判断就照抄或删除。入口复核器也不能把最新截图中
+清楚可见的候选说成“未显示”；确实看不清时应延期，而不是断言不存在。
 Page Identity 与 Click Reviewer 的完整判别细则位于各工具 description/内部 specialist Prompt。身份采用两步协议：
 `identify_page` 的 `screen` 只有 Page `name/identity`，不接收或输出 Variant；确认后 `identify_variant` 的 `screen`
 只有 material Variant，Page 由框架保存的选择给定。已知 Page 只投影自己的 Variant；新 Page 投影空候选。
@@ -151,6 +154,7 @@ bbox 与 Registry，不能留下半合并关系。
 Registry 为每个 occurrence 保存稳定 `occurrence_ref`、通用 Region 状态和真实动作转换；代表实例的真实动作提供
 verified 证据，其他同质实例保留 `inference_source_occurrence_ref`，不冒充重复点击证据。Entry 保存 owner Region、代表 occurrence
 和可出现的局部 `required_states`。动作结算可用紧凑 `effects[]` 逐项报告多个已知范围的 `structure/state/value` 影响；
+其中前后值必须是已提供的字符串，可以用 `""` 表示截图中的空值，但二者必须不同。
 Region 影响必须绑定来源页正式 Region，框架只使 `structure` 对应区域覆盖失效，`state/value` 只保存真实观察。
 页面交互模式只保存已发现值、临时选择成员和真实进入/退出转换，不把选择组合建成 Variant；非初始模式中发现的 Entry
 保存模式要求，调度只复用真实验证过的转换。应用级状态不随页面路由清空，同值跨页面观察只作为持续性证据。

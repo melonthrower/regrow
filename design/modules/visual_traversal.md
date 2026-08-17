@@ -313,6 +313,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `name/identity`；下一轮 Variant `screen` 只含 material Variant 的 `name/identity/visible_predicates`；普通阶段才同时回显
   已确认的 Page 与 Variant。顶层 reason 用简短自然语言解释当前判断、阶段结论和本轮选择，保存到结构化 trace；
   框架只检查非空，不用关键词审核真值。
+  复核意见不替代主 Agent 对最新截图的直接观察；若两者冲突，主 Agent 要在 reason 中点名争议对象和具体可见证据，
+  据此保留或修订提案，再交回复核器继续同一讨论。入口复核器不能以“未显示”剔除最新截图中清楚可见的候选；
+  看不清时必须延期，不能断言候选不存在。
   `identity=known` 时内部 matched Page 直接派生为 `screen.name`；主响应中的旧 `matched_page_name` 输入不再
   覆盖这项合同。Page Identity specialist 的独立候选比较和 matched 证据仍走专用结果。
   当前 turn 的内部 Page binding 不再携带恒为空的 Region 数组、恒为 `other` 的 surface kind，也不保留始终等于
@@ -324,7 +327,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `PendingAction` 顶层重复一份从未读取的 `before_path`。
   存在待结算真实 GUI 动作时要求 `previous_action` 给出
   `outcome/reason/matches_intent/failure_kind/business_effect`，并可用紧凑 `effects[]` 逐项报告已知区域、页面交互模式和应用级状态的
-  `structure/state/value` 影响；只有结构影响令对应区域覆盖失效，其他影响只保存真实观察。旧 `visible_effect` 仅作兼容范围说明；其中 `business_effect`
+  `structure/state/value` 影响；`before_value/after_value` 必须是已提供的字符串，可以用 `""` 表示截图中的空值，但二者必须不同。只有结构影响令对应区域覆盖失效，其他影响只保存真实观察。旧 `visible_effect` 仅作兼容范围说明；其中 `business_effect`
   只能报告前后图都可见且能解析到正式 effect Region 的业务变化，否则为 null。存在待审提案时才要求只含
   `decision/reason` 的 `previous_tool_review`；拒绝后的完整修正依据直接写入 reason，不再维护重复的
   `correction` 字段。`page_update` 只在发现页面增量时提交；`task_progress/loop_assessment`

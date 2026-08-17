@@ -39,6 +39,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_tools import
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_prompt import (
     AUTONOMOUS_PROMPT,
+    _entry_review_feedback_text,
     _history_summary,
     build_prompt,
 )
@@ -47,6 +48,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_page_update import 
     _normalize_page_region_item,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_protocol import (
+    ENTRY_REVIEW_SPECIALIST_PROMPT,
     PAGE_ONLY_IDENTITY_RESPONSE_SCHEMA,
     PAGE_IDENTITY_RESPONSE_SCHEMA,
     available_tool_catalog,
@@ -1332,6 +1334,11 @@ def test_main_prompt_requires_before_after_grounded_landing_assessment() -> None
     assert "最新完整截图、当前任务和当前任务历史" in AUTONOMOUS_PROMPT
     assert "当前任务历史用于理解已经尝试的路线、操作参数" in AUTONOMOUS_PROMPT
     assert "不能复用旧截图中的坐标" in AUTONOMOUS_PROMPT
+    assert "复核意见用于讨论，不会替代你的视觉观察" in AUTONOMOUS_PROMPT
+    assert "不同意时用具体可见证据说明并保留相应候选" in (
+        _entry_review_feedback_text({"status": "disagreement"}))
+    assert "候选控件在最新截图中清楚可见时" in (
+        ENTRY_REVIEW_SPECIALIST_PROMPT)
     assert "当前阶段已经完成时，不执行其他动作" in AUTONOMOUS_PROMPT
     settlement = protocol_prompt_for(
         "explore_entry", "locate_entry", has_pending_action=True)

@@ -421,10 +421,10 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                 "enum": ["structure", "state", "value"],
                             },
                             "before_value": {
-                                "type": "string", "minLength": 1,
+                                "type": "string",
                             },
                             "after_value": {
-                                "type": "string", "minLength": 1,
+                                "type": "string",
                             },
                             "selected_region_names": {
                                 "type": "array",

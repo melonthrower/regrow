@@ -27,6 +27,7 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_execution im
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_context import (
     _exploration_map_view,
+    _page_entry_history,
     _region_probe_capability_evidence,
     _region_probe_effect_memory,
     _region_probe_ref,
@@ -1899,14 +1900,17 @@ def test_survey_catalog_has_no_region_specialist_and_scroll_uses_current_point(
         "name", "summary", "coverage_complete", "entries",
     ]
     assert set(region["properties"]) == {
-        "name", "summary", "coverage_complete", "entries",
+        "name", "summary", "coverage_complete", "same_group_as", "entries",
     }
     entry = region["properties"]["entries"]["items"]
-    assert "binds them to this Region automatically" in region[
+    assert "框架自动绑定到父区域" in region[
         "properties"]["entries"]["description"]
-    assert "static content" in entry["properties"]["target"]["description"]
-    assert entry["required"] == ["target"]
-    assert set(entry["properties"]) == {"target", "control_type"}
+    assert "一个代表目标" in entry[
+        "properties"]["target"]["description"]
+    assert entry["required"] == ["target", "operation", "subject"]
+    assert set(entry["properties"]) == {
+        "target", "operation", "subject", "control_type",
+    }
     assert entry["additionalProperties"] is False
 
 
@@ -3234,6 +3238,8 @@ def test_entry_reviewer_reuses_region_entry_after_region_mapping(
         representative_id, pending_representative_id,
     ]
     assert exposed_entries[0]["destination"] == "Timer"
+    assert exposed_entries[0]["operation"] == "Timer tab"
+    assert exposed_entries[0]["subject"] == "Navigation"
     assert "destination" not in exposed_entries[1]
     reviewer_calls = []
     runtime.entry_reviewer = lambda request: reviewer_calls.append(request) or {
@@ -6065,8 +6071,12 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     ]
     independent_description = review_properties["independent_entries"]["description"]
     deferred_description = review_properties["deferred_entries"]["description"]
-    assert "Exhaustive" in independent_description
-    assert "new visible targets omitted from candidates" in independent_description
+    assert "当前可见、安全且不同质" in independent_description
+    assert "候选漏报的操作" in independent_description
+    independent_item = review_properties["independent_entries"]["items"]
+    assert independent_item["required"] == [
+        "region_name", "target", "operation", "subject",
+    ]
     assert "obscured, cropped, or visually unclear" in deferred_description
     assert "missed_entries" not in review_properties
 
@@ -8057,6 +8067,12 @@ def test_entry_review_can_add_visible_entries_omitted_by_page_survey(
     assert [item["name"] for item in view["pending_entry_review"]["regions"]] == [
         "Top Navigation Bar", "World Clock Content",
     ]
+    assert view["pending_entry_review"]["candidates"] == [{
+        "region_name": "World Clock Content",
+        "operation": "Add World Clock button",
+        "subject": "World Clock Content",
+        "target": "Add World Clock button",
+    }]
 
     issue = loop._apply_entry_review(
         runtime,
@@ -8621,6 +8637,8 @@ def test_reviewer_unsafe_task_is_recorded_without_repeated_dispatch(
         "page_name": "Alarm",
         "region_name": "Alarm List",
         "target": "Delete Button",
+        "operation": "Delete Button",
+        "subject": "Alarm List",
         "control_type": "control",
         "current_value": "",
     }
@@ -11225,9 +11243,21 @@ def test_verified_entry_covers_same_operation_parameter_siblings(
         frame_id=loop.screenshot_frame_id(before["screenshot"]),
         owner_region_ref=device_sounds_ref,
         observations=[
-            {"target": "Argon"},
-            {"target": "Silent"},
-            {"target": "Barium"},
+            {
+                "target": "Argon",
+                "operation": "Select alarm sound",
+                "subject": "Alarm sound",
+            },
+            {
+                "target": "Silent",
+                "operation": "Select alarm sound",
+                "subject": "Alarm sound",
+            },
+            {
+                "target": "Barium",
+                "operation": "Select alarm sound",
+                "subject": "Alarm sound",
+            },
         ],
     ).added == ["ae1", "ae2", "ae3"]
     runtime.click_reviewer = lambda _request: {
@@ -11238,6 +11268,10 @@ def test_verified_entry_covers_same_operation_parameter_siblings(
         "risk": "safe",
         "reason": "The point is centered on the visible Argon row.",
     }
+    readable_history = _page_entry_history(runtime, "Alarm sound")
+    assert "“Select alarm sound”操作" in readable_history
+    assert "对象是“Alarm sound”" in readable_history
+    assert "代表目标为“Argon”" in readable_history
 
     graph = loop.run_autonomous_traversal(runtime, before)
 
@@ -11251,14 +11285,27 @@ def test_verified_entry_covers_same_operation_parameter_siblings(
         assert record.same_operation_source_entry_id == "ae1"
         assert record.representative_entry_id == ""
     pending_views = [
-        values["exploration_map"]["pending_action"]
+        values["exploration_map"]
         for _screenshot, _history, values in _agent.calls
         if (values.get("exploration_map") or {}).get("pending_action")
     ]
-    assert pending_views[-1]["same_region_pending_entries"] == [
-        {"entry_id": "ae2", "target": "Silent"},
-        {"entry_id": "ae3", "target": "Barium"},
+    assert pending_views[-1]["pending_action"][
+        "same_region_pending_entries"] == [
+        {
+            "entry_id": "ae2",
+            "operation": "Select alarm sound",
+            "subject": "Alarm sound",
+            "target": "Silent",
+        },
+        {
+            "entry_id": "ae3",
+            "operation": "Select alarm sound",
+            "subject": "Alarm sound",
+            "target": "Barium",
+        },
     ]
+    assert pending_views[-1]["task"]["operation"] == "Select alarm sound"
+    assert pending_views[-1]["task"]["subject"] == "Alarm sound"
     restored = type(runtime.entry_ledger).from_snapshot(
         runtime.entry_ledger.snapshot())
     for entry_id in ("ae2", "ae3"):

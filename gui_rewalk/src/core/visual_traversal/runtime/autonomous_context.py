@@ -218,6 +218,8 @@ def _shared_region_entry_candidates(
             "page": representative.page_name,
             "region": representative.region_name,
             "target": representative.target,
+            "operation": representative.operation or representative.target,
+            "subject": representative.subject or representative.region_name,
             "last_result": _entry_memory_line(representative),
         }
         if representative.destination_page:
@@ -264,7 +266,15 @@ def _entry_memory_line(entry: Any) -> str:
         or ""
     ).strip()
     result = _memory_clip(latest.get("result") or "", 100)
-    parts = [str(getattr(entry, "target", "") or "入口").strip()]
+    target = str(getattr(entry, "target", "") or "入口").strip()
+    operation = str(
+        getattr(entry, "operation", "") or target).strip()
+    subject = str(
+        getattr(entry, "subject", "")
+        or getattr(entry, "region_name", "")
+        or "当前对象"
+    ).strip()
+    parts = [f"{operation}（对象：{subject}；代表目标：{target}）"]
     natural_outcome = _natural_history_result(outcome)
     if natural_outcome:
         parts.append(natural_outcome)
@@ -325,7 +335,9 @@ def _page_entry_history(
         status = str(getattr(entry.status, "value", entry.status) or "")
         line = (
             f"{entry.entry_id} 是 {entry.region_name or '未绑定 Region'} 中的"
-            f"“{entry.target}”，{status_labels.get(status, status or '状态未知')}"
+            f"“{entry.operation or entry.target}”操作，对象是"
+            f"“{entry.subject or entry.region_name}”，代表目标为“{entry.target}”，"
+            f"{status_labels.get(status, status or '状态未知')}"
         )
         if entry.representative_entry_id:
             line += f"，等价代表为 {entry.representative_entry_id}"
@@ -521,7 +533,12 @@ def _exploration_map_view(
                 and source_entry.owner_region_ref
             ):
                 same_region_pending_entries = [
-                    {"entry_id": entry.entry_id, "target": entry.target}
+                    {
+                        "entry_id": entry.entry_id,
+                        "operation": entry.operation or entry.target,
+                        "subject": entry.subject or entry.region_name,
+                        "target": entry.target,
+                    }
                     for entry in host.entry_ledger.entries
                     if (
                         entry.entry_id != source_entry.entry_id
@@ -569,6 +586,26 @@ def _exploration_map_view(
             "type": task_type,
             "phase": phase,
         }
+        if (
+            task is not None
+            and task.task_type == "explore_entry"
+            and task.entry_id
+        ):
+            try:
+                identity_entry = host.entry_ledger.get(task.entry_id)
+            except KeyError:
+                identity_entry = None
+            if identity_entry is not None:
+                identity_task.update({
+                    "entry_id": identity_entry.entry_id,
+                    "page": identity_entry.page_name,
+                    "region": identity_entry.region_name,
+                    "operation": (
+                        identity_entry.operation or identity_entry.target),
+                    "subject": (
+                        identity_entry.subject or identity_entry.region_name),
+                    "target": identity_entry.target,
+                })
         if phase.startswith("review_") and task is not None:
             identity_task["resume_phase"] = task.phase
         view["task"] = identity_task
@@ -633,6 +670,8 @@ def _exploration_map_view(
         except KeyError:
             pass
         else:
+            task_view["operation"] = entry.operation or entry.target
+            task_view["subject"] = entry.subject or entry.region_name
             if entry.recent_results:
                 task_view["last_result"] = _entry_memory_line(entry)
             equivalent_candidates = _entry_equivalence_candidates(host, entry)
@@ -719,6 +758,8 @@ def _exploration_map_view(
                 "candidates": [
                     {
                         "region_name": item.get("region_name"),
+                        "operation": item.get("operation") or item.get("target"),
+                        "subject": item.get("subject") or item.get("region_name"),
                         "target": item.get("target"),
                     }
                     for item in pending_review.get("candidates") or []
@@ -781,6 +822,8 @@ def _exploration_map_view(
     for record in page_entries:
         item = {
             "target": record.target,
+            "operation": record.operation or record.target,
+            "subject": record.subject or record.region_name,
         }
         if record.region_name:
             item["region"] = record.region_name

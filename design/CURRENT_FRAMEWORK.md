@@ -1205,7 +1205,9 @@ unapproved-Region reports remain absent.
   并从当前 `survey_page` 或 `explore_entry` 的任务局部工具视图中每轮调用一个；Region/entry 候选由主 Agent
   写最小 `page_update={page_name,regions:[{...,entries:[...]}]}`。入口放在所属 Region 内，模型不重复提交
   `region_name`，也不提交新 entry ID。框架先逐项接受 Region，再在有候选时安排一次无 GUI 动作的
-  `review_entries` 交给独立 Entry Reviewer 批量筛选；只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
+  `review_entries` 交给独立 Entry Reviewer 批量筛选；每项正式入口使用简短 `operation` 表示用户操作、`subject`
+  表示语义对象，`target` 只保存当前可点击的代表目标。重复内容实例或仅参数值不同的同质操作只保留一个代表，不同效果
+  仍保持为不同操作。只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
   额外回放 `accepted/created_entries` 状态；被拒项目转换为“什么未写入、为什么、如何修正”的自然语言反馈。
   页面 owner 不合法时只拒绝该 update；单个坏项不回滚同批好项，也不阻止同轮独立有效动作。若某 Region
   请求完成但同批该区入口被拒，其他 Region 字段照常接受，`coverage_complete=true` 延后。`scroll` 只使用
@@ -1232,7 +1234,8 @@ unapproved-Region reports remain absent.
   `shared_region_entries` 中本轮前已存在的精确编号绑定同一规范入口：未验证代表只合并任务身份，已验证代表才同时
   复用真实结果。若一个已经登记但尚未绑定的精确 `explore_entry` 任务后来取得了已验证候选，它仍可调用
   `reuse_entry_result` 建立推断关系。两条路径都要求明确的主代理或审核器裁决和相同 `region_ref`，框架不按字符串猜测。
-  accepted Entry Review 会为共享 Region 发布一个按 `control_type + target` 归一化的覆盖版本。只有动作前后批量 Region
+  accepted Entry Review 会为共享 Region 发布一个按 `operation + subject + control_type` 精确归一化的覆盖版本，
+  不按文字相近程度猜测同质关系。只有动作前后批量 Region
   Mapping 明确给出一对一持续关系，且新 occurrence 报告的入口签名与来源版本完全一致时，才继承该调查/审核覆盖；普通
   名称相同、位置相近、相似布局或单独的跨页等价声明均不会继承。新增、缺少或改变核心入口时仍进入当前页 Entry Review，
   并在通过后形成另一覆盖版本；状态值、选中态或动态内容变化本身不改版本。继承只省去重复 Region 调查/审核，不绕过
@@ -1510,7 +1513,10 @@ nor falsely retired. Exhausting all other work produces
   omits `screen`, and the parser binds the current ledger identity. A suspected
   mismatch still goes through `page_identity` or `report_record_error`.
 - Main-Agent `page_update` is limited to
-  `regions[{name,summary,coverage_complete,entries[{target}]}]`. GUI action
+  `regions[{name,summary,coverage_complete,entries[{operation,subject,target}]}]`.
+  `target` is the current clickable representative. Current model responses
+  require all three fields; old checkpoints and fixtures fall back from
+  `target` and the owner Region. GUI action
   calls carry one explicit purpose. Android gesture exposes only double-tap
   and long-press; scrolling uses the scroll tool.
 - Region-internal controls are discovered during their owner Region survey,

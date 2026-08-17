@@ -405,7 +405,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   普通 coverage/bbox/survey_memory 更新不调用 Region Reviewer。通过后的 `entries` 仍先暂存为自然语言候选，不分配
   entry ID、不产生探索任务。存在候选，或某个 Region 请求 `coverage_complete=true` 但还没有 accepted
   entry-coverage audit 时，scheduler 下一轮进入 `review_entries`：独立 Entry Reviewer 查看最新完整截图、精确
-  `(Region,target)` 候选、待审 Region 和主 Agent 理由，保留不同质、安全且真实可交互的目标（包括主要功能面入口
+  `(Region,operation,subject,target)` 候选、待审 Region 和主 Agent 理由，保留不同质、安全且真实可交互的操作（包括主要功能面入口
   与 Region-local 核心操作），并把截图中明确漏报且属于这些 Region 的目标一并写入穷尽的 `independent_entries`。
   candidates 不是可见控件的封闭清单；Reviewer 必须逐个核对 R 框内同一组件组的可见同级交互项。runtime 自行区分
   原候选保留项与新增项。提案与裁决一致时，
@@ -426,7 +426,12 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   其他错误类型及未完成 audit 的纠正保持不变。
   Region State 写入、Registry bind 和全局 ref remap 以同一内存事务执行；异常时恢复所有 Page 的完整 State（包括
   当前 frame/bbox）及 Registry，不能用会主动丢弃瞬时几何的 resume restore 充当事务回滚。
-  仅改变同一控件参数值的重复实例应丢弃；执行/暂停/恢复/重置/切换当前功能的安全核心操作应保留为独立 Entry。
+  每项正式 Entry 用简短 `operation` 表示用户操作、`subject` 表示语义对象，`target` 只保存当前可点击的代表目标。
+  重复邮件、照片等内容实例，或仅改变同一控件参数值的重复实例，只登记一种操作和一个代表目标；执行/暂停/恢复/重置/
+  切换当前功能等效果不同的安全核心操作保持为独立 Entry。当前模型响应必须提供三个字段；旧 checkpoint 和 fixture
+  分别从 `target`、所属 Region 回退 `operation`、`subject`。
+  `operation` 和 `subject` 会投影给入口审核器、主 Agent 当前任务、共享 Region 候选、同 Region 待办、点击复核和可读历史。
+  共享 Region 覆盖签名精确使用 `operation + subject + control_type`，框架不做模糊文字归并。
   keep/add/defer 都为空合法。
   补项不能在复核阶段新建 Region。框架不按字符串替 Reviewer 分类，也不逐项调 specialist；但完成检查要求每个
   `coverage_complete=true` Region 在 `autonomous_regions.json.entry_review_audits` 中有 accepted audit。显式正数
@@ -781,7 +786,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `visible_state_ids`、覆盖版本/来源，并保存 group 状态定义、真实转换和 Entry
   Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；顶层 `empty_region_surveys` 保存无纠正空提案
   确认没有功能 Region 的精确 State；
-  `autonomous_entries.json` v5 为稳定 Entry 保存 owner Region、代表 occurrence、局部 `required_states` 及兼容
+  `autonomous_entries.json` v6 为稳定 Entry 保存 `operation`、`subject`、owner Region、代表 occurrence、局部
+  `required_states` 及兼容
   `source_state_ids`。Region bbox 只在当前运行的同一 State 内临时沿用，
   State 变化或 resume 后不复用；entry bbox/frame 仍只属于当前帧 observation。
   证据代数只在真实 GUI 动作被主 Agent 判为 changed，且动作前后完整 PNG 字节确有变化时增加；动态像素、
@@ -1765,7 +1771,9 @@ Region ledger commits only one-to-one continuity and keeps grouped results as
 audit evidence.
 
 The main `page_update` wire form is
-`regions[{name,summary,coverage_complete,entries[{target}]}]`; Page ownership
+`regions[{name,summary,coverage_complete,entries[{operation,subject,target}]}]`;
+`target` is the current clickable representative, while `operation` and
+`subject` name the user action and semantic object. Page ownership
 comes from the current reviewed screenshot. It carries no manual shared-Region
 reference fields; cross-page continuity is settled later by the batch
 before/after Region mapper. A GUI action separately carries

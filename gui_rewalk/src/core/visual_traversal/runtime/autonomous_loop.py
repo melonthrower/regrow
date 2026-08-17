@@ -230,6 +230,8 @@ def _review_pending_entries(
                 "entry_id": entry.entry_id,
                 "region_name": entry.region_name,
                 "target": entry.target,
+                "operation": entry.operation or entry.target,
+                "subject": entry.subject or entry.region_name,
             }
             for entry in host.entry_ledger.entries
             if _page_key(entry.page_name) == _page_key(pending.get("page_name"))
@@ -478,6 +480,8 @@ def _review_click(
                 "page_name": entry.page_name,
                 "region_name": entry.region_name,
                 "target": entry.target,
+                "operation": entry.operation or entry.target,
+                "subject": entry.subject or entry.region_name,
                 "control_type": entry.control_type,
                 "current_value": entry.current_value,
             }

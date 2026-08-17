@@ -259,7 +259,8 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
                 return None, (
                     f"entry_review.{field_name}[{index}] must be an object")
             allowed_item_fields = {
-                "region_name", "target", "control_type",
+                "region_name", "target", "operation", "subject",
+                "control_type",
             }
             if field_name == "independent_entries":
                 allowed_item_fields.update({
@@ -283,6 +284,12 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
             entry = {
                 "region_name": region_name[:160],
                 "target": target[:160],
+                # Older checkpoints and focused fixtures may omit these fields;
+                # current model schemas require them.
+                "operation": str(
+                    raw.get("operation") or target).strip()[:160],
+                "subject": str(
+                    raw.get("subject") or region_name).strip()[:160],
             }
             if control_type != "control":
                 entry["control_type"] = control_type

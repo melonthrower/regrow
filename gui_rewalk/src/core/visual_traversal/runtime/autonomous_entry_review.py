@@ -262,6 +262,8 @@ def _entry_review_region_names(
         (
             _page_key(entry.region_name),
             _page_key(entry.target),
+            _page_key(entry.operation or entry.target),
+            _page_key(entry.subject or entry.region_name),
             str(entry.control_type or "control").strip().casefold(),
         )
         for entry in host.entry_ledger.entries
@@ -279,6 +281,8 @@ def _entry_review_region_names(
         and (
             _page_key(item.get("region_name")),
             _page_key(item.get("target")),
+            _page_key(item.get("operation") or item.get("target")),
+            _page_key(item.get("subject") or item.get("region_name")),
             str(item.get("control_type") or "control").strip().casefold(),
         ) not in formal_entry_keys
     }
@@ -411,6 +415,8 @@ def _review_registered_entry_dispute(
     candidate = {
         "region_name": entry.region_name,
         "target": entry.target,
+        "operation": entry.operation or entry.target,
+        "subject": entry.subject or entry.region_name,
     }
     request = {
         "current_screenshot": screenshot,
@@ -423,6 +429,8 @@ def _review_registered_entry_dispute(
             "page_name": entry.page_name,
             "region_name": entry.region_name,
             "target": entry.target,
+            "operation": entry.operation or entry.target,
+            "subject": entry.subject or entry.region_name,
             "observed_problem": observed_problem,
         },
         "known_entries": [
@@ -430,6 +438,8 @@ def _review_registered_entry_dispute(
                 "entry_id": known.entry_id,
                 "region_name": known.region_name,
                 "target": known.target,
+                "operation": known.operation or known.target,
+                "subject": known.subject or known.region_name,
             }
             for known in host.entry_ledger.entries
             if _page_key(known.page_name) == _page_key(entry.page_name)

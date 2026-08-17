@@ -8,6 +8,9 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_entry_tools import 
     AutonomousEntryLedger,
     EntryStatus,
 )
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_entry_commit import (
+    _coverage_entry_signature,
+)
 
 
 def _record(ledger, observations, *, region="List", frame="frame-1"):
@@ -66,6 +69,30 @@ def test_temporary_bbox_is_observation_evidence_and_not_resumed() -> None:
 
     assert restored.get("ae1").temporary_bbox_1000 is None
     assert restored.get("ae1").bbox_frame_id == ""
+
+
+def test_coverage_signature_uses_exact_operation_subject_and_control_type(
+) -> None:
+    assert _coverage_entry_signature([
+        {
+            "target": "Photo 1",
+            "operation": "Open media item",
+            "subject": "Media item",
+        },
+        {
+            "target": "Photo 2",
+            "operation": "Open media item",
+            "subject": "Media item",
+        },
+        {
+            "target": "Photo 1",
+            "operation": "Select media item",
+            "subject": "Media item",
+        },
+    ]) == [
+        "control:open media item:media item",
+        "control:select media item:media item",
+    ]
 
 
 def test_same_text_in_different_regions_is_not_automatically_merged() -> None:
@@ -381,6 +408,8 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
         required_state_ref="rs1",
         observations=[{
             "target": "Dismiss",
+            "operation": "Dismiss dialog",
+            "subject": "Dialog",
             "equivalent_occurrences": [{
                 "target": "Second dismiss",
                 "bbox_1000": [500, 100, 700, 200],
@@ -395,7 +424,11 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
         owner_region_ref="rg1",
         representative_occurrence_ref="ro1",
         required_state_ref="rs2",
-        observations=[{"target": "Dismiss"}],
+        observations=[{
+            "target": "Dismiss",
+            "operation": "Dismiss dialog",
+            "subject": "Dialog",
+        }],
     )
 
     record = ledger.get("ae1")
@@ -407,12 +440,16 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
     assert record.required_states == ["rs1", "rs2"]
 
     snapshot = ledger.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v5"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v6"
+    assert snapshot["entries"][0]["operation"] == "Dismiss dialog"
+    assert snapshot["entries"][0]["subject"] == "Dialog"
     assert snapshot["entries"][0]["equivalent_occurrences"] == [{
         "target": "Second dismiss"}]
     restored = AutonomousEntryLedger.from_snapshot(snapshot).get("ae1")
     assert restored.source_state_ids == ["state-a", "state-b"]
     assert restored.required_states == ["rs1", "rs2"]
+    assert restored.operation == "Dismiss dialog"
+    assert restored.subject == "Dialog"
     assert restored.equivalent_occurrences == [{"target": "Second dismiss"}]
 
     legacy = AutonomousEntryLedger.from_snapshot({
@@ -426,6 +463,8 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
         }],
     }).get("ae7")
     assert legacy.source_state_ids == ["legacy-state"]
+    assert legacy.operation == "Add"
+    assert legacy.subject == "Toolbar"
 
 
 def test_agent_page_update_near_synonym_remains_a_new_entry() -> None:

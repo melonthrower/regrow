@@ -70,9 +70,11 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "旧坐标不得复用" in PROTOCOL_PROMPT
     assert "共同承担一个稳定功能角色的组件组" in SURVEY_PAGE_PROMPT
     assert "不是单个按钮或矩形位置" in SURVEY_PAGE_PROMPT
-    assert "仅改变同一控件参数值的重复实例不登记" in SURVEY_PAGE_PROMPT
+    assert "重复邮件、照片或仅参数值不同的项目" in SURVEY_PAGE_PROMPT
     assert "same_group_as" in SURVEY_PAGE_PROMPT
-    assert "入口只列一个代表" in SURVEY_PAGE_PROMPT
+    assert "operation 简短描述用户操作" in SURVEY_PAGE_PROMPT
+    assert "subject 简短描述操作对象" in SURVEY_PAGE_PROMPT
+    assert "只登记一种操作和一个代表目标" in SURVEY_PAGE_PROMPT
     assert "page_update 只提交结构事实" in SURVEY_PAGE_PROMPT
     assert "路线、定位、恢复和真正尝试都属于这条任务" in (
         EXPLORE_ENTRY_PROMPT)
@@ -128,11 +130,14 @@ def test_entry_reviewer_keeps_distinct_safe_internal_operations() -> None:
     assert "独立交互目标复核器" in prompt
     assert "打开、切换或显露需要单独调查的主要功能表面" in prompt
     assert "执行、暂停、恢复、重置" in prompt
-    assert "不同输入值的同一控件只保留一个代表" in prompt
+    assert "重复邮件、照片、歌曲或只是参数值不同" in prompt
+    assert "每项都必须用 operation" in prompt
+    assert "用 subject 描述" in prompt
+    assert "不同的用户意图或可见结果" in prompt
     assert "每个入口只能归属一个功能区域" in prompt
     assert "不能按距离猜测" in prompt
     assert "deferred_regions" in prompt
-    assert "截图中明确漏报的入口" in prompt
+    assert "截图中明确漏报的项" in prompt
     assert "覆盖判断只依据最新截图" in prompt
 
 

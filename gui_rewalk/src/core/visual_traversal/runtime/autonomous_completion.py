@@ -240,15 +240,19 @@ def _completion_gaps(
                 _natural_history_result(entry.status.value)
                 or "仍未得到可靠验证")
             gaps.append(
-                f"{entry.page_name}: 入口 {entry.target} {entry_state}")
+                f"{entry.page_name}: 操作 {entry.operation or entry.target} "
+                f"（对象：{entry.subject or entry.region_name}；"
+                f"代表目标：{entry.target}） {entry_state}")
             if (
                 _page_key(entry.page_name)
                 != _page_key(host.protocol_map.current_page)
                 and not _verified_page_route_hint(host, entry.page_name)
             ):
                 gaps.append(
-                    f"{entry.page_name}: 入口 {entry.target} has no verified "
-                    "graph route from the current Page@state")
+                    f"{entry.page_name}: 操作 {entry.operation or entry.target} "
+                    f"（对象：{entry.subject or entry.region_name}；"
+                    f"代表目标：{entry.target}）没有从当前页面状态"
+                    "出发的已验证图路线")
     for state in host.temporary_states.values():
         if state.get("status") != "restored":
             gaps.append(

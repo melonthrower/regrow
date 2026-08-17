@@ -52,6 +52,8 @@ class EntryRecord:
     page_name: str
     region_name: str
     target: str
+    operation: str = ""
+    subject: str = ""
     control_type: str = "control"
     current_value: str = ""
     status: EntryStatus = EntryStatus.DISCOVERED
@@ -155,6 +157,7 @@ class AutonomousEntryLedger:
                 "region_name", "target", "bbox_1000",
                 "control_type", "equivalent_to_entry_id",
                 "equivalence_reason", "equivalent_occurrences",
+                "operation", "subject",
             })
             if unknown:
                 raise ValueError(
@@ -208,6 +211,10 @@ class AutonomousEntryLedger:
                     ),
                 })
             target_key = _key(_required_text(raw.get("target"), "target"))
+            operation = _required_text(
+                raw.get("operation") or raw.get("target"), "operation")
+            subject = _required_text(
+                raw.get("subject") or region_name, "subject")
             control_type = str(raw.get("control_type") or "control").strip()
             if control_type not in {"control", "input"}:
                 raise ValueError("control_type must be control or input")
@@ -254,6 +261,10 @@ class AutonomousEntryLedger:
                     exact_existing.required_states.append(required_state_ref)
                 if "equivalent_occurrences" in raw:
                     exact_existing.equivalent_occurrences = normalized_occurrences
+                if "operation" in raw:
+                    exact_existing.operation = operation
+                if "subject" in raw:
+                    exact_existing.subject = subject
                 if control_type != "control":
                     exact_existing.control_type = control_type
                 if equivalent_to:
@@ -282,6 +293,8 @@ class AutonomousEntryLedger:
                 page_name=page_name,
                 region_name=region_name,
                 target=_required_text(raw.get("target"), "target"),
+                operation=operation,
+                subject=subject,
                 control_type=control_type,
                 temporary_bbox_1000=bbox,
                 bbox_frame_id=frame_id if bbox is not None else "",
@@ -646,7 +659,7 @@ class AutonomousEntryLedger:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_entries.v5",
+            "schema": "gui_rewalk.autonomous_entries.v6",
             "next_action": self._next_action,
             "entries": [entry.serializable() for entry in self.entries],
             "pending_actions": [asdict(item) for item in self.pending_actions],
@@ -703,6 +716,10 @@ class AutonomousEntryLedger:
                 page_name=str(raw.get("page_name") or "").strip(),
                 region_name=str(raw.get("region_name") or "").strip(),
                 target=str(raw.get("target") or "").strip(),
+                operation=str(
+                    raw.get("operation") or raw.get("target") or "").strip(),
+                subject=str(
+                    raw.get("subject") or raw.get("region_name") or "").strip(),
                 control_type=str(raw.get("control_type") or "control").strip(),
                 current_value=str(raw.get("current_value") or "").strip(),
                 status=status,

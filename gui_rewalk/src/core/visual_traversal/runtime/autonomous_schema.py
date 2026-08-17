@@ -76,8 +76,22 @@ _NEW_ENTRY_SCHEMA = {
         "target": {
             "type": "string",
             "description": (
-                "Name the actual visible, pointable interactive target. Do not "
-                "name inferred functions, static content, or disabled controls."
+                "当前截图中实际可见、可指向的一个代表目标；不要逐项枚举"
+                "重复内容实例。"
+            ),
+        },
+        "operation": {
+            "type": "string",
+            "description": (
+                "简短、稳定的用户操作，例如打开邮件或选择闹钟声音；"
+                "不要用当前项目的数据值命名。"
+            ),
+        },
+        "subject": {
+            "type": "string",
+            "description": (
+                "操作作用的简短语义对象，例如邮件、媒体内容、闹钟声音、"
+                "选中范围或当前计时器。"
             ),
         },
         "control_type": {
@@ -88,7 +102,7 @@ _NEW_ENTRY_SCHEMA = {
             ),
         },
     },
-    "required": ["target"],
+    "required": ["target", "operation", "subject"],
     "additionalProperties": False,
 }
 _PAGE_REGION_SCHEMA = {
@@ -116,8 +130,8 @@ _PAGE_REGION_SCHEMA = {
             "type": "array",
             "items": _NEW_ENTRY_SCHEMA,
             "description": (
-                "Visible, safe, distinct interaction targets owned by this Region. "
-                "The framework binds them to this Region automatically."
+                "该区域中当前可见、安全且不同质的操作；每项用 target 提供"
+                "一个代表控件，框架自动绑定到父区域。"
             ),
         },
     },
@@ -144,6 +158,8 @@ _ENTRY_REVIEW_SCHEMA = {
                 "properties": {
                     "region_name": {"type": "string"},
                     "target": {"type": "string"},
+                    "operation": {"type": "string"},
+                    "subject": {"type": "string"},
                     "control_type": {
                         "type": "string", "enum": ["control", "input"],
                     },
@@ -162,20 +178,16 @@ _ENTRY_REVIEW_SCHEMA = {
                         ),
                     },
                 },
-                "required": ["region_name", "target"],
+                "required": [
+                    "region_name", "target", "operation", "subject",
+                ],
                 "additionalProperties": False,
             },
             "description": (
-                "Exhaustive Region and target pairs for every visible safe "
-                "primary-function interaction target in the audited Regions. "
-                "Include both exact pending candidates that remain valid and "
-                "new visible targets omitted from candidates; a new target "
-                "must use an existing audited Region name. Targets may open or "
-                "switch a primary-function surface, or perform one safe core "
-                "operation in their current Region. Review every "
-                "visible interactive titlebar or toolbar control except "
-                "minimize, maximize/restore, and close, but retain it only when "
-                "it serves the application's primary functionality."
+                "被审核区域中所有当前可见、安全且不同质的主要功能操作。"
+                "既包含仍成立的原候选，也包含候选漏报的操作；漏报项必须"
+                "使用已有审核区域名。重复内容实例或仅参数值不同的同一操作"
+                "只保留一个代表目标，不同意图或不同结果保持为不同操作。"
             ),
         },
         "deferred_entries": {
@@ -185,11 +197,15 @@ _ENTRY_REVIEW_SCHEMA = {
                 "properties": {
                     "region_name": {"type": "string"},
                     "target": {"type": "string"},
+                    "operation": {"type": "string"},
+                    "subject": {"type": "string"},
                     "control_type": {
                         "type": "string", "enum": ["control", "input"],
                     },
                 },
-                "required": ["region_name", "target"],
+                "required": [
+                    "region_name", "target", "operation", "subject",
+                ],
                 "additionalProperties": False,
             },
             "description": (

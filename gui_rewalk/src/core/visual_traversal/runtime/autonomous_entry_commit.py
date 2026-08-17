@@ -26,18 +26,28 @@ from .autonomous_turn import EntryReview, ObservedScene, PageUpdate, _page_key
 
 
 def _coverage_entry_signature(items: Sequence[Any]) -> List[str]:
-    """Return the stable target/control set used by one coverage version."""
+    """Return the stable operation/subject set used by one coverage version."""
     signature = set()
     for item in items:
         if isinstance(item, dict):
             target = item.get("target")
+            operation = item.get("operation") or target
+            subject = item.get("subject") or item.get("region_name")
             control_type = item.get("control_type")
         else:
             target = getattr(item, "target", "")
+            operation = getattr(item, "operation", "") or target
+            subject = (
+                getattr(item, "subject", "")
+                or getattr(item, "region_name", "")
+            )
             control_type = getattr(item, "control_type", "")
-        target_key = _page_key(target)
-        if target_key:
-            signature.add(f"{str(control_type or 'control').strip()}:{target_key}")
+        operation_key = _page_key(operation)
+        subject_key = _page_key(subject)
+        if operation_key and subject_key:
+            signature.add(
+                f"{str(control_type or 'control').strip()}:"
+                f"{operation_key}:{subject_key}")
     return sorted(signature)
 
 
@@ -216,6 +226,8 @@ def _stage_main_agent_page_update(
                 "mapping_reason": str(record.get("reason") or ""),
                 "kept": [{
                     "region_name": item.get("region_name"),
+                    "operation": item.get("operation") or item.get("target"),
+                    "subject": item.get("subject") or item.get("region_name"),
                     "target": item.get("target"),
                 } for item in record.get("candidates") or []],
                 "added": [],
@@ -272,10 +284,16 @@ def _stage_main_agent_page_update(
             existing is not None
             and str(candidate.get("control_type") or "control").strip()
             == str(existing.control_type or "control").strip()
+            and _page_key(candidate.get("operation"))
+            == _page_key(existing.operation or existing.target)
+            and _page_key(candidate.get("subject"))
+            == _page_key(existing.subject or existing.region_name)
         ):
             repeated_existing_candidates.append({
                 "region_name": existing.region_name,
                 "target": existing.target,
+                "operation": existing.operation or existing.target,
+                "subject": existing.subject or existing.region_name,
                 "entry_id": existing.entry_id,
             })
             continue
@@ -543,6 +561,8 @@ def _stage_main_agent_page_update(
         "outcome": "coverage_not_certified",
         "candidates": [{
             "region_name": item.get("region_name"),
+            "operation": item.get("operation") or item.get("target"),
+            "subject": item.get("subject") or item.get("region_name"),
             "target": item.get("target"),
         } for item in candidates],
         "coverage_audit_regions": coverage_audit_regions,
@@ -741,11 +761,17 @@ def _apply_entry_review(
             existing is None
             or str(item.get("control_type") or "control").strip()
             != str(existing.control_type or "control").strip()
+            or _page_key(item.get("operation"))
+            != _page_key(existing.operation or existing.target)
+            or _page_key(item.get("subject"))
+            != _page_key(existing.subject or existing.region_name)
         ):
             continue
         ignored_existing_entries.append({
             "region_name": existing.region_name,
             "target": existing.target,
+            "operation": existing.operation or existing.target,
+            "subject": existing.subject or existing.region_name,
             "entry_id": existing.entry_id,
         })
         missed_by_key.pop(key, None)
@@ -773,6 +799,8 @@ def _apply_entry_review(
     deferred = [
         {
             "region_name": item.get("region_name"),
+            "operation": item.get("operation") or item.get("target"),
+            "subject": item.get("subject") or item.get("region_name"),
             "target": item.get("target"),
         }
         for item in candidates
@@ -851,10 +879,14 @@ def _apply_entry_review(
                 pending.get("main_agent_reason") or "").strip(),
             "kept": [{
                 "region_name": item.get("region_name"),
+                "operation": item.get("operation") or item.get("target"),
+                "subject": item.get("subject") or item.get("region_name"),
                 "target": item.get("target"),
             } for item in selected],
             "added": [{
                 "region_name": item.get("region_name"),
+                "operation": item.get("operation") or item.get("target"),
+                "subject": item.get("subject") or item.get("region_name"),
                 "target": item.get("target"),
             } for item in missed],
             "dropped": deepcopy(dropped),
@@ -1085,10 +1117,14 @@ def _apply_entry_review(
                 pending.get("main_agent_reason") or "").strip(),
             "kept": [{
                 "region_name": item.get("region_name"),
+                "operation": item.get("operation") or item.get("target"),
+                "subject": item.get("subject") or item.get("region_name"),
                 "target": item.get("target"),
             } for item in selected],
             "added": [{
                 "region_name": item.get("region_name"),
+                "operation": item.get("operation") or item.get("target"),
+                "subject": item.get("subject") or item.get("region_name"),
                 "target": item.get("target"),
             } for item in missed],
             "dropped": [],
@@ -1164,10 +1200,14 @@ def _apply_entry_review(
         "status": "accepted" if review_consistent else "inconsistent",
         "kept": [{
             "region_name": item.get("region_name"),
+            "operation": item.get("operation") or item.get("target"),
+            "subject": item.get("subject") or item.get("region_name"),
             "target": item.get("target"),
         } for item in selected],
         "added": [{
             "region_name": item.get("region_name"),
+            "operation": item.get("operation") or item.get("target"),
+            "subject": item.get("subject") or item.get("region_name"),
             "target": item.get("target"),
         } for item in missed],
         "dropped": dropped,

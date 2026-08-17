@@ -723,6 +723,8 @@ def _apply_main_agent_page_update(
             created_entries.append({
                 "entry_id": entry.entry_id,
                 "target": entry.target,
+                "operation": entry.operation or entry.target,
+                "subject": entry.subject or entry.region_name,
                 "region_name": entry.region_name,
             })
         for entry_id in delta.matched:
@@ -732,6 +734,8 @@ def _apply_main_agent_page_update(
             matched_entries.append({
                 "entry_id": entry.entry_id,
                 "target": entry.target,
+                "operation": entry.operation or entry.target,
+                "subject": entry.subject or entry.region_name,
                 "region_name": entry.region_name,
                 "match": "duplicate_entry_exact",
             })

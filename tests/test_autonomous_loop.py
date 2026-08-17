@@ -1894,13 +1894,19 @@ def test_survey_catalog_has_no_region_specialist_and_scroll_uses_current_point(
     }
     assert "region_scan_id" not in scroll["input_schema"]["required"]
     page_update = RESPONSE_SCHEMA["properties"]["page_update"]["anyOf"][0]
-    assert set(page_update["properties"]) == {"regions"}
+    assert set(page_update["properties"]) == {
+        "regions", "omitted_regions",
+    }
+    omitted_region = page_update["properties"]["omitted_regions"]["items"]
+    assert omitted_region["required"] == ["name", "reason"]
+    assert omitted_region["additionalProperties"] is False
     region = page_update["properties"]["regions"]["items"]
     assert region["required"] == [
         "name", "summary", "coverage_complete", "entries",
     ]
     assert set(region["properties"]) == {
-        "name", "summary", "coverage_complete", "same_group_as", "entries",
+        "name", "summary", "coverage_complete", "same_group_as",
+        "split_from_group", "entries",
     }
     entry = region["properties"]["entries"]["items"]
     assert "框架自动绑定到父区域" in region[
@@ -2329,6 +2335,24 @@ def test_approved_region_resubmission_clears_old_partition_correction(
             {"name": "Top Navigation Bar", "coverage_complete": True},
             {"name": "World Clock Content Area", "coverage_complete": True},
         ],
+        omitted_regions=[
+            {
+                "name": "Title Bar Controls",
+                "reason": "Replaced by Application Toolbar.",
+            },
+            {
+                "name": "Window Control Buttons",
+                "reason": "Window-management controls are excluded.",
+            },
+            {
+                "name": "Application Menu Button",
+                "reason": "Merged into Application Toolbar.",
+            },
+            {
+                "name": "World Clock Management Area",
+                "reason": "Renamed to World Clock Content Area.",
+            },
+        ],
     )
     history = []
 
@@ -2441,6 +2465,95 @@ def test_region_review_discussion_passes_prior_verdict_and_accepts_revision(
     assert history[-1]["status"] == "accepted"
     assert history[-1]["review_attempt"] == 2
     assert "world" not in runtime.page_update_corrections
+
+
+def test_region_revision_rejects_silent_loss_of_unreviewed_region(
+    tmp_path,
+) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="World", summary="World clocks", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-world", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    requests = []
+    responses = iter([{
+        "decision": "revise",
+        "issues": ["Add World Clock Action"],
+        "reason": "The toolbar and empty-state actions need separate Regions.",
+    }, {
+        "decision": "accept",
+        "issues": [],
+        "reason": "The complete revision preserves navigation and splits Add.",
+    }])
+
+    def reviewer(request):
+        requests.append(request)
+        return next(responses)
+
+    runtime.region_reviewer = reviewer
+    first = loop.PageUpdate(
+        page_name=page_name,
+        regions=[
+            {"name": "Top Navigation Bar", "coverage_complete": True},
+            {"name": "Add World Clock Action", "coverage_complete": True},
+        ],
+    )
+    incomplete_revision = loop.PageUpdate(
+        page_name=page_name,
+        regions=[
+            {"name": "Top Toolbar", "coverage_complete": True},
+            {"name": "Empty State Content", "coverage_complete": True},
+        ],
+    )
+    complete_revision = loop.PageUpdate(
+        page_name=page_name,
+        regions=[
+            {"name": "Top Navigation Bar", "coverage_complete": True},
+            {"name": "Top Toolbar", "coverage_complete": True},
+            {"name": "Empty State Content", "coverage_complete": True},
+        ],
+    )
+    history = []
+
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, first, scene, screenshot, history,
+        main_agent_reason="Navigation and Add are visible components.",
+    )
+    assert reviewed is None and review_issue
+
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, incomplete_revision, scene, screenshot, history,
+        main_agent_reason="I split the two Add locations.",
+    )
+
+    assert reviewed is None
+    assert "Top Navigation Bar" in review_issue
+    assert len(requests) == 1
+    assert history[-1]["status"] == "framework_rejected"
+    assert history[-1]["rejection"]["code"] == (
+        "region_revision_omitted_unreviewed_regions")
+    assert runtime.page_update_corrections["world"]["page_update"][
+        "review_attempt"] == 1
+
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, complete_revision, scene, screenshot, history,
+        main_agent_reason="I preserved navigation and split the two Add areas.",
+    )
+
+    assert review_issue == "" and reviewed == complete_revision
+    assert len(requests) == 2
+    assert requests[1]["review_attempt"] == 2
+    assert [
+        item["name"] for item in requests[1]["previous_proposed_regions"]
+    ] == ["Top Navigation Bar", "Add World Clock Action"]
 
 
 def test_resurvey_reuses_accepted_region_review_within_evidence_generation(
@@ -5518,6 +5631,14 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
             "name": "World Clock List Area",
             "coverage_complete": True,
         }],
+        "previous_proposed_regions": [{
+            "name": "Top Navigation Bar",
+            "coverage_complete": True,
+        }],
+        "omitted_regions": [{
+            "name": "Top Navigation Bar",
+            "reason": "Replaced by the application toolbar.",
+        }],
         "proposed_entries": [{
             "region_name": "World Clock List Area",
             "target": "Add World Clock button",
@@ -5540,6 +5661,10 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
     assert "main_agent_reason" in prompt
     assert "Top navigation is global switching" in prompt
     assert "World Clock List Area" in prompt
+    assert "previous_proposed_regions" in prompt
+    assert "Top Navigation Bar" in prompt
+    assert "omitted_regions" in prompt
+    assert "Replaced by the application toolbar" in prompt
     assert '"issues"' in prompt
     assert "missing_regions" not in prompt
     assert "第 2 次复核，最多 3 次" in prompt
@@ -8152,6 +8277,10 @@ def test_parse_turn_accepts_page_update_without_a_gui_action() -> None:
                 "coverage_complete": True,
                 "entries": [{"target": "Add alarm"}],
             }],
+            "omitted_regions": [{
+                "name": "Legacy Alarm Controls",
+                "reason": "Replaced by the complete Alarm List region.",
+            }],
         },
         "action": None,
     }
@@ -8168,6 +8297,10 @@ def test_parse_turn_accepts_page_update_without_a_gui_action() -> None:
     }]
     assert turn.page_update.new_entries == [{
         "region_name": "Alarm List", "target": "Add alarm",
+    }]
+    assert turn.page_update.omitted_regions == [{
+        "name": "Legacy Alarm Controls",
+        "reason": "Replaced by the complete Alarm List region.",
     }]
 
 

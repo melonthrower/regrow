@@ -621,6 +621,10 @@ class CodexAutonomousAgent:
                 for item in request.get("existing_regions") or []
             ],
             "proposed_regions": request.get("proposed_regions") or [],
+            "previous_proposed_regions": (
+                request.get("previous_proposed_regions") or []
+            ),
+            "omitted_regions": request.get("omitted_regions") or [],
             "image_order": ["图1：当前最新完整截图"],
         }
         screenshots = [bytes(current)]

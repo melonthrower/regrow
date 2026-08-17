@@ -394,9 +394,11 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   划分不合理或返回结构不匹配时整份新划分不落账并退回 Region 阶段。一次完整 Region 重报经 Reviewer 批准后，会清除同页旧的顶层
   `region_review_rejected` 纠正；后续结构写入产生的逐 Region/entry 错误仍分别保留。
   Reviewer 拒绝后，整份提案、裁决、frame 和审核轮次会作为临时记录反馈给主 Agent。主 Agent重新提交整份
-  `page_update` 和回应理由；下一轮 Reviewer同时收到上一轮完整裁决，结合最新截图判断修订是否解决争议。初审加两次
-  讨论复核最多三次 Reviewer 调用；任一轮 approve 才落账，第三次仍未 approve 时最终拒绝并停止该讨论，不提供主 Agent
-  强制接受旁路。每次新提交都是完整提案，不与上一版做并集合并。
+  `page_update` 和回应理由。修订不是和旧版自动做并集合并，但旧版中未被 Reviewer 指出问题的 Region 不能静默消失：
+  它必须继续出现在完整提案中，或在 `omitted_regions` 中以原名称给出具体删除/替换理由。无说明的遗漏由框架在再次调用
+  Reviewer 前精确拒绝，不消耗审核轮次。下一轮 Reviewer同时收到上一轮完整提案、当前提案、明确省略项和上一轮完整
+  裁决，结合最新截图逐项判断修订是否解决争议且没有误删其他组件。初审加两次讨论复核最多三次 Reviewer 调用；任一轮
+  approve 才落账，第三次仍未 approve 时最终拒绝并停止该讨论，不提供主 Agent 强制接受旁路。
   单个按钮/图标/标签不能作为 missing Region，只能作为某个工具栏、导航组或内容面板缺失的证据。已绑定 Region 的
   首次 `record_regions` 提案复用共享“当前操作界面”定义：只划分实际接收用户下一步操作的目标应用界面，不能
   仅凭前景位置、面积或动作来源改变归属。应用内菜单、对话框、抽屉和搜索/命令面板只有实际成为当前操作界面时才
@@ -546,8 +548,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `decision/partition_issues/equivalence_checks/reason`。`partition_issues` 为空、reason 与划分一致且每条 equivalence 都有
   same/different 明确结论时才 approve。same 保留 ref，different 清空 ref 后作为独立 Region，uncertain 或划分问题则不写
   Region/entry/inferred edge。拒绝会把整份提案、Reviewer 裁决、当前 frame 和 `review_attempt` 保存在
-  `pending_corrections`。主 Agent下一轮用新的完整 `page_update` 和顶层 reason 回应；Reviewer请求带上
-  `previous_review/review_attempt/review_attempt_limit`，必须针对修订和最新截图重新判断。初审为 attempt 1，最多再讨论
+  `pending_corrections`。主 Agent下一轮用新的完整 `page_update` 和顶层 reason 回应；框架先比较上一版完整提案，要求未被
+  上一轮明确否定的旧 Region 保持存在，或在 `omitted_regions` 中用原名称说明删除/替换理由。静默遗漏会返回精确 Region
+  名称，不调用 Reviewer，也不增加审核轮次。Reviewer请求带上上一版完整提案、当前明确省略项、
+  `previous_review/review_attempt/review_attempt_limit`，必须针对修订和最新截图逐项重新判断。初审为 attempt 1，最多再讨论
   attempt 2 和 3。同一审核讨论中的修订遵循最小修改原则：只修改框架或 Reviewer 明确指出的问题；未被指出且与最新
   截图不冲突的 Region name、entry target 和归属保持不变。修正 bbox、coverage、summary 等局部字段不能顺带改名或
   改绑；只有最新截图证明原身份或归属错误，或 Reviewer 明确要求改变 Region 集合、身份或归属时才允许修改，并须在

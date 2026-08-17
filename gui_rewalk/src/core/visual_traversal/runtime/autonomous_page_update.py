@@ -379,6 +379,7 @@ def _update_page_corrections(
                     "kind", "region_name", "target", "field",
                     "error_code", "reason", "region_ref", "canonical_name",
                     "proposed_regions", "proposed_entries",
+                    "omitted_regions",
                     "review", "frame_id", "review_attempt",
                     "review_exhausted",
                 ) if item.get(key) not in (None, "")
@@ -533,6 +534,7 @@ def _region_review_rejection(
         "reason": str(reason or "Region review rejected the proposal")[:800],
         "proposed_regions": deepcopy(update.regions),
         "proposed_entries": deepcopy(update.new_entries),
+        "omitted_regions": deepcopy(update.omitted_regions),
         "review": deepcopy(review) if isinstance(review, dict) else {},
         "frame_id": (
             screenshot_frame_id(scene.screenshot) if scene is not None else ""
@@ -569,6 +571,122 @@ def _region_review_rejection(
     })
     return rejected["reason"]
 
+
+def _reject_unaccounted_region_omissions(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+    history: List[Dict[str, Any]],
+    *,
+    pending_record: Dict[str, Any],
+) -> str:
+    """Keep unchallenged Regions from disappearing inside one discussion."""
+    previous_regions = [
+        item for item in pending_record.get("proposed_regions") or []
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    if not previous_regions:
+        return ""
+
+    current_region_keys = {
+        _page_key(item.get("name"))
+        for item in update.regions
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    }
+    previous_review = pending_record.get("review") or {}
+    review_issues = [
+        str(item).strip()
+        for item in (
+            previous_review.get("issues")
+            or previous_review.get("partition_issues")
+            or []
+        )
+        if str(item).strip()
+    ]
+
+    declared_omissions: Dict[str, Dict[str, str]] = {}
+    invalid_declarations: List[str] = []
+    previous_names = {
+        _page_key(item.get("name")): str(item.get("name") or "").strip()
+        for item in previous_regions
+    }
+    for index, raw in enumerate(update.omitted_regions):
+        if not isinstance(raw, dict):
+            invalid_declarations.append(
+                f"omitted_regions[{index}] 必须是对象")
+            continue
+        name = str(raw.get("name") or "").strip()
+        reason = str(raw.get("reason") or "").strip()
+        unknown = sorted(set(raw) - {"name", "reason"})
+        if unknown or not name or not reason:
+            invalid_declarations.append(
+                f"omitted_regions[{index}] 必须只包含非空 name 和 reason")
+            continue
+        name_key = _page_key(name)
+        if name_key not in previous_names:
+            invalid_declarations.append(
+                f"omitted_regions[{index}] 的 {name!r} 不在上一版提案中")
+            continue
+        if name_key in current_region_keys:
+            invalid_declarations.append(
+                f"区域 {name!r} 仍在本版提案中，不能同时声明遗漏")
+            continue
+        declared_omissions[name_key] = {
+            "name": previous_names[name_key],
+            "reason": reason[:800],
+        }
+
+    unaccounted = []
+    for item in previous_regions:
+        name = str(item.get("name") or "").strip()
+        name_key = _page_key(name)
+        if name_key in current_region_keys or name_key in declared_omissions:
+            continue
+        if any(name_key in _page_key(issue) for issue in review_issues):
+            continue
+        unaccounted.append(name)
+
+    if not invalid_declarations and not unaccounted:
+        return ""
+
+    details = []
+    if unaccounted:
+        details.append(
+            "上一版未被复核器点名的区域在修订版中无声消失："
+            + "、".join(unaccounted)
+        )
+    details.extend(invalid_declarations[:4])
+    reason = "；".join(details)
+    correction = (
+        "保留这些区域的精确旧名称；若确需删除或由新区域替换，请在 "
+        "page_update.omitted_regions 中逐项填写上一版精确名称和具体理由。"
+        "本次框架退回不消耗区域复核次数。"
+    )
+    page_key = _page_key(update.page_name)
+    preserved = deepcopy(pending_record)
+    preserved["reason"] = reason
+    preserved["omission_rejection"] = {
+        "unaccounted_regions": list(unaccounted),
+        "invalid_declarations": list(invalid_declarations[:4]),
+    }
+    corrections = dict(host.page_update_corrections.get(page_key) or {})
+    corrections["page_update"] = preserved
+    host.page_update_corrections[page_key] = corrections
+    rejection = _rejection_feedback(
+        "region_revision_omitted_unreviewed_regions",
+        reason,
+        retry_after="complete_region_revision_resubmitted",
+        correction=correction,
+    )
+    history.append({
+        "kind": "region_review_result",
+        "screen": update.page_name,
+        "status": "framework_rejected",
+        "review_attempt": int(pending_record.get("review_attempt") or 0),
+        "detail": reason,
+        "rejection": rejection,
+    })
+    return reason
+
 def _review_region_proposal(
     host: AutonomousTraversalRuntime,
     update: PageUpdate,
@@ -598,6 +716,7 @@ def _review_region_proposal(
                     for raw in update.regions
                 ],
                 new_entries=deepcopy(update.new_entries),
+                omitted_regions=deepcopy(update.omitted_regions),
             ), ""
         return update, ""
     page_key = _page_key(update.page_name)
@@ -639,6 +758,15 @@ def _review_region_proposal(
         deepcopy(pending_record.get("review") or {})
         if previous_attempt else {}
     )
+    if previous_attempt:
+        omission_issue = _reject_unaccounted_region_omissions(
+            host,
+            update,
+            history,
+            pending_record=pending_record,
+        )
+        if omission_issue:
+            return None, omission_issue
     if scene is None:
         return update, ""
     canonical_page = host.protocol_map.canonical_page_name(update.page_name)
@@ -662,6 +790,10 @@ def _review_region_proposal(
         "main_agent_reason": str(main_agent_reason or "").strip(),
         "existing_regions": existing_regions,
         "proposed_regions": deepcopy(update.regions),
+        "previous_proposed_regions": deepcopy(
+            pending_record.get("proposed_regions") or []
+        ) if previous_attempt else [],
+        "omitted_regions": deepcopy(update.omitted_regions),
         "review_attempt": review_attempt,
         "review_attempt_limit": REGION_REVIEW_ATTEMPT_LIMIT,
         "previous_review": previous_review,
@@ -742,6 +874,7 @@ def _review_region_proposal(
         page_name=update.page_name,
         regions=deepcopy(update.regions),
         new_entries=deepcopy(update.new_entries),
+        omitted_regions=deepcopy(update.omitted_regions),
     )
     resurvey = host.pending_page_resurveys.get(page_key)
     if isinstance(resurvey, dict):

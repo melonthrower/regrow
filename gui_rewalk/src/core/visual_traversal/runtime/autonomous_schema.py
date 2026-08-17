@@ -153,6 +153,23 @@ _PAGE_UPDATE_SCHEMA = {
         "regions": {
             "type": "array", "items": _PAGE_REGION_SCHEMA,
         },
+        "omitted_regions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": ["name", "reason"],
+                "additionalProperties": False,
+            },
+            "description": (
+                "仅在修改被区域复核器退回的上一版完整提案时使用。若上一版区域"
+                "未被复核器点名、但本版确需删除或替换，在此填写其精确旧名称和"
+                "具体理由；普通页面调查留空。"
+            ),
+        },
     },
     "required": ["regions"],
     "additionalProperties": False,

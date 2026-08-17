@@ -152,12 +152,18 @@ class AutonomousEntryLedger:
             unknown = sorted(set(raw) - {
                 "region_name", "target", "bbox_1000",
                 "control_type", "equivalent_to_entry_id",
-                "equivalent_occurrences",
+                "equivalence_reason", "equivalent_occurrences",
             })
             if unknown:
                 raise ValueError(
                     f"new entry has unsupported fields: {unknown}")
             equivalent_to = str(raw.get("equivalent_to_entry_id") or "").strip()
+            equivalence_reason = str(
+                raw.get("equivalence_reason") or "").strip()
+            if equivalent_to and not equivalence_reason:
+                equivalence_reason = (
+                    "Agent linked this visible occurrence to the canonical "
+                    "Entry in the committed shared Region during page survey.")
             if equivalent_to and equivalent_to not in preexisting_entry_ids:
                 raise ValueError(
                     "equivalent_to_entry_id must reference an entry that existed "
@@ -166,9 +172,16 @@ class AutonomousEntryLedger:
             if equivalent_to:
                 representative_id = self.canonical_entry_id(equivalent_to)
                 representative = self.get(representative_id)
-                if representative.status is not EntryStatus.VERIFIED:
+                if (
+                    representative.status is not EntryStatus.VERIFIED
+                    and (
+                        not owner_region_ref
+                        or representative.owner_region_ref != owner_region_ref
+                    )
+                ):
                     raise ValueError(
-                        "equivalent_to_entry_id must reference a verified entry")
+                        "an unverified equivalent_to_entry_id must reference "
+                        "the same committed shared Region")
             occurrences = raw.get("equivalent_occurrences", [])
             if not isinstance(occurrences, list):
                 raise ValueError("equivalent_occurrences must be an array")
@@ -244,13 +257,18 @@ class AutonomousEntryLedger:
                 if equivalent_to:
                     if representative_id == exact_existing.entry_id:
                         raise ValueError("entry cannot be equivalent to itself")
-                    self.declare_equivalence(
-                        exact_existing.entry_id,
-                        representative_entry_id=representative_id,
-                        reason=(
-                            "Agent linked this visible entry to the verified "
-                            "shared-Region candidate during page survey."),
-                    )
+                    if representative.status is EntryStatus.VERIFIED:
+                        self.declare_equivalence(
+                            exact_existing.entry_id,
+                            representative_entry_id=representative_id,
+                            reason=equivalence_reason,
+                        )
+                    else:
+                        self.link_shared_region_occurrence(
+                            exact_existing.entry_id,
+                            representative_entry_id=representative_id,
+                            reason=equivalence_reason,
+                        )
                 if exact_existing.entry_id not in delta.matched:
                     delta.matched.append(exact_existing.entry_id)
                 continue
@@ -277,13 +295,18 @@ class AutonomousEntryLedger:
             )
             self._entries[entry_id] = record
             if equivalent_to:
-                record = self.declare_equivalence(
-                    record.entry_id,
-                    representative_entry_id=representative_id,
-                    reason=(
-                        "Agent linked this visible entry to the verified "
-                        "shared-Region candidate during page survey."),
-                )
+                if representative.status is EntryStatus.VERIFIED:
+                    record = self.declare_equivalence(
+                        record.entry_id,
+                        representative_entry_id=representative_id,
+                        reason=equivalence_reason,
+                    )
+                else:
+                    record = self.link_shared_region_occurrence(
+                        record.entry_id,
+                        representative_entry_id=representative_id,
+                        reason=equivalence_reason,
+                    )
             delta.added.append(record.entry_id)
         return delta
 
@@ -391,6 +414,58 @@ class AutonomousEntryLedger:
         )
         return record
 
+    def link_shared_region_occurrence(
+        self,
+        entry_id: str,
+        *,
+        representative_entry_id: str,
+        reason: str,
+    ) -> EntryRecord:
+        """Attach one Page occurrence to an existing Entry in the same Region."""
+        record = self.get(entry_id)
+        representative_id = self.canonical_entry_id(representative_entry_id)
+        if representative_id == record.entry_id:
+            raise ValueError("entry cannot be equivalent to itself")
+        representative = self.get(representative_id)
+        if (
+            not record.owner_region_ref
+            or record.owner_region_ref != representative.owner_region_ref
+        ):
+            raise ValueError(
+                "shared-Region occurrence must keep the same owner_region_ref")
+        if representative.status is EntryStatus.VERIFIED:
+            return self.declare_equivalence(
+                entry_id,
+                representative_entry_id=representative_id,
+                reason=reason,
+            )
+        record.representative_entry_id = representative_id
+        record.equivalence_reason = str(reason or "").strip()[:500]
+        record.task_eligible = False
+        return record
+
+    def _sync_verified_occurrences(self, representative: EntryRecord) -> None:
+        if representative.status is not EntryStatus.VERIFIED:
+            return
+        for occurrence in self._entries.values():
+            if (
+                occurrence.entry_id == representative.entry_id
+                or not occurrence.representative_entry_id
+                or occurrence.status is EntryStatus.INFERRED
+            ):
+                continue
+            try:
+                canonical_id = self.canonical_entry_id(occurrence.entry_id)
+            except (KeyError, ValueError):
+                continue
+            if canonical_id != representative.entry_id:
+                continue
+            self.declare_equivalence(
+                occurrence.entry_id,
+                representative_entry_id=representative.entry_id,
+                reason=occurrence.equivalence_reason,
+            )
+
     def begin_explicit_action(
         self,
         entry_id: str,
@@ -449,6 +524,7 @@ class AutonomousEntryLedger:
             result=record.last_result,
             destination_page=record.destination_page,
         )
+        self._sync_verified_occurrences(record)
         return record
 
     def mark_unsafe_to_execute(
@@ -607,6 +683,8 @@ class AutonomousEntryLedger:
             )
             if record.discovery_source == "direct_action_backfill":
                 record.task_eligible = False
+            if record.representative_entry_id:
+                record.task_eligible = False
             ledger._entries[entry_id] = record
             if entry_id.startswith("ae") and entry_id[2:].isdigit():
                 max_entry = max(max_entry, int(entry_id[2:]))
@@ -624,6 +702,7 @@ class AutonomousEntryLedger:
                 if (
                     ledger._entries[entry_id].discovery_source
                     != "direct_action_backfill"
+                    and not ledger._entries[entry_id].representative_entry_id
                 ):
                     ledger._entries[entry_id].task_eligible = True
         ledger._next_entry = max_entry + 1

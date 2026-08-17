@@ -791,6 +791,9 @@ class CodexAutonomousAgent:
                 for item in request.get("regions") or []
             ],
             "candidates": request.get("candidates") or [],
+            "shared_region_entries": (
+                request.get("shared_region_entries") or []
+            ),
             "entry_dispute": request.get("entry_dispute") or {},
             "known_entries": request.get("known_entries") or [],
             "coverage_audit_regions": (

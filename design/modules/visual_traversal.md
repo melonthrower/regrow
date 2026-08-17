@@ -273,6 +273,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   工具栏中只有最小化、最大化/还原和关闭三类窗口管理控件排除；其他可见可交互控件都必须进入候选检查，
   但不自动保留。Reviewer 只保留服务于应用主要用途、会展开或切换独立功能表面的入口；纯说明、参考或
   非功能元信息不进入功能图。未知容器可先保留，展开后的分支再按该边界裁决。
+  当前待审区块若已映射到跨页共享 `region_ref`，请求还包含该区块中本轮前已有的
+  `shared_region_entries`，并按当前待审区块、来源页面和来源区块分组。审核器可用精确 `equivalent_to_entry_id` 把当前可见候选登记为同一规范入口的
+  页面状态实例；框架校验该编号来自当前共享区块。代表尚未验证时只共享原 `explore_entry` 任务，
+  代表验证后页面实例才同步为推断覆盖；这不会把区块相同或文本相似当作入口相同，也不增加模型调用。
 - Local HTML fresh run 可选
   `--autonomous_test_target_edge 'SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION'` 做单边诊断。
   survey 仍由主 Agent 从截图发现 Region 和入口；runtime 只把非目标 discovered/unresolved entry 设为
@@ -512,9 +516,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   也不重复完整 entry ledger。
   每个 entry 放在所属 Region 的 `entries` 中，框架从父项自动绑定 Page/Region；entry 只含必需 `target` 与可选
   `bbox_1000/equivalent_to_entry_id/equivalent_occurrences`。新入口 ID 只由框架分配，并通过下一轮最新页面账本或
-  入口任务的 `entry_id` 返回；`equivalent_to_entry_id` 只能引用本轮前已存在的代表。共享 Region 的已验证入口
-  只在当前精确 State 已绑定时投影；代表入口的 `source_state_ids` 包含当前 State 时不作为复用候选，未绑定
-  State 时也不投影入口候选，但其他 State 或 Variant 的代表仍可供 Agent 判断复用。
+  入口任务的 `entry_id` 返回；`equivalent_to_entry_id` 只能引用本轮前已存在的代表。入口审核会按当前已提交
+  `region_ref` 投影共享区块下的规范入口，包括尚待探索和已经验证的代表；前者只合并任务身份，后者才复用结果。
+  精确 `explore_entry` 阶段的 `reuse_entry_result` 仍只投影已验证代表。
   同轮重复实例放在 `equivalent_occurrences`，不提供旧字段兼容层。规范化 Page、Region、target 三项完全一致的
   重放作为幂等命中；已有 ID 仍从最新页面账本返回，不单独回放内部 match 状态；
   不创建新 entry、不推断语义等价，也不匹配近义名称。幂等命中只累计观察并刷新本帧非空 bbox，保留已有
@@ -1472,9 +1476,9 @@ backed by a private State and representative screenshot. Exact screenshot
 digests remain internal evidence for freshness and byte-identical retry checks;
 they never create, shortlist or merge Page, Variant or Region identity.
 
-Autonomous Region memory has two ledgers. Each Page keeps its local Region occurrences and coverage; `AutonomousRegionRegistry` keeps cross-Page shared groups. During Page survey the model may cite a framework-provided `region_ref` and a semantic reason to merge an occurrence. The framework never merges by string, position, bbox or screenshot similarity. A shared-Region candidate exposes compact verified entry results only after the current exact State is bound. A representative already observed in that State is omitted, while representatives from other States or Variants remain available; an unbound State exposes no entry result. The model may bind a newly visible entry to one exact pre-existing verified representative with `equivalent_to_entry_id` in the owning Region's `entries`, or later use `reuse_entry_result` in an exact `explore_entry` task. When visible control role, verified destination and recent result agree and the screenshot shows no concrete source-stack, state or context dependency, reuse is preferred; merely appearing on a different Page is not grounds for another click. A direct probe remains valid for context-sensitive controls such as Back, close or state changes, but the main turn's required top-level `reason` records the concrete evidence instead of relying on an unobservable special field.
+自主区块记忆分为两层：每个页面保存本地可见实例及其覆盖情况，`AutonomousRegionRegistry` 保存跨页共享区块。页面调查时，模型可以引用框架提供的 `region_ref` 并说明合并理由；框架不会根据文字、位置、边界框或截图相似度自动合并。共享关系提交后，入口审核器会收到该精确区块的精简 `shared_region_entries`，内容按当前待审区块、来源页面和来源区块分组。审核器可用 `equivalent_to_entry_id` 将当前可见候选绑定到本轮前已有的规范入口：尚待探索的代表与当前实例共用一条任务，已验证代表还可以提供推断结果。页面记录仍只负责截图、状态和覆盖证据。精确 `explore_entry` 阶段的后备工具 `reuse_entry_result` 仍只接受已验证代表。
 
-Each accepted Entry Review publishes a coverage version from the Region's normalized control/target signature. Only an exact one-to-one before/after batch Region Mapping may inherit that version, and only when the mapped occurrence reports the identical signature. A changed signature takes the ordinary local Entry Review path and publishes another version; ordinary shared-name or semantic binding alone never inherits coverage. This reuses a persistent static navigation component without treating layout similarity or a changed content surface as proof. Entry result reuse remains the existing explicit verified-representative contract.
+每次通过的入口审核都会根据区块内归一化的控件类型和目标签名发布覆盖版本。只有动作前后批量区块映射明确给出一对一延续关系，而且新页面实例报告完全相同的签名时，才继承该版本。签名改变后仍执行普通的本地入口审核并发布新版本；名称相同或普通语义绑定本身不继承覆盖。入口身份共享与已验证结果复用始终是两个独立的显式裁决。
 
 Partially accepted Page updates keep their rejected items as pending corrections while preserving accepted facts. Every entry inherits its owner from the enclosing Region; an entry cannot repeat or override `region_name`. A rejected nested entry can be corrected under the same Region while unrelated accepted facts remain preserved. `completion_ready` still accepts late visible Regions and entries and includes the current Page's compact Region/entry ledger for final visual review. A byte-identical no-change scroll may support the Agent's boundary judgment; the same-frame incomplete-to-complete flip remains rejected without that real scroll evidence. After one Reviewer-confirmed exact Entry action, an explicit `temporarily_unavailable|not_interactive` assessment or a semantic `no_visible_change` with a byte-identical frame records one unresolved terminal no-effect result. A changed frame still requires normal settlement and remains retryable; no success edge is produced from the no-effect result.
 

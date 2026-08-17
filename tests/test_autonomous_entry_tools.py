@@ -501,7 +501,9 @@ def test_agent_page_update_does_not_reuse_an_unverified_representative() -> None
     ledger = AutonomousEntryLedger()
     _record(ledger, [{"target": "Open details"}], region="Main")
 
-    with pytest.raises(ValueError, match="must reference a verified entry"):
+    with pytest.raises(
+        ValueError, match="must reference the same committed shared Region",
+    ):
         ledger.record_agent_update(
             page_name="Home",
             region_name="Main",

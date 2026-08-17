@@ -112,6 +112,11 @@ Entry Reviewer 直接查看当前完整截图、精确的正式 Region、主 Age
 SoM 或第二套视觉 inventory，Region 与入口结论仍来自 VLM 对整图和框架账本的裁决。每个
 `coverage_complete=true` Region 必须有 accepted audit 才能完成；审计及其 `coverage_basis` 持久化在
 `autonomous_regions.json` v4 的 `entry_review_audits`。
+若当前正式区块已与其他页面实例共享 `region_ref`，入口审核器还会收到该区块下本轮前已存在的
+规范入口精简列表 `shared_region_entries`；列表按当前待审区块、来源页面和来源区块分组。审核器只有在当前可见候选确实是其中某个入口的另一页面实例时，
+才回传其精确 `equivalent_to_entry_id` 和具体功能对应理由；框架再校验该编号确实由当前共享区块提供。
+规范入口即使尚待探索也可被绑定，因而不会因换页重复建任务；已验证代表才允许直接继承结果并形成推断证据。
+页面、文字或布局相似不自动建立关系，也没有新增专门模型角色。
 正式 Region 划分是只读边界：Entry Reviewer 只能引用待审列表中的原 Region 名，不能创建、拆分、合并、重命名或
 改绑 Region；它若认为划分有误，只能在 reason 中报告。runtime 还要求待审 Region 同时存在于 Region State 和
 Region Registry 且 ref 一致，未知 owner、未绑定 Region 或 Reviewer 臆造的 Region 都不会进入审查或图账本。
@@ -1210,15 +1215,16 @@ unapproved-Region reports remain absent.
   material Variant/State；hover/focus、滚动位置、被动数据漂移与临时遮挡不单独成 Variant。完整截图摘要只用于
   精确动作新鲜度、前后变化和同帧重试证据，不作为模型可见 observation ID。`page_update` 的 Region 可引用
   当前调查上下文提供的 `region_ref`，由主 Agent 显式把跨页 occurrence 归入同一共享 Region；候选投影代表 occurrence 的
-  规范自然语言名、主要组件签名，以及该共享 Region 中已真实验证且可供本轮批量判断的精简入口结果。共享 Region 是用于
+  规范自然语言名、主要组件签名，以及该共享区块中可供本轮批量判断的规范入口。共享 Region 是用于
   全局去重和入口身份复用的稳定功能组件身份；同一身份可在多个 Page 出现，但不是矩形范围、通用内容容器、位置或布局槽位。
   其具体内部主要组件、组件角色和入口语义必须稳定，使一次探索得到的身份与验证结果可在 occurrence 间可靠复用。复用
   `region_ref` 时必须沿用规范名，并确认候选入口身份/结果迁移到当前 occurrence 后不会对应错；只有中心工作区或外层容器
   相同、但内部功能组件或关键入口已变化时留空并登记新区块。框架不按名称、位置或截图相似度自动合并。完整 Page 提案中
   两个不同 Region 不能占用同一个 `region_ref`：若显式或动作前后批量映射把已有 ref 指向同提案中的另一 Region，提交层
-  保留两者原有独立身份（新 Region 分配新 ref），并取消该错误映射的 coverage 继承。共享 Region 中已有 verified 入口时，只有对应 `explore_entry` 任务会收到候选入口的
-  精确 ID 与一条最近真实结果摘要，并可调用 `reuse_entry_result` 建立 infer 关系；页面调查时也可在对应
-  `regions[].entries[]` 中用候选给出的精确 `equivalent_to_entry_id` 批量建立 infer 关系。两条路径都只接受已真实验证且在本次更新前存在的代表。
+  保留两者原有独立身份（新 Region 分配新 ref），并取消该错误映射的 coverage 继承。入口审核时，当前候选可用
+  `shared_region_entries` 中本轮前已存在的精确编号绑定同一规范入口：未验证代表只合并任务身份，已验证代表才同时
+  复用真实结果。若一个已经登记但尚未绑定的精确 `explore_entry` 任务后来取得了已验证候选，它仍可调用
+  `reuse_entry_result` 建立推断关系。两条路径都要求明确的主代理或审核器裁决和相同 `region_ref`，框架不按字符串猜测。
   accepted Entry Review 会为共享 Region 发布一个按 `control_type + target` 归一化的覆盖版本。只有动作前后批量 Region
   Mapping 明确给出一对一持续关系，且新 occurrence 报告的入口签名与来源版本完全一致时，才继承该调查/审核覆盖；普通
   名称相同、位置相近、相似布局或单独的跨页等价声明均不会继承。新增、缺少或改变核心入口时仍进入当前页 Entry Review，
@@ -1231,8 +1237,9 @@ unapproved-Region reports remain absent.
   目标；无论旧记录是 unresolved 还是 verified，它都只保留动作/图证据而不成为功能任务。旧快照中所有这类
   错误 task flag 会在加载时清除；verified/inferred 的普通 Region entry 也不再保留当前任务资格，只有非
   backfill 的显式中断入口才会重新开放。
-  每个通过 Entry Reviewer 的正式入口都是其 Page/Region occurrence 下唯一、持久的 `explore_entry` 子任务：路由、定位、
-  滚动、等待、动作与验证都持续归属这条任务，直到它结算、延期或终止。Region 的 `coverage_complete` 加 accepted Entry
+  每个通过入口审核器的规范入口都是共享区块下唯一、持久的 `explore_entry` 子任务；各页面状态只保存
+  它的可见实例。路由、定位、滚动、等待、动作与验证都持续归属该规范任务，直到它结算、延期或终止；绑定到同一
+  `representative_entry_id` 的可见实例不进入任务池，代表任务验证后同步为推断覆盖。Region 的 `coverage_complete` 加 accepted Entry
   audit 只表示“区块调查完成”；只有全部子入口均已终态时，框架才推导该 occurrence 的“区块探索关闭”，任一非 verified/inferred
   终态令它为 partial。未完成调查或 review 的 owner Region 是 Entry 的硬门槛，不会把早期登记目标派给 Agent；同距离时当前
   Page 的未完成 Region 调查优先于 ready Entry，远处 Region 不构成全局屏障。同一 Page 的每个未完成 Region 都独立进入

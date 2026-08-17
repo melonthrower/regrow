@@ -147,6 +147,20 @@ _ENTRY_REVIEW_SCHEMA = {
                     "control_type": {
                         "type": "string", "enum": ["control", "input"],
                     },
+                    "equivalent_to_entry_id": {
+                        "type": "string",
+                        "description": (
+                            "Exact shared_region_entries entry_id when this "
+                            "visible target is another occurrence of that Entry."
+                        ),
+                    },
+                    "equivalence_reason": {
+                        "type": "string",
+                        "description": (
+                            "Concrete visible role and function correspondence; "
+                            "required when equivalent_to_entry_id is non-empty."
+                        ),
+                    },
                 },
                 "required": ["region_name", "target"],
                 "additionalProperties": False,

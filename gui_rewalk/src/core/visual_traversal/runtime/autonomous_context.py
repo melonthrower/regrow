@@ -167,13 +167,16 @@ def _stage_signature(
     )
 
 
-def _entry_equivalence_candidates(
+def _shared_region_entry_candidates(
     host: AutonomousTraversalRuntime,
-    current: Any,
+    page_name: str,
+    region_name: str,
+    *,
+    exclude_entry_id: str = "",
+    verified_only: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Expose peer outcomes only for the currently dispatched exact entry."""
-    region_ref = host.region_registry.region_ref(
-        current.page_name, current.region_name)
+    """Return canonical Entries from one committed shared Region."""
+    region_ref = host.region_registry.region_ref(page_name, region_name)
     if not region_ref:
         return []
     group = next((
@@ -190,7 +193,7 @@ def _entry_equivalence_candidates(
     result: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for entry in host.entry_ledger.entries:
-        if entry.entry_id == current.entry_id:
+        if entry.entry_id == exclude_entry_id:
             continue
         if (_page_key(entry.page_name), _page_key(entry.region_name)) \
                 not in occurrence_keys:
@@ -201,9 +204,13 @@ def _entry_equivalence_candidates(
             representative = host.entry_ledger.get(representative_id)
         except (KeyError, ValueError):
             continue
-        if (representative.entry_id == current.entry_id
+        if (representative.entry_id == exclude_entry_id
                 or representative.entry_id in seen
-                or representative.status.value != "verified"):
+                or representative.discovery_source == "direct_action_backfill"
+                or (
+                    verified_only
+                    and representative.status.value != "verified"
+                )):
             continue
         seen.add(representative.entry_id)
         candidate: Dict[str, Any] = {
@@ -217,6 +224,20 @@ def _entry_equivalence_candidates(
             candidate["destination"] = representative.destination_page
         result.append(candidate)
     return result
+
+
+def _entry_equivalence_candidates(
+    host: AutonomousTraversalRuntime,
+    current: Any,
+) -> List[Dict[str, Any]]:
+    """Expose peer outcomes only for the currently dispatched exact entry."""
+    return _shared_region_entry_candidates(
+        host,
+        current.page_name,
+        current.region_name,
+        exclude_entry_id=current.entry_id,
+        verified_only=True,
+    )
 
 
 def _memory_clip(value: Any, limit: int) -> str:

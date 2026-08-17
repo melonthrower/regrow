@@ -3139,6 +3139,164 @@ def test_exact_batch_mapping_inherits_reviewed_region_coverage_version(
         for item in history)
 
 
+def test_entry_reviewer_reuses_region_entry_after_region_mapping(
+    tmp_path,
+) -> None:
+    before = _png("white")
+    after = _png("black")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": after}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm page", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=after, commit_regions=False)
+    assert (page_name, issue) == ("Alarm", "")
+    shared_ref, source_occurrence = runtime.region_registry.bind(
+        page_name="Clock", region_name="Navigation",
+        state_id="state-clock")
+    representative_id = runtime.entry_ledger.record_agent_update(
+        page_name="Clock",
+        region_name="Navigation",
+        frame_id="frame-clock",
+        source_state_id="state-clock",
+        owner_region_ref=shared_ref,
+        representative_occurrence_ref=source_occurrence,
+        observations=[{"target": "Timer tab"}],
+    ).added[0]
+    pending_representative_id = runtime.entry_ledger.record_agent_update(
+        page_name="Clock",
+        region_name="Navigation",
+        frame_id="frame-clock",
+        source_state_id="state-clock",
+        owner_region_ref=shared_ref,
+        representative_occurrence_ref=source_occurrence,
+        observations=[{"target": "Alarm tab"}],
+    ).added[0]
+    attempt = runtime.entry_ledger.begin_explicit_action(
+        representative_id, frame_id="frame-clock", page_name="Clock")
+    runtime.entry_ledger.finish_action(
+        attempt.action_id,
+        action_executed=True,
+        outcome_verified=True,
+        result="Timer page opened",
+        destination_page="Timer",
+    )
+    runtime.pending_region_mapping_context = {
+        "before_screenshot": before,
+        "after_screenshot": after,
+        "before_page": "Clock",
+        "after_page": "Alarm",
+        "before_regions": [{
+            "name": "Navigation", "region_ref": shared_ref,
+        }],
+        "action": {"operation": "click", "target": "Alarm"},
+    }
+    runtime.region_mapper = lambda _request: {
+        "matches": [{
+            "before": ["A1"], "after": ["B1"],
+            "reason": "The same application navigation remains visible.",
+        }],
+        "new": [],
+        "uncertain": [],
+    }
+    scene = loop.ObservedScene(
+        state_id="state-alarm", screenshot=after,
+        page_name="Alarm", is_new=True)
+    history = []
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Alarm",
+            regions=[{
+                "name": "Navigation",
+                "summary": "Shared application navigation",
+                "coverage_complete": True,
+            }],
+            new_entries=[
+                {"region_name": "Navigation", "target": "Timer tab"},
+                {"region_name": "Navigation", "target": "Alarm tab"},
+            ],
+        ),
+        scene,
+        after,
+        history,
+        region_reviewed=True,
+        main_agent_reason="Both navigation tabs are visible.",
+    ) == ""
+    exposed = runtime.pending_entry_review["shared_region_entries"]
+    assert len(exposed) == 1
+    assert exposed[0]["current_region"] == "Navigation"
+    assert exposed[0]["source_regions"][0]["page"] == "Clock"
+    assert exposed[0]["source_regions"][0]["region"] == "Navigation"
+    exposed_entries = exposed[0]["source_regions"][0]["entries"]
+    assert [item["entry_id"] for item in exposed_entries] == [
+        representative_id, pending_representative_id,
+    ]
+    assert exposed_entries[0]["destination"] == "Timer"
+    assert "destination" not in exposed_entries[1]
+    reviewer_calls = []
+    runtime.entry_reviewer = lambda request: reviewer_calls.append(request) or {
+        "independent_entries": [
+            {
+                "region_name": "Navigation",
+                "target": "Timer tab",
+                "equivalent_to_entry_id": representative_id,
+                "equivalence_reason": (
+                    "It is the same Timer destination in the mapped shared "
+                    "navigation; only the source Page differs."),
+            },
+            {
+                "region_name": "Navigation",
+                "target": "Alarm tab",
+                "equivalent_to_entry_id": pending_representative_id,
+                "equivalence_reason": (
+                    "It is the same Alarm navigation function in the mapped "
+                    "shared navigation; only its Page occurrence differs."),
+            },
+        ],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "Timer reuses the verified shared navigation result.",
+    }
+
+    assert loop._review_pending_entries(runtime, after, history) == ""
+    assert reviewer_calls[0]["shared_region_entries"] == exposed
+    timer = next(
+        entry for entry in runtime.entry_ledger.entries
+        if entry.page_name == "Alarm" and entry.target == "Timer tab")
+    assert timer.status.value == "inferred"
+    assert timer.representative_entry_id == representative_id
+    assert timer.task_eligible is False
+    assert timer.equivalence_reason.startswith(
+        "It is the same Timer destination")
+    alarm_occurrence = next(
+        entry for entry in runtime.entry_ledger.entries
+        if entry.page_name == "Alarm" and entry.target == "Alarm tab")
+    assert alarm_occurrence.status.value == "discovered"
+    assert alarm_occurrence.representative_entry_id == pending_representative_id
+    assert alarm_occurrence.task_eligible is False
+    assert [entry.entry_id for entry in runtime.entry_ledger.task_candidates()] == [
+        pending_representative_id,
+    ]
+    pending_attempt = runtime.entry_ledger.begin_explicit_action(
+        pending_representative_id,
+        frame_id="frame-clock",
+        page_name="Clock",
+    )
+    runtime.entry_ledger.finish_action(
+        pending_attempt.action_id,
+        action_executed=True,
+        outcome_verified=True,
+        result="Alarm page opened",
+        destination_page="Alarm",
+    )
+    assert alarm_occurrence.status.value == "inferred"
+    assert alarm_occurrence.destination_page == "Alarm"
+    assert runtime.entry_ledger.task_candidates() == ()
+
+
 def test_target_edge_scope_schedules_only_exact_discovered_button(tmp_path) -> None:
     screenshot = _png("white")
     runtime, _env, _agent = _runtime(

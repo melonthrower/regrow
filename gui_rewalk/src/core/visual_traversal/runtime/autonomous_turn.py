@@ -256,8 +256,14 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
             if not isinstance(raw, dict):
                 return None, (
                     f"entry_review.{field_name}[{index}] must be an object")
-            unknown_item = sorted(set(raw) - {
-                "region_name", "target", "control_type"})
+            allowed_item_fields = {
+                "region_name", "target", "control_type",
+            }
+            if field_name == "independent_entries":
+                allowed_item_fields.update({
+                    "equivalent_to_entry_id", "equivalence_reason",
+                })
+            unknown_item = sorted(set(raw) - allowed_item_fields)
             if unknown_item:
                 return None, (
                     f"entry_review.{field_name}[{index}] has unsupported "
@@ -278,6 +284,18 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
             }
             if control_type != "control":
                 entry["control_type"] = control_type
+            if field_name == "independent_entries":
+                equivalent_to = str(
+                    raw.get("equivalent_to_entry_id") or "").strip()
+                equivalence_reason = str(
+                    raw.get("equivalence_reason") or "").strip()
+                if bool(equivalent_to) != bool(equivalence_reason):
+                    return None, (
+                        "entry_review equivalence requires both "
+                        "equivalent_to_entry_id and equivalence_reason")
+                if equivalent_to:
+                    entry["equivalent_to_entry_id"] = equivalent_to[:80]
+                    entry["equivalence_reason"] = equivalence_reason[:500]
             entries.append(entry)
         parsed[field_name] = entries
     raw_deferred_regions = value.get("deferred_regions")

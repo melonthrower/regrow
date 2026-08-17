@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Any, Dict, List, Optional, Sequence
 
 from .autonomous_agent import ENTRY_REVIEW_ATTEMPT_LIMIT
+from .autonomous_context import _shared_region_entry_candidates
 from .autonomous_entry_review import (
     _entry_review_key,
     _entry_review_region_names,
@@ -499,6 +500,30 @@ def _stage_main_agent_page_update(
                 continue
             resolved_previous_drops.append(deepcopy(item))
             resolved_drop_keys.add(item_key)
+    shared_region_entries = []
+    for region_name in coverage_audit_regions:
+        source_groups: Dict[tuple[str, str], Dict[str, Any]] = {}
+        for candidate in _shared_region_entry_candidates(
+            host, scene.page_name, region_name,
+        ):
+            source_key = (
+                str(candidate.get("page") or ""),
+                str(candidate.get("region") or ""),
+            )
+            source_group = source_groups.setdefault(source_key, {
+                "page": source_key[0],
+                "region": source_key[1],
+                "entries": [],
+            })
+            source_group["entries"].append({
+                key: value for key, value in candidate.items()
+                if key not in {"page", "region"}
+            })
+        if source_groups:
+            shared_region_entries.append({
+                "current_region": region_name,
+                "source_regions": list(source_groups.values()),
+            })
     host.pending_entry_review = {
         "page_name": scene.page_name,
         "variant_name": scene.variant_name,
@@ -511,6 +536,7 @@ def _stage_main_agent_page_update(
         "resolved_previous_drops": resolved_previous_drops,
         "regions": review_regions,
         "candidates": candidates,
+        "shared_region_entries": shared_region_entries,
         "coverage_audit_regions": coverage_audit_regions,
         "coverage_requested": coverage_requested,
         "pre_rejected_entry_region_keys": sorted(
@@ -590,6 +616,41 @@ def _apply_entry_review(
         _entry_review_key(item): deepcopy(item)
         for item in review.independent_entries
     }
+    shared_ids_by_region: Dict[str, set[str]] = {}
+    for region_group in pending.get("shared_region_entries") or []:
+        if not isinstance(region_group, dict):
+            continue
+        region_key = _page_key(region_group.get("current_region"))
+        if not region_key:
+            continue
+        for source_group in region_group.get("source_regions") or []:
+            if not isinstance(source_group, dict):
+                continue
+            for candidate in source_group.get("entries") or []:
+                if not isinstance(candidate, dict):
+                    continue
+                entry_id = str(candidate.get("entry_id") or "").strip()
+                if entry_id:
+                    shared_ids_by_region.setdefault(
+                        region_key, set()).add(entry_id)
+    for item in independent_by_key.values():
+        representative_id = str(
+            item.get("equivalent_to_entry_id") or "").strip()
+        equivalence_reason = str(
+            item.get("equivalence_reason") or "").strip()
+        if bool(representative_id) != bool(equivalence_reason):
+            return reject(
+                "entry_review equivalence requires both an exact "
+                "equivalent_to_entry_id and a concrete equivalence_reason")
+        if (
+            representative_id
+            and representative_id not in shared_ids_by_region.get(
+                _page_key(item.get("region_name")), set())
+        ):
+            return reject(
+                "entry_review cited an entry that was not exposed as a "
+                "canonical Entry for that committed shared Region: "
+                f"{representative_id}")
     selected_keys = set(independent_by_key).intersection(candidate_keys)
     deferred_keys = {
         _entry_review_key(item) for item in review.deferred_entries
@@ -606,10 +667,19 @@ def _apply_entry_review(
             "entry_review cannot both retain and defer the same candidates: "
             f"{overlap[:4]}"
         )
-    selected = [
-        deepcopy(item) for item in candidates
-        if _entry_review_key(item) in selected_keys
-    ]
+    selected = []
+    for item in candidates:
+        key = _entry_review_key(item)
+        if key not in selected_keys:
+            continue
+        selected_item = deepcopy(item)
+        reviewed_item = independent_by_key[key]
+        for field_name in (
+            "equivalent_to_entry_id", "equivalence_reason",
+        ):
+            if reviewed_item.get(field_name):
+                selected_item[field_name] = reviewed_item[field_name]
+        selected.append(selected_item)
     known_region_keys = {
         _page_key(item.get("name"))
         for item in pending.get("regions") or []

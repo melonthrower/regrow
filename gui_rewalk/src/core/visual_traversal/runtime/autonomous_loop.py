@@ -223,6 +223,8 @@ def _review_pending_entries(
         "main_agent_reason": pending.get("main_agent_reason") or "",
         "regions": deepcopy(list(pending.get("regions") or [])),
         "candidates": deepcopy(list(pending.get("candidates") or [])),
+        "shared_region_entries": deepcopy(list(
+            pending.get("shared_region_entries") or [])),
         "known_entries": [
             {
                 "entry_id": entry.entry_id,

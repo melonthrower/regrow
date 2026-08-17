@@ -365,8 +365,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   已有的代表 Region，经 Region Reviewer 接受后共享 `region_ref`，但各自拥有稳定 `occurrence_ref`。Region group
   保存通用局部状态和真实动作转换；Entry 保存 owner Region、代表 occurrence 与可出现的局部状态。结算为
   `owner_structure/owner_state` 时只改变 owner occurrence，并把其他 occurrence 的状态稀疏继承到新 Page State；
-  `owner_structure` 只重查 owner Region。调度先按 Entry 的局部状态要求计算当前可执行性和已验证路线，旧账本继续
-  回退到 `source_state_ids`。
+  `owner_structure` 只重查 owner Region；`owner_state` 不改变该 Region 的入口结构，因此将源局部状态已审核的 Entry
+  可用性继承到目标局部状态。已审核 Entry 在另一个局部等价的 Page State 上真实执行时，该 Page State 同时补入
+  Entry occurrence 证据，供最终证据包对接动作。调度先按 Entry 的局部状态要求计算当前可执行性和已验证路线，
+  旧账本继续回退到 `source_state_ids`。
 - 入口是当前 Page 的可执行出边，不要求控件位于页面主体。应用内全局/顶级导航若会切换到另一独立功能内容，
   仍须作为候选；当前已选中且不会切换内容的导航项不重复登记。这个边界按功能结果定义，不按控件所在外壳
   或 Region 名称定义。

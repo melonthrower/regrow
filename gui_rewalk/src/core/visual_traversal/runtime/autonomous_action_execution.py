@@ -495,6 +495,7 @@ def _prepare_action_attempt(
                     explicit_entry_id,
                     frame_id=screenshot_frame_id(screenshot),
                     page_name=scene.page_name,
+                    source_state_id=scene.state_id,
                 )
             except (KeyError, ValueError) as exc:
                 detail = str(exc)[:500]
@@ -920,6 +921,14 @@ def _settle_pending_action(
                     or pending.event_index),
             )
             if local_transition is not None:
+                if visible_effect == "owner_state":
+                    host.entry_ledger.inherit_region_state_entries(
+                        region_ref=entry_record.owner_region_ref,
+                        source_state_ref=str(
+                            local_transition.get("from_state_ref") or ""),
+                        destination_state_ref=str(
+                            local_transition.get("to_state_ref") or ""),
+                    )
                 history.append({
                     "kind": "region_state_transition",
                     "screen": scene.page_name,

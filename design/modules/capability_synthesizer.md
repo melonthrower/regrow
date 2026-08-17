@@ -82,6 +82,10 @@ resume/load 时，Variant 可用性以 capability 的 grounded
 - `execution_recipe/setup_recipe/recovery/cleanup`
 - `availability_status/risk_level/action_steps`
 
+自主遍历的最终证据包按 `entry_id + source State + owner Region` 对接正式 Entry occurrence
+和真实动作。若一个 Entry 依靠 Region 局部状态等价性在另一 Page State 上通过独立行动复核并真实执行，
+执行时会把该 Page State 补入 Entry 的 `source_state_ids`；编译器不需要用动作描述文本猜测它是否为同一入口。
+
 `Capability.from_raw()` 继续读取历史 `action_recipe/actions`，但缺失执行字段时使用空列表或未知状态，不把描述性旧能力凭空升级为已验证能力。`bind_context(app_id,node_id,page_name)` 只补稳定 provenance。`capability_instruction_gen.py` 和联邦 catalog 继续传递上述字段给 M13；M13 的 prerequisite runtime 保留，和遍历期能力发现是不同阶段。
 
 正式 instruction 生成不会把显式标为 `discovered`、`unknown` 或其他非

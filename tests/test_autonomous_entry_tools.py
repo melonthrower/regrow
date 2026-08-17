@@ -89,18 +89,37 @@ def test_explicit_action_requires_a_registered_entry() -> None:
 
 def test_explicit_action_binds_only_the_existing_entry_id() -> None:
     ledger = AutonomousEntryLedger()
-    _record(ledger, [{
-        "target": "8:30 AM Expand Button",
-        "bbox_1000": [800, 100, 950, 200],
-    }], region="Alarm List")
+    ledger.record_agent_update(
+        page_name="Chats",
+        region_name="Alarm List",
+        frame_id="frame-1",
+        source_state_id="page-state-a",
+        owner_region_ref="rg1",
+        representative_occurrence_ref="ro1",
+        required_state_ref="rs1",
+        observations=[{
+            "target": "8:30 AM Expand Button",
+            "bbox_1000": [800, 100, 950, 200],
+        }],
+    )
 
     pending = ledger.begin_explicit_action(
-        "ae1", frame_id="frame-1", page_name="Chats")
+        "ae1", frame_id="frame-1", page_name="Chats",
+        source_state_id="page-state-b")
+    inherited = ledger.inherit_region_state_entries(
+        region_ref="rg1",
+        source_state_ref="rs1",
+        destination_state_ref="rs2",
+    )
 
     assert pending.entry_id == "ae1"
     assert pending.frame_id == "frame-1"
     assert len(ledger.entries) == 1
     assert ledger.get("ae1").target == "8:30 AM Expand Button"
+    assert ledger.get("ae1").source_state_ids == [
+        "page-state-a", "page-state-b"]
+    assert inherited == ("ae1",)
+    assert ledger.get("ae1").required_states == ["rs1", "rs2"]
 
 
 def test_without_executed_verified_result_action_remains_unresolved() -> None:

@@ -307,6 +307,36 @@ class AutonomousEntryLedger:
             and record.status in {EntryStatus.DISCOVERED, EntryStatus.UNRESOLVED}
         )
 
+    def inherit_region_state_entries(
+        self,
+        *,
+        region_ref: str,
+        source_state_ref: str,
+        destination_state_ref: str,
+    ) -> Tuple[str, ...]:
+        """Keep reviewed Entries runnable across one owner-only state change."""
+        region_ref = str(region_ref or "").strip()
+        source_state_ref = str(source_state_ref or "").strip()
+        destination_state_ref = str(destination_state_ref or "").strip()
+        if (
+            not region_ref
+            or not source_state_ref
+            or not destination_state_ref
+            or source_state_ref == destination_state_ref
+        ):
+            return ()
+        inherited = []
+        for record in self._entries.values():
+            if (
+                record.owner_region_ref != region_ref
+                or source_state_ref not in record.required_states
+                or destination_state_ref in record.required_states
+            ):
+                continue
+            record.required_states.append(destination_state_ref)
+            inherited.append(record.entry_id)
+        return tuple(inherited)
+
     @staticmethod
     def _remember_result(
         record: EntryRecord,
@@ -367,6 +397,7 @@ class AutonomousEntryLedger:
         *,
         frame_id: str,
         page_name: str,
+        source_state_id: str = "",
     ) -> PendingEntryAction:
         """Bind a model click to an explicit ledger ID without text matching."""
         record = self.get(entry_id)
@@ -375,6 +406,12 @@ class AutonomousEntryLedger:
                 f"entry {entry_id} belongs to page {record.page_name!r}, "
                 f"not {page_name!r}"
             )
+        source_state_id = str(source_state_id or "").strip()[:200]
+        if source_state_id:
+            if not record.source_state_id:
+                record.source_state_id = source_state_id
+            if source_state_id not in record.source_state_ids:
+                record.source_state_ids.append(source_state_id)
         return self._begin(record, frame_id=frame_id)
 
     def finish_action(

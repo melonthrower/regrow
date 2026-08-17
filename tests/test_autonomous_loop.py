@@ -207,6 +207,7 @@ def _turn(
     variant_identity: str = "",
     visible_predicates=None,
     purpose: str = "",
+    visible_effect: str = "",
 ):
     if not purpose and action == "CALL_TOOL":
         if tool_name == "navigate":
@@ -232,6 +233,7 @@ def _turn(
             ),
             matches_intent=matches_intent,
             failure_kind=failure_kind,
+            visible_effect=visible_effect,
         ),
         decision=loop.AutonomousDecision(
             action=action,
@@ -788,7 +790,7 @@ def test_clock_world_writer_keeps_four_material_variants_and_real_edges(
     assert saved_regions["schema"] == (
         "gui_rewalk.autonomous_regions_by_page.v7")
     assert saved_regions["region_groups"]["schema"] == (
-        "gui_rewalk.autonomous_region_groups.v4")
+        "gui_rewalk.autonomous_region_groups.v5")
     requests = []
 
     def resolve_restored(request):
@@ -9486,6 +9488,7 @@ def test_verified_same_page_entry_requests_one_delta_region_survey(
             "Home", action="NONE", identity="known", outcome="changed",
             corrected_target="Application menu", matches_intent=True,
             previous_reason="The application menu opened on the same page.",
+            visible_effect="page_structure",
         ),
         _turn(
             "Home", action="NONE", identity="known",

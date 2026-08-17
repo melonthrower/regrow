@@ -1,6 +1,6 @@
 # 自主遍历的区块实例、状态作用域与覆盖设计
 
-状态：设计提案，尚未实现
+状态：阶段 1 核心机制已实现，尚未完成 live Clock 验收
 日期：2026-08-17
 
 本文记录 2026-08-16 至 2026-08-17 围绕自主遍历 Prompt、任务池、同质去重、
@@ -653,9 +653,12 @@ GlobalPlayer: hidden | minimized | expanded
 - 先实现 Clock 的最小闭环，再逐阶段启用其他作用域；
 - 不以补长静态 Prompt 代替框架状态和调度逻辑。
 
-## 19. 尚未实现与验证
+## 19. 当前实现与剩余验证
 
-本文所有新字段、状态作用域、分组结果、调度距离和完成规则目前都只是设计提案。
-现有运行仍按整页 `source_state_ids`、Region occurrence 的 Page State 可见性和当前任务池合同工作。
+2026-08-17 已实现阶段 1 的核心运行链：同页 `same_group_as` 分组、稳定 occurrence、Region 通用状态与
+真实转换、Entry 局部状态绑定、owner-only 作用范围、未变化 occurrence 的稀疏状态沿用、owner Region
+局部重查，以及调度对局部状态要求的优先使用。旧 sidecar 没有这些字段时仍回退到
+`source_state_ids`。静态 Prompt 只增加一条重复实例划分规则，动作结算只增加一个可选作用范围枚举。
 
-阶段 1 完成前，不应将本文描述为当前框架能力，也不应把已有 Clock partial 证据重新解释为成功。
+当前仍缺 live Android/desktop Clock 对上述路径的真实截图验收，以及最终报告中对代表 verified 与 sibling
+inferred 的单独汇总展示。阶段 2 至阶段 5 仍未实现。旧 Clock partial 证据不能重新解释为成功。

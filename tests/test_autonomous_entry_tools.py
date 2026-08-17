@@ -357,6 +357,9 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
         region_name="Dialog",
         frame_id="frame-a",
         source_state_id="state-a",
+        owner_region_ref="rg1",
+        representative_occurrence_ref="ro1",
+        required_state_ref="rs1",
         observations=[{
             "target": "Dismiss",
             "equivalent_occurrences": [{
@@ -370,6 +373,9 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
         region_name="Dialog",
         frame_id="frame-b",
         source_state_id="state-b",
+        owner_region_ref="rg1",
+        representative_occurrence_ref="ro1",
+        required_state_ref="rs2",
         observations=[{"target": "Dismiss"}],
     )
 
@@ -377,13 +383,17 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
     assert repeated.matched == ["ae1"]
     assert record.source_state_id == "state-a"
     assert record.source_state_ids == ["state-a", "state-b"]
+    assert record.owner_region_ref == "rg1"
+    assert record.representative_occurrence_ref == "ro1"
+    assert record.required_states == ["rs1", "rs2"]
 
     snapshot = ledger.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v4"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v5"
     assert snapshot["entries"][0]["equivalent_occurrences"] == [{
         "target": "Second dismiss"}]
     restored = AutonomousEntryLedger.from_snapshot(snapshot).get("ae1")
     assert restored.source_state_ids == ["state-a", "state-b"]
+    assert restored.required_states == ["rs1", "rs2"]
     assert restored.equivalent_occurrences == [{"target": "Second dismiss"}]
 
     legacy = AutonomousEntryLedger.from_snapshot({

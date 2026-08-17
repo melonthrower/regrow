@@ -76,6 +76,9 @@ def _request_same_page_resurvey(
     entry_id: str,
     target: str,
     reason: str,
+    region_name: str = "",
+    region_ref: str = "",
+    occurrence_ref: str = "",
 ) -> None:
     """Request one delta survey after an entry reveals content on the same Page."""
     page_key = _page_key(page_name)
@@ -86,18 +89,26 @@ def _request_same_page_resurvey(
         "entry_id": entry_id,
         "target": target,
         "reason": reason,
+        "region_name": str(region_name or "").strip(),
+        "region_ref": str(region_ref or "").strip(),
+        "occurrence_ref": str(occurrence_ref or "").strip(),
     }
     host.pending_page_resurveys[page_key] = record
+    if region_name:
+        state = host.region_states.get(page_key)
+        if state is not None and state.region(region_name) is not None:
+            state.set_coverage_complete(region_name, False)
     history.append({
         "kind": "page_resurvey_requested",
         "screen": page_name,
         "entry_id": entry_id,
         "target": target,
+        **({"region_name": region_name} if region_name else {}),
         "outcome": "same_page_surface_changed",
         "detail": (
             "The verified entry changed the visible surface without changing "
-            "Page identity. Keep completed Regions and survey the current "
-            "frame once for newly revealed functional Regions or entries."
+            "Page identity. Survey only its owning Region when the effect was "
+            "localized; otherwise survey the changed Page surface."
         ),
     })
 

@@ -129,6 +129,8 @@ REGION_REVIEW_PROMPT = """\
 
 功能区域是共同承担一个稳定功能角色的组件组，不是矩形范围、位置或单个按钮。只有一个独立入口的功能组件也可以是一个区域。只审核目标应用当前正在接收操作的表面；排除系统界面、桌面、其他应用和临时干扰表面。
 
+同一页面中重复出现、功能相同但可各自展开或改变状态的实例应保持为多个区域；若后续实例用 same_group_as 指向首个实例，只在它们确为同一可复用功能类型时接受该分组。
+
 默认保留当前页面已经复核通过的区域划分。位置、外观、普通状态、动态文字或内容数值变化都不是重新划分的理由；只有截图显示功能结构确实改变，或现有划分与可见组件明确矛盾时才修改。滚动或局部展开出现的新内容应作为局部增量处理，不要重新划分整页。
 
 检查是否包含应用外内容，是否把一个组件组拆成单按钮碎片，是否把无关组件合并，是否遗漏一个可独立调查的功能组件，以及名称或摘要是否与截图中的实际功能矛盾。证据不足时返回 uncertain，不要为了覆盖而猜测。
@@ -505,6 +507,8 @@ class AutonomousRegionRegistry:
         self._groups: Dict[str, Dict[str, Any]] = {}
         self._occurrences: Dict[Tuple[str, str], str] = {}
         self._next_region = 1
+        self._next_occurrence = 1
+        self._next_state = 1
 
     @staticmethod
     def _occurrence_key(page_name: str, region_name: str) -> Tuple[str, str]:
@@ -520,6 +524,86 @@ class AutonomousRegionRegistry:
     def region_ref(self, page_name: str, region_name: str) -> str:
         return self._occurrences.get(
             self._occurrence_key(page_name, region_name), "")
+
+    def occurrence_ref(self, page_name: str, region_name: str) -> str:
+        region_ref = self.region_ref(page_name, region_name)
+        group = self._groups.get(region_ref)
+        occurrence = (
+            self._occurrence(group, page_name, region_name)
+            if group is not None else None
+        )
+        return str((occurrence or {}).get("occurrence_ref") or "")
+
+    def occurrence_state_ref(
+        self, page_name: str, region_name: str, page_state_id: str,
+    ) -> str:
+        region_ref = self.region_ref(page_name, region_name)
+        group = self._groups.get(region_ref)
+        occurrence = (
+            self._occurrence(group, page_name, region_name)
+            if group is not None else None
+        )
+        if occurrence is None:
+            return ""
+        state_by_page_state = occurrence.get("state_by_page_state") or {}
+        return str(state_by_page_state.get(str(page_state_id or "")) or "")
+
+    def page_state_ids_for_occurrence_states(
+        self,
+        occurrence_ref: str,
+        state_refs: Sequence[str],
+    ) -> List[str]:
+        wanted = {str(item or "").strip() for item in state_refs if str(item or "").strip()}
+        if not wanted:
+            return []
+        occurrence = self._occurrence_by_ref(occurrence_ref)
+        if occurrence is None:
+            return []
+        return [
+            page_state_id
+            for page_state_id, state_ref in (
+                occurrence.get("state_by_page_state") or {}).items()
+            if state_ref in wanted
+        ]
+
+    def state_summary(self, region_ref: str, state_ref: str) -> str:
+        group = self._groups.get(str(region_ref or "").strip()) or {}
+        definition = next((
+            item for item in group.get("state_definitions") or []
+            if item.get("state_ref") == str(state_ref or "").strip()
+        ), None)
+        return str((definition or {}).get("summary") or "")
+
+    def _new_state_definition(
+        self, group: Dict[str, Any], *, summary: str,
+    ) -> str:
+        state_ref = f"rs{self._next_state}"
+        self._next_state += 1
+        group.setdefault("state_definitions", []).append({
+            "state_ref": state_ref,
+            "summary": _text(summary, limit=500) or "Initial observed state",
+            "coverage_version": 0,
+            "reviewed_entry_ids": [],
+        })
+        return state_ref
+
+    def _default_state_ref(self, group: Dict[str, Any]) -> str:
+        definitions = group.setdefault("state_definitions", [])
+        if definitions:
+            return str(definitions[0].get("state_ref") or "")
+        return self._new_state_definition(
+            group, summary="Initial observed state")
+
+    def _occurrence_by_ref(self, occurrence_ref: str) -> Optional[Dict[str, Any]]:
+        occurrence_ref = str(occurrence_ref or "").strip()
+        if not occurrence_ref:
+            return None
+        return next((
+            item
+            for group in self._groups.values()
+            for item in group.get("occurrences") or []
+            if item.get("occurrence_ref") == occurrence_ref
+        ), None)
 
     def bind(
         self,
@@ -562,8 +646,11 @@ class AutonomousRegionRegistry:
                     "page_name": page_name,
                     "region_name": region_name,
                 },
+                "representative_occurrence_ref": "",
                 "summary": "",
                 "occurrences": [],
+                "state_definitions": [],
+                "transitions": [],
                 "coverage_versions": [],
             }
 
@@ -571,10 +658,14 @@ class AutonomousRegionRegistry:
         if summary and not group.get("summary"):
             group["summary"] = _text(summary, limit=500)
         occurrence = {
+            "occurrence_ref": "",
             "page_name": page_name,
             "region_name": region_name,
             "state_ids": [state_id] if state_id else [],
             "visible_state_ids": [],
+            "observed_state_ref": "",
+            "state_by_page_state": {},
+            "inference_source_occurrence_ref": "",
         }
         if reason:
             occurrence["reason"] = _text(reason, limit=500)
@@ -584,10 +675,28 @@ class AutonomousRegionRegistry:
                 item.get("page_name"), item.get("region_name")) == key
         ), None)
         if existing is None:
+            occurrence["occurrence_ref"] = f"ro{self._next_occurrence}"
+            self._next_occurrence += 1
+            occurrence["observed_state_ref"] = self._default_state_ref(group)
+            if state_id:
+                occurrence["state_by_page_state"][state_id] = occurrence[
+                    "observed_state_ref"]
+            representative_ref = str(
+                group.get("representative_occurrence_ref") or "")
+            if not representative_ref:
+                group["representative_occurrence_ref"] = occurrence[
+                    "occurrence_ref"]
+            else:
+                occurrence["inference_source_occurrence_ref"] = representative_ref
             group["occurrences"].append(occurrence)
         else:
             if state_id and state_id not in existing.get("state_ids", []):
                 existing.setdefault("state_ids", []).append(state_id)
+            if state_id and state_id not in existing.setdefault(
+                    "state_by_page_state", {}):
+                existing["state_by_page_state"][state_id] = str(
+                    existing.get("observed_state_ref")
+                    or self._default_state_ref(group))
             if reason:
                 existing["reason"] = occurrence["reason"]
         self._occurrences[key] = region_ref
@@ -614,6 +723,83 @@ class AutonomousRegionRegistry:
         visible_state_ids = occurrence.setdefault("visible_state_ids", [])
         if normalized_state_id not in visible_state_ids:
             visible_state_ids.append(normalized_state_id)
+
+    def record_local_transition(
+        self,
+        *,
+        page_name: str,
+        region_name: str,
+        source_state_id: str,
+        destination_state_id: str,
+        trigger_entry_id: str,
+        effect_text: str,
+        effect_kind: str,
+        evidence_action_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Record one verified owner-local change and preserve sibling state."""
+        region_ref = self.region_ref(page_name, region_name)
+        group = self._groups.get(region_ref)
+        owner = (
+            self._occurrence(group, page_name, region_name)
+            if group is not None else None
+        )
+        source_state_id = _text(source_state_id, limit=160)
+        destination_state_id = _text(destination_state_id, limit=160)
+        if (
+            owner is None
+            or not source_state_id
+            or not destination_state_id
+            or source_state_id == destination_state_id
+        ):
+            return None
+        source_ref = str((owner.get("state_by_page_state") or {}).get(
+            source_state_id) or owner.get("observed_state_ref") or "")
+        if not source_ref:
+            source_ref = self._default_state_ref(group)
+            owner.setdefault("state_by_page_state", {})[
+                source_state_id] = source_ref
+        destination_ref = str((owner.get("state_by_page_state") or {}).get(
+            destination_state_id) or "")
+        if not destination_ref:
+            destination_ref = self._new_state_definition(
+                group, summary=effect_text)
+            owner.setdefault("state_by_page_state", {})[
+                destination_state_id] = destination_ref
+        owner["observed_state_ref"] = destination_ref
+
+        page_key = _key(page_name)
+        for candidate_group in self._groups.values():
+            for occurrence in candidate_group.get("occurrences") or []:
+                if occurrence is owner or _key(occurrence.get("page_name")) != page_key:
+                    continue
+                mapping = occurrence.setdefault("state_by_page_state", {})
+                prior_ref = str(mapping.get(source_state_id) or "")
+                if not prior_ref:
+                    continue
+                mapping[destination_state_id] = prior_ref
+                if destination_state_id not in occurrence.setdefault(
+                        "state_ids", []):
+                    occurrence["state_ids"].append(destination_state_id)
+        if destination_state_id not in owner.setdefault("state_ids", []):
+            owner["state_ids"].append(destination_state_id)
+
+        transition = {
+            "from_state_ref": source_ref,
+            "trigger_entry_id": _text(trigger_entry_id, limit=80),
+            "to_state_ref": destination_ref,
+            "effect_text": _text(effect_text, limit=500),
+            "effects": [{
+                "scope": str(owner.get("occurrence_ref") or ""),
+                "kind": str(effect_kind or "state")[:40],
+            }],
+            "evidence_occurrence_ref": str(
+                owner.get("occurrence_ref") or ""),
+            "evidence_action_id": _text(evidence_action_id, limit=80),
+        }
+        transitions = group.setdefault("transitions", [])
+        if transition not in transitions:
+            transitions.append(transition)
+        return deepcopy(transition)
 
     def _occurrence(
         self, group: Dict[str, Any], page_name: str, region_name: str,
@@ -678,6 +864,12 @@ class AutonomousRegionRegistry:
         version = int(version_record["version"])
         occurrence["coverage_version"] = version
         occurrence["coverage_basis"] = "visual_entry_reviewer"
+        local_state_ref = str((occurrence.get("state_by_page_state") or {}).get(
+            _text(state_id, limit=160)) or "")
+        for definition in group.get("state_definitions") or []:
+            if definition.get("state_ref") == local_state_ref:
+                definition["coverage_version"] = version
+                break
         return version
 
     def mapped_coverage_version(
@@ -746,6 +938,19 @@ class AutonomousRegionRegistry:
             raise RegionProtocolError("Region group merge references unknown group")
         if not keep.get("summary") and drop.get("summary"):
             keep["summary"] = drop["summary"]
+        known_state_refs = {
+            str(item.get("state_ref") or "")
+            for item in keep.setdefault("state_definitions", [])
+        }
+        for definition in drop.get("state_definitions") or []:
+            state_ref = str(definition.get("state_ref") or "")
+            if state_ref and state_ref not in known_state_refs:
+                keep["state_definitions"].append(deepcopy(definition))
+                known_state_refs.add(state_ref)
+        known_transitions = keep.setdefault("transitions", [])
+        for transition in drop.get("transitions") or []:
+            if transition not in known_transitions:
+                known_transitions.append(deepcopy(transition))
         version_map: Dict[int, int] = {}
         keep_versions = keep.setdefault("coverage_versions", [])
         for dropped_version in drop.get("coverage_versions") or []:
@@ -818,8 +1023,10 @@ class AutonomousRegionRegistry:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_region_groups.v4",
+            "schema": "gui_rewalk.autonomous_region_groups.v5",
             "next_region": self._next_region,
+            "next_occurrence": self._next_occurrence,
+            "next_state": self._next_state,
             "groups": self.candidates(),
         }
 
@@ -847,10 +1054,68 @@ class AutonomousRegionRegistry:
                     "region_name": _text(
                         representative.get("region_name"), limit=160),
                 },
+                "representative_occurrence_ref": _text(
+                    raw.get("representative_occurrence_ref"), limit=80),
                 "summary": _text(raw.get("summary"), limit=500),
                 "occurrences": [],
+                "state_definitions": [],
+                "transitions": [],
                 "coverage_versions": [],
             }
+            for raw_definition in raw.get("state_definitions") or []:
+                if not isinstance(raw_definition, dict):
+                    continue
+                state_ref = _text(raw_definition.get("state_ref"), limit=80)
+                if not state_ref:
+                    continue
+                raw_reviewed = raw_definition.get("reviewed_entry_ids") or []
+                if not isinstance(raw_reviewed, list):
+                    raw_reviewed = []
+                group["state_definitions"].append({
+                    "state_ref": state_ref,
+                    "summary": _text(
+                        raw_definition.get("summary"), limit=500),
+                    "coverage_version": _nonnegative_int(
+                        raw_definition.get("coverage_version")),
+                    "reviewed_entry_ids": [
+                        _text(item, limit=80) for item in raw_reviewed
+                        if _text(item, limit=80)
+                    ],
+                })
+                if state_ref.startswith("rs") and state_ref[2:].isdigit():
+                    registry._next_state = max(
+                        registry._next_state, int(state_ref[2:]) + 1)
+            for raw_transition in raw.get("transitions") or []:
+                if not isinstance(raw_transition, dict):
+                    continue
+                from_ref = _text(
+                    raw_transition.get("from_state_ref"), limit=80)
+                to_ref = _text(raw_transition.get("to_state_ref"), limit=80)
+                if not from_ref or not to_ref:
+                    continue
+                raw_effects = raw_transition.get("effects") or []
+                if not isinstance(raw_effects, list):
+                    raw_effects = []
+                group["transitions"].append({
+                    "from_state_ref": from_ref,
+                    "trigger_entry_id": _text(
+                        raw_transition.get("trigger_entry_id"), limit=80),
+                    "to_state_ref": to_ref,
+                    "effect_text": _text(
+                        raw_transition.get("effect_text"), limit=500),
+                    "effects": [
+                        {
+                            "scope": _text(item.get("scope"), limit=80),
+                            "kind": _text(item.get("kind"), limit=40),
+                        }
+                        for item in raw_effects if isinstance(item, dict)
+                    ],
+                    "evidence_occurrence_ref": _text(
+                        raw_transition.get("evidence_occurrence_ref"),
+                        limit=80),
+                    "evidence_action_id": _text(
+                        raw_transition.get("evidence_action_id"), limit=80),
+                })
             for raw_version in raw.get("coverage_versions") or []:
                 if not isinstance(raw_version, dict):
                     continue
@@ -913,11 +1178,40 @@ class AutonomousRegionRegistry:
                         and visible_state_id not in visible_state_ids
                     ):
                         visible_state_ids.append(visible_state_id)
+                occurrence_ref = _text(
+                    occurrence.get("occurrence_ref"), limit=80)
+                if not occurrence_ref:
+                    occurrence_ref = f"ro{registry._next_occurrence}"
+                    registry._next_occurrence += 1
+                elif occurrence_ref.startswith("ro") and occurrence_ref[2:].isdigit():
+                    registry._next_occurrence = max(
+                        registry._next_occurrence,
+                        int(occurrence_ref[2:]) + 1,
+                    )
+                state_by_page_state = occurrence.get(
+                    "state_by_page_state") or {}
+                if not isinstance(state_by_page_state, dict):
+                    state_by_page_state = {}
+                normalized_mapping = {
+                    _text(page_state_id, limit=160): _text(
+                        state_ref, limit=80)
+                    for page_state_id, state_ref in state_by_page_state.items()
+                    if _text(page_state_id, limit=160)
+                    and _text(state_ref, limit=80)
+                }
+                observed_state_ref = _text(
+                    occurrence.get("observed_state_ref"), limit=80)
                 normalized = {
+                    "occurrence_ref": occurrence_ref,
                     "page_name": page_name,
                     "region_name": region_name,
                     "state_ids": state_ids,
                     "visible_state_ids": visible_state_ids,
+                    "observed_state_ref": observed_state_ref,
+                    "state_by_page_state": normalized_mapping,
+                    "inference_source_occurrence_ref": _text(
+                        occurrence.get("inference_source_occurrence_ref"),
+                        limit=80),
                 }
                 coverage_version = _nonnegative_int(
                     occurrence.get("coverage_version"))
@@ -932,8 +1226,43 @@ class AutonomousRegionRegistry:
                 registry._occurrences[
                     registry._occurrence_key(page_name, region_name)
                 ] = region_ref
+            if not group["state_definitions"]:
+                default_ref = registry._new_state_definition(
+                    group, summary="Initial observed state")
+            else:
+                default_ref = str(
+                    group["state_definitions"][0].get("state_ref") or "")
+            for occurrence in group["occurrences"]:
+                if not occurrence.get("observed_state_ref"):
+                    occurrence["observed_state_ref"] = default_ref
+                mapping = occurrence.setdefault("state_by_page_state", {})
+                for page_state_id in occurrence.get("state_ids") or []:
+                    mapping.setdefault(
+                        page_state_id, occurrence["observed_state_ref"])
+            if not group.get("representative_occurrence_ref") and group[
+                    "occurrences"]:
+                group["representative_occurrence_ref"] = str(
+                    group["occurrences"][0].get("occurrence_ref") or "")
+            representative_occurrence_ref = str(
+                group.get("representative_occurrence_ref") or "")
+            for occurrence in group["occurrences"]:
+                if (
+                    occurrence.get("occurrence_ref")
+                    != representative_occurrence_ref
+                    and not occurrence.get("inference_source_occurrence_ref")
+                ):
+                    occurrence["inference_source_occurrence_ref"] = (
+                        representative_occurrence_ref)
         registry._next_region = max(
             max_ref + 1, int(payload.get("next_region") or 1))
+        registry._next_occurrence = max(
+            registry._next_occurrence,
+            int(payload.get("next_occurrence") or 1),
+        )
+        registry._next_state = max(
+            registry._next_state,
+            int(payload.get("next_state") or 1),
+        )
 
         for page_key, state in (page_states or {}).items():
             for region in state.snapshot().get("regions") or []:

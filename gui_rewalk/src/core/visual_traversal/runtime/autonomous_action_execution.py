@@ -736,6 +736,11 @@ def _settle_pending_action(
     action_name = str(pending.primitive.get("action_type") or "")
     reviewed_target = _reviewed_pending_target(pending)
     action_target = reviewed_target or pending.target
+    visible_effect = str(
+        getattr(assessment, "visible_effect", "") or "").strip().casefold()
+    owner_local_effect = visible_effect in {
+        "owner_structure", "owner_state",
+    }
     exact_no_effect_probe = bool(
         pending.entry_action_id
         and pending.validated_action is not None
@@ -774,7 +779,11 @@ def _settle_pending_action(
             before_region_state.snapshot().get("regions") or []
             if before_region_state is not None else []
         )
-        if before_regions:
+        if before_regions and not (
+            pending.entry_action_id
+            and owner_local_effect
+            and _page_key(source_page) == _page_key(scene.page_name)
+        ):
             host.pending_region_mapping_context = {
                 "before_screenshot": pending.source.screenshot,
                 "after_screenshot": scene.screenshot,
@@ -887,6 +896,38 @@ def _settle_pending_action(
             destination_page=scene.page_name,
             destination_state_id=scene.state_id,
         )
+        local_transition = None
+        if (
+            owner_local_effect
+            and assessment.matches_intent
+            and assessment.outcome == "changed"
+            and pending.source.screenshot != scene.screenshot
+            and _page_key(source_page) == _page_key(scene.page_name)
+        ):
+            action_attempt = host.graph.action_attempt(pending.event_index)
+            local_transition = host.region_registry.record_local_transition(
+                page_name=source_page,
+                region_name=entry_record.region_name,
+                source_state_id=pending.source.state_id,
+                destination_state_id=scene.state_id,
+                trigger_entry_id=entry_record.entry_id,
+                effect_text=assessment.reason,
+                effect_kind=(
+                    "structure" if visible_effect == "owner_structure"
+                    else "state"),
+                evidence_action_id=str(
+                    action_attempt.get("attempt_id")
+                    or pending.event_index),
+            )
+            if local_transition is not None:
+                history.append({
+                    "kind": "region_state_transition",
+                    "screen": scene.page_name,
+                    "entry_id": entry_record.entry_id,
+                    "region_name": entry_record.region_name,
+                    "outcome": visible_effect,
+                    "detail": assessment.reason,
+                })
         if exact_no_effect_probe:
             no_effect_classification = (
                 assessment.failure_kind or "observed_no_visible_change"
@@ -959,14 +1000,24 @@ def _settle_pending_action(
             and pending.evidence.get("explicit_entry_task") is True
             and _page_key(source_page) == _page_key(scene.page_name)
         ):
-            _request_same_page_resurvey(
-                host,
-                history,
-                page_name=scene.page_name,
-                entry_id=entry_record.entry_id,
-                target=action_target,
-                reason=assessment.reason,
-            )
+            if visible_effect != "owner_state":
+                _request_same_page_resurvey(
+                    host,
+                    history,
+                    page_name=scene.page_name,
+                    entry_id=entry_record.entry_id,
+                    target=action_target,
+                    reason=assessment.reason,
+                    region_name=(
+                        entry_record.region_name
+                        if visible_effect == "owner_structure" else ""),
+                    region_ref=(
+                        entry_record.owner_region_ref
+                        if visible_effect == "owner_structure" else ""),
+                    occurrence_ref=(
+                        entry_record.representative_occurrence_ref
+                        if visible_effect == "owner_structure" else ""),
+                )
         _record_agent_inferred_edges(host)
     if assessment.outcome == "changed" and source_page != scene.page_name:
         if identity_issue:

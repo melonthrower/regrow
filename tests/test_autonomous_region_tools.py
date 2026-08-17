@@ -239,7 +239,7 @@ def test_region_registry_accumulates_exact_state_occurrences_through_merge(
     )
 
     snapshot = registry.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v4"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v5"
     occurrences = snapshot["groups"][0]["occurrences"]
     by_page = {item["page_name"]: item["state_ids"] for item in occurrences}
     assert by_page == {
@@ -319,6 +319,63 @@ def test_shared_region_coverage_versions_require_the_same_entry_signature() -> N
     }
     assert by_page["Clock"]["coverage_basis"] == "visual_entry_reviewer"
     assert by_page["Alarm"]["coverage_basis"] == "batch_region_mapping"
+
+
+def test_region_group_tracks_independent_occurrences_and_local_transition(
+) -> None:
+    registry = AutonomousRegionRegistry()
+    region_ref, _ = registry.bind(
+        page_name="Alarm", region_name="Alarm item 8:30",
+        state_id="alarm-collapsed")
+    registry.bind(
+        page_name="Alarm", region_name="Alarm item 9:00",
+        state_id="alarm-collapsed", equivalent_to_region_ref=region_ref)
+    navigation_ref, _ = registry.bind(
+        page_name="Alarm", region_name="Navigation",
+        state_id="alarm-collapsed")
+
+    transition = registry.record_local_transition(
+        page_name="Alarm",
+        region_name="Alarm item 8:30",
+        source_state_id="alarm-collapsed",
+        destination_state_id="alarm-expanded",
+        trigger_entry_id="ae1",
+        effect_text="Alarm item expanded and revealed its edit controls.",
+        effect_kind="structure",
+        evidence_action_id="attempt-1",
+    )
+
+    snapshot = registry.snapshot()
+    group = next(
+        item for item in snapshot["groups"]
+        if item["region_ref"] == region_ref)
+    by_name = {
+        item["region_name"]: item for item in group["occurrences"]
+    }
+    assert by_name["Alarm item 8:30"]["occurrence_ref"] != (
+        by_name["Alarm item 9:00"]["occurrence_ref"])
+    assert by_name["Alarm item 9:00"][
+        "inference_source_occurrence_ref"] == group[
+            "representative_occurrence_ref"]
+    assert transition is not None
+    assert transition["effects"] == [{
+        "scope": by_name["Alarm item 8:30"]["occurrence_ref"],
+        "kind": "structure",
+    }]
+    assert by_name["Alarm item 8:30"]["state_by_page_state"][
+        "alarm-expanded"] != by_name["Alarm item 8:30"][
+            "state_by_page_state"]["alarm-collapsed"]
+    assert by_name["Alarm item 9:00"]["state_by_page_state"][
+        "alarm-expanded"] == by_name["Alarm item 9:00"][
+            "state_by_page_state"]["alarm-collapsed"]
+    navigation = next(
+        item for item in snapshot["groups"]
+        if item["region_ref"] == navigation_ref)["occurrences"][0]
+    assert navigation["state_by_page_state"]["alarm-expanded"] == (
+        navigation["state_by_page_state"]["alarm-collapsed"])
+
+    restored = AutonomousRegionRegistry.from_snapshot(snapshot)
+    assert restored.snapshot() == snapshot
 
 
 def test_region_bbox_is_bound_to_state_even_when_frame_hash_matches() -> None:

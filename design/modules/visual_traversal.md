@@ -315,7 +315,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   待结算动作只在 `PendingAction.evidence` 保存动作前截图路径；历史记录同步持有可审计路径，不再在
   `PendingAction` 顶层重复一份从未读取的 `before_path`。
   存在待结算真实 GUI 动作时要求 `previous_action` 给出
-  `outcome/reason/matches_intent/failure_kind/business_effect`；其中 `business_effect`
+  `outcome/reason/matches_intent/failure_kind/business_effect`，并可用一个 `visible_effect` 枚举说明变化范围；其中 `business_effect`
   只能报告前后图都可见且能解析到正式 effect Region 的业务变化，否则为 null。存在待审提案时才要求只含
   `decision/reason` 的 `previous_tool_review`；拒绝后的完整修正依据直接写入 reason，不再维护重复的
   `correction` 字段。`page_update` 只在发现页面增量时提交；`task_progress/loop_assessment`
@@ -361,6 +361,12 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   或已登记代表关系。若当前精确 State 整页没有功能 Region，`record_regions` 中无纠正的 `regions=[]` 会登记该 State
   的空 Region 调查完成；框架不创建占位 Region，随后返回全局任务池。新的 material Variant 不继承这条空结论。框架不按
   名称、控件类型、位置、模板或字符串相似度推断，推断关系也不冒充真实点击证据。
+- 同页重复且可各自改变状态的同质实例分别保存为 Region occurrence；后续实例用 `same_group_as` 指向同批较早或
+  已有的代表 Region，经 Region Reviewer 接受后共享 `region_ref`，但各自拥有稳定 `occurrence_ref`。Region group
+  保存通用局部状态和真实动作转换；Entry 保存 owner Region、代表 occurrence 与可出现的局部状态。结算为
+  `owner_structure/owner_state` 时只改变 owner occurrence，并把其他 occurrence 的状态稀疏继承到新 Page State；
+  `owner_structure` 只重查 owner Region。调度先按 Entry 的局部状态要求计算当前可执行性和已验证路线，旧账本继续
+  回退到 `source_state_ids`。
 - 入口是当前 Page 的可执行出边，不要求控件位于页面主体。应用内全局/顶级导航若会切换到另一独立功能内容，
   仍须作为候选；当前已选中且不会切换内容的导航项不重复登记。这个边界按功能结果定义，不按控件所在外壳
   或 Region 名称定义。
@@ -761,11 +767,13 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Page 保存供 debug，不能找到页面归属时作为缺口退回。自主模式保存
   `autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、trace/debug、前后截图和内部 graph，不生成
-  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v7 中的 Region group v4 为每个 occurrence
-  保存身份延续 `state_ids`、经 Entry Reviewer 确认可见的 `visible_state_ids`、覆盖版本/来源，并保存 Entry
+  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v7 中的 Region group v5 为每个 occurrence
+  保存 `occurrence_ref`、Page State 到局部 Region 状态的映射、身份延续 `state_ids`、经 Entry Reviewer 确认可见的
+  `visible_state_ids`、覆盖版本/来源，并保存 group 状态定义、真实转换和 Entry
   Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；顶层 `empty_region_surveys` 保存无纠正空提案
   确认没有功能 Region 的精确 State；
-  `autonomous_entries.json` v4 为稳定 Entry 保存 `source_state_ids`。Region bbox 只在当前运行的同一 State 内临时沿用，
+  `autonomous_entries.json` v5 为稳定 Entry 保存 owner Region、代表 occurrence、局部 `required_states` 及兼容
+  `source_state_ids`。Region bbox 只在当前运行的同一 State 内临时沿用，
   State 变化或 resume 后不复用；entry bbox/frame 仍只属于当前帧 observation。
   证据代数只在真实 GUI 动作被主 Agent 判为 changed，且动作前后完整 PNG 字节确有变化时增加；动态像素、
   无效果动作和 sibling audit 集合变化不会重置讨论。旧 resume 没有 accepted audit 时不会被误当成完成；

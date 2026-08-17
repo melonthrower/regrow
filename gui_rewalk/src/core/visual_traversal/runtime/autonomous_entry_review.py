@@ -265,7 +265,9 @@ def _entry_review_region_names(
         and str(item.get("region_name") or "").strip()
         and str(item.get("target") or "").strip()
     }
-    needs_resurvey = page_key in host.pending_page_resurveys
+    resurvey = host.pending_page_resurveys.get(page_key) or {}
+    resurvey_region_key = _page_key(resurvey.get("region_name"))
+    needs_page_resurvey = bool(resurvey) and not resurvey_region_key
     names: List[str] = []
     seen_region_keys: set[str] = set()
     for raw in update.regions:
@@ -279,11 +281,13 @@ def _entry_review_region_names(
         if raw.get("coverage_complete") is True:
             current = existing.get(region_key) or {}
             prior_audit = audits.get(region_key) or {}
-            needs_review = needs_review or needs_resurvey or (
+            needs_review = needs_review or needs_page_resurvey or (
                 not current
                 or current.get("coverage_complete") is not True
                 or prior_audit.get("status") != "complete"
             )
+            if resurvey_region_key == region_key:
+                needs_review = True
         if needs_review and region_key not in seen_region_keys:
             names.append(name[:160])
             seen_region_keys.add(region_key)

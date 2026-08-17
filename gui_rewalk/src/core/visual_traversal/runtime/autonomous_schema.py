@@ -104,6 +104,14 @@ _PAGE_REGION_SCHEMA = {
         },
         "summary": {"type": "string", "minLength": 1},
         "coverage_complete": {"type": "boolean"},
+        "same_group_as": {
+            "type": "string",
+            "description": (
+                "For a repeated independently stateful Region instance, name "
+                "an earlier Region in this same update that represents the "
+                "same reusable function; otherwise omit it."
+            ),
+        },
         "entries": {
             "type": "array",
             "items": _NEW_ENTRY_SCHEMA,
@@ -402,6 +410,18 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                         "are both visually grounded. Use null for navigation, "
                         "menus, dialogs, Region reveals, passive or dynamic "
                         "changes, or a hidden or merely expected result."
+                    ),
+                },
+                "visible_effect": {
+                    "type": "string",
+                    "enum": [
+                        "owner_structure", "owner_state", "page_structure",
+                        "none", "uncertain",
+                    ],
+                    "description": (
+                        "Scope of the visible result. Use owner_structure only "
+                        "when changed controls are confined to the dispatched "
+                        "Entry's Region."
                     ),
                 },
             },

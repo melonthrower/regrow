@@ -1573,6 +1573,63 @@ def test_main_agent_page_update_registers_regions_and_entries_in_one_turn(
     assert runtime.exploration_task.entry_id == entry.entry_id
 
 
+def test_page_update_groups_repeated_stateful_regions_without_duplicate_entry(
+    tmp_path,
+) -> None:
+    screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    runtime.protocol_map.observe(
+        name="Alarm", summary="Alarm list", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+    )
+
+    issue = loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Alarm",
+            regions=[
+                {
+                    "name": "Alarm item 8:30",
+                    "summary": "One independently expandable alarm item",
+                    "coverage_complete": True,
+                },
+                {
+                    "name": "Alarm item 9:00",
+                    "summary": "Another independently expandable alarm item",
+                    "same_group_as": "Alarm item 8:30",
+                    "coverage_complete": True,
+                },
+            ],
+            new_entries=[{
+                "region_name": "Alarm item 8:30",
+                "target": "Expand alarm item",
+            }],
+        ),
+        loop.ObservedScene(
+            state_id="state-alarm", screenshot=screenshot,
+            page_name="Alarm", is_new=False),
+        screenshot,
+        [],
+        region_reviewed=True,
+    )
+
+    assert issue == ""
+    first_ref = runtime.region_registry.region_ref(
+        "Alarm", "Alarm item 8:30")
+    second_ref = runtime.region_registry.region_ref(
+        "Alarm", "Alarm item 9:00")
+    assert first_ref == second_ref
+    assert runtime.region_registry.occurrence_ref(
+        "Alarm", "Alarm item 8:30") != runtime.region_registry.occurrence_ref(
+            "Alarm", "Alarm item 9:00")
+    assert len(runtime.entry_ledger.entries) == 1
+    entry = runtime.entry_ledger.entries[0]
+    assert entry.owner_region_ref == first_ref
+    assert entry.required_states
+
+
 def test_ae13_page_update_regression_returns_framework_created_id(
     tmp_path,
 ) -> None:

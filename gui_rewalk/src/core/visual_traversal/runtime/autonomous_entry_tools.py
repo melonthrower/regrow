@@ -64,6 +64,9 @@ class EntryRecord:
     recent_results: List[Dict[str, str]] = field(default_factory=list)
     source_state_id: str = ""
     source_state_ids: List[str] = field(default_factory=list)
+    owner_region_ref: str = ""
+    representative_occurrence_ref: str = ""
+    required_states: List[str] = field(default_factory=list)
     destination_page: str = ""
     destination_state_id: str = ""
     representative_entry_id: str = ""
@@ -128,12 +131,19 @@ class AutonomousEntryLedger:
         frame_id: str,
         observations: Sequence[Mapping[str, Any]],
         source_state_id: str = "",
+        owner_region_ref: str = "",
+        representative_occurrence_ref: str = "",
+        required_state_ref: str = "",
     ) -> EntryUpdateDelta:
         """Merge entries reported directly by the persistent main Agent."""
         page_name = _required_text(page_name, "page_name")
         region_name = _required_text(region_name, "region_name")
         frame_id = _required_text(frame_id, "frame_id")
         source_state_id = str(source_state_id or "").strip()
+        owner_region_ref = str(owner_region_ref or "").strip()
+        representative_occurrence_ref = str(
+            representative_occurrence_ref or "").strip()
+        required_state_ref = str(required_state_ref or "").strip()
         delta = EntryUpdateDelta()
         preexisting_entry_ids = set(self._entries)
         for raw in observations:
@@ -204,6 +214,29 @@ class AutonomousEntryLedger:
                     if source_state_id not in exact_existing.source_state_ids:
                         exact_existing.source_state_ids.append(
                             source_state_id)
+                if owner_region_ref:
+                    if (
+                        exact_existing.owner_region_ref
+                        and exact_existing.owner_region_ref != owner_region_ref
+                    ):
+                        raise ValueError(
+                            "existing entry owner_region_ref cannot change")
+                    exact_existing.owner_region_ref = owner_region_ref
+                if representative_occurrence_ref:
+                    if (
+                        exact_existing.representative_occurrence_ref
+                        and exact_existing.representative_occurrence_ref
+                        != representative_occurrence_ref
+                    ):
+                        raise ValueError(
+                            "existing entry occurrence_ref cannot change")
+                    exact_existing.representative_occurrence_ref = (
+                        representative_occurrence_ref)
+                if (
+                    required_state_ref
+                    and required_state_ref not in exact_existing.required_states
+                ):
+                    exact_existing.required_states.append(required_state_ref)
                 if "equivalent_occurrences" in raw:
                     exact_existing.equivalent_occurrences = normalized_occurrences
                 if control_type != "control":
@@ -235,6 +268,10 @@ class AutonomousEntryLedger:
                 discovery_source="main_agent_page_update",
                 source_state_id=source_state_id,
                 source_state_ids=[source_state_id] if source_state_id else [],
+                owner_region_ref=owner_region_ref,
+                representative_occurrence_ref=representative_occurrence_ref,
+                required_states=(
+                    [required_state_ref] if required_state_ref else []),
                 equivalent_occurrences=normalized_occurrences,
                 task_eligible=True,
             )
@@ -430,7 +467,7 @@ class AutonomousEntryLedger:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_entries.v4",
+            "schema": "gui_rewalk.autonomous_entries.v5",
             "next_action": self._next_action,
             "entries": [entry.serializable() for entry in self.entries],
             "pending_actions": [asdict(item) for item in self.pending_actions],
@@ -474,6 +511,14 @@ class AutonomousEntryLedger:
                     source_state_ids.append(normalized_state_id)
             if not source_state_id and source_state_ids:
                 source_state_id = source_state_ids[0]
+            raw_required_states = raw.get("required_states") or []
+            if not isinstance(raw_required_states, list):
+                raw_required_states = []
+            required_states = list(dict.fromkeys(
+                str(item or "").strip()
+                for item in raw_required_states
+                if str(item or "").strip()
+            ))
             record = EntryRecord(
                 entry_id=entry_id,
                 page_name=str(raw.get("page_name") or "").strip(),
@@ -502,6 +547,11 @@ class AutonomousEntryLedger:
                 ],
                 source_state_id=source_state_id,
                 source_state_ids=source_state_ids,
+                owner_region_ref=str(
+                    raw.get("owner_region_ref") or "").strip(),
+                representative_occurrence_ref=str(
+                    raw.get("representative_occurrence_ref") or "").strip(),
+                required_states=required_states,
                 destination_page=str(raw.get("destination_page") or "").strip(),
                 destination_state_id=str(raw.get("destination_state_id") or "").strip(),
                 representative_entry_id=str(

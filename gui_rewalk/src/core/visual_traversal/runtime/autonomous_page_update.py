@@ -134,7 +134,7 @@ def _normalize_page_region_item(
     allowed = {
         "name", "summary", "survey_memory", "bbox_1000",
         "coverage_complete", "equivalent_to_region_ref",
-        "equivalence_reason",
+        "equivalence_reason", "same_group_as",
     }
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -172,6 +172,14 @@ def _normalize_page_region_item(
             "region", index, raw, error_code="invalid_type",
             field_name="equivalence_reason",
             reason="equivalence_reason must be a string")
+    same_group_as = raw.get("same_group_as", "")
+    if same_group_as is None:
+        same_group_as = ""
+    if not isinstance(same_group_as, str):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_type",
+            field_name="same_group_as",
+            reason="same_group_as must be a string")
     bbox, error = _optional_bbox(raw.get("bbox_1000"), "bbox_1000")
     if error:
         return None, _page_update_item_rejection(
@@ -190,6 +198,7 @@ def _normalize_page_region_item(
         "equivalent_to_region_ref": (
             equivalent_to_region_ref.strip()[:80]),
         "equivalence_reason": equivalence_reason.strip()[:500],
+        "same_group_as": same_group_as.strip()[:160],
         "bbox_1000": bbox,
         "coverage_complete": complete,
     }, None
@@ -379,10 +388,14 @@ def _region_review_required(
         current = existing.get(_page_key(normalized.get("name"))) or {}
         requested_ref = str(
             normalized.get("equivalent_to_region_ref") or "").strip()
+        same_group_as = str(
+            normalized.get("same_group_as") or "").strip()
         if not current:
             return True
         if requested_ref and requested_ref != str(
                 current.get("region_ref") or "").strip():
+            return True
+        if same_group_as:
             return True
     if update.regions and page_key in host.pending_page_resurveys:
         # A same-Page action may reveal a new active surface, so its first
@@ -391,8 +404,10 @@ def _region_review_required(
         # geometry several times without adding visual evidence. Reuse the
         # accepted partition verdict until a real changed action advances the
         # shared evidence generation.
-        return not _current_resurvey_partition_is_reviewed(
-            host, update.page_name)
+        resurvey = host.pending_page_resurveys.get(page_key) or {}
+        if not str(resurvey.get("region_name") or "").strip():
+            return not _current_resurvey_partition_is_reviewed(
+                host, update.page_name)
     return False
 
 

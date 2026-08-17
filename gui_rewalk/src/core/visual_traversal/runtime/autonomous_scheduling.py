@@ -196,8 +196,14 @@ def _page_survey_needs(
             region_name if known_region is not None else "",
             "survey_region" if known_region is not None else "record_regions",
         )]
-    if _page_key(page_name) in host.pending_page_resurveys:
-        return [("same_page_functional_surface_changed", "", "record_regions")]
+    resurvey = host.pending_page_resurveys.get(_page_key(page_name)) or {}
+    if resurvey:
+        region_name = str(resurvey.get("region_name") or "").strip()
+        return [(
+            "same_page_functional_surface_changed",
+            region_name,
+            "survey_region" if region_name else "record_regions",
+        )]
     empty_state_ids = host.empty_region_surveys.get(
         _page_key(page_name), set())
     if state_id and state_id in empty_state_ids:
@@ -438,6 +444,23 @@ def _entry_source_route(
 ) -> tuple[bool, List[Dict[str, Any]]]:
     """Return whether the Entry is at a known source State and a route to one."""
     current_state_id = _current_page_state_id(host)
+    required_states = list(
+        getattr(entry, "required_states", ()) or ())
+    occurrence_ref = str(
+        getattr(entry, "representative_occurrence_ref", "") or "").strip()
+    if required_states and occurrence_ref and current_state_id:
+        current_region_state = host.region_registry.occurrence_state_ref(
+            getattr(entry, "page_name", ""),
+            getattr(entry, "region_name", ""),
+            current_state_id,
+        )
+        if current_region_state in required_states:
+            return True, []
+        target_state_ids = host.region_registry.page_state_ids_for_occurrence_states(
+            occurrence_ref, required_states)
+        if target_state_ids:
+            return False, _region_probe_state_route_hint(
+                host, target_state_ids)
     source_state_ids = []
     for raw_state_id in (
         [getattr(entry, "source_state_id", "")]

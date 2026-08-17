@@ -267,6 +267,9 @@ def _apply_main_agent_page_update(
         assert normalized is not None
         requested_complete = bool(normalized["coverage_complete"])
         region_key = _page_key(normalized["name"])
+        same_group_as = str(
+            normalized.get("same_group_as") or "").strip()
+        same_group_key = _page_key(same_group_as)
         existing_region = existing_region_records.get(region_key) or {}
         last_observation_frame = str(
             existing_region.get("last_incomplete_frame_id") or "")
@@ -292,8 +295,53 @@ def _apply_main_agent_page_update(
             continue
         requested_region_ref = str(
             normalized.get("equivalent_to_region_ref") or "").strip()
+        homogeneous_grouping = bool(same_group_as)
+        if homogeneous_grouping:
+            if same_group_key == region_key:
+                rejected_items.append(_page_update_item_rejection(
+                    "region", index, raw,
+                    error_code="invalid_same_group_reference",
+                    field_name="same_group_as",
+                    reason="same_group_as cannot reference the Region itself",
+                ))
+                rejected_region_keys.add(region_key)
+                continue
+            same_group_name = (
+                accepted_region_keys.get(same_group_key)
+                or existing_regions.get(same_group_key)
+                or ""
+            )
+            requested_region_ref = host.region_registry.region_ref(
+                canonical_page, same_group_name)
+            if not same_group_name or not requested_region_ref:
+                rejected_items.append(_page_update_item_rejection(
+                    "region", index, raw,
+                    error_code="invalid_same_group_reference",
+                    field_name="same_group_as",
+                    reason=(
+                        "same_group_as must name an existing or earlier accepted "
+                        "Region on this Page"),
+                ))
+                rejected_region_keys.add(region_key)
+                continue
+            if not region_reviewed:
+                rejected_items.append(_page_update_item_rejection(
+                    "region", index, raw,
+                    error_code="region_review_required",
+                    field_name="same_group_as",
+                    reason=(
+                        "A first same-Page homogeneous grouping requires the "
+                        "focused Region review"),
+                ))
+                rejected_region_keys.add(region_key)
+                continue
+            normalized["equivalence_reason"] = (
+                "Accepted as a repeated independently stateful instance of "
+                f"{same_group_name!r}."
+            )
         if (requested_region_ref
-                and requested_region_ref not in preexisting_region_refs):
+                and requested_region_ref not in preexisting_region_refs
+                and not homogeneous_grouping):
             rejected_items.append(_page_update_item_rejection(
                 "region", index, raw,
                 error_code="invalid_region_ref",
@@ -335,6 +383,7 @@ def _apply_main_agent_page_update(
             is_new_region_binding
             and not region_reviewed
             and not pending_reviews_for_ref
+            and not homogeneous_grouping
         ):
             rejected = _page_update_item_rejection(
                 "region", index, raw,
@@ -360,6 +409,7 @@ def _apply_main_agent_page_update(
             and canonical_region_name
             and region_key != _page_key(canonical_region_name)
             and not region_reviewed
+            and not homogeneous_grouping
         ):
             rejected = _page_update_item_rejection(
                 "region", index, raw,
@@ -400,7 +450,11 @@ def _apply_main_agent_page_update(
                 requested_region_ref, set())
             if other_key != region_key
         )
-        if requested_region_ref and conflicting_region_names:
+        if (
+            requested_region_ref
+            and conflicting_region_names
+            and not homogeneous_grouping
+        ):
             conflicting_names = ", ".join(sorted(conflicting_region_names))
             region_equivalence_feedback.append((
                 f"Region {normalized['name']!r} stayed independent because "
@@ -418,6 +472,7 @@ def _apply_main_agent_page_update(
             )
         applied = dict(normalized)
         applied.pop("equivalent_to_region_ref", None)
+        applied.pop("same_group_as", None)
         applied["region_ref"] = (
             requested_region_ref
             or str(existing_region.get("region_ref") or "")
@@ -591,6 +646,10 @@ def _apply_main_agent_page_update(
         )
         owner_ref = host.region_registry.region_ref(
             canonical_page, canonical_region_name)
+        owner_occurrence_ref = host.region_registry.occurrence_ref(
+            canonical_page, canonical_region_name)
+        required_state_ref = host.region_registry.occurrence_state_ref(
+            canonical_page, canonical_region_name, source_state_id)
         if not owner_ref:
             rejected_items.append(_page_update_item_rejection(
                 "new_entry", index, raw,
@@ -643,6 +702,9 @@ def _apply_main_agent_page_update(
                 frame_id=frame_id,
                 observations=[normalized],
                 source_state_id=source_state_id,
+                owner_region_ref=owner_ref,
+                representative_occurrence_ref=owner_occurrence_ref,
+                required_state_ref=required_state_ref,
             )
             host.region_registry.bind(
                 page_name=canonical_page,

@@ -34,6 +34,7 @@ class PreviousAssessment:
     matches_intent: bool = True
     failure_kind: str = ""
     business_effect: Optional[ObservedBusinessEffect] = None
+    visible_effect: str = ""
 
 
 @dataclass(frozen=True)
@@ -352,7 +353,7 @@ def parse_turn(
     if has_previous:
         expected_previous_fields = {
             "outcome", "reason", "matches_intent", "failure_kind",
-            "business_effect",
+            "business_effect", "visible_effect",
         }
         unknown_previous_fields = sorted(
             set(previous) - expected_previous_fields)
@@ -478,6 +479,13 @@ def parse_turn(
         "", "temporarily_unavailable", "not_interactive",
     }:
         return None, "invalid previous_action.failure_kind"
+    visible_effect = str(
+        previous.get("visible_effect") or "").strip().casefold()
+    if visible_effect not in {
+        "", "owner_structure", "owner_state", "page_structure",
+        "none", "uncertain",
+    }:
+        return None, "invalid previous_action.visible_effect"
     business_effect: Optional[ObservedBusinessEffect] = None
     raw_business_effect = previous.get("business_effect")
     if raw_business_effect is not None:
@@ -685,6 +693,7 @@ def parse_turn(
             ).strip()[:500],
             matches_intent=matches_intent,
             failure_kind=failure_kind,
+            visible_effect=visible_effect,
         ),
         decision=AutonomousDecision(
             action=action_name,

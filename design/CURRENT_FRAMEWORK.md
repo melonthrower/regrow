@@ -125,6 +125,14 @@ Entry Review，不生成独立 `unknown_region_reference` 纠正。只有 Entry 
 的目标名称；其他 Region 和其他错误类型的纠正保持不变，不做入口名称模糊匹配。
 Region State 写入、Registry 绑定和跨页 ref 重映射构成同一事务；任一步失败都会恢复全部 Page 的 Region 状态、当前帧、
 bbox 与 Registry，不能留下半合并关系。
+同一页面中功能相同但可独立展开或改变状态的重复实例保持为不同 Region occurrence；后续实例可用
+`same_group_as` 指向同批较早或既有的代表 Region，只有 Region Reviewer 接受后才共享一个 `region_ref`。
+Registry 为每个 occurrence 保存稳定 `occurrence_ref`、通用 Region 状态和真实动作转换；代表实例的真实动作提供
+verified 证据，其他同质实例保留 `inference_source_occurrence_ref`，不冒充重复点击证据。Entry 保存 owner Region、代表 occurrence
+和可出现的局部 `required_states`。动作结算只增加一个可选 `visible_effect`：`owner_structure/owner_state` 将变化
+绑定到 owner occurrence，并把未受影响 occurrence 的局部状态沿用到新 Page State；`owner_structure` 只重查 owner
+Region。范围为 page 或不确定时仍走原整页增量调查。调度优先用局部状态要求，旧 Entry 没有该字段时继续使用
+`source_state_ids` 兼容路径。
 Entry Reviewer 结束后的下一轮主 Agent 会收到完整自然语言反馈：逐类列出全部保留、补充、丢弃、延期候选与延期
 Region，并原样传递 Reviewer 理由及其对主 Agent 理由的一致性判断；这条反馈不使用普通短历史的字符截断。
 只要 Reviewer 丢弃了主 Agent 本轮提交的任一候选，或明确认为主 Agent 理由与裁决不一致，本轮就是双方分歧：

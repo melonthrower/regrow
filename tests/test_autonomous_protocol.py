@@ -71,6 +71,8 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "共同承担一个稳定功能角色的组件组" in SURVEY_PAGE_PROMPT
     assert "不是单个按钮或矩形位置" in SURVEY_PAGE_PROMPT
     assert "仅改变同一控件参数值的重复实例不登记" in SURVEY_PAGE_PROMPT
+    assert "same_group_as" in SURVEY_PAGE_PROMPT
+    assert "入口只列一个代表" in SURVEY_PAGE_PROMPT
     assert "page_update 只提交结构事实" in SURVEY_PAGE_PROMPT
     assert "路线、定位、恢复和真正尝试都属于这条任务" in (
         EXPLORE_ENTRY_PROMPT)
@@ -103,6 +105,8 @@ def test_protocol_prompt_exposes_only_the_current_stage_contract() -> None:
     assert "判断这一个操作产生的真实可见结果" in settlement
     assert "中间导航或定位动作失败" in settlement
     assert "尚未完成的路线、定位和调查步骤继续保留" in settlement
+    assert "visible_effect" in settlement
+    assert "owner_structure" in settlement
     assert "review_scroll_frontier" not in survey
 
 

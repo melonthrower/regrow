@@ -21,11 +21,13 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_context import (
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
     _completion_gaps,
     _completion_summary,
+    _request_same_page_resurvey,
     _rejection_progress_token,
     _region_exploration_status,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_scheduling import (
     _defer_current_task,
+    _entry_source_route,
     _page_survey_need,
     _region_probe_state_ids,
     _sync_exploration_task,
@@ -345,6 +347,105 @@ def test_same_page_new_state_surveys_before_retained_entry(tmp_path) -> None:
     assert runtime.exploration_task.phase == "record_regions"
     assert runtime.exploration_task.reason == (
         "material_variant_has_no_region_occurrence")
+
+
+def test_unaffected_entry_stays_local_after_owner_region_state_change(
+    tmp_path,
+) -> None:
+    runtime = _runtime(tmp_path)
+    first = _register_complete_page(
+        runtime, "Clock", _png("white"), identity="new")
+    _add_region(
+        runtime, "Clock", first.state_id, "Navigation",
+        coverage_complete=True)
+    navigation_ref = runtime.region_registry.region_ref(
+        "Clock", "Navigation")
+    navigation_occurrence = runtime.region_registry.occurrence_ref(
+        "Clock", "Navigation")
+    navigation_state = runtime.region_registry.occurrence_state_ref(
+        "Clock", "Navigation", first.state_id)
+    entry_id = runtime.entry_ledger.record_agent_update(
+        page_name="Clock",
+        region_name="Navigation",
+        frame_id="clock-default-frame",
+        observations=[{"target": "Add alarm"}],
+        source_state_id=first.state_id,
+        owner_region_ref=navigation_ref,
+        representative_occurrence_ref=navigation_occurrence,
+        required_state_ref=navigation_state,
+    ).added[0]
+
+    second_screen = _png("silver")
+    runtime.protocol_map.observe(
+        name="Clock", summary="Visible Clock", identity="known",
+        matched_page_name="Clock", surface_kind="page", regions=(),
+        screenshot=second_screen, variant_name="expanded",
+        variant_identity="new", visible_predicates=["Alarm item expanded"],
+        commit_regions=False,
+    )
+    second = loop._register_scene(
+        runtime,
+        second_screen,
+        AutonomousTurn(
+            screen_name="Clock",
+            previous=PreviousAssessment(
+                outcome="changed", reason="Alarm item expanded",
+                visible_effect="owner_structure"),
+            decision=AutonomousDecision(
+                action="NONE", target="", point_1000=None, direction="",
+                reason="fixture settlement"),
+            registration=SurfaceRegistration(
+                identity="known", matched_page_name="Clock",
+                variant_name="expanded", variant_identity="new",
+                visible_predicates=["Alarm item expanded"],
+            ),
+        ),
+        "Clock",
+    )
+    runtime.region_registry.record_local_transition(
+        page_name="Clock",
+        region_name="Main",
+        source_state_id=first.state_id,
+        destination_state_id=second.state_id,
+        trigger_entry_id="ae-expand",
+        effect_text="Alarm item expanded",
+        effect_kind="structure",
+        evidence_action_id="attempt-expand",
+    )
+
+    entry = runtime.entry_ledger.get(entry_id)
+    assert _entry_source_route(runtime, entry) == (True, [])
+    _sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.entry_id == entry_id
+    assert runtime.exploration_task.phase == "locate_entry"
+
+
+def test_owner_local_resurvey_invalidates_only_its_region(tmp_path) -> None:
+    runtime = _runtime(tmp_path)
+    scene = _register_complete_page(
+        runtime, "Clock", _png("white"), identity="new")
+    _add_region(
+        runtime, "Clock", scene.state_id, "Navigation",
+        coverage_complete=True)
+
+    _request_same_page_resurvey(
+        runtime,
+        [],
+        page_name="Clock",
+        entry_id="ae-expand",
+        target="Expand alarm item",
+        reason="Edit controls appeared inside the alarm item.",
+        region_name="Main",
+        region_ref=runtime.region_registry.region_ref("Clock", "Main"),
+        occurrence_ref=runtime.region_registry.occurrence_ref("Clock", "Main"),
+    )
+
+    state = loop._region_state(runtime, "Clock")
+    assert state.region("Main")["coverage_complete"] is False
+    assert state.region("Navigation")["coverage_complete"] is True
+    assert _page_survey_need(runtime, "Clock", scene.state_id) == (
+        "same_page_functional_surface_changed", "Main", "survey_region")
 
 
 def test_empty_static_page_survey_is_a_persisted_completion_fact(

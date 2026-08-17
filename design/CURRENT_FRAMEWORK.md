@@ -203,7 +203,9 @@ Click Reviewer 固定，不再让主 Agent 重复输出；`previous_tool_review`
 判别。`survey_page` 只收到目标页的精简 Region ledger 和一份去重后的 `known_entries`；每项只保留 ID、名称、
 可选 Region/来源页/落点/显式代表关系，供避免重复登记和引用已有等价代表。`explore_entry` 收到派发 entry 的
 Page/Region/target/attempt/last-result，并额外收到当前绑定 Page 全部正式 Entry 的自然语言历史；每项保留精确 ID、Region、控件、状态及简短真实结果，排除 `direct_action_backfill`，不回灌原始结构化 entry 序列。主 Agent 仍据此决定
-直接补充、调用当轮可见工具或继续任务。
+直接补充、调用当轮可见工具或继续任务。主 Agent 若仍把精确同 `(Region,target,control_type)` 的正式 Entry 当作新候选
+重复提交，runtime 会在复核前将其归一化为 no-op；Reviewer 把同一 known Entry 当作新漏项返回时也不重复写账，但本轮
+Region coverage 仍照常接受独立视觉复核。
 Qwen 主响应失败按来源分流：API/transport 异常只在 debug 保存原始诊断，重试只收到固定的安全通用提示；
 无合法 JSON 对象以及 `parse_turn` 返回的字段、阶段、身份、动作或工具合同错误属于模型响应合同，第二次 Qwen
 请求和随后同任务外层纠正会收到该受控解析错误及“只改被指出内容”的最小修改要求。错误类别由 runtime 显式传递，
@@ -1223,7 +1225,8 @@ unapproved-Region reports remain absent.
   滚动、等待、动作与验证都持续归属这条任务，直到它结算、延期或终止。Region 的 `coverage_complete` 加 accepted Entry
   audit 只表示“区块调查完成”；只有全部子入口均已终态时，框架才推导该 occurrence 的“区块探索关闭”，任一非 verified/inferred
   终态令它为 partial。未完成调查或 review 的 owner Region 是 Entry 的硬门槛，不会把早期登记目标派给 Agent；同距离时当前
-  Page 的未完成 Region 调查优先于 ready Entry，远处 Region 不构成全局屏障。旧 Region probe progress 仍保留为已结算
+  Page 的未完成 Region 调查优先于 ready Entry，远处 Region 不构成全局屏障。同一 Page 的每个未完成 Region 都独立进入
+  调度候选；一个无已验证路线的隐藏 Region 不会遮住当前 State 中可见的 sibling Region。旧 Region probe progress 仍保留为已结算
   操作证据和同质参数重复防护，但不再创建可自由点击多个内部操作的任务。
   该协议不使用额外开关，也不使用 fixture inventory/grounding 或 guided completion
   certificate。输出 `graph.json`、`autonomous_natural_map.json`、`autonomous_regions.json`、
@@ -1433,7 +1436,9 @@ nor falsely retired. Exhausting all other work produces
   `StateGraph.routing_graph`, whose edges are committed landing-verified
   transitions. Equal distances retain stable task creation order; task class
   has no priority. A target with no verified route is not sent to the Agent as
-  a guessed navigation task and remains a concrete incomplete-route gap.
+  a guessed navigation task and remains a concrete incomplete-route gap. Each
+  incomplete Region on a Page contributes its own survey candidate, so one
+  unreachable hidden Region cannot mask a visible sibling Region.
 - Framework completion is framework-owned: it requires no runnable/open task,
   no pending GUI settlement or restoration, and no ledger gap. Rejection-suspended
   tasks and targets without a verified route are reported as partial gaps.

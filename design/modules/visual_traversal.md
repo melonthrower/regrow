@@ -240,7 +240,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   不会在同一区块内顺路执行其他功能按钮。Region 的 `coverage_complete` 与 accepted Entry audit 表示区块调查完成；
   所有子入口都终态后框架才推导区块探索关闭，任何未获 verified/inferred 结果的终态使其为 partial。未完成 owner
   Region 调查或 Entry Review 是入口任务的硬门槛：目标可早期建账，但不会进入可执行候选。调度先按 verified StateGraph
-  最短跳数；同距离时仅当前 Page 的 Region 调查优先于 ready Entry，再按持久创建顺序，远处未调查 Region 不形成全局
+  最短跳数；同一 Page 的每个未完成 Region 分别成为候选，一个无 verified 路线的隐藏 Region 不会遮住当前 State 可见的
+  sibling Region；同距离时仅当前 Page 的 Region 调查优先于 ready Entry，再按持久创建顺序，远处未调查 Region 不形成全局
   屏障。旧 Region probe progress 继续保存已结算操作证据及同质参数重复防护，但不再产生自由执行多个内部操作的任务。
   当精确入口因当前截图的可见阻断而延后到另一个精确入口时，前置入口的实际结算不直接证明目标已解锁：真实
   verified 结果、意外的真实结果或真实无可见变化结果只会把目标改为 `recheck_after_prerequisite`。该目标先于普通
@@ -286,7 +287,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   结果写入 `quick_acceptance.json`；模型自己提出完成或单独存在完整图均不能替代这些断言。
 - 每轮主 Agent 接收最新完整截图、只有自然页面名与 `from/via/to` 联系的页面图、当前任务和任务相关的简短
   记忆。完整历史和动作证据继续写 trace；每条本轮记录在内部绑定产生它的 task 与 Page，但内部 task ID 不进入
-  Prompt。模型看到当前 task 的全部模型相关记录，不再按最近条数截断；内部 observation、阶段切换、待观察动作和
+  Prompt。Entry Reviewer 的结果在重新调度前绑定触发它的原调查任务，不会错绑到随后选中的 Entry。模型看到当前 task
+  的全部模型相关记录，不再按最近条数截断；内部 observation、阶段切换、待观察动作和
   没有反馈的成功账本写入仍过滤。真实动作保留 operation、target、已有 validated arguments、结果、落点和简短原因；
   最新同 task 拒绝单独提升为纠正，旧任务历史和拒绝不会串入新任务。
   Page 路线记忆最多保留四条已知出边；Region 记忆保留覆盖/调查摘要，并按显式等价、异常结果、最近结果的顺序选取
@@ -294,7 +296,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `direct_action_backfill`、frame、路径和原始历史 JSON 不回灌。
   `survey_page` 只回传目标页的精简 Region ledger 和一份去重后的 `known_entries`；每项只保留 ID、名称、可选
   Region/来源页/落点/显式代表关系，供 Agent 避免重复登记或引用等价代表。`explore_entry` 回传派发入口的身份、来源、尝试次数、最近结果和已知落点，
-  以及上述自然语言 Page 历史，不重复整页结构化按钮记录，并短示所属区块调查是否完成。旧 capability induction
+  以及上述自然语言 Page 历史，不重复整页结构化按钮记录，并短示所属区块调查是否完成。主 Agent 若仍把精确同
+  `(Region,target,control_type)` 的正式 Entry 当作新候选重复提交，runtime 在 Entry Review 前将其归一化为 no-op；
+  Reviewer 将同一 known Entry 当作新漏项返回时也不重复写账，但 Region coverage 仍正常复核。旧 capability induction
   证据仍如实保存，但不再驱动遍历的额外 Region 操作复验；已结算 input 的受审核 Element UID 仍会进入
   `covered_operations`，阻止仅更换参数值的同质重复。主响应固定要求当前
   `screen`、非空顶层 `reason` 和可为空的 `action`。Page 身份轮的 `screen` 只含稳定 Page 的
@@ -1693,7 +1697,9 @@ reviewed `visible_state_ids`, not merely to an identity-continuity `state_id` or
 any State with the same Page name. If the current Variant hides the Region, the
 scheduler follows the shortest landing-verified State path before asking for
 another survey; without such a path it reports the gap instead of repeatedly
-accepting the same current-frame page update. Legacy snapshots without the new
+accepting the same current-frame page update. Every incomplete Region on the
+Page is evaluated separately, so a hidden Region without a route does not mask
+a visible sibling. Legacy snapshots without the new
 field recover visibility only from exact coverage-version source States.
 
 ### Deferred Entry prerequisites

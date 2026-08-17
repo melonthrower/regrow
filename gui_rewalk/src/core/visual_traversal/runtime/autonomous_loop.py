@@ -701,7 +701,11 @@ def run_autonomous_traversal(
         stage_before_turn = _stage_signature(host, pending)
         if stage_before_turn[0] == "review_entries":
             decisions += 1
+            review_task = host.exploration_task
+            review_history_start = len(history)
             _review_pending_entries(host, screenshot, history)
+            _bind_history_records_to_task(
+                history[review_history_start:], review_task)
             _sync_exploration_task(host)
             observation = host.fresh_observation(observation)
             _checkpoint(host, history)
@@ -1026,6 +1030,8 @@ def run_autonomous_traversal(
             logger.debug("page_update rejected: %s", page_update_issue)
 
         task_before_sync = host.exploration_task
+        _bind_history_records_to_task(
+            history[rejection_history_cursor:], task_before_sync)
 
         if (
             decision.action == "NONE"

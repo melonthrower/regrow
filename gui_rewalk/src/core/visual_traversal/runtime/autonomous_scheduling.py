@@ -159,19 +159,19 @@ def _region_probe_action_issue(
     return ""
 
 
-def _page_survey_need(
+def _page_survey_needs(
     host: AutonomousTraversalRuntime,
     page_name: str,
     state_id: str = "",
-) -> tuple[str, str, str]:
-    """Return reason, target Region and phase for one incomplete page survey."""
+) -> List[tuple[str, str, str]]:
+    """Return every independently runnable survey need for one Page."""
     pending_entry_review = host.pending_entry_review
     if (
         isinstance(pending_entry_review, dict)
         and _page_key(pending_entry_review.get("page_name"))
         == _page_key(page_name)
     ):
-        return "entry_review_pending", "", "review_entries"
+        return [("entry_review_pending", "", "review_entries")]
     pending_corrections = host.page_update_corrections.get(
         _page_key(page_name)) or {}
     if pending_corrections:
@@ -179,11 +179,11 @@ def _page_survey_need(
             item.get("error_code") == "region_equivalence_review_required"
             for item in pending_corrections.values()
         ):
-            return (
+            return [(
                 "region_equivalence_review_pending",
                 "",
                 "review_region_equivalence",
-            )
+            )]
         first = next(iter(pending_corrections.values()))
         region_name = str(first.get("region_name") or "").strip()
         state = host.region_states.get(_page_key(page_name))
@@ -191,38 +191,39 @@ def _page_survey_need(
             state.region(region_name) if state is not None and region_name
             else None
         )
-        return (
+        return [(
             "page_update_correction_pending",
             region_name if known_region is not None else "",
             "survey_region" if known_region is not None else "record_regions",
-        )
+        )]
     if _page_key(page_name) in host.pending_page_resurveys:
-        return "same_page_functional_surface_changed", "", "record_regions"
+        return [("same_page_functional_surface_changed", "", "record_regions")]
     empty_state_ids = host.empty_region_surveys.get(
         _page_key(page_name), set())
     if state_id and state_id in empty_state_ids:
-        return "", "", ""
+        return []
     if (
         state_id
         and not host.region_registry.has_state_occurrence(
             page_name, state_id)
     ):
-        return "material_variant_has_no_region_occurrence", "", "record_regions"
+        return [("material_variant_has_no_region_occurrence", "", "record_regions")]
     state = host.region_states.get(_page_key(page_name))
     if state is None:
-        return "page_has_no_region_map", "", "record_regions"
+        return [("page_has_no_region_map", "", "record_regions")]
     snapshot = state.snapshot()
     regions = list(snapshot.get("regions") or [])
     if not regions:
         if empty_state_ids:
-            return "", "", ""
-        return "page_has_no_region_map", "", "record_regions"
+            return []
+        return [("page_has_no_region_map", "", "record_regions")]
+    needs: List[tuple[str, str, str]] = []
     for region in regions:
         if not region.get("coverage_complete"):
             region_name = str(region.get("name") or "")
             occurrence_state_ids = _region_probe_state_ids(
                 host, page_name, region_name)
-            return (
+            needs.append((
                 "region_has_not_been_fully_inspected",
                 region_name,
                 (
@@ -233,8 +234,18 @@ def _page_survey_need(
                         and state_id not in occurrence_state_ids
                     ) else "survey_region"
                 ),
-            )
-    return "", "", ""
+            ))
+    return needs
+
+
+def _page_survey_need(
+    host: AutonomousTraversalRuntime,
+    page_name: str,
+    state_id: str = "",
+) -> tuple[str, str, str]:
+    """Return the first incomplete Page-survey need for compatibility."""
+    needs = _page_survey_needs(host, page_name, state_id)
+    return needs[0] if needs else ("", "", "")
 
 
 def _survey_task(
@@ -902,14 +913,20 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
         elif current.task_type == "survey_page":
             target_page = current.page_name or host.protocol_map.current_page
             if target_page:
-                reason, region_name, phase = _page_survey_need(
+                needs = _page_survey_needs(
                     host,
                     target_page,
                     state_id=(
                         bound_state_id
                         if _page_key(target_page) == bound else ""),
                 )
-                if reason:
+                selected_need = next((
+                    need for need in needs
+                    if current.region_name
+                    and _page_key(need[1]) == _page_key(current.region_name)
+                ), needs[0] if needs else None)
+                if selected_need is not None:
+                    reason, region_name, phase = selected_need
                     refreshed = _survey_task(
                         host,
                         target_page,
@@ -966,24 +983,23 @@ def _sync_exploration_task(host: AutonomousTraversalRuntime) -> None:
             })
 
     for page_name in pages:
-        reason, region_name, phase = _page_survey_need(
+        needs = _page_survey_needs(
             host,
             page_name,
             state_id=(
                 bound_state_id if _page_key(page_name) == bound else ""),
         )
-        if not reason:
-            continue
-        add(_survey_task(
-            host,
-            page_name,
-            reason=reason,
-            region_name=region_name,
-            phase=(
-                phase
-                if _page_key(page_name) == bound else "route_to_page"
-            ),
-        ))
+        for reason, region_name, phase in needs:
+            add(_survey_task(
+                host,
+                page_name,
+                reason=reason,
+                region_name=region_name,
+                phase=(
+                    phase
+                    if _page_key(page_name) == bound else "route_to_page"
+                ),
+            ))
 
     all_entry_candidates = list(host.entry_ledger.task_candidates())
     for entry in all_entry_candidates:

@@ -255,6 +255,41 @@ def _stage_main_agent_page_update(
             ):
                 host.pending_page_resurveys.pop(
                     _page_key(scene.page_name), None)
+    existing_entry_by_key = {
+        _entry_review_key({
+            "region_name": entry.region_name,
+            "target": entry.target,
+        }): entry
+        for entry in host.entry_ledger.entries
+        if _page_key(entry.page_name) == _page_key(scene.page_name)
+    }
+    repeated_existing_candidates = []
+    filtered_candidates = []
+    for candidate in candidates:
+        existing = existing_entry_by_key.get(_entry_review_key(candidate))
+        if (
+            existing is not None
+            and str(candidate.get("control_type") or "control").strip()
+            == str(existing.control_type or "control").strip()
+        ):
+            repeated_existing_candidates.append({
+                "region_name": existing.region_name,
+                "target": existing.target,
+                "entry_id": existing.entry_id,
+            })
+            continue
+        filtered_candidates.append(candidate)
+    candidates = filtered_candidates
+    if repeated_existing_candidates:
+        history.append({
+            "kind": "entry_review_scope_normalized",
+            "screen": scene.page_name,
+            "ignored_existing_entries": repeated_existing_candidates,
+            "detail": (
+                "Removed exact formal Entries repeated as new candidates; "
+                "the Reviewer still audits the requested Region coverage."
+            ),
+        })
     if not candidates and not requested_audit_regions:
         return ""
 
@@ -640,10 +675,8 @@ def _apply_entry_review(
         for entry in host.entry_ledger.entries
         if _page_key(entry.page_name) == _page_key(pending_page)
     }
-    ignored_existing_outside_scope = []
+    ignored_existing_entries = []
     for key, item in list(missed_by_key.items()):
-        if _page_key(item.get("region_name")) in audit_region_keys:
-            continue
         existing = existing_entry_by_key.get(key)
         if (
             existing is None
@@ -651,20 +684,20 @@ def _apply_entry_review(
             != str(existing.control_type or "control").strip()
         ):
             continue
-        ignored_existing_outside_scope.append({
+        ignored_existing_entries.append({
             "region_name": existing.region_name,
             "target": existing.target,
             "entry_id": existing.entry_id,
         })
         missed_by_key.pop(key, None)
-    if ignored_existing_outside_scope:
+    if ignored_existing_entries:
         history.append({
             "kind": "entry_review_scope_normalized",
             "screen": pending_page,
-            "ignored_existing_entries": ignored_existing_outside_scope,
+            "ignored_existing_entries": ignored_existing_entries,
             "detail": (
-                "Ignored exact existing Entries repeated outside this focused "
-                "coverage audit; no Entry or coverage fact was changed."
+                "Ignored exact existing Entries returned as new review findings; "
+                "no Entry or coverage fact was changed."
             ),
         })
     unknown_regions = sorted({

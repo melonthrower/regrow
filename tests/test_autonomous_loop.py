@@ -6752,6 +6752,163 @@ def test_focused_entry_review_ignores_exact_existing_entries_from_other_region(
         "status"] == "complete"
 
 
+def test_repeated_formal_entry_is_not_reopened_as_a_new_candidate(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    initial_update = loop.PageUpdate(
+        page_name=page_name,
+        regions=[{
+            "name": "Timer controls",
+            "bbox_1000": [0, 0, 1000, 1000],
+            "coverage_complete": True,
+        }],
+        new_entries=[{
+            "region_name": "Timer controls",
+            "target": "Start button",
+        }],
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        initial_update,
+        scene,
+        screenshot,
+        [],
+        region_reviewed=True,
+        review_region_names=["Timer controls"],
+    ) == ""
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(independent_entries=[{
+            "region_name": "Timer controls",
+            "target": "Start button",
+        }]),
+        scene,
+        screenshot,
+        [],
+        reviewer_reason="The visible Start button is a distinct operation.",
+        reason_consistent=True,
+    ) == ""
+    assert len(runtime.entry_ledger.entries) == 1
+    history = []
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        initial_update,
+        scene,
+        screenshot,
+        history,
+        region_reviewed=True,
+        review_region_names=["Timer controls"],
+    ) == ""
+
+    assert runtime.pending_entry_review is not None
+    assert runtime.pending_entry_review["candidates"] == []
+    normalized = next(
+        item for item in history
+        if item.get("kind") == "entry_review_scope_normalized"
+    )
+    assert normalized["ignored_existing_entries"] == [{
+        "region_name": "Timer controls",
+        "target": "Start button",
+        "entry_id": "ae1",
+    }]
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason=(
+            "The known Start button is already formal and no entry is missing."),
+        reason_consistent=True,
+    ) == ""
+    assert len(runtime.entry_ledger.entries) == 1
+    assert loop._region_state(runtime, page_name).region(
+        "Timer controls")["coverage_complete"] is True
+    assert history[-1]["status"] == "accepted"
+
+
+def test_entry_review_result_keeps_the_originating_survey_task(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot,
+        variant_name="default",
+        variant_identity="new",
+        visible_predicates=[],
+        commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop._register_scene(
+        runtime,
+        screenshot,
+        _turn(
+            "Timer",
+            action="NONE",
+            identity="new",
+            variant_name="default",
+            variant_identity="new",
+        ),
+        page_name,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "bbox_1000": [0, 0, 1000, 1000],
+                "coverage_complete": True,
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+        region_reviewed=True,
+        review_region_names=["Timer controls"],
+    ) == ""
+    runtime.entry_reviewer = lambda _request: {
+        "independent_entries": [],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "No independent target is missing from this Region.",
+    }
+    loop._sync_exploration_task(runtime)
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.phase == "review_entries"
+    originating_task_id = runtime.exploration_task.task_id
+
+    loop.run_autonomous_traversal(runtime, {"screenshot": screenshot})
+
+    trace = json.loads(
+        (tmp_path / "autonomous_trace.json").read_text("utf-8"))
+    review_result = next(
+        item for item in trace["history"]
+        if item.get("kind") == "entry_review_result"
+    )
+    assert review_result["status"] == "accepted"
+    assert review_result["exploration_task_id"] == originating_task_id
+
+
 def test_same_batch_entry_waits_for_owner_region_without_own_correction(
     tmp_path,
 ) -> None:

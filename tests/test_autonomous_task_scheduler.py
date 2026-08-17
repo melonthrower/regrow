@@ -618,6 +618,72 @@ def test_hidden_incomplete_region_routes_to_its_recorded_state(tmp_path) -> None
         "landing_verified")
 
 
+def test_unreachable_incomplete_region_does_not_mask_visible_sibling(
+    tmp_path,
+) -> None:
+    runtime = _runtime(tmp_path)
+    dial_state = _register_complete_page(
+        runtime, "Select time", _png("white"), identity="new")
+    _add_region(
+        runtime,
+        "Select time",
+        dial_state.state_id,
+        "Clock dial",
+        coverage_complete=False,
+    )
+    keyboard_screen = _png("blue")
+    canonical, issue = runtime.protocol_map.observe(
+        name="Select time",
+        summary="Visible Select time",
+        identity="known",
+        matched_page_name="Select time",
+        surface_kind="page",
+        regions=(),
+        screenshot=keyboard_screen,
+        variant_name="keyboard",
+        variant_identity="new",
+        visible_predicates=["The number keyboard is visible"],
+        commit_regions=False,
+    )
+    assert (canonical, issue) == ("Select time", "")
+    keyboard_state = loop._register_scene(
+        runtime,
+        keyboard_screen,
+        AutonomousTurn(
+            screen_name="Select time",
+            previous=PreviousAssessment(
+                outcome="not_applicable", reason="fixture observation"),
+            decision=AutonomousDecision(
+                action="NONE", target="", point_1000=None, direction="",
+                reason="fixture observation"),
+            registration=SurfaceRegistration(
+                identity="known",
+                matched_page_name="Select time",
+                variant_name="keyboard",
+                variant_identity="new",
+                visible_predicates=["The number keyboard is visible"],
+            ),
+        ),
+        "Select time",
+    )
+    _add_region(
+        runtime,
+        "Select time",
+        keyboard_state.state_id,
+        "Number keyboard",
+        coverage_complete=False,
+    )
+    assert not runtime.graph.routing_graph.has_edge(
+        keyboard_state.state_id, dial_state.state_id)
+
+    _sync_exploration_task(runtime)
+
+    assert runtime.exploration_task is not None
+    assert runtime.exploration_task.task_type == "survey_page"
+    assert runtime.exploration_task.region_name == "Number keyboard"
+    assert runtime.exploration_task.phase == "survey_region"
+
+
 def test_defer_rejects_empty_and_cyclic_prerequisites_and_propagates_blocker(
     tmp_path,
 ) -> None:

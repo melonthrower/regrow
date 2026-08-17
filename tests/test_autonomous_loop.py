@@ -3227,9 +3227,10 @@ def test_entry_reviewer_reuses_region_entry_after_region_mapping(
     exposed = runtime.pending_entry_review["shared_region_entries"]
     assert len(exposed) == 1
     assert exposed[0]["current_region"] == "Navigation"
-    assert exposed[0]["source_regions"][0]["page"] == "Clock"
-    assert exposed[0]["source_regions"][0]["region"] == "Navigation"
-    exposed_entries = exposed[0]["source_regions"][0]["entries"]
+    assert exposed[0]["shared_region_ref"] == shared_ref
+    assert exposed[0]["shared_region_name"] == "Navigation"
+    exposed_entries = exposed[0]["entries"]
+    assert {item["evidence_page"] for item in exposed_entries} == {"Clock"}
     assert [item["entry_id"] for item in exposed_entries] == [
         representative_id, pending_representative_id,
     ]

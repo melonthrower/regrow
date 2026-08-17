@@ -502,27 +502,31 @@ def _stage_main_agent_page_update(
             resolved_drop_keys.add(item_key)
     shared_region_entries = []
     for region_name in coverage_audit_regions:
-        source_groups: Dict[tuple[str, str], Dict[str, Any]] = {}
+        region_ref = host.region_registry.region_ref(
+            scene.page_name, region_name)
+        region_group = next((
+            item for item in host.region_registry.candidates()
+            if item.get("region_ref") == region_ref
+        ), {})
+        representative_region = region_group.get("representative") or {}
+        entries = []
         for candidate in _shared_region_entry_candidates(
             host, scene.page_name, region_name,
         ):
-            source_key = (
-                str(candidate.get("page") or ""),
-                str(candidate.get("region") or ""),
-            )
-            source_group = source_groups.setdefault(source_key, {
-                "page": source_key[0],
-                "region": source_key[1],
-                "entries": [],
+            entries.append({
+                "evidence_page": candidate.get("page") or "",
+                **{
+                    key: value for key, value in candidate.items()
+                    if key not in {"page", "region"}
+                },
             })
-            source_group["entries"].append({
-                key: value for key, value in candidate.items()
-                if key not in {"page", "region"}
-            })
-        if source_groups:
+        if entries:
             shared_region_entries.append({
                 "current_region": region_name,
-                "source_regions": list(source_groups.values()),
+                "shared_region_ref": region_ref,
+                "shared_region_name": str(
+                    representative_region.get("region_name") or region_name),
+                "entries": entries,
             })
     host.pending_entry_review = {
         "page_name": scene.page_name,
@@ -623,16 +627,13 @@ def _apply_entry_review(
         region_key = _page_key(region_group.get("current_region"))
         if not region_key:
             continue
-        for source_group in region_group.get("source_regions") or []:
-            if not isinstance(source_group, dict):
+        for candidate in region_group.get("entries") or []:
+            if not isinstance(candidate, dict):
                 continue
-            for candidate in source_group.get("entries") or []:
-                if not isinstance(candidate, dict):
-                    continue
-                entry_id = str(candidate.get("entry_id") or "").strip()
-                if entry_id:
-                    shared_ids_by_region.setdefault(
-                        region_key, set()).add(entry_id)
+            entry_id = str(candidate.get("entry_id") or "").strip()
+            if entry_id:
+                shared_ids_by_region.setdefault(
+                    region_key, set()).add(entry_id)
     for item in independent_by_key.values():
         representative_id = str(
             item.get("equivalent_to_entry_id") or "").strip()

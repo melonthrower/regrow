@@ -515,7 +515,7 @@ def test_empty_static_page_survey_is_a_persisted_completion_fact(
     _checkpoint(runtime, [])
     saved = json.loads(
         (tmp_path / "autonomous_regions.json").read_text("utf-8"))
-    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v7"
+    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v8"
     assert saved["empty_region_surveys"] == {
         "screen saver": [scene.state_id],
     }

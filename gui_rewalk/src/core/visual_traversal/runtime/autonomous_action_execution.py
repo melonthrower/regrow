@@ -57,6 +57,188 @@ from .autonomous_turn import (
 )
 
 
+def _apply_scope_effects(
+    host: AutonomousTraversalRuntime,
+    pending: PendingAction,
+    scene: ObservedScene,
+    assessment: PreviousAssessment,
+    history: List[Dict[str, Any]],
+    *,
+    entry_record: Any = None,
+) -> List[Dict[str, Any]]:
+    """Commit model-reported effects only after binding them to known scopes."""
+    if not assessment.effects:
+        return []
+    source_page = pending.source.page_name
+    source_state = host.region_states.get(_page_key(source_page))
+    action_attempt = host.graph.action_attempt(pending.event_index)
+    evidence_action_id = str(
+        action_attempt.get("attempt_id") or pending.event_index)
+    accepted: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, str]] = []
+    structure_regions: List[tuple[str, str, str]] = []
+    transition_effects: List[Dict[str, str]] = []
+
+    for effect in assessment.effects:
+        if effect.scope_type in {"owner_region", "region"}:
+            if _page_key(source_page) != _page_key(scene.page_name):
+                rejected.append({
+                    "scope_type": effect.scope_type,
+                    "scope_name": effect.scope_name,
+                    "reason": (
+                        "source-Page Region effect cannot be confirmed after "
+                        "leaving its Page"),
+                })
+                continue
+            region_name = (
+                str(getattr(entry_record, "region_name", "") or "")
+                if effect.scope_type == "owner_region"
+                else effect.scope_name
+            )
+            region = (
+                source_state.region(region_name)
+                if source_state is not None and region_name else None
+            )
+            region_ref = host.region_registry.region_ref(
+                source_page, region_name)
+            occurrence_ref = host.region_registry.occurrence_ref(
+                source_page, region_name)
+            if region is None or not region_ref or not occurrence_ref:
+                rejected.append({
+                    "scope_type": effect.scope_type,
+                    "scope_name": effect.scope_name,
+                    "reason": "effect does not bind to a known source-Page Region",
+                })
+                continue
+            if (
+                effect.change_kind in {"structure", "state"}
+                and effect.before_value != effect.after_value
+                and _page_key(source_page) == _page_key(scene.page_name)
+            ):
+                transition_effects.append({
+                    "region_name": region_name,
+                    "effect_text": (
+                        f"{effect.scope_name}: {effect.before_value} -> "
+                        f"{effect.after_value}"
+                    ),
+                    "effect_kind": effect.change_kind,
+                })
+            if effect.change_kind == "structure":
+                source_state.set_coverage_complete(region_name, False)
+                structure_regions.append(
+                    (region_name, region_ref, occurrence_ref))
+            accepted.append({
+                "scope_type": effect.scope_type,
+                "scope_name": region_name,
+                "scope_ref": occurrence_ref,
+                "change_kind": effect.change_kind,
+                "before_value": effect.before_value,
+                "after_value": effect.after_value,
+            })
+            continue
+
+        if effect.scope_type == "page_mode":
+            if _page_key(source_page) != _page_key(scene.page_name):
+                rejected.append({
+                    "scope_type": effect.scope_type,
+                    "scope_name": effect.scope_name,
+                    "reason": "page mode cannot be observed after leaving its Page",
+                })
+                continue
+            selected_refs: List[str] = []
+            unknown_selected: List[str] = []
+            for region_name in effect.selected_region_names:
+                occurrence_ref = host.region_registry.occurrence_ref(
+                    source_page, region_name)
+                if occurrence_ref:
+                    selected_refs.append(occurrence_ref)
+                else:
+                    unknown_selected.append(region_name)
+            if unknown_selected:
+                rejected.append({
+                    "scope_type": effect.scope_type,
+                    "scope_name": effect.scope_name,
+                    "reason": (
+                        "selected_region_names contains unknown source-Page "
+                        f"Regions: {unknown_selected}"
+                    ),
+                })
+                continue
+            host.scope_state_ledger.record_page_mode(
+                page_name=source_page,
+                scope_name=effect.scope_name,
+                before_value=effect.before_value,
+                after_value=effect.after_value,
+                selected_occurrence_refs=selected_refs,
+                evidence_action_id=evidence_action_id,
+                trigger_entry_id=str(
+                    getattr(entry_record, "entry_id", "") or ""),
+                trigger_operation=str(
+                    getattr(pending.validated_action, "operation", "")
+                    or pending.primitive.get("action_type") or "click"),
+            )
+            accepted.append({
+                "scope_type": effect.scope_type,
+                "scope_name": effect.scope_name,
+                "change_kind": effect.change_kind,
+                "before_value": effect.before_value,
+                "after_value": effect.after_value,
+                "selected_occurrence_refs": selected_refs,
+            })
+            continue
+
+        host.scope_state_ledger.record_app_state(
+            scope_name=effect.scope_name,
+            before_value=effect.before_value,
+            after_value=effect.after_value,
+            page_name=scene.page_name,
+            state_id=scene.state_id,
+            evidence_action_id=evidence_action_id,
+        )
+        accepted.append({
+            "scope_type": effect.scope_type,
+            "scope_name": effect.scope_name,
+            "change_kind": effect.change_kind,
+            "before_value": effect.before_value,
+            "after_value": effect.after_value,
+            "observed_page": scene.page_name,
+        })
+
+    if transition_effects:
+        host.region_registry.record_scoped_transitions(
+            page_name=source_page,
+            source_state_id=pending.source.state_id,
+            destination_state_id=scene.state_id,
+            trigger_entry_id=str(
+                getattr(entry_record, "entry_id", "") or ""),
+            effects=transition_effects,
+            evidence_action_id=evidence_action_id,
+        )
+    if structure_regions and _page_key(source_page) == _page_key(scene.page_name):
+        unique_regions = list(dict.fromkeys(structure_regions))
+        focused = unique_regions[0] if len(unique_regions) == 1 else ("", "", "")
+        _request_same_page_resurvey(
+            host,
+            history,
+            page_name=source_page,
+            entry_id=str(getattr(entry_record, "entry_id", "") or ""),
+            target=_reviewed_pending_target(pending) or pending.target,
+            reason=assessment.reason,
+            region_name=focused[0],
+            region_ref=focused[1],
+            occurrence_ref=focused[2],
+        )
+    history.append({
+        "kind": "scope_effects",
+        "screen": scene.page_name,
+        "outcome": "recorded" if accepted else "rejected",
+        "effects": accepted,
+        "rejected_effects": rejected,
+        "detail": assessment.reason,
+    })
+    return accepted
+
+
 def _action_element_uid(region_ref: str, target: str) -> str:
     region_ref = str(region_ref or "").strip()
     target_key = _page_key(target)
@@ -742,6 +924,20 @@ def _settle_pending_action(
     owner_local_effect = visible_effect in {
         "owner_structure", "owner_state",
     }
+    owner_state_effect = any(
+        effect.scope_type == "owner_region"
+        and effect.change_kind == "state"
+        for effect in assessment.effects
+    )
+    explicit_region_effects = bool(assessment.effects) and all(
+        effect.scope_type in {"owner_region", "region"}
+        for effect in assessment.effects
+    )
+    owner_local_effect = owner_local_effect or any(
+        effect.scope_type == "owner_region"
+        and effect.change_kind in {"structure", "state"}
+        for effect in assessment.effects
+    )
     exact_no_effect_probe = bool(
         pending.entry_action_id
         and pending.validated_action is not None
@@ -782,7 +978,7 @@ def _settle_pending_action(
         )
         if before_regions and not (
             pending.entry_action_id
-            and owner_local_effect
+            and (owner_local_effect or explicit_region_effects)
             and _page_key(source_page) == _page_key(scene.page_name)
         ):
             host.pending_region_mapping_context = {
@@ -897,6 +1093,10 @@ def _settle_pending_action(
             destination_page=scene.page_name,
             destination_state_id=scene.state_id,
         )
+        _apply_scope_effects(
+            host, pending, scene, assessment, history,
+            entry_record=entry_record,
+        )
         same_operation_ids = (
             list(assessment.business_effect.same_operation_entry_ids)
             if assessment.business_effect is not None else []
@@ -921,7 +1121,7 @@ def _settle_pending_action(
                 and pending.source.screenshot != scene.screenshot
                 and pending.evidence.get("explicit_entry_task") is True
                 and _page_key(source_page) == _page_key(scene.page_name)
-                and visible_effect == "owner_state"
+                and (visible_effect == "owner_state" or owner_state_effect)
                 and _page_key(business_effect.region_name)
                 == _page_key(entry_record.region_name)
                 and source_region_ref
@@ -968,6 +1168,8 @@ def _settle_pending_action(
                 })
         local_transition = None
         if (
+            not assessment.effects
+            and
             owner_local_effect
             and assessment.matches_intent
             and assessment.outcome == "changed"
@@ -1078,7 +1280,7 @@ def _settle_pending_action(
             and pending.evidence.get("explicit_entry_task") is True
             and _page_key(source_page) == _page_key(scene.page_name)
         ):
-            if visible_effect != "owner_state":
+            if not assessment.effects and visible_effect != "owner_state":
                 _request_same_page_resurvey(
                     host,
                     history,
@@ -1097,6 +1299,11 @@ def _settle_pending_action(
                         if visible_effect == "owner_structure" else ""),
                 )
         _record_agent_inferred_edges(host)
+    elif assessment.effects:
+        _apply_scope_effects(
+            host, pending, scene, assessment, history,
+            entry_record=None,
+        )
     if assessment.outcome == "changed" and source_page != scene.page_name:
         if identity_issue:
             host.pending_connection = {

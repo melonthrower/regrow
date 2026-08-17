@@ -789,7 +789,7 @@ def test_clock_world_writer_keeps_four_material_variants_and_real_edges(
     assert resumed.entry_ledger.get("ae2").source_state_ids == [
         scenes[1].state_id, scenes[2].state_id]
     assert saved_regions["schema"] == (
-        "gui_rewalk.autonomous_regions_by_page.v7")
+        "gui_rewalk.autonomous_regions_by_page.v8")
     assert saved_regions["region_groups"]["schema"] == (
         "gui_rewalk.autonomous_region_groups.v5")
     requests = []
@@ -11488,7 +11488,7 @@ def test_region_task_closes_on_no_action_without_gui_action(
     assert runtime.region_probe_progress == {}
     saved = json.loads(
         (Path(tmp_path) / "autonomous_regions.json").read_text("utf-8"))
-    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v7"
+    assert saved["schema"] == "gui_rewalk.autonomous_regions_by_page.v8"
     assert saved["region_probe_progress"] == {}
 
 

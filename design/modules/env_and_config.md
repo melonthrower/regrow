@@ -55,7 +55,7 @@ activity/task ownership。
 启动语义必须区分：
 
 - `startup_reset_app()`：kill + 清缓存/应用状态 + launch；只在全新遍历显式传 `--clean_start` 时使用。桌面端可传现行可选 `desktop_window_owner`，让 launch/wait 绑定并核验目标应用窗口。
-- `restart_app_preserving_data()`：kill + launch，不调用 cache clear；用于 `--resume`、Focus Guard/off-app 恢复和 Router hard reset，保留当前 run 中普通 Create/Add/Save 动作产生的数据，使后续 Page/Variant 仍可到达。
+- `restart_app_preserving_data()`：kill + launch，不调用 cache clear；用于普通续跑启动、Focus Guard/off-app 恢复和 Router hard reset，保留当前运行中普通创建或保存动作产生的数据，使后续页面状态仍可到达。显式续跑 Android 时，若系统前台证据确认请求包仍在前台，入口跳过会返回主屏幕的环境 reset，并直接保留当前操作界面，不执行 kill/launch；前台不属于请求包或证据不可用时仍按原 reset 与重启路径恢复。
 
 独立遍历不再构造 domain prerequisite resolver，也没有 `--no_discovery_prerequisites` 开关。Create/Add 是普通 frontier 控件，创建、编辑、保存和删除等中间页面逐个登记；遍历不会预先生成“若资源不存在则创建”的任务分支。`--clean_start` 只控制 fresh traversal 是否先清目标 app 数据，默认保留已有数据以暴露更多页面变体。
 

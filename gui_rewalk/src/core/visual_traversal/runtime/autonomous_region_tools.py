@@ -724,6 +724,90 @@ class AutonomousRegionRegistry:
         if normalized_state_id not in visible_state_ids:
             visible_state_ids.append(normalized_state_id)
 
+    def split_occurrence(
+        self,
+        *,
+        page_name: str,
+        region_name: str,
+        reason: str,
+    ) -> tuple[str, str, str]:
+        """Detach one observed-conflicting occurrence into a fresh group."""
+        key = self._occurrence_key(page_name, region_name)
+        old_ref = self._occurrences.get(key, "")
+        old_group = self._groups.get(old_ref)
+        occurrence = (
+            self._occurrence(old_group, page_name, region_name)
+            if old_group is not None else None
+        )
+        if old_group is None or occurrence is None:
+            raise RegionProtocolError("group split requires a bound occurrence")
+        if len(old_group.get("occurrences") or []) <= 1:
+            raise RegionProtocolError("a single occurrence cannot be split")
+
+        moved = deepcopy(occurrence)
+        moved["inference_source_occurrence_ref"] = ""
+        moved["coverage_version"] = 0
+        moved["coverage_basis"] = ""
+        if reason:
+            moved["reason"] = _text(reason, limit=500)
+        referenced_states = {
+            str(moved.get("observed_state_ref") or ""),
+            *(
+                str(item or "")
+                for item in (moved.get("state_by_page_state") or {}).values()
+            ),
+        }
+        new_ref = f"rg{self._next_region}"
+        self._next_region += 1
+        moved_transitions = [
+            deepcopy(item)
+            for item in old_group.get("transitions") or []
+            if str(item.get("evidence_occurrence_ref") or "")
+            == str(moved.get("occurrence_ref") or "")
+        ]
+        self._groups[new_ref] = {
+            "region_ref": new_ref,
+            "representative": {
+                "page_name": _text(page_name, limit=160),
+                "region_name": _text(region_name, limit=160),
+            },
+            "representative_occurrence_ref": str(
+                moved.get("occurrence_ref") or ""),
+            "summary": str(old_group.get("summary") or ""),
+            "occurrences": [moved],
+            "state_definitions": [
+                deepcopy(item)
+                for item in old_group.get("state_definitions") or []
+                if str(item.get("state_ref") or "") in referenced_states
+            ],
+            "transitions": moved_transitions,
+            "coverage_versions": [],
+        }
+        old_group["occurrences"] = [
+            item for item in old_group.get("occurrences") or []
+            if item is not occurrence
+        ]
+        old_group["transitions"] = [
+            item for item in old_group.get("transitions") or []
+            if str(item.get("evidence_occurrence_ref") or "")
+            != str(moved.get("occurrence_ref") or "")
+        ]
+        if old_group.get("representative_occurrence_ref") == moved.get(
+                "occurrence_ref"):
+            replacement = old_group["occurrences"][0]
+            replacement_ref = str(
+                replacement.get("occurrence_ref") or "")
+            old_group["representative_occurrence_ref"] = replacement_ref
+            old_group["representative"] = {
+                "page_name": str(replacement.get("page_name") or ""),
+                "region_name": str(replacement.get("region_name") or ""),
+            }
+            replacement["inference_source_occurrence_ref"] = ""
+            for sibling in old_group["occurrences"][1:]:
+                sibling["inference_source_occurrence_ref"] = replacement_ref
+        self._occurrences[key] = new_ref
+        return old_ref, new_ref, str(moved.get("occurrence_ref") or "")
+
     def record_local_transition(
         self,
         *,
@@ -800,6 +884,104 @@ class AutonomousRegionRegistry:
         if transition not in transitions:
             transitions.append(transition)
         return deepcopy(transition)
+
+    def record_scoped_transitions(
+        self,
+        *,
+        page_name: str,
+        source_state_id: str,
+        destination_state_id: str,
+        trigger_entry_id: str,
+        effects: Sequence[Dict[str, str]],
+        evidence_action_id: str,
+    ) -> List[Dict[str, Any]]:
+        """Record several affected occurrences without treating peers as stable."""
+        source_state_id = _text(source_state_id, limit=160)
+        destination_state_id = _text(destination_state_id, limit=160)
+        if (
+            not source_state_id
+            or not destination_state_id
+            or source_state_id == destination_state_id
+        ):
+            return []
+        affected: List[tuple[Dict[str, Any], Dict[str, Any], Dict[str, str]]] = []
+        affected_refs: set[str] = set()
+        for raw_effect in effects:
+            region_name = _text(raw_effect.get("region_name"), limit=160)
+            region_ref = self.region_ref(page_name, region_name)
+            group = self._groups.get(region_ref)
+            occurrence = (
+                self._occurrence(group, page_name, region_name)
+                if group is not None else None
+            )
+            occurrence_ref = str(
+                (occurrence or {}).get("occurrence_ref") or "")
+            if occurrence is None or not occurrence_ref:
+                continue
+            if occurrence_ref in affected_refs:
+                continue
+            affected_refs.add(occurrence_ref)
+            affected.append((group, occurrence, dict(raw_effect)))
+        if not affected:
+            return []
+
+        transitions: List[Dict[str, Any]] = []
+        for group, occurrence, raw_effect in affected:
+            mapping = occurrence.setdefault("state_by_page_state", {})
+            source_ref = str(
+                mapping.get(source_state_id)
+                or occurrence.get("observed_state_ref") or "")
+            if not source_ref:
+                source_ref = self._default_state_ref(group)
+                mapping[source_state_id] = source_ref
+            destination_ref = str(mapping.get(destination_state_id) or "")
+            if not destination_ref or destination_ref == source_ref:
+                destination_ref = self._new_state_definition(
+                    group,
+                    summary=str(raw_effect.get("effect_text") or ""),
+                )
+                mapping[destination_state_id] = destination_ref
+            occurrence["observed_state_ref"] = destination_ref
+            if destination_state_id not in occurrence.setdefault(
+                    "state_ids", []):
+                occurrence["state_ids"].append(destination_state_id)
+            transition = {
+                "from_state_ref": source_ref,
+                "trigger_entry_id": _text(trigger_entry_id, limit=80),
+                "to_state_ref": destination_ref,
+                "effect_text": _text(
+                    raw_effect.get("effect_text"), limit=500),
+                "effects": [{
+                    "scope": str(occurrence.get("occurrence_ref") or ""),
+                    "kind": _text(
+                        raw_effect.get("effect_kind") or "state", limit=40),
+                }],
+                "evidence_occurrence_ref": str(
+                    occurrence.get("occurrence_ref") or ""),
+                "evidence_action_id": _text(evidence_action_id, limit=80),
+            }
+            known = group.setdefault("transitions", [])
+            if transition not in known:
+                known.append(transition)
+            transitions.append(deepcopy(transition))
+
+        page_key = _key(page_name)
+        for candidate_group in self._groups.values():
+            for occurrence in candidate_group.get("occurrences") or []:
+                if (
+                    str(occurrence.get("occurrence_ref") or "") in affected_refs
+                    or _key(occurrence.get("page_name")) != page_key
+                ):
+                    continue
+                mapping = occurrence.setdefault("state_by_page_state", {})
+                source_ref = str(mapping.get(source_state_id) or "")
+                if not source_ref:
+                    continue
+                mapping[destination_state_id] = source_ref
+                if destination_state_id not in occurrence.setdefault(
+                        "state_ids", []):
+                    occurrence["state_ids"].append(destination_state_id)
+        return transitions
 
     def _occurrence(
         self, group: Dict[str, Any], page_name: str, region_name: str,

@@ -69,6 +69,7 @@ class EntryRecord:
     owner_region_ref: str = ""
     representative_occurrence_ref: str = ""
     required_states: List[str] = field(default_factory=list)
+    required_page_modes: Dict[str, str] = field(default_factory=dict)
     destination_page: str = ""
     destination_state_id: str = ""
     representative_entry_id: str = ""
@@ -138,6 +139,7 @@ class AutonomousEntryLedger:
         owner_region_ref: str = "",
         representative_occurrence_ref: str = "",
         required_state_ref: str = "",
+        required_page_modes: Optional[Mapping[str, str]] = None,
     ) -> EntryUpdateDelta:
         """Merge entries reported directly by the persistent main Agent."""
         page_name = _required_text(page_name, "page_name")
@@ -148,6 +150,11 @@ class AutonomousEntryLedger:
         representative_occurrence_ref = str(
             representative_occurrence_ref or "").strip()
         required_state_ref = str(required_state_ref or "").strip()
+        normalized_page_modes = {
+            _required_text(name, "page mode name")[:160]:
+            _required_text(value, "page mode value")[:200]
+            for name, value in (required_page_modes or {}).items()
+        }
         delta = EntryUpdateDelta()
         preexisting_entry_ids = set(self._entries)
         for raw in observations:
@@ -259,6 +266,8 @@ class AutonomousEntryLedger:
                     and required_state_ref not in exact_existing.required_states
                 ):
                     exact_existing.required_states.append(required_state_ref)
+                exact_existing.required_page_modes.update(
+                    normalized_page_modes)
                 if "equivalent_occurrences" in raw:
                     exact_existing.equivalent_occurrences = normalized_occurrences
                 if "operation" in raw:
@@ -305,6 +314,7 @@ class AutonomousEntryLedger:
                 representative_occurrence_ref=representative_occurrence_ref,
                 required_states=(
                     [required_state_ref] if required_state_ref else []),
+                required_page_modes=dict(normalized_page_modes),
                 equivalent_occurrences=normalized_occurrences,
                 task_eligible=True,
             )
@@ -374,6 +384,46 @@ class AutonomousEntryLedger:
             record.required_states.append(destination_state_ref)
             inherited.append(record.entry_id)
         return tuple(inherited)
+
+    def reopen_occurrence_after_group_conflict(
+        self,
+        *,
+        occurrence_ref: str,
+        new_region_ref: str,
+        reason: str,
+    ) -> Tuple[str, ...]:
+        """Remove inference links that no longer apply after a reviewed split."""
+        occurrence_ref = _required_text(
+            occurrence_ref, "occurrence_ref")
+        new_region_ref = _required_text(new_region_ref, "new_region_ref")
+        reopened: List[str] = []
+        for record in self._entries.values():
+            if record.representative_occurrence_ref != occurrence_ref:
+                continue
+            record.owner_region_ref = new_region_ref
+            inferred = bool(
+                record.representative_entry_id
+                or record.same_operation_source_entry_id
+                or record.status is EntryStatus.INFERRED
+            )
+            if not inferred:
+                continue
+            record.representative_entry_id = ""
+            record.equivalence_reason = ""
+            record.same_operation_source_entry_id = ""
+            record.same_operation_reason = ""
+            record.destination_page = ""
+            record.destination_state_id = ""
+            record.status = EntryStatus.DISCOVERED
+            record.task_eligible = True
+            record.last_result = str(reason or "group conflict observed").strip()[:500]
+            self._remember_result(
+                record,
+                outcome="reopened_after_group_conflict",
+                result=record.last_result,
+            )
+            reopened.append(record.entry_id)
+        return tuple(reopened)
 
     @staticmethod
     def _remember_result(
@@ -748,6 +798,12 @@ class AutonomousEntryLedger:
                 representative_occurrence_ref=str(
                     raw.get("representative_occurrence_ref") or "").strip(),
                 required_states=required_states,
+                required_page_modes={
+                    str(name).strip(): str(value).strip()
+                    for name, value in (
+                        raw.get("required_page_modes") or {}).items()
+                    if str(name).strip() and str(value).strip()
+                } if isinstance(raw.get("required_page_modes"), Mapping) else {},
                 destination_page=str(raw.get("destination_page") or "").strip(),
                 destination_state_id=str(raw.get("destination_state_id") or "").strip(),
                 representative_entry_id=str(

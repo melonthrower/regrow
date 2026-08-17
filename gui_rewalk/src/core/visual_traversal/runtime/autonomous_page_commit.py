@@ -154,6 +154,7 @@ def _apply_main_agent_page_update(
     accepted_regions: List[str] = []
     created_entries: List[Dict[str, str]] = []
     matched_entries: List[Dict[str, str]] = []
+    reopened_entries: List[str] = []
     region_equivalence_feedback: List[str] = []
     accepted_correction_keys: set[str] = set()
 
@@ -296,6 +297,45 @@ def _apply_main_agent_page_update(
         requested_region_ref = str(
             normalized.get("equivalent_to_region_ref") or "").strip()
         homogeneous_grouping = bool(same_group_as)
+        split_from_group = bool(normalized.get("split_from_group"))
+        if split_from_group:
+            existing_region_ref = str(
+                existing_region.get("region_ref") or "").strip()
+            existing_group = next((
+                group for group in host.region_registry.candidates()
+                if str(group.get("region_ref") or "") == existing_region_ref
+            ), None)
+            if (
+                not existing_region_ref
+                or existing_group is None
+                or len(existing_group.get("occurrences") or []) <= 1
+            ):
+                rejected_items.append(_page_update_item_rejection(
+                    "region", index, raw,
+                    error_code="invalid_group_split",
+                    field_name="split_from_group",
+                    reason=(
+                        "split_from_group requires an existing Region with "
+                        "multiple explicitly grouped occurrences"),
+                ))
+                rejected_region_keys.add(region_key)
+                continue
+            if not region_reviewed:
+                rejected_items.append(_page_update_item_rejection(
+                    "region", index, raw,
+                    error_code="region_review_required",
+                    field_name="split_from_group",
+                    reason=(
+                        "An observed homogeneous-group conflict requires the "
+                        "focused Region review before inferred work is reopened"),
+                ))
+                rejected_region_keys.add(region_key)
+                continue
+            requested_region_ref = ""
+            normalized["equivalence_reason"] = (
+                str(normalized.get("equivalence_reason") or "").strip()
+                or "Latest reviewed observation conflicts with the prior grouping."
+            )
         if homogeneous_grouping:
             if same_group_key == region_key:
                 rejected_items.append(_page_update_item_rejection(
@@ -473,6 +513,7 @@ def _apply_main_agent_page_update(
         applied = dict(normalized)
         applied.pop("equivalent_to_region_ref", None)
         applied.pop("same_group_as", None)
+        applied.pop("split_from_group", None)
         applied["region_ref"] = (
             requested_region_ref
             or str(existing_region.get("region_ref") or "")
@@ -503,6 +544,7 @@ def _apply_main_agent_page_update(
             applied["coverage_complete"] = False
         region_states_before = deepcopy(host.region_states)
         registry_before = host.region_registry.snapshot()
+        entry_ledger_before = deepcopy(host.entry_ledger)
         try:
             updated_name = state.apply_agent_update(
                 [applied], frame_id=frame_id)[0]
@@ -515,14 +557,31 @@ def _apply_main_agent_page_update(
             rejected_region_keys.add(region_key)
             continue
         try:
-            region_ref, merged_old_ref = host.region_registry.bind(
-                page_name=canonical_page,
-                region_name=updated_name,
-                state_id=scene.state_id,
-                summary=str(applied.get("summary") or ""),
-                equivalent_to_region_ref=requested_region_ref,
-                reason=str(applied.get("equivalence_reason") or ""),
-            )
+            if split_from_group:
+                _old_ref, region_ref, occurrence_ref = (
+                    host.region_registry.split_occurrence(
+                        page_name=canonical_page,
+                        region_name=updated_name,
+                        reason=str(applied.get("equivalence_reason") or ""),
+                    )
+                )
+                reopened_entries.extend(
+                    host.entry_ledger.reopen_occurrence_after_group_conflict(
+                        occurrence_ref=occurrence_ref,
+                        new_region_ref=region_ref,
+                        reason=str(applied.get("equivalence_reason") or ""),
+                    )
+                )
+                merged_old_ref = ""
+            else:
+                region_ref, merged_old_ref = host.region_registry.bind(
+                    page_name=canonical_page,
+                    region_name=updated_name,
+                    state_id=scene.state_id,
+                    summary=str(applied.get("summary") or ""),
+                    equivalent_to_region_ref=requested_region_ref,
+                    reason=str(applied.get("equivalence_reason") or ""),
+                )
             state.set_region_ref(
                 updated_name,
                 region_ref,
@@ -537,6 +596,7 @@ def _apply_main_agent_page_update(
             state = host.region_states[_page_key(canonical_page)]
             host.region_registry = AutonomousRegionRegistry.from_snapshot(
                 registry_before)
+            host.entry_ledger = entry_ledger_before
             rejected_items.append(_page_update_item_rejection(
                 "region", index, raw,
                 error_code="region_group_binding_rejected",
@@ -705,6 +765,10 @@ def _apply_main_agent_page_update(
                 owner_region_ref=owner_ref,
                 representative_occurrence_ref=owner_occurrence_ref,
                 required_state_ref=required_state_ref,
+                required_page_modes=(
+                    host.scope_state_ledger.current_page_mode_requirements(
+                        canonical_page)
+                ),
             )
             host.region_registry.bind(
                 page_name=canonical_page,
@@ -817,6 +881,8 @@ def _apply_main_agent_page_update(
         "status": status,
         "accepted_regions": accepted_regions,
         "created_entries": created_entries,
+        **({"reopened_entries": list(dict.fromkeys(reopened_entries))}
+           if reopened_entries else {}),
         **({"matched_entries": matched_entries} if matched_entries else {}),
         "rejected_items": rejected_items,
         **({"feedback": " ".join(region_equivalence_feedback)}

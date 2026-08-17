@@ -22,6 +22,7 @@ from .autonomous_turn import (
     PendingPageIdentity,
     _page_key,
 )
+from .autonomous_scope_state import AutonomousScopeStateLedger
 
 
 def _nonnegative_int(value: Any) -> int:
@@ -147,7 +148,7 @@ def _checkpoint(
     host.writer._write_json_atomic(
         os.path.join(host.output_root, "autonomous_regions.json"),
         {
-            "schema": "gui_rewalk.autonomous_regions_by_page.v7",
+            "schema": "gui_rewalk.autonomous_regions_by_page.v8",
             "pages": {
                 page_key: state.snapshot()
                 for page_key, state in host.region_states.items()
@@ -170,6 +171,7 @@ def _checkpoint(
             "entry_review_evidence_generation": (
                 host.entry_review_evidence_generation),
             "region_probe_progress": deepcopy(host.region_probe_progress),
+            "scope_states": host.scope_state_ledger.snapshot(),
             "task_dependencies": deepcopy(host.task_dependencies),
             "task_creation_order": deepcopy(host.task_creation_order),
             "next_task_creation_order": host.next_task_creation_order,
@@ -305,6 +307,7 @@ class AutonomousTraversalRuntime:
         self.entry_review_audits: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.entry_review_evidence_generation = 0
         self.region_probe_progress: Dict[str, Dict[str, Any]] = {}
+        self.scope_state_ledger = AutonomousScopeStateLedger()
         self.task_dependencies: Dict[str, Dict[str, Any]] = {}
         self.task_creation_order: Dict[str, int] = {}
         self.next_task_creation_order = 1
@@ -363,6 +366,12 @@ class AutonomousTraversalRuntime:
                 groups if isinstance(groups, dict) else {},
                 page_states=self.region_states,
             )
+            scope_states = (
+                region_payload.get("scope_states")
+                if isinstance(region_payload, dict) else None
+            )
+            self.scope_state_ledger = AutonomousScopeStateLedger.from_snapshot(
+                scope_states if isinstance(scope_states, dict) else {})
             corrections = (
                 region_payload.get("pending_corrections")
                 if isinstance(region_payload, dict) else None

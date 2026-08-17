@@ -134,7 +134,7 @@ def _normalize_page_region_item(
     allowed = {
         "name", "summary", "survey_memory", "bbox_1000",
         "coverage_complete", "equivalent_to_region_ref",
-        "equivalence_reason", "same_group_as",
+        "equivalence_reason", "same_group_as", "split_from_group",
     }
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -180,6 +180,17 @@ def _normalize_page_region_item(
             "region", index, raw, error_code="invalid_type",
             field_name="same_group_as",
             reason="same_group_as must be a string")
+    split_from_group = raw.get("split_from_group", False)
+    if not isinstance(split_from_group, bool):
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="invalid_type",
+            field_name="split_from_group",
+            reason="split_from_group must be a boolean")
+    if split_from_group and same_group_as.strip():
+        return None, _page_update_item_rejection(
+            "region", index, raw, error_code="conflicting_group_change",
+            field_name="split_from_group",
+            reason="split_from_group and same_group_as cannot be combined")
     bbox, error = _optional_bbox(raw.get("bbox_1000"), "bbox_1000")
     if error:
         return None, _page_update_item_rejection(
@@ -199,6 +210,7 @@ def _normalize_page_region_item(
             equivalent_to_region_ref.strip()[:80]),
         "equivalence_reason": equivalence_reason.strip()[:500],
         "same_group_as": same_group_as.strip()[:160],
+        "split_from_group": split_from_group,
         "bbox_1000": bbox,
         "coverage_complete": complete,
     }, None
@@ -409,12 +421,13 @@ def _region_review_required(
             normalized.get("equivalent_to_region_ref") or "").strip()
         same_group_as = str(
             normalized.get("same_group_as") or "").strip()
+        split_from_group = bool(normalized.get("split_from_group"))
         if not current:
             return True
         if requested_ref and requested_ref != str(
                 current.get("region_ref") or "").strip():
             return True
-        if same_group_as:
+        if same_group_as or split_from_group:
             return True
     if update.regions and page_key in host.pending_page_resurveys:
         # A same-Page action may reveal a new active surface, so its first

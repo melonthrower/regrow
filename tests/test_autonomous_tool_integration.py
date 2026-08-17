@@ -1549,6 +1549,8 @@ def test_main_agent_page_update_registers_regions_and_entries_in_one_turn(
         "created_entries": [{
             "entry_id": "ae1",
             "target": "Open details",
+            "operation": "Open details",
+            "subject": "Main",
             "region_name": "Main",
         }],
         "rejected_items": [],
@@ -1561,7 +1563,7 @@ def test_main_agent_page_update_registers_regions_and_entries_in_one_turn(
     assert entry.task_eligible is True
     assert loop._completion_gaps(runtime) == [
         "home: Region Main has no accepted entry-coverage audit",
-        "Home: 入口 Open details 已经登记但尚未探索",
+        "Home: 操作 Open details （对象：Main；代表目标：Open details） 已经登记但尚未探索",
     ]
 
     _accept_entry_audit(runtime, "Home", "Main")

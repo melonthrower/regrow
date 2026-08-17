@@ -120,6 +120,9 @@ SoM 或第二套视觉 inventory，Region 与入口结论仍来自 VLM 对整图
 页面、文字或布局相似不自动建立关系，也没有新增专门模型角色。
 同一页面、正式区块、目标和控件类型完全一致的已登记入口再次上报时，仅作为幂等观察处理，本次重复本身不再触发
 入口审核；新的目标或控件类型冲突仍进入审核，区块首次请求完成覆盖时也仍须取得完整覆盖审计。
+已有同质区块实例若在最新截图中出现明确结构或能力冲突，主 Agent 可在 Region 阶段提交
+`split_from_group=true`；只有既有 Region Reviewer 接受后框架才拆出该 occurrence，并重新开放依赖旧分组的推断 Entry。
+框架不从隐藏权限、内容类别或应用名称预测能力配置。
 精确入口动作待结算时，主 Agent 只会额外看到同一正式区块中尚待探索、控件类型相同的入口编号和目标。
 若该动作真实产生了符合意图的 `owner_state` 变化，主 Agent 可在已有动作结算中列出仅参数值不同的同组入口并说明理由。
 框架再次校验它们属于同一页面和同一 owner Region，且仍是正式待办入口；实际动作入口记为 `verified`，其余入口只保存
@@ -141,7 +144,11 @@ bbox 与 Registry，不能留下半合并关系。
 `same_group_as` 指向同批较早或既有的代表 Region，只有 Region Reviewer 接受后才共享一个 `region_ref`。
 Registry 为每个 occurrence 保存稳定 `occurrence_ref`、通用 Region 状态和真实动作转换；代表实例的真实动作提供
 verified 证据，其他同质实例保留 `inference_source_occurrence_ref`，不冒充重复点击证据。Entry 保存 owner Region、代表 occurrence
-和可出现的局部 `required_states`。动作结算只增加一个可选 `visible_effect`：`owner_structure/owner_state` 将变化
+和可出现的局部 `required_states`。动作结算可用紧凑 `effects[]` 逐项报告多个已知范围的 `structure/state/value` 影响；
+Region 影响必须绑定来源页正式 Region，框架只使 `structure` 对应区域覆盖失效，`state/value` 只保存真实观察。
+页面交互模式只保存已发现值、临时选择成员和真实进入/退出转换，不把选择组合建成 Variant；非初始模式中发现的 Entry
+保存模式要求，调度只复用真实验证过的转换。应用级状态不随页面路由清空，同值跨页面观察只作为持续性证据。
+旧 `visible_effect` 继续兼容：`owner_structure/owner_state` 将变化
 绑定到 owner occurrence，并把未受影响 occurrence 的局部状态沿用到新 Page State；`owner_structure` 只重查 owner
 Region，`owner_state` 则把结构未变的已审核 Entry 可用性继承到目标局部状态。Entry 在另一局部等价 Page State 上
 通过行动复核并真实执行时，该 Page State 补入 occurrence 证据，确保最终证据包按 Entry ID、source State 和 owner
@@ -501,7 +508,9 @@ Entry/Region/图边；批量 pending review 的 specialist 调用仍由主循环
 `completion.json`。该协议不增加第二个开关，就是 `--autonomous-agent` 的当前合同；默认 guided semantic
 traversal 主链不变。自主模式现在可用 `--resume <其 graph.json>` 继续原运行：恢复内部图、自然地图、
 Region、entry、temporary-state 和最近 trace；旧帧 bbox 及旧 current page 不复用，
-当前页面由新截图重新报告，中断时 pending 的入口重新进入任务队列。
+当前页面由新截图重新报告，中断时 pending 的入口重新进入任务队列。显式 Android 续跑启动时，若系统前台证据确认
+请求包仍在前台，CLI 跳过会返回主屏幕的环境 reset，并保留当前操作界面而不执行 kill/launch；非目标包或证据不可用时
+仍走原 reset 与数据保留重启恢复。
 自主遍历以 `--max_actions 0 --max_states 0` 运行时没有固定动作数或页面数上限；正数只作为显式实验紧急门。
 其中 `max_states` 统计实际 graph State；同一 Page 的新 material Variant 会占用一个 State，
 任何上限停止都不等于遍历完成。
@@ -726,7 +735,7 @@ as a homogeneous repeat and does not become probe progress.
 Supported effects still require a separately resolved formal effect Region, a
 matching same-Page result and changed before/after bytes. The action-source
 Region may differ from the effect Region. Probe progress is keyed by canonical
-`region_ref`, is checkpointed in `autonomous_regions.json` v7 and participates
+`region_ref`, is checkpointed in `autonomous_regions.json` v8 and participates
 in completion gaps. This reuses the existing main Agent, Click Reviewer and
 settlement path and adds no specialist call. It never infers a business effect
 from navigation, landing or pixel change; unsupported, ambiguous or
@@ -1259,11 +1268,12 @@ unapproved-Region reports remain absent.
   certificate。输出 `graph.json`、`autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、`autonomous_trace.json`、
   `_autonomous_debug.jsonl` 及每个实际动作的 `action_attempts/<序号>/{before,after}.png`。
-  `autonomous_regions.json` 当前顶层 schema 为 v7；其中 Region group schema v4 保存 occurrence 的
+  `autonomous_regions.json` 当前顶层 schema 为 v8；其中 Region group schema v5 保存 occurrence 的
   `state_ids`、经独立覆盖复核确认的 `visible_state_ids`、覆盖版本/来源、`entry_review_audits` 与 Region probe
   progress；顶层 `empty_region_surveys` 保存经无纠正空提案确认没有功能 Region 的精确 State。后者可保存已结算 input Element 的
-  `covered_operations`，用于阻止仅更换参数值的同质重复。`autonomous_entries.json` v4 保存 Entry 的
-  `source_state_ids`。resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
+  `covered_operations`，用于阻止仅更换参数值的同质重复。顶层 `scope_states` 只保存实际观察到的页面交互模式、临时选择成员、
+  真实转换和跨页面应用级状态；不枚举选择组合或隐藏能力配置。`autonomous_entries.json` v6 保存 Entry 的
+  `source_state_ids` 和非初始页面模式要求。resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
   缺少 accepted audit 的 completed Region 也会重新进入覆盖复核。
 - `--autonomous_test_target_edge 'SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION'`：仅限 fresh
   Local HTML 自主测试。模型照常从截图调查来源页并登记入口；runtime 将其他 discovered/unresolved

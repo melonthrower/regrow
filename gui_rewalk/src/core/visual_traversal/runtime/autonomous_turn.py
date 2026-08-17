@@ -30,6 +30,16 @@ class ObservedBusinessEffect:
 
 
 @dataclass(frozen=True)
+class ObservedScopeEffect:
+    scope_type: str
+    scope_name: str
+    change_kind: str
+    before_value: str
+    after_value: str
+    selected_region_names: List[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class PreviousAssessment:
     outcome: str
     reason: str
@@ -37,6 +47,7 @@ class PreviousAssessment:
     failure_kind: str = ""
     business_effect: Optional[ObservedBusinessEffect] = None
     visible_effect: str = ""
+    effects: List[ObservedScopeEffect] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -380,7 +391,7 @@ def parse_turn(
     if has_previous:
         expected_previous_fields = {
             "outcome", "reason", "matches_intent", "failure_kind",
-            "business_effect", "visible_effect",
+            "business_effect", "visible_effect", "effects",
         }
         unknown_previous_fields = sorted(
             set(previous) - expected_previous_fields)
@@ -513,6 +524,70 @@ def parse_turn(
         "none", "uncertain",
     }:
         return None, "invalid previous_action.visible_effect"
+    raw_scope_effects = previous.get("effects", [])
+    if not isinstance(raw_scope_effects, list):
+        return None, "previous_action.effects must be an array"
+    scope_effects: List[ObservedScopeEffect] = []
+    seen_scope_effects: set[tuple[str, str, str]] = set()
+    for index, raw_scope_effect in enumerate(raw_scope_effects):
+        prefix = f"previous_action.effects[{index}]"
+        if not isinstance(raw_scope_effect, dict):
+            return None, f"{prefix} must be an object"
+        expected_scope_fields = {
+            "scope_type", "scope_name", "change_kind", "before_value",
+            "after_value", "selected_region_names",
+        }
+        unknown_scope_fields = sorted(
+            set(raw_scope_effect) - expected_scope_fields)
+        if unknown_scope_fields:
+            return None, (
+                f"{prefix} has unsupported fields: {unknown_scope_fields}")
+        scope_type = str(
+            raw_scope_effect.get("scope_type") or "").strip().casefold()
+        change_kind = str(
+            raw_scope_effect.get("change_kind") or "").strip().casefold()
+        if scope_type not in {
+            "owner_region", "region", "page_mode", "app_state",
+        }:
+            return None, f"invalid {prefix}.scope_type"
+        if change_kind not in {"structure", "state", "value"}:
+            return None, f"invalid {prefix}.change_kind"
+        text_values: Dict[str, str] = {}
+        for field_name in ("scope_name", "before_value", "after_value"):
+            value = raw_scope_effect.get(field_name)
+            if not isinstance(value, str) or not value.strip():
+                return None, f"{prefix}.{field_name} must be a non-empty string"
+            text_values[field_name] = value.strip()
+        raw_selected = raw_scope_effect.get("selected_region_names", [])
+        if not isinstance(raw_selected, list) or not all(
+                isinstance(item, str) for item in raw_selected):
+            return None, f"{prefix}.selected_region_names must be an array of strings"
+        selected_region_names: List[str] = []
+        for raw_name in raw_selected:
+            name = raw_name.strip()[:160]
+            if not name or name in selected_region_names:
+                return None, (
+                    f"{prefix}.selected_region_names must contain unique "
+                    "non-empty names")
+            selected_region_names.append(name)
+        if selected_region_names and scope_type != "page_mode":
+            return None, (
+                f"{prefix}.selected_region_names is only valid for page_mode")
+        signature = (
+            scope_type, _page_key(text_values["scope_name"]), change_kind)
+        if signature in seen_scope_effects:
+            return None, f"{prefix} duplicates an earlier scope effect"
+        seen_scope_effects.add(signature)
+        scope_effects.append(ObservedScopeEffect(
+            scope_type=scope_type,
+            scope_name=text_values["scope_name"][:160],
+            change_kind=change_kind,
+            before_value=text_values["before_value"][:200],
+            after_value=text_values["after_value"][:200],
+            selected_region_names=selected_region_names,
+        ))
+    if scope_effects and outcome != "changed":
+        return None, "previous_action.effects requires outcome=changed"
     business_effect: Optional[ObservedBusinessEffect] = None
     raw_business_effect = previous.get("business_effect")
     if raw_business_effect is not None:
@@ -749,6 +824,7 @@ def parse_turn(
             matches_intent=matches_intent,
             failure_kind=failure_kind,
             visible_effect=visible_effect,
+            effects=scope_effects,
         ),
         decision=AutonomousDecision(
             action=action_name,

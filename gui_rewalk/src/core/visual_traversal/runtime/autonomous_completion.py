@@ -117,6 +117,7 @@ def _completion_gaps(
     host: AutonomousTraversalRuntime,
 ) -> List[str]:
     gaps: List[str] = []
+    gaps.extend(host.scope_state_ledger.completion_gaps())
     reported_prerequisite_roots: set[str] = set()
     for task_key in sorted(host.suspended_task_keys):
         gaps.append(

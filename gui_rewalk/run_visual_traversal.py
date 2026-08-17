@@ -33,6 +33,58 @@ logging.basicConfig(level=logging.INFO,
 logger = logging.getLogger("visual_traversal.entry")
 
 
+def _preserve_android_resume_surface(
+    *,
+    env,
+    app_name: str,
+    resume_graph_path: str | None,
+    is_android: bool,
+    is_local_html: bool,
+    foreground_check=None,
+) -> bool:
+    """Keep a live Android resume surface only with positive package evidence."""
+    if (
+        not resume_graph_path
+        or not is_android
+        or is_local_html
+        or not str(app_name or "").strip()
+    ):
+        return False
+    if foreground_check is None:
+        from gui_rewalk.src.core.graph.mobile_ops import is_app_foreground
+        foreground_check = is_app_foreground
+    try:
+        return foreground_check(env, app_name) is True
+    except Exception as exc:
+        logger.warning(
+            "RESUME: foreground ownership check failed; restarting target "
+            "app instead: %s", exc)
+        return False
+
+
+def _prepare_environment_for_launch(
+    *,
+    env,
+    app_name: str,
+    resume_graph_path: str | None,
+    is_android: bool,
+    is_local_html: bool,
+    foreground_check=None,
+) -> bool:
+    """Reset ordinary starts; preserve only a confirmed Android resume surface."""
+    preserve = _preserve_android_resume_surface(
+        env=env,
+        app_name=app_name,
+        resume_graph_path=resume_graph_path,
+        is_android=is_android,
+        is_local_html=is_local_html,
+        foreground_check=foreground_check,
+    )
+    if not preserve:
+        env.reset()
+    return preserve
+
+
 def _parse_autonomous_test_target_edge(value: str) -> dict[str, str]:
     parts = str(value or "").split("::")
     if len(parts) != 3 or not all(part.strip() for part in parts):
@@ -669,7 +721,17 @@ def run_full(args) -> int:
     appear_check = None
 
     agent.reset(logger)
-    env.reset()
+    preserve_resume_surface = _prepare_environment_for_launch(
+        env=env,
+        app_name=args.app_name,
+        resume_graph_path=resume_graph_path,
+        is_android=is_android,
+        is_local_html=is_local_html,
+    )
+    if preserve_resume_surface:
+        logger.info(
+            "RESUME: target Android package is already foreground; "
+            "skipping environment reset to preserve the current surface")
     if not is_android and not is_local_html:
         time.sleep(60)
     # Preserve application data by default so existing prerequisite resources
@@ -678,23 +740,29 @@ def run_full(args) -> int:
     if args.app_name and not is_local_html:
         clean_reset = bool(getattr(args, "clean_start", False)) \
             and not resume_graph_path
-        logger.info(
-            "%s app '%s' ...",
-            "Startup-resetting" if clean_reset
-            else "Data-preserving restart of",
-            args.app_name)
-        launch_ready = (
-            startup_reset_app(
-                env, args.app_name, appear_check=appear_check,
-                desktop_window_owner=desktop_window_owner)
-            if clean_reset
-            else restart_app_preserving_data(
-                env, args.app_name, appear_check=appear_check,
-                desktop_window_owner=desktop_window_owner)
-        )
-        if not launch_ready:
-            logger.warning("App '%s' did not appear within timeout — continuing",
-                           args.app_name)
+        if preserve_resume_surface:
+            logger.info(
+                "RESUME: target Android package is already foreground; "
+                "preserving the current surface without relaunch")
+        else:
+            logger.info(
+                "%s app '%s' ...",
+                "Startup-resetting" if clean_reset
+                else "Data-preserving restart of",
+                args.app_name)
+            launch_ready = (
+                startup_reset_app(
+                    env, args.app_name, appear_check=appear_check,
+                    desktop_window_owner=desktop_window_owner)
+                if clean_reset
+                else restart_app_preserving_data(
+                    env, args.app_name, appear_check=appear_check,
+                    desktop_window_owner=desktop_window_owner)
+            )
+            if not launch_ready:
+                logger.warning(
+                    "App '%s' did not appear within timeout — continuing",
+                    args.app_name)
     obs = env._get_obs()
 
     def relaunch_fn():

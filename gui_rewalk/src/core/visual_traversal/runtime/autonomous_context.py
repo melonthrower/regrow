@@ -672,6 +672,23 @@ def _exploration_map_view(
         else:
             task_view["operation"] = entry.operation or entry.target
             task_view["subject"] = entry.subject or entry.region_name
+            page_modes = host.scope_state_ledger.page_mode_context(
+                task.page_name)
+            if page_modes:
+                task_view["page_modes"] = [{
+                    "name": record.get("scope_name"),
+                    "current": record.get("current_value"),
+                    "selected_count": len(
+                        record.get("selected_occurrence_refs") or []),
+                } for record in page_modes]
+            if entry.required_page_modes:
+                task_view["required_page_modes"] = dict(
+                    entry.required_page_modes)
+            if host.scope_state_ledger.app_states:
+                task_view["application_states"] = [{
+                    "name": record.get("scope_name"),
+                    "current": record.get("current_value"),
+                } for record in host.scope_state_ledger.app_states.values()]
             if entry.recent_results:
                 task_view["last_result"] = _entry_memory_line(entry)
             equivalent_candidates = _entry_equivalence_candidates(host, entry)
@@ -716,6 +733,20 @@ def _exploration_map_view(
             task_view["resume_phase"] = task.phase
         if task.region_name:
             task_view["region"] = task.region_name
+        page_modes = host.scope_state_ledger.page_mode_context(
+            task.page_name)
+        if page_modes:
+            task_view["page_modes"] = [{
+                "name": record.get("scope_name"),
+                "current": record.get("current_value"),
+                "selected_count": len(
+                    record.get("selected_occurrence_refs") or []),
+            } for record in page_modes]
+        if host.scope_state_ledger.app_states:
+            task_view["application_states"] = [{
+                "name": record.get("scope_name"),
+                "current": record.get("current_value"),
+            } for record in host.scope_state_ledger.app_states.values()]
         if task.route_hint and phase == "route_to_page":
             task_view["route"] = [{
                 key: edge.get(key)

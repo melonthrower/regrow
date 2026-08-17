@@ -126,6 +126,15 @@ _PAGE_REGION_SCHEMA = {
                 "same reusable function; otherwise omit it."
             ),
         },
+        "split_from_group": {
+            "type": "boolean",
+            "description": (
+                "True only when the latest screenshot visibly conflicts with "
+                "this existing repeated-instance grouping. The existing Region "
+                "Reviewer must accept the revised partition before the framework "
+                "detaches and reopens inferred work."
+            ),
+        },
         "entries": {
             "type": "array",
             "items": _NEW_ENTRY_SCHEMA,
@@ -367,6 +376,61 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                         "should stop: the real control is temporarily unavailable "
                         "or the target is not interactive. Use null while the "
                         "entry should remain retryable or for other outcomes."
+                    ),
+                },
+                "effects": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "scope_type": {
+                                "type": "string",
+                                "enum": [
+                                    "owner_region", "region", "page_mode",
+                                    "app_state",
+                                ],
+                            },
+                            "scope_name": {
+                                "type": "string", "minLength": 1,
+                                "description": (
+                                    "Use the dispatched owner name, an exact "
+                                    "approved Region name, or a concise observed "
+                                    "page-mode/application-state fact name."
+                                ),
+                            },
+                            "change_kind": {
+                                "type": "string",
+                                "enum": ["structure", "state", "value"],
+                            },
+                            "before_value": {
+                                "type": "string", "minLength": 1,
+                            },
+                            "after_value": {
+                                "type": "string", "minLength": 1,
+                            },
+                            "selected_region_names": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "maxItems": 64,
+                                "description": (
+                                    "For page_mode only, exact currently selected "
+                                    "known Region names. Omit otherwise."
+                                ),
+                            },
+                        },
+                        "required": [
+                            "scope_type", "scope_name", "change_kind",
+                            "before_value", "after_value",
+                        ],
+                        "additionalProperties": False,
+                    },
+                    "description": (
+                        "Compact visible effects on known scopes. Report every "
+                        "affected known Region; value-only effects do not request "
+                        "a structure survey. Page modes and application states "
+                        "contain only states actually visible in the attached "
+                        "before/after screenshots."
                     ),
                 },
                 "business_effect": {

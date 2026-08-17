@@ -83,6 +83,7 @@ Transition verdict 描述：
 | `runtime/autonomous_qwen.py` | 正式 DashScope-compatible Qwen transport；复用共享 specialist，默认生产后端 |
 | `runtime/autonomous_recovery.py` | Android/桌面目标应用前景检查、外部语义终点/无数据重启及临时干扰三轮 specialist 策略；绑定恢复决策但不直接执行 pointer 动作 |
 | `runtime/autonomous_runtime.py` | autonomous 运行宿主、Page/Variant State 登记、graph/各 sidecar checkpoint 与恢复、显式 Agent 等价推断边投影及 Local HTML 单目标边验收状态；不调用 Qwen 或执行 GUI |
+| `runtime/autonomous_scope_state.py` | 真实观察到的页面交互模式、临时选择成员、模式转换和跨页面应用级状态的最小持久账本；不枚举应用或内容类别 |
 | `runtime/autonomous_scheduling.py` | Page survey、Entry exploration 的单任务调度、动态工具目录、精确重复门和阶段推进后的同轮旧动作冻结；不调用 Qwen、Reviewer 或 GUI |
 | `runtime/autonomous_schema.py` | Qwen 主回合严格回复 Schema 与按 phase 缩减的 response-format 校验；无运行时状态 |
 | `runtime/autonomous_turn.py` | Qwen 主回合值对象、JSON 解析/规范化、共享自然名称 key 与稳定 ExplorationTask key；无图写入 |
@@ -320,7 +321,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   待结算动作只在 `PendingAction.evidence` 保存动作前截图路径；历史记录同步持有可审计路径，不再在
   `PendingAction` 顶层重复一份从未读取的 `before_path`。
   存在待结算真实 GUI 动作时要求 `previous_action` 给出
-  `outcome/reason/matches_intent/failure_kind/business_effect`，并可用一个 `visible_effect` 枚举说明变化范围；其中 `business_effect`
+  `outcome/reason/matches_intent/failure_kind/business_effect`，并可用紧凑 `effects[]` 逐项报告已知区域、页面交互模式和应用级状态的
+  `structure/state/value` 影响；只有结构影响令对应区域覆盖失效，其他影响只保存真实观察。旧 `visible_effect` 仅作兼容范围说明；其中 `business_effect`
   只能报告前后图都可见且能解析到正式 effect Region 的业务变化，否则为 null。存在待审提案时才要求只含
   `decision/reason` 的 `previous_tool_review`；拒绝后的完整修正依据直接写入 reason，不再维护重复的
   `correction` 字段。`page_update` 只在发现页面增量时提交；`task_progress/loop_assessment`
@@ -374,6 +376,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   可用性继承到目标局部状态。已审核 Entry 在另一个局部等价的 Page State 上真实执行时，该 Page State 同时补入
   Entry occurrence 证据，供最终证据包对接动作。调度先按 Entry 的局部状态要求计算当前可执行性和已验证路线，
   旧账本继续回退到 `source_state_ids`。
+  页面交互模式只保存已发现值、当前临时选择成员和真实进入/退出转换，不枚举选择集合组合；非初始模式中发现的入口保存
+  模式要求，调度只复用带真实动作证据的转换。应用级状态独立于页面路由持久化，同值跨页面记录只证明最新截图再次观察到
+  该状态。已有同质实例若出现明确结构或能力冲突，可用 `split_from_group=true` 提交给既有 Region Reviewer；审核通过后
+  才拆组并重新开放受原推断关系关闭的入口，不新增权限或内容类别系统。
 - 入口是当前 Page 的可执行出边，不要求控件位于页面主体。应用内全局/顶级导航若会切换到另一独立功能内容，
   仍须作为候选；当前已选中且不会切换内容的导航项不重复登记。这个边界按功能结果定义，不按控件所在外壳
   或 Region 名称定义。
@@ -782,7 +788,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Page 保存供 debug，不能找到页面归属时作为缺口退回。自主模式保存
   `autonomous_natural_map.json`、`autonomous_regions.json`、
   `autonomous_entries.json`、`autonomous_temporary_states.json`、trace/debug、前后截图和内部 graph，不生成
-  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v7 中的 Region group v5 为每个 occurrence
+  或宣称 guided `completion.json`。`autonomous_regions.json` 顶层 v8 中的 Region group v5 为每个 occurrence
   保存 `occurrence_ref`、Page State 到局部 Region 状态的映射、身份延续 `state_ids`、经 Entry Reviewer 确认可见的
   `visible_state_ids`、覆盖版本/来源，并保存 group 状态定义、真实转换和 Entry
   Reviewer 覆盖审计、证据基础和 `entry_review_evidence_generation`；顶层 `empty_region_surveys` 保存无纠正空提案
@@ -805,7 +811,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
 - 自主模式支持对自己的 `graph.json` 使用 `--resume`：恢复内部图、自然语言页面关系、Region、入口、
   Entry Review 待讨论轮次、证据代数、临时状态和最近 8 条 trace，并继续在原目录增量写入。恢复时不沿用旧帧 bbox，当前
   页面也必须由新截图重新报告；旧进程中断时仍 pending 的入口会重新成为任务。旧产物中的历史字符串模板
-  只作兼容数据读取，不能在续跑时生成新的同质关系。
+  只作兼容数据读取，不能在续跑时生成新的同质关系。顶层 `scope_states` 保存页面交互模式和应用级状态的最小真实观察账本；
+  旧 v7 快照缺少该字段时按空账本恢复。
 
 ## 5. 页面身份
 

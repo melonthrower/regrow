@@ -444,6 +444,48 @@ def _entry_source_route(
 ) -> tuple[bool, List[Dict[str, Any]]]:
     """Return whether the Entry is at a known source State and a route to one."""
     current_state_id = _current_page_state_id(host)
+    on_source_page = (
+        _page_key(host.protocol_map.current_page)
+        == _page_key(getattr(entry, "page_name", ""))
+    )
+    required_page_modes = dict(
+        getattr(entry, "required_page_modes", {}) or {})
+    if on_source_page and required_page_modes:
+        mode_records = {
+            _page_key(record.get("scope_name")): record
+            for record in host.scope_state_ledger.page_mode_context(
+                getattr(entry, "page_name", ""))
+        }
+        for mode_name, required_value in required_page_modes.items():
+            record = mode_records.get(_page_key(mode_name)) or {}
+            current_value = str(record.get("current_value") or "")
+            if current_value == str(required_value):
+                continue
+            transition = next((
+                item for item in record.get("transitions") or []
+                if str(item.get("from") or "") == current_value
+                and str(item.get("to") or "") == str(required_value)
+                and str(item.get("trigger_entry_id") or "")
+            ), None)
+            if transition is None:
+                return False, []
+            trigger_id = str(transition.get("trigger_entry_id") or "")
+            try:
+                trigger = host.entry_ledger.get(trigger_id)
+            except KeyError:
+                return False, []
+            if trigger.status.value not in {"verified", "inferred"}:
+                return False, []
+            return False, [{
+                "from": current_value,
+                "via": trigger.target,
+                "action": str(
+                    transition.get("trigger_operation") or "click"
+                ).upper(),
+                "to": str(required_value),
+                "entry_id": trigger.entry_id,
+                "provenance": "observed_page_mode_transition",
+            }]
     required_states = list(
         getattr(entry, "required_states", ()) or ())
     occurrence_ref = str(
@@ -473,10 +515,6 @@ def _entry_source_route(
         if current_state_id in source_state_ids:
             return True, []
         return False, _region_probe_state_route_hint(host, source_state_ids)
-    on_source_page = (
-        _page_key(host.protocol_map.current_page)
-        == _page_key(getattr(entry, "page_name", ""))
-    )
     return on_source_page, (
         [] if on_source_page
         else _verified_page_route_hint(host, getattr(entry, "page_name", ""))

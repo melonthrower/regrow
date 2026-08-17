@@ -1404,7 +1404,7 @@ nor falsely retired. Exhausting all other work produces
 - A model `restored` report does not by itself close a temporary-state chain. The reported current value must equal that chain's original recorded value; an intermediate reversal stays `needs_restore` and is returned to the Agent as `restore_did_not_reach_original_value`.
 - A resumed autonomous run does not reuse old current-frame Region geometry. After the Agent binds the fresh screenshot to a page, Region geometry may be refreshed through `page_update`, but it is optional observation evidence and is not required to scroll a known Region from that frame.
 - Autonomous limit value `0` means unlimited. Positive `max_states` counts actual graph States. A reviewed material Variant of an existing Page consumes one State, while hover/focus/scroll position, passive data drift, transient obstruction, and other non-material visual changes must not be split into Variants merely to consume the cap.
-- `finish_exploration` uses the same `completion_evidence_missing` result whenever gaps remain. It has no type-specific retry controller; the shared rejection boundary suspends the current task after five consecutive rejected no-progress turns and stops the traversal after ten across task switches.
+- `finish_exploration` uses the same `completion_evidence_missing` result whenever gaps remain. It has no type-specific retry controller; the shared rejection boundary suspends one bound task after five consecutive rejected no-progress turns, clears the cross-task streak and lets the scheduler continue. The ten-turn run guard remains only for a rejection loop with no bound task identity.
 - Autonomous post-action settlement rejects an internally inconsistent
   `no_visible_change` report that moves the screenshot to another Page during
   the Page step, or to another material Variant during the Variant step. A
@@ -1432,6 +1432,12 @@ nor falsely retired. Exhausting all other work produces
 - Framework completion is framework-owned: it requires no runnable/open task,
   no pending GUI settlement or restoration, and no ledger gap. Rejection-suspended
   tasks and targets without a verified route are reported as partial gaps.
+- A Reviewer-approved exact Entry action that is really executed and leaves a
+  byte-identical frame is one terminal negative observation for that Entry. It
+  is recorded as unresolved `observed_no_visible_change`, becomes ineligible
+  for immediate redispatch, and does not depend on the main Agent naming a more
+  specific unavailable/non-interactive classification. A changed frame still
+  requires settlement of that visible change.
 - A reviewed exact Entry that is visibly blocked before an attempt, or whose
   exact attempt had no visible result, is not automatically a terminal failure.
   When the current screenshot shows one exact open prerequisite Entry, the main Agent may use

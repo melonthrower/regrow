@@ -396,10 +396,11 @@ class AutonomousEntryLedger:
         normalized_classification = str(classification or "").strip().casefold()
         if normalized_classification not in {
             "temporarily_unavailable", "not_interactive",
+            "observed_no_visible_change",
         }:
             raise ValueError(
                 "no-effect classification must be temporarily_unavailable "
-                "or not_interactive"
+                "or not_interactive, or observed_no_visible_change"
             )
         record = self.get(entry_id)
         record.status = EntryStatus.UNRESOLVED

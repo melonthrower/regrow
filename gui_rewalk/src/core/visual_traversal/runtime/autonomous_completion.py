@@ -638,5 +638,7 @@ def _update_rejection_boundary(
         })
         host.exploration_task = None
         host.task_rejection_streak = 0
+        if task_key != "unassigned":
+            host.run_rejection_streak = 0
         host.rejection_task_key = ""
     return False

@@ -1674,6 +1674,16 @@ as a partial-completion gap. Final autonomous completion is emitted by the
 framework, not a model finish call; suspended work and unverified-route work
 remain concrete gaps.
 
+A Reviewer-approved exact Entry action that is actually executed and leaves
+the frame byte-identical is settled once as an unresolved
+`observed_no_visible_change` result. It is not immediately redispatched merely
+because the main Agent did not further classify the cause as temporarily
+unavailable or non-interactive. A changed frame still requires settlement of
+that visible change. Five rejected no-progress turns still suspend one bound
+task, but that suspension clears the cross-task rejection streak so the nearest
+remaining task can run; the ten-turn run guard applies only when rejections have
+no bound task identity.
+
 An incomplete Region survey is routed to one of that Region's independently
 reviewed `visible_state_ids`, not merely to an identity-continuity `state_id` or
 any State with the same Page name. If the current Variant hides the Region, the

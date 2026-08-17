@@ -4466,7 +4466,9 @@ def test_finish_rejections_use_one_general_evidence_error(tmp_path) -> None:
     assert repeated["remaining"] == gaps
 
 
-def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> None:
+def test_general_rejection_boundary_suspends_each_task_and_continues(
+    tmp_path,
+) -> None:
     screen = {"screenshot": _png("navy")}
     runtime, _env, _agent = _runtime(tmp_path, screen, [])
     runtime.protocol_map.observe(
@@ -4504,12 +4506,13 @@ def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> No
 
     assert first_task_id in runtime.suspended_task_keys
     assert runtime.exploration_task is None
-    assert runtime.run_rejection_streak == TASK_REJECTION_LIMIT
+    assert runtime.run_rejection_streak == 0
     assert history[-1]["kind"] == "task_suspended"
 
     loop._sync_exploration_task(runtime)
-    assert runtime.exploration_task.task_id == f"explore:{entries[1].entry_id}"
-    for _index in range(RUN_REJECTION_LIMIT - TASK_REJECTION_LIMIT):
+    second_task_id = f"explore:{entries[1].entry_id}"
+    assert runtime.exploration_task.task_id == second_task_id
+    for _index in range(TASK_REJECTION_LIMIT):
         rejected = {
             "kind": "protocol_feedback",
             "rejection": {
@@ -4521,9 +4524,13 @@ def test_general_rejection_boundary_suspends_task_then_stops_run(tmp_path) -> No
             runtime, history, [rejected], progress_made=False,
         )
 
-    assert should_stop is True
-    assert runtime.graph.stop_reason == "framework_rejection_limit"
-    assert history[-1]["kind"] == "traversal_stopped"
+    assert should_stop is False
+    assert second_task_id in runtime.suspended_task_keys
+    assert runtime.exploration_task is None
+    assert runtime.run_rejection_streak == 0
+    assert history[-1]["kind"] == "task_suspended"
+    assert not any(item.get("kind") == "traversal_stopped"
+                   for item in history)
 
 
 def test_rejected_tool_result_counts_toward_task_rejection_limit(
@@ -8179,7 +8186,7 @@ def test_hidden_finish_tool_cannot_override_unverified_entry_tasks(tmp_path) -> 
 
     graph = loop.run_autonomous_traversal(runtime, screen)
 
-    assert graph.stop_reason == "framework_rejection_limit"
+    assert graph.stop_reason == "all_remaining_work_suspended"
     trace = json.loads(
         (Path(tmp_path) / "autonomous_trace.json").read_text(encoding="utf-8"))
     assert not any(item.get("kind") == "finish_gap" for item in trace["history"])
@@ -9263,7 +9270,7 @@ def test_verified_same_page_entry_requests_one_delta_region_survey(
     )
 
 
-def test_reviewed_exact_entry_no_effect_closes_the_probe_without_retry(
+def test_reviewed_exact_entry_no_effect_without_classification_closes_probe(
     tmp_path,
 ) -> None:
     screen = {"screenshot": _png("white")}
@@ -9306,7 +9313,7 @@ def test_reviewed_exact_entry_no_effect_closes_the_probe_without_retry(
                 "The card is static recipe content rather than a functional "
                 "control; the before and after screenshots show no response."
             ),
-            failure_kind="not_interactive",
+            failure_kind=None,
         ),
         _turn(
             "Recipe collection", action="CALL_TOOL", identity="known",
@@ -9346,7 +9353,7 @@ def test_reviewed_exact_entry_no_effect_closes_the_probe_without_retry(
     ]
     assert len(probes) == 1
     assert probes[0]["outcome"] == "no_effect_observed"
-    assert probes[0]["classification"] == "not_interactive"
+    assert probes[0]["classification"] == "observed_no_visible_change"
     assert probes[0]["detail"] == record.last_result
     assert not any(
         item.get("rejection", {}).get("code")

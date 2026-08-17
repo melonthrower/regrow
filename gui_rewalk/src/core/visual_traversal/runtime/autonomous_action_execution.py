@@ -743,9 +743,12 @@ def _settle_pending_action(
         and reviewed_target
         and assessment.outcome == "no_visible_change"
         and not assessment.matches_intent
-        and assessment.failure_kind in {
-            "temporarily_unavailable", "not_interactive",
-        }
+        and (
+            pending.source.screenshot == scene.screenshot
+            or assessment.failure_kind in {
+                "temporarily_unavailable", "not_interactive",
+            }
+        )
     )
     region_probe_action = bool(
         pending.evidence.get("region_probe_task") is True
@@ -885,6 +888,9 @@ def _settle_pending_action(
             destination_state_id=scene.state_id,
         )
         if exact_no_effect_probe:
+            no_effect_classification = (
+                assessment.failure_kind or "observed_no_visible_change"
+            )
             entry_record = host.entry_ledger.mark_no_effect_probe(
                 entry_record.entry_id,
                 result=(
@@ -892,7 +898,7 @@ def _settle_pending_action(
                     or "The requested target was activated, but the visible "
                        "interface did not change."
                 ),
-                classification=assessment.failure_kind,
+                classification=no_effect_classification,
             )
             history.append({
                 "kind": "entry_probe",
@@ -900,7 +906,7 @@ def _settle_pending_action(
                 "entry_id": entry_record.entry_id,
                 "target": action_target,
                 "outcome": "no_effect_observed",
-                "classification": assessment.failure_kind,
+                "classification": no_effect_classification,
                 "detail": entry_record.last_result,
             })
         elif (

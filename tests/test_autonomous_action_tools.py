@@ -23,6 +23,9 @@ def test_action_reviewer_has_one_mode_and_no_action_rewrite_authority() -> None:
     assert "每次调用只完成请求中指定的一项工作" in CLICK_REVIEW_PROMPT
     assert "不判断动作结果" in CLICK_REVIEW_PROMPT
     assert "点位关系、任务作用和风险依据" in CLICK_REVIEW_PROMPT
+    assert "有意选择的可见界面表面" in CLICK_REVIEW_PROMPT
+    assert "不能仅因它不是控件而拒绝" in CLICK_REVIEW_PROMPT
+    assert "是否生效由后续截图判断" in CLICK_REVIEW_PROMPT
     assert "不得替主 Agent 改目标、改坐标或换动作" in CLICK_REVIEW_PROMPT
     assert "这里提出的恢复动作已经完成行动复核" in (
         INTERRUPTION_REVIEW_PROMPT)
@@ -94,9 +97,10 @@ def test_catalog_is_compact_dynamic_and_grants_only_explicit_authority() -> None
     assert all("handler" not in item for item in catalog)
     assert all(len(item["description"]) <= 260 for item in catalog)
     assert sum(len(item["description"]) for item in catalog) <= 1050
-    assert "实际控件及其直接可见归属" in catalog[0]["description"]
-    assert "不能写预期效果或不可见控件" in catalog[0]["description"]
-    assert "Actual visible control and its direct visible owner" in (
+    assert "实际控件或表面" in catalog[0]["description"]
+    assert "有意选择的界面表面" in catalog[0]["description"]
+    assert "不能写预期效果或不可见目标" in catalog[0]["description"]
+    assert "Actual visible control or intentionally selected surface" in (
         catalog[0]["input_schema"]["properties"]["target"]["description"]
     )
     assert set(catalog[1]["input_schema"]["properties"]) == {

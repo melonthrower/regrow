@@ -517,6 +517,8 @@ class CodexAutonomousAgent:
                 "review_mode": "proposed_action",
                 "target": request.get("target") or "",
                 "purpose": request.get("purpose") or "",
+                "current_task": request.get("current_task") or {},
+                "agent_reason": request.get("agent_reason") or "",
                 "requested_entry": request.get("requested_entry") or {},
                 "operation": operation,
                 **({

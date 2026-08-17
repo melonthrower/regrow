@@ -484,14 +484,24 @@ def _review_click(
         "current_screenshot": screenshot,
         "target": decision.target,
         "point_1000": list(decision.point_1000 or []),
+        "purpose": decision.purpose,
+        "agent_reason": decision.reason,
         "operation": str(
             decision.tool_arguments.get("operation")
             or decision.action
             or "click"
         ).strip().casefold(),
     }
-    if decision.purpose != "interruption_recovery":
-        request["purpose"] = decision.purpose
+    task = host.exploration_task
+    if task is not None:
+        request["current_task"] = {
+            "task_type": task.task_type,
+            "page_name": task.page_name,
+            "region_name": task.region_name,
+            "target": task.target,
+            "goal": task.goal,
+            "phase": task.phase,
+        }
     if decision.action == "INPUT_TEXT":
         request["requested_text"] = str(
             decision.tool_arguments.get("text") or "")

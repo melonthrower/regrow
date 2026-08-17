@@ -684,24 +684,28 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   主 Agent 忽略不遮挡、不阻止且不妨碍可靠判断当前阶段目标的临时干扰，不为清理界面主动关闭。只有干扰
   确实影响当前阶段、且最新截图中存在直接属于它的可交互控件时才能请求处理；`target` 必须写实际控件及
   直接可见归属，不能写预期效果、不可见控件或借用其他界面的相似控件。随后
-  独立 VLM Click Reviewer 先检查未标注完整截图以判断实际控件及其直接视觉归属，再检查以真实操作像素为
+  独立 VLM Click Reviewer 先检查未标注完整截图以判断实际控件或主 Agent 有意选择的可见界面表面及其直接视觉归属，
+  再检查以真实操作像素为
   精确中心、用四个小角标包围且不覆盖中心的同帧局部放大图。主 Agent 的顶层探索 reason 不作为 Reviewer
-  的控件身份或风险证据；Reviewer 只接收最新截图、实际 target、点位、精确 operation、可选正式 Entry
-  和视觉证据。operation 必须是 `click/input_text/long_press/double_tap` 之一；`input_text` 还接收本次实际文本，
+  的控件身份或风险授权，但会连同当前任务的精简摘要传给 Reviewer，用于区分有意选择表面和没有点中控件。
+  Reviewer 还接收最新截图、实际 target、点位、purpose、精确 operation、可选正式 Entry 和视觉证据。
+  operation 必须是 `click/input_text/long_press/double_tap` 之一；`input_text` 还接收本次实际文本，
   审核点位是否为该输入框以及输入本身是否安全，不根据预期搜索结果放行；不再重复传递可由 operation 完全推导的 `tool_name`。
   完整截图中的真实鼠标光标和 cursor-triggered tooltip 只表示已有 hover 状态，不代表拟点击点；唯一拟点击点始终是
   局部图角标中心。hover 展开的菜单、高亮和显露控件仍是有效状态证据；tooltip 完全遮住中心时返回 uncertain，
   不把 tooltip owner 移植为拟点击目标。
-  局部图中心像素已经唯一表示执行点。中心像素在控件可见边界外、即使只差几像素或落在包含控件的卡片/行背景，
-  也必须返回 `point_matches_target=false`。Reviewer 的 `observed_target` 先描述实际控件和直接归属，再分别检查
-  主 Agent 的 target 事实声明；它不能把请求当作需要完成的意图，也不能用相似功能或类似效果替代实际目标。
-  该控件是否在可见标签、图标、直接归属和可选 requested-entry 证据上
+  局部图中心像素已经唯一表示执行点。若主 Agent 声明的是控件，中心在其可见边界外即使只差几像素也属于未命中；
+  若主 Agent 明确声明的是界面表面，Reviewer 则核对中心是否确实落在该表面且没有误中相邻控件或遮挡层。
+  Reviewer 的 `observed_target` 先描述实际控件或表面及其直接归属，再检查主 Agent 的 target 事实声明；它不能用相似
+  功能或类似效果替代实际目标，也不能因安全表面本身不是按钮而拒绝。
+  实际目标是否在可见标签、图标、直接归属和可选 requested-entry 证据上
   符合请求 target（`target_matches_request`）、前景是否可操作，以及点击在当前
   discover-only 阶段是否会最终保存配置、完成向导、修改数据、授权或产生外部影响。形状相似但所属窗口、
   弹窗、卡片或行不同，或请求目标不可见时必须拒绝。风险按实际控件而不是请求用途判断，只由独立 Reviewer
   与框架硬边界裁决；主 Agent 响应没有 `safety` 或 `expected_result` 字段，其 reason 也不构成执行授权。
   Reviewer 不能用想象的动作效果替视觉控件命名，也不能凭应用惯例假设删除、提交等动作之后必有确认框或 Undo；
-  当前图不能排除本次点击直接产生影响时即 fail closed。Reviewer 不替
+  当前图不能排除本次点击直接产生影响时即 fail closed。Reviewer 不预测安全动作是否会产生 Agent 希望的结果；
+  是否生效由动作后的新截图结算。Reviewer 不替
   主 Agent 选目标或改点；Reviewer 还必须按请求的 click/long_press/double_tap 操作本身判断安全，不能把手势
   默认为普通点击。`navigate` 只做 back/wait；wait 重新截图而不伪造环境动作。公开协议不再让普通按钮
   携带临时 bbox、before/after 值或 restore 标志，也不要求 `previous_action.temporary_state`。discover-only
@@ -730,9 +734,9 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   menus, dialogs, Region reveals, passive animation and values not visible in
   both frames must use null. This reuses the existing main-Agent before/after
   judgment and adds no VLM call.
-- Region 名称、页面标题、说明文字、时间/数值显示与空白背景不是功能入口。主 Agent 为补观察应更新 ledger
-  或直接滚动，不能用点击代替；Click Reviewer 即使确认点位安全且位于所述区域，也必须拒绝没有
-  可交互外观或可靠交互证据的静态目标。
+- Region 名称、页面标题、说明文字、时间/数值显示与空白背景仍不是功能入口，不能据此建立 Entry 或把静态内容
+  结算为入口探索。它们只可作为一次明确的中间点击表面，且 `entry_id` 留空；Reviewer 核对该表面是否为 Agent
+  有意选择、点位是否真实命中及动作是否安全，真实效果仍由后图判断。
 - 框架只检查结构和可执行事实：JSON 类型/枚举/必需定位键、工具名和参数结构、最新 frame、坐标范围、
   当前页 Region 引用、提交的可选 bbox、Page Identity pending 提案，以及动作是否实际投递和帧是否变化；
   scroll 不把 Region bbox 当作执行边界。页面、Region、按钮与动作

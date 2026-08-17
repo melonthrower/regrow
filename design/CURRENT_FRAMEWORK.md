@@ -67,7 +67,10 @@ Qwen 的工具目录不再重复参数 schema；参数只在同轮输出结构�
 截图事实，再点名争议对象并逐项比较；复核器提到但截图中看不到的对象不能被复述成当前可见事实。入口复核器不能把
 清楚可见的候选说成“未显示”；若用视觉不足解释原候选，结构化结果必须将它延期而不是删除。延期区域和候选保持待办，
 取得新的清晰截图后再复核，不能据此从页面划分中删除。
-Page Identity 与 Click Reviewer 的完整判别细则位于各工具 description/内部 specialist Prompt。身份采用两步协议：
+Page Identity 与 Click Reviewer 的完整判别细则位于各工具 description/内部 specialist Prompt。点击复核器除最新整图、
+坐标局部图、动作和可选正式 Entry 外，还接收当前任务的精简摘要及主 Agent 本轮完整显式 reason。目标可以是可见控件，
+也可以是主 Agent 有意选择的可见界面表面；reason 只帮助区分有意选择与没有点中，不能覆盖截图中的真实落点或授权危险
+动作。复核器不预测安全动作能否达到预期效果，真实结果由动作后的新截图结算。身份采用两步协议：
 `identify_page` 的 `screen` 只有 Page `name/identity`，不接收或输出 Variant；确认后 `identify_variant` 的 `screen`
 只有 material Variant，Page 由框架保存的选择给定。已知 Page 只投影自己的 Variant；新 Page 投影空候选。
 主 Agent 可直接作出每一步判断，只有确实不确定、账本冲突，或在已知 Page 下提出新的 material Variant 时才调用

@@ -261,8 +261,9 @@ _ARGUMENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "target": {
                 "type": "string",
                 "description": (
-                    "Actual visible control and its direct visible owner; "
-                    "do not describe an intended effect or an invisible control."
+                    "Actual visible control or intentionally selected surface "
+                    "and its direct visible owner; do not describe an intended "
+                    "effect or an invisible target."
                 ),
             },
             "entry_id": {
@@ -270,8 +271,8 @@ _ARGUMENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "description": (
                     "Exact known ledger entry for the visible control actually "
                     "clicked, even during navigation or recovery; leave empty "
-                    "only when the current Page exploration memory has no "
-                    "matching registered entry."
+                    "for an intentionally selected non-entry surface or when "
+                    "the current Page exploration memory has no matching entry."
                 ),
             },
             "point_1000": _POINT_SCHEMA,
@@ -437,8 +438,9 @@ def action_tool_catalog(
     """Return compact actions supported by the current platform."""
     descriptions = {
         "click": (
-            "点击最新截图中一个当前可见且安全的控件；target 写实际控件及其直接可见归属，"
-            "不能写预期效果或不可见控件；point_1000 相对整张截图。"
+            "点击最新截图中一个当前可见且安全的控件或有意选择的界面表面；target 写实际控件或表面"
+            "及其直接可见归属，不能写预期效果或不可见目标；若选择表面，顶层 reason 说明本次动作意图；"
+            "point_1000 相对整张截图。"
             "若实际点击控件与‘当前 Page 的既有探索’中某个已登记入口明确对应，填它的精确 entry_id；"
             "只有没有对应项时才留空。干扰处理先调用 "
             "handle_interruption。"
@@ -679,7 +681,7 @@ def build_action_result(
 ACTION_REVIEW_PROMPT = """\
 你是独立行动复核器。每次调用只完成请求中指定的一项工作，不判断动作结果，不判断页面身份，也不划分功能区域。
 
-任务一是复核主 Agent 提出的精确界面动作。以最新完整截图为准，检查目标是否真实可见，坐标是否位于该控件的可交互范围内，是否误落到相邻控件、背景或遮挡层，操作类型是否适合该控件，动作在当前任务中的作用是否一致，以及动作本身是否安全。只能批准、拒绝或报告不确定；不得替主 Agent 改目标、改坐标或换动作。
+任务一是复核主 Agent 提出的精确界面动作。以最新完整截图为准，先判断主 Agent 声明的目标是可见控件，还是有意选择的可见界面表面，再检查坐标是否确实落在该目标上、是否误落到相邻控件或遮挡层、操作类型是否适合，以及动作本身是否安全。空白背景、画布或控件外表面不是按钮，但主 Agent 明确把它声明为本次点击目标时，不能仅因它不是控件而拒绝。主 Agent 的行动理由用于区分有意选择表面和没有点中控件；它不能覆盖截图中的点位事实，也不能授权危险动作。不要预测动作能否产生预期结果，安全动作执行后是否生效由后续截图判断。只能批准、拒绝或报告不确定；不得替主 Agent 改目标、改坐标或换动作。
 
 任务二是处理疑似临时干扰。先判断该表面是否真的阻挡当前任务；不阻挡就忽略。确实阻挡时，只能从最新截图中选择一个低风险、可恢复且直接可见的关闭、取消或返回动作；看不见合适控件时报告不确定，不得根据其他界面或应用惯例猜坐标。这里提出的恢复动作已经完成行动复核，框架可以直接执行，不再进行第二次复核。
 

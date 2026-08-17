@@ -6002,6 +6002,17 @@ def test_click_reviewer_prompt_contains_only_visible_owner_evidence(
         "target": "Done",
         "point_1000": [800, 900],
         "operation": "click",
+        "current_task": {
+            "task_type": "survey_page",
+            "page_name": "Setup",
+            "region_name": "Wizard Footer",
+            "target": "Review the visible setup controls",
+            "goal": "survey_page",
+            "phase": "survey_region",
+        },
+        "agent_reason": (
+            "The visible Done button would save the configured schedule."
+        ),
         "requested_entry": {
             "page_name": "Setup",
             "region_name": "Wizard Footer", "target": "Done",
@@ -6014,7 +6025,9 @@ def test_click_reviewer_prompt_contains_only_visible_owner_evidence(
     assert "复核主 Agent 提出的精确界面动作" in prompt
     assert '"point_1000"' not in prompt
     assert '"region_name": "Wizard Footer"' in prompt
-    assert "目标是否真实可见" in prompt
+    assert '"agent_reason": "The visible Done button' in prompt
+    assert '"current_task": {' in prompt
+    assert "声明的目标是可见控件" in prompt
     assert "observed_target" in prompt
     images = transport.calls[0]["images"]
     assert images[0] == current
@@ -6063,6 +6076,15 @@ def test_click_reviewer_receives_exact_input_text_without_point_in_prompt(
 def test_click_reviewer_without_reason_is_not_accepted(tmp_path) -> None:
     screen = {"screenshot": _png("navy")}
     runtime, _env, _agent = _runtime(tmp_path, screen, [], [])
+    runtime.exploration_task = ExplorationTask(
+        task_type="survey_page",
+        task_id="survey:Workspace",
+        page_name="Workspace",
+        region_name="Main Canvas",
+        target="Inspect the main canvas",
+        goal="survey_page",
+        phase="survey_region",
+    )
     captured = {}
 
     def reviewer(request):
@@ -6093,8 +6115,18 @@ def test_click_reviewer_without_reason_is_not_accepted(tmp_path) -> None:
     assert review["decision"] == "uncertain"
     assert review["reason"] == "click reviewer returned no non-empty reason"
     assert captured["target"] == "Open workspace"
+    assert captured["agent_reason"] == "Open the assigned workspace entry."
+    assert captured["current_task"] == {
+        "task_type": "survey_page",
+        "page_name": "Workspace",
+        "region_name": "Main Canvas",
+        "target": "Inspect the main canvas",
+        "goal": "survey_page",
+        "phase": "survey_region",
+    }
     assert set(captured) == {
-        "current_screenshot", "target", "purpose", "point_1000", "operation",
+        "current_screenshot", "target", "purpose", "agent_reason",
+        "current_task", "point_1000", "operation",
     }
 
 

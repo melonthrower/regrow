@@ -5603,7 +5603,7 @@ def test_qwen_entry_reviewer_is_stateless_and_checks_main_reason(tmp_path) -> No
     assert "main_agent_reason" in prompt
     assert "Every toolbar control is an entry" in prompt
     assert "主要功能" in prompt
-    assert "截图中明确漏报的入口" in prompt
+    assert "截图中明确漏报的项" in prompt
     assert "上一份 Reviewer 回复没有被框架采用" in prompt
     assert "previous_rejection" not in prompt
     assert "entry_review_invalid" not in prompt
@@ -6417,11 +6417,26 @@ def test_entry_reviewer_receives_exact_previous_rejection_on_retry(
         screenshot,
         [],
     ) == ""
+    outside_entry_id = runtime.entry_ledger.record_agent_update(
+        page_name=page_name,
+        region_name="Top navigation",
+        frame_id=loop.screenshot_frame_id(screenshot),
+        observations=[{
+            "target": "World tab",
+            "operation": "click",
+            "subject": "World page",
+        }],
+        source_state_id=scene.state_id,
+    ).added[0]
     requests = []
     responses = iter([{
         "independent_entries": [{
             "region_name": "Top navigation",
             "target": "World tab",
+            "operation": "click",
+            "subject": "World page",
+            "equivalent_to_entry_id": outside_entry_id,
+            "equivalence_reason": "It is the known World navigation entry.",
         }],
         "deferred_entries": [],
         "deferred_regions": [],
@@ -6445,8 +6460,10 @@ def test_entry_reviewer_receives_exact_previous_rejection_on_retry(
     first_issue = loop._review_pending_entries(
         runtime, screenshot, history)
 
-    assert "outside this coverage audit" in first_issue
+    assert outside_entry_id in first_issue
+    assert "not exposed as a canonical Entry" in first_issue
     assert requests[0]["previous_rejection"] == {}
+    assert requests[0]["known_entries"] == []
     assert runtime.pending_entry_review["previous_rejection"]["code"] == (
         "entry_review_invalid")
     assert loop._rejection_progress_token(runtime) == stable_token
@@ -6456,8 +6473,12 @@ def test_entry_reviewer_receives_exact_previous_rejection_on_retry(
 
     assert second_issue == ""
     assert requests[1]["previous_rejection"]["message"] == first_issue
-    assert "List every valid entry in independent_entries" in (
-        requests[1]["previous_rejection"]["feedback"])
+    feedback = requests[1]["previous_rejection"]["feedback"]
+    assert "Timer controls" in feedback
+    assert outside_entry_id in feedback
+    assert "Top navigation" in feedback
+    assert "shared_region_entries" in feedback
+    assert "List every valid entry" not in feedback
     assert runtime.pending_entry_review is None
 
 
@@ -6856,7 +6877,7 @@ def test_entry_reviewer_cannot_change_the_formal_region_partition(
     assert "timer" not in runtime.entry_review_deferred_frames
 
 
-def test_focused_entry_review_ignores_exact_existing_entries_from_other_region(
+def test_focused_entry_review_rejects_existing_entries_from_other_region(
     tmp_path,
 ) -> None:
     screenshot = _png("orange")
@@ -6930,37 +6951,41 @@ def test_focused_entry_review_ignores_exact_existing_entries_from_other_region(
         region_reviewed=True,
         review_region_names=["Clock dial"],
     ) == ""
-    runtime.entry_reviewer = lambda _request: {
-        "independent_entries": [{
-            "region_name": "Time display",
-            "target": "Hour display",
-            "control_type": "input",
-        }],
-        "deferred_entries": [],
-        "deferred_regions": [],
-        "reason_consistent": True,
-        "reason": (
-            "The full-page exhaustive list repeats the known input; "
-            "the focused dial has no discrete entry."
-        ),
-    }
+    requests = []
+
+    def out_of_scope_reviewer(request):
+        requests.append(request)
+        return {
+            "independent_entries": [{
+                "region_name": "Time display",
+                "target": "Hour display",
+                "control_type": "input",
+            }],
+            "deferred_entries": [],
+            "deferred_regions": [],
+            "reason_consistent": True,
+            "reason": (
+                "The full-page exhaustive list repeats the known input; "
+                "the focused dial has no discrete entry."
+            ),
+        }
+
+    runtime.entry_reviewer = out_of_scope_reviewer
     history = []
 
-    assert loop._review_pending_entries(runtime, screenshot, history) == ""
-    assert runtime.pending_entry_review is None
+    issue = loop._review_pending_entries(runtime, screenshot, history)
+
+    assert "added entries under Regions outside this coverage audit" in issue
+    assert requests[0]["coverage_audit_regions"] == ["Clock dial"]
+    assert requests[0]["known_entries"] == []
+    assert runtime.pending_entry_review is not None
     assert len(runtime.entry_ledger.entries) == 1
-    assert history[-1]["status"] == "accepted"
-    normalized = next(
-        item for item in history
-        if item.get("kind") == "entry_review_scope_normalized"
-    )
-    assert normalized["ignored_existing_entries"] == [{
-        "region_name": "Time display",
-        "target": "Hour display",
-        "entry_id": "ae1",
-    }]
-    assert runtime.entry_review_audits["timer"]["clock dial"][
-        "status"] == "complete"
+    feedback = runtime.pending_entry_review[
+        "previous_rejection"]["feedback"]
+    assert "Clock dial" in feedback
+    assert "Time display" in feedback
+    assert "Hour display" in feedback
+    assert "不属于本轮审核区域" in feedback
 
 
 def test_repeated_formal_entry_is_not_reopened_as_a_new_candidate(
@@ -7034,6 +7059,8 @@ def test_repeated_formal_entry_is_not_reopened_as_a_new_candidate(
     assert normalized["ignored_existing_entries"] == [{
         "region_name": "Timer controls",
         "target": "Start button",
+        "operation": "Start button",
+        "subject": "Timer controls",
         "entry_id": "ae1",
     }]
     assert loop._apply_entry_review(

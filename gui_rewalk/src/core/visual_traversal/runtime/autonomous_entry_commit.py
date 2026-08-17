@@ -589,16 +589,24 @@ def _apply_entry_review(
     if not isinstance(pending, dict):
         return ""
 
-    def reject(reason: str) -> str:
+    audit_region_names = [
+        str(name).strip()
+        for name in pending.get("coverage_audit_regions") or []
+        if str(name).strip()
+    ]
+    audit_scope_text = "、".join(audit_region_names) or "本轮明确提供的区域"
+
+    def reject(reason: str, *, correction: str = "") -> str:
+        exact_correction = correction.strip() or (
+            f"本轮只审核区域：{audit_scope_text}。具体错误：{reason}。"
+            "只返回这些区域内当前可见的入口；不要重报其他区域的已知入口。"
+            "如果本轮区域没有可见交互入口，independent_entries 返回空数组。"
+        )
         rejection = _rejection_feedback(
             "entry_review_invalid",
             reason,
             retry_after="candidate_selection_uses_exact_region_and_target",
-            correction=(
-                "List every valid entry in independent_entries. New targets "
-                "must use an exact audited Region name; deferred_entries may "
-                "reference only exact pending candidates."
-            ),
+            correction=exact_correction,
         )
         pending["previous_rejection"] = deepcopy(rejection)
         history.append({
@@ -657,10 +665,28 @@ def _apply_entry_review(
             and representative_id not in shared_ids_by_region.get(
                 _page_key(item.get("region_name")), set())
         ):
+            known_entry = next((
+                entry for entry in host.entry_ledger.entries
+                if entry.entry_id == representative_id
+            ), None)
+            returned_region = str(item.get("region_name") or "").strip()
+            owner_detail = (
+                f"它属于区域“{known_entry.region_name}”"
+                if known_entry is not None else
+                "它不是本轮提供的已知规范入口"
+            )
             return reject(
                 "entry_review cited an entry that was not exposed as a "
                 "canonical Entry for that committed shared Region: "
-                f"{representative_id}")
+                f"{representative_id}",
+                correction=(
+                    f"本轮只审核区域：{audit_scope_text}。你在区域“{returned_region}”"
+                    f"返回了入口 {representative_id}，{owner_detail}，且它没有出现在"
+                    "本轮 shared_region_entries 中，因此不能填写 "
+                    "equivalent_to_entry_id。不要返回该入口或其他审核范围外入口；"
+                    "如果当前审核区域没有可见交互入口，independent_entries 返回空数组。"
+                ),
+            )
     selected_keys = set(independent_by_key).intersection(candidate_keys)
     deferred_keys = {
         _entry_review_key(item) for item in review.deferred_entries
@@ -747,6 +773,30 @@ def _apply_entry_review(
         key: item for key, item in independent_by_key.items()
         if key not in candidate_keys
     }
+    outside_audit_items = [
+        item for item in missed_by_key.values()
+        if _page_key(item.get("region_name")) not in audit_region_keys
+    ]
+    if outside_audit_items:
+        outside_region_names = sorted({
+            str(item.get("region_name") or "")
+            for item in outside_audit_items
+        })
+        returned_details = "；".join(
+            f"区域“{str(item.get('region_name') or '').strip()}”中的“"
+            f"{str(item.get('target') or '').strip()}”"
+            for item in outside_audit_items[:4]
+        )
+        return reject(
+            "entry_review added entries under Regions outside this coverage "
+            f"audit: {outside_region_names[:4]}",
+            correction=(
+                f"本轮只审核区域：{audit_scope_text}。你额外返回了{returned_details}；"
+                "这些入口不属于本轮审核区域，因此不能出现在 independent_entries 中。"
+                "请删除这些越界入口，只返回当前审核区域内的可见入口；如果当前审核区域"
+                "没有可见交互入口，independent_entries 返回空数组。"
+            ),
+        )
     existing_entry_by_key = {
         _entry_review_key({
             "region_name": entry.region_name,
@@ -754,6 +804,7 @@ def _apply_entry_review(
         }): entry
         for entry in host.entry_ledger.entries
         if _page_key(entry.page_name) == _page_key(pending_page)
+        and _page_key(entry.region_name) in audit_region_keys
     }
     ignored_existing_entries = []
     for key, item in list(missed_by_key.items()):
@@ -786,16 +837,6 @@ def _apply_entry_review(
                 "no Entry or coverage fact was changed."
             ),
         })
-    unknown_regions = sorted({
-        str(item.get("region_name") or "")
-        for item in missed_by_key.values()
-        if _page_key(item.get("region_name")) not in audit_region_keys
-    })
-    if unknown_regions:
-        return reject(
-            "entry_review added entries under Regions outside this coverage "
-            f"audit: {unknown_regions[:4]}"
-        )
     missed = list(missed_by_key.values())
     deferred = [
         {

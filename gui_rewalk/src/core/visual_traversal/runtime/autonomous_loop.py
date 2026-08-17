@@ -217,14 +217,40 @@ def _review_pending_entries(
         page_variants = list((page.get("variants") or {}).keys())
         if not variant_name and len(page_variants) == 1:
             variant_name = str(page_variants[0])
+    coverage_audit_regions = [
+        str(name).strip()
+        for name in pending.get("coverage_audit_regions") or []
+        if str(name).strip()
+    ]
+    audit_region_keys = {
+        _page_key(name) for name in coverage_audit_regions
+    }
+
+    def in_current_audit(region_name: Any) -> bool:
+        return (
+            not audit_region_keys
+            or _page_key(region_name) in audit_region_keys
+        )
+
     request = {
         "current_screenshot": screenshot,
         "page_name": pending.get("page_name") or "",
         "main_agent_reason": pending.get("main_agent_reason") or "",
-        "regions": deepcopy(list(pending.get("regions") or [])),
-        "candidates": deepcopy(list(pending.get("candidates") or [])),
-        "shared_region_entries": deepcopy(list(
-            pending.get("shared_region_entries") or [])),
+        "regions": deepcopy([
+            item for item in pending.get("regions") or []
+            if isinstance(item, dict)
+            and in_current_audit(item.get("name"))
+        ]),
+        "candidates": deepcopy([
+            item for item in pending.get("candidates") or []
+            if isinstance(item, dict)
+            and in_current_audit(item.get("region_name"))
+        ]),
+        "shared_region_entries": deepcopy([
+            item for item in pending.get("shared_region_entries") or []
+            if isinstance(item, dict)
+            and in_current_audit(item.get("region_name"))
+        ]),
         "known_entries": [
             {
                 "entry_id": entry.entry_id,
@@ -235,9 +261,9 @@ def _review_pending_entries(
             }
             for entry in host.entry_ledger.entries
             if _page_key(entry.page_name) == _page_key(pending.get("page_name"))
+            and in_current_audit(entry.region_name)
         ],
-        "coverage_audit_regions": deepcopy(list(
-            pending.get("coverage_audit_regions") or [])),
+        "coverage_audit_regions": deepcopy(coverage_audit_regions),
         "review_attempt": int(pending.get("review_attempt") or 1),
         "review_attempt_limit": int(
             pending.get("review_attempt_limit") or ENTRY_REVIEW_ATTEMPT_LIMIT),

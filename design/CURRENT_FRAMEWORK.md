@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-17
+最后更新：2026-08-19
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -635,7 +635,7 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
 
 | 改动范围 | 修改前必须读取 |
 |---|---|
-| `gui_rewalk/src/core/visual_traversal/**`、视觉遍历 CLI | `design/modules/visual_traversal.md`；文件职责再查 `visual_traversal_file_map.md` |
+| `gui_rewalk/src/core/visual_traversal/**`、视觉遍历 CLI | `design/modules/visual_traversal.md`（现行合同）；文件职责再查 `visual_traversal_file_map.md`，旧长文只在需要追溯时读 `design/changelog/visual_traversal_history_through_2026-08-19.md` |
 | `graph/state_graph.py`、schema v3、attempt、resume 数据 | `design/modules/state_graph.md` |
 | completion certificate | `design/modules/state_graph.md` 的完成证书章节 |
 | 环境、provider、VLM transport、生命周期、fixture | `design/modules/env_and_config.md` |

@@ -5,7 +5,7 @@
 
 | 模块 | 当前文档 |
 |---|---|
-| 视觉遍历、Router、grounding、scroll、resume | `visual_traversal.md` |
+| 视觉遍历、Router、grounding、scroll、resume | `visual_traversal.md`（现行合同） |
 | 视觉遍历逐文件职责 | `visual_traversal_file_map.md` |
 | StateGraph、schema、attempt、completion | `state_graph.md` |
 | 环境、provider、VLM、生命周期、fixture | `env_and_config.md` |
@@ -19,3 +19,5 @@
 
 其他 `design/modules/*.md` 多为专项设计、审查报告或待解决问题。只有任务直接涉及相应主题
 时才需要读取。
+精简前的视觉遍历长文在 `design/changelog/visual_traversal_history_through_2026-08-19.md`，
+只用于追溯，不属于默认阅读集合。

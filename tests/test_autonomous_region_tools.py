@@ -39,6 +39,8 @@ def test_region_reviewer_uses_shared_surface_and_stable_region_contract() -> Non
     assert "不能仅因动作不同或本次漏报就拆成新区域" in REGION_REVIEW_PROMPT
     assert "不得把只由一个控件构成的碎片改名" in REGION_REVIEW_PROMPT
     assert "单独占位或动作不同" in REGION_REVIEW_PROMPT
+    assert "提案排除它们是正确的，不能据此报遗漏" in REGION_REVIEW_PROMPT
+    assert "临时浮层遮住区域关系时也不要" in REGION_REVIEW_PROMPT
     assert "默认保留当前页面已经复核通过的区域划分" in REGION_REVIEW_PROMPT
     assert "局部增量处理" in REGION_REVIEW_PROMPT
     assert "证据不足时返回 uncertain" in REGION_REVIEW_PROMPT

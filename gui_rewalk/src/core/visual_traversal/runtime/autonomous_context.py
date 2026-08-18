@@ -809,6 +809,9 @@ def _exploration_map_view(
                         **({"summary": _memory_clip(
                             item.get("summary"), 180)}
                            if item.get("summary") else {}),
+                        **({"survey_memory": _memory_clip(
+                            item.get("survey_memory"), 240)}
+                           if item.get("survey_memory") else {}),
                     }
                     for item in pending_review.get("regions") or []
                     if isinstance(item, dict) and item.get("name")

@@ -1925,9 +1925,12 @@ def test_survey_catalog_has_no_region_specialist_and_scroll_uses_current_point(
         "name", "summary", "coverage_complete", "entries",
     ]
     assert set(region["properties"]) == {
-        "name", "summary", "coverage_complete", "same_group_as",
-        "split_from_group", "entries",
+        "name", "summary", "survey_memory", "coverage_complete",
+        "same_group_as", "split_from_group", "entries",
     }
+    assert "纯参数操作不建任务的理由" in region[
+        "properties"]["survey_memory"]["description"]
+    assert "survey_memory" not in region["required"]
     entry = region["properties"]["entries"]["items"]
     assert "框架自动绑定到父区域" in region[
         "properties"]["entries"]["description"]
@@ -6415,8 +6418,9 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     ]
     independent_description = review_properties["independent_entries"]["description"]
     deferred_description = review_properties["deferred_entries"]["description"]
-    assert "当前可见、安全且不同质" in independent_description
+    assert "当前可见、安全、不同质" in independent_description
     assert "候选漏报的操作" in independent_description
+    assert "纯参数选择不保留" in independent_description
     independent_item = review_properties["independent_entries"]["items"]
     assert independent_item["required"] == [
         "region_name", "target", "operation", "subject",
@@ -8419,6 +8423,10 @@ def test_entry_review_can_add_visible_entries_omitted_by_page_survey(
                     "name": "World Clock Content",
                     "bbox_1000": [0, 200, 1000, 1000],
                     "summary": "World clock actions",
+                    "survey_memory": (
+                        "The visible clock rows are repeated content; "
+                        "opening one representative remains unresolved."
+                    ),
                     "coverage_complete": True,
                 },
             ],
@@ -8438,6 +8446,10 @@ def test_entry_review_can_add_visible_entries_omitted_by_page_survey(
     assert [item["name"] for item in view["pending_entry_review"]["regions"]] == [
         "Top Navigation Bar", "World Clock Content",
     ]
+    assert view["pending_entry_review"]["regions"][1]["survey_memory"] == (
+        "The visible clock rows are repeated content; "
+        "opening one representative remains unresolved."
+    )
     assert view["pending_entry_review"]["candidates"] == [{
         "region_name": "World Clock Content",
         "operation": "Add World Clock button",

@@ -367,10 +367,11 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   `screen` 最小登记，避免入口或路由阶段顺手完成尚未获得上下文的页面调查。
   框架不对目标或解释文字做字符串一致性检查。落地轮另附来源页面、触发动作/入口和来源页已知邻接关系；主响应
   报告页面身份和摘要。
-- Region 与 Entry 只由主 Agent 的 `page_update` 写入。Entry 既可进入、切换或展开独立功能内容，也可是在所属
-  Region 执行当前主要功能的安全核心操作（执行、暂停、恢复、重置、开关或查询输入）；它们统一进入同一条持久
-  `explore_entry` 生命周期。静态展示、危险/不确定控件和只改变同一控件参数值的重复实例不登记；输入框仅标记
-  `control_type=input`。`entries=[]` 合法，静态内容不能回退合成为任务。同质 Entry 须由 Agent 显式给出 occurrence
+- Region 与 Entry 只由主 Agent 的 `page_update` 写入。主 Agent 先扫描可能交互的组件组，再只登记直接结果会显露
+  新功能表面或控件组、改变其他 Region 结果，或解决明确交互歧义的操作；进入内容详情、选择或编辑模式、菜单和
+  对话框也属于新功能表面。纯参数选择和语义清楚的普通状态切换不建任务，其组件关系和理由写入 `survey_memory`。
+  当前已可直接输入且最终动作需要 `input_text` 的字段才标记 `control_type=input`；需要先点击显露输入框的目标仍是
+  普通控件。`entries=[]` 合法，静态内容不能回退合成为任务。同质 Entry 须由 Agent 显式给出 occurrence
   或已登记代表关系。若当前精确 State 整页没有功能 Region，`record_regions` 中无纠正的 `regions=[]` 会登记该 State
   的空 Region 调查完成；框架不创建占位 Region，随后返回全局任务池。新的 material Variant 不继承这条空结论。框架不按
   名称、控件类型、位置、模板或字符串相似度推断，推断关系也不冒充真实点击证据。
@@ -425,10 +426,11 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   遗漏留给 Entry Reviewer。
   普通 coverage/bbox/survey_memory 更新不调用 Region Reviewer。通过后的 `entries` 仍先暂存为自然语言候选，不分配
   entry ID、不产生探索任务。存在候选，或某个 Region 请求 `coverage_complete=true` 但还没有 accepted
-  entry-coverage audit 时，scheduler 下一轮进入 `review_entries`：独立 Entry Reviewer 查看最新完整截图、精确
-  `(Region,operation,subject,target)` 候选、待审 Region 和主 Agent 理由，保留不同质、安全且真实可交互的操作（包括主要功能面入口
-  与 Region-local 核心操作），并把截图中明确漏报且属于这些 Region 的目标一并写入穷尽的 `independent_entries`。
-  candidates 不是可见控件的封闭清单；Reviewer 必须逐个核对 R 框内同一组件组的可见同级交互项。runtime 自行区分
+  entry-coverage audit 时，scheduler 下一轮进入 `review_entries`：独立入口复核器查看最新完整截图、精确
+  `(Region,operation,subject,target)` 候选、待审 Region、`survey_memory` 和主 Agent 理由。它先独立扫描待审区域的
+  交互组件组，再比较候选，只保留符合上述未知功能信息条件的安全操作，并把截图中明确漏报且属于这些 Region 的目标
+  写入穷尽的 `independent_entries`。候选不是可见控件的封闭清单；同一组件的文字与附属图标只有预期直接效果相同才
+  合并，不能仅按相邻位置强制合并。runtime 自行区分
   原候选保留项与新增项。提案与裁决一致时，
   普通候选批仍只需首次 Reviewer 调用；若 Reviewer 丢弃了主 Agent 候选，或认为主 Agent 理由与裁决不一致，则进入
   同一份提案的有界讨论，最多再复核两次。无候选 Region 只在请求完成且缺少审计时增加首次调用。
@@ -448,8 +450,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   Region State 写入、Registry bind 和全局 ref remap 以同一内存事务执行；异常时恢复所有 Page 的完整 State（包括
   当前 frame/bbox）及 Registry，不能用会主动丢弃瞬时几何的 resume restore 充当事务回滚。
   每项正式 Entry 用简短 `operation` 表示用户操作、`subject` 表示语义对象，`target` 只保存当前可点击的代表目标。
-  共享同一交互模板、用户意图和预期效果，且仅内容实例或参数值不同的目标，只登记一种操作和一个代表目标；执行/暂停/恢复/重置/
-  切换当前功能等效果不同的安全核心操作保持为独立 Entry。当前模型响应必须提供三个字段；旧 checkpoint 和 fixture
+  共享同一交互模板、用户意图和预期效果且仅内容实例不同的目标，只登记一种操作和一个代表目标；效果不同且符合未知
+  功能信息条件的操作保持独立，纯参数差异不建任务。当前模型响应必须提供三个字段；旧 checkpoint 和 fixture
   分别从 `target`、所属 Region 回退 `operation`、`subject`。
   `operation` 和 `subject` 会投影给入口审核器、主 Agent 当前任务、共享 Region 候选、同 Region 待办、点击复核和可读历史。
   共享 Region 覆盖签名精确使用 `operation + subject + control_type + target`，框架不做模糊文字归并；语义相同但入口身份不同的
@@ -543,7 +545,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   相似不足以合并；不确定时登记新区块。同一完整 Page 提案内的不同 Region 不得共用一个 `region_ref`。若显式引用或
   动作前后批量映射把已有 ref 指向该提案中另一个 Region，提交层清空冲突引用、保留原 Region 身份，并让新 Region 获得
   独立 ref；对应的批量 coverage 继承同时取消。`survey_memory` 是该 Region 的自由文本累计
-  调查记忆，由 Agent 用实际语义锚点、连续滚动或展开轨迹、跳跃/不确定区间和仍待检查方向自行压缩。框架保存完整值，
+  调查记忆，由 Agent 用实际语义锚点、纯参数不建任务的理由、未决交互问题、连续滚动或展开轨迹及仍待检查方向自行压缩。框架保存完整值，
   但只在对应 `survey_region` 或该 Region 的入口任务中回传短摘要；不按顶部/中部/底部、固定段数或滚动次数解释覆盖，
   也不重复完整 entry ledger。
   每个 entry 放在所属 Region 的 `entries` 中，框架从父项自动绑定 Page/Region；entry 只含必需 `target` 与可选

@@ -72,11 +72,16 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "不是单个按钮或矩形位置" in SURVEY_PAGE_PROMPT
     assert "复核意见若与此冲突" in SURVEY_PAGE_PROMPT
     assert "不得靠改名为工具栏或操作区绕过" in SURVEY_PAGE_PROMPT
-    assert "共享同一交互模板、用户意图和预期效果" in SURVEY_PAGE_PROMPT
+    assert "扫描区域内可能交互的组件组" in SURVEY_PAGE_PROMPT
+    assert "内容详情、选择或编辑模式" in SURVEY_PAGE_PROMPT
+    assert "survey_memory 简记组件关系和理由" in SURVEY_PAGE_PROMPT
+    assert "同一交互模板、意图和预期效果" in SURVEY_PAGE_PROMPT
     assert "same_group_as" in SURVEY_PAGE_PROMPT
-    assert "operation 简短描述用户操作" in SURVEY_PAGE_PROMPT
-    assert "subject 简短描述操作对象" in SURVEY_PAGE_PROMPT
-    assert "只登记一种操作和一个代表目标" in SURVEY_PAGE_PROMPT
+    assert "operation 描述用户操作" in SURVEY_PAGE_PROMPT
+    assert "subject 描述对象" in SURVEY_PAGE_PROMPT
+    assert "只登记一个代表" in SURVEY_PAGE_PROMPT
+    assert "不能仅凭相邻位置合并" in SURVEY_PAGE_PROMPT
+    assert "先点击才能显露输入框的目标仍是 control" in SURVEY_PAGE_PROMPT
     assert "page_update 只提交结构事实" in SURVEY_PAGE_PROMPT
     assert "路线、定位、恢复和真正尝试都属于这条任务" in (
         EXPLORE_ENTRY_PROMPT)
@@ -85,6 +90,8 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "点击聚焦只能作为 locating 中间步骤" in EXPLORE_ENTRY_PROMPT
     assert "RegionScan" not in SURVEY_PAGE_PROMPT
     assert "inspect_region" not in SURVEY_PAGE_PROMPT
+    combined = SURVEY_PAGE_PROMPT + ENTRY_REVIEW_SPECIALIST_PROMPT
+    assert all(term not in combined for term in ("闹钟", "照片", "铃声", "8:30"))
 
 
 def test_main_prompt_does_not_make_cross_page_region_identity_decisions() -> None:
@@ -128,16 +135,17 @@ def test_dynamic_stage_prompts_do_not_repeat_or_reference_missing_fields() -> No
     assert "响应结构中不存在的共享引用字段" in region_review
 
 
-def test_entry_reviewer_keeps_distinct_safe_internal_operations() -> None:
+def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     prompt = ENTRY_REVIEW_SPECIALIST_PROMPT
 
     assert "独立交互目标复核器" in prompt
-    assert "打开、切换或显露需要单独调查的主要功能表面" in prompt
-    assert "执行、暂停、恢复、重置" in prompt
-    assert "共享同一交互模板、用户意图和预期效果" in prompt
-    assert "每项都必须用 operation" in prompt
-    assert "用 subject 描述" in prompt
-    assert "入口身份、前置状态、目标页面或可见效果" in prompt
+    assert "先扫描最新截图中被审核区域的交互组件组" in prompt
+    assert "候选不是封闭清单" in prompt
+    assert "详情、选择或编辑模式" in prompt
+    assert "纯参数" in prompt
+    assert "安全只判断当前直接动作" in prompt
+    assert "同一组件的文字与附属图标" in prompt
+    assert "先点击才能显露输入框的目标仍是 control" in prompt
     assert "每个入口只能归属一个功能区域" in prompt
     assert "不能按距离猜测" in prompt
     assert "deferred_regions" in prompt

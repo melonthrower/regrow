@@ -97,8 +97,9 @@ _NEW_ENTRY_SCHEMA = {
         "control_type": {
             "type": "string", "enum": ["control", "input"],
             "description": (
-                "Use input only for a visible text/query field that requires "
-                "input_text; omit or use control for other targets."
+                "只有当前截图中已经可直接输入文字、最终动作需要 "
+                "input_text 的字段才使用 input；需要先点击才能显露输入框"
+                "的目标仍是 control，其余目标省略或使用 control。"
             ),
         },
     },
@@ -117,6 +118,14 @@ _PAGE_REGION_SCHEMA = {
             ),
         },
         "summary": {"type": "string", "minLength": 1},
+        "survey_memory": {
+            "type": "string",
+            "description": (
+                "该区域的简短累计调查记忆：记录已看清的组件关系、纯参数"
+                "操作不建任务的理由、仍待验证的问题和必要的观察轨迹；"
+                "不要重复入口账本。"
+            ),
+        },
         "coverage_complete": {"type": "boolean"},
         "same_group_as": {
             "type": "string",
@@ -139,8 +148,9 @@ _PAGE_REGION_SCHEMA = {
             "type": "array",
             "items": _NEW_ENTRY_SCHEMA,
             "description": (
-                "该区域中当前可见、安全且不同质的操作；每项用 target 提供"
-                "一个代表控件，框架自动绑定到父区域。"
+                "该区域中当前可见、安全、不同质且能取得尚未知功能信息的"
+                "操作；纯参数选择只写入 survey_memory。每项用 target 提供"
+                "一个代表目标，框架自动绑定到父区域。"
             ),
         },
     },
@@ -210,9 +220,10 @@ _ENTRY_REVIEW_SCHEMA = {
                 "additionalProperties": False,
             },
             "description": (
-                "被审核区域中所有当前可见、安全且不同质的主要功能操作。"
-                "既包含仍成立的原候选，也包含候选漏报的操作；漏报项必须"
-                "使用已有审核区域名。重复内容实例或仅参数值不同的同一操作"
+                "被审核区域中所有当前可见、安全、不同质，且其直接结果能"
+                "显露新功能表面、改变其他区域结果或解决明确交互歧义的"
+                "操作。既包含仍成立的原候选，也包含候选漏报的操作；漏报"
+                "项必须使用已有审核区域名。纯参数选择不保留；重复内容实例"
                 "只保留一个代表目标，不同意图或不同结果保持为不同操作。"
             ),
         },

@@ -126,9 +126,11 @@ Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保�
 若入口复核器仍返回其他区域的入口，框架会拒绝该响应，并在下一轮反馈中明确列出本轮区域、越界区域和目标，以及
 非法等价编号的真实所属区域和未出现在 `shared_region_entries` 中的原因；不再使用通用纠正或
 静默忽略越界已有入口。
-Entry Reviewer 直接查看当前完整截图、精确的正式 Region、主 Agent 候选和已有入口；它必须逐一检查
-`coverage_audit_regions`，不能把“主 Agent 没报候选”当成“没有入口”。这条路径不接入 OmniParser、本地控件检测框、
-SoM 或第二套视觉 inventory，Region 与入口结论仍来自 VLM 对整图和框架账本的裁决。每个
+入口复核器直接查看当前完整截图、精确的正式 Region、主 Agent 候选和已有入口；它先独立扫描
+`coverage_audit_regions` 中可能交互的组件组，再比较候选，不能把“主 Agent 没报候选”当成“没有入口”。只有直接结果会
+显露新功能表面或控件组、改变其他区域结果，或解决明确交互歧义的操作才进入任务；内容详情、选择或编辑模式、菜单和
+对话框属于新功能表面，纯参数选择只记录在 `survey_memory`。这条路径不接入 OmniParser、本地控件检测框、SoM 或第二套
+视觉清单，Region 与入口结论仍来自 VLM 对整图和框架账本的裁决。每个
 `coverage_complete=true` Region 必须有 accepted audit 才能完成；审计及其 `coverage_basis` 持久化在
 `autonomous_regions.json` v4 的 `entry_review_audits`。
 若当前正式区块已与其他页面实例共享 `region_ref`，入口审核器还会收到该区块下本轮前已存在的
@@ -268,10 +270,9 @@ Qwen 主响应失败按来源分流：API/transport 异常只在 debug 保存原
 记忆只投影最多四条已知出边，Region 记忆只投影覆盖/调查摘要以及按“显式等价、异常结果、最近结果”排序的最多四条
 同区入口经验；frame、路径和原始历史 JSON 不回灌。Prompt 也不再输出全局
 `covered/remaining/problems`；完整事实仍来自自然页面图和 Page/Region/entry 账本。
-主 Agent 只登记会进入或切换应用主要功能内容、展开隐藏主要功能内容或解除功能限制的入口。仅解释应用、提供参考
-信息或展示非功能元信息且不承载核心操作的辅助内容不进入功能图；不按控件名称直接判断。若 Region
-已经是某项功能的具体操作界面，其中只用于完成该功能、改变数值或切换状态的内部控件不进入遍历任务；
-确认不会打开、切换或展开新功能内容的控件也不登记。没有符合边界的入口时允许 `entries=[]`。
+主 Agent 只登记直接结果会显露新功能表面或控件组、改变其他区域结果，或解决明确交互歧义的操作；内容详情、选择或
+编辑模式也属于功能表面，不因行为常见而跳过。仅解释应用、提供参考信息或展示非功能元信息的辅助内容不进入功能图；
+纯参数选择和语义清楚的普通状态切换写入 `survey_memory`，不建遍历任务。没有符合边界的入口时允许 `entries=[]`。
 若当前精确 State 整页只有静态展示、连功能 Region 都不存在，`record_regions` 中一次无纠正的 `regions=[]`
 会登记“空 Region 调查完成”；框架不合成占位 Region，后续直接调度其他全局任务。该事实按 State 保存，新的 material
 Variant 仍须独立调查。
@@ -1242,11 +1243,11 @@ unapproved-Region reports remain absent.
   语言 Agent-工具模式；默认后端为仓库已有的 Qwen API、默认模型为 `qwen3.7-plus`。主 Agent 每轮携带
   最新截图、最小页面图、当前任务局部账本和任务绑定的简短框架记忆，自行登记自然语言页面/Region/入口，
   并从当前 `survey_page` 或 `explore_entry` 的任务局部工具视图中每轮调用一个；Region/entry 候选由主 Agent
-  写最小 `page_update={page_name,regions:[{...,entries:[...]}]}`。入口放在所属 Region 内，模型不重复提交
-  `region_name`，也不提交新 entry ID。框架先逐项接受 Region，再在有候选时安排一次无 GUI 动作的
+  写最小 `page_update={page_name,regions:[{...,survey_memory,entries:[...]}]}`。`survey_memory` 简记已确认的组件关系、
+  纯参数不建任务的理由和未决问题；入口放在所属 Region 内，模型不重复提交 `region_name`，也不提交新 entry ID。框架先逐项接受 Region，再在有候选时安排一次无 GUI 动作的
   `review_entries` 交给独立 Entry Reviewer 批量筛选；每项正式入口使用简短 `operation` 表示用户操作、`subject`
-  表示语义对象，`target` 只保存当前可点击的代表目标。重复内容实例或仅参数值不同的同质操作只保留一个代表，不同效果
-  仍保持为不同操作。只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
+  表示语义对象，`target` 只保存当前可点击的代表目标。只有能获得未知功能信息的操作才建任务；重复内容实例只保留一个
+  代表，文字与附属图标也仅在预期直接效果相同时合并，不能按相邻位置强制合并。只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
   额外回放 `accepted/created_entries` 状态；被拒项目转换为“什么未写入、为什么、如何修正”的自然语言反馈。
   页面 owner 不合法时只拒绝该 update；单个坏项不回滚同批好项，也不阻止同轮独立有效动作。若某 Region
   请求完成但同批该区入口被拒，其他 Region 字段照常接受，`coverage_complete=true` 延后。`scroll` 只使用

@@ -369,7 +369,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   报告页面身份和摘要。
 - Region 与 Entry 只由主 Agent 的 `page_update` 写入。主 Agent 先扫描可能交互的组件组，再只登记直接结果会显露
   新功能表面或控件组、改变其他 Region 结果，或解决明确交互歧义的操作；进入内容详情、选择或编辑模式、菜单和
-  对话框也属于新功能表面。纯参数选择和语义清楚的普通状态切换不建任务，其组件关系和理由写入 `survey_memory`。
+  对话框也属于新功能表面。只修改当前组件或待提交表单字段值的增减、文字、开关、选项和选择器是纯参数；打开纯候选值列表也不是新功能表面。这些操作不建任务，关系和理由写入 `survey_memory`；会将整份配置应用到其他 Region 的确认或提交仍符合信息条件。
   当前已可直接输入且最终动作需要 `input_text` 的字段才标记 `control_type=input`；需要先点击显露输入框的目标仍是
   普通控件。`entries=[]` 合法，静态内容不能回退合成为任务。同质 Entry 须由 Agent 显式给出 occurrence
   或已登记代表关系。若当前精确 State 整页没有功能 Region，`record_regions` 中无纠正的 `regions=[]` 会登记该 State
@@ -429,7 +429,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   entry-coverage audit 时，scheduler 下一轮进入 `review_entries`：独立入口复核器查看最新完整截图、精确
   `(Region,operation,subject,target)` 候选、待审 Region、`survey_memory` 和主 Agent 理由。它先独立扫描待审区域的
   交互组件组，再比较候选，只保留符合上述未知功能信息条件的安全操作，并把截图中明确漏报且属于这些 Region 的目标
-  写入穷尽的 `independent_entries`。候选不是可见控件的封闭清单；同一组件的文字与附属图标只有预期直接效果相同才
+  写入穷尽的 `independent_entries`。每个原候选还必须显式分到 `independent_entries`、`non_task_entries` 或 `deferred_entries` 之一；runtime 拒绝重复分类、越界的非候选和未分类原候选。`non_task_entries` 只保存精确 Region/target，丢弃理由仍由 Reviewer 的简短自然语言 `reason` 按组件组说明，不复制完整入口结构。候选不是可见控件的封闭清单；同一组件的文字与附属图标只有预期直接效果相同才
   合并，不能仅按相邻位置强制合并。runtime 自行区分
   原候选保留项与新增项。提案与裁决一致时，
   普通候选批仍只需首次 Reviewer 调用；若 Reviewer 丢弃了主 Agent 候选，或认为主 Agent 理由与裁决不一致，则进入
@@ -455,8 +455,8 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   分别从 `target`、所属 Region 回退 `operation`、`subject`。
   `operation` 和 `subject` 会投影给入口审核器、主 Agent 当前任务、共享 Region 候选、同 Region 待办、点击复核和可读历史。
   共享 Region 覆盖签名精确使用 `operation + subject + control_type + target`，框架不做模糊文字归并；语义相同但入口身份不同的
-  可见控件仍分别保留，只有主 Agent 或复核器根据通用同质条件显式裁决后才复用结果。
-  keep/add/defer 都为空合法。
+  可见控件仍分别保留，只有主 Agent 或复核器根据通用同质条件显式裁决后才复用结果。共享 Region 中的入口等价必须同时核对 `operation`、`subject`、控件角色和当前激活上下文；图标、文字、位置或 Page 相同/不同本身都不足以绑定。
+  keep/add/non-task/defer 都为空合法。
   补项不能在复核阶段新建 Region。框架不按字符串替 Reviewer 分类，也不逐项调 specialist；但完成检查要求每个
   `coverage_complete=true` Region 在 `autonomous_regions.json.entry_review_audits` 中有 accepted audit。显式正数
   `max_actions` 已耗尽时仍允许完成这次无 GUI 复核，然后再按上限停止。

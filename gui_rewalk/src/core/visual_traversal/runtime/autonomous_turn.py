@@ -108,6 +108,7 @@ class PageUpdate:
 @dataclass(frozen=True)
 class EntryReview:
     independent_entries: List[Dict[str, str]] = field(default_factory=list)
+    non_task_entries: Optional[List[Dict[str, str]]] = None
     deferred_entries: List[Dict[str, str]] = field(default_factory=list)
     deferred_regions: List[str] = field(default_factory=list)
 
@@ -263,7 +264,9 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
     if not isinstance(value, dict):
         return None, "entry_review must be an object or null"
     fields = ("independent_entries", "deferred_entries")
-    unknown = sorted(set(value) - {*fields, "deferred_regions"})
+    unknown = sorted(set(value) - {
+        *fields, "non_task_entries", "deferred_regions",
+    })
     if unknown:
         return None, f"entry_review has unsupported fields: {unknown}"
     parsed: Dict[str, List[Dict[str, str]]] = {}
@@ -325,6 +328,31 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
                     entry["equivalence_reason"] = equivalence_reason[:500]
             entries.append(entry)
         parsed[field_name] = entries
+    raw_non_tasks = value.get("non_task_entries")
+    non_task_entries: Optional[List[Dict[str, str]]] = None
+    if raw_non_tasks is not None:
+        if not isinstance(raw_non_tasks, list):
+            return None, "entry_review.non_task_entries must be an array"
+        non_task_entries = []
+        for index, raw in enumerate(raw_non_tasks):
+            if not isinstance(raw, dict):
+                return None, (
+                    f"entry_review.non_task_entries[{index}] must be an object")
+            unknown_item = sorted(set(raw) - {"region_name", "target"})
+            if unknown_item:
+                return None, (
+                    f"entry_review.non_task_entries[{index}] has unsupported "
+                    f"fields: {unknown_item}")
+            region_name = str(raw.get("region_name") or "").strip()
+            target = str(raw.get("target") or "").strip()
+            if not region_name or not target:
+                return None, (
+                    "entry_review.non_task_entries require non-empty "
+                    "region_name and target")
+            non_task_entries.append({
+                "region_name": region_name[:160],
+                "target": target[:160],
+            })
     raw_deferred_regions = value.get("deferred_regions")
     if not isinstance(raw_deferred_regions, list):
         return None, "entry_review.deferred_regions must be an array"
@@ -336,6 +364,7 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
         deferred_regions.append(raw.strip()[:160])
     return EntryReview(
         independent_entries=parsed["independent_entries"],
+        non_task_entries=non_task_entries,
         deferred_entries=parsed["deferred_entries"],
         deferred_regions=deferred_regions,
     ), ""

@@ -73,8 +73,13 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "复核意见若与此冲突" in SURVEY_PAGE_PROMPT
     assert "不得靠改名为工具栏或操作区绕过" in SURVEY_PAGE_PROMPT
     assert "扫描区域内可能交互的组件组" in SURVEY_PAGE_PROMPT
-    assert "内容详情、选择或编辑模式" in SURVEY_PAGE_PROMPT
-    assert "survey_memory 简记组件关系和理由" in SURVEY_PAGE_PROMPT
+    assert "内容详情、编辑模式" in SURVEY_PAGE_PROMPT
+    assert "survey_memory 简记关系和理由" in SURVEY_PAGE_PROMPT
+    assert "只修改当前组件或表单字段的值" in SURVEY_PAGE_PROMPT
+    assert "未试过具体值或反馈" in SURVEY_PAGE_PROMPT
+    assert "确认或提交操作若会把结果应用到其他区域" in (
+        SURVEY_PAGE_PROMPT)
+    assert "reason 先按组件组" in SURVEY_PAGE_PROMPT
     assert "同一交互模板、意图和预期效果" in SURVEY_PAGE_PROMPT
     assert "same_group_as" in SURVEY_PAGE_PROMPT
     assert "operation 描述用户操作" in SURVEY_PAGE_PROMPT
@@ -141,11 +146,19 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     assert "独立交互目标复核器" in prompt
     assert "先扫描最新截图中被审核区域的交互组件组" in prompt
     assert "候选不是封闭清单" in prompt
-    assert "详情、选择或编辑模式" in prompt
+    assert "详情、编辑模式" in prompt
     assert "纯参数" in prompt
+    assert "只修改当前待提交配置值的参数候选" in prompt
+    assert "修改待提交配置不等于改变其他区域" in prompt
+    assert "可见、核心、可独立操作" in prompt
+    assert "control_type 只在目标已符合信息条件后分类" in prompt
+    assert "写入 non_task_entries" in prompt
+    assert "页面异同、同区块、图标、文字、位置或落地页相似" in prompt
+    assert "确认或提交整个配置除外" in prompt
+    assert "subject 不同且截图不能证明同义" in prompt
     assert "安全只判断当前直接动作" in prompt
-    assert "同一组件的文字与附属图标" in prompt
-    assert "先点击才能显露输入框的目标仍是 control" in prompt
+    assert "文字与附属图标仅在预期直接效果相同时合并" in prompt
+    assert "先点击显露输入框的目标仍是 control" in prompt
     assert "每个入口只能归属一个功能区域" in prompt
     assert "不能按距离猜测" in prompt
     assert "deferred_regions" in prompt

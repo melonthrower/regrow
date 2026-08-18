@@ -455,11 +455,15 @@ def _review_registered_entry_dispute(
             "独立 Entry Reviewer 本轮没有返回可用判断；争议已记录，但原有 "
             "Entry 及其证据均未改变。",
         )
-    review, parse_issue = _parse_entry_review({
+    review_payload = ({
         "independent_entries": raw_output.get("independent_entries"),
         "deferred_entries": raw_output.get("deferred_entries"),
         "deferred_regions": raw_output.get("deferred_regions"),
     } if isinstance(raw_output, dict) else raw_output)
+    if isinstance(raw_output, dict) and "non_task_entries" in raw_output:
+        review_payload["non_task_entries"] = raw_output.get(
+            "non_task_entries")
+    review, parse_issue = _parse_entry_review(review_payload)
     reviewer_output = deepcopy(raw_output) if isinstance(raw_output, dict) else {
         "raw": str(raw_output)[:800],
     }
@@ -478,8 +482,11 @@ def _review_registered_entry_dispute(
     deferred_keys = {
         _entry_review_key(item) for item in review.deferred_entries
     }
+    non_task_keys = {
+        _entry_review_key(item) for item in (review.non_task_entries or [])
+    }
     unexpected_keys = sorted(
-        (independent_keys | deferred_keys) - {exact_key})
+        (independent_keys | deferred_keys | non_task_keys) - {exact_key})
     if unexpected_keys:
         return result(
             "not_reviewed",
@@ -487,11 +494,22 @@ def _review_registered_entry_dispute(
             "the ledger is unchanged.",
             reviewer_output=reviewer_output,
         )
-    if exact_key in independent_keys and exact_key in deferred_keys:
+    classifications = sum(
+        exact_key in keys
+        for keys in (independent_keys, deferred_keys, non_task_keys)
+    )
+    if classifications > 1:
         return result(
             "not_reviewed",
-            "The reviewer both retained and deferred the exact Entry; the "
+            "The reviewer classified the exact Entry more than once; the "
             "ledger is unchanged.",
+            reviewer_output=reviewer_output,
+        )
+    if review.non_task_entries is not None and classifications == 0:
+        return result(
+            "not_reviewed",
+            "The reviewer did not classify the exact Entry; the ledger is "
+            "unchanged.",
             reviewer_output=reviewer_output,
         )
     unknown_deferred_regions = [

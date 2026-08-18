@@ -290,11 +290,14 @@ def _review_pending_entries(
             ),
         })
         return reason
-    review, parse_issue = _parse_entry_review({
+    review_payload = ({
         "independent_entries": payload.get("independent_entries"),
         "deferred_entries": payload.get("deferred_entries"),
         "deferred_regions": payload.get("deferred_regions"),
     } if isinstance(payload, dict) else payload)
+    if isinstance(payload, dict) and "non_task_entries" in payload:
+        review_payload["non_task_entries"] = payload.get("non_task_entries")
+    review, parse_issue = _parse_entry_review(review_payload)
     if parse_issue:
         return _apply_entry_review(host, None, None, screenshot, history)
     scene = ObservedScene(

@@ -691,18 +691,44 @@ def _apply_entry_review(
     deferred_keys = {
         _entry_review_key(item) for item in review.deferred_entries
     }
+    non_task_keys = {
+        _entry_review_key(item) for item in (review.non_task_entries or [])
+    }
     unknown_deferred = sorted(deferred_keys - candidate_keys)
     if unknown_deferred:
         return reject(
             "entry_review deferred Region/target pairs that were not in the "
             f"pending candidates: {unknown_deferred[:4]}"
         )
-    overlap = sorted(set(independent_by_key) & deferred_keys)
+    unknown_non_tasks = sorted(non_task_keys - candidate_keys)
+    if unknown_non_tasks:
+        return reject(
+            "entry_review marked Region/target pairs as non-tasks that were "
+            f"not in the pending candidates: {unknown_non_tasks[:4]}"
+        )
+    overlap = sorted(
+        (set(independent_by_key) & deferred_keys)
+        | (set(independent_by_key) & non_task_keys)
+        | (deferred_keys & non_task_keys)
+    )
     if overlap:
         return reject(
-            "entry_review cannot both retain and defer the same candidates: "
+            "entry_review cannot classify the same candidate more than once: "
             f"{overlap[:4]}"
         )
+    if review.non_task_entries is not None:
+        unclassified = sorted(
+            candidate_keys - selected_keys - deferred_keys - non_task_keys)
+        if unclassified:
+            return reject(
+                "entry_review did not classify every pending candidate: "
+                f"{unclassified[:4]}",
+                correction=(
+                    "每个原候选必须且只能出现一次：值得探索的写入 "
+                    "independent_entries，已看清但不应成为任务的写入 "
+                    "non_task_entries，看不清的写入 deferred_entries。"
+                ),
+            )
     selected = []
     for item in candidates:
         key = _entry_review_key(item)
@@ -848,14 +874,17 @@ def _apply_entry_review(
         for item in candidates
         if _entry_review_key(item) in deferred_keys
     ]
+    dropped_keys = (
+        non_task_keys if review.non_task_entries is not None else (
+            candidate_keys - selected_keys - deferred_keys)
+    )
     dropped = [
         {
             "region_name": item.get("region_name"),
             "target": item.get("target"),
         }
         for item in candidates
-        if (_entry_review_key(item) not in selected_keys
-            and _entry_review_key(item) not in deferred_keys)
+        if _entry_review_key(item) in dropped_keys
     ]
     deferred_region_keys = {
         _page_key(item.get("region_name")) for item in deferred

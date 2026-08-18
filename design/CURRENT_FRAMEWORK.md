@@ -1247,7 +1247,7 @@ unapproved-Region reports remain absent.
   纯参数不建任务的理由和未决问题；入口放在所属 Region 内，模型不重复提交 `region_name`，也不提交新 entry ID。框架先逐项接受 Region，再在有候选时安排一次无 GUI 动作的
   `review_entries` 交给独立 Entry Reviewer 批量筛选；每项正式入口使用简短 `operation` 表示用户操作、`subject`
   表示语义对象，`target` 只保存当前可点击的代表目标。只有能获得未知功能信息的操作才建任务；重复内容实例只保留一个
-  代表，文字与附属图标也仅在预期直接效果相同时合并，不能按相邻位置强制合并。只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
+  代表，文字与附属图标也仅在预期直接效果相同时合并，不能按相邻位置强制合并。只修改当前组件或待提交表单字段值的增减、文字、开关、选项和选择器属于参数；仅展示候选值不算新功能表面，但会将整份配置应用到其他区域的确认或提交仍是候选。Entry Reviewer 对每个原候选显式三分：保留到 `independent_entries`、已看清但不建任务的放入 `non_task_entries`、看不清的放入 `deferred_entries`；runtime 校验每个原候选只出现一次。只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
   额外回放 `accepted/created_entries` 状态；被拒项目转换为“什么未写入、为什么、如何修正”的自然语言反馈。
   页面 owner 不合法时只拒绝该 update；单个坏项不回滚同批好项，也不阻止同轮独立有效动作。若某 Region
   请求完成但同批该区入口被拒，其他 Region 字段照常接受，`coverage_complete=true` 延后。`scroll` 只使用
@@ -1274,6 +1274,7 @@ unapproved-Region reports remain absent.
   `shared_region_entries` 中本轮前已存在的精确编号绑定同一规范入口：未验证代表只合并任务身份，已验证代表才同时
   复用真实结果。若一个已经登记但尚未绑定的精确 `explore_entry` 任务后来取得了已验证候选，它仍可调用
   `reuse_entry_result` 建立推断关系。两条路径都要求明确的主代理或审核器裁决和相同 `region_ref`，框架不按字符串猜测。
+  入口等价还必须同时匹配 `operation`、`subject`、控件角色和当前激活上下文；相同图标、文字、位置或不同 Page 本身都不能证明功能等价。
   accepted Entry Review 会为共享 Region 发布一个按 `operation + subject + control_type + target` 精确归一化的覆盖版本，
   不按文字相近程度猜测同质关系。只有动作前后批量 Region
   Mapping 明确给出一对一持续关系，且新 occurrence 报告的入口签名与来源版本完全一致时，才继承该调查/审核覆盖；普通

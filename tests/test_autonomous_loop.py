@@ -6411,21 +6411,26 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     assert schema["properties"]["action"] == {"type": "null"}
     assert "page_update" not in schema["properties"]
     assert schema["properties"]["entry_review"]["anyOf"][0]["required"] == [
-        "independent_entries", "deferred_entries", "deferred_regions",
+        "independent_entries", "non_task_entries", "deferred_entries",
+        "deferred_regions",
     ]
     review_properties = schema["properties"]["entry_review"]["anyOf"][0][
         "properties"
     ]
     independent_description = review_properties["independent_entries"]["description"]
     deferred_description = review_properties["deferred_entries"]["description"]
+    non_task_description = review_properties["non_task_entries"]["description"]
     assert "当前可见、安全、不同质" in independent_description
     assert "候选漏报的操作" in independent_description
-    assert "纯参数选择不保留" in independent_description
+    assert "纯参数操作不保留" in independent_description
+    assert "表单字段值" in independent_description
+    assert "增减方向不同不算不同质" in independent_description
     independent_item = review_properties["independent_entries"]["items"]
     assert independent_item["required"] == [
         "region_name", "target", "operation", "subject",
     ]
     assert "obscured, cropped, or visually unclear" in deferred_description
+    assert "Every original candidate" in non_task_description
     assert "missed_entries" not in review_properties
 
     payload = {
@@ -6442,6 +6447,7 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
         ),
         "entry_review": {
             "independent_entries": [],
+            "non_task_entries": [],
             "deferred_entries": [],
             "deferred_regions": [],
         },
@@ -6453,7 +6459,8 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     assert error == ""
     assert turn is not None
     assert turn.entry_review == loop.EntryReview(
-        independent_entries=[], deferred_entries=[], deferred_regions=[])
+        independent_entries=[], non_task_entries=[], deferred_entries=[],
+        deferred_regions=[])
     assert turn.page_update is None
     assert turn.decision.action == "NONE"
     assert turn.registration.matched_page_name == "Timer"
@@ -7936,7 +7943,13 @@ def test_dropped_entry_candidates_require_main_agent_revision_before_coverage(
 
     issue = loop._apply_entry_review(
         runtime,
-        loop.EntryReview(independent_entries=[]),
+        loop.EntryReview(
+            independent_entries=[],
+            non_task_entries=[{
+                "region_name": "Timer setup controls",
+                "target": target,
+            } for target in internal_targets],
+        ),
         scene,
         screenshot,
         history,

@@ -149,7 +149,8 @@ _PAGE_REGION_SCHEMA = {
             "items": _NEW_ENTRY_SCHEMA,
             "description": (
                 "该区域中当前可见、安全、不同质且能取得尚未知功能信息的"
-                "操作；纯参数选择只写入 survey_memory。每项用 target 提供"
+                "操作；只修改当前组件或表单字段值的操作只写入 "
+                "survey_memory，字段、参数值或增减方向不同不算不同质。每项用 target 提供"
                 "一个代表目标，框架自动绑定到父区域。"
             ),
         },
@@ -203,7 +204,8 @@ _ENTRY_REVIEW_SCHEMA = {
                         "type": "string",
                         "description": (
                             "Exact shared_region_entries entry_id when this "
-                            "visible target is another occurrence of that Entry."
+                            "visible target has the same operation, subject, "
+                            "control role and function in the active context."
                         ),
                     },
                     "equivalence_reason": {
@@ -223,8 +225,28 @@ _ENTRY_REVIEW_SCHEMA = {
                 "被审核区域中所有当前可见、安全、不同质，且其直接结果能"
                 "显露新功能表面、改变其他区域结果或解决明确交互歧义的"
                 "操作。既包含仍成立的原候选，也包含候选漏报的操作；漏报"
-                "项必须使用已有审核区域名。纯参数选择不保留；重复内容实例"
+                "项必须使用已有审核区域名。只修改当前组件或表单字段值的"
+                "纯参数操作不保留，字段、参数值或增减方向不同不算不同质；重复内容实例"
                 "只保留一个代表目标，不同意图或不同结果保持为不同操作。"
+            ),
+        },
+        "non_task_entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "region_name": {"type": "string"},
+                    "target": {"type": "string"},
+                },
+                "required": ["region_name", "target"],
+                "additionalProperties": False,
+            },
+            "description": (
+                "Every original candidate that is visible enough to judge but "
+                "does not qualify as an exploration task, including pure "
+                "parameters, static or unsafe controls. Use the exact original "
+                "Region and target; do not add screenshot controls that the "
+                "main Agent did not propose."
             ),
         },
         "deferred_entries": {
@@ -269,7 +291,8 @@ _ENTRY_REVIEW_SCHEMA = {
         },
     },
     "required": [
-        "independent_entries", "deferred_entries", "deferred_regions",
+        "independent_entries", "non_task_entries", "deferred_entries",
+        "deferred_regions",
     ],
     "additionalProperties": False,
 }
@@ -297,8 +320,8 @@ ENTRY_REVIEW_RESPONSE_SCHEMA = {
         },
     },
     "required": [
-        "independent_entries", "deferred_entries", "deferred_regions",
-        "reason_consistent", "reason",
+        "independent_entries", "non_task_entries", "deferred_entries",
+        "deferred_regions", "reason_consistent", "reason",
     ],
     "additionalProperties": False,
 }

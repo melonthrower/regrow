@@ -92,7 +92,7 @@ def _entry_review_feedback_text(record: Dict[str, Any]) -> str:
     ]
     if pairs("deferred") != "无" or deferred_regions:
         lines.append(
-            "- 延期只表示当前截图证据不足：保留相应 Region 和候选待办，先取得新的清晰截图再复核；不能用 omitted_regions 删除或据此关闭覆盖。"
+            "- 延期表示当前证据不足，或目标有功能价值但正因可见前置条件而不可执行；保留相应 Region 和候选待办，取得真实新证据后再复核，不能据此关闭覆盖。"
         )
     status = str(record.get("status") or "")
     if status in {"disagreement", "final_disagreement"}:
@@ -160,6 +160,11 @@ def _model_page_correction_text(item: Dict[str, Any]) -> str:
     ]
     if proposed_regions:
         lines.append("上一份提案中的 Region：" + "；".join(proposed_regions))
+    if item.get("fixed_evidence_frame") is True:
+        lines.append(
+            "本次区域讨论若附有固定证据截图，区域划分只依据该图；当前最新"
+            "截图仅用于判断是否出现了需要另行处理的临时变化。"
+        )
     lines.append(
         "请先独立说明当前截图中的相关可见事实，再逐项接受或反驳 Reviewer "
         "意见，并重新提交完整提案。"

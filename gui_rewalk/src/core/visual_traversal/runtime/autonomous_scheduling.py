@@ -224,9 +224,21 @@ def _page_survey_needs(
             return []
         return [("page_has_no_region_map", "", "record_regions")]
     needs: List[tuple[str, str, str]] = []
+    page_audits = host.entry_review_audits.get(_page_key(page_name)) or {}
     for region in regions:
         if not region.get("coverage_complete"):
             region_name = str(region.get("name") or "")
+            audit = page_audits.get(_page_key(region_name)) or {}
+            try:
+                audit_generation = int(
+                    audit.get("discussion_evidence_generation", -1))
+            except (TypeError, ValueError):
+                audit_generation = -1
+            if (
+                audit.get("status") == "deferred"
+                and audit_generation == host.entry_review_evidence_generation
+            ):
+                continue
             occurrence_state_ids = _region_probe_state_ids(
                 host, page_name, region_name)
             needs.append((

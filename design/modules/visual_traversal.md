@@ -263,10 +263,10 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
 - 独立 Entry Reviewer 只返回一份穷尽的 `independent_entries`：既包含仍成立的原始候选，也包含待审正式 Region
   中页面调查漏掉的新可见入口。runtime 用它与原候选的交集/差集推导保留项和补项，不再要求模型把同一类有效入口
   拆进 `independent_entries` 与 `missed_entries` 两个数组。补项必须与同一 Region 的已有候选明确不同；部分遮挡、
-  别名、另一种描述或 `leftmost/rightmost` 等纯位置称呼不能把已有候选重新登记为新 entry。看不清的原候选进入
+  别名、另一种描述或 `leftmost/rightmost` 等纯位置称呼不能把已有候选重新登记为新 entry。看不清，或有探索价值但因当前可见前置状态暂不可执行的原候选进入
   `deferred_entries`；若遮挡使某个已提交 Region 无法检查是否漏掉未被
   主 Agent 提名的主要入口，则用 `deferred_regions` 保持整个 Region incomplete。明确延期会按 Page/Region 保存当前
-  frame id；同一字节截图的后续 Reviewer 波动不能把它重新完成，新帧才可复查并清除标记。保留已有候选仍使用其
+  frame id 和证据代；同一证据代不再派发该 Region，只有已验证的界面变化产生新证据代后才复查。保留已有候选仍使用其
   原始 Region/target 对，真实明确漏项继续允许补入。`deferred_regions` 仅能影响本轮
   `coverage_audit_regions`；范围外的保守延期会留下 normalization 轨迹后被忽略，既不改写账本，也不触发相同
   Reviewer 回复的重试循环。请求中的正式区域、候选、`known_entries` 和 `shared_region_entries` 均只包含
@@ -429,7 +429,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   entry-coverage audit 时，scheduler 下一轮进入 `review_entries`：独立入口复核器查看最新完整截图、精确
   `(Region,operation,subject,target)` 候选、待审 Region、`survey_memory` 和主 Agent 理由。它先独立扫描待审区域的
   交互组件组，再比较候选，只保留符合上述未知功能信息条件的安全操作，并把截图中明确漏报且属于这些 Region 的目标
-  写入穷尽的 `independent_entries`。每个原候选还必须显式分到 `independent_entries`、`non_task_entries` 或 `deferred_entries` 之一；runtime 拒绝重复分类、越界的非候选和未分类原候选。`non_task_entries` 只保存精确 Region/target，丢弃理由仍由 Reviewer 的简短自然语言 `reason` 按组件组说明，不复制完整入口结构。候选不是可见控件的封闭清单；同一组件的文字与附属图标只有预期直接效果相同才
+  写入穷尽的 `independent_entries`。每个原候选还必须显式分到 `independent_entries`、`non_task_entries` 或 `deferred_entries` 之一；runtime 拒绝重复分类、越界的非候选和未分类原候选。`non_task_entries` 只表示已看清且没有后续探索价值的候选；功能有价值但因当前可见前置状态不可执行的候选必须延期。两类记录都只保存精确 Region/target，理由仍由 Reviewer 的简短自然语言 `reason` 按组件组说明，不复制完整入口结构。候选不是可见控件的封闭清单；同一组件的文字与附属图标只有预期直接效果相同才
   合并，不能仅按相邻位置强制合并。runtime 自行区分
   原候选保留项与新增项。提案与裁决一致时，
   普通候选批仍只需首次 Reviewer 调用；若 Reviewer 丢弃了主 Agent 候选，或认为主 Agent 理由与裁决不一致，则进入
@@ -474,9 +474,7 @@ semantic traversal 的默认首屏/落地感知合同。唯一例外是图中尚
   但 `survey_region` 已派发 Region A 时，当前 `page_update` 必须实际包含 A。只提交 sibling 的更新整批拒绝，A 的
   correction 与所有正式 Region/entry 账本保持原样，该拒绝计入统一 5-per-task/10-per-run 无进展边界。A 与 sibling
   同批提交仍按上述批量合同处理，不增加逐 Region 强制往返。
-  Region Reviewer 第三次拒绝在同一完整截图上保持 final，第四次同帧提案不再消耗 Reviewer。只有最新 PNG 字节帧
-  已与 final rejection 的帧不同，runtime 才定点移除该页顶层 exhausted Region 讨论、记录
-  `region_review_discussion_reopened` 并从 attempt 1 重开；其他 Region/entry correction 全部保留。
+  一轮 Region Reviewer 讨论固定使用首次提案的完整截图，主 Agent 修订时也得到该固定证据。第三次拒绝在同一证据代保持 final；只有已验证的界面变化产生新证据代，runtime 才定点移除该页顶层 exhausted Region 讨论、记录 `region_review_discussion_reopened` 并从 attempt 1 重开；其他 Region/entry correction 全部保留。
 - 公开协议每轮允许一个 `CALL_TOOL`；若只需报告观察或当前页增量，`action` 可以为 `null`。两类任务共享
   `page_identity/report_record_error/handle_interruption/click/hover/scroll/navigate`；`explore_entry` 另有
   `reuse_entry_result/defer_current_task`，且仅在该精确 Entry 的 `control_type=input` 时开放 `input_text`。

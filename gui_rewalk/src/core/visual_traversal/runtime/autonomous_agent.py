@@ -627,7 +627,11 @@ class CodexAutonomousAgent:
                 request.get("previous_proposed_regions") or []
             ),
             "omitted_regions": request.get("omitted_regions") or [],
-            "image_order": ["图1：当前最新完整截图"],
+            "image_order": [(
+                "图1：本次区域讨论首次提案的固定完整证据截图"
+                if request.get("fixed_evidence") is True else
+                "图1：当前最新完整截图"
+            )],
         }
         screenshots = [bytes(current)]
         attempt = max(1, int(request.get("review_attempt") or 1))
@@ -664,12 +668,12 @@ class CodexAutonomousAgent:
             if old_reason:
                 conversation.append("上一轮 Reviewer 的完整理由：" + old_reason)
             conversation.append(
-                "主 Agent 已用本轮完整提案和理由作出回应；请依据最新截图逐项复核，"
+                "主 Agent 已用本轮完整提案和理由作出回应；请依据固定证据截图逐项复核，"
                 "不要只重复上一轮结论。")
             proposal["review_conversation"] = "\n".join(conversation)
         elif attempt > 1:
             proposal["review_conversation"] = (
-                f"这是第 {attempt} 次复核，最多 {limit} 次。请依据最新截图重新"
+                f"这是第 {attempt} 次复核，最多 {limit} 次。请依据固定证据截图重新"
                 "审核整份提案，并用自然语言解释本轮结论。"
             )
         prompt = (

@@ -726,7 +726,8 @@ def _apply_entry_review(
                 correction=(
                     "每个原候选必须且只能出现一次：值得探索的写入 "
                     "independent_entries，已看清但不应成为任务的写入 "
-                    "non_task_entries，看不清的写入 deferred_entries。"
+                    "non_task_entries；看不清，或有探索价值但因当前前置"
+                    "状态不可执行的写入 deferred_entries。"
                 ),
             )
     selected = []

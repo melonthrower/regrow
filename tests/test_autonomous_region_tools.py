@@ -33,7 +33,7 @@ def _update(
 
 
 def test_region_reviewer_uses_shared_surface_and_stable_region_contract() -> None:
-    assert "只复核最新完整截图上的当前区域划分" in REGION_REVIEW_PROMPT
+    assert "只复核本轮固定完整证据截图上的当前区域划分" in REGION_REVIEW_PROMPT
     assert "不做跨页面区域映射" in REGION_REVIEW_PROMPT
     assert "不是矩形范围、位置或单个按钮" in REGION_REVIEW_PROMPT
     assert "不能仅因动作不同或本次漏报就拆成新区域" in REGION_REVIEW_PROMPT

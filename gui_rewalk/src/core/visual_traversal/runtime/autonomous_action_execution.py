@@ -990,6 +990,7 @@ def _settle_pending_action(
         and pending.source.screenshot != scene.screenshot
     ):
         host.entry_review_evidence_generation += 1
+        host.region_review_screenshots.clear()
         before_region_state = host.region_states.get(_page_key(source_page))
         before_regions = (
             before_region_state.snapshot().get("regions") or []

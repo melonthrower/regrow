@@ -244,7 +244,9 @@ _ENTRY_REVIEW_SCHEMA = {
             "description": (
                 "Every original candidate that is visible enough to judge but "
                 "does not qualify as an exploration task, including pure "
-                "parameters, static or unsafe controls. Use the exact original "
+                "parameters, static or unsafe controls. A functionally useful "
+                "candidate that is only temporarily unavailable is deferred, "
+                "not a non-task. Use the exact original "
                 "Region and target; do not add screenshot controls that the "
                 "main Agent did not propose."
             ),
@@ -270,7 +272,9 @@ _ENTRY_REVIEW_SCHEMA = {
             "description": (
                 "Exact pending candidate pairs that cannot be judged from the "
                 "current screenshot because the actual control is obscured, "
-                "cropped, or visually unclear. Do not defer candidates that "
+                "cropped, or visually unclear, or that remain functionally "
+                "useful but cannot be executed in the current visible state "
+                "until a prerequisite is satisfied. Do not defer candidates that "
                 "are visibly auxiliary, dangerous, or window-management controls."
             ),
         },
@@ -307,7 +311,9 @@ ENTRY_REVIEW_RESPONSE_SCHEMA = {
                 "screenshot and the reviewer's keep/drop/defer decisions. Return "
                 "false when the reason calls a dropped candidate explorable or "
                 "calls a retained candidate non-explorable, or claims complete "
-                "coverage for a deferred Region."
+                "coverage for a deferred Region. Keep this true when the main "
+                "Agent identified the function correctly and the reviewer only "
+                "changes an unavailable candidate from keep to defer."
             ),
         },
         "reason": {

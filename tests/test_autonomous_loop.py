@@ -2926,6 +2926,24 @@ def test_third_region_review_rejection_is_final(tmp_path) -> None:
         ),
     )
 
+    assert reviewed is None and review_issue
+    assert reopened_requests == []
+
+    runtime.entry_review_evidence_generation += 1
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime,
+        proposal,
+        loop.ObservedScene(
+            state_id="state-world", screenshot=changed_screenshot,
+            page_name=page_name, is_new=False,
+        ),
+        changed_screenshot,
+        history,
+        main_agent_reason=(
+            "A verified changed GUI action supplied new visual evidence."
+        ),
+    )
+
     assert review_issue == "" and reviewed == proposal
     assert len(reopened_requests) == 1
     assert reopened_requests[0]["review_attempt"] == 1
@@ -2933,6 +2951,68 @@ def test_third_region_review_rejection_is_final(tmp_path) -> None:
     assert history[-2]["kind"] == "region_review_discussion_reopened"
     assert history[-1]["status"] == "accepted"
     assert "world" not in runtime.page_update_corrections
+
+
+def test_region_review_reuses_first_evidence_across_passive_frame_drift(
+    tmp_path,
+) -> None:
+    first_screenshot = _png("white")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": first_screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="World", summary="World clocks", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=first_screenshot,
+    )
+    assert issue == ""
+    proposal = loop.PageUpdate(
+        page_name="World",
+        regions=[{"name": "Main", "coverage_complete": True}],
+    )
+    requests = []
+
+    def reviewer(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return {
+                "decision": "revise",
+                "issues": ["The navigation group is missing."],
+                "reason": "Revise the partition using the visible tabs.",
+            }
+        return {
+            "decision": "accept",
+            "issues": [],
+            "reason": "The revised partition accounts for the visible tabs.",
+        }
+
+    runtime.region_reviewer = reviewer
+    history = []
+    first_scene = loop.ObservedScene(
+        state_id="state-world", screenshot=first_screenshot,
+        page_name=page_name, is_new=True,
+    )
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, proposal, first_scene, first_screenshot, history,
+        main_agent_reason="The visible surface has one content Region.",
+    )
+    assert reviewed is None and review_issue
+
+    drifted_screenshot = _png("black")
+    drifted_scene = loop.ObservedScene(
+        state_id="state-world", screenshot=drifted_screenshot,
+        page_name=page_name, is_new=False,
+    )
+    reviewed, review_issue = loop._review_region_proposal(
+        runtime, proposal, drifted_scene, drifted_screenshot, history,
+        main_agent_reason="The fixed evidence supports the revised partition.",
+    )
+
+    assert review_issue == "" and reviewed == proposal
+    assert len(requests) == 2
+    assert requests[0]["current_screenshot"] == first_screenshot
+    assert requests[1]["current_screenshot"] == first_screenshot
+    assert requests[1]["fixed_evidence"] is True
+    assert "world" not in runtime.region_review_screenshots
 
 
 def test_approved_renamed_region_clears_old_item_correction(tmp_path) -> None:
@@ -6430,7 +6510,9 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
         "region_name", "target", "operation", "subject",
     ]
     assert "obscured, cropped, or visually unclear" in deferred_description
+    assert "until a prerequisite is satisfied" in deferred_description
     assert "Every original candidate" in non_task_description
+    assert "temporarily unavailable is deferred" in non_task_description
     assert "missed_entries" not in review_properties
 
     payload = {
@@ -8206,16 +8288,21 @@ def test_entry_review_defers_obscured_candidate_and_reopens_owner_region(
     region = loop._region_state(runtime, "World").region(
         "Top Navigation Bar")
     assert region is not None and region["coverage_complete"] is False
-    assert history[-1]["deferred"] == [{
-        "region_name": "Top Navigation Bar",
-        "target": "Alarms tab",
-    }]
+    assert [item["target"] for item in history[-1]["deferred"]] == [
+        "Alarms tab",
+    ]
     assert history[-1]["frame_id"] == loop.screenshot_frame_id(screenshot)
     assert history[-1]["dropped"] == []
-    loop._sync_exploration_task(runtime)
-    assert runtime.exploration_task is not None
-    assert runtime.exploration_task.phase == "survey_region"
-    assert runtime.exploration_task.region_name == "Top Navigation Bar"
+    assert _page_survey_need(
+        runtime, "World", state_id="state-world") == ("", "", "")
+
+    runtime.entry_review_evidence_generation += 1
+    assert _page_survey_need(
+        runtime, "World", state_id="state-world") == (
+            "region_has_not_been_fully_inspected",
+            "Top Navigation Bar",
+            "survey_region",
+        )
 
 
 def test_entry_review_defers_obscured_region_when_missing_entry_is_not_named(

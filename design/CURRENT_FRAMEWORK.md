@@ -116,10 +116,9 @@ Reviewer 判定等价项 different 时清空该 ref 并按独立 Region 写入�
 裁决一致。候选在复核前没有 entry ID、
 不会派发任务；保留项和补项都为空也合法。复核后框架
 将补项限制为与同一 Region 全部候选都明确不同的可见控件；已有候选的遮挡状态、别名、另一种描述或纯位置
-称呼不创建新 entry。看不清的原候选进入 `deferred_entries`；即使主 Agent 没有提名被盖控件，只要当前整图仍
+称呼不创建新 entry。看不清，或有探索价值但因当前可见前置状态暂不可执行的原候选进入 `deferred_entries`；即使主 Agent 没有提名被盖控件，只要当前整图仍
 无法核验某个已提交 Region 的入口覆盖，Reviewer 可把精确 Region 名放入 `deferred_regions`。两类延期都保持所属
-Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保存 Reviewer 明确延期的帧，同一字节截图
-不能用后续波动结论重新完成该 Region，新帧到来后才能复查并清除标记。
+Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保存 Reviewer 明确延期的帧。同一证据代不重复派发该 Region；只有已验证的界面变化产生新证据代后才复查，后台刷新或通知等被动像素变化不会解锁延期。
 `deferred_regions` 只对本轮 `coverage_audit_regions` 生效；Reviewer 若保守地附带了审计范围外的 Region，runtime
 将其记录为无效的越界延期并忽略，不改写该 Region 原有的 incomplete/complete 事实，也不因此重试同一 Reviewer。
 聚焦复核的动态数据只投影 `coverage_audit_regions` 内的正式区域、候选、已有入口和共享区块入口；完整截图仍保留。
@@ -396,9 +395,7 @@ State 路线，任务不会在调用主 Agent 前被过滤；它保持原精确�
 当 scheduler 指定 `survey_region.task.region=A` 时，本轮 `page_update` 必须包含 A；只更新 sibling Region 的整批结果
 以 `survey_region_target_missing` 拒绝，不写 Region/entry 事实、不清除 A 的原 correction，并进入统一无进展拒绝计数。
 A 与同屏 sibling 同批提交仍合法，因此该守卫约束任务对齐而不退回逐 Region 模型调用。
-Region Reviewer 的第三次拒绝只对产生该裁决的完整截图 final；同一截图上的第四次提案不再调用 Reviewer。若后续
-真实交互或干扰恢复产生不同 PNG 字节帧，runtime 只清除该页已 exhausted 的顶层 Region 讨论纠正，记录
-`region_review_discussion_reopened`，并从 attempt 1 按最新截图重开；同页其他 Region/entry correction 不受影响。
+Region Reviewer 的一轮有界讨论固定使用首次提案的完整截图；主 Agent 修订时同时收到该固定证据，后台刷新或通知浮层不会改变本轮划分依据。第三次拒绝只对该证据代 final；只有后续已验证的界面变化产生新证据代，runtime 才清除该页 exhausted 的顶层 Region 讨论纠正、记录 `region_review_discussion_reopened` 并从 attempt 1 按最新截图重开；同页其他 Region/entry correction 不受影响。
 `survey_region` 阶段可在该 Region 的可选自由文本 `survey_memory` 中维护累计调查记忆；内容由主 Agent 自己压缩，
 记录实际语义锚点、连续滚动或展开轨迹、跳跃/不确定区间与仍待检查方向。框架只持久化并在该 Region 的调查上下文
 回传，不按顶部/中部/底部、固定段数或滚动次数解释覆盖，也不在其中重复入口账本。
@@ -1247,7 +1244,7 @@ unapproved-Region reports remain absent.
   纯参数不建任务的理由和未决问题；入口放在所属 Region 内，模型不重复提交 `region_name`，也不提交新 entry ID。框架先逐项接受 Region，再在有候选时安排一次无 GUI 动作的
   `review_entries` 交给独立 Entry Reviewer 批量筛选；每项正式入口使用简短 `operation` 表示用户操作、`subject`
   表示语义对象，`target` 只保存当前可点击的代表目标。只有能获得未知功能信息的操作才建任务；重复内容实例只保留一个
-  代表，文字与附属图标也仅在预期直接效果相同时合并，不能按相邻位置强制合并。只修改当前组件或待提交表单字段值的增减、文字、开关、选项和选择器属于参数；仅展示候选值不算新功能表面，但会将整份配置应用到其他区域的确认或提交仍是候选。Entry Reviewer 对每个原候选显式三分：保留到 `independent_entries`、已看清但不建任务的放入 `non_task_entries`、看不清的放入 `deferred_entries`；runtime 校验每个原候选只出现一次。只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
+  代表，文字与附属图标也仅在预期直接效果相同时合并，不能按相邻位置强制合并。只修改当前组件或待提交表单字段值的增减、文字、开关、选项和选择器属于参数；仅展示候选值不算新功能表面，但会将整份配置应用到其他区域的确认或提交仍是候选。Entry Reviewer 对每个原候选显式三分：保留到 `independent_entries`、已看清且没有后续探索价值的放入 `non_task_entries`、证据不足或有价值但因当前前置状态不可执行的放入 `deferred_entries`；runtime 校验每个原候选只出现一次。只有复核保留项才自动绑定 Page/Region、分配 ID 和进入任务队列。成功 update 不再
   额外回放 `accepted/created_entries` 状态；被拒项目转换为“什么未写入、为什么、如何修正”的自然语言反馈。
   页面 owner 不合法时只拒绝该 update；单个坏项不回滚同批好项，也不阻止同轮独立有效动作。若某 Region
   请求完成但同批该区入口被拒，其他 Region 字段照常接受，`coverage_complete=true` 延后。`scroll` 只使用

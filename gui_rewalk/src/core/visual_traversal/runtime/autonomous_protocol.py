@@ -798,7 +798,7 @@ operation 描述操作，subject 描述对象，target 是可见代表。同质�
 
 shared_region_entries 是当前正式区块的已有规范入口。只有候选的 operation、subject、控件角色、参数意义和当前激活上下文中的功能均一致时，才在 independent_entries 中填写精确 equivalent_to_entry_id 和具体 equivalence_reason。页面异同、同区块、图标、文字、位置或落地页相似都不足以绑定；subject 不同且截图不能证明同义，或存在来源、激活模块或状态冲突时不得绑定。
 
-independent_entries 返回仍成立及截图中明确漏报的项，使用已提供的原始区域名。每个已看清但不建任务的原候选用精确 Region/target 写入 non_task_entries，不枚举主 Agent 未提交的纯参数控件。遮挡、裁切或模糊的原候选写入 deferred_entries，不写 non_task_entries；无法可靠检查覆盖的原区域再写入 deferred_regions。理由与裁决矛盾时令 reason_consistent=false。
+independent_entries 返回仍成立及截图中明确漏报的项，使用已提供的原始区域名。每个已看清且没有后续探索价值的原候选用精确 Region/target 写入 non_task_entries，不枚举主 Agent 未提交的纯参数控件。遮挡、裁切、模糊，或本身有探索价值但因当前可见状态或前置条件暂不可执行的原候选写入 deferred_entries，不写 non_task_entries；无法可靠检查覆盖的原区域再写入 deferred_regions。若主 Agent 对功能语义的判断成立、你只把执行时机从保留改为延期，reason_consistent=true；只有理由与功能裁决或视觉证据矛盾时才为 false。
 
 输出前按这个顺序裁决：先按组件组排除所有只修改当前待提交配置值的参数候选，再审查其余目标。修改待提交配置不等于改变其他区域；只有直接动作本身使屏幕上另一功能区域变化才算，确认或提交整个配置除外。可见、核心、可独立操作、直接输入或打开候选值列表都不能单独证明有未知功能信息。reason 先按组件组说明保留、只记参数、延期或补报的依据。
 """

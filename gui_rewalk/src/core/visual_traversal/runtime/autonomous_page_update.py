@@ -381,7 +381,8 @@ def _update_page_corrections(
                     "proposed_regions", "proposed_entries",
                     "omitted_regions", "baseline_regions",
                     "review", "frame_id", "review_attempt",
-                    "review_exhausted",
+                    "review_exhausted", "review_evidence_generation",
+                    "fixed_evidence_frame",
                 ) if item.get(key) not in (None, "")
             }
     if pending:
@@ -520,6 +521,7 @@ def _region_review_rejection(
     reason: str,
     review: Optional[Dict[str, Any]] = None,
     review_attempt: int,
+    review_screenshot: Optional[bytes] = None,
 ) -> str:
     page_name = scene.page_name if scene is not None else update.page_name
     page_key = _page_key(page_name)
@@ -551,9 +553,11 @@ def _region_review_rejection(
         "omitted_regions": deepcopy(update.omitted_regions),
         "baseline_regions": baseline_regions,
         "review": deepcopy(review) if isinstance(review, dict) else {},
-        "frame_id": (
-            screenshot_frame_id(scene.screenshot) if scene is not None else ""
-        ),
+        "frame_id": screenshot_frame_id(
+            review_screenshot
+            or (scene.screenshot if scene is not None else b"")),
+        "review_evidence_generation": host.entry_review_evidence_generation,
+        "fixed_evidence_frame": True,
         "review_attempt": review_attempt,
         "review_exhausted": exhausted,
     }
@@ -579,7 +583,7 @@ def _region_review_rejection(
                 "this proposal is finally rejected and cannot be committed."
                 if exhausted else
                 "First state the relevant facts independently visible in the "
-                "latest screenshot. Then treat each Reviewer point as a claim: "
+                "fixed evidence screenshot. Then treat each Reviewer point as a claim: "
                 "accept or dispute it with concrete visual evidence and resubmit "
                 "one complete revised Region partition."
             ),
@@ -754,15 +758,14 @@ def _review_region_proposal(
     page_key = _page_key(update.page_name)
     page_corrections = host.page_update_corrections.get(page_key, {}) or {}
     pending_record = page_corrections.get("page_update") or {}
-    previous_attempt = int(pending_record.get("review_attempt") or 0)
+    current_generation = host.entry_review_evidence_generation
+    try:
+        pending_generation = int(
+            pending_record.get("review_evidence_generation"))
+    except (TypeError, ValueError):
+        pending_generation = -1
     if pending_record.get("review_exhausted") is True:
-        rejected_frame_id = str(pending_record.get("frame_id") or "")
-        current_frame_id = screenshot_frame_id(screenshot)
-        if (
-            rejected_frame_id
-            and current_frame_id
-            and rejected_frame_id != current_frame_id
-        ):
+        if pending_generation != current_generation:
             page_corrections.pop("page_update", None)
             if page_corrections:
                 host.page_update_corrections[page_key] = page_corrections
@@ -773,18 +776,43 @@ def _review_region_proposal(
                 "screen": update.page_name,
                 "outcome": "new_visual_evidence",
                 "detail": (
-                    "The prior final Region rejection belonged to an older "
-                    "screenshot. A new Region discussion may now start from "
-                    "the latest visual evidence."
+                    "A verified changed GUI action produced a new evidence "
+                    "generation. Region discussion may restart from the "
+                    "latest screenshot."
                 ),
             })
             pending_record = {}
-            previous_attempt = 0
+            host.region_review_screenshots.pop(page_key, None)
         else:
             return None, str(
                 pending_record.get("reason")
                 or "Region review discussion is finally rejected"
             )
+    elif pending_record and (
+        pending_generation != current_generation
+        or page_key not in host.region_review_screenshots
+    ):
+        page_corrections.pop("page_update", None)
+        if page_corrections:
+            host.page_update_corrections[page_key] = page_corrections
+        else:
+            host.page_update_corrections.pop(page_key, None)
+        history.append({
+            "kind": "region_review_discussion_restarted",
+            "screen": update.page_name,
+            "outcome": (
+                "new_visual_evidence"
+                if pending_generation != current_generation
+                else "fixed_evidence_unavailable"
+            ),
+            "detail": (
+                "The prior Region discussion cannot reuse its fixed screenshot; "
+                "review restarts from the current complete screenshot."
+            ),
+        })
+        pending_record = {}
+        host.region_review_screenshots.pop(page_key, None)
+    previous_attempt = int(pending_record.get("review_attempt") or 0)
     review_attempt = previous_attempt + 1
     previous_review = (
         deepcopy(pending_record.get("review") or {})
@@ -807,17 +835,26 @@ def _review_region_proposal(
         return update, ""
     if not callable(host.region_reviewer):
         reason = "independent Region Reviewer is unavailable"
-        return None, _region_review_rejection(
+        review_screenshot = host.region_review_screenshots.setdefault(
+            page_key, screenshot)
+        rejection = _region_review_rejection(
             host, update, scene, history, reason=reason,
             review_attempt=review_attempt,
+            review_screenshot=review_screenshot,
         )
+        if review_attempt >= REGION_REVIEW_ATTEMPT_LIMIT:
+            host.region_review_screenshots.pop(page_key, None)
+        return None, rejection
 
+    review_screenshot = host.region_review_screenshots.setdefault(
+        page_key, screenshot)
     state = host.region_states.get(_page_key(canonical_page))
     existing_regions = (
         deepcopy(state.snapshot().get("regions") or []) if state else []
     )
     request = {
-        "current_screenshot": screenshot,
+        "current_screenshot": review_screenshot,
+        "fixed_evidence": True,
         "page_name": canonical_page,
         "main_agent_reason": str(main_agent_reason or "").strip(),
         "existing_regions": existing_regions,
@@ -836,17 +873,25 @@ def _review_region_proposal(
         reason = (
             "独立 Region Reviewer 本轮没有返回可用判断；当前 Region 提案和"
             "正式账本均未改变。请根据同一截图重新复核。")
-        return None, _region_review_rejection(
+        rejection = _region_review_rejection(
             host, update, scene, history, reason=reason,
             review_attempt=review_attempt,
+            review_screenshot=review_screenshot,
         )
+        if review_attempt >= REGION_REVIEW_ATTEMPT_LIMIT:
+            host.region_review_screenshots.pop(page_key, None)
+        return None, rejection
     if not isinstance(result, dict):
         reason = (
             "独立 Region Reviewer 本轮没有给出完整裁决；当前提案未写账。")
-        return None, _region_review_rejection(
+        rejection = _region_review_rejection(
             host, update, scene, history, reason=reason,
             review_attempt=review_attempt,
+            review_screenshot=review_screenshot,
         )
+        if review_attempt >= REGION_REVIEW_ATTEMPT_LIMIT:
+            host.region_review_screenshots.pop(page_key, None)
+        return None, rejection
 
     decision = str(result.get("decision") or "").strip().casefold()
     review_reason = str(result.get("reason") or "").strip()
@@ -881,10 +926,15 @@ def _review_region_proposal(
         if review_reason:
             details.append(f"Reviewer: {review_reason}")
         reason = "; ".join(details) or "Region Reviewer did not approve"
-        return None, _region_review_rejection(
+        rejection = _region_review_rejection(
             host, update, scene, history, reason=reason, review=result,
             review_attempt=review_attempt,
+            review_screenshot=review_screenshot,
         )
+        if decision == "uncertain" or review_attempt >= (
+                REGION_REVIEW_ATTEMPT_LIMIT):
+            host.region_review_screenshots.pop(page_key, None)
+        return None, rejection
 
     # Approval covers the current complete Region partition, so it supersedes
     # older Region-item corrections even when the Agent renamed a Region.
@@ -902,6 +952,7 @@ def _review_region_proposal(
         host, canonical_page,
         accepted_keys=resolved_correction_keys, rejected_items=(),
     )
+    host.region_review_screenshots.pop(page_key, None)
     reviewed_update = PageUpdate(
         page_name=update.page_name,
         regions=deepcopy(update.regions),

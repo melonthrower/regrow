@@ -773,6 +773,22 @@ def run_autonomous_traversal(
             if pending is not None and pending.assessment is None else None
         )
 
+        turn_tool_images = list(host.tool_images)
+        turn_tool_image_labels = list(host.tool_image_labels)
+        current_page_key = _page_key(host.protocol_map.current_page)
+        fixed_region_review = host.region_review_screenshots.get(
+            current_page_key)
+        if (
+            fixed_region_review
+            and fixed_region_review != screenshot
+            and "page_update" in (
+                host.page_update_corrections.get(current_page_key) or {})
+        ):
+            turn_tool_images.append(fixed_region_review)
+            turn_tool_image_labels.append(
+                "本次区域讨论首次提案的固定完整证据截图；区域修订以此图为准"
+            )
+
         turn = host.decision_agent.decide(
             screenshot,
             history,
@@ -782,8 +798,8 @@ def run_autonomous_traversal(
             max_actions=host.max_actions,
             previous_screenshot=previous_screenshot,
             exploration_map=exploration_view,
-            tool_images=host.tool_images,
-            tool_image_labels=host.tool_image_labels,
+            tool_images=turn_tool_images,
+            tool_image_labels=turn_tool_image_labels,
             pending_identity=_pending_tool_view(host),
             tool_catalog=tool_catalog,
         )

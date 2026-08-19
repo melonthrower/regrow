@@ -230,17 +230,18 @@ Region 调查先扫描可能交互的组件组，再只为可能取得未知功�
 Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已有入口和理由：
 
 - `independent_entries`：值得建立并后续真实执行；
-- `non_task_entries`：已看清且没有后续探索价值；
+- `non_task_entries`：已看清且仅为参数、静态内容或没有值得继续探索的直接效果；不能用它表示已有入口、编号复用或“不是新发现”；
 - `deferred_entries`：有价值，但当前可见状态或前置条件使其暂不可执行；
 - `deferred_regions`：当前整图不足以审计精确 Region 的覆盖。
 
 复核器可补充待审 Region 中明显漏报的可见入口，但不能新建、合并、拆分、重命名或改绑 Region。
 每个请求 `coverage_complete=true` 的 Region 必须有 accepted Entry audit 才能完成。
 
-若复核器丢弃主 Agent 候选，或明确判断主 Agent 理由与结果不一致，候选和覆盖不立即写入正式账本；
-主 Agent 先读取完整的分类和理由再修订。上一轮每个争议候选必须在下一份
-`page_update.entry_resolutions` 中逐项给出 `keep|drop` 和具体理由；`keep` 项仍在所属 Region 的 `entries`，
-`drop` 项不再出现。遗漏、重复、未知引用或仅省略候选都不能结束争议。全局或顶级导航切换到另一稳定功能内容时属于入口；
+复核器丢弃主 Agent 候选时，批量结果按 Region 分账；只有含争议候选的 Region 保持未完成，无争议 Region 可提交已接受
+入口和覆盖。复核器若明确判断主 Agent 整体理由不一致，则本批 Region 都保持争议。后续主 Agent 只收到 `task.region`
+的争议项和正式入口；争议期间正式入口附带真实 `entry_id` 供核对，普通调查不增加编号。上一轮本 Region 的每个争议候选
+必须在下一份 `page_update.entry_resolutions` 中逐项给出 `keep|drop` 和具体理由；`keep` 项仍在所属 Region 的 `entries`，
+`drop` 项不再出现。遗漏、重复、未知引用、跨 Region 结算或仅省略候选都不能结束争议。全局或顶级导航切换到另一稳定功能内容时属于入口；
 看到已选中的导航项后，主 Agent 和入口复核器都要逐个扫描同组当前可见的未选中项，不能只记录当前项或导航组两端控件。
 当前已选中且点击不会切换内容的导航项不重复登记。
 入口复核使用产生候选的固定完整截图，不改用两阶段之间较晚取得的画面；后续临时遮挡只影响任务执行与恢复，不能反向抹去
@@ -249,6 +250,8 @@ Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已
 共享 Region 的规范入口属于该 Region，而不是某一个 Page occurrence。主 Agent 调查当前 Region 时会看到这份
 已有入口精简列表；与其精确同 `operation + target` 的当前项不再写入 `entries`。即使主 Agent
 或复核器重复返回，框架也会在写账前继承并移除该重复项。只有本状态中新出现或功能语义改变的操作继续接受入口审核。
+复核器引用 `equivalent_to_entry_id` 时，框架同时核对编号、`operation` 和语义 `target`；任一项不同就拒绝复用并返回两边
+的具体动作和控件名，不接受自由文本声称同义。
 同一语义控件上的不同操作仍是不同入口；相同原始图标或标签若在当前上下文中功能不同，必须使用不同的语义 `target`。
 当前选中、禁用或受前置状态阻挡不删除既有入口；该入口真正成为当前任务后，由主 Agent 根据最新截图执行或使用
 `defer_current_task` 延后。

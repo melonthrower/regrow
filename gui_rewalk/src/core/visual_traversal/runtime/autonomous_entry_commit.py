@@ -715,6 +715,9 @@ def _apply_entry_review(
     }
     shared_ids_by_region: Dict[str, set[str]] = {}
     shared_entries_by_region: Dict[str, List[Dict[str, Any]]] = {}
+    shared_entry_by_region_and_id: Dict[
+        tuple[str, str], Dict[str, Any]
+    ] = {}
     for region_group in pending.get("shared_region_entries") or []:
         if not isinstance(region_group, dict):
             continue
@@ -728,6 +731,7 @@ def _apply_entry_review(
             if entry_id:
                 shared_ids_by_region.setdefault(
                     region_key, set()).add(entry_id)
+                shared_entry_by_region_and_id[(region_key, entry_id)] = candidate
             shared_entries_by_region.setdefault(region_key, []).append(candidate)
     for item in independent_by_key.values():
         representative_id = str(
@@ -765,6 +769,23 @@ def _apply_entry_review(
                     "如果当前审核区域没有可见交互入口，independent_entries 返回空数组。"
                 ),
             )
+        if representative_id:
+            region_key = _page_key(item.get("region_name"))
+            representative = shared_entry_by_region_and_id.get(
+                (region_key, representative_id)) or {}
+            if _entry_semantic_key(item) != _entry_semantic_key(representative):
+                return reject(
+                    "entry_review equivalence must preserve the exact operation "
+                    "and semantic target exposed by the cited Entry",
+                    correction=(
+                        f"入口 {representative_id} 的正式身份是操作“"
+                        f"{representative.get('operation') or representative.get('target')}”"
+                        f"、控件“{representative.get('target')}”；本轮候选是操作“"
+                        f"{item.get('operation') or item.get('target')}”、控件“"
+                        f"{item.get('target')}”。两者不精确一致，不能复用该编号。"
+                        "请把当前候选作为独立入口审核，或引用动作与控件名都精确一致的编号。"
+                    ),
+                )
     selected_keys = set(independent_by_key).intersection(candidate_keys)
     deferred_keys = {
         _entry_review_key(item) for item in review.deferred_entries
@@ -1007,13 +1028,27 @@ def _apply_entry_review(
         review_attempt,
         int(pending.get("review_attempt_limit") or ENTRY_REVIEW_ATTEMPT_LIMIT),
     )
-    disagreement = bool(dropped) or not review_consistent
+    disputed_region_keys = (
+        set(audit_region_keys)
+        if not review_consistent else {
+            _page_key(item.get("region_name"))
+            for item in dropped
+            if _page_key(item.get("region_name"))
+        }
+    )
+    disagreement = bool(disputed_region_keys)
+    mixed_disagreement = bool(
+        disagreement
+        and review_consistent
+        and disputed_region_keys != audit_region_keys
+    )
     if disagreement:
         final_disagreement = review_attempt >= review_attempt_limit
         audit_status = (
             "final_disagreement" if final_disagreement else "disagreement")
         for region_name in coverage_audit_regions:
-            state.set_coverage_complete(region_name, False)
+            if _page_key(region_name) in disputed_region_keys:
+                state.set_coverage_complete(region_name, False)
         if deferred_region_keys:
             deferred_frames = host.entry_review_deferred_frames.setdefault(
                 _page_key(pending_page), {})
@@ -1054,12 +1089,37 @@ def _apply_entry_review(
             "ledger_committed": False,
         }
         for region_name in coverage_audit_regions:
-            page_audits[_page_key(region_name)] = {
+            region_key = _page_key(region_name)
+            if region_key not in disputed_region_keys:
+                continue
+            page_audits[region_key] = {
                 **deepcopy(audit_record),
                 "region_name": region_name,
+                "coverage_audit_regions": [region_name],
+                "kept": [
+                    item for item in audit_record["kept"]
+                    if _page_key(item.get("region_name")) == region_key
+                ],
+                "added": [
+                    item for item in audit_record["added"]
+                    if _page_key(item.get("region_name")) == region_key
+                ],
+                "dropped": [
+                    item for item in audit_record["dropped"]
+                    if _page_key(item.get("region_name")) == region_key
+                ],
+                "deferred": [
+                    item for item in audit_record["deferred"]
+                    if _page_key(item.get("region_name")) == region_key
+                ],
+                "deferred_regions": [
+                    name for name in audit_record["deferred_regions"]
+                    if _page_key(name) == region_key
+                ],
             }
-        host.pending_entry_review = None
-        host.entry_review_screenshot = b""
+        if not mixed_disagreement:
+            host.pending_entry_review = None
+            host.entry_review_screenshot = b""
         disagreement_reason = (
             "The Entry Reviewer omitted "
             f"{len(dropped)} candidate"
@@ -1091,18 +1151,19 @@ def _apply_entry_review(
                 "Respond to the Reviewer's complete natural-language reason "
                 "and resubmit the full page update."
             )
-        history.append({
-            "kind": "entry_review_result",
-            "screen": scene.page_name,
-            **deepcopy(audit_record),
-            "detail": detail,
-            "rejection": _rejection_feedback(
-                "entry_review_discussion_unresolved",
-                detail,
-                correction=correction,
-            ),
-        })
-        return ""
+        if not mixed_disagreement:
+            history.append({
+                "kind": "entry_review_result",
+                "screen": scene.page_name,
+                **deepcopy(audit_record),
+                "detail": detail,
+                "rejection": _rejection_feedback(
+                    "entry_review_discussion_unresolved",
+                    detail,
+                    correction=correction,
+                ),
+            })
+            return ""
     frame_id = screenshot_frame_id(screenshot)
     deferred_frames = host.entry_review_deferred_frames.setdefault(
         _page_key(pending_page), {})
@@ -1159,6 +1220,7 @@ def _apply_entry_review(
         if (
             region_key not in same_frame_deferred_keys
             and region_key not in rejected_entry_region_keys
+            and region_key not in disputed_region_keys
         ):
             host.region_registry.mark_state_visible(
                 page_name=pending_page,
@@ -1172,7 +1234,7 @@ def _apply_entry_review(
             "target": item.get("target"),
         })
         for item in dropped
-    ] if review_consistent else [])
+    ] if review_consistent and not disagreement else [])
     resolved_correction_keys.extend([
         _page_update_item_key({
             "kind": "new_entry",
@@ -1196,6 +1258,7 @@ def _apply_entry_review(
             and review_consistent
             and region_key not in same_frame_deferred_keys
             and region_key not in rejected_entry_region_keys
+            and region_key not in disputed_region_keys
         )
         state.set_coverage_complete(region_name, complete)
 
@@ -1221,6 +1284,8 @@ def _apply_entry_review(
     coverage_versions: Dict[str, int] = {}
     for region_name in coverage_audit_regions:
         region_key = _page_key(region_name)
+        if region_key in disputed_region_keys:
+            continue
         reviewed_region = reviewed_region_by_key.get(region_key) or {}
         if reviewed_region.get("coverage_complete") is not True:
             continue
@@ -1245,6 +1310,8 @@ def _apply_entry_review(
         coverage_versions[region_key] = version
     for region_name in coverage_audit_regions:
         region_key = _page_key(region_name)
+        if region_key in disputed_region_keys:
+            continue
         reviewed_region = reviewed_region_by_key.get(region_key) or {}
         audit_status = (
             "inconsistent" if not review_consistent
@@ -1266,7 +1333,7 @@ def _apply_entry_review(
                if region_key in coverage_versions else {}),
             "reason_consistent": reason_consistent,
             "reviewer_reason": str(reviewer_reason or "").strip()[:800],
-            "coverage_audit_regions": deepcopy(coverage_audit_regions),
+            "coverage_audit_regions": [region_name],
             "discussion_evidence_generation": int(
                 pending.get("discussion_evidence_generation", 0)),
             "review_attempt": review_attempt,
@@ -1278,16 +1345,24 @@ def _apply_entry_review(
                 "operation": item.get("operation") or item.get("target"),
                 "subject": item.get("subject") or item.get("region_name"),
                 "target": item.get("target"),
-            } for item in selected],
+            } for item in selected
+                if _page_key(item.get("region_name")) == region_key],
             "added": [{
                 "region_name": item.get("region_name"),
                 "operation": item.get("operation") or item.get("target"),
                 "subject": item.get("subject") or item.get("region_name"),
                 "target": item.get("target"),
-            } for item in missed],
+            } for item in missed
+                if _page_key(item.get("region_name")) == region_key],
             "dropped": [],
-            "deferred": deepcopy(deferred),
-            "deferred_regions": deepcopy(deferred_region_names),
+            "deferred": [
+                deepcopy(item) for item in deferred
+                if _page_key(item.get("region_name")) == region_key
+            ],
+            "deferred_regions": [
+                name for name in deferred_region_names
+                if _page_key(name) == region_key
+            ],
         }
         if (
             region_key not in deferred_region_keys
@@ -1356,7 +1431,10 @@ def _apply_entry_review(
         "kind": "entry_review_result",
         "screen": scene.page_name,
         "frame_id": frame_id,
-        "status": "accepted" if review_consistent else "inconsistent",
+        "status": (
+            "partial_disagreement" if mixed_disagreement
+            else "accepted" if review_consistent else "inconsistent"
+        ),
         "kept": [{
             "region_name": item.get("region_name"),
             "operation": item.get("operation") or item.get("target"),

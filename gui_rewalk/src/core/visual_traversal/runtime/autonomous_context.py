@@ -868,6 +868,12 @@ def _exploration_map_view(
     page_entries = [
         entry for entry in host.entry_ledger.entries
         if _page_key(entry.page_name) == _page_key(page_name)
+        and (
+            phase != "survey_region"
+            or task is None
+            or not task.region_name
+            or _page_key(entry.region_name) == _page_key(task.region_name)
+        )
     ]
     shared_entries: List[Dict[str, Any]] = []
     if phase == "survey_region" and task is not None and task.region_name:
@@ -876,6 +882,16 @@ def _exploration_map_view(
     view["survey_page_fact"] = {
         "regions": regions,
     }
+    active_region_dispute = False
+    if phase == "survey_region" and task is not None and task.region_name:
+        region_audit = (
+            host.entry_review_audits.get(_page_key(page_name)) or {}
+        ).get(_page_key(task.region_name)) or {}
+        active_region_dispute = (
+            region_audit.get("status") in {"disagreement", "final_disagreement"}
+            and int(region_audit.get("discussion_evidence_generation", -1))
+            == host.entry_review_evidence_generation
+        )
     pending_corrections = list(
         (host.page_update_corrections.get(_page_key(page_name)) or {}).values())
     model_corrections = [
@@ -892,6 +908,8 @@ def _exploration_map_view(
             "operation": record.operation or record.target,
             "subject": record.subject or record.region_name,
         }
+        if active_region_dispute:
+            item["entry_id"] = record.entry_id
         if record.region_name:
             item["region"] = record.region_name
         if record.destination_page:
@@ -914,6 +932,8 @@ def _exploration_map_view(
             "subject": record.get("subject") or task.region_name,
             "region": task.region_name,
         }
+        if active_region_dispute and record.get("entry_id"):
+            item["entry_id"] = record["entry_id"]
         if record.get("destination"):
             item["destination"] = record["destination"]
         known_entries.append(item)

@@ -4141,6 +4141,24 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
         "Timer tab", "Alarm tab",
     ]
     assert all("page" not in item for item in known_entries)
+    assert all("entry_id" not in item for item in known_entries)
+    runtime.entry_review_audits.setdefault("alarm", {})["navigation"] = {
+        "status": "disagreement",
+        "discussion_evidence_generation": runtime.entry_review_evidence_generation,
+        "coverage_audit_regions": ["Navigation"],
+        "dropped": [{
+            "region_name": "Navigation",
+            "operation": "open page",
+            "target": "World tab",
+        }],
+    }
+    disputed_entries = loop._exploration_map_view(
+        runtime, None, current_screenshot=after,
+    )["survey_page_fact"]["known_entries"]
+    assert [item["entry_id"] for item in disputed_entries] == [
+        representative_id, pending_representative_id,
+    ]
+    runtime.entry_review_audits["alarm"].pop("navigation")
     reviewer_calls = []
     runtime.entry_reviewer = lambda request: reviewer_calls.append(request) or {
         "independent_entries": [
@@ -7507,6 +7525,71 @@ def test_entry_reviewer_receives_exact_previous_rejection_on_retry(
     assert runtime.pending_entry_review is None
 
 
+def test_entry_reviewer_rejects_equivalence_with_different_operation_target(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Alarms", summary="Alarms", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-alarms", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Top navigation",
+                "bbox_1000": [0, 0, 1000, 200],
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Top navigation",
+                "operation": "click",
+                "target": "World tab",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+    ) == ""
+    runtime.pending_entry_review["shared_region_entries"] = [{
+        "region_name": "Top navigation",
+        "entries": [{
+            "entry_id": "ae2",
+            "operation": "click",
+            "target": "Alarms tab",
+        }],
+    }]
+    history = []
+
+    issue = loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(independent_entries=[{
+            "region_name": "Top navigation",
+            "operation": "click",
+            "target": "World tab",
+            "equivalent_to_entry_id": "ae2",
+            "equivalence_reason": "Both are navigation tabs.",
+        }]),
+        scene,
+        screenshot,
+        history,
+    )
+
+    assert "exact operation and semantic target" in issue
+    assert "Alarms tab" in history[-1]["rejection"]["correction"]
+    assert "World tab" in history[-1]["rejection"]["correction"]
+    assert runtime.pending_entry_review is not None
+
+
 def test_completion_rejects_completed_region_without_entry_coverage_audit(
     tmp_path,
 ) -> None:
@@ -8702,6 +8785,110 @@ def test_dropped_entry_candidates_require_main_agent_revision_before_coverage(
     region = loop._region_state(runtime, "Timer").snapshot()["regions"][0]
     assert region["coverage_complete"] is True
     assert history[-1]["status"] == "accepted"
+
+
+def test_batched_entry_disagreements_are_retried_per_region(tmp_path) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Alarms", summary="Alarms", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-alarms", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[
+                {"name": "Top navigation", "coverage_complete": True},
+                {"name": "Main content", "coverage_complete": True},
+            ],
+            new_entries=[
+                {
+                    "region_name": "Top navigation",
+                    "operation": "click",
+                    "target": "World tab",
+                },
+                {
+                    "region_name": "Main content",
+                    "operation": "click",
+                    "target": "Add Alarm button",
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(
+            independent_entries=[{
+                "region_name": "Top navigation",
+                "operation": "click",
+                "target": "World tab",
+            }],
+            non_task_entries=[{
+                "region_name": "Main content",
+                "operation": "click",
+                "target": "Add Alarm button",
+            }],
+        ),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason="The reviewer disputes both candidates.",
+        reason_consistent=True,
+    ) == ""
+
+    audits = runtime.entry_review_audits["alarms"]
+    assert audits["top navigation"]["coverage_audit_regions"] == [
+        "Top navigation"]
+    assert audits["top navigation"]["status"] == "complete"
+    assert audits["main content"]["coverage_audit_regions"] == [
+        "Main content"]
+    assert audits["main content"]["status"] == "disagreement"
+    assert audits["top navigation"]["dropped"] == []
+    assert [item["target"] for item in audits["main content"]["dropped"]] == [
+        "Add Alarm button"]
+    assert [entry.target for entry in runtime.entry_ledger.entries] == [
+        "World tab"]
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Main content",
+                "coverage_complete": True,
+            }],
+            new_entries=[],
+            entry_resolutions=[{
+                "region_name": "Main content",
+                "operation": "click",
+                "target": "Add Alarm button",
+                "decision": "drop",
+                "reason": "This control has no separate function to explore.",
+            }],
+        ),
+        scene,
+        screenshot,
+        history,
+        review_region_names=["Main content"],
+    ) == ""
+    assert runtime.pending_entry_review["coverage_audit_regions"] == [
+        "Main content"]
+    assert [
+        item["target"]
+        for item in runtime.pending_entry_review["previous_review"]["dropped"]
+    ] == ["Add Alarm button"]
 
 
 

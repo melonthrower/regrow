@@ -135,11 +135,12 @@ Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保�
 `coverage_complete=true` Region 必须有 accepted audit 才能完成；审计及其 `coverage_basis` 持久化在
 `autonomous_regions.json` v4 的 `entry_review_audits`。
 若当前正式区块已与其他页面实例共享 `region_ref`，主 Agent 和入口审核器都会收到该区块已有的
-规范入口精简列表；页面实例、内部编号和证据来源仍只由框架保存。入口身份只使用
+规范入口精简列表；页面实例和证据来源仍只由框架保存。入口身份只使用
 `operation + target`：`target` 是带必要功能上下文的语义控件名。精确相同的当前项直接继承，
 不再作为新候选或漏项复核，也不新建任务；同一可见控件上的另一种操作，或当前功能改变后的语义名称，
-仍作为新候选。`control_type` 只决定执行方式，`subject` 只作可选说明，二者不参与身份。文字不同但功能确实相同的
-候选仍可由审核器用精确 `equivalent_to_entry_id` 绑定。当前选中、禁用或受前置状态阻挡只影响
+仍作为新候选。`control_type` 只决定执行方式，`subject` 只作可选说明，二者不参与身份。审核器只有在候选的
+`operation + target` 与规范入口精确一致时才能引用 `equivalent_to_entry_id`；编号、动作和控件名由框架共同校验，
+不再接受文字不同的模糊等价。当前选中、禁用或受前置状态阻挡只影响
 入口任务本次能否执行，不删除规范入口；任务派发后沿用 `defer_current_task` 延后。页面、文字或
 布局相似不自动建立关系，也没有新增专门模型角色。
 同一页面、正式区块、操作和语义控件名完全一致的已登记入口再次上报时，仅作为幂等观察处理，本次重复本身不再触发
@@ -181,12 +182,14 @@ Region 对接动作。范围为 page 或不确定时仍走原整页增量调查�
 继续使用 `source_state_ids` 兼容路径。
 Entry Reviewer 结束后的下一轮主 Agent 会收到完整自然语言反馈：逐类列出全部保留、补充、丢弃、延期候选与延期
 Region，并原样传递 Reviewer 理由及其对主 Agent 理由的一致性判断；这条反馈不使用普通短历史的字符截断。
-只要 Reviewer 丢弃了主 Agent 本轮提交的任一候选，或明确认为主 Agent 理由与裁决不一致，本轮就是双方分歧：
-候选、补项、覆盖和对应 correction 均不写正式账本。主 Agent 读取完整理由后修订整份 page_update，再由同一
-Entry Reviewer 复核；最多三轮，第三轮仍未一致时 fail closed，同一可见证据下不再复核。主 Agent 接受丢弃并移除
-候选时，必须在 `page_update.entry_resolutions` 中对上一轮每个争议候选逐项给出 `keep|drop` 和具体理由；`keep` 项仍须
-出现在所属 Region 的 `entries`，`drop` 项不得继续出现。遗漏、重复、未知引用或靠省略候选表示删除都会被拒绝。只有下一轮
-Reviewer 对这份显式修订达成一致，才定点清除该候选的旧 correction。全局或顶级导航切换到另一稳定功能内容时属于入口；
+Reviewer 丢弃候选时，框架按 owner Region 拆分同一批复核结果：只有含争议候选的 Region 保持未完成，并各自保存本区的
+保留、补项、丢弃和延期项；无争议 Region 可提交已接受入口和覆盖。Reviewer 明确认为主 Agent 整体理由不一致时，
+本轮所有被审核 Region 均保持争议。后续主 Agent 每次只处理 `task.region` 中的争议，调查上下文也只投影该 Region 的
+正式入口；争议期间入口附带真实 `entry_id`，供它核对 Reviewer 提及的编号，其他阶段不增加编号字段。每个争议 Region
+最多三轮，第三轮仍未一致时 fail closed。主 Agent 接受丢弃并移除候选时，必须在 `page_update.entry_resolutions` 中对
+本 Region 上一轮每个争议候选逐项给出 `keep|drop` 和具体理由；`keep` 项仍须出现在所属 Region 的 `entries`，`drop` 项
+不得继续出现。遗漏、重复、未知引用、跨 Region 结算或靠省略候选表示删除都会被拒绝。只有下一轮 Reviewer 对这份显式
+修订达成一致，才定点清除该候选的旧 correction。全局或顶级导航切换到另一稳定功能内容时属于入口；
 当前已选中且点击不会切换内容的导航项不重复登记。
 讨论身份不使用截图哈希或每次 resume 清零的动作预算，而使用 Page、争议候选的 owner Region 和持久化的
 entry_review_evidence_generation。动态时钟等无动作像素变化、无效果点击/滚动和 sibling audit 集合变化都不能重置
@@ -1277,9 +1280,9 @@ unapproved-Region reports remain absent.
   相同、但内部功能组件或关键入口已变化时留空并登记新区块。框架不按名称、位置或截图相似度自动合并。完整 Page 提案中
   两个不同 Region 不能占用同一个 `region_ref`：若显式或动作前后批量映射把已有 ref 指向同提案中的另一 Region，提交层
   保留两者原有独立身份（新 Region 分配新 ref），并取消该错误映射的 coverage 继承。共享 Region 中精确同
-  `operation + target` 的入口作为既有规范入口继承；`target` 是带必要功能上下文的语义控件名，不再次进入入口审核或生成页面副本；文字不同但
-  功能确实相同的当前候选可用 `shared_region_entries` 中本轮前已存在的精确编号绑定：未验证代表只合并任务身份，已验证代表才同时
-  复用真实结果。若一个已经登记但尚未绑定的精确 `explore_entry` 任务后来取得了已验证候选，它仍可调用
+  `operation + target` 的入口作为既有规范入口继承；`target` 是带必要功能上下文的语义控件名，不再次进入入口审核或生成页面副本。
+  `shared_region_entries` 的编号只能绑定动作与语义控件名都精确一致的候选：未验证代表只合并任务身份，已验证代表才同时
+  复用真实结果；文字不同或动作不同的候选保持独立，不能用编号表达模糊等价。若一个已经登记但尚未绑定的精确 `explore_entry` 任务后来取得了已验证候选，它仍可调用
   `reuse_entry_result` 建立推断关系。两条路径都要求明确的主代理或审核器裁决和相同 `region_ref`，框架不按字符串猜测。
   自动入口复用必须同时匹配 `operation` 和语义 `target`；同一控件上的不同操作保持独立，相同图标、原始文字、位置或不同 Page 本身都不能证明功能等价。
   `control_type` 只决定执行工具，`subject` 只作可选说明。accepted Entry Review 会为共享 Region 发布一个按 `operation + target` 精确归一化的覆盖版本，

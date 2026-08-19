@@ -158,11 +158,11 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     assert "只修改当前待提交配置值的参数候选" in prompt
     assert "修改待提交配置不等于改变其他区域" in prompt
     assert "可见、核心、可独立操作" in prompt
-    assert "control_type 只在目标已符合信息条件后分类" in prompt
+    assert "control_type 只决定执行方式，不参与入口身份" in prompt
     assert "写入 non_task_entries" in prompt
-    assert "页面异同、同区块、图标、文字、位置或落地页相似" in prompt
+    assert "图标、位置、相似落地页或自由文本猜测等价" in prompt
     assert "确认或提交整个配置除外" in prompt
-    assert "subject 不同且截图不能证明同义" in prompt
+    assert "任一项不同就作为新操作审核" in prompt
     assert "安全只判断当前直接动作" in prompt
     assert "文字与附属图标仅在预期直接效果相同时合并" in prompt
     assert "先点击显露输入框的目标仍是 control" in prompt
@@ -173,7 +173,8 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     assert "逐个扫描同组所有当前可见的未选中项" in prompt
     assert "取得无遮挡截图后再调查" in SURVEY_PAGE_PROMPT
     assert "entry_resolutions" in SURVEY_PAGE_PROMPT
-    assert "不能靠省略候选表示删除" in SURVEY_PAGE_PROMPT
+    assert "只处理 task.region 内的争议候选" in SURVEY_PAGE_PROMPT
+    assert "不能表示“已存在”" in prompt
     assert "deferred_regions" in prompt
     assert "截图中明确漏报的项" in prompt
     assert "覆盖判断只依据该固定证据截图" in prompt

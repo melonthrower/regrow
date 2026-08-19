@@ -52,6 +52,28 @@ def _coverage_entry_signature(items: Sequence[Any]) -> List[str]:
     return sorted(signature)
 
 
+def _entry_semantic_key(item: Any) -> tuple[str, str, str]:
+    """Return the exact model-declared operation identity for reuse."""
+    if isinstance(item, dict):
+        target = item.get("target")
+        operation = item.get("operation") or target
+        subject = item.get("subject") or item.get("region_name")
+        control_type = item.get("control_type")
+    else:
+        target = getattr(item, "target", "")
+        operation = getattr(item, "operation", "") or target
+        subject = (
+            getattr(item, "subject", "")
+            or getattr(item, "region_name", "")
+        )
+        control_type = getattr(item, "control_type", "")
+    return (
+        _page_key(operation),
+        _page_key(subject),
+        str(control_type or "control").strip(),
+    )
+
+
 def _focused_coverage_is_complete(
     snapshot: Dict[str, Any], region_names: Sequence[str],
 ) -> bool:
@@ -287,23 +309,36 @@ def _stage_main_agent_page_update(
     }
     repeated_existing_candidates = []
     filtered_candidates = []
+    shared_by_region: Dict[str, List[Dict[str, Any]]] = {}
     for candidate in candidates:
         existing = existing_entry_by_key.get(_entry_review_key(candidate))
-        if (
-            existing is not None
-            and str(candidate.get("control_type") or "control").strip()
-            == str(existing.control_type or "control").strip()
-            and _page_key(candidate.get("operation"))
-            == _page_key(existing.operation or existing.target)
-            and _page_key(candidate.get("subject"))
-            == _page_key(existing.subject or existing.region_name)
-        ):
+        exact_entry: Any = None
+        if existing is not None and _entry_semantic_key(candidate) == \
+                _entry_semantic_key(existing):
+            exact_entry = existing
+        if exact_entry is None:
+            region_key = _page_key(candidate.get("region_name"))
+            if region_key not in shared_by_region:
+                shared_by_region[region_key] = _shared_region_entry_candidates(
+                    host,
+                    scene.page_name,
+                    str(candidate.get("region_name") or ""),
+                )
+            exact_entry = next((
+                item for item in shared_by_region[region_key]
+                if _entry_semantic_key(item) == _entry_semantic_key(candidate)
+            ), None)
+        if exact_entry is not None:
             repeated_existing_candidates.append({
-                "region_name": existing.region_name,
-                "target": existing.target,
-                "operation": existing.operation or existing.target,
-                "subject": existing.subject or existing.region_name,
-                "entry_id": existing.entry_id,
+                "region_name": candidate.get("region_name"),
+                "target": candidate.get("target"),
+                "operation": candidate.get("operation") or candidate.get("target"),
+                "subject": candidate.get("subject") or candidate.get("region_name"),
+                "entry_id": (
+                    exact_entry.entry_id
+                    if not isinstance(exact_entry, dict)
+                    else exact_entry.get("entry_id")
+                ),
             })
             continue
         filtered_candidates.append(candidate)
@@ -314,8 +349,8 @@ def _stage_main_agent_page_update(
             "screen": scene.page_name,
             "ignored_existing_entries": repeated_existing_candidates,
             "detail": (
-                "Removed exact formal Entries repeated as new candidates; "
-                "the Reviewer still audits the requested Region coverage."
+                "Inherited exact formal Entries instead of rediscovering them; "
+                "the Reviewer still audits new semantics and Region coverage."
             ),
         })
     if not candidates and not requested_audit_regions:
@@ -697,6 +732,7 @@ def _apply_entry_review(
         for item in review.independent_entries
     }
     shared_ids_by_region: Dict[str, set[str]] = {}
+    shared_entries_by_region: Dict[str, List[Dict[str, Any]]] = {}
     for region_group in pending.get("shared_region_entries") or []:
         if not isinstance(region_group, dict):
             continue
@@ -710,6 +746,7 @@ def _apply_entry_review(
             if entry_id:
                 shared_ids_by_region.setdefault(
                     region_key, set()).add(entry_id)
+            shared_entries_by_region.setdefault(region_key, []).append(candidate)
     for item in independent_by_key.values():
         representative_id = str(
             item.get("equivalent_to_entry_id") or "").strip()
@@ -895,22 +932,28 @@ def _apply_entry_review(
     ignored_existing_entries = []
     for key, item in list(missed_by_key.items()):
         existing = existing_entry_by_key.get(key)
-        if (
-            existing is None
-            or str(item.get("control_type") or "control").strip()
-            != str(existing.control_type or "control").strip()
-            or _page_key(item.get("operation"))
-            != _page_key(existing.operation or existing.target)
-            or _page_key(item.get("subject"))
-            != _page_key(existing.subject or existing.region_name)
-        ):
+        exact_entry: Any = None
+        if existing is not None and _entry_semantic_key(item) == \
+                _entry_semantic_key(existing):
+            exact_entry = existing
+        if exact_entry is None:
+            exact_entry = next((
+                candidate for candidate in shared_entries_by_region.get(
+                    _page_key(item.get("region_name")), [])
+                if _entry_semantic_key(candidate) == _entry_semantic_key(item)
+            ), None)
+        if exact_entry is None:
             continue
         ignored_existing_entries.append({
-            "region_name": existing.region_name,
-            "target": existing.target,
-            "operation": existing.operation or existing.target,
-            "subject": existing.subject or existing.region_name,
-            "entry_id": existing.entry_id,
+            "region_name": item.get("region_name"),
+            "target": item.get("target"),
+            "operation": item.get("operation") or item.get("target"),
+            "subject": item.get("subject") or item.get("region_name"),
+            "entry_id": (
+                exact_entry.entry_id
+                if not isinstance(exact_entry, dict)
+                else exact_entry.get("entry_id")
+            ),
         })
         missed_by_key.pop(key, None)
     if ignored_existing_entries:

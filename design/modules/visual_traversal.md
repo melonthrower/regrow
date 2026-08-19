@@ -246,6 +246,12 @@ Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已
 入口复核使用产生候选的固定完整截图，不改用两阶段之间较晚取得的画面；后续临时遮挡只影响任务执行与恢复，不能反向抹去
 候选在原始证据中的可见性。
 
+共享 Region 的规范入口属于该 Region，而不是某一个 Page occurrence。主 Agent 调查当前 Region 时会看到这份
+已有入口精简列表；与其精确同 `operation + subject + control_type` 的当前项不再写入 `entries`。即使主 Agent
+或复核器重复返回，框架也会在写账前继承并移除该重复项。只有本状态中新出现或功能语义改变的操作继续接受入口审核。
+当前选中、禁用或受前置状态阻挡不删除既有入口；该入口真正成为当前任务后，由主 Agent 根据最新截图执行或使用
+`defer_current_task` 延后。
+
 ### 5.6 同质实例与局部状态
 
 - 同质 Region occurrence 可共享 `region_ref`，但每个可独立展开或改变的实例仍保留 occurrence 身份。

@@ -220,6 +220,7 @@ def _shared_region_entry_candidates(
             "target": representative.target,
             "operation": representative.operation or representative.target,
             "subject": representative.subject or representative.region_name,
+            "control_type": representative.control_type or "control",
             "last_result": _entry_memory_line(representative),
         }
         if representative.destination_page:
@@ -868,6 +869,10 @@ def _exploration_map_view(
         entry for entry in host.entry_ledger.entries
         if _page_key(entry.page_name) == _page_key(page_name)
     ]
+    shared_entries: List[Dict[str, Any]] = []
+    if phase == "survey_region" and task is not None and task.region_name:
+        shared_entries = _shared_region_entry_candidates(
+            host, page_name, task.region_name)
     view["survey_page_fact"] = {
         "regions": regions,
     }
@@ -880,6 +885,7 @@ def _exploration_map_view(
     if model_corrections:
         view["survey_page_fact"]["pending_corrections"] = model_corrections
     known_entries = []
+    known_signatures: set[tuple[str, str, str]] = set()
     for record in page_entries:
         item = {
             "target": record.target,
@@ -891,6 +897,29 @@ def _exploration_map_view(
         if record.destination_page:
             item["destination"] = record.destination_page
         known_entries.append(item)
+        known_signatures.add((
+            _page_key(item["operation"]),
+            _page_key(item["subject"]),
+            str(record.control_type or "control").strip(),
+        ))
+    for record in shared_entries:
+        signature = (
+            _page_key(record.get("operation") or record.get("target")),
+            _page_key(record.get("subject") or task.region_name),
+            str(record.get("control_type") or "control").strip(),
+        )
+        if signature in known_signatures:
+            continue
+        item = {
+            "target": record.get("target"),
+            "operation": record.get("operation") or record.get("target"),
+            "subject": record.get("subject") or task.region_name,
+            "region": task.region_name,
+        }
+        if record.get("destination"):
+            item["destination"] = record["destination"]
+        known_entries.append(item)
+        known_signatures.add(signature)
     if known_entries:
         view["survey_page_fact"]["known_entries"] = known_entries
     return view

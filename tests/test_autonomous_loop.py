@@ -3838,7 +3838,7 @@ def test_exact_batch_mapping_inherits_reviewed_region_coverage_version(
         region_name="Navigation",
         state_id="state-clock",
         frame_id="frame-clock",
-        entry_signature=["control:timer"],
+        entry_signature=["control:timer:navigation:timer"],
     ) == 1
     runtime.pending_region_mapping_context = {
         "before_screenshot": before,
@@ -3899,7 +3899,7 @@ def test_exact_batch_mapping_inherits_reviewed_region_coverage_version(
         for item in history)
 
 
-def test_entry_reviewer_reuses_region_entry_after_region_mapping(
+def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed(
     tmp_path,
 ) -> None:
     before = _png("white")
@@ -3976,14 +3976,31 @@ def test_entry_reviewer_reuses_region_entry_after_region_mapping(
             new_entries=[
                 {"region_name": "Navigation", "target": "Timer tab"},
                 {"region_name": "Navigation", "target": "Alarm tab"},
+                {
+                    "region_name": "Navigation",
+                    "target": "World tab",
+                    "operation": "open page",
+                    "subject": "World clocks",
+                },
             ],
         ),
         scene,
         after,
         history,
         region_reviewed=True,
-        main_agent_reason="Both navigation tabs are visible.",
+        main_agent_reason="The shared navigation and World tab are visible.",
     ) == ""
+    assert runtime.pending_entry_review["candidates"] == [{
+        "region_name": "Navigation",
+        "target": "World tab",
+        "operation": "open page",
+        "subject": "World clocks",
+        "bbox_1000": None,
+        "equivalent_occurrences": [],
+        "equivalent_to_entry_id": "",
+        "equivalence_reason": "",
+        "control_type": "control",
+    }]
     exposed = runtime.pending_entry_review["shared_region_entries"]
     assert len(exposed) == 1
     assert exposed[0]["region_name"] == "Navigation"
@@ -3997,52 +4014,59 @@ def test_entry_reviewer_reuses_region_entry_after_region_mapping(
     assert exposed_entries[0]["operation"] == "Timer tab"
     assert exposed_entries[0]["subject"] == "Navigation"
     assert "destination" not in exposed_entries[1]
+    runtime.exploration_task = ExplorationTask(
+        task_type="survey_page",
+        task_id="survey:Alarm:Navigation",
+        page_name="Alarm",
+        region_name="Navigation",
+        phase="survey_region",
+    )
+    pending_review = runtime.pending_entry_review
+    runtime.pending_entry_review = None
+    known_entries = loop._exploration_map_view(
+        runtime, None, current_screenshot=after,
+    )["survey_page_fact"]["known_entries"]
+    runtime.pending_entry_review = pending_review
+    assert [item["target"] for item in known_entries] == [
+        "Timer tab", "Alarm tab",
+    ]
+    assert all("page" not in item for item in known_entries)
     reviewer_calls = []
     runtime.entry_reviewer = lambda request: reviewer_calls.append(request) or {
         "independent_entries": [
             {
                 "region_name": "Navigation",
                 "target": "Timer tab",
-                "equivalent_to_entry_id": representative_id,
-                "equivalence_reason": (
-                    "It is the same Timer destination in the mapped shared "
-                    "navigation; only the source Page differs."),
+                "operation": "Timer tab",
+                "subject": "Navigation",
             },
             {
                 "region_name": "Navigation",
-                "target": "Alarm tab",
-                "equivalent_to_entry_id": pending_representative_id,
-                "equivalence_reason": (
-                    "It is the same Alarm navigation function in the mapped "
-                    "shared navigation; only its Page occurrence differs."),
+                "target": "World tab",
+                "operation": "open page",
+                "subject": "World clocks",
             },
         ],
         "deferred_entries": [],
         "deferred_regions": [],
         "reason_consistent": True,
-        "reason": "Timer reuses the verified shared navigation result.",
+        "reason": "Only World is a new navigation operation on this state.",
     }
 
     latest = _png("red")
     assert loop._review_pending_entries(runtime, latest, history) == ""
     assert reviewer_calls[0]["current_screenshot"] == after
     assert reviewer_calls[0]["shared_region_entries"] == exposed
-    timer = next(
+    assert not any(
+        entry.page_name == "Alarm" and entry.target in {"Timer tab", "Alarm tab"}
+        for entry in runtime.entry_ledger.entries
+    )
+    world = next(
         entry for entry in runtime.entry_ledger.entries
-        if entry.page_name == "Alarm" and entry.target == "Timer tab")
-    assert timer.status.value == "inferred"
-    assert timer.representative_entry_id == representative_id
-    assert timer.task_eligible is False
-    assert timer.equivalence_reason.startswith(
-        "It is the same Timer destination")
-    alarm_occurrence = next(
-        entry for entry in runtime.entry_ledger.entries
-        if entry.page_name == "Alarm" and entry.target == "Alarm tab")
-    assert alarm_occurrence.status.value == "discovered"
-    assert alarm_occurrence.representative_entry_id == pending_representative_id
-    assert alarm_occurrence.task_eligible is False
+        if entry.page_name == "Alarm" and entry.target == "World tab")
+    assert world.status.value == "discovered"
     assert [entry.entry_id for entry in runtime.entry_ledger.task_candidates()] == [
-        pending_representative_id,
+        pending_representative_id, world.entry_id,
     ]
     pending_attempt = runtime.entry_ledger.begin_explicit_action(
         pending_representative_id,
@@ -4056,9 +4080,9 @@ def test_entry_reviewer_reuses_region_entry_after_region_mapping(
         result="Alarm page opened",
         destination_page="Alarm",
     )
-    assert alarm_occurrence.status.value == "inferred"
-    assert alarm_occurrence.destination_page == "Alarm"
-    assert runtime.entry_ledger.task_candidates() == ()
+    assert [entry.entry_id for entry in runtime.entry_ledger.task_candidates()] == [
+        world.entry_id,
+    ]
 
 
 def test_target_edge_scope_schedules_only_exact_discovered_button(tmp_path) -> None:

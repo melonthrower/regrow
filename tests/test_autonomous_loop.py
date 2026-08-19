@@ -7596,6 +7596,116 @@ def test_identical_invalid_entry_review_is_deferred_after_one_correction(
     )
 
 
+def test_entry_resolution_ignores_keep_for_already_retained_candidate(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "coverage_complete": True,
+            }],
+            new_entries=[
+                {
+                    "region_name": "Timer controls",
+                    "operation": "click",
+                    "target": "Start button",
+                },
+                {
+                    "region_name": "Timer controls",
+                    "operation": "click",
+                    "target": "Reset button",
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(
+            independent_entries=[{
+                "region_name": "Timer controls",
+                "operation": "click",
+                "target": "Start button",
+            }],
+            non_task_entries=[{
+                "region_name": "Timer controls",
+                "operation": "click",
+                "target": "Reset button",
+            }],
+        ),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason="Start is retained; Reset is disputed.",
+        reason_consistent=True,
+    ) == ""
+
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Timer controls",
+                "operation": "click",
+                "target": "Start button",
+            }],
+            entry_resolutions=[
+                {
+                    "region_name": "Timer controls",
+                    "operation": "click",
+                    "target": "Start button",
+                    "decision": "keep",
+                    "reason": "The Reviewer already retained it.",
+                },
+                {
+                    "region_name": "Timer controls",
+                    "operation": "click",
+                    "target": "Reset button",
+                    "decision": "drop",
+                    "reason": "It is not a separate function entry.",
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+
+    assert [
+        item["target"]
+        for item in runtime.pending_entry_review["entry_resolutions"]
+    ] == ["Reset button"]
+    normalized = next(
+        item for item in reversed(history)
+        if item.get("kind") == "entry_resolution_scope_normalized"
+    )
+    assert normalized["ignored_redundant_keeps"][0]["target"] == (
+        "Start button")
+
+
 def test_entry_reviewer_rejects_equivalence_with_different_operation_target(
     tmp_path,
 ) -> None:

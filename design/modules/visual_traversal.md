@@ -249,6 +249,8 @@ Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已
 后续讨论只把仍在本轮候选集中的旧裁决交给复核器；已经由主 Agent 显式结算的旧项不再回灌。复核器重报的非候选
 `non_task_entries` 或 `deferred_entries` 没有写账能力，框架记录后忽略；越界新增入口仍拒绝。若具体纠正后的状态相关
 输出仍与上一份无效回复完全相同，框架不再重复调用，而把当前候选和 Region 推后到新 GUI 证据出现后复查。
+主 Agent 若对 Reviewer 已保留且本轮仍存在的候选重复写 `keep`，同样作为无状态影响项忽略；额外 `drop`、未知引用、
+遗漏真实争议或把已丢弃项继续放回候选仍拒绝。
 
 共享 Region 的规范入口属于该 Region，而不是某一个 Page occurrence。主 Agent 调查当前 Region 时会看到这份
 已有入口精简列表；与其精确同 `operation + target` 的当前项不再写入 `entries`。即使主 Agent

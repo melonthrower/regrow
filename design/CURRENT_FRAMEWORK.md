@@ -195,6 +195,8 @@ Reviewer 丢弃候选时，框架按 owner Region 拆分同一批复核结果：
 复核器若仍把非候选写入 `non_task_entries` 或 `deferred_entries`，runtime 只记录并忽略这类无状态影响的旧分类，不拒绝整批；
 会新增或改写入口的越界 `independent_entries` 仍严格拒绝。收到具体纠正后若状态相关输出仍完全相同，框架停止继续调用，
 将当前候选和 Region 推后到出现新 GUI 证据后再审，不把重复错误计作探索进展。
+主 Agent 在显式争议结算中重复对“Reviewer 已保留且本轮仍在候选集”的项目写 `keep` 时也按无状态影响项忽略；额外
+`drop`、未知候选、遗漏真实争议或把已丢弃项继续放回候选仍按原合同拒绝。
 讨论身份不使用截图哈希或每次 resume 清零的动作预算，而使用 Page、争议候选的 owner Region 和持久化的
 entry_review_evidence_generation。动态时钟等无动作像素变化、无效果点击/滚动和 sibling audit 集合变化都不能重置
 三轮；真实 GUI 动作被主 Agent 判为 changed 且前后完整截图确有变化时，证据代数才增加。该代数与 pending/audit

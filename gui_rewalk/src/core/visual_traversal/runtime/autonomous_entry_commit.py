@@ -530,6 +530,7 @@ def _stage_main_agent_page_update(
         if isinstance(item, dict) and _entry_review_key(item)
     }
     resolved_previous_drops = []
+    review_entry_resolutions: List[Dict[str, Any]] = []
     if disputed_by_key:
         resolutions = [
             item for item in update.entry_resolutions
@@ -540,11 +541,22 @@ def _stage_main_agent_page_update(
         }
         resolution_keys = set(resolution_by_key)
         missing = set(disputed_by_key) - resolution_keys
-        unknown = resolution_keys - set(disputed_by_key)
         candidate_keys = {
             _entry_review_key(item)
             for item in candidates if isinstance(item, dict)
         }
+        unknown = resolution_keys - set(disputed_by_key)
+        redundant_keeps = {
+            key for key in unknown
+            if (
+                key in candidate_keys
+                and str(
+                    resolution_by_key[key].get("decision") or ""
+                ).strip().casefold() == "keep"
+                and str(resolution_by_key[key].get("reason") or "").strip()
+            )
+        }
+        invalid_unknown = unknown - redundant_keeps
         errors = []
         if len(resolution_by_key) != len(resolutions):
             errors.append("entry_resolutions 含重复候选")
@@ -556,7 +568,7 @@ def _stage_main_agent_page_update(
                     for key in sorted(missing)
                 )
             )
-        if unknown:
+        if invalid_unknown:
             errors.append("entry_resolutions 含非争议候选")
         for key in set(disputed_by_key).intersection(resolution_keys):
             item = resolution_by_key[key]
@@ -590,6 +602,24 @@ def _stage_main_agent_page_update(
                 ),
             })
             return detail
+        if redundant_keeps:
+            history.append({
+                "kind": "entry_resolution_scope_normalized",
+                "screen": scene.page_name,
+                "ignored_redundant_keeps": [
+                    deepcopy(item) for item in resolutions
+                    if _entry_review_key(item) in redundant_keeps
+                ],
+                "detail": (
+                    "Ignored keep resolutions for candidates the Reviewer "
+                    "already retained; they do not change the dispute or "
+                    "formal Entry facts."
+                ),
+            })
+        review_entry_resolutions = [
+            deepcopy(item) for item in resolutions
+            if _entry_review_key(item) in disputed_by_key
+        ]
 
     shared_region_entries = []
     for region_name in coverage_audit_regions:
@@ -619,8 +649,7 @@ def _stage_main_agent_page_update(
         "review_attempt_limit": ENTRY_REVIEW_ATTEMPT_LIMIT,
         "previous_review": deepcopy(previous_review),
         "resolved_previous_drops": resolved_previous_drops,
-        "entry_resolutions": (
-            deepcopy(update.entry_resolutions) if previous_review else []),
+        "entry_resolutions": review_entry_resolutions,
         "regions": review_regions,
         "candidates": candidates,
         "shared_region_entries": shared_region_entries,

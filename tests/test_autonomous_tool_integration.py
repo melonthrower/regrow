@@ -306,6 +306,12 @@ def test_interruption_specialist_binds_hover_then_reviewed_click(
         ),
         _turn(
             "World",
+            action="CALL_TOOL",
+            tool_name="report_app_scope",
+            tool_arguments={"classification": "target_app_obstructed"},
+        ),
+        _turn(
+            "World",
             action="NONE",
             previous_outcome="changed",
         ),
@@ -392,8 +398,9 @@ def test_interruption_specialist_binds_hover_then_reviewed_click(
         "current_screenshot", "target", "point_1000", "operation",
     }.issubset(click_reviews[0])
     assert any(
-        item.get("outcome")
-        == "focus_unknown_during_interruption_recovery"
+        item.get("kind") == "app_scope_resolution"
+        and item.get("outcome") == "target_app_obstructed"
+        and item.get("semantic_graph_recorded") is False
         for item in trace["history"]
     )
     assert (

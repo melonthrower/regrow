@@ -60,6 +60,7 @@ from .autonomous_prompt import (
     _rejection_feedback,
     _stage_incomplete_no_action_detail,
 )
+from .autonomous_protocol import available_tool_catalog
 from .autonomous_completion import (
     _bind_history_records_to_task,
     _completion_gaps,
@@ -729,13 +730,103 @@ def run_autonomous_traversal(
                 )
             break
         app_scope_status, recovered_observation = _handle_outside_target_app(
-            host, pending, history)
+            host, pending, history, screenshot)
         if app_scope_status == "stopped":
             break
         if app_scope_status == "recovered":
             observation = recovered_observation or observation
             pending = None
             host.pending_landing_page = None
+            _checkpoint(host, history)
+            continue
+        if app_scope_status == "needs_review":
+            task = host.exploration_task
+            task_view = {
+                "task_id": task.task_id if task is not None else "",
+                "type": task.task_type if task is not None else "survey_page",
+                "phase": "resolve_app_scope",
+            }
+            if task is not None:
+                task_view.update({
+                    "page": task.page_name,
+                    "region": task.region_name,
+                    "entry_id": task.entry_id,
+                    "target": task.target,
+                })
+            scope_view: Dict[str, Any] = {
+                "task": task_view,
+                "app_scope_check": {
+                    "system_result": "窗口归属暂时无法确认",
+                    "question": "当前前景是否仍属于目标应用？",
+                },
+            }
+            reference_images: List[bytes] = []
+            reference_labels: List[str] = []
+            if (
+                pending is not None
+                and pending.source.screenshot
+                and pending.source.screenshot != screenshot
+            ):
+                reference_images.append(pending.source.screenshot)
+                reference_labels.append(
+                    "最近一次已确认属于目标应用的动作前完整截图"
+                )
+                scope_view["app_scope_check"]["recent_action"] = {
+                    "operation": (
+                        pending.validated_action.operation
+                        if pending.validated_action is not None
+                        else str(pending.primitive.get("action_type") or "")
+                    ),
+                    "target": pending.target,
+                }
+            scope_catalog = [
+                item for item in available_tool_catalog(
+                    pending_identity=False)
+                if item.get("name") == "report_app_scope"
+            ]
+            scope_turn = host.decision_agent.decide(
+                screenshot,
+                history,
+                app_name=host.app_name,
+                platform=host.platform,
+                actions_used=host.action_count,
+                max_actions=host.max_actions,
+                exploration_map=scope_view,
+                tool_images=reference_images,
+                tool_image_labels=reference_labels,
+                tool_catalog=scope_catalog,
+            )
+            decisions += 1
+            classification = "uncertain"
+            reason = str(
+                getattr(host.decision_agent, "last_error", "")
+                or "主 Agent 没有返回可用的窗口归属判断。"
+            )[:500]
+            if (
+                scope_turn is not None
+                and scope_turn.decision.action == "CALL_TOOL"
+                and scope_turn.decision.tool_name == "report_app_scope"
+            ):
+                classification = str(
+                    scope_turn.decision.tool_arguments.get(
+                        "classification") or "uncertain"
+                ).strip().casefold()
+                reason = scope_turn.decision.reason
+                if classification not in {
+                    "target_app", "target_app_obstructed",
+                    "external_app", "uncertain",
+                }:
+                    classification = "uncertain"
+            history.append({
+                "kind": "app_scope_resolution",
+                "frame_id": screenshot_frame_id(screenshot),
+                "outcome": classification,
+                "detail": reason,
+                "exploration_task_id": (
+                    task.task_id if task is not None else ""
+                ),
+                "semantic_graph_recorded": False,
+            })
             _checkpoint(host, history)
             continue
         current_frame_id = screenshot_frame_id(screenshot)

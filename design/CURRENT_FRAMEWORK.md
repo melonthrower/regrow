@@ -204,8 +204,10 @@ Reviewer 未单独延期 Region 时才清除帧标记。工具不删除正式 En
 一种最小策略；普通帧不增加该调用，同一任务最多三轮。桌面 `hover` 只能落在当前可见干扰表面，用于取得新的
 悬停态截图；只有当前截图已显示直接属于干扰的关闭/取消/稍后控件时才可建议 `click`，整张通知、横幅、弹窗或
 卡片不能自称关闭控件。Handler 给出的动作由框架直接绑定，主 Agent 不重写；其中 click 仍须经过独立 Click Reviewer。
-经审核的干扰 hover/wait 后，若桌面前景查询暂时返回未知，框架继续用新图做恢复判断，不因此终止，也不把系统表面登记成应用
-Page；click/back 后或普通动作后的未知焦点仍按原规则停止。
+系统前景查询连续两次无法确认归属时，不再按动作类型设置例外。框架只把当前完整截图和可用的最近一张已确认应用截图交给
+主 Agent，通过 `report_app_scope` 判断仍在目标应用、目标应用被临时遮挡、已经进入其他应用或证据不足；这一轮不能登记
+Page、Region、入口或动作结果。确认离开应用或仍无法判断时，桌面优先激活本次运行绑定的原窗口，Android 优先唤回原任务；
+失败才保留数据重启。恢复过程只写运行记录，不生成恢复图边，也不把中间外部画面登记成应用页面。
 若阻挡发生在 Page/Variant 尚未登记时，经审核的 wait/hover/click/back 可先恢复界面而不登记阻挡帧：原落地动作仍待结算。
 重新观察一旦变帧，会清除旧帧身份提案、暂存 Page、current Page/Variant、反馈和冻结评估，并在新截图上重走 Page→Variant。
 该恢复只写 trace/history，明确不生成语义图 ActionAttempt；它仍受 `max_actions` 硬上限约束，但恰好耗尽额度后仍可完成
@@ -615,9 +617,9 @@ Region、entry、temporary-state 和最近 trace；旧帧 bbox 及旧 current pa
 桌面前台归属不依赖 accessibility tree：应用启动时绑定本次实际拉起的 X11 窗口 ID/PID，
 遍历期通过 `_NET_ACTIVE_WINDOW`、`WM_CLASS`、PID 和 `WM_TRANSIENT_FOR` 判断当前窗口是否
 仍属于目标应用。首次绑定在启动超时内进行有界系统轮询，覆盖窗口出现和 active-window 更新竞态。
-前台归属不再回退截图 VLM。系统归属证据暂时不可用时，框架等待稳定后重读一次；仍不可用则
-以 `focus_unknown` 失败关闭，不登记当前画面，也不据此执行 Back 或 relaunch。`local_html`
-诊断环境没有独立应用窗口归属，因此显式关闭该检查。
+系统归属证据暂时不可用时，框架等待稳定后重读一次；仍不可用则由自主遍历主 Agent 根据当前截图和可用的最近确认截图判断，
+但不允许这一轮登记探索事实。确认离开应用时先激活绑定窗口，激活失败才保留数据重启；判断仍不确定时也走同一恢复顺序，
+恢复失败才以 `focus_unknown` 结束。`local_html` 诊断环境没有独立应用窗口归属，因此显式关闭该检查。
 该稳定重读、一次 Back/Esc 与有界 relaunch 流程由
 `runtime/recovery.py::ensure_on_app` 唯一实现；`visual_engine.py` 只保留宿主薄 wrapper，动作执行
 不再经过一个忽略动作上下文的 `_ensure_on_app_after_action` 中间层。
@@ -1469,7 +1471,7 @@ nor falsely retired. Exhausting all other work produces
 
 - Autonomous click safety is fail-closed. When the independent reviewer confirms that a proposed point is the exact bound entry and that the click itself is unsafe, the entry stays unresolved as evidence but is removed from executable task scheduling. Wrong-target, wrong-point, and uncertain reviews remain correctable rather than permanently suppressed.
 - Autonomous Region updates cover only the target application's own surfaces and functions. The software keyboard/IME and other operating-system chrome are environment state, not application Regions or function entries. The main Agent omits them from `page_update`; the framework still performs only structural validation and does not use names or control types to infer ownership.
-- Before autonomous processing, platform-owned foreground evidence is checked twice: Android uses activity/task ownership and desktop uses the run-bound `DesktopWindowOwner`. Confirmed launcher/desktop/other-app ownership stops with `left_target_app`; unavailable ownership stops with `focus_unknown`. Neither frame reaches the Agent or becomes a page/Region. After a pending action reaches an external destination, its result remains a semantic-only terminal and the existing data-preserving relaunch callback restores the target app before traversal continues. In-app dialogs and Activities rooted in the Android target task, plus desktop dialogs owned by the bound target process/window, remain eligible for normal VLM identity handling.
+- 自主遍历处理截图前会连续两次检查系统前景归属：Android 使用 Activity/任务归属，桌面使用本次运行绑定的 `DesktopWindowOwner`。明确属于其他应用时不把该画面登记成 Page/Region；待结算动作只保存为没有应用内落点的语义终点，然后优先唤回原任务或绑定窗口，失败才保留数据重启。两次系统查询都无法判断时，由同一个主 Agent 在独立的 `resolve_app_scope` 阶段比较当前截图和可用的最近确认截图；该阶段只有 `report_app_scope`，不能登记探索事实或执行界面动作。应用内对话框、Android 目标任务内的 Activity，以及属于绑定进程或窗口的桌面对话框仍按普通页面身份流程处理。
 - Autonomous completion requires every Region's main-Agent-reported `coverage_complete=true`. All complete automatically closes the page survey; adding an incomplete Region reopens it.
 - A model `restored` report does not by itself close a temporary-state chain. The reported current value must equal that chain's original recorded value; an intermediate reversal stays `needs_restore` and is returned to the Agent as `restore_did_not_reach_original_value`.
 - A resumed autonomous run does not reuse old current-frame Region geometry. After the Agent binds the fresh screenshot to a page, Region geometry may be refreshed through `page_update`, but it is optional observation evidence and is not required to scroll a known Region from that frame.

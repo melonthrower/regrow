@@ -42,6 +42,7 @@ from .autonomous_turn import (
 
 SURVEY_TASK_TOOL_NAMES = set(TOOL_NAMES) - {
     "reuse_entry_result", "defer_current_task", "input_text",
+    "report_app_scope",
 }
 EXPLORE_TASK_TOOL_NAMES = {
     "page_identity", "report_record_error",

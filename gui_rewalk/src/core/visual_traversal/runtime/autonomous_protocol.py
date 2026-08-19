@@ -13,10 +13,37 @@ from .autonomous_map import (
 TOOL_NAMES = MAP_TOOL_NAMES | {
     "handle_interruption", "click", "input_text", "hover", "scroll",
     "navigate", "gesture", "reuse_entry_result", "review_entry_record",
-    "complete_region_probe", "defer_current_task",
+    "complete_region_probe", "defer_current_task", "report_app_scope",
 }
 
 TOOL_CATALOG = [
+    {
+        "name": "report_app_scope",
+        "description": (
+            "仅当框架说明系统无法确认当前窗口归属时使用。根据当前完整截图，以及附带时的最近一张"
+            "已确认目标应用截图，判断当前前景仍是目标应用、是目标应用上方的临时遮挡、已经进入其他"
+            "应用，或视觉证据仍不足。必须依据可见的应用内容、窗口结构或遮挡关系判断，不能把系统的"
+            "未知结果本身当成离开应用。"
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "classification": {
+                    "type": "string",
+                    "enum": [
+                        "target_app", "target_app_obstructed",
+                        "external_app", "uncertain",
+                    ],
+                },
+            },
+            "required": ["classification"],
+            "additionalProperties": False,
+        },
+        "effect": "app_scope_observation",
+        "returns": "记录本轮视觉归属判断；不登记页面、区域、入口或动作边",
+        "requires_review": False,
+        "executes_gui": False,
+    },
     {
         "name": "page_identity",
         "description": (
@@ -637,6 +664,10 @@ REGION_EQUIVALENCE_REVIEW_PROMPT = """\
 
 
 STAGE_PROMPTS = {
+    "resolve_app_scope": """\
+系统暂时无法确认当前前景窗口是否属于目标应用。本轮只比较当前完整截图与附带的最近一张已确认目标应用截图，调用
+report_app_scope 报告视觉归属。不要登记或修订 Page、Region、入口和动作结果，也不要执行界面动作。
+""",
     "identify_page": """\
 当前阶段是 identify_page（确认页面身份）。只判断当前截图属于清晰的 known/new 页面，或在确实不确定时调用 page_identity。
 本轮不判断 Variant；Page 确认后，下一轮只提供该 Page 的 Variant。
@@ -844,6 +875,7 @@ owner_state，出现新的页面级表面或影响范围无法局限到所属区
 """
 
 _MAIN_TOOL_DESCRIPTIONS = {
+    "report_app_scope": "系统窗口归属暂时不可用时，根据当前截图和附带的最近一张目标应用截图报告视觉归属；不登记探索事实。",
     "page_identity": "当前页面或页面状态版本无法可靠确定时，请求对应的独立身份复核。候选和代表截图由框架提供，reason 说明当前截图中的具体争议。",
     "report_record_error": "最新截图与正式账本冲突时，报告页面、状态版本、功能区域、入口、覆盖或导航中的具体记录问题；普通动作失败不属于记录错误。",
     "handle_interruption": "疑似临时表面确实遮挡或阻止当前阶段时，请求独立行动复核器判断是否需要一个可见、低风险的恢复动作。",
@@ -888,7 +920,7 @@ def protocol_prompt_for(
     phase_name = str(phase or "").strip()
     if phase_name in {
         "identify_page", "identify_variant", "review_page_identity",
-        "review_variant_identity", "review_identity",
+        "review_variant_identity", "review_identity", "resolve_app_scope",
     }:
         task_prompt = ""
     elif phase_name == "review_region_equivalence":

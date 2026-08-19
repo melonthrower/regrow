@@ -28,6 +28,8 @@ def identity_stage_from_context(
         stage = "page"
     elif phase in {"identify_variant", "review_variant_identity"}:
         stage = "variant"
+    elif phase == "resolve_app_scope":
+        stage = "app_scope"
     selected = context.get("selected_page")
     if not isinstance(selected, Mapping):
         selected = {}
@@ -49,7 +51,7 @@ def fixed_identity_from_context(
     ).strip().casefold()
     if phase in {
         "identify_page", "identify_variant", "review_page_identity",
-        "review_variant_identity", "review_identity",
+        "review_variant_identity", "review_identity", "resolve_app_scope",
     } or context.get("pending_action"):
         return "", ""
     page_name = str(context.get("current_page") or "").strip()
@@ -720,6 +722,8 @@ def response_schema_for_tools(
         }
     elif fixed_identity:
         schema["properties"].pop("screen", None)
+    elif identity_stage == "app_scope":
+        schema["properties"].pop("screen", None)
     schema["properties"]["action"] = {"anyOf": [*variants, {"type": "null"}]}
     if not has_previous:
         schema["properties"].pop("previous_action", None)
@@ -734,7 +738,7 @@ def response_schema_for_tools(
         schema["properties"].pop("page_update", None)
         schema["properties"].pop("entry_review", None)
     schema["required"] = ["reason", "action"]
-    if not fixed_identity:
+    if not fixed_identity and identity_stage != "app_scope":
         schema["required"].insert(0, "screen")
     if has_previous:
         schema["required"].append("previous_action")

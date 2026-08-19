@@ -397,11 +397,17 @@ def parse_turn(
     page_update_value = payload.get("page_update")
     entry_review_value = payload.get("entry_review")
     action = payload.get("action")
+    identity_stage = str(identity_stage or "").strip().casefold()
+    app_scope_stage = identity_stage == "app_scope"
     fixed_identity = bool(
         str(fixed_page_name or "").strip()
         and str(fixed_variant_name or "").strip()
     )
-    if fixed_identity:
+    if app_scope_stage:
+        if "screen" in payload:
+            return None, "screen is not accepted during app-scope review"
+        screen = {}
+    elif fixed_identity:
         if "screen" in payload:
             return None, "screen is not accepted when current identity is fixed"
         screen = {
@@ -467,8 +473,11 @@ def parse_turn(
     if requires_tool_review and not isinstance(previous_tool_review, dict):
         return None, "pending analysis proposal requires previous_tool_review"
 
-    identity_stage = str(identity_stage or "").strip().casefold()
-    if identity_stage == "variant":
+    if app_scope_stage:
+        screen_name = ""
+        identity = "uncertain"
+        matched_page_name = ""
+    elif identity_stage == "variant":
         screen_name = str(selected_page_name or "").strip()
         identity = str(selected_page_identity or "").strip().casefold()
         if not screen_name or identity not in {"new", "known"}:
@@ -498,7 +507,11 @@ def parse_turn(
                 )
 
     raw_variant = screen.get("variant")
-    if identity_stage == "page":
+    if app_scope_stage:
+        variant_name = ""
+        variant_identity = "uncertain"
+        raw_predicates = []
+    elif identity_stage == "page":
         variant_name = ""
         variant_identity = "uncertain"
         raw_predicates: Any = []

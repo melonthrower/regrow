@@ -1084,34 +1084,88 @@ def _identity_arguments(name: str) -> dict:
     }
 
 
-def test_android_system_surface_never_reaches_agent_or_page_registration(
+def test_android_external_surface_never_reaches_agent_or_page_registration(
     tmp_path, monkeypatch,
 ) -> None:
-    for verdicts, expected_stop in (
-        ([False, False], "left_target_app"),
-        ([None, None], "focus_unknown"),
-    ):
-        output_root = tmp_path / expected_stop
-        screen = {"screenshot": _png("navy")}
-        runtime, env, agent = _runtime(output_root, screen, [])
-        env.vm_platform = "android"
-        runtime.platform = "android"
-        results = iter(verdicts)
-        monkeypatch.setattr(
-            autonomous_recovery, "is_app_foreground",
-            lambda _env, _app: next(results),
-        )
+    screen = {"screenshot": _png("navy")}
+    runtime, env, agent = _runtime(tmp_path, screen, [])
+    env.vm_platform = "android"
+    runtime.platform = "android"
+    monkeypatch.setattr(
+        autonomous_recovery, "is_app_foreground",
+        lambda _env, _app: False,
+    )
+    monkeypatch.setattr(
+        autonomous_recovery, "focus_app_window",
+        lambda _env, _app: False,
+    )
+    monkeypatch.setattr(
+        autonomous_recovery, "restart_app_preserving_data",
+        lambda _env, _app: False,
+    )
 
-        graph = loop.run_autonomous_traversal(runtime, screen)
+    graph = loop.run_autonomous_traversal(runtime, screen)
 
-        assert graph.stop_reason == expected_stop
-        assert graph.graph.number_of_nodes() == 0
-        assert agent.calls == []
-        assert env.actions == []
-        trace = json.loads(
-            (output_root / "autonomous_trace.json").read_text("utf-8"))
-        assert trace["history"][-1]["kind"] == "app_scope_violation"
-        assert trace["history"][-1]["outcome"] == expected_stop
+    assert graph.stop_reason == "left_target_app"
+    assert graph.graph.number_of_nodes() == 0
+    assert agent.calls == []
+    assert env.actions == []
+    trace = json.loads(
+        (tmp_path / "autonomous_trace.json").read_text("utf-8"))
+    violation = next(
+        item for item in trace["history"]
+        if item.get("kind") == "app_scope_violation")
+    assert violation["outcome"] == "left_target_app"
+
+
+def test_android_unknown_focus_is_resolved_by_main_agent(
+    tmp_path, monkeypatch,
+) -> None:
+    screen = {"screenshot": _png("navy")}
+    runtime, env, agent = _runtime(
+        tmp_path,
+        screen,
+        [_turn(
+            "",
+            action="CALL_TOOL",
+            tool_name="report_app_scope",
+            tool_arguments={"classification": "target_app"},
+            identity="uncertain",
+            variant_name="",
+            variant_identity="uncertain",
+        )],
+        max_actions=1,
+    )
+    env.vm_platform = "android"
+    runtime.platform = "android"
+    runtime.action_count = 1
+    runtime.protocol_map.current_page = "Home"
+    runtime.protocol_map.current_variant = "default"
+    monkeypatch.setattr(
+        autonomous_recovery, "is_app_foreground",
+        lambda _env, _app: None,
+    )
+
+    graph = loop.run_autonomous_traversal(runtime, screen)
+
+    assert graph.stop_reason == "max_actions"
+    assert len(agent.calls) == 1
+    scope_call = agent.calls[0][2]
+    assert (
+        scope_call["exploration_map"]["task"]["phase"]
+        == "resolve_app_scope"
+    )
+    assert [item["name"] for item in scope_call["tool_catalog"]] == [
+        "report_app_scope",
+    ]
+    assert env.actions == []
+    trace = json.loads(
+        (tmp_path / "autonomous_trace.json").read_text("utf-8"))
+    resolution = next(
+        item for item in trace["history"]
+        if item.get("kind") == "app_scope_resolution")
+    assert resolution["outcome"] == "target_app"
+    assert resolution["semantic_graph_recorded"] is False
 
 
 def test_desktop_external_surface_never_reaches_agent_or_page_registration(
@@ -1128,9 +1182,14 @@ def test_desktop_external_surface_never_reaches_agent_or_page_registration(
             self.calls += 1
             return False
 
+        @staticmethod
+        def activate():
+            return False
+
     owner = _Owner()
     runtime.platform = "desktop"
     runtime.desktop_window_owner = owner
+    runtime.relaunch_fn = lambda: {}
 
     graph = loop.run_autonomous_traversal(runtime, screen)
 
@@ -1168,15 +1227,20 @@ def test_autonomous_run_keeps_desktop_focus_dependencies(
     assert runtime.relaunch_fn is relaunch
 
 
-def test_desktop_external_entry_uses_bound_relaunch(tmp_path) -> None:
+def test_desktop_external_entry_reactivates_bound_window_first(tmp_path) -> None:
     before = {"screenshot": _png("navy")}
     recovered = {"screenshot": _png("blue")}
-    runtime, _env, _agent = _runtime(tmp_path, before, [])
+    runtime, env, _agent = _runtime(tmp_path, before, [])
 
     class _Owner:
         @staticmethod
         def is_foreground():
             return False
+
+        @staticmethod
+        def activate():
+            env.current = recovered
+            return True
 
     runtime.platform = "desktop"
     runtime.desktop_window_owner = _Owner()
@@ -1210,8 +1274,10 @@ def test_desktop_external_entry_uses_bound_relaunch(tmp_path) -> None:
 
     assert status == "recovered"
     assert observation == recovered
-    assert relaunch_calls == [True]
+    assert relaunch_calls == []
     assert history[0]["outcome"] == "left_target_app"
+    assert history[-1]["outcome"] == "reactivated_target_app"
+    assert history[-1]["semantic_graph_recorded"] is False
     assert runtime.protocol_map.pages == {}
 
 
@@ -1278,6 +1344,10 @@ def test_android_external_entry_is_semantic_terminal_then_app_reopens(
         autonomous_recovery, "is_app_foreground",
         lambda _env, _app: env.current["screenshot"] != external["screenshot"],
     )
+    monkeypatch.setattr(
+        autonomous_recovery, "focus_app_window",
+        lambda _env, _app: False,
+    )
 
     def restart(_env, _app_name):
         env.current = home
@@ -1304,6 +1374,35 @@ def test_android_external_entry_is_semantic_terminal_then_app_reopens(
         and item.get("outcome") == "restarted_target_app"
         for item in trace["history"]
     )
+
+
+def test_app_scope_response_uses_one_identity_free_tool() -> None:
+    catalog = [
+        item for item in available_tool_catalog(pending_identity=False)
+        if item.get("name") == "report_app_scope"
+    ]
+    schema = response_schema_for_tools(
+        catalog, identity_stage="app_scope")
+
+    assert "screen" not in schema["properties"]
+    assert "screen" not in schema["required"]
+    turn, error = parse_turn(
+        {
+            "reason": "当前截图仍显示目标应用主体，但上方有临时通知。",
+            "action": {
+                "tool_name": "report_app_scope",
+                "tool_arguments": {
+                    "classification": "target_app_obstructed",
+                },
+            },
+        },
+        has_previous=False,
+        available_tools=["report_app_scope"],
+        identity_stage="app_scope",
+    )
+    assert error == ""
+    assert turn is not None
+    assert turn.decision.tool_name == "report_app_scope"
 
 
 def test_framework_does_not_run_unassigned_action_on_completed_map(

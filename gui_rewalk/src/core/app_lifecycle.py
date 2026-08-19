@@ -395,6 +395,26 @@ class DesktopWindowOwner:
         self.last_reason = "desktop active window belongs to another owner"
         return False
 
+    def activate(self) -> bool:
+        """Raise one run-bound target window without restarting the app."""
+        if not self.window_ids:
+            self.last_reason = "desktop target window is not bound"
+            return False
+        for window_id in sorted(self.window_ids):
+            try:
+                _run_vm_command(
+                    self.env,
+                    ["wmctrl", "-ia", hex(window_id)],
+                    timeout=10,
+                )
+            except Exception:
+                continue
+            if self.is_foreground() is True:
+                self.last_reason = "desktop target window reactivated"
+                return True
+        self.last_reason = "desktop target window reactivation failed"
+        return False
+
 
 def _close_all_windows(env) -> None:
     """Close every visible desktop window except desktop/panel/dock."""

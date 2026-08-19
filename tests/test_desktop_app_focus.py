@@ -63,6 +63,25 @@ WM_TRANSIENT_FOR(WINDOW): window id # 0x3400011
     assert owner.is_foreground() is True
 
 
+def test_desktop_window_owner_reactivates_bound_window(monkeypatch) -> None:
+    active = {"output": SETTINGS_WINDOW}
+    commands = []
+
+    def run(_env, command, timeout=10):
+        commands.append(command)
+        return active["output"]
+
+    monkeypatch.setattr(
+        app_lifecycle.mobile_ops, "is_android_env", lambda _env: False)
+    monkeypatch.setattr(app_lifecycle, "_run_vm_command", run)
+
+    owner = app_lifecycle.DesktopWindowOwner(object())
+    assert owner.bind_active("setting") is True
+
+    assert owner.activate() is True
+    assert ["wmctrl", "-ia", "0x3400011"] in commands
+
+
 def test_wait_for_app_uses_desktop_owner_before_visual_fallback(
     monkeypatch,
 ) -> None:

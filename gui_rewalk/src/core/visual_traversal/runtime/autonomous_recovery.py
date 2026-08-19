@@ -6,7 +6,7 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Optional
 
 from ...app_lifecycle import restart_app_preserving_data
-from ...graph.mobile_ops import is_app_foreground
+from ...graph.mobile_ops import focus_app_window, is_app_foreground
 from ..action_space import is_android as platform_is_android
 from .autonomous_agent import INTERRUPTION_ROUND_LIMIT
 from .autonomous_region_tools import screenshot_frame_id
@@ -22,6 +22,7 @@ def _handle_outside_target_app(
     host: AutonomousTraversalRuntime,
     pending: Optional[PendingAction],
     history: List[Dict[str, Any]],
+    current_screenshot: bytes = b"",
 ) -> tuple[str, Optional[Dict[str, Any]]]:
     """Keep external platform-owned frames out of the autonomous map."""
     is_android = platform_is_android(host.platform)
@@ -39,49 +40,31 @@ def _handle_outside_target_app(
             verdicts.append(None)
         if verdicts[-1] is True:
             return "inside", None
-    stop_reason = (
-        "left_target_app" if any(item is False for item in verdicts)
-        else "focus_unknown"
-    )
-    validated_action = (
-        pending.validated_action if pending is not None else None
-    )
-    if validated_action is not None:
-        recovery_operation = (
-            validated_action.operation
-            if validated_action.purpose == "interruption_recovery"
-            else ""
+    stop_reason = "left_target_app" if any(
+        item is False for item in verdicts) else "focus_unknown"
+    if stop_reason == "focus_unknown":
+        frame_id = (
+            screenshot_frame_id(current_screenshot)
+            if current_screenshot else ""
         )
-    else:
-        recovery_operation = ""
-        for record in reversed(history):
-            if record.get("kind") != "action":
-                continue
-            recorded_action = record.get("validated_action")
-            if (
-                isinstance(recorded_action, dict)
-                and recorded_action.get("purpose") == "interruption_recovery"
-            ):
-                recovery_operation = str(
-                    recorded_action.get("operation") or "")
-            break
-    if (
-        stop_reason == "focus_unknown"
-        and recovery_operation in {"hover", "wait"}
-    ):
-        history.append({
-            "kind": "app_scope_check",
-            "outcome": "focus_unknown_during_interruption_recovery",
-            "detail": (
-                "Foreground ownership was temporarily unavailable after a "
-                "reviewed interruption hover/wait. The frame remains only "
-                "recovery evidence and is not treated as an external Page."
-            ),
-            "app_name": host.app_name,
-            "foreground_verdicts": verdicts,
-            "event_index": pending.event_index if pending is not None else None,
-        })
-        return "inside", None
+        visual_classification = ""
+        if frame_id:
+            for record in reversed(history):
+                if (
+                    record.get("kind") == "app_scope_resolution"
+                    and record.get("frame_id") == frame_id
+                ):
+                    visual_classification = str(
+                        record.get("outcome") or "").strip().casefold()
+                    break
+        if visual_classification in {
+            "target_app", "target_app_obstructed",
+        }:
+            return "inside", None
+        if visual_classification == "external_app":
+            stop_reason = "left_target_app"
+        elif visual_classification != "uncertain":
+            return "needs_review", None
     platform_name = "Android" if is_android else "Desktop"
     detail = (
         f"{platform_name} foreground ownership is outside target app "
@@ -135,52 +118,77 @@ def _handle_outside_target_app(
         "foreground_verdicts": verdicts,
         "event_index": pending.event_index if pending is not None else None,
     })
-    host.protocol_map.current_page = ""
-    host.protocol_map.current_variant = ""
-    host.pending_connection = None
-    host.pending_page_identity = None
-    host.pending_landing_page = None
-    if stop_reason == "left_target_app" and pending is not None:
-        recovered_observation: Dict[str, Any] = {}
-        try:
-            relaunch_fn = getattr(host, "relaunch_fn", None)
-            if callable(relaunch_fn):
-                recovered_observation = relaunch_fn() or {}
-                restarted = bool(recovered_observation.get("screenshot"))
-            elif desktop_window_owner is None:
-                restarted = restart_app_preserving_data(
-                    host.env, host.app_name)
-            else:
-                restarted = restart_app_preserving_data(
-                    host.env,
-                    host.app_name,
-                    desktop_window_owner=desktop_window_owner,
-                )
-        except Exception as exc:
-            restarted = False
-            detail = f"{detail} Data-preserving app restart failed: {str(exc)[:300]}"
-        if restarted and not recovered_observation:
-            recovered_observation = host.fresh_observation({})
-        if (recovered_observation or {}).get("screenshot"):
-            history.append({
-                "kind": "app_scope_recovery",
-                "outcome": "restarted_target_app",
-                "detail": (
-                    "The external destination was kept as a semantic-only "
-                    "terminal result; the target app was reopened without "
-                    "registering the external frame."
-                ),
-                "event_index": pending.event_index,
-            })
-            host.graph.stop_reason = "incomplete"
-            return "recovered", recovered_observation
-        stop_reason = "app_restart_failed"
+    recovered_observation: Dict[str, Any] = {}
+    activated = False
+    try:
+        if is_android:
+            activated = bool(focus_app_window(host.env, host.app_name))
+        else:
+            activate = getattr(desktop_window_owner, "activate", None)
+            activated = bool(activate()) if callable(activate) else False
+    except Exception:
+        activated = False
+    if activated:
+        recovered_observation = host.fresh_observation({}) or {}
+    if (recovered_observation or {}).get("screenshot"):
         history.append({
             "kind": "app_scope_recovery",
-            "outcome": stop_reason,
-            "detail": detail,
-            "event_index": pending.event_index,
+            "outcome": "reactivated_target_app",
+            "detail": (
+                "The run-bound target app was brought back to the foreground "
+                "without registering the intervening frame or a recovery edge."
+            ),
+            "event_index": pending.event_index if pending is not None else None,
+            "semantic_graph_recorded": False,
         })
+        host.graph.stop_reason = "incomplete"
+        return "recovered", recovered_observation
+
+    try:
+        relaunch_fn = getattr(host, "relaunch_fn", None)
+        if callable(relaunch_fn):
+            recovered_observation = relaunch_fn() or {}
+            restarted = bool(recovered_observation.get("screenshot"))
+        elif desktop_window_owner is None:
+            restarted = restart_app_preserving_data(
+                host.env, host.app_name)
+        else:
+            restarted = restart_app_preserving_data(
+                host.env,
+                host.app_name,
+                desktop_window_owner=desktop_window_owner,
+            )
+    except Exception as exc:
+        restarted = False
+        detail = f"{detail} Data-preserving app restart failed: {str(exc)[:300]}"
+    if restarted and not recovered_observation:
+        recovered_observation = host.fresh_observation({})
+    if (recovered_observation or {}).get("screenshot"):
+        host.protocol_map.current_page = ""
+        host.protocol_map.current_variant = ""
+        host.pending_connection = None
+        host.pending_page_identity = None
+        host.pending_landing_page = None
+        history.append({
+            "kind": "app_scope_recovery",
+            "outcome": "restarted_target_app",
+            "detail": (
+                "The target app could not be reactivated in place and was "
+                "reopened without registering the intervening frame or a "
+                "recovery edge."
+            ),
+            "event_index": pending.event_index if pending is not None else None,
+            "semantic_graph_recorded": False,
+        })
+        host.graph.stop_reason = "incomplete"
+        return "recovered", recovered_observation
+    history.append({
+        "kind": "app_scope_recovery",
+        "outcome": "target_app_recovery_failed",
+        "detail": detail,
+        "event_index": pending.event_index if pending is not None else None,
+        "semantic_graph_recorded": False,
+    })
     host.graph.stop_reason = stop_reason
     return "stopped", None
 

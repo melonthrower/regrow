@@ -43,6 +43,45 @@ def _handle_outside_target_app(
         "left_target_app" if any(item is False for item in verdicts)
         else "focus_unknown"
     )
+    validated_action = (
+        pending.validated_action if pending is not None else None
+    )
+    if validated_action is not None:
+        recovery_operation = (
+            validated_action.operation
+            if validated_action.purpose == "interruption_recovery"
+            else ""
+        )
+    else:
+        recovery_operation = ""
+        for record in reversed(history):
+            if record.get("kind") != "action":
+                continue
+            recorded_action = record.get("validated_action")
+            if (
+                isinstance(recorded_action, dict)
+                and recorded_action.get("purpose") == "interruption_recovery"
+            ):
+                recovery_operation = str(
+                    recorded_action.get("operation") or "")
+            break
+    if (
+        stop_reason == "focus_unknown"
+        and recovery_operation in {"hover", "wait"}
+    ):
+        history.append({
+            "kind": "app_scope_check",
+            "outcome": "focus_unknown_during_interruption_recovery",
+            "detail": (
+                "Foreground ownership was temporarily unavailable after a "
+                "reviewed interruption hover/wait. The frame remains only "
+                "recovery evidence and is not treated as an external Page."
+            ),
+            "app_name": host.app_name,
+            "foreground_verdicts": verdicts,
+            "event_index": pending.event_index if pending is not None else None,
+        })
+        return "inside", None
     platform_name = "Android" if is_android else "Desktop"
     detail = (
         f"{platform_name} foreground ownership is outside target app "

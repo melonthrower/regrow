@@ -204,6 +204,8 @@ Reviewer 未单独延期 Region 时才清除帧标记。工具不删除正式 En
 一种最小策略；普通帧不增加该调用，同一任务最多三轮。桌面 `hover` 只能落在当前可见干扰表面，用于取得新的
 悬停态截图；只有当前截图已显示直接属于干扰的关闭/取消/稍后控件时才可建议 `click`，整张通知、横幅、弹窗或
 卡片不能自称关闭控件。Handler 给出的动作由框架直接绑定，主 Agent 不重写；其中 click 仍须经过独立 Click Reviewer。
+经审核的干扰 hover/wait 后，若桌面前景查询暂时返回未知，框架继续用新图做恢复判断，不因此终止，也不把系统表面登记成应用
+Page；click/back 后或普通动作后的未知焦点仍按原规则停止。
 若阻挡发生在 Page/Variant 尚未登记时，经审核的 wait/hover/click/back 可先恢复界面而不登记阻挡帧：原落地动作仍待结算。
 重新观察一旦变帧，会清除旧帧身份提案、暂存 Page、current Page/Variant、反馈和冻结评估，并在新截图上重走 Page→Variant。
 该恢复只写 trace/history，明确不生成语义图 ActionAttempt；它仍受 `max_actions` 硬上限约束，但恰好耗尽额度后仍可完成

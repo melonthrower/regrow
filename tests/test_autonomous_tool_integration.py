@@ -331,6 +331,13 @@ def test_interruption_specialist_binds_hover_then_reviewed_click(
         results=[hovered, cleared],
         max_actions=2,
     )
+    class _Owner:
+        @staticmethod
+        def is_foreground():
+            return None if len(env.actions) == 1 else True
+
+    runtime.platform = "desktop"
+    runtime.desktop_window_owner = _Owner()
     _bind_incomplete_page(runtime, "World", before["screenshot"])
     plans = iter([{
         "surface_is_temporary": True,
@@ -384,6 +391,11 @@ def test_interruption_specialist_binds_hover_then_reviewed_click(
     assert {
         "current_screenshot", "target", "point_1000", "operation",
     }.issubset(click_reviews[0])
+    assert any(
+        item.get("outcome")
+        == "focus_unknown_during_interruption_recovery"
+        for item in trace["history"]
+    )
     assert (
         tmp_path / "action_attempts" / "000001" / "before.png"
     ).is_file()

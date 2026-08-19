@@ -293,6 +293,8 @@ Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已
 - 干扰处理器只处理当前截图中的临时弹层、菜单、系统层或应用外界面；其策略仍受动作安全门限约束。
 - 外部临时表面虽不登记为 Region，但只要遮住应用稳定区域的一部分或同组控件，页面调查就不能提交覆盖完成，而应先经
   `handle_interruption` 取得无遮挡截图；处理器可在 `ignore/wait/hover/click/back/unresolved` 中选择有界最小策略。
+- 经审核的干扰 hover/wait 后，桌面前景查询暂时未知时继续用新图恢复；系统表面不登记为应用 Page，click/back 和普通动作
+  后的未知焦点仍停止。
 - Android 和桌面都先确认目标应用仍在前台；必要时先一次 Back/Esc，再做有界 relaunch。
 - off-app 或意外 Page 是真实动作结果，必须保存后再恢复，不得直接丢弃 attempt。
 

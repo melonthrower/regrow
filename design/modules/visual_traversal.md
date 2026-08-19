@@ -291,6 +291,8 @@ Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已
 - 当前已在正确 Page，但目标 Region 或 Entry 处于另一未登记局部状态时，主 Agent 根据最新截图逐步找一个安全局部转换。
 - 局部恢复动作同样经点击复核、前后图结算并写普通 ActionEdge；不用“返回原状态”假设替代真实目标状态。
 - 干扰处理器只处理当前截图中的临时弹层、菜单、系统层或应用外界面；其策略仍受动作安全门限约束。
+- 外部临时表面虽不登记为 Region，但只要遮住应用稳定区域的一部分或同组控件，页面调查就不能提交覆盖完成，而应先经
+  `handle_interruption` 取得无遮挡截图；处理器可在 `ignore/wait/hover/click/back/unresolved` 中选择有界最小策略。
 - Android 和桌面都先确认目标应用仍在前台；必要时先一次 Back/Esc，再做有界 relaunch。
 - off-app 或意外 Page 是真实动作结果，必须保存后再恢复，不得直接丢弃 attempt。
 

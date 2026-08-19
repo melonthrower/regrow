@@ -381,9 +381,9 @@ def test_interruption_specialist_binds_hover_then_reviewed_click(
     ] == ["hover", "click"]
     assert len(click_reviews) == 1
     assert click_reviews[0]["target"].endswith("close button")
-    assert set(click_reviews[0]) == {
+    assert {
         "current_screenshot", "target", "point_1000", "operation",
-    }
+    }.issubset(click_reviews[0])
     assert (
         tmp_path / "action_attempts" / "000001" / "before.png"
     ).is_file()

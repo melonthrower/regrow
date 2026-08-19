@@ -207,11 +207,12 @@ def test_input_text_binds_exact_field_point_and_single_line_text() -> None:
         assert error.value.code == "invalid_text"
 
 
-def test_interruption_mode_has_only_directly_executable_strategies() -> None:
+def test_interruption_mode_exposes_bounded_recovery_strategies() -> None:
     assert set(INTERRUPTION_REVIEW_SCHEMA["properties"]["strategy"]["enum"]) == {
-        "ignore", "click", "back", "unresolved",
+        "ignore", "wait", "hover", "click", "back", "unresolved",
     }
-    assert "只能从最新截图中选择一个低风险、可恢复且直接可见" in (
+    assert "可能自行消失就先等待" in INTERRUPTION_REVIEW_PROMPT
+    assert "悬停当前可见干扰表面" in (
         INTERRUPTION_REVIEW_PROMPT)
     assert "不再进行第二次复核" in INTERRUPTION_REVIEW_PROMPT
     assert INTERRUPTION_REVIEW_SCHEMA["properties"]["reason"]["minLength"] == 1

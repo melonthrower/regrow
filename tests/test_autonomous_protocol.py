@@ -169,6 +169,7 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     assert "全局或顶级导航" in prompt
     assert "另一稳定功能内容" in prompt
     assert "逐个扫描同组所有当前可见的未选中项" in prompt
+    assert "取得无遮挡截图后再调查" in SURVEY_PAGE_PROMPT
     assert "entry_resolutions" in SURVEY_PAGE_PROMPT
     assert "不能靠省略候选表示删除" in SURVEY_PAGE_PROMPT
     assert "deferred_regions" in prompt

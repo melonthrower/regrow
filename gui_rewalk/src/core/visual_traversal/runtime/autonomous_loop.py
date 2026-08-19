@@ -35,6 +35,7 @@ from .autonomous_context import (
     _stage_signature,
 )
 from .autonomous_entry_review import (
+    _entry_review_key,
     _entry_review_region_names,
     _reuse_entry_result,
     _review_entry_record,
@@ -145,6 +146,45 @@ def _normalize_variant_named_page(
 
 
 logger = logging.getLogger(__name__)
+
+
+def _active_previous_entry_review(
+    pending: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Project prior discussion only for candidates still under review."""
+    previous = pending.get("previous_review")
+    if not isinstance(previous, dict) or not previous:
+        return {}
+    active_keys = {
+        _entry_review_key(item)
+        for item in pending.get("candidates") or []
+        if isinstance(item, dict)
+    }
+    projected = deepcopy(previous)
+    retained = False
+    for field_name in ("kept", "added", "dropped", "deferred"):
+        items = [
+            deepcopy(item) for item in previous.get(field_name) or []
+            if isinstance(item, dict)
+            and _entry_review_key(item) in active_keys
+        ]
+        projected[field_name] = items
+        retained = retained or bool(items)
+    return projected if retained else {}
+
+
+def _entry_review_decision_payload(payload: Any) -> Any:
+    """Return only state-bearing Reviewer output for direct retry comparison."""
+    if not isinstance(payload, dict):
+        return deepcopy(payload)
+    return {
+        field_name: deepcopy(payload.get(field_name))
+        for field_name in (
+            "independent_entries", "non_task_entries", "deferred_entries",
+            "deferred_regions", "reason_consistent",
+        )
+        if field_name in payload
+    }
 
 
 def _review_pending_entries(
@@ -308,10 +348,15 @@ def _review_pending_entries(
         "review_attempt": int(pending.get("review_attempt") or 1),
         "review_attempt_limit": int(
             pending.get("review_attempt_limit") or ENTRY_REVIEW_ATTEMPT_LIMIT),
-        "previous_review": deepcopy(
-            pending.get("previous_review") or {}),
+        "previous_review": _active_previous_entry_review(pending),
         "previous_rejection": deepcopy(
             pending.get("previous_rejection") or {}),
+    }
+    retry_identity = {
+        "page_name": page_name,
+        "frame_id": expected_frame_id,
+        "candidates": deepcopy(request["candidates"]),
+        "coverage_audit_regions": deepcopy(coverage_audit_regions),
     }
     try:
         payload = reviewer(request)
@@ -331,6 +376,50 @@ def _review_pending_entries(
             ),
         })
         return reason
+    decision_payload = _entry_review_decision_payload(payload)
+    if (
+        pending.get("previous_rejection")
+        and getattr(host, "_last_rejected_entry_review", None) == {
+            "identity": retry_identity,
+            "decision": decision_payload,
+        }
+    ):
+        host._last_rejected_entry_review = None
+        history.append({
+            "kind": "entry_review_retry_stopped",
+            "screen": page_name,
+            "status": "deferred",
+            "detail": (
+                "The Entry Reviewer repeated the same state-bearing invalid "
+                "response after concrete feedback. The current candidates "
+                "were deferred until new GUI evidence instead of retrying "
+                "the unchanged request again."
+            ),
+        })
+        scene = ObservedScene(
+            state_id=state_id,
+            screenshot=review_screenshot,
+            page_name=page_name,
+            variant_name=variant_name,
+            is_new=False,
+        )
+        return _apply_entry_review(
+            host,
+            EntryReview(
+                independent_entries=[],
+                non_task_entries=[],
+                deferred_entries=deepcopy(request["candidates"]),
+                deferred_regions=deepcopy(coverage_audit_regions),
+            ),
+            scene,
+            review_screenshot,
+            history,
+            reviewer_reason=(
+                "复核器在收到具体纠正后仍重复同一无效分类；框架未写入入口或覆盖，"
+                "只将当前候选推后到出现新界面证据时再审。"
+            ),
+            reason_consistent=True,
+        )
     review_payload = ({
         "independent_entries": payload.get("independent_entries"),
         "deferred_entries": payload.get("deferred_entries"),
@@ -340,8 +429,14 @@ def _review_pending_entries(
         review_payload["non_task_entries"] = payload.get("non_task_entries")
     review, parse_issue = _parse_entry_review(review_payload)
     if parse_issue:
-        return _apply_entry_review(
+        issue = _apply_entry_review(
             host, None, None, review_screenshot, history)
+        if issue and host.pending_entry_review is pending:
+            host._last_rejected_entry_review = {
+                "identity": retry_identity,
+                "decision": decision_payload,
+            }
+        return issue
     scene = ObservedScene(
         state_id=state_id,
         screenshot=review_screenshot,
@@ -349,7 +444,7 @@ def _review_pending_entries(
         variant_name=variant_name,
         is_new=False,
     )
-    return _apply_entry_review(
+    issue = _apply_entry_review(
         host,
         review,
         scene,
@@ -358,6 +453,14 @@ def _review_pending_entries(
         reviewer_reason=str(payload.get("reason") or ""),
         reason_consistent=bool(payload.get("reason_consistent")),
     )
+    if issue and host.pending_entry_review is pending:
+        host._last_rejected_entry_review = {
+            "identity": retry_identity,
+            "decision": decision_payload,
+        }
+    elif not issue:
+        host._last_rejected_entry_review = None
+    return issue
 
 
 def _dispatch_tool_call(

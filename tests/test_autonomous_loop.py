@@ -7525,6 +7525,77 @@ def test_entry_reviewer_receives_exact_previous_rejection_on_retry(
     assert runtime.pending_entry_review is None
 
 
+def test_identical_invalid_entry_review_is_deferred_after_one_correction(
+    tmp_path,
+) -> None:
+    screenshot = _png("orange")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Timer", summary="Timer", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-timer", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name=page_name,
+            regions=[{
+                "name": "Timer controls",
+                "coverage_complete": True,
+            }],
+            new_entries=[{
+                "region_name": "Timer controls",
+                "operation": "click",
+                "target": "Start button",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+    ) == ""
+    invalid_response = {
+        "independent_entries": [{
+            "region_name": "Other region",
+            "operation": "click",
+            "target": "Other button",
+        }],
+        "non_task_entries": [],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "Repeated invalid out-of-scope entry.",
+    }
+    requests = []
+
+    def reviewer(request):
+        requests.append(request)
+        return invalid_response
+
+    runtime.entry_reviewer = reviewer
+    history = []
+
+    assert loop._review_pending_entries(runtime, screenshot, history)
+    assert loop._review_pending_entries(runtime, screenshot, history) == ""
+
+    assert len(requests) == 2
+    assert runtime.pending_entry_review is None
+    assert runtime.entry_ledger.entries == ()
+    assert loop._region_state(runtime, page_name).region(
+        "Timer controls")["coverage_complete"] is False
+    assert runtime.entry_review_audits[
+        "timer"]["timer controls"]["status"] == "deferred"
+    assert any(
+        item.get("kind") == "entry_review_retry_stopped"
+        for item in history
+    )
+
+
 def test_entry_reviewer_rejects_equivalence_with_different_operation_target(
     tmp_path,
 ) -> None:
@@ -8889,6 +8960,38 @@ def test_batched_entry_disagreements_are_retried_per_region(tmp_path) -> None:
         item["target"]
         for item in runtime.pending_entry_review["previous_review"]["dropped"]
     ] == ["Add Alarm button"]
+    assert runtime.pending_entry_review["candidates"] == []
+    requests = []
+
+    def stale_non_task_reviewer(request):
+        requests.append(request)
+        return {
+            "independent_entries": [],
+            "non_task_entries": [{
+                "region_name": "Main content",
+                "operation": "click",
+                "target": "Add Alarm button",
+            }],
+            "deferred_entries": [],
+            "deferred_regions": [],
+            "reason_consistent": True,
+            "reason": "Repeated the already resolved prior classification.",
+        }
+
+    runtime.entry_reviewer = stale_non_task_reviewer
+    assert loop._review_pending_entries(runtime, screenshot, history) == ""
+
+    assert requests[0]["candidates"] == []
+    assert requests[0]["previous_review"] == {}
+    assert runtime.pending_entry_review is None
+    assert loop._region_state(runtime, page_name).region(
+        "Main content")["coverage_complete"] is True
+    normalized = next(
+        item for item in reversed(history)
+        if item.get("kind") == "entry_review_scope_normalized"
+    )
+    assert normalized["ignored_non_task_entries"][0]["target"] == (
+        "Add Alarm button")
 
 
 

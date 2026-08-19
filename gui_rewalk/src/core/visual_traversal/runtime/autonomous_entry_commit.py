@@ -787,24 +787,40 @@ def _apply_entry_review(
                     ),
                 )
     selected_keys = set(independent_by_key).intersection(candidate_keys)
+    deferred_items = [
+        item for item in review.deferred_entries if isinstance(item, dict)
+    ]
     deferred_keys = {
         _entry_review_key(item) for item in review.deferred_entries
     }
+    non_task_items = [
+        item for item in (review.non_task_entries or [])
+        if isinstance(item, dict)
+    ]
     non_task_keys = {
-        _entry_review_key(item) for item in (review.non_task_entries or [])
+        _entry_review_key(item) for item in non_task_items
     }
-    unknown_deferred = sorted(deferred_keys - candidate_keys)
-    if unknown_deferred:
-        return reject(
-            "entry_review deferred Region/target pairs that were not in the "
-            f"pending candidates: {unknown_deferred[:4]}"
-        )
-    unknown_non_tasks = sorted(non_task_keys - candidate_keys)
-    if unknown_non_tasks:
-        return reject(
-            "entry_review marked Region/target pairs as non-tasks that were "
-            f"not in the pending candidates: {unknown_non_tasks[:4]}"
-        )
+    ignored_deferred = [
+        deepcopy(item) for item in deferred_items
+        if _entry_review_key(item) not in candidate_keys
+    ]
+    ignored_non_tasks = [
+        deepcopy(item) for item in non_task_items
+        if _entry_review_key(item) not in candidate_keys
+    ]
+    if ignored_deferred or ignored_non_tasks:
+        history.append({
+            "kind": "entry_review_scope_normalized",
+            "screen": pending_page,
+            "ignored_deferred_entries": ignored_deferred,
+            "ignored_non_task_entries": ignored_non_tasks,
+            "detail": (
+                "Ignored classifications for entries that are not pending in "
+                "this review; they cannot change Entry or coverage facts."
+            ),
+        })
+        deferred_keys.intersection_update(candidate_keys)
+        non_task_keys.intersection_update(candidate_keys)
     overlap = sorted(
         (set(independent_by_key) & deferred_keys)
         | (set(independent_by_key) & non_task_keys)

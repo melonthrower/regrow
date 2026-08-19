@@ -191,6 +191,10 @@ Reviewer 丢弃候选时，框架按 owner Region 拆分同一批复核结果：
 不得继续出现。遗漏、重复、未知引用、跨 Region 结算或靠省略候选表示删除都会被拒绝。只有下一轮 Reviewer 对这份显式
 修订达成一致，才定点清除该候选的旧 correction。全局或顶级导航切换到另一稳定功能内容时属于入口；
 当前已选中且点击不会切换内容的导航项不重复登记。
+同一证据下再次复核时，上一轮讨论只投影本轮仍待处理的候选；已经显式结算并退出候选集的项目不再进入复核器上下文。
+复核器若仍把非候选写入 `non_task_entries` 或 `deferred_entries`，runtime 只记录并忽略这类无状态影响的旧分类，不拒绝整批；
+会新增或改写入口的越界 `independent_entries` 仍严格拒绝。收到具体纠正后若状态相关输出仍完全相同，框架停止继续调用，
+将当前候选和 Region 推后到出现新 GUI 证据后再审，不把重复错误计作探索进展。
 讨论身份不使用截图哈希或每次 resume 清零的动作预算，而使用 Page、争议候选的 owner Region 和持久化的
 entry_review_evidence_generation。动态时钟等无动作像素变化、无效果点击/滚动和 sibling audit 集合变化都不能重置
 三轮；真实 GUI 动作被主 Agent 判为 changed 且前后完整截图确有变化时，证据代数才增加。该代数与 pending/audit

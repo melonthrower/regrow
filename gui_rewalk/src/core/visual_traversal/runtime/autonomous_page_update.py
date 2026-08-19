@@ -582,146 +582,117 @@ def _region_review_rejection(
                 "The Region discussion reached its third Reviewer decision, so "
                 "this proposal is finally rejected and cannot be committed."
                 if exhausted else
-                "First state the relevant facts independently visible in the "
-                "fixed evidence screenshot. Then treat each Reviewer point as a claim: "
-                "accept or dispute it with concrete visual evidence and resubmit "
-                "one complete revised Region partition."
+                "Use the fixed evidence screenshot and the named Region/revision "
+                "feedback above. Resubmit one complete Region partition; keep "
+                "unaffected names stable and explain any disputed assignment with "
+                "concrete visible evidence."
             ),
         ),
     })
     return rejected["reason"]
 
 
-def _reject_unaccounted_region_omissions(
-    host: AutonomousTraversalRuntime,
-    update: PageUpdate,
-    history: List[Dict[str, Any]],
-    *,
-    pending_record: Dict[str, Any],
-) -> str:
-    """Keep unchallenged Regions from disappearing inside one discussion."""
-    previous_regions = [
-        item for item in pending_record.get("proposed_regions") or []
-        if isinstance(item, dict) and str(item.get("name") or "").strip()
-    ]
-    if not previous_regions:
-        return ""
+def _validate_region_review_result(
+    result: Dict[str, Any],
+    existing_regions: Sequence[Any],
+) -> tuple[List[str], List[Dict[str, str]], List[str]]:
+    """Check the Reviewer's exact Region/revision references."""
+    errors: List[str] = []
+    if set(result) != {"regions", "revisions", "reason"}:
+        errors.append(
+            "Region Reviewer 必须且只能返回 regions、revisions 和 reason")
+    if not isinstance(result.get("reason"), str) or not str(
+            result.get("reason") or "").strip():
+        errors.append("Region Reviewer 的整体 reason 不能为空")
 
-    current_region_keys = {
-        _page_key(item.get("name"))
-        for item in update.regions
-        if isinstance(item, dict) and str(item.get("name") or "").strip()
-    }
-    previous_review = pending_record.get("review") or {}
-    review_issues = [
-        str(item).strip()
-        for item in (
-            previous_review.get("issues")
-            or previous_review.get("partition_issues")
-            or []
-        )
-        if str(item).strip()
-    ]
-
-    declared_omissions: Dict[str, Dict[str, str]] = {}
-    invalid_declarations: List[str] = []
-    previous_names = {
-        _page_key(item.get("name")): str(item.get("name") or "").strip()
-        for item in pending_record.get("baseline_regions") or []
-        if isinstance(item, dict) and str(item.get("name") or "").strip()
-    }
-    previous_names.update({
-        _page_key(item.get("name")): str(item.get("name") or "").strip()
-        for item in previous_regions
-    })
-    for index, raw in enumerate(update.omitted_regions):
-        if not isinstance(raw, dict):
-            invalid_declarations.append(
-                f"omitted_regions[{index}] 必须是对象")
+    raw_regions = result.get("regions")
+    region_names: List[str] = []
+    if not isinstance(raw_regions, list):
+        errors.append("Region Reviewer 的 regions 必须是数组")
+        raw_regions = []
+    for index, raw in enumerate(raw_regions):
+        if not isinstance(raw, dict) or set(raw) != {"name", "summary"}:
+            errors.append(
+                f"regions[{index}] 必须且只能包含非空 name 和 summary")
             continue
         name = str(raw.get("name") or "").strip()
-        reason = str(raw.get("reason") or "").strip()
-        unknown = sorted(set(raw) - {"name", "reason"})
-        if unknown or not name or not reason:
-            invalid_declarations.append(
-                f"omitted_regions[{index}] 必须只包含非空 name 和 reason")
+        summary = str(raw.get("summary") or "").strip()
+        if not name or not summary:
+            errors.append(
+                f"regions[{index}] 必须且只能包含非空 name 和 summary")
             continue
-        name_key = _page_key(name)
-        if name_key not in previous_names:
-            invalid_declarations.append(
-                f"omitted_regions[{index}] 的 {name!r} 不在本轮待修订的"
-                "旧区域或上一版提案中")
+        if name in region_names:
+            errors.append(f"当前 regions 重复名称：{name}")
             continue
-        if name_key in current_region_keys:
-            invalid_declarations.append(
-                f"区域 {name!r} 仍在本版提案中，不能同时声明遗漏")
-            continue
-        declared_omissions[name_key] = {
-            "name": previous_names[name_key],
-            "reason": reason[:800],
-        }
+        region_names.append(name)
 
-    unaccounted = []
-    for item in previous_regions:
-        name = str(item.get("name") or "").strip()
-        name_key = _page_key(name)
-        if name_key in current_region_keys or name_key in declared_omissions:
+    existing_names: List[str] = []
+    for raw in existing_regions:
+        if not isinstance(raw, dict):
             continue
-        if any(name_key in _page_key(issue) for issue in review_issues):
+        name = str(raw.get("name") or "").strip()
+        if name and name not in existing_names:
+            existing_names.append(name)
+
+    raw_revisions = result.get("revisions")
+    revisions: List[Dict[str, str]] = []
+    revision_counts: Dict[str, int] = {}
+    unknown_names: List[str] = []
+    if not isinstance(raw_revisions, list):
+        errors.append("Region Reviewer 的 revisions 必须是数组")
+        raw_revisions = []
+    allowed_fields = {"old_region", "decision", "merged_into", "reason"}
+    for index, raw in enumerate(raw_revisions):
+        if not isinstance(raw, dict) or not set(raw).issubset(allowed_fields):
+            errors.append(f"revisions[{index}] 包含不支持的字段或不是对象")
             continue
-        unaccounted.append(name)
+        old_name = str(raw.get("old_region") or "").strip()
+        decision = str(raw.get("decision") or "").strip().casefold()
+        revision_reason = str(raw.get("reason") or "").strip()
+        target = str(raw.get("merged_into") or "").strip()
+        if not old_name or decision not in {"keep", "merge", "remove"} \
+                or not revision_reason:
+            errors.append(
+                f"revisions[{index}] 缺少有效 old_region、decision 或 reason")
+            continue
+        revision_counts[old_name] = revision_counts.get(old_name, 0) + 1
+        if old_name not in existing_names and old_name not in unknown_names:
+            unknown_names.append(old_name)
+        if decision == "keep":
+            if "merged_into" in raw:
+                errors.append(f"keep 不得携带 merged_into：{old_name}")
+            if old_name not in region_names:
+                errors.append(f"keep 名称不存在于 regions：{old_name}")
+        elif decision == "merge":
+            if not target:
+                errors.append(f"merge 缺少 merged_into：{old_name}")
+            elif target not in region_names:
+                errors.append(f"合并目标不存在：{old_name}→{target}")
+        elif "merged_into" in raw:
+            errors.append(f"remove 不得携带 merged_into：{old_name}")
+        revisions.append({
+            "old_region": old_name,
+            "decision": decision,
+            "merged_into": target,
+            "reason": revision_reason[:800],
+        })
 
-    if not invalid_declarations and not unaccounted:
-        return ""
+    missing_names = [
+        name for name in existing_names if revision_counts.get(name, 0) == 0
+    ]
+    duplicate_names = [
+        name for name in existing_names if revision_counts.get(name, 0) > 1
+    ]
+    if missing_names:
+        errors.append("revisions 遗漏已有 Region：" + "、".join(missing_names))
+    if duplicate_names:
+        errors.append(
+            "revisions 重复 old_region：" + "、".join(duplicate_names))
+    if unknown_names:
+        errors.append(
+            "revisions 含未知 old_region：" + "、".join(unknown_names))
+    return region_names, revisions, errors
 
-    details = []
-    if unaccounted:
-        details.append(
-            "上一版未被复核器点名的区域在修订版中无声消失："
-            + "、".join(unaccounted)
-        )
-    details.extend(invalid_declarations[:4])
-    reason = "；".join(details)
-    correction_parts = []
-    if invalid_declarations:
-        correction_parts.append(
-            "从 omitted_regions 删除上述无效声明；这里只能填写本轮待修订的"
-            "正式旧区域或上一版提案中的精确名称，不能为了让声明合法而新建"
-            "同名区域。若只是从保留区域的摘要或入口中排除某个控件，直接修订"
-            "该区域即可"
-        )
-    if unaccounted:
-        correction_parts.append(
-            "保留上述静默消失区域的精确旧名称；若确需删除或由新区域替换，"
-            "请在 omitted_regions 中逐项填写其精确名称和具体理由"
-        )
-    correction_parts.append("本次框架退回不消耗区域复核次数")
-    correction = "；".join(correction_parts) + "。"
-    page_key = _page_key(update.page_name)
-    preserved = deepcopy(pending_record)
-    preserved["reason"] = reason
-    preserved["omission_rejection"] = {
-        "unaccounted_regions": list(unaccounted),
-        "invalid_declarations": list(invalid_declarations[:4]),
-    }
-    corrections = dict(host.page_update_corrections.get(page_key) or {})
-    corrections["page_update"] = preserved
-    host.page_update_corrections[page_key] = corrections
-    rejection = _rejection_feedback(
-        "region_revision_omitted_unreviewed_regions",
-        reason,
-        retry_after="complete_region_revision_resubmitted",
-        correction=correction,
-    )
-    history.append({
-        "kind": "region_review_result",
-        "screen": update.page_name,
-        "status": "framework_rejected",
-        "review_attempt": int(pending_record.get("review_attempt") or 0),
-        "detail": reason,
-        "rejection": rejection,
-    })
-    return reason
 
 def _review_region_proposal(
     host: AutonomousTraversalRuntime,
@@ -818,15 +789,6 @@ def _review_region_proposal(
         deepcopy(pending_record.get("review") or {})
         if previous_attempt else {}
     )
-    if previous_attempt:
-        omission_issue = _reject_unaccounted_region_omissions(
-            host,
-            update,
-            history,
-            pending_record=pending_record,
-        )
-        if omission_issue:
-            return None, omission_issue
     if scene is None:
         return update, ""
     canonical_page = host.protocol_map.canonical_page_name(update.page_name)
@@ -848,21 +810,13 @@ def _review_region_proposal(
 
     review_screenshot = host.region_review_screenshots.setdefault(
         page_key, screenshot)
-    state = host.region_states.get(_page_key(canonical_page))
-    existing_regions = (
-        deepcopy(state.snapshot().get("regions") or []) if state else []
-    )
+    existing_regions = deepcopy(update.regions)
     request = {
         "current_screenshot": review_screenshot,
         "fixed_evidence": True,
         "page_name": canonical_page,
         "main_agent_reason": str(main_agent_reason or "").strip(),
         "existing_regions": existing_regions,
-        "proposed_regions": deepcopy(update.regions),
-        "previous_proposed_regions": deepcopy(
-            pending_record.get("proposed_regions") or []
-        ) if previous_attempt else [],
-        "omitted_regions": deepcopy(update.omitted_regions),
         "review_attempt": review_attempt,
         "review_attempt_limit": REGION_REVIEW_ATTEMPT_LIMIT,
         "previous_review": previous_review,
@@ -893,46 +847,55 @@ def _review_region_proposal(
             host.region_review_screenshots.pop(page_key, None)
         return None, rejection
 
-    decision = str(result.get("decision") or "").strip().casefold()
     review_reason = str(result.get("reason") or "").strip()
-    issues = result.get("issues")
-    invalid_review_shape = (
-        decision not in {"accept", "revise", "uncertain"}
-        or not isinstance(issues, list)
-        or not review_reason
+    reviewed_names, revisions, validation_errors = (
+        _validate_region_review_result(result, existing_regions)
     )
-    if not isinstance(issues, list):
-        issues = []
-    normalized_partition_issues: List[str] = []
-    for item in issues:
-        issue = str(item).strip() if isinstance(item, str) else ""
-        if not issue:
-            invalid_review_shape = True
-            continue
-        normalized_partition_issues.append(issue[:800])
-    approved = (
-        decision == "accept"
-        and not normalized_partition_issues
-        and not invalid_review_shape
+    proposed_names = [
+        str(item.get("name") or "").strip()
+        for item in existing_regions
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    reviewer_changed_partition = (
+        set(reviewed_names) != set(proposed_names)
+        or any(item["decision"] != "keep" for item in revisions)
     )
+    approved = not validation_errors and not reviewer_changed_partition
     if not approved:
-        details: List[str] = []
-        details.extend(
-            f"partition issue: {item}"
-            for item in normalized_partition_issues[:4]
-        )
-        if invalid_review_shape:
-            details.append("Region Reviewer returned an invalid result shape")
+        details = list(validation_errors[:8])
+        if not validation_errors and reviewer_changed_partition:
+            removed = [
+                name for name in proposed_names if name not in reviewed_names
+            ]
+            added = [
+                name for name in reviewed_names if name not in proposed_names
+            ]
+            merges = [
+                f"{item['old_region']}→{item['merged_into']}"
+                for item in revisions if item["decision"] == "merge"
+            ]
+            removals = [
+                item["old_region"]
+                for item in revisions if item["decision"] == "remove"
+            ]
+            details.append("Region Reviewer 返回了需要主 Agent 重报的完整修订")
+            if added:
+                details.append("当前 regions 新增：" + "、".join(added))
+            if removed:
+                details.append("当前 regions 不再包含：" + "、".join(removed))
+            if merges:
+                details.append("合并归属：" + "、".join(merges))
+            if removals:
+                details.append("移除：" + "、".join(removals))
         if review_reason:
             details.append(f"Reviewer: {review_reason}")
-        reason = "; ".join(details) or "Region Reviewer did not approve"
+        reason = "；".join(details) or "Region Reviewer 没有返回可采用的完整修订"
         rejection = _region_review_rejection(
             host, update, scene, history, reason=reason, review=result,
             review_attempt=review_attempt,
             review_screenshot=review_screenshot,
         )
-        if decision == "uncertain" or review_attempt >= (
-                REGION_REVIEW_ATTEMPT_LIMIT):
+        if review_attempt >= REGION_REVIEW_ATTEMPT_LIMIT:
             host.region_review_screenshots.pop(page_key, None)
         return None, rejection
 

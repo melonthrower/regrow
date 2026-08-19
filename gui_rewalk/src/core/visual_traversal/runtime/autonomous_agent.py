@@ -615,18 +615,23 @@ class CodexAutonomousAgent:
         current = request.get("current_screenshot")
         if not isinstance(current, (bytes, bytearray)) or not current:
             raise RuntimeError("region reviewer screenshot is unavailable")
+
+        def region_view(item: Any) -> Dict[str, str]:
+            if not isinstance(item, dict):
+                return {}
+            return {
+                key: str(item.get(key) or "").strip()
+                for key in ("name", "summary")
+                if str(item.get(key) or "").strip()
+            }
+
         proposal = {
             "page_name": request.get("page_name") or "",
             "main_agent_reason": request.get("main_agent_reason") or "",
             "existing_regions": [
-                _model_region_record(item)
+                region_view(item)
                 for item in request.get("existing_regions") or []
             ],
-            "proposed_regions": request.get("proposed_regions") or [],
-            "previous_proposed_regions": (
-                request.get("previous_proposed_regions") or []
-            ),
-            "omitted_regions": request.get("omitted_regions") or [],
             "image_order": [(
                 "图1：本次区域讨论首次提案的固定完整证据截图"
                 if request.get("fixed_evidence") is True else
@@ -642,42 +647,46 @@ class CodexAutonomousAgent:
         )
         previous_review = request.get("previous_review")
         if isinstance(previous_review, dict) and previous_review:
-            decision_text = {
-                "accept": "上一轮认为整份划分可以采用",
-                "revise": "上一轮认为整份划分需要修改",
-                "uncertain": "上一轮认为截图证据不足",
-            }.get(
-                str(previous_review.get("decision") or "").strip(),
-                "上一轮没有形成可采用的结论",
-            )
             conversation = [
                 f"这是同一讨论中的第 {attempt} 次复核，最多 {limit} 次。",
-                decision_text + "。",
             ]
-            issues = [
-                str(value).strip()
-                for value in (
-                    previous_review.get("issues")
-                    or previous_review.get("partition_issues") or []
-                )
-                if str(value).strip()
+            previous_regions = [
+                str(item.get("name") or "").strip()
+                for item in previous_review.get("regions") or []
+                if isinstance(item, dict)
+                and str(item.get("name") or "").strip()
             ]
-            if issues:
-                conversation.append("上一轮指出的划分问题：" + "；".join(issues))
+            if previous_regions:
+                conversation.append(
+                    "上一轮返回的当前区域：" + "；".join(previous_regions))
+            previous_revisions = []
+            for item in previous_review.get("revisions") or []:
+                if not isinstance(item, dict):
+                    continue
+                old_name = str(item.get("old_region") or "").strip()
+                decision = str(item.get("decision") or "").strip()
+                target = str(item.get("merged_into") or "").strip()
+                if old_name and decision:
+                    previous_revisions.append(
+                        f"{old_name}→{target if decision == 'merge' else decision}"
+                    )
+            if previous_revisions:
+                conversation.append(
+                    "上一轮逐项归属：" + "；".join(previous_revisions))
             old_reason = str(previous_review.get("reason") or "").strip()
             if old_reason:
                 conversation.append("上一轮 Reviewer 的完整理由：" + old_reason)
             conversation.append(
-                "主 Agent 已用本轮完整提案和理由作出回应；请依据固定证据截图逐项复核，"
-                "不要只重复上一轮结论。")
+                "主 Agent 已用本轮完整区域提案和理由作出回应；请依据固定证据"
+                "截图重新返回完整 regions 和 revisions，不要只重复上一轮结论。")
             proposal["review_conversation"] = "\n".join(conversation)
         elif attempt > 1:
             proposal["review_conversation"] = (
                 f"这是第 {attempt} 次复核，最多 {limit} 次。请依据固定证据截图重新"
-                "审核整份提案，并用自然语言解释本轮结论。"
+                "返回完整 regions、每个已有区域恰好一次的 revisions 和整体理由。"
             )
         prompt = (
-            "本次 Region 提案：\n"
+            "本次 Region 复核输入：\n"
             + json.dumps(proposal, ensure_ascii=False)
         )
         return self.invoke_specialist(

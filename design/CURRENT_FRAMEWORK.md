@@ -83,17 +83,13 @@ specialist 分析先形成绑定当前观察和当前步骤的 pending，同一�
 Agent 在 Region 阶段的 `page_update` 中上报。runtime 不接受旧/custom Agent 在 Page 轮夹带 Variant 来同轮提交；
 resume/restart 若没有可信 `current_page`，会同时清除旧 `current_variant` 并回到 Page 轮。Variant 轮若质疑所选 Page，
 会清除该暂存归属和旧 Variant 提案，以待争议 Page 与可信动作来源 Page 两组分离事实重开 Page specialist。
-首次出现的新 Region 或新的共享 Region 绑定先由独立 Region Reviewer
-对照最新完整截图、整份 Region/entry 提案、主 Agent 顶层 reason 和被引用候选，只检查功能组件划分与等价关系；
-通过后才写 Region。Reviewer 不逐按钮审核入口覆盖，具体漏报入口由 Entry Reviewer 处理。划分碎片化、缺少独立功能
-组件组、reason 与截图/划分规则矛盾或关键证据不确定时不落账，返回具体 `partition_issues` 并保持 Region 阶段。
-同一次拒绝后的修订还会带上上一版完整 Region 提案。上一版中未被 Reviewer 指出问题的 Region 不能静默消失：主 Agent
-必须保留它，或在 `omitted_regions` 中用原名称说明删除或替换理由；否则框架在再次调用 Reviewer 前精确拒绝该修订，且
-不消耗审核轮次。下一轮 Reviewer 同时看到上一版、当前版和明确省略项，逐项检查旧 Region 是否得到保留、已被上一轮否定，
-或有可信的删除/替换依据。`omitted_regions` 的合法旧名称来自本轮复核开始时的正式 Region 集合与上一版提案的并集，避免
-Reviewer 要求说明被遮挡的正式旧 Region、框架却因首份错误提案已经漏掉它而拒绝说明。Reviewer 意见只作为待核对主张；
-主 Agent 必须先独立陈述当前截图事实，再用具体可见证据接受或反驳。从未属于上述集合的名称不是省略项；框架会要求从
-`omitted_regions` 删除，且明确禁止为了让声明合法而新建同名 Region。保留 Region 内部摘要或入口的修订直接写在该 Region。
+首次出现的新 Region 或新的共享 Region 绑定先由独立 Region Reviewer 对照固定完整截图复核。正式请求只投影主 Agent
+本轮完整提案中已有 Region 的名称与摘要；正式响应只含当前 `regions{name,summary}`、对每个输入 Region 恰好一条的
+`revisions{old_region,decision,merged_into?,reason}` 和整体理由，不含按钮、Entry、候选数量或代表操作。框架只验证
+引用完整性：`keep` 必须保持原名且该名存在于返回 `regions`，`merge.merged_into` 必须精确指向返回 Region，`remove`
+不得携带 `merged_into`；遗漏、重复、未知旧名和不存在的目标都按具体名称拒绝。Reviewer 若改变划分，主 Agent 收到完整
+新增、合并、移除反馈后重交完整提案；只有全部旧名 `keep` 才写账。框架不猜语义，也不在此自动迁移正式 Region/Entry。
+区域通过后，现有 Region 调查与 Entry Reviewer 继续发现和筛选入口。
 首次 `record_regions` 按共享“当前操作界面”定义，只划分实际接收用户下一步操作的目标应用界面。视觉上位于前景、
 面积较大或由上一动作产生，都不能单独改变该身份。应用内菜单、对话框、抽屉或搜索/命令面板只有实际成为当前操作
 界面时才单独审核；只展示状态、说明或反馈，用户忽略后仍能继续且不产生新操作路径的 passive visual information
@@ -103,9 +99,8 @@ uncertain，不为遮挡物新建 Region。
 粗粒度组件边界。桌面顶栏、Dock/任务栏、IME、其他应用和窗口管理控件排除；同一连续组件中的按钮类型、标题、卡片
 或视觉分栏不另拆。只由一个控件构成且没有独立稳定容器内容的碎片不能靠改名为工具栏或操作区成为 Region；同一连续
 应用栏中的单控件即使单独占位或动作不同，仍作为该应用栏的入口。首次语义登记以 Region 名称、功能组件描述、入口及其 owner 为准；主 Agent 的 Region schema 和
-回显事实都不包含 `bbox_1000`。Region Reviewer 只在 proposal 将桌面、Dock、其他应用或窗口管理控件语义上当成目标
-应用功能，或必须改变 Region 集合、active-surface 归属或跨页等价时写入 `partition_issues`，不要求补框或裁框。
-Reviewer 判定等价项 different 时清空该 ref 并按独立 Region 写入。已绑定 Region 的普通覆盖、bbox 或
+回显事实都不包含 `bbox_1000`。Region Reviewer 只返回当前 Region 名称/摘要和已有 Region 的逐项归属，不要求补框、
+裁框或逐按钮查漏；需要改变 Region 集合或归属时返回完整修订，待主 Agent 重报后再写账。已绑定 Region 的普通覆盖、bbox 或
 调查记忆更新不增加 Region Reviewer 调用。通过后的本批存在候选入口，或某个 Region 首次请求
 `coverage_complete=true` 而尚无成功入口覆盖审计时，scheduler 进入一次 `review_entries`。无状态独立 Entry Reviewer
 对照最新整图、精确候选列表、待审 Region 和主 Agent 理由，批量保留会打开应用主要功能表面的项目，并补充本轮
@@ -282,18 +277,11 @@ Variant 仍须独立调查。
 最大化/还原和关闭外的可交互控件都必须接受检查，但不自动保留；最终仍按主要功能边界裁决。框架不按按钮名称筛选，
 也不逐按钮调用 specialist。
 主 Agent 首次提出新 Region，或用 `equivalent_to_region_ref` 提出新的共享 Region 关系时，独立 Region Reviewer 在同一
-次无 GUI 复核中检查组件组划分、主 Agent reason 与候选规范名/组件签名/已验证入口。返回契约只有
-`decision/partition_issues/equivalence_checks/reason`；不存在逐按钮 `missing_regions`、整页 `coverage_complete` 或独立
-`reason_consistent`。same 才保留 ref；different 清空 ref 并建立独立 Region；uncertain、划分问题或不合理 reason 均不写正式账本。拒绝会把完整 Region/entry 提案、Reviewer
-裁决、当前 frame 和轮次暂存。主 Agent收到完整理由后重新提交整份划分和回应理由；修订还须保留上一版中未被指出的
-Region，或在 `omitted_regions` 中用原名称给出删除/替换理由。无说明的静默遗漏由框架在 Reviewer 调用前拒绝，不消耗
-审核轮次；明确省略可引用复核开始时已正式登记、但被首份错误提案漏掉的 Region。下一轮 Reviewer同时收到上一轮完整
-提案、当前提案、明确省略项和完整裁决，不做无状态重复审核。主 Agent 先按截图独立判断，再把裁决作为待核对意见逐项
-回应。初审加两次
-讨论复核最多调用 Reviewer 三次；任一轮 approve 才落账，第三次仍为
-reject/uncertain、非法回复或调用失败时记录 `region_review_exhausted` 并最终拒绝，之后不再调用 Reviewer，也不存在主
-Agent强制接受旁路。单个按钮、图标或标签不能被 Reviewer 另造为 Region，只能
-作为所属组件组的视觉证据。已绑定 Region 的普通更新不重复复核。
+次无 GUI 复核中只整理稳定功能区块及已有 Region 的逐项归属。返回的完整当前划分若与主 Agent 提案不同，或任一
+revision 为 `merge/remove`，都作为具名修订反馈而不直接改写账本；主 Agent 结合固定截图重交完整划分。初审加两次讨论
+复核最多调用 Reviewer 三次；只有当前提案的每个 Region 都得到结构合法的 `keep` 才落账，第三次仍有修订、非法回复或
+调用失败时记录 `region_review_exhausted` 并最终拒绝，不存在主 Agent 强制接受旁路。单个按钮、图标或标签只能作为所属
+组件组的视觉证据，不在 Reviewer 响应中枚举为 Entry；已绑定 Region 的普通更新不重复复核。
 当前 live 状态：fresh Clock 已实证 attempt 1 拒绝、主 Agent按完整理由重交、attempt 2 收到上一轮原始裁决并批准；没有
 强制覆盖旁路，讨论协议通过。该批准结果仍把单独的 `+` 和空的最小化/最大化/关闭组分别登记成 Region，违背“单个按钮
 不另造 Region”及主要功能边界，因此 Clock Region 语义验收仍未通过。精简 Reviewer 在同图五区提案、无历史裁决的真实

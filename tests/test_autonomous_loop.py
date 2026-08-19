@@ -102,6 +102,27 @@ def _simple_page_update(page_name: str) -> loop.PageUpdate:
     )
 
 
+def _keep_region_review(request, reason: str = "The partition is coherent."):
+    regions = []
+    revisions = []
+    for item in request.get("existing_regions") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        regions.append({
+            "name": name,
+            "summary": str(item.get("summary") or name),
+        })
+        revisions.append({
+            "old_region": name,
+            "decision": "keep",
+            "reason": "This Region remains a stable functional component.",
+        })
+    return {"regions": regions, "revisions": revisions, "reason": reason}
+
+
 def _complete_fixture_survey(
     runtime,
     page_name: str,
@@ -1914,12 +1935,7 @@ def test_survey_catalog_has_no_region_specialist_and_scroll_uses_current_point(
     }
     assert "region_scan_id" not in scroll["input_schema"]["required"]
     page_update = RESPONSE_SCHEMA["properties"]["page_update"]["anyOf"][0]
-    assert set(page_update["properties"]) == {
-        "regions", "omitted_regions",
-    }
-    omitted_region = page_update["properties"]["omitted_regions"]["items"]
-    assert omitted_region["required"] == ["name", "reason"]
-    assert omitted_region["additionalProperties"] is False
+    assert set(page_update["properties"]) == {"regions"}
     region = page_update["properties"]["regions"]["items"]
     assert region["required"] == [
         "name", "summary", "coverage_complete", "entries",
@@ -2278,11 +2294,21 @@ def test_region_reviewer_rejects_bad_partition_and_bad_reason(
     def reviewer(request):
         captured.update(request)
         return {
-            "decision": "revise",
-            "issues": [
-                "The visible navigation tabs have no owner component group.",
-                "The main-Agent reason wrongly excludes global navigation.",
+            "regions": [
+                {
+                    "name": "World Clock List Area",
+                    "summary": "The visible world-clock content.",
+                },
+                {
+                    "name": "Top Navigation Bar",
+                    "summary": "The visible global navigation tabs.",
+                },
             ],
+            "revisions": [{
+                "old_region": "World Clock List Area",
+                "decision": "keep",
+                "reason": "The content Region remains valid.",
+            }],
             "reason": "The proposal omits the visible navigation group.",
         }
 
@@ -2312,8 +2338,8 @@ def test_region_reviewer_rejects_bad_partition_and_bad_reason(
     )
 
     assert reviewed is None
-    assert "navigation tabs have no owner component group" in review_issue
-    assert "reason wrongly excludes global navigation" in review_issue
+    assert "当前 regions 新增：Top Navigation Bar" in review_issue
+    assert "proposal omits the visible navigation group" in review_issue
     assert captured["main_agent_reason"].startswith("Top navigation")
     assert loop._region_state(runtime, "World").snapshot()["regions"] == []
     assert history[-1]["status"] == "rejected"
@@ -2336,11 +2362,8 @@ def test_unknown_region_ref_does_not_create_impossible_reviewer_check(
 
     def reviewer(request):
         requests.append(request)
-        return {
-            "decision": "accept",
-            "issues": [],
-            "reason": "The visible component partition is coherent.",
-        }
+        return _keep_region_review(
+            request, "The visible component partition is coherent.")
 
     runtime.region_reviewer = reviewer
     scene = loop.ObservedScene(
@@ -2393,22 +2416,57 @@ def test_approved_region_resubmission_clears_old_partition_correction(
         state_id="state-world", screenshot=screenshot,
         page_name=page_name, is_new=True,
     )
-    responses = iter([
-        {
-            "decision": "revise",
-            "issues": [
-                "The Add and application-menu controls are fragments of one visible application toolbar, not separate Regions.",
-                "Minimize, maximize, and close are window-management controls, not an application function Region.",
+    review_count = 0
+
+    def reviewer(request):
+        nonlocal review_count
+        review_count += 1
+        if review_count == 2:
+            return _keep_region_review(
+                request, "The revision groups controls by functional component.")
+        return {
+            "regions": [
+                {"name": "Application Toolbar", "summary": "App actions."},
+                {"name": "Top Navigation Bar", "summary": "Navigation."},
+                {
+                    "name": "World Clock Content Area",
+                    "summary": "World-clock content.",
+                },
+            ],
+            "revisions": [
+                {
+                    "old_region": "Title Bar Controls",
+                    "decision": "merge",
+                    "merged_into": "Application Toolbar",
+                    "reason": "The application controls belong together.",
+                },
+                {
+                    "old_region": "Window Control Buttons",
+                    "decision": "remove",
+                    "reason": "Window management is outside the app Regions.",
+                },
+                {
+                    "old_region": "Application Menu Button",
+                    "decision": "merge",
+                    "merged_into": "Application Toolbar",
+                    "reason": "The menu button belongs to the toolbar.",
+                },
+                {
+                    "old_region": "Top Navigation Bar",
+                    "decision": "keep",
+                    "reason": "Navigation remains stable.",
+                },
+                {
+                    "old_region": "World Clock Management Area",
+                    "decision": "merge",
+                    "merged_into": "World Clock Content Area",
+                    "reason": "The content has one stable owner.",
+                },
             ],
             "reason": "The proposal is fragmented and includes window chrome.",
-        },
-        {
-            "decision": "accept",
-            "issues": [],
-            "reason": "The revision groups controls by functional component.",
-        },
-    ])
-    runtime.region_reviewer = lambda _request: next(responses)
+        }
+
+    runtime.region_reviewer = reviewer
     first = loop.PageUpdate(
         page_name="World",
         regions=[
@@ -2425,24 +2483,6 @@ def test_approved_region_resubmission_clears_old_partition_correction(
             {"name": "Application Toolbar", "coverage_complete": True},
             {"name": "Top Navigation Bar", "coverage_complete": True},
             {"name": "World Clock Content Area", "coverage_complete": True},
-        ],
-        omitted_regions=[
-            {
-                "name": "Title Bar Controls",
-                "reason": "Replaced by Application Toolbar.",
-            },
-            {
-                "name": "Window Control Buttons",
-                "reason": "Window-management controls are excluded.",
-            },
-            {
-                "name": "Application Menu Button",
-                "reason": "Merged into Application Toolbar.",
-            },
-            {
-                "name": "World Clock Management Area",
-                "reason": "Renamed to World Clock Content Area.",
-            },
         ],
     )
     history = []
@@ -2489,24 +2529,23 @@ def test_region_review_discussion_passes_prior_verdict_and_accepts_revision(
         page_name=page_name, is_new=True,
     )
     requests = []
-    responses = iter([
-        {
-            "decision": "revise",
-            "issues": [
-                "The visible toolbar has no owner component group."
-            ],
-            "reason": "The toolbar is missing.",
-        },
-        {
-            "decision": "accept",
-            "issues": [],
-            "reason": "The revised partition now covers the toolbar.",
-        },
-    ])
-
     def reviewer(request):
         requests.append(request)
-        return next(responses)
+        if len(requests) > 1:
+            return _keep_region_review(
+                request, "The revised partition now covers the toolbar.")
+        return {
+            "regions": [
+                {"name": "Toolbar", "summary": "Visible page tools."},
+                {"name": "Main", "summary": "Main page content."},
+            ],
+            "revisions": [{
+                "old_region": "Main",
+                "decision": "keep",
+                "reason": "The main content remains valid.",
+            }],
+            "reason": "The toolbar is missing.",
+        }
 
     runtime.region_reviewer = reviewer
     history = []
@@ -2558,7 +2597,7 @@ def test_region_review_discussion_passes_prior_verdict_and_accepts_revision(
     assert "world" not in runtime.page_update_corrections
 
 
-def test_region_revision_rejects_silent_loss_of_unreviewed_region(
+def test_region_revision_rejects_missing_old_region_and_accepts_repair(
     tmp_path,
 ) -> None:
     screenshot = _png("white")
@@ -2575,79 +2614,58 @@ def test_region_revision_rejects_silent_loss_of_unreviewed_region(
         page_name=page_name, is_new=True,
     )
     requests = []
-    responses = iter([{
-        "decision": "revise",
-        "issues": ["Add World Clock Action"],
-        "reason": "The toolbar and empty-state actions need separate Regions.",
-    }, {
-        "decision": "accept",
-        "issues": [],
-        "reason": "The complete revision preserves navigation and splits Add.",
-    }])
-
     def reviewer(request):
         requests.append(request)
-        return next(responses)
+        if len(requests) > 1:
+            return _keep_region_review(
+                request, "The complete revision now settles every Region.")
+        return {
+            "regions": [
+                {"name": "Formatting tools", "summary": "Text tools."},
+                {"name": "Document canvas", "summary": "Document content."},
+            ],
+            "revisions": [{
+                "old_region": "Formatting tools",
+                "decision": "keep",
+                "reason": "The formatting group remains stable.",
+            }],
+            "reason": "The document canvas remains a current Region.",
+        }
 
     runtime.region_reviewer = reviewer
     first = loop.PageUpdate(
         page_name=page_name,
         regions=[
-            {"name": "Top Navigation Bar", "coverage_complete": True},
-            {"name": "Add World Clock Action", "coverage_complete": True},
-        ],
-    )
-    incomplete_revision = loop.PageUpdate(
-        page_name=page_name,
-        regions=[
-            {"name": "Top Toolbar", "coverage_complete": True},
-            {"name": "Empty State Content", "coverage_complete": True},
-        ],
-    )
-    complete_revision = loop.PageUpdate(
-        page_name=page_name,
-        regions=[
-            {"name": "Top Navigation Bar", "coverage_complete": True},
-            {"name": "Top Toolbar", "coverage_complete": True},
-            {"name": "Empty State Content", "coverage_complete": True},
+            {"name": "Formatting tools", "coverage_complete": True},
+            {"name": "Document canvas", "coverage_complete": True},
         ],
     )
     history = []
 
     reviewed, review_issue = loop._review_region_proposal(
         runtime, first, scene, screenshot, history,
-        main_agent_reason="Navigation and Add are visible components.",
+        main_agent_reason="Formatting tools and the canvas are visible.",
     )
-    assert reviewed is None and review_issue
-
-    reviewed, review_issue = loop._review_region_proposal(
-        runtime, incomplete_revision, scene, screenshot, history,
-        main_agent_reason="I split the two Add locations.",
-    )
-
     assert reviewed is None
-    assert "Top Navigation Bar" in review_issue
+    assert "revisions 遗漏已有 Region：Document canvas" in review_issue
     assert len(requests) == 1
-    assert history[-1]["status"] == "framework_rejected"
-    assert history[-1]["rejection"]["code"] == (
-        "region_revision_omitted_unreviewed_regions")
+    assert history[-1]["status"] == "rejected"
     assert runtime.page_update_corrections["world"]["page_update"][
         "review_attempt"] == 1
 
     reviewed, review_issue = loop._review_region_proposal(
-        runtime, complete_revision, scene, screenshot, history,
-        main_agent_reason="I preserved navigation and split the two Add areas.",
+        runtime, first, scene, screenshot, history,
+        main_agent_reason="I preserved both Regions in the complete proposal.",
     )
 
-    assert review_issue == "" and reviewed == complete_revision
+    assert review_issue == "" and reviewed == first
     assert len(requests) == 2
     assert requests[1]["review_attempt"] == 2
-    assert [
-        item["name"] for item in requests[1]["previous_proposed_regions"]
-    ] == ["Top Navigation Bar", "Add World Clock Action"]
+    assert requests[1]["previous_review"]["revisions"][0][
+        "old_region"] == "Formatting tools"
 
 
-def test_region_revision_can_explicitly_omit_registered_baseline_region(
+def test_region_revision_reports_duplicate_unknown_and_missing_merge_target(
     tmp_path,
 ) -> None:
     screenshot = _png("white")
@@ -2663,87 +2681,68 @@ def test_region_revision_can_explicitly_omit_registered_baseline_region(
         state_id="state-alarms", screenshot=screenshot,
         page_name=page_name, is_new=False,
     )
-    state = loop._region_state(runtime, page_name)
-    frame_id = loop.screenshot_frame_id(screenshot)
-    state.observe_frame(frame_id)
-    state.apply_agent_update([{
-        "name": "Top Navigation Bar",
-        "coverage_complete": True,
-    }, {
-        "name": "Main Content Area - Empty State",
-        "coverage_complete": True,
-    }], frame_id=frame_id)
-
-    requests = []
-    responses = iter([{
-        "decision": "revise",
-        "issues": ["Main Content Area - Empty State"],
-        "reason": "The modal obscures the old main content Region.",
-    }, {
-        "decision": "accept",
-        "issues": [],
-        "reason": "The revision explicitly accounts for the obscured Region.",
-    }])
-
-    def reviewer(request):
-        requests.append(request)
-        return next(responses)
-
-    runtime.region_reviewer = reviewer
-    first = loop.PageUpdate(
+    runtime.region_reviewer = lambda _request: {
+        "regions": [
+            {"name": "Toolbar", "summary": "Page tools."},
+            {"name": "Content", "summary": "Page content."},
+        ],
+        "revisions": [
+            {
+                "old_region": "Toolbar",
+                "decision": "keep",
+                "reason": "Toolbar remains.",
+            },
+            {
+                "old_region": "Toolbar",
+                "decision": "keep",
+                "reason": "Duplicate settlement.",
+            },
+            {
+                "old_region": "Invented",
+                "decision": "remove",
+                "reason": "This name was not supplied.",
+            },
+            {
+                "old_region": "Content",
+                "decision": "merge",
+                "merged_into": "Missing target",
+                "reason": "Invalid target reference.",
+            },
+            {
+                "old_region": "Canvas",
+                "decision": "remove",
+                "merged_into": "Content",
+                "reason": "Remove must not carry a target.",
+            },
+            {
+                "old_region": "Header",
+                "decision": "keep",
+                "reason": "Keep requires the same current name.",
+            },
+        ],
+        "reason": "The response contains invalid exact references.",
+    }
+    update = loop.PageUpdate(
         page_name=page_name,
-        regions=[{
-            "name": "Top Navigation Bar", "coverage_complete": True,
-        }, {
-            "name": "New Alarm Modal", "coverage_complete": True,
-        }],
-    )
-    corrected = loop.PageUpdate(
-        page_name=page_name,
-        regions=[dict(item) for item in first.regions],
-        omitted_regions=[{
-            "name": "Main Content Area - Empty State",
-            "reason": "The visible modal temporarily obscures this Region.",
-        }],
+        regions=[
+            {"name": "Toolbar", "coverage_complete": True},
+            {"name": "Content", "coverage_complete": True},
+            {"name": "Canvas", "coverage_complete": True},
+            {"name": "Header", "coverage_complete": True},
+        ],
     )
     history = []
 
     reviewed, review_issue = loop._review_region_proposal(
-        runtime, first, scene, screenshot, history,
-        main_agent_reason="The modal is the current operation surface.",
+        runtime, update, scene, screenshot, history,
+        main_agent_reason="Toolbar and content are the visible Regions.",
     )
-    assert reviewed is None and review_issue
-
-    invalid_omission = loop.PageUpdate(
-        page_name=page_name,
-        regions=[dict(item) for item in first.regions],
-        omitted_regions=[{
-            "name": "System Dock",
-            "reason": "This is outside the application.",
-        }],
-    )
-    reviewed, review_issue = loop._review_region_proposal(
-        runtime, invalid_omission, scene, screenshot, history,
-        main_agent_reason="I excluded the system dock.",
-    )
-    assert reviewed is None and "System Dock" in review_issue
-    correction = history[-1]["rejection"]["correction"]
-    assert "从 omitted_regions 删除上述无效声明" in correction
-    assert "不能为了让声明合法而新建同名区域" in correction
-
-    reviewed, review_issue = loop._review_region_proposal(
-        runtime, corrected, scene, screenshot, history,
-        main_agent_reason=(
-            "The screenshot shows the modal obscuring the old main content, "
-            "so I explicitly omitted that registered Region."
-        ),
-    )
-
-    assert review_issue == "" and reviewed == corrected
-    assert len(requests) == 2
-    assert [
-        item["name"] for item in requests[1]["existing_regions"]
-    ] == ["Top Navigation Bar", "Main Content Area - Empty State"]
+    assert reviewed is None
+    assert "revisions 重复 old_region：Toolbar" in review_issue
+    assert "revisions 含未知 old_region：Invented" in review_issue
+    assert "合并目标不存在：Content→Missing target" in review_issue
+    assert "remove 不得携带 merged_into：Canvas" in review_issue
+    assert "keep 名称不存在于 regions：Header" in review_issue
 
 
 def test_resurvey_reuses_accepted_region_review_within_evidence_generation(
@@ -2774,11 +2773,8 @@ def test_resurvey_reuses_accepted_region_review_within_evidence_generation(
 
     def reviewer(request):
         requests.append(request)
-        return {
-            "decision": "accept",
-            "issues": [],
-            "reason": "The current functional partition is complete.",
-        }
+        return _keep_region_review(
+            request, "The current functional partition is complete.")
 
     runtime.region_reviewer = reviewer
     existing_update = loop.PageUpdate(
@@ -2860,10 +2856,15 @@ def test_third_region_review_rejection_is_final(tmp_path) -> None:
     def reviewer(request):
         requests.append(request)
         return {
-            "decision": "revise",
-            "issues": [
-                f"Toolbar still has no owner component group in round {len(requests)}."
+            "regions": [
+                {"name": "Main", "summary": "Main page content."},
+                {"name": "Toolbar", "summary": "Visible page tools."},
             ],
+            "revisions": [{
+                "old_region": "Main",
+                "decision": "keep",
+                "reason": "The main content remains valid.",
+            }],
             "reason": f"Round {len(requests)} remains incomplete.",
         }
 
@@ -2904,11 +2905,8 @@ def test_third_region_review_rejection_is_final(tmp_path) -> None:
 
     def approve_after_new_visual_evidence(request):
         reopened_requests.append(request)
-        return {
-            "decision": "accept",
-            "issues": [],
-            "reason": "The unobstructed screenshot supports this partition.",
-        }
+        return _keep_region_review(
+            request, "The unobstructed screenshot supports this partition.")
 
     runtime.region_reviewer = approve_after_new_visual_evidence
     changed_screenshot = _png("black")
@@ -2975,15 +2973,22 @@ def test_region_review_reuses_first_evidence_across_passive_frame_drift(
         requests.append(request)
         if len(requests) == 1:
             return {
-                "decision": "revise",
-                "issues": ["The navigation group is missing."],
+                "regions": [
+                    {"name": "Main", "summary": "Main page content."},
+                    {
+                        "name": "Navigation",
+                        "summary": "Visible navigation controls.",
+                    },
+                ],
+                "revisions": [{
+                    "old_region": "Main",
+                    "decision": "keep",
+                    "reason": "The main content remains valid.",
+                }],
                 "reason": "Revise the partition using the visible tabs.",
             }
-        return {
-            "decision": "accept",
-            "issues": [],
-            "reason": "The revised partition accounts for the visible tabs.",
-        }
+        return _keep_region_review(
+            request, "The revised partition accounts for the visible tabs.")
 
     runtime.region_reviewer = reviewer
     history = []
@@ -3046,11 +3051,8 @@ def test_approved_renamed_region_clears_old_item_correction(tmp_path) -> None:
     ) == ""
     assert "region:top navigation bar" in (
         runtime.page_update_corrections["world"])
-    runtime.region_reviewer = lambda _request: {
-        "decision": "accept",
-        "issues": [],
-        "reason": "The renamed partition covers all visible Regions.",
-    }
+    runtime.region_reviewer = lambda request: _keep_region_review(
+        request, "The renamed partition covers all visible Regions.")
     corrected = loop.PageUpdate(
         page_name="World",
         regions=[{
@@ -3106,10 +3108,15 @@ def test_rejected_renamed_region_keeps_old_item_correction(tmp_path) -> None:
         history,
     ) == ""
     runtime.region_reviewer = lambda _request: {
-        "decision": "revise",
-        "issues": [
-            "The visible main content has no owner component group."
+        "regions": [
+            {"name": "Top Navigation Tabs", "summary": "Navigation."},
+            {"name": "Main content", "summary": "Visible main content."},
         ],
+        "revisions": [{
+            "old_region": "Top Navigation Tabs",
+            "decision": "keep",
+            "reason": "Navigation remains a stable Region.",
+        }],
         "reason": "The renamed proposal is still incomplete.",
     }
     corrected = loop.PageUpdate(
@@ -3162,11 +3169,8 @@ def test_approved_partition_replaces_old_region_error_with_current_error(
         screenshot,
         history,
     ) == ""
-    runtime.region_reviewer = lambda _request: {
-        "decision": "accept",
-        "issues": [],
-        "reason": "The proposed partition covers all visible Regions.",
-    }
+    runtime.region_reviewer = lambda request: _keep_region_review(
+        request, "The proposed partition covers all visible Regions.")
     corrected = loop.PageUpdate(
         page_name="World",
         regions=[
@@ -3227,7 +3231,7 @@ def test_region_reviewer_invalid_shape_fails_closed(tmp_path) -> None:
     )
 
     assert reviewed is None
-    assert "invalid result shape" in review_issue
+    assert "必须且只能返回 regions、revisions 和 reason" in review_issue
     assert loop._region_state(runtime, "Home").snapshot()["regions"] == []
 
 
@@ -5875,10 +5879,15 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
 ) -> None:
     screenshot = _png("white")
     response = {
-        "decision": "revise",
-        "issues": [
-            "Four visible tabs have no functional navigation owner group."
-        ],
+        "regions": [{
+            "name": "World Clock List Area",
+            "summary": "The visible world-clock content.",
+        }],
+        "revisions": [{
+            "old_region": "World Clock List Area",
+            "decision": "keep",
+            "reason": "The content Region remains stable.",
+        }],
         "reason": "The visible navigation group is missing.",
     }
     transport = _QwenTransport([json.dumps(response)])
@@ -5892,22 +5901,11 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
             "Top navigation is global switching and will not be recorded."
         ),
         "existing_regions": [{
-            "name": "Existing content",
+            "name": "World Clock List Area",
+            "summary": "The visible world-clock content.",
             "coverage_complete": False,
             "acceptance_status": "partial",
             "last_incomplete_frame_id": "internal-frame-id",
-        }],
-        "proposed_regions": [{
-            "name": "World Clock List Area",
-            "coverage_complete": True,
-        }],
-        "previous_proposed_regions": [{
-            "name": "Top Navigation Bar",
-            "coverage_complete": True,
-        }],
-        "omitted_regions": [{
-            "name": "Top Navigation Bar",
-            "reason": "Replaced by the application toolbar.",
         }],
         "proposed_entries": [{
             "region_name": "World Clock List Area",
@@ -5917,7 +5915,16 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
         "review_attempt": 2,
         "review_attempt_limit": 3,
         "previous_review": {
-            "decision": "revise",
+            "regions": [{
+                "name": "Top Navigation Bar",
+                "summary": "Visible navigation.",
+            }],
+            "revisions": [{
+                "old_region": "World Clock List Area",
+                "decision": "merge",
+                "merged_into": "Top Navigation Bar",
+                "reason": "The old Region belongs to navigation.",
+            }],
             "reason": "The first proposal omitted the visible navigation.",
         },
     })
@@ -5931,18 +5938,20 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
     assert "main_agent_reason" in prompt
     assert "Top navigation is global switching" in prompt
     assert "World Clock List Area" in prompt
-    assert "previous_proposed_regions" in prompt
     assert "Top Navigation Bar" in prompt
-    assert "omitted_regions" in prompt
-    assert "Replaced by the application toolbar" in prompt
-    assert '"issues"' in prompt
-    assert "missing_regions" not in prompt
+    assert "previous_proposed_regions" not in prompt
+    assert "omitted_regions" not in prompt
+    assert "proposed_entries" not in prompt
+    assert "Add World Clock button" not in prompt
+    assert '"issues"' not in prompt
+    assert '"regions"' in prompt
+    assert '"revisions"' in prompt
     assert "第 2 次复核，最多 3 次" in prompt
     assert '"review_attempt"' not in prompt
     assert '"review_attempt_limit"' not in prompt
     assert '"previous_review"' not in prompt
     assert "The first proposal omitted the visible navigation." in prompt
-    assert "不审核入口是否完整" in prompt
+    assert "不要枚举区域中的按钮、Entry、候选数量、代表操作" in prompt
     assert "acceptance_status" not in prompt
     assert "last_incomplete_frame_id" not in prompt
     debug = [json.loads(line) for line in (

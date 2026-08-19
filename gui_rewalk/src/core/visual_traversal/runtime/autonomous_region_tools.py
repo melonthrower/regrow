@@ -10,34 +10,56 @@ from .autonomous_turn import _page_key
 
 
 REGION_REVIEW_PROMPT = """\
-你是独立功能区域复核器。只复核本轮固定完整证据截图上的当前区域划分，不判断页面身份，不审核入口是否完整，也不做跨页面区域映射。
+你是独立功能区域复核器。只根据本轮固定完整证据截图整理当前页面的功能区域，并逐项修正输入的已有区域。不判断页面身份，不做跨页面区域映射。
 
 功能区域是共同承担一个稳定功能角色的组件组，不是矩形范围、位置或单个按钮。一个独立功能表面即使只有一个入口也可以是区域，但它必须有独立于该控件本身的稳定内容或容器；不得把只由一个控件构成的碎片改名为工具栏、操作区或其他区域来绕过这条边界。同一连续应用栏中的单个控件即使单独占位或动作不同，仍只是该应用栏的入口。能归入可见导航组、内容面板或设置组的单个按钮同理，不能仅因动作不同或本次漏报就拆成新区域；视觉分栏也不能单独证明它属于另一区域。只审核目标应用的稳定表面。系统通知、桌面或其他应用浮层、窗口管理控件都不是 Region；提案排除它们是正确的，不能据此报遗漏或改变应用区域边界。
 
-同一页面中重复出现、功能相同但可各自展开或改变状态的实例应保持为多个区域；若后续实例用 same_group_as 指向首个实例，只在它们确为同一可复用功能类型时接受该分组。
+同一页面中重复出现、功能相同但可各自展开或改变状态的实例应保持为多个区域；同质内容条目本身仍归入所属内容区域。
 
 默认保留当前页面已经复核通过的区域划分。位置、外观、普通状态、动态文字或内容数值变化都不是重新划分的理由；只有截图显示功能结构确实改变，或现有划分与可见组件明确矛盾时才修改。滚动或局部展开出现的新内容应作为局部增量处理，不要重新划分整页。
 
-修订轮会同时提供上一版完整区域和 omitted_regions。逐项核对上一版区域的去向：未被上一轮问题点名的区域若在本版消失，必须有精确旧名称和可信的删除或替代理由；理由与截图或本版结构不一致时，在 issues 中点名该旧区域。只有每个旧区域都被保留、被上一轮明确否定，或有可信遗漏说明时才能接受。
+regions 只返回当前成立的稳定功能区域，每项只含稳定 name 和简短 summary。不要枚举区域中的按钮、Entry、候选数量、代表操作或内容实例；这些由区域通过后的 Entry 调查负责。
 
-检查是否把组件组拆成单按钮碎片，是否把无关组件合并，是否遗漏可独立调查的功能组件，以及名称或摘要是否与截图矛盾。证据不足时返回 uncertain；临时浮层遮住区域关系时也不要把浮层算入应用结构或猜测被遮住的边界。
+revisions 必须逐项结算输入的每个已有区域，且每个精确旧名称恰好出现一次：仍成立就 decision=keep，名称保持不变且同名区域必须存在于 regions；单控件、重复实例或其他碎片属于某个当前区域时用 decision=merge，并令 merged_into 精确等于 regions 中存在的目标名称；只有不属于当前应用界面或确实没有功能归属时才用 decision=remove。keep 和 remove 不携带 merged_into。应用内可见内容不能无归属地删除。
 
-只返回 decision=accept|revise|uncertain、issues 数组和具体 reason。issues 必须引用提案中的区域名称或截图中的明确组件。
+若证据不足，保守保留已有区域并在 reason 中说明，不猜测被遮住的边界。只返回 regions、revisions 和整体 reason。
 """
 
 REGION_REVIEW_SCHEMA = {
     "type": "object",
     "properties": {
-        "decision": {
-            "type": "string", "enum": ["accept", "revise", "uncertain"],
-        },
-        "issues": {
+        "regions": {
             "type": "array",
-            "items": {"type": "string", "minLength": 1},
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "summary": {"type": "string", "minLength": 1},
+                },
+                "required": ["name", "summary"],
+                "additionalProperties": False,
+            },
+        },
+        "revisions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "old_region": {"type": "string", "minLength": 1},
+                    "decision": {
+                        "type": "string",
+                        "enum": ["keep", "merge", "remove"],
+                    },
+                    "merged_into": {"type": "string", "minLength": 1},
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": ["old_region", "decision", "reason"],
+                "additionalProperties": False,
+            },
         },
         "reason": {"type": "string", "minLength": 1},
     },
-    "required": ["decision", "issues", "reason"],
+    "required": ["regions", "revisions", "reason"],
     "additionalProperties": False,
 }
 

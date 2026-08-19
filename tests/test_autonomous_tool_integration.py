@@ -161,23 +161,26 @@ class _Agent:
         return dict(self._identity_result or {})
 
     def review_region_proposal(self, request):
-        checks = []
-        for region in request.get("proposed_regions") or []:
+        regions = []
+        revisions = []
+        for region in request.get("existing_regions") or []:
             if not isinstance(region, dict):
                 continue
-            region_ref = str(
-                region.get("equivalent_to_region_ref") or "").strip()
-            if region_ref:
-                checks.append({
-                    "region_name": str(region.get("name") or ""),
-                    "region_ref": region_ref,
-                    "verdict": "same",
-                    "reason": "The fixture proposal matches the candidate.",
-                })
+            name = str(region.get("name") or "").strip()
+            if not name:
+                continue
+            regions.append({
+                "name": name,
+                "summary": str(region.get("summary") or name),
+            })
+            revisions.append({
+                "old_region": name,
+                "decision": "keep",
+                "reason": "The fixture Region remains a stable component.",
+            })
         return {
-            "decision": "approve",
-            "partition_issues": [],
-            "equivalence_checks": checks,
+            "regions": regions,
+            "revisions": revisions,
             "reason": "The fixture Region proposal is complete and coherent.",
         }
 

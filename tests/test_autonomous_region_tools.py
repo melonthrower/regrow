@@ -33,23 +33,31 @@ def _update(
 
 
 def test_region_reviewer_uses_shared_surface_and_stable_region_contract() -> None:
-    assert "只复核本轮固定完整证据截图上的当前区域划分" in REGION_REVIEW_PROMPT
+    assert "只根据本轮固定完整证据截图" in REGION_REVIEW_PROMPT
     assert "不做跨页面区域映射" in REGION_REVIEW_PROMPT
     assert "不是矩形范围、位置或单个按钮" in REGION_REVIEW_PROMPT
     assert "不能仅因动作不同或本次漏报就拆成新区域" in REGION_REVIEW_PROMPT
     assert "不得把只由一个控件构成的碎片改名" in REGION_REVIEW_PROMPT
     assert "单独占位或动作不同" in REGION_REVIEW_PROMPT
     assert "提案排除它们是正确的，不能据此报遗漏" in REGION_REVIEW_PROMPT
-    assert "临时浮层遮住区域关系时也不要" in REGION_REVIEW_PROMPT
+    assert "不猜测被遮住的边界" in REGION_REVIEW_PROMPT
     assert "默认保留当前页面已经复核通过的区域划分" in REGION_REVIEW_PROMPT
     assert "局部增量处理" in REGION_REVIEW_PROMPT
-    assert "证据不足时返回 uncertain" in REGION_REVIEW_PROMPT
+    assert "不要枚举区域中的按钮、Entry、候选数量、代表操作" in (
+        REGION_REVIEW_PROMPT)
+    assert "每个精确旧名称恰好出现一次" in REGION_REVIEW_PROMPT
+    assert "keep 和 remove 不携带 merged_into" in REGION_REVIEW_PROMPT
     assert set(REGION_REVIEW_SCHEMA["required"]) == {
-        "decision", "issues", "reason",
+        "regions", "revisions", "reason",
     }
     assert set(REGION_REVIEW_SCHEMA["properties"]) == {
-        "decision", "issues", "reason",
+        "regions", "revisions", "reason",
     }
+    assert set(REGION_REVIEW_SCHEMA["properties"]["regions"]["items"][
+        "properties"]) == {"name", "summary"}
+    revision = REGION_REVIEW_SCHEMA["properties"]["revisions"]["items"]
+    assert revision["required"] == ["old_region", "decision", "reason"]
+    assert revision["additionalProperties"] is False
 
 
 def test_batch_region_mapper_requires_complete_after_partition() -> None:

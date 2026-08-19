@@ -3924,7 +3924,9 @@ def test_entry_reviewer_reuses_region_entry_after_region_mapping(
         "reason": "Timer reuses the verified shared navigation result.",
     }
 
-    assert loop._review_pending_entries(runtime, after, history) == ""
+    latest = _png("red")
+    assert loop._review_pending_entries(runtime, latest, history) == ""
+    assert reviewer_calls[0]["current_screenshot"] == after
     assert reviewer_calls[0]["shared_region_entries"] == exposed
     timer = next(
         entry for entry in runtime.entry_ledger.entries

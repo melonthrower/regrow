@@ -590,11 +590,13 @@ def _stage_main_agent_page_update(
                     formal_region.get("summary") or "").strip(),
                 "entries": entries,
             })
+    review_frame_id = screenshot_frame_id(screenshot)
+    host.entry_review_screenshot = bytes(screenshot)
     host.pending_entry_review = {
         "page_name": scene.page_name,
         "variant_name": scene.variant_name,
         "state_id": scene.state_id,
-        "frame_id": screenshot_frame_id(screenshot),
+        "frame_id": review_frame_id,
         "discussion_evidence_generation": host.entry_review_evidence_generation,
         "review_attempt": previous_attempt + 1,
         "review_attempt_limit": ENTRY_REVIEW_ATTEMPT_LIMIT,
@@ -1031,6 +1033,7 @@ def _apply_entry_review(
                 "region_name": region_name,
             }
         host.pending_entry_review = None
+        host.entry_review_screenshot = b""
         disagreement_reason = (
             "The Entry Reviewer omitted "
             f"{len(dropped)} candidate"
@@ -1307,6 +1310,7 @@ def _apply_entry_review(
         completed_resurvey = host.pending_page_resurveys.pop(
             _page_key(pending_page), None)
     host.pending_entry_review = None
+    host.entry_review_screenshot = b""
     review_detail = (
         f"Entry Reviewer kept {len(selected)} independent function entr"
         f"{'y' if len(selected) == 1 else 'ies'} and dropped "

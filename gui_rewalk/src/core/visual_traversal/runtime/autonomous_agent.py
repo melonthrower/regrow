@@ -846,7 +846,7 @@ class CodexAutonomousAgent:
             "coverage_audit_regions": (
                 request.get("coverage_audit_regions") or []
             ),
-            "image_order": ["图1：当前最新完整截图"],
+            "image_order": ["图1：产生本次入口候选的固定完整证据截图"],
         }
         if request.get("entry_resolutions"):
             proposal["entry_resolutions"] = request["entry_resolutions"]

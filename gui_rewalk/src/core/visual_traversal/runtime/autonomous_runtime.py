@@ -301,6 +301,7 @@ class AutonomousTraversalRuntime:
         self.region_registry = AutonomousRegionRegistry()
         self.page_update_corrections: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.region_review_screenshots: Dict[str, bytes] = {}
+        self.entry_review_screenshot = b""
         self.pending_page_resurveys: Dict[str, Dict[str, str]] = {}
         self.empty_region_surveys: Dict[str, set[str]] = {}
         self.pending_entry_review: Optional[Dict[str, Any]] = None

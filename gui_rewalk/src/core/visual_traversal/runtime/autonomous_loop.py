@@ -191,6 +191,7 @@ def _review_pending_entries(
                 "its entries again."
             )
             host.pending_entry_review = None
+            host.entry_review_screenshot = b""
             history.append({
                 "kind": "entry_review_result",
                 "screen": page_name,
@@ -232,8 +233,47 @@ def _review_pending_entries(
             or _page_key(region_name) in audit_region_keys
         )
 
+    expected_frame_id = str(pending.get("frame_id") or "").strip()
+
+    def is_expected_frame(candidate: Any) -> bool:
+        return bool(
+            expected_frame_id
+            and isinstance(candidate, bytes)
+            and candidate
+            and screenshot_frame_id(candidate) == expected_frame_id
+        )
+
+    review_screenshot = host.entry_review_screenshot
+    if not is_expected_frame(review_screenshot):
+        representative = host.protocol_map.representative_screenshot(
+            page_name, variant_name)
+        if is_expected_frame(representative):
+            review_screenshot = representative
+        elif is_expected_frame(screenshot):
+            review_screenshot = screenshot
+        else:
+            reason = (
+                "Pending Entry review lost the exact screenshot that produced "
+                "its candidates; the stale review was discarded so the Region "
+                "can be surveyed again."
+            )
+            host.pending_entry_review = None
+            host.entry_review_screenshot = b""
+            history.append({
+                "kind": "entry_review_result",
+                "screen": page_name,
+                "status": "rejected",
+                "detail": reason,
+                "rejection": _rejection_feedback(
+                    "entry_review_evidence_unavailable",
+                    reason,
+                    retry_after="region_is_resurveyed",
+                ),
+            })
+            return reason
+
     request = {
-        "current_screenshot": screenshot,
+        "current_screenshot": review_screenshot,
         "page_name": pending.get("page_name") or "",
         "main_agent_reason": pending.get("main_agent_reason") or "",
         "regions": deepcopy([
@@ -299,10 +339,11 @@ def _review_pending_entries(
         review_payload["non_task_entries"] = payload.get("non_task_entries")
     review, parse_issue = _parse_entry_review(review_payload)
     if parse_issue:
-        return _apply_entry_review(host, None, None, screenshot, history)
+        return _apply_entry_review(
+            host, None, None, review_screenshot, history)
     scene = ObservedScene(
         state_id=state_id,
-        screenshot=screenshot,
+        screenshot=review_screenshot,
         page_name=page_name,
         variant_name=variant_name,
         is_new=False,
@@ -311,7 +352,7 @@ def _review_pending_entries(
         host,
         review,
         scene,
-        screenshot,
+        review_screenshot,
         history,
         reviewer_reason=str(payload.get("reason") or ""),
         reason_consistent=bool(payload.get("reason_consistent")),

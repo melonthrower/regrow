@@ -149,7 +149,7 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     prompt = ENTRY_REVIEW_SPECIALIST_PROMPT
 
     assert "独立交互目标复核器" in prompt
-    assert "先扫描最新截图中被审核区域的交互组件组" in prompt
+    assert "产生本次入口候选的固定证据截图" in prompt
     assert "候选不是封闭清单" in prompt
     assert "详情、编辑模式" in prompt
     assert "纯参数" in prompt
@@ -173,7 +173,7 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     assert "不能靠省略候选表示删除" in SURVEY_PAGE_PROMPT
     assert "deferred_regions" in prompt
     assert "截图中明确漏报的项" in prompt
-    assert "覆盖判断只依据最新截图" in prompt
+    assert "覆盖判断只依据该固定证据截图" in prompt
 
 
 def test_observe_registers_natural_page_and_merges_local_control_memory() -> None:

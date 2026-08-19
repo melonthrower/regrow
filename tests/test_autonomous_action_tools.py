@@ -211,10 +211,13 @@ def test_interruption_mode_exposes_bounded_recovery_strategies() -> None:
     assert set(INTERRUPTION_REVIEW_SCHEMA["properties"]["strategy"]["enum"]) == {
         "ignore", "wait", "hover", "click", "back", "unresolved",
     }
-    assert "可能自行消失就先等待" in INTERRUPTION_REVIEW_PROMPT
-    assert "悬停当前可见干扰表面" in (
+    assert "可能自行消失就 wait" in INTERRUPTION_REVIEW_PROMPT
+    assert "hover 当前" in (
         INTERRUPTION_REVIEW_PROMPT)
-    assert "不再进行第二次复核" in INTERRUPTION_REVIEW_PROMPT
+    assert "整张通知、横幅、对话框或卡片不是其自身的关闭控件" in (
+        INTERRUPTION_REVIEW_PROMPT)
+    assert "click 仍会交给另一个独立 Click Reviewer 审核" in (
+        INTERRUPTION_REVIEW_PROMPT)
     assert INTERRUPTION_REVIEW_SCHEMA["properties"]["reason"]["minLength"] == 1
 
 

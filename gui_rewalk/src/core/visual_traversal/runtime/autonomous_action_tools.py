@@ -133,14 +133,10 @@ target_is_close_control=false。一次只处理最前层；不规划页面探索
 
 INTERRUPTION_REVIEW_PROMPT += """\
 
-Critical visual ownership rules:
-- On desktop, when no visible control clearly owned by the interruption can
-  dismiss it, hover the visible interruption surface once and observe a new
-  screenshot before considering a click.
-- target_is_close_control is a visual fact classification, not permission. The
-  whole notification, banner, dialog, or card is not its own close control.
-- Never guess that clicking the body will dismiss it, open something that
-  clears it, or have another convenient effect.
+关键视觉归属规则：
+- 桌面端没有看见明确属于干扰表面的关闭控件时，先悬停一次当前可见干扰表面并取得新截图，再考虑点击。
+- target_is_close_control 是视觉事实分类，不是授权；整张通知、横幅、对话框或卡片不是其自身的关闭控件。
+- 不得猜测点击干扰主体会关闭它、打开可顺便清除它的界面或产生其他便利效果。
 """
 
 
@@ -683,15 +679,14 @@ ACTION_REVIEW_PROMPT = """\
 
 任务一是复核主 Agent 提出的精确界面动作。以最新完整截图为准，先判断主 Agent 声明的目标是可见控件，还是有意选择的可见界面表面，再检查坐标是否确实落在该目标上、是否误落到相邻控件或遮挡层、操作类型是否适合，以及动作本身是否安全。空白背景、画布或控件外表面不是按钮，但主 Agent 明确把它声明为本次点击目标时，不能仅因它不是控件而拒绝。主 Agent 的行动理由用于区分有意选择表面和没有点中控件；它不能覆盖截图中的点位事实，也不能授权危险动作。不要预测动作能否产生预期结果，安全动作执行后是否生效由后续截图判断。只能批准、拒绝或报告不确定；不得替主 Agent 改目标、改坐标或换动作。
 
-任务二是处理疑似临时干扰。先判断该表面是否真的阻挡当前任务；不阻挡就忽略。确实阻挡时，可能自行消失就先等待；悬停当前可见干扰表面可能显露控件时可先悬停并重新观察；否则只能从最新截图中选择低风险、可恢复且直接可见的关闭、取消或返回动作。看不见合适控件时报告不确定，不得根据其他界面或应用惯例猜坐标。这里提出的恢复动作已经完成行动复核，框架可以直接执行，不再进行第二次复核。
+任务二是处理疑似临时干扰。先判断该表面是否真的阻挡当前任务；不阻挡就忽略。确实阻挡时，只能从最新截图中选择一个低风险、可恢复且直接可见的关闭、取消或返回动作；看不见合适控件时报告不确定，不得根据其他界面或应用惯例猜坐标。这里提出的恢复动作已经完成行动复核，框架可以直接执行，不再进行第二次复核。
 
 理由必须具体说明截图中的实际目标、直接所属界面、点位关系、任务作用和风险依据，不能只写“目标匹配”或“安全”。
 """
 
-# The same stateless specialist serves two explicit modes with different
-# response schemas.  Keeping aliases avoids a second visual-policy prompt.
+# Click review uses the shared action prompt. Interruption review keeps the
+# dedicated bounded-recovery prompt defined above.
 CLICK_REVIEW_PROMPT = ACTION_REVIEW_PROMPT
-INTERRUPTION_REVIEW_PROMPT = ACTION_REVIEW_PROMPT
 INTERRUPTION_REVIEW_SCHEMA = {
     "type": "object",
     "properties": {

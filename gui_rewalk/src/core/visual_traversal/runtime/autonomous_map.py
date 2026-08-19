@@ -287,6 +287,18 @@ class NaturalExplorationMap:
         """Return the registered natural page name, or an empty string."""
         return self._find_name(requested)
 
+    def representative_screenshot(
+        self, requested: str, variant_name: str,
+    ) -> bytes:
+        """Return the stored full screenshot for an exact Page Variant."""
+        page_name = self._find_name(requested)
+        canonical_variant = self.canonical_variant_name(
+            page_name, variant_name)
+        if not page_name or not canonical_variant:
+            return b""
+        return self._variant_images.get(
+            (page_name, canonical_variant), b"")
+
     def unique_variant_owner(self, requested: str) -> str:
         """Return one Page owning this Variant name, or empty if ambiguous."""
         wanted = _key(requested)

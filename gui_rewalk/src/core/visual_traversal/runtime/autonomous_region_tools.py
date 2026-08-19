@@ -64,6 +64,69 @@ REGION_REVIEW_SCHEMA = {
 }
 
 
+CROSS_PAGE_REGION_REVIEW_PROMPT = """\
+你是跨页面功能区域身份复核器。输入是多个已经分别通过页面内区域复核的区域 occurrence 及其对应完整截图。你只判断区域是否属于可复用的同一功能身份，不重新划分页面区域，也不检查按钮或入口清单。
+
+只有区域的稳定功能、所拥有的交互语义和复用含义一致时才组成 shared_groups。相同位置、形状、主题、布局或外层容器不足以证明等价；外观相似但执行不同功能的区域必须保持分开。证据不足时放入 unmatched，不猜测。
+
+每个输入 occurrence_id 必须且只能出现一次：要么属于一个 shared_groups，要么属于一个 separate_groups，要么单独列入 unmatched。shared_groups 至少包含两个跨页面 occurrence；separate_groups 用于明确相似但功能不同、因而不能共享的 occurrence。只返回 shared_groups、separate_groups、unmatched 和整体 reason。
+"""
+
+
+CROSS_PAGE_REGION_REVIEW_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "shared_groups": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "members": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "minItems": 2,
+                    },
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": ["members", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        "separate_groups": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "members": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "minItems": 2,
+                    },
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": ["members", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        "unmatched": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "occurrence_id": {"type": "string", "minLength": 1},
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": ["occurrence_id", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": ["shared_groups", "separate_groups", "unmatched", "reason"],
+    "additionalProperties": False,
+}
+
+
 REGION_MAPPING_PROMPT = """\
 你是批量区域映射器。根据动作前后的两张完整截图、实际执行的动作和两份已经复核通过的区域目录，判断动作前后哪些区域属于同一持续存在的内容容器或对象。
 
@@ -520,6 +583,7 @@ class AutonomousRegionRegistry:
         page_name: str,
         region_name: str,
         state_id: str = "",
+        variant_name: str = "",
         summary: str = "",
         equivalent_to_region_ref: str = "",
         reason: str = "",
@@ -528,6 +592,7 @@ class AutonomousRegionRegistry:
         page_name = _text(page_name, limit=160)
         region_name = _text(region_name, limit=160)
         state_id = _text(state_id, limit=160)
+        variant_name = _text(variant_name, limit=160)
         if not page_name or not region_name:
             raise RegionProtocolError(
                 "Region group binding requires page_name and region_name")
@@ -570,6 +635,7 @@ class AutonomousRegionRegistry:
             "occurrence_ref": "",
             "page_name": page_name,
             "region_name": region_name,
+            "representative_variant_name": variant_name,
             "state_ids": [state_id] if state_id else [],
             "visible_state_ids": [],
             "observed_state_ref": "",
@@ -601,6 +667,8 @@ class AutonomousRegionRegistry:
         else:
             if state_id and state_id not in existing.get("state_ids", []):
                 existing.setdefault("state_ids", []).append(state_id)
+            if variant_name and not existing.get("representative_variant_name"):
+                existing["representative_variant_name"] = variant_name
             if state_id and state_id not in existing.setdefault(
                     "state_by_page_state", {}):
                 existing["state_by_page_state"][state_id] = str(
@@ -1114,7 +1182,7 @@ class AutonomousRegionRegistry:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_region_groups.v5",
+            "schema": "gui_rewalk.autonomous_region_groups.v6",
             "next_region": self._next_region,
             "next_occurrence": self._next_occurrence,
             "next_state": self._next_state,
@@ -1296,6 +1364,9 @@ class AutonomousRegionRegistry:
                     "occurrence_ref": occurrence_ref,
                     "page_name": page_name,
                     "region_name": region_name,
+                    "representative_variant_name": _text(
+                        occurrence.get("representative_variant_name"),
+                        limit=160),
                     "state_ids": state_ids,
                     "visible_state_ids": visible_state_ids,
                     "observed_state_ref": observed_state_ref,

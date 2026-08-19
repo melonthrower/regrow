@@ -272,6 +272,8 @@ class AutonomousTraversalRuntime:
         )
         self.region_reviewer = getattr(
             decision_agent, "review_region_proposal", None)
+        self.cross_page_region_reviewer = getattr(
+            decision_agent, "review_cross_page_regions", None)
         self.region_mapper = getattr(
             decision_agent, "map_region_partitions", None)
         self.entry_reviewer = getattr(

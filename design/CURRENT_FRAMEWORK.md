@@ -90,6 +90,13 @@ resume/restart 若没有可信 `current_page`，会同时清除旧 `current_vari
 不得携带 `merged_into`；遗漏、重复、未知旧名和不存在的目标都按具体名称拒绝。Reviewer 若改变划分，主 Agent 收到完整
 新增、合并、移除反馈后重交完整提案；只有全部旧名 `keep` 才写账。框架不猜语义，也不在此自动迁移正式 Region/Entry。
 区域通过后，现有 Region 调查与 Entry Reviewer 继续发现和筛选入口。
+新页面的本页 Region 划分通过后，框架会对尚未绑定身份的新 Region 做一次批量跨页身份复核。
+候选仅取 Region Registry 中每个 canonical Region 的一个代表 occurrence，并提供其名称、摘要、
+所属 Page 与该 occurrence 首次绑定 Page@Variant 的对应完整截图，不提供 Entry；找不到精确截图的
+候选不参加本轮。每个输入 occurrence 必须恰好进入共享组、明确分开组或
+未匹配项；只有“一条当前 occurrence 对一条既有代表”的合法共享组会复用既有 `region_ref`。
+位置、形状、主题和布局相似不足以合并，证据不足或响应无效时当前 Region 保持独立。共享 Region
+不会因此结算或继承另一 occurrence 的 Entry 任务；原有动作前后 Region mapper 仍按其独立合同执行。
 首次 `record_regions` 按共享“当前操作界面”定义，只划分实际接收用户下一步操作的目标应用界面。视觉上位于前景、
 面积较大或由上一动作产生，都不能单独改变该身份。应用内菜单、对话框、抽屉或搜索/命令面板只有实际成为当前操作
 界面时才单独审核；只展示状态、说明或反馈，用户忽略后仍能继续且不产生新操作路径的 passive visual information

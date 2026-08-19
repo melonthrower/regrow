@@ -40,6 +40,8 @@ from .autonomous_protocol import (
     available_tool_catalog,
 )
 from .autonomous_region_tools import (
+    CROSS_PAGE_REGION_REVIEW_PROMPT,
+    CROSS_PAGE_REGION_REVIEW_SCHEMA,
     REGION_MAPPING_PROMPT,
     REGION_MAPPING_SCHEMA,
     REGION_REVIEW_PROMPT,
@@ -695,6 +697,32 @@ class CodexAutonomousAgent:
             screenshots=screenshots,
             response_schema=REGION_REVIEW_SCHEMA,
             system_prompt=REGION_REVIEW_PROMPT,
+        )
+
+    def review_cross_page_regions(
+        self, request: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Review accepted Regions against prior Page representatives."""
+        current = request.get("current_screenshot")
+        candidates = request.get("candidate_screenshots") or []
+        if not isinstance(current, (bytes, bytearray)) or not current:
+            raise RuntimeError("cross-page Region screenshot is unavailable")
+        if not all(isinstance(item, (bytes, bytearray)) and item
+                   for item in candidates):
+            raise RuntimeError("cross-page candidate screenshot is unavailable")
+        prompt = (
+            "本次跨页面 Region 身份复核输入：\n"
+            + json.dumps({
+                "occurrences": request.get("occurrences") or [],
+                "image_order": request.get("image_order") or [],
+            }, ensure_ascii=False)
+        )
+        return self.invoke_specialist(
+            tool_name="region_reviewer",
+            prompt=prompt,
+            screenshots=[bytes(current), *[bytes(item) for item in candidates]],
+            response_schema=CROSS_PAGE_REGION_REVIEW_SCHEMA,
+            system_prompt=CROSS_PAGE_REGION_REVIEW_PROMPT,
         )
 
     def map_region_partitions(

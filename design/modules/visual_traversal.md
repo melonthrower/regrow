@@ -184,9 +184,23 @@ Prompt 由稳定系统前缀、当前阶段合同、当前任务事实、本任�
 
 若复核器给出的完整当前划分改变了主 Agent 提案，框架把具体新增、合并、移除和结构错误返回
 现有讨论，主 Agent 重交完整划分；只有当前提案中的 Region 全部被 `keep` 后才写账。因此本合同
-不自动迁移已登记 Entry，也不重构跨页共享关系。初审加两次讨论复核最多三次；第三次仍不通过
+不自动迁移已登记 Entry。初审加两次讨论复核最多三次；第三次仍不通过
 则终止该讨论，不提供主 Agent 强制写入旁路。区域通过后，现有 Region 调查和 Entry Reviewer
 继续负责发现与筛选值得探索的操作。
+
+一个新页面的本页划分通过后，框架对其中尚未绑定身份的新 Region 做一次批量跨页复核。候选池只
+包含 Region Registry 中每个 canonical Region 的一个代表 occurrence；`autonomous_region_groups.v6`
+在 occurrence 中保存首次绑定时的 `representative_variant_name`，复核只读取该精确 Page@Variant 的
+已有完整截图，找不到时跳过候选，不用同 Page 的任意截图替代。输入只投影临时编号、Region 名称、
+摘要、所属 Page 和上述完整截图，不投影 Entry。Reviewer 按稳定功能、所拥有的
+交互语义和复用含义判断共享；位置、形状、主题或布局相似不足以合并，证据不足保持独立。每个输入
+occurrence 必须恰好归入共享组、明确分开组或未匹配项；遗漏、重复、未知引用和不是“一条当前
+occurrence 对一条既有代表”的共享组均不写入共享关系。合法共享只令当前 occurrence 复用既有
+`region_ref`，原 Page/State occurrence 证据继续保留，不结算、迁移或继承 Entry 任务结果。
+
+动作前后 Region mapper 仍独立执行，用于相邻真实动作中的内容连续性及既有覆盖合同；跨页身份复核
+失败或输出无效只让尚未绑定的当前 Region 保持独立，不会抑制或覆盖该 mapper 的结果。普通已绑定
+Region 更新不触发跨页复核。
 
 ### 5.5 Entry 发现与覆盖
 

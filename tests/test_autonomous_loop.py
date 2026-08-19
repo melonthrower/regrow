@@ -17,6 +17,9 @@ from gui_rewalk.src.core.visual_traversal.runtime import autonomous_loop as loop
 from gui_rewalk.src.core.visual_traversal.runtime import (
     autonomous_recovery,
 )
+from gui_rewalk.src.core.visual_traversal.runtime import (
+    autonomous_page_commit,
+)
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
     RUN_REJECTION_LIMIT,
     TASK_REJECTION_LIMIT,
@@ -815,7 +818,7 @@ def test_clock_world_writer_keeps_four_material_variants_and_real_edges(
     assert saved_regions["schema"] == (
         "gui_rewalk.autonomous_regions_by_page.v8")
     assert saved_regions["region_groups"]["schema"] == (
-        "gui_rewalk.autonomous_region_groups.v5")
+        "gui_rewalk.autonomous_region_groups.v6")
     requests = []
 
     def resolve_restored(request):
@@ -3354,6 +3357,273 @@ def test_batch_region_mapping_applies_only_exact_one_to_one_matches(
     assert mapping_record["applied_one_to_one"] == [{
         "before": "A1", "after": "B1", "region_ref": shared_ref,
     }]
+
+
+def test_cross_page_region_review_merges_function_identity_without_entry_credit(
+    tmp_path,
+) -> None:
+    home_first = _png("white")
+    home = _png("blue")
+    search = _png("black")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": search}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Home", summary="Home", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=home_first, commit_regions=False)
+    assert (page_name, issue) == ("Home", "")
+    page_name, issue = runtime.protocol_map.observe(
+        name="Home", summary="Home", identity="known",
+        matched_page_name="Home", surface_kind="page", regions=(),
+        screenshot=home, variant_name="navigation-visible",
+        variant_identity="new", commit_regions=False)
+    assert (page_name, issue) == ("Home", "")
+    home_scene = loop.ObservedScene(
+        state_id="state-home", screenshot=home,
+        page_name="Home", is_new=True)
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name="Home", regions=[{
+            "name": "Primary navigation",
+            "summary": "Switches between the application's main functions.",
+            "coverage_complete": False,
+        }]),
+        home_scene,
+        home,
+        [],
+        region_reviewed=True,
+    ) == ""
+    shared_ref = runtime.region_registry.region_ref(
+        "Home", "Primary navigation")
+    source_occurrence = runtime.region_registry.occurrence_ref(
+        "Home", "Primary navigation")
+    entry_id = runtime.entry_ledger.record_agent_update(
+        page_name="Home",
+        region_name="Primary navigation",
+        frame_id=loop.screenshot_frame_id(home),
+        source_state_id="state-home",
+        owner_region_ref=shared_ref,
+        representative_occurrence_ref=source_occurrence,
+        observations=[{"target": "Search destination"}],
+    ).added[0]
+    source_entry_status = runtime.entry_ledger.get(entry_id).status
+
+    page_name, issue = runtime.protocol_map.observe(
+        name="Search", summary="Search", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=search, commit_regions=False)
+    assert (page_name, issue) == ("Search", "")
+    reviewer_requests = []
+
+    def reviewer(request):
+        reviewer_requests.append(request)
+        assert request["candidate_screenshots"] == [home]
+        ids = [item["occurrence_id"] for item in request["occurrences"]]
+        assert ids == ["N1", "K1"]
+        assert all(set(item) == {
+            "occurrence_id", "page", "region", "summary", "image",
+        } for item in request["occurrences"])
+        return {
+            "shared_groups": [{
+                "members": ["N1", "K1"],
+                "reason": (
+                    "Both Regions own the same stable primary navigation "
+                    "destinations and reuse meaning."),
+            }],
+            "separate_groups": [],
+            "unmatched": [],
+            "reason": "The primary navigation persists across both Pages.",
+        }
+
+    runtime.cross_page_region_reviewer = reviewer
+    history = []
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name="Search", regions=[{
+            "name": "Main navigation",
+            "summary": "Switches between the application's main functions.",
+            "coverage_complete": False,
+        }]),
+        loop.ObservedScene(
+            state_id="state-search", screenshot=search,
+            page_name="Search", is_new=True),
+        search,
+        history,
+        region_reviewed=True,
+    ) == ""
+
+    assert len(reviewer_requests) == 1
+    assert runtime.region_registry.region_ref(
+        "Search", "Main navigation") == shared_ref
+    assert runtime.region_registry.occurrence_ref(
+        "Search", "Main navigation") != source_occurrence
+    assert [entry.entry_id for entry in runtime.entry_ledger.entries] == [entry_id]
+    assert runtime.entry_ledger.get(entry_id).status == source_entry_status
+    result = next(item for item in history
+                  if item.get("kind") == "cross_page_region_review_result")
+    assert result["status"] == "accepted"
+    assert result["applied"][0]["region_ref"] == shared_ref
+
+
+def test_cross_page_region_review_keeps_similar_different_functions_separate(
+    tmp_path,
+) -> None:
+    first = _png("white")
+    second = _png("black")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": second}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="First", summary="First", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=first, commit_regions=False)
+    assert (page_name, issue) == ("First", "")
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name="First", regions=[{
+            "name": "Floating action",
+            "summary": "Creates a new message.",
+            "coverage_complete": False,
+        }]),
+        loop.ObservedScene(
+            state_id="state-first", screenshot=first,
+            page_name="First", is_new=True),
+        first, [], region_reviewed=True,
+    ) == ""
+    first_ref = runtime.region_registry.region_ref(
+        "First", "Floating action")
+    page_name, issue = runtime.protocol_map.observe(
+        name="Second", summary="Second", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=second, commit_regions=False)
+    assert (page_name, issue) == ("Second", "")
+    runtime.cross_page_region_reviewer = lambda _request: {
+        "shared_groups": [],
+        "separate_groups": [{
+            "members": ["N1", "K1"],
+            "reason": (
+                "The controls look alike, but one creates a message and the "
+                "other starts a call."),
+        }],
+        "unmatched": [],
+        "reason": "Similar presentation does not override different functions.",
+    }
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name="Second", regions=[{
+            "name": "Floating action",
+            "summary": "Starts a new call.",
+            "coverage_complete": False,
+        }]),
+        loop.ObservedScene(
+            state_id="state-second", screenshot=second,
+            page_name="Second", is_new=True),
+        second, [], region_reviewed=True,
+    ) == ""
+    second_ref = runtime.region_registry.region_ref(
+        "Second", "Floating action")
+    assert second_ref and second_ref != first_ref
+
+
+def test_cross_page_region_review_requires_each_occurrence_exactly_once() -> None:
+    result = {
+        "shared_groups": [{
+            "members": ["N1", "K1"], "reason": "Same function.",
+        }],
+        "separate_groups": [],
+        "unmatched": [
+            {"occurrence_id": "K1", "reason": "Duplicated by mistake."},
+            {"occurrence_id": "X1", "reason": "Unknown reference."},
+        ],
+        "reason": "Malformed assignment.",
+    }
+    shared, errors = autonomous_page_commit._validate_cross_page_region_review(
+        result, ["N1", "N2", "K1"])
+    assert shared == {}
+    assert any("遗漏 occurrence_id：N2" in item for item in errors)
+    assert any("重复 occurrence_id：K1" in item for item in errors)
+    assert any("引用未知 occurrence_id：X1" in item for item in errors)
+
+
+def test_invalid_cross_page_review_does_not_replace_action_region_mapping(
+    tmp_path,
+) -> None:
+    before = _png("white")
+    after = _png("black")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": after}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Before", summary="Before", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=before, commit_regions=False)
+    assert (page_name, issue) == ("Before", "")
+    shared_ref, _ = runtime.region_registry.bind(
+        page_name="Before", region_name="Persistent panel",
+        variant_name="default",
+        summary="The persistent application panel.")
+    page_name, issue = runtime.protocol_map.observe(
+        name="After", summary="After", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=after, commit_regions=False)
+    assert (page_name, issue) == ("After", "")
+    runtime.pending_region_mapping_context = {
+        "before_screenshot": before,
+        "after_screenshot": after,
+        "before_page": "Before",
+        "after_page": "After",
+        "before_regions": [{
+            "name": "Persistent panel", "region_ref": shared_ref,
+        }],
+        "action": {"operation": "click", "target": "Open details"},
+    }
+    mapping_calls = []
+    runtime.region_mapper = lambda request: mapping_calls.append(request) or {
+        "matches": [{
+            "before": ["A1"], "after": ["B1"],
+            "reason": "The same panel persists across the action.",
+        }],
+        "new": ["B2"],
+        "uncertain": [],
+    }
+    cross_page_calls = []
+    runtime.cross_page_region_reviewer = (
+        lambda request: cross_page_calls.append(request) or {
+            "shared_groups": [],
+            "separate_groups": [],
+            "unmatched": [],
+            "reason": "Invalid because occurrences were omitted.",
+        })
+    history = []
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(page_name="After", regions=[
+            {
+                "name": "Persistent panel",
+                "summary": "The persistent application panel.",
+                "coverage_complete": False,
+            },
+            {
+                "name": "Details surface",
+                "summary": "A distinct details function.",
+                "coverage_complete": False,
+            },
+        ]),
+        loop.ObservedScene(
+            state_id="state-after", screenshot=after,
+            page_name="After", is_new=True),
+        after,
+        history,
+        region_reviewed=True,
+    ) == ""
+    assert len(mapping_calls) == 1
+    assert len(cross_page_calls) == 1
+    assert runtime.region_registry.region_ref(
+        "After", "Persistent panel") == shared_ref
+    assert runtime.region_registry.region_ref(
+        "After", "Details surface") != shared_ref
+    review_record = next(
+        item for item in history
+        if item.get("kind") == "cross_page_region_review_result")
+    assert review_record["status"] == "invalid"
 
 
 def test_batch_region_mapping_cannot_swap_two_regions_on_the_same_page(
@@ -5958,6 +6228,56 @@ def test_qwen_region_reviewer_receives_reason_partition_and_screenshot(
         tmp_path / "_autonomous_debug.jsonl").read_text(
             encoding="utf-8").splitlines()]
     assert debug[0]["role"] == "autonomous_region_reviewer_specialist"
+
+
+def test_qwen_cross_page_region_reviewer_receives_regions_without_entries(
+    tmp_path,
+) -> None:
+    current = _png("white")
+    known = _png("black")
+    response = {
+        "shared_groups": [{
+            "members": ["N1", "K1"],
+            "reason": "Both own the same stable primary navigation.",
+        }],
+        "separate_groups": [],
+        "unmatched": [],
+        "reason": "The navigation is reusable across both Pages.",
+    }
+    transport = _QwenTransport([json.dumps(response)])
+    agent = loop.QwenAutonomousAgent(
+        "qwen3.7-plus", str(tmp_path), transport, timeout=10)
+
+    result = agent.review_cross_page_regions({
+        "current_screenshot": current,
+        "candidate_screenshots": [known],
+        "occurrences": [
+            {
+                "occurrence_id": "N1", "page": "Search",
+                "region": "Main navigation",
+                "summary": "Switches main application functions.",
+                "image": "图1",
+            },
+            {
+                "occurrence_id": "K1", "page": "Home",
+                "region": "Primary navigation",
+                "summary": "Switches main application functions.",
+                "image": "图2",
+            },
+        ],
+        "image_order": ["图1：Search", "图2：Home"],
+        "entries": [{"target": "must not be projected"}],
+    })
+
+    assert result == response
+    assert transport.calls[0]["images"] == [current, known]
+    prompt = _qwen_call_prompt(transport.calls[0])
+    assert "Main navigation" in prompt
+    assert "Primary navigation" in prompt
+    assert "must not be projected" not in prompt
+    assert "按钮或入口清单" in prompt
+    assert "相同位置、形状、主题、布局" in prompt
+    assert "每个输入 occurrence_id 必须且只能出现一次" in prompt
 
 
 def test_qwen_entry_reviewer_is_stateless_and_checks_main_reason(tmp_path) -> None:

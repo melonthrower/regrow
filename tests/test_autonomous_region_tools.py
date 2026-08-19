@@ -206,7 +206,8 @@ def test_region_registry_merges_only_an_explicit_agent_reference() -> None:
 def test_region_registry_snapshot_round_trip_keeps_natural_occurrences() -> None:
     registry = AutonomousRegionRegistry()
     region_ref, _ = registry.bind(
-        page_name="Today overview", region_name="Team inbox")
+        page_name="Today overview", region_name="Team inbox",
+        variant_name="inbox-visible")
     registry.bind(
         page_name="Project workspace",
         region_name="Team inbox",
@@ -219,6 +220,8 @@ def test_region_registry_snapshot_round_trip_keeps_natural_occurrences() -> None
     assert restored.region_ref("Today overview", "Team inbox") == region_ref
     assert restored.region_ref(
         "Project workspace", "Team inbox") == region_ref
+    occurrence = restored.snapshot()["groups"][0]["occurrences"][0]
+    assert occurrence["representative_variant_name"] == "inbox-visible"
 
 
 def test_region_registry_accumulates_exact_state_occurrences_through_merge(
@@ -252,7 +255,7 @@ def test_region_registry_accumulates_exact_state_occurrences_through_merge(
     )
 
     snapshot = registry.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v5"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_region_groups.v6"
     occurrences = snapshot["groups"][0]["occurrences"]
     by_page = {item["page_name"]: item["state_ids"] for item in occurrences}
     assert by_page == {

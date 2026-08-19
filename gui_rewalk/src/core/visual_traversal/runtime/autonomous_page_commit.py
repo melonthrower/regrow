@@ -25,6 +25,231 @@ from .autonomous_runtime import (
 from .autonomous_turn import ObservedScene, PageUpdate, _page_key
 
 
+def _validate_cross_page_region_review(
+    result: Any,
+    occurrence_ids: List[str],
+) -> tuple[Dict[str, str], List[str]]:
+    """Validate complete occurrence coverage and return exact shared pairs."""
+    if not isinstance(result, dict):
+        return {}, ["跨页面 Region Reviewer 必须返回对象"]
+    allowed_fields = {
+        "shared_groups", "separate_groups", "unmatched", "reason",
+    }
+    errors: List[str] = []
+    if set(result) != allowed_fields:
+        errors.append("跨页面 Region Reviewer 返回字段不完整或含额外字段")
+    if not str(result.get("reason") or "").strip():
+        errors.append("跨页面 Region Reviewer 缺少整体 reason")
+    expected = set(occurrence_ids)
+    counts: Dict[str, int] = {}
+    shared_pairs: Dict[str, str] = {}
+    for field_name in ("shared_groups", "separate_groups"):
+        groups = result.get(field_name)
+        if not isinstance(groups, list):
+            errors.append(f"{field_name} 必须是数组")
+            continue
+        for index, group in enumerate(groups):
+            if not isinstance(group, dict) or set(group) != {"members", "reason"}:
+                errors.append(f"{field_name}[{index}] 结构无效")
+                continue
+            members = group.get("members")
+            if (not isinstance(members, list) or len(members) < 2
+                    or not str(group.get("reason") or "").strip()):
+                errors.append(f"{field_name}[{index}] 缺少成员或具体 reason")
+                continue
+            normalized_members = [str(item or "").strip() for item in members]
+            if any(not item for item in normalized_members):
+                errors.append(f"{field_name}[{index}] 含空 occurrence_id")
+                continue
+            for occurrence_id in normalized_members:
+                counts[occurrence_id] = counts.get(occurrence_id, 0) + 1
+            if field_name == "shared_groups":
+                current = [item for item in normalized_members
+                           if item.startswith("N")]
+                known = [item for item in normalized_members
+                         if item.startswith("K")]
+                if len(normalized_members) != 2 or len(current) != 1 \
+                        or len(known) != 1:
+                    errors.append(
+                        f"shared_groups[{index}] 必须是一个当前 Region 与一个已知 Region")
+                else:
+                    shared_pairs[current[0]] = known[0]
+    unmatched = result.get("unmatched")
+    if not isinstance(unmatched, list):
+        errors.append("unmatched 必须是数组")
+    else:
+        for index, item in enumerate(unmatched):
+            if (not isinstance(item, dict)
+                    or set(item) != {"occurrence_id", "reason"}):
+                errors.append(f"unmatched[{index}] 结构无效")
+                continue
+            occurrence_id = str(item.get("occurrence_id") or "").strip()
+            if not occurrence_id or not str(item.get("reason") or "").strip():
+                errors.append(f"unmatched[{index}] 缺少 occurrence_id 或 reason")
+                continue
+            counts[occurrence_id] = counts.get(occurrence_id, 0) + 1
+    unknown = sorted(set(counts) - expected)
+    missing = sorted(expected - set(counts))
+    duplicate = sorted(
+        occurrence_id for occurrence_id, count in counts.items() if count > 1)
+    if unknown:
+        errors.append("引用未知 occurrence_id：" + "、".join(unknown))
+    if missing:
+        errors.append("遗漏 occurrence_id：" + "、".join(missing))
+    if duplicate:
+        errors.append("重复 occurrence_id：" + "、".join(duplicate))
+    return ({} if errors else shared_pairs), errors
+
+
+def _apply_cross_page_region_review(
+    host: AutonomousTraversalRuntime,
+    update: PageUpdate,
+    scene: ObservedScene,
+    screenshot: bytes,
+    history: List[Dict[str, Any]],
+    *,
+    region_reviewed: bool,
+) -> PageUpdate:
+    """Batch-review new local Regions against prior Page representatives."""
+    if not region_reviewed or not callable(host.cross_page_region_reviewer):
+        return update
+    state = host.region_states.get(_page_key(scene.page_name))
+    existing_keys = {
+        _page_key(item.get("name"))
+        for item in (state.snapshot().get("regions") if state else []) or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    current_items = [
+        (index, item) for index, item in enumerate(update.regions)
+        if isinstance(item, dict)
+        and str(item.get("name") or "").strip()
+        and _page_key(item.get("name")) not in existing_keys
+        and not str(item.get("equivalent_to_region_ref") or "").strip()
+    ]
+    if not current_items:
+        return update
+
+    occurrences: List[Dict[str, Any]] = []
+    current_by_id: Dict[str, int] = {}
+    for occurrence_index, (region_index, item) in enumerate(current_items, 1):
+        occurrence_id = f"N{occurrence_index}"
+        current_by_id[occurrence_id] = region_index
+        occurrences.append({
+            "occurrence_id": occurrence_id,
+            "page": scene.page_name,
+            "region": str(item.get("name") or "").strip(),
+            "summary": str(item.get("summary") or "").strip(),
+            "image": "图1",
+        })
+
+    candidate_screenshots: List[bytes] = []
+    candidate_image_by_page: Dict[str, str] = {}
+    candidate_pages: List[tuple[str, str]] = []
+    known_by_id: Dict[str, Dict[str, str]] = {}
+    for group in host.region_registry.candidates():
+        representative = group.get("representative") or {}
+        page_name = str(representative.get("page_name") or "").strip()
+        region_name = str(representative.get("region_name") or "").strip()
+        region_ref = str(group.get("region_ref") or "").strip()
+        representative_ref = str(
+            group.get("representative_occurrence_ref") or "").strip()
+        representative_occurrence = next((
+            item for item in group.get("occurrences") or []
+            if str(item.get("occurrence_ref") or "") == representative_ref
+        ), {})
+        variant_name = str(
+            representative_occurrence.get("representative_variant_name")
+            or "").strip()
+        if (not page_name or not region_name or not region_ref
+                or not variant_name
+                or _page_key(page_name) == _page_key(scene.page_name)):
+            continue
+        page_key = _page_key(page_name)
+        image_label = candidate_image_by_page.get(page_key, "")
+        if not image_label:
+            evidence = host.protocol_map.representative_screenshot(
+                page_name, variant_name)
+            if not evidence:
+                continue
+            candidate_screenshots.append(evidence)
+            image_label = f"图{len(candidate_screenshots) + 1}"
+            candidate_image_by_page[page_key] = image_label
+            candidate_pages.append((page_name, image_label))
+        occurrence_id = f"K{len(known_by_id) + 1}"
+        known_by_id[occurrence_id] = {
+            "region_ref": region_ref,
+            "page": page_name,
+            "region": region_name,
+        }
+        occurrences.append({
+            "occurrence_id": occurrence_id,
+            "page": page_name,
+            "region": region_name,
+            "summary": str(group.get("summary") or "").strip(),
+            "image": image_label,
+        })
+    if not known_by_id:
+        return update
+
+    request = {
+        "current_screenshot": screenshot,
+        "candidate_screenshots": candidate_screenshots,
+        "occurrences": occurrences,
+        "image_order": [
+            "图1：当前页面完整截图",
+            *[f"{label}：已通过页面内复核的 {page} 完整截图"
+              for page, label in candidate_pages],
+        ],
+    }
+    try:
+        result = host.cross_page_region_reviewer(request)
+        shared_pairs, errors = _validate_cross_page_region_review(
+            result, [item["occurrence_id"] for item in occurrences])
+    except Exception:
+        result = {}
+        shared_pairs, errors = {}, ["跨页面 Region Reviewer 未返回可用结果"]
+    if errors:
+        history.append({
+            "kind": "cross_page_region_review_result",
+            "screen": scene.page_name,
+            "status": "invalid",
+            "detail": "；".join(errors[:8]),
+        })
+        return update
+
+    revised = deepcopy(update.regions)
+    applied: List[Dict[str, str]] = []
+    for current_id, known_id in shared_pairs.items():
+        candidate = known_by_id[known_id]
+        region_index = current_by_id[current_id]
+        region = revised[region_index]
+        assert isinstance(region, dict)
+        group = next(
+            item for item in result["shared_groups"]
+            if current_id in item["members"] and known_id in item["members"])
+        region["equivalent_to_region_ref"] = candidate["region_ref"]
+        region["equivalence_reason"] = str(group.get("reason") or "")[:500]
+        applied.append({
+            "current_region": str(region.get("name") or ""),
+            "shared_with_page": candidate["page"],
+            "shared_with_region": candidate["region"],
+            "region_ref": candidate["region_ref"],
+        })
+    history.append({
+        "kind": "cross_page_region_review_result",
+        "screen": scene.page_name,
+        "status": "accepted",
+        "applied": applied,
+        "detail": str(result.get("reason") or "")[:800],
+    })
+    return PageUpdate(
+        page_name=update.page_name,
+        regions=revised,
+        new_entries=deepcopy(update.new_entries),
+        omitted_regions=deepcopy(update.omitted_regions),
+    )
+
+
 def _apply_batch_region_mapping(
     host: AutonomousTraversalRuntime,
     update: PageUpdate,
@@ -206,6 +431,9 @@ def _apply_main_agent_page_update(
     update = _apply_batch_region_mapping(
         host, update, scene, screenshot, history,
         mapping_out=mapped_region_sources)
+    update = _apply_cross_page_region_review(
+        host, update, scene, screenshot, history,
+        region_reviewed=region_reviewed)
 
     state = _region_state(host, canonical_page)
     frame_id = screenshot_frame_id(screenshot)
@@ -578,6 +806,7 @@ def _apply_main_agent_page_update(
                     page_name=canonical_page,
                     region_name=updated_name,
                     state_id=scene.state_id,
+                    variant_name=host.protocol_map.current_variant,
                     summary=str(applied.get("summary") or ""),
                     equivalent_to_region_ref=requested_region_ref,
                     reason=str(applied.get("equivalence_reason") or ""),
@@ -774,6 +1003,7 @@ def _apply_main_agent_page_update(
                 page_name=canonical_page,
                 region_name=canonical_region_name,
                 state_id=source_state_id,
+                variant_name=host.protocol_map.current_variant,
                 equivalent_to_region_ref=owner_ref,
             )
         except (KeyError, ValueError) as exc:

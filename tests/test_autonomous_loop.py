@@ -1587,7 +1587,7 @@ def test_history_summary_omits_internal_stage_transition_from_agent_context() ->
     assert summary["recent_results"] == []
 
 
-def test_prompt_keeps_rejection_in_full_chronological_task_history() -> None:
+def test_prompt_moves_latest_rejection_to_current_task_status() -> None:
     history = [{
         "kind": "page_update_result",
         "screen": "Home",
@@ -1602,8 +1602,8 @@ def test_prompt_keeps_rejection_in_full_chronological_task_history() -> None:
     }]
 
     summary = _history_summary(history)
-    assert len(summary["recent_results"]) == 1
-    feedback = summary["recent_results"][0]["feedback"]
+    assert summary["recent_results"] == []
+    feedback = summary["active_rejection"]["feedback"]
     assert "Results" in feedback
     assert "No new visual evidence" in feedback
     assert "coverage_same_frame_without_new_evidence" not in feedback
@@ -1618,7 +1618,57 @@ def test_prompt_keeps_rejection_in_full_chronological_task_history() -> None:
     )
     assert "coverage_same_frame_without_new_evidence" not in prompt
     assert prompt.count("No new visual evidence") == 1
-    assert "当前任务的完整历史（按时间顺序）" in prompt
+    assert "当前任务历史（按时间顺序）" in prompt
+    assert "当前探索任务状态（只列仍影响下一步的结论）" in prompt
+    assert "不要原样重交" in prompt
+
+
+def test_prompt_folds_active_constraints_into_compact_task_status() -> None:
+    history = [{
+        "kind": "action",
+        "screen": "Alarm",
+        "action": "CLICK",
+        "target": "Unlock",
+        "outcome": "awaiting_observation",
+        "exploration_task_id": "explore:ae2",
+    }]
+    prompt = build_prompt(
+        history,
+        app_name="clock",
+        platform="android",
+        exploration_map={
+            "task": {
+                "task_id": "explore:ae2",
+                "type": "explore_entry",
+                "page": "Alarm",
+                "region": "Alarm form",
+                "phase": "locate_entry",
+                "region_survey": "已完成",
+                "前置重新检查": {
+                    "目标": "Unlock",
+                    "真实结果": "Unlock visibly enabled the input.",
+                },
+                "last_result": "Previous target stayed unavailable.",
+                "route_status": "No verified route reaches the target state.",
+            },
+            "pending_action": {"operation": "click", "target": "Unlock"},
+        },
+        include_tool_catalog=False,
+    )
+
+    status_heading = "当前探索任务状态（只列仍影响下一步的结论）"
+    assert prompt.index(status_heading) > prompt.index("当前任务历史")
+    status = prompt.split(status_heading, 1)[1]
+    assert "待结算：历史第 1 条真实动作" in status
+    assert "前置“Unlock”已处理" in status
+    assert "Previous target stayed unavailable." in status
+    assert "No verified route reaches the target state." in status
+    assert sum(line.startswith("- ") for line in status.splitlines()) <= 4
+    assert '"pending_action"' not in prompt
+    assert '"前置重新检查"' not in prompt
+    assert '"last_result"' not in prompt
+    assert '"route_status"' not in prompt
+    assert '"region_survey"' not in prompt
 
 
 def test_prompt_keeps_full_task_history_and_latest_action_rejection() -> None:
@@ -1720,7 +1770,7 @@ def test_prompt_drops_rejection_bound_to_previous_entry_task() -> None:
     assert "Roasted card must be located again" in prompt
     assert "explore:ae3" not in prompt
     assert "explore:ae4" not in prompt
-    assert "当前任务的完整历史（按时间顺序）" in prompt
+    assert "当前任务历史（按时间顺序）" in prompt
 
 
 def test_prompt_keeps_review_and_later_pointer_action_in_full_history() -> None:
@@ -5147,7 +5197,7 @@ def test_prompt_gives_history_without_candidate_contract() -> None:
     assert "Settings" in prompt
     assert "The landing page is not registered" in prompt
     assert "Resolve the foreground page first" in prompt
-    assert "当前任务的完整历史（按时间顺序）" in prompt
+    assert "当前任务历史（按时间顺序）" in prompt
     assert "最新完整截图是当前界面的依据" in prompt
     assert "不能复用旧截图中的坐标" in prompt
     assert "当前任务是调查页面" in prompt
@@ -5414,7 +5464,8 @@ def test_history_summary_returns_finish_gap_items_to_the_agent() -> None:
         },
     }])
 
-    record = summary["recent_results"][0]
+    assert summary["recent_results"] == []
+    record = summary["active_rejection"]
     assert record["remaining"] == [
         "Settings: Region Timers has coverage_complete=false",
         "Settings: Style needs restore",

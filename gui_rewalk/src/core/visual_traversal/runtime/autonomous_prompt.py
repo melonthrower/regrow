@@ -371,12 +371,40 @@ def _history_summary(
         record for record in scoped_history
         if record.get("kind") != "stage_transition"
     ]
+    numbered = [
+        {"history_number": index, **compact(record)}
+        for index, record in enumerate(useful, start=1)
+    ]
+    active_rejection = None
+    if useful:
+        latest = useful[-1]
+        latest_status = str(latest.get("status") or "")
+        tool_result = latest.get("tool_result")
+        active_rejection = bool(
+            isinstance(latest.get("rejection"), dict)
+            or latest.get("rejected_items")
+            or latest_status == "rejected"
+            or (
+                latest.get("kind") == "entry_review_result"
+                and latest_status in {
+                    "inconsistent", "disagreement", "final_disagreement",
+                }
+            )
+            or (
+                latest.get("kind") == "tool"
+                and isinstance(tool_result, dict)
+                and str(tool_result.get("status") or "") not in {
+                    "", "accepted", "ok", "success",
+                }
+                and isinstance(tool_result.get("data"), dict)
+                and tool_result["data"].get("feedback")
+            )
+        )
     summary: Dict[str, Any] = {
-        "recent_results": [
-            {"history_number": index, **compact(record)}
-            for index, record in enumerate(useful, start=1)
-        ],
+        "recent_results": numbered[:-1] if active_rejection else numbered,
     }
+    if active_rejection:
+        summary["active_rejection"] = numbered[-1]
     return summary
 
 
@@ -508,6 +536,55 @@ def _rejection_memory_text(record: Dict[str, Any]) -> str:
     if remaining:
         lines.append("仍缺：" + "；".join(remaining))
     return "\n".join(lines)
+
+
+def _task_status_lines(
+    model_map: Dict[str, Any],
+    active_rejection: Optional[Dict[str, Any]],
+) -> List[str]:
+    """Move active decision constraints out of repeated task/history fields."""
+
+    def one_line(value: Any, limit: int = 320) -> str:
+        return "；".join(str(value or "").splitlines()).strip()[:limit]
+
+    lines: List[str] = []
+    pending_action = model_map.pop("pending_action", None)
+    if isinstance(pending_action, dict):
+        history_number = int(pending_action.get("history_number") or 0)
+        reference = f"历史第 {history_number} 条" if history_number else "最近一次"
+        lines.append(
+            f"待结算：{reference}真实动作；先根据动作前后图报告结果，不能跳过。")
+    if isinstance(active_rejection, dict):
+        rejection = one_line(_rejection_memory_text(active_rejection))
+        if rejection:
+            lines.append(f"当前纠正：{rejection}；不要原样重交。")
+
+    task = model_map.get("task")
+    if not isinstance(task, dict):
+        return lines[:4]
+    prerequisite = task.pop("前置重新检查", None)
+    if isinstance(prerequisite, dict):
+        target = one_line(prerequisite.get("目标"), 100)
+        result = one_line(prerequisite.get("真实结果"), 180)
+        detail = f"前置“{target}”已处理" if target else "前置任务已处理"
+        if result:
+            detail += f"，真实结果：{result}"
+        lines.append(
+            detail + "；当前目标仍须按最新截图重新确认，不能视为自动可用。")
+
+    progress: List[str] = []
+    last_result = one_line(task.pop("last_result", None), 220)
+    if last_result:
+        progress.append(f"最近结论：{last_result}")
+    route_status = one_line(task.pop("route_status", None), 240)
+    if route_status:
+        progress.append(f"当前定位：{route_status}")
+    region_survey = str(task.pop("region_survey", "") or "").strip()
+    if region_survey and region_survey != "已完成":
+        progress.append("所属区域调查尚未完成")
+    if progress:
+        lines.append("任务进展：" + "；".join(progress))
+    return lines[:4]
 
 
 def _rejection_feedback(
@@ -684,6 +761,7 @@ def build_prompt(
         model_map["pending_action"] = {
             "history_number": pending_history_number,
         }
+    task_status = _task_status_lines(model_map, active_rejection)
     model_task = model_map.get("task")
     page_history = ""
     if isinstance(model_task, dict):
@@ -700,7 +778,7 @@ def build_prompt(
     prompt += (
         "\n\n自然语言全局地图（页面和页面联系，不含内部编号）：\n"
         + json.dumps(model_map, ensure_ascii=False)
-        + "\n\n当前任务的完整历史（按时间顺序）：\n"
+        + "\n\n当前任务历史（按时间顺序）：\n"
         + _history_memory_text(history_view.get("recent_results") or [])
     )
     if pending_operation == "scroll":
@@ -727,11 +805,10 @@ def build_prompt(
         )
     if page_history:
         prompt += "\n\n当前页面的既有探索：\n" + page_history
-    if active_rejection:
+    if task_status:
         prompt += (
-            "\n\n本轮必须先处理的最新拒绝（对应操作未执行或事实未写账；"
-            "不要原样重交）：\n"
-            + _rejection_memory_text(active_rejection)
+            "\n\n当前探索任务状态（只列仍影响下一步的结论）：\n"
+            + "\n".join(f"- {line}" for line in task_status)
         )
     if image_labels:
         prompt += "\n\n本轮所附图片按顺序为：\n" + json.dumps(

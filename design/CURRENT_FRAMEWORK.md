@@ -238,9 +238,10 @@ Reviewer 未单独延期 Region 时才清除帧标记。工具不删除正式 En
 判断时直接忽略；只有页面身份本身确实无法判断才返回 `uncertain`。来源页、触发入口和来源页邻接关系
 会直接传给 specialist 作为候选线索，但不能覆盖当前截图与候选代表截图的视觉证据。
 除 Page Identity、Region Proposal、Entry Review、Interruption Handler 与 Click Reviewer 的明确 specialist 边界外，框架不按字符串或内部规则判断页面、
-Region、按钮或动作解释“语义上是否正确”。Region Reviewer 使用完整截图而不是关键词，专门核验功能组件划分、
-equivalence 和主 Agent reason。它不输出整页 coverage 或 reason-consistency 布尔值，也不把漏掉的单个按钮提升成
-missing Region；单个控件应归入可见的工具栏、导航组、内容面板或设置组。遮挡使组件边界无法判断时返回 uncertain。
+Region、按钮或动作解释“语义上是否正确”。Region Reviewer 使用完整截图而不是关键词，专门核验当前前景交互表面的
+完整功能组件划分、equivalence 和主 Agent reason。主 Agent 提案不是封闭清单；常驻、全局、重复、可复用、功能简单或
+暂时没有候选入口的目标应用稳定 Region 仍必须补入。它不输出整页 coverage 或 reason-consistency 布尔值，也不把漏掉的
+单个按钮提升成 missing Region；单个控件应归入可见的工具栏、导航组、内容面板或设置组。遮挡使组件边界无法判断时返回 uncertain。
 Region 内具体入口的保留、补漏和延期仍由 Entry Reviewer 负责。
 其余主响应仍只检查严格
 JSON 结构、当轮实际需要的定位键、工具名和参数结构、坐标/Page Identity pending 是否仍有效，以及真实动作是否

@@ -40,6 +40,12 @@ def test_region_reviewer_uses_shared_surface_and_stable_region_contract() -> Non
     assert "不得把只由一个控件构成的碎片改名" in REGION_REVIEW_PROMPT
     assert "单独占位或动作不同" in REGION_REVIEW_PROMPT
     assert "提案排除它们是正确的，不能据此报遗漏" in REGION_REVIEW_PROMPT
+    assert "不是封闭清单" in REGION_REVIEW_PROMPT
+    assert "所有属于目标应用的稳定功能区域" in REGION_REVIEW_PROMPT
+    assert "常驻、全局、重复出现" in REGION_REVIEW_PROMPT
+    assert "不能省略整条应用栏" in REGION_REVIEW_PROMPT
+    assert "不能把它们写入区域摘要" in REGION_REVIEW_PROMPT
+    assert "后方不接收交互" in REGION_REVIEW_PROMPT
     assert "不猜测被遮住的边界" in REGION_REVIEW_PROMPT
     assert "默认保留当前页面已经复核通过的区域划分" in REGION_REVIEW_PROMPT
     assert "局部增量处理" in REGION_REVIEW_PROMPT

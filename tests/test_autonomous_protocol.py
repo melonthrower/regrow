@@ -72,6 +72,11 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "不是单个按钮或矩形位置" in SURVEY_PAGE_PROMPT
     assert "复核意见若与此冲突" in SURVEY_PAGE_PROMPT
     assert "不得靠改名为工具栏或操作区绕过" in SURVEY_PAGE_PROMPT
+    assert "所有属于目标应用的稳定功能区域" in SURVEY_PAGE_PROMPT
+    assert "常驻、全局、重复出现" in SURVEY_PAGE_PROMPT
+    assert "只更新该区域，不删除账本中其他区域" in SURVEY_PAGE_PROMPT
+    assert "不能省略整条应用栏" in SURVEY_PAGE_PROMPT
+    assert "不能把系统控件写入区域摘要" in SURVEY_PAGE_PROMPT
     assert "扫描区域内可能交互的组件组" in SURVEY_PAGE_PROMPT
     assert "内容详情、编辑模式" in SURVEY_PAGE_PROMPT
     assert "survey_memory 简记关系和理由" in SURVEY_PAGE_PROMPT

@@ -343,7 +343,8 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
             if not isinstance(raw, dict):
                 return None, (
                     f"entry_review.non_task_entries[{index}] must be an object")
-            unknown_item = sorted(set(raw) - {"region_name", "target"})
+            unknown_item = sorted(
+                set(raw) - {"region_name", "operation", "target"})
             if unknown_item:
                 return None, (
                     f"entry_review.non_task_entries[{index}] has unsupported "
@@ -356,6 +357,8 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
                     "region_name and target")
             non_task_entries.append({
                 "region_name": region_name[:160],
+                "operation": str(
+                    raw.get("operation") or target).strip()[:160],
                 "target": target[:160],
             })
     raw_deferred_regions = value.get("deferred_regions")

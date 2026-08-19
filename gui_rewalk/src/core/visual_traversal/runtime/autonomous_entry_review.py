@@ -19,9 +19,10 @@ from .autonomous_runtime import (
 from .autonomous_turn import PageUpdate, _page_key, _parse_entry_review
 
 
-def _entry_review_key(item: Dict[str, Any]) -> tuple[str, str]:
+def _entry_review_key(item: Dict[str, Any]) -> tuple[str, str, str]:
     return (
         _page_key(item.get("region_name")),
+        _page_key(item.get("operation") or item.get("target")),
         _page_key(item.get("target")),
     )
 
@@ -109,18 +110,23 @@ def _review_entry_record(
     if not isinstance(requested, list) or not all(
             isinstance(item, dict) for item in requested):
         return ToolEvidence("invalid_arguments", {
-            "feedback": "drop_deferred_entries 必须是精确 Region/target 对的数组。",
+            "feedback": "drop_deferred_entries 必须是精确 Region/operation/target 的数组。",
         })
     normalized_requested = []
     for item in requested:
         region_name = str(item.get("region_name") or "").strip()
+        entry_operation = str(
+            item.get("entry_operation") or item.get("target") or "").strip()
         target = str(item.get("target") or "").strip()
-        if not region_name or not target:
+        if not region_name or not entry_operation or not target:
             return ToolEvidence("invalid_arguments", {
-                "feedback": "每个待丢弃项都必须提供非空 region_name 和 target。",
+                "feedback": (
+                    "每个待丢弃项都必须提供非空 region_name、"
+                    "entry_operation 和 target。"),
             })
         normalized_requested.append({
             "region_name": region_name,
+            "operation": entry_operation,
             "target": target,
         })
     if operation == "inspect" and normalized_requested:

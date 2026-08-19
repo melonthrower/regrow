@@ -885,7 +885,7 @@ def _exploration_map_view(
     if model_corrections:
         view["survey_page_fact"]["pending_corrections"] = model_corrections
     known_entries = []
-    known_signatures: set[tuple[str, str, str]] = set()
+    known_signatures: set[tuple[str, str]] = set()
     for record in page_entries:
         item = {
             "target": record.target,
@@ -899,14 +899,12 @@ def _exploration_map_view(
         known_entries.append(item)
         known_signatures.add((
             _page_key(item["operation"]),
-            _page_key(item["subject"]),
-            str(record.control_type or "control").strip(),
+            _page_key(item["target"]),
         ))
     for record in shared_entries:
         signature = (
             _page_key(record.get("operation") or record.get("target")),
-            _page_key(record.get("subject") or task.region_name),
-            str(record.get("control_type") or "control").strip(),
+            _page_key(record.get("target")),
         )
         if signature in known_signatures:
             continue

@@ -32,45 +32,27 @@ def _coverage_entry_signature(items: Sequence[Any]) -> List[str]:
         if isinstance(item, dict):
             target = item.get("target")
             operation = item.get("operation") or target
-            subject = item.get("subject") or item.get("region_name")
-            control_type = item.get("control_type")
         else:
             target = getattr(item, "target", "")
             operation = getattr(item, "operation", "") or target
-            subject = (
-                getattr(item, "subject", "")
-                or getattr(item, "region_name", "")
-            )
-            control_type = getattr(item, "control_type", "")
         operation_key = _page_key(operation)
-        subject_key = _page_key(subject)
         target_key = _page_key(target)
-        if operation_key and subject_key and target_key:
-            signature.add(
-                f"{str(control_type or 'control').strip()}:"
-                f"{operation_key}:{subject_key}:{target_key}")
+        if operation_key and target_key:
+            signature.add(f"{operation_key}:{target_key}")
     return sorted(signature)
 
 
-def _entry_semantic_key(item: Any) -> tuple[str, str, str]:
-    """Return the exact model-declared operation identity for reuse."""
+def _entry_semantic_key(item: Any) -> tuple[str, str]:
+    """Return one exact operation plus semantic-target identity."""
     if isinstance(item, dict):
         target = item.get("target")
         operation = item.get("operation") or target
-        subject = item.get("subject") or item.get("region_name")
-        control_type = item.get("control_type")
     else:
         target = getattr(item, "target", "")
         operation = getattr(item, "operation", "") or target
-        subject = (
-            getattr(item, "subject", "")
-            or getattr(item, "region_name", "")
-        )
-        control_type = getattr(item, "control_type", "")
     return (
         _page_key(operation),
-        _page_key(subject),
-        str(control_type or "control").strip(),
+        _page_key(target),
     )
 
 
@@ -984,6 +966,7 @@ def _apply_entry_review(
     dropped = [
         {
             "region_name": item.get("region_name"),
+            "operation": item.get("operation") or item.get("target"),
             "target": item.get("target"),
         }
         for item in candidates

@@ -103,7 +103,7 @@ TOOL_CATALOG = [
         "name": "review_entry_record",
         "description": (
             "仅在本轮目录动态提供时，读取最近一次同截图 Entry Reviewer 的完整临时延期记录，"
-            "或纠正其中明确不应作为入口的精确 (Region, target)。correct 只能引用该记录现有的 "
+            "或纠正其中明确不应作为入口的精确 (Region, operation, target)。correct 只能引用该记录现有的 "
             "deferred_entries；它会清除相应临时延期，但不能删除正式入口、修改 Page/Region/边，"
             "也不能把候选改为保留。若仍需新视觉证据则不要纠正，继续取得新截图后复核。"
         ),
@@ -119,9 +119,11 @@ TOOL_CATALOG = [
                         "type": "object",
                         "properties": {
                             "region_name": {"type": "string"},
+                            "entry_operation": {"type": "string"},
                             "target": {"type": "string"},
                         },
-                        "required": ["region_name", "target"],
+                        "required": [
+                            "region_name", "entry_operation", "target"],
                         "additionalProperties": False,
                     },
                 },
@@ -814,11 +816,11 @@ SURVEY_PAGE_PROMPT = """\
 
 应用内全局或顶级导航若会切换到另一稳定功能内容，就是入口；看到已选中的导航项时，逐个扫描同组所有当前可见的未选中项并登记其中会切换稳定功能内容的入口，不能只记录当前项或导航组两端的控件。known_entries 已是正式入口，不要重新放入 entries；当前已选中、禁用或受前置状态阻挡只表示这次不能执行，不删除既有入口。只登记本状态中新出现或功能语义改变的操作。历史中若有入口争议，page_update.entry_resolutions 必须对每个争议候选恰好给出 keep 或 drop 及具体理由；keep 的候选继续出现在所属区域 entries 中，drop 的候选不再出现，不能靠省略候选表示删除。
 
-operation 描述用户操作，subject 描述对象，target 是当前可见代表目标。同页重复且各自有状态的同质实例分别建区，后续实例用 same_group_as 指向首个；已有分组出现明确能力冲突时用 split_from_group=true，不猜隐藏配置。同一交互模板、意图和预期效果且仅实例或参数值不同的目标只登记一个代表；同一组件中的文字与附属图标也只有预期直接效果相同才合并，不能仅凭相邻位置合并。静态展示、危险操作和看不清的控件不登记。control_type 只描述当前目标：已可直接输入且最终动作需要 input_text 的字段才是 input；先点击才能显露输入框的目标仍是 control。调查只观察、滚动、建账和复核；已登记目标等待独立入口任务执行。page_update 只提交结构事实，不与界面动作同时请求。
+operation 描述用户操作，target 是带必要功能上下文的语义控件名，不能只抄写无语义图标或通用标签；subject 只作可选说明，不参与入口身份。同页重复且各自有状态的同质实例分别建区，后续实例用 same_group_as 指向首个；已有分组出现明确能力冲突时用 split_from_group=true，不猜隐藏配置。同一交互模板、意图和预期效果且仅实例或参数值不同的目标只登记一个代表；同一组件中的文字与附属图标也只有预期直接效果相同时合并，不能仅凭相邻位置合并。静态展示、危险操作和看不清的控件不登记。control_type 只决定当前执行方式，不参与入口身份：已可直接输入且最终动作需要 input_text 的字段才是 input；先点击才能显露输入框的目标仍是 control。调查只观察、滚动、建账和复核；已登记目标等待独立入口任务执行。page_update 只提交结构事实，不与界面动作同时请求。
 """
 
 EXPLORE_ENTRY_PROMPT = """\
-当前任务是探索一个已经登记的操作。task.operation 是要验证的用户操作，task.subject 是操作对象，task.target 是本次可点击的代表目标。只处理 task.entry_id 对应的可见控件；task.region 是它所属区块，region_survey 已由框架确认完成。路线、定位、恢复和真正尝试都属于这条任务；中间步骤失败只结算该步骤，不能结束这条操作任务。真正尝试时使用 purpose=entry_attempt，其他动作按实际作用填写 purpose。task.control_type=input 时，真正尝试必须使用 input_text；点击聚焦只能作为 locating 中间步骤，不能完成输入操作。不要顺路执行同一区块的其他目标。
+当前任务是探索一个已经登记的操作。task.operation 是要验证的用户操作，task.target 是带功能上下文的语义控件名。只处理 task.entry_id 对应的可见控件；task.region 是它所属区块，region_survey 已由框架确认完成。路线、定位、恢复和真正尝试都属于这条任务；中间步骤失败只结算该步骤，不能结束这条操作任务。真正尝试时使用 purpose=entry_attempt，其他动作按实际作用填写 purpose。task.control_type=input 时，真正尝试必须使用 input_text；点击聚焦只能作为 locating 中间步骤，不能完成输入操作。不要顺路执行同一区块的其他目标。
 task 给出等价入口候选时，若当前控件角色、参数意义和已验证结果一致且没有具体状态冲突，调用结果复用工具；若仍需真实操作，理由必须说明截图中的具体差异。
 """
 
@@ -829,11 +831,11 @@ ENTRY_REVIEW_SPECIALIST_PROMPT = """\
 
 应用内全局或顶级导航若会切换到另一稳定功能内容，就是入口；看到已选中的导航项时，逐个扫描同组所有当前可见的未选中项并补齐其中会切换稳定功能内容的入口，不能只审核主 Agent 已报项。当前已选中且点击不会切换内容的导航项不补报。若输入含 entry_resolutions，逐项检查其中的保留或删除理由，不能因为主 Agent 曾接受旧意见就沿用旧结论。
 
-operation 描述操作，subject 描述对象，target 是可见代表。同质内容或参数只留一个代表；文字与附属图标仅在预期直接效果相同时合并，不按相邻位置强并。control_type 只在目标已符合信息条件后分类；符合时，已可直接输入且最终需要 input_text 的才是 input，先点击显露输入框的目标仍是 control。
+operation 描述操作，target 是带必要功能上下文的语义控件名；subject 只是可选说明。同质内容或参数只留一个代表；文字与附属图标仅在预期直接效果相同时合并，不按相邻位置强并。control_type 只决定执行方式，不参与入口身份；已可直接输入且最终需要 input_text 的才是 input，需要先点击显露输入框的目标仍是 control。
 
 每个入口只能归属一个功能区域，按它实际服务的功能确定归属，不能按距离猜测。同一个可见控件只保留一次；不同控件即使到达相似页面也不能因此合并。覆盖判断只依据该固定证据截图，不猜测隐藏控件。候选控件在该图中清楚可见时，不得以“截图未显示”或“不可见”为由剔除；确实看不清时必须延期，不能断言它不存在。
 
-shared_region_entries 是当前正式区块已经拥有的规范入口，不是待重新发现的候选。当前项与其 operation、subject、控件角色和功能一致时不要再次返回；文字不同但截图能证明功能完全相同的候选可填写精确 equivalent_to_entry_id 和具体理由。subject、激活模块或功能语义改变时仍按新操作审核；当前选中、禁用或被前置状态阻挡不能删除既有规范入口。
+shared_region_entries 是当前正式区块已经拥有的规范入口，不是待重新发现的候选。当前项与其 operation 和语义 target 一致时不要再次返回；文字不同但截图能证明功能完全相同的候选可填写精确 equivalent_to_entry_id 和具体理由。相同图标或原始文字在当前模块中的功能不同，就应使用不同的语义 target 并按新操作审核；当前选中、禁用或被前置状态阻挡不能删除既有规范入口。
 
 independent_entries 返回仍成立及截图中明确漏报的项，使用已提供的原始区域名。每个已看清且没有后续探索价值的原候选用精确 Region/target 写入 non_task_entries，不枚举主 Agent 未提交的纯参数控件。遮挡、裁切、模糊，或本身有探索价值但因当前可见状态或前置条件暂不可执行的原候选写入 deferred_entries，不写 non_task_entries；无法可靠检查覆盖的原区域再写入 deferred_regions。若主 Agent 对功能语义的判断成立、你只把执行时机从保留改为延期，reason_consistent=true；只有理由与功能裁决或视觉证据矛盾时才为 false。
 

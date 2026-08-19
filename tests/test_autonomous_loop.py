@@ -3838,7 +3838,7 @@ def test_exact_batch_mapping_inherits_reviewed_region_coverage_version(
         region_name="Navigation",
         state_id="state-clock",
         frame_id="frame-clock",
-        entry_signature=["control:timer:navigation:timer"],
+        entry_signature=["timer:timer"],
     ) == 1
     runtime.pending_region_mapping_context = {
         "before_screenshot": before,
@@ -3921,7 +3921,11 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
         source_state_id="state-clock",
         owner_region_ref=shared_ref,
         representative_occurrence_ref=source_occurrence,
-        observations=[{"target": "Timer tab"}],
+        observations=[{
+            "target": "Timer tab",
+            "operation": "open page",
+            "subject": "Timer workspace",
+        }],
     ).added[0]
     pending_representative_id = runtime.entry_ledger.record_agent_update(
         page_name="Clock",
@@ -3930,7 +3934,10 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
         source_state_id="state-clock",
         owner_region_ref=shared_ref,
         representative_occurrence_ref=source_occurrence,
-        observations=[{"target": "Alarm tab"}],
+        observations=[{
+            "target": "Alarm tab",
+            "operation": "open page",
+        }],
     ).added[0]
     attempt = runtime.entry_ledger.begin_explicit_action(
         representative_id, frame_id="frame-clock", page_name="Clock")
@@ -3974,13 +3981,29 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
                 "coverage_complete": True,
             }],
             new_entries=[
-                {"region_name": "Navigation", "target": "Timer tab"},
-                {"region_name": "Navigation", "target": "Alarm tab"},
+                {
+                    "region_name": "Navigation",
+                    "target": "Timer tab",
+                    "operation": "open page",
+                    "subject": "Timer destination",
+                    "control_type": "input",
+                },
+                {
+                    "region_name": "Navigation",
+                    "target": "Alarm tab",
+                    "operation": "open page",
+                },
                 {
                     "region_name": "Navigation",
                     "target": "World tab",
                     "operation": "open page",
                     "subject": "World clocks",
+                },
+                {
+                    "region_name": "Navigation",
+                    "target": "World tab",
+                    "operation": "select navigation item",
+                    "subject": "Navigation customization",
                 },
             ],
         ),
@@ -3990,17 +4013,13 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
         region_reviewed=True,
         main_agent_reason="The shared navigation and World tab are visible.",
     ) == ""
-    assert runtime.pending_entry_review["candidates"] == [{
-        "region_name": "Navigation",
-        "target": "World tab",
-        "operation": "open page",
-        "subject": "World clocks",
-        "bbox_1000": None,
-        "equivalent_occurrences": [],
-        "equivalent_to_entry_id": "",
-        "equivalence_reason": "",
-        "control_type": "control",
-    }]
+    assert [
+        (item["operation"], item["target"])
+        for item in runtime.pending_entry_review["candidates"]
+    ] == [
+        ("open page", "World tab"),
+        ("select navigation item", "World tab"),
+    ]
     exposed = runtime.pending_entry_review["shared_region_entries"]
     assert len(exposed) == 1
     assert exposed[0]["region_name"] == "Navigation"
@@ -4011,8 +4030,7 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
         representative_id, pending_representative_id,
     ]
     assert exposed_entries[0]["destination"] == "Timer"
-    assert exposed_entries[0]["operation"] == "Timer tab"
-    assert exposed_entries[0]["subject"] == "Navigation"
+    assert exposed_entries[0]["operation"] == "open page"
     assert "destination" not in exposed_entries[1]
     runtime.exploration_task = ExplorationTask(
         task_type="survey_page",
@@ -4037,14 +4055,18 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
             {
                 "region_name": "Navigation",
                 "target": "Timer tab",
-                "operation": "Timer tab",
-                "subject": "Navigation",
+                "operation": "open page",
             },
             {
                 "region_name": "Navigation",
                 "target": "World tab",
                 "operation": "open page",
                 "subject": "World clocks",
+            },
+            {
+                "region_name": "Navigation",
+                "target": "World tab",
+                "operation": "select navigation item",
             },
         ],
         "deferred_entries": [],
@@ -4061,12 +4083,15 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
         entry.page_name == "Alarm" and entry.target in {"Timer tab", "Alarm tab"}
         for entry in runtime.entry_ledger.entries
     )
-    world = next(
+    worlds = [
         entry for entry in runtime.entry_ledger.entries
-        if entry.page_name == "Alarm" and entry.target == "World tab")
-    assert world.status.value == "discovered"
+        if entry.page_name == "Alarm" and entry.target == "World tab"]
+    assert [entry.operation for entry in worlds] == [
+        "open page", "select navigation item",
+    ]
+    assert all(entry.status.value == "discovered" for entry in worlds)
     assert [entry.entry_id for entry in runtime.entry_ledger.task_candidates()] == [
-        pending_representative_id, world.entry_id,
+        pending_representative_id, worlds[0].entry_id, worlds[1].entry_id,
     ]
     pending_attempt = runtime.entry_ledger.begin_explicit_action(
         pending_representative_id,
@@ -4081,7 +4106,7 @@ def test_shared_region_entries_are_inherited_and_only_new_semantics_are_reviewed
         destination_page="Alarm",
     )
     assert [entry.entry_id for entry in runtime.entry_ledger.task_candidates()] == [
-        world.entry_id,
+        worlds[0].entry_id, worlds[1].entry_id,
     ]
 
 
@@ -6961,7 +6986,10 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     assert "增减方向不同不算不同质" in independent_description
     independent_item = review_properties["independent_entries"]["items"]
     assert independent_item["required"] == [
-        "region_name", "target", "operation", "subject",
+        "region_name", "target", "operation",
+    ]
+    assert review_properties["non_task_entries"]["items"]["required"] == [
+        "region_name", "operation", "target",
     ]
     assert "obscured, cropped, or visually unclear" in deferred_description
     assert "until a prerequisite is satisfied" in deferred_description

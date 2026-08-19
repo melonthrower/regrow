@@ -88,7 +88,9 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "同一交互模板、意图和预期效果" in SURVEY_PAGE_PROMPT
     assert "same_group_as" in SURVEY_PAGE_PROMPT
     assert "operation 描述用户操作" in SURVEY_PAGE_PROMPT
-    assert "subject 描述对象" in SURVEY_PAGE_PROMPT
+    assert "target 是带必要功能上下文的语义控件名" in SURVEY_PAGE_PROMPT
+    assert "control_type 只决定当前执行方式，不参与入口身份" in (
+        SURVEY_PAGE_PROMPT)
     assert "只登记一个代表" in SURVEY_PAGE_PROMPT
     assert "不能仅凭相邻位置合并" in SURVEY_PAGE_PROMPT
     assert "先点击才能显露输入框的目标仍是 control" in SURVEY_PAGE_PROMPT

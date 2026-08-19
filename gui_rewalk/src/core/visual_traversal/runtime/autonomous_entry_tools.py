@@ -229,6 +229,7 @@ class AutonomousEntryLedger:
                 entry for entry in self._entries.values()
                 if (_key(entry.page_name) == _key(page_name)
                     and _key(entry.region_name) == _key(region_name)
+                    and _key(entry.operation or entry.target) == _key(operation)
                     and _key(entry.target) == target_key)
             ), None)
             if exact_existing is not None:

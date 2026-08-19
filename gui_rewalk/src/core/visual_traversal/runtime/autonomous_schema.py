@@ -78,8 +78,9 @@ _NEW_ENTRY_SCHEMA = {
         "target": {
             "type": "string",
             "description": (
-                "当前截图中实际可见、可指向的一个代表目标；不要逐项枚举"
-                "重复内容实例。"
+                "当前截图中实际可见、可指向的语义控件名；包含区分功能"
+                "所需的最短上下文，不要只抄写无语义图标或通用标签，"
+                "也不要逐项枚举重复内容实例。"
             ),
         },
         "operation": {
@@ -92,8 +93,7 @@ _NEW_ENTRY_SCHEMA = {
         "subject": {
             "type": "string",
             "description": (
-                "简短描述操作作用的功能对象；不要写页面位置或当前"
-                "内容实例、参数值。"
+                "可选的可读功能对象说明；只帮助描述，不参与入口身份。"
             ),
         },
         "control_type": {
@@ -105,7 +105,7 @@ _NEW_ENTRY_SCHEMA = {
             ),
         },
     },
-    "required": ["target", "operation", "subject"],
+    "required": ["target", "operation"],
     "additionalProperties": False,
 }
 _PAGE_REGION_SCHEMA = {
@@ -172,6 +172,7 @@ _PAGE_UPDATE_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "region_name": {"type": "string"},
+                    "operation": {"type": "string"},
                     "target": {"type": "string"},
                     "decision": {
                         "type": "string", "enum": ["keep", "drop"],
@@ -179,7 +180,7 @@ _PAGE_UPDATE_SCHEMA = {
                     "reason": {"type": "string", "minLength": 1},
                 },
                 "required": [
-                    "region_name", "target", "decision", "reason",
+                    "region_name", "operation", "target", "decision", "reason",
                 ],
                 "additionalProperties": False,
             },
@@ -212,8 +213,8 @@ _ENTRY_REVIEW_SCHEMA = {
                         "type": "string",
                         "description": (
                             "Exact shared_region_entries entry_id when this "
-                            "visible target has the same operation, subject, "
-                            "control role and function in the active context."
+                            "visible target has the same operation and semantic "
+                            "control meaning in the active context."
                         ),
                     },
                     "equivalence_reason": {
@@ -225,7 +226,7 @@ _ENTRY_REVIEW_SCHEMA = {
                     },
                 },
                 "required": [
-                    "region_name", "target", "operation", "subject",
+                    "region_name", "target", "operation",
                 ],
                 "additionalProperties": False,
             },
@@ -244,9 +245,10 @@ _ENTRY_REVIEW_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "region_name": {"type": "string"},
+                    "operation": {"type": "string"},
                     "target": {"type": "string"},
                 },
-                "required": ["region_name", "target"],
+                "required": ["region_name", "operation", "target"],
                 "additionalProperties": False,
             },
             "description": (
@@ -255,7 +257,7 @@ _ENTRY_REVIEW_SCHEMA = {
                 "parameters, static or unsafe controls. A functionally useful "
                 "candidate that is only temporarily unavailable is deferred, "
                 "not a non-task. Use the exact original "
-                "Region and target; do not add screenshot controls that the "
+                "Region, operation and target; do not add screenshot controls that the "
                 "main Agent did not propose."
             ),
         },
@@ -273,7 +275,7 @@ _ENTRY_REVIEW_SCHEMA = {
                     },
                 },
                 "required": [
-                    "region_name", "target", "operation", "subject",
+                    "region_name", "target", "operation",
                 ],
                 "additionalProperties": False,
             },

@@ -135,14 +135,15 @@ Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保�
 `coverage_complete=true` Region 必须有 accepted audit 才能完成；审计及其 `coverage_basis` 持久化在
 `autonomous_regions.json` v4 的 `entry_review_audits`。
 若当前正式区块已与其他页面实例共享 `region_ref`，主 Agent 和入口审核器都会收到该区块已有的
-规范入口精简列表；页面实例、内部编号和证据来源仍只由框架保存。与已有入口精确同
-`operation + subject + control_type` 的当前项直接继承，不再作为新候选或漏项复核，也不新建任务；
-同一目标在当前激活上下文中的功能对象或操作语义改变时仍作为新候选。文字不同但功能确实相同的
+规范入口精简列表；页面实例、内部编号和证据来源仍只由框架保存。入口身份只使用
+`operation + target`：`target` 是带必要功能上下文的语义控件名。精确相同的当前项直接继承，
+不再作为新候选或漏项复核，也不新建任务；同一可见控件上的另一种操作，或当前功能改变后的语义名称，
+仍作为新候选。`control_type` 只决定执行方式，`subject` 只作可选说明，二者不参与身份。文字不同但功能确实相同的
 候选仍可由审核器用精确 `equivalent_to_entry_id` 绑定。当前选中、禁用或受前置状态阻挡只影响
 入口任务本次能否执行，不删除规范入口；任务派发后沿用 `defer_current_task` 延后。页面、文字或
 布局相似不自动建立关系，也没有新增专门模型角色。
-同一页面、正式区块、目标和控件类型完全一致的已登记入口再次上报时，仅作为幂等观察处理，本次重复本身不再触发
-入口审核；新的目标或控件类型冲突仍进入审核，区块首次请求完成覆盖时也仍须取得完整覆盖审计。
+同一页面、正式区块、操作和语义控件名完全一致的已登记入口再次上报时，仅作为幂等观察处理，本次重复本身不再触发
+入口审核；新的操作或语义控件名仍进入审核，区块首次请求完成覆盖时也仍须取得完整覆盖审计。
 已有同质区块实例若在最新截图中出现明确结构或能力冲突，主 Agent 可在 Region 阶段提交
 `split_from_group=true`；只有既有 Region Reviewer 接受后框架才拆出该 occurrence，并重新开放依赖旧分组的推断 Entry。
 框架不从隐藏权限、内容类别或应用名称预测能力配置。
@@ -264,7 +265,7 @@ Click Reviewer 固定，不再让主 Agent 重复输出；`previous_tool_review`
 判别。`survey_page` 只收到目标页的精简 Region ledger 和一份去重后的 `known_entries`；每项只保留 ID、名称、
 可选 Region/来源页/落点/显式代表关系，供避免重复登记和引用已有等价代表。`explore_entry` 收到派发 entry 的
 Page/Region/target/attempt/last-result，并额外收到当前绑定 Page 全部正式 Entry 的自然语言历史；每项保留精确 ID、Region、控件、状态及简短真实结果，排除 `direct_action_backfill`，不回灌原始结构化 entry 序列。主 Agent 仍据此决定
-直接补充、调用当轮可见工具或继续任务。主 Agent 若仍把共享 Region 中精确同 `operation + subject + control_type` 的正式 Entry 当作新候选
+直接补充、调用当轮可见工具或继续任务。主 Agent 若仍把共享 Region 中精确同 `operation + target` 的正式 Entry 当作新候选
 重复提交，runtime 会在复核前将其归一化为 no-op；Reviewer 把同一 known Entry 当作新漏项返回时也不重复写账，但本轮
 Region coverage 仍照常接受独立视觉复核。
 Qwen 主响应失败按来源分流：API/transport 异常只在 debug 保存原始诊断，重试只收到固定的安全通用提示；
@@ -1272,12 +1273,12 @@ unapproved-Region reports remain absent.
   相同、但内部功能组件或关键入口已变化时留空并登记新区块。框架不按名称、位置或截图相似度自动合并。完整 Page 提案中
   两个不同 Region 不能占用同一个 `region_ref`：若显式或动作前后批量映射把已有 ref 指向同提案中的另一 Region，提交层
   保留两者原有独立身份（新 Region 分配新 ref），并取消该错误映射的 coverage 继承。共享 Region 中精确同
-  `operation + subject + control_type` 的入口作为既有规范入口继承，不再次进入入口审核或生成页面副本；文字不同但
+  `operation + target` 的入口作为既有规范入口继承；`target` 是带必要功能上下文的语义控件名，不再次进入入口审核或生成页面副本；文字不同但
   功能确实相同的当前候选可用 `shared_region_entries` 中本轮前已存在的精确编号绑定：未验证代表只合并任务身份，已验证代表才同时
   复用真实结果。若一个已经登记但尚未绑定的精确 `explore_entry` 任务后来取得了已验证候选，它仍可调用
   `reuse_entry_result` 建立推断关系。两条路径都要求明确的主代理或审核器裁决和相同 `region_ref`，框架不按字符串猜测。
-  入口等价还必须同时匹配 `operation`、`subject`、控件角色和当前激活上下文；相同图标、文字、位置或不同 Page 本身都不能证明功能等价。
-  accepted Entry Review 会为共享 Region 发布一个按 `operation + subject + control_type + target` 精确归一化的覆盖版本，
+  自动入口复用必须同时匹配 `operation` 和语义 `target`；同一控件上的不同操作保持独立，相同图标、原始文字、位置或不同 Page 本身都不能证明功能等价。
+  `control_type` 只决定执行工具，`subject` 只作可选说明。accepted Entry Review 会为共享 Region 发布一个按 `operation + target` 精确归一化的覆盖版本，
   不按文字相近程度猜测同质关系。只有动作前后批量 Region
   Mapping 明确给出一对一持续关系，且新 occurrence 报告的入口签名与来源版本完全一致时，才继承该调查/审核覆盖；普通
   名称相同、位置相近、相似布局或单独的跨页等价声明均不会继承。新增、缺少或改变核心入口时仍进入当前页 Entry Review，

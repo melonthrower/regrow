@@ -90,9 +90,30 @@ def test_coverage_signature_keeps_distinct_visible_entry_targets(
             "subject": "Item",
         },
     ]) == [
-        "control:open item:item:primary trigger",
-        "control:open item:item:secondary trigger",
-        "control:select item:item:primary trigger",
+        "open item:primary trigger",
+        "open item:secondary trigger",
+        "select item:primary trigger",
+    ]
+
+
+def test_same_semantic_target_keeps_distinct_operations() -> None:
+    ledger = AutonomousEntryLedger()
+
+    click = _record(ledger, [{
+        "target": "Message row",
+        "operation": "open message",
+    }])
+    long_press = _record(ledger, [{
+        "target": "Message row",
+        "operation": "select message",
+        "subject": "Selection mode",
+        "control_type": "input",
+    }])
+
+    assert click.added == ["ae1"]
+    assert long_press.added == ["ae2"]
+    assert [entry.operation for entry in ledger.entries] == [
+        "open message", "select message",
     ]
 
 

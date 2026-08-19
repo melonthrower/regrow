@@ -85,6 +85,14 @@ def _stage_main_agent_page_update(
     requested_audit_keys = {
         _page_key(name) for name in requested_audit_regions if _page_key(name)
     }
+    for resolution in update.entry_resolutions:
+        if not isinstance(resolution, dict):
+            continue
+        region_name = str(resolution.get("region_name") or "").strip()
+        region_key = _page_key(region_name)
+        if region_key and region_key not in requested_audit_keys:
+            requested_audit_regions.append(region_name)
+            requested_audit_keys.add(region_key)
     requested_coverage_by_key: Dict[str, bool] = {}
     staged_regions: List[Any] = []
     rejected_entry_inputs: List[Any] = []
@@ -438,7 +446,6 @@ def _stage_main_agent_page_update(
     page_audits = host.entry_review_audits.get(
         _page_key(scene.page_name)) or {}
     prior_reviews = []
-    unresolved_reviews = []
     for audit in page_audits.values():
         if audit.get("status") not in {"disagreement", "final_disagreement"}:
             continue
@@ -446,18 +453,16 @@ def _stage_main_agent_page_update(
             _page_key(item.get("region_name"))
             for item in audit.get("dropped") or []
             if isinstance(item, dict) and _page_key(item.get("region_name"))
+        } or {
+            _page_key(name)
+            for name in audit.get("coverage_audit_regions") or []
+            if _page_key(name)
         }
-        if not disputed_region_keys:
-            disputed_region_keys = {
-                _page_key(name)
-                for name in audit.get("coverage_audit_regions") or []
-                if _page_key(name)
-            }
-        if not disputed_region_keys.intersection(current_audit_region_keys):
-            continue
-        unresolved_reviews.append(audit)
-        if int(audit.get("discussion_evidence_generation", -1)) == (
-                host.entry_review_evidence_generation):
+        if (
+            disputed_region_keys.intersection(current_audit_region_keys)
+            and int(audit.get("discussion_evidence_generation", -1))
+            == host.entry_review_evidence_generation
+        ):
             prior_reviews.append(audit)
     previous_review = (
         max(
@@ -502,23 +507,73 @@ def _stage_main_agent_page_update(
         })
         return reason
 
-    current_candidate_keys = {
-        _entry_review_key(item) for item in candidates
+    disputed_by_key = {
+        _entry_review_key(item): item
+        for item in previous_review.get("dropped") or []
+        if isinstance(item, dict) and _entry_review_key(item)
     }
     resolved_previous_drops = []
-    resolved_drop_keys = set()
-    for unresolved_review in unresolved_reviews:
-        for item in unresolved_review.get("dropped") or []:
-            item_key = _entry_review_key(item)
-            if (
-                not isinstance(item, dict)
-                or not item_key
-                or item_key in current_candidate_keys
-                or item_key in resolved_drop_keys
-            ):
-                continue
-            resolved_previous_drops.append(deepcopy(item))
-            resolved_drop_keys.add(item_key)
+    if disputed_by_key:
+        resolutions = [
+            item for item in update.entry_resolutions
+            if isinstance(item, dict) and _entry_review_key(item)
+        ]
+        resolution_by_key = {
+            _entry_review_key(item): item for item in resolutions
+        }
+        resolution_keys = set(resolution_by_key)
+        missing = set(disputed_by_key) - resolution_keys
+        unknown = resolution_keys - set(disputed_by_key)
+        candidate_keys = {
+            _entry_review_key(item)
+            for item in candidates if isinstance(item, dict)
+        }
+        errors = []
+        if len(resolution_by_key) != len(resolutions):
+            errors.append("entry_resolutions 含重复候选")
+        if missing:
+            errors.append(
+                "entry_resolutions 遗漏：" + "；".join(
+                    f"{disputed_by_key[key].get('region_name')} / "
+                    f"{disputed_by_key[key].get('target')}"
+                    for key in sorted(missing)
+                )
+            )
+        if unknown:
+            errors.append("entry_resolutions 含非争议候选")
+        for key in set(disputed_by_key).intersection(resolution_keys):
+            item = resolution_by_key[key]
+            decision = str(item.get("decision") or "").strip().casefold()
+            if decision not in {"keep", "drop"} or not str(
+                    item.get("reason") or "").strip():
+                errors.append("entry_resolutions 缺少 keep/drop 或具体理由")
+            elif decision == "keep" and key not in candidate_keys:
+                errors.append("决定 keep 的候选仍须出现在所属区域 entries")
+            elif decision == "drop" and key in candidate_keys:
+                errors.append("决定 drop 的候选不能继续出现在所属区域 entries")
+            elif decision == "drop":
+                resolved_previous_drops.append(
+                    deepcopy(disputed_by_key[key]))
+        if errors:
+            detail = "；".join(dict.fromkeys(errors))
+            history.append({
+                "kind": "protocol_feedback",
+                "screen": scene.page_name,
+                "outcome": "not_executed",
+                "detail": detail,
+                "rejection": _rejection_feedback(
+                    "entry_resolution_incomplete",
+                    detail,
+                    retry_after="every_disputed_entry_is_resolved",
+                    correction=(
+                        "上一轮每个争议候选都要在 page_update.entry_resolutions "
+                        "中恰好出现一次并给出 keep 或 drop 及具体理由；keep 项"
+                        "继续放在所属区域 entries，drop 项不再放入。"
+                    ),
+                ),
+            })
+            return detail
+
     shared_region_entries = []
     for region_name in coverage_audit_regions:
         entries = [{
@@ -545,6 +600,8 @@ def _stage_main_agent_page_update(
         "review_attempt_limit": ENTRY_REVIEW_ATTEMPT_LIMIT,
         "previous_review": deepcopy(previous_review),
         "resolved_previous_drops": resolved_previous_drops,
+        "entry_resolutions": (
+            deepcopy(update.entry_resolutions) if previous_review else []),
         "regions": review_regions,
         "candidates": candidates,
         "shared_region_entries": shared_region_entries,

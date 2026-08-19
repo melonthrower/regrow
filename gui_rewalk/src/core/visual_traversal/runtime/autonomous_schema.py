@@ -164,6 +164,29 @@ _PAGE_UPDATE_SCHEMA = {
         "regions": {
             "type": "array", "items": _PAGE_REGION_SCHEMA,
         },
+        "entry_resolutions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "region_name": {"type": "string"},
+                    "target": {"type": "string"},
+                    "decision": {
+                        "type": "string", "enum": ["keep", "drop"],
+                    },
+                    "reason": {"type": "string", "minLength": 1},
+                },
+                "required": [
+                    "region_name", "target", "decision", "reason",
+                ],
+                "additionalProperties": False,
+            },
+            "description": (
+                "仅在历史中存在入口争议时填写。对每个争议候选恰好给出"
+                "一条保留或删除结论和具体理由；不能靠从 regions.entries "
+                "省略候选来表示删除。"
+            ),
+        },
     },
     "required": ["regions"],
     "additionalProperties": False,

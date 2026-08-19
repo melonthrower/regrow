@@ -8279,6 +8279,12 @@ def test_entry_reviewer_drop_resolves_only_matching_stale_correction(
                 "coverage_complete": True,
             }],
             new_entries=[],
+            entry_resolutions=[{
+                "region_name": "Add world clock modal",
+                "target": "Cancel button",
+                "decision": "drop",
+                "reason": "Cancel only closes the current modal.",
+            }],
         ),
         scene,
         screenshot,
@@ -8383,6 +8389,35 @@ def test_dropped_entry_candidates_require_main_agent_revision_before_coverage(
         }],
         new_entries=[],
     )
+    missing_resolution_issue = loop._stage_main_agent_page_update(
+        runtime,
+        revised,
+        scene,
+        screenshot,
+        history,
+        main_agent_reason=(
+            "The minute presets and duration steppers only configure the "
+            "current Timer and do not open separate functional surfaces."
+        ),
+    )
+    assert "entry_resolutions 遗漏" in missing_resolution_issue
+    assert runtime.pending_entry_review is None
+
+    revised = loop.PageUpdate(
+        page_name="Timer",
+        regions=[{
+            "name": "Timer setup controls",
+            "summary": "Presets and duration controls",
+            "coverage_complete": True,
+        }],
+        new_entries=[],
+        entry_resolutions=[{
+            "region_name": "Timer setup controls",
+            "target": target,
+            "decision": "drop",
+            "reason": "It only configures the current Timer duration.",
+        } for target in internal_targets],
+    )
     assert loop._stage_main_agent_page_update(
         runtime,
         revised,
@@ -8450,6 +8485,12 @@ def test_entry_review_three_round_limit_survives_resume_and_dynamic_frames(
         new_entries=[{
             "region_name": "Timer setup controls",
             "target": "1 minute preset",
+        }],
+        entry_resolutions=[{
+            "region_name": "Timer setup controls",
+            "target": "1 minute preset",
+            "decision": "keep",
+            "reason": "It remains a proposed independent function entry.",
         }],
     )
     history = []

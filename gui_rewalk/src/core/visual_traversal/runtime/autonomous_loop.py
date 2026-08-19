@@ -1078,7 +1078,11 @@ def run_autonomous_traversal(
             if not page_update_issue and reviewed_update is not None:
                 review_region_names = _entry_review_region_names(
                     host, reviewed_update)
-                if reviewed_update.new_entries or review_region_names:
+                if (
+                    reviewed_update.new_entries
+                    or reviewed_update.entry_resolutions
+                    or review_region_names
+                ):
                     page_update_issue = _stage_main_agent_page_update(
                         host, reviewed_update, scene, screenshot, history,
                         allow_same_frame_completion=settled_no_change_scroll,

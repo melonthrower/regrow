@@ -247,6 +247,7 @@ def _apply_cross_page_region_review(
         regions=revised,
         new_entries=deepcopy(update.new_entries),
         omitted_regions=deepcopy(update.omitted_regions),
+        entry_resolutions=deepcopy(update.entry_resolutions),
     )
 
 
@@ -359,6 +360,7 @@ def _apply_batch_region_mapping(
         page_name=update.page_name,
         regions=mapped_regions,
         new_entries=deepcopy(update.new_entries),
+        entry_resolutions=deepcopy(update.entry_resolutions),
     )
 
 

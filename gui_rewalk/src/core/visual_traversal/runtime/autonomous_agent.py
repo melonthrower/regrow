@@ -848,6 +848,8 @@ class CodexAutonomousAgent:
             ),
             "image_order": ["图1：当前最新完整截图"],
         }
+        if request.get("entry_resolutions"):
+            proposal["entry_resolutions"] = request["entry_resolutions"]
         screenshots = [bytes(current)]
         overlay_image, overlay_labels = _region_bbox_overlay(
             bytes(current), proposal["regions"])

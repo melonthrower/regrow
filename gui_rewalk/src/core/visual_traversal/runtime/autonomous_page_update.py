@@ -724,6 +724,7 @@ def _review_region_proposal(
                 ],
                 new_entries=deepcopy(update.new_entries),
                 omitted_regions=deepcopy(update.omitted_regions),
+                entry_resolutions=deepcopy(update.entry_resolutions),
             ), ""
         return update, ""
     page_key = _page_key(update.page_name)
@@ -921,6 +922,7 @@ def _review_region_proposal(
         regions=deepcopy(update.regions),
         new_entries=deepcopy(update.new_entries),
         omitted_regions=deepcopy(update.omitted_regions),
+        entry_resolutions=deepcopy(update.entry_resolutions),
     )
     resurvey = host.pending_page_resurveys.get(page_key)
     if isinstance(resurvey, dict):

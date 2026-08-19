@@ -182,7 +182,10 @@ Region，并原样传递 Reviewer 理由及其对主 Agent 理由的一致性判
 只要 Reviewer 丢弃了主 Agent 本轮提交的任一候选，或明确认为主 Agent 理由与裁决不一致，本轮就是双方分歧：
 候选、补项、覆盖和对应 correction 均不写正式账本。主 Agent 读取完整理由后修订整份 page_update，再由同一
 Entry Reviewer 复核；最多三轮，第三轮仍未一致时 fail closed，同一可见证据下不再复核。主 Agent 接受丢弃并移除
-候选后，只有下一轮 Reviewer 对修订提案达成一致，才定点清除该候选的旧 correction。
+候选时，必须在 `page_update.entry_resolutions` 中对上一轮每个争议候选逐项给出 `keep|drop` 和具体理由；`keep` 项仍须
+出现在所属 Region 的 `entries`，`drop` 项不得继续出现。遗漏、重复、未知引用或靠省略候选表示删除都会被拒绝。只有下一轮
+Reviewer 对这份显式修订达成一致，才定点清除该候选的旧 correction。全局或顶级导航切换到另一稳定功能内容时属于入口；
+当前已选中且点击不会切换内容的导航项不重复登记。
 讨论身份不使用截图哈希或每次 resume 清零的动作预算，而使用 Page、争议候选的 owner Region 和持久化的
 entry_review_evidence_generation。动态时钟等无动作像素变化、无效果点击/滚动和 sibling audit 集合变化都不能重置
 三轮；真实 GUI 动作被主 Agent 判为 changed 且前后完整截图确有变化时，证据代数才增加。该代数与 pending/audit

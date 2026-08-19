@@ -103,6 +103,7 @@ class PageUpdate:
     regions: List[Any] = field(default_factory=list)
     new_entries: List[Any] = field(default_factory=list)
     omitted_regions: List[Any] = field(default_factory=list)
+    entry_resolutions: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,7 @@ def _parse_page_update(value: Any) -> tuple[Optional[PageUpdate], str]:
     if not isinstance(value, dict):
         return None, "page_update must be an object or null"
     unknown = sorted(set(value) - {
-        "page_name", "regions", "omitted_regions",
+        "page_name", "regions", "omitted_regions", "entry_resolutions",
     })
     if unknown:
         return None, f"page_update has unsupported fields: {unknown}"
@@ -225,6 +226,9 @@ def _parse_page_update(value: Any) -> tuple[Optional[PageUpdate], str]:
     raw_omitted_regions = value.get("omitted_regions", [])
     if not isinstance(raw_omitted_regions, list):
         return None, "page_update.omitted_regions must be an array"
+    raw_entry_resolutions = value.get("entry_resolutions", [])
+    if not isinstance(raw_entry_resolutions, list):
+        return None, "page_update.entry_resolutions must be an array"
     parsed_regions: List[Any] = []
     raw_entries: List[Any] = []
     for region_index, raw_region in enumerate(raw_regions):
@@ -255,6 +259,7 @@ def _parse_page_update(value: Any) -> tuple[Optional[PageUpdate], str]:
         regions=parsed_regions,
         new_entries=raw_entries,
         omitted_regions=deepcopy(raw_omitted_regions),
+        entry_resolutions=deepcopy(raw_entry_resolutions),
     ), ""
 
 
@@ -868,6 +873,7 @@ def parse_turn(
             regions=page_update.regions,
             new_entries=page_update.new_entries,
             omitted_regions=page_update.omitted_regions,
+            entry_resolutions=page_update.entry_resolutions,
         )
     return AutonomousTurn(
         screen_name=screen_name[:160],

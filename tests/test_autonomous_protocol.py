@@ -166,6 +166,10 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     assert "先点击显露输入框的目标仍是 control" in prompt
     assert "每个入口只能归属一个功能区域" in prompt
     assert "不能按距离猜测" in prompt
+    assert "全局或顶级导航" in prompt
+    assert "另一稳定功能内容" in prompt
+    assert "entry_resolutions" in SURVEY_PAGE_PROMPT
+    assert "不能靠省略候选表示删除" in SURVEY_PAGE_PROMPT
     assert "deferred_regions" in prompt
     assert "截图中明确漏报的项" in prompt
     assert "覆盖判断只依据最新截图" in prompt

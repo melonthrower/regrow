@@ -238,7 +238,10 @@ Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已
 每个请求 `coverage_complete=true` 的 Region 必须有 accepted Entry audit 才能完成。
 
 若复核器丢弃主 Agent 候选，或明确判断主 Agent 理由与结果不一致，候选和覆盖不立即写入正式账本；
-主 Agent 先读取完整的分类和理由再修订。
+主 Agent 先读取完整的分类和理由再修订。上一轮每个争议候选必须在下一份
+`page_update.entry_resolutions` 中逐项给出 `keep|drop` 和具体理由；`keep` 项仍在所属 Region 的 `entries`，
+`drop` 项不再出现。遗漏、重复、未知引用或仅省略候选都不能结束争议。全局或顶级导航切换到另一稳定功能内容时属于入口；
+当前已选中且点击不会切换内容的导航项不重复登记。
 
 ### 5.6 同质实例与局部状态
 

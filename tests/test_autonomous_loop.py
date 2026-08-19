@@ -1389,6 +1389,7 @@ def test_app_scope_response_uses_one_identity_free_tool() -> None:
     turn, error = parse_turn(
         {
             "reason": "当前截图仍显示目标应用主体，但上方有临时通知。",
+            "task_strategy": "先报告应用归属，再继续原探索任务。",
             "action": {
                 "tool_name": "report_app_scope",
                 "tool_arguments": {
@@ -1669,6 +1670,47 @@ def test_prompt_folds_active_constraints_into_compact_task_status() -> None:
     assert '"last_result"' not in prompt
     assert '"route_status"' not in prompt
     assert '"region_survey"' not in prompt
+
+
+def test_prompt_keeps_only_latest_current_task_strategy_in_status() -> None:
+    history = [
+        {
+            "kind": "observation",
+            "screen": "Alarm",
+            "task_strategy": "First try the visible tab.",
+            "exploration_task_id": "explore:ae2",
+        },
+        {
+            "kind": "observation",
+            "screen": "Alarm",
+            "task_strategy": "Close the menu, then locate the Alarm tab.",
+            "exploration_task_id": "explore:ae2",
+        },
+        {
+            "kind": "observation",
+            "screen": "Timer",
+            "task_strategy": "Ignore the Alarm task and start Timer.",
+            "exploration_task_id": "explore:ae3",
+        },
+    ]
+    prompt = build_prompt(
+        history,
+        app_name="clock",
+        platform="desktop",
+        exploration_map={"task": {
+            "task_id": "explore:ae2",
+            "type": "explore_entry",
+            "page": "Alarm",
+            "region": "Navigation",
+            "phase": "locate_entry",
+        }},
+        include_tool_catalog=False,
+    )
+
+    assert prompt.count("Close the menu, then locate the Alarm tab.") == 1
+    assert "First try the visible tab." not in prompt
+    assert "Ignore the Alarm task and start Timer." not in prompt
+    assert "当前策略：Close the menu, then locate the Alarm tab." in prompt
 
 
 def test_prompt_keeps_full_task_history_and_latest_action_rejection() -> None:
@@ -5217,7 +5259,9 @@ def test_prompt_gives_history_without_candidate_contract() -> None:
             "additionalProperties": False,
         },
     }])
-    assert lean_schema["required"] == ["screen", "reason", "action"]
+    assert lean_schema["required"] == [
+        "screen", "reason", "task_strategy", "action",
+    ]
     assert "previous_action" not in lean_schema["properties"]
     assert "previous_tool_review" not in lean_schema["properties"]
     assert "task_progress" not in lean_schema["properties"]
@@ -6840,7 +6884,9 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
     }]
     schema = response_schema_for_tools(catalog)
 
-    assert schema["required"] == ["screen", "reason", "action"]
+    assert schema["required"] == [
+        "screen", "reason", "task_strategy", "action",
+    ]
     assert "previous_action" not in schema["properties"]
     assert "previous_tool_review" not in schema["properties"]
     assert "task_progress" not in schema["properties"]
@@ -6856,11 +6902,14 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
             },
         },
         "reason": "Settings remains the current Page and no GUI action is needed.",
+        "task_strategy": "Wait for the framework to dispatch the next task.",
         "action": None,
     }, has_previous=False)
 
     assert error == ""
     assert turn is not None
+    assert turn.task_strategy == (
+        "Wait for the framework to dispatch the next task.")
     assert turn.decision.action == "NONE"
     assert turn.previous.outcome == "not_applicable"
     assert not hasattr(turn.previous, "temporary_state")
@@ -6872,7 +6921,8 @@ def test_state_specific_schema_and_parser_accept_minimal_main_turn() -> None:
     pending_schema = response_schema_for_tools(
         catalog, has_previous=True, requires_tool_review=True)
     assert pending_schema["required"] == [
-        "screen", "reason", "action", "previous_action", "previous_tool_review",
+        "screen", "reason", "task_strategy", "action",
+        "previous_action", "previous_tool_review",
     ]
     assert pending_schema["properties"]["previous_tool_review"]["anyOf"][0][
         "required"
@@ -6968,10 +7018,11 @@ def test_ordinary_stage_omits_and_injects_reviewed_screen_identity() -> None:
     schema = response_schema_for_tools(catalog, fixed_identity=True)
 
     assert "screen" not in schema["properties"]
-    assert schema["required"] == ["reason", "action"]
+    assert schema["required"] == ["reason", "task_strategy", "action"]
 
     turn, error = parse_turn({
         "reason": "The corrected Region proposal includes every control.",
+        "task_strategy": "Submit the corrected Region proposal without acting.",
         "page_update": {"regions": []},
         "action": None,
     },
@@ -6981,6 +7032,8 @@ def test_ordinary_stage_omits_and_injects_reviewed_screen_identity() -> None:
     )
     assert error == ""
     assert turn is not None
+    assert turn.task_strategy == (
+        "Submit the corrected Region proposal without acting.")
     assert turn.screen_name == "World Clock Empty State"
     assert turn.registration.matched_page_name == "World Clock Empty State"
     assert turn.registration.variant_name == "World Clock Empty State"
@@ -7017,7 +7070,9 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     schema = response_schema_for_tools(
         catalog, requires_entry_review=True)
 
-    assert schema["required"] == ["screen", "reason", "action", "entry_review"]
+    assert schema["required"] == [
+        "screen", "reason", "task_strategy", "action", "entry_review",
+    ]
     assert schema["properties"]["action"] == {"type": "null"}
     assert "page_update" not in schema["properties"]
     assert schema["properties"]["entry_review"]["anyOf"][0]["required"] == [

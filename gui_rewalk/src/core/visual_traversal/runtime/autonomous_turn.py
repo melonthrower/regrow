@@ -119,6 +119,7 @@ class AutonomousTurn:
     screen_name: str
     previous: PreviousAssessment
     decision: AutonomousDecision
+    task_strategy: str = ""
     registration: SurfaceRegistration = field(default_factory=SurfaceRegistration)
     previous_tool_review: Optional[PreviousToolReview] = None
     page_update: Optional[PageUpdate] = None
@@ -430,6 +431,7 @@ def parse_turn(
             "reason is required and must explain the stage conclusion and "
             "chosen tool or lack of action"
         )
+    task_strategy = str(payload.get("task_strategy") or "").strip()
     if has_previous and not isinstance(previous, dict):
         return None, "a pending GUI action requires previous_action"
     if not isinstance(previous, dict):
@@ -915,6 +917,7 @@ def parse_turn(
             tool_name=tool_name,
             tool_arguments=dict(tool_arguments),
         ),
+        task_strategy=task_strategy[:240],
         registration=SurfaceRegistration(
             identity=identity,
             matched_page_name=matched_page_name[:160],

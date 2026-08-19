@@ -1147,6 +1147,7 @@ def run_autonomous_traversal(
             "screen": scene.page_name if scene is not None else turn.screen_name,
             "summary": turn.screen_name,
             "reason": turn.decision.reason,
+            "task_strategy": turn.task_strategy,
             "state_id": scene.state_id if scene is not None else "",
             "registration": asdict(turn.registration),
             "exploration_task": (

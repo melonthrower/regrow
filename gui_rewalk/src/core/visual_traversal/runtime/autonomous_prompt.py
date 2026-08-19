@@ -15,7 +15,7 @@ from .autonomous_protocol import (
 AUTONOMOUS_PROMPT = """\
 你是 GUI 应用自主遍历主 Agent。根据最新完整截图、当前任务和当前任务历史，发现可到达的页面、功能区域与独立功能入口，选择本轮需要使用的工具，并报告真实可见结果。
 
-本轮只推进框架提供的当前任务，以及“当前阶段”指定的本轮子目标。理由中简要说明阶段结论和工具选择；只有身份判断或动作结算阶段才需说明页面判断。当前阶段已经完成时，不执行其他动作，等待框架提供下一阶段。
+本轮只推进框架提供的当前任务，以及“当前阶段”指定的本轮子目标。理由中简要说明阶段结论和工具选择；task_strategy 用一句可执行短句写当前任务接下来如何推进，每轮替换旧策略，不复述历史或长推理。只有身份判断或动作结算阶段才需说明页面判断。当前阶段已经完成时，不执行其他动作，等待框架提供下一阶段。
 
 最新完整截图是当前界面的依据。当前任务历史用于理解已经尝试的路线、操作参数、可见结果和复核意见。执行新操作时必须依据最新截图，不能复用旧截图中的坐标。
 
@@ -403,6 +403,13 @@ def _history_summary(
     summary: Dict[str, Any] = {
         "recent_results": numbered[:-1] if active_rejection else numbered,
     }
+    latest_strategy = next((
+        str(record.get("task_strategy") or "").strip()
+        for record in reversed(scoped_history)
+        if str(record.get("task_strategy") or "").strip()
+    ), "")
+    if latest_strategy:
+        summary["task_strategy"] = latest_strategy[:240]
     if active_rejection:
         summary["active_rejection"] = numbered[-1]
     return summary
@@ -541,6 +548,7 @@ def _rejection_memory_text(record: Dict[str, Any]) -> str:
 def _task_status_lines(
     model_map: Dict[str, Any],
     active_rejection: Optional[Dict[str, Any]],
+    task_strategy: str = "",
 ) -> List[str]:
     """Move active decision constraints out of repeated task/history fields."""
 
@@ -573,6 +581,9 @@ def _task_status_lines(
             detail + "；当前目标仍须按最新截图重新确认，不能视为自动可用。")
 
     progress: List[str] = []
+    strategy = one_line(task_strategy, 240)
+    if strategy:
+        progress.append(f"当前策略：{strategy}")
     last_result = one_line(task.pop("last_result", None), 220)
     if last_result:
         progress.append(f"最近结论：{last_result}")
@@ -745,6 +756,7 @@ def build_prompt(
     history_view = _history_summary(
         history, current_task_id=current_task_id)
     active_rejection = history_view.pop("active_rejection", None)
+    task_strategy = str(history_view.pop("task_strategy", "") or "").strip()
     model_map = deepcopy(exploration_map or {})
     pending_action = model_map.get("pending_action")
     pending_operation = (
@@ -761,7 +773,8 @@ def build_prompt(
         model_map["pending_action"] = {
             "history_number": pending_history_number,
         }
-    task_status = _task_status_lines(model_map, active_rejection)
+    task_status = _task_status_lines(
+        model_map, active_rejection, task_strategy)
     model_task = model_map.get("task")
     page_history = ""
     if isinstance(model_task, dict):

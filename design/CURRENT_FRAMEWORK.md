@@ -254,7 +254,7 @@ Region、按钮或动作解释“语义上是否正确”。Region Reviewer 使�
 Region 内具体入口的保留、补漏和延期仍由 Entry Reviewer 负责。
 其余主响应仍只检查严格
 JSON 结构、当轮实际需要的定位键、工具名和参数结构、坐标/Page Identity pending 是否仍有效，以及真实动作是否
-执行和像素是否变化。主响应固定要求当前 `screen`、一条非空自然语言 `reason` 与一个可为空的 `action`；`reason` 说明当前 Page 判断、阶段结论和本轮工具选择，只检查非空而不做字符串真值规则。仅在有待结算 GUI 动作或待审 Page Identity 提案时
+执行和像素是否变化。主响应固定要求当前 `screen`、一条非空自然语言 `reason`、一句不超过 240 字的 `task_strategy` 与一个可为空的 `action`；`reason` 说明当前 Page 判断、阶段结论和本轮工具选择，只检查非空而不做字符串真值规则；`task_strategy` 只写当前任务接下来如何推进，每轮替换旧策略，不复述历史或展开长推理。仅在有待结算 GUI 动作或待审 Page Identity 提案时
 动态要求 `previous_action` 或 `previous_tool_review`。Page 步骤的 `screen` 只含自然页面名与 `known|new|uncertain`；
 Variant 步骤的 `screen` 只含 `variant={name,identity,visible_predicates}`，不重复 Page 字段；普通阶段同时携带已确认的 Page 与 Variant。
 `previous_action` 只含 outcome、结果原因、是否满足当前入口和可选失败分类；实际 target 由 pending action 与
@@ -278,7 +278,8 @@ Qwen 主响应失败按来源分流：API/transport 异常只在 debug 保存原
 没有反馈的成功账本写入等内部流水仍过滤。真实动作以简短自然语言保留 operation、target、已有 validated arguments、
 结果、落点和原因。框架还会在动态 Prompt 后部按需生成最多四条“当前探索任务状态”：只折叠待结算动作、最新未解决拒绝、
 前置复查以及最近结果/当前定位等仍直接约束下一步的信息。被折叠的待结算标记、最新拒绝和任务字段不在普通历史或任务 JSON
-中重复发送；没有有效约束时不显示空状态栏。状态栏完全派生自现有账本，不新增 Agent、模型调用或第二份持久状态。
+中重复发送；没有有效约束时不显示空状态栏。主 Agent 每轮接受的最新 `task_strategy` 也进入该状态栏；它随原有 observation
+历史保存，投影时只取当前 task 最新一句，旧策略和其他任务策略都不回灌。状态栏不新增 Agent、模型调用或第二份持久状态。
 任务切换后，旧任务历史、拒绝和状态不会串入新任务。
 同一 task 的 Click Reviewer 拒绝在后续真实指针动作已经发出后也只留在 trace，不再作为待纠正事实回灌。持久 Page
 记忆只投影最多四条已知出边，Region 记忆只投影覆盖/调查摘要以及按“显式等价、异常结果、最近结果”排序的最多四条

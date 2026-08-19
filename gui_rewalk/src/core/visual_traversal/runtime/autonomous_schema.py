@@ -334,6 +334,15 @@ ENTRY_REVIEW_RESPONSE_SCHEMA = {
                 "added, dropped, and deferred entries or Regions."
             ),
         },
+        "task_strategy": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "description": (
+                "用一句可执行短计划说明当前探索任务接下来如何推进；"
+                "覆盖旧策略，不复述历史或展开长推理。"
+            ),
+        },
     },
     "required": [
         "independent_entries", "non_task_entries", "deferred_entries",
@@ -646,7 +655,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["screen", "reason", "action"],
+    "required": ["screen", "reason", "task_strategy", "action"],
     "additionalProperties": False,
 }
 
@@ -739,7 +748,7 @@ def response_schema_for_tools(
     if identity_stage in {"page", "variant"}:
         schema["properties"].pop("page_update", None)
         schema["properties"].pop("entry_review", None)
-    schema["required"] = ["reason", "action"]
+    schema["required"] = ["reason", "task_strategy", "action"]
     if not fixed_identity and identity_stage != "app_scope":
         schema["required"].insert(0, "screen")
     if has_previous:

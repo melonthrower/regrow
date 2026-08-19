@@ -168,6 +168,7 @@ def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     assert "不能按距离猜测" in prompt
     assert "全局或顶级导航" in prompt
     assert "另一稳定功能内容" in prompt
+    assert "逐个扫描同组所有当前可见的未选中项" in prompt
     assert "entry_resolutions" in SURVEY_PAGE_PROMPT
     assert "不能靠省略候选表示删除" in SURVEY_PAGE_PROMPT
     assert "deferred_regions" in prompt

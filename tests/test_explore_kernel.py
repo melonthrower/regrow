@@ -141,6 +141,7 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
 
     assert "请使用 purpose=execute" in issue
     assert "route 只用于尚未到达来源状态" in issue
+    assert "不要再等待下一轮派发" in runtime._task_view(task)["instruction"]
 
 
 def test_exact_operation_can_execute_in_visible_reused_region():

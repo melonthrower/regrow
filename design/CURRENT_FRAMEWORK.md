@@ -71,7 +71,8 @@ Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的�
 最近动作已经结算后，若当前操作仍有具体阻挡或已被多次真实尝试证伪，主 Agent 可用短字段
 `current_task_result=deferred/failed` 释放当前任务；无动作的成功结算仍被禁止。
 一份完整页面清单被接受后立即进入 Operation 调度；同一 Agent、同一截图不再重复确认。后续新结构按新 State 补清单，
-已完成 State 的重报可补遗漏，但不能在真实执行前静默降级已有 Operation。
+已完成 State 的重报可补遗漏，但不能在真实执行前静默降级已有 Operation。已派发 Operation 的动态说明明确当前轮就是
+清单后的执行轮，不能继续空回复等待框架再次派发。
 动作落到系统选择器等委托外部界面时，主 Agent先用前后图结算入口；框架不登记外部 State 或图边，Android 先返回一次，
 未恢复目标应用才重新唤起。Android 优先按当前 Activity 的真实包名识别外部界面，不受目标任务栈归属覆盖；
 包名不可得时，模型明确报告 `external_app` 也采用相同处理。

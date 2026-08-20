@@ -130,6 +130,12 @@ class ExplorationRuntime:
                     "路线或前置，使用 current_task_result=failed 记录原因并释放"
                     "任务，不能再次 deferred。"
                 )
+            else:
+                result["instruction"] = (
+                    "该操作已经由框架派发，本轮就是页面清单后的执行轮，"
+                    "不要再等待下一轮派发。目标可用时直接 purpose=execute；"
+                    "仍需定位、导航或恢复时执行对应准备动作。"
+                )
         return result
 
     def _shared_region_cards(self) -> List[Dict[str, Any]]:

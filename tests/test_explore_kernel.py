@@ -24,7 +24,9 @@ def _png(color):
     return stream.getvalue()
 
 
-def _turn(*, screen, page_report=None, previous=None, action=None, finish=False):
+def _turn(
+        *, screen, page_report=None, previous=None, action=None,
+        current_task_result=None, finish=False):
     return {
         "app_scope": "target_app",
         "strategy": "完成当前任务后再选择下一项。",
@@ -32,6 +34,7 @@ def _turn(*, screen, page_report=None, previous=None, action=None, finish=False)
         "previous_action": previous,
         "page_report": page_report,
         "action": action,
+        "current_task_result": current_task_result,
         "finish": finish,
         "reason": "依据当前截图中的稳定功能组件和可见结果。",
     }
@@ -463,6 +466,49 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     ), has_pending_action=False).action
     assert "action.kind=click" in runtime._validate_action(
         runtime.ledger.operation_task("o1"), wrong_kind)
+
+
+def test_runtime_can_release_current_operation_without_another_action(tmp_path):
+    report = _report()
+    report["regions"][0]["operations"].append({
+        "action": "click",
+        "target": "重置按钮",
+        "handling": "explore",
+        "reason": "会重置当前计时状态。",
+    })
+    first = _turn(screen=_new_screen(), page_report=report)
+    defer_first = _turn(
+        screen=_known_screen(), current_task_result="deferred")
+    fail_second = _turn(
+        screen=_known_screen(), current_task_result="failed")
+    fail_first = _turn(
+        screen=_known_screen(), current_task_result="failed")
+    finish = _turn(screen=_known_screen(), finish=True)
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=_Agent([
+            (first, False), (defer_first, False), (fail_second, False),
+            (fail_first, False), (finish, False),
+        ]),
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert result.actions_used == 0
+    assert [runtime.ledger.operations[item].status for item in ("o1", "o2")] == [
+        "failed", "failed"]
+    settled = [
+        item for item in runtime.ledger.events
+        if item["kind"] == "current_task_settled"
+    ]
+    assert [item["payload"]["result"] for item in settled] == [
+        "deferred", "failed", "failed"]
 
 
 def test_runtime_accepts_natural_same_page_state_after_survey(tmp_path):

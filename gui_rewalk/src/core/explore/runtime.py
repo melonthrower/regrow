@@ -608,6 +608,30 @@ class ExplorationRuntime:
                 continue
 
             self.correction = ""
+            if turn.current_task_result:
+                active_task = self.ledger.current_task()
+                if active_task is None or active_task.kind != "explore_operation":
+                    self.correction = (
+                        "current_task_result 只能结算当前 active 的操作任务"
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
+                self.scheduler.settle(
+                    self.ledger,
+                    active_task,
+                    result=turn.current_task_result,
+                    reason=turn.reason,
+                )
+                self.ledger.event(
+                    "current_task_settled",
+                    task_id=active_task.task_id,
+                    operation_id=active_task.operation_id,
+                    result=turn.current_task_result,
+                    reason=turn.reason,
+                )
+                self.artifacts.checkpoint(self.ledger)
+                observation = self.env._get_obs() or observation
+                continue
             if turn.action is not None:
                 active_task = self.ledger.current_task()
                 if (active_task is None

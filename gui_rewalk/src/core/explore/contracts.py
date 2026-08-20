@@ -18,6 +18,7 @@ ACTION_KINDS = frozenset({
 ACTION_PURPOSES = frozenset({"survey", "execute", "route", "recover"})
 ACTION_OUTCOMES = frozenset({"success", "no_effect", "failed", "uncertain"})
 TASK_RESULTS = frozenset({"completed", "retry", "deferred", "failed", "unchanged"})
+CURRENT_TASK_RESULTS = frozenset({"deferred", "failed"})
 
 
 def _text(value: Any, *, required: bool = False, limit: int = 600) -> str:
@@ -95,6 +96,7 @@ class AgentTurn:
     previous_action: Optional[PreviousActionReport]
     page_report: Optional[PageReport]
     action: Optional[ActionRequest]
+    current_task_result: str
     finish: bool
     reason: str
 
@@ -244,6 +246,11 @@ def parse_turn(
     app_scope = _text(raw.get("app_scope"), required=True, limit=30).casefold()
     if app_scope not in APP_SCOPES:
         raise ValueError("app_scope is invalid")
+    current_task_result = _text(
+        raw.get("current_task_result"), limit=30,
+    ).casefold()
+    if current_task_result and current_task_result not in CURRENT_TASK_RESULTS:
+        raise ValueError("current_task_result is invalid")
     turn = AgentTurn(
         app_scope=app_scope,
         strategy=_text(raw.get("strategy"), required=True, limit=240),
@@ -251,6 +258,7 @@ def parse_turn(
         previous_action=_parse_previous(raw.get("previous_action")),
         page_report=_parse_page_report(raw.get("page_report")),
         action=_parse_action(raw.get("action")),
+        current_task_result=current_task_result,
         finish=bool(raw.get("finish")),
         reason=_text(raw.get("reason"), required=True),
     )
@@ -264,6 +272,17 @@ def parse_turn(
             "previous_action.attempt_ref must equal pending "
             f"{pending_attempt_id}, got {turn.previous_action.attempt_ref}"
         )
+    if turn.current_task_result and has_pending_action:
+        raise ValueError(
+            "current_task_result requires no pending action; settle "
+            "previous_action first"
+        )
+    if turn.current_task_result and turn.action is not None:
+        raise ValueError("current_task_result requires action=null")
+    if turn.current_task_result and turn.finish:
+        raise ValueError(
+            "current_task_result settles only the current task; finish must be false"
+        )
     if turn.app_scope == "target_app" and turn.screen is None:
         raise ValueError("target_app requires a screen report")
     if turn.app_scope != "target_app" and turn.page_report is not None:
@@ -272,7 +291,7 @@ def parse_turn(
 
 
 __all__ = [
-    "ACTION_KINDS", "ACTION_PURPOSES", "AgentTurn", "ActionRequest",
+    "ACTION_KINDS", "ACTION_PURPOSES", "CURRENT_TASK_RESULTS", "AgentTurn", "ActionRequest",
     "OperationReport", "PageReport", "PreviousActionReport", "RegionReport",
     "ScreenReport", "parse_turn",
 ]

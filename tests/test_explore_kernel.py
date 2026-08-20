@@ -158,6 +158,18 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert ledger.operations["o1"].status == "pending"
     assert ledger.operation_task("o1").status == "pending"
 
+    downgrade = _report()
+    downgrade["regions"][0]["operations"][0]["handling"] = "record"
+    downgrade_report = parse_turn(
+        _turn(screen=_known_screen(), page_report=downgrade),
+        has_pending_action=False,
+    ).page_report
+    preserved = apply_page_report(
+        ledger, state_id="s1", report=downgrade_report)
+    assert preserved.ok
+    assert preserved.ledger.operations["o1"].status == "pending"
+    assert preserved.ledger.operation_task("o1").status == "pending"
+
     deferred = ledger.clone()
     deferred.operations["o1"].status = "deferred"
     deferred.operation_task("o1").status = "deferred"

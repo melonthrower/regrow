@@ -174,7 +174,8 @@ def apply_page_report(
                     operation_id)
                 existing_by_action.setdefault(
                     _key(operation.action), []).append(operation)
-            elif operation.status not in {"verified", "recorded"}:
+            elif (state.inventory_passes == 0
+                    and operation.status not in {"verified", "recorded"}):
                 operation.status = desired
                 operation.reason = operation_report.reason
             seen_operations[occurrence.region_id].add(

@@ -95,8 +95,8 @@ class ExplorationRuntime:
             state = self.ledger.states.get(task.state_id)
             if state is not None and state.inventory_passes == 1:
                 result["instruction"] = (
-                    "将当前截图与已登记内容逐项对照，提交保留原项并"
-                    "补入任何遗漏的完整 page_report；本轮不执行动作。"
+                    "将当前截图与已登记内容逐项对照，原样保留已有操作的 "
+                    "handling，并补入任何遗漏的完整 page_report；本轮不执行动作。"
                 )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)

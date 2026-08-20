@@ -7,6 +7,7 @@ from gui_rewalk.src.core.explore.contracts import parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
+from gui_rewalk.src.core.explore.models import PageState, Transition
 from gui_rewalk.src.core.explore.regions import merge_region_identity
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
 from gui_rewalk.src.core.explore.tasks import TaskScheduler
@@ -147,6 +148,24 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert ledger.states["s1"].survey_complete is True
     assert ledger.operations["o1"].status == "pending"
     assert ledger.operation_task("o1").status == "pending"
+
+    routed = ledger.clone()
+    routed.states["s2"] = PageState(
+        state_id="s2", page_id="p1", name="运行中",
+        summary="秒表运行后的状态", screenshot_ref="screenshots/running.png",
+        survey_complete=True, inventory_passes=2,
+    )
+    routed.pages["p1"].state_ids.append("s2")
+    routed.transitions.append(Transition(
+        transition_id="e1", source_state_id="s1", target_state_id="s2",
+        attempt_id="a1", action={"kind": "click", "target": "开始按钮"},
+        visible_result="秒表开始运行",
+    ))
+    routed.current_state_id = "s2"
+    routed.current_task_id = ""
+    chosen = TaskScheduler().choose(routed)
+    assert chosen.operation_id == "o1"
+    assert chosen.status == "active"
 
     incomplete_report = parse_turn(
         _turn(screen=_known_screen(), page_report=_report(include_start=False)),

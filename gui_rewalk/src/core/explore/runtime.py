@@ -25,7 +25,7 @@ from .status import (
     recent_actions,
     render_status_bar,
 )
-from .tasks import TaskScheduler
+from .tasks import TaskScheduler, task_source_states
 
 
 @dataclass(frozen=True)
@@ -108,6 +108,13 @@ class ExplorationRuntime:
                 "target": operation.target if operation else "",
                 "known_reason": operation.reason if operation else "",
             })
+            source_states = sorted(task_source_states(self.ledger, task))
+            result["source_state_refs"] = source_states
+            if self.ledger.current_state_id not in source_states:
+                result["instruction"] = (
+                    "当前不在操作来源状态；先根据截图和已知页面图执行一个 "
+                    "purpose=route 的导航动作，真实到达来源后再执行该操作。"
+                )
         return result
 
     def _shared_region_cards(self) -> List[Dict[str, Any]]:

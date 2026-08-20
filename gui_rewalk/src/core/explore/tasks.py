@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 
 from .ledger import ExplorationLedger
 from .models import Task
@@ -16,6 +16,8 @@ def state_distances(ledger: ExplorationLedger, source_state_id: str) -> Dict[str
     for transition in ledger.transitions:
         adjacency.setdefault(transition.source_state_id, []).append(
             transition.target_state_id)
+        adjacency.setdefault(transition.target_state_id, []).append(
+            transition.source_state_id)
     while queue:
         current = queue.popleft()
         for target in adjacency.get(current, []):
@@ -24,6 +26,18 @@ def state_distances(ledger: ExplorationLedger, source_state_id: str) -> Dict[str
             distances[target] = distances[current] + 1
             queue.append(target)
     return distances
+
+
+def task_source_states(ledger: ExplorationLedger, task: Task) -> Set[str]:
+    if task.kind != "explore_operation" or not task.operation_id:
+        return {task.state_id} if task.state_id else set()
+    operation = ledger.operations.get(task.operation_id)
+    states = {
+        ledger.occurrences[item].state_id
+        for item in (operation.source_occurrence_ids if operation else [])
+        if item in ledger.occurrences
+    }
+    return states or ({task.state_id} if task.state_id else set())
 
 
 class TaskScheduler:
@@ -46,13 +60,21 @@ class TaskScheduler:
             ledger.current_task_id = ""
             return None
         distances = state_distances(ledger, ledger.current_state_id)
-        reachable = [task for task in candidates if task.state_id in distances]
-        if not reachable:
-            ledger.current_task_id = ""
-            return None
+        def distance(task: Task) -> Optional[int]:
+            values = [
+                distances[state_id]
+                for state_id in task_source_states(ledger, task)
+                if state_id in distances
+            ]
+            return min(values) if values else None
+
+        def scheduling_key(task: Task) -> tuple[bool, int, int]:
+            hops = distance(task)
+            return hops is None, hops or 0, task.created_seq
+
         task = min(
-            reachable,
-            key=lambda item: (distances[item.state_id], item.created_seq),
+            candidates,
+            key=scheduling_key,
         )
         task.status = "active"
         ledger.current_task_id = task.task_id
@@ -100,4 +122,4 @@ class TaskScheduler:
         return gaps
 
 
-__all__ = ["TaskScheduler", "state_distances"]
+__all__ = ["TaskScheduler", "state_distances", "task_source_states"]

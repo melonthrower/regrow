@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from .ledger import ExplorationLedger
 from .models import Task
-from .tasks import state_distances
+from .tasks import state_distances, task_source_states
 
 
 def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
@@ -24,6 +24,11 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
     if operation is None:
         return f"探索未知操作 {task.operation_id}"
     region = ledger.regions.get(operation.region_id)
+    if ledger.current_state_id not in task_source_states(ledger, task):
+        return (
+            f"先导航到操作来源，再探索 {region.name if region else operation.region_id} "
+            f"中的“{operation.action} {operation.target}”"
+        )
     return (
         f"探索 {region.name if region else operation.region_id} 中的“"
         f"{operation.action} {operation.target}”"

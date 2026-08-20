@@ -13,6 +13,8 @@
 - `recover`：处理遮挡或恢复目标应用。
 
 `execute` 必须绑定当前状态栏给出的 `operation_ref`。框架只检查合同和来源 State，不另设点击语义复核器。
+若当前不在该 Operation 的任一已登记来源 State，状态栏保留原任务并明确要求先执行 `route`；路由成功只更新位置与连接，
+不结算或替换原 Operation 任务。
 
 ## 前后证据
 

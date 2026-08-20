@@ -88,7 +88,7 @@ def test_record_only_operation_is_persisted_without_becoming_a_task() -> None:
 
     restored = AutonomousEntryLedger.from_snapshot(ledger.snapshot())
     restored_record = restored.get("ae1")
-    assert restored.snapshot()["schema"] == "gui_rewalk.autonomous_entries.v7"
+    assert restored.snapshot()["schema"] == "gui_rewalk.autonomous_entries.v8"
     assert restored_record.status is EntryStatus.RECORDED
     assert restored_record.task_eligible is False
 
@@ -484,7 +484,7 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
     assert record.required_states == ["rs1", "rs2"]
 
     snapshot = ledger.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v7"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v8"
     assert snapshot["entries"][0]["operation"] == "Dismiss dialog"
     assert snapshot["entries"][0]["subject"] == "Dialog"
     assert snapshot["entries"][0]["equivalent_occurrences"] == [{
@@ -599,3 +599,28 @@ def test_agent_page_update_does_not_reuse_an_unverified_representative() -> None
         )
 
     assert [entry.entry_id for entry in ledger.entries] == ["ae1"]
+
+
+def test_invalidated_entry_keeps_discovery_evidence_without_rescheduling() -> None:
+    ledger = AutonomousEntryLedger()
+    entry_id = ledger.record_agent_update(
+        page_name="Home",
+        region_name="Main",
+        frame_id="frame-1",
+        source_state_id="state-home",
+        discovery_screenshot_path="entry_discovery_frames/000001/screenshot.png",
+        observations=[{"target": "Unknown icon"}],
+    ).added[0]
+
+    record = ledger.mark_invalidated(
+        entry_id,
+        reason="Neither the discovery frame nor the current frame shows it.",
+    )
+    restored = AutonomousEntryLedger.from_snapshot(ledger.snapshot()).get(
+        entry_id)
+
+    assert record.status == EntryStatus.INVALIDATED
+    assert record.task_eligible is False
+    assert restored.status == EntryStatus.INVALIDATED
+    assert restored.task_eligible is False
+    assert restored.discovery_screenshot_path.endswith("screenshot.png")

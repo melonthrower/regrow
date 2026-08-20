@@ -19,6 +19,7 @@ class EntryStatus(str, Enum):
     VERIFIED = "verified"
     UNRESOLVED = "unresolved"
     INFERRED = "inferred"
+    INVALIDATED = "invalidated"
 
 
 def _key(value: Any) -> str:
@@ -61,6 +62,7 @@ class EntryRecord:
     temporary_bbox_1000: Optional[Tuple[float, float, float, float]] = None
     bbox_frame_id: str = ""
     discovery_source: str = "main_agent_page_update"
+    discovery_screenshot_path: str = ""
     observation_count: int = 1
     attempt_count: int = 0
     last_result: str = ""
@@ -140,6 +142,7 @@ class AutonomousEntryLedger:
         source_state_id: str = "",
         owner_region_ref: str = "",
         representative_occurrence_ref: str = "",
+        discovery_screenshot_path: str = "",
         required_state_ref: str = "",
         required_page_modes: Optional[Mapping[str, str]] = None,
     ) -> EntryUpdateDelta:
@@ -151,6 +154,8 @@ class AutonomousEntryLedger:
         owner_region_ref = str(owner_region_ref or "").strip()
         representative_occurrence_ref = str(
             representative_occurrence_ref or "").strip()
+        discovery_screenshot_path = str(
+            discovery_screenshot_path or "").strip()
         required_state_ref = str(required_state_ref or "").strip()
         normalized_page_modes = {
             _required_text(name, "page mode name")[:160]:
@@ -242,6 +247,12 @@ class AutonomousEntryLedger:
             ), None)
             if exact_existing is not None:
                 exact_existing.observation_count += 1
+                if (
+                    discovery_screenshot_path
+                    and not exact_existing.discovery_screenshot_path
+                ):
+                    exact_existing.discovery_screenshot_path = (
+                        discovery_screenshot_path)
                 bbox = _bbox(raw.get("bbox_1000"))
                 if bbox is not None:
                     exact_existing.temporary_bbox_1000 = bbox
@@ -327,6 +338,7 @@ class AutonomousEntryLedger:
                 temporary_bbox_1000=bbox,
                 bbox_frame_id=frame_id if bbox is not None else "",
                 discovery_source="main_agent_page_update",
+                discovery_screenshot_path=discovery_screenshot_path,
                 source_state_id=source_state_id,
                 source_state_ids=[source_state_id] if source_state_id else [],
                 owner_region_ref=owner_region_ref,
@@ -732,9 +744,23 @@ class AutonomousEntryLedger:
             record, outcome="unreachable", result=record.last_result)
         return record
 
+    def mark_invalidated(
+        self, entry_id: str, *, reason: str,
+    ) -> EntryRecord:
+        """Retire a candidate rejected by two-frame discovery verification."""
+        record = self.get(entry_id)
+        record.status = EntryStatus.INVALIDATED
+        record.task_eligible = False
+        record.last_result = str(
+            reason or "discovery screenshot did not support the candidate"
+        ).strip()[:500]
+        self._remember_result(
+            record, outcome="invalidated", result=record.last_result)
+        return record
+
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_entries.v7",
+            "schema": "gui_rewalk.autonomous_entries.v8",
             "next_action": self._next_action,
             "entries": [entry.serializable() for entry in self.entries],
             "pending_actions": [asdict(item) for item in self.pending_actions],
@@ -801,6 +827,8 @@ class AutonomousEntryLedger:
                 temporary_bbox_1000=None,
                 bbox_frame_id="",
                 discovery_source=str(raw.get("discovery_source") or "resume"),
+                discovery_screenshot_path=str(
+                    raw.get("discovery_screenshot_path") or "").strip(),
                 observation_count=max(1, int(raw.get("observation_count") or 1)),
                 attempt_count=max(0, int(raw.get("attempt_count") or 0)),
                 last_result=str(raw.get("last_result") or "").strip(),
@@ -859,6 +887,8 @@ class AutonomousEntryLedger:
             if record.status is EntryStatus.RECORDED:
                 record.task_eligible = False
                 record.exploration_policy = "record_only"
+            if record.status is EntryStatus.INVALIDATED:
+                record.task_eligible = False
             if record.representative_entry_id:
                 record.task_eligible = False
             if record.same_operation_source_entry_id:

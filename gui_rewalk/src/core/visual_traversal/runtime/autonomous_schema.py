@@ -253,7 +253,8 @@ _ENTRY_REVIEW_SCHEMA = {
             "description": (
                 "Every original candidate that is visible enough to judge but "
                 "has no command-relevant operation semantics, or is static, "
-                "decorative, external, unsafe or irreversible. A useful shallow "
+                "decorative or external. A useful shallow, unsafe, irreversible "
+                "or externally consequential "
                 "operation is record-only; a useful temporarily unavailable "
                 "candidate is deferred. Use the exact original "
                 "Region, operation and target; do not add screenshot controls that the "
@@ -283,7 +284,9 @@ _ENTRY_REVIEW_SCHEMA = {
                 "remain in the formal operation inventory, but whose direct "
                 "effect is already clear enough that a dedicated traversal "
                 "task would add little structural evidence. These are observed "
-                "operations, not verified effects or routes."
+                "operations, not verified effects or routes. Recording an "
+                "unsafe, irreversible or externally consequential operation "
+                "does not authorize its execution."
             ),
         },
         "deferred_entries": {
@@ -373,6 +376,22 @@ ENTRY_REVIEW_RESPONSE_SCHEMA = {
         "independent_entries", "record_only_entries", "non_task_entries",
         "deferred_entries", "deferred_regions", "reason_consistent", "reason",
     ],
+    "additionalProperties": False,
+}
+ENTRY_PRESENCE_REVIEW_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "discovery_presence": {
+            "type": "string",
+            "enum": ["supported", "unsupported", "uncertain"],
+        },
+        "current_presence": {
+            "type": "string",
+            "enum": ["present", "missing", "uncertain"],
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": ["discovery_presence", "current_presence", "reason"],
     "additionalProperties": False,
 }
 RESPONSE_SCHEMA: Dict[str, Any] = {

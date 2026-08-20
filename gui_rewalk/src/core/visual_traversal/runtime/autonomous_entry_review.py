@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import os
 from typing import Any, Dict, List, Optional, Sequence
 
 from .autonomous_context import _entry_equivalence_candidates
@@ -333,11 +334,12 @@ def _review_registered_entry_dispute(
         verdict: str,
         feedback: str,
         *,
+        ledger_changed: bool = False,
         reviewer_output: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "verdict": verdict,
-            "ledger_changed": False,
+            "ledger_changed": ledger_changed,
             "feedback": feedback,
         }
         if reviewer_output is not None:
@@ -348,6 +350,9 @@ def _review_registered_entry_dispute(
     entry_id = str(arguments.get("subject") or "").strip()
     observed_problem = str(
         arguments.get("observed_problem") or "").strip()
+    problem_type = str(
+        arguments.get("problem_type") or "semantic_mismatch"
+    ).strip().casefold()
     if task is None or task.task_type != "explore_entry" or not task.entry_id:
         return result(
             "not_reviewed",
@@ -410,6 +415,138 @@ def _review_registered_entry_dispute(
         _page_key(entry.region_name))
     if isinstance(bbox_record, dict) and bbox_record.get("bbox_1000"):
         review_region["bbox_1000"] = deepcopy(bbox_record["bbox_1000"])
+
+    if problem_type == "target_not_found":
+        current_state_id = str(
+            getattr(state, "current_state_id", "") or "").strip()
+        source_state_ids = {
+            str(state_id or "").strip()
+            for state_id in [entry.source_state_id, *entry.source_state_ids]
+            if str(state_id or "").strip()
+        }
+        if not current_state_id or current_state_id not in source_state_ids:
+            return result(
+                "not_reviewed",
+                "The target-not-found claim was recorded, but the current "
+                "State is not one of this Entry's accepted source States. "
+                "Restore an accepted source State before comparing visual "
+                "presence.",
+            )
+        discovery_path = str(
+            entry.discovery_screenshot_path or "").strip()
+        if discovery_path and not os.path.isabs(discovery_path):
+            discovery_path = os.path.join(host.output_root, discovery_path)
+        if not discovery_path or not os.path.isfile(discovery_path):
+            return result(
+                "not_reviewed",
+                "This Entry predates fixed discovery-frame evidence, so the "
+                "framework cannot safely decide whether it was hallucinated. "
+                "The original Entry remains unchanged.",
+            )
+        presence_reviewer = host.entry_presence_reviewer
+        if not callable(presence_reviewer):
+            return result(
+                "not_reviewed",
+                "The independent two-frame Entry reviewer is unavailable; "
+                "the original Entry remains unchanged.",
+            )
+        try:
+            with open(discovery_path, "rb") as stream:
+                discovery_screenshot = stream.read()
+            reviewer_output = presence_reviewer({
+                "discovery_screenshot": discovery_screenshot,
+                "current_screenshot": screenshot,
+                "entry": {
+                    "entry_id": entry.entry_id,
+                    "region_name": entry.region_name,
+                    "operation": entry.operation or entry.target,
+                    "target": entry.target,
+                },
+                "owner_region": {
+                    "name": review_region.get("name") or entry.region_name,
+                    "summary": review_region.get("summary") or "",
+                },
+                "main_agent_observation": observed_problem,
+            })
+        except Exception:
+            return result(
+                "not_reviewed",
+                "The independent two-frame Entry reviewer did not return a "
+                "usable judgment; the original Entry remains unchanged.",
+            )
+        if not isinstance(reviewer_output, dict):
+            return result(
+                "not_reviewed",
+                "The independent two-frame Entry reviewer returned invalid "
+                "output; the original Entry remains unchanged.",
+            )
+        discovery_presence = str(
+            reviewer_output.get("discovery_presence") or "").strip()
+        current_presence = str(
+            reviewer_output.get("current_presence") or "").strip()
+        reviewer_reason = str(
+            reviewer_output.get("reason") or "").strip()
+        if (
+            discovery_presence not in {
+                "supported", "unsupported", "uncertain",
+            }
+            or current_presence not in {"present", "missing", "uncertain"}
+            or not reviewer_reason
+        ):
+            return result(
+                "not_reviewed",
+                "The independent two-frame Entry reviewer returned invalid "
+                "fields; the original Entry remains unchanged.",
+                reviewer_output=deepcopy(reviewer_output),
+            )
+        if (
+            discovery_presence == "unsupported"
+            and current_presence == "missing"
+        ):
+            host.entry_ledger.mark_invalidated(
+                entry.entry_id,
+                reason=(
+                    "The accepted discovery frame did not visually support "
+                    "the registered target, and the exact source State still "
+                    f"does not show it. Reviewer reason: {reviewer_reason}"
+                ),
+            )
+            return result(
+                "invalidated_hallucination",
+                "The exact Entry was retired as a hallucinated discovery: "
+                "the main Agent failed to locate it in an accepted source "
+                "State, and the independent two-frame review found no support "
+                f"in either screenshot. Reviewer reason: {reviewer_reason}",
+                ledger_changed=True,
+                reviewer_output=deepcopy(reviewer_output),
+            )
+        if current_presence == "present":
+            verdict = "localization_retry"
+            feedback = (
+                "The target remains visible in the current source State. "
+                "Keep the Entry and retry localization once using the current "
+                f"visual evidence. Reviewer reason: {reviewer_reason}"
+            )
+        elif discovery_presence == "supported":
+            verdict = "state_changed"
+            feedback = (
+                "The discovery screenshot supports the Entry, but the current "
+                "source-State screenshot does not show it. Keep the Entry and "
+                "restore the relevant local UI condition or defer the task. "
+                f"Reviewer reason: {reviewer_reason}"
+            )
+        else:
+            verdict = "presence_uncertain"
+            feedback = (
+                "The two screenshots do not support safe invalidation. Keep "
+                "the Entry as unresolved evidence and move on after recording "
+                f"the gap. Reviewer reason: {reviewer_reason}"
+            )
+        return result(
+            verdict,
+            feedback,
+            reviewer_output=deepcopy(reviewer_output),
+        )
 
     reviewer = host.entry_reviewer
     if not callable(reviewer):

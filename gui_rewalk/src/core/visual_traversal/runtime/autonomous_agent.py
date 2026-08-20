@@ -30,6 +30,7 @@ from .autonomous_prompt import (
     build_prompt,
 )
 from .autonomous_protocol import (
+    ENTRY_PRESENCE_REVIEW_PROMPT,
     ENTRY_REVIEW_SPECIALIST_PROMPT,
     PAGE_ONLY_IDENTITY_RESPONSE_SCHEMA,
     PAGE_ONLY_IDENTITY_SPECIALIST_PROMPT,
@@ -48,6 +49,7 @@ from .autonomous_region_tools import (
     REGION_REVIEW_SCHEMA,
 )
 from .autonomous_schema import (
+    ENTRY_PRESENCE_REVIEW_RESPONSE_SCHEMA,
     ENTRY_REVIEW_RESPONSE_SCHEMA,
     RESPONSE_SCHEMA,
     _require_model_reason,
@@ -901,6 +903,36 @@ class CodexAutonomousAgent:
             screenshots=screenshots,
             response_schema=ENTRY_REVIEW_RESPONSE_SCHEMA,
             system_prompt=ENTRY_REVIEW_SPECIALIST_PROMPT,
+        )
+
+    def review_entry_presence(
+        self, request: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Compare one Entry's accepted discovery frame with the current frame."""
+        discovery = request.get("discovery_screenshot")
+        current = request.get("current_screenshot")
+        if not isinstance(discovery, (bytes, bytearray)) or not discovery:
+            raise RuntimeError("entry discovery screenshot is unavailable")
+        if not isinstance(current, (bytes, bytearray)) or not current:
+            raise RuntimeError("current entry screenshot is unavailable")
+        proposal = {
+            "entry": request.get("entry") or {},
+            "owner_region": request.get("owner_region") or {},
+            "main_agent_observation": (
+                request.get("main_agent_observation") or ""
+            ),
+            "image_order": [
+                "图1：该入口首次通过复核时的完整截图",
+                "图2：同一来源状态下本次定位失败的当前完整截图",
+            ],
+        }
+        return self.invoke_specialist(
+            tool_name="entry_presence_reviewer",
+            prompt="入口存在性复核：\n" + json.dumps(
+                proposal, ensure_ascii=False),
+            screenshots=[bytes(discovery), bytes(current)],
+            response_schema=ENTRY_PRESENCE_REVIEW_RESPONSE_SCHEMA,
+            system_prompt=ENTRY_PRESENCE_REVIEW_PROMPT,
         )
 
     def decide(

@@ -860,6 +860,8 @@ def project_autonomous_inventory(
     for raw in entries:
         if not isinstance(raw, dict):
             raise ValueError("each autonomous Entry must be an object")
+        if _text(raw.get("status")) == "invalidated":
+            continue
         entry_id = _text(raw.get("entry_id"))
         page_name = _text(raw.get("page_name"))
         region_name = _text(raw.get("region_name"))

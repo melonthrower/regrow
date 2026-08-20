@@ -12122,7 +12122,10 @@ def test_exact_entry_dispute_needs_reconciliation_before_ledger_change(
     assert len(requests) == 1
     assert requests[0]["entry_dispute"]["entry_id"] == entry_id
     assert requests[0]["candidates"] == [{
-        "region_name": "Main", "target": "Name input field",
+        "region_name": "Main",
+        "target": "Name input field",
+        "operation": "Name input field",
+        "subject": "Main",
     }]
     record = runtime.entry_ledger.get(entry_id)
     assert record.status.value == "discovered"
@@ -12180,6 +12183,96 @@ def test_entry_dispute_reviewer_retention_preserves_task(
     review = history[-1]["tool_result"]["data"]["entry_review"]
     assert review["verdict"] == "retained_entry"
     assert review["ledger_changed"] is False
+
+
+def test_missing_entry_is_invalidated_only_after_two_frame_review(
+    tmp_path,
+) -> None:
+    runtime, screenshot, entry_id = _reviewable_entry_dispute_runtime(
+        tmp_path)
+    record = runtime.entry_ledger.get(entry_id)
+    current_state_id = runtime.region_states["alarm editor"].current_state_id
+    assert current_state_id
+    record.source_state_id = current_state_id
+    record.source_state_ids = [current_state_id]
+    record.discovery_screenshot_path = (
+        runtime.writer.save_entry_discovery_frame(_png("navy")))
+    requests = []
+
+    def presence_reviewer(request):
+        requests.append(request)
+        return {
+            "discovery_presence": "unsupported",
+            "current_presence": "missing",
+            "reason": (
+                "Neither full screenshot contains a visible control matching "
+                "the registered Unknown icon target inside Main."
+            ),
+        }
+
+    runtime.entry_presence_reviewer = presence_reviewer
+    turn = _turn(
+        "Alarm editor",
+        action="CALL_TOOL",
+        identity="known",
+        tool_name="report_record_error",
+        tool_arguments={
+            "kind": "entry",
+            "subject": entry_id,
+            "observed_problem": (
+                "I scanned the Main Region in the recorded source State and "
+                "the registered target is absent."
+            ),
+            "problem_type": "target_not_found",
+        },
+    )
+    history = []
+
+    loop._dispatch_tool_call(
+        runtime, turn, screenshot, "Alarm editor", history)
+
+    assert len(requests) == 1
+    assert requests[0]["discovery_screenshot"] == _png("navy")
+    assert requests[0]["current_screenshot"] == screenshot
+    assert record.status.value == "invalidated"
+    assert record.task_eligible is False
+    review = history[-1]["tool_result"]["data"]["entry_review"]
+    assert review["verdict"] == "invalidated_hallucination"
+    assert review["ledger_changed"] is True
+
+
+def test_reviewed_entry_commit_saves_fixed_discovery_frame(tmp_path) -> None:
+    runtime, screenshot, _entry_id = _reviewable_entry_dispute_runtime(
+        tmp_path)
+    scene = loop.ObservedScene(
+        state_id=runtime.region_states["alarm editor"].current_state_id,
+        screenshot=screenshot,
+        page_name="Alarm editor",
+        is_new=False,
+    )
+
+    assert loop._apply_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Alarm editor",
+            regions=[],
+            new_entries=[{
+                "region_name": "Main",
+                "operation": "open",
+                "target": "Open details",
+            }],
+        ),
+        scene,
+        screenshot,
+        [],
+    ) == ""
+
+    record = next(
+        item for item in runtime.entry_ledger.entries
+        if item.target == "Open details")
+    evidence_path = Path(record.discovery_screenshot_path)
+    assert evidence_path.is_file()
+    assert evidence_path.read_bytes() == screenshot
 
 
 def test_entry_dispute_cannot_reclassify_a_different_task_entry(

@@ -278,6 +278,8 @@ class AutonomousTraversalRuntime:
             decision_agent, "map_region_partitions", None)
         self.entry_reviewer = getattr(
             decision_agent, "review_entry_candidates", None)
+        self.entry_presence_reviewer = getattr(
+            decision_agent, "review_entry_presence", None)
         self.click_reviewer = getattr(decision_agent, "review_click", None)
         self.interruption_reviewer = getattr(
             decision_agent, "review_interruption", None)

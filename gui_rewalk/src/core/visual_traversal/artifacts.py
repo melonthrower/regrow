@@ -40,12 +40,15 @@ class ArtifactWriter:
         self.screenshots_dir = os.path.join(output_root, "screenshots")
         self.nodes_dir = os.path.join(output_root, "node_artifacts")
         self.action_attempts_dir = os.path.join(output_root, "action_attempts")
+        self.entry_discovery_dir = os.path.join(
+            output_root, "entry_discovery_frames")
         self.target_grounding_dir = os.path.join(output_root, "target_grounding_attempts")
         self.block_identity_dir = os.path.join(output_root, "block_identity_attempts")
         os.makedirs(self.screenshots_dir, exist_ok=True)
         os.makedirs(self.nodes_dir, exist_ok=True)
         self._target_grounding_sequence = 0
         self._block_identity_sequence = 0
+        self._entry_discovery_sequence = 0
         existing_attempts = (
             os.listdir(self.target_grounding_dir)
             if os.path.isdir(self.target_grounding_dir) else [])
@@ -60,6 +63,11 @@ class ArtifactWriter:
             if prefix.isdigit():
                 self._block_identity_sequence = max(
                     self._block_identity_sequence, int(prefix))
+        for name in (os.listdir(self.entry_discovery_dir)
+                     if os.path.isdir(self.entry_discovery_dir) else []):
+            if str(name).isdigit():
+                self._entry_discovery_sequence = max(
+                    self._entry_discovery_sequence, int(name))
         self._index: Dict[str, Dict[str, Any]] = {}
         index_path = os.path.join(self.nodes_dir, "node_index.json")
         if os.path.isfile(index_path):
@@ -102,6 +110,19 @@ class ArtifactWriter:
         if replace or not os.path.exists(path):
             with open(path, "wb") as f:
                 f.write(screenshot_bytes)
+        return path
+
+    def save_entry_discovery_frame(self, screenshot_bytes: bytes) -> str:
+        """Persist one immutable full frame used to accept an Entry batch."""
+        self._entry_discovery_sequence += 1
+        frame_dir = os.path.join(
+            self.entry_discovery_dir,
+            f"{self._entry_discovery_sequence:06d}",
+        )
+        os.makedirs(frame_dir, exist_ok=False)
+        path = os.path.join(frame_dir, "screenshot.png")
+        with open(path, "wb") as stream:
+            stream.write(screenshot_bytes)
         return path
 
     def save_target_grounding_attempt(

@@ -577,6 +577,9 @@ class NaturalExplorationMap:
                 "subject": str(arguments["subject"]).strip()[:200],
                 "observed_problem": str(
                     arguments["observed_problem"]).strip()[:500],
+                "problem_type": str(
+                    arguments.get("problem_type") or "semantic_mismatch"
+                ).strip()[:80],
                 "proposed_correction": str(
                     arguments.get("proposed_correction") or "").strip()[:500],
             }

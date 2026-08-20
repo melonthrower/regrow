@@ -1086,7 +1086,13 @@ def test_completion_summary_derives_region_children_without_agent_status(
 
     summary = _completion_summary(runtime)
 
-    assert summary["entry_totals"] == {"complete": 1, "open": 0, "gap": 1}
+    assert summary["entry_totals"] == {
+        "complete": 1,
+        "recorded": 0,
+        "invalidated": 0,
+        "open": 0,
+        "gap": 1,
+    }
     region = summary["pages"][0]["regions"][0]
     assert region["status"] == "partial"
     assert summary["pages"][0]["status"] == "partial"

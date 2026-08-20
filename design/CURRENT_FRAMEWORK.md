@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-19
+最后更新：2026-08-20
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -112,7 +112,7 @@ uncertain，不为遮挡物新建 Region。
 `coverage_complete=true` 而尚无成功入口覆盖审计时，scheduler 进入一次 `review_entries`。无状态独立 Entry Reviewer
 对照最新整图、精确候选列表、待审 Region 和主 Agent 理由，批量分类会打开应用主要功能表面的项目，并补充本轮
 已登记 Region 中明显漏报的可见操作。每个原候选必须且只能进入四类之一：`independent_entries` 建立待探索入口，
-`record_only_entries` 正式记录命令相关但结构浅显的操作，`deferred_entries` 延期，`non_task_entries` 丢弃。
+`record_only_entries` 正式记录命令相关但无需自主执行的操作，包含结构浅显、危险、不可逆或有外部效果的操作；记录不授权执行。`deferred_entries` 延期，`non_task_entries` 只丢弃静态、装饰、应用外或无命令语义的项。
 `independent_entries` 与 `record_only_entries` 都可补充截图中明确漏报项，不另设 `missed_entries`。候选列表不是
 可见控件的封闭集合，Reviewer 必须逐项核对 R 框内同一组件组的可见交互项。普通候选批仍只使用这一次既有 Reviewer
 调用；仅“无候选但请求完成”的 Region 会新增一次同类审计。Reviewer 同时记录主 Agent 的功能结论是否与保留/剔除
@@ -131,8 +131,8 @@ Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保�
 入口复核器直接查看当前完整截图、精确的正式 Region、主 Agent 候选和已有入口；它先独立扫描
 `coverage_audit_regions` 中可能交互的组件组，再比较候选，不能把“主 Agent 没报候选”当成“没有入口”。只有直接结果会
 显露新功能表面或控件组、改变其他区域结果，或解决明确交互歧义的操作才进入任务；内容详情、选择或编辑模式、菜单和
-对话框属于新功能表面。对用户命令有意义、但只产生浅显局部状态、连续值、选择成员或内容位置变化的操作仍写入正式
-Entry 账本，状态为 `recorded`、`task_eligible=false`，不派发探索。搜索或筛选若会形成可继续操作的结果集合，仍进入探索。
+对话框属于新功能表面。对用户命令有意义、但只产生浅显局部状态、连续值、选择成员、内容位置或待提交表单字段变化的操作仍写入正式
+Entry 账本，状态为 `recorded`、`task_eligible=false`，不派发探索。危险、不可逆或有外部效果的命令相关操作也只记录，不能成为自主任务；搜索或筛选若会形成可继续操作的结果集合，仍进入探索。
 这条路径不接入 OmniParser、本地控件检测框、SoM 或第二套
 视觉清单，Region 与入口结论仍来自 VLM 对整图和框架账本的裁决。每个
 `coverage_complete=true` Region 必须有 accepted audit 才能完成；审计及其 `coverage_basis` 持久化在
@@ -341,14 +341,12 @@ reason 中承认 Name、Repeat 等是当前 Alarm 的内部控件，却把它们
 因此当前 live 失败已从 Region/纠错状态机下移到 Entry 语义边界：内部控件不得成为遍历任务，且 Reviewer 自身理由与
 retain/drop/defer 裁决之间尚无可认证的一致性门。证据在
 `artifacts/clock_review_feedback_live_20260808_210342_evidence/`。
-当前 shared contract 已增加精确的 false-positive Entry 恢复：仅当框架正在派发 `explore_entry`、主 Agent 已回到该
-Entry 的来源 Page，且 `report_record_error(kind=entry, subject=<当前 entry_id>)` 引用的 owner Region 仍与正式
-Region Registry 绑定时，runtime 才把最新完整截图、该精确候选和可见功能理由交给现有无状态 Entry Reviewer。
-Reviewer 的保留、延期、drop、理由一致性、非法输出或调用失败都只作为完整自然语言争议返回；单次精确复核不再调用
-账本状态修改器，已删除无生产调用的 `mark_reclassified_non_entry`。它不改变原 Entry 的状态或 `task_eligible`。
-原 Page、Region、entry_id、控件内容、观察记录和图边全部保持，当前 Entry 继续进入正式完成缺口。要改变正式
-Entry，必须回到普通 Page Entry 三轮协调并
-得到一致审计，或先取得新的 GUI 证据；该通道不能代替失败点击、暂时不可用、不可达或普通覆盖复核。
+精确 Entry 争议分为两类。`semantic_mismatch` 仍只把当前截图、精确候选和功能理由交给原 Entry Reviewer，单次意见不改账本。
+`target_not_found` 只有在主 Agent 已回到该 Entry 的精确来源 State、扫描 owner Region 后仍定位失败时才启用：每批入口首次
+通过审核时保存一张不可变完整发现帧，此时再由同一 Entry 复核角色比较发现帧和当前帧。发现帧支持而当前缺失表示界面条件
+变化，保留并恢复或延期；两图都可见表示定位失败，保留并重试；证据不确定时保留为未解决缺口。只有主 Agent 已定位失败，且
+独立双图复核同时判定发现帧不支持候选、当前来源 State 也缺失时，框架才把该 Entry 标为 `invalidated`。它保留原 Page、Region、
+entry_id、截图和理由作审计，但不再派发、不阻塞完成，也不进入能力目录；不会物理删除历史证据。
 采用该源码的 fresh Clock 已通过 autonomous 自身的完成门：World Clock、Alarms、Stopwatch、Timer 四页共有 13/13
 Region complete 且 13/13 Entry audit 为 `visual_entry_reviewer/complete`，最终 14 个 Entry 为 13 verified、1 inferred，
 没有 eligible Entry、pending correction/review、临时状态、finish rejection 或 task suspension；`stop_reason=model_finished`、
@@ -1324,8 +1322,8 @@ unapproved-Region reports remain absent.
   `state_ids`、经独立覆盖复核确认的 `visible_state_ids`、覆盖版本/来源、`entry_review_audits` 与 Region probe
   progress；顶层 `empty_region_surveys` 保存经无纠正空提案确认没有功能 Region 的精确 State。后者可保存已结算 input Element 的
   `covered_operations`，用于阻止仅更换参数值的同质重复。顶层 `scope_states` 只保存实际观察到的页面交互模式、临时选择成员、
-  真实转换和跨页面应用级状态；不枚举选择组合或隐藏能力配置。`autonomous_entries.json` v7 保存 Entry 的
-  `source_state_ids`、非初始页面模式要求及 `exploration_policy`；`record_only` 对应 `recorded` 终态且不进入任务队列。
+  真实转换和跨页面应用级状态；不枚举选择组合或隐藏能力配置。`autonomous_entries.json` v8 保存 Entry 的
+  `source_state_ids`、固定发现帧、非初始页面模式要求及 `exploration_policy`；`record_only` 对应 `recorded` 终态且不进入任务队列，双图证据否定的候选对应 `invalidated` 终态。
   resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
   缺少 accepted audit 的 completed Region 也会重新进入覆盖复核。
 - `--autonomous_test_target_edge 'SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION'`：仅限 fresh

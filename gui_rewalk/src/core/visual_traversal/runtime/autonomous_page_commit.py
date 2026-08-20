@@ -888,6 +888,7 @@ def _apply_main_agent_page_update(
         host.protocol_map.upsert_regions(canonical_page, updated_regions)
 
     source_state_id = scene.state_id
+    discovery_screenshot_path = ""
     regions_with_rejected_entries = set()
     for index, raw in enumerate(update.new_entries):
         normalized, rejection = _normalize_new_entry_item(raw, index)
@@ -995,6 +996,7 @@ def _apply_main_agent_page_update(
                 source_state_id=source_state_id,
                 owner_region_ref=owner_ref,
                 representative_occurrence_ref=owner_occurrence_ref,
+                discovery_screenshot_path=discovery_screenshot_path,
                 required_state_ref=required_state_ref,
                 required_page_modes=(
                     host.scope_state_ledger.current_page_mode_requirements(
@@ -1008,6 +1010,13 @@ def _apply_main_agent_page_update(
                 variant_name=host.protocol_map.current_variant,
                 equivalent_to_region_ref=owner_ref,
             )
+            if delta.added and not discovery_screenshot_path:
+                discovery_screenshot_path = (
+                    host.writer.save_entry_discovery_frame(screenshot))
+                for entry_id in delta.added:
+                    host.entry_ledger.get(
+                        entry_id).discovery_screenshot_path = (
+                            discovery_screenshot_path)
         except (KeyError, ValueError) as exc:
             rejected_items.append(_page_update_item_rejection(
                 "new_entry", index, raw, error_code="entry_update_rejected",

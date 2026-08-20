@@ -729,6 +729,41 @@ def test_record_only_entry_projects_to_the_operation_catalog() -> None:
     }]
 
 
+def test_invalidated_entry_is_not_projected_as_an_operation() -> None:
+    graph = StateGraph("reader")
+    graph.add_state(
+        "reading", [], "reading.png", "reader",
+        page_name="Reading", page_id="reader.reading",
+        variant_id="default", perception_mode="autonomous_vlm",
+    )
+    entries = {
+        "schema": "gui_rewalk.autonomous_entries.v8",
+        "entries": [{
+            "entry_id": "ae-hallucinated",
+            "page_name": "Reading",
+            "region_name": "Content controls",
+            "target": "Imagined icon",
+            "status": "invalidated",
+            "task_eligible": False,
+            "source_state_id": "reading",
+            "source_state_ids": ["reading"],
+        }],
+        "pending_actions": [],
+    }
+    regions = {"region_groups": {"groups": [{
+        "region_ref": "rg-content-controls",
+        "representative": {
+            "page_name": "Reading",
+            "region_name": "Content controls",
+            "state_ids": ["reading"],
+        },
+        "occurrences": [],
+    }]}}
+
+    assert project_autonomous_inventory(graph, entries, regions) == 0
+    assert graph.graph.nodes["reading"]["elements"] == []
+
+
 def test_world_add_city_multi_variant_projection_uses_exact_occurrences(
     tmp_path,
 ):

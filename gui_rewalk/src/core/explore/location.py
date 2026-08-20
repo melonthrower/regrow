@@ -36,7 +36,14 @@ def bind_screen(
         )
 
     created_state = False
-    if screen.identity == "known":
+    exact_page = staged.pages.get(screen.page_ref)
+    exact_state = staged.states.get(screen.state_ref)
+    exact_known = (
+        exact_page is not None
+        and exact_state is not None
+        and exact_state.page_id == exact_page.page_id
+    )
+    if screen.identity == "known" or exact_known:
         page = staged.pages.get(screen.page_ref)
         state = staged.states.get(screen.state_ref)
         if page is None:

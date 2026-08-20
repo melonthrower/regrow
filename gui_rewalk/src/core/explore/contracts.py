@@ -106,19 +106,12 @@ def _parse_screen(raw: Any) -> Optional[ScreenReport]:
     identity = _text(raw.get("identity"), required=True, limit=30).casefold()
     if identity not in SCREEN_IDENTITIES:
         raise ValueError("screen.identity is invalid")
-    page_ref = _text(raw.get("page_ref"), limit=40)
-    state_ref = _text(raw.get("state_ref"), limit=40)
-    if identity == "new_page":
-        page_ref = ""
-        state_ref = ""
-    elif identity == "new_state":
-        state_ref = ""
     report = ScreenReport(
         identity=identity,
-        page_ref=page_ref,
+        page_ref=_text(raw.get("page_ref"), limit=40),
         page_name=_text(raw.get("page_name"), required=True, limit=160),
         page_summary=_text(raw.get("page_summary"), required=True),
-        state_ref=state_ref,
+        state_ref=_text(raw.get("state_ref"), limit=40),
         state_name=_text(raw.get("state_name"), required=True, limit=160),
         state_summary=_text(raw.get("state_summary"), required=True),
     )

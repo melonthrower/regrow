@@ -118,18 +118,32 @@ def test_contract_allows_empty_input_text():
     invented = parse_turn(_turn(screen={
         **_new_screen(), "page_ref": "model_page", "state_ref": "model_state",
     }), has_pending_action=False).screen
-    assert invented.page_ref == ""
-    assert invented.state_ref == ""
+    assert invented.page_ref == "model_page"
+    assert invented.state_ref == "model_state"
 
     new_state = parse_turn(_turn(screen={
         **_known_screen(), "identity": "new_state", "state_ref": "model_state",
     }), has_pending_action=False).screen
     assert new_state.page_ref == "p1"
-    assert new_state.state_ref == ""
+    assert new_state.state_ref == "model_state"
 
 
 def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     ledger = _seed_ledger()
+    repeated = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_known_screen(), "identity": "new_page",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/repeated.png",
+    )
+    assert repeated.ok
+    assert repeated.created_state is False
+    assert repeated.page_id == "p1"
+    assert repeated.state_id == "s1"
+    assert len(repeated.ledger.pages) == 1
+    assert len(repeated.ledger.states) == 1
+
     assert ledger.states["s1"].survey_complete is True
     assert ledger.operations["o1"].status == "pending"
     assert ledger.operation_task("o1").status == "pending"

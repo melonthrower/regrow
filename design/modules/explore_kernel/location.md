@@ -12,8 +12,8 @@
 - `external` 由框架激活原桌面窗口或重新唤起目标应用，恢复过程不写页面和图边。
 - `location.py` 接受主 Agent 的 `new_page / new_state / known / uncertain`。`new_page` 不带任何引用，
   `new_state` 只引用已有 Page，`known` 引用已有 Page 和 State；持久编号只由框架分配。
-  若模型仍为新 Page 或新 State 自造编号，解析器直接丢弃这些编号，不为格式问题重复调用模型；
-  已知 Page/State 的引用仍严格核对账本。
+  若模型把已有 Page/State 的精确编号与 `new_page/new_state` 枚举误配，位置模块优先复用这组精确命中的引用，
+  不为枚举格式问题重复调用模型；引用未命中时才按 `new_page/new_state` 新建。这里不按名称或截图做模糊猜测。
 
 主要功能目的地是 Page 边界：顶层导航切换到另一主要功能时登记新 Page。State 只用于同一功能内
 后续可执行操作集或功能组织发生变化的情况。

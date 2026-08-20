@@ -11,6 +11,7 @@ from gui_rewalk.src.core.explore.location import bind_screen
 from gui_rewalk.src.core.explore.models import PageState, Transition
 from gui_rewalk.src.core.explore.regions import merge_region_identity
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+from gui_rewalk.src.core.explore.scope import ScopeGuard
 from gui_rewalk.src.core.explore.tasks import TaskScheduler
 
 
@@ -440,3 +441,105 @@ def test_runtime_accepts_natural_same_page_state_during_survey(tmp_path):
     assert len(runtime.ledger.states) == 2
     assert runtime.ledger.survey_task("s1").status == "cancelled"
     assert runtime.ledger.states["s2"].survey_complete is True
+
+
+def test_runtime_settles_external_result_before_recovery(tmp_path):
+    first = _turn(screen=_new_screen(), page_report=_report())
+    second = _turn(screen=_known_screen(), page_report=_report())
+    third = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    external = {
+        "app_scope": "external_app",
+        "strategy": "外部选择器已经出现，先结算入口再返回。",
+        "screen": None,
+        "previous_action": {
+            "outcome": "success",
+            "task_result": "completed",
+            "visible_result": "打开了系统选择器。",
+            "reason": "目标入口的外部效果已经可见。",
+        },
+        "page_report": None,
+        "action": None,
+        "finish": False,
+        "reason": "外部界面不写入目标应用地图。",
+    }
+    fifth = _turn(screen=_known_screen(), finish=True)
+    before = _png("white")
+    env = _Env(before, _png("gray"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=_Agent([
+            (first, False), (second, False), (third, False),
+            (external, True), (fifth, False),
+        ]),
+        max_actions=2,
+    )
+
+    class _RecoverScope:
+        last_reason = "测试中的委托外部界面"
+
+        def __init__(self):
+            self.calls = 0
+
+        def check(self):
+            return "target"
+
+        def recover(self):
+            self.calls += 1
+            env.observation = {"screenshot": before}
+            return env.observation
+
+    recovery = _RecoverScope()
+    runtime.scope = recovery
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert recovery.calls == 1
+    assert runtime.ledger.operation_task("o1").status == "done"
+    assert runtime.ledger.operations["o1"].status == "verified"
+    assert len(runtime.ledger.transitions) == 0
+
+
+def test_android_recovery_uses_back_before_relaunch():
+    class _Controller:
+        def current_activity(self):
+            return "com.google.android.deskclock/.DeskClock"
+
+    class _AndroidEnv:
+        platform = "android"
+        controller = _Controller()
+
+        def __init__(self):
+            self.actions = []
+
+        def step(self, action, pause=0):
+            self.actions.append((action, pause))
+            return {"screenshot": b"target"}
+
+        def _get_obs(self):
+            return {"screenshot": b"fallback"}
+
+    env = _AndroidEnv()
+    relaunches = []
+    guard = ScopeGuard(
+        env=env,
+        app_name="android_clock",
+        platform="Android",
+        relaunch_fn=lambda: relaunches.append(True),
+    )
+
+    observation = guard.recover()
+
+    assert observation == {"screenshot": b"target"}
+    assert env.actions == [({"action_type": "navigate_back"}, 1.0)]
+    assert relaunches == []

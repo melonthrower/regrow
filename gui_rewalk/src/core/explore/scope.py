@@ -47,6 +47,15 @@ class ScopeGuard:
 
     def recover(self) -> Any:
         """Return to the target app without creating traversal edges."""
+        if is_android(self.platform):
+            try:
+                observation = self.env.step(
+                    {"action_type": "navigate_back"}, pause=1.0) or {}
+                from gui_rewalk.src.core.graph.mobile_ops import is_app_foreground
+                if is_app_foreground(self.env, self.app_name) is True:
+                    return observation or self.env._get_obs()
+            except Exception:
+                pass
         if not is_android(self.platform) and self.desktop_window_owner is not None:
             try:
                 if self.desktop_window_owner.activate():

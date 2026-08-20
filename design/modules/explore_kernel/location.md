@@ -9,7 +9,8 @@
 
 - `scope.py` 读取 Android 前台任务归属或本次桌面运行绑定的窗口归属，只返回 `target / external / unknown`。
 - `unknown` 会进入主 Agent 当前轮的状态栏，由主 Agent根据截图判断；不会因最近动作类型硬放行。
-- `external` 由框架激活原桌面窗口或重新唤起目标应用，恢复过程不写页面和图边。
+- `external` 由框架恢复目标应用，恢复过程不写页面和图边。Android 先返回一次以保留原界面，失败才重新唤起；
+  有待结算动作时先让主 Agent观察外部画面并保存真实结果。
 - `location.py` 接受主 Agent 的 `new_page / new_state / known / uncertain`。`new_page` 不带任何引用，
   `new_state` 只引用已有 Page，`known` 引用已有 Page 和 State；持久编号只由框架分配。
   若模型把已有 Page/State 的精确编号与 `new_page/new_state` 枚举误配，位置模块优先复用这组精确命中的引用，

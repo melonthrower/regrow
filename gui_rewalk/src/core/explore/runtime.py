@@ -432,7 +432,7 @@ class ExplorationRuntime:
             screenshot = bytes(screenshot)
             frame_ref = self.artifacts.save_frame(screenshot)
             system_scope = self.scope.check()
-            if system_scope == "external":
+            if system_scope == "external" and not self.pending_attempt_id:
                 self.ledger.event(
                     "external_surface_recovered",
                     reason=self.scope.last_reason,
@@ -463,7 +463,9 @@ class ExplorationRuntime:
             if task is not None:
                 task.strategy = turn.strategy
 
-            if system_scope == "unknown" and turn.app_scope == "external_app":
+            if turn.app_scope == "external_app":
+                self._settle_pending(
+                    turn, screenshot=screenshot, frame_ref=frame_ref)
                 self.ledger.event(
                     "model_reported_external_surface",
                     reason=turn.reason,

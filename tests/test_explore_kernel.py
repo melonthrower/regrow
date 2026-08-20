@@ -9,6 +9,7 @@ from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
 from gui_rewalk.src.core.explore.models import PageState, Transition
+from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT
 from gui_rewalk.src.core.explore.regions import merge_region_identity
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
 from gui_rewalk.src.core.explore.scope import ScopeGuard
@@ -101,6 +102,8 @@ def _seed_ledger():
 
 
 def test_contract_allows_empty_input_text():
+    assert "“已知”只指输入的已知页面图" in MAIN_SYSTEM_PROMPT
+    assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT
     pending_status = render_status_bar(
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",

@@ -251,6 +251,10 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     revisited = TaskScheduler().choose(deferred)
     assert revisited.operation_id == "o1"
     assert revisited.status == "active"
+    task_view_runtime = object.__new__(ExplorationRuntime)
+    task_view_runtime.ledger = deferred
+    assert "不能再次 deferred" in task_view_runtime._task_view(
+        revisited)["instruction"]
 
     routed = ledger.clone()
     routed.states["s2"] = PageState(

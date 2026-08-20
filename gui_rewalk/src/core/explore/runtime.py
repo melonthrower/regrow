@@ -113,7 +113,9 @@ class ExplorationRuntime:
                 result["instruction"] = (
                     "其他可用任务已完成，现在重新检查这个曾被推后的操作。"
                     "若已可执行就直接执行；若仍缺前置，可先用 purpose=route "
-                    "完成必要的局部准备，再执行原操作。"
+                    "完成必要的局部准备，再执行原操作。若复查后确认没有可行"
+                    "路线或前置，使用 current_task_result=failed 记录原因并释放"
+                    "任务，不能再次 deferred。"
                 )
         return result
 

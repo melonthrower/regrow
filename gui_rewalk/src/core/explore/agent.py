@@ -119,6 +119,12 @@ class QwenExplorerAgent:
                     user_prompt=user_prompt,
                     screenshots=screenshots,
                 )
+                if (raw.get("type") == "object"
+                        and isinstance(raw.get("properties"), Mapping)):
+                    raise ValueError(
+                        "不要输出 JSON Schema 的 type/properties 外壳；"
+                        "直接输出 properties 里面的实际回答对象"
+                    )
                 return parse_turn(
                     raw,
                     has_pending_action=has_pending_action,

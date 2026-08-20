@@ -4,6 +4,7 @@ import json
 import pytest
 from PIL import Image
 
+from gui_rewalk.src.core.explore.agent import QwenExplorerAgent
 from gui_rewalk.src.core.explore.contracts import parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
@@ -99,6 +100,26 @@ def _seed_ledger():
         applied.ledger, state_id="s1", report=report)
     assert confirmed.ok
     return confirmed.ledger
+
+
+def test_agent_gives_precise_correction_for_schema_envelope():
+    agent = object.__new__(QwenExplorerAgent)
+    prompts = []
+    replies = [
+        {"type": "object", "properties": _turn(screen=_new_screen())},
+        _turn(screen=_new_screen()),
+    ]
+
+    def _call(**kwargs):
+        prompts.append(kwargs["user_prompt"])
+        return replies.pop(0)
+
+    agent._call = _call
+    turn = agent.decide(
+        context={}, screenshots=[], has_pending_action=False)
+
+    assert turn.screen.page_name == "Stopwatch"
+    assert "不要输出 JSON Schema 的 type/properties 外壳" in prompts[1]
 
 
 def test_contract_allows_empty_input_text():

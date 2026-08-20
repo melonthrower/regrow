@@ -1,0 +1,252 @@
+import io
+import json
+
+from PIL import Image
+
+from gui_rewalk.src.core.explore.contracts import parse_turn
+from gui_rewalk.src.core.explore.inventory import apply_page_report
+from gui_rewalk.src.core.explore.ledger import ExplorationLedger
+from gui_rewalk.src.core.explore.location import bind_screen
+from gui_rewalk.src.core.explore.regions import merge_region_identity
+from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+from gui_rewalk.src.core.explore.tasks import TaskScheduler
+
+
+def _png(color):
+    stream = io.BytesIO()
+    Image.new("RGB", (120, 80), color).save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def _turn(*, screen, page_report=None, previous=None, action=None, finish=False):
+    return {
+        "app_scope": "target_app",
+        "strategy": "完成当前任务后再选择下一项。",
+        "screen": screen,
+        "previous_action": previous,
+        "page_report": page_report,
+        "action": action,
+        "finish": finish,
+        "reason": "依据当前截图中的稳定功能组件和可见结果。",
+    }
+
+
+def _new_screen():
+    return {
+        "identity": "new",
+        "page_ref": "",
+        "page_name": "Stopwatch",
+        "page_summary": "秒表功能页面",
+        "state_ref": "",
+        "state_name": "初始状态",
+        "state_summary": "秒表尚未启动",
+    }
+
+
+def _known_screen():
+    return {
+        "identity": "known",
+        "page_ref": "p1",
+        "page_name": "Stopwatch",
+        "page_summary": "秒表功能页面",
+        "state_ref": "s1",
+        "state_name": "初始状态",
+        "state_summary": "秒表尚未启动",
+    }
+
+
+def _report(*, include_start=True):
+    operations = []
+    if include_start:
+        operations.append({
+            "action": "点击",
+            "target": "开始按钮",
+            "handling": "explore",
+            "reason": "会改变秒表状态并显露后续操作。",
+        })
+    return {
+        "regions": [{
+            "region_ref": "",
+            "name": "秒表显示与控制",
+            "summary": "显示计时并提供主要控制",
+            "operations": operations,
+        }],
+        "survey_complete": True,
+        "coverage_note": "当前页面无需滚动，全部稳定区块已清点。",
+    }
+
+
+def _seed_ledger():
+    ledger = ExplorationLedger()
+    screen = parse_turn(
+        _turn(screen=_new_screen(), page_report=_report()),
+        has_pending_action=False,
+    ).screen
+    bound = bind_screen(ledger, screen, screenshot_ref="screenshots/first.png")
+    assert bound.ok
+    report = parse_turn(
+        _turn(screen=_known_screen(), page_report=_report()),
+        has_pending_action=False,
+    ).page_report
+    applied = apply_page_report(bound.ledger, state_id="s1", report=report)
+    assert applied.ok
+    return applied.ledger
+
+
+def test_contract_allows_empty_input_text():
+    raw = _turn(
+        screen=_new_screen(),
+        page_report=_report(),
+        action={
+            "kind": "input_text",
+            "purpose": "survey",
+            "target": "搜索框",
+            "point_1000": [500, 300],
+            "text": "",
+            "direction": "",
+            "amount": 650,
+            "operation_ref": "",
+        },
+    )
+    assert parse_turn(raw, has_pending_action=False).action.text == ""
+
+
+def test_page_inventory_creates_tasks_and_rejects_silent_omission():
+    ledger = _seed_ledger()
+    assert ledger.states["s1"].survey_complete is True
+    assert ledger.operations["o1"].status == "pending"
+    assert ledger.operation_task("o1").status == "pending"
+
+    incomplete_report = parse_turn(
+        _turn(screen=_known_screen(), page_report=_report(include_start=False)),
+        has_pending_action=False,
+    ).page_report
+    rejected = apply_page_report(
+        ledger, state_id="s1", report=incomplete_report)
+
+    assert rejected.ok is False
+    assert "o1" in rejected.issue
+    assert ledger.operations["o1"].status == "pending"
+
+
+def test_region_merge_reuses_only_exact_action_and_target():
+    ledger = _seed_ledger()
+    second = bind_screen(
+        ledger,
+        parse_turn(
+            _turn(screen={
+                **_new_screen(),
+                "page_name": "Alarms",
+                "page_summary": "闹钟页面",
+                "state_name": "空列表",
+                "state_summary": "尚无闹钟",
+            }, page_report=_report()),
+            has_pending_action=False,
+        ).screen,
+        screenshot_ref="screenshots/second.png",
+    )
+    second_report = parse_turn(
+        _turn(screen={
+            **_known_screen(), "page_ref": "p2", "page_name": "Alarms",
+            "page_summary": "闹钟页面", "state_ref": "s2",
+            "state_name": "空列表", "state_summary": "尚无闹钟",
+        }, page_report={
+            "regions": [{
+                "region_ref": "",
+                "name": "秒表显示与控制的另一次划分",
+                "summary": "测试共享区块",
+                "operations": [
+                    {"action": "点击", "target": "开始按钮", "handling": "explore",
+                     "reason": "与已有操作精确一致。"},
+                    {"action": "长按", "target": "开始按钮", "handling": "explore",
+                     "reason": "动作不同，不能自动复用。"},
+                ],
+            }],
+            "survey_complete": True,
+            "coverage_note": "测试清单完整。",
+        }),
+        has_pending_action=False,
+    ).page_report
+    applied = apply_page_report(second.ledger, state_id="s2", report=second_report)
+    merged = merge_region_identity(
+        applied.ledger,
+        current_region_ids=["r2"],
+        known_region_id="r1",
+        reason="模型确认是同一完整功能组件。",
+    )
+
+    operations = merged.region_operations("r1")
+    assert [(item.action, item.target) for item in operations] == [
+        ("点击", "开始按钮"), ("长按", "开始按钮")]
+    assert len(operations[0].source_occurrence_ids) == 2
+
+
+class _Agent:
+    def __init__(self, turns):
+        self.turns = list(turns)
+
+    def decide(self, **_kwargs):
+        raw, pending = self.turns.pop(0)
+        return parse_turn(raw, has_pending_action=pending)
+
+    def correspond_regions(self, **_kwargs):
+        raise AssertionError("no prior Region candidate exists in this test")
+
+
+class _Env:
+    vm_platform = "desktop"
+
+    def __init__(self, before, after):
+        self.observation = {"screenshot": before}
+        self.after = after
+        self.actions = []
+
+    def _get_obs(self):
+        return self.observation
+
+    def step(self, action, pause=0):
+        self.actions.append(action)
+        self.observation = {"screenshot": self.after}
+        return self.observation
+
+
+def test_runtime_completes_one_survey_then_one_operation(tmp_path):
+    first = _turn(screen=_new_screen(), page_report=_report())
+    second = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    third = _turn(
+        screen=_known_screen(),
+        previous={
+            "outcome": "success",
+            "task_result": "completed",
+            "visible_result": "计时数字开始增加，暂停按钮出现。",
+            "reason": "变化属于开始按钮的预期直接效果。",
+        },
+        finish=True,
+    )
+    env = _Env(_png("white"), _png("gray"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=_Agent([(first, False), (second, False), (third, True)]),
+        max_actions=3,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert len(env.actions) == 1
+    saved = json.loads(
+        (tmp_path / "exploration_ledger.json").read_text(encoding="utf-8"))
+    assert saved["operations"][0]["status"] == "verified"
+    assert json.loads(
+        (tmp_path / "modular_completion.json").read_text(encoding="utf-8")
+    )["bundle_status"] == "not_compiled"

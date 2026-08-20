@@ -1,0 +1,223 @@
+"""Full foreground-page inventory acceptance and task creation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from .contracts import OperationReport, PageReport, RegionReport
+from .ledger import ExplorationLedger
+from .models import Operation, Region, RegionOccurrence, Task
+
+
+def _key(value: str) -> str:
+    return " ".join(str(value or "").casefold().replace("_", " ").split())
+
+
+def _operation_signature(action: str, target: str) -> Tuple[str, str]:
+    return _key(action), _key(target)
+
+
+@dataclass(frozen=True)
+class InventoryResult:
+    ok: bool
+    ledger: ExplorationLedger
+    issue: str = ""
+    new_region_ids: Sequence[str] = ()
+
+
+def _find_occurrence(
+    ledger: ExplorationLedger,
+    state_id: str,
+    report: RegionReport,
+) -> Optional[RegionOccurrence]:
+    occurrences = ledger.state_occurrences(state_id)
+    if report.region_ref:
+        matches = [item for item in occurrences
+                   if item.region_id == report.region_ref]
+        return matches[0] if len(matches) == 1 else None
+    matches = [item for item in occurrences if _key(item.name) == _key(report.name)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _find_operation(
+    ledger: ExplorationLedger,
+    region_id: str,
+    report: OperationReport,
+) -> Optional[Operation]:
+    signature = _operation_signature(report.action, report.target)
+    matches = [
+        item for item in ledger.region_operations(region_id)
+        if _operation_signature(item.action, item.target) == signature
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _status_for_handling(handling: str) -> str:
+    return {"explore": "pending", "record": "recorded", "defer": "deferred"}[
+        handling]
+
+
+def _ensure_operation_task(
+    ledger: ExplorationLedger,
+    operation: Operation,
+    *,
+    state_id: str,
+) -> None:
+    task = ledger.operation_task(operation.operation_id)
+    if operation.status in {"recorded", "verified", "failed", "cancelled"}:
+        if task is not None and task.status not in {"done", "failed", "cancelled"}:
+            task.status = "done"
+        return
+    if task is None:
+        task_id = ledger.mint("task")
+        ledger.tasks[task_id] = Task(
+            task_id=task_id,
+            kind="explore_operation",
+            status=operation.status,
+            state_id=state_id,
+            operation_id=operation.operation_id,
+            reason=operation.reason,
+            created_seq=len(ledger.tasks) + 1,
+        )
+    else:
+        task.state_id = task.state_id or state_id
+        if task.status not in {"active", "done", "failed", "cancelled"}:
+            task.status = operation.status
+            task.reason = operation.reason
+
+
+def apply_page_report(
+    ledger: ExplorationLedger,
+    *,
+    state_id: str,
+    report: PageReport,
+) -> InventoryResult:
+    """Accept one complete Page-State report transactionally.
+
+    The model may add facts, but a report cannot silently erase facts already
+    accepted for the same State.  A genuinely different structure should be
+    reported as a new material State by the location module.
+    """
+    if state_id not in ledger.states:
+        return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}。")
+    staged = ledger.clone()
+    state = staged.states[state_id]
+    seen_occurrences: List[str] = []
+    seen_operations: Dict[str, set[Tuple[str, str]]] = {}
+    new_region_ids: List[str] = []
+
+    for region_report in report.regions:
+        if region_report.region_ref and region_report.region_ref not in staged.regions:
+            return InventoryResult(False, ledger, issue=(
+                f"区块 {region_report.name} 引用了未知编号 "
+                f"{region_report.region_ref}。"))
+        occurrence = _find_occurrence(staged, state_id, region_report)
+        if occurrence is None:
+            if region_report.region_ref:
+                region_id = region_report.region_ref
+                region = staged.regions[region_id]
+            else:
+                region_id = staged.mint("region")
+                region = Region(
+                    region_id=region_id,
+                    name=region_report.name,
+                    summary=region_report.summary,
+                )
+                staged.regions[region_id] = region
+                new_region_ids.append(region_id)
+            occurrence_id = staged.mint("occurrence")
+            occurrence = RegionOccurrence(
+                occurrence_id=occurrence_id,
+                region_id=region_id,
+                state_id=state_id,
+                name=region_report.name,
+                summary=region_report.summary,
+            )
+            staged.occurrences[occurrence_id] = occurrence
+            state.region_occurrence_ids.append(occurrence_id)
+            region.occurrence_ids.append(occurrence_id)
+        else:
+            occurrence.name = region_report.name
+            occurrence.summary = region_report.summary
+        seen_occurrences.append(occurrence.occurrence_id)
+        seen_operations.setdefault(occurrence.region_id, set())
+
+        for operation_report in region_report.operations:
+            signature = _operation_signature(
+                operation_report.action, operation_report.target)
+            if signature in seen_operations[occurrence.region_id]:
+                return InventoryResult(False, ledger, issue=(
+                    f"区块 {region_report.name} 重复报告操作“"
+                    f"{operation_report.action} {operation_report.target}”。"))
+            seen_operations[occurrence.region_id].add(signature)
+            operation = _find_operation(
+                staged, occurrence.region_id, operation_report)
+            desired = _status_for_handling(operation_report.handling)
+            if operation is None:
+                operation_id = staged.mint("operation")
+                operation = Operation(
+                    operation_id=operation_id,
+                    region_id=occurrence.region_id,
+                    action=operation_report.action,
+                    target=operation_report.target,
+                    status=desired,
+                    reason=operation_report.reason,
+                )
+                staged.operations[operation_id] = operation
+                staged.regions[occurrence.region_id].operation_ids.append(
+                    operation_id)
+            elif operation.status not in {"verified", "recorded"}:
+                operation.status = desired
+                operation.reason = operation_report.reason
+            if occurrence.occurrence_id not in operation.source_occurrence_ids:
+                operation.source_occurrence_ids.append(occurrence.occurrence_id)
+            _ensure_operation_task(staged, operation, state_id=state_id)
+
+    omitted_regions = [
+        item for item in staged.state_occurrences(state_id)
+        if item.occurrence_id not in seen_occurrences
+    ]
+    if omitted_regions:
+        details = "、".join(
+            f"{item.region_id}（{item.name}）" for item in omitted_regions)
+        return InventoryResult(False, ledger, issue=(
+            "本轮完整页面清单遗漏了已登记区块：" + details
+            + "。若结构确实变化，请先登记为新的页面状态；否则补回这些区块。"
+        ))
+
+    omitted_operations: List[str] = []
+    for occurrence in staged.state_occurrences(state_id):
+        signatures = seen_operations.get(occurrence.region_id, set())
+        for operation in staged.region_operations(occurrence.region_id):
+            if (occurrence.occurrence_id in operation.source_occurrence_ids
+                    and _operation_signature(
+                        operation.action, operation.target) not in signatures):
+                omitted_operations.append(
+                    f"{operation.operation_id}（{operation.action} {operation.target}）")
+    if omitted_operations:
+        return InventoryResult(False, ledger, issue=(
+            "本轮完整页面清单遗漏了已登记操作："
+            + "、".join(omitted_operations)
+            + "。不需要执行的操作仍应以 handling=record 保留。"
+        ))
+
+    state.survey_complete = report.survey_complete
+    survey_task = staged.survey_task(state_id)
+    if survey_task is not None:
+        survey_task.status = "done" if report.survey_complete else "active"
+        survey_task.reason = report.coverage_note
+    staged.event(
+        "page_inventory_recorded",
+        state_id=state_id,
+        survey_complete=report.survey_complete,
+        region_ids=[item.region_id for item in staged.state_occurrences(state_id)],
+    )
+    return InventoryResult(
+        True,
+        staged,
+        new_region_ids=tuple(new_region_ids),
+    )
+
+
+__all__ = ["InventoryResult", "apply_page_report"]

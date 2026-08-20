@@ -1,0 +1,109 @@
+"""Platform-neutral action validation and primitive conversion."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from io import BytesIO
+from typing import Any, Dict, Optional, Sequence
+
+from PIL import Image
+
+from .contracts import ActionRequest
+
+
+def is_android(platform: str) -> bool:
+    return str(platform or "").casefold() in {"android", "androidworld"}
+
+
+def _pixel_point(screenshot: bytes, point: Sequence[float]) -> tuple[int, int]:
+    with Image.open(BytesIO(screenshot)) as image:
+        width, height = image.size
+    return (
+        round(float(point[0]) * max(0, width - 1) / 1000.0),
+        round(float(point[1]) * max(0, height - 1) / 1000.0),
+    )
+
+
+def validate_for_platform(action: ActionRequest, *, platform: str) -> str:
+    mobile = is_android(platform)
+    if mobile and action.kind in {"hover", "right_click", "double_click"}:
+        return f"Android 不支持动作 {action.kind}"
+    if not mobile and action.kind == "long_press":
+        return "桌面端 long_press 应改用 right_click 或普通 click"
+    if action.purpose == "execute" and not action.operation_ref:
+        return "execute 动作必须绑定状态栏中的 operation_ref"
+    return ""
+
+
+def to_primitive(
+    action: ActionRequest,
+    *,
+    screenshot: bytes,
+    platform: str,
+) -> Optional[Dict[str, Any]]:
+    mobile = is_android(platform)
+    point = (
+        _pixel_point(screenshot, action.point_1000)
+        if action.point_1000 is not None else None
+    )
+    if action.kind == "wait":
+        return None
+    if action.kind == "back":
+        return ({"action_type": "navigate_back"} if mobile else
+                {"action_type": "PRESS", "parameters": {"key": "esc"}})
+    if action.kind == "scroll" and point is not None:
+        if mobile:
+            return {
+                "action_type": "scroll", "direction": action.direction,
+                "x": point[0], "y": point[1],
+            }
+        wheel = max(1, round(action.amount / 125))
+        dx, dy = {
+            "up": (0, wheel), "down": (0, -wheel),
+            "left": (-wheel, 0), "right": (wheel, 0),
+        }[action.direction]
+        return {
+            "action_type": "SCROLL",
+            "parameters": {"x": point[0], "y": point[1], "dx": dx, "dy": dy},
+        }
+    if point is None:
+        raise ValueError(f"{action.kind} requires a point")
+    x, y = point
+    if action.kind == "click":
+        return ({"action_type": "click", "x": x, "y": y} if mobile else {
+            "action_type": "CLICK",
+            "parameters": {"x": x, "y": y, "button": "left"},
+        })
+    if action.kind in {"double_click", "right_click"}:
+        return {
+            "action_type": "DOUBLE_CLICK" if action.kind == "double_click"
+            else "RIGHT_CLICK",
+            "parameters": {"x": x, "y": y},
+        }
+    if action.kind == "long_press":
+        return {"action_type": "long_press", "x": x, "y": y}
+    if action.kind == "hover":
+        return {
+            "action_type": "HOVER",
+            "parameters": {"x": x, "y": y, "dwell_ms": 700},
+        }
+    if action.kind == "input_text":
+        return ({
+            "action_type": "input_text", "x": x, "y": y, "text": action.text,
+        } if mobile else {
+            "action_type": "TYPING",
+            "parameters": {"x": x, "y": y, "text": action.text},
+        })
+    raise ValueError(f"unsupported action kind: {action.kind}")
+
+
+def action_dict(action: ActionRequest) -> Dict[str, Any]:
+    value = asdict(action)
+    if value.get("point_1000") is not None:
+        value["point_1000"] = list(value["point_1000"])
+    return value
+
+
+__all__ = [
+    "action_dict", "is_android", "to_primitive", "validate_for_platform",
+]

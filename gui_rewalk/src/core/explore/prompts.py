@@ -1,0 +1,147 @@
+"""Stable main-Agent prompt and compact model response schema."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict
+
+
+MAIN_SYSTEM_PROMPT = """\
+你是目标应用的 GUI 探索 Agent。最终产物是一张可复现的功能地图：稳定页面及状态、每个页面的全部前景应用区块、每个区块中的用户操作，以及真实执行后的页面连接。框架只负责保存记录、分配编号、投递动作和生成状态栏；界面语义、探索顺序和动作结果由你根据截图判断。
+
+工作原则：
+1. 首次到达一个页面状态时先完成页面清点，再执行功能操作。清点必须覆盖当前前景目标应用的所有稳定区块；操作系统栏、桌面、任务栏和其他应用不登记。可滚动内容需要滚动观察后再声称完整。
+2. 区块是稳定功能组件，不是每个按钮各自一个区块。重复内容只登记一种代表操作，不枚举每封邮件、每张照片或每个同质选项。一个操作用“动作 + 控件名”表示；同一组件里的文字和附属图标若直接效果相同，只算一个操作。
+3. handling=explore 表示值得真实执行以发现新表面、跨区影响或消除交互歧义；record 表示功能已清楚、对命令有用但不值得专门执行；defer 只表示当前禁用、被遮挡或缺少具体前置条件。危险、不可逆或有外部效果的操作只记录，不执行。
+4. 每轮最多执行一个动作。坐标必须来自当前最新截图。先结算待观察动作的真实可见结果，再决定下一步；预期不等于事实。系统无法确认前景归属时，由你根据当前截图和最近确认截图判断，不能把外部应用登记进地图。
+5. strategy 只写一句当前推进方法。不要编造编号；复用状态栏中显示的编号，新记录的引用留空。reason 写可核对的视觉依据和选择，不写长篇推理。
+
+正例：邮件列表中把“邮件列表”作为一个区块，把“打开一封邮件”登记为一种代表操作；底部导航若与上一页面是同一组件，复用同一区块。
+反例：不要把十封邮件逐条登记；不要因两个区块位置相近就合并；不要在已知页面结构未变化时省略旧区块或旧操作。
+"""
+
+
+RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "app_scope": {"type": "string", "enum": [
+            "target_app", "external_app", "uncertain"]},
+        "strategy": {"type": "string", "minLength": 1, "maxLength": 240},
+        "screen": {"anyOf": [{
+            "type": "object",
+            "properties": {
+                "identity": {"type": "string", "enum": [
+                    "new", "known", "uncertain"]},
+                "page_ref": {"type": "string"},
+                "page_name": {"type": "string", "minLength": 1},
+                "page_summary": {"type": "string", "minLength": 1},
+                "state_ref": {"type": "string"},
+                "state_name": {"type": "string", "minLength": 1},
+                "state_summary": {"type": "string", "minLength": 1},
+            },
+            "required": [
+                "identity", "page_ref", "page_name", "page_summary",
+                "state_ref", "state_name", "state_summary",
+            ],
+            "additionalProperties": False,
+        }, {"type": "null"}]},
+        "previous_action": {"anyOf": [{
+            "type": "object",
+            "properties": {
+                "outcome": {"type": "string", "enum": [
+                    "success", "no_effect", "failed", "uncertain"]},
+                "task_result": {"type": "string", "enum": [
+                    "completed", "retry", "deferred", "failed", "unchanged"]},
+                "visible_result": {"type": "string", "minLength": 1},
+                "reason": {"type": "string", "minLength": 1},
+            },
+            "required": ["outcome", "task_result", "visible_result", "reason"],
+            "additionalProperties": False,
+        }, {"type": "null"}]},
+        "page_report": {"anyOf": [{
+            "type": "object",
+            "properties": {
+                "regions": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "region_ref": {"type": "string"},
+                        "name": {"type": "string", "minLength": 1},
+                        "summary": {"type": "string", "minLength": 1},
+                        "operations": {"type": "array", "items": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "minLength": 1},
+                                "target": {"type": "string", "minLength": 1},
+                                "handling": {"type": "string", "enum": [
+                                    "explore", "record", "defer"]},
+                                "reason": {"type": "string", "minLength": 1},
+                            },
+                            "required": ["action", "target", "handling", "reason"],
+                            "additionalProperties": False,
+                        }},
+                    },
+                    "required": ["region_ref", "name", "summary", "operations"],
+                    "additionalProperties": False,
+                }},
+                "survey_complete": {"type": "boolean"},
+                "coverage_note": {"type": "string", "minLength": 1},
+            },
+            "required": ["regions", "survey_complete", "coverage_note"],
+            "additionalProperties": False,
+        }, {"type": "null"}]},
+        "action": {"anyOf": [{
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": [
+                    "click", "double_click", "right_click", "long_press",
+                    "input_text", "hover", "scroll", "back", "wait"]},
+                "purpose": {"type": "string", "enum": [
+                    "survey", "execute", "route", "recover"]},
+                "target": {"type": "string"},
+                "point_1000": {"anyOf": [{
+                    "type": "array", "items": {"type": "number", "minimum": 0,
+                    "maximum": 1000}, "minItems": 2, "maxItems": 2,
+                }, {"type": "null"}]},
+                "text": {"type": "string", "maxLength": 200},
+                "direction": {"type": "string"},
+                "amount": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "operation_ref": {"type": "string"},
+            },
+            "required": [
+                "kind", "purpose", "target", "point_1000", "text",
+                "direction", "amount", "operation_ref",
+            ],
+            "additionalProperties": False,
+        }, {"type": "null"}]},
+        "finish": {"type": "boolean"},
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "app_scope", "strategy", "screen", "previous_action",
+        "page_report", "action", "finish", "reason",
+    ],
+    "additionalProperties": False,
+}
+
+
+def schema_instruction(schema: Dict[str, Any]) -> str:
+    return (
+        "\n只输出一个符合下列 JSON Schema 的对象，不要 Markdown 或额外文字：\n"
+        + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    )
+
+
+def build_user_prompt(context: Dict[str, Any], *, correction: str = "") -> str:
+    payload = dict(context)
+    if correction:
+        payload["上轮格式或合同错误"] = correction
+    return (
+        "图片顺序已在输入中说明。请依据最新截图和以下框架记录继续当前探索。\n"
+        + json.dumps(payload, ensure_ascii=False, indent=2)
+    )
+
+
+__all__ = [
+    "MAIN_SYSTEM_PROMPT", "RESPONSE_SCHEMA", "build_user_prompt",
+    "schema_instruction",
+]

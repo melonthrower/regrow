@@ -1,0 +1,103 @@
+"""Graph-distance task selection and task lifecycle."""
+
+from __future__ import annotations
+
+from collections import deque
+from typing import Dict, Optional
+
+from .ledger import ExplorationLedger
+from .models import Task
+
+
+def state_distances(ledger: ExplorationLedger, source_state_id: str) -> Dict[str, int]:
+    distances = {source_state_id: 0} if source_state_id else {}
+    queue = deque([source_state_id] if source_state_id else [])
+    adjacency: Dict[str, list[str]] = {}
+    for transition in ledger.transitions:
+        adjacency.setdefault(transition.source_state_id, []).append(
+            transition.target_state_id)
+    while queue:
+        current = queue.popleft()
+        for target in adjacency.get(current, []):
+            if target in distances:
+                continue
+            distances[target] = distances[current] + 1
+            queue.append(target)
+    return distances
+
+
+class TaskScheduler:
+    """Choose work only from persisted task state and verified transitions."""
+
+    def choose(self, ledger: ExplorationLedger) -> Optional[Task]:
+        held = ledger.current_task()
+        if held is not None and held.status == "active":
+            return held
+        current_survey = ledger.survey_task(ledger.current_state_id)
+        if current_survey is not None and current_survey.status in {"pending", "active"}:
+            current_survey.status = "active"
+            ledger.current_task_id = current_survey.task_id
+            return current_survey
+        candidates = [
+            task for task in ledger.tasks.values()
+            if task.status == "pending"
+        ]
+        if not candidates:
+            ledger.current_task_id = ""
+            return None
+        distances = state_distances(ledger, ledger.current_state_id)
+        reachable = [task for task in candidates if task.state_id in distances]
+        if not reachable:
+            ledger.current_task_id = ""
+            return None
+        task = min(
+            reachable,
+            key=lambda item: (distances[item.state_id], item.created_seq),
+        )
+        task.status = "active"
+        ledger.current_task_id = task.task_id
+        return task
+
+    @staticmethod
+    def settle(
+        ledger: ExplorationLedger,
+        task: Task,
+        *,
+        result: str,
+        reason: str,
+    ) -> None:
+        if result == "completed":
+            task.status = "done"
+        elif result == "deferred":
+            task.status = "deferred"
+        elif result == "failed":
+            task.status = "failed"
+        elif result == "retry":
+            task.status = "active"
+        task.reason = reason
+        if task.kind == "explore_operation" and task.operation_id:
+            operation = ledger.operations.get(task.operation_id)
+            if operation is not None:
+                operation.result = reason
+                if result == "completed":
+                    operation.status = "verified"
+                elif result == "deferred":
+                    operation.status = "deferred"
+                elif result == "failed":
+                    operation.status = "failed"
+                elif result == "retry":
+                    operation.status = "active"
+        if task.status in {"done", "deferred", "failed", "cancelled"}:
+            ledger.current_task_id = ""
+
+    @staticmethod
+    def gaps(ledger: ExplorationLedger) -> list[str]:
+        gaps = []
+        for task in ledger.tasks.values():
+            if task.status in {"pending", "active", "deferred"}:
+                label = task.operation_id or task.state_id
+                gaps.append(f"{task.task_id} {task.kind} {label}: {task.status}")
+        return gaps
+
+
+__all__ = ["TaskScheduler", "state_distances"]

@@ -1,0 +1,258 @@
+"""Small model-facing response contract and parser."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+
+APP_SCOPES = frozenset({"target_app", "external_app", "uncertain"})
+SCREEN_IDENTITIES = frozenset({"new", "known", "uncertain"})
+OPERATION_HANDLING = frozenset({"explore", "record", "defer"})
+ACTION_KINDS = frozenset({
+    "click", "double_click", "right_click", "long_press", "input_text",
+    "hover", "scroll", "back", "wait",
+})
+ACTION_PURPOSES = frozenset({"survey", "execute", "route", "recover"})
+ACTION_OUTCOMES = frozenset({"success", "no_effect", "failed", "uncertain"})
+TASK_RESULTS = frozenset({"completed", "retry", "deferred", "failed", "unchanged"})
+
+
+def _text(value: Any, *, required: bool = False, limit: int = 600) -> str:
+    text = " ".join(str(value or "").split()).strip()
+    if required and not text:
+        raise ValueError("required text is empty")
+    return text[:limit]
+
+
+def _array(value: Any, name: str) -> List[Any]:
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be an array")
+    return value
+
+
+@dataclass(frozen=True)
+class ScreenReport:
+    identity: str
+    page_ref: str
+    page_name: str
+    page_summary: str
+    state_ref: str
+    state_name: str
+    state_summary: str
+
+
+@dataclass(frozen=True)
+class OperationReport:
+    action: str
+    target: str
+    handling: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class RegionReport:
+    region_ref: str
+    name: str
+    summary: str
+    operations: Sequence[OperationReport]
+
+
+@dataclass(frozen=True)
+class PageReport:
+    regions: Sequence[RegionReport]
+    survey_complete: bool
+    coverage_note: str
+
+
+@dataclass(frozen=True)
+class PreviousActionReport:
+    outcome: str
+    task_result: str
+    visible_result: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ActionRequest:
+    kind: str
+    purpose: str
+    target: str
+    point_1000: Optional[Sequence[float]]
+    text: str
+    direction: str
+    amount: int
+    operation_ref: str
+
+
+@dataclass(frozen=True)
+class AgentTurn:
+    app_scope: str
+    strategy: str
+    screen: Optional[ScreenReport]
+    previous_action: Optional[PreviousActionReport]
+    page_report: Optional[PageReport]
+    action: Optional[ActionRequest]
+    finish: bool
+    reason: str
+
+
+def _parse_screen(raw: Any) -> Optional[ScreenReport]:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("screen must be an object or null")
+    identity = _text(raw.get("identity"), required=True, limit=30).casefold()
+    if identity not in SCREEN_IDENTITIES:
+        raise ValueError("screen.identity is invalid")
+    report = ScreenReport(
+        identity=identity,
+        page_ref=_text(raw.get("page_ref"), limit=40),
+        page_name=_text(raw.get("page_name"), required=True, limit=160),
+        page_summary=_text(raw.get("page_summary"), required=True),
+        state_ref=_text(raw.get("state_ref"), limit=40),
+        state_name=_text(raw.get("state_name"), required=True, limit=160),
+        state_summary=_text(raw.get("state_summary"), required=True),
+    )
+    if identity == "known" and (not report.page_ref or not report.state_ref):
+        raise ValueError("known screen requires page_ref and state_ref")
+    if identity == "new" and report.state_ref:
+        raise ValueError("new screen cannot provide state_ref")
+    return report
+
+
+def _parse_page_report(raw: Any) -> Optional[PageReport]:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("page_report must be an object or null")
+    regions: List[RegionReport] = []
+    for region_raw in _array(raw.get("regions"), "page_report.regions"):
+        if not isinstance(region_raw, Mapping):
+            raise ValueError("each Region must be an object")
+        operations: List[OperationReport] = []
+        for operation_raw in _array(
+                region_raw.get("operations"), "Region.operations"):
+            if not isinstance(operation_raw, Mapping):
+                raise ValueError("each operation must be an object")
+            handling = _text(
+                operation_raw.get("handling"), required=True, limit=30,
+            ).casefold()
+            if handling not in OPERATION_HANDLING:
+                raise ValueError("operation.handling is invalid")
+            operations.append(OperationReport(
+                action=_text(operation_raw.get("action"), required=True, limit=80),
+                target=_text(operation_raw.get("target"), required=True, limit=200),
+                handling=handling,
+                reason=_text(operation_raw.get("reason"), required=True),
+            ))
+        regions.append(RegionReport(
+            region_ref=_text(region_raw.get("region_ref"), limit=40),
+            name=_text(region_raw.get("name"), required=True, limit=160),
+            summary=_text(region_raw.get("summary"), required=True),
+            operations=operations,
+        ))
+    survey_complete = raw.get("survey_complete")
+    if not isinstance(survey_complete, bool):
+        raise ValueError("page_report.survey_complete must be boolean")
+    return PageReport(
+        regions=regions,
+        survey_complete=survey_complete,
+        coverage_note=_text(raw.get("coverage_note"), required=True),
+    )
+
+
+def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("previous_action must be an object or null")
+    outcome = _text(raw.get("outcome"), required=True, limit=30).casefold()
+    task_result = _text(
+        raw.get("task_result"), required=True, limit=30,
+    ).casefold()
+    if outcome not in ACTION_OUTCOMES:
+        raise ValueError("previous_action.outcome is invalid")
+    if task_result not in TASK_RESULTS:
+        raise ValueError("previous_action.task_result is invalid")
+    return PreviousActionReport(
+        outcome=outcome,
+        task_result=task_result,
+        visible_result=_text(raw.get("visible_result"), required=True),
+        reason=_text(raw.get("reason"), required=True),
+    )
+
+
+def _parse_action(raw: Any) -> Optional[ActionRequest]:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("action must be an object or null")
+    kind = _text(raw.get("kind"), required=True, limit=30).casefold()
+    purpose = _text(raw.get("purpose"), required=True, limit=30).casefold()
+    if kind not in ACTION_KINDS:
+        raise ValueError("action.kind is invalid")
+    if purpose not in ACTION_PURPOSES:
+        raise ValueError("action.purpose is invalid")
+    point = raw.get("point_1000")
+    if point is not None:
+        if (not isinstance(point, list) or len(point) != 2
+                or not all(isinstance(value, (int, float))
+                           and 0 <= float(value) <= 1000 for value in point)):
+            raise ValueError("action.point_1000 must be [x,y] in 0..1000 or null")
+        point = [float(point[0]), float(point[1])]
+    targeted = kind in {
+        "click", "double_click", "right_click", "long_press", "input_text",
+        "hover", "scroll",
+    }
+    if targeted and point is None:
+        raise ValueError(f"{kind} requires point_1000")
+    direction = _text(raw.get("direction"), limit=20).casefold()
+    if kind == "scroll" and direction not in {"up", "down", "left", "right"}:
+        raise ValueError("scroll requires a valid direction")
+    amount_raw = raw.get("amount", 650)
+    if not isinstance(amount_raw, int) or not 1 <= amount_raw <= 1000:
+        raise ValueError("action.amount must be an integer in 1..1000")
+    return ActionRequest(
+        kind=kind,
+        purpose=purpose,
+        target=_text(raw.get("target"), limit=200),
+        point_1000=point,
+        text=str(raw.get("text") or "")[:200],
+        direction=direction,
+        amount=amount_raw,
+        operation_ref=_text(raw.get("operation_ref"), limit=40),
+    )
+
+
+def parse_turn(raw: Mapping[str, Any], *, has_pending_action: bool) -> AgentTurn:
+    if not isinstance(raw, Mapping):
+        raise ValueError("response must be one JSON object")
+    app_scope = _text(raw.get("app_scope"), required=True, limit=30).casefold()
+    if app_scope not in APP_SCOPES:
+        raise ValueError("app_scope is invalid")
+    turn = AgentTurn(
+        app_scope=app_scope,
+        strategy=_text(raw.get("strategy"), required=True, limit=240),
+        screen=_parse_screen(raw.get("screen")),
+        previous_action=_parse_previous(raw.get("previous_action")),
+        page_report=_parse_page_report(raw.get("page_report")),
+        action=_parse_action(raw.get("action")),
+        finish=bool(raw.get("finish")),
+        reason=_text(raw.get("reason"), required=True),
+    )
+    if has_pending_action != (turn.previous_action is not None):
+        expected = "an object" if has_pending_action else "null"
+        raise ValueError(f"previous_action must be {expected} this round")
+    if turn.app_scope == "target_app" and turn.screen is None:
+        raise ValueError("target_app requires a screen report")
+    if turn.app_scope != "target_app" and turn.page_report is not None:
+        raise ValueError("non-target screen cannot submit page_report")
+    return turn
+
+
+__all__ = [
+    "ACTION_KINDS", "ACTION_PURPOSES", "AgentTurn", "ActionRequest",
+    "OperationReport", "PageReport", "PreviousActionReport", "RegionReport",
+    "ScreenReport", "parse_turn",
+]

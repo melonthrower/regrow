@@ -158,6 +158,13 @@ def parse_args() -> argparse.Namespace:
              "current Page workspace and actions without the task pool or "
              "semantic reviewers. Requires --autonomous-agent.")
     p.add_argument(
+        "--modular-explore", action="store_true",
+        help="Run the independent modular exploration kernel. The legacy guided "
+             "and autonomous loops remain available and unchanged.")
+    p.add_argument(
+        "--explore-model", default="qwen3.7-plus", metavar="MODEL",
+        help="Qwen model used by --modular-explore (default: qwen3.7-plus).")
+    p.add_argument(
         "--vlm_response_cache", default="", metavar="DIR",
         help="Optional persistent exact-request cache for raw VLM replies. A "
              "reply is reused only when role, model/settings, full prompt and "
@@ -598,7 +605,7 @@ def run_full(args) -> int:
     from gui_rewalk.env.gui_gen_agent import GUIGenAgent
     if getattr(args, "autonomous_agent", False):
         from gui_rewalk.src.core.visual_traversal.runtime import autonomous_loop
-    else:
+    elif not getattr(args, "modular_explore", False):
         from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
         from gui_rewalk.src.core.visual_traversal import visual_engine
 
@@ -677,7 +684,8 @@ def run_full(args) -> int:
             headless=args.headless, os_type="Ubuntu",
         )
     perception = None
-    if not getattr(args, "autonomous_agent", False):
+    if not (getattr(args, "autonomous_agent", False)
+            or getattr(args, "modular_explore", False)):
         perception = VisualPerception(None, agent=agent)
         perception.use_semantic_inventory = True
         if bool(getattr(env, "fixture_oracle_inventory", False)):
@@ -793,6 +801,23 @@ def run_full(args) -> int:
         return env._get_obs()
 
     try:
+        if getattr(args, "modular_explore", False):
+            from gui_rewalk.src.core.explore import runtime as explore_runtime
+            result = explore_runtime.run(
+                env=env,
+                app_name=args.app_name,
+                output_root=output_root,
+                initial_obs=obs,
+                model=args.explore_model,
+                transport_agent=agent,
+                max_actions=args.max_actions,
+                relaunch_fn=relaunch_fn,
+                desktop_window_owner=desktop_window_owner,
+            )
+            logger.info(
+                "modular exploration stopped (%s, %s) -> %s",
+                result.stop_reason, result.status, output_root)
+            return 0 if result.status == "complete" else 3
         if getattr(args, "autonomous_agent", False):
             graph = autonomous_loop.run(
                 env=env,
@@ -892,6 +917,22 @@ def run_full(args) -> int:
 
 def main() -> int:
     args = parse_args()
+    if args.modular_explore and args.autonomous_agent:
+        logger.error("--modular-explore and --autonomous-agent are separate modes")
+        return 2
+    if args.modular_explore and args.resume:
+        logger.error("--modular-explore does not yet support legacy --resume graphs")
+        return 2
+    if args.modular_explore:
+        if args.perception_only:
+            logger.error("--modular-explore is a traversal mode")
+            return 2
+        if not str(args.explore_model or "").strip():
+            logger.error("--explore-model cannot be empty")
+            return 2
+        if not str(os.environ.get("DASHSCOPE_API_KEY") or "").strip():
+            logger.error("DASHSCOPE_API_KEY is required for --modular-explore")
+            return 2
     if args.autonomous_page_session and not args.autonomous_agent:
         logger.error("--autonomous-page-session requires --autonomous-agent")
         return 2

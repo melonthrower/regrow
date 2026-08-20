@@ -17,10 +17,12 @@
 视觉遍历把实时截图转换为可复查的 Page@Variant 图，并在安全条件下执行 GUI 动作、
 确认真实落点、保存路线和完成缺口。
 
-当前并存两条控制链：
+当前 CLI 并存三条控制链：
 
 1. 默认语义遍历：框架按 Page、Region 和入口账本驱动 Explorer 与 Router。
 2. `--autonomous-agent`：Qwen 主 Agent 按框架派发的唯一当前任务决定局部路线和动作。
+3. `--modular-explore`：入口仍复用本文件的环境启动代码，但运行逻辑完全位于独立的
+   `core/explore/`，其当前合同以 `design/modules/explore_kernel_design.md` 为准。
 
 两条链共用环境、截图、Page@Variant 图、动作证据与部分定位能力，但不得把一条链的
 阶段合同套到另一条链。
@@ -37,6 +39,7 @@
 | 位置 | 当前职责 |
 |---|---|
 | `run_visual_traversal.py` | CLI 入口、参数、运行目录和最终结果 |
+| `../explore/` | `--modular-explore` 的独立模块化内核；不导入本模块的旧主循环 |
 | `visual_engine.py` | 依赖装配、共享账本与少量兼容接口 |
 | `runtime/runner.py` | 默认语义遍历主循环 |
 | `runtime/autonomous_loop.py` | Qwen 自主遍历主循环与阶段编排 |

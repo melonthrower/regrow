@@ -46,6 +46,13 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 `autonomous_page_sessions.json`。该模式的页面与遍历结束均为
 `agent_declared_not_framework_certified`，不会写成旧任务池的 `framework_complete` 或账本闭合证明。它暂为显式实验
 开关，旧 `--autonomous-agent` 默认行为不变。
+
+`--modular-explore` 是 2026-08-21 起在独立分支实现的新探索内核入口。代码位于
+`gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
+区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先完整清点新页面状态，
+再执行框架从 `Page State -> Region -> Operation` 账本派发的操作。唯一额外视觉角色只批量判断跨页区块
+身份，不审核或规划主 Agent。当前仅完成离线最小闭环，真实桌面/移动端 Clock、resume 和 bundle 编译仍是
+明确缺口，不能把该入口描述为验收通过。旧三条控制链保持不变，便于对照和回退。
 精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
 `entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
 
@@ -674,7 +681,7 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
 | graph quality | `design/modules/graph_quality_agent.md` |
 | Region-function 研究原型 | `design/modules/region_function_collection_research.md` |
 | 跨 App 组合 | `design/modules/crossapp_composition_design.md` |
-| `gui_rewalk/src/core/explore/**`（新探索内核，待实现） | `design/modules/explore_kernel_design.md` |
+| `gui_rewalk/src/core/explore/**`（模块化探索内核） | `design/modules/explore_kernel_design.md` 总索引，再按其模块地图读取对应短文档 |
 | 跨阶段延期事项 | `design/GLOBAL_TODO.md` |
 
 

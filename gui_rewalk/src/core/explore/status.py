@@ -1,0 +1,132 @@
+"""Code-derived exploration status bar and compact Agent context."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from .ledger import ExplorationLedger
+from .models import Task
+from .tasks import state_distances
+
+
+def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
+    if task is None:
+        return "暂无可运行任务"
+    if task.kind == "survey_page":
+        state = ledger.states.get(task.state_id)
+        page = ledger.pages.get(state.page_id) if state else None
+        return f"清点页面 {page.name if page else task.state_id} / {state.name if state else ''}"
+    operation = ledger.operations.get(task.operation_id)
+    if operation is None:
+        return f"探索未知操作 {task.operation_id}"
+    region = ledger.regions.get(operation.region_id)
+    return (
+        f"探索 {region.name if region else operation.region_id} 中的“"
+        f"{operation.action} {operation.target}”"
+    )
+
+
+def render_status_bar(
+    ledger: ExplorationLedger,
+    task: Optional[Task],
+    *,
+    system_scope: str,
+    pending_attempt_id: str = "",
+    correction: str = "",
+) -> str:
+    page = ledger.pages.get(ledger.current_page_id)
+    state = ledger.states.get(ledger.current_state_id)
+    lines = ["探索状态栏："]
+    lines.append(
+        "- 当前位置：" + (
+            f"{page.page_id}（{page.name}） / {state.state_id}（{state.name}）"
+            if page and state else "尚未登记"
+        )
+    )
+    lines.append(f"- 系统前景判断：{system_scope}")
+    lines.append(f"- 当前任务：{_task_text(ledger, task)}")
+    if task and task.strategy:
+        lines.append(f"- 当前思路：{task.strategy}")
+    if pending_attempt_id:
+        lines.append(f"- 待结算动作：{pending_attempt_id}；先比较动作前后截图")
+    if task and task.attempt_count:
+        lines.append(f"- 当前任务已执行尝试：{task.attempt_count} 次")
+    if correction:
+        lines.append(f"- 必须修正：{correction}")
+    return "\n".join(lines)
+
+
+def current_page_record(ledger: ExplorationLedger) -> Dict[str, Any]:
+    state = ledger.states.get(ledger.current_state_id)
+    page = ledger.pages.get(ledger.current_page_id)
+    if page is None or state is None:
+        return {}
+    regions: List[Dict[str, Any]] = []
+    for occurrence in ledger.state_occurrences(state.state_id):
+        region = ledger.regions[occurrence.region_id]
+        regions.append({
+            "region_ref": region.region_id,
+            "name": occurrence.name,
+            "summary": occurrence.summary,
+            "operations": [{
+                "operation_ref": operation.operation_id,
+                "action": operation.action,
+                "target": operation.target,
+                "status": operation.status,
+                "reason": operation.reason,
+                "result": operation.result,
+            } for operation in ledger.region_operations(region.region_id)],
+        })
+    return {
+        "page_ref": page.page_id,
+        "page_name": page.name,
+        "page_summary": page.summary,
+        "state_ref": state.state_id,
+        "state_name": state.name,
+        "state_summary": state.summary,
+        "survey_complete": state.survey_complete,
+        "regions": regions,
+    }
+
+
+def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
+    distances = state_distances(ledger, ledger.current_state_id)
+    states = []
+    for state in ledger.states.values():
+        page = ledger.pages[state.page_id]
+        states.append({
+            "page_ref": page.page_id,
+            "page_name": page.name,
+            "state_ref": state.state_id,
+            "state_name": state.name,
+            "distance": distances.get(state.state_id),
+        })
+    connections = [{
+        "from": item.source_state_id,
+        "to": item.target_state_id,
+        "action": item.action.get("target") or item.action.get("kind"),
+    } for item in ledger.transitions]
+    return {"states": states, "connections": connections}
+
+
+def recent_actions(
+    ledger: ExplorationLedger,
+    *,
+    task_id: str,
+    limit: int = 6,
+) -> List[Dict[str, Any]]:
+    relevant = [item for item in ledger.history if item.task_id == task_id]
+    return [{
+        "purpose": item.purpose,
+        "action": item.action,
+        "target": item.target,
+        "parameters": item.parameters,
+        "result": item.result,
+        "source_state": item.source_state_id,
+        "target_state": item.target_state_id,
+    } for item in relevant[-limit:]]
+
+
+__all__ = [
+    "current_page_record", "known_graph", "recent_actions", "render_status_bar",
+]

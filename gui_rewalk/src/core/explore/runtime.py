@@ -1,0 +1,579 @@
+"""Thin orchestration loop for the modular exploration kernel."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, List, Optional, Sequence
+import time
+
+from .actions import action_dict, to_primitive, validate_for_platform
+from .agent import QwenExplorerAgent
+from .artifacts import ArtifactStore
+from .contracts import ActionRequest, AgentTurn
+from .inventory import apply_page_report
+from .ledger import ExplorationLedger
+from .location import bind_screen
+from .models import ActionAttempt, Task, Transition
+from .regions import (
+    merge_region_identity,
+    neighboring_region_candidates,
+)
+from .scope import ScopeGuard
+from .status import (
+    current_page_record,
+    known_graph,
+    recent_actions,
+    render_status_bar,
+)
+from .tasks import TaskScheduler
+
+
+@dataclass(frozen=True)
+class ExplorationResult:
+    status: str
+    stop_reason: str
+    actions_used: int
+    model_turns: int
+    output_root: str
+    gaps: Sequence[str]
+
+
+class ExplorationRuntime:
+    """Own only episode boundaries; semantics stay in Agent reports."""
+
+    def __init__(
+        self,
+        *,
+        env: Any,
+        app_name: str,
+        platform: str,
+        output_root: str,
+        agent: QwenExplorerAgent,
+        max_actions: int,
+        desktop_window_owner: Any = None,
+        relaunch_fn: Any = None,
+    ) -> None:
+        self.env = env
+        self.app_name = app_name
+        self.platform = platform
+        self.output_root = output_root
+        self.agent = agent
+        self.max_actions = int(max_actions)
+        self.max_turns = max(12, self.max_actions * 4)
+        self.ledger = ExplorationLedger()
+        self.scheduler = TaskScheduler()
+        self.artifacts = ArtifactStore(output_root)
+        self.scope = ScopeGuard(
+            env=env,
+            app_name=app_name,
+            platform=platform,
+            desktop_window_owner=desktop_window_owner,
+            relaunch_fn=relaunch_fn,
+        )
+        self.pending_attempt_id = ""
+        self.pending_before = b""
+        self.correction = ""
+        self.actions_used = 0
+        self.model_turns = 0
+
+    def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
+        if task is None:
+            return {"task": "none"}
+        result: Dict[str, Any] = {
+            "task_ref": task.task_id,
+            "kind": task.kind,
+            "source_state_ref": task.state_id,
+            "attempt_count": task.attempt_count,
+        }
+        if task.kind == "explore_operation":
+            operation = self.ledger.operations.get(task.operation_id)
+            region = self.ledger.regions.get(
+                operation.region_id) if operation else None
+            result.update({
+                "operation_ref": task.operation_id,
+                "region": region.name if region else "",
+                "action": operation.action if operation else "",
+                "target": operation.target if operation else "",
+                "known_reason": operation.reason if operation else "",
+            })
+        return result
+
+    def _shared_region_cards(self) -> List[Dict[str, Any]]:
+        if not self.ledger.current_state_id:
+            return []
+        cards = []
+        for region_id in neighboring_region_candidates(
+                self.ledger, self.ledger.current_state_id):
+            region = self.ledger.regions[region_id]
+            cards.append({
+                "region_ref": region.region_id,
+                "name": region.name,
+                "summary": region.summary,
+                "operations": [
+                    f"{item.action} {item.target}"
+                    for item in self.ledger.region_operations(region_id)
+                ],
+            })
+        return cards
+
+    def _context(self, task: Optional[Task], system_scope: str) -> Dict[str, Any]:
+        return {
+            "图片": (
+                ["图1：待结算动作前完整截图", "图2：当前最新完整截图"]
+                if self.pending_attempt_id else ["图1：当前最新完整截图"]
+            ),
+            "目标应用": self.app_name,
+            "平台": self.platform,
+            "状态栏": render_status_bar(
+                self.ledger,
+                task,
+                system_scope=system_scope,
+                pending_attempt_id=self.pending_attempt_id,
+                correction=self.correction,
+            ),
+            "当前任务": self._task_view(task),
+            "当前页面已登记内容": current_page_record(self.ledger),
+            "可能复用的共享区块": self._shared_region_cards(),
+            "已知页面图": known_graph(self.ledger),
+            "当前任务最近动作": recent_actions(
+                self.ledger, task_id=task.task_id if task else ""),
+        }
+
+    def _settle_pending(
+        self,
+        turn: AgentTurn,
+        *,
+        screenshot: bytes,
+        frame_ref: str,
+    ) -> None:
+        if not self.pending_attempt_id or turn.previous_action is None:
+            return
+        attempt = self.ledger.attempts[self.pending_attempt_id]
+        report = turn.previous_action
+        attempt.after_ref = self.artifacts.save_attempt_after(
+            attempt.attempt_id, screenshot)
+        attempt.outcome = report.outcome
+        attempt.visible_result = report.visible_result
+        attempt.target_state_id = self.ledger.current_state_id
+        task = self.ledger.tasks.get(attempt.task_id)
+        if (report.outcome == "success"
+                and attempt.source_state_id
+                and attempt.target_state_id
+                and attempt.source_state_id != attempt.target_state_id
+                and attempt.purpose in {"execute", "route"}):
+            transition_id = self.ledger.mint("transition")
+            self.ledger.transitions.append(Transition(
+                transition_id=transition_id,
+                source_state_id=attempt.source_state_id,
+                target_state_id=attempt.target_state_id,
+                attempt_id=attempt.attempt_id,
+                action=dict(attempt.action),
+                visible_result=report.visible_result,
+            ))
+        if task is not None and attempt.purpose == "execute":
+            self.scheduler.settle(
+                self.ledger,
+                task,
+                result=report.task_result,
+                reason=report.reason,
+            )
+        self.ledger.add_history(
+            task_id=attempt.task_id,
+            purpose=attempt.purpose,
+            action=str(attempt.action.get("kind") or ""),
+            target=str(attempt.action.get("target") or ""),
+            parameters=attempt.action,
+            result=report.visible_result + "；" + report.reason,
+            source_state_id=attempt.source_state_id,
+            target_state_id=attempt.target_state_id,
+        )
+        self.ledger.event(
+            "action_settled",
+            attempt_id=attempt.attempt_id,
+            outcome=report.outcome,
+            task_result=report.task_result,
+            target_state_id=attempt.target_state_id,
+            after_ref=frame_ref,
+        )
+        self.pending_attempt_id = ""
+        self.pending_before = b""
+
+    def _region_identity_payload(
+        self,
+        *,
+        state_id: str,
+        current_region_ids: Sequence[str],
+        current_screenshot: bytes,
+    ) -> tuple[Dict[str, Any], List[bytes], set[str]]:
+        payload: Dict[str, Any] = {
+            "current_regions": [],
+            "known_region_candidates": [],
+        }
+        for occurrence in self.ledger.state_occurrences(state_id):
+            if occurrence.region_id not in current_region_ids:
+                continue
+            region = self.ledger.regions[occurrence.region_id]
+            payload["current_regions"].append({
+                "current_region_ref": region.region_id,
+                "name": occurrence.name,
+                "summary": occurrence.summary,
+                "operations": [
+                    f"{item.action} {item.target}"
+                    for item in self.ledger.region_operations(region.region_id)
+                ],
+            })
+        screenshots = [current_screenshot]
+        state_image_number: Dict[str, int] = {}
+        allowed: set[str] = set()
+        for region_id in neighboring_region_candidates(self.ledger, state_id):
+            region = self.ledger.regions[region_id]
+            occurrence = next(
+                (self.ledger.occurrences[item]
+                 for item in region.occurrence_ids
+                 if self.ledger.occurrences[item].state_id != state_id),
+                None,
+            )
+            if occurrence is None:
+                continue
+            candidate_state = self.ledger.states[occurrence.state_id]
+            if candidate_state.state_id not in state_image_number:
+                try:
+                    candidate_image = self.artifacts.read(
+                        candidate_state.screenshot_ref)
+                except OSError:
+                    continue
+                screenshots.append(candidate_image)
+                state_image_number[candidate_state.state_id] = len(screenshots)
+            candidate_page = self.ledger.pages[candidate_state.page_id]
+            payload["known_region_candidates"].append({
+                "known_region_ref": region.region_id,
+                "image": f"图{state_image_number[candidate_state.state_id]}",
+                "page": candidate_page.name,
+                "state": candidate_state.name,
+                "name": region.name,
+                "summary": region.summary,
+                "operations": [
+                    f"{item.action} {item.target}"
+                    for item in self.ledger.region_operations(region.region_id)
+                ],
+            })
+            allowed.add(region.region_id)
+        return payload, screenshots, allowed
+
+    def _review_region_identity(
+        self,
+        *,
+        state_id: str,
+        current_region_ids: Sequence[str],
+        screenshot: bytes,
+    ) -> None:
+        if not current_region_ids:
+            return
+        payload, screenshots, allowed_known = self._region_identity_payload(
+            state_id=state_id,
+            current_region_ids=current_region_ids,
+            current_screenshot=screenshot,
+        )
+        if not allowed_known:
+            return
+        try:
+            result = self.agent.correspond_regions(
+                payload=payload,
+                screenshots=screenshots,
+            )
+            decisions = result.get("decisions")
+            if not isinstance(decisions, list):
+                raise ValueError("decisions must be an array")
+            expected = set(current_region_ids)
+            seen: set[str] = set()
+            reuse: Dict[str, List[str]] = {}
+            reasons: Dict[str, List[str]] = {}
+            for item in decisions:
+                if not isinstance(item, dict):
+                    raise ValueError("each Region decision must be an object")
+                current = str(item.get("current_region_ref") or "").strip()
+                decision = str(item.get("decision") or "").strip()
+                known = str(item.get("known_region_ref") or "").strip()
+                reason = str(item.get("reason") or "").strip()
+                if current not in expected or current in seen:
+                    raise ValueError("Region decision has missing, duplicate, or unknown current ref")
+                seen.add(current)
+                if decision == "reuse":
+                    if known not in allowed_known:
+                        raise ValueError("reuse references an unknown candidate Region")
+                    reuse.setdefault(known, []).append(current)
+                    reasons.setdefault(known, []).append(reason)
+                elif decision not in {"separate", "uncertain"} or known:
+                    raise ValueError("invalid Region identity decision")
+            if seen != expected:
+                raise ValueError("Region identity response omitted current Regions")
+            for known, current_ids in reuse.items():
+                self.ledger = merge_region_identity(
+                    self.ledger,
+                    current_region_ids=current_ids,
+                    known_region_id=known,
+                    reason="；".join(reasons[known]),
+                )
+        except (OSError, TypeError, ValueError) as exc:
+            self.ledger.event(
+                "region_identity_unresolved",
+                state_id=state_id,
+                region_ids=list(current_region_ids),
+                reason=str(exc)[:500],
+            )
+
+    def _validate_action(self, task: Optional[Task], action: ActionRequest) -> str:
+        issue = validate_for_platform(action, platform=self.platform)
+        if issue:
+            return issue
+        if task is None:
+            return "当前没有可运行任务，不能执行新动作"
+        if task.kind == "survey_page" and action.purpose not in {"survey", "recover"}:
+            return "页面清点任务只允许 survey 或 recover 动作；先完成入口清单"
+        if task.kind == "explore_operation":
+            if action.purpose == "execute" and action.operation_ref != task.operation_id:
+                return (
+                    f"当前任务要求 operation_ref={task.operation_id}，"
+                    f"本轮却提交 {action.operation_ref or '空值'}")
+            if action.purpose == "execute":
+                operation = self.ledger.operations.get(task.operation_id)
+                source_states = {
+                    self.ledger.occurrences[oid].state_id
+                    for oid in (operation.source_occurrence_ids if operation else [])
+                }
+                if self.ledger.current_state_id not in source_states:
+                    return "当前不在该操作的已登记来源状态；请先用 route 动作找到目标"
+        return ""
+
+    def _execute(
+        self,
+        *,
+        task: Task,
+        action: ActionRequest,
+        screenshot: bytes,
+    ) -> Dict[str, Any]:
+        primitive = to_primitive(
+            action,
+            screenshot=screenshot,
+            platform=self.platform,
+        )
+        attempt_id = self.ledger.mint("attempt")
+        before_ref = self.artifacts.save_attempt_before(attempt_id, screenshot)
+        attempt = ActionAttempt(
+            attempt_id=attempt_id,
+            task_id=task.task_id,
+            source_state_id=self.ledger.current_state_id,
+            purpose=action.purpose,
+            action=action_dict(action),
+            before_ref=before_ref,
+        )
+        self.ledger.attempts[attempt_id] = attempt
+        task.attempt_count += 1
+        if task.kind == "explore_operation" and task.operation_id:
+            operation = self.ledger.operations.get(task.operation_id)
+            if operation is not None:
+                operation.status = "active"
+                operation.attempt_count += 1
+        self.ledger.event(
+            "action_executed",
+            attempt_id=attempt_id,
+            task_id=task.task_id,
+            action=attempt.action,
+            before_ref=before_ref,
+        )
+        if primitive is None:
+            time.sleep(1.0)
+            observation = self.env._get_obs()
+        else:
+            observation = self.env.step(primitive, pause=2.0)
+        self.actions_used += 1
+        self.pending_attempt_id = attempt_id
+        self.pending_before = screenshot
+        return observation or {}
+
+    def run(self, initial_observation: Dict[str, Any]) -> ExplorationResult:
+        observation = dict(initial_observation or {})
+        stop_reason = "model_turn_limit"
+        while self.model_turns < self.max_turns:
+            screenshot = observation.get("screenshot")
+            if not isinstance(screenshot, (bytes, bytearray)) or not screenshot:
+                stop_reason = "screenshot_unavailable"
+                break
+            screenshot = bytes(screenshot)
+            frame_ref = self.artifacts.save_frame(screenshot)
+            system_scope = self.scope.check()
+            if system_scope == "external":
+                self.ledger.event(
+                    "external_surface_recovered",
+                    reason=self.scope.last_reason,
+                    screenshot_ref=frame_ref,
+                )
+                observation = self.scope.recover() or {}
+                self.artifacts.checkpoint(self.ledger)
+                continue
+
+            task = self.scheduler.choose(self.ledger)
+            screenshots = (
+                [self.pending_before, screenshot]
+                if self.pending_attempt_id else [screenshot]
+            )
+            context = self._context(task, system_scope)
+            try:
+                turn = self.agent.decide(
+                    context=context,
+                    screenshots=screenshots,
+                    has_pending_action=bool(self.pending_attempt_id),
+                )
+            except (TypeError, ValueError) as exc:
+                self.correction = str(exc)[:500]
+                self.model_turns += 1
+                self.artifacts.checkpoint(self.ledger)
+                continue
+            self.model_turns += 1
+            if task is not None:
+                task.strategy = turn.strategy
+
+            if system_scope == "unknown" and turn.app_scope == "external_app":
+                self.ledger.event(
+                    "model_reported_external_surface",
+                    reason=turn.reason,
+                    screenshot_ref=frame_ref,
+                )
+                observation = self.scope.recover() or {}
+                self.correction = "已按你的外部应用判断恢复目标应用，请重新识别当前画面"
+                self.artifacts.checkpoint(self.ledger)
+                continue
+            if turn.app_scope != "target_app" or turn.screen is None:
+                self.correction = (
+                    "当前系统归属不能直接证明目标应用；请根据截图明确 target_app 或 "
+                    "external_app。uncertain 不能登记页面或执行动作。"
+                )
+                self.artifacts.checkpoint(self.ledger)
+                observation = self.env._get_obs() or observation
+                continue
+
+            location = bind_screen(
+                self.ledger,
+                turn.screen,
+                screenshot_ref=frame_ref,
+            )
+            if not location.ok:
+                self.correction = location.issue
+                self.artifacts.checkpoint(self.ledger)
+                continue
+            self.ledger = location.ledger
+            self._settle_pending(turn, screenshot=screenshot, frame_ref=frame_ref)
+
+            if turn.page_report is not None:
+                inventory = apply_page_report(
+                    self.ledger,
+                    state_id=self.ledger.current_state_id,
+                    report=turn.page_report,
+                )
+                if not inventory.ok:
+                    self.correction = inventory.issue
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
+                self.ledger = inventory.ledger
+                if turn.page_report.survey_complete:
+                    self._review_region_identity(
+                        state_id=self.ledger.current_state_id,
+                        current_region_ids=inventory.new_region_ids,
+                        screenshot=screenshot,
+                    )
+            current_survey = self.ledger.survey_task(self.ledger.current_state_id)
+            if (current_survey is not None
+                    and current_survey.status in {"pending", "active"}
+                    and turn.page_report is None):
+                self.correction = "当前任务是页面清点，必须提交完整 page_report"
+                self.artifacts.checkpoint(self.ledger)
+                continue
+
+            self.correction = ""
+            if turn.action is not None:
+                active_task = self.ledger.current_task()
+                issue = self._validate_action(active_task, turn.action)
+                if issue:
+                    self.correction = issue
+                    self.ledger.event("action_rejected", reason=issue)
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
+                if self.actions_used >= self.max_actions:
+                    stop_reason = "action_limit"
+                    break
+                observation = self._execute(
+                    task=active_task,
+                    action=turn.action,
+                    screenshot=screenshot,
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
+
+            self.artifacts.checkpoint(self.ledger)
+            gaps = self.scheduler.gaps(self.ledger)
+            if turn.finish and not gaps and not self.pending_attempt_id:
+                stop_reason = "complete"
+                break
+            if turn.finish and gaps:
+                self.correction = "仍有未结算任务：" + "；".join(gaps[:6])
+            observation = self.env._get_obs() or observation
+        gaps = self.scheduler.gaps(self.ledger)
+        status = "complete" if stop_reason == "complete" and not gaps else "partial"
+        completion = {
+            "schema": "modular_completion.v1",
+            "status": status,
+            "stop_reason": stop_reason,
+            "actions_used": self.actions_used,
+            "model_turns": self.model_turns,
+            "pages": len(self.ledger.pages),
+            "states": len(self.ledger.states),
+            "regions": len(self.ledger.regions),
+            "operations": len(self.ledger.operations),
+            "transitions": len(self.ledger.transitions),
+            "gaps": gaps,
+            "bundle_status": "not_compiled",
+        }
+        self.artifacts.checkpoint(self.ledger)
+        self.artifacts.write_completion(completion)
+        return ExplorationResult(
+            status=status,
+            stop_reason=stop_reason,
+            actions_used=self.actions_used,
+            model_turns=self.model_turns,
+            output_root=self.output_root,
+            gaps=tuple(gaps),
+        )
+
+
+def run(
+    *,
+    env: Any,
+    app_name: str,
+    output_root: str,
+    initial_obs: Dict[str, Any],
+    model: str,
+    transport_agent: Any,
+    max_actions: int,
+    desktop_window_owner: Any = None,
+    relaunch_fn: Any = None,
+) -> ExplorationResult:
+    platform = str(getattr(env, "vm_platform", "desktop") or "desktop")
+    agent = QwenExplorerAgent(
+        transport=transport_agent,
+        model=model,
+        output_root=output_root,
+    )
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name=app_name,
+        platform=platform,
+        output_root=output_root,
+        agent=agent,
+        max_actions=max_actions,
+        desktop_window_owner=desktop_window_owner,
+        relaunch_fn=relaunch_fn,
+    )
+    return runtime.run(initial_obs)
+
+
+__all__ = ["ExplorationResult", "ExplorationRuntime", "run"]

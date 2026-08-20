@@ -407,28 +407,14 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     )
     second = _turn(
         screen=_known_screen(),
-        page_report=_report(),
+        page_report=_report(include_start=False),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
     )
     third = _turn(
-        screen={
-            **_known_screen(), "identity": "new_state", "state_ref": "s2",
-            "state_name": "运行中", "state_summary": "预计秒表开始运行",
-        },
-        action={
-            "kind": "click", "purpose": "execute", "target": "开始按钮",
-            "point_1000": [500, 700], "text": "", "direction": "",
-            "amount": 650, "operation_ref": "o1",
-        },
-    )
-    fourth = _turn(
-        screen=_known_screen(),
-        action={
-            "kind": "click", "purpose": "execute", "target": "开始按钮",
-            "point_1000": [500, 700], "text": "", "direction": "",
-            "amount": 650, "operation_ref": "o1",
-        },
-    )
-    fifth = _turn(
         screen=_known_screen(),
         previous={
             "attempt_ref": "a1",
@@ -446,8 +432,7 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
         platform="desktop",
         output_root=str(tmp_path),
         agent=_Agent([
-            (first, False), (second, False), (third, False), (fourth, False),
-            (fifth, True),
+            (first, False), (second, False), (third, True),
         ]),
         max_actions=3,
     )
@@ -460,6 +445,8 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
         (tmp_path / "exploration_ledger.json").read_text(encoding="utf-8"))
     assert saved["operations"][0]["status"] == "verified"
     assert len(saved["states"]) == 1
+    assert any(item["kind"] == "redundant_page_report_ignored"
+               for item in saved["events"])
     completion = json.loads(
         (tmp_path / "modular_completion.json").read_text(encoding="utf-8"))
     assert completion["bundle_status"] == "compiled"

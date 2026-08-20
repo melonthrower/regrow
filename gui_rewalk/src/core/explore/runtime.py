@@ -540,11 +540,26 @@ class ExplorationRuntime:
                 )
             self._settle_pending(turn, screenshot=screenshot, frame_ref=frame_ref)
 
-            if turn.page_report is not None:
+            page_report = turn.page_report
+            current_state = self.ledger.states.get(self.ledger.current_state_id)
+            if (page_report is not None
+                    and task is not None
+                    and task.kind == "explore_operation"
+                    and turn.screen.identity == "known"
+                    and current_state is not None
+                    and current_state.survey_complete):
+                self.ledger.event(
+                    "redundant_page_report_ignored",
+                    state_id=current_state.state_id,
+                    task_id=task.task_id,
+                )
+                page_report = None
+
+            if page_report is not None:
                 inventory = apply_page_report(
                     self.ledger,
                     state_id=self.ledger.current_state_id,
-                    report=turn.page_report,
+                    report=page_report,
                 )
                 if not inventory.ok:
                     self.correction = inventory.issue
@@ -583,7 +598,7 @@ class ExplorationRuntime:
             )
             if (current_survey is not None
                     and current_survey.status in {"pending", "active"}
-                    and turn.page_report is None
+                    and page_report is None
                     and not survey_observation):
                 self.correction = (
                     "页面清点尚未完成；请提交完整 page_report，或先执行一个 "

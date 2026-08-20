@@ -142,11 +142,15 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
             if handling not in OPERATION_HANDLING:
                 raise ValueError("operation.handling is invalid")
             operations.append(OperationReport(
-                action=_text(operation_raw.get("action"), required=True, limit=80),
+                action=_text(
+                    operation_raw.get("action"), required=True, limit=30,
+                ).casefold(),
                 target=_text(operation_raw.get("target"), required=True, limit=200),
                 handling=handling,
                 reason=_text(operation_raw.get("reason"), required=True),
             ))
+            if operations[-1].action not in ACTION_KINDS:
+                raise ValueError("operation.action is invalid")
         regions.append(RegionReport(
             name=_text(region_raw.get("name"), required=True, limit=160),
             summary=_text(region_raw.get("summary"), required=True),

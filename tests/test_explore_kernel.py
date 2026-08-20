@@ -1,6 +1,7 @@
 import io
 import json
 
+import pytest
 from PIL import Image
 
 from gui_rewalk.src.core.explore.contracts import parse_turn
@@ -60,7 +61,7 @@ def _report(*, include_start=True):
     operations = []
     if include_start:
         operations.append({
-            "action": "点击",
+            "action": "click",
             "target": "开始按钮",
             "handling": "explore",
             "reason": "会改变秒表状态并显露后续操作。",
@@ -128,6 +129,14 @@ def test_contract_allows_empty_input_text():
     assert new_state.page_ref == "p1"
     assert new_state.state_ref == "model_state"
 
+    invalid_report = _report()
+    invalid_report["regions"][0]["operations"][0]["action"] = "打开"
+    with pytest.raises(ValueError, match="operation.action is invalid"):
+        parse_turn(
+            _turn(screen=_new_screen(), page_report=invalid_report),
+            has_pending_action=False,
+        )
+
 
 def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     ledger = _seed_ledger()
@@ -173,7 +182,7 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
                 "name": "秒表显示与控制",
                 "summary": "同质列表使用了另一条可见样本",
                 "operations": [{
-                    "action": "点击", "target": "任一同质运行项",
+                    "action": "click", "target": "任一同质运行项",
                     "handling": "explore", "reason": "代表同一种列表操作。",
                 }],
             }],
@@ -225,9 +234,9 @@ def test_region_merge_reuses_only_exact_action_and_target():
                 "name": "秒表显示与控制的另一次划分",
                 "summary": "测试共享区块",
                 "operations": [
-                    {"action": "点击", "target": "开始按钮", "handling": "explore",
+                    {"action": "click", "target": "开始按钮", "handling": "explore",
                      "reason": "与已有操作精确一致。"},
-                    {"action": "长按", "target": "开始按钮", "handling": "explore",
+                    {"action": "long_press", "target": "开始按钮", "handling": "explore",
                      "reason": "动作不同，不能自动复用。"},
                 ],
             }],
@@ -246,7 +255,7 @@ def test_region_merge_reuses_only_exact_action_and_target():
 
     operations = merged.region_operations("r1")
     assert [(item.action, item.target) for item in operations] == [
-        ("点击", "开始按钮"), ("长按", "开始按钮")]
+        ("click", "开始按钮"), ("long_press", "开始按钮")]
     assert len(operations[0].source_occurrence_ids) == 2
 
 
@@ -349,3 +358,13 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     assert completion["bundle"]["projected_elements"] == 1
     assert (tmp_path / "annotated_graph.json").exists()
     assert (tmp_path / "capability_graph.json").exists()
+    wrong_kind = parse_turn(_turn(
+        screen=_known_screen(),
+        action={
+            "kind": "input_text", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "test", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    ), has_pending_action=False).action
+    assert "action.kind=click" in runtime._validate_action(
+        runtime.ledger.operation_task("o1"), wrong_kind)

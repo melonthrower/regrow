@@ -357,6 +357,10 @@ class ExplorationRuntime:
                     f"本轮却提交 {action.operation_ref or '空值'}")
             if action.purpose == "execute":
                 operation = self.ledger.operations.get(task.operation_id)
+                if operation is not None and action.kind != operation.action:
+                    return (
+                        f"当前操作要求 action.kind={operation.action}，"
+                        f"不能用 {action.kind} 结算；准备动作请用 route。")
                 source_states = {
                     self.ledger.occurrences[oid].state_id
                     for oid in (operation.source_occurrence_ids if operation else [])

@@ -179,6 +179,21 @@ def _build_prompt(
     scope_unknown: bool,
 ) -> str:
     current_page = host.protocol_map.current_page
+    recent_actions = []
+    for item in history:
+        if item.get("kind") != "action":
+            continue
+        if item.get("outcome") == "awaiting_observation":
+            continue
+        action = {
+            key: item.get(key) for key in (
+                "screen", "action", "target", "outcome", "detail",
+                "landed_screen",
+            ) if item.get(key) not in (None, "")
+        }
+        if "detail" in action:
+            action["detail"] = _text(action["detail"], limit=240)
+        recent_actions.append(action)
     payload = {
         "current_location": {
             "last_bound_page": current_page,
@@ -190,12 +205,7 @@ def _build_prompt(
         "known_pages": ledger.known_pages_view(),
         "current_page_workspace": ledger.model_view(current_page),
         "known_page_connections": list(host.protocol_map.connections[-12:]),
-        "recent_events": [
-            {key: item.get(key) for key in (
-                "kind", "screen", "action", "target", "outcome", "detail",
-            ) if item.get(key) not in (None, "")}
-            for item in list(history)[-4:]
-        ],
+        "recent_actions": recent_actions[-8:],
         "pending_action": (
             {
                 "source_page": pending.source.page_name,

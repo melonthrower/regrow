@@ -1,10 +1,12 @@
 import io
 import json
+from types import SimpleNamespace
 
 from PIL import Image
 
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_page_session import (
     PageSessionLedger,
+    _build_prompt,
     run_page_session_traversal,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_runtime import (
@@ -44,6 +46,43 @@ class _Env:
         self.actions.append(action)
         self.observation = {"screenshot": self.after}
         return self.observation
+
+
+def test_page_session_prompt_keeps_eight_settled_actions():
+    history = [{
+        "kind": "page_session_update", "screen": "Clock",
+        "outcome": "recorded", "detail": "not an action",
+    }]
+    history.extend({
+        "kind": "action", "screen": "Clock", "action": "CLICK",
+        "target": f"Control {index}", "outcome": "observed_change",
+        "detail": f"Control {index} opened its visible surface.",
+        "landed_screen": f"Page {index}",
+    } for index in range(10))
+    history.append({
+        "kind": "action", "screen": "Clock", "action": "CLICK",
+        "target": "Pending control", "outcome": "awaiting_observation",
+    })
+    host = SimpleNamespace(
+        app_name="Clock", platform="desktop", action_count=11,
+        max_actions=20,
+        protocol_map=SimpleNamespace(
+            current_page="Clock", current_variant="default",
+            connections=[],
+        ),
+    )
+
+    prompt = _build_prompt(
+        host, PageSessionLedger(), history,
+        pending=None, correction="", scope_unknown=False,
+    )
+    payload = json.loads(prompt[prompt.index("{"):])
+
+    assert [item["target"] for item in payload["recent_actions"]] == [
+        f"Control {index}" for index in range(2, 10)
+    ]
+    assert payload["recent_actions"][-1]["landed_screen"] == "Page 9"
+    assert "recent_events" not in payload
 
 
 def _screen(identity):

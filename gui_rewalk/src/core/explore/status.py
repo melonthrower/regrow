@@ -17,8 +17,6 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
     if task.kind == "survey_page":
         state = ledger.states.get(task.state_id)
         page = ledger.pages.get(state.page_id) if state else None
-        if state is not None and state.inventory_passes == 1:
-            return f"对照截图确认 {page.name if page else task.state_id} 的完整清单"
         return f"清点页面 {page.name if page else task.state_id} / {state.name if state else ''}"
     operation = ledger.operations.get(task.operation_id)
     if operation is None:

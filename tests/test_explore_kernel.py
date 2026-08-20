@@ -95,11 +95,8 @@ def _seed_ledger():
     ).page_report
     applied = apply_page_report(bound.ledger, state_id="s1", report=report)
     assert applied.ok
-    assert applied.ledger.states["s1"].survey_complete is False
-    confirmed = apply_page_report(
-        applied.ledger, state_id="s1", report=report)
-    assert confirmed.ok
-    return confirmed.ledger
+    assert applied.ledger.states["s1"].survey_complete is True
+    return applied.ledger
 
 
 def test_agent_gives_precise_correction_for_schema_envelope():

@@ -272,7 +272,15 @@ class _Agent:
         return parse_turn(raw, has_pending_action=pending)
 
     def correspond_regions(self, **_kwargs):
-        raise AssertionError("no prior Region candidate exists in this test")
+        return {"decisions": [
+            {
+                "current_region_ref": item["current_region_ref"],
+                "decision": "separate",
+                "known_region_ref": "",
+                "reason": "测试中保留不同状态的区块身份。",
+            }
+            for item in _kwargs["payload"]["current_regions"]
+        ]}
 
 
 class _Env:
@@ -372,3 +380,43 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     ), has_pending_action=False).action
     assert "action.kind=click" in runtime._validate_action(
         runtime.ledger.operation_task("o1"), wrong_kind)
+
+
+def test_runtime_accepts_natural_same_page_state_during_survey(tmp_path):
+    empty_report = _report(include_start=False)
+    first = _turn(screen=_new_screen(), page_report=empty_report)
+    result_screen = {
+        **_known_screen(),
+        "identity": "new_state",
+        "state_ref": "",
+        "state_name": "异步结果已显示",
+        "state_summary": "无需新动作，页面自然显示了结果列表",
+    }
+    second = _turn(screen=result_screen, page_report=empty_report)
+    third = _turn(
+        screen={
+            **result_screen,
+            "identity": "known",
+            "state_ref": "s2",
+        },
+        page_report=empty_report,
+        finish=True,
+    )
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=_Agent([(first, False), (second, False), (third, False)]),
+        max_actions=1,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert result.actions_used == 0
+    assert len(runtime.ledger.pages) == 1
+    assert len(runtime.ledger.states) == 2
+    assert runtime.ledger.survey_task("s1").status == "cancelled"
+    assert runtime.ledger.states["s2"].survey_complete is True

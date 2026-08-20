@@ -485,16 +485,43 @@ class ExplorationRuntime:
                 self.correction = location.issue
                 self.artifacts.checkpoint(self.ledger)
                 continue
+            previous_state = self.ledger.states.get(
+                self.ledger.current_state_id)
+            created_state = location.ledger.states.get(location.state_id)
+            current_survey = self.ledger.survey_task(
+                self.ledger.current_state_id)
+            natural_same_page_state = bool(
+                previous_state
+                and created_state
+                and created_state.page_id == previous_state.page_id
+                and current_survey is not None
+                and current_survey.status in {"pending", "active"}
+                and turn.page_report is not None
+            )
             if (location.created_state
                     and self.ledger.current_state_id
-                    and not self.pending_attempt_id):
+                    and not self.pending_attempt_id
+                    and not natural_same_page_state):
                 self.correction = (
                     "当前没有待结算动作，不能把预期结果提前登记为新 Page/State；"
-                    "请先把当前截图识别为已有状态并执行动作，下一轮再根据真实结果新建。"
+                    "页面清点期间若同一 Page 自然出现了新的可见结构，可提交该新 State "
+                    "及完整 page_report；否则请先执行动作，再根据真实结果新建。"
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
             self.ledger = location.ledger
+            if natural_same_page_state and current_survey is not None:
+                superseded = self.ledger.tasks[current_survey.task_id]
+                superseded.status = "cancelled"
+                superseded.reason = (
+                    "同一页面在清点期间自然进入了新的可见结构，旧状态清点已被替代。"
+                )
+                self.ledger.event(
+                    "survey_superseded_by_natural_state",
+                    task_id=superseded.task_id,
+                    source_state_id=previous_state.state_id,
+                    target_state_id=location.state_id,
+                )
             self._settle_pending(turn, screenshot=screenshot, frame_ref=frame_ref)
 
             if turn.page_report is not None:

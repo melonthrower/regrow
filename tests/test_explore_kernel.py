@@ -119,6 +119,27 @@ def test_agent_gives_precise_correction_for_schema_envelope():
     assert "不要输出 JSON Schema 的 type/properties 外壳" in prompts[1]
 
 
+def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    action = parse_turn(_turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "route", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    ), has_pending_action=False).action
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "desktop"
+    runtime.ledger = ledger
+
+    issue = runtime._validate_action(task, action)
+
+    assert "请使用 purpose=execute" in issue
+    assert "route 只用于尚未到达来源状态" in issue
+
+
 def test_contract_allows_empty_input_text():
     assert "“已知”只指输入的已知页面图" in MAIN_SYSTEM_PROMPT
     assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT

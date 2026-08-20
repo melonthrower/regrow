@@ -350,20 +350,30 @@ class ExplorationRuntime:
         if task.kind == "survey_page" and action.purpose not in {"survey", "recover"}:
             return "页面清点任务只允许 survey 或 recover 动作；先完成入口清单"
         if task.kind == "explore_operation":
+            operation = self.ledger.operations.get(task.operation_id)
+            source_states = {
+                self.ledger.occurrences[oid].state_id
+                for oid in (operation.source_occurrence_ids if operation else [])
+            }
+            if (action.purpose == "route"
+                    and self.ledger.current_state_id in source_states
+                    and action.operation_ref == task.operation_id
+                    and operation is not None
+                    and action.kind == operation.action):
+                return (
+                    f"当前已在操作 {task.operation_id} 的来源状态；若正在执行派发的"
+                    f"“{operation.action} {operation.target}”，请使用 purpose=execute。"
+                    "route 只用于尚未到达来源状态的中间步骤。"
+                )
             if action.purpose == "execute" and action.operation_ref != task.operation_id:
                 return (
                     f"当前任务要求 operation_ref={task.operation_id}，"
                     f"本轮却提交 {action.operation_ref or '空值'}")
             if action.purpose == "execute":
-                operation = self.ledger.operations.get(task.operation_id)
                 if operation is not None and action.kind != operation.action:
                     return (
                         f"当前操作要求 action.kind={operation.action}，"
                         f"不能用 {action.kind} 结算；准备动作请用 route。")
-                source_states = {
-                    self.ledger.occurrences[oid].state_id
-                    for oid in (operation.source_occurrence_ids if operation else [])
-                }
                 if self.ledger.current_state_id not in source_states:
                     return "当前不在该操作的已登记来源状态；请先用 route 动作找到目标"
         return ""

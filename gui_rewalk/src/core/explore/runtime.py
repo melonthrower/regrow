@@ -78,6 +78,11 @@ class ExplorationRuntime:
 
     def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
         if task is None:
+            if not self.ledger.current_state_id:
+                return {
+                    "kind": "survey_page",
+                    "instruction": "首次识别当前 Page/State，并提交完整 page_report",
+                }
             return {"task": "none"}
         result: Dict[str, Any] = {
             "task_ref": task.task_id,

@@ -32,10 +32,6 @@ def _find_occurrence(
     report: RegionReport,
 ) -> Optional[RegionOccurrence]:
     occurrences = ledger.state_occurrences(state_id)
-    if report.region_ref:
-        matches = [item for item in occurrences
-                   if item.region_id == report.region_ref]
-        return matches[0] if len(matches) == 1 else None
     matches = [item for item in occurrences if _key(item.name) == _key(report.name)]
     return matches[0] if len(matches) == 1 else None
 
@@ -108,24 +104,16 @@ def apply_page_report(
     new_region_ids: List[str] = []
 
     for region_report in report.regions:
-        if region_report.region_ref and region_report.region_ref not in staged.regions:
-            return InventoryResult(False, ledger, issue=(
-                f"区块 {region_report.name} 引用了未知编号 "
-                f"{region_report.region_ref}。"))
         occurrence = _find_occurrence(staged, state_id, region_report)
         if occurrence is None:
-            if region_report.region_ref:
-                region_id = region_report.region_ref
-                region = staged.regions[region_id]
-            else:
-                region_id = staged.mint("region")
-                region = Region(
-                    region_id=region_id,
-                    name=region_report.name,
-                    summary=region_report.summary,
-                )
-                staged.regions[region_id] = region
-                new_region_ids.append(region_id)
+            region_id = staged.mint("region")
+            region = Region(
+                region_id=region_id,
+                name=region_report.name,
+                summary=region_report.summary,
+            )
+            staged.regions[region_id] = region
+            new_region_ids.append(region_id)
             occurrence_id = staged.mint("occurrence")
             occurrence = RegionOccurrence(
                 occurrence_id=occurrence_id,

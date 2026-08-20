@@ -47,7 +47,7 @@ def bind_screen(
                 f"状态 {screen.state_ref} 不属于页面 {screen.page_ref}。"))
         page_id, state_id = page.page_id, state.state_id
     else:
-        if screen.page_ref:
+        if screen.identity == "new_state":
             page = staged.pages.get(screen.page_ref)
             if page is None:
                 return LocationResult(False, ledger, issue=(

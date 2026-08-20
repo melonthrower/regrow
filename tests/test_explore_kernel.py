@@ -33,7 +33,7 @@ def _turn(*, screen, page_report=None, previous=None, action=None, finish=False)
 
 def _new_screen():
     return {
-        "identity": "new",
+        "identity": "new_page",
         "page_ref": "",
         "page_name": "Stopwatch",
         "page_summary": "秒表功能页面",
@@ -66,7 +66,6 @@ def _report(*, include_start=True):
         })
     return {
         "regions": [{
-            "region_ref": "",
             "name": "秒表显示与控制",
             "summary": "显示计时并提供主要控制",
             "operations": operations,
@@ -152,7 +151,6 @@ def test_region_merge_reuses_only_exact_action_and_target():
             "state_name": "空列表", "state_summary": "尚无闹钟",
         }, page_report={
             "regions": [{
-                "region_ref": "",
                 "name": "秒表显示与控制的另一次划分",
                 "summary": "测试共享区块",
                 "operations": [

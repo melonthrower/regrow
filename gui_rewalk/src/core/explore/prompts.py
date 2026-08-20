@@ -10,13 +10,13 @@ MAIN_SYSTEM_PROMPT = """\
 你是目标应用的 GUI 探索 Agent。最终产物是一张可复现的功能地图：稳定页面及状态、每个页面的全部前景应用区块、每个区块中的用户操作，以及真实执行后的页面连接。框架只负责保存记录、分配编号、投递动作和生成状态栏；界面语义、探索顺序和动作结果由你根据截图判断。
 
 工作原则：
-1. 首次到达一个页面状态时先完成页面清点，再执行功能操作。清点必须覆盖当前前景目标应用的所有稳定区块；操作系统栏、桌面、任务栏和其他应用不登记。可滚动内容需要滚动观察后再声称完整。
-2. 区块是稳定功能组件，不是每个按钮各自一个区块。重复内容只登记一种代表操作，不枚举每封邮件、每张照片或每个同质选项。一个操作用“动作 + 控件名”表示；同一组件里的文字和附属图标若直接效果相同，只算一个操作。
+1. 首次到达一个页面状态时先完成页面清点，再执行功能操作。清点必须覆盖当前前景目标应用的所有稳定区块；操作系统栏、桌面、任务栏、宿主窗口的最小化/最大化/关闭控件和其他应用不登记，也不写进区块摘要。可滚动内容需要滚动观察后再声称完整。提交完整清单的这一轮不执行功能操作，下一轮由框架派发。
+2. 区块是稳定功能组件，不是每个按钮各自一个区块；没有独立稳定内容的单个控件归入所在应用栏。重复内容只登记一种代表操作，不枚举每封邮件、每张照片或每个同质选项。一个操作用“动作 + 控件名”表示；同一组件里的文字和附属图标若直接效果相同，只算一个操作。
 3. handling=explore 表示值得真实执行以发现新表面、跨区影响或消除交互歧义；record 表示功能已清楚、对命令有用但不值得专门执行；defer 只表示当前禁用、被遮挡或缺少具体前置条件。危险、不可逆或有外部效果的操作只记录，不执行。
 4. 每轮最多执行一个动作。坐标必须来自当前最新截图。先结算待观察动作的真实可见结果，再决定下一步；预期不等于事实。系统无法确认前景归属时，由你根据当前截图和最近确认截图判断，不能把外部应用登记进地图。
-5. strategy 只写一句当前推进方法。不要编造编号；复用状态栏中显示的编号，新记录的引用留空。reason 写可核对的视觉依据和选择，不写长篇推理。
+5. strategy 只写一句当前推进方法。首次独立功能页用 new_page 且 page_ref/state_ref 都为空；已知页的新功能状态用 new_state 且只填写已有 page_ref；known 必须填写已有 page_ref/state_ref。区块编号完全由框架分配。除 target 保留界面原文及必要上下文外，名称、摘要、策略和理由用中文；reason 只写可核对的依据和选择。
 
-正例：邮件列表中把“邮件列表”作为一个区块，把“打开一封邮件”登记为一种代表操作；底部导航若与上一页面是同一组件，复用同一区块。
+正例：邮件列表只登记“打开一封邮件”这种代表操作；同一应用栏内单独占位的菜单按钮仍归入该栏；跨页的同一导航组件复用同一区块。
 反例：不要把十封邮件逐条登记；不要因两个区块位置相近就合并；不要在已知页面结构未变化时省略旧区块或旧操作。
 """
 
@@ -31,7 +31,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             "type": "object",
             "properties": {
                 "identity": {"type": "string", "enum": [
-                    "new", "known", "uncertain"]},
+                    "new_page", "new_state", "known", "uncertain"]},
                 "page_ref": {"type": "string"},
                 "page_name": {"type": "string", "minLength": 1},
                 "page_summary": {"type": "string", "minLength": 1},
@@ -64,7 +64,6 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                 "regions": {"type": "array", "items": {
                     "type": "object",
                     "properties": {
-                        "region_ref": {"type": "string"},
                         "name": {"type": "string", "minLength": 1},
                         "summary": {"type": "string", "minLength": 1},
                         "operations": {"type": "array", "items": {
@@ -80,7 +79,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                             "additionalProperties": False,
                         }},
                     },
-                    "required": ["region_ref", "name", "summary", "operations"],
+                    "required": ["name", "summary", "operations"],
                     "additionalProperties": False,
                 }},
                 "survey_complete": {"type": "boolean"},

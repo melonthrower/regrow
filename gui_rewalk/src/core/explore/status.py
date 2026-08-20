@@ -11,6 +11,8 @@ from .tasks import state_distances
 
 def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
     if task is None:
+        if not ledger.current_state_id:
+            return "首次识别并完整清点当前页面"
         return "暂无可运行任务"
     if task.kind == "survey_page":
         state = ledger.states.get(task.state_id)

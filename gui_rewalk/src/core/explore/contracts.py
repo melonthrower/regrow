@@ -7,7 +7,9 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 
 APP_SCOPES = frozenset({"target_app", "external_app", "uncertain"})
-SCREEN_IDENTITIES = frozenset({"new", "known", "uncertain"})
+SCREEN_IDENTITIES = frozenset({
+    "new_page", "new_state", "known", "uncertain",
+})
 OPERATION_HANDLING = frozenset({"explore", "record", "defer"})
 ACTION_KINDS = frozenset({
     "click", "double_click", "right_click", "long_press", "input_text",
@@ -52,7 +54,6 @@ class OperationReport:
 
 @dataclass(frozen=True)
 class RegionReport:
-    region_ref: str
     name: str
     summary: str
     operations: Sequence[OperationReport]
@@ -116,8 +117,10 @@ def _parse_screen(raw: Any) -> Optional[ScreenReport]:
     )
     if identity == "known" and (not report.page_ref or not report.state_ref):
         raise ValueError("known screen requires page_ref and state_ref")
-    if identity == "new" and report.state_ref:
-        raise ValueError("new screen cannot provide state_ref")
+    if identity == "new_page" and (report.page_ref or report.state_ref):
+        raise ValueError("new_page requires empty page_ref and state_ref")
+    if identity == "new_state" and (not report.page_ref or report.state_ref):
+        raise ValueError("new_state requires page_ref and empty state_ref")
     return report
 
 
@@ -147,7 +150,6 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 reason=_text(operation_raw.get("reason"), required=True),
             ))
         regions.append(RegionReport(
-            region_ref=_text(region_raw.get("region_ref"), limit=40),
             name=_text(region_raw.get("name"), required=True, limit=160),
             summary=_text(region_raw.get("summary"), required=True),
             operations=operations,

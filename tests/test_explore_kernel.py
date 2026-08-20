@@ -9,7 +9,12 @@ from gui_rewalk.src.core.explore.contracts import parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
-from gui_rewalk.src.core.explore.models import PageState, RegionOccurrence, Transition
+from gui_rewalk.src.core.explore.models import (
+    ActionAttempt,
+    PageState,
+    RegionOccurrence,
+    Transition,
+)
 from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT
 from gui_rewalk.src.core.explore.regions import merge_region_identity
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
@@ -153,6 +158,29 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
         }), has_pending_action=False).action
     assert "前置动作，请改用 purpose=route" in runtime._validate_action(
         task, wrong_operation)
+
+    repeated_action = parse_turn(_turn(
+        screen=_known_screen(), action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        }), has_pending_action=False).action
+    repeated_dict = {
+        "kind": "click", "purpose": "execute", "target": "开始按钮",
+        "point_1000": [500.0, 700.0], "text": "", "direction": "",
+        "amount": 650, "operation_ref": "o1",
+    }
+    for number in range(1, 4):
+        ledger.attempts[f"a{number}"] = ActionAttempt(
+            attempt_id=f"a{number}", task_id=task.task_id,
+            source_state_id="s1", purpose="execute", action=repeated_dict,
+            before_ref=f"action_attempts/a{number}/before.png",
+            after_ref=f"action_attempts/a{number}/after.png",
+            outcome="no_effect", target_state_id="s1",
+        )
+    repeated_issue = runtime._validate_action(task, repeated_action)
+    assert "连续 3 次以完全相同参数执行且均无可见效果" in repeated_issue
+    assert "current_task_result=failed" in repeated_issue
 
 
 def test_page_state_mismatch_names_the_correct_owner():

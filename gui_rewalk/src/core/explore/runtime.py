@@ -14,7 +14,7 @@ from .contracts import ActionRequest, AgentTurn
 from .inventory import apply_page_report
 from .ledger import ExplorationLedger
 from .location import bind_screen
-from .models import ActionAttempt, Task, Transition
+from .models import ActionAttempt, Operation, Task, Transition
 from .regions import (
     merge_region_identity,
     neighboring_region_candidates,
@@ -190,6 +190,60 @@ class ExplorationRuntime:
         attempt.visible_result = report.visible_result
         attempt.target_state_id = self.ledger.current_state_id
         task = self.ledger.tasks.get(attempt.task_id)
+        transition_action = dict(attempt.action)
+        if (report.corrected_target
+                and report.outcome == "success"
+                and attempt.purpose == "execute"
+                and task is not None
+                and task.kind == "explore_operation"):
+            operation = self.ledger.operations.get(task.operation_id)
+            if operation is not None and report.corrected_target != operation.target:
+                old_target = operation.target
+                source_occurrences = [
+                    oid for oid in operation.source_occurrence_ids
+                    if self.ledger.occurrences[oid].state_id
+                    == attempt.source_state_id
+                ]
+                other_occurrences = [
+                    oid for oid in operation.source_occurrence_ids
+                    if oid not in source_occurrences
+                ]
+                if source_occurrences and other_occurrences:
+                    split_id = self.ledger.mint("operation")
+                    split_operation = Operation(
+                        operation_id=split_id,
+                        region_id=operation.region_id,
+                        action=operation.action,
+                        target=old_target,
+                        status="pending",
+                        reason=operation.reason,
+                        source_occurrence_ids=other_occurrences,
+                    )
+                    self.ledger.operations[split_id] = split_operation
+                    self.ledger.regions[operation.region_id].operation_ids.append(
+                        split_id)
+                    split_task_id = self.ledger.mint("task")
+                    self.ledger.tasks[split_task_id] = Task(
+                        task_id=split_task_id,
+                        kind="explore_operation",
+                        status="pending",
+                        state_id=self.ledger.occurrences[
+                            other_occurrences[0]].state_id,
+                        operation_id=split_id,
+                        reason=operation.reason,
+                        created_seq=len(self.ledger.tasks) + 1,
+                    )
+                    operation.source_occurrence_ids = source_occurrences
+                operation.target = report.corrected_target
+                transition_action["target"] = report.corrected_target
+                self.ledger.event(
+                    "operation_target_corrected",
+                    operation_ref=operation.operation_id,
+                    attempt_id=attempt.attempt_id,
+                    old_target=old_target,
+                    corrected_target=report.corrected_target,
+                    reason=report.reason,
+                )
         if (report.outcome == "success"
                 and attempt.source_state_id
                 and attempt.target_state_id
@@ -201,7 +255,7 @@ class ExplorationRuntime:
                 source_state_id=attempt.source_state_id,
                 target_state_id=attempt.target_state_id,
                 attempt_id=attempt.attempt_id,
-                action=dict(attempt.action),
+                action=transition_action,
                 visible_result=report.visible_result,
             ))
         if task is not None and attempt.purpose == "execute":
@@ -215,8 +269,8 @@ class ExplorationRuntime:
             task_id=attempt.task_id,
             purpose=attempt.purpose,
             action=str(attempt.action.get("kind") or ""),
-            target=str(attempt.action.get("target") or ""),
-            parameters=attempt.action,
+            target=str(transition_action.get("target") or ""),
+            parameters=transition_action,
             result=report.visible_result + "；" + report.reason,
             source_state_id=attempt.source_state_id,
             target_state_id=attempt.target_state_id,

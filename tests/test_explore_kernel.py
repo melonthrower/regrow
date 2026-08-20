@@ -459,6 +459,7 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
             "outcome": "success",
             "task_result": "completed",
             "visible_result": "计时数字开始增加，暂停按钮出现。",
+            "corrected_target": "启动秒表（播放图标）",
             "reason": "变化属于开始按钮的预期直接效果。",
         },
         finish=True,
@@ -482,6 +483,8 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     saved = json.loads(
         (tmp_path / "exploration_ledger.json").read_text(encoding="utf-8"))
     assert saved["operations"][0]["status"] == "verified"
+    assert saved["operations"][0]["target"] == "启动秒表（播放图标）"
+    assert saved["history"][0]["target"] == "启动秒表（播放图标）"
     assert len(saved["states"]) == 1
     assert any(item["kind"] == "redundant_page_report_ignored"
                for item in saved["events"])

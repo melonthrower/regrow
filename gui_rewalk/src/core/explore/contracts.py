@@ -73,6 +73,7 @@ class PreviousActionReport:
     outcome: str
     task_result: str
     visible_result: str
+    corrected_target: str
     reason: str
 
 
@@ -187,6 +188,7 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         outcome=outcome,
         task_result=task_result,
         visible_result=_text(raw.get("visible_result"), required=True),
+        corrected_target=_text(raw.get("corrected_target"), limit=200),
         reason=_text(raw.get("reason"), required=True),
     )
 

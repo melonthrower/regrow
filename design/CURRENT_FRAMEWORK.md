@@ -62,6 +62,8 @@ World → Alarms 真实跳转，但未完成桌面端连续遍历或移动端控
 精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
 `entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
 新探索内核的动作结算必须在 `previous_action.attempt_ref` 精确回填当前待结算编号；旧动作结果不能结算最新动作。
+若真实成功落点证明派发目标命名错误，主 Agent 可在同一结算中给出 `corrected_target`；框架按本次来源 occurrence 更正
+Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的同位置操作，不改写原始动作证据。
 同一 Page 因加载完成或异步结果自然产生新的可见功能结构时，允许无紧邻动作登记新 State，即使框架刚切换任务；
 无动作地登记另一个 Page 或在操作任务中提前虚构结果 State 仍会被拒绝。
 操作任务先调度 `pending`，全部完成后才按图距离重新派发 `deferred`；主 Agent 可用 `route` 完成必要前置，

@@ -185,14 +185,26 @@ def _build_prompt(
             continue
         if item.get("outcome") == "awaiting_observation":
             continue
+        validated = item.get("validated_action")
+        validated = validated if isinstance(validated, dict) else {}
+        arguments = validated.get("arguments")
+        if not isinstance(arguments, dict):
+            arguments = (
+                {"target": item.get("target")}
+                if item.get("target") not in (None, "") else {}
+            )
         action = {
-            key: item.get(key) for key in (
-                "screen", "action", "target", "outcome", "detail",
-                "landed_screen",
-            ) if item.get(key) not in (None, "")
+            "page": str(item.get("screen") or ""),
+            "purpose": str(
+                validated.get("purpose") or item.get("purpose") or ""),
+            "operation": str(
+                validated.get("operation") or item.get("action") or ""),
+            "arguments": dict(arguments),
+            "outcome": str(item.get("outcome") or ""),
+            "result": _text(item.get("detail"), limit=240),
         }
-        if "detail" in action:
-            action["detail"] = _text(action["detail"], limit=240)
+        if item.get("landed_screen") not in (None, ""):
+            action["landed_page"] = item.get("landed_screen")
         recent_actions.append(action)
     payload = {
         "current_location": {

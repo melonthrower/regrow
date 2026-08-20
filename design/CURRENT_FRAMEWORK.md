@@ -42,7 +42,7 @@ Android 当轮再开放 `gesture`，承载 `long_press/double_tap`。旧
 截图、前后帧、ActionAttempt、Page@Variant 图、应用范围恢复和 checkpoint，但绕过框架任务池、阶段工具裁剪以及
 Page/Variant/Region/Entry/Click 语义复核。主 Agent 每轮可在同一结构化回复中更新当前 Page 的短策略、TODO、
 Region 和 `operation + target` 操作记录，并执行至多一个声明为安全的 GUI 动作；框架分配稳定记录 ID，按动作类型和
-目标唯一绑定已登记操作，向后续轮次提供最近八条已结算动作摘要，保存证据并生成
+目标唯一绑定已登记操作，按原执行次序向后续轮次提供最近八条“目的、操作、参数、结果”记录，保存证据并生成
 `autonomous_page_sessions.json`。该模式的页面与遍历结束均为
 `agent_declared_not_framework_certified`，不会写成旧任务池的 `framework_complete` 或账本闭合证明。它暂为显式实验
 开关，旧 `--autonomous-agent` 默认行为不变。

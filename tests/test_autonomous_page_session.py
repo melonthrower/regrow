@@ -58,6 +58,13 @@ def test_page_session_prompt_keeps_eight_settled_actions():
         "target": f"Control {index}", "outcome": "observed_change",
         "detail": f"Control {index} opened its visible surface.",
         "landed_screen": f"Page {index}",
+        "validated_action": {
+            "operation": "click", "purpose": "navigation",
+            "arguments": {
+                "target": f"Control {index}",
+                "point_1000": [100 + index, 200 + index],
+            },
+        },
     } for index in range(10))
     history.append({
         "kind": "action", "screen": "Clock", "action": "CLICK",
@@ -78,10 +85,15 @@ def test_page_session_prompt_keeps_eight_settled_actions():
     )
     payload = json.loads(prompt[prompt.index("{"):])
 
-    assert [item["target"] for item in payload["recent_actions"]] == [
+    assert [item["arguments"]["target"]
+            for item in payload["recent_actions"]] == [
         f"Control {index}" for index in range(2, 10)
     ]
-    assert payload["recent_actions"][-1]["landed_screen"] == "Page 9"
+    assert payload["recent_actions"][0]["purpose"] == "navigation"
+    assert payload["recent_actions"][0]["operation"] == "click"
+    assert payload["recent_actions"][-1]["landed_page"] == "Page 9"
+    assert payload["recent_actions"][-1]["result"] == (
+        "Control 9 opened its visible surface.")
     assert "recent_events" not in payload
 
 

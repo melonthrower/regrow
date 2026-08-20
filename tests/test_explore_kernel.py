@@ -441,6 +441,9 @@ def test_runtime_accepts_natural_same_page_state_during_survey(tmp_path):
     assert len(runtime.ledger.states) == 2
     assert runtime.ledger.survey_task("s1").status == "cancelled"
     assert runtime.ledger.states["s2"].survey_complete is True
+    completion = json.loads(
+        (tmp_path / "modular_completion.json").read_text(encoding="utf-8"))
+    assert completion["bundle_status"] == "compiled"
 
 
 def test_runtime_settles_external_result_before_recovery(tmp_path):

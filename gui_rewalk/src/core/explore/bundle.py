@@ -14,7 +14,28 @@ def _write_json(path: Path, payload: Dict[str, Any]) -> None:
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _region_snapshot(ledger: ExplorationLedger) -> Dict[str, Any]:
+def _projected_region_names(ledger: ExplorationLedger) -> Dict[str, str]:
+    identities: Dict[Tuple[str, str], set[str]] = {}
+    for occurrence in ledger.occurrences.values():
+        state = ledger.states[occurrence.state_id]
+        page = ledger.pages[state.page_id]
+        key = page.name.casefold(), occurrence.name.casefold()
+        identities.setdefault(key, set()).add(occurrence.region_id)
+    names: Dict[str, str] = {}
+    for occurrence in ledger.occurrences.values():
+        state = ledger.states[occurrence.state_id]
+        page = ledger.pages[state.page_id]
+        key = page.name.casefold(), occurrence.name.casefold()
+        names[occurrence.occurrence_id] = (
+            f"{occurrence.name} [{occurrence.region_id}]"
+            if len(identities[key]) > 1 else occurrence.name)
+    return names
+
+
+def _region_snapshot(
+    ledger: ExplorationLedger,
+    projected_names: Dict[str, str],
+) -> Dict[str, Any]:
     groups = []
     for region in ledger.regions.values():
         grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -22,10 +43,11 @@ def _region_snapshot(ledger: ExplorationLedger) -> Dict[str, Any]:
             occurrence = ledger.occurrences[occurrence_id]
             state = ledger.states[occurrence.state_id]
             page = ledger.pages[state.page_id]
-            key = page.name.casefold(), occurrence.name.casefold()
+            projected_name = projected_names[occurrence_id]
+            key = page.name.casefold(), projected_name.casefold()
             record = grouped.setdefault(key, {
                 "page_name": page.name,
-                "region_name": occurrence.name,
+                "region_name": projected_name,
                 "state_ids": [],
             })
             if state.state_id not in record["state_ids"]:
@@ -49,6 +71,7 @@ def _region_snapshot(ledger: ExplorationLedger) -> Dict[str, Any]:
 
 def _entry_snapshot(
     ledger: ExplorationLedger,
+    projected_names: Dict[str, str],
 ) -> tuple[Dict[str, Any], Dict[Tuple[str, str], str]]:
     entries: List[Dict[str, Any]] = []
     lookup: Dict[Tuple[str, str], str] = {}
@@ -58,7 +81,7 @@ def _entry_snapshot(
             occurrence = ledger.occurrences[occurrence_id]
             state = ledger.states[occurrence.state_id]
             page = ledger.pages[state.page_id]
-            key = page.page_id, page.name, occurrence.name
+            key = page.page_id, page.name, projected_names[occurrence_id]
             grouped.setdefault(key, []).append(state.state_id)
         multiple = len(grouped) > 1
         for (page_id, page_name, region_name), state_ids in grouped.items():
@@ -269,9 +292,10 @@ def compile_modular_bundle(
     regions_path = root / "modular_regions.json"
     annotated_path = root / "annotated_graph.json"
     capability_path = root / "capability_graph.json"
-    entries, lookup = _entry_snapshot(ledger)
+    projected_names = _projected_region_names(ledger)
+    entries, lookup = _entry_snapshot(ledger, projected_names)
     _write_json(entries_path, entries)
-    _write_json(regions_path, _region_snapshot(ledger))
+    _write_json(regions_path, _region_snapshot(ledger, projected_names))
     graph = _build_graph(
         ledger, output_root=root, app_name=app_name, entry_lookup=lookup)
     graph.save(str(graph_path))

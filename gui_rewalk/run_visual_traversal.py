@@ -153,6 +153,11 @@ def parse_args() -> argparse.Namespace:
         "--autonomous-model", default="qwen3.7-plus", metavar="MODEL",
         help="Model used for --autonomous-agent (default: qwen3.7-plus).")
     p.add_argument(
+        "--autonomous-page-session", action="store_true",
+        help="Experimental single-main-Agent controller: the Agent manages the "
+             "current Page workspace and actions without the task pool or "
+             "semantic reviewers. Requires --autonomous-agent.")
+    p.add_argument(
         "--vlm_response_cache", default="", metavar="DIR",
         help="Optional persistent exact-request cache for raw VLM replies. A "
              "reply is reused only when role, model/settings, full prompt and "
@@ -808,6 +813,7 @@ def run_full(args) -> int:
                 resume_path=resume_graph_path or "",
                 relaunch_fn=relaunch_fn,
                 desktop_window_owner=desktop_window_owner,
+                page_session=getattr(args, "autonomous_page_session", False),
             )
             logger.info(
                 "autonomous exploration stopped (%s) -> %s",
@@ -886,6 +892,9 @@ def run_full(args) -> int:
 
 def main() -> int:
     args = parse_args()
+    if args.autonomous_page_session and not args.autonomous_agent:
+        logger.error("--autonomous-page-session requires --autonomous-agent")
+        return 2
     if args.autonomous_agent:
         if args.perception_only:
             logger.error("--autonomous-agent is a traversal mode")

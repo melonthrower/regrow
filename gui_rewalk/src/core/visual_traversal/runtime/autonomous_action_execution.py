@@ -559,6 +559,7 @@ def _prepare_action_attempt(
     *,
     click_review: Dict[str, Any],
     previous_tool_review: Optional[PreviousToolReview],
+    bound_entry_id: str = "",
 ) -> Optional[PendingAction]:
     """Validate and persist one approved action before GUI dispatch."""
     primitive = _primitive(host, screenshot, decision)
@@ -671,7 +672,10 @@ def _prepare_action_attempt(
     if decision.action in {
             "CLICK", "INPUT_TEXT", "DOUBLE_TAP", "LONG_PRESS"}:
         explicit_entry_id = str(
-            decision.tool_arguments.get("entry_id") or "").strip()
+            bound_entry_id
+            or decision.tool_arguments.get("entry_id")
+            or ""
+        ).strip()
         if (
             not explicit_entry_id
             and decision.action == "INPUT_TEXT"

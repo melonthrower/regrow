@@ -2037,6 +2037,7 @@ def run(
     resume_path: str = "",
     relaunch_fn: Any = None,
     desktop_window_owner: Any = None,
+    page_session: bool = False,
 ):
     backend_name = str(backend or "").strip().casefold()
     if backend_name == "qwen_api":
@@ -2063,4 +2064,7 @@ def run(
     )
     if str(resume_path or "").strip():
         runtime.restore(str(resume_path))
+    if page_session:
+        from .autonomous_page_session import run_page_session_traversal
+        return run_page_session_traversal(runtime, initial_obs)
     return run_autonomous_traversal(runtime, initial_obs)

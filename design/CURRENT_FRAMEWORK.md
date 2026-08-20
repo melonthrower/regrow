@@ -37,6 +37,14 @@ survey 优先于入口点击。每轮可返回一个 `CALL_TOOL`，也可用 `ac
 `explore_entry` 任务另开放 `reuse_entry_result/defer_current_task`，且仅在精确输入 Entry 时开放 `input_text`；
 Android 当轮再开放 `gesture`，承载 `long_press/double_tap`。旧
 `show_map/recall_page/find_route/compare_page` 和直接 `CLICK/SCROLL/BACK/WAIT/FINISH` 不再属于自主协议。
+
+`--autonomous-agent --autonomous-page-session` 是 2026-08-20 新增的实验控制链。它保留同一 Qwen 主 Agent、
+截图、前后帧、ActionAttempt、Page@Variant 图、应用范围恢复和 checkpoint，但绕过框架任务池、阶段工具裁剪以及
+Page/Variant/Region/Entry/Click 语义复核。主 Agent 每轮可在同一结构化回复中更新当前 Page 的短策略、TODO、
+Region 和 `operation + target` 操作记录，并执行至多一个声明为安全的 GUI 动作；框架分配稳定记录 ID，按动作类型和
+目标唯一绑定已登记操作，保存证据并生成 `autonomous_page_sessions.json`。该模式的页面与遍历结束均为
+`agent_declared_not_framework_certified`，不会写成旧任务池的 `framework_complete` 或账本闭合证明。它暂为显式实验
+开关，旧 `--autonomous-agent` 默认行为不变。
 精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
 `entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
 

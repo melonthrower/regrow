@@ -322,6 +322,20 @@ Entry 复核角色才比较发现帧与当前帧。发现帧支持的入口保�
   重启。恢复步骤只写运行记录，不生成页面或动作边。
 - off-app 或意外 Page 是真实动作结果，必须保存后再恢复，不得直接丢弃 attempt。
 
+### 5.9.1 单主 Agent 页面实验
+
+显式 `--autonomous-page-session` 开关让同一个主 Agent 自主管理当前 Page，而不是接受框架派发的 Region/Entry
+任务。每轮输入只有最新截图、可选动作前截图、当前 Page 工作记录、已知 Page 摘要与连接、最近四条事件和动作计数。
+主 Agent 可在一轮中同时更新 `strategy/todos/regions/operations` 并选择一个动作；框架给新记录分配 `t/r/o` 稳定编号，
+`operation_attempt` 必须按 `operation + target` 唯一命中当前 Page 操作，其他用途的动作若精确命中也自动绑定。
+
+该实验不调用 Page/Variant/Region/Entry/Click specialist，也不运行全局任务池或阶段工具裁剪。框架仍负责动作 schema、
+当前帧坐标、一次一动作、前后证据、应用范围恢复、ActionAttempt/ActionEdge、Page@Variant 登记、预算和断点保存。
+模型把动作声明为 `safe` 只是执行合同，不是独立安全证明；不确定、危险、不可逆和外部效果操作不得执行。Page 只有在
+没有 `pending/in_progress` TODO 或 operation 时才接受 Agent 的完成声明；遍历结束仍标为 Agent 声明，不冒充框架覆盖证书。
+记录持久化到 `autonomous_page_sessions.json`，同时把 Region 和操作幂等投影到既有 sidecar，以便部分 bundle 继续编译。
+旧自主控制链仍是默认，本实验验证稳定后再决定是否替换并删除旧阶段链。
+
 ### 5.10 历史、循环与暂停
 
 - 完整历史保存在 trace/checkpoint；主 Agent 获得当前任务相关的动作、参数、真实结果和具体拒绝理由。

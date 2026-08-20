@@ -569,16 +569,31 @@ class ExplorationRuntime:
                     self.artifacts.checkpoint(self.ledger)
                     continue
             current_survey = self.ledger.survey_task(self.ledger.current_state_id)
+            survey_observation = bool(
+                turn.action is not None
+                and turn.action.purpose in {"survey", "recover"}
+            )
             if (current_survey is not None
                     and current_survey.status in {"pending", "active"}
-                    and turn.page_report is None):
-                self.correction = "当前任务是页面清点，必须提交完整 page_report"
+                    and turn.page_report is None
+                    and not survey_observation):
+                self.correction = (
+                    "页面清点尚未完成；请提交完整 page_report，或先执行一个 "
+                    "survey/recover 观察动作。"
+                )
                 self.artifacts.checkpoint(self.ledger)
                 continue
 
             self.correction = ""
             if turn.action is not None:
                 active_task = self.ledger.current_task()
+                if (active_task is None
+                        and current_survey is not None
+                        and current_survey.status in {"pending", "active"}
+                        and turn.action.purpose in {"survey", "recover"}):
+                    current_survey.status = "active"
+                    self.ledger.current_task_id = current_survey.task_id
+                    active_task = current_survey
                 issue = self._validate_action(active_task, turn.action)
                 if issue:
                     self.correction = issue

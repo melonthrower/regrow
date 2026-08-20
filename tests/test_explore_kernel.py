@@ -451,6 +451,56 @@ def test_runtime_accepts_natural_same_page_state_after_survey(tmp_path):
     assert completion["bundle_status"] == "compiled"
 
 
+def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path):
+    empty_report = _report(include_start=False)
+    incomplete = {**empty_report, "survey_complete": False}
+    scroll = {
+        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
+        "point_1000": [500, 700], "text": "", "direction": "up",
+        "amount": 300, "operation_ref": "",
+    }
+    first = _turn(
+        screen=_new_screen(), page_report=incomplete, action=scroll)
+    second = _turn(
+        screen=_known_screen(),
+        previous={
+            "outcome": "no_effect", "task_result": "retry",
+            "visible_result": "页面没有滚动。",
+            "reason": "需要换一个位置继续观察。",
+        },
+        action={**scroll, "point_1000": [500, 500]},
+    )
+    third = _turn(
+        screen=_known_screen(),
+        previous={
+            "outcome": "no_effect", "task_result": "retry",
+            "visible_result": "页面仍没有滚动。",
+            "reason": "已确认当前方向到达边界。",
+        },
+        page_report=empty_report,
+    )
+    fourth = _turn(
+        screen=_known_screen(), page_report=empty_report, finish=True)
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=_Agent([
+            (first, False), (second, True), (third, True), (fourth, False),
+        ]),
+        max_actions=3,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert result.actions_used == 2
+    assert len(env.actions) == 2
+    assert runtime.ledger.states["s1"].survey_complete is True
+
+
 def test_runtime_settles_external_result_before_recovery(tmp_path):
     first = _turn(screen=_new_screen(), page_report=_report())
     second = _turn(screen=_known_screen(), page_report=_report())

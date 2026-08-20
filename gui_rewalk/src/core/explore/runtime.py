@@ -448,7 +448,9 @@ class ExplorationRuntime:
             if action.purpose == "execute" and action.operation_ref != task.operation_id:
                 return (
                     f"当前任务要求 operation_ref={task.operation_id}，"
-                    f"本轮却提交 {action.operation_ref or '空值'}")
+                    f"本轮却提交 {action.operation_ref or '空值'}。"
+                    "若这是为当前任务创造条件的前置动作，请改用 purpose=route；"
+                    "只有直接执行并结算当前任务时才使用 execute。")
             if action.purpose == "execute":
                 if operation is not None and action.kind != operation.action:
                     return (

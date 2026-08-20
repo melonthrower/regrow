@@ -14,6 +14,8 @@
 
 `execute` 必须绑定当前状态栏给出的 `operation_ref`，且动作类型必须与该 Operation 的清单一致。
 聚焦、定位或导航等准备步骤使用 `purpose=route`，保持原任务 active；框架不另设点击语义复核器。
+若主 Agent为当前任务点击另一个已登记操作作为前置，却误用 `execute`，拒绝信息会明确要求改为 `purpose=route`；
+这不会切换或结算被借用的另一个操作任务。
 若当前不在该 Operation 的任一已登记来源 State，状态栏保留原任务。当前 State 不含所属规范 Region 时要求先执行 `route`；
 若同一规范 Region 在当前 State 仍可见，则由主 Agent 根据最新截图核对精确控件及当前含义：目标确实可见且语义一致时可直接
 `execute`，不存在或含义已变时再 `route`。来源 State 继续用于调度和路线提示，但不以旧状态编号否定当前视觉事实。

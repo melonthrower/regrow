@@ -142,6 +142,14 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
     assert "请使用 purpose=execute" in issue
     assert "route 只用于尚未到达来源状态" in issue
     assert "不要再等待下一轮派发" in runtime._task_view(task)["instruction"]
+    wrong_operation = parse_turn(_turn(
+        screen=_known_screen(), action={
+            "kind": "click", "purpose": "execute", "target": "前置按钮",
+            "point_1000": [400, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o2",
+        }), has_pending_action=False).action
+    assert "前置动作，请改用 purpose=route" in runtime._validate_action(
+        task, wrong_operation)
 
 
 def test_exact_operation_can_execute_in_visible_reused_region():

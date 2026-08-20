@@ -57,7 +57,10 @@ def render_status_bar(
     if task and task.strategy:
         lines.append(f"- 当前思路：{task.strategy}")
     if pending_attempt_id:
-        lines.append(f"- 待结算动作：{pending_attempt_id}；先比较动作前后截图")
+        lines.append(
+            f"- 待结算动作：{pending_attempt_id} 已由框架真实执行；"
+            "比较图1/图2并填写 previous_action；无可见变化也填 no_effect"
+        )
     if task and task.attempt_count:
         lines.append(f"- 当前任务已执行尝试：{task.attempt_count} 次")
     if correction:

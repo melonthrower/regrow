@@ -12,6 +12,7 @@ from gui_rewalk.src.core.explore.models import PageState, Transition
 from gui_rewalk.src.core.explore.regions import merge_region_identity
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
 from gui_rewalk.src.core.explore.scope import ScopeGuard
+from gui_rewalk.src.core.explore.status import render_status_bar
 from gui_rewalk.src.core.explore.tasks import TaskScheduler
 
 
@@ -100,6 +101,13 @@ def _seed_ledger():
 
 
 def test_contract_allows_empty_input_text():
+    pending_status = render_status_bar(
+        ExplorationLedger(), None, system_scope="target",
+        pending_attempt_id="a1",
+    )
+    assert "a1 已由框架真实执行" in pending_status
+    assert "无可见变化也填 no_effect" in pending_status
+
     raw = _turn(
         screen=_new_screen(),
         page_report=_report(),

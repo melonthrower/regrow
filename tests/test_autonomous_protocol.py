@@ -70,30 +70,17 @@ def test_prompts_keep_general_identity_and_function_entry_boundaries() -> None:
     assert "旧坐标不得复用" in PROTOCOL_PROMPT
     assert "共同承担一个稳定功能角色的组件组" in SURVEY_PAGE_PROMPT
     assert "不是单个按钮或矩形位置" in SURVEY_PAGE_PROMPT
-    assert "复核意见若与此冲突" in SURVEY_PAGE_PROMPT
-    assert "不得靠改名为工具栏或操作区绕过" in SURVEY_PAGE_PROMPT
-    assert "所有属于目标应用的稳定功能区域" in SURVEY_PAGE_PROMPT
-    assert "常驻、全局、重复出现" in SURVEY_PAGE_PROMPT
-    assert "只更新该区域，不删除账本中其他区域" in SURVEY_PAGE_PROMPT
-    assert "不能省略整条应用栏" in SURVEY_PAGE_PROMPT
-    assert "不能把系统控件写入区域摘要" in SURVEY_PAGE_PROMPT
-    assert "扫描区域内可能交互的组件组" in SURVEY_PAGE_PROMPT
-    assert "内容详情、编辑模式" in SURVEY_PAGE_PROMPT
-    assert "survey_memory 简记关系和理由" in SURVEY_PAGE_PROMPT
-    assert "只修改当前组件或表单字段的值" in SURVEY_PAGE_PROMPT
-    assert "未试过具体值或反馈" in SURVEY_PAGE_PROMPT
-    assert "确认或提交操作若会把结果应用到其他区域" in (
-        SURVEY_PAGE_PROMPT)
-    assert "reason 先按组件组" in SURVEY_PAGE_PROMPT
-    assert "同一交互模板、意图和预期效果" in SURVEY_PAGE_PROMPT
+    assert "所有稳定区域" in SURVEY_PAGE_PROMPT
+    assert "task.region 调查只更新该区域" in SURVEY_PAGE_PROMPT
+    assert "取得无遮挡截图后再调查" in SURVEY_PAGE_PROMPT
+    assert "对理解或执行用户命令有意义的操作" in SURVEY_PAGE_PROMPT
+    assert "无需真实探索" in SURVEY_PAGE_PROMPT
+    assert "不要在主 Agent 阶段" in SURVEY_PAGE_PROMPT
     assert "same_group_as" in SURVEY_PAGE_PROMPT
     assert "operation 描述用户操作" in SURVEY_PAGE_PROMPT
-    assert "target 是带必要功能上下文的语义控件名" in SURVEY_PAGE_PROMPT
-    assert "control_type 只决定当前执行方式，不参与入口身份" in (
-        SURVEY_PAGE_PROMPT)
-    assert "只登记一个代表" in SURVEY_PAGE_PROMPT
-    assert "不能仅凭相邻位置合并" in SURVEY_PAGE_PROMPT
-    assert "先点击才能显露输入框的目标仍是 control" in SURVEY_PAGE_PROMPT
+    assert "target 是带必要功能上下文的控件名" in SURVEY_PAGE_PROMPT
+    assert "control_type 只决定执行方式" in SURVEY_PAGE_PROMPT
+    assert "先点击才显露输入框的目标仍是 control" in SURVEY_PAGE_PROMPT
     assert "page_update 只提交结构事实" in SURVEY_PAGE_PROMPT
     assert "路线、定位、恢复和真正尝试都属于这条任务" in (
         EXPLORE_ENTRY_PROMPT)
@@ -150,34 +137,22 @@ def test_dynamic_stage_prompts_do_not_repeat_or_reference_missing_fields() -> No
 def test_entry_reviewer_keeps_information_bearing_operations() -> None:
     prompt = ENTRY_REVIEW_SPECIALIST_PROMPT
 
-    assert "独立交互目标复核器" in prompt
-    assert "产生本次入口候选的固定证据截图" in prompt
+    assert "独立操作复核器" in prompt
+    assert "固定完整截图" in prompt
     assert "候选不是封闭清单" in prompt
-    assert "详情、编辑模式" in prompt
-    assert "纯参数" in prompt
-    assert "只修改当前待提交配置值的参数候选" in prompt
-    assert "修改待提交配置不等于改变其他区域" in prompt
-    assert "可见、核心、可独立操作" in prompt
-    assert "control_type 只决定执行方式，不参与入口身份" in prompt
-    assert "写入 non_task_entries" in prompt
-    assert "图标、位置、相似落地页或自由文本猜测等价" in prompt
-    assert "确认或提交整个配置除外" in prompt
-    assert "任一项不同就作为新操作审核" in prompt
-    assert "安全只判断当前直接动作" in prompt
-    assert "文字与附属图标仅在预期直接效果相同时合并" in prompt
-    assert "先点击显露输入框的目标仍是 control" in prompt
-    assert "每个入口只能归属一个功能区域" in prompt
+    assert "independent_entries 表示需要真实探索" in prompt
+    assert "record_only_entries 表示值得正式记录" in prompt
+    assert "这里只证明操作存在，不证明效果或路线已验证" in prompt
+    assert "deferred_entries 表示操作有探索价值" in prompt
+    assert "non_task_entries 只放" in prompt
+    assert "不能用 non_task_entries 表示" in prompt
     assert "不能按距离猜测" in prompt
     assert "全局或顶级导航" in prompt
-    assert "另一稳定功能内容" in prompt
-    assert "逐个扫描同组所有当前可见的未选中项" in prompt
-    assert "取得无遮挡截图后再调查" in SURVEY_PAGE_PROMPT
+    assert "shared_region_entries" in prompt
     assert "entry_resolutions" in SURVEY_PAGE_PROMPT
-    assert "只处理 task.region 内的争议候选" in SURVEY_PAGE_PROMPT
-    assert "不能表示“已存在”" in prompt
+    assert "task.region 内的候选" in SURVEY_PAGE_PROMPT
     assert "deferred_regions" in prompt
-    assert "截图中明确漏报的项" in prompt
-    assert "覆盖判断只依据该固定证据截图" in prompt
+    assert len(prompt) < 1200
 
 
 def test_observe_registers_natural_page_and_merges_local_control_memory() -> None:

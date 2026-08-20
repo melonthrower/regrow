@@ -110,9 +110,10 @@ uncertain，不为遮挡物新建 Region。
 裁框或逐按钮查漏；需要改变 Region 集合或归属时返回完整修订，待主 Agent 重报后再写账。已绑定 Region 的普通覆盖、bbox 或
 调查记忆更新不增加 Region Reviewer 调用。通过后的本批存在候选入口，或某个 Region 首次请求
 `coverage_complete=true` 而尚无成功入口覆盖审计时，scheduler 进入一次 `review_entries`。无状态独立 Entry Reviewer
-对照最新整图、精确候选列表、待审 Region 和主 Agent 理由，批量保留会打开应用主要功能表面的项目，并补充本轮
-已登记 Region 中明显漏报的可见入口。响应只用一份穷尽的 `independent_entries` 表达所有成立入口；runtime 将其与
-原候选求交集/差集，推导保留项和补项，不再让模型分别填写 `independent_entries` 与 `missed_entries`。候选列表不是
+对照最新整图、精确候选列表、待审 Region 和主 Agent 理由，批量分类会打开应用主要功能表面的项目，并补充本轮
+已登记 Region 中明显漏报的可见操作。每个原候选必须且只能进入四类之一：`independent_entries` 建立待探索入口，
+`record_only_entries` 正式记录命令相关但结构浅显的操作，`deferred_entries` 延期，`non_task_entries` 丢弃。
+`independent_entries` 与 `record_only_entries` 都可补充截图中明确漏报项，不另设 `missed_entries`。候选列表不是
 可见控件的封闭集合，Reviewer 必须逐项核对 R 框内同一组件组的可见交互项。普通候选批仍只使用这一次既有 Reviewer
 调用；仅“无候选但请求完成”的 Region 会新增一次同类审计。Reviewer 同时记录主 Agent 的功能结论是否与保留/剔除
 裁决一致。候选在复核前没有 entry ID、
@@ -130,7 +131,9 @@ Region incomplete；`autonomous_regions.json.entry_review_deferred_frames` 保�
 入口复核器直接查看当前完整截图、精确的正式 Region、主 Agent 候选和已有入口；它先独立扫描
 `coverage_audit_regions` 中可能交互的组件组，再比较候选，不能把“主 Agent 没报候选”当成“没有入口”。只有直接结果会
 显露新功能表面或控件组、改变其他区域结果，或解决明确交互歧义的操作才进入任务；内容详情、选择或编辑模式、菜单和
-对话框属于新功能表面，纯参数选择只记录在 `survey_memory`。这条路径不接入 OmniParser、本地控件检测框、SoM 或第二套
+对话框属于新功能表面。对用户命令有意义、但只产生浅显局部状态、连续值、选择成员或内容位置变化的操作仍写入正式
+Entry 账本，状态为 `recorded`、`task_eligible=false`，不派发探索。搜索或筛选若会形成可继续操作的结果集合，仍进入探索。
+这条路径不接入 OmniParser、本地控件检测框、SoM 或第二套
 视觉清单，Region 与入口结论仍来自 VLM 对整图和框架账本的裁决。每个
 `coverage_complete=true` Region 必须有 accepted audit 才能完成；审计及其 `coverage_basis` 持久化在
 `autonomous_regions.json` v4 的 `entry_review_audits`。
@@ -180,7 +183,7 @@ Region，`owner_state` 则把结构未变的已审核 Entry 可用性继承到�
 通过行动复核并真实执行时，该 Page State 补入 occurrence 证据，确保最终证据包按 Entry ID、source State 和 owner
 Region 对接动作。范围为 page 或不确定时仍走原整页增量调查。调度优先用局部状态要求，旧 Entry 没有该字段时
 继续使用 `source_state_ids` 兼容路径。
-Entry Reviewer 结束后的下一轮主 Agent 会收到完整自然语言反馈：逐类列出全部保留、补充、丢弃、延期候选与延期
+Entry Reviewer 结束后的下一轮主 Agent 会收到完整自然语言反馈：逐类列出全部保留、补充、只记录、丢弃、延期候选与延期
 Region，并原样传递 Reviewer 理由及其对主 Agent 理由的一致性判断；这条反馈不使用普通短历史的字符截断。
 Reviewer 丢弃候选时，框架按 owner Region 拆分同一批复核结果：只有含争议候选的 Region 保持未完成，并各自保存本区的
 保留、补项、丢弃和延期项；无争议 Region 可提交已接受入口和覆盖。Reviewer 明确认为主 Agent 整体理由不一致时，
@@ -294,9 +297,10 @@ Qwen 主响应失败按来源分流：API/transport 异常只在 debug 保存原
 记忆只投影最多四条已知出边，Region 记忆只投影覆盖/调查摘要以及按“显式等价、异常结果、最近结果”排序的最多四条
 同区入口经验；frame、路径和原始历史 JSON 不回灌。Prompt 也不再输出全局
 `covered/remaining/problems`；完整事实仍来自自然页面图和 Page/Region/entry 账本。
-主 Agent 只登记直接结果会显露新功能表面或控件组、改变其他区域结果，或解决明确交互歧义的操作；内容详情、选择或
-编辑模式也属于功能表面，不因行为常见而跳过。仅解释应用、提供参考信息或展示非功能元信息的辅助内容不进入功能图；
-纯参数选择和语义清楚的普通状态切换写入 `survey_memory`，不建遍历任务。没有符合边界的入口时允许 `entries=[]`。
+主 Agent 提交当前 Region 中所有对理解或执行用户命令有意义的操作，由 Entry Reviewer 区分是否需要真实探索。直接结果会
+显露新功能表面或控件组、形成可操作结果集合、改变其他区域结果，或解决明确交互歧义的操作进入探索；语义清楚且只产生
+浅显局部变化的普通控制写成 `recorded` Entry，不建遍历任务。仅解释应用、提供参考信息或展示非功能元信息的辅助内容不进入
+功能图。没有命令相关操作时允许 `entries=[]`。
 若当前精确 State 整页只有静态展示、连功能 Region 都不存在，`record_regions` 中一次无纠正的 `regions=[]`
 会登记“空 Region 调查完成”；框架不合成占位 Region，后续直接调度其他全局任务。该事实按 State 保存，新的 material
 Variant 仍须独立调查。
@@ -1320,8 +1324,9 @@ unapproved-Region reports remain absent.
   `state_ids`、经独立覆盖复核确认的 `visible_state_ids`、覆盖版本/来源、`entry_review_audits` 与 Region probe
   progress；顶层 `empty_region_surveys` 保存经无纠正空提案确认没有功能 Region 的精确 State。后者可保存已结算 input Element 的
   `covered_operations`，用于阻止仅更换参数值的同质重复。顶层 `scope_states` 只保存实际观察到的页面交互模式、临时选择成员、
-  真实转换和跨页面应用级状态；不枚举选择组合或隐藏能力配置。`autonomous_entries.json` v6 保存 Entry 的
-  `source_state_ids` 和非初始页面模式要求。resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
+  真实转换和跨页面应用级状态；不枚举选择组合或隐藏能力配置。`autonomous_entries.json` v7 保存 Entry 的
+  `source_state_ids`、非初始页面模式要求及 `exploration_policy`；`record_only` 对应 `recorded` 终态且不进入任务队列。
+  resume 容忍旧快照，但缺少 State 归属的 multi-State occurrence 不会被猜测性投影，
   缺少 accepted audit 的 completed Region 也会重新进入覆盖复核。
 - `--autonomous_test_target_edge 'SOURCE_PAGE::VISIBLE_TARGET::EXPECTED_DESTINATION'`：仅限 fresh
   Local HTML 自主测试。模型照常从截图调查来源页并登记入口；runtime 将其他 discovered/unresolved

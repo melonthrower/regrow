@@ -123,7 +123,9 @@ annotated copy 上完成唯一一条正式投影：
    occurrence，但保持同一 UID。
 
 投影只携带稳定 Page/Region/Entry/Element 语义，不复制
-`temporary_bbox_1000`、frame id 或 Entry 的完成/推断状态；M13 必须在当前截图上
+`temporary_bbox_1000` 或 frame id。semantic-only Entry 同时携带 `operation`、`subject`、`entry_status` 和
+`exploration_policy`，供编译器在顶层 `operation_catalog` 区分 `observed_only`、`action_verified`、`inferred` 与 `pending`；
+其中 `record_only` 只进入 `observed_only` 目录，不生成可执行 recipe，也不冒充动作证据。M13 必须在当前截图上
 重新 grounding。ActionAttempt 顶层 `element_id/element_label/region` 是已执行控件的
 唯一稳定事实；Click Review 与 `source_region_ref` 只保留为证据，不复制另一套 Element
 字段。capability entry surface 与 recipe selector 引用该 UID 和正式 Region ref。

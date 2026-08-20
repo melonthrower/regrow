@@ -913,7 +913,12 @@ def project_autonomous_inventory(
                 "entry_id": entry_id,
                 "uid": AUTONOMOUS_ENTRY_UID_PREFIX + entry_id,
                 "target": target,
+                "operation": _text(raw.get("operation")) or target,
+                "subject": _text(raw.get("subject")) or region["region_name"],
                 "control_type": _text(raw.get("control_type")) or "control",
+                "entry_status": _text(raw.get("status")) or "discovered",
+                "exploration_policy": (
+                    _text(raw.get("exploration_policy")) or "explore"),
                 "category": "navigation",
                 "source": "semantic_inventory",
                 "state_id": state_id,
@@ -1065,6 +1070,14 @@ def project_autonomous_inventory(
                 "region_id": record["region_ref"],
                 "geometry_status": "semantic_only",
             }
+            if record["source"] == "semantic_inventory":
+                element.update({
+                    "operation": record.get("operation") or record["target"],
+                    "subject": record.get("subject") or record["region_name"],
+                    "entry_status": record.get("entry_status") or "",
+                    "exploration_policy": (
+                        record.get("exploration_policy") or "explore"),
+                })
             elements.append(element)
             block = block_by_ref[record["region_ref"]]
             block["element_ids"].append(next_id)
@@ -1080,6 +1093,47 @@ def project_autonomous_inventory(
         node["elements"] = update["elements"]
         node["semantic_blocks"] = update["semantic_blocks"]
     return len({record["uid"] for record in records})
+
+
+def _semantic_operation_catalog(graph: Any) -> List[Dict[str, Any]]:
+    """Collect observed operation semantics without inventing action evidence."""
+    state_graph = getattr(graph, "graph", None)
+    nodes = getattr(state_graph, "nodes", {})
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for state_id, raw_node in nodes.items():
+        node = dict(raw_node or {})
+        for element in node.get("elements") or []:
+            if not isinstance(element, dict):
+                continue
+            uid = _text(element.get("uid"))
+            if (
+                not uid.startswith(AUTONOMOUS_ENTRY_UID_PREFIX)
+                or _text(element.get("source")) != "semantic_inventory"
+            ):
+                continue
+            status = _text(element.get("entry_status")) or "discovered"
+            evidence_level = {
+                "recorded": "observed_only",
+                "verified": "action_verified",
+                "inferred": "inferred",
+            }.get(status, "pending")
+            record = grouped.setdefault(uid, {
+                "entry_id": uid[len(AUTONOMOUS_ENTRY_UID_PREFIX):],
+                "operation": _text(element.get("operation"))
+                or _text(element.get("name")),
+                "subject": _text(element.get("subject"))
+                or _text(element.get("region")),
+                "target": _text(element.get("name")),
+                "region_ref": _text(element.get("region_id")),
+                "page_id": _text(node.get("page_id")),
+                "exploration_policy": _text(
+                    element.get("exploration_policy")) or "explore",
+                "evidence_level": evidence_level,
+                "state_ids": [],
+            })
+            if _text(state_id) not in record["state_ids"]:
+                record["state_ids"].append(_text(state_id))
+    return sorted(grouped.values(), key=lambda item: item["entry_id"])
 
 
 def attach_source_region_refs(
@@ -1246,6 +1300,7 @@ def induce_capability_graph(
         "app_id": app_id,
         "source_graph_digest": _text(source_graph_digest),
         "capabilities": capabilities,
+        "operation_catalog": _semantic_operation_catalog(graph),
         "probe_episodes": [episode.to_dict() for episode in episodes],
         "relations": _cleanup_relations(graph, relation_candidates),
     }

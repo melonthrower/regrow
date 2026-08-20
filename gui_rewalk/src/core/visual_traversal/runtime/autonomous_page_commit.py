@@ -1022,6 +1022,8 @@ def _apply_main_agent_page_update(
                 "operation": entry.operation or entry.target,
                 "subject": entry.subject or entry.region_name,
                 "region_name": entry.region_name,
+                "status": entry.status.value,
+                "exploration_policy": entry.exploration_policy,
             })
         for entry_id in delta.matched:
             if any(item["entry_id"] == entry_id for item in matched_entries):
@@ -1034,6 +1036,8 @@ def _apply_main_agent_page_update(
                 "subject": entry.subject or entry.region_name,
                 "region_name": entry.region_name,
                 "match": "duplicate_entry_exact",
+                "status": entry.status.value,
+                "exploration_policy": entry.exploration_policy,
             })
         accepted_correction_keys.add(
             f"entry:{region_key}:{_page_key(normalized['target'])}")

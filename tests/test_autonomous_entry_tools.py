@@ -71,6 +71,28 @@ def test_temporary_bbox_is_observation_evidence_and_not_resumed() -> None:
     assert restored.get("ae1").bbox_frame_id == ""
 
 
+def test_record_only_operation_is_persisted_without_becoming_a_task() -> None:
+    ledger = AutonomousEntryLedger()
+    _record(ledger, [{
+        "target": "Next item",
+        "operation": "activate",
+        "subject": "Current content",
+        "exploration_policy": "record_only",
+    }])
+
+    record = ledger.get("ae1")
+    assert record.status is EntryStatus.RECORDED
+    assert record.task_eligible is False
+    assert record.exploration_policy == "record_only"
+    assert ledger.task_candidates() == ()
+
+    restored = AutonomousEntryLedger.from_snapshot(ledger.snapshot())
+    restored_record = restored.get("ae1")
+    assert restored.snapshot()["schema"] == "gui_rewalk.autonomous_entries.v7"
+    assert restored_record.status is EntryStatus.RECORDED
+    assert restored_record.task_eligible is False
+
+
 def test_coverage_signature_keeps_distinct_visible_entry_targets(
 ) -> None:
     assert _coverage_entry_signature([
@@ -462,7 +484,7 @@ def test_entry_occurrences_accumulate_states_and_resume_without_stale_bbox(
     assert record.required_states == ["rs1", "rs2"]
 
     snapshot = ledger.snapshot()
-    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v6"
+    assert snapshot["schema"] == "gui_rewalk.autonomous_entries.v7"
     assert snapshot["entries"][0]["operation"] == "Dismiss dialog"
     assert snapshot["entries"][0]["subject"] == "Dialog"
     assert snapshot["entries"][0]["equivalent_occurrences"] == [{

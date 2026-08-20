@@ -30,6 +30,9 @@ from .autonomous_turn import (
 )
 
 
+_TERMINAL_ENTRY_STATUSES = {"verified", "inferred", "recorded"}
+
+
 TASK_REJECTION_LIMIT = 5
 RUN_REJECTION_LIMIT = 10
 
@@ -58,11 +61,11 @@ def _region_exploration_status(
     ]
     if any(
         entry.task_eligible
-        and entry.status.value not in {"verified", "inferred"}
+        and entry.status.value not in _TERMINAL_ENTRY_STATUSES
         for entry in children
     ):
         return "open"
-    if any(entry.status.value not in {"verified", "inferred"}
+    if any(entry.status.value not in _TERMINAL_ENTRY_STATUSES
            for entry in children):
         return "partial"
     return "complete"
@@ -235,7 +238,7 @@ def _completion_gaps(
                     "evidence across different Region identities")
         if (
             entry.task_eligible
-            and entry.status.value not in {"verified", "inferred"}
+            and entry.status.value not in _TERMINAL_ENTRY_STATUSES
         ):
             entry_state = (
                 _natural_history_result(entry.status.value)
@@ -268,7 +271,7 @@ def _completion_gaps(
 def _completion_summary(host: AutonomousTraversalRuntime) -> Dict[str, Any]:
     """Project the Page -> Region -> Entry terminal state without Agent judgment."""
     pages = []
-    totals = {"complete": 0, "open": 0, "gap": 0}
+    totals = {"complete": 0, "recorded": 0, "open": 0, "gap": 0}
     for page_name in host.protocol_map.pages:
         state = host.region_states.get(_page_key(page_name))
         regions = []
@@ -286,13 +289,15 @@ def _completion_summary(host: AutonomousTraversalRuntime) -> Dict[str, Any]:
                 "complete": sum(
                     entry.status.value in {"verified", "inferred"}
                     for entry in children),
+                "recorded": sum(
+                    entry.status.value == "recorded" for entry in children),
                 "open": sum(
                     entry.task_eligible
-                    and entry.status.value not in {"verified", "inferred"}
+                    and entry.status.value not in _TERMINAL_ENTRY_STATUSES
                     for entry in children),
                 "gap": sum(
                     not entry.task_eligible
-                    and entry.status.value not in {"verified", "inferred"}
+                    and entry.status.value not in _TERMINAL_ENTRY_STATUSES
                     for entry in children),
             }
             for key in totals:

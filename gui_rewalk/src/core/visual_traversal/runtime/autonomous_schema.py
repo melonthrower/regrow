@@ -123,9 +123,8 @@ _PAGE_REGION_SCHEMA = {
         "survey_memory": {
             "type": "string",
             "description": (
-                "该区域的简短累计调查记忆：记录已看清的组件关系、纯参数"
-                "操作不建任务的理由、仍待验证的问题和必要的观察轨迹；"
-                "不要重复入口账本。"
+                "该区域的简短累计调查记忆：记录已看清的组件关系、仍待"
+                "验证的问题和必要的观察轨迹；不要重复正式操作账本。"
             ),
         },
         "coverage_complete": {"type": "boolean"},
@@ -150,9 +149,9 @@ _PAGE_REGION_SCHEMA = {
             "type": "array",
             "items": _NEW_ENTRY_SCHEMA,
             "description": (
-                "该区域中当前可见、安全、不同质且能取得尚未知功能信息的"
-                "操作；只修改当前组件或表单字段值的操作只写入 "
-                "survey_memory，字段、参数值或增减方向不同不算不同质。每项用 target 提供"
+                "该区域中当前可见、安全、不同质且对理解或执行用户命令"
+                "有意义的操作；是否需要真实探索由入口复核器另行分类。"
+                "实例或参数值不同不自动形成不同操作。每项用 target 提供"
                 "一个代表目标，框架自动绑定到父区域。"
             ),
         },
@@ -234,8 +233,8 @@ _ENTRY_REVIEW_SCHEMA = {
                 "被审核区域中所有当前可见、安全、不同质，且其直接结果能"
                 "显露新功能表面、改变其他区域结果或解决明确交互歧义的"
                 "操作。既包含仍成立的原候选，也包含候选漏报的操作；漏报"
-                "项必须使用已有审核区域名。只修改当前组件或表单字段值的"
-                "纯参数操作不保留，字段、参数值或增减方向不同不算不同质；重复内容实例"
+                "项必须使用已有审核区域名。浅显但有命令价值的操作写入"
+                "record_only_entries；字段、参数值或增减方向不同不算不同质；重复内容实例"
                 "只保留一个代表目标，不同意图或不同结果保持为不同操作。"
             ),
         },
@@ -253,12 +252,38 @@ _ENTRY_REVIEW_SCHEMA = {
             },
             "description": (
                 "Every original candidate that is visible enough to judge but "
-                "does not qualify as an exploration task, including pure "
-                "parameters, static or unsafe controls. A functionally useful "
-                "candidate that is only temporarily unavailable is deferred, "
-                "not a non-task. Use the exact original "
+                "has no command-relevant operation semantics, or is static, "
+                "decorative, external, unsafe or irreversible. A useful shallow "
+                "operation is record-only; a useful temporarily unavailable "
+                "candidate is deferred. Use the exact original "
                 "Region, operation and target; do not add screenshot controls that the "
                 "main Agent did not propose."
+            ),
+        },
+        "record_only_entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "region_name": {"type": "string"},
+                    "target": {"type": "string"},
+                    "operation": {"type": "string"},
+                    "subject": {"type": "string"},
+                    "control_type": {
+                        "type": "string", "enum": ["control", "input"],
+                    },
+                },
+                "required": [
+                    "region_name", "target", "operation",
+                ],
+                "additionalProperties": False,
+            },
+            "description": (
+                "Visible command-relevant operations whose semantics should "
+                "remain in the formal operation inventory, but whose direct "
+                "effect is already clear enough that a dedicated traversal "
+                "task would add little structural evidence. These are observed "
+                "operations, not verified effects or routes."
             ),
         },
         "deferred_entries": {
@@ -305,8 +330,8 @@ _ENTRY_REVIEW_SCHEMA = {
         },
     },
     "required": [
-        "independent_entries", "non_task_entries", "deferred_entries",
-        "deferred_regions",
+        "independent_entries", "record_only_entries", "non_task_entries",
+        "deferred_entries", "deferred_regions",
     ],
     "additionalProperties": False,
 }
@@ -345,8 +370,8 @@ ENTRY_REVIEW_RESPONSE_SCHEMA = {
         },
     },
     "required": [
-        "independent_entries", "non_task_entries", "deferred_entries",
-        "deferred_regions", "reason_consistent", "reason",
+        "independent_entries", "record_only_entries", "non_task_entries",
+        "deferred_entries", "deferred_regions", "reason_consistent", "reason",
     ],
     "additionalProperties": False,
 }

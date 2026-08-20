@@ -284,6 +284,7 @@ def _stage_main_agent_page_update(
     existing_entry_by_key = {
         _entry_review_key({
             "region_name": entry.region_name,
+            "operation": entry.operation or entry.target,
             "target": entry.target,
         }): entry
         for entry in host.entry_ledger.entries
@@ -742,6 +743,10 @@ def _apply_entry_review(
         _entry_review_key(item): deepcopy(item)
         for item in review.independent_entries
     }
+    record_only_by_key = {
+        _entry_review_key(item): deepcopy(item)
+        for item in review.record_only_entries
+    }
     shared_ids_by_region: Dict[str, set[str]] = {}
     shared_entries_by_region: Dict[str, List[Dict[str, Any]]] = {}
     shared_entry_by_region_and_id: Dict[
@@ -816,6 +821,7 @@ def _apply_entry_review(
                     ),
                 )
     selected_keys = set(independent_by_key).intersection(candidate_keys)
+    recorded_keys = set(record_only_by_key).intersection(candidate_keys)
     deferred_items = [
         item for item in review.deferred_entries if isinstance(item, dict)
     ]
@@ -851,8 +857,11 @@ def _apply_entry_review(
         deferred_keys.intersection_update(candidate_keys)
         non_task_keys.intersection_update(candidate_keys)
     overlap = sorted(
-        (set(independent_by_key) & deferred_keys)
+        (set(independent_by_key) & set(record_only_by_key))
+        | (set(independent_by_key) & deferred_keys)
         | (set(independent_by_key) & non_task_keys)
+        | (set(record_only_by_key) & deferred_keys)
+        | (set(record_only_by_key) & non_task_keys)
         | (deferred_keys & non_task_keys)
     )
     if overlap:
@@ -862,14 +871,16 @@ def _apply_entry_review(
         )
     if review.non_task_entries is not None:
         unclassified = sorted(
-            candidate_keys - selected_keys - deferred_keys - non_task_keys)
+            candidate_keys - selected_keys - recorded_keys
+            - deferred_keys - non_task_keys)
         if unclassified:
             return reject(
                 "entry_review did not classify every pending candidate: "
                 f"{unclassified[:4]}",
                 correction=(
                     "每个原候选必须且只能出现一次：值得探索的写入 "
-                    "independent_entries，已看清但不应成为任务的写入 "
+                    "independent_entries；值得记录但无需专门探索的写入 "
+                    "record_only_entries；静态、危险或无命令语义的写入 "
                     "non_task_entries；看不清，或有探索价值但因当前前置"
                     "状态不可执行的写入 deferred_entries。"
                 ),
@@ -887,6 +898,14 @@ def _apply_entry_review(
             if reviewed_item.get(field_name):
                 selected_item[field_name] = reviewed_item[field_name]
         selected.append(selected_item)
+    recorded = []
+    for item in candidates:
+        key = _entry_review_key(item)
+        if key not in recorded_keys:
+            continue
+        recorded_item = deepcopy(item)
+        recorded_item["exploration_policy"] = "record_only"
+        recorded.append(recorded_item)
     known_region_keys = {
         _page_key(item.get("name"))
         for item in pending.get("regions") or []
@@ -944,10 +963,18 @@ def _apply_entry_review(
         key: item for key, item in independent_by_key.items()
         if key not in candidate_keys
     }
+    recorded_missed_by_key = {
+        key: item for key, item in record_only_by_key.items()
+        if key not in candidate_keys
+    }
     outside_audit_items = [
         item for item in missed_by_key.values()
         if _page_key(item.get("region_name")) not in audit_region_keys
     ]
+    outside_audit_items.extend(
+        item for item in recorded_missed_by_key.values()
+        if _page_key(item.get("region_name")) not in audit_region_keys
+    )
     if outside_audit_items:
         outside_region_names = sorted({
             str(item.get("region_name") or "")
@@ -978,32 +1005,34 @@ def _apply_entry_review(
         and _page_key(entry.region_name) in audit_region_keys
     }
     ignored_existing_entries = []
-    for key, item in list(missed_by_key.items()):
-        existing = existing_entry_by_key.get(key)
-        exact_entry: Any = None
-        if existing is not None and _entry_semantic_key(item) == \
-                _entry_semantic_key(existing):
-            exact_entry = existing
-        if exact_entry is None:
-            exact_entry = next((
-                candidate for candidate in shared_entries_by_region.get(
-                    _page_key(item.get("region_name")), [])
-                if _entry_semantic_key(candidate) == _entry_semantic_key(item)
-            ), None)
-        if exact_entry is None:
-            continue
-        ignored_existing_entries.append({
-            "region_name": item.get("region_name"),
-            "target": item.get("target"),
-            "operation": item.get("operation") or item.get("target"),
-            "subject": item.get("subject") or item.get("region_name"),
-            "entry_id": (
-                exact_entry.entry_id
-                if not isinstance(exact_entry, dict)
-                else exact_entry.get("entry_id")
-            ),
-        })
-        missed_by_key.pop(key, None)
+    for new_items in (missed_by_key, recorded_missed_by_key):
+        for key, item in list(new_items.items()):
+            existing = existing_entry_by_key.get(key)
+            exact_entry: Any = None
+            if existing is not None and _entry_semantic_key(item) == \
+                    _entry_semantic_key(existing):
+                exact_entry = existing
+            if exact_entry is None:
+                exact_entry = next((
+                    candidate for candidate in shared_entries_by_region.get(
+                        _page_key(item.get("region_name")), [])
+                    if _entry_semantic_key(candidate)
+                    == _entry_semantic_key(item)
+                ), None)
+            if exact_entry is None:
+                continue
+            ignored_existing_entries.append({
+                "region_name": item.get("region_name"),
+                "target": item.get("target"),
+                "operation": item.get("operation") or item.get("target"),
+                "subject": item.get("subject") or item.get("region_name"),
+                "entry_id": (
+                    exact_entry.entry_id
+                    if not isinstance(exact_entry, dict)
+                    else exact_entry.get("entry_id")
+                ),
+            })
+            new_items.pop(key, None)
     if ignored_existing_entries:
         history.append({
             "kind": "entry_review_scope_normalized",
@@ -1015,6 +1044,10 @@ def _apply_entry_review(
             ),
         })
     missed = list(missed_by_key.values())
+    recorded_missed = [
+        {**deepcopy(item), "exploration_policy": "record_only"}
+        for item in recorded_missed_by_key.values()
+    ]
     deferred = [
         {
             "region_name": item.get("region_name"),
@@ -1126,6 +1159,12 @@ def _apply_entry_review(
                 "subject": item.get("subject") or item.get("region_name"),
                 "target": item.get("target"),
             } for item in missed],
+            "recorded": [{
+                "region_name": item.get("region_name"),
+                "operation": item.get("operation") or item.get("target"),
+                "subject": item.get("subject") or item.get("region_name"),
+                "target": item.get("target"),
+            } for item in [*recorded, *recorded_missed]],
             "dropped": deepcopy(dropped),
             "deferred": deepcopy(deferred),
             "deferred_regions": deepcopy(deferred_region_names),
@@ -1147,6 +1186,10 @@ def _apply_entry_review(
                 ],
                 "added": [
                     item for item in audit_record["added"]
+                    if _page_key(item.get("region_name")) == region_key
+                ],
+                "recorded": [
+                    item for item in audit_record["recorded"]
                     if _page_key(item.get("region_name")) == region_key
                 ],
                 "dropped": [
@@ -1220,13 +1263,16 @@ def _apply_entry_review(
         if deferred_frame_id == frame_id
     }
     entry_apply_result: Dict[str, Any] = {"rejected_items": []}
-    if review_consistent and (selected or missed):
+    if review_consistent and (
+            selected or missed or recorded or recorded_missed):
         issue = _apply_main_agent_page_update(
             host,
             PageUpdate(
                 page_name=pending_page,
                 regions=[],
-                new_entries=[*selected, *missed],
+                new_entries=[
+                    *selected, *missed, *recorded, *recorded_missed,
+                ],
             ),
             scene,
             screenshot,
@@ -1399,6 +1445,13 @@ def _apply_entry_review(
                 "target": item.get("target"),
             } for item in missed
                 if _page_key(item.get("region_name")) == region_key],
+            "recorded": [{
+                "region_name": item.get("region_name"),
+                "operation": item.get("operation") or item.get("target"),
+                "subject": item.get("subject") or item.get("region_name"),
+                "target": item.get("target"),
+            } for item in [*recorded, *recorded_missed]
+                if _page_key(item.get("region_name")) == region_key],
             "dropped": [],
             "deferred": [
                 deepcopy(item) for item in deferred
@@ -1459,7 +1512,9 @@ def _apply_entry_review(
     host.entry_review_screenshot = b""
     review_detail = (
         f"Entry Reviewer kept {len(selected)} independent function entr"
-        f"{'y' if len(selected) == 1 else 'ies'} and dropped "
+        f"{'y' if len(selected) == 1 else 'ies'}, recorded "
+        f"{len(recorded) + len(recorded_missed)} command-relevant "
+        "operations without scheduling traversal, and dropped "
         f"{len(dropped)} internal or non-expanding controls, deferred "
         f"{len(deferred)} visually unresolved candidates and "
         f"{len(deferred_region_names)} visually unresolved Regions, and "
@@ -1492,6 +1547,12 @@ def _apply_entry_review(
             "subject": item.get("subject") or item.get("region_name"),
             "target": item.get("target"),
         } for item in missed],
+        "recorded": [{
+            "region_name": item.get("region_name"),
+            "operation": item.get("operation") or item.get("target"),
+            "subject": item.get("subject") or item.get("region_name"),
+            "target": item.get("target"),
+        } for item in [*recorded, *recorded_missed]],
         "dropped": dropped,
         "deferred": deferred,
         "deferred_regions": deferred_region_names,

@@ -227,7 +227,7 @@ def _normalize_new_entry_item(
     allowed = {
         "region_name", "target", "bbox_1000", "equivalent_occurrences",
         "equivalent_to_entry_id", "equivalence_reason", "control_type",
-        "operation", "subject",
+        "operation", "subject", "exploration_policy",
     }
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -305,6 +305,13 @@ def _normalize_new_entry_item(
             "new_entry", index, raw, error_code="invalid_type",
             field_name="control_type",
             reason="control_type must be control or input")
+    exploration_policy = str(
+        raw.get("exploration_policy") or "explore").strip()
+    if exploration_policy not in {"explore", "record_only"}:
+        return None, _page_update_item_rejection(
+            "new_entry", index, raw, error_code="invalid_type",
+            field_name="exploration_policy",
+            reason="exploration_policy must be explore or record_only")
     operation = str(raw.get("operation") or target).strip()
     subject = str(raw.get("subject") or region_name).strip()
     if not operation or not subject:
@@ -322,6 +329,7 @@ def _normalize_new_entry_item(
         "equivalent_to_entry_id": equivalent_to_entry_id.strip()[:80],
         "equivalence_reason": equivalence_reason.strip()[:500],
         "control_type": control_type,
+        "exploration_policy": exploration_policy,
     }, None
 
 

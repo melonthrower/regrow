@@ -24,6 +24,10 @@ from gui_rewalk.src.core.visual_traversal.runtime.autonomous_completion import (
     RUN_REJECTION_LIMIT,
     TASK_REJECTION_LIMIT,
     _finish_rejection_record,
+    _region_exploration_status,
+)
+from gui_rewalk.src.core.visual_traversal.runtime.autonomous_entry_tools import (
+    EntryStatus,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_execution import (
     _action_element_uid,
@@ -1456,27 +1460,28 @@ def test_framework_does_not_run_unassigned_action_on_completed_map(
 
 
 def test_main_prompt_requires_before_after_grounded_landing_assessment() -> None:
-    assert "最新完整截图、当前任务和当前任务历史" in AUTONOMOUS_PROMPT
-    assert "当前任务历史用于理解已经尝试的路线、操作参数" in AUTONOMOUS_PROMPT
-    assert "不能复用旧截图中的坐标" in AUTONOMOUS_PROMPT
-    assert "复核意见用于讨论，不会替代你的视觉观察" in AUTONOMOUS_PROMPT
-    assert "不能复述成“最新截图显示”" in AUTONOMOUS_PROMPT
+    assert "可复核的应用能力地图" in AUTONOMOUS_PROMPT
+    assert "历史只用于理解已走路线、失败原因和仍有效约束" in (
+        AUTONOMOUS_PROMPT)
+    assert "不能继续点击旧坐标" in AUTONOMOUS_PROMPT
+    assert "区分“值得记录”和“需要探索”" in AUTONOMOUS_PROMPT
+    assert "截图只能证明控件存在及其可见语义" in AUTONOMOUS_PROMPT
+    assert "复核意见用于证据讨论，不替代视觉判断" in AUTONOMOUS_PROMPT
     assert "先独立描述最新截图中的争议对象" in (
         _entry_review_feedback_text({"status": "disagreement"}))
-    assert "不能用 omitted_regions 删除" in _entry_review_feedback_text({
+    assert "不能据此关闭覆盖" in _entry_review_feedback_text({
         "status": "disagreement",
         "deferred_regions": ["Top Navigation Bar"],
     })
-    assert "候选控件在最新截图中清楚可见时" in (
-        ENTRY_REVIEW_SPECIALIST_PROMPT)
-    assert "必须同时写入 deferred_entries" in (
+    assert "固定完整截图" in ENTRY_REVIEW_SPECIALIST_PROMPT
+    assert "deferred_entries 表示操作有探索价值" in (
         ENTRY_REVIEW_SPECIALIST_PROMPT)
     region_feedback = _model_page_correction_text({
         "review": {"reason": "The old content may be obscured."},
     })
     assert "Reviewer 的待核对理由" in region_feedback
     assert "请先独立说明当前截图" in region_feedback
-    assert "当前阶段已经完成时，不执行其他动作" in AUTONOMOUS_PROMPT
+    assert "阶段完成后停止操作" in AUTONOMOUS_PROMPT
     settlement = protocol_prompt_for(
         "explore_entry", "locate_entry", has_pending_action=True)
     assert "只比较动作前截图和最新截图" in settlement
@@ -7094,8 +7099,8 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     assert schema["properties"]["action"] == {"type": "null"}
     assert "page_update" not in schema["properties"]
     assert schema["properties"]["entry_review"]["anyOf"][0]["required"] == [
-        "independent_entries", "non_task_entries", "deferred_entries",
-        "deferred_regions",
+        "independent_entries", "record_only_entries", "non_task_entries",
+        "deferred_entries", "deferred_regions",
     ]
     review_properties = schema["properties"]["entry_review"]["anyOf"][0][
         "properties"
@@ -7103,10 +7108,11 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     independent_description = review_properties["independent_entries"]["description"]
     deferred_description = review_properties["deferred_entries"]["description"]
     non_task_description = review_properties["non_task_entries"]["description"]
+    record_only_description = review_properties[
+        "record_only_entries"]["description"]
     assert "当前可见、安全、不同质" in independent_description
     assert "候选漏报的操作" in independent_description
-    assert "纯参数操作不保留" in independent_description
-    assert "表单字段值" in independent_description
+    assert "record_only_entries" in independent_description
     assert "增减方向不同不算不同质" in independent_description
     independent_item = review_properties["independent_entries"]["items"]
     assert independent_item["required"] == [
@@ -7118,7 +7124,9 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
     assert "obscured, cropped, or visually unclear" in deferred_description
     assert "until a prerequisite is satisfied" in deferred_description
     assert "Every original candidate" in non_task_description
-    assert "temporarily unavailable is deferred" in non_task_description
+    assert "temporarily unavailable" in non_task_description
+    assert "command-relevant operations" in record_only_description
+    assert "not verified effects or routes" in record_only_description
     assert "missed_entries" not in review_properties
 
     payload = {
@@ -7135,6 +7143,7 @@ def test_entry_review_turn_uses_exhaustive_independent_entry_contract() -> None:
         ),
         "entry_review": {
             "independent_entries": [],
+            "record_only_entries": [],
             "non_task_entries": [],
             "deferred_entries": [],
             "deferred_regions": [],
@@ -8828,6 +8837,90 @@ def test_entry_reviewer_drop_resolves_only_matching_stale_correction(
     assert runtime.entry_ledger.entries == ()
     runtime.page_update_corrections.clear()
     assert _page_survey_need(runtime, page_name) == ("", "", "")
+
+
+def test_entry_reviewer_records_command_operation_without_scheduling_it(
+    tmp_path,
+) -> None:
+    screenshot = _png("teal")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Player", summary="Content player", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-player", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Player",
+            regions=[{
+                "name": "Playback controls",
+                "summary": "Content and mode controls",
+                "coverage_complete": True,
+            }],
+            new_entries=[
+                {
+                    "region_name": "Playback controls",
+                    "operation": "open",
+                    "target": "Options menu",
+                },
+                {
+                    "region_name": "Playback controls",
+                    "operation": "activate",
+                    "target": "Next item",
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+
+    assert loop._apply_entry_review(
+        runtime,
+        loop.EntryReview(
+            independent_entries=[{
+                "region_name": "Playback controls",
+                "operation": "open",
+                "target": "Options menu",
+            }],
+            record_only_entries=[{
+                "region_name": "Playback controls",
+                "operation": "activate",
+                "target": "Next item",
+            }],
+            non_task_entries=[],
+        ),
+        scene,
+        screenshot,
+        history,
+        reviewer_reason=(
+            "The menu needs exploration; the next-item operation is visible "
+            "and command-relevant but structurally shallow."
+        ),
+        reason_consistent=True,
+    ) == ""
+
+    by_target = {entry.target: entry for entry in runtime.entry_ledger.entries}
+    assert by_target["Options menu"].status.value == "discovered"
+    assert by_target["Next item"].status.value == "recorded"
+    assert by_target["Next item"].task_eligible is False
+    assert [entry.target for entry in runtime.entry_ledger.task_candidates()] == [
+        "Options menu",
+    ]
+    assert history[-1]["recorded"][0]["target"] == "Next item"
+    assert _region_exploration_status(
+        runtime, "Player", "Playback controls") == "open"
+    by_target["Options menu"].status = EntryStatus.VERIFIED
+    assert _region_exploration_status(
+        runtime, "Player", "Playback controls") == "complete"
 
 
 def test_dropped_entry_candidates_require_main_agent_revision_before_coverage(

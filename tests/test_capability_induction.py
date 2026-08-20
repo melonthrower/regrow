@@ -675,6 +675,60 @@ def test_reviewed_android_input_projects_input_element_and_parameterized_text(
     assert element["category"] == "input"
 
 
+def test_record_only_entry_projects_to_the_operation_catalog() -> None:
+    graph = StateGraph("reader")
+    graph.add_state(
+        "reading", [], "reading.png", "reader",
+        page_name="Reading", page_id="reader.reading",
+        variant_id="default", perception_mode="autonomous_vlm",
+    )
+    entries = {
+        "schema": "gui_rewalk.autonomous_entries.v7",
+        "entries": [{
+            "entry_id": "ae-next",
+            "page_name": "Reading",
+            "region_name": "Content controls",
+            "target": "Next item",
+            "operation": "activate",
+            "subject": "Current content",
+            "status": "recorded",
+            "exploration_policy": "record_only",
+            "task_eligible": False,
+            "source_state_id": "reading",
+            "source_state_ids": ["reading"],
+        }],
+        "pending_actions": [],
+    }
+    regions = {"region_groups": {"groups": [{
+        "region_ref": "rg-content-controls",
+        "representative": {
+            "page_name": "Reading",
+            "region_name": "Content controls",
+            "state_ids": ["reading"],
+        },
+        "occurrences": [],
+    }]}}
+
+    assert project_autonomous_inventory(graph, entries, regions) == 1
+    element = graph.graph.nodes["reading"]["elements"][0]
+    assert element["operation"] == "activate"
+    assert element["entry_status"] == "recorded"
+    assert element["exploration_policy"] == "record_only"
+
+    catalog = induce_capability_graph(graph)["operation_catalog"]
+    assert catalog == [{
+        "entry_id": "ae-next",
+        "operation": "activate",
+        "subject": "Current content",
+        "target": "Next item",
+        "region_ref": "rg-content-controls",
+        "page_id": "reader.reading",
+        "exploration_policy": "record_only",
+        "evidence_level": "observed_only",
+        "state_ids": ["reading"],
+    }]
+
+
 def test_world_add_city_multi_variant_projection_uses_exact_occurrences(
     tmp_path,
 ):

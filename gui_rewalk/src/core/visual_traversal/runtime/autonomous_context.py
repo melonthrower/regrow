@@ -321,6 +321,7 @@ def _page_entry_history(
         return ""
     status_labels = {
         "discovered": "已登记、尚未验证",
+        "recorded": "已观察并记录、不派发探索",
         "attempted": "正在尝试",
         "verified": "已验证",
         "unresolved": "尚未解决",

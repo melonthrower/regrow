@@ -109,6 +109,7 @@ class PageUpdate:
 @dataclass(frozen=True)
 class EntryReview:
     independent_entries: List[Dict[str, str]] = field(default_factory=list)
+    record_only_entries: List[Dict[str, str]] = field(default_factory=list)
     non_task_entries: Optional[List[Dict[str, str]]] = None
     deferred_entries: List[Dict[str, str]] = field(default_factory=list)
     deferred_regions: List[str] = field(default_factory=list)
@@ -269,7 +270,9 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
         return None, ""
     if not isinstance(value, dict):
         return None, "entry_review must be an object or null"
-    fields = ("independent_entries", "deferred_entries")
+    fields = (
+        "independent_entries", "record_only_entries", "deferred_entries",
+    )
     unknown = sorted(set(value) - {
         *fields, "non_task_entries", "deferred_regions",
     })
@@ -277,7 +280,7 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
         return None, f"entry_review has unsupported fields: {unknown}"
     parsed: Dict[str, List[Dict[str, str]]] = {}
     for field_name in fields:
-        raw_entries = value.get(field_name)
+        raw_entries = value.get(field_name, [])
         if not isinstance(raw_entries, list):
             return None, f"entry_review.{field_name} must be an array"
         entries: List[Dict[str, str]] = []
@@ -373,6 +376,7 @@ def _parse_entry_review(value: Any) -> tuple[Optional[EntryReview], str]:
         deferred_regions.append(raw.strip()[:160])
     return EntryReview(
         independent_entries=parsed["independent_entries"],
+        record_only_entries=parsed["record_only_entries"],
         non_task_entries=non_task_entries,
         deferred_entries=parsed["deferred_entries"],
         deferred_regions=deferred_regions,

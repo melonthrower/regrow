@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 class EntryStatus(str, Enum):
     DISCOVERED = "discovered"
+    RECORDED = "recorded"
     ATTEMPTED = "attempted"
     VERIFIED = "verified"
     UNRESOLVED = "unresolved"
@@ -79,6 +80,7 @@ class EntryRecord:
     equivalent_occurrences: List[Dict[str, Any]] = field(default_factory=list)
     inferred_edge_recorded: bool = False
     task_eligible: bool = True
+    exploration_policy: str = "explore"
 
     def serializable(self) -> Dict[str, Any]:
         result = asdict(self)
@@ -165,6 +167,7 @@ class AutonomousEntryLedger:
                 "control_type", "equivalent_to_entry_id",
                 "equivalence_reason", "equivalent_occurrences",
                 "operation", "subject",
+                "exploration_policy",
             })
             if unknown:
                 raise ValueError(
@@ -225,6 +228,11 @@ class AutonomousEntryLedger:
             control_type = str(raw.get("control_type") or "control").strip()
             if control_type not in {"control", "input"}:
                 raise ValueError("control_type must be control or input")
+            exploration_policy = str(
+                raw.get("exploration_policy") or "explore").strip()
+            if exploration_policy not in {"explore", "record_only"}:
+                raise ValueError(
+                    "exploration_policy must be explore or record_only")
             exact_existing = next((
                 entry for entry in self._entries.values()
                 if (_key(entry.page_name) == _key(page_name)
@@ -277,6 +285,16 @@ class AutonomousEntryLedger:
                     exact_existing.subject = subject
                 if control_type != "control":
                     exact_existing.control_type = control_type
+                if exploration_policy == "record_only":
+                    exact_existing.exploration_policy = "record_only"
+                    if exact_existing.status in {
+                            EntryStatus.DISCOVERED, EntryStatus.UNRESOLVED}:
+                        exact_existing.status = EntryStatus.RECORDED
+                        exact_existing.task_eligible = False
+                elif exact_existing.status is EntryStatus.RECORDED:
+                    exact_existing.exploration_policy = "explore"
+                    exact_existing.status = EntryStatus.DISCOVERED
+                    exact_existing.task_eligible = True
                 if equivalent_to:
                     if representative_id == exact_existing.entry_id:
                         raise ValueError("entry cannot be equivalent to itself")
@@ -317,7 +335,13 @@ class AutonomousEntryLedger:
                     [required_state_ref] if required_state_ref else []),
                 required_page_modes=dict(normalized_page_modes),
                 equivalent_occurrences=normalized_occurrences,
-                task_eligible=True,
+                status=(
+                    EntryStatus.RECORDED
+                    if exploration_policy == "record_only"
+                    else EntryStatus.DISCOVERED
+                ),
+                task_eligible=exploration_policy == "explore",
+                exploration_policy=exploration_policy,
             )
             self._entries[entry_id] = record
             if equivalent_to:
@@ -710,7 +734,7 @@ class AutonomousEntryLedger:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "schema": "gui_rewalk.autonomous_entries.v6",
+            "schema": "gui_rewalk.autonomous_entries.v7",
             "next_action": self._next_action,
             "entries": [entry.serializable() for entry in self.entries],
             "pending_actions": [asdict(item) for item in self.pending_actions],
@@ -824,9 +848,17 @@ class AutonomousEntryLedger:
                     str(raw.get("discovery_source") or "")
                     != "direct_action_backfill",
                 )),
+                exploration_policy=str(
+                    raw.get("exploration_policy")
+                    or ("record_only" if status is EntryStatus.RECORDED
+                        else "explore")
+                ).strip(),
             )
             if record.discovery_source == "direct_action_backfill":
                 record.task_eligible = False
+            if record.status is EntryStatus.RECORDED:
+                record.task_eligible = False
+                record.exploration_policy = "record_only"
             if record.representative_entry_id:
                 record.task_eligible = False
             if record.same_operation_source_entry_id:

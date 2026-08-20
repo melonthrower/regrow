@@ -463,6 +463,7 @@ def _review_registered_entry_dispute(
         )
     review_payload = ({
         "independent_entries": raw_output.get("independent_entries"),
+        "record_only_entries": raw_output.get("record_only_entries", []),
         "deferred_entries": raw_output.get("deferred_entries"),
         "deferred_regions": raw_output.get("deferred_regions"),
     } if isinstance(raw_output, dict) else raw_output)
@@ -485,6 +486,9 @@ def _review_registered_entry_dispute(
     independent_keys = {
         _entry_review_key(item) for item in review.independent_entries
     }
+    record_only_keys = {
+        _entry_review_key(item) for item in review.record_only_entries
+    }
     deferred_keys = {
         _entry_review_key(item) for item in review.deferred_entries
     }
@@ -492,7 +496,8 @@ def _review_registered_entry_dispute(
         _entry_review_key(item) for item in (review.non_task_entries or [])
     }
     unexpected_keys = sorted(
-        (independent_keys | deferred_keys | non_task_keys) - {exact_key})
+        (independent_keys | record_only_keys | deferred_keys | non_task_keys)
+        - {exact_key})
     if unexpected_keys:
         return result(
             "not_reviewed",
@@ -502,7 +507,9 @@ def _review_registered_entry_dispute(
         )
     classifications = sum(
         exact_key in keys
-        for keys in (independent_keys, deferred_keys, non_task_keys)
+        for keys in (
+            independent_keys, record_only_keys, deferred_keys, non_task_keys,
+        )
     )
     if classifications > 1:
         return result(
@@ -543,6 +550,16 @@ def _review_registered_entry_dispute(
             "The independent reviewer retained the exact candidate as a "
             "function entry; the original Entry remains scheduled. "
             f"Reviewer reason: {reviewer_reason}",
+            reviewer_output=reviewer_output,
+        )
+    if exact_key in record_only_keys:
+        return result(
+            "needs_reconciliation",
+            "The reviewer considered the exact candidate command-relevant "
+            "but not worth another traversal task. One dispute review cannot "
+            "retire an existing formal Entry; reconcile it through the "
+            "ordinary page Entry review. Reviewer reason: "
+            f"{reviewer_reason}",
             reviewer_output=reviewer_output,
         )
     if (

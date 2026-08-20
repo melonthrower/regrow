@@ -133,6 +133,7 @@ bootstrap
 - 点击复核器。
 
 Prompt 由稳定系统前缀、当前阶段合同、当前任务事实、本任务完整动作/拒绝历史和最新截图组成。
+系统前缀先说明能力地图产物，再用四条稳定原则和少量正反例约束证据边界；应用和页面细节留在动态输入。
 不同阶段不同时发送无关细则，工具参数 schema 只在输出合同中出现一次。
 
 每个复核意见都必须给具体对象和原因。主 Agent 可根据最新截图接受或反驳；不得只因“复核器说了”就改写可见事实。
@@ -207,15 +208,16 @@ Region 更新不触发跨页复核。
 
 ### 5.5 Entry 发现与覆盖
 
-Region 调查先扫描可能交互的组件组，再只为可能取得未知功能信息的直接操作建候选。
-至少满足一项：
+Region 调查先扫描可能交互的组件组，把所有对理解或执行用户命令有意义的操作提交给 Entry Reviewer，再由它区分
+“正式记录”和“派发探索”。需要探索的操作至少满足一项：
 
 1. 可能显露新的功能表面、Region 或控件集；
 2. 可能改变另一个 Region 的内容或结果；
 3. 能解决截图中确实存在且值得为后续遍历确认的交互歧义。
 
 内容详情、阅读界面、选择或编辑模式、菜单和对话框都是新功能表面。已经看清只是选择参数值、
-调整连续数值或切换语义清楚选项的控件不建任务，关系与理由简记在 `survey_memory`。
+调整连续数值、切换语义清楚选项或移动内容位置的操作仍正式记录，但不建遍历任务。搜索或筛选输入若会形成
+可继续操作的结果集合，仍需探索。
 
 候选用简短的 `operation`、`target`、可选 `subject` 和 `control_type` 表达：
 
@@ -229,8 +231,9 @@ Region 调查先扫描可能交互的组件组，再只为可能取得未知功�
 
 Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已有入口和理由：
 
-- `independent_entries`：值得建立并后续真实执行；
-- `non_task_entries`：已看清且仅为参数、静态内容或没有值得继续探索的直接效果；不能用它表示已有入口、编号复用或“不是新发现”；
+- `independent_entries`：需要建立并后续真实执行；
+- `record_only_entries`：命令相关且值得正式记录，但直接效果浅显，无需专门遍历；
+- `non_task_entries`：静态、装饰、外部、危险或没有用户命令意义；不能用它表示“无需探索”；
 - `deferred_entries`：有价值，但当前可见状态或前置条件使其暂不可执行；
 - `deferred_regions`：当前整图不足以审计精确 Region 的覆盖。
 
@@ -342,7 +345,8 @@ Qwen 自主链的主要 sidecar 为：
 
 - `autonomous_natural_map.json`：自然语言 Page/Variant 关系与已验证路线；
 - `autonomous_regions.json`：Region occurrence、共享 ref、覆盖审计与局部状态；
-- `autonomous_entries.json`：Entry 语义、owner Region、状态、代表与结果；
+- `autonomous_entries.json`：Entry 语义、owner Region、状态、代表、探索策略与结果；其中 `recorded` 只证明当前截图已观察到操作，
+  不进入任务队列，也不等于动作效果已验证；
 - `autonomous_temporary_states.json`：旧临时状态兼容账本；
 - trace/debug、前后截图和内部图；
 - `autonomous_completion.json`：自主模式的最终完成或缺口结果。

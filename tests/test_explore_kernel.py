@@ -343,6 +343,9 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
         (tmp_path / "exploration_ledger.json").read_text(encoding="utf-8"))
     assert saved["operations"][0]["status"] == "verified"
     assert len(saved["states"]) == 1
-    assert json.loads(
-        (tmp_path / "modular_completion.json").read_text(encoding="utf-8")
-    )["bundle_status"] == "not_compiled"
+    completion = json.loads(
+        (tmp_path / "modular_completion.json").read_text(encoding="utf-8"))
+    assert completion["bundle_status"] == "compiled"
+    assert completion["bundle"]["projected_elements"] == 1
+    assert (tmp_path / "annotated_graph.json").exists()
+    assert (tmp_path / "capability_graph.json").exists()

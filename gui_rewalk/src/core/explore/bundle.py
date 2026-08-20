@@ -1,0 +1,289 @@
+"""Deterministic projection from the modular ledger to the formal bundle."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+import json
+
+from .ledger import ExplorationLedger
+
+
+def _write_json(path: Path, payload: Dict[str, Any]) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _region_snapshot(ledger: ExplorationLedger) -> Dict[str, Any]:
+    groups = []
+    for region in ledger.regions.values():
+        grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for occurrence_id in region.occurrence_ids:
+            occurrence = ledger.occurrences[occurrence_id]
+            state = ledger.states[occurrence.state_id]
+            page = ledger.pages[state.page_id]
+            key = page.name.casefold(), occurrence.name.casefold()
+            record = grouped.setdefault(key, {
+                "page_name": page.name,
+                "region_name": occurrence.name,
+                "state_ids": [],
+            })
+            if state.state_id not in record["state_ids"]:
+                record["state_ids"].append(state.state_id)
+        occurrences = list(grouped.values())
+        if not occurrences:
+            continue
+        groups.append({
+            "region_ref": region.region_id,
+            "representative": occurrences[0],
+            "occurrences": occurrences[1:],
+        })
+    return {
+        "schema": "gui_rewalk.autonomous_regions_by_page.v8",
+        "region_groups": {
+            "schema": "gui_rewalk.autonomous_region_groups.v6",
+            "groups": groups,
+        },
+    }
+
+
+def _entry_snapshot(
+    ledger: ExplorationLedger,
+) -> tuple[Dict[str, Any], Dict[Tuple[str, str], str]]:
+    entries: List[Dict[str, Any]] = []
+    lookup: Dict[Tuple[str, str], str] = {}
+    for operation in ledger.operations.values():
+        grouped: Dict[Tuple[str, str, str], List[str]] = {}
+        for occurrence_id in operation.source_occurrence_ids:
+            occurrence = ledger.occurrences[occurrence_id]
+            state = ledger.states[occurrence.state_id]
+            page = ledger.pages[state.page_id]
+            key = page.page_id, page.name, occurrence.name
+            grouped.setdefault(key, []).append(state.state_id)
+        multiple = len(grouped) > 1
+        for (page_id, page_name, region_name), state_ids in grouped.items():
+            entry_id = (
+                f"{operation.operation_id}_{page_id}"
+                if multiple else operation.operation_id)
+            unique_states = list(dict.fromkeys(state_ids))
+            entries.append({
+                "entry_id": entry_id,
+                "page_name": page_name,
+                "region_name": region_name,
+                "operation": operation.action,
+                "subject": region_name,
+                "target": operation.target,
+                "control_type": "control",
+                "status": operation.status,
+                "exploration_policy": (
+                    "record" if operation.status == "recorded" else "explore"),
+                "source_state_id": unique_states[0],
+                "source_state_ids": unique_states,
+                "task_eligible": False,
+            })
+            for state_id in unique_states:
+                lookup[operation.operation_id, state_id] = entry_id
+    return {
+        "schema": "gui_rewalk.autonomous_entries.v3",
+        "next_action": 1,
+        "entries": entries,
+        "pending_actions": [],
+    }, lookup
+
+
+def _portable_action(raw: Dict[str, Any]) -> Dict[str, Any]:
+    kind = str(raw.get("kind") or "").casefold()
+    action_type = {
+        "click": "CLICK", "double_click": "DOUBLE_CLICK",
+        "right_click": "RIGHT_CLICK", "long_press": "LONG_PRESS",
+        "input_text": "TYPING", "hover": "HOVER", "scroll": "SCROLL",
+        "back": "PRESS", "wait": "WAIT",
+    }.get(kind, kind.upper() or "UNKNOWN")
+    action: Dict[str, Any] = {
+        "action_type": action_type,
+        "selector": {"element_label": str(raw.get("target") or "")},
+    }
+    if kind == "input_text":
+        action["text"] = str(raw.get("text") or "")
+    if kind == "scroll":
+        action["parameters"] = {"direction": str(raw.get("direction") or "")}
+    if kind == "back":
+        action["parameters"] = {"key": "back"}
+    return action
+
+
+def _effect_observation(
+    ledger: ExplorationLedger,
+    *,
+    source_state_id: str,
+    target_state_id: str,
+    region_ref: str,
+    capability_name: str,
+    reason: str,
+) -> Dict[str, Any]:
+    source = ledger.states[source_state_id]
+    target = ledger.states[target_state_id]
+    same_page = source.page_id == target.page_id
+    if same_page and region_ref:
+        return {
+            "schema_version": "gui_rewalk.effect_observation.v1",
+            "capability_name": capability_name,
+            "reason": reason,
+            "effect_kind": "state_change",
+            "observed_changes": [{
+                "scope": {
+                    "region_ref": region_ref,
+                    "page_id": source.page_id,
+                    "state_id": target_state_id,
+                },
+                "fact": "visible_state",
+                "before": source_state_id,
+                "after": target_state_id,
+            }],
+            "parameter_bindings": {},
+            "predicate_candidate": f"visible_state == {target_state_id}",
+            "verdict": "supported",
+        }
+    return {
+        "schema_version": "gui_rewalk.effect_observation.v1",
+        "capability_name": capability_name,
+        "reason": reason,
+        "effect_kind": "navigation",
+        "observed_changes": [],
+        "parameter_bindings": {},
+        "predicate_candidate": "",
+        "verdict": "supported",
+    }
+
+
+def _build_graph(
+    ledger: ExplorationLedger,
+    *,
+    output_root: Path,
+    app_name: str,
+    entry_lookup: Dict[Tuple[str, str], str],
+) -> Any:
+    from gui_rewalk.src.core.graph.state_graph import StateGraph
+
+    graph = StateGraph(app_name)
+    for state in ledger.states.values():
+        page = ledger.pages[state.page_id]
+        graph.add_state(
+            state.state_id,
+            [],
+            str((output_root / state.screenshot_ref).resolve()),
+            app_name,
+            page_name=page.name,
+            page_id=page.page_id,
+            variant_id=state.state_id,
+            page_identity_version=ledger.schema,
+            variant_signature={"name": state.name},
+            observed_facts={"summary": state.summary},
+            perception_mode="autonomous_vlm",
+            geometry_mode="fresh_grounding",
+        )
+    transitions = {item.attempt_id: item for item in ledger.transitions}
+    for attempt in ledger.attempts.values():
+        transition = transitions.get(attempt.attempt_id)
+        operation_ref = str(attempt.action.get("operation_ref") or "")
+        operation = ledger.operations.get(operation_ref)
+        region_ref = operation.region_id if operation else ""
+        entry_id = entry_lookup.get(
+            (operation_ref, attempt.source_state_id), "")
+        target_state_id = (
+            transition.target_state_id if transition else attempt.target_state_id)
+        capability_name = " ".join(filter(None, [
+            operation.action if operation else "",
+            operation.target if operation else str(attempt.action.get("target") or ""),
+        ]))
+        evidence: Dict[str, Any] = {
+            "before_ref": attempt.before_ref,
+            "after_ref": attempt.after_ref,
+        }
+        if attempt.purpose == "execute" and entry_id and region_ref:
+            evidence.update({
+                "probe_id": attempt.task_id,
+                "explicit_entry_task": True,
+                "entry_id": entry_id,
+                "source_region_ref": region_ref,
+            })
+        if (transition is not None and attempt.outcome == "success"):
+            evidence["effect_observations"] = [_effect_observation(
+                ledger,
+                source_state_id=transition.source_state_id,
+                target_state_id=transition.target_state_id,
+                region_ref=region_ref,
+                capability_name=capability_name,
+                reason=attempt.visible_result,
+            )]
+        event_index = graph.record_action_event(
+            source=attempt.source_state_id,
+            target=target_state_id,
+            action=_portable_action(attempt.action),
+            element_label=str(attempt.action.get("target") or ""),
+            semantic_description=capability_name,
+            region=region_ref,
+            outcome=attempt.outcome,
+            detail=attempt.visible_result,
+            landing_verified=(
+                attempt.outcome == "success" and bool(target_state_id)),
+            target_page_name=(
+                ledger.pages[ledger.states[target_state_id].page_id].name
+                if target_state_id in ledger.states else ""),
+            committed=attempt.outcome != "pending",
+            evidence=evidence,
+        )
+        if transition is not None:
+            graph.add_transition(
+                transition.source_state_id,
+                transition.target_state_id,
+                _portable_action(attempt.action),
+                element_label=str(attempt.action.get("target") or ""),
+                semantic_description=capability_name,
+                region=region_ref,
+                effect_verdict=attempt.outcome,
+                effect_note=attempt.visible_result,
+                landing_verified=attempt.outcome == "success",
+                target_page_name=ledger.pages[
+                    ledger.states[transition.target_state_id].page_id].name,
+                event_index=event_index,
+                transition_kind=attempt.purpose,
+            )
+    return graph
+
+
+def compile_modular_bundle(
+    ledger: ExplorationLedger,
+    *,
+    output_root: str,
+    app_name: str,
+) -> Dict[str, Any]:
+    from gui_rewalk.src.core.scenario.capability_induction import (
+        compile_collection_bundle,
+    )
+
+    root = Path(output_root)
+    root.mkdir(parents=True, exist_ok=True)
+    graph_path = root / "modular_graph.json"
+    entries_path = root / "modular_entries.json"
+    regions_path = root / "modular_regions.json"
+    annotated_path = root / "annotated_graph.json"
+    capability_path = root / "capability_graph.json"
+    entries, lookup = _entry_snapshot(ledger)
+    _write_json(entries_path, entries)
+    _write_json(regions_path, _region_snapshot(ledger))
+    graph = _build_graph(
+        ledger, output_root=root, app_name=app_name, entry_lookup=lookup)
+    graph.save(str(graph_path))
+    result = compile_collection_bundle(
+        str(graph_path),
+        str(capability_path),
+        annotated_graph_path=str(annotated_path),
+        entries_path=str(entries_path),
+        regions_path=str(regions_path),
+    )
+    result["ledger_path"] = str(root / "exploration_ledger.json")
+    return result
+
+
+__all__ = ["compile_modular_bundle"]

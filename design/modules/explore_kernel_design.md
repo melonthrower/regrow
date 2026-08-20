@@ -26,7 +26,7 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 | 下一项做什么、延期和完成如何保存 | `tasks.py` | [操作任务](explore_kernel/operation_tasks.md) |
 | 一个动作是否执行、产生什么真实连接 | `actions.py`、`runtime.py` | [动作与连接](explore_kernel/action_transition.md) |
 | Agent 每轮看到什么、提示词是否重复 | `status.py`、`prompts.py`、`contracts.py` | [提示词与状态栏](explore_kernel/agent_context.md) |
-| 主循环、证据文件和完成结果 | `runtime.py`、`artifacts.py` | [运行与产物](explore_kernel/runtime_and_artifacts.md) |
+| 主循环、证据文件、完成结果和正式编译 | `runtime.py`、`artifacts.py`、`bundle.py` | [运行与产物](explore_kernel/runtime_and_artifacts.md) |
 
 ## 模块文档规则
 

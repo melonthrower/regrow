@@ -13,6 +13,13 @@
 - `action_attempts/<attempt>/before.png|after.png`：动作证据；
 - `_modular_debug.jsonl`：Qwen 输入、原始输出和 token 使用；
 - `modular_completion.json`：完成状态、数量、gap 和 bundle 状态。
+- `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
+- `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 
-当前完成报告只证明新账本闭合，不冒充旧 `completion.json`。`bundle_status` 仍为 `not_compiled`，直到新增明确的
-新账本到 capability bundle 编译接口并通过桌面、移动端 Clock 真实验收。
+当前完成报告只证明新账本闭合，不冒充旧 `completion.json`。最终产物即使编译成功，也不能替代桌面端和
+移动端 Clock 的真实遍历验收。
+
+运行结束时无论遍历完整或部分完成，都会先保存账本，再调用既有正式编译器。编译成功写
+`bundle_status=compiled` 及产物摘要；失败写 `bundle_status=compile_failed` 和简短错误，不把部分遍历冒充完整。
+投影不调用模型，也不从应用名称推断能力：只把已登记区块和操作写入语义清单，把真实成功动作写入动作边；
+同页且有前后状态的已验证功能操作可形成可见状态变化证据，跨页跳转只作为导航证据。

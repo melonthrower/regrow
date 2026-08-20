@@ -9,6 +9,7 @@ import time
 from .actions import action_dict, to_primitive, validate_for_platform
 from .agent import QwenExplorerAgent
 from .artifacts import ArtifactStore
+from .bundle import compile_modular_bundle
 from .contracts import ActionRequest, AgentTurn
 from .inventory import apply_page_report
 from .ledger import ExplorationLedger
@@ -566,6 +567,19 @@ class ExplorationRuntime:
             observation = self.env._get_obs() or observation
         gaps = self.scheduler.gaps(self.ledger)
         status = "complete" if stop_reason == "complete" and not gaps else "partial"
+        self.artifacts.checkpoint(self.ledger)
+        bundle_status = "compiled"
+        bundle: Dict[str, Any] = {}
+        bundle_error = ""
+        try:
+            bundle = compile_modular_bundle(
+                self.ledger,
+                output_root=self.output_root,
+                app_name=self.app_name,
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            bundle_status = "compile_failed"
+            bundle_error = str(exc)[:1000]
         completion = {
             "schema": "modular_completion.v1",
             "status": status,
@@ -578,9 +592,10 @@ class ExplorationRuntime:
             "operations": len(self.ledger.operations),
             "transitions": len(self.ledger.transitions),
             "gaps": gaps,
-            "bundle_status": "not_compiled",
+            "bundle_status": bundle_status,
+            "bundle": bundle,
+            "bundle_error": bundle_error,
         }
-        self.artifacts.checkpoint(self.ledger)
         self.artifacts.write_completion(completion)
         return ExplorationResult(
             status=status,

@@ -104,6 +104,8 @@ def _seed_ledger():
 def test_contract_allows_empty_input_text():
     assert "“已知”只指输入的已知页面图" in MAIN_SYSTEM_PROMPT
     assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT
+    assert "“日历”和“联系人”主导航必须 explore" in MAIN_SYSTEM_PROMPT
+    assert "当前“收件箱”才可 record" in MAIN_SYSTEM_PROMPT
     pending_status = render_status_bar(
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",

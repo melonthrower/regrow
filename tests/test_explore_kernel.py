@@ -551,9 +551,17 @@ def test_runtime_settles_external_result_before_recovery(tmp_path):
         },
     )
     external = {
-        "app_scope": "external_app",
-        "strategy": "外部选择器已经出现，先结算入口再返回。",
-        "screen": None,
+        "app_scope": "target_app",
+        "strategy": "误把外部选择器识别成目标应用页面。",
+        "screen": {
+            "identity": "new_page",
+            "page_ref": "",
+            "page_name": "系统选择器",
+            "page_summary": "外部系统选择器。",
+            "state_ref": "",
+            "state_name": "默认",
+            "state_summary": "外部系统选择器默认状态。",
+        },
         "previous_action": {
             "attempt_ref": "a1",
             "outcome": "success",
@@ -586,9 +594,11 @@ def test_runtime_settles_external_result_before_recovery(tmp_path):
 
         def __init__(self):
             self.calls = 0
+            self.checks = 0
 
         def check(self):
-            return "target"
+            self.checks += 1
+            return "external" if self.checks == 4 else "target"
 
         def recover(self):
             self.calls += 1
@@ -605,6 +615,27 @@ def test_runtime_settles_external_result_before_recovery(tmp_path):
     assert runtime.ledger.operation_task("o1").status == "done"
     assert runtime.ledger.operations["o1"].status == "verified"
     assert len(runtime.ledger.transitions) == 0
+    assert all(page.name != "系统选择器" for page in runtime.ledger.pages.values())
+
+
+def test_android_scope_uses_actual_foreground_package():
+    class _Controller:
+        def foreground_package(self):
+            return "com.google.android.apps.wellbeing"
+
+    env = type("AndroidEnv", (), {
+        "platform": "android",
+        "controller": _Controller(),
+    })()
+    guard = ScopeGuard(
+        env=env,
+        app_name="android_clock",
+        platform="Android",
+    )
+
+    assert guard.check() == "external"
+    assert guard.last_reason == (
+        "Android 前景包：com.google.android.apps.wellbeing")
 
 
 def test_android_recovery_uses_back_before_relaunch():
@@ -640,3 +671,31 @@ def test_android_recovery_uses_back_before_relaunch():
     assert observation == {"screenshot": b"target"}
     assert env.actions == [({"action_type": "navigate_back"}, 1.0)]
     assert relaunches == []
+
+
+def test_android_recovery_relaunches_when_back_stays_external():
+    class _Controller:
+        def foreground_package(self):
+            return "com.google.android.apps.wellbeing"
+
+    class _AndroidEnv:
+        platform = "android"
+        controller = _Controller()
+
+        def step(self, action, pause=0):
+            return {"screenshot": b"still-external"}
+
+        def _get_obs(self):
+            return {"screenshot": b"fallback"}
+
+    relaunches = []
+    guard = ScopeGuard(
+        env=_AndroidEnv(),
+        app_name="android_clock",
+        platform="Android",
+        relaunch_fn=lambda: relaunches.append(True) or {
+            "screenshot": b"target"},
+    )
+
+    assert guard.recover() == {"screenshot": b"target"}
+    assert relaunches == [True]

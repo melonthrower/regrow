@@ -464,16 +464,20 @@ class ExplorationRuntime:
             if task is not None:
                 task.strategy = turn.strategy
 
-            if turn.app_scope == "external_app":
+            if system_scope == "external" or turn.app_scope == "external_app":
                 self._settle_pending(
                     turn, screenshot=screenshot, frame_ref=frame_ref)
                 self.ledger.event(
                     "model_reported_external_surface",
-                    reason=turn.reason,
+                    reason=(self.scope.last_reason
+                            if system_scope == "external" else turn.reason),
                     screenshot_ref=frame_ref,
                 )
                 observation = self.scope.recover() or {}
-                self.correction = "已按你的外部应用判断恢复目标应用，请重新识别当前画面"
+                self.correction = (
+                    "系统已确认上一画面属于外部应用；已恢复目标应用，"
+                    "外部画面没有登记为 Page/State，请重新识别当前画面"
+                )
                 self.artifacts.checkpoint(self.ledger)
                 continue
             if turn.app_scope != "target_app" or turn.screen is None:

@@ -27,7 +27,21 @@ class ScopeGuard:
     def check(self) -> str:
         if is_android(self.platform):
             try:
+                from gui_rewalk.src.config.config import get_android_package
                 from gui_rewalk.src.core.graph.mobile_ops import is_app_foreground
+
+                package = str(get_android_package(self.app_name) or "").strip()
+                foreground_package = getattr(
+                    getattr(self.env, "controller", None),
+                    "foreground_package",
+                    None,
+                )
+                current = str(
+                    foreground_package() if callable(foreground_package) else ""
+                ).strip()
+                if package and current:
+                    self.last_reason = f"Android 前景包：{current}"
+                    return "target" if current == package else "external"
                 value = is_app_foreground(self.env, self.app_name)
             except Exception as exc:
                 self.last_reason = f"Android 前景查询失败：{exc}"
@@ -51,8 +65,7 @@ class ScopeGuard:
             try:
                 observation = self.env.step(
                     {"action_type": "navigate_back"}, pause=1.0) or {}
-                from gui_rewalk.src.core.graph.mobile_ops import is_app_foreground
-                if is_app_foreground(self.env, self.app_name) is True:
+                if self.check() == "target":
                     return observation or self.env._get_obs()
             except Exception:
                 pass

@@ -105,10 +105,23 @@ class ExplorationRuntime:
             source_states = sorted(task_source_states(self.ledger, task))
             result["source_state_refs"] = source_states
             if self.ledger.current_state_id not in source_states:
-                result["instruction"] = (
-                    "当前不在操作来源状态；先根据截图和已知页面图执行一个 "
-                    "purpose=route 的导航动作，真实到达来源后再执行该操作。"
-                )
+                same_region_visible = any(
+                    item.region_id == operation.region_id
+                    for item in self.ledger.state_occurrences(
+                        self.ledger.current_state_id)
+                ) if operation is not None else False
+                if same_region_visible:
+                    result["instruction"] = (
+                        "当前状态含有同一规范区块，但该操作最初登记在其他状态。"
+                        "请依据最新截图核对精确控件及其当前含义：若目标确实可见且"
+                        "含义一致，可直接 purpose=execute；若不存在或含义已变，"
+                        "用 purpose=route 返回来源状态。不能仅凭位置相似执行。"
+                    )
+                else:
+                    result["instruction"] = (
+                        "当前不在操作来源状态；先根据截图和已知页面图执行一个 "
+                        "purpose=route 的导航动作，真实到达来源后再执行该操作。"
+                    )
             elif operation is not None and operation.status == "deferred":
                 result["instruction"] = (
                     "其他可用任务已完成，现在重新检查这个曾被推后的操作。"
@@ -357,6 +370,11 @@ class ExplorationRuntime:
                 self.ledger.occurrences[oid].state_id
                 for oid in (operation.source_occurrence_ids if operation else [])
             }
+            same_region_visible = any(
+                item.region_id == operation.region_id
+                for item in self.ledger.state_occurrences(
+                    self.ledger.current_state_id)
+            ) if operation is not None else False
             if (action.purpose == "route"
                     and self.ledger.current_state_id in source_states
                     and action.operation_ref == task.operation_id
@@ -376,7 +394,8 @@ class ExplorationRuntime:
                     return (
                         f"当前操作要求 action.kind={operation.action}，"
                         f"不能用 {action.kind} 结算；准备动作请用 route。")
-                if self.ledger.current_state_id not in source_states:
+                if (self.ledger.current_state_id not in source_states
+                        and not same_region_visible):
                     return "当前不在该操作的已登记来源状态；请先用 route 动作找到目标"
         return ""
 

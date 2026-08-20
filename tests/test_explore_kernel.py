@@ -9,7 +9,7 @@ from gui_rewalk.src.core.explore.contracts import parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
-from gui_rewalk.src.core.explore.models import PageState, Transition
+from gui_rewalk.src.core.explore.models import PageState, RegionOccurrence, Transition
 from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT
 from gui_rewalk.src.core.explore.regions import merge_region_identity
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
@@ -141,6 +141,37 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
 
     assert "请使用 purpose=execute" in issue
     assert "route 只用于尚未到达来源状态" in issue
+
+
+def test_exact_operation_can_execute_in_visible_reused_region():
+    ledger = _seed_ledger()
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p1", name="运行状态", summary="控制区仍可见",
+        screenshot_ref="screenshots/second.png", region_occurrence_ids=["ro2"],
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        occurrence_id="ro2", region_id="r1", state_id="s2",
+        name="秒表显示与控制", summary="同一控制区的运行状态",
+    )
+    ledger.regions["r1"].occurrence_ids.append("ro2")
+    ledger.current_state_id = "s2"
+    task = TaskScheduler().choose(ledger)
+    action = parse_turn(_turn(
+        screen={**_known_screen(), "state_ref": "s2", "state_name": "运行状态"},
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    ), has_pending_action=False).action
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "desktop"
+    runtime.ledger = ledger
+
+    assert runtime._validate_action(task, action) == ""
+    assert "依据最新截图核对精确控件" in runtime._task_view(task)["instruction"]
 
 
 def test_contract_allows_empty_input_text():

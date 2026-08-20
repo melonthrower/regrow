@@ -115,6 +115,18 @@ def test_contract_allows_empty_input_text():
     assert action.text == ""
     assert action.amount == 650
 
+    invented = parse_turn(_turn(screen={
+        **_new_screen(), "page_ref": "model_page", "state_ref": "model_state",
+    }), has_pending_action=False).screen
+    assert invented.page_ref == ""
+    assert invented.state_ref == ""
+
+    new_state = parse_turn(_turn(screen={
+        **_known_screen(), "identity": "new_state", "state_ref": "model_state",
+    }), has_pending_action=False).screen
+    assert new_state.page_ref == "p1"
+    assert new_state.state_ref == ""
+
 
 def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     ledger = _seed_ledger()

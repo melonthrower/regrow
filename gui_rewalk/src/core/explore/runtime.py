@@ -502,8 +502,6 @@ class ExplorationRuntime:
                 previous_state
                 and created_state
                 and created_state.page_id == previous_state.page_id
-                and current_survey is not None
-                and current_survey.status in {"pending", "active"}
                 and turn.page_report is not None
             )
             if (location.created_state
@@ -512,13 +510,15 @@ class ExplorationRuntime:
                     and not natural_same_page_state):
                 self.correction = (
                     "当前没有待结算动作，不能把预期结果提前登记为新 Page/State；"
-                    "页面清点期间若同一 Page 自然出现了新的可见结构，可提交该新 State "
+                    "同一 Page 若自然出现了新的可见结构，可提交该新 State "
                     "及完整 page_report；否则请先执行动作，再根据真实结果新建。"
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
             self.ledger = location.ledger
-            if natural_same_page_state and current_survey is not None:
+            if (natural_same_page_state
+                    and current_survey is not None
+                    and current_survey.status in {"pending", "active"}):
                 superseded = self.ledger.tasks[current_survey.task_id]
                 superseded.status = "cancelled"
                 superseded.reason = (

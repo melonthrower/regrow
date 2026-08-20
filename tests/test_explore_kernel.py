@@ -403,9 +403,11 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
         runtime.ledger.operation_task("o1"), wrong_kind)
 
 
-def test_runtime_accepts_natural_same_page_state_during_survey(tmp_path):
+def test_runtime_accepts_natural_same_page_state_after_survey(tmp_path):
     empty_report = _report(include_start=False)
     first = _turn(screen=_new_screen(), page_report=empty_report)
+    confirmed_initial = _turn(
+        screen=_known_screen(), page_report=empty_report)
     result_screen = {
         **_known_screen(),
         "identity": "new_state",
@@ -413,8 +415,8 @@ def test_runtime_accepts_natural_same_page_state_during_survey(tmp_path):
         "state_name": "异步结果已显示",
         "state_summary": "无需新动作，页面自然显示了结果列表",
     }
-    second = _turn(screen=result_screen, page_report=empty_report)
-    third = _turn(
+    third = _turn(screen=result_screen, page_report=empty_report)
+    fourth = _turn(
         screen={
             **result_screen,
             "identity": "known",
@@ -429,7 +431,10 @@ def test_runtime_accepts_natural_same_page_state_during_survey(tmp_path):
         app_name="clocks",
         platform="desktop",
         output_root=str(tmp_path),
-        agent=_Agent([(first, False), (second, False), (third, False)]),
+        agent=_Agent([
+            (first, False), (confirmed_initial, False),
+            (third, False), (fourth, False),
+        ]),
         max_actions=1,
     )
 
@@ -439,7 +444,7 @@ def test_runtime_accepts_natural_same_page_state_during_survey(tmp_path):
     assert result.actions_used == 0
     assert len(runtime.ledger.pages) == 1
     assert len(runtime.ledger.states) == 2
-    assert runtime.ledger.survey_task("s1").status == "cancelled"
+    assert runtime.ledger.survey_task("s1").status == "done"
     assert runtime.ledger.states["s2"].survey_complete is True
     completion = json.loads(
         (tmp_path / "modular_completion.json").read_text(encoding="utf-8"))

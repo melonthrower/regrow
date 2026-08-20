@@ -57,6 +57,11 @@ class TaskScheduler:
             if task.status == "pending"
         ]
         if not candidates:
+            candidates = [
+                task for task in ledger.tasks.values()
+                if task.status == "deferred"
+            ]
+        if not candidates:
             ledger.current_task_id = ""
             return None
         distances = state_distances(ledger, ledger.current_state_id)

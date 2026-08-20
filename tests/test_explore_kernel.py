@@ -158,6 +158,14 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert ledger.operations["o1"].status == "pending"
     assert ledger.operation_task("o1").status == "pending"
 
+    deferred = ledger.clone()
+    deferred.operations["o1"].status = "deferred"
+    deferred.operation_task("o1").status = "deferred"
+    deferred.current_task_id = ""
+    revisited = TaskScheduler().choose(deferred)
+    assert revisited.operation_id == "o1"
+    assert revisited.status == "active"
+
     routed = ledger.clone()
     routed.states["s2"] = PageState(
         state_id="s2", page_id="p1", name="运行中",

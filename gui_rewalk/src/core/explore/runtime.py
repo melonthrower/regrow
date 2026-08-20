@@ -116,6 +116,12 @@ class ExplorationRuntime:
                     "当前不在操作来源状态；先根据截图和已知页面图执行一个 "
                     "purpose=route 的导航动作，真实到达来源后再执行该操作。"
                 )
+            elif operation is not None and operation.status == "deferred":
+                result["instruction"] = (
+                    "其他可用任务已完成，现在重新检查这个曾被推后的操作。"
+                    "若已可执行就直接执行；若仍缺前置，可先用 purpose=route "
+                    "完成必要的局部准备，再执行原操作。"
+                )
         return result
 
     def _shared_region_cards(self) -> List[Dict[str, Any]]:

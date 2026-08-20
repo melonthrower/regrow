@@ -105,6 +105,7 @@ class QwenExplorerAgent:
         context: Dict[str, Any],
         screenshots: Sequence[bytes],
         has_pending_action: bool,
+        pending_attempt_id: str = "",
     ) -> AgentTurn:
         correction = ""
         error = ""
@@ -118,7 +119,11 @@ class QwenExplorerAgent:
                     user_prompt=user_prompt,
                     screenshots=screenshots,
                 )
-                return parse_turn(raw, has_pending_action=has_pending_action)
+                return parse_turn(
+                    raw,
+                    has_pending_action=has_pending_action,
+                    pending_attempt_id=pending_attempt_id,
+                )
             except (TypeError, ValueError) as exc:
                 error = str(exc)[:500]
                 correction = "请只修正这个具体问题：" + error

@@ -453,6 +453,7 @@ class ExplorationRuntime:
                     context=context,
                     screenshots=screenshots,
                     has_pending_action=bool(self.pending_attempt_id),
+                    pending_attempt_id=self.pending_attempt_id,
                 )
             except (TypeError, ValueError) as exc:
                 self.correction = str(exc)[:500]

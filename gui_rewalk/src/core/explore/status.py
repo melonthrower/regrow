@@ -59,7 +59,8 @@ def render_status_bar(
     if pending_attempt_id:
         lines.append(
             f"- 待结算动作：{pending_attempt_id} 已由框架真实执行；"
-            "比较图1/图2并填写 previous_action；无可见变化也填 no_effect"
+            f"previous_action.attempt_ref 必须原样填 {pending_attempt_id}；"
+            "比较图1/图2，无可见变化也填 no_effect"
         )
     if task and task.attempt_count:
         lines.append(f"- 当前任务已执行尝试：{task.attempt_count} 次")

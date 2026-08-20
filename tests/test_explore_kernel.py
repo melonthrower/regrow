@@ -111,7 +111,25 @@ def test_contract_allows_empty_input_text():
         pending_attempt_id="a1",
     )
     assert "a1 已由框架真实执行" in pending_status
+    assert "previous_action.attempt_ref 必须原样填 a1" in pending_status
     assert "无可见变化也填 no_effect" in pending_status
+
+    stale = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a3",
+            "outcome": "success",
+            "task_result": "completed",
+            "visible_result": "关闭了上一轮菜单。",
+            "reason": "这是上一动作的结果。",
+        },
+    )
+    with pytest.raises(ValueError, match="pending a4, got a3"):
+        parse_turn(
+            stale,
+            has_pending_action=True,
+            pending_attempt_id="a4",
+        )
 
     raw = _turn(
         screen=_new_screen(),
@@ -303,7 +321,11 @@ class _Agent:
 
     def decide(self, **_kwargs):
         raw, pending = self.turns.pop(0)
-        return parse_turn(raw, has_pending_action=pending)
+        return parse_turn(
+            raw,
+            has_pending_action=pending,
+            pending_attempt_id=_kwargs.get("pending_attempt_id", ""),
+        )
 
     def correspond_regions(self, **_kwargs):
         return {"decisions": [
@@ -370,6 +392,7 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     fifth = _turn(
         screen=_known_screen(),
         previous={
+            "attempt_ref": "a1",
             "outcome": "success",
             "task_result": "completed",
             "visible_result": "计时数字开始增加，暂停按钮出现。",
@@ -477,6 +500,7 @@ def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path)
     second = _turn(
         screen=_known_screen(),
         previous={
+            "attempt_ref": "a1",
             "outcome": "no_effect", "task_result": "retry",
             "visible_result": "页面没有滚动。",
             "reason": "需要换一个位置继续观察。",
@@ -486,6 +510,7 @@ def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path)
     third = _turn(
         screen=_known_screen(),
         previous={
+            "attempt_ref": "a2",
             "outcome": "no_effect", "task_result": "retry",
             "visible_result": "页面仍没有滚动。",
             "reason": "已确认当前方向到达边界。",
@@ -530,6 +555,7 @@ def test_runtime_settles_external_result_before_recovery(tmp_path):
         "strategy": "外部选择器已经出现，先结算入口再返回。",
         "screen": None,
         "previous_action": {
+            "attempt_ref": "a1",
             "outcome": "success",
             "task_result": "completed",
             "visible_result": "打开了系统选择器。",

@@ -68,6 +68,7 @@ class PageReport:
 
 @dataclass(frozen=True)
 class PreviousActionReport:
+    attempt_ref: str
     outcome: str
     task_result: str
     visible_result: str
@@ -180,6 +181,7 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
     if task_result not in TASK_RESULTS:
         raise ValueError("previous_action.task_result is invalid")
     return PreviousActionReport(
+        attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
         outcome=outcome,
         task_result=task_result,
         visible_result=_text(raw.get("visible_result"), required=True),
@@ -231,7 +233,12 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
     )
 
 
-def parse_turn(raw: Mapping[str, Any], *, has_pending_action: bool) -> AgentTurn:
+def parse_turn(
+    raw: Mapping[str, Any],
+    *,
+    has_pending_action: bool,
+    pending_attempt_id: str = "",
+) -> AgentTurn:
     if not isinstance(raw, Mapping):
         raise ValueError("response must be one JSON object")
     app_scope = _text(raw.get("app_scope"), required=True, limit=30).casefold()
@@ -250,6 +257,13 @@ def parse_turn(raw: Mapping[str, Any], *, has_pending_action: bool) -> AgentTurn
     if has_pending_action != (turn.previous_action is not None):
         expected = "an object" if has_pending_action else "null"
         raise ValueError(f"previous_action must be {expected} this round")
+    if (turn.previous_action is not None
+            and pending_attempt_id
+            and turn.previous_action.attempt_ref != pending_attempt_id):
+        raise ValueError(
+            "previous_action.attempt_ref must equal pending "
+            f"{pending_attempt_id}, got {turn.previous_action.attempt_ref}"
+        )
     if turn.app_scope == "target_app" and turn.screen is None:
         raise ValueError("target_app requires a screen report")
     if turn.app_scope != "target_app" and turn.page_report is not None:

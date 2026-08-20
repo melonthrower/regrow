@@ -180,8 +180,9 @@ def _entry_review_decision_payload(payload: Any) -> Any:
     return {
         field_name: deepcopy(payload.get(field_name))
         for field_name in (
-            "independent_entries", "non_task_entries", "deferred_entries",
-            "deferred_regions", "reason_consistent",
+            "independent_entries", "record_only_entries",
+            "non_task_entries", "deferred_entries", "deferred_regions",
+            "reason_consistent",
         )
         if field_name in payload
     }
@@ -422,6 +423,7 @@ def _review_pending_entries(
         )
     review_payload = ({
         "independent_entries": payload.get("independent_entries"),
+        "record_only_entries": payload.get("record_only_entries"),
         "deferred_entries": payload.get("deferred_entries"),
         "deferred_regions": payload.get("deferred_regions"),
     } if isinstance(payload, dict) else payload)

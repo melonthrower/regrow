@@ -238,6 +238,7 @@ Entry 复核器查看最新完整截图、待审 Region、主 Agent 候选、已
 - `deferred_regions`：当前整图不足以审计精确 Region 的覆盖。
 
 复核器可补充待审 Region 中明显漏报的可见入口，但不能新建、合并、拆分、重命名或改绑 Region。
+Qwen 适配层会原样保留上述四类入口结果；`record_only_entries` 不会在模型回复与账本提交之间被省略。
 每个请求 `coverage_complete=true` 的 Region 必须有 accepted Entry audit 才能完成。
 
 复核器丢弃主 Agent 候选时，批量结果按 Region 分账；只有含争议候选的 Region 保持未完成，无争议 Region 可提交已接受

@@ -8923,6 +8923,80 @@ def test_entry_reviewer_records_command_operation_without_scheduling_it(
         runtime, "Player", "Playback controls") == "complete"
 
 
+def test_pending_entry_review_preserves_record_only_model_output(
+    tmp_path,
+) -> None:
+    screenshot = _png("teal")
+    runtime, _env, _agent = _runtime(
+        tmp_path, {"screenshot": screenshot}, [])
+    page_name, issue = runtime.protocol_map.observe(
+        name="Clock", summary="Clock navigation", identity="new",
+        matched_page_name="", surface_kind="page", regions=(),
+        screenshot=screenshot, commit_regions=False,
+    )
+    assert issue == ""
+    scene = loop.ObservedScene(
+        state_id="state-clock", screenshot=screenshot,
+        page_name=page_name, is_new=True,
+    )
+    runtime.graph.graph.add_node(
+        scene.state_id,
+        page_name=page_name,
+        observed_facts={"variant_name": "default"},
+    )
+    history = []
+    assert loop._stage_main_agent_page_update(
+        runtime,
+        loop.PageUpdate(
+            page_name="Clock",
+            regions=[{
+                "name": "Navigation",
+                "summary": "Clock views",
+                "coverage_complete": True,
+            }],
+            new_entries=[
+                {
+                    "region_name": "Navigation",
+                    "operation": "switch view",
+                    "target": "Alarms tab",
+                },
+                {
+                    "region_name": "Navigation",
+                    "operation": "show current view",
+                    "target": "World tab",
+                },
+            ],
+        ),
+        scene,
+        screenshot,
+        history,
+    ) == ""
+    runtime.entry_reviewer = lambda _request: {
+        "independent_entries": [{
+            "region_name": "Navigation",
+            "operation": "switch view",
+            "target": "Alarms tab",
+        }],
+        "record_only_entries": [{
+            "region_name": "Navigation",
+            "operation": "show current view",
+            "target": "World tab",
+        }],
+        "non_task_entries": [],
+        "deferred_entries": [],
+        "deferred_regions": [],
+        "reason_consistent": True,
+        "reason": "The selected tab is recorded without another click.",
+    }
+
+    assert loop._review_pending_entries(runtime, screenshot, history) == ""
+
+    by_target = {entry.target: entry for entry in runtime.entry_ledger.entries}
+    assert by_target["Alarms tab"].status.value == "discovered"
+    assert by_target["World tab"].status.value == "recorded"
+    assert runtime.pending_entry_review is None
+
+
 def test_dropped_entry_candidates_require_main_agent_revision_before_coverage(
     tmp_path,
 ) -> None:

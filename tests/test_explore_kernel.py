@@ -167,6 +167,26 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert chosen.operation_id == "o1"
     assert chosen.status == "active"
 
+    representative = parse_turn(
+        _turn(screen=_known_screen(), page_report={
+            "regions": [{
+                "name": "秒表显示与控制",
+                "summary": "同质列表使用了另一条可见样本",
+                "operations": [{
+                    "action": "点击", "target": "任一同质运行项",
+                    "handling": "explore", "reason": "代表同一种列表操作。",
+                }],
+            }],
+            "survey_complete": True,
+            "coverage_note": "同质样本变化，但操作角色未变化。",
+        }),
+        has_pending_action=False,
+    ).page_report
+    rebound = apply_page_report(ledger, state_id="s1", report=representative)
+    assert rebound.ok
+    assert len(rebound.ledger.operations) == 1
+    assert rebound.ledger.operations["o1"].target == "任一同质运行项"
+
     incomplete_report = parse_turn(
         _turn(screen=_known_screen(), page_report=_report(include_start=False)),
         has_pending_action=False,

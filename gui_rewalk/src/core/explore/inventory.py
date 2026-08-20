@@ -101,6 +101,7 @@ def apply_page_report(
     state = staged.states[state_id]
     seen_occurrences: List[str] = []
     seen_operations: Dict[str, set[Tuple[str, str]]] = {}
+    reported_operations: Dict[str, set[Tuple[str, str]]] = {}
     new_region_ids: List[str] = []
 
     for region_report in report.regions:
@@ -130,17 +131,33 @@ def apply_page_report(
             occurrence.summary = region_report.summary
         seen_occurrences.append(occurrence.occurrence_id)
         seen_operations.setdefault(occurrence.region_id, set())
+        reported_operations.setdefault(occurrence.region_id, set())
+        action_counts: Dict[str, int] = {}
+        for item in region_report.operations:
+            action = _key(item.action)
+            action_counts[action] = action_counts.get(action, 0) + 1
+        existing_by_action: Dict[str, List[Operation]] = {}
+        for item in staged.region_operations(occurrence.region_id):
+            existing_by_action.setdefault(_key(item.action), []).append(item)
 
         for operation_report in region_report.operations:
-            signature = _operation_signature(
+            reported_signature = _operation_signature(
                 operation_report.action, operation_report.target)
-            if signature in seen_operations[occurrence.region_id]:
+            if reported_signature in reported_operations[occurrence.region_id]:
                 return InventoryResult(False, ledger, issue=(
                     f"区块 {region_report.name} 重复报告操作“"
                     f"{operation_report.action} {operation_report.target}”。"))
-            seen_operations[occurrence.region_id].add(signature)
+            reported_operations[occurrence.region_id].add(reported_signature)
             operation = _find_operation(
                 staged, occurrence.region_id, operation_report)
+            if operation is None:
+                same_action = existing_by_action.get(
+                    _key(operation_report.action), [])
+                if (action_counts.get(_key(operation_report.action)) == 1
+                        and len(same_action) == 1):
+                    operation = same_action[0]
+                    operation.action = operation_report.action
+                    operation.target = operation_report.target
             desired = _status_for_handling(operation_report.handling)
             if operation is None:
                 operation_id = staged.mint("operation")
@@ -155,9 +172,13 @@ def apply_page_report(
                 staged.operations[operation_id] = operation
                 staged.regions[occurrence.region_id].operation_ids.append(
                     operation_id)
+                existing_by_action.setdefault(
+                    _key(operation.action), []).append(operation)
             elif operation.status not in {"verified", "recorded"}:
                 operation.status = desired
                 operation.reason = operation_report.reason
+            seen_operations[occurrence.region_id].add(
+                _operation_signature(operation.action, operation.target))
             if occurrence.occurrence_id not in operation.source_occurrence_ids:
                 operation.source_occurrence_ids.append(occurrence.occurrence_id)
             _ensure_operation_task(staged, operation, state_id=state_id)

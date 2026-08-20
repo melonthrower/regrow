@@ -13,6 +13,9 @@
 - `location.py` 接受主 Agent 的 `new_page / new_state / known / uncertain`。`new_page` 不带任何引用，
   `new_state` 只引用已有 Page，`known` 引用已有 Page 和 State；持久编号只由框架分配。
 
+主要功能目的地是 Page 边界：顶层导航切换到另一主要功能时登记新 Page。State 只用于同一功能内
+后续可执行操作集或功能组织发生变化的情况。
+
 同一页面的滚动位置、焦点、悬停、时间和普通数值变化不建立新状态；只有后续可执行操作集合或功能组织实质变化时，
 才在已有 Page 下登记新 State。
 

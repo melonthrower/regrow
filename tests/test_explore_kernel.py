@@ -89,7 +89,11 @@ def _seed_ledger():
     ).page_report
     applied = apply_page_report(bound.ledger, state_id="s1", report=report)
     assert applied.ok
-    return applied.ledger
+    assert applied.ledger.states["s1"].survey_complete is False
+    confirmed = apply_page_report(
+        applied.ledger, state_id="s1", report=report)
+    assert confirmed.ok
+    return confirmed.ledger
 
 
 def test_contract_allows_empty_input_text():
@@ -103,11 +107,13 @@ def test_contract_allows_empty_input_text():
             "point_1000": [500, 300],
             "text": "",
             "direction": "",
-            "amount": 650,
+            "amount": None,
             "operation_ref": "",
         },
     )
-    assert parse_turn(raw, has_pending_action=False).action.text == ""
+    action = parse_turn(raw, has_pending_action=False).action
+    assert action.text == ""
+    assert action.amount == 650
 
 
 def test_page_inventory_creates_tasks_and_rejects_silent_omission():
@@ -209,8 +215,20 @@ class _Env:
 
 
 def test_runtime_completes_one_survey_then_one_operation(tmp_path):
-    first = _turn(screen=_new_screen(), page_report=_report())
+    first = _turn(
+        screen=_new_screen(),
+        page_report=_report(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "invented",
+        },
+    )
     second = _turn(
+        screen=_known_screen(),
+        page_report=_report(),
+    )
+    third = _turn(
         screen=_known_screen(),
         action={
             "kind": "click", "purpose": "execute", "target": "开始按钮",
@@ -218,7 +236,7 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
             "amount": 650, "operation_ref": "o1",
         },
     )
-    third = _turn(
+    fourth = _turn(
         screen=_known_screen(),
         previous={
             "outcome": "success",
@@ -234,7 +252,9 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
         app_name="clocks",
         platform="desktop",
         output_root=str(tmp_path),
-        agent=_Agent([(first, False), (second, False), (third, True)]),
+        agent=_Agent([
+            (first, False), (second, False), (third, False), (fourth, True),
+        ]),
         max_actions=3,
     )
 

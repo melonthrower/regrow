@@ -2,7 +2,7 @@
 
 最后更新：2026-08-21
 
-状态：离线闭环和保存截图 Qwen 接口验证已完成；桌面端和移动端 Clock 真实验收尚未完成。
+状态：离线闭环、保存截图 Qwen 接口和桌面 Clock 首个真实跳转已验证；桌面端完整遍历和移动端验收尚未完成。
 
 ## 目标
 
@@ -27,6 +27,12 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 | 一个动作是否执行、产生什么真实连接 | `actions.py`、`runtime.py` | [动作与连接](explore_kernel/action_transition.md) |
 | Agent 每轮看到什么、提示词是否重复 | `status.py`、`prompts.py`、`contracts.py` | [提示词与状态栏](explore_kernel/agent_context.md) |
 | 主循环、证据文件和完成结果 | `runtime.py`、`artifacts.py` | [运行与产物](explore_kernel/runtime_and_artifacts.md) |
+
+## 模块文档规则
+
+根索引只负责路由，详细内容按需读取。每个模块文档随实现同步维护五类事实：责任边界、Agent/框架接口、
+持有状态、可观测的失败信号、最小验证与真实运行缺口。只有影响多个模块的选择才写全局索引或架构决策，
+不在每个文档重复系统提示和历史过程。
 
 ## 当前闭环
 
@@ -65,7 +71,7 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 
 ## 当前未完成项
 
-- 仅用真实 Qwen 验证过一张保存的桌面 Clock 截图，尚未连续运行新循环；
+- 桌面 Clock 已真实执行 World → Alarms 一次跳转，但尚未完成连续遍历；
 - 尚未验证桌面端 Clock 的完整页面清点、返回路线和区块复用；
 - 尚未验证移动端 Clock 的手势、系统归属和恢复；
 - 新账本尚未编译为最终 capability bundle；

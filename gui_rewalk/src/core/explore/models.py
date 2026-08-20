@@ -29,6 +29,7 @@ class PageState:
     screenshot_ref: str
     region_occurrence_ids: List[str] = field(default_factory=list)
     survey_complete: bool = False
+    inventory_passes: int = 0
 
 
 @dataclass

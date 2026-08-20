@@ -90,6 +90,13 @@ class ExplorationRuntime:
             "source_state_ref": task.state_id,
             "attempt_count": task.attempt_count,
         }
+        if task.kind == "survey_page":
+            state = self.ledger.states.get(task.state_id)
+            if state is not None and state.inventory_passes == 1:
+                result["instruction"] = (
+                    "将当前截图与已登记内容逐项对照，提交保留原项并"
+                    "补入任何遗漏的完整 page_report；本轮不执行动作。"
+                )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)
             region = self.ledger.regions.get(
@@ -480,12 +487,31 @@ class ExplorationRuntime:
                     self.artifacts.checkpoint(self.ledger)
                     continue
                 self.ledger = inventory.ledger
-                if turn.page_report.survey_complete:
+                confirmed_state = self.ledger.states[
+                    self.ledger.current_state_id]
+                if confirmed_state.survey_complete:
                     self._review_region_identity(
                         state_id=self.ledger.current_state_id,
-                        current_region_ids=inventory.new_region_ids,
+                        current_region_ids=[
+                            item.region_id for item in self.ledger.state_occurrences(
+                                self.ledger.current_state_id)
+                        ],
                         screenshot=screenshot,
                     )
+                if (turn.action is not None
+                        and turn.action.purpose == "execute"):
+                    self.correction = (
+                        "页面清单已保存，但不能在提交 page_report 的同一轮"
+                        "执行功能操作。请下一轮使用框架派发的 "
+                        "operation_ref。"
+                    )
+                    self.ledger.event(
+                        "same_turn_operation_rejected",
+                        state_id=self.ledger.current_state_id,
+                        operation_ref=turn.action.operation_ref,
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
             current_survey = self.ledger.survey_task(self.ledger.current_state_id)
             if (current_survey is not None
                     and current_survey.status in {"pending", "active"}

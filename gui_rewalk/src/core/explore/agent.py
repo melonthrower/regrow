@@ -41,7 +41,7 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
 REGION_IDENTITY_PROMPT = """\
 你只判断当前页面各区块是否与已登记页面中的完整功能组件是同一个可复用区块。图1是当前完整截图，后续图片是候选区块所在页面的代表截图；文字表给出每个区块的名称、功能摘要和它拥有的操作。
 
-每个 current_region_ref 必须恰好判断一次。只有稳定功能角色、所拥有的操作语义和组件边界共同一致时才 reuse；位置、形状、颜色、主题或少量同名按钮不足以证明相同。多个当前区块若只是把一个已知完整组件拆开，可以分别 reuse 到同一个 known_region_ref。证据不足用 uncertain；确实不同用 separate。不要修改区块内容，不要创造编号。
+每个 current_region_ref 必须恰好判断一次。只有稳定功能角色、组件边界和操作效果共同相容时才 reuse；位置、形状、主题或少量同名按钮不足以证明相同。全局导航或应用栏的核心角色和边界不变时，可以携带不同页面的上下文操作而 reuse，不同操作仍分别保留。内容区管理的功能对象或主要效果不同时必须 separate，即使两者都是相同布局的空状态和添加入口，也不得抽象成“添加对应对象”后合并。多个当前区块若只是把一个已知完整组件拆开，可以分别 reuse 到同一个 known_region_ref。证据不足用 uncertain；确实不同用 separate。只有 reuse 填 known_region_ref，separate 和 uncertain 必须留空。不要修改区块内容，不要创造编号。
 """
 
 

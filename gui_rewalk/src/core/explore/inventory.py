@@ -190,15 +190,21 @@ def apply_page_report(
             + "。不需要执行的操作仍应以 handling=record 保留。"
         ))
 
-    state.survey_complete = report.survey_complete
+    if report.survey_complete:
+        state.inventory_passes += 1
+    else:
+        state.inventory_passes = 0
+    state.survey_complete = bool(
+        report.survey_complete and state.inventory_passes >= 2)
     survey_task = staged.survey_task(state_id)
     if survey_task is not None:
-        survey_task.status = "done" if report.survey_complete else "active"
+        survey_task.status = "done" if state.survey_complete else "active"
         survey_task.reason = report.coverage_note
     staged.event(
         "page_inventory_recorded",
         state_id=state_id,
-        survey_complete=report.survey_complete,
+        survey_complete=state.survey_complete,
+        inventory_passes=state.inventory_passes,
         region_ids=[item.region_id for item in staged.state_occurrences(state_id)],
     )
     return InventoryResult(

@@ -212,7 +212,9 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
     direction = _text(raw.get("direction"), limit=20).casefold()
     if kind == "scroll" and direction not in {"up", "down", "left", "right"}:
         raise ValueError("scroll requires a valid direction")
-    amount_raw = raw.get("amount", 650)
+    amount_raw = raw.get("amount")
+    if amount_raw is None:
+        amount_raw = 650
     if not isinstance(amount_raw, int) or not 1 <= amount_raw <= 1000:
         raise ValueError("action.amount must be an integer in 1..1000")
     return ActionRequest(

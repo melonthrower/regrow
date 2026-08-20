@@ -93,12 +93,18 @@ def merge_region_identity(
             if duplicate_task is not None:
                 if kept_task is None:
                     duplicate_task.operation_id = representative.operation_id
+                    kept_task = duplicate_task
                 else:
                     if duplicate_task.status == "active":
                         kept_task.status = "active"
                     staged.tasks.pop(duplicate_task.task_id, None)
                     if staged.current_task_id == duplicate_task.task_id:
                         staged.current_task_id = kept_task.task_id
+            if kept_task is not None:
+                if representative.status in {"recorded", "verified"}:
+                    kept_task.status = "done"
+                elif representative.status in {"failed", "cancelled"}:
+                    kept_task.status = representative.status
             staged.operations.pop(operation_id, None)
         for occurrence_id in list(current.occurrence_ids):
             occurrence = staged.occurrences[occurrence_id]

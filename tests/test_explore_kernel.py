@@ -210,6 +210,8 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
 
 def test_region_merge_reuses_only_exact_action_and_target():
     ledger = _seed_ledger()
+    ledger.operations["o1"].status = "deferred"
+    ledger.operation_task("o1").status = "deferred"
     second = bind_screen(
         ledger,
         parse_turn(
@@ -234,8 +236,8 @@ def test_region_merge_reuses_only_exact_action_and_target():
                 "name": "秒表显示与控制的另一次划分",
                 "summary": "测试共享区块",
                 "operations": [
-                    {"action": "click", "target": "开始按钮", "handling": "explore",
-                     "reason": "与已有操作精确一致。"},
+                    {"action": "click", "target": "开始按钮", "handling": "record",
+                     "reason": "与已有操作精确一致，当前只需记录。"},
                     {"action": "long_press", "target": "开始按钮", "handling": "explore",
                      "reason": "动作不同，不能自动复用。"},
                 ],
@@ -256,6 +258,8 @@ def test_region_merge_reuses_only_exact_action_and_target():
     operations = merged.region_operations("r1")
     assert [(item.action, item.target) for item in operations] == [
         ("click", "开始按钮"), ("long_press", "开始按钮")]
+    assert operations[0].status == "recorded"
+    assert merged.operation_task("o1").status == "done"
     assert len(operations[0].source_occurrence_ids) == 2
 
 

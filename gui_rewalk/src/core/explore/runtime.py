@@ -480,6 +480,15 @@ class ExplorationRuntime:
                 self.correction = location.issue
                 self.artifacts.checkpoint(self.ledger)
                 continue
+            if (location.created_state
+                    and self.ledger.current_state_id
+                    and not self.pending_attempt_id):
+                self.correction = (
+                    "当前没有待结算动作，不能把预期结果提前登记为新 Page/State；"
+                    "请先把当前截图识别为已有状态并执行动作，下一轮再根据真实结果新建。"
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
             self.ledger = location.ledger
             self._settle_pending(turn, screenshot=screenshot, frame_ref=frame_ref)
 

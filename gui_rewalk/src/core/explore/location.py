@@ -49,9 +49,18 @@ def bind_screen(
         if page is None:
             return LocationResult(False, ledger, issue=(
                 f"未知页面编号 {screen.page_ref}；请使用状态栏中存在的编号。"))
-        if state is None or state.page_id != page.page_id:
+        if state is None:
             return LocationResult(False, ledger, issue=(
-                f"状态 {screen.state_ref} 不属于页面 {screen.page_ref}。"))
+                f"未知状态编号 {screen.state_ref}；请使用状态栏中存在的编号。"))
+        if state.page_id != page.page_id:
+            owner = staged.pages.get(state.page_id)
+            owner_text = (
+                f"{state.page_id}（{owner.name}）" if owner else state.page_id
+            )
+            return LocationResult(False, ledger, issue=(
+                f"状态 {screen.state_ref} 属于页面 {owner_text}，不是 "
+                f"{screen.page_ref}；若当前截图是该状态，请改用正确的 "
+                "page_ref。"))
         page_id, state_id = page.page_id, state.state_id
     else:
         if screen.identity == "new_state":

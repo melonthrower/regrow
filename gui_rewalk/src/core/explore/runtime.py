@@ -91,6 +91,14 @@ class ExplorationRuntime:
             "source_state_ref": task.state_id,
             "attempt_count": task.attempt_count,
         }
+        source_state = self.ledger.states.get(task.state_id)
+        source_page = (
+            self.ledger.pages.get(source_state.page_id)
+            if source_state is not None else None
+        )
+        if source_page is not None:
+            result["source_page_ref"] = source_page.page_id
+            result["source_page_name"] = source_page.name
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)
             region = self.ledger.regions.get(

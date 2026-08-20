@@ -141,7 +141,10 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
 
     assert "请使用 purpose=execute" in issue
     assert "route 只用于尚未到达来源状态" in issue
-    assert "不要再等待下一轮派发" in runtime._task_view(task)["instruction"]
+    task_view = runtime._task_view(task)
+    assert task_view["source_page_ref"] == "p1"
+    assert task_view["source_page_name"] == "Stopwatch"
+    assert "不要再等待下一轮派发" in task_view["instruction"]
     wrong_operation = parse_turn(_turn(
         screen=_known_screen(), action={
             "kind": "click", "purpose": "execute", "target": "前置按钮",
@@ -150,6 +153,23 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
         }), has_pending_action=False).action
     assert "前置动作，请改用 purpose=route" in runtime._validate_action(
         task, wrong_operation)
+
+
+def test_page_state_mismatch_names_the_correct_owner():
+    ledger = _seed_ledger()
+    ledger.pages["p2"] = ledger.pages["p1"].__class__(
+        page_id="p2", name="Timer", summary="计时器功能页面")
+    wrong = parse_turn(_turn(screen={
+        **_known_screen(),
+        "page_ref": "p2",
+        "page_name": "Timer",
+    }), has_pending_action=False).screen
+
+    result = bind_screen(
+        ledger, wrong, screenshot_ref="screenshots/current.png")
+
+    assert result.ok is False
+    assert "状态 s1 属于页面 p1（Stopwatch），不是 p2" in result.issue
 
 
 def test_exact_operation_can_execute_in_visible_reused_region():

@@ -396,8 +396,8 @@ def test_region_merge_reuses_only_exact_action_and_target():
     operations = merged.region_operations("r1")
     assert [(item.action, item.target) for item in operations] == [
         ("click", "开始按钮"), ("long_press", "开始按钮")]
-    assert operations[0].status == "recorded"
-    assert merged.operation_task("o1").status == "done"
+    assert operations[0].status == "deferred"
+    assert merged.operation_task("o1").status == "deferred"
     assert len(operations[0].source_occurrence_ids) == 2
 
 

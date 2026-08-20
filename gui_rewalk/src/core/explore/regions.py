@@ -80,8 +80,8 @@ def merge_region_identity(
                 if occurrence_id not in representative.source_occurrence_ids:
                     representative.source_occurrence_ids.append(occurrence_id)
             rank = {
-                "verified": 6, "recorded": 5, "active": 4,
-                "pending": 3, "deferred": 2, "failed": 1, "cancelled": 0,
+                "verified": 7, "active": 6, "pending": 5,
+                "deferred": 4, "recorded": 3, "failed": 2, "cancelled": 1,
             }
             if rank.get(current_operation.status, 0) > rank.get(
                     representative.status, 0):
@@ -104,6 +104,8 @@ def merge_region_identity(
                 if representative.status in {"recorded", "verified"}:
                     kept_task.status = "done"
                 elif representative.status in {"failed", "cancelled"}:
+                    kept_task.status = representative.status
+                else:
                     kept_task.status = representative.status
             staged.operations.pop(operation_id, None)
         for occurrence_id in list(current.occurrence_ids):

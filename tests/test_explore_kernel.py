@@ -480,15 +480,27 @@ def test_contract_allows_empty_input_text():
             has_pending_action=False,
         )
 
-    with pytest.raises(ValueError, match="requires outcome=success"):
+    conclusive_no_effect = parse_turn(_turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "outcome": "no_effect",
+            "task_result": "completed",
+            "visible_result": "列表没有位移，底部边界仍完整可见。",
+            "reason": "无变化本身证明当前视口没有更多可滚动内容。",
+        },
+    ), has_pending_action=True, pending_attempt_id="a1")
+    assert conclusive_no_effect.previous_action.task_result == "completed"
+
+    with pytest.raises(ValueError, match="conclusive no_effect"):
         parse_turn(_turn(
             screen=_known_screen(),
             previous={
                 "attempt_ref": "a1",
-                "outcome": "no_effect",
+                "outcome": "failed",
                 "task_result": "completed",
-                "visible_result": "点击后界面没有可见变化。",
-                "reason": "没有证据证明操作已经完成。",
+                "visible_result": "动作执行失败。",
+                "reason": "没有取得可判断结果。",
             },
         ), has_pending_action=True, pending_attempt_id="a1")
 

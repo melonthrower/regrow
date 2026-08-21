@@ -38,6 +38,8 @@
 要求 `page_report=null` 并沿已知页面图执行 `route`；`screen` 仍按最新截图报告当前已知 Page/State。
 它不重复展示当前位置的已完成清单，也不把其他 State 的清单误作当前任务进度。
 待结算动作只增加一个精确编号；主 Agent 在 `previous_action.attempt_ref` 原样回填，避免把更早动作的可见结果套到最新动作。
+`outcome` 只描述界面是否变化，`task_result` 描述当前探索问题是否已经得到答案。精确动作的前后图若证明
+`no_effect` 本身就是结论，例如内容已经到边界，主 Agent 可将该任务 `completed`；这类完成不生成状态变化连接。
 若动作真实落点证明派发目标的名称错误，`previous_action.corrected_target` 可携带一次证据支持的语义更正；无更正时不发送。
 框架只把它应用到本次真实执行所在的 Operation occurrence，避免同一共享区块其他状态中的同位置控件被一并改名。
 若动作已经结算，而当前操作经过后续定位或恢复仍需延期或判定失败，主 Agent 只填短字段

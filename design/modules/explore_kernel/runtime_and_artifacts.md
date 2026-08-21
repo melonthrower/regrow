@@ -17,6 +17,8 @@
 
 状态栏中的待结算动作是框架已经真实执行的事实，不是待审核请求。主 Agent 必须比较动作前后图填写
 `previous_action`；即使没有可见变化也报告 `no_effect`，不能跳过结算直接提出下一动作。
+当 `no_effect` 本身已经回答当前探索问题时，runtime 接受 `task_result=completed` 并关闭 Operation；由于没有可见状态变化，
+它只保存前后截图和无变化结论，不创建 Transition。`failed/uncertain + completed` 仍为无效合同。
 待结算动作清空后，`current_task_result=deferred/failed` 会由 runtime 只结算当前 active 操作并立即重新调度；
 它不创建动作、截图证据或连接，也不接受 `completed`。
 待结算动作本身已经报告同一个 `deferred/failed` 时，重复的 `current_task_result` 会被确定性忽略，以动作前后图

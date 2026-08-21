@@ -71,6 +71,8 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 未被几何遮挡也先用 `recover` 关闭临时层，原任务保持 active。框架不因旧状态编号强制绕回。通往尚未登记主要 Page 的顶层导航按待探索操作登记。
 精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
 `entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
+新探索内核的页面清点动作不绑定 Operation；`survey / recover / route` 的 `operation_ref` 必须为空，避免把纠正轮或
+未提交清单中的陈旧编号写入动作证据。
 新探索内核的动作结算必须在 `previous_action.attempt_ref` 精确回填当前待结算编号；旧动作结果不能结算最新动作。
 `outcome` 与任务完成分开表达：精确动作的前后图若证明 `no_effect` 本身已经回答当前探索问题，可同时写
 `task_result=completed`；框架保存无变化证据但不生成状态变化边。失败、归属不确定或落点不可信不能借此完成。

@@ -413,6 +413,19 @@ def test_page_survey_rejects_navigation_with_completion_instruction():
     assert "page_report.survey_complete=true" in issue
     assert "action=null" in issue
 
+    stale_operation = parse_turn(_turn(
+        screen=_known_screen(),
+        action={
+            "kind": "scroll", "purpose": "survey", "target": "当前列表",
+            "point_1000": [500, 800], "text": "", "direction": "down",
+            "amount": 300, "operation_ref": "o16",
+        },
+    ), has_pending_action=False).action
+    stale_issue = runtime._validate_action(task, stale_operation)
+    assert "页面清点任务" in stale_issue
+    assert "operation_ref 必须留空" in stale_issue
+    assert "不能使用 o16" in stale_issue
+
 
 def test_bundle_projects_shared_operation_once_per_page():
     ledger = _seed_ledger()

@@ -120,13 +120,14 @@ class ExplorationRuntime:
                 "当前已经离开本调查任务的来源状态。不要重复提交当前位置的 "
                 "page_report；先令 page_report=null，但 screen 仍须按最新截图报告"
                 "当前位置的 known Page/State。根据截图和已知页面图用 purpose=route "
-                "返回 source_state_ref，真实到达后再完成清点。"
+                "返回 source_state_ref，operation_ref 留空；真实到达后再完成清点。"
             )
         elif task.kind == "survey_page":
             result["instruction"] = (
                 "只清点最新截图中的全部前景目标应用区块和操作，不执行功能。"
                 "若这是动作后出现的菜单、弹层、面板、展开区或选择模式，"
                 "它是当前待清点结构；先完整登记，不能沿用旧 State 或先关闭。"
+                "survey/recover 动作的 operation_ref 留空。"
             )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)
@@ -662,6 +663,12 @@ class ExplorationRuntime:
                     "请提交 page_report.survey_complete=true 且 action=null；框架保存"
                     "清单后会在下一轮派发已登记操作。若仍未完整，只能执行 "
                     "purpose=survey/recover 的观察动作。"
+                )
+            if action.operation_ref:
+                return (
+                    f"页面清点任务 {task.task_id} 不绑定 Operation；"
+                    f"purpose={action.purpose} 的 operation_ref 必须留空，"
+                    f"不能使用 {action.operation_ref}。"
                 )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)

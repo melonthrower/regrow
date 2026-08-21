@@ -220,6 +220,7 @@ def test_survey_task_routes_back_to_its_source_state():
     task_view = runtime._task_view(survey)
     status = render_status_bar(ledger, survey, system_scope="target")
     assert "不要重复提交当前位置的 page_report" in task_view["instruction"]
+    assert "screen 仍须按最新截图报告" in task_view["instruction"]
     assert "purpose=route 返回 source_state_ref" in task_view["instruction"]
     assert "先导航回待清点状态" in status
 

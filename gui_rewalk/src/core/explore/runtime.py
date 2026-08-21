@@ -107,8 +107,9 @@ class ExplorationRuntime:
                 and self.ledger.current_state_id != task.state_id):
             result["instruction"] = (
                 "当前已经离开本调查任务的来源状态。不要重复提交当前位置的 "
-                "page_report；先令 page_report=null，并根据截图和已知页面图用 "
-                "purpose=route 返回 source_state_ref，真实到达后再完成清点。"
+                "page_report；先令 page_report=null，但 screen 仍须按最新截图报告"
+                "当前位置的 known Page/State。根据截图和已知页面图用 purpose=route "
+                "返回 source_state_ref，真实到达后再完成清点。"
             )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)

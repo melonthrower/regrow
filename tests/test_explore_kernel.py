@@ -21,7 +21,10 @@ from gui_rewalk.src.core.explore.models import (
     Transition,
 )
 from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT
-from gui_rewalk.src.core.explore.regions import merge_region_identity
+from gui_rewalk.src.core.explore.regions import (
+    merge_region_identity,
+    neighboring_region_candidates,
+)
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
 from gui_rewalk.src.core.explore.scope import ScopeGuard
 from gui_rewalk.src.core.explore.status import render_status_bar
@@ -150,6 +153,48 @@ def test_scheduler_prefers_new_current_region_at_same_distance():
     chosen = TaskScheduler().choose(ledger)
 
     assert chosen.operation_id == "o2"
+
+
+def test_region_candidates_include_earlier_regions_from_same_page():
+    ledger = _seed_ledger()
+    for state_id, region_id, occurrence_id, name in [
+        ("s2", "r2", "ro2", "中间状态区块"),
+        ("s3", "r3", "ro3", "当前状态区块"),
+    ]:
+        ledger.states[state_id] = PageState(
+            state_id=state_id,
+            page_id="p1",
+            name=state_id,
+            summary=name,
+            screenshot_ref=f"screenshots/{state_id}.png",
+            region_occurrence_ids=[occurrence_id],
+            survey_complete=True,
+            inventory_passes=1,
+        )
+        ledger.pages["p1"].state_ids.append(state_id)
+        ledger.regions[region_id] = Region(
+            region_id=region_id,
+            name=name,
+            summary=name,
+            occurrence_ids=[occurrence_id],
+        )
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id=occurrence_id,
+            region_id=region_id,
+            state_id=state_id,
+            name=name,
+            summary=name,
+        )
+    ledger.transitions.append(Transition(
+        transition_id="e1",
+        source_state_id="s2",
+        target_state_id="s3",
+        action={"kind": "click", "target": "进入当前状态"},
+        attempt_id="a1",
+        visible_result="当前状态已显示。",
+    ))
+
+    assert neighboring_region_candidates(ledger, "s3") == ["r2", "r1"]
 
 
 def test_agent_gives_precise_correction_for_schema_envelope():

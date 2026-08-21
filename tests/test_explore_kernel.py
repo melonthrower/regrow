@@ -746,7 +746,7 @@ def test_region_merge_keeps_unreviewed_same_named_operations_local():
     assert operations[1].source_occurrence_ids == ["ro2"]
 
 
-def test_region_review_keeps_reuse_when_operation_names_do_not_match():
+def test_region_review_requires_transition_evidence_to_share_operation():
     ledger = _seed_ledger()
     second = bind_screen(
         ledger,
@@ -768,8 +768,8 @@ def test_region_review_keeps_reuse_when_operation_names_do_not_match():
             "name": "秒表显示与控制的另一次划分",
             "summary": "测试共享区块",
             "operations": [{
-                "action": "click", "target": "开始图标",
-                "handling": "explore", "reason": "测试别名。",
+                "action": "click", "target": "开始按钮",
+                "handling": "explore", "reason": "测试无结果证据的同名操作。",
             }],
         }],
         "survey_complete": True,
@@ -785,7 +785,7 @@ def test_region_review_keeps_reuse_when_operation_names_do_not_match():
             "summary": "测试共享区块",
             "operations": [{
                 "operation_ref": "o2", "action": "click",
-                "target": "开始图标",
+                "target": "开始按钮",
             }],
         }],
         "known_region_candidates": [{
@@ -810,7 +810,7 @@ def test_region_review_keeps_reuse_when_operation_names_do_not_match():
                     "current_operation_ref": "o2",
                     "known_operation_ref": "o1",
                 }],
-                "reason": "完整组件相同，但操作名称只是近似。",
+                "reason": "完整组件相同，操作名称也相同。",
             }]}
 
     runtime.agent = _ReuseAgent()
@@ -823,6 +823,10 @@ def test_region_review_keeps_reuse_when_operation_names_do_not_match():
     assert any(
         item["kind"] == "shared_operation_pair_ignored"
         for item in runtime.ledger.events)
+    ignored = next(
+        item for item in runtime.ledger.events
+        if item["kind"] == "shared_operation_pair_ignored")
+    assert "没有真实跨页面动作边" in ignored["payload"]["reason"]
     assert not any(
         item["kind"] == "region_identity_unresolved"
         for item in runtime.ledger.events)

@@ -183,6 +183,11 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         raise ValueError("previous_action.outcome is invalid")
     if task_result not in TASK_RESULTS:
         raise ValueError("previous_action.task_result is invalid")
+    if task_result == "completed" and outcome != "success":
+        raise ValueError(
+            "previous_action.task_result=completed requires outcome=success；"
+            "没有可见成功结果时请使用 retry/deferred/failed/unchanged"
+        )
     return PreviousActionReport(
         attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
         outcome=outcome,

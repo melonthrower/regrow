@@ -34,6 +34,8 @@
 是否需要重试/延期/完成和具体依据。`previous_action.attempt_ref` 必须精确回填状态栏中的待结算动作编号；
 若仍在描述更早的动作，框架返回当前编号并重新请求，不写结算、任务终态或图边。图边只在动作已投递、结果为成功、
 当前落地 State 已确定且来源与目标不同后写入。
+`task_result=completed` 只接受 `outcome=success`；`no_effect`、`failed` 或 `uncertain` 不能同时把任务结算为完成，
+必须按真实情况改为重试、延期、失败或不改变任务。该约束只检查模型自身报告的一致性，不猜测界面效果。
 
 若执行落点直接证明原 Operation 的语义控件名错误，主 Agent 可在同一结算中给出 `corrected_target`。框架保留原始 attempt，
 但用更正后的名称记录功能连接；若原 Operation 已在共享 Region 的其他 State 出现，则先按 occurrence 拆开，避免把其他状态中的

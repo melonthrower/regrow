@@ -363,6 +363,18 @@ def test_contract_allows_empty_input_text():
             has_pending_action=False,
         )
 
+    with pytest.raises(ValueError, match="requires outcome=success"):
+        parse_turn(_turn(
+            screen=_known_screen(),
+            previous={
+                "attempt_ref": "a1",
+                "outcome": "no_effect",
+                "task_result": "completed",
+                "visible_result": "点击后界面没有可见变化。",
+                "reason": "没有证据证明操作已经完成。",
+            },
+        ), has_pending_action=True, pending_attempt_id="a1")
+
     raw = _turn(
         screen=_new_screen(),
         page_report=_report(),

@@ -535,26 +535,6 @@ class ExplorationRuntime:
                 for region in payload["known_region_candidates"]
                 for operation in region["operations"]
             }
-            cross_page_operation_ids: set[str] = set()
-            for transition in self.ledger.transitions:
-                attempt = self.ledger.attempts.get(transition.attempt_id)
-                task_record = (
-                    self.ledger.tasks.get(attempt.task_id)
-                    if attempt is not None else None
-                )
-                source_state = self.ledger.states.get(
-                    transition.source_state_id)
-                target_state = self.ledger.states.get(
-                    transition.target_state_id)
-                if (task_record is not None
-                        and task_record.operation_id
-                        and attempt.purpose == "execute"
-                        and attempt.action.get("operation_ref")
-                        == task_record.operation_id
-                        and source_state is not None
-                        and target_state is not None
-                        and source_state.page_id != target_state.page_id):
-                    cross_page_operation_ids.add(task_record.operation_id)
             for item in decisions:
                 if not isinstance(item, dict):
                     raise ValueError("each Region decision must be an object")
@@ -599,17 +579,6 @@ class ExplorationRuntime:
                                 current_operation_ref=current_operation,
                                 known_operation_ref=known_operation,
                                 reason="动作类型或语义控件名不精确一致",
-                            )
-                            continue
-                        if not ({current_operation, known_operation}
-                                & cross_page_operation_ids):
-                            self.ledger.event(
-                                "shared_operation_pair_ignored",
-                                current_region_ref=current,
-                                known_region_ref=known,
-                                current_operation_ref=current_operation,
-                                known_operation_ref=known_operation,
-                                reason="没有真实跨页面动作边证明共享目的地",
                             )
                             continue
                         if current_operation in mapped:

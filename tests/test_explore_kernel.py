@@ -788,7 +788,7 @@ def test_region_merge_keeps_unreviewed_same_named_operations_local():
     assert operations[1].source_occurrence_ids == ["ro2"]
 
 
-def test_region_review_requires_transition_evidence_to_share_operation():
+def test_region_review_reuses_explicit_exact_operation_pair():
     ledger = _seed_ledger()
     second = bind_screen(
         ledger,
@@ -861,14 +861,11 @@ def test_region_review_requires_transition_evidence_to_share_operation():
 
     assert "r2" not in runtime.ledger.regions
     assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
-        "o1", "o2"]
-    assert any(
+        "o1"]
+    assert runtime.ledger.operations["o1"].source_occurrence_ids == ["ro1", "ro2"]
+    assert not any(
         item["kind"] == "shared_operation_pair_ignored"
         for item in runtime.ledger.events)
-    ignored = next(
-        item for item in runtime.ledger.events
-        if item["kind"] == "shared_operation_pair_ignored")
-    assert "没有真实跨页面动作边" in ignored["payload"]["reason"]
     assert not any(
         item["kind"] == "region_identity_unresolved"
         for item in runtime.ledger.events)

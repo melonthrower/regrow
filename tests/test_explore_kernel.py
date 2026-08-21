@@ -2,9 +2,15 @@ import io
 import json
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from gui_rewalk.src.core.explore.agent import QwenExplorerAgent
+from gui_rewalk.src.core.explore.anchors import (
+    capture_click_anchor,
+    compare_action_effects,
+    relocate_click_anchor,
+)
+from gui_rewalk.src.core.explore.artifacts import ArtifactStore
 from gui_rewalk.src.core.explore.bundle import (
     _entry_snapshot,
     _projected_region_names,
@@ -35,6 +41,142 @@ def _png(color):
     stream = io.BytesIO()
     Image.new("RGB", (120, 80), color).save(stream, format="PNG")
     return stream.getvalue()
+
+
+def _image_png(image):
+    stream = io.BytesIO()
+    image.save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def _anchor_scene(*, x=90, duplicate=False):
+    image = Image.new("RGB", (360, 240), "#e8e8e8")
+    draw = ImageDraw.Draw(image)
+    positions = [x, 260] if duplicate else [x]
+    for left in positions:
+        draw.rounded_rectangle(
+            (left - 34, 86, left + 34, 154),
+            radius=12,
+            fill="#26364a",
+            outline="#d87a2c",
+            width=4,
+        )
+        draw.line((left - 17, 103, left + 18, 137), fill="white", width=5)
+        draw.line((left + 18, 103, left - 17, 137), fill="#7cc9ff", width=3)
+    return image
+
+
+def test_click_anchor_relocates_uniquely_and_rejects_duplicates():
+    source = _anchor_scene(x=90)
+    source_point = [90 * 1000 / 359, 120 * 1000 / 239]
+    captured = capture_click_anchor(_image_png(source), source_point)
+    assert captured is not None
+
+    relocated_scene = _anchor_scene(x=210)
+    match = relocate_click_anchor(
+        captured.png,
+        captured.click_offset_px,
+        _image_png(relocated_scene),
+    )
+    assert match is not None
+    assert abs(match.point_px[0] - 210) <= 1
+    assert abs(match.point_px[1] - 120) <= 1
+
+    repeated = _anchor_scene(x=90, duplicate=True)
+    assert relocate_click_anchor(
+        captured.png,
+        captured.click_offset_px,
+        _image_png(repeated),
+    ) is None
+    assert capture_click_anchor(_png("white"), [500, 500]) is None
+
+
+def _effect_frames(background, *, different=False):
+    before = Image.new("RGB", (420, 280), background)
+    draw = ImageDraw.Draw(before)
+    draw.text((20, 20), "page-specific content", fill="#202020")
+    after = before.copy()
+    popup = ImageDraw.Draw(after)
+    right = 375 if not different else 330
+    popup.rounded_rectangle(
+        (190, 55, right, 235), radius=10,
+        fill="#26364a" if not different else "#8a3152",
+        outline="white", width=3,
+    )
+    popup.line((215, 95, right - 20, 95), fill="#7cc9ff", width=4)
+    popup.line((215, 145, right - 35, 145), fill="#d87a2c", width=4)
+    popup.line((215, 195, right - 15, 195), fill="white", width=4)
+    return _image_png(before), _image_png(after)
+
+
+def test_action_effect_comparison_requires_same_visible_change():
+    first_before, first_after = _effect_frames("#e8e8e8")
+    second_before, second_after = _effect_frames("#d8e4ee")
+    different_before, different_after = _effect_frames(
+        "#e8e8e8", different=True)
+
+    same = compare_action_effects(
+        first_before, first_after, second_before, second_after)
+    different = compare_action_effects(
+        first_before, first_after, different_before, different_after)
+
+    assert same.accepted is True
+    assert same.score >= 0.94
+    assert same.edge_score >= 0.80
+    assert different.accepted is False
+
+
+def test_verified_operation_reuse_waits_for_both_visual_results(tmp_path):
+    first_before, first_after = _effect_frames("#e8e8e8")
+    second_before, second_after = _effect_frames("#d8e4ee")
+    store = ArtifactStore(str(tmp_path))
+    ledger = ExplorationLedger()
+    ledger.regions["r1"] = Region(
+        "r1", "全局应用栏", "跨页面复用的应用栏",
+        ["o1", "o2"], ["ro1", "ro2"],
+    )
+    ledger.operations["o1"] = Operation(
+        "o1", "r1", "click", "更多选项", "verified",
+        source_occurrence_ids=["ro1"],
+    )
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "click", "更多选项", "verified",
+        source_occurrence_ids=["ro2"],
+        reuse_candidate_operation_id="o1",
+    )
+    for attempt_id, operation_id, before, after in (
+        ("a1", "o1", first_before, first_after),
+        ("a2", "o2", second_before, second_after),
+    ):
+        before_ref = store.save_attempt_before(attempt_id, before)
+        after_ref = store.save_attempt_after(attempt_id, after)
+        ledger.attempts[attempt_id] = ActionAttempt(
+            attempt_id,
+            "t-" + operation_id,
+            "s-" + operation_id,
+            "execute",
+            {"kind": "click", "operation_ref": operation_id},
+            before_ref,
+            after_ref=after_ref,
+            outcome="success",
+            visible_result="弹出了相同的更多选项菜单。",
+            target_state_id="target-" + operation_id,
+        )
+    ledger.save(tmp_path / "ledger.json")
+    ledger = ExplorationLedger.load(tmp_path / "ledger.json")
+    assert ledger.operations["o2"].reuse_candidate_operation_id == "o1"
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.artifacts = store
+
+    runtime._reconcile_verified_operation_reuse("o2")
+
+    assert list(runtime.ledger.operations) == ["o1"]
+    assert runtime.ledger.operations["o1"].source_occurrence_ids == ["ro1", "ro2"]
+    assert any(
+        item["kind"] == "verified_operations_reused"
+        for item in runtime.ledger.events
+    )
 
 
 def _turn(
@@ -252,7 +394,7 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "你只判断当前页面各区块" in captured["system_prompt"]
     assert "更多选项" in captured["system_prompt"]
     assert "步骤 A、另一边在完成步骤 B" in captured["system_prompt"]
-    assert "候选 Operation 的 verified_result" in captured["system_prompt"]
+    assert "两次 before/after" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "你只判断当前页面各区块" not in captured["user_prompt"]
 
@@ -995,8 +1137,10 @@ def test_region_review_reuses_explicit_operation_target_alias():
         "coverage_note": "测试清单完整。",
     }), has_pending_action=False).page_report
     applied = apply_page_report(second.ledger, state_id="s2", report=report)
+    base_ledger = applied.ledger.clone()
+    current_result = {"value": ""}
     runtime = object.__new__(ExplorationRuntime)
-    runtime.ledger = applied.ledger
+    runtime.ledger = base_ledger.clone()
     runtime._region_identity_payload = lambda **_kwargs: ({
         "current_regions": [{
             "current_region_ref": "r2",
@@ -1005,6 +1149,7 @@ def test_region_review_reuses_explicit_operation_target_alias():
             "operations": [{
                 "operation_ref": "o2", "action": "click",
                 "target": "5:00 PM 闹钟的展开箭头",
+                "verified_result": current_result["value"],
             }],
         }],
         "known_region_candidates": [{
@@ -1034,6 +1179,20 @@ def test_region_review_reuses_explicit_operation_target_alias():
             }]}
 
     runtime.agent = _ReuseAgent()
+    runtime._review_region_identity(
+        state_id="s2", current_region_ids=["r2"], screenshot=b"current")
+
+    assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
+        "o1", "o2"]
+    assert runtime.ledger.operations["o2"].reuse_candidate_operation_id == "o1"
+    assert any(
+        item["kind"] == "shared_operation_pair_deferred"
+        and item["payload"]["reason"] == "当前操作等待本 State 的真实点击结果"
+        for item in runtime.ledger.events
+    )
+
+    runtime.ledger = base_ledger.clone()
+    current_result["value"] = "点击后显示该闹钟的详细操作。"
     runtime._review_region_identity(
         state_id="s2", current_region_ids=["r2"], screenshot=b"current")
 
@@ -1084,6 +1243,7 @@ def test_region_review_keeps_operation_local_without_verified_result():
             "summary": "测试共享区块", "operations": [{
                 "operation_ref": "o2", "action": "click",
                 "target": "另一次展开箭头",
+                "verified_result": "当前点击后显示了另一次展开操作。",
             }],
         }],
         "known_region_candidates": [{
@@ -1115,6 +1275,7 @@ def test_region_review_keeps_operation_local_without_verified_result():
     assert "r2" not in runtime.ledger.regions
     assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
         "o1", "o2"]
+    assert runtime.ledger.operations["o2"].reuse_candidate_operation_id == ""
     assert any(
         item["kind"] == "shared_operation_pair_ignored"
         and item["payload"]["reason"] == "候选操作没有已验证的实际动作结果"
@@ -1164,6 +1325,10 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
     assert payload["known_region_candidates"][0]["operations"] == [{
         "operation_ref": "o1", "action": "click", "target": "开始按钮",
         "verified_result": "点击后显示相同的菜单。",
+    }]
+    assert payload["current_regions"][0]["operations"] == [{
+        "operation_ref": "o2", "action": "click", "target": "更多选项",
+        "verified_result": "",
     }]
 
 
@@ -1277,6 +1442,125 @@ class _Env:
         self.actions.append(action)
         self.observation = {"screenshot": self.after}
         return self.observation
+
+
+def test_runtime_replays_verified_route_anchor_before_calling_agent(tmp_path):
+    before = _image_png(_anchor_scene(x=90))
+    after = _image_png(_anchor_scene(x=210))
+    point = [90 * 1000 / 359, 120 * 1000 / 239]
+    captured = capture_click_anchor(before, point)
+    assert captured is not None
+    settle_route = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a2",
+            "outcome": "success",
+            "task_result": "unchanged",
+            "visible_result": "已到达目标状态。",
+            "corrected_target": "",
+            "reason": "前后图显示路线入口生效。",
+        },
+    )
+    release_task = _turn(
+        screen=_known_screen(),
+        current_task_result="failed",
+    )
+    finish = _turn(screen=_known_screen(), finish=True)
+
+    class _TrackingAgent(_Agent):
+        def __init__(self, turns):
+            super().__init__(turns)
+            self.pending_flags = []
+
+        def decide(self, **kwargs):
+            self.pending_flags.append(bool(kwargs.get("has_pending_action")))
+            return super().decide(**kwargs)
+
+    agent = _TrackingAgent([
+        (settle_route, True),
+        (release_task, False),
+        (finish, False),
+    ])
+    env = _Env(before, after)
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+    ledger = _seed_ledger()
+    source_state_id = ledger.mint("state")
+    ledger.states[source_state_id] = PageState(
+        source_state_id, "p1", "路线来源状态", "等待返回秒表",
+        "screenshots/source.png", survey_complete=True, inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.append(source_state_id)
+    task = ledger.operation_task("o1")
+    task.status = "active"
+    historical_attempt_id = ledger.mint("attempt")
+    transition_id = ledger.mint("transition")
+    anchor_ref = runtime.artifacts.save_attempt_anchor(
+        historical_attempt_id, captured.png)
+    historical_action = {
+        "kind": "click",
+        "purpose": "execute",
+        "target": "打开目标状态",
+        "point_1000": point,
+        "text": "",
+        "direction": "",
+        "amount": 650,
+        "operation_ref": "old-operation",
+    }
+    ledger.attempts[historical_attempt_id] = ActionAttempt(
+        historical_attempt_id,
+        "historical-task",
+        source_state_id,
+        "execute",
+        historical_action,
+        "action_attempts/a1/before.png",
+        outcome="success",
+        visible_result="已到达目标状态。",
+        target_state_id="s1",
+        anchor_ref=anchor_ref,
+        anchor_offset_px=list(captured.click_offset_px),
+    )
+    ledger.transitions.append(Transition(
+        transition_id,
+        source_state_id,
+        "s1",
+        historical_attempt_id,
+        historical_action,
+        "已到达目标状态。",
+    ))
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = source_state_id
+    ledger.current_task_id = task.task_id
+    runtime.ledger = ledger
+    runtime.confirmed_state_id = source_state_id
+    runtime.confirmed_screenshot = before
+    assert runtime._visual_anchor_route_action(
+        task=task,
+        screenshot=_image_png(_anchor_scene(x=91)),
+    ) is None
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert len(env.actions) == 1
+    assert agent.pending_flags == [True, False, False]
+    assert runtime.model_turns == 3
+    assert any(
+        item["kind"] == "visual_anchor_route_replayed"
+        for item in runtime.ledger.events
+    )
+    replay = runtime.ledger.attempts["a2"]
+    assert replay.anchor_ref.endswith("/anchor.png")
+    assert replay.action["purpose"] == "route"
+    restored = ExplorationLedger.load(tmp_path / "exploration_ledger.json")
+    assert restored.attempts["a2"].anchor_ref == replay.anchor_ref
+    assert restored.attempts["a2"].anchor_offset_px == replay.anchor_offset_px
 
 
 def test_runtime_completes_one_survey_then_one_operation(tmp_path):

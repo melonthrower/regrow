@@ -40,10 +40,17 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 - `events.jsonl`：按序保存结构更新、动作和恢复事实；
 - `screenshots/`：每轮完整截图；
 - `action_attempts/<attempt>/before.png|after.png`：动作证据；
+- `action_attempts/<attempt>/anchor.png`：首次真实落点周围的候选点击锚点；账本同一 ActionAttempt 保存
+  `anchor_ref/anchor_offset_px`，只有成功 Transition 才可消费；
 - `_modular_debug.jsonl`：Qwen 输入、原始输出和 token 使用；
 - `modular_completion.json`：完成状态、数量、gap 和 bundle 状态。
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
+
+runtime 会在已确认帧上先尝试已验证路线的唯一锚点重定位。命中时直接投递首跳并跳过本轮主 Agent；下一轮仍把 before/after
+交给主 Agent 结算和确认落地。该快路径目前只减少重复路线入口的定位轮，不减少首次 Page/State 清点、跨页 Region Reviewer
+或动作结果 VLM；不能把一次命中折算成全局 token 降幅。Operation 的待验证复用候选写在自身
+`reuse_candidate_operation_id`，只有双边成功动作的主要视觉变化也一致时才确定性合并。
 
 当前完成报告只证明新账本闭合，不冒充旧 `completion.json`。最终产物即使编译成功，也不能替代桌面端和
 移动端 Clock 的真实遍历验收。

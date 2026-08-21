@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence
 import time
 
 from .actions import action_dict, to_primitive, validate_for_platform
 from .agent import QwenExplorerAgent
+from .anchors import (
+    capture_click_anchor,
+    compare_action_effects,
+    relocate_click_anchor,
+)
 from .artifacts import ArtifactStore
 from .bundle import compile_modular_bundle
 from .contracts import ActionRequest, AgentTurn
@@ -16,6 +22,7 @@ from .ledger import ExplorationLedger
 from .location import bind_screen
 from .models import ActionAttempt, Operation, Task, Transition
 from .regions import (
+    merge_operation_identity,
     merge_region_identity,
     neighboring_region_candidates,
 )
@@ -84,6 +91,8 @@ class ExplorationRuntime:
         self.rejection_task_id = ""
         self.rejection_issue = ""
         self.rejection_streak = 0
+        self.confirmed_state_id = ""
+        self.confirmed_screenshot = b""
 
     def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
         if task is None:
@@ -336,6 +345,7 @@ class ExplorationRuntime:
                 result=report.task_result,
                 reason=report.reason,
             )
+            self._reconcile_verified_operation_reuse(task.operation_id)
         self.ledger.add_history(
             task_id=attempt.task_id,
             purpose=attempt.purpose,
@@ -464,6 +474,10 @@ class ExplorationRuntime:
                     "operation_ref": item.operation_id,
                     "action": item.action,
                     "target": item.target,
+                    "verified_result": self._verified_operation_result(
+                        operation_id=item.operation_id,
+                        state_id=state_id,
+                    ),
                 }
                     for item in self.ledger.region_operations(region.region_id)
                     if occurrence.occurrence_id in item.source_occurrence_ids],
@@ -532,6 +546,164 @@ class ExplorationRuntime:
                 return attempt.visible_result
         return ""
 
+    def _verified_operation_attempt(
+        self,
+        operation_id: str,
+    ) -> Optional[ActionAttempt]:
+        for attempt in reversed(list(self.ledger.attempts.values())):
+            if (attempt.purpose == "execute"
+                    and attempt.outcome == "success"
+                    and attempt.action.get("operation_ref") == operation_id
+                    and attempt.visible_result
+                    and attempt.after_ref):
+                return attempt
+        return None
+
+    def _reconcile_verified_operation_reuse(
+        self,
+        operation_id: str,
+    ) -> None:
+        current = self.ledger.operations.get(operation_id)
+        if (current is None
+                or current.status != "verified"
+                or not current.reuse_candidate_operation_id):
+            return
+        known_id = current.reuse_candidate_operation_id
+        known = self.ledger.operations.get(known_id)
+        current_attempt = self._verified_operation_attempt(operation_id)
+        known_attempt = self._verified_operation_attempt(known_id)
+        if (known is None
+                or known.status != "verified"
+                or current_attempt is None
+                or known_attempt is None):
+            return
+        try:
+            effect = compare_action_effects(
+                self.artifacts.read(known_attempt.before_ref),
+                self.artifacts.read(known_attempt.after_ref),
+                self.artifacts.read(current_attempt.before_ref),
+                self.artifacts.read(current_attempt.after_ref),
+            )
+        except OSError:
+            return
+        if not effect.accepted:
+            current.reuse_candidate_operation_id = ""
+            self.ledger.event(
+                "operation_reuse_visual_effect_unresolved",
+                current_operation_id=operation_id,
+                known_operation_id=known_id,
+                score=round(effect.score, 4),
+                edge_score=round(effect.edge_score, 4),
+                area_ratio=round(effect.area_ratio, 4),
+                reason="两次真实点击的主要可见变化不能程序性确认相同",
+            )
+            return
+        self.ledger = merge_operation_identity(
+            self.ledger,
+            current_operation_id=operation_id,
+            known_operation_id=known_id,
+            reason=(
+                "区块复核已提出候选配对，且两边真实点击的主要可见变化"
+                f"一致（gray={effect.score:.3f}, edge={effect.edge_score:.3f}）"
+            ),
+        )
+
+    def _replayable_route_transition(
+        self,
+        *,
+        task: Task,
+    ) -> Optional[Transition]:
+        current = self.ledger.current_state_id
+        targets = task_source_states(self.ledger, task)
+        if not current or current in targets or not targets:
+            return None
+        if task.kind == "explore_operation":
+            operation = self.ledger.operations.get(task.operation_id)
+            if (operation is not None
+                    and any(
+                        item.region_id == operation.region_id
+                        for item in self.ledger.state_occurrences(current)
+                    )):
+                return None
+        adjacency: Dict[str, List[Transition]] = {}
+        for transition in self.ledger.transitions:
+            attempt = self.ledger.attempts.get(transition.attempt_id)
+            if (attempt is None
+                    or attempt.outcome != "success"
+                    or not attempt.anchor_ref
+                    or len(attempt.anchor_offset_px) != 2
+                    or transition.action.get("kind") != "click"):
+                continue
+            adjacency.setdefault(transition.source_state_id, []).append(
+                transition)
+        queue = deque([current])
+        first_hop: Dict[str, Transition] = {}
+        seen = {current}
+        while queue:
+            source = queue.popleft()
+            for transition in adjacency.get(source, []):
+                target = transition.target_state_id
+                if target in seen:
+                    continue
+                seen.add(target)
+                first_hop[target] = (
+                    transition if source == current else first_hop[source])
+                if target in targets:
+                    return first_hop[target]
+                queue.append(target)
+        return None
+
+    def _visual_anchor_route_action(
+        self,
+        *,
+        task: Task,
+        screenshot: bytes,
+    ) -> Optional[ActionRequest]:
+        if (self.confirmed_state_id != self.ledger.current_state_id
+                or not self.confirmed_screenshot
+                or screenshot != self.confirmed_screenshot):
+            return None
+        transition = self._replayable_route_transition(task=task)
+        if transition is None:
+            return None
+        attempt = self.ledger.attempts[transition.attempt_id]
+        try:
+            anchor = self.artifacts.read(attempt.anchor_ref)
+        except OSError:
+            return None
+        match = relocate_click_anchor(
+            anchor,
+            attempt.anchor_offset_px,
+            screenshot,
+        )
+        if match is None:
+            return None
+        action = ActionRequest(
+            kind="click",
+            purpose="route",
+            target=str(transition.action.get("target") or "已验证路线入口"),
+            point_1000=match.point_1000,
+            text="",
+            direction="",
+            amount=650,
+            operation_ref="",
+        )
+        if self._validate_action(task, action):
+            return None
+        self.ledger.event(
+            "visual_anchor_route_replayed",
+            task_id=task.task_id,
+            source_state_id=transition.source_state_id,
+            expected_target_state_id=transition.target_state_id,
+            original_attempt_id=attempt.attempt_id,
+            point_1000=list(match.point_1000),
+            score=round(match.score, 4),
+            margin=round(match.margin, 4),
+            edge_score=round(match.edge_score, 4),
+            edge_margin=round(match.edge_margin, 4),
+        )
+        return action
+
     def _review_region_identity(
         self,
         *,
@@ -561,6 +733,7 @@ class ExplorationRuntime:
             reuse: Dict[str, List[str]] = {}
             reasons: Dict[str, List[str]] = {}
             operation_reuse: Dict[str, Dict[str, str]] = {}
+            pending_operation_reuse: Dict[str, Dict[str, str]] = {}
             current_operation_owner = {
                 operation["operation_ref"]: region["current_region_ref"]
                 for region in payload["current_regions"]
@@ -575,6 +748,12 @@ class ExplorationRuntime:
                 operation["operation_ref"]: str(
                     operation.get("verified_result") or "").strip()
                 for region in payload["known_region_candidates"]
+                for operation in region["operations"]
+            }
+            current_operation_results = {
+                operation["operation_ref"]: str(
+                    operation.get("verified_result") or "").strip()
+                for region in payload["current_regions"]
                 for operation in region["operations"]
             }
             for item in decisions:
@@ -632,6 +811,22 @@ class ExplorationRuntime:
                                 reason="候选操作没有已验证的实际动作结果",
                             )
                             continue
+                        if not current_operation_results.get(current_operation):
+                            pending = pending_operation_reuse.setdefault(
+                                known, {})
+                            if current_operation in pending:
+                                raise ValueError(
+                                    "current Operation is shared more than once")
+                            pending[current_operation] = known_operation
+                            self.ledger.event(
+                                "shared_operation_pair_deferred",
+                                current_region_ref=current,
+                                known_region_ref=known,
+                                current_operation_ref=current_operation,
+                                known_operation_ref=known_operation,
+                                reason="当前操作等待本 State 的真实点击结果",
+                            )
+                            continue
                         if current_operation in mapped:
                             raise ValueError(
                                 "current Operation is shared more than once")
@@ -662,6 +857,19 @@ class ExplorationRuntime:
                     shared_operations=operation_reuse.get(known, {}),
                     reason="；".join(reasons[known]),
                 )
+                for current_operation, known_operation in (
+                        pending_operation_reuse.get(known, {}).items()):
+                    current_record = self.ledger.operations.get(
+                        current_operation)
+                    if (current_record is not None
+                            and known_operation in self.ledger.operations):
+                        current_record.reuse_candidate_operation_id = (
+                            known_operation)
+                        self.ledger.event(
+                            "operation_reuse_waiting_for_current_result",
+                            current_operation_id=current_operation,
+                            known_operation_id=known_operation,
+                        )
         except (OSError, TypeError, ValueError) as exc:
             self.ledger.event(
                 "region_identity_unresolved",
@@ -787,6 +995,12 @@ class ExplorationRuntime:
             action=action_dict(action),
             before_ref=before_ref,
         )
+        if action.kind == "click" and action.point_1000 is not None:
+            captured = capture_click_anchor(screenshot, action.point_1000)
+            if captured is not None:
+                attempt.anchor_ref = self.artifacts.save_attempt_anchor(
+                    attempt_id, captured.png)
+                attempt.anchor_offset_px = list(captured.click_offset_px)
         self.ledger.attempts[attempt_id] = attempt
         task.attempt_count += 1
         if task.kind == "explore_operation" and task.operation_id:
@@ -809,6 +1023,8 @@ class ExplorationRuntime:
         self.actions_used += 1
         self.pending_attempt_id = attempt_id
         self.pending_before = screenshot
+        self.confirmed_state_id = ""
+        self.confirmed_screenshot = b""
         return observation or {}
 
     def run(self, initial_observation: Dict[str, Any]) -> ExplorationResult:
@@ -833,6 +1049,19 @@ class ExplorationRuntime:
                 continue
 
             task = self.scheduler.choose(self.ledger)
+            if task is not None and not self.pending_attempt_id:
+                replay_action = self._visual_anchor_route_action(
+                    task=task,
+                    screenshot=screenshot,
+                )
+                if replay_action is not None and self.actions_used < self.max_actions:
+                    observation = self._execute(
+                        task=task,
+                        action=replay_action,
+                        screenshot=screenshot,
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
             screenshots = (
                 [self.pending_before, screenshot]
                 if self.pending_attempt_id else [screenshot]
@@ -927,6 +1156,8 @@ class ExplorationRuntime:
                     target_state_id=location.state_id,
                 )
             self._settle_pending(turn, screenshot=screenshot, frame_ref=frame_ref)
+            self.confirmed_state_id = self.ledger.current_state_id
+            self.confirmed_screenshot = screenshot
 
             page_report = turn.page_report
             current_state = self.ledger.states.get(self.ledger.current_state_id)

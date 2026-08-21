@@ -39,6 +39,13 @@ class ArtifactStore:
         path.write_bytes(screenshot)
         return path.relative_to(self.root).as_posix()
 
+    def save_attempt_anchor(self, attempt_id: str, anchor: bytes) -> str:
+        directory = self.attempts / attempt_id
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "anchor.png"
+        path.write_bytes(anchor)
+        return path.relative_to(self.root).as_posix()
+
     def read(self, relative_path: str) -> bytes:
         return (self.root / relative_path).read_bytes()
 

@@ -142,4 +142,52 @@ def merge_region_identity(
     return staged
 
 
-__all__ = ["merge_region_identity", "neighboring_region_candidates"]
+def merge_operation_identity(
+    ledger: ExplorationLedger,
+    *,
+    current_operation_id: str,
+    known_operation_id: str,
+    reason: str,
+) -> ExplorationLedger:
+    """Merge two already verified Operations inside one canonical Region."""
+    staged = ledger.clone()
+    current = staged.operations.get(current_operation_id)
+    known = staged.operations.get(known_operation_id)
+    if current is None or known is None or current is known:
+        raise ValueError("operation reuse references an unknown Operation")
+    if current.region_id != known.region_id:
+        raise ValueError("verified Operations must share one canonical Region")
+    if _key(current.action) != _key(known.action):
+        raise ValueError("verified Operations must have exact action")
+    if current.status != "verified" or known.status != "verified":
+        raise ValueError("both Operations must be verified before reuse")
+    for occurrence_id in current.source_occurrence_ids:
+        if occurrence_id not in known.source_occurrence_ids:
+            known.source_occurrence_ids.append(occurrence_id)
+    current_task = staged.operation_task(current_operation_id)
+    known_task = staged.operation_task(known_operation_id)
+    if current_task is not None:
+        if known_task is None:
+            current_task.operation_id = known_operation_id
+            current_task.status = "done"
+        else:
+            staged.tasks.pop(current_task.task_id, None)
+            known_task.status = "done"
+    region = staged.regions[known.region_id]
+    region.operation_ids = [
+        item for item in region.operation_ids if item != current_operation_id]
+    staged.operations.pop(current_operation_id)
+    staged.event(
+        "verified_operations_reused",
+        current_operation_id=current_operation_id,
+        known_operation_id=known_operation_id,
+        reason=reason,
+    )
+    return staged
+
+
+__all__ = [
+    "merge_operation_identity",
+    "merge_region_identity",
+    "neighboring_region_candidates",
+]

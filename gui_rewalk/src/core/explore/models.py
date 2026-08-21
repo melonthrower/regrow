@@ -61,6 +61,7 @@ class Operation:
     source_occurrence_ids: List[str] = field(default_factory=list)
     result: str = ""
     attempt_count: int = 0
+    reuse_candidate_operation_id: str = ""
 
 
 @dataclass
@@ -88,6 +89,8 @@ class ActionAttempt:
     outcome: str = "pending"
     visible_result: str = ""
     target_state_id: str = ""
+    anchor_ref: str = ""
+    anchor_offset_px: List[int] = field(default_factory=list)
 
 
 @dataclass

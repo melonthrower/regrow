@@ -225,6 +225,25 @@ def test_operation_attempt_budget_records_failure_and_releases_task():
     assert ledger.events[-1]["kind"] == "operation_attempt_budget_exhausted"
 
 
+def test_page_survey_attempt_budget_records_failure_and_releases_task():
+    ledger = ExplorationLedger()
+    screen = parse_turn(
+        _turn(screen=_new_screen()), has_pending_action=False).screen
+    bound = bind_screen(
+        ledger, screen, screenshot_ref="screenshots/first.png")
+    task = TaskScheduler().choose(bound.ledger)
+    task.attempt_count = 12
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = bound.ledger
+    runtime.scheduler = TaskScheduler()
+
+    assert task.kind == "survey_page"
+    assert runtime._fail_exhausted_task(task) is True
+    assert task.status == "failed"
+    assert bound.ledger.current_task_id == ""
+    assert bound.ledger.events[-1]["kind"] == "survey_attempt_budget_exhausted"
+
+
 def test_exact_operation_can_execute_in_visible_reused_region():
     ledger = _seed_ledger()
     ledger.states["s2"] = PageState(

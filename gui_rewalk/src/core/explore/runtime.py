@@ -30,6 +30,7 @@ from .tasks import TaskScheduler, task_source_states
 
 
 MAX_OPERATION_ATTEMPTS = 12
+MAX_SURVEY_ATTEMPTS = 12
 
 
 @dataclass(frozen=True)
@@ -305,23 +306,33 @@ class ExplorationRuntime:
         self.pending_before = b""
 
     def _fail_exhausted_task(self, task: Optional[Task]) -> bool:
-        if (task is None
-                or task.kind != "explore_operation"
-                or task.status != "active"
-                or task.attempt_count < MAX_OPERATION_ATTEMPTS):
+        if task is None or task.status != "active":
+            return False
+        if task.kind == "explore_operation":
+            limit = MAX_OPERATION_ATTEMPTS
+            event_kind = "operation_attempt_budget_exhausted"
+            subject = "当前操作"
+        elif task.kind == "survey_page":
+            limit = MAX_SURVEY_ATTEMPTS
+            event_kind = "survey_attempt_budget_exhausted"
+            subject = "当前页面调查"
+        else:
+            return False
+        if task.attempt_count < limit:
             return False
         reason = (
-            f"当前操作已执行 {task.attempt_count} 次真实尝试仍未完成；"
+            f"{subject}已执行 {task.attempt_count} 次真实动作仍未完成；"
             "为避免单个任务耗尽全局动作预算，记录为 failed 并继续其他任务。"
         )
         self.scheduler.settle(
             self.ledger, task, result="failed", reason=reason)
         self.ledger.event(
-            "operation_attempt_budget_exhausted",
+            event_kind,
             task_id=task.task_id,
-            operation_id=task.operation_id,
             attempt_count=task.attempt_count,
             reason=reason,
+            **({"operation_id": task.operation_id}
+               if task.operation_id else {}),
         )
         return True
 

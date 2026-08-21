@@ -248,6 +248,31 @@ def test_page_survey_attempt_budget_records_failure_and_releases_task():
     assert bound.ledger.events[-1]["kind"] == "survey_attempt_budget_exhausted"
 
 
+def test_page_survey_rejects_navigation_with_completion_instruction():
+    ledger = ExplorationLedger()
+    screen = parse_turn(
+        _turn(screen=_new_screen()), has_pending_action=False).screen
+    bound = bind_screen(
+        ledger, screen, screenshot_ref="screenshots/first.png")
+    task = TaskScheduler().choose(bound.ledger)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = bound.ledger
+    runtime.platform = "desktop"
+    action = parse_turn(_turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "route", "target": "其他页面",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o2",
+        },
+    ), has_pending_action=False).action
+
+    issue = runtime._validate_action(task, action)
+
+    assert "page_report.survey_complete=true" in issue
+    assert "action=null" in issue
+
+
 def test_bundle_projects_shared_operation_once_per_page():
     ledger = _seed_ledger()
     ledger.states["s2"] = PageState(

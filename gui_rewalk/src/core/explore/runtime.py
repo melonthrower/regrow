@@ -484,7 +484,12 @@ class ExplorationRuntime:
                     "current_task_result=failed 记录原因并释放任务。"
                 )
         if task.kind == "survey_page" and action.purpose not in {"survey", "recover"}:
-            return "页面清点任务只允许 survey 或 recover 动作；先完成入口清单"
+            return (
+                "页面清点任务不能执行功能或导航操作。若当前页面已经清点完整，"
+                "请提交 page_report.survey_complete=true 且 action=null；框架保存"
+                "清单后会在下一轮派发已登记操作。若仍未完整，只能执行 "
+                "purpose=survey/recover 的观察动作。"
+            )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)
             source_states = {

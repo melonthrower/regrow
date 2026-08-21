@@ -11,6 +11,8 @@
 不能因为区块常驻、重复、简单或暂时没有操作而省略。操作系统栏、Dock、任务栏和其他应用不登记。
 提交完整清单的同一轮不执行功能操作；框架写账并在下一轮派发精确 Operation。
 若主 Agent 仍夹带 `purpose=execute` 的动作，清单保留，动作被拒绝并收到具体纠正。
+纠正会明确要求已清点完整时提交 `survey_complete=true` 且 `action=null`；尚未完整时只允许
+`survey/recover` 观察动作，避免 Agent 把“先完成清单”误解成继续导航。
 状态栏已经派发具体 Operation 且当前结构未变时不重复提交 `page_report`；真实动作落地新 State 后再提交新清单。
 若主 Agent在已完成的已知 State 执行 Operation 时仍附带 `page_report`，框架忽略这份冗余重报并继续当前精确动作，
 避免措辞变化改写或阻塞既有清单；可见结构真的变化时必须报告 `new_state`，不会走此路径。

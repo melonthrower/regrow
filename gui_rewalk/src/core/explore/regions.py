@@ -1,4 +1,4 @@
-"""Cross-page canonical Region identity and exact operation reuse."""
+"""Cross-page canonical Region identity and reviewed operation reuse."""
 
 from __future__ import annotations
 
@@ -45,36 +45,53 @@ def merge_region_identity(
     *,
     current_region_ids: Sequence[str],
     known_region_id: str,
+    shared_operations: Dict[str, str],
     reason: str,
 ) -> ExplorationLedger:
     """Apply a VLM-confirmed many-current-to-one-known Region mapping.
 
-    Operation reuse is deliberately exact on ``action + target``.  The model,
-    not this function, decides whether the Regions are semantically identical.
+    Region identity does not imply operation identity.  Only explicitly paired
+    current and known Operations are reused, and their ``action + target`` must
+    still match exactly.
     """
     staged = ledger.clone()
     if known_region_id not in staged.regions:
         raise ValueError(f"unknown known Region: {known_region_id}")
     known = staged.regions[known_region_id]
+    current_operation_ids = {
+        operation_id
+        for region_id in current_region_ids
+        if region_id in staged.regions
+        for operation_id in staged.regions[region_id].operation_ids
+    }
+    known_operation_ids = set(known.operation_ids)
+    if not set(shared_operations).issubset(current_operation_ids):
+        raise ValueError("shared operation references an unknown current Operation")
+    if not set(shared_operations.values()).issubset(known_operation_ids):
+        raise ValueError("shared operation references an unknown known Operation")
+    for current_id, known_id in shared_operations.items():
+        current_operation = staged.operations[current_id]
+        known_operation = staged.operations[known_id]
+        if _operation_key(
+                current_operation.action, current_operation.target) != _operation_key(
+                    known_operation.action, known_operation.target):
+            raise ValueError("shared Operations must have exact action + target")
     for current_region_id in current_region_ids:
         if current_region_id == known_region_id:
             continue
         current = staged.regions.get(current_region_id)
         if current is None:
             raise ValueError(f"unknown current Region: {current_region_id}")
-        known_operations = {
-            _operation_key(item.action, item.target): item
-            for item in staged.region_operations(known_region_id)
-        }
         for operation_id in list(current.operation_ids):
             current_operation = staged.operations[operation_id]
-            signature = _operation_key(
-                current_operation.action, current_operation.target)
-            representative = known_operations.get(signature)
+            representative_id = shared_operations.get(operation_id)
+            representative = (
+                staged.operations.get(representative_id)
+                if representative_id else None
+            )
             if representative is None:
                 current_operation.region_id = known_region_id
                 known.operation_ids.append(operation_id)
-                known_operations[signature] = current_operation
                 continue
             for occurrence_id in current_operation.source_occurrence_ids:
                 if occurrence_id not in representative.source_occurrence_ids:

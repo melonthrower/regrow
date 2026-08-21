@@ -56,8 +56,10 @@ World → Alarms 真实跳转，但未完成桌面端连续遍历或移动端控
 运行结束会把新账本确定性投影到既有正式采集编译器，生成带区块与操作清单的采集图和能力图；编译成功不等于真实遍历通过。
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region。
 旧三条控制链保持不变，便于对照和回退。
-共享 Region 合并精确同名 Operation 时，任一 occurrence 的开放探索状态优先于另一 occurrence 的 `recorded`；
-只有真实 `verified` 或明确终态才能消除待探索任务，避免未点击的跨页导航被记录状态伪关闭。
+共享 Region 不再自动合并精确同名 Operation。同一次区块身份判断会分别列出明确等价的当前/已知 Operation 配对，
+框架只在配对项的 `action + target` 仍精确一致时复用；未配对的页面专属菜单、添加或设置操作即使同名也按 occurrence
+分别保留。配对操作中任一 occurrence 的开放探索状态优先于另一 occurrence 的 `recorded`；只有真实 `verified` 或
+明确终态才能消除待探索任务，避免未点击的跨页导航被记录状态伪关闭。
 新内核的 Operation 身份使用“可执行动作类型 + 语义控件名”；功能任务只有同类型 `execute` 动作才能结算，
 聚焦、定位和导航等准备动作只保持任务 active。来源 State 用于调度与路线提示；若当前 State 仍出现同一规范 Region，
 主 Agent 可根据最新截图确认精确控件及含义一致后直接执行，框架不因旧状态编号强制绕回。通往尚未登记主要 Page 的顶层导航按待探索操作登记。

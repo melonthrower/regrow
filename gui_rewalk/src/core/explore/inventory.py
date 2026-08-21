@@ -39,11 +39,13 @@ def _find_occurrence(
 def _find_operation(
     ledger: ExplorationLedger,
     region_id: str,
+    occurrence_id: str,
     report: OperationReport,
 ) -> Optional[Operation]:
     signature = _operation_signature(report.action, report.target)
     matches = [
         item for item in ledger.region_operations(region_id)
+        if occurrence_id in item.source_occurrence_ids
         if _operation_signature(item.action, item.target) == signature
     ]
     return matches[0] if len(matches) == 1 else None
@@ -138,6 +140,8 @@ def apply_page_report(
             action_counts[action] = action_counts.get(action, 0) + 1
         existing_by_action: Dict[str, List[Operation]] = {}
         for item in staged.region_operations(occurrence.region_id):
+            if occurrence.occurrence_id not in item.source_occurrence_ids:
+                continue
             existing_by_action.setdefault(_key(item.action), []).append(item)
 
         for operation_report in region_report.operations:
@@ -149,7 +153,8 @@ def apply_page_report(
                     f"{operation_report.action} {operation_report.target}”。"))
             reported_operations[occurrence.region_id].add(reported_signature)
             operation = _find_operation(
-                staged, occurrence.region_id, operation_report)
+                staged, occurrence.region_id, occurrence.occurrence_id,
+                operation_report)
             if operation is None:
                 same_action = existing_by_action.get(
                     _key(operation_report.action), [])

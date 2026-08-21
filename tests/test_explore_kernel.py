@@ -565,7 +565,7 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert ledger.operations["o1"].status == "pending"
 
 
-def test_region_merge_reuses_only_exact_action_and_target():
+def test_region_merge_reuses_only_reviewed_exact_operations():
     ledger = _seed_ledger()
     ledger.operations["o1"].status = "deferred"
     ledger.operation_task("o1").status = "deferred"
@@ -609,6 +609,7 @@ def test_region_merge_reuses_only_exact_action_and_target():
         applied.ledger,
         current_region_ids=["r2"],
         known_region_id="r1",
+        shared_operations={"o2": "o1"},
         reason="模型确认是同一完整功能组件。",
     )
 
@@ -618,6 +619,55 @@ def test_region_merge_reuses_only_exact_action_and_target():
     assert operations[0].status == "deferred"
     assert merged.operation_task("o1").status == "deferred"
     assert len(operations[0].source_occurrence_ids) == 2
+
+
+def test_region_merge_keeps_unreviewed_same_named_operations_local():
+    ledger = _seed_ledger()
+    ledger.operations["o1"].target = "更多选项"
+    ledger.operations["o1"].reason = "当前页面的专属菜单。"
+    second = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_new_screen(),
+            "page_name": "Alarms",
+            "page_summary": "闹钟页面",
+            "state_name": "空列表",
+            "state_summary": "尚无闹钟",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/second.png",
+    )
+    report = parse_turn(_turn(screen={
+        **_known_screen(), "page_ref": "p2", "page_name": "Alarms",
+        "page_summary": "闹钟页面", "state_ref": "s2",
+        "state_name": "空列表", "state_summary": "尚无闹钟",
+    }, page_report={
+        "regions": [{
+            "name": "顶部应用栏",
+            "summary": "包含当前页面的更多选项。",
+            "operations": [{
+                "action": "click", "target": "更多选项",
+                "handling": "explore",
+                "reason": "同名控件在当前页面打开页面专属菜单。",
+            }],
+        }],
+        "survey_complete": True,
+        "coverage_note": "当前页面清点完整。",
+    }), has_pending_action=False).page_report
+    applied = apply_page_report(second.ledger, state_id="s2", report=report)
+
+    merged = merge_region_identity(
+        applied.ledger,
+        current_region_ids=["r2"],
+        known_region_id="r1",
+        shared_operations={},
+        reason="应用栏是同一区块，但页面专属操作没有配对。",
+    )
+
+    operations = merged.region_operations("r1")
+    assert len(operations) == 2
+    assert [item.operation_id for item in operations] == ["o1", "o2"]
+    assert operations[0].source_occurrence_ids == ["ro1"]
+    assert operations[1].source_occurrence_ids == ["ro2"]
 
 
 class _Agent:
@@ -640,6 +690,7 @@ class _Agent:
                 "current_region_ref": item["current_region_ref"],
                 "decision": "separate",
                 "known_region_ref": "",
+                "shared_operations": [],
                 "reason": "测试中保留不同状态的区块身份。",
             }
             for item in _kwargs["payload"]["current_regions"]

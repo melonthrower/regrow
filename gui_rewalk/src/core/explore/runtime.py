@@ -153,17 +153,35 @@ class ExplorationRuntime:
     def _shared_region_cards(self) -> List[Dict[str, Any]]:
         if not self.ledger.current_state_id:
             return []
+        current_state = self.ledger.states[self.ledger.current_state_id]
         cards = []
         for region_id in neighboring_region_candidates(
                 self.ledger, self.ledger.current_state_id):
             region = self.ledger.regions[region_id]
+            occurrences = [
+                self.ledger.occurrences[item]
+                for item in region.occurrence_ids
+                if self.ledger.occurrences[item].state_id
+                != self.ledger.current_state_id
+            ]
+            occurrence = next((
+                item for item in occurrences
+                if self.ledger.states[item.state_id].page_id
+                == current_state.page_id
+            ), occurrences[0] if occurrences else None)
+            if occurrence is None:
+                continue
+            source_state = self.ledger.states[occurrence.state_id]
+            source_page = self.ledger.pages[source_state.page_id]
             cards.append({
                 "region_ref": region.region_id,
                 "name": region.name,
                 "summary": region.summary,
+                "seen_on_page": source_page.name,
                 "operations": [
                     f"{item.action} {item.target}"
                     for item in self.ledger.region_operations(region_id)
+                    if occurrence.occurrence_id in item.source_occurrence_ids
                 ],
             })
         return cards
@@ -347,6 +365,7 @@ class ExplorationRuntime:
             "current_regions": [],
             "known_region_candidates": [],
         }
+        current_state = self.ledger.states[state_id]
         for occurrence in self.ledger.state_occurrences(state_id):
             if occurrence.region_id not in current_region_ids:
                 continue
@@ -355,22 +374,29 @@ class ExplorationRuntime:
                 "current_region_ref": region.region_id,
                 "name": occurrence.name,
                 "summary": occurrence.summary,
-                "operations": [
-                    f"{item.action} {item.target}"
+                "operations": [{
+                    "operation_ref": item.operation_id,
+                    "action": item.action,
+                    "target": item.target,
+                }
                     for item in self.ledger.region_operations(region.region_id)
-                ],
+                    if occurrence.occurrence_id in item.source_occurrence_ids],
             })
         screenshots = [current_screenshot]
         state_image_number: Dict[str, int] = {}
         allowed: set[str] = set()
         for region_id in neighboring_region_candidates(self.ledger, state_id):
             region = self.ledger.regions[region_id]
-            occurrence = next(
-                (self.ledger.occurrences[item]
-                 for item in region.occurrence_ids
-                 if self.ledger.occurrences[item].state_id != state_id),
-                None,
-            )
+            occurrences = [
+                self.ledger.occurrences[item]
+                for item in region.occurrence_ids
+                if self.ledger.occurrences[item].state_id != state_id
+            ]
+            occurrence = next((
+                item for item in occurrences
+                if self.ledger.states[item.state_id].page_id
+                == current_state.page_id
+            ), occurrences[0] if occurrences else None)
             if occurrence is None:
                 continue
             candidate_state = self.ledger.states[occurrence.state_id]
@@ -390,10 +416,13 @@ class ExplorationRuntime:
                 "state": candidate_state.name,
                 "name": region.name,
                 "summary": region.summary,
-                "operations": [
-                    f"{item.action} {item.target}"
+                "operations": [{
+                    "operation_ref": item.operation_id,
+                    "action": item.action,
+                    "target": item.target,
+                }
                     for item in self.ledger.region_operations(region.region_id)
-                ],
+                    if occurrence.occurrence_id in item.source_occurrence_ids],
             })
             allowed.add(region.region_id)
         return payload, screenshots, allowed
@@ -426,6 +455,17 @@ class ExplorationRuntime:
             seen: set[str] = set()
             reuse: Dict[str, List[str]] = {}
             reasons: Dict[str, List[str]] = {}
+            operation_reuse: Dict[str, Dict[str, str]] = {}
+            current_operation_owner = {
+                operation["operation_ref"]: region["current_region_ref"]
+                for region in payload["current_regions"]
+                for operation in region["operations"]
+            }
+            known_operation_owner = {
+                operation["operation_ref"]: region["known_region_ref"]
+                for region in payload["known_region_candidates"]
+                for operation in region["operations"]
+            }
             for item in decisions:
                 if not isinstance(item, dict):
                     raise ValueError("each Region decision must be an object")
@@ -433,6 +473,9 @@ class ExplorationRuntime:
                 decision = str(item.get("decision") or "").strip()
                 known = str(item.get("known_region_ref") or "").strip()
                 reason = str(item.get("reason") or "").strip()
+                shared = item.get("shared_operations")
+                if not isinstance(shared, list):
+                    raise ValueError("shared_operations must be an array")
                 if current not in expected or current in seen:
                     raise ValueError("Region decision has missing, duplicate, or unknown current ref")
                 seen.add(current)
@@ -441,8 +484,30 @@ class ExplorationRuntime:
                         raise ValueError("reuse references an unknown candidate Region")
                     reuse.setdefault(known, []).append(current)
                     reasons.setdefault(known, []).append(reason)
+                    mapped = operation_reuse.setdefault(known, {})
+                    for pair in shared:
+                        if not isinstance(pair, dict):
+                            raise ValueError(
+                                "each shared operation must be an object")
+                        current_operation = str(
+                            pair.get("current_operation_ref") or "").strip()
+                        known_operation = str(
+                            pair.get("known_operation_ref") or "").strip()
+                        if current_operation_owner.get(current_operation) != current:
+                            raise ValueError(
+                                "shared operation references an unknown current Operation")
+                        if known_operation_owner.get(known_operation) != known:
+                            raise ValueError(
+                                "shared operation references an unknown known Operation")
+                        if current_operation in mapped:
+                            raise ValueError(
+                                "current Operation is shared more than once")
+                        mapped[current_operation] = known_operation
                 elif decision not in {"separate", "uncertain"} or known:
                     raise ValueError("invalid Region identity decision")
+                elif shared:
+                    raise ValueError(
+                        "separate or uncertain Region cannot share Operations")
             if seen != expected:
                 raise ValueError("Region identity response omitted current Regions")
             for known, current_ids in reuse.items():
@@ -450,6 +515,7 @@ class ExplorationRuntime:
                     self.ledger,
                     current_region_ids=current_ids,
                     known_region_id=known,
+                    shared_operations=operation_reuse.get(known, {}),
                     reason="；".join(reasons[known]),
                 )
         except (OSError, TypeError, ValueError) as exc:

@@ -100,7 +100,9 @@ def current_page_record(ledger: ExplorationLedger) -> Dict[str, Any]:
                 "status": operation.status,
                 "reason": operation.reason,
                 "result": operation.result,
-            } for operation in ledger.region_operations(region.region_id)],
+            } for operation in ledger.region_operations(region.region_id)
+                if occurrence.occurrence_id
+                in operation.source_occurrence_ids],
         })
     return {
         "page_ref": page.page_id,

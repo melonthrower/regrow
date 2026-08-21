@@ -25,10 +25,23 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
                 "decision": {"type": "string", "enum": [
                     "reuse", "separate", "uncertain"]},
                 "known_region_ref": {"type": "string"},
+                "shared_operations": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "current_operation_ref": {
+                            "type": "string", "minLength": 1},
+                        "known_operation_ref": {
+                            "type": "string", "minLength": 1},
+                    },
+                    "required": [
+                        "current_operation_ref", "known_operation_ref"],
+                    "additionalProperties": False,
+                }},
                 "reason": {"type": "string", "minLength": 1},
             },
             "required": [
-                "current_region_ref", "decision", "known_region_ref", "reason"],
+                "current_region_ref", "decision", "known_region_ref",
+                "shared_operations", "reason"],
             "additionalProperties": False,
         }},
         "reason": {"type": "string", "minLength": 1},
@@ -43,7 +56,9 @@ REGION_IDENTITY_PROMPT = """\
 
 每个 current_region_ref 必须恰好判断一次。reuse 表示同一个完整组件在另一 Page/State 的出现：稳定功能角色、外层组件边界和交互层级必须相容，组件内部的状态操作可以变化。相同数据或功能对象、位置、形状、主题、相似布局或少量同名按钮都不能代替这些证据。
 
-若一边是概览/入口卡片，另一边是详情、编辑面板或弹层；或一边只是按钮/子区域，另一边是完整栏或容器，必须 separate，即使它们互相跳转或操作同一对象。多个当前小区块只有合起来确实重构同一个已知完整组件时，才可以全部 reuse 到该 known_region_ref；单个片段不能借此复用完整组件。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时可以携带页面上下文操作而 reuse，不同操作仍分别保留。
+若一边是概览/入口卡片，另一边是详情、编辑面板或弹层；或一边只是按钮/子区域，另一边是完整栏或容器，必须 separate，即使它们互相跳转或操作同一对象。多个当前小区块只有合起来确实重构同一个已知完整组件时，才可以全部 reuse 到该 known_region_ref；单个片段不能借此复用完整组件。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时可以携带页面上下文操作而 reuse。
+
+Region reuse 不代表其中同名操作也相同。只有动作、语义控件名以及跨页面的实际效果或目的地都相同时，才在 shared_operations 中配对当前和已知 Operation；页面专属菜单、添加或设置控件即使文字相同也不配对。底部导航中始终到达同一主要页面的同名入口可以配对。separate/uncertain 时 shared_operations 必须为空。
 
 证据不足用 uncertain；确实不同用 separate。只有 reuse 填 known_region_ref，separate 和 uncertain 必须留空。不要修改区块内容，不要创造编号。
 """

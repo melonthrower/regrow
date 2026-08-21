@@ -14,9 +14,10 @@ from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
 from gui_rewalk.src.core.explore.models import (
-    ActionAttempt,
+    ActionAttempt, Operation, Region,
     PageState,
     RegionOccurrence,
+    Task,
     Transition,
 )
 from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT
@@ -109,6 +110,46 @@ def _seed_ledger():
     assert applied.ok
     assert applied.ledger.states["s1"].survey_complete is True
     return applied.ledger
+
+
+def test_scheduler_prefers_new_current_region_at_same_distance():
+    ledger = _seed_ledger()
+    ledger.current_task_id = ""
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p1", name="菜单打开",
+        summary="当前状态新显露一个菜单区块",
+        screenshot_ref="screenshots/menu.png",
+        region_occurrence_ids=["ro2", "ro3"],
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.current_state_id = "s2"
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        occurrence_id="ro2", region_id="r1", state_id="s2",
+        name="秒表显示与控制", summary="旧背景区块仍可见",
+    )
+    ledger.regions["r1"].occurrence_ids.append("ro2")
+    ledger.operations["o1"].source_occurrence_ids.append("ro2")
+    ledger.regions["r2"] = Region(
+        region_id="r2", name="新显露菜单", summary="当前状态新增的前景区块",
+        operation_ids=["o2"], occurrence_ids=["ro3"],
+    )
+    ledger.occurrences["ro3"] = RegionOccurrence(
+        occurrence_id="ro3", region_id="r2", state_id="s2",
+        name="新显露菜单", summary="当前状态新增的前景区块",
+    )
+    ledger.operations["o2"] = Operation(
+        operation_id="o2", region_id="r2", action="click",
+        target="菜单项", status="pending", source_occurrence_ids=["ro3"],
+    )
+    ledger.tasks["t3"] = Task(
+        task_id="t3", kind="explore_operation", status="pending",
+        state_id="s2", operation_id="o2", created_seq=99,
+    )
+
+    chosen = TaskScheduler().choose(ledger)
+
+    assert chosen.operation_id == "o2"
 
 
 def test_agent_gives_precise_correction_for_schema_envelope():
@@ -468,6 +509,7 @@ def test_contract_allows_empty_input_text():
     assert "只在部分项出现且效果不同的操作仍单独登记" in MAIN_SYSTEM_PROMPT
     assert "只选一个代表 explore，其余 record" in MAIN_SYSTEM_PROMPT
     assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT
+    assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
     pending_status = render_status_bar(
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",
@@ -494,7 +536,7 @@ def test_contract_allows_empty_input_text():
     runtime.ledger = active_ledger
     operation_view = runtime._task_view(active_task)
     assert "可见且能直接接收交互" in operation_view["instruction"]
-    assert "前景临时层会截获交互" in operation_view["instruction"]
+    assert "即使控件未被几何遮挡" in operation_view["instruction"]
 
     runtime.ledger = ExplorationLedger()
     runtime.ledger.current_state_id = "s1"

@@ -65,6 +65,12 @@ class TaskScheduler:
             ledger.current_task_id = ""
             return None
         distances = state_distances(ledger, ledger.current_state_id)
+        current_occurrences = ledger.state_occurrences(ledger.current_state_id)
+        current_region_order = {
+            occurrence.region_id: index
+            for index, occurrence in enumerate(current_occurrences)
+        }
+
         def distance(task: Task) -> Optional[int]:
             values = [
                 distances[state_id]
@@ -73,9 +79,32 @@ class TaskScheduler:
             ]
             return min(values) if values else None
 
-        def scheduling_key(task: Task) -> tuple[bool, int, int]:
+        def current_region_priority(task: Task) -> tuple[int, int]:
+            operation = (
+                ledger.operations.get(task.operation_id)
+                if task.kind == "explore_operation" else None
+            )
+            if operation is None or operation.region_id not in current_region_order:
+                return 1, len(current_region_order)
+            region = ledger.regions.get(operation.region_id)
+            occurrence_states = {
+                ledger.occurrences[item].state_id
+                for item in (region.occurrence_ids if region else [])
+                if item in ledger.occurrences
+            }
+            newly_revealed = occurrence_states == {ledger.current_state_id}
+            return (
+                0 if newly_revealed else 1,
+                current_region_order[operation.region_id],
+            )
+
+        def scheduling_key(task: Task) -> tuple[bool, int, int, int, int]:
             hops = distance(task)
-            return hops is None, hops or 0, task.created_seq
+            region_priority, region_order = current_region_priority(task)
+            return (
+                hops is None, hops or 0, region_priority, region_order,
+                task.created_seq,
+            )
 
         task = min(
             candidates,

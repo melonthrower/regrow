@@ -745,6 +745,88 @@ def test_region_merge_keeps_unreviewed_same_named_operations_local():
     assert operations[1].source_occurrence_ids == ["ro2"]
 
 
+def test_region_review_keeps_reuse_when_operation_names_do_not_match():
+    ledger = _seed_ledger()
+    second = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_new_screen(),
+            "page_name": "Alarms",
+            "page_summary": "闹钟页面",
+            "state_name": "空列表",
+            "state_summary": "尚无闹钟",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/second.png",
+    )
+    report = parse_turn(_turn(screen={
+        **_known_screen(), "page_ref": "p2", "page_name": "Alarms",
+        "page_summary": "闹钟页面", "state_ref": "s2",
+        "state_name": "空列表", "state_summary": "尚无闹钟",
+    }, page_report={
+        "regions": [{
+            "name": "秒表显示与控制的另一次划分",
+            "summary": "测试共享区块",
+            "operations": [{
+                "action": "click", "target": "开始图标",
+                "handling": "explore", "reason": "测试别名。",
+            }],
+        }],
+        "survey_complete": True,
+        "coverage_note": "测试清单完整。",
+    }), has_pending_action=False).page_report
+    applied = apply_page_report(second.ledger, state_id="s2", report=report)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = applied.ledger
+    runtime._region_identity_payload = lambda **_kwargs: ({
+        "current_regions": [{
+            "current_region_ref": "r2",
+            "name": "秒表显示与控制的另一次划分",
+            "summary": "测试共享区块",
+            "operations": [{
+                "operation_ref": "o2", "action": "click",
+                "target": "开始图标",
+            }],
+        }],
+        "known_region_candidates": [{
+            "known_region_ref": "r1", "name": "秒表显示与控制",
+            "summary": "显示计时并提供主要控制", "image": "图2",
+            "page": "Stopwatch", "state": "初始状态",
+            "operations": [{
+                "operation_ref": "o1", "action": "click",
+                "target": "开始按钮",
+            }],
+        }],
+    }, [b"current", b"known"], {"r1"})
+
+    class _ReuseAgent:
+        @staticmethod
+        def correspond_regions(**_kwargs):
+            return {"decisions": [{
+                "current_region_ref": "r2",
+                "decision": "reuse",
+                "known_region_ref": "r1",
+                "shared_operations": [{
+                    "current_operation_ref": "o2",
+                    "known_operation_ref": "o1",
+                }],
+                "reason": "完整组件相同，但操作名称只是近似。",
+            }]}
+
+    runtime.agent = _ReuseAgent()
+    runtime._review_region_identity(
+        state_id="s2", current_region_ids=["r2"], screenshot=b"current")
+
+    assert "r2" not in runtime.ledger.regions
+    assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
+        "o1", "o2"]
+    assert any(
+        item["kind"] == "shared_operation_pair_ignored"
+        for item in runtime.ledger.events)
+    assert not any(
+        item["kind"] == "region_identity_unresolved"
+        for item in runtime.ledger.events)
+
+
 class _Agent:
     def __init__(self, turns):
         self.turns = list(turns)

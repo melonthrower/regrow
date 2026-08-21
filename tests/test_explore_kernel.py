@@ -14,7 +14,7 @@ from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
 from gui_rewalk.src.core.explore.models import (
-    ActionAttempt, Operation, Region,
+    ActionAttempt, Operation, Page, Region,
     PageState,
     RegionOccurrence,
     Task,
@@ -193,8 +193,26 @@ def test_region_candidates_include_earlier_regions_from_same_page():
         attempt_id="a1",
         visible_result="当前状态已显示。",
     ))
+    ledger.pages["p2"] = Page(
+        page_id="p2", name="另一页面", summary="包含跨页共享候选",
+        state_ids=["s4"],
+    )
+    ledger.states["s4"] = PageState(
+        state_id="s4", page_id="p2", name="另一状态",
+        summary="跨页候选状态", screenshot_ref="screenshots/s4.png",
+        region_occurrence_ids=["ro4"], survey_complete=True,
+        inventory_passes=1,
+    )
+    ledger.regions["r4"] = Region(
+        region_id="r4", name="跨页共享区块", summary="较远的规范区块",
+        occurrence_ids=["ro4"],
+    )
+    ledger.occurrences["ro4"] = RegionOccurrence(
+        occurrence_id="ro4", region_id="r4", state_id="s4",
+        name="跨页共享区块", summary="较远的规范区块",
+    )
 
-    assert neighboring_region_candidates(ledger, "s3") == ["r2", "r1"]
+    assert neighboring_region_candidates(ledger, "s3") == ["r2", "r1", "r4"]
 
 
 def test_agent_gives_precise_correction_for_schema_envelope():
@@ -233,6 +251,8 @@ def test_region_identity_rules_use_static_system_prompt():
 
     assert "你只判断当前页面各区块" in captured["system_prompt"]
     assert "更多选项" in captured["system_prompt"]
+    assert "步骤 A、另一边在完成步骤 B" in captured["system_prompt"]
+    assert "候选 Operation 的 verified_result" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "你只判断当前页面各区块" not in captured["user_prompt"]
 
@@ -566,6 +586,9 @@ def test_contract_allows_empty_input_text():
     assert "即使标题、时间、联系人或内容值不同" in MAIN_SYSTEM_PROMPT
     assert "只在部分项出现且效果不同的操作仍单独登记" in MAIN_SYSTEM_PROMPT
     assert "只选一个代表 explore，其余 record" in MAIN_SYSTEM_PROMPT
+    assert "屏幕底边若截断应用内容" in MAIN_SYSTEM_PROMPT
+    assert "禁止用中性名称把两步合并" in MAIN_SYSTEM_PROMPT
+    assert "普通选项本身应 record" in MAIN_SYSTEM_PROMPT
     assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
     pending_status = render_status_bar(
@@ -991,6 +1014,7 @@ def test_region_review_reuses_explicit_operation_target_alias():
             "operations": [{
                 "operation_ref": "o1", "action": "click",
                 "target": "任一闹钟的展开箭头",
+                "verified_result": "点击后显示该闹钟的详细操作。",
             }],
         }],
     }, [b"current", b"known"], {"r1"})
@@ -1020,6 +1044,191 @@ def test_region_review_reuses_explicit_operation_target_alias():
     assert runtime.ledger.operations["o1"].target == "任一闹钟的展开箭头"
     assert not any(
         item["kind"] == "shared_operation_pair_ignored"
+        for item in runtime.ledger.events)
+    assert not any(
+        item["kind"] == "region_identity_unresolved"
+        for item in runtime.ledger.events)
+
+
+def test_region_review_keeps_operation_local_without_verified_result():
+    ledger = _seed_ledger()
+    second = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_new_screen(), "page_name": "Alarms", "page_summary": "闹钟页面",
+            "state_name": "空列表", "state_summary": "尚无闹钟",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/second.png",
+    )
+    report = parse_turn(_turn(screen={
+        **_known_screen(), "page_ref": "p2", "page_name": "Alarms",
+        "page_summary": "闹钟页面", "state_ref": "s2",
+        "state_name": "空列表", "state_summary": "尚无闹钟",
+    }, page_report={
+        "regions": [{
+            "name": "秒表显示与控制的另一次划分",
+            "summary": "测试共享区块",
+            "operations": [{
+                "action": "click", "target": "另一次展开箭头",
+                "handling": "explore", "reason": "尚未执行。",
+            }],
+        }],
+        "survey_complete": True, "coverage_note": "当前页面清点完整。",
+    }), has_pending_action=False).page_report
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = apply_page_report(
+        second.ledger, state_id="s2", report=report).ledger
+    runtime._region_identity_payload = lambda **_kwargs: ({
+        "current_regions": [{
+            "current_region_ref": "r2", "name": "另一划分",
+            "summary": "测试共享区块", "operations": [{
+                "operation_ref": "o2", "action": "click",
+                "target": "另一次展开箭头",
+            }],
+        }],
+        "known_region_candidates": [{
+            "known_region_ref": "r1", "name": "秒表显示与控制",
+            "summary": "显示计时并提供主要控制", "image": "图2",
+            "page": "Stopwatch", "state": "初始状态", "operations": [{
+                "operation_ref": "o1", "action": "click",
+                "target": "开始按钮", "verified_result": "",
+            }],
+        }],
+    }, [b"current", b"known"], {"r1"})
+
+    class _ReuseAgent:
+        @staticmethod
+        def correspond_regions(**_kwargs):
+            return {"decisions": [{
+                "current_region_ref": "r2", "decision": "reuse",
+                "known_region_ref": "r1", "shared_operations": [{
+                    "current_operation_ref": "o2",
+                    "known_operation_ref": "o1",
+                }],
+                "reason": "完整组件相同，但候选操作尚未验证。",
+            }]}
+
+    runtime.agent = _ReuseAgent()
+    runtime._review_region_identity(
+        state_id="s2", current_region_ids=["r2"], screenshot=b"current")
+
+    assert "r2" not in runtime.ledger.regions
+    assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
+        "o1", "o2"]
+    assert any(
+        item["kind"] == "shared_operation_pair_ignored"
+        and item["payload"]["reason"] == "候选操作没有已验证的实际动作结果"
+        for item in runtime.ledger.events)
+
+
+def test_region_identity_payload_exposes_state_specific_verified_result():
+    ledger = _seed_ledger()
+    ledger.pages["p2"] = Page(
+        page_id="p2", name="Alarms", summary="闹钟页面", state_ids=["s2"])
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p2", name="空列表", summary="尚无闹钟",
+        screenshot_ref="screenshots/second.png", region_occurrence_ids=["ro2"],
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.regions["r2"] = Region(
+        region_id="r2", name="另一应用栏", summary="测试当前区块",
+        operation_ids=["o2"], occurrence_ids=["ro2"],
+    )
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        occurrence_id="ro2", region_id="r2", state_id="s2",
+        name="另一应用栏", summary="测试当前区块",
+    )
+    ledger.operations["o2"] = Operation(
+        operation_id="o2", region_id="r2", action="click",
+        target="更多选项", status="pending", source_occurrence_ids=["ro2"],
+    )
+    ledger.attempts["a1"] = ActionAttempt(
+        attempt_id="a1", task_id="t1", source_state_id="s1", purpose="execute",
+        action={"operation_ref": "o1"}, before_ref="before.png", after_ref="after.png",
+        outcome="success", visible_result="点击后显示相同的菜单。", target_state_id="s1",
+    )
+
+    class _Artifacts:
+        @staticmethod
+        def read(_relative_path):
+            return b"known"
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.artifacts = _Artifacts()
+    payload, screenshots, allowed = runtime._region_identity_payload(
+        state_id="s2", current_region_ids=["r2"], current_screenshot=b"current")
+
+    assert screenshots == [b"current", b"known"]
+    assert allowed == {"r1"}
+    assert payload["known_region_candidates"][0]["operations"] == [{
+        "operation_ref": "o1", "action": "click", "target": "开始按钮",
+        "verified_result": "点击后显示相同的菜单。",
+    }]
+
+
+def test_region_review_ignores_comparison_ref_for_separate_decision():
+    ledger = _seed_ledger()
+    second = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_new_screen(), "page_name": "Clock", "page_summary": "时钟页面",
+            "state_name": "时钟状态", "state_summary": "显示当前时间",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/second.png",
+    )
+    report = parse_turn(_turn(screen={
+        **_known_screen(), "page_ref": "p2", "page_name": "Clock",
+        "page_summary": "时钟页面", "state_ref": "s2",
+        "state_name": "时钟状态", "state_summary": "显示当前时间",
+    }, page_report={
+        "regions": [{
+            "name": "添加按钮", "summary": "添加时钟",
+            "operations": [{
+                "action": "click", "target": "添加时钟",
+                "handling": "explore", "reason": "打开时钟添加界面。",
+            }],
+        }],
+        "survey_complete": True, "coverage_note": "当前页面清点完整。",
+    }), has_pending_action=False).page_report
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = apply_page_report(
+        second.ledger, state_id="s2", report=report).ledger
+    runtime._region_identity_payload = lambda **_kwargs: ({
+        "current_regions": [{
+            "current_region_ref": "r2", "name": "添加按钮",
+            "summary": "添加时钟", "operations": [{
+                "operation_ref": "o2", "action": "click",
+                "target": "添加时钟",
+            }],
+        }],
+        "known_region_candidates": [{
+            "known_region_ref": "r1", "name": "秒表显示与控制",
+            "summary": "显示计时并提供主要控制", "image": "图2",
+            "page": "Stopwatch", "state": "初始状态",
+            "operations": [{
+                "operation_ref": "o1", "action": "click",
+                "target": "开始按钮",
+            }],
+        }],
+    }, [b"current", b"known"], {"r1"})
+
+    class _SeparateAgent:
+        @staticmethod
+        def correspond_regions(**_kwargs):
+            return {"decisions": [{
+                "current_region_ref": "r2", "decision": "separate",
+                "known_region_ref": "r1", "shared_operations": [],
+                "reason": "比较过 r1，但当前是不同功能区块。",
+            }]}
+
+    runtime.agent = _SeparateAgent()
+    runtime._review_region_identity(
+        state_id="s2", current_region_ids=["r2"], screenshot=b"current")
+
+    assert "r2" in runtime.ledger.regions
+    assert any(
+        item["kind"] == "region_identity_comparison_ref_ignored"
         for item in runtime.ledger.events)
     assert not any(
         item["kind"] == "region_identity_unresolved"

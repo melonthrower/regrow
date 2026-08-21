@@ -15,7 +15,7 @@ def neighboring_region_candidates(
     ledger: ExplorationLedger,
     state_id: str,
 ) -> List[str]:
-    """Return nearby Regions, then earlier Regions from the same Page."""
+    """Return nearby, same-Page, then remaining canonical Regions."""
     neighbor_ids: List[str] = []
     for edge in ledger.transitions:
         if edge.source_state_id == state_id:
@@ -38,10 +38,8 @@ def neighboring_region_candidates(
                 if (occurrence.region_id not in current_ids
                         and occurrence.region_id not in result):
                     result.append(occurrence.region_id)
-    if result:
-        return result
     for region_id in ledger.regions:
-        if region_id not in current_ids:
+        if region_id not in current_ids and region_id not in result:
             result.append(region_id)
     return result
 

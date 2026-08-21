@@ -5,6 +5,10 @@
 `runtime.py` 只编排固定顺序：前景检查、选择任务、调用主 Agent、绑定 Page/State、结算上一动作、写页面清单、
 按需调用区块身份判断、验证并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
 
+区块身份调用只把候选代表 State 中、已由真实 `execute` 成功结算的 `ActionAttempt.visible_result` 投影为候选
+Operation 的 `verified_result`；它不复制整段动作历史或所有结果截图。Reviewer 即使提出配对，runtime 也要求这个字段非空，
+否则仅记录忽略该配对，仍可提交 Region 复用。
+
 页面清点可以在同一轮先保存不完整清单并继续执行一个 `survey/recover` 观察动作；刚建立的当前页面调查
 任务会立即绑定该动作。观察无效后无需重复提交同一份部分清单，也可调整参数继续观察。只有没有继续观察
 动作时，runtime 才要求提交完整 `page_report`。

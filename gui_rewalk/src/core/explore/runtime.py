@@ -506,12 +506,31 @@ class ExplorationRuntime:
                     "operation_ref": item.operation_id,
                     "action": item.action,
                     "target": item.target,
+                    "verified_result": self._verified_operation_result(
+                        operation_id=item.operation_id,
+                        state_id=candidate_state.state_id,
+                    ),
                 }
                     for item in self.ledger.region_operations(region.region_id)
                     if occurrence.occurrence_id in item.source_occurrence_ids],
             })
             allowed.add(region.region_id)
         return payload, screenshots, allowed
+
+    def _verified_operation_result(
+        self,
+        *,
+        operation_id: str,
+        state_id: str,
+    ) -> str:
+        for attempt in reversed(list(self.ledger.attempts.values())):
+            if (attempt.source_state_id == state_id
+                    and attempt.purpose == "execute"
+                    and attempt.outcome == "success"
+                    and attempt.action.get("operation_ref") == operation_id
+                    and attempt.visible_result):
+                return attempt.visible_result
+        return ""
 
     def _review_region_identity(
         self,
@@ -549,6 +568,12 @@ class ExplorationRuntime:
             }
             known_operation_owner = {
                 operation["operation_ref"]: region["known_region_ref"]
+                for region in payload["known_region_candidates"]
+                for operation in region["operations"]
+            }
+            known_operation_results = {
+                operation["operation_ref"]: str(
+                    operation.get("verified_result") or "").strip()
                 for region in payload["known_region_candidates"]
                 for operation in region["operations"]
             }
@@ -597,15 +622,36 @@ class ExplorationRuntime:
                                 reason="动作类型不一致",
                             )
                             continue
+                        if not known_operation_results.get(known_operation):
+                            self.ledger.event(
+                                "shared_operation_pair_ignored",
+                                current_region_ref=current,
+                                known_region_ref=known,
+                                current_operation_ref=current_operation,
+                                known_operation_ref=known_operation,
+                                reason="候选操作没有已验证的实际动作结果",
+                            )
+                            continue
                         if current_operation in mapped:
                             raise ValueError(
                                 "current Operation is shared more than once")
                         mapped[current_operation] = known_operation
-                elif decision not in {"separate", "uncertain"} or known:
+                elif decision not in {"separate", "uncertain"}:
                     raise ValueError("invalid Region identity decision")
                 elif shared:
                     raise ValueError(
                         "separate or uncertain Region cannot share Operations")
+                elif known:
+                    self.ledger.event(
+                        "region_identity_comparison_ref_ignored",
+                        current_region_ref=current,
+                        decision=decision,
+                        known_region_ref=known,
+                        reason=(
+                            "分开或不确定结论不使用候选区块编号；"
+                            "保留结论并忽略该比较引用。"
+                        ),
+                    )
             if seen != expected:
                 raise ValueError("Region identity response omitted current Regions")
             for known, current_ids in reuse.items():

@@ -58,7 +58,7 @@ REGION_IDENTITY_PROMPT = """\
 
 若一边是概览/入口卡片，另一边是详情、编辑面板或弹层；或一边只是按钮/子区域，另一边是完整栏或容器，必须 separate，即使它们互相跳转或操作同一对象。多个当前小区块只有合起来确实重构同一个已知完整组件时，才可以全部 reuse 到该 known_region_ref；单个片段不能借此复用完整组件。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时可以携带页面上下文操作而 reuse。
 
-Region reuse 不代表其中同名操作也相同。只有输入证据能确认动作、语义控件名以及跨页面产生的可继续操作表面或目的地都相同时，才在 shared_operations 中配对；不能用“控件角色相同、结果可能相同”代替结果证据。同一控件在状态推进后直接职责改变时，例如分步选择器先选开始值、再选结束值，Region 可以 reuse，但这两个 Operation 不配对。正例：不同页面的 Home 入口明确指向同一个 Home，可以配对。反例：不同页面都叫 More/更多选项，但当前截图未显示打开后的命令集合，无法证明结果相同，不配对；页面专属添加或设置控件同理。separate/uncertain 时 shared_operations 必须为空。
+Region reuse 不代表其中同名操作也相同。先比较当前状态中的直接职责：只要一边在完成步骤 A、另一边在完成步骤 B，即使控件和 target 同名也不得配对。只有输入证据能确认动作、语义控件名以及跨页面产生的可继续操作表面或目的地都相同时，才在 shared_operations 中配对。候选 Operation 的 verified_result 是该候选 State 中一次真实 execute 的可见结果；只有它非空、且证明当前可见控件也会到达同一直接结果时才配对。不能用“控件角色相同、结果可能相同”代替这个结果证据。缺少 verified_result 时只是不配对 Operation，不影响 Region 的 reuse。正例：不同页面的 Home 入口已有实际结果证明都进入同一个 Home，可以配对。反例：分步选择器先选开始值、再选结束值时，Region 可以 reuse，但两个 Operation 不配对；不同页面都叫 More/更多选项但没有共同结果证据时也不配对。separate/uncertain 时 shared_operations 必须为空。
 
 证据不足用 uncertain；确实不同用 separate。只有 reuse 填 known_region_ref，separate 和 uncertain 必须留空。不要修改区块内容，不要创造编号。
 """

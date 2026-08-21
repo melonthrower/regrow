@@ -661,7 +661,8 @@ class ExplorationRuntime:
             current_survey = self.ledger.survey_task(
                 self.ledger.current_state_id)
             natural_same_page_state = bool(
-                previous_state
+                location.created_state
+                and previous_state
                 and created_state
                 and created_state.page_id == previous_state.page_id
                 and turn.page_report is not None
@@ -733,11 +734,19 @@ class ExplorationRuntime:
                     )
                 if (turn.action is not None
                         and turn.action.purpose == "execute"):
-                    self.correction = (
-                        "页面清单已保存，但不能在提交 page_report 的同一轮"
-                        "执行功能操作。请下一轮使用框架派发的 "
-                        "operation_ref。"
-                    )
+                    if confirmed_state.survey_complete:
+                        self.correction = (
+                            "页面清单已保存，但不能在提交 page_report 的同一轮"
+                            "执行功能操作。请下一轮使用框架派发的 "
+                            "operation_ref。"
+                        )
+                    else:
+                        self.correction = (
+                            "本轮 page_report 仍标记 survey_complete=false，"
+                            "页面调查尚未完成，框架不会派发功能操作。请继续使用 "
+                            "purpose=survey/recover 取得缺失证据；确认清单完整时提交 "
+                            "survey_complete=true 且 action=null。"
+                        )
                     self.ledger.event(
                         "same_turn_operation_rejected",
                         state_id=self.ledger.current_state_id,

@@ -589,8 +589,10 @@ def test_region_merge_reuses_only_exact_action_and_target():
 class _Agent:
     def __init__(self, turns):
         self.turns = list(turns)
+        self.contexts = []
 
     def decide(self, **_kwargs):
+        self.contexts.append(_kwargs.get("context", {}))
         raw, pending = self.turns.pop(0)
         return parse_turn(
             raw,
@@ -841,6 +843,49 @@ def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path)
     assert result.actions_used == 2
     assert len(env.actions) == 2
     assert runtime.ledger.states["s1"].survey_complete is True
+    assert not [
+        item for item in runtime.ledger.events
+        if item["kind"] == "survey_superseded_by_natural_state"
+    ]
+
+
+def test_incomplete_report_correction_does_not_promise_operation_dispatch(tmp_path):
+    report = _report()
+    incomplete = {**report, "survey_complete": False}
+    first = _turn(
+        screen=_new_screen(),
+        page_report=incomplete,
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    complete = _turn(screen=_known_screen(), page_report=report)
+    fail_operation = _turn(
+        screen=_known_screen(), current_task_result="failed")
+    finish = _turn(screen=_known_screen(), finish=True)
+    agent = _Agent([
+        (first, False), (complete, False),
+        (fail_operation, False), (finish, False),
+    ])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=1,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    correction = agent.contexts[1]["状态栏"]
+    assert "survey_complete=false" in correction
+    assert "框架不会派发功能操作" in correction
+    assert "下一轮使用框架派发" not in correction
 
 
 def test_runtime_settles_external_result_before_recovery(tmp_path):

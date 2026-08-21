@@ -520,8 +520,13 @@ class ExplorationRuntime:
             if action.purpose == "execute":
                 if operation is not None and action.kind != operation.action:
                     return (
-                        f"当前操作要求 action.kind={operation.action}，"
-                        f"不能用 {action.kind} 结算；准备动作请用 route。")
+                        f"当前任务只验证“{operation.action} "
+                        f"{operation.target}”，不能用 {action.kind} 替换。"
+                        f"若目标仍成立，请提交 kind={operation.action}、"
+                        f"purpose=execute、operation_ref={task.operation_id}；"
+                        "若最新截图已证明该登记语义不成立，请用 "
+                        "current_task_result=failed 记录原因并释放任务。"
+                    )
                 if (self.ledger.current_state_id not in source_states
                         and not same_region_visible):
                     return "当前不在该操作的已登记来源状态；请先用 route 动作找到目标"

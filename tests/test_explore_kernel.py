@@ -327,6 +327,29 @@ def test_exact_operation_can_execute_in_visible_reused_region():
     assert "依据最新截图核对精确控件" in runtime._task_view(task)["instruction"]
 
 
+def test_operation_kind_mismatch_names_the_only_valid_choices():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "desktop"
+    runtime.ledger = ledger
+    action = parse_turn(_turn(
+        screen=_known_screen(),
+        action={
+            "kind": "input_text", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "test", "direction": "",
+            "amount": 650, "operation_ref": task.operation_id,
+        },
+    ), has_pending_action=False).action
+
+    issue = runtime._validate_action(task, action)
+
+    assert "kind=click、purpose=execute" in issue
+    assert f"operation_ref={task.operation_id}" in issue
+    assert "current_task_result=failed" in issue
+    assert "准备动作请用 route" not in issue
+
+
 def test_contract_allows_empty_input_text():
     assert "“已知”只指输入的已知页面图" in MAIN_SYSTEM_PROMPT
     assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT
@@ -673,7 +696,7 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
             "amount": 650, "operation_ref": "o1",
         },
     ), has_pending_action=False).action
-    assert "action.kind=click" in runtime._validate_action(
+    assert "kind=click、purpose=execute" in runtime._validate_action(
         runtime.ledger.operation_task("o1"), wrong_kind)
 
 

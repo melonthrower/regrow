@@ -51,3 +51,10 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 同一规范 Operation 在同一 Page 的多个 State 出现时，入口清单只输出一条并汇总全部来源 State；页面内 occurrence
 名称变化先归一为该规范 Region 在该 Page 的稳定投影名，不会再为同一 Operation 生成重复入口，也不会让聚合后的
 来源 State 指向另一个 occurrence 名。跨 Page 出现时仍各自保留页面级入口引用。
+
+## 当前真实结果
+
+- 桌面 Clock 连续遍历：89 个动作、4 个 Page、20 个 State、`gaps=[]`，原 run bundle 编译成功。
+- 移动 Clock 连续遍历：67 个动作、7 个 Page、21 个 State、`gaps=[]`；原 run 在遍历闭合后的 bundle 阶段发现
+  owner Region 状态别名错误。修复后对同一只读账本做独立重编译，得到 98 个元素和 21 个能力。
+- 上述移动派生 bundle 与原始 run 分目录保存；不回写 `modular_completion.json`，因此可区分 live 遍历结论和离线编译修复。

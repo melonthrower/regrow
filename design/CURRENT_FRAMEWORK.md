@@ -51,8 +51,10 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先完整清点新页面状态，
 再执行框架从 `Page State -> Region -> Operation` 账本派发的操作。唯一额外视觉角色只批量判断跨页区块
-身份，不审核或规划主 Agent。当前完成离线最小闭环、保存截图 Qwen 调用和桌面 Clock 的一次
-World → Alarms 真实跳转，但未完成桌面端连续遍历或移动端控制；resume 仍是明确缺口，不能把该入口描述为验收通过。
+身份，不审核或规划主 Agent。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
+`complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
+`complete/gaps=[]`。该移动 run 首次 bundle 编译暴露同页 Region 别名归属错误，随后用不改写原证据的确定性投影修复
+重编译为 98 个元素、21 个能力。新内核仍没有独立 resume 入口；完成证书只表示结构账本闭合，不表示每个终态失败操作都成功执行。
 运行结束会把新账本确定性投影到既有正式采集编译器，生成带区块与操作清单的采集图和能力图；编译成功不等于真实遍历通过。
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。

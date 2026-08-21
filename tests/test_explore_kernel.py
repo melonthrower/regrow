@@ -286,6 +286,12 @@ def test_contract_allows_empty_input_text():
             pending_attempt_id="a4",
         )
 
+    with pytest.raises(ValueError, match="purpose=execute"):
+        parse_turn(_turn(
+            screen=_known_screen(), current_task_result="completed"),
+            has_pending_action=False,
+        )
+
     raw = _turn(
         screen=_new_screen(),
         page_report=_report(),

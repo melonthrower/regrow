@@ -37,3 +37,5 @@
 `current_task_result=deferred/failed`，理由复用本轮 `reason`；它不复制动作历史，也不表示整个遍历结束。
 若模型误把实际回答包进 JSON Schema 的 `type/properties` 外壳，纠正只点明删除该外壳并直接输出其中对象；
 框架不把外壳静默解释为有效回答，也不把这一偶发格式错误扩写进静态系统提示。
+若模型尝试用 `current_task_result=completed` 事后结算成功，纠正会明确要求：先前 `route` 即使碰巧完成目标，
+也要用当前精确 Operation 再执行一次 `purpose=execute`，由该动作的前后图结算；不能再执行时只能如实 `failed`。

@@ -252,7 +252,14 @@ def parse_turn(
         raw.get("current_task_result"), limit=30,
     ).casefold()
     if current_task_result and current_task_result not in CURRENT_TASK_RESULTS:
-        raise ValueError("current_task_result is invalid")
+        if current_task_result == "completed":
+            raise ValueError(
+                "current_task_result 只允许 deferred/failed，不能事后无动作"
+                "结算成功；若先前 route 动作碰巧完成了目标，请用当前 "
+                "operation_ref 再以 purpose=execute 执行一次并由前后图结算，"
+                "若已无法执行则使用 failed"
+            )
+        raise ValueError("current_task_result 只允许 deferred/failed")
     turn = AgentTurn(
         app_scope=app_scope,
         strategy=_text(raw.get("strategy"), required=True, limit=240),

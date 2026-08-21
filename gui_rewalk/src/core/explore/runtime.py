@@ -430,6 +430,23 @@ class ExplorationRuntime:
             return issue
         if task is None:
             return "当前没有可运行任务，不能执行新动作"
+        if task.kind == "explore_operation":
+            requested = action_dict(action)
+            repeated = 0
+            for attempt in reversed(list(self.ledger.attempts.values())):
+                if attempt.task_id != task.task_id:
+                    continue
+                if (attempt.outcome != "no_effect"
+                        or attempt.action != requested):
+                    break
+                repeated += 1
+            if repeated >= 3:
+                return (
+                    f"同一任务已连续 {repeated} 次以完全相同参数执行且均无可见"
+                    "效果，不能再次原样投递。请改变点位、方向或幅度等可验证"
+                    "参数；若截图和历史已足以证明不可行，使用 "
+                    "current_task_result=failed 记录原因并释放任务。"
+                )
         if task.kind == "survey_page" and action.purpose not in {"survey", "recover"}:
             return "页面清点任务只允许 survey 或 recover 动作；先完成入口清单"
         if task.kind == "explore_operation":
@@ -467,23 +484,6 @@ class ExplorationRuntime:
                 if (self.ledger.current_state_id not in source_states
                         and not same_region_visible):
                     return "当前不在该操作的已登记来源状态；请先用 route 动作找到目标"
-                requested = action_dict(action)
-                repeated = 0
-                for attempt in reversed(list(self.ledger.attempts.values())):
-                    if attempt.task_id != task.task_id:
-                        continue
-                    if (attempt.purpose != "execute"
-                            or attempt.outcome != "no_effect"
-                            or attempt.action != requested):
-                        break
-                    repeated += 1
-                if repeated >= 3:
-                    return (
-                        f"同一任务已连续 {repeated} 次以完全相同参数执行且均无可见"
-                        "效果，不能再次原样投递。请改变点位、方向或幅度等可验证"
-                        "参数；若截图和历史已足以证明不可行，使用 "
-                        "current_task_result=failed 记录原因并释放任务。"
-                    )
         return ""
 
     def _execute(

@@ -181,6 +181,16 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
     repeated_issue = runtime._validate_action(task, repeated_action)
     assert "连续 3 次以完全相同参数执行且均无可见效果" in repeated_issue
     assert "current_task_result=failed" in repeated_issue
+    for attempt in ledger.attempts.values():
+        attempt.purpose = "route"
+        attempt.action["purpose"] = "route"
+    repeated_route = parse_turn(_turn(
+        screen=_known_screen(), action={
+            "kind": "click", "purpose": "route", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        }), has_pending_action=False).action
+    assert "连续 3 次" in runtime._validate_action(task, repeated_route)
 
 
 def test_page_state_mismatch_names_the_correct_owner():

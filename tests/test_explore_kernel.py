@@ -5,6 +5,10 @@ import pytest
 from PIL import Image
 
 from gui_rewalk.src.core.explore.agent import QwenExplorerAgent
+from gui_rewalk.src.core.explore.bundle import (
+    _entry_snapshot,
+    _projected_region_names,
+)
 from gui_rewalk.src.core.explore.contracts import parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
@@ -242,6 +246,29 @@ def test_page_survey_attempt_budget_records_failure_and_releases_task():
     assert task.status == "failed"
     assert bound.ledger.current_task_id == ""
     assert bound.ledger.events[-1]["kind"] == "survey_attempt_budget_exhausted"
+
+
+def test_bundle_projects_shared_operation_once_per_page():
+    ledger = _seed_ledger()
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p1", name="运行状态", summary="秒表运行中",
+        screenshot_ref="screenshots/second.png", region_occurrence_ids=["ro2"],
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        occurrence_id="ro2", region_id="r1", state_id="s2",
+        name="运行时控制区", summary="同一秒表控制组件的运行状态",
+    )
+    ledger.regions["r1"].occurrence_ids.append("ro2")
+    ledger.operations["o1"].source_occurrence_ids.append("ro2")
+
+    snapshot, lookup = _entry_snapshot(
+        ledger, _projected_region_names(ledger))
+
+    assert len(snapshot["entries"]) == 1
+    assert snapshot["entries"][0]["source_state_ids"] == ["s1", "s2"]
+    assert lookup["o1", "s1"] == lookup["o1", "s2"] == "o1"
 
 
 def test_exact_operation_can_execute_in_visible_reused_region():

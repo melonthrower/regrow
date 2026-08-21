@@ -76,25 +76,29 @@ def _entry_snapshot(
     entries: List[Dict[str, Any]] = []
     lookup: Dict[Tuple[str, str], str] = {}
     for operation in ledger.operations.values():
-        grouped: Dict[Tuple[str, str, str], List[str]] = {}
+        grouped: Dict[str, Dict[str, Any]] = {}
         for occurrence_id in operation.source_occurrence_ids:
             occurrence = ledger.occurrences[occurrence_id]
             state = ledger.states[occurrence.state_id]
             page = ledger.pages[state.page_id]
-            key = page.page_id, page.name, projected_names[occurrence_id]
-            grouped.setdefault(key, []).append(state.state_id)
+            record = grouped.setdefault(page.page_id, {
+                "page_name": page.name,
+                "region_name": projected_names[occurrence_id],
+                "state_ids": [],
+            })
+            record["state_ids"].append(state.state_id)
         multiple = len(grouped) > 1
-        for (page_id, page_name, region_name), state_ids in grouped.items():
+        for page_id, record in grouped.items():
             entry_id = (
                 f"{operation.operation_id}_{page_id}"
                 if multiple else operation.operation_id)
-            unique_states = list(dict.fromkeys(state_ids))
+            unique_states = list(dict.fromkeys(record["state_ids"]))
             entries.append({
                 "entry_id": entry_id,
-                "page_name": page_name,
-                "region_name": region_name,
+                "page_name": record["page_name"],
+                "region_name": record["region_name"],
                 "operation": operation.action,
-                "subject": region_name,
+                "subject": record["region_name"],
                 "target": operation.target,
                 "control_type": "control",
                 "status": operation.status,

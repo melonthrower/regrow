@@ -58,7 +58,7 @@ REGION_IDENTITY_PROMPT = """\
 
 若一边是概览/入口卡片，另一边是详情、编辑面板或弹层；或一边只是按钮/子区域，另一边是完整栏或容器，必须 separate，即使它们互相跳转或操作同一对象。多个当前小区块只有合起来确实重构同一个已知完整组件时，才可以全部 reuse 到该 known_region_ref；单个片段不能借此复用完整组件。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时可以携带页面上下文操作而 reuse。
 
-Region reuse 不代表其中同名操作也相同。只有动作、语义控件名以及跨页面的实际效果或目的地都相同时，才在 shared_operations 中配对当前和已知 Operation；页面专属菜单、添加或设置控件即使文字相同也不配对。底部导航中始终到达同一主要页面的同名入口可以配对。separate/uncertain 时 shared_operations 必须为空。
+Region reuse 不代表其中同名操作也相同。只有输入证据能确认动作、语义控件名以及跨页面产生的可继续操作表面或目的地都相同时，才在 shared_operations 中配对；不能用“控件角色相同、结果可能相同”代替结果证据。正例：不同页面的 Home 入口明确指向同一个 Home，可以配对。反例：不同页面都叫 More/更多选项，但当前截图未显示打开后的命令集合，无法证明结果相同，不配对；页面专属添加或设置控件同理。separate/uncertain 时 shared_operations 必须为空。
 
 证据不足用 uncertain；确实不同用 separate。只有 reuse 填 known_region_ref，separate 和 uncertain 必须留空。不要修改区块内容，不要创造编号。
 """

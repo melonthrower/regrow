@@ -162,6 +162,10 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
         }), has_pending_action=False).action
     assert "前置动作，请改用 purpose=route" in runtime._validate_action(
         task, wrong_operation)
+    wrong_issue = runtime._validate_action(task, wrong_operation)
+    assert "当前任务 o1（click 开始按钮）仍未结束" in wrong_issue
+    assert "action=null" in wrong_issue
+    assert "current_task_result=deferred/failed" in wrong_issue
 
     repeated_action = parse_turn(_turn(
         screen=_known_screen(), action={
@@ -362,6 +366,20 @@ def test_contract_allows_empty_input_text():
     assert "a1 已由框架真实执行" in pending_status
     assert "previous_action.attempt_ref 必须原样填 a1" in pending_status
     assert "无可见变化也填 no_effect" in pending_status
+
+    active_ledger = _seed_ledger()
+    active_task = TaskScheduler().choose(active_ledger)
+    active_task.attempt_count = 1
+    active_ledger.attempts["a1"] = ActionAttempt(
+        attempt_id="a1", task_id=active_task.task_id,
+        source_state_id="s1", purpose="execute", action={},
+        before_ref="before.png", after_ref="after.png",
+        outcome="no_effect", target_state_id="s1",
+    )
+    active_status = render_status_bar(
+        active_ledger, active_task, system_scope="target")
+    assert "上一动作无可见效果，当前操作任务仍未结束" in active_status
+    assert "current_task_result=deferred/failed" in active_status
 
     stale = _turn(
         screen=_known_screen(),

@@ -62,6 +62,20 @@ def render_status_bar(
         )
     if task and task.attempt_count:
         lines.append(f"- 当前任务已执行尝试：{task.attempt_count} 次")
+    if (task is not None
+            and task.kind == "explore_operation"
+            and not pending_attempt_id
+            and task.status == "active"):
+        last_attempt = next((
+            item for item in reversed(list(ledger.attempts.values()))
+            if item.task_id == task.task_id
+        ), None)
+        if last_attempt is not None and last_attempt.outcome == "no_effect":
+            lines.append(
+                "- 当前决策约束：上一动作无可见效果，当前操作任务仍未结束；"
+                "继续尝试当前 operation_ref，或 action=null 并用 "
+                "current_task_result=deferred/failed 释放任务，不能直接执行下一项操作"
+            )
     if correction:
         lines.append(f"- 必须修正：{correction}")
     return "\n".join(lines)

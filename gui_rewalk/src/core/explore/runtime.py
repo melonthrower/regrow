@@ -512,11 +512,18 @@ class ExplorationRuntime:
                     "route 只用于尚未到达来源状态的中间步骤。"
                 )
             if action.purpose == "execute" and action.operation_ref != task.operation_id:
+                operation_text = (
+                    f"{operation.action} {operation.target}"
+                    if operation is not None else task.operation_id
+                )
                 return (
-                    f"当前任务要求 operation_ref={task.operation_id}，"
+                    f"当前任务 {task.operation_id}（{operation_text}）仍未结束，"
                     f"本轮却提交 {action.operation_ref or '空值'}。"
+                    f"若继续尝试，execute 必须使用 operation_ref={task.operation_id}；"
                     "若这是为当前任务创造条件的前置动作，请改用 purpose=route；"
-                    "只有直接执行并结算当前任务时才使用 execute。")
+                    "若已有证据决定停止尝试，请令 action=null，并用 "
+                    "current_task_result=deferred/failed 释放当前任务。"
+                )
             if action.purpose == "execute":
                 if operation is not None and action.kind != operation.action:
                     return (

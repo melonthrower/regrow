@@ -818,7 +818,9 @@ class ExplorationRuntime:
                             "本轮 page_report 仍标记 survey_complete=false，"
                             "页面调查尚未完成，框架不会派发功能操作。请继续使用 "
                             "purpose=survey/recover 取得缺失证据；确认清单完整时提交 "
-                            "survey_complete=true 且 action=null。"
+                            "survey_complete=true 且 action=null。清点完成只表示可见"
+                            "区块和操作已经列全，不要求先点击已列操作；若你只是想"
+                            "点击清单中的下一项，说明应先完成清点。"
                         )
                     self.ledger.event(
                         "same_turn_operation_rejected",

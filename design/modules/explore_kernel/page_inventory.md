@@ -14,6 +14,8 @@
 纠正会按已保存清单的真实状态区分：已清点完整时等待下一轮精确 Operation；仍为
 `survey_complete=false` 时框架不会派发功能操作，只能继续 `survey/recover` 观察，或在确认完整后提交
 `survey_complete=true` 且 `action=null`。这样不会把“先完成清单”误解成下一轮已经可以执行功能。
+清点完成只指当前可见区块和操作已经列全，不要求先点击清单中的 `explore` 操作；若模型已经列全清单却把
+“下一步想点击某项”当成缺失证据，动态纠正会明确要求先关闭清点，再由下一轮 Operation 任务执行。
 状态栏已经派发具体 Operation 且当前结构未变时不重复提交 `page_report`；真实动作落地新 State 后再提交新清单。
 若主 Agent在已完成的已知 State 执行 Operation 时仍附带 `page_report`，框架忽略这份冗余重报并继续当前精确动作，
 避免措辞变化改写或阻塞既有清单；可见结构真的变化时必须报告 `new_state`，不会走此路径。

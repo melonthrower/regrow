@@ -970,6 +970,8 @@ def test_incomplete_report_correction_does_not_promise_operation_dispatch(tmp_pa
     correction = agent.contexts[1]["状态栏"]
     assert "survey_complete=false" in correction
     assert "框架不会派发功能操作" in correction
+    assert "清点完成只表示可见区块和操作已经列全" in correction
+    assert "不要求先点击已列操作" in correction
     assert "下一轮使用框架派发" not in correction
 
 

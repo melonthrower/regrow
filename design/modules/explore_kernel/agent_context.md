@@ -44,3 +44,5 @@
 框架不把外壳静默解释为有效回答，也不把这一偶发格式错误扩写进静态系统提示。
 若模型尝试用 `current_task_result=completed` 事后结算成功，纠正会明确要求：先前 `route` 即使碰巧完成目标，
 也要用当前精确 Operation 再执行一次 `purpose=execute`，由该动作的前后图结算；不能再执行时只能如实 `failed`。
+若待结算动作已经在 `previous_action.task_result` 中写明 `deferred/failed`，模型又把同一终态重复写入
+`current_task_result`，解析器只保留带前后图的动作结算；两处结果不同、同时提出新动作或同时结束遍历时仍拒绝。

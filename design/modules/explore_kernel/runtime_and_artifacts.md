@@ -17,6 +17,8 @@
 `previous_action`；即使没有可见变化也报告 `no_effect`，不能跳过结算直接提出下一动作。
 待结算动作清空后，`current_task_result=deferred/failed` 会由 runtime 只结算当前 active 操作并立即重新调度；
 它不创建动作、截图证据或连接，也不接受 `completed`。
+待结算动作本身已经报告同一个 `deferred/failed` 时，重复的 `current_task_result` 会被确定性忽略，以动作前后图
+结算为准；不一致的双重结论仍作为合同错误返回。
 
 Android 前景归属优先比较当前 Activity 的真实包名。其他包即使由目标应用启动、仍位于目标任务栈内，也属于外部界面：
 若有待结算动作，主 Agent仍可依据前后图描述入口效果，但外部画面不能登记为目标应用 Page/State；框架随后返回目标应用，

@@ -265,15 +265,25 @@ def parse_turn(
                 "若已无法执行则使用 failed"
             )
         raise ValueError("current_task_result 只允许 deferred/failed")
+    previous_action = _parse_previous(raw.get("previous_action"))
+    action = _parse_action(raw.get("action"))
+    finish = bool(raw.get("finish"))
+    if (has_pending_action
+            and current_task_result
+            and previous_action is not None
+            and current_task_result == previous_action.task_result
+            and action is None
+            and not finish):
+        current_task_result = ""
     turn = AgentTurn(
         app_scope=app_scope,
         strategy=_text(raw.get("strategy"), required=True, limit=240),
         screen=_parse_screen(raw.get("screen")),
-        previous_action=_parse_previous(raw.get("previous_action")),
+        previous_action=previous_action,
         page_report=_parse_page_report(raw.get("page_report")),
-        action=_parse_action(raw.get("action")),
+        action=action,
         current_task_result=current_task_result,
-        finish=bool(raw.get("finish")),
+        finish=finish,
         reason=_text(raw.get("reason"), required=True),
     )
     if has_pending_action != (turn.previous_action is not None):

@@ -461,6 +461,36 @@ def test_contract_allows_empty_input_text():
             },
         ), has_pending_action=True, pending_attempt_id="a1")
 
+    redundant_terminal = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "outcome": "no_effect",
+            "task_result": "failed",
+            "visible_result": "多次尝试后仍无可见变化。",
+            "reason": "当前动作已经由本次前后图结算为失败。",
+        },
+        current_task_result="failed",
+    )
+    normalized = parse_turn(
+        redundant_terminal,
+        has_pending_action=True,
+        pending_attempt_id="a1",
+    )
+    assert normalized.previous_action.task_result == "failed"
+    assert normalized.current_task_result == ""
+
+    conflicting_terminal = {
+        **redundant_terminal,
+        "current_task_result": "deferred",
+    }
+    with pytest.raises(ValueError, match="requires no pending action"):
+        parse_turn(
+            conflicting_terminal,
+            has_pending_action=True,
+            pending_attempt_id="a1",
+        )
+
     raw = _turn(
         screen=_new_screen(),
         page_report=_report(),

@@ -457,6 +457,9 @@ def test_contract_allows_empty_input_text():
     assert "“日历”和“联系人”主导航必须 explore" in MAIN_SYSTEM_PROMPT
     assert "当前“收件箱”才可 record" in MAIN_SYSTEM_PROMPT
     assert "打开菜单后先把菜单及全部稳定菜单项清点为新 State" in MAIN_SYSTEM_PROMPT
+    assert "page_report 是当前截图的完整快照而不是差量" in MAIN_SYSTEM_PROMPT
+    assert "仍可见的未变化区块" in MAIN_SYSTEM_PROMPT
+    assert "沿用输入中已有的区块名及“动作 + 控件名”" in MAIN_SYSTEM_PROMPT
     assert "会解锁后续核心操作的前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
     assert "已显示为可输入字段时用 input_text" in MAIN_SYSTEM_PROMPT

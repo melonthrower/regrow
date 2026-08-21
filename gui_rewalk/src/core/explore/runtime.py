@@ -31,6 +31,7 @@ from .tasks import TaskScheduler, task_source_states
 
 MAX_OPERATION_ATTEMPTS = 12
 MAX_SURVEY_ATTEMPTS = 12
+MAX_CONSECUTIVE_ACTION_REJECTIONS = 4
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,9 @@ class ExplorationRuntime:
         self.correction = ""
         self.actions_used = 0
         self.model_turns = 0
+        self.rejection_task_id = ""
+        self.rejection_issue = ""
+        self.rejection_streak = 0
 
     def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
         if task is None:
@@ -208,6 +212,12 @@ class ExplorationRuntime:
                 system_scope=system_scope,
                 pending_attempt_id=self.pending_attempt_id,
                 correction=self.correction,
+                rejection_count=(
+                    self.rejection_streak
+                    if task is not None
+                    and task.task_id == self.rejection_task_id else 0
+                ),
+                rejection_limit=MAX_CONSECUTIVE_ACTION_REJECTIONS,
             ),
             "当前任务": self._task_view(task),
             "当前页面已登记内容": current_page_record(self.ledger),
@@ -360,6 +370,57 @@ class ExplorationRuntime:
             **({"operation_id": task.operation_id}
                if task.operation_id else {}),
         )
+        return True
+
+    def _clear_action_rejections(self) -> None:
+        self.rejection_task_id = ""
+        self.rejection_issue = ""
+        self.rejection_streak = 0
+
+    def _record_action_rejection(
+        self,
+        task: Optional[Task],
+        issue: str,
+    ) -> bool:
+        task_id = task.task_id if task is not None else ""
+        count = 0
+        if task is not None and task.kind == "explore_operation":
+            if (self.rejection_task_id == task_id
+                    and self.rejection_issue == issue):
+                self.rejection_streak += 1
+            else:
+                self.rejection_task_id = task_id
+                self.rejection_issue = issue
+                self.rejection_streak = 1
+            count = self.rejection_streak
+        else:
+            self._clear_action_rejections()
+        self.correction = issue
+        self.ledger.event(
+            "action_rejected",
+            task_id=task_id,
+            reason=issue,
+            consecutive_count=count,
+        )
+        if (task is None
+                or task.kind != "explore_operation"
+                or count < MAX_CONSECUTIVE_ACTION_REJECTIONS):
+            return False
+        reason = (
+            f"当前操作连续 {count} 次收到同一框架纠正仍未修正；"
+            "为避免拒绝循环，记录为 failed 并继续其他任务。"
+        )
+        self.scheduler.settle(
+            self.ledger, task, result="failed", reason=reason)
+        self.ledger.event(
+            "operation_rejection_budget_exhausted",
+            task_id=task.task_id,
+            operation_id=task.operation_id,
+            consecutive_count=count,
+            reason=reason,
+        )
+        self.correction = reason
+        self._clear_action_rejections()
         return True
 
     def _region_identity_payload(
@@ -934,6 +995,7 @@ class ExplorationRuntime:
                     )
                     self.artifacts.checkpoint(self.ledger)
                     continue
+                self._clear_action_rejections()
                 self.scheduler.settle(
                     self.ledger,
                     active_task,
@@ -961,13 +1023,13 @@ class ExplorationRuntime:
                     active_task = current_survey
                 issue = self._validate_action(active_task, turn.action)
                 if issue:
-                    self.correction = issue
-                    self.ledger.event("action_rejected", reason=issue)
+                    self._record_action_rejection(active_task, issue)
                     self.artifacts.checkpoint(self.ledger)
                     continue
                 if self.actions_used >= self.max_actions:
                     stop_reason = "action_limit"
                     break
+                self._clear_action_rejections()
                 observation = self._execute(
                     task=active_task,
                     action=turn.action,

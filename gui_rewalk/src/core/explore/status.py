@@ -45,6 +45,8 @@ def render_status_bar(
     system_scope: str,
     pending_attempt_id: str = "",
     correction: str = "",
+    rejection_count: int = 0,
+    rejection_limit: int = 0,
 ) -> str:
     page = ledger.pages.get(ledger.current_page_id)
     state = ledger.states.get(ledger.current_state_id)
@@ -83,6 +85,11 @@ def render_status_bar(
             )
     if correction:
         lines.append(f"- 必须修正：{correction}")
+    if rejection_count and rejection_limit:
+        lines.append(
+            f"- 当前任务同类拒绝：{rejection_count}/{rejection_limit} 次；"
+            "达到上限会如实记为失败并继续其他任务"
+        )
     return "\n".join(lines)
 
 

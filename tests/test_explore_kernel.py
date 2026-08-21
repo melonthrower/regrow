@@ -279,6 +279,36 @@ def test_operation_attempt_budget_records_failure_and_releases_task():
     assert ledger.events[-1]["kind"] == "operation_attempt_budget_exhausted"
 
 
+def test_repeated_identical_action_rejection_fails_only_current_operation():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.correction = ""
+    runtime.rejection_task_id = ""
+    runtime.rejection_issue = ""
+    runtime.rejection_streak = 0
+    issue = "当前任务 o1 仍未结束，本轮却提交 o2。"
+
+    for count in range(1, 4):
+        assert runtime._record_action_rejection(task, issue) is False
+        assert task.status == "active"
+        assert runtime.rejection_streak == count
+    status = render_status_bar(
+        ledger, task, system_scope="target", correction=issue,
+        rejection_count=runtime.rejection_streak, rejection_limit=4,
+    )
+    assert "当前任务同类拒绝：3/4 次" in status
+
+    assert runtime._record_action_rejection(task, issue) is True
+    assert task.status == "failed"
+    assert ledger.operations[task.operation_id].status == "failed"
+    assert ledger.current_task_id == ""
+    assert runtime.rejection_streak == 0
+    assert ledger.events[-1]["kind"] == "operation_rejection_budget_exhausted"
+
+
 def test_page_survey_attempt_budget_records_failure_and_releases_task():
     ledger = ExplorationLedger()
     screen = parse_turn(

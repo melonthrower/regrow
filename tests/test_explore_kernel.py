@@ -720,7 +720,7 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert ledger.operations["o1"].status == "pending"
 
 
-def test_region_merge_reuses_only_reviewed_exact_operations():
+def test_region_merge_reuses_only_reviewed_same_action_operations():
     ledger = _seed_ledger()
     ledger.operations["o1"].status = "deferred"
     ledger.operation_task("o1").status = "deferred"
@@ -760,6 +760,14 @@ def test_region_merge_reuses_only_reviewed_exact_operations():
         has_pending_action=False,
     ).page_report
     applied = apply_page_report(second.ledger, state_id="s2", report=second_report)
+    with pytest.raises(ValueError, match="exact action"):
+        merge_region_identity(
+            applied.ledger,
+            current_region_ids=["r2"],
+            known_region_id="r1",
+            shared_operations={"o3": "o1"},
+            reason="动作不同，不能复用。",
+        )
     merged = merge_region_identity(
         applied.ledger,
         current_region_ids=["r2"],
@@ -825,8 +833,9 @@ def test_region_merge_keeps_unreviewed_same_named_operations_local():
     assert operations[1].source_occurrence_ids == ["ro2"]
 
 
-def test_region_review_reuses_explicit_exact_operation_pair():
+def test_region_review_reuses_explicit_operation_target_alias():
     ledger = _seed_ledger()
+    ledger.operations["o1"].target = "任一闹钟的展开箭头"
     second = bind_screen(
         ledger,
         parse_turn(_turn(screen={
@@ -847,7 +856,7 @@ def test_region_review_reuses_explicit_exact_operation_pair():
             "name": "秒表显示与控制的另一次划分",
             "summary": "测试共享区块",
             "operations": [{
-                "action": "click", "target": "开始按钮",
+                "action": "click", "target": "5:00 PM 闹钟的展开箭头",
                 "handling": "explore", "reason": "测试无结果证据的同名操作。",
             }],
         }],
@@ -864,7 +873,7 @@ def test_region_review_reuses_explicit_exact_operation_pair():
             "summary": "测试共享区块",
             "operations": [{
                 "operation_ref": "o2", "action": "click",
-                "target": "开始按钮",
+                "target": "5:00 PM 闹钟的展开箭头",
             }],
         }],
         "known_region_candidates": [{
@@ -873,7 +882,7 @@ def test_region_review_reuses_explicit_exact_operation_pair():
             "page": "Stopwatch", "state": "初始状态",
             "operations": [{
                 "operation_ref": "o1", "action": "click",
-                "target": "开始按钮",
+                "target": "任一闹钟的展开箭头",
             }],
         }],
     }, [b"current", b"known"], {"r1"})
@@ -889,7 +898,7 @@ def test_region_review_reuses_explicit_exact_operation_pair():
                     "current_operation_ref": "o2",
                     "known_operation_ref": "o1",
                 }],
-                "reason": "完整组件相同，操作名称也相同。",
+                "reason": "完整组件相同，具体样本与代表操作的语义相同。",
             }]}
 
     runtime.agent = _ReuseAgent()
@@ -900,6 +909,7 @@ def test_region_review_reuses_explicit_exact_operation_pair():
     assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
         "o1"]
     assert runtime.ledger.operations["o1"].source_occurrence_ids == ["ro1", "ro2"]
+    assert runtime.ledger.operations["o1"].target == "任一闹钟的展开箭头"
     assert not any(
         item["kind"] == "shared_operation_pair_ignored"
         for item in runtime.ledger.events)

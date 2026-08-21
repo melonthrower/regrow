@@ -584,15 +584,14 @@ class ExplorationRuntime:
                                 "shared operation references an unknown known Operation")
                         current_record = self.ledger.operations[current_operation]
                         known_record = self.ledger.operations[known_operation]
-                        if (current_record.action != known_record.action
-                                or current_record.target != known_record.target):
+                        if current_record.action != known_record.action:
                             self.ledger.event(
                                 "shared_operation_pair_ignored",
                                 current_region_ref=current,
                                 known_region_ref=known,
                                 current_operation_ref=current_operation,
                                 known_operation_ref=known_operation,
-                                reason="动作类型或语义控件名不精确一致",
+                                reason="动作类型不一致",
                             )
                             continue
                         if current_operation in mapped:

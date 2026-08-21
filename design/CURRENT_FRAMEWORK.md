@@ -61,8 +61,9 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知 Operation 配对，
-框架只在配对项的 `action + target` 仍精确一致时立即复用；未配对的页面专属菜单、添加或设置操作即使同名也按 occurrence
-分别保留。配对操作中任一 occurrence 的开放探索状态优先于另一 occurrence 的 `recorded`；只有真实 `verified` 或
+框架只在配对项的 `action` 仍一致时立即复用；`target` 可使用具体样本与代表操作的不同文字，合并后保留已有规范名称，
+但框架不做模糊匹配。未配对的页面专属菜单、添加或设置操作即使同名也按 occurrence 分别保留。配对操作中任一 occurrence
+的开放探索状态优先于另一 occurrence 的 `recorded`；只有真实 `verified` 或
 明确终态才能消除待探索任务，避免未点击的跨页导航被记录状态伪关闭。
 新内核的 Operation 身份使用“可执行动作类型 + 语义控件名”；功能任务只有同类型 `execute` 动作才能结算，
 聚焦、定位和导航等准备动作只保持任务 active。来源 State 用于调度与路线提示；若当前 State 仍出现同一规范 Region，

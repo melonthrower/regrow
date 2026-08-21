@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Sequence
 
 from .ledger import ExplorationLedger
 
 
 def _key(value: str) -> str:
     return " ".join(str(value or "").casefold().replace("_", " ").split())
-
-
-def _operation_key(action: str, target: str) -> Tuple[str, str]:
-    return _key(action), _key(target)
 
 
 def neighboring_region_candidates(
@@ -51,8 +47,8 @@ def merge_region_identity(
     """Apply a VLM-confirmed many-current-to-one-known Region mapping.
 
     Region identity does not imply operation identity.  Only explicitly paired
-    current and known Operations are reused, and their ``action + target`` must
-    still match exactly.
+    current and known Operations are reused.  Their executable action must still
+    match; the reviewed pair may use occurrence-specific target wording.
     """
     staged = ledger.clone()
     if known_region_id not in staged.regions:
@@ -72,10 +68,8 @@ def merge_region_identity(
     for current_id, known_id in shared_operations.items():
         current_operation = staged.operations[current_id]
         known_operation = staged.operations[known_id]
-        if _operation_key(
-                current_operation.action, current_operation.target) != _operation_key(
-                    known_operation.action, known_operation.target):
-            raise ValueError("shared Operations must have exact action + target")
+        if _key(current_operation.action) != _key(known_operation.action):
+            raise ValueError("shared Operations must have exact action")
     for current_region_id in current_region_ids:
         if current_region_id == known_region_id:
             continue

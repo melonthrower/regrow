@@ -49,4 +49,5 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 若同一 Page 的不同规范 Region 在不同 State 中使用了相同显示名，投影只在编译快照中追加各自 `region_ref` 以保持 occurrence 唯一；
 不会据此合并 Region，也不会改写探索账本或 VLM 上下文。
 同一规范 Operation 在同一 Page 的多个 State 出现时，入口清单只输出一条并汇总全部来源 State；页面内 occurrence
-名称变化不会再为同一 Operation 生成重复入口。跨 Page 出现时仍各自保留页面级入口引用。
+名称变化先归一为该规范 Region 在该 Page 的稳定投影名，不会再为同一 Operation 生成重复入口，也不会让聚合后的
+来源 State 指向另一个 occurrence 名。跨 Page 出现时仍各自保留页面级入口引用。

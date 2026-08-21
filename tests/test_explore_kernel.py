@@ -368,9 +368,10 @@ def test_bundle_projects_shared_operation_once_per_page():
     ledger.regions["r1"].occurrence_ids.append("ro2")
     ledger.operations["o1"].source_occurrence_ids.append("ro2")
 
-    snapshot, lookup = _entry_snapshot(
-        ledger, _projected_region_names(ledger))
+    projected_names = _projected_region_names(ledger)
+    snapshot, lookup = _entry_snapshot(ledger, projected_names)
 
+    assert projected_names["ro1"] == projected_names["ro2"]
     assert len(snapshot["entries"]) == 1
     assert snapshot["entries"][0]["source_state_ids"] == ["s1", "s2"]
     assert lookup["o1", "s1"] == lookup["o1", "s2"] == "o1"

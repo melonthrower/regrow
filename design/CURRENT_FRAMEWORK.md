@@ -54,7 +54,8 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 身份，不审核或规划主 Agent。当前完成离线最小闭环、保存截图 Qwen 调用和桌面 Clock 的一次
 World → Alarms 真实跳转，但未完成桌面端连续遍历或移动端控制；resume 仍是明确缺口，不能把该入口描述为验收通过。
 运行结束会把新账本确定性投影到既有正式采集编译器，生成带区块与操作清单的采集图和能力图；编译成功不等于真实遍历通过。
-同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region。
+同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
+同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知 Operation 配对，
 框架只在配对项的 `action + target` 仍精确一致时立即复用；未配对的页面专属菜单、添加或设置操作即使同名也按 occurrence

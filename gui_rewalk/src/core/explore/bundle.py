@@ -22,13 +22,17 @@ def _projected_region_names(ledger: ExplorationLedger) -> Dict[str, str]:
         key = page.name.casefold(), occurrence.name.casefold()
         identities.setdefault(key, set()).add(occurrence.region_id)
     names: Dict[str, str] = {}
+    stable_names: Dict[Tuple[str, str], str] = {}
     for occurrence in ledger.occurrences.values():
         state = ledger.states[occurrence.state_id]
         page = ledger.pages[state.page_id]
         key = page.name.casefold(), occurrence.name.casefold()
-        names[occurrence.occurrence_id] = (
+        projected_name = (
             f"{occurrence.name} [{occurrence.region_id}]"
             if len(identities[key]) > 1 else occurrence.name)
+        owner_key = occurrence.region_id, page.page_id
+        names[occurrence.occurrence_id] = stable_names.setdefault(
+            owner_key, projected_name)
     return names
 
 

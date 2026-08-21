@@ -51,7 +51,8 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先完整清点新页面状态，
 再执行框架从 `Page State -> Region -> Operation` 账本派发的操作。唯一额外视觉角色只批量判断跨页区块
-身份，不审核或规划主 Agent。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
+身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
+任务队列为空后仍有一次最新截图补漏检查，`gaps=[]` 不再单独触发结束。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
 `complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
 `complete/gaps=[]`。该移动 run 首次 bundle 编译暴露同页 Region 别名归属错误，随后用不改写原证据的确定性投影修复
 重编译为 98 个元素、21 个能力。新内核仍没有独立 resume 入口；完成证书只表示结构账本闭合，不表示每个终态失败操作都成功执行。

@@ -92,7 +92,14 @@ class ExplorationRuntime:
                     "kind": "survey_page",
                     "instruction": "首次识别当前 Page/State，并提交完整 page_report",
                 }
-            return {"task": "none"}
+            return {
+                "kind": "completion_check",
+                "instruction": (
+                    "任务队列为空只表示已登记账本闭合。结束前再看最新截图："
+                    "若仍有未登记的前景区块或操作，补交当前 State 的完整 "
+                    "page_report；只有当前可见结构已经完整登记时才 finish=true。"
+                ),
+            }
         result: Dict[str, Any] = {
             "task_ref": task.task_id,
             "kind": task.kind,
@@ -114,6 +121,12 @@ class ExplorationRuntime:
                 "page_report；先令 page_report=null，但 screen 仍须按最新截图报告"
                 "当前位置的 known Page/State。根据截图和已知页面图用 purpose=route "
                 "返回 source_state_ref，真实到达后再完成清点。"
+            )
+        elif task.kind == "survey_page":
+            result["instruction"] = (
+                "只清点最新截图中的全部前景目标应用区块和操作，不执行功能。"
+                "若这是动作后出现的菜单、弹层、面板、展开区或选择模式，"
+                "它是当前待清点结构；先完整登记，不能沿用旧 State 或先关闭。"
             )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)
@@ -157,8 +170,9 @@ class ExplorationRuntime:
             else:
                 result["instruction"] = (
                     "该操作已经由框架派发，本轮就是页面清单后的执行轮，"
-                    "不要再等待下一轮派发。目标可用时直接 purpose=execute；"
-                    "仍需定位、导航或恢复时执行对应准备动作。"
+                    "不要再等待下一轮派发。先在最新截图中确认精确目标确实可见；"
+                    "可见时直接 purpose=execute，不可见时用 route/recover 找到它，"
+                    "不能沿用旧 State 的坐标。"
                 )
         return result
 

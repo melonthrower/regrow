@@ -160,14 +160,12 @@ class QwenExplorerAgent:
         payload: Dict[str, Any],
         screenshots: Sequence[bytes],
     ) -> Dict[str, Any]:
-        user_prompt = (
-            REGION_IDENTITY_PROMPT
-            + "\n输入：\n"
-            + json.dumps(payload, ensure_ascii=False, indent=2)
-        )
+        user_prompt = "输入：\n" + json.dumps(
+            payload, ensure_ascii=False, indent=2)
         return self._call(
             role="modular_region_identity",
-            system_prompt=schema_instruction(REGION_IDENTITY_SCHEMA),
+            system_prompt=(REGION_IDENTITY_PROMPT
+                           + schema_instruction(REGION_IDENTITY_SCHEMA)),
             user_prompt=user_prompt,
             screenshots=screenshots,
         )

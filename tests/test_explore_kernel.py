@@ -131,6 +131,26 @@ def test_agent_gives_precise_correction_for_schema_envelope():
     assert "不要输出 JSON Schema 的 type/properties 外壳" in prompts[1]
 
 
+def test_region_identity_rules_use_static_system_prompt():
+    agent = object.__new__(QwenExplorerAgent)
+    captured = {}
+
+    def _call(**kwargs):
+        captured.update(kwargs)
+        return {"decisions": [], "reason": "没有当前区块。"}
+
+    agent._call = _call
+    agent.correspond_regions(
+        payload={"current_regions": [], "known_region_candidates": []},
+        screenshots=[],
+    )
+
+    assert "你只判断当前页面各区块" in captured["system_prompt"]
+    assert "更多选项" in captured["system_prompt"]
+    assert captured["user_prompt"].startswith("输入：")
+    assert "你只判断当前页面各区块" not in captured["user_prompt"]
+
+
 def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
     ledger = _seed_ledger()
     task = TaskScheduler().choose(ledger)
@@ -436,6 +456,12 @@ def test_contract_allows_empty_input_text():
     assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT
     assert "“日历”和“联系人”主导航必须 explore" in MAIN_SYSTEM_PROMPT
     assert "当前“收件箱”才可 record" in MAIN_SYSTEM_PROMPT
+    assert "打开菜单后先把菜单及全部稳定菜单项清点为新 State" in MAIN_SYSTEM_PROMPT
+    assert "会解锁后续核心操作的前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
+    assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
+    assert "已显示为可输入字段时用 input_text" in MAIN_SYSTEM_PROMPT
+    assert "仅翻页、筛选、切换显示方式或选择同质值" in MAIN_SYSTEM_PROMPT
+    assert "只选一个代表 explore，其余 record" in MAIN_SYSTEM_PROMPT
     pending_status = render_status_bar(
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",
@@ -457,6 +483,13 @@ def test_contract_allows_empty_input_text():
         active_ledger, active_task, system_scope="target")
     assert "上一动作无可见效果，当前操作任务仍未结束" in active_status
     assert "current_task_result=deferred/failed" in active_status
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ExplorationLedger()
+    runtime.ledger.current_state_id = "s1"
+    completion_view = runtime._task_view(None)
+    assert completion_view["kind"] == "completion_check"
+    assert "任务队列为空只表示已登记账本闭合" in completion_view["instruction"]
 
     stale = _turn(
         screen=_known_screen(),

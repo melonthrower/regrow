@@ -201,6 +201,51 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
     assert "连续 3 次" in runtime._validate_action(task, repeated_route)
 
 
+def test_survey_task_routes_back_to_its_source_state():
+    ledger = _seed_ledger()
+    survey = ledger.survey_task("s1")
+    survey.status = "active"
+    ledger.current_task_id = survey.task_id
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p1", name="菜单已关闭",
+        summary="当前不在待调查菜单", screenshot_ref="screenshots/s2.png",
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.current_state_id = "s2"
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "desktop"
+    runtime.ledger = ledger
+
+    task_view = runtime._task_view(survey)
+    status = render_status_bar(ledger, survey, system_scope="target")
+    assert "不要重复提交当前位置的 page_report" in task_view["instruction"]
+    assert "purpose=route 返回 source_state_ref" in task_view["instruction"]
+    assert "先导航回待清点状态" in status
+
+    route = parse_turn(_turn(
+        screen={**_known_screen(), "state_ref": "s2", "state_name": "菜单已关闭"},
+        action={
+            "kind": "click", "purpose": "route", "target": "更多选项",
+            "point_1000": [900, 100], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "",
+        },
+    ), has_pending_action=False).action
+    assert runtime._validate_action(survey, route) == ""
+
+    wrong_survey = parse_turn(_turn(
+        screen={**_known_screen(), "state_ref": "s2", "state_name": "菜单已关闭"},
+        action={
+            "kind": "scroll", "purpose": "survey", "target": "当前内容",
+            "point_1000": [500, 500], "text": "", "direction": "up",
+            "amount": 300, "operation_ref": "",
+        },
+    ), has_pending_action=False).action
+    issue = runtime._validate_action(survey, wrong_survey)
+    assert "当前调查任务属于 s1" in issue
+    assert "purpose=route" in issue
+
+
 def test_page_state_mismatch_names_the_correct_owner():
     ledger = _seed_ledger()
     ledger.pages["p2"] = ledger.pages["p1"].__class__(

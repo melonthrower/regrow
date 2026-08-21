@@ -17,6 +17,11 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
     if task.kind == "survey_page":
         state = ledger.states.get(task.state_id)
         page = ledger.pages.get(state.page_id) if state else None
+        if ledger.current_state_id != task.state_id:
+            return (
+                f"先导航回待清点状态 {page.name if page else task.state_id} / "
+                f"{state.name if state else task.state_id}，再完成页面清点"
+            )
         return f"清点页面 {page.name if page else task.state_id} / {state.name if state else ''}"
     operation = ledger.operations.get(task.operation_id)
     if operation is None:

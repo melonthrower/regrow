@@ -12,6 +12,9 @@
 - `route`：寻找当前 Operation 的已知来源状态；
 - `recover`：处理遮挡或恢复目标应用。
 
+未完成的页面清点任务若暂时离开来源 State，也可用 `route` 返回待清点状态；在其他 State 继续 `survey`
+或重复提交页面清单会被拒绝。该路由只恢复调查位置，不结算任何 Operation。
+
 `execute` 必须绑定当前状态栏给出的 `operation_ref`，且动作类型必须与该 Operation 的清单一致。
 聚焦、定位或导航等准备步骤使用 `purpose=route`，保持原任务 active；框架不另设点击语义复核器。
 若主 Agent 试图用另一动作类型替换当前 Operation，纠正会明确要求按已登记的动作类型和编号执行；若最新截图已证明

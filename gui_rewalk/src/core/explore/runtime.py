@@ -103,6 +103,13 @@ class ExplorationRuntime:
         if source_page is not None:
             result["source_page_ref"] = source_page.page_id
             result["source_page_name"] = source_page.name
+        if (task.kind == "survey_page"
+                and self.ledger.current_state_id != task.state_id):
+            result["instruction"] = (
+                "当前已经离开本调查任务的来源状态。不要重复提交当前位置的 "
+                "page_report；先令 page_report=null，并根据截图和已知页面图用 "
+                "purpose=route 返回 source_state_ref，真实到达后再完成清点。"
+            )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)
             region = self.ledger.regions.get(
@@ -549,13 +556,23 @@ class ExplorationRuntime:
                     "参数；若截图和历史已足以证明不可行，使用 "
                     "current_task_result=failed 记录原因并释放任务。"
                 )
-        if task.kind == "survey_page" and action.purpose not in {"survey", "recover"}:
-            return (
-                "页面清点任务不能执行功能或导航操作。若当前页面已经清点完整，"
-                "请提交 page_report.survey_complete=true 且 action=null；框架保存"
-                "清单后会在下一轮派发已登记操作。若仍未完整，只能执行 "
-                "purpose=survey/recover 的观察动作。"
-            )
+        if task.kind == "survey_page":
+            away_from_source = self.ledger.current_state_id != task.state_id
+            allowed = {"route", "recover"} if away_from_source else {
+                "survey", "recover"}
+            if action.purpose not in allowed:
+                if away_from_source:
+                    return (
+                        f"当前调查任务属于 {task.state_id}，当前位置是 "
+                        f"{self.ledger.current_state_id}；请先用 purpose=route 返回"
+                        "来源状态，再提交该状态的完整 page_report。"
+                    )
+                return (
+                    "页面清点任务不能执行功能或导航操作。若当前页面已经清点完整，"
+                    "请提交 page_report.survey_complete=true 且 action=null；框架保存"
+                    "清单后会在下一轮派发已登记操作。若仍未完整，只能执行 "
+                    "purpose=survey/recover 的观察动作。"
+                )
         if task.kind == "explore_operation":
             operation = self.ledger.operations.get(task.operation_id)
             source_states = {
@@ -770,6 +787,24 @@ class ExplorationRuntime:
 
             page_report = turn.page_report
             current_state = self.ledger.states.get(self.ledger.current_state_id)
+            if (page_report is not None
+                    and task is not None
+                    and task.kind == "survey_page"
+                    and self.ledger.current_state_id != task.state_id):
+                self.correction = (
+                    f"当前任务要清点 {task.state_id}，但当前位置是 "
+                    f"{self.ledger.current_state_id}；不能用当前位置的重复清单结算"
+                    "另一个状态。请令 page_report=null，并用 purpose=route 返回"
+                    "任务来源状态。"
+                )
+                self.ledger.event(
+                    "survey_report_wrong_state_rejected",
+                    task_id=task.task_id,
+                    source_state_id=task.state_id,
+                    current_state_id=self.ledger.current_state_id,
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
             if (page_report is not None
                     and task is not None
                     and task.kind == "explore_operation"

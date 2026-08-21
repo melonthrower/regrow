@@ -210,6 +210,21 @@ def test_page_state_mismatch_names_the_correct_owner():
     assert "状态 s1 属于页面 p1（Stopwatch），不是 p2" in result.issue
 
 
+def test_operation_attempt_budget_records_failure_and_releases_task():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    task.attempt_count = 12
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+
+    assert runtime._fail_exhausted_task(task) is True
+    assert task.status == "failed"
+    assert ledger.operations[task.operation_id].status == "failed"
+    assert ledger.current_task_id == ""
+    assert ledger.events[-1]["kind"] == "operation_attempt_budget_exhausted"
+
+
 def test_exact_operation_can_execute_in_visible_reused_region():
     ledger = _seed_ledger()
     ledger.states["s2"] = PageState(

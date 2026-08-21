@@ -29,6 +29,9 @@ from .status import (
 from .tasks import TaskScheduler, task_source_states
 
 
+MAX_OPERATION_ATTEMPTS = 12
+
+
 @dataclass(frozen=True)
 class ExplorationResult:
     status: str
@@ -297,8 +300,30 @@ class ExplorationRuntime:
             target_state_id=attempt.target_state_id,
             after_ref=frame_ref,
         )
+        self._fail_exhausted_task(task)
         self.pending_attempt_id = ""
         self.pending_before = b""
+
+    def _fail_exhausted_task(self, task: Optional[Task]) -> bool:
+        if (task is None
+                or task.kind != "explore_operation"
+                or task.status != "active"
+                or task.attempt_count < MAX_OPERATION_ATTEMPTS):
+            return False
+        reason = (
+            f"当前操作已执行 {task.attempt_count} 次真实尝试仍未完成；"
+            "为避免单个任务耗尽全局动作预算，记录为 failed 并继续其他任务。"
+        )
+        self.scheduler.settle(
+            self.ledger, task, result="failed", reason=reason)
+        self.ledger.event(
+            "operation_attempt_budget_exhausted",
+            task_id=task.task_id,
+            operation_id=task.operation_id,
+            attempt_count=task.attempt_count,
+            reason=reason,
+        )
+        return True
 
     def _region_identity_payload(
         self,

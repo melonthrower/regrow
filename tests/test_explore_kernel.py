@@ -453,6 +453,22 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert len(repeated.ledger.pages) == 1
     assert len(repeated.ledger.states) == 1
 
+    same_name_new_page = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_new_screen(),
+            "page_ref": "",
+            "state_ref": "",
+            "state_name": "另一个状态",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/same-name.png",
+    )
+    assert not same_name_new_page.ok
+    assert "p1（Stopwatch）" in same_name_new_page.issue
+    assert "identity=known" in same_name_new_page.issue
+    assert len(same_name_new_page.ledger.pages) == 1
+    assert len(same_name_new_page.ledger.states) == 1
+
     assert ledger.states["s1"].survey_complete is True
     assert ledger.operations["o1"].status == "pending"
     assert ledger.operation_task("o1").status == "pending"

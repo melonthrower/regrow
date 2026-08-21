@@ -19,6 +19,10 @@ class LocationResult:
     created_state: bool = False
 
 
+def _name_key(value: str) -> str:
+    return " ".join(str(value or "").casefold().split())
+
+
 def bind_screen(
     ledger: ExplorationLedger,
     screen: ScreenReport,
@@ -70,6 +74,20 @@ def bind_screen(
                     f"要新增状态的页面编号 {screen.page_ref} 不存在。"))
             page_id = page.page_id
         else:
+            same_name = [
+                page for page in staged.pages.values()
+                if _name_key(page.name) == _name_key(screen.page_name)
+            ]
+            if same_name:
+                existing = "、".join(
+                    f"{page.page_id}（{page.name}）" for page in same_name)
+                return LocationResult(False, ledger, issue=(
+                    f"拟新增页面名称“{screen.page_name}”与已登记页面 "
+                    f"{existing} 精确同名。框架不会仅凭名称自动合并，也不会"
+                    "再建立同名 Page；若当前截图属于其中一个页面，请改用 "
+                    "identity=known 及其精确 page_ref/state_ref；若确实是不同"
+                    "主要功能页面，请给出能稳定区分功能目的地的页面名称。"
+                ))
             page_id = staged.mint("page")
             staged.pages[page_id] = Page(
                 page_id=page_id,

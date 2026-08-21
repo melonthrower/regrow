@@ -464,7 +464,10 @@ def test_contract_allows_empty_input_text():
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
     assert "已显示为可输入字段时用 input_text" in MAIN_SYSTEM_PROMPT
     assert "仅翻页、筛选、切换显示方式或选择同质值" in MAIN_SYSTEM_PROMPT
+    assert "即使标题、时间、联系人或内容值不同" in MAIN_SYSTEM_PROMPT
+    assert "只在部分项出现且效果不同的操作仍单独登记" in MAIN_SYSTEM_PROMPT
     assert "只选一个代表 explore，其余 record" in MAIN_SYSTEM_PROMPT
+    assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT
     pending_status = render_status_bar(
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",
@@ -488,6 +491,11 @@ def test_contract_allows_empty_input_text():
     assert "current_task_result=deferred/failed" in active_status
 
     runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = active_ledger
+    operation_view = runtime._task_view(active_task)
+    assert "可见且能直接接收交互" in operation_view["instruction"]
+    assert "前景临时层会截获交互" in operation_view["instruction"]
+
     runtime.ledger = ExplorationLedger()
     runtime.ledger.current_state_id = "s1"
     completion_view = runtime._task_view(None)

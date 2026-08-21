@@ -150,9 +150,9 @@ class ExplorationRuntime:
                 if same_region_visible:
                     result["instruction"] = (
                         "当前状态含有同一规范区块，但该操作最初登记在其他状态。"
-                        "请依据最新截图核对精确控件及其当前含义：若目标确实可见且"
-                        "含义一致，可直接 purpose=execute；若不存在或含义已变，"
-                        "用 purpose=route 返回来源状态。不能仅凭位置相似执行。"
+                        "请依据最新截图核对精确控件及其当前含义：若目标可见、含义一致"
+                        "且能直接接收交互，可 purpose=execute；若不存在、含义已变或"
+                        "前景临时层会截获交互，用 route/recover 准备后再执行。"
                     )
                 else:
                     result["instruction"] = (
@@ -170,9 +170,9 @@ class ExplorationRuntime:
             else:
                 result["instruction"] = (
                     "该操作已经由框架派发，本轮就是页面清单后的执行轮，"
-                    "不要再等待下一轮派发。先在最新截图中确认精确目标确实可见；"
-                    "可见时直接 purpose=execute，不可见时用 route/recover 找到它，"
-                    "不能沿用旧 State 的坐标。"
+                    "不要再等待下一轮派发。先在最新截图中确认精确目标可见且能直接"
+                    "接收交互；满足时用 purpose=execute，不可见、被遮挡或前景临时层"
+                    "会截获交互时用 route/recover 准备后再执行，不能沿用旧 State 的坐标。"
                 )
         return result
 

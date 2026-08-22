@@ -5,9 +5,11 @@
 `runtime.py` 只编排固定顺序：前景检查、选择任务、调用主 Agent、绑定 Page/State、结算上一动作、写页面清单、
 按需调用区块身份判断、验证并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
 
-区块身份调用只把候选代表 State 中、已由真实 `execute` 成功结算的 `ActionAttempt.visible_result` 投影为候选
-Operation 的 `verified_result`；它不复制整段动作历史或所有结果截图。Reviewer 即使提出配对，runtime 也要求这个字段非空，
-否则仅记录忽略该配对，仍可提交 Region 复用。
+区块身份调用把当前和候选 occurrence 所属的 `RegionVariant`、本地 Operation 及完整截图交给 Reviewer；候选代表 State 中
+已由真实 `execute` 成功结算的 `ActionAttempt.visible_result` 另投影为最小 `verified_result`，不复制整段动作历史。
+Reviewer 的显式配对可用 `reuse_level=identity` 先共享 Region 级 canonical Operation，而不继承任务或结果；
+`reuse_level=result` 才要求候选本地 Operation 已是 `verified` 且 `verified_result` 非空。缺少结果时 runtime 降级为
+`identity` 并记录事件，不把结果写成已验证。
 
 页面清点可以在同一轮先保存不完整清单并继续执行一个 `survey/recover` 观察动作；刚建立的当前页面调查
 任务会立即绑定该动作。观察无效后无需重复提交同一份部分清单，也可调整参数继续观察。只有没有继续观察
@@ -36,21 +38,22 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 
 ## 当前产物
 
-- `exploration_ledger.json`：页面、状态、区块 occurrence、规范区块、操作、任务、动作和连接；
+- `exploration_ledger.json`：`modular_exploration.v2` 页面、状态、canonical Region、Region Variant、occurrence、
+  Region 级 CanonicalOperation、Variant 本地 Operation、任务、动作和连接；
 - `events.jsonl`：按序保存结构更新、动作和恢复事实；
 - `screenshots/`：每轮完整截图；
 - `action_attempts/<attempt>/before.png|after.png`：动作证据；
 - `action_attempts/<attempt>/anchor.png`：首次真实落点周围的候选点击锚点；账本同一 ActionAttempt 保存
   `anchor_ref/anchor_offset_px`，只有成功 Transition 才可消费；
 - `_modular_debug.jsonl`：Qwen 输入、原始输出和 token 使用；
-- `modular_completion.json`：完成状态、数量、gap 和 bundle 状态。
+- `modular_completion.json`：`modular_completion.v2` 完成状态、canonical/本地数量、gap 和 bundle 状态。
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 
 runtime 会在已确认帧上先尝试已验证路线的唯一锚点重定位。命中时直接投递首跳并跳过本轮主 Agent；下一轮仍把 before/after
 交给主 Agent 结算和确认落地。该快路径目前只减少重复路线入口的定位轮，不减少首次 Page/State 清点、跨页 Region Reviewer
-或动作结果 VLM；不能把一次命中折算成全局 token 降幅。Operation 的待验证复用候选写在自身
-`reuse_candidate_operation_id`，只有双边成功动作的主要视觉变化也一致时才确定性合并。
+或动作结果 VLM；不能把一次命中折算成全局 token 降幅。新 Operation 身份主链使用 Reviewer 的
+`identity/result` 分级；旧 `reuse_candidate_operation_id` 与双边视觉变化比较只保留为已有候选的兼容核对路径。
 
 当前完成报告只证明新账本闭合，不冒充旧 `completion.json`。最终产物即使编译成功，也不能替代桌面端和
 移动端 Clock 的真实遍历验收。
@@ -61,9 +64,10 @@ runtime 会在已确认帧上先尝试已验证路线的唯一锚点重定位。
 同页且有前后状态的已验证功能操作可形成可见状态变化证据，跨页跳转只作为导航证据。
 若同一 Page 的不同规范 Region 在不同 State 中使用了相同显示名，投影只在编译快照中追加各自 `region_ref` 以保持 occurrence 唯一；
 不会据此合并 Region，也不会改写探索账本或 VLM 上下文。
-同一规范 Operation 在同一 Page 的多个 State 出现时，入口清单只输出一条并汇总全部来源 State；页面内 occurrence
-名称变化先归一为该规范 Region 在该 Page 的稳定投影名，不会再为同一 Operation 生成重复入口，也不会让聚合后的
-来源 State 指向另一个 occurrence 名。跨 Page 出现时仍各自保留页面级入口引用。
+同一 `CanonicalOperation` 在同一 Page 的多个 Variant 出现时，入口清单只输出一条并汇总全部来源 State，同时写出
+`variant_operation_refs` 追溯各本地 Operation；页面内 occurrence 名称变化先归一为该 canonical Region 在该 Page 的
+稳定投影名。跨 Page 出现时仍各自保留页面级入口引用。`modular_completion.json` 的 `operations` 计数 canonical
+Operation，另用 `operation_bindings` 和 `region_variants` 报告本地证据规模。
 
 ## 当前真实结果
 

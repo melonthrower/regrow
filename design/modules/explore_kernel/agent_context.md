@@ -4,9 +4,10 @@
 
 主 Agent 系统提示只说明最终产物、页面清点顺序、区块/操作抽象、三种处理方式、动作证据和安全边界，
 附短正反例。区块身份角色也把稳定的身份与操作复用原则放在自己的系统提示中；其用户消息只传本轮区块数据。
-两者都不写应用、页面或具体控件专用规则。输出 JSON Schema 随各自静态前缀发送，便于复用缓存。Region Reviewer 的候选
-Operation 另有最小的 `verified_result`：只在候选代表 State 的真实成功动作已由前后图结算时出现；它是操作复用的必要证据，
-不是主 Agent 每轮上下文的一部分。
+两者都不写应用、页面或具体控件专用规则。输出 JSON Schema 随各自静态前缀发送，便于复用缓存。Region Reviewer 同时看到
+当前/候选 Variant 编号、本 Variant 的本地 Operation 和两张完整截图。候选 Operation 另有最小的 `verified_result`：
+只在候选代表 State 的真实成功动作已由前后图结算时出现。它是 `reuse_level=result` 的必要证据，但不是
+`reuse_level=identity` 的前置条件，也不是主 Agent 每轮上下文的一部分。
 
 ## 动态输入
 
@@ -25,7 +26,9 @@ Operation 另有最小的 `verified_result`：只在候选代表 State 的真实
 操作任务的当前位置只增加来源 State 及其所属 Page 的编号和名称，供主 Agent 路由和回填已知状态；不复制来源页清单。
 派发目标不仅要在最新截图中可见，还必须能直接接收交互；打开的菜单或模态弹层仍在前景时，即使背景控件未被几何遮挡，
 主 Agent 也先以 `recover` 和空 Operation 编号关闭临时层，原任务保持未结算，下一轮再执行。
-主 Agent 的页面清单不含持久区块编号；编号由框架分配，跨页复用由区块身份模块单独判断。
+主 Agent 的页面清单不含持久区块编号；Region、Variant、本地 Operation 和 canonical Operation 编号由框架分配，
+跨页复用由区块身份模块单独判断。当前页面回显同时给出 `variant_ref`、本地 `operation_ref` 和
+`canonical_operation_ref`，但主 Agent 执行动作仍只引用当前任务的本地 `operation_ref`。
 除操作 target 保留截图原文和区分功能所需的最小上下文外，名称、摘要、策略和理由用中文。
 系统提示中的“已知页面”只以本轮输入的页面图为准，不允许主 Agent 用应用常识把尚未登记的主要页面导航
 降为 `record`；目标 Page 不在图中时必须保留为 `explore`。系统提示用一个与目标应用无关的短主导航正例

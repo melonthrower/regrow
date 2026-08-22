@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-20
+最后更新：2026-08-22
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -50,7 +50,9 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 `--modular-explore` 是 2026-08-21 起在独立分支实现的新探索内核入口。代码位于
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先完整清点新页面状态，
-再执行框架从 `Page State -> Region -> Operation` 账本派发的操作。唯一额外视觉角色只批量判断跨页区块
+再执行框架从 `Page State -> canonical Region -> Region Variant -> local Operation`
+账本派发的操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant
+仍保留自己的本地 Operation、任务、状态和结果。唯一额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
 任务队列为空后仍有一次最新截图补漏检查，`gaps=[]` 不再单独触发结束。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
 `complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
@@ -60,19 +62,23 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
-共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知 Operation 配对，
-框架只在配对项的 `action` 仍一致时立即复用；`target` 可使用具体样本与代表操作的不同文字，合并后保留已有规范名称，
-但框架不做模糊匹配。未配对的页面专属菜单、添加或设置操作即使同名也按 occurrence 分别保留。配对操作中任一 occurrence
-的开放探索状态优先于另一 occurrence 的 `recorded`；只有真实 `verified` 或
-明确终态才能消除待探索任务，避免未点击的跨页导航被记录状态伪关闭。
-Operation 的最终跨页复用现在要求两边各有一次真实成功点击结果。Reviewer 可在候选侧已有结果、当前侧尚未执行时保存
-待验证配对；Region 可以先复用，当前 Operation 仍保持独立任务。当前侧成功后，runtime 只在两次 before/after 的主要
-可见变化通过保守的本地视觉比较时合并 Operation；不一致或无法比较就保持两条，不再只凭一边结果提前关闭任务。
+共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
+框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。
+配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
+Region 级 `CanonicalOperation`，各 Variant 的任务、状态和结果不继承；`result` 只有在候选侧已有真实
+`verified_result`，且 Reviewer 从两张完整截图、控件职责、选中状态、当前步骤和前景层级确认直接效果不可能随
+Variant 改变时才允许复用结果并关闭当前本地任务。候选没有真实结果却请求 `result` 时，runtime 自动降级为
+`identity`，不撤销 Region 或 Operation 身份判断。
+未配对的页面专属菜单、添加或设置操作继续是不同 `CanonicalOperation`。同一导航标签在一边已选中、另一边未选中时
+可以共享身份但不能共享结果；分步选择器的开始日期与结束日期职责不同，不能配对。模态层后的变暗背景控件不是当前
+可执行 Operation，不能借共享身份跳过恢复。2026-08-22 的真实 Clock 双图 Qwen 探针已覆盖这些正反例；当前新合同只完成
+离线模型探针和聚焦测试，尚未据此重新声明桌面或移动端 live traversal 验收。
 每次有坐标的点击还会保存局部 `anchor.png`。当当前位置完整截图与上一轮 VLM 已确认帧字节完全相同、图中存在通往任务
 来源 State 的已验证有向路线、首跳来自成功点击且锚点的灰度和边缘匹配都唯一时，runtime 可直接重放该首跳，省去这一轮
 主 Agent 的入口定位；动作后的页面身份和可见结果仍由下一轮 VLM 用前后图确认。锚点不决定 Page/Region 身份，重复图标、
 页面自然变化、前景层变化、低分或多处匹配均回退主 Agent。
-新内核的 Operation 身份使用“可执行动作类型 + 语义控件名”；功能任务只有同类型 `execute` 动作才能结算，
+新内核的本地 Operation 使用“可执行动作类型 + 当前 Variant 中的语义控件名”；跨 Variant 的
+`CanonicalOperation` 只由 Region Reviewer 的显式配对建立。功能任务只有同类型 `execute` 动作才能结算，
 聚焦、定位和导航等准备动作只保持任务 active。来源 State 用于调度与路线提示；若当前 State 仍出现同一规范 Region，
 主 Agent 可根据最新截图确认精确控件、含义一致且能直接接收交互后执行；打开的菜单或模态弹层仍在前景时，即使背景控件
 未被几何遮挡也先用 `recover` 关闭临时层，原任务保持 active。框架不因旧状态编号强制绕回。通往尚未登记主要 Page 的顶层导航按待探索操作登记。

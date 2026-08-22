@@ -7,7 +7,14 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .contracts import OperationReport, PageReport, RegionReport
 from .ledger import ExplorationLedger
-from .models import Operation, Region, RegionOccurrence, Task
+from .models import (
+    CanonicalOperation,
+    Operation,
+    Region,
+    RegionOccurrence,
+    RegionVariant,
+    Task,
+)
 
 
 def _key(value: str) -> str:
@@ -38,14 +45,12 @@ def _find_occurrence(
 
 def _find_operation(
     ledger: ExplorationLedger,
-    region_id: str,
-    occurrence_id: str,
+    variant_id: str,
     report: OperationReport,
 ) -> Optional[Operation]:
     signature = _operation_signature(report.action, report.target)
     matches = [
-        item for item in ledger.region_operations(region_id)
-        if occurrence_id in item.source_occurrence_ids
+        item for item in ledger.variant_operations(variant_id)
         if _operation_signature(item.action, item.target) == signature
     ]
     return matches[0] if len(matches) == 1 else None
@@ -117,6 +122,13 @@ def apply_page_report(
             )
             staged.regions[region_id] = region
             new_region_ids.append(region_id)
+            variant_id = staged.mint("region_variant")
+            variant = RegionVariant(
+                variant_id=variant_id,
+                region_id=region_id,
+            )
+            staged.region_variants[variant_id] = variant
+            region.variant_ids.append(variant_id)
             occurrence_id = staged.mint("occurrence")
             occurrence = RegionOccurrence(
                 occurrence_id=occurrence_id,
@@ -124,13 +136,16 @@ def apply_page_report(
                 state_id=state_id,
                 name=region_report.name,
                 summary=region_report.summary,
+                variant_id=variant_id,
             )
             staged.occurrences[occurrence_id] = occurrence
             state.region_occurrence_ids.append(occurrence_id)
             region.occurrence_ids.append(occurrence_id)
+            variant.occurrence_ids.append(occurrence_id)
         else:
             occurrence.name = region_report.name
             occurrence.summary = region_report.summary
+        variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
         seen_occurrences.append(occurrence.occurrence_id)
         seen_operations.setdefault(occurrence.region_id, set())
         reported_operations.setdefault(occurrence.region_id, set())
@@ -139,9 +154,7 @@ def apply_page_report(
             action = _key(item.action)
             action_counts[action] = action_counts.get(action, 0) + 1
         existing_by_action: Dict[str, List[Operation]] = {}
-        for item in staged.region_operations(occurrence.region_id):
-            if occurrence.occurrence_id not in item.source_occurrence_ids:
-                continue
+        for item in staged.variant_operations(variant.variant_id):
             existing_by_action.setdefault(_key(item.action), []).append(item)
 
         for operation_report in region_report.operations:
@@ -153,8 +166,7 @@ def apply_page_report(
                     f"{operation_report.action} {operation_report.target}”。"))
             reported_operations[occurrence.region_id].add(reported_signature)
             operation = _find_operation(
-                staged, occurrence.region_id, occurrence.occurrence_id,
-                operation_report)
+                staged, variant.variant_id, operation_report)
             if operation is None:
                 same_action = existing_by_action.get(
                     _key(operation_report.action), [])
@@ -173,10 +185,26 @@ def apply_page_report(
                     target=operation_report.target,
                     status=desired,
                     reason=operation_report.reason,
+                    variant_id=variant.variant_id,
                 )
                 staged.operations[operation_id] = operation
                 staged.regions[occurrence.region_id].operation_ids.append(
                     operation_id)
+                variant.operation_ids.append(operation_id)
+                canonical_operation_id = staged.mint(
+                    "canonical_operation")
+                identity = CanonicalOperation(
+                    canonical_operation_id=canonical_operation_id,
+                    region_id=occurrence.region_id,
+                    action=operation.action,
+                    target=operation.target,
+                    operation_ids=[operation_id],
+                )
+                staged.canonical_operations[canonical_operation_id] = identity
+                staged.regions[
+                    occurrence.region_id].canonical_operation_ids.append(
+                        canonical_operation_id)
+                operation.canonical_operation_id = canonical_operation_id
                 existing_by_action.setdefault(
                     _key(operation.action), []).append(operation)
             elif (state.inventory_passes == 0
@@ -187,6 +215,14 @@ def apply_page_report(
                 _operation_signature(operation.action, operation.target))
             if occurrence.occurrence_id not in operation.source_occurrence_ids:
                 operation.source_occurrence_ids.append(occurrence.occurrence_id)
+            operation.variant_id = operation.variant_id or variant.variant_id
+            identity = staged.ensure_operation_identity(
+                operation.operation_id)
+            if identity.operation_ids == [operation.operation_id]:
+                identity.action = operation.action
+                identity.target = operation.target
+            if operation.operation_id not in variant.operation_ids:
+                variant.operation_ids.append(operation.operation_id)
             _ensure_operation_task(staged, operation, state_id=state_id)
 
     omitted_regions = [
@@ -204,10 +240,10 @@ def apply_page_report(
     omitted_operations: List[str] = []
     for occurrence in staged.state_occurrences(state_id):
         signatures = seen_operations.get(occurrence.region_id, set())
-        for operation in staged.region_operations(occurrence.region_id):
-            if (occurrence.occurrence_id in operation.source_occurrence_ids
-                    and _operation_signature(
-                        operation.action, operation.target) not in signatures):
+        variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
+        for operation in staged.variant_operations(variant.variant_id):
+            if (_operation_signature(
+                    operation.action, operation.target) not in signatures):
                 omitted_operations.append(
                     f"{operation.operation_id}（{operation.action} {operation.target}）")
     if omitted_operations:

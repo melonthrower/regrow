@@ -1,8 +1,9 @@
 # 模块化探索内核索引
 
-最后更新：2026-08-21
+最后更新：2026-08-22
 
-状态：桌面与移动端 Clock 的连续真实遍历均已闭合；桌面 bundle 原 run 编译成功，移动闭合账本在确定性投影修复后独立重编译成功。
+状态：桌面与移动端 Clock 的既有连续真实遍历均已闭合；2026-08-22 新增的 Region Variant / CanonicalOperation
+合同已通过真实 Clock 截图 Qwen 探针和离线聚焦测试，尚未完成新合同下的连续真实重跑。
 
 ## 目标
 
@@ -41,8 +42,9 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
   -> 系统前景归属
   -> 主 Agent 报告 Page/State
   -> 新 State 先完成整页清点
-  -> 批量复用相邻页面的共享区块
-  -> 按已验证图距离选择一个操作任务
+  -> 为 occurrence 建立 Region Variant 和本地 Operation
+  -> 批量复用共享 Region，并分级共享 CanonicalOperation 身份/结果
+  -> 按已验证图距离选择一个 Variant 本地操作任务
   -> 主 Agent 自行路由、定位并执行一个动作
   -> 下一轮用动作前后截图结算
   -> 保存真实连接并继续

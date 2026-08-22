@@ -61,6 +61,9 @@ def _region_snapshot(
             continue
         groups.append({
             "region_ref": region.region_id,
+            "variant_refs": list(region.variant_ids),
+            "canonical_operation_refs": list(
+                region.canonical_operation_ids),
             "representative": occurrences[0],
             "occurrences": occurrences[1:],
         })
@@ -79,41 +82,70 @@ def _entry_snapshot(
 ) -> tuple[Dict[str, Any], Dict[Tuple[str, str], str]]:
     entries: List[Dict[str, Any]] = []
     lookup: Dict[Tuple[str, str], str] = {}
-    for operation in ledger.operations.values():
+    for identity in ledger.canonical_operations.values():
+        bindings = [
+            ledger.operations[item]
+            for item in identity.operation_ids
+            if item in ledger.operations
+        ]
+        if not bindings:
+            continue
         grouped: Dict[str, Dict[str, Any]] = {}
-        for occurrence_id in operation.source_occurrence_ids:
-            occurrence = ledger.occurrences[occurrence_id]
-            state = ledger.states[occurrence.state_id]
-            page = ledger.pages[state.page_id]
-            record = grouped.setdefault(page.page_id, {
-                "page_name": page.name,
-                "region_name": projected_names[occurrence_id],
-                "state_ids": [],
-            })
-            record["state_ids"].append(state.state_id)
+        for operation in bindings:
+            for occurrence_id in operation.source_occurrence_ids:
+                occurrence = ledger.occurrences[occurrence_id]
+                state = ledger.states[occurrence.state_id]
+                page = ledger.pages[state.page_id]
+                record = grouped.setdefault(page.page_id, {
+                    "page_name": page.name,
+                    "region_name": projected_names[occurrence_id],
+                    "state_ids": [],
+                    "operation_ids": [],
+                    "operation_state_ids": {},
+                })
+                record["state_ids"].append(state.state_id)
+                if operation.operation_id not in record["operation_ids"]:
+                    record["operation_ids"].append(operation.operation_id)
+                record["operation_state_ids"].setdefault(
+                    operation.operation_id, []).append(state.state_id)
         multiple = len(grouped) > 1
         for page_id, record in grouped.items():
             entry_id = (
-                f"{operation.operation_id}_{page_id}"
-                if multiple else operation.operation_id)
+                f"{identity.canonical_operation_id}_{page_id}"
+                if multiple else identity.canonical_operation_id)
             unique_states = list(dict.fromkeys(record["state_ids"]))
+            page_bindings = [
+                ledger.operations[item] for item in record["operation_ids"]]
+            open_status = next((
+                status for status in ("active", "pending", "deferred")
+                if any(item.status == status for item in page_bindings)
+            ), "")
+            status = open_status or next((
+                status for status in (
+                    "verified", "recorded", "failed", "cancelled")
+                if any(item.status == status for item in page_bindings)
+            ), page_bindings[0].status)
             entries.append({
                 "entry_id": entry_id,
+                "canonical_operation_ref": identity.canonical_operation_id,
+                "variant_operation_refs": list(record["operation_ids"]),
                 "page_name": record["page_name"],
                 "region_name": record["region_name"],
-                "operation": operation.action,
+                "operation": identity.action,
                 "subject": record["region_name"],
-                "target": operation.target,
+                "target": identity.target,
                 "control_type": "control",
-                "status": operation.status,
+                "status": status,
                 "exploration_policy": (
-                    "record" if operation.status == "recorded" else "explore"),
+                    "record" if status == "recorded" else "explore"),
                 "source_state_id": unique_states[0],
                 "source_state_ids": unique_states,
                 "task_eligible": False,
             })
-            for state_id in unique_states:
-                lookup[operation.operation_id, state_id] = entry_id
+            for operation_id, state_ids in record[
+                    "operation_state_ids"].items():
+                for state_id in state_ids:
+                    lookup[operation_id, state_id] = entry_id
     return {
         "schema": "gui_rewalk.autonomous_entries.v3",
         "next_action": 1,

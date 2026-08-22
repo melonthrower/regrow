@@ -10,13 +10,12 @@
 
 1. 先取当前状态在已验证图中的相邻状态，再补入同一 Page 更早 State 中的其余规范区块，最后补入其余所有规范区块；
    保持这个顺序并去重，使跨 Page 共享组件不会因本页已有候选而永远不被比较。
-2. 输入当前完整截图、候选区块所在状态的代表截图，以及两边区块的名称、摘要和完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短 `verified_result`；没有该 State 的真实结果就留空。
+2. 输入当前完整截图、候选区块所在状态的代表截图，以及两边区块的名称、Variant 编号、摘要和本 Variant 的完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短 `verified_result`；没有该 State 的真实结果就留空。
 3. 每个当前区块必须得到 `reuse / separate / uncertain` 之一；选择 `reuse` 时另外列出确实共享的
-   当前/已知 Operation 配对。
+   当前/已知本地 Operation 配对，并为每对选择 `reuse_level=identity|result`。
 4. 只有模型明确 `reuse` 才复用既有 `region_ref`；证据不足保持独立。区块复用本身不自动复用其中的操作。
 
-上述稳定判断原则与输出合同放在该角色的系统提示中；每轮用户消息只携带本次区块表和截图，避免重复静态规则，
-也使“同名更多菜单没有结果证据时不得复用”等边界优先于单次输入中的相似外观。
+上述稳定判断原则与输出合同放在该角色的系统提示中；每轮用户消息只携带本次区块表和截图，避免重复静态规则。
 
 位置、形状、主题、相似布局和部分同名操作都不能单独证明相同。多个当前小区块若只是把一个已知完整组件拆开，
 只有它们合起来确实重构该完整组件时才可共同复用；单个片段不能借此复用完整组件，代码随后合并合法组的 occurrence。
@@ -26,29 +25,39 @@
 
 ## 操作复用
 
-区块确认相同后，仍只有同一次视觉判断明确配对的 Operation 才允许复用，代码再校验两边动作类型一致。
-具体样本名与代表名可以不同，例如“5:00 PM 闹钟的展开箭头”可复用“任一闹钟的展开箭头”；合并后保留既有规范名称，
-框架本身不按文字相似度猜测。共享区块中的同名控件若在不同页面打开不同的后续命令集合、添加或设置表面，不配对并分别保留；始终到达
-同一主要页面的全局导航入口可以配对。Reviewer 只有在候选 Operation 的 `verified_result` 非空，且当前可见控件、动作与该
-实际结果都相容时才可提出配对候选。当前 Operation 已有自己的 `verified_result` 时，两边结果还必须相容；当前侧尚未执行时，
-Region 的复用照常提交，但当前 Operation 只保存 `reuse_candidate_operation_id` 并继续保持独立任务。它在当前 State 真实成功后，
-runtime 从两边 ActionAttempt 的 before/after 提取最大稳定变化区，只有尺寸比例、灰度相关性和边缘相关性都通过保守门槛才合并；
-否则清除候选并保留两条 Operation。框架因此不能用“控件角色相同、结果可能相同”或单边结果替代双边正证据。静态、没有操作的区块仍按
-Region 身份证据判断，不引入一个由模型声明“绝不可能不同”的例外。Reviewer 优先用当前 Page 的既有 occurrence 作为候选，没有时才使用
-该规范区块的其他代表 occurrence，避免拿别页的页面专属操作作比较。
-同一控件在状态推进后直接职责改变时，如分步选择器先选开始值、再选结束值，Region 可以复用，
-但两个 Operation 不配对。这使后一 State 仍有独立任务，不会被前一步的成功结果提前结清。
-若 Reviewer 已确认区块相同，但某个 Operation 配对的动作类型不一致，框架只忽略这个配对并保留两条局部
-Operation；不会因此撤销整个区块复用。明确配对且动作类型一致的 Operation 立即复用，因此同一导航栏
-不会因出现在多个页面而重复派发。页面专属菜单、添加或设置入口若含义不同，Reviewer 不得配对，并继续保留为局部操作。
-主 Agent每轮只看到当前 occurrence 的操作；候选共享区块也只投影被选中代表 occurrence 的操作，不把规范区块
-在其他页面积累的全部操作混入当前清单。
-若规范操作在合并后已经记录、验证、失败或取消，其原任务同步关闭，不能留下操作已结算而任务仍推后的假缺口。
-相反，只要任一 occurrence 已把规范操作登记为 `pending / active / deferred`，另一 occurrence 的 `recorded` 不能关闭它；
-共享 Region 只去重任务身份，必须等真实 `verified` 或明确终态后才消除这项待探索工作。
+账本把三层事实分开：
+
+- `Region` 是跨 Page/State 的全局功能组件身份；
+- `RegionVariant` 是该 Region 在一个具体可见状态中的结构形态；
+- 本地 `Operation` 属于一个 Variant，保存该处自己的任务、状态、结果和来源 occurrence；
+- `CanonicalOperation` 属于 Region，表示多个 Variant 本地 Operation 共同的命令身份。
+
+每个新 occurrence 初始建立自己的 Variant 和本地 Operation。区块确认相同后，仍只有同一次完整截图判断明确配对、且代码校验
+`action` 一致的本地 Operation 才指向同一个 `CanonicalOperation`。具体样本名与代表名可以不同，例如
+“5:00 PM 闹钟的展开箭头”可与“任一闹钟的展开箭头”共享命令身份；canonical 名称保留已知代表，框架不按文字相似度猜测。
+未配对的页面专属菜单、添加或设置入口继续拥有不同 canonical 身份。
+
+`reuse_level=identity` 只共享命令身份。两个 Variant 的本地 Operation 和任务都保留，因此一边 `verified` 或 `recorded`
+不会关闭另一边的 `pending / active / deferred`。这适用于同一导航标签在一边已选中、一边未选中，或控件身份相同但当前
+启用状态、步骤、直接结果仍可能不同的情况。
+
+`reuse_level=result` 允许当前本地 Operation 直接继承候选 Variant 的已验证结果并关闭本地任务。它要求候选
+`verified_result` 非空，而且 Reviewer 必须从两张完整截图、控件职责、选中状态、当前步骤和前景层级确认直接效果不可能因
+Variant 改变。候选没有真实结果时，runtime 确定性降级为 `identity`；不会撤销 Region 复用，也不会把没有证据的结果写成已验证。
+这条视觉充分证据路径用于稳定全局导航、翻月、Cancel 等直接职责明确的操作，不要求当前 Variant 再点击一次。
+
+同一控件在状态推进后直接职责改变时，如日期格先选开始日期、再选结束日期，Region 可以复用，但两个 Operation 不配对。
+同一顶栏的加号在 World 页面添加世界时钟、在 Timer 页面添加计时器时也必须分开。模态层后的背景导航即使仍可见，也不是
+当前可直接接收交互的 Operation；Reviewer 不应把它作为结果可复用项。动作类型不一致时 runtime 只忽略该 Operation 配对，
+不撤销整个 Region 判断。
+
+主 Agent 每轮只看到当前 occurrence 所属 Variant 的本地 Operation；候选共享区块也只投影被选中代表 Variant 的操作，
+不把该 Region 在其他页面积累的全部操作混入当前清单。bundle 按 `CanonicalOperation` 投影入口，同时保留
+`variant_operation_refs` 追溯各 State 的本地证据。
 
 ## 程序视觉边界
 
-局部图标或 Region crop 只能作为已验证入口的重定位证据，不能决定跨页 Region 身份。相同三点图标只说明局部外观相同；
-只有 Region Reviewer 先确认完整组件复用、两边点击又产生相同主要可见变化时，才可复用对应 Operation。程序视觉始终
-fail-closed：重复图标、低纹理、状态栏、低分、多峰、尺度或效果区域不一致都返回未匹配并保留 VLM/独立 Operation。
+局部图标或 Region crop 只能作为已验证入口的重定位证据，不能决定跨页 Region、Variant 或 Operation 身份。
+相同三点图标只说明局部外观相同；身份与结果复用都由 Region Reviewer 比较完整截图和文字合同。
+旧的双边 before/after 程序比较只保留为已有待验证候选的兼容核对路径，不再是新 canonical Operation 身份的唯一入口。
+锚点重定位仍 fail-closed：重复图标、低纹理、状态栏、低分、多峰、尺度不一致都返回未匹配。

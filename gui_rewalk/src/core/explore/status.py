@@ -103,18 +103,20 @@ def current_page_record(ledger: ExplorationLedger) -> Dict[str, Any]:
         region = ledger.regions[occurrence.region_id]
         regions.append({
             "region_ref": region.region_id,
+            "variant_ref": occurrence.variant_id,
             "name": occurrence.name,
             "summary": occurrence.summary,
             "operations": [{
                 "operation_ref": operation.operation_id,
+                "canonical_operation_ref": (
+                    operation.canonical_operation_id),
                 "action": operation.action,
                 "target": operation.target,
                 "status": operation.status,
                 "reason": operation.reason,
                 "result": operation.result,
-            } for operation in ledger.region_operations(region.region_id)
-                if occurrence.occurrence_id
-                in operation.source_occurrence_ids],
+            } for operation in ledger.occurrence_operations(
+                occurrence.occurrence_id)],
         })
     return {
         "page_ref": page.page_id,

@@ -2,7 +2,8 @@
 
 ## 层级
 
-调度层级为：`Page State -> Region -> Operation`。Operation 本身就是最小探索任务，不再维护另一份按钮 TODO。
+调度层级为：`Page State -> canonical Region -> RegionVariant -> local Operation`。本地 Operation 本身就是最小探索任务，
+不再维护另一份按钮 TODO；Region 级 `CanonicalOperation` 只负责跨 Variant 命令身份和 bundle 去重，不直接持有任务状态。
 
 ## 生命周期
 
@@ -28,7 +29,8 @@
 该预算只约束同一条未纠正的合同错误；不同拒绝原因不会累加，也不把被拒回复伪装成真实动作证据。
 
 新任务按已验证连接图的最短跳数选择；该距离只用于判断任务位置远近，因此忽略连接方向，真实连接证据仍保留方向。
-共享区块中的同一 Operation 取最近的任一已登记来源 State。同距离时，当前 State 新显露且尚未在其他 State 出现的 Region
+共享区块中的每个 Variant 本地 Operation 使用自己的来源 State；多个本地 Operation 即使共享一个 `CanonicalOperation`，
+也只有 Reviewer 明确给出 `reuse_level=result` 时才复用候选结果并关闭当前任务，`identity` 不改变调度。同距离时，当前 State 新显露且尚未在其他 State 出现的 Region
 先于仍可见的旧背景 Region；多个新 Region 按当前完整清单顺序，随后才按任务创建顺序。框架不按按钮名、控件类型或主观重要性排序。
 图中暂时不连通但仍待办的任务也会被派发，主 Agent 先用 `route` 根据当前截图寻找来源状态，不会把“当前不可直达”误报为“没有任务”。
 若当前位置虽不是原来源 State，但同一规范 Region 仍在当前页面，主 Agent可依据最新截图确认同一精确控件及含义后直接执行；

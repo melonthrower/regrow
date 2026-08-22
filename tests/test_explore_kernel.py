@@ -20,9 +20,10 @@ from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
 from gui_rewalk.src.core.explore.models import (
-    ActionAttempt, Operation, Page, Region,
+    ActionAttempt, CanonicalOperation, Operation, Page, Region,
     PageState,
     RegionOccurrence,
+    RegionVariant,
     Task,
     Transition,
 )
@@ -133,16 +134,31 @@ def test_verified_operation_reuse_waits_for_both_visual_results(tmp_path):
     ledger = ExplorationLedger()
     ledger.regions["r1"] = Region(
         "r1", "全局应用栏", "跨页面复用的应用栏",
-        ["o1", "o2"], ["ro1", "ro2"],
+        ["o1", "o2"], ["ro1", "ro2"], ["rv1", "rv2"],
+        ["co1", "co2"],
     )
+    ledger.region_variants["rv1"] = RegionVariant(
+        "rv1", "r1", ["ro1"], ["o1"])
+    ledger.region_variants["rv2"] = RegionVariant(
+        "rv2", "r1", ["ro2"], ["o2"])
+    ledger.occurrences["ro1"] = RegionOccurrence(
+        "ro1", "r1", "s-o1", "全局应用栏", "第一页", "rv1")
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r1", "s-o2", "全局应用栏", "第二页", "rv2")
+    ledger.canonical_operations["co1"] = CanonicalOperation(
+        "co1", "r1", "click", "更多选项", ["o1"])
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r1", "click", "更多选项", ["o2"])
     ledger.operations["o1"] = Operation(
         "o1", "r1", "click", "更多选项", "verified",
-        source_occurrence_ids=["ro1"],
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co1",
     )
     ledger.operations["o2"] = Operation(
         "o2", "r1", "click", "更多选项", "verified",
         source_occurrence_ids=["ro2"],
         reuse_candidate_operation_id="o1",
+        variant_id="rv2", canonical_operation_id="co2",
     )
     for attempt_id, operation_id, before, after in (
         ("a1", "o1", first_before, first_after),
@@ -171,8 +187,10 @@ def test_verified_operation_reuse_waits_for_both_visual_results(tmp_path):
 
     runtime._reconcile_verified_operation_reuse("o2")
 
-    assert list(runtime.ledger.operations) == ["o1"]
-    assert runtime.ledger.operations["o1"].source_occurrence_ids == ["ro1", "ro2"]
+    assert list(runtime.ledger.operations) == ["o1", "o2"]
+    assert list(runtime.ledger.canonical_operations) == ["co1"]
+    assert runtime.ledger.operations["o1"].canonical_operation_id == "co1"
+    assert runtime.ledger.operations["o2"].canonical_operation_id == "co1"
     assert any(
         item["kind"] == "verified_operations_reused"
         for item in runtime.ledger.events
@@ -392,9 +410,9 @@ def test_region_identity_rules_use_static_system_prompt():
     )
 
     assert "你只判断当前页面各区块" in captured["system_prompt"]
-    assert "更多选项" in captured["system_prompt"]
     assert "步骤 A、另一边在完成步骤 B" in captured["system_prompt"]
-    assert "两次 before/after" in captured["system_prompt"]
+    assert "reuse_level" in captured["system_prompt"]
+    assert "只共享 canonical Operation" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "你只判断当前页面各区块" not in captured["user_prompt"]
 
@@ -645,9 +663,19 @@ def test_bundle_projects_shared_operation_once_per_page():
     ledger.occurrences["ro2"] = RegionOccurrence(
         occurrence_id="ro2", region_id="r1", state_id="s2",
         name="运行时控制区", summary="同一秒表控制组件的运行状态",
+        variant_id="rv2",
     )
     ledger.regions["r1"].occurrence_ids.append("ro2")
-    ledger.operations["o1"].source_occurrence_ids.append("ro2")
+    ledger.regions["r1"].variant_ids.append("rv2")
+    ledger.regions["r1"].operation_ids.append("o2")
+    ledger.region_variants["rv2"] = RegionVariant(
+        "rv2", "r1", ["ro2"], ["o2"])
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "click", "开始按钮", "pending",
+        source_occurrence_ids=["ro2"], variant_id="rv2",
+        canonical_operation_id="co1",
+    )
+    ledger.canonical_operations["co1"].operation_ids.append("o2")
 
     projected_names = _projected_region_names(ledger)
     snapshot, lookup = _entry_snapshot(ledger, projected_names)
@@ -655,7 +683,7 @@ def test_bundle_projects_shared_operation_once_per_page():
     assert projected_names["ro1"] == projected_names["ro2"]
     assert len(snapshot["entries"]) == 1
     assert snapshot["entries"][0]["source_state_ids"] == ["s1", "s2"]
-    assert lookup["o1", "s1"] == lookup["o1", "s2"] == "o1"
+    assert lookup["o1", "s1"] == lookup["o2", "s2"] == "co1"
 
 
 def test_exact_operation_can_execute_in_visible_reused_region():
@@ -980,6 +1008,8 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
     assert rebound.ok
     assert len(rebound.ledger.operations) == 1
     assert rebound.ledger.operations["o1"].target == "任一同质运行项"
+    assert rebound.ledger.canonical_operations["co1"].target == (
+        "任一同质运行项")
 
     incomplete_report = parse_turn(
         _turn(screen=_known_screen(), page_report=_report(include_start=False)),
@@ -1051,10 +1081,116 @@ def test_region_merge_reuses_only_reviewed_same_action_operations():
 
     operations = merged.region_operations("r1")
     assert [(item.action, item.target) for item in operations] == [
-        ("click", "开始按钮"), ("long_press", "开始按钮")]
+        ("click", "开始按钮"), ("click", "开始按钮"),
+        ("long_press", "开始按钮")]
     assert operations[0].status == "deferred"
     assert merged.operation_task("o1").status == "deferred"
-    assert len(operations[0].source_occurrence_ids) == 2
+    assert operations[1].status == "recorded"
+    assert operations[0].canonical_operation_id == (
+        operations[1].canonical_operation_id)
+    assert operations[2].canonical_operation_id != (
+        operations[0].canonical_operation_id)
+    assert len(merged.regions["r1"].variant_ids) == 2
+
+
+def test_cross_page_navigation_variants_share_canonical_operations_selectively():
+    ledger = ExplorationLedger()
+
+    def _navigation_report(plus_target):
+        targets = [
+            plus_target, "World tab", "Alarms tab", "Stopwatch tab",
+            "Timer tab", "Menu button (hamburger icon)",
+        ]
+        return parse_turn(_turn(
+            screen=_known_screen(),
+            page_report={
+                "regions": [{
+                    "name": "Top Navigation Bar",
+                    "summary": "Global navigation and page-context controls.",
+                    "operations": [{
+                        "action": "click", "target": target,
+                        "handling": "explore", "reason": "测试导航变体。",
+                    } for target in targets],
+                }],
+                "survey_complete": True,
+                "coverage_note": "顶部栏完整。",
+            },
+        ), has_pending_action=False).page_report
+
+    world = bind_screen(
+        ledger,
+        parse_turn(_turn(screen=_new_screen()),
+                   has_pending_action=False).screen,
+        screenshot_ref="screenshots/world.png",
+    )
+    world_ledger = apply_page_report(
+        world.ledger, state_id="s1",
+        report=_navigation_report("Add World Clock button (+)"),
+    ).ledger
+    for operation_id in ("o3", "o4", "o6"):
+        world_ledger.operations[operation_id].status = "verified"
+        world_ledger.operations[operation_id].result = "已验证直接结果"
+        world_ledger.operation_task(operation_id).status = "done"
+
+    timer_screen = {
+        **_new_screen(),
+        "page_name": "Timer",
+        "page_summary": "计时器页面",
+        "state_name": "Running",
+        "state_summary": "计时器正在运行",
+    }
+    timer = bind_screen(
+        world_ledger,
+        parse_turn(_turn(screen=timer_screen),
+                   has_pending_action=False).screen,
+        screenshot_ref="screenshots/timer.png",
+    )
+    timer_report = _navigation_report("Add new timer button (+)")
+    merged_input = apply_page_report(
+        timer.ledger, state_id="s2", report=timer_report).ledger
+
+    merged = merge_region_identity(
+        merged_input,
+        current_region_ids=["r2"],
+        known_region_id="r1",
+        shared_operations={
+            "o8": "o2",
+            "o9": "o3",
+            "o10": "o4",
+            "o11": "o5",
+            "o12": "o6",
+        },
+        shared_operation_levels={
+            "o8": "identity",
+            "o9": "result",
+            "o10": "result",
+            "o11": "identity",
+            "o12": "result",
+        },
+        shared_result_texts={
+            "o9": "进入 Alarms 页面。",
+            "o10": "进入 Stopwatch 页面。",
+            "o12": "打开全局菜单。",
+        },
+        reason="完整截图确认稳定导航，已选标签只共享身份。",
+    )
+
+    assert len(merged.regions) == 1
+    assert len(merged.regions["r1"].variant_ids) == 2
+    assert len(merged.operations) == 12
+    assert len(merged.canonical_operations) == 7
+    assert merged.operations["o1"].canonical_operation_id != (
+        merged.operations["o7"].canonical_operation_id)
+    for current_id, known_id in {
+            "o8": "o2", "o9": "o3", "o10": "o4",
+            "o11": "o5", "o12": "o6"}.items():
+        assert merged.operations[current_id].canonical_operation_id == (
+            merged.operations[known_id].canonical_operation_id)
+    assert merged.operations["o8"].status == "pending"
+    assert merged.operations["o11"].status == "pending"
+    assert merged.operations["o9"].status == "verified"
+    assert merged.operations["o10"].status == "verified"
+    assert merged.operations["o12"].status == "verified"
 
 
 def test_region_merge_keeps_unreviewed_same_named_operations_local():
@@ -1104,11 +1240,17 @@ def test_region_merge_keeps_unreviewed_same_named_operations_local():
     assert [item.operation_id for item in operations] == ["o1", "o2"]
     assert operations[0].source_occurrence_ids == ["ro1"]
     assert operations[1].source_occurrence_ids == ["ro2"]
+    assert operations[0].canonical_operation_id != (
+        operations[1].canonical_operation_id)
 
 
 def test_region_review_reuses_explicit_operation_target_alias():
     ledger = _seed_ledger()
     ledger.operations["o1"].target = "任一闹钟的展开箭头"
+    ledger.canonical_operations["co1"].target = "任一闹钟的展开箭头"
+    ledger.operations["o1"].status = "verified"
+    ledger.operations["o1"].result = "点击后显示该闹钟的详细操作。"
+    ledger.operation_task("o1").status = "done"
     second = bind_screen(
         ledger,
         parse_turn(_turn(screen={
@@ -1174,6 +1316,8 @@ def test_region_review_reuses_explicit_operation_target_alias():
                 "shared_operations": [{
                     "current_operation_ref": "o2",
                     "known_operation_ref": "o1",
+                    "reuse_level": (
+                        "result" if current_result["value"] else "identity"),
                 }],
                 "reason": "完整组件相同，具体样本与代表操作的语义相同。",
             }]}
@@ -1184,12 +1328,9 @@ def test_region_review_reuses_explicit_operation_target_alias():
 
     assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
         "o1", "o2"]
-    assert runtime.ledger.operations["o2"].reuse_candidate_operation_id == "o1"
-    assert any(
-        item["kind"] == "shared_operation_pair_deferred"
-        and item["payload"]["reason"] == "当前操作等待本 State 的真实点击结果"
-        for item in runtime.ledger.events
-    )
+    assert runtime.ledger.operations["o1"].canonical_operation_id == (
+        runtime.ledger.operations["o2"].canonical_operation_id)
+    assert runtime.ledger.operations["o2"].status == "pending"
 
     runtime.ledger = base_ledger.clone()
     current_result["value"] = "点击后显示该闹钟的详细操作。"
@@ -1198,9 +1339,16 @@ def test_region_review_reuses_explicit_operation_target_alias():
 
     assert "r2" not in runtime.ledger.regions
     assert [item.operation_id for item in runtime.ledger.region_operations("r1")] == [
-        "o1"]
-    assert runtime.ledger.operations["o1"].source_occurrence_ids == ["ro1", "ro2"]
+        "o1", "o2"]
+    assert runtime.ledger.operations["o2"].status == "verified"
+    assert runtime.ledger.operations["o2"].result == (
+        "点击后显示该闹钟的详细操作。")
+    assert runtime.ledger.operations["o1"].canonical_operation_id == (
+        runtime.ledger.operations["o2"].canonical_operation_id)
     assert runtime.ledger.operations["o1"].target == "任一闹钟的展开箭头"
+    assert any(
+        item["kind"] == "variant_operation_result_reused"
+        for item in runtime.ledger.events)
     assert not any(
         item["kind"] == "shared_operation_pair_ignored"
         for item in runtime.ledger.events)
@@ -1264,6 +1412,7 @@ def test_region_review_keeps_operation_local_without_verified_result():
                 "known_region_ref": "r1", "shared_operations": [{
                     "current_operation_ref": "o2",
                     "known_operation_ref": "o1",
+                    "reuse_level": "result",
                 }],
                 "reason": "完整组件相同，但候选操作尚未验证。",
             }]}
@@ -1277,9 +1426,10 @@ def test_region_review_keeps_operation_local_without_verified_result():
         "o1", "o2"]
     assert runtime.ledger.operations["o2"].reuse_candidate_operation_id == ""
     assert any(
-        item["kind"] == "shared_operation_pair_ignored"
-        and item["payload"]["reason"] == "候选操作没有已验证的实际动作结果"
+        item["kind"] == "shared_operation_result_downgraded"
         for item in runtime.ledger.events)
+    assert runtime.ledger.operations["o1"].canonical_operation_id == (
+        runtime.ledger.operations["o2"].canonical_operation_id)
 
 
 def test_region_identity_payload_exposes_state_specific_verified_result():
@@ -1294,14 +1444,21 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
     ledger.regions["r2"] = Region(
         region_id="r2", name="另一应用栏", summary="测试当前区块",
         operation_ids=["o2"], occurrence_ids=["ro2"],
+        variant_ids=["rv2"], canonical_operation_ids=["co2"],
     )
+    ledger.region_variants["rv2"] = RegionVariant(
+        "rv2", "r2", ["ro2"], ["o2"])
     ledger.occurrences["ro2"] = RegionOccurrence(
         occurrence_id="ro2", region_id="r2", state_id="s2",
         name="另一应用栏", summary="测试当前区块",
+        variant_id="rv2",
     )
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r2", "click", "更多选项", ["o2"])
     ledger.operations["o2"] = Operation(
         operation_id="o2", region_id="r2", action="click",
         target="更多选项", status="pending", source_occurrence_ids=["ro2"],
+        variant_id="rv2", canonical_operation_id="co2",
     )
     ledger.attempts["a1"] = ActionAttempt(
         attempt_id="a1", task_id="t1", source_state_id="s1", purpose="execute",
@@ -1323,11 +1480,13 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
     assert screenshots == [b"current", b"known"]
     assert allowed == {"r1"}
     assert payload["known_region_candidates"][0]["operations"] == [{
-        "operation_ref": "o1", "action": "click", "target": "开始按钮",
+        "operation_ref": "o1", "canonical_operation_ref": "co1",
+        "action": "click", "target": "开始按钮",
         "verified_result": "点击后显示相同的菜单。",
     }]
     assert payload["current_regions"][0]["operations"] == [{
-        "operation_ref": "o2", "action": "click", "target": "更多选项",
+        "operation_ref": "o2", "canonical_operation_ref": "co2",
+        "action": "click", "target": "更多选项",
         "verified_result": "",
     }]
 

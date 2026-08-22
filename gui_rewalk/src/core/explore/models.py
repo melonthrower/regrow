@@ -39,6 +39,25 @@ class Region:
     summary: str
     operation_ids: List[str] = field(default_factory=list)
     occurrence_ids: List[str] = field(default_factory=list)
+    variant_ids: List[str] = field(default_factory=list)
+    canonical_operation_ids: List[str] = field(default_factory=list)
+
+
+@dataclass
+class RegionVariant:
+    variant_id: str
+    region_id: str
+    occurrence_ids: List[str] = field(default_factory=list)
+    operation_ids: List[str] = field(default_factory=list)
+
+
+@dataclass
+class CanonicalOperation:
+    canonical_operation_id: str
+    region_id: str
+    action: str
+    target: str
+    operation_ids: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -48,6 +67,7 @@ class RegionOccurrence:
     state_id: str
     name: str
     summary: str
+    variant_id: str = ""
 
 
 @dataclass
@@ -62,6 +82,8 @@ class Operation:
     result: str = ""
     attempt_count: int = 0
     reuse_candidate_operation_id: str = ""
+    variant_id: str = ""
+    canonical_operation_id: str = ""
 
 
 @dataclass
@@ -122,8 +144,9 @@ def record_dict(value: Any) -> Dict[str, Any]:
 
 
 __all__ = [
-    "ActionAttempt", "FINAL_OPERATION_STATES", "FINAL_TASK_STATES",
-    "HistoryItem", "OPEN_OPERATION_STATES", "OPEN_TASK_STATES", "Operation",
-    "Page", "PageState", "Region", "RegionOccurrence", "Task", "Transition",
-    "record_dict",
+    "ActionAttempt", "CanonicalOperation", "FINAL_OPERATION_STATES",
+    "FINAL_TASK_STATES", "HistoryItem", "OPEN_OPERATION_STATES",
+    "OPEN_TASK_STATES", "Operation",
+    "Page", "PageState", "Region", "RegionOccurrence", "RegionVariant",
+    "Task", "Transition", "record_dict",
 ]

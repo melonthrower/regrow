@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Sequence
+from typing import Dict, List, Mapping, Sequence
 
 from .ledger import ExplorationLedger
 
@@ -50,18 +50,32 @@ def merge_region_identity(
     current_region_ids: Sequence[str],
     known_region_id: str,
     shared_operations: Dict[str, str],
+    shared_operation_levels: Mapping[str, str] | None = None,
+    shared_result_texts: Mapping[str, str] | None = None,
     reason: str,
 ) -> ExplorationLedger:
     """Apply a VLM-confirmed many-current-to-one-known Region mapping.
 
-    Region identity does not imply operation identity.  Only explicitly paired
-    current and known Operations are reused.  Their executable action must still
-    match; the reviewed pair may use occurrence-specific target wording.
+    Region identity does not imply operation identity.  Explicitly paired local
+    Operations share one Region-level canonical Operation.  ``identity`` keeps
+    each Variant's task and result local; ``result`` additionally reuses a
+    verified known result when full screenshot context makes divergence
+    impossible.
     """
     staged = ledger.clone()
     if known_region_id not in staged.regions:
         raise ValueError(f"unknown known Region: {known_region_id}")
     known = staged.regions[known_region_id]
+    levels = dict(shared_operation_levels or {})
+    result_texts = dict(shared_result_texts or {})
+    for region_id in [known_region_id, *current_region_ids]:
+        region = staged.regions.get(region_id)
+        if region is None:
+            continue
+        for occurrence_id in list(region.occurrence_ids):
+            staged.ensure_occurrence_variant(occurrence_id)
+        for operation_id in list(region.operation_ids):
+            staged.ensure_operation_identity(operation_id)
     current_operation_ids = {
         operation_id
         for region_id in current_region_ids
@@ -78,6 +92,8 @@ def merge_region_identity(
         known_operation = staged.operations[known_id]
         if _key(current_operation.action) != _key(known_operation.action):
             raise ValueError("shared Operations must have exact action")
+        if levels.get(current_id, "identity") not in {"identity", "result"}:
+            raise ValueError("shared Operation level must be identity or result")
     for current_region_id in current_region_ids:
         if current_region_id == known_region_id:
             continue
@@ -86,47 +102,75 @@ def merge_region_identity(
             raise ValueError(f"unknown current Region: {current_region_id}")
         for operation_id in list(current.operation_ids):
             current_operation = staged.operations[operation_id]
+            current_operation.region_id = known_region_id
             representative_id = shared_operations.get(operation_id)
             representative = (
                 staged.operations.get(representative_id)
                 if representative_id else None
             )
             if representative is None:
-                current_operation.region_id = known_region_id
-                known.operation_ids.append(operation_id)
+                if operation_id not in known.operation_ids:
+                    known.operation_ids.append(operation_id)
                 continue
-            for occurrence_id in current_operation.source_occurrence_ids:
-                if occurrence_id not in representative.source_occurrence_ids:
-                    representative.source_occurrence_ids.append(occurrence_id)
-            rank = {
-                "verified": 7, "active": 6, "pending": 5,
-                "deferred": 4, "recorded": 3, "failed": 2, "cancelled": 1,
-            }
-            if rank.get(current_operation.status, 0) > rank.get(
-                    representative.status, 0):
-                representative.status = current_operation.status
-                representative.reason = current_operation.reason
-                representative.result = current_operation.result
-            duplicate_task = staged.operation_task(operation_id)
-            kept_task = staged.operation_task(representative.operation_id)
-            if duplicate_task is not None:
-                if kept_task is None:
-                    duplicate_task.operation_id = representative.operation_id
-                    kept_task = duplicate_task
-                else:
-                    if duplicate_task.status == "active":
-                        kept_task.status = "active"
-                    staged.tasks.pop(duplicate_task.task_id, None)
-                    if staged.current_task_id == duplicate_task.task_id:
-                        staged.current_task_id = kept_task.task_id
-            if kept_task is not None:
-                if representative.status in {"recorded", "verified"}:
-                    kept_task.status = "done"
-                elif representative.status in {"failed", "cancelled"}:
-                    kept_task.status = representative.status
-                else:
-                    kept_task.status = representative.status
-            staged.operations.pop(operation_id, None)
+            current_identity = staged.ensure_operation_identity(operation_id)
+            known_identity = staged.ensure_operation_identity(
+                representative.operation_id)
+            if current_identity is not known_identity:
+                current_identity.operation_ids = [
+                    item for item in current_identity.operation_ids
+                    if item != operation_id
+                ]
+                current_operation.canonical_operation_id = (
+                    known_identity.canonical_operation_id)
+                if operation_id not in known_identity.operation_ids:
+                    known_identity.operation_ids.append(operation_id)
+                if not current_identity.operation_ids:
+                    owner = staged.regions.get(current_identity.region_id)
+                    if owner is not None:
+                        owner.canonical_operation_ids = [
+                            item for item in owner.canonical_operation_ids
+                            if item != current_identity.canonical_operation_id
+                        ]
+                    staged.canonical_operations.pop(
+                        current_identity.canonical_operation_id, None)
+            if levels.get(operation_id, "identity") == "result":
+                if (representative.status != "verified"
+                        or not result_texts.get(operation_id, "").strip()):
+                    raise ValueError(
+                        "result reuse requires verified result text")
+                current_operation.status = "verified"
+                current_operation.result = result_texts[operation_id].strip()
+                current_operation.reason = (
+                    "完整截图上下文确认该 Variant 的直接结果可复用：" + reason)
+                current_task = staged.operation_task(operation_id)
+                if current_task is not None:
+                    current_task.status = "done"
+                    current_task.reason = current_operation.reason
+                    if staged.current_task_id == current_task.task_id:
+                        staged.current_task_id = ""
+                staged.event(
+                    "variant_operation_result_reused",
+                    current_operation_id=operation_id,
+                    known_operation_id=representative.operation_id,
+                    canonical_operation_id=(
+                        current_operation.canonical_operation_id),
+                    reason=reason,
+                )
+            if operation_id not in known.operation_ids:
+                known.operation_ids.append(operation_id)
+        for canonical_operation_id in list(current.canonical_operation_ids):
+            identity = staged.canonical_operations.get(
+                canonical_operation_id)
+            if identity is None:
+                continue
+            identity.region_id = known_region_id
+            if canonical_operation_id not in known.canonical_operation_ids:
+                known.canonical_operation_ids.append(canonical_operation_id)
+        for variant_id in list(current.variant_ids):
+            variant = staged.region_variants[variant_id]
+            variant.region_id = known_region_id
+            if variant_id not in known.variant_ids:
+                known.variant_ids.append(variant_id)
         for occurrence_id in list(current.occurrence_ids):
             occurrence = staged.occurrences[occurrence_id]
             occurrence.region_id = known_region_id
@@ -137,6 +181,11 @@ def merge_region_identity(
         "regions_reused",
         current_region_ids=list(current_region_ids),
         known_region_id=known_region_id,
+        shared_operations=dict(shared_operations),
+        shared_operation_levels={
+            operation_id: levels.get(operation_id, "identity")
+            for operation_id in shared_operations
+        },
         reason=reason,
     )
     return staged
@@ -149,7 +198,7 @@ def merge_operation_identity(
     known_operation_id: str,
     reason: str,
 ) -> ExplorationLedger:
-    """Merge two already verified Operations inside one canonical Region."""
+    """Share canonical identity after two local Operations are verified."""
     staged = ledger.clone()
     current = staged.operations.get(current_operation_id)
     known = staged.operations.get(known_operation_id)
@@ -161,26 +210,32 @@ def merge_operation_identity(
         raise ValueError("verified Operations must have exact action")
     if current.status != "verified" or known.status != "verified":
         raise ValueError("both Operations must be verified before reuse")
-    for occurrence_id in current.source_occurrence_ids:
-        if occurrence_id not in known.source_occurrence_ids:
-            known.source_occurrence_ids.append(occurrence_id)
-    current_task = staged.operation_task(current_operation_id)
-    known_task = staged.operation_task(known_operation_id)
-    if current_task is not None:
-        if known_task is None:
-            current_task.operation_id = known_operation_id
-            current_task.status = "done"
-        else:
-            staged.tasks.pop(current_task.task_id, None)
-            known_task.status = "done"
-    region = staged.regions[known.region_id]
-    region.operation_ids = [
-        item for item in region.operation_ids if item != current_operation_id]
-    staged.operations.pop(current_operation_id)
+    for occurrence_id in list(
+            staged.regions[current.region_id].occurrence_ids):
+        staged.ensure_occurrence_variant(occurrence_id)
+    current_identity = staged.ensure_operation_identity(current_operation_id)
+    known_identity = staged.ensure_operation_identity(known_operation_id)
+    if current_identity is not known_identity:
+        current_identity.operation_ids = [
+            item for item in current_identity.operation_ids
+            if item != current_operation_id
+        ]
+        current.canonical_operation_id = known_identity.canonical_operation_id
+        if current_operation_id not in known_identity.operation_ids:
+            known_identity.operation_ids.append(current_operation_id)
+        if not current_identity.operation_ids:
+            region = staged.regions[current.region_id]
+            region.canonical_operation_ids = [
+                item for item in region.canonical_operation_ids
+                if item != current_identity.canonical_operation_id
+            ]
+            staged.canonical_operations.pop(
+                current_identity.canonical_operation_id, None)
     staged.event(
         "verified_operations_reused",
         current_operation_id=current_operation_id,
         known_operation_id=known_operation_id,
+        canonical_operation_id=current.canonical_operation_id,
         reason=reason,
     )
     return staged

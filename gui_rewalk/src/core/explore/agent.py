@@ -32,9 +32,14 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
                             "type": "string", "minLength": 1},
                         "known_operation_ref": {
                             "type": "string", "minLength": 1},
+                        "reuse_level": {
+                            "type": "string",
+                            "enum": ["identity", "result"],
+                        },
                     },
                     "required": [
-                        "current_operation_ref", "known_operation_ref"],
+                        "current_operation_ref", "known_operation_ref",
+                        "reuse_level"],
                     "additionalProperties": False,
                 }},
                 "reason": {"type": "string", "minLength": 1},
@@ -58,7 +63,11 @@ REGION_IDENTITY_PROMPT = """\
 
 若一边是概览/入口卡片，另一边是详情、编辑面板或弹层；或一边只是按钮/子区域，另一边是完整栏或容器，必须 separate，即使它们互相跳转或操作同一对象。多个当前小区块只有合起来确实重构同一个已知完整组件时，才可以全部 reuse 到该 known_region_ref；单个片段不能借此复用完整组件。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时可以携带页面上下文操作而 reuse。
 
-Region reuse 不代表其中同名操作也相同。先比较当前状态中的直接职责：只要一边在完成步骤 A、另一边在完成步骤 B，即使控件和 target 同名也不得配对。shared_operations 只列语义上可能复用的候选对：候选 Operation 的 verified_result 必须非空；当前 Operation 已有 verified_result 时，两边结果还必须证明到达同一直接表面或目的地。当前 verified_result 为空时，可以在当前可见控件职责明确相容时列为待验证候选，但框架只保存候选，不会合并 Operation；必须等当前 State 也真实点击成功，并由两次 before/after 证明主要可见变化一致后才程序性合并。不能用“控件角色相同、结果可能相同”或只验证一边完成最终合并。正例：不同页面的 Home 入口都已实际进入同一个 Home，可以立即合并；候选一边尚未点击时只等待结果。反例：分步选择器先选开始值、再选结束值时，Region 可以 reuse，但两个 Operation 不列候选；候选侧没有 verified_result 的 More/更多选项也不列候选。separate/uncertain 时 shared_operations 必须为空。
+Region reuse 不代表其中同名操作也相同。先比较当前状态中的直接职责和完整截图上下文：只要一边在完成步骤 A、另一边在完成步骤 B，即使控件和 target 同名也不得配对。shared_operations 只列属于同一个 Region 级 canonical Operation 的当前/已知本地操作，并为每对选择 reuse_level。
+
+identity 表示两边是同一个命令身份，但当前可执行性、选中状态、步骤或直接结果可能随 Variant 改变；框架只共享 canonical Operation，两个 Variant 的任务、状态和结果仍分别保存。result 进一步表示候选侧 verified_result 非空，而且从两张完整截图、控件角色与前景层级可以确认直接效果不可能因这两个 Variant 改变；框架可以让当前 Variant 直接复用该结果，不再点击。不能因为外观相同、位置相同或“通常会一样”使用 result。
+
+正例：两个未选中页面上的同一全局导航目标可用 result；同一标签在一边已选中、一边未选中时只用 identity；同一顶栏的加号在 World 页面是添加世界时钟、在 Timer 页面是添加计时器时不配对。分步选择器先选开始日期、再选结束日期时，日期格不配对；翻月或 Cancel 若职责和直接结果显然不受步骤影响，可用 result。被模态层遮挡、变暗或不能直接接收交互的背景控件不作为当前可执行 Operation 配对。separate/uncertain 时 shared_operations 必须为空。
 
 证据不足用 uncertain；确实不同用 separate。只有 reuse 填 known_region_ref，separate 和 uncertain 必须留空。不要修改区块内容，不要创造编号。
 """

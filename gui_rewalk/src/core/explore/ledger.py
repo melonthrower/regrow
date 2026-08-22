@@ -10,12 +10,14 @@ import json
 
 from .models import (
     ActionAttempt,
+    CanonicalOperation,
     HistoryItem,
     Operation,
     Page,
     PageState,
     Region,
     RegionOccurrence,
+    RegionVariant,
     Task,
     Transition,
     record_dict,
@@ -32,12 +34,14 @@ class ExplorationLedger:
     stores accepted records, and exposes deterministic queries.
     """
 
-    schema = "modular_exploration.v1"
+    schema = "modular_exploration.v2"
 
     def __init__(self) -> None:
         self.pages: Dict[str, Page] = {}
         self.states: Dict[str, PageState] = {}
         self.regions: Dict[str, Region] = {}
+        self.region_variants: Dict[str, RegionVariant] = {}
+        self.canonical_operations: Dict[str, CanonicalOperation] = {}
         self.occurrences: Dict[str, RegionOccurrence] = {}
         self.operations: Dict[str, Operation] = {}
         self.tasks: Dict[str, Task] = {}
@@ -50,7 +54,8 @@ class ExplorationLedger:
         self.current_task_id = ""
         self._counters: Dict[str, int] = {
             key: 1 for key in (
-                "page", "state", "region", "occurrence", "operation",
+                "page", "state", "region", "region_variant",
+                "canonical_operation", "occurrence", "operation",
                 "task", "attempt", "transition", "event", "history",
             )
         }
@@ -61,7 +66,9 @@ class ExplorationLedger:
     def mint(self, kind: str) -> str:
         prefixes = {
             "page": "p", "state": "s", "region": "r",
-            "occurrence": "ro", "operation": "o", "task": "t",
+            "region_variant": "rv", "occurrence": "ro",
+            "canonical_operation": "co",
+            "operation": "o", "task": "t",
             "attempt": "a", "transition": "e", "event": "ev",
             "history": "h",
         }
@@ -99,6 +106,87 @@ class ExplorationLedger:
             self.operations[oid]
             for oid in (region.operation_ids if region else [])
         ]
+
+    def variant_operations(self, variant_id: str) -> List[Operation]:
+        variant = self.region_variants.get(variant_id)
+        return [
+            self.operations[oid]
+            for oid in (variant.operation_ids if variant else [])
+        ]
+
+    def occurrence_operations(self, occurrence_id: str) -> List[Operation]:
+        occurrence = self.occurrences.get(occurrence_id)
+        if occurrence is None:
+            return []
+        if occurrence.variant_id in self.region_variants:
+            return self.variant_operations(occurrence.variant_id)
+        return [
+            item for item in self.region_operations(occurrence.region_id)
+            if occurrence_id in item.source_occurrence_ids
+        ]
+
+    def region_canonical_operations(
+        self,
+        region_id: str,
+    ) -> List[CanonicalOperation]:
+        region = self.regions.get(region_id)
+        return [
+            self.canonical_operations[item]
+            for item in (region.canonical_operation_ids if region else [])
+        ]
+
+    def ensure_operation_identity(
+        self,
+        operation_id: str,
+    ) -> CanonicalOperation:
+        operation = self.operations[operation_id]
+        existing = self.canonical_operations.get(
+            operation.canonical_operation_id)
+        if existing is not None:
+            return existing
+        canonical_operation_id = self.mint("canonical_operation")
+        identity = CanonicalOperation(
+            canonical_operation_id=canonical_operation_id,
+            region_id=operation.region_id,
+            action=operation.action,
+            target=operation.target,
+            operation_ids=[operation_id],
+        )
+        self.canonical_operations[canonical_operation_id] = identity
+        operation.canonical_operation_id = canonical_operation_id
+        region = self.regions[operation.region_id]
+        if canonical_operation_id not in region.canonical_operation_ids:
+            region.canonical_operation_ids.append(canonical_operation_id)
+        return identity
+
+    def ensure_occurrence_variant(self, occurrence_id: str) -> RegionVariant:
+        """Create the structural Variant for a legacy/manual occurrence."""
+        occurrence = self.occurrences[occurrence_id]
+        existing = self.region_variants.get(occurrence.variant_id)
+        if existing is not None:
+            return existing
+        region = self.regions[occurrence.region_id]
+        variant_id = self.mint("region_variant")
+        operation_ids = [
+            item.operation_id
+            for item in self.region_operations(region.region_id)
+            if occurrence_id in item.source_occurrence_ids
+        ]
+        variant = RegionVariant(
+            variant_id=variant_id,
+            region_id=region.region_id,
+            occurrence_ids=[occurrence_id],
+            operation_ids=operation_ids,
+        )
+        self.region_variants[variant_id] = variant
+        occurrence.variant_id = variant_id
+        if variant_id not in region.variant_ids:
+            region.variant_ids.append(variant_id)
+        for operation_id in operation_ids:
+            operation = self.operations[operation_id]
+            operation.variant_id = operation.variant_id or variant_id
+            self.ensure_operation_identity(operation_id)
+        return variant
 
     def operation_task(self, operation_id: str) -> Optional[Task]:
         return next(
@@ -152,6 +240,10 @@ class ExplorationLedger:
             "pages": [record_dict(item) for item in self.pages.values()],
             "states": [record_dict(item) for item in self.states.values()],
             "regions": [record_dict(item) for item in self.regions.values()],
+            "region_variants": [
+                record_dict(item) for item in self.region_variants.values()],
+            "canonical_operations": [
+                record_dict(item) for item in self.canonical_operations.values()],
             "occurrences": [record_dict(item) for item in self.occurrences.values()],
             "operations": [record_dict(item) for item in self.operations.values()],
             "tasks": [record_dict(item) for item in self.tasks.values()],
@@ -187,6 +279,9 @@ class ExplorationLedger:
             ("pages", Page, "page_id"),
             ("states", PageState, "state_id"),
             ("regions", Region, "region_id"),
+            ("region_variants", RegionVariant, "variant_id"),
+            ("canonical_operations", CanonicalOperation,
+             "canonical_operation_id"),
             ("occurrences", RegionOccurrence, "occurrence_id"),
             ("operations", Operation, "operation_id"),
             ("tasks", Task, "task_id"),

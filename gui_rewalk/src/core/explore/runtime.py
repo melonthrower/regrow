@@ -20,7 +20,13 @@ from .contracts import ActionRequest, AgentTurn
 from .inventory import apply_page_report
 from .ledger import ExplorationLedger
 from .location import bind_screen
-from .models import ActionAttempt, Operation, Task, Transition
+from .models import (
+    ActionAttempt,
+    CanonicalOperation,
+    Operation,
+    Task,
+    Transition,
+)
 from .regions import (
     merge_operation_identity,
     merge_region_identity,
@@ -213,13 +219,14 @@ class ExplorationRuntime:
             source_page = self.ledger.pages[source_state.page_id]
             cards.append({
                 "region_ref": region.region_id,
+                "variant_ref": occurrence.variant_id,
                 "name": region.name,
                 "summary": region.summary,
                 "seen_on_page": source_page.name,
                 "operations": [
                     f"{item.action} {item.target}"
-                    for item in self.ledger.region_operations(region_id)
-                    if occurrence.occurrence_id in item.source_occurrence_ids
+                    for item in self.ledger.occurrence_operations(
+                        occurrence.occurrence_id)
                 ],
             })
         return cards
@@ -279,6 +286,10 @@ class ExplorationRuntime:
             operation = self.ledger.operations.get(task.operation_id)
             if operation is not None and report.corrected_target != operation.target:
                 old_target = operation.target
+                for occurrence_id in operation.source_occurrence_ids:
+                    self.ledger.ensure_occurrence_variant(occurrence_id)
+                identity = self.ledger.ensure_operation_identity(
+                    operation.operation_id)
                 source_occurrences = [
                     oid for oid in operation.source_occurrence_ids
                     if self.ledger.occurrences[oid].state_id
@@ -298,10 +309,20 @@ class ExplorationRuntime:
                         status="pending",
                         reason=operation.reason,
                         source_occurrence_ids=other_occurrences,
+                        variant_id=self.ledger.occurrences[
+                            other_occurrences[0]].variant_id,
+                        canonical_operation_id=(
+                            identity.canonical_operation_id),
                     )
                     self.ledger.operations[split_id] = split_operation
                     self.ledger.regions[operation.region_id].operation_ids.append(
                         split_id)
+                    identity.operation_ids.append(split_id)
+                    split_variant = self.ledger.region_variants.get(
+                        split_operation.variant_id)
+                    if (split_variant is not None
+                            and split_id not in split_variant.operation_ids):
+                        split_variant.operation_ids.append(split_id)
                     split_task_id = self.ledger.mint("task")
                     self.ledger.tasks[split_task_id] = Task(
                         task_id=split_task_id,
@@ -314,6 +335,32 @@ class ExplorationRuntime:
                         created_seq=len(self.ledger.tasks) + 1,
                     )
                     operation.source_occurrence_ids = source_occurrences
+                    operation.variant_id = self.ledger.occurrences[
+                        source_occurrences[0]].variant_id
+                if any(
+                        item != operation.operation_id
+                        for item in identity.operation_ids):
+                    identity.operation_ids = [
+                        item for item in identity.operation_ids
+                        if item != operation.operation_id
+                    ]
+                    canonical_operation_id = self.ledger.mint(
+                        "canonical_operation")
+                    identity = CanonicalOperation(
+                        canonical_operation_id=canonical_operation_id,
+                        region_id=operation.region_id,
+                        action=operation.action,
+                        target=report.corrected_target,
+                        operation_ids=[operation.operation_id],
+                    )
+                    self.ledger.canonical_operations[
+                        canonical_operation_id] = identity
+                    self.ledger.regions[
+                        operation.region_id].canonical_operation_ids.append(
+                            canonical_operation_id)
+                    operation.canonical_operation_id = canonical_operation_id
+                else:
+                    identity.target = report.corrected_target
                 operation.target = report.corrected_target
                 transition_action["target"] = report.corrected_target
                 self.ledger.event(
@@ -468,10 +515,13 @@ class ExplorationRuntime:
             region = self.ledger.regions[occurrence.region_id]
             payload["current_regions"].append({
                 "current_region_ref": region.region_id,
+                "current_variant_ref": occurrence.variant_id,
                 "name": occurrence.name,
                 "summary": occurrence.summary,
                 "operations": [{
                     "operation_ref": item.operation_id,
+                    "canonical_operation_ref": (
+                        item.canonical_operation_id),
                     "action": item.action,
                     "target": item.target,
                     "verified_result": self._verified_operation_result(
@@ -479,8 +529,8 @@ class ExplorationRuntime:
                         state_id=state_id,
                     ),
                 }
-                    for item in self.ledger.region_operations(region.region_id)
-                    if occurrence.occurrence_id in item.source_occurrence_ids],
+                    for item in self.ledger.occurrence_operations(
+                        occurrence.occurrence_id)],
             })
         screenshots = [current_screenshot]
         state_image_number: Dict[str, int] = {}
@@ -511,6 +561,7 @@ class ExplorationRuntime:
             candidate_page = self.ledger.pages[candidate_state.page_id]
             payload["known_region_candidates"].append({
                 "known_region_ref": region.region_id,
+                "known_variant_ref": occurrence.variant_id,
                 "image": f"图{state_image_number[candidate_state.state_id]}",
                 "page": candidate_page.name,
                 "state": candidate_state.name,
@@ -518,6 +569,8 @@ class ExplorationRuntime:
                 "summary": region.summary,
                 "operations": [{
                     "operation_ref": item.operation_id,
+                    "canonical_operation_ref": (
+                        item.canonical_operation_id),
                     "action": item.action,
                     "target": item.target,
                     "verified_result": self._verified_operation_result(
@@ -525,8 +578,8 @@ class ExplorationRuntime:
                         state_id=candidate_state.state_id,
                     ),
                 }
-                    for item in self.ledger.region_operations(region.region_id)
-                    if occurrence.occurrence_id in item.source_occurrence_ids],
+                    for item in self.ledger.occurrence_operations(
+                        occurrence.occurrence_id)],
             })
             allowed.add(region.region_id)
         return payload, screenshots, allowed
@@ -733,7 +786,8 @@ class ExplorationRuntime:
             reuse: Dict[str, List[str]] = {}
             reasons: Dict[str, List[str]] = {}
             operation_reuse: Dict[str, Dict[str, str]] = {}
-            pending_operation_reuse: Dict[str, Dict[str, str]] = {}
+            operation_levels: Dict[str, Dict[str, str]] = {}
+            operation_result_texts: Dict[str, Dict[str, str]] = {}
             current_operation_owner = {
                 operation["operation_ref"]: region["current_region_ref"]
                 for region in payload["current_regions"]
@@ -748,12 +802,6 @@ class ExplorationRuntime:
                 operation["operation_ref"]: str(
                     operation.get("verified_result") or "").strip()
                 for region in payload["known_region_candidates"]
-                for operation in region["operations"]
-            }
-            current_operation_results = {
-                operation["operation_ref"]: str(
-                    operation.get("verified_result") or "").strip()
-                for region in payload["current_regions"]
                 for operation in region["operations"]
             }
             for item in decisions:
@@ -783,6 +831,8 @@ class ExplorationRuntime:
                             pair.get("current_operation_ref") or "").strip()
                         known_operation = str(
                             pair.get("known_operation_ref") or "").strip()
+                        reuse_level = str(
+                            pair.get("reuse_level") or "").strip()
                         if current_operation_owner.get(current_operation) != current:
                             raise ValueError(
                                 "shared operation references an unknown current Operation")
@@ -801,36 +851,33 @@ class ExplorationRuntime:
                                 reason="动作类型不一致",
                             )
                             continue
-                        if not known_operation_results.get(known_operation):
+                        if reuse_level not in {"identity", "result"}:
+                            raise ValueError(
+                                "shared operation reuse_level must be identity or result")
+                        if reuse_level == "result" and not (
+                                known_operation_results.get(known_operation)
+                                and known_record.status == "verified"):
+                            reuse_level = "identity"
                             self.ledger.event(
-                                "shared_operation_pair_ignored",
+                                "shared_operation_result_downgraded",
                                 current_region_ref=current,
                                 known_region_ref=known,
                                 current_operation_ref=current_operation,
                                 known_operation_ref=known_operation,
-                                reason="候选操作没有已验证的实际动作结果",
+                                reason=(
+                                    "候选 Variant 没有已验证的真实结果；"
+                                    "只共享 canonical Operation 身份"),
                             )
-                            continue
-                        if not current_operation_results.get(current_operation):
-                            pending = pending_operation_reuse.setdefault(
-                                known, {})
-                            if current_operation in pending:
-                                raise ValueError(
-                                    "current Operation is shared more than once")
-                            pending[current_operation] = known_operation
-                            self.ledger.event(
-                                "shared_operation_pair_deferred",
-                                current_region_ref=current,
-                                known_region_ref=known,
-                                current_operation_ref=current_operation,
-                                known_operation_ref=known_operation,
-                                reason="当前操作等待本 State 的真实点击结果",
-                            )
-                            continue
                         if current_operation in mapped:
                             raise ValueError(
                                 "current Operation is shared more than once")
                         mapped[current_operation] = known_operation
+                        operation_levels.setdefault(
+                            known, {})[current_operation] = reuse_level
+                        if reuse_level == "result":
+                            operation_result_texts.setdefault(
+                                known, {})[current_operation] = (
+                                    known_operation_results[known_operation])
                 elif decision not in {"separate", "uncertain"}:
                     raise ValueError("invalid Region identity decision")
                 elif shared:
@@ -855,21 +902,10 @@ class ExplorationRuntime:
                     current_region_ids=current_ids,
                     known_region_id=known,
                     shared_operations=operation_reuse.get(known, {}),
+                    shared_operation_levels=operation_levels.get(known, {}),
+                    shared_result_texts=operation_result_texts.get(known, {}),
                     reason="；".join(reasons[known]),
                 )
-                for current_operation, known_operation in (
-                        pending_operation_reuse.get(known, {}).items()):
-                    current_record = self.ledger.operations.get(
-                        current_operation)
-                    if (current_record is not None
-                            and known_operation in self.ledger.operations):
-                        current_record.reuse_candidate_operation_id = (
-                            known_operation)
-                        self.ledger.event(
-                            "operation_reuse_waiting_for_current_result",
-                            current_operation_id=current_operation,
-                            known_operation_id=known_operation,
-                        )
         except (OSError, TypeError, ValueError) as exc:
             self.ledger.event(
                 "region_identity_unresolved",
@@ -1330,7 +1366,7 @@ class ExplorationRuntime:
             bundle_status = "compile_failed"
             bundle_error = str(exc)[:1000]
         completion = {
-            "schema": "modular_completion.v1",
+            "schema": "modular_completion.v2",
             "status": status,
             "stop_reason": stop_reason,
             "actions_used": self.actions_used,
@@ -1338,7 +1374,9 @@ class ExplorationRuntime:
             "pages": len(self.ledger.pages),
             "states": len(self.ledger.states),
             "regions": len(self.ledger.regions),
-            "operations": len(self.ledger.operations),
+            "region_variants": len(self.ledger.region_variants),
+            "operations": len(self.ledger.canonical_operations),
+            "operation_bindings": len(self.ledger.operations),
             "transitions": len(self.ledger.transitions),
             "gaps": gaps,
             "bundle_status": bundle_status,

@@ -934,9 +934,15 @@ def test_contract_allows_empty_input_text():
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",
     )
+    assert "app_scope=target_app 时 screen 必须非空" in pending_status
+    assert "previous_action 必须结算 a1" in pending_status
     assert "a1 已由框架真实执行" in pending_status
     assert "previous_action.attempt_ref 必须原样填 a1" in pending_status
     assert "无可见变化也填 no_effect" in pending_status
+
+    idle_status = render_status_bar(
+        ExplorationLedger(), None, system_scope="target")
+    assert "没有待结算动作，previous_action 必须为 null" in idle_status
 
     active_ledger = _seed_ledger()
     active_task = TaskScheduler().choose(active_ledger)

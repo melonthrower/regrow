@@ -65,6 +65,13 @@ def render_status_bar(
     )
     lines.append(f"- 系统前景判断：{system_scope}")
     lines.append(f"- 当前任务：{_task_text(ledger, task)}")
+    lines.append(
+        "- 本轮回填合同：app_scope=target_app 时 screen 必须非空并描述最新截图；"
+        + (
+            f"previous_action 必须结算 {pending_attempt_id}"
+            if pending_attempt_id else "没有待结算动作，previous_action 必须为 null"
+        )
+    )
     if task and task.strategy:
         lines.append(f"- 当前思路：{task.strategy}")
     if pending_attempt_id:

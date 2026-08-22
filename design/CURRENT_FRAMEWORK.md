@@ -52,13 +52,17 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先完整清点新页面状态，
 再执行框架从 `Page State -> canonical Region -> Region Variant -> local Operation`
 账本派发的操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant
-仍保留自己的本地 Operation、任务、状态和结果。唯一额外视觉角色只批量判断跨页区块
+仍保留自己的本地 Operation、任务、状态和结果。常规额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /
 trigger_or_result / different_component / uncertain` 结构关系，再决定 Region 是否复用。若当前截图把一个已知完整组件
 拆成多个区块，只有至少两个 `reconstructing_fragment` 共同指向同一 Region 才接受；runtime 随后把它们合成该
 State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOperation、且尚无动作证据的重复本地 Operation
 收束为一条。单个列表成员不能冒充完整列表，触发按钮和它打开的菜单/弹层也不能因动作结果文字而合并。
+主 Agent 和 Reviewer 现在都按同一必要判定式理解 Region：候选必须拥有交互上下文，同时拥有独立生命周期或稳定应用槽，
+并且不是另一个可见表面的成员。主 Agent 默认把 Page 主要内容槽、同一滚动集合、表单和对话框分片归成完整表面，单按钮、
+toast 和 tooltip 不单列；Region 名称描述跨 Variant 稳定的功能槽。Reviewer 在一次批量调用中同时报告组件关系和显露因果；
+复用要求 `causal_relation=none`，触发器/结果表面必须分开并明确方向，runtime 原子校验后才落账，不再追加窄审计调用。
 任务队列为空后仍有一次最新截图补漏检查，`gaps=[]` 不再单独触发结束。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
 `complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
 `complete/gaps=[]`。该移动 run 首次 bundle 编译暴露同页 Region 别名归属错误，随后用不改写原证据的确定性投影修复
@@ -80,6 +84,10 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
 只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，
 不能替代既有移动端闭合验收。
+Operation 身份使用完整截图中的“动作 + 作用对象 + 直接效果”。创建、提交、保存、删除或应用业务变更的通用按钮必须把
+对象类型或主要目的地计入 target 和 Reviewer 判断，不能把不同对象的 Add/Done/Save/Delete 抽象成同一个“确认”；
+只控制当前同层表面的 Cancel/Close/Back 在直接效果一致时可以共享。桌面 Clock 保存截图的三次正式 Qwen 重放均复用了
+New Alarm/New Timer 的 Dialog Header、只配对 Cancel、拒绝配对两个 Add；这只是截图合同验证，修改后 live run 另行记录。
 每次有坐标的点击还会保存局部 `anchor.png`。当当前位置完整截图与上一轮 VLM 已确认帧字节完全相同、图中存在通往任务
 来源 State 的已验证有向路线、首跳来自成功点击且锚点的灰度和边缘匹配都唯一时，runtime 可直接重放该首跳，省去这一轮
 主 Agent 的入口定位；动作后的页面身份和可见结果仍由下一轮 VLM 用前后图确认。锚点不决定 Page/Region 身份，重复图标、
@@ -106,11 +114,23 @@ Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的�
 拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
 最近动作已经结算后，若当前操作仍有具体阻挡或已被多次真实尝试证伪，主 Agent 可用短字段
 `current_task_result=deferred/failed` 释放当前任务；无动作的成功结算仍被禁止。
+Qwen 偶尔会把完整实际回答包在 `{"type":"object","properties":...}` 的 Schema 外壳中。适配器只取出
+`properties` 后继续执行同一套严格 AgentTurn 校验；缺字段、错误枚举、待结算编号或动作合同仍会拒绝，真正的字段定义
+Schema 不会被当成动作执行。
 一份完整页面清单被接受后立即进入 Operation 调度；同一 Agent、同一截图不再重复确认。后续新结构按新 State 补清单，
 已完成 State 的重报可补遗漏，但不能在真实执行前静默降级已有 Operation。已派发 Operation 的动态说明明确当前轮就是
 清单后的执行轮，不能继续空回复等待框架再次派发。
+操作任务位于已清点的已知 State 时，重复 `page_report + action=null` 会被明确拒绝：清单仍不改写账本，但模型必须立即
+执行当前 Operation、先 route/recover 处理真实阻挡，或如实延期/失败；连续同错沿用四次拒绝预算，避免空耗模型轮数。
+相同预算覆盖所有活动 Operation 的零进展轮：若没有前一动作结算、账本新增、GUI 动作或任务结算，即使换了自然语言理由
+也会被拒绝，因此守卫不依赖某个页面、控件名或固定回复文本。
 `page_report.survey_complete=false` 若没有同时给出 `purpose=survey/recover` 的真实观察动作会被拒绝；若模型已经确认
 后续只剩同质内容，应改为 `survey_complete=true` 结束清点，不能重复提交同一份不完整清单空转。
+滚动 `direction` 统一表示要查看的内容方向：`down` 查看当前视口下方、`up` 查看上方，不表示手指或滚轮的物理方向。
+同一页面调查若同方向连续三次真实滚动均为 `no_effect`，第 4 次会在执行前被拒绝；只改变点位不能继续消耗调查预算，
+主 Agent 必须换方向、换调查区域，或依据已有证据结束清点。
+待结算动作若被主 Agent 报为 `no_effect`，但去除窄系统栏后的前后截图有至少 8% 像素发生明显变化，runtime 拒绝该
+结算并要求重新比较两图。该底线只排除“完全无变化”的自相矛盾报告，不替主 Agent 判断变化属于哪个 Page/State 或结果语义。
 动作落到系统选择器等委托外部界面时，主 Agent先用前后图结算入口；框架不登记外部 State 或图边，Android 先返回一次，
 未恢复目标应用才重新唤起。Android 优先按当前 Activity 的真实包名识别外部界面，不受目标任务栈归属覆盖；
 包名不可得时，模型明确报告 `external_app` 也采用相同处理。

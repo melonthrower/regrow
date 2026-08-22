@@ -32,6 +32,12 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
                     "different_component",
                     "uncertain",
                 ]},
+                "causal_relation": {"type": "string", "enum": [
+                    "none",
+                    "known_operation_reveals_current",
+                    "current_operation_reveals_known",
+                    "uncertain",
+                ]},
                 "known_region_ref": {"type": "string"},
                 "shared_operations": {"type": "array", "items": {
                     "type": "object",
@@ -54,7 +60,8 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
             },
             "required": [
                 "current_region_ref", "decision", "component_relation",
-                "known_region_ref", "shared_operations", "reason"],
+                "causal_relation", "known_region_ref", "shared_operations",
+                "reason"],
             "additionalProperties": False,
         }},
         "reason": {"type": "string", "minLength": 1},
@@ -65,23 +72,15 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
 
 
 REGION_IDENTITY_PROMPT = """\
-你只判断当前页面各区块是否与已登记页面中的完整功能组件是同一个可复用区块。图1是当前完整截图，后续图片是候选区块所在页面的代表截图；文字表给出每个区块的名称、功能摘要和它拥有的操作。
+你判断当前截图中的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是当前完整截图，后续图片是候选所在 State；文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
 
-每个 current_region_ref 必须恰好判断一次。reuse 表示同一个完整组件在另一 Page/State 的出现：稳定功能角色、外层组件边界和交互层级必须相容，组件内部的状态操作可以变化。相同数据或功能对象、位置、形状、主题、相似布局或少量同名按钮都不能代替这些证据。
+Region 是目标应用中拥有一个有意义交互上下文的完整功能表面：内容、状态和操作共同服务一种直接功能职责，并沿同一组合边界作为整体变化。必要判定式是：`Region = 拥有交互上下文 AND（拥有独立生命周期 OR 占据稳定应用槽）AND 不是另一个可见表面的成员`；最后一项是硬否决，列表项、表单章节、对话框分区和单个按钮即使自身可操作也不能成为平级 Region。先确认所有权；操作系统栏、键盘、桌面、宿主窗口和其他应用不属于目标应用 Region。再选择仍保持任务一致的最大完整表面；相邻部分只有在各自都拥有独立交互上下文和独立生命周期时才拆开，视觉边框、留白、标题、局部操作不同或按钮数量不同都不足以拆分。应用栏、主导航、主要内容和可独立使用的持久侧栏可以是不同 Region；一个 Page 的主要内容槽默认是一个 Region，内部搜索区、快捷入口、卡片、空状态和表单章节只有能作为整体独立显示/隐藏、替换、滚动或获得焦点时才拆分。仅含一个按钮或图标且没有独立内容和状态的候选、toast、tooltip、一次性提示和装饰都不是全局 Region。重复列表项共同组成一个列表 Region，表单分区共同组成一个表单 Region，对话框标题/正文/按钮栏共同组成一个对话框 Region；同一滚动集合中一个成员展开、选中或局部编辑时，它与其余成员仍是一个 Region，这些变化只形成 RegionVariant。Region 名称必须描述跨 Variant 稳定的功能槽，不能用 Expanded、Collapsed、Selected、当前数据值或某个成员名称充当 Region 身份。菜单、对话框、底部面板、选择器、抽屉或持久侧栏只有在能独立显露/关闭并拥有新交互上下文时才是另一个 Region；触发它的按钮仍属于来源 Region。位置、形状、主题、相似布局、同一数据和少量同名按钮都不能单独证明身份。
 
-每个判断必须先填写 component_relation。same_complete_component 表示两边外层边界与抽象层级都是同一个完整组件，只能由单个当前区块 reuse；reconstructing_fragment 表示当前区块单独不是完整组件，但至少两个当前片段共同覆盖一个已知完整组件，这些片段必须全部指向同一 known_region_ref 后一起 reuse。单个列表项、按钮或子区域相对完整列表、栏或容器是 member_or_subregion，不能单独 reuse；入口与它打开的菜单、详情、编辑面板或弹层是 trigger_or_result，不能 reuse；其余明确不同用 different_component，证据不足用 uncertain。decision 必须与该结构关系一致。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时使用 same_complete_component。
+component_relation 只报告表面边界：单个当前完整表面与候选满足上述同一性时用 same_complete_component；当前清点若把候选截图中已经完整存在的同一功能表面拆成至少两个列表成员、表单分区或其他局部片段，而这些片段合起来覆盖该表面，就全部用 reconstructing_fragment；只有单个成员或当前片段集合仍未覆盖候选完整表面时用 member_or_subregion；入口相对它显露的新表面用 trigger_or_result；其余用 different_component 或 uncertain。不要为了迁就当前名称而把局部片段解释成完整组件，也不要把同类应用栏、列表、表单或对话框一概视为同一个功能对象。causal_relation 独立报告跨表面因果：候选 Operation 显露当前表面用 known_operation_reveals_current，反向用 current_operation_reveals_known，没有跨表面显露用 none，看不清用 uncertain。verified_result 只作为因果证据。
 
-例如旧截图把完整列表作为一个 Region，而当前截图把一个展开条目和其余折叠条目分成两个区块：若两者共同覆盖同一完整列表，两个当前区块都用 reconstructing_fragment 并指向旧列表；不能只把其中一个条目当成旧完整列表。Runtime 会把同一 State 的这些片段合成该 Region 的一个 Variant。
+reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向；其他 separate 使用 causal_relation=none；证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
 
-操作的 verified_result 是因果效果证据，不是 Region 身份证据。若已知 Region 中的操作打开、显露或生成了当前 Region，当前被显露的菜单、弹层、详情或新组件仍必须与触发操作所在 Region 分开；不得因为结果文字提到当前组件，就把当前组件或它内部的命令配给触发操作。该边界没有“内容完全对应结果”的例外。
-
-Region reuse 不代表其中同名操作也相同。先比较当前状态中的直接职责和完整截图上下文：只要一边在完成步骤 A、另一边在完成步骤 B，即使控件和 target 同名也不得配对。shared_operations 只列属于同一个 Region 级 canonical Operation 的当前/已知本地操作，并为每对选择 reuse_level。
-
-identity 表示两边是同一个命令身份，但当前可执行性、选中状态、步骤或直接结果可能随 Variant 改变；框架只共享 canonical Operation，两个 Variant 的任务、状态和结果仍分别保存。result 进一步表示候选侧 verified_result 非空，而且从两张完整截图、控件角色与前景层级可以确认直接效果不可能因这两个 Variant 改变；框架可以让当前 Variant 直接复用该结果，不再点击。不能因为外观相同、位置相同或“通常会一样”使用 result。
-
-正例：两个未选中页面上的同一全局导航目标可用 result；同一标签在一边已选中、一边未选中时只用 identity；同一顶栏的加号在 World 页面是添加世界时钟、在 Timer 页面是添加计时器时不配对。分步选择器先选开始日期、再选结束日期时，日期格不配对；翻月或 Cancel 若职责和直接结果显然不受步骤影响，可用 result。模态层遮挡、变暗或暂时阻止交互只改变当前 Variant 的可执行性，不会把仍是同一完整组件的背景 Region 变成新 Region；对应命令若身份相同最多用 identity，绝不能复用 result，运行时也不会在遮挡下执行。separate/uncertain 时 shared_operations 必须为空。
-
-证据不足用 uncertain；确实不同用 separate。只有 reuse 填 known_region_ref，separate 和 uncertain 必须留空。不要修改区块内容，不要创造编号。
+Region reuse 不自动合并 Operation。shared_operations 只列“动作 + 作用对象 + 直接效果”均相同的命令身份。不同业务对象的创建、提交、保存、删除或修改命令不共享；直接效果一致且不提交业务对象的 Cancel、Close 或 Back 可以共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。分步职责不同不配对，遮挡背景最多共享 identity。
 """
 
 
@@ -161,10 +160,7 @@ class QwenExplorerAgent:
                 )
                 if (raw.get("type") == "object"
                         and isinstance(raw.get("properties"), Mapping)):
-                    raise ValueError(
-                        "不要输出 JSON Schema 的 type/properties 外壳；"
-                        "直接输出 properties 里面的实际回答对象"
-                    )
+                    raw = dict(raw["properties"])
                 return parse_turn(
                     raw,
                     has_pending_action=has_pending_action,
@@ -189,13 +185,19 @@ class QwenExplorerAgent:
                 "\n\n上一回复未通过运行时合同。只修正以下问题并重新输出完整"
                 " decisions：\n" + str(correction).strip()
             )
-        return self._call(
+        result = self._call(
             role="modular_region_identity",
             system_prompt=(REGION_IDENTITY_PROMPT
                            + schema_instruction(REGION_IDENTITY_SCHEMA)),
             user_prompt=user_prompt,
             screenshots=screenshots,
         )
-
+        properties = result.get("properties")
+        if (not isinstance(result.get("decisions"), list)
+                and result.get("type") == "object"
+                and isinstance(properties, Mapping)
+                and isinstance(properties.get("decisions"), list)):
+            return dict(properties)
+        return result
 
 __all__ = ["QwenExplorerAgent", "REGION_IDENTITY_SCHEMA"]

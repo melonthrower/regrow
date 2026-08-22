@@ -14,6 +14,7 @@ MIN_ANCHOR_STD = 8.0
 MATCH_THRESHOLD = 0.90
 EDGE_MATCH_THRESHOLD = 0.80
 UNIQUE_MATCH_MARGIN = 0.12
+STRONG_VISIBLE_CHANGE_RATIO = 0.08
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,31 @@ class EffectMatch:
     score: float = 0.0
     edge_score: float = 0.0
     area_ratio: float = 0.0
+
+
+def visible_change_ratio(before: bytes, after: bytes) -> Optional[float]:
+    """Return the changed-pixel ratio outside narrow system-bar margins."""
+    try:
+        import cv2
+        import numpy as np
+
+        before_image = cv2.imdecode(
+            np.frombuffer(before, np.uint8), cv2.IMREAD_COLOR)
+        after_image = cv2.imdecode(
+            np.frombuffer(after, np.uint8), cv2.IMREAD_COLOR)
+    except (ImportError, TypeError, ValueError):
+        return None
+    if (before_image is None or after_image is None
+            or before_image.shape != after_image.shape):
+        return None
+    difference = cv2.absdiff(before_image, after_image).max(axis=2)
+    height = difference.shape[0]
+    top = round(height * 0.04)
+    bottom = max(top + 1, round(height * 0.97))
+    content = difference[top:bottom]
+    if not content.size:
+        return None
+    return float((content >= 16).mean())
 
 
 def _pixel_point(

@@ -11,19 +11,26 @@
 1. 先取当前状态在已验证图中的相邻状态，再补入同一 Page 更早 State 中的其余规范区块，最后补入其余所有规范区块；
    保持这个顺序并去重，使跨 Page 共享组件不会因本页已有候选而永远不被比较。
 2. 输入当前完整截图、候选区块所在状态的代表截图，以及两边区块的名称、Variant 编号、摘要和本 Variant 的完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短 `verified_result`；没有该 State 的真实结果就留空。
-3. 每个当前区块先报告 `component_relation`，再得到 `reuse / separate / uncertain`：一个完整当前组件用
+3. 每个当前区块先报告 `component_relation` 和独立的 `causal_relation`，再得到 `reuse / separate / uncertain`：一个完整当前组件用
    `same_complete_component`；共同重构旧完整组件的多个当前片段都用 `reconstructing_fragment`；单个成员/子区域、
    触发器/结果表面、不同组件和证据不足分别使用其明确关系。选择 `reuse` 时另外列出确实共享的当前/已知本地
    Operation 配对，并为每对选择 `reuse_level=identity|result`。
 4. 只有模型明确 `reuse` 才复用既有 `region_ref`；证据不足保持独立。区块复用本身不自动复用其中的操作。
 
 上述稳定判断原则与输出合同放在该角色的系统提示中；每轮用户消息只携带本次区块表和截图，避免重复静态规则。
+Reviewer 与主 Agent 使用同一完整表面定义：`拥有交互上下文 AND（拥有独立生命周期 OR 占据稳定应用槽）AND
+不是另一个可见表面的成员`。成员关系是硬否决；单个控件、列表成员、表单章节或对话框分区不能作为完整组件复用。
+Region 名称中的展开、折叠、选中或具体数据只描述 Variant，不证明新的全局身份。
 
 位置、形状、主题、相似布局和部分同名操作都不能单独证明相同。多个当前小区块若只是把一个已知完整组件拆开，
 只有它们合起来确实重构该完整组件时才可共同复用；单个片段不能借此复用完整组件，代码随后合并合法组的 occurrence。
 同一候选 Region 的合法结构只能是一个 `same_complete_component`，或至少两个全部为 `reconstructing_fragment` 的当前区块；
 混合关系、单片重构或多个完整当前组件会拒绝整批落账，并把具体合同错误交给 Reviewer 重试一次。两次都不合法时保持
 原账本，不做半批合并。
+runtime 不再追加第二个窄审计调用。Reviewer 在同一次完整截图判断中同时报告因果方向：Region 复用要求
+`causal_relation=none`；`trigger_or_result` 必须 `separate` 并明确是候选 Operation 显露当前表面，还是反向显露。
+非因果的 `separate` 必须使用 `none`，不确定结论的两个关系字段都必须为 `uncertain`。这些组合由 runtime 原子校验，
+非法整批会带具体错误重试一次；第二次仍不合法时保持原账本。
 全局导航/应用栏可以在复用同一区块时新增页面上下文操作；但不同主要功能对象的内容区不能因共用空状态/添加模板而合并。
 反过来，相同功能对象也不证明区块相同：概览或入口卡片与详情、编辑面板、弹层属于不同交互表面，
 按钮或子区域与完整栏、容器也不是同一组件。它们之间的关联由真实动作连接表达，不由 Region 身份合并表达。
@@ -52,6 +59,12 @@ State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 
 不会关闭另一边的 `pending / active / deferred`。这适用于同一导航标签在一边已选中、一边未选中，或控件身份相同但当前
 启用状态、步骤、直接结果仍可能不同的情况。
 
+命令身份按完整截图中的“动作 + 作用对象 + 直接效果”判断，不按控件原文或通用交互模板判断。创建、提交、保存、删除、
+应用变更等业务操作必须把对象类型或主要目的地计入身份；不同对象上的 `Add / Create / Done / Save / Delete / Apply`
+不能继续抽象成同一个“确认”命令。只控制当前表面、不提交业务对象的 `Cancel / Close / Back`，若直接效果都是关闭或
+离开同层表面，仍可跨对象表面共享。因此两个不同对象的创建对话框可以复用 Dialog Header Region 和 Cancel，创建对象
+各异的 Add 则保持两个 CanonicalOperation。
+
 `reuse_level=result` 允许当前本地 Operation 直接继承候选 Variant 的已验证结果并关闭本地任务。它要求候选
 `verified_result` 非空，而且 Reviewer 必须从两张完整截图、控件职责、选中状态、当前步骤和前景层级确认直接效果不可能因
 Variant 改变。候选没有真实结果时，runtime 确定性降级为 `identity`；不会撤销 Region 复用，也不会把没有证据的结果写成已验证。
@@ -73,7 +86,19 @@ Variant 改变。候选没有真实结果时，runtime 确定性降级为 `ident
 旧的双边 before/after 程序比较只保留为已有待验证候选的兼容核对路径，不再是新 canonical Operation 身份的唯一入口。
 锚点重定位仍 fail-closed：重复图标、低纹理、状态栏、低分、多峰、尺度不一致都返回未匹配。
 
+2026-08-22 的桌面 Clock 真实运行暴露了同一区块内的语义过度合并：New Alarm 与 New Timer 的 Dialog Header 可以复用，
+但 Reviewer 曾把两边同名 `Add` 一并映射到创建闹钟的 canonical Operation。修正后的正式 Prompt 在同一对保存完整截图上
+连续三次都复用 Header、只配对 Cancel，并拒绝配对两个 Add。该截图重放证明了判断边界，不等于修改后完整桌面遍历验收。
+随后另一轮桌面运行又把空列表及其入口与点击后出现的对话框误判为重构。当前单次 Reviewer 合同把表面边界与显露因果
+分开；在该故障 run 的两张保存完整截图上连续三次都返回 `separate / trigger_or_result /
+known_operation_reveals_current`。这是保存截图合同证据，不等于修改后完整遍历验收。
+
 2026-08-22 的移动 Clock 真实试跑中，Qwen 在菜单截图里把 Top App Bar、背景 Alarm List、FAB 和底部导航复用为原 Region，
 同时保持 Overflow Menu 独立；在展开截图里把“展开 Work 条目”和“其余折叠条目”都判为 Alarm List 的
 `reconstructing_fragment`。账本随后产生一次 `region_variants_coalesced` 和一次 `variant_operations_merged`，
 并通过 `(Region, State)` Variant 唯一性、Variant 内 canonical Operation 唯一性及 owner 引用审计。该 run 后续仍为 partial。
+
+最新主 Agent Prompt 依据 32 个 App、33 张保存截图的离线 taxonomy 改用上述完整表面判定式，并加入主要内容槽、稳定命名和
+输出前归并。三次保存截图探针中，Clock 首屏均把浮动按钮归回主内容，Pro Expense 均保留独立底部面板；Chrome 输出
+3、3、4 个 Region。移动展开列表最终有 2/3 输出单一稳定 `Alarm List`，另 1/3 仍拆成展开成员与折叠列表，而且该两图
+上下文中的 Add 按钮仍 3/3 被单列。该结果证明 Prompt 改善但仍有不稳定边界，不能写成准确合并或 live 验收。

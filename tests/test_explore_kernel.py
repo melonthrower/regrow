@@ -9,6 +9,7 @@ from gui_rewalk.src.core.explore.anchors import (
     capture_click_anchor,
     compare_action_effects,
     relocate_click_anchor,
+    visible_change_ratio,
 )
 from gui_rewalk.src.core.explore.artifacts import ArtifactStore
 from gui_rewalk.src.core.explore.bundle import (
@@ -125,6 +126,22 @@ def test_action_effect_comparison_requires_same_visible_change():
     assert same.score >= 0.94
     assert same.edge_score >= 0.80
     assert different.accepted is False
+
+
+def test_visible_change_ratio_distinguishes_local_noise_from_large_change():
+    before = Image.new("RGB", (200, 200), "white")
+    local = before.copy()
+    ImageDraw.Draw(local).rectangle((80, 80, 99, 99), fill="black")
+    large = before.copy()
+    ImageDraw.Draw(large).rectangle((20, 30, 179, 169), fill="black")
+
+    local_ratio = visible_change_ratio(
+        _image_png(before), _image_png(local))
+    large_ratio = visible_change_ratio(
+        _image_png(before), _image_png(large))
+
+    assert local_ratio is not None and local_ratio < 0.08
+    assert large_ratio is not None and large_ratio > 0.50
 
 
 def test_verified_operation_reuse_waits_for_both_visual_results(tmp_path):
@@ -375,11 +392,30 @@ def test_region_candidates_include_earlier_regions_from_same_page():
     assert neighboring_region_candidates(ledger, "s3") == ["r2", "r1", "r4"]
 
 
-def test_agent_gives_precise_correction_for_schema_envelope():
+def test_agent_unwraps_valid_schema_envelope_without_retry():
+    agent = object.__new__(QwenExplorerAgent)
+    prompts = []
+    replies = [{
+        "type": "object", "properties": _turn(screen=_new_screen()),
+    }]
+
+    def _call(**kwargs):
+        prompts.append(kwargs["user_prompt"])
+        return replies.pop(0)
+
+    agent._call = _call
+    turn = agent.decide(
+        context={}, screenshots=[], has_pending_action=False)
+
+    assert turn.screen.page_name == "Stopwatch"
+    assert len(prompts) == 1
+
+
+def test_agent_still_rejects_incomplete_schema_envelope():
     agent = object.__new__(QwenExplorerAgent)
     prompts = []
     replies = [
-        {"type": "object", "properties": _turn(screen=_new_screen())},
+        {"type": "object", "properties": {"app_scope": "target_app"}},
         _turn(screen=_new_screen()),
     ]
 
@@ -392,7 +428,8 @@ def test_agent_gives_precise_correction_for_schema_envelope():
         context={}, screenshots=[], has_pending_action=False)
 
     assert turn.screen.page_name == "Stopwatch"
-    assert "不要输出 JSON Schema 的 type/properties 外壳" in prompts[1]
+    assert len(prompts) == 2
+    assert "只修正这个具体问题" in prompts[1]
 
 
 def test_region_identity_rules_use_static_system_prompt():
@@ -409,15 +446,131 @@ def test_region_identity_rules_use_static_system_prompt():
         screenshots=[],
     )
 
-    assert "你只判断当前页面各区块" in captured["system_prompt"]
-    assert "步骤 A、另一边在完成步骤 B" in captured["system_prompt"]
-    assert "reuse_level" in captured["system_prompt"]
-    assert "只共享 canonical Operation" in captured["system_prompt"]
-    assert "因果效果证据，不是 Region 身份证据" in captured["system_prompt"]
-    assert "不会把仍是同一完整组件的背景 Region 变成新 Region" in (
+    assert "拥有一个有意义交互上下文的完整功能表面" in (
         captured["system_prompt"])
+    assert "选择仍保持任务一致的最大完整表面" in captured["system_prompt"]
+    assert "toast、tooltip、一次性提示" in captured["system_prompt"]
+    assert "仅含一个按钮或图标" in captured["system_prompt"]
+    assert "同一滚动集合中一个成员展开" in captured["system_prompt"]
+    assert "一个 Page 的主要内容槽默认是一个 Region" in (
+        captured["system_prompt"])
+    assert "不能用 Expanded、Collapsed、Selected" in captured["system_prompt"]
+    assert "最后一项是硬否决" in captured["system_prompt"]
+    assert "触发它的按钮仍属于来源 Region" in captured["system_prompt"]
+    assert "causal_relation" in captured["system_prompt"]
+    assert "known_operation_reveals_current" in captured["system_prompt"]
+    assert "reuse_level" in captured["system_prompt"]
+    assert "只共享 canonical 身份" in captured["system_prompt"]
+    assert "动作 + 作用对象 + 直接效果" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
-    assert "你只判断当前页面各区块" not in captured["user_prompt"]
+    assert "拥有一个有意义交互上下文的完整功能表面" not in (
+        captured["user_prompt"])
+
+
+def test_region_identity_unwraps_only_a_valid_result_envelope():
+    agent = object.__new__(QwenExplorerAgent)
+    decision = {
+        "current_region_ref": "r2", "decision": "separate",
+        "component_relation": "different_component",
+        "causal_relation": "none", "known_region_ref": "",
+        "shared_operations": [], "reason": "不同功能表面。",
+    }
+    agent._call = lambda **_kwargs: {
+        "type": "object",
+        "properties": {"decisions": [decision], "reason": "判断完成。"},
+    }
+
+    result = agent.correspond_regions(
+        payload={"current_regions": [], "known_region_candidates": []},
+        screenshots=[],
+    )
+
+    assert result == {"decisions": [decision], "reason": "判断完成。"}
+
+
+def test_main_prompt_requires_semantic_subject_for_generic_buttons():
+    assert "拥有一个有意义交互上下文的完整功能表面" in MAIN_SYSTEM_PROMPT
+    assert "仍保持任务一致的最大完整表面" in MAIN_SYSTEM_PROMPT
+    assert "相邻部分只有在各自都拥有独立交互上下文" in MAIN_SYSTEM_PROMPT
+    assert "toast、tooltip、一次性提示" in MAIN_SYSTEM_PROMPT
+    assert "仅含一个按钮或图标" in MAIN_SYSTEM_PROMPT
+    assert "同一滚动集合中的一个成员展开" in MAIN_SYSTEM_PROMPT
+    assert "主要内容槽默认只登记一个 Region" in MAIN_SYSTEM_PROMPT
+    assert "不能用 Expanded、Collapsed、Selected" in MAIN_SYSTEM_PROMPT
+    assert "最后一项是硬否决" in MAIN_SYSTEM_PROMPT
+    assert "输出 page_report 前强制归并一次" in MAIN_SYSTEM_PROMPT
+    assert "触发它的按钮仍属于来源 Region" in MAIN_SYSTEM_PROMPT
+    assert "重复列表项共同组成一个列表 Region" in MAIN_SYSTEM_PROMPT
+    assert "Add、Create、Done、Save、Delete、Apply、More、OK" in (
+        MAIN_SYSTEM_PROMPT)
+    assert "target 必须同时写出动作和作用对象" in MAIN_SYSTEM_PROMPT
+
+
+def _region_relation_payload():
+    return {
+        "current_regions": [{
+            "current_region_ref": "r2", "name": "当前表面",
+            "summary": "测试表面", "operations": [],
+        }],
+        "known_region_candidates": [{
+            "known_region_ref": "r1", "name": "候选表面",
+            "summary": "测试候选", "operations": [],
+        }],
+    }
+
+
+@pytest.mark.parametrize(("decision", "message"), [
+    ({
+        "current_region_ref": "r2", "decision": "reuse",
+        "component_relation": "same_complete_component",
+        "causal_relation": "known_operation_reveals_current",
+        "known_region_ref": "r1", "shared_operations": [],
+        "reason": "候选操作显露当前表面。",
+    }, "reuse requires causal_relation=none"),
+    ({
+        "current_region_ref": "r2", "decision": "separate",
+        "component_relation": "trigger_or_result",
+        "causal_relation": "none",
+        "known_region_ref": "", "shared_operations": [],
+        "reason": "遗漏因果方向。",
+    }, "explicit causal direction"),
+    ({
+        "current_region_ref": "r2", "decision": "uncertain",
+        "component_relation": "uncertain", "causal_relation": "none",
+        "known_region_ref": "", "shared_operations": [],
+        "reason": "证据不足。",
+    }, "both relation fields=uncertain"),
+])
+def test_region_identity_runtime_rejects_relation_contradictions(
+        decision, message):
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = _seed_ledger()
+
+    with pytest.raises(ValueError, match=message):
+        runtime._apply_region_identity_result(
+            result={"decisions": [decision]},
+            payload=_region_relation_payload(),
+            allowed_known={"r1"},
+            current_region_ids=["r2"],
+        )
+
+
+def test_region_identity_accepts_trigger_result_as_separate_surface():
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = _seed_ledger()
+
+    runtime._apply_region_identity_result(
+        result={"decisions": [{
+            "current_region_ref": "r2", "decision": "separate",
+            "component_relation": "trigger_or_result",
+            "causal_relation": "known_operation_reveals_current",
+            "known_region_ref": "", "shared_operations": [],
+            "reason": "候选操作显露当前独立表面。",
+        }]},
+        payload=_region_relation_payload(),
+        allowed_known={"r1"},
+        current_region_ids=["r2"],
+    )
 
 
 def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
@@ -1407,6 +1560,7 @@ def test_region_review_reuses_explicit_operation_target_alias():
                 "current_region_ref": "r2",
                 "decision": "reuse",
                 "component_relation": "same_complete_component",
+                "causal_relation": "none",
                 "known_region_ref": "r1",
                 "shared_operations": [{
                     "current_operation_ref": "o2",
@@ -1505,6 +1659,7 @@ def test_region_review_keeps_operation_local_without_verified_result():
             return {"decisions": [{
                 "current_region_ref": "r2", "decision": "reuse",
                 "component_relation": "same_complete_component",
+                "causal_relation": "none",
                 "known_region_ref": "r1", "shared_operations": [{
                     "current_operation_ref": "o2",
                     "known_operation_ref": "o1",
@@ -1632,6 +1787,7 @@ def test_region_review_retries_trigger_overlay_false_merge():
                         "current_region_ref": menu_region_id,
                         "decision": "reuse",
                         "component_relation": "trigger_or_result",
+                        "causal_relation": "known_operation_reveals_current",
                         "known_region_ref": "r1", "shared_operations": [
                             {"current_operation_ref": screen_saver_op,
                              "known_operation_ref": "o1",
@@ -1646,6 +1802,7 @@ def test_region_review_retries_trigger_overlay_false_merge():
                         "current_region_ref": bar_region_id,
                         "decision": "reuse",
                         "component_relation": "same_complete_component",
+                        "causal_relation": "none",
                         "known_region_ref": "r1", "shared_operations": [{
                             "current_operation_ref": bar_op,
                             "known_operation_ref": "o1",
@@ -1659,6 +1816,7 @@ def test_region_review_retries_trigger_overlay_false_merge():
                     "current_region_ref": menu_region_id,
                     "decision": "separate",
                     "component_relation": "trigger_or_result",
+                    "causal_relation": "known_operation_reveals_current",
                     "known_region_ref": "", "shared_operations": [],
                     "reason": "菜单弹层是触发操作显露的独立组件。",
                 },
@@ -1666,6 +1824,7 @@ def test_region_review_retries_trigger_overlay_false_merge():
                     "current_region_ref": bar_region_id,
                     "decision": "reuse",
                     "component_relation": "same_complete_component",
+                    "causal_relation": "none",
                     "known_region_ref": "r1", "shared_operations": [{
                         "current_operation_ref": bar_op,
                         "known_operation_ref": "o1",
@@ -1809,6 +1968,7 @@ def test_region_review_ignores_comparison_ref_for_separate_decision():
             return {"decisions": [{
                 "current_region_ref": "r2", "decision": "separate",
                 "component_relation": "different_component",
+                "causal_relation": "none",
                 "known_region_ref": "r1", "shared_operations": [],
                 "reason": "比较过 r1，但当前是不同功能区块。",
             }]}
@@ -1846,6 +2006,7 @@ class _Agent:
                 "current_region_ref": item["current_region_ref"],
                 "decision": "separate",
                 "component_relation": "different_component",
+                "causal_relation": "none",
                 "known_region_ref": "",
                 "shared_operations": [],
                 "reason": "测试中保留不同状态的区块身份。",
@@ -2063,6 +2224,97 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
         runtime.ledger.operation_task("o1"), wrong_kind)
 
 
+def test_redundant_known_report_without_action_requires_immediate_progress(
+        tmp_path):
+    first = _turn(screen=_new_screen(), page_report=_report())
+    waits_again = _turn(screen=_known_screen(), page_report=_report())
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    settle = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1", "outcome": "success",
+            "task_result": "completed", "visible_result": "秒表开始计时。",
+            "corrected_target": "", "reason": "前后图显示开始操作生效。",
+        },
+        finish=True,
+    )
+    env = _Env(_png("white"), _png("gray"))
+    agent = _Agent([
+        (first, False), (waits_again, False),
+        (execute, False), (settle, True),
+    ])
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=3,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert len(env.actions) == 1
+    assert "不能再用 action=null 等待下一轮派发" in agent.contexts[2]["状态栏"]
+    assert any(
+        item["kind"] == "redundant_page_report_without_progress_rejected"
+        for item in runtime.ledger.events
+    )
+
+
+def test_active_operation_turn_without_any_progress_is_rejected(tmp_path):
+    first = _turn(screen=_new_screen(), page_report=_report())
+    no_progress = _turn(screen=_known_screen())
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    settle = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1", "outcome": "success",
+            "task_result": "completed", "visible_result": "秒表开始计时。",
+            "corrected_target": "", "reason": "前后图显示开始操作生效。",
+        },
+        finish=True,
+    )
+    env = _Env(_png("white"), _png("gray"))
+    agent = _Agent([
+        (first, False), (no_progress, False),
+        (execute, False), (settle, True),
+    ])
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=3,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert len(env.actions) == 1
+    assert "没有产生任何探索进展" in agent.contexts[2]["状态栏"]
+    assert any(
+        item["kind"] == "operation_turn_without_progress_rejected"
+        for item in runtime.ledger.events
+    )
+
+
 def test_runtime_can_release_current_operation_without_another_action(tmp_path):
     report = _report()
     report["regions"][0]["operations"].append({
@@ -2208,6 +2460,139 @@ def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path)
         item for item in runtime.ledger.events
         if item["kind"] == "survey_superseded_by_natural_state"
     ]
+
+
+def test_runtime_rejects_no_effect_when_frames_change_strongly(tmp_path):
+    complete_report = _report(include_start=False)
+    incomplete_report = {**complete_report, "survey_complete": False}
+    scroll = {
+        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
+        "point_1000": [500, 700], "text": "", "direction": "down",
+        "amount": 300, "operation_ref": "",
+    }
+    first = _turn(
+        screen=_new_screen(), page_report=incomplete_report, action=scroll)
+    wrong_no_effect = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "outcome": "no_effect", "task_result": "retry",
+            "visible_result": "页面完全没有变化。",
+            "reason": "误判为滚动未生效。",
+        },
+    )
+    corrected = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "outcome": "success", "task_result": "retry",
+            "visible_result": "页面已滚动并显示下方内容。",
+            "reason": "重新比较前后图后确认大面积内容变化。",
+        },
+        page_report=complete_report,
+    )
+    finish = _turn(
+        screen=_known_screen(), page_report=complete_report, finish=True)
+    agent = _Agent([
+        (first, False), (wrong_no_effect, True),
+        (corrected, True), (finish, False),
+    ])
+    env = _Env(_png("white"), _png("black"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert result.actions_used == 1
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    rejected = [
+        item for item in runtime.ledger.events
+        if item["kind"] == "no_effect_visual_change_rejected"
+    ]
+    assert len(rejected) == 1
+    assert rejected[0]["payload"]["changed_pixel_ratio"] > 0.90
+    assert "存在大面积可见变化" in agent.contexts[2]["状态栏"]
+
+
+def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):
+    empty_report = _report(include_start=False)
+    incomplete = {**empty_report, "survey_complete": False}
+    scroll_up = {
+        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
+        "point_1000": [500, 700], "text": "", "direction": "up",
+        "amount": 300, "operation_ref": "",
+    }
+    no_effect = lambda attempt_ref: {
+        "attempt_ref": attempt_ref,
+        "outcome": "no_effect", "task_result": "retry",
+        "visible_result": "页面没有滚动。",
+        "reason": "需要改变调查参数。",
+    }
+    first = _turn(
+        screen=_new_screen(), page_report=incomplete, action=scroll_up)
+    second = _turn(
+        screen=_known_screen(), previous=no_effect("a1"),
+        page_report=incomplete,
+        action={**scroll_up, "point_1000": [500, 650]})
+    third = _turn(
+        screen=_known_screen(), previous=no_effect("a2"),
+        page_report=incomplete,
+        action={**scroll_up, "point_1000": [500, 800]})
+    rejected = _turn(
+        screen=_known_screen(), previous=no_effect("a3"),
+        page_report=incomplete,
+        action={**scroll_up, "point_1000": [500, 850]})
+    corrected = _turn(
+        screen=_known_screen(), page_report=incomplete,
+        action={**scroll_up, "direction": "down"})
+    complete = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a4",
+            "outcome": "success", "task_result": "retry",
+            "visible_result": "已显示视口下方的同质内容。",
+            "reason": "已有足够证据完成清点。",
+        },
+        page_report=empty_report,
+    )
+    finish = _turn(
+        screen=_known_screen(), page_report=empty_report, finish=True)
+    agent = _Agent([
+        (first, False), (second, True), (third, True), (rejected, True),
+        (corrected, False), (complete, True), (finish, False),
+    ])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=6,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert result.actions_used == 4
+    assert len(env.actions) == 4
+    assert [
+        action["parameters"]["dy"] for action in env.actions
+    ] == [2, 2, 2, -2]
+    assert "查看视口下方用 down" in agent.contexts[4]["状态栏"]
+    rejected_events = [
+        item for item in runtime.ledger.events
+        if item["kind"] == "action_rejected"
+    ]
+    assert len(rejected_events) == 1
+    assert rejected_events[0]["payload"]["task_id"] == "t1"
 
 
 def test_runtime_rejects_incomplete_report_without_observation_action(tmp_path):

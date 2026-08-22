@@ -10,9 +10,11 @@ import time
 from .actions import action_dict, to_primitive, validate_for_platform
 from .agent import QwenExplorerAgent
 from .anchors import (
+    STRONG_VISIBLE_CHANGE_RATIO,
     capture_click_anchor,
     compare_action_effects,
     relocate_click_anchor,
+    visible_change_ratio,
 )
 from .artifacts import ArtifactStore
 from .bundle import compile_modular_bundle
@@ -852,6 +854,8 @@ class ExplorationRuntime:
             decision = str(item.get("decision") or "").strip()
             component_relation = str(
                 item.get("component_relation") or "").strip()
+            causal_relation = str(
+                item.get("causal_relation") or "").strip()
             known = str(item.get("known_region_ref") or "").strip()
             reason = str(item.get("reason") or "").strip()
             shared = item.get("shared_operations")
@@ -869,6 +873,10 @@ class ExplorationRuntime:
                     raise ValueError(
                         "reuse requires component_relation="
                         "same_complete_component or reconstructing_fragment")
+                if causal_relation != "none":
+                    raise ValueError(
+                        "reuse requires causal_relation=none; a Region that "
+                        "reveals or is revealed by another surface is separate")
                 if known not in allowed_known:
                     raise ValueError("reuse references an unknown candidate Region")
                 reuse.setdefault(known, []).append(current)
@@ -937,9 +945,24 @@ class ExplorationRuntime:
                 raise ValueError(
                     "separate requires a part, trigger/result, or different "
                     "component_relation")
-            elif decision == "uncertain" and component_relation != "uncertain":
+            elif (decision == "separate"
+                  and component_relation == "trigger_or_result"
+                  and causal_relation not in {
+                      "known_operation_reveals_current",
+                      "current_operation_reveals_known",
+                  }):
                 raise ValueError(
-                    "uncertain decision requires component_relation=uncertain")
+                    "trigger_or_result requires an explicit causal direction")
+            elif (decision == "separate"
+                  and component_relation != "trigger_or_result"
+                  and causal_relation != "none"):
+                raise ValueError(
+                    "non-causal separate Regions require causal_relation=none")
+            elif (decision == "uncertain"
+                  and (component_relation != "uncertain"
+                       or causal_relation != "uncertain")):
+                raise ValueError(
+                    "uncertain decision requires both relation fields=uncertain")
             elif shared:
                 raise ValueError(
                     "separate or uncertain Region cannot share Operations")
@@ -1002,6 +1025,30 @@ class ExplorationRuntime:
                     "current_task_result=failed 记录原因并释放任务。"
                 )
         if task.kind == "survey_page":
+            if action.kind == "scroll":
+                repeated_direction = 0
+                for attempt in reversed(list(self.ledger.attempts.values())):
+                    if attempt.task_id != task.task_id:
+                        continue
+                    if (attempt.outcome != "no_effect"
+                            or attempt.action.get("kind") != "scroll"
+                            or attempt.action.get("direction")
+                            != action.direction):
+                        break
+                    repeated_direction += 1
+                if repeated_direction >= 3:
+                    opposite = (
+                        "down" if action.direction == "up" else "up"
+                        if action.direction == "down" else "另一方向"
+                    )
+                    return (
+                        f"页面调查已连续 {repeated_direction} 次向 "
+                        f"{action.direction} 滚动且都无可见效果，不能继续只改"
+                        "点位重复同一方向。direction 表示要查看的内容方向："
+                        "查看视口下方用 down，查看上方用 up。请改用 "
+                        f"direction={opposite}、改变调查区域，或在现有证据"
+                        "足够时提交 survey_complete=true。"
+                    )
             away_from_source = self.ledger.current_state_id != task.state_id
             allowed = {"route", "recover"} if away_from_source else {
                 "survey", "recover"}
@@ -1208,6 +1255,27 @@ class ExplorationRuntime:
                 observation = self.env._get_obs() or observation
                 continue
 
+            if (self.pending_attempt_id
+                    and turn.previous_action is not None
+                    and turn.previous_action.outcome == "no_effect"):
+                change_ratio = visible_change_ratio(
+                    self.pending_before, screenshot)
+                if (change_ratio is not None
+                        and change_ratio >= STRONG_VISIBLE_CHANGE_RATIO):
+                    self.correction = (
+                        "待结算动作的前后截图存在大面积可见变化，不能填写 "
+                        "no_effect。请重新比较图1和图2，并按真实变化填写 "
+                        "success、failed 或 uncertain；不要根据预期猜测。"
+                    )
+                    self.ledger.event(
+                        "no_effect_visual_change_rejected",
+                        attempt_id=self.pending_attempt_id,
+                        changed_pixel_ratio=round(change_ratio, 4),
+                        threshold=STRONG_VISIBLE_CHANGE_RATIO,
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
+
             location = bind_screen(
                 self.ledger,
                 turn.screen,
@@ -1260,6 +1328,7 @@ class ExplorationRuntime:
             self.confirmed_screenshot = screenshot
 
             page_report = turn.page_report
+            redundant_page_report_ignored = False
             current_state = self.ledger.states.get(self.ledger.current_state_id)
             if (page_report is not None
                     and task is not None
@@ -1291,6 +1360,26 @@ class ExplorationRuntime:
                     task_id=task.task_id,
                 )
                 page_report = None
+                redundant_page_report_ignored = True
+
+            if (redundant_page_report_ignored
+                    and turn.action is None
+                    and not turn.current_task_result):
+                issue = (
+                    "当前 State 的完整清单已经保存，本轮重复 page_report 已忽略；"
+                    "不能再用 action=null 等待下一轮派发。当前 Operation 已经在"
+                    "状态栏中，请令 page_report=null 并立即执行它；若确有阻挡，"
+                    "请执行 route/recover，或用 current_task_result=deferred/failed "
+                    "如实结算。"
+                )
+                self.ledger.event(
+                    "redundant_page_report_without_progress_rejected",
+                    state_id=current_state.state_id,
+                    task_id=task.task_id,
+                )
+                self._record_action_rejection(task, issue)
+                self.artifacts.checkpoint(self.ledger)
+                continue
 
             if (page_report is not None
                     and not page_report.survey_complete
@@ -1369,6 +1458,30 @@ class ExplorationRuntime:
                     "页面清点尚未完成；请提交完整 page_report，或先执行一个 "
                     "survey/recover 观察动作。"
                 )
+                self.artifacts.checkpoint(self.ledger)
+                continue
+
+            active_task = self.ledger.current_task()
+            if (active_task is not None
+                    and active_task.kind == "explore_operation"
+                    and turn.previous_action is None
+                    and page_report is None
+                    and turn.action is None
+                    and not turn.current_task_result
+                    and not turn.finish):
+                issue = (
+                    "本轮没有结算前一动作、登记新页面事实、执行 GUI 动作或"
+                    "结算当前 Operation，因此没有产生任何探索进展。请立即执行"
+                    "状态栏中的当前 Operation；若目标尚不可达，先执行 "
+                    "route/recover，或用 current_task_result=deferred/failed "
+                    "如实结算，不能只等待下一轮。"
+                )
+                self.ledger.event(
+                    "operation_turn_without_progress_rejected",
+                    task_id=active_task.task_id,
+                    operation_id=active_task.operation_id,
+                )
+                self._record_action_rejection(active_task, issue)
                 self.artifacts.checkpoint(self.ledger)
                 continue
 

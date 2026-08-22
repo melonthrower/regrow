@@ -413,6 +413,9 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "步骤 A、另一边在完成步骤 B" in captured["system_prompt"]
     assert "reuse_level" in captured["system_prompt"]
     assert "只共享 canonical Operation" in captured["system_prompt"]
+    assert "因果效果证据，不是 Region 身份证据" in captured["system_prompt"]
+    assert "不会把仍是同一完整组件的背景 Region 变成新 Region" in (
+        captured["system_prompt"])
     assert captured["user_prompt"].startswith("输入：")
     assert "你只判断当前页面各区块" not in captured["user_prompt"]
 
@@ -1093,6 +1096,97 @@ def test_region_merge_reuses_only_reviewed_same_action_operations():
     assert len(merged.regions["r1"].variant_ids) == 2
 
 
+def test_region_merge_coalesces_reconstructed_fragments_into_state_variant():
+    ledger = _seed_ledger()
+    ledger.regions["r1"].name = "Alarm List"
+    ledger.regions["r1"].summary = "完整闹钟列表"
+    ledger.operations["o1"].target = "任一闹钟开关"
+    ledger.canonical_operations["co1"].target = "任一闹钟开关"
+    second = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_new_screen(), "identity": "new_state", "page_ref": "p1",
+            "state_name": "一个条目已展开",
+            "state_summary": "同一列表包含展开条目和折叠条目",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/expanded.png",
+    )
+    assert second.ok, second.issue
+    report = parse_turn(_turn(
+        screen=_known_screen(),
+        page_report={
+            "regions": [
+                {
+                    "name": "展开条目片段",
+                    "summary": "完整列表中的展开条目",
+                    "operations": [
+                        {"action": "click", "target": "Work 闹钟开关",
+                         "handling": "explore", "reason": "切换闹钟。"},
+                        {"action": "click", "target": "暂停闹钟",
+                         "handling": "explore", "reason": "打开暂停设置。"},
+                    ],
+                },
+                {
+                    "name": "折叠条目片段",
+                    "summary": "完整列表中的其余折叠条目",
+                    "operations": [{
+                        "action": "click", "target": "9:00 闹钟开关",
+                        "handling": "explore", "reason": "切换闹钟。",
+                    }],
+                },
+            ],
+            "survey_complete": True,
+            "coverage_note": "两个片段共同覆盖完整列表。",
+        },
+    ), has_pending_action=False).page_report
+    applied_result = apply_page_report(
+        second.ledger, state_id=second.state_id, report=report)
+    assert applied_result.ok, applied_result.issue
+    applied = applied_result.ledger
+    expanded_region = next(
+        item for item in applied.regions.values()
+        if item.name == "展开条目片段")
+    collapsed_region = next(
+        item for item in applied.regions.values()
+        if item.name == "折叠条目片段")
+    expanded_toggle, pause_operation = expanded_region.operation_ids
+    collapsed_toggle = collapsed_region.operation_ids[0]
+
+    merged = merge_region_identity(
+        applied,
+        current_region_ids=[
+            expanded_region.region_id, collapsed_region.region_id],
+        known_region_id="r1",
+        shared_operations={
+            expanded_toggle: "o1",
+            collapsed_toggle: "o1",
+        },
+        reason="两个当前片段共同重构同一完整列表。",
+    )
+
+    assert list(merged.regions) == ["r1"]
+    assert len(merged.regions["r1"].variant_ids) == 2
+    current_occurrences = merged.state_occurrences(second.state_id)
+    assert len(current_occurrences) == 2
+    current_variant_ids = {
+        item.variant_id for item in current_occurrences}
+    assert len(current_variant_ids) == 1
+    current_variant = merged.region_variants[current_variant_ids.pop()]
+    assert len(current_variant.operation_ids) == 2
+    assert expanded_toggle in current_variant.operation_ids
+    assert pause_operation in current_variant.operation_ids
+    assert collapsed_toggle not in merged.operations
+    assert len(merged.operations) == 3
+    assert len(merged.canonical_operations) == 2
+    assert merged.operations[expanded_toggle].canonical_operation_id == "co1"
+    assert any(
+        item["kind"] == "region_variants_coalesced"
+        for item in merged.events)
+    assert any(
+        item["kind"] == "variant_operations_merged"
+        for item in merged.events)
+
+
 def test_cross_page_navigation_variants_share_canonical_operations_selectively():
     ledger = ExplorationLedger()
 
@@ -1312,6 +1406,7 @@ def test_region_review_reuses_explicit_operation_target_alias():
             return {"decisions": [{
                 "current_region_ref": "r2",
                 "decision": "reuse",
+                "component_relation": "same_complete_component",
                 "known_region_ref": "r1",
                 "shared_operations": [{
                     "current_operation_ref": "o2",
@@ -1409,6 +1504,7 @@ def test_region_review_keeps_operation_local_without_verified_result():
         def correspond_regions(**_kwargs):
             return {"decisions": [{
                 "current_region_ref": "r2", "decision": "reuse",
+                "component_relation": "same_complete_component",
                 "known_region_ref": "r1", "shared_operations": [{
                     "current_operation_ref": "o2",
                     "known_operation_ref": "o1",
@@ -1430,6 +1526,176 @@ def test_region_review_keeps_operation_local_without_verified_result():
         for item in runtime.ledger.events)
     assert runtime.ledger.operations["o1"].canonical_operation_id == (
         runtime.ledger.operations["o2"].canonical_operation_id)
+
+
+def test_region_review_retries_trigger_overlay_false_merge():
+    ledger = _seed_ledger()
+    ledger.regions["r1"].name = "Top App Bar"
+    ledger.regions["r1"].summary = "页面标题和菜单触发器"
+    ledger.operations["o1"].target = "Overflow menu"
+    ledger.operations["o1"].status = "verified"
+    ledger.operations["o1"].result = "打开了包含 Settings 的菜单弹层。"
+    ledger.canonical_operations["co1"].target = "Overflow menu"
+    ledger.operation_task("o1").status = "done"
+    second = bind_screen(
+        ledger,
+        parse_turn(_turn(screen={
+            **_new_screen(), "identity": "new_state", "page_ref": "p1",
+            "state_name": "菜单已打开",
+            "state_summary": "顶部菜单弹层位于前景",
+        }), has_pending_action=False).screen,
+        screenshot_ref="screenshots/menu.png",
+    )
+    assert second.ok, second.issue
+    report = parse_turn(_turn(
+        screen=_known_screen(),
+        page_report={
+            "regions": [
+                {
+                    "name": "Overflow Menu",
+                    "summary": "由应用栏按钮打开的独立菜单弹层",
+                    "operations": [
+                        {"action": "click", "target": "Screen saver",
+                         "handling": "explore", "reason": "打开屏保。"},
+                        {"action": "click", "target": "Settings",
+                         "handling": "explore", "reason": "打开设置。"},
+                    ],
+                },
+                {
+                    "name": "Top App Bar",
+                    "summary": "页面标题和菜单触发器",
+                    "operations": [{
+                        "action": "click", "target": "Overflow menu",
+                        "handling": "explore", "reason": "打开菜单。",
+                    }],
+                },
+            ],
+            "survey_complete": True,
+            "coverage_note": "菜单状态已完整清点。",
+        },
+    ), has_pending_action=False).page_report
+    applied_result = apply_page_report(
+        second.ledger, state_id=second.state_id, report=report)
+    assert applied_result.ok, applied_result.issue
+    applied = applied_result.ledger
+    menu_region_id = next(
+        region.region_id for region in applied.regions.values()
+        if region.name == "Overflow Menu")
+    bar_region_id = next(
+        region.region_id for region in applied.regions.values()
+        if region.name == "Top App Bar" and region.region_id != "r1")
+    screen_saver_op, settings_op = applied.regions[
+        menu_region_id].operation_ids
+    bar_op = applied.regions[bar_region_id].operation_ids[0]
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = applied
+    runtime._region_identity_payload = lambda **_kwargs: ({
+        "current_regions": [
+            {
+                "current_region_ref": menu_region_id, "name": "Overflow Menu",
+                "summary": "独立菜单弹层", "operations": [
+                    {"operation_ref": screen_saver_op, "action": "click",
+                     "target": "Screen saver", "verified_result": ""},
+                    {"operation_ref": settings_op, "action": "click",
+                     "target": "Settings", "verified_result": ""},
+                ],
+            },
+            {
+                "current_region_ref": bar_region_id, "name": "Top App Bar",
+                "summary": "页面标题和菜单触发器", "operations": [{
+                    "operation_ref": bar_op, "action": "click",
+                    "target": "Overflow menu", "verified_result": "",
+                }],
+            },
+        ],
+        "known_region_candidates": [{
+            "known_region_ref": "r1", "name": "Top App Bar",
+            "summary": "页面标题和菜单触发器", "image": "图2",
+            "page": "Alarm", "state": "默认状态", "operations": [{
+                "operation_ref": "o1", "action": "click",
+                "target": "Overflow menu",
+                "verified_result": "打开了包含 Settings 的菜单弹层。",
+            }],
+        }],
+    }, [b"current", b"known"], {"r1"})
+
+    class _CorrectingAgent:
+        def __init__(self):
+            self.corrections = []
+
+        def correspond_regions(self, **kwargs):
+            self.corrections.append(kwargs.get("correction", ""))
+            if len(self.corrections) == 1:
+                return {"decisions": [
+                    {
+                        "current_region_ref": menu_region_id,
+                        "decision": "reuse",
+                        "component_relation": "trigger_or_result",
+                        "known_region_ref": "r1", "shared_operations": [
+                            {"current_operation_ref": screen_saver_op,
+                             "known_operation_ref": "o1",
+                             "reuse_level": "result"},
+                            {"current_operation_ref": settings_op,
+                             "known_operation_ref": "o1",
+                             "reuse_level": "identity"},
+                        ],
+                        "reason": "错误地把操作结果当成了组件身份。",
+                    },
+                    {
+                        "current_region_ref": bar_region_id,
+                        "decision": "reuse",
+                        "component_relation": "same_complete_component",
+                        "known_region_ref": "r1", "shared_operations": [{
+                            "current_operation_ref": bar_op,
+                            "known_operation_ref": "o1",
+                            "reuse_level": "result",
+                        }],
+                        "reason": "应用栏是同一组件。",
+                    },
+                ]}
+            return {"decisions": [
+                {
+                    "current_region_ref": menu_region_id,
+                    "decision": "separate",
+                    "component_relation": "trigger_or_result",
+                    "known_region_ref": "", "shared_operations": [],
+                    "reason": "菜单弹层是触发操作显露的独立组件。",
+                },
+                {
+                    "current_region_ref": bar_region_id,
+                    "decision": "reuse",
+                    "component_relation": "same_complete_component",
+                    "known_region_ref": "r1", "shared_operations": [{
+                        "current_operation_ref": bar_op,
+                        "known_operation_ref": "o1",
+                        "reuse_level": "result",
+                    }],
+                    "reason": "应用栏本身是同一组件。",
+                },
+            ]}
+
+    runtime.agent = _CorrectingAgent()
+    runtime._review_region_identity(
+        state_id=second.state_id,
+        current_region_ids=[menu_region_id, bar_region_id],
+        screenshot=b"current")
+
+    assert len(runtime.agent.corrections) == 2
+    assert runtime.agent.corrections[0] == ""
+    assert "reuse requires component_relation" in runtime.agent.corrections[1]
+    assert menu_region_id in runtime.ledger.regions
+    assert bar_region_id not in runtime.ledger.regions
+    assert runtime.ledger.operations[bar_op].canonical_operation_id == "co1"
+    assert runtime.ledger.operations[bar_op].status == "verified"
+    assert runtime.ledger.operations[screen_saver_op].canonical_operation_id != "co1"
+    assert runtime.ledger.operations[settings_op].canonical_operation_id != "co1"
+    assert any(
+        item["kind"] == "region_identity_response_rejected"
+        for item in runtime.ledger.events)
+    assert not any(
+        item["kind"] == "region_identity_unresolved"
+        for item in runtime.ledger.events)
 
 
 def test_region_identity_payload_exposes_state_specific_verified_result():
@@ -1542,6 +1808,7 @@ def test_region_review_ignores_comparison_ref_for_separate_decision():
         def correspond_regions(**_kwargs):
             return {"decisions": [{
                 "current_region_ref": "r2", "decision": "separate",
+                "component_relation": "different_component",
                 "known_region_ref": "r1", "shared_operations": [],
                 "reason": "比较过 r1，但当前是不同功能区块。",
             }]}
@@ -1578,6 +1845,7 @@ class _Agent:
             {
                 "current_region_ref": item["current_region_ref"],
                 "decision": "separate",
+                "component_relation": "different_component",
                 "known_region_ref": "",
                 "shared_operations": [],
                 "reason": "测试中保留不同状态的区块身份。",
@@ -1939,6 +2207,56 @@ def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path)
     assert not [
         item for item in runtime.ledger.events
         if item["kind"] == "survey_superseded_by_natural_state"
+    ]
+
+
+def test_runtime_rejects_incomplete_report_without_observation_action(tmp_path):
+    empty_report = _report(include_start=False)
+    incomplete = {**empty_report, "survey_complete": False}
+    scroll = {
+        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
+        "point_1000": [500, 700], "text": "", "direction": "up",
+        "amount": 300, "operation_ref": "",
+    }
+    first = _turn(screen=_new_screen(), page_report=incomplete)
+    second = _turn(
+        screen=_known_screen(), page_report=incomplete, action=scroll)
+    third = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "outcome": "success", "task_result": "retry",
+            "visible_result": "页面向下滚动，后续只出现同质内容。",
+            "reason": "已有足够证据完成清点。",
+        },
+        page_report=empty_report,
+    )
+    fourth = _turn(
+        screen=_known_screen(), page_report=empty_report, finish=True)
+    agent = _Agent([
+        (first, False), (second, False), (third, True), (fourth, False),
+    ])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert result.actions_used == 1
+    assert len(env.actions) == 1
+    assert runtime.ledger.states["s1"].survey_complete is True
+    assert "本轮必须同时执行一个 purpose=survey/recover" in (
+        agent.contexts[1]["状态栏"])
+    assert [
+        item for item in runtime.ledger.events
+        if item["kind"] == "incomplete_survey_without_observation_rejected"
     ]
 
 

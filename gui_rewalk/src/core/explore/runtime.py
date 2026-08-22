@@ -773,145 +773,209 @@ class ExplorationRuntime:
         )
         if not allowed_known:
             return
-        try:
-            result = self.agent.correspond_regions(
-                payload=payload,
-                screenshots=screenshots,
-            )
-            decisions = result.get("decisions")
-            if not isinstance(decisions, list):
-                raise ValueError("decisions must be an array")
-            expected = set(current_region_ids)
-            seen: set[str] = set()
-            reuse: Dict[str, List[str]] = {}
-            reasons: Dict[str, List[str]] = {}
-            operation_reuse: Dict[str, Dict[str, str]] = {}
-            operation_levels: Dict[str, Dict[str, str]] = {}
-            operation_result_texts: Dict[str, Dict[str, str]] = {}
-            current_operation_owner = {
-                operation["operation_ref"]: region["current_region_ref"]
-                for region in payload["current_regions"]
-                for operation in region["operations"]
-            }
-            known_operation_owner = {
-                operation["operation_ref"]: region["known_region_ref"]
-                for region in payload["known_region_candidates"]
-                for operation in region["operations"]
-            }
-            known_operation_results = {
-                operation["operation_ref"]: str(
-                    operation.get("verified_result") or "").strip()
-                for region in payload["known_region_candidates"]
-                for operation in region["operations"]
-            }
-            for item in decisions:
-                if not isinstance(item, dict):
-                    raise ValueError("each Region decision must be an object")
-                current = str(item.get("current_region_ref") or "").strip()
-                decision = str(item.get("decision") or "").strip()
-                known = str(item.get("known_region_ref") or "").strip()
-                reason = str(item.get("reason") or "").strip()
-                shared = item.get("shared_operations")
-                if not isinstance(shared, list):
-                    raise ValueError("shared_operations must be an array")
-                if current not in expected or current in seen:
-                    raise ValueError("Region decision has missing, duplicate, or unknown current ref")
-                seen.add(current)
-                if decision == "reuse":
-                    if known not in allowed_known:
-                        raise ValueError("reuse references an unknown candidate Region")
-                    reuse.setdefault(known, []).append(current)
-                    reasons.setdefault(known, []).append(reason)
-                    mapped = operation_reuse.setdefault(known, {})
-                    for pair in shared:
-                        if not isinstance(pair, dict):
-                            raise ValueError(
-                                "each shared operation must be an object")
-                        current_operation = str(
-                            pair.get("current_operation_ref") or "").strip()
-                        known_operation = str(
-                            pair.get("known_operation_ref") or "").strip()
-                        reuse_level = str(
-                            pair.get("reuse_level") or "").strip()
-                        if current_operation_owner.get(current_operation) != current:
-                            raise ValueError(
-                                "shared operation references an unknown current Operation")
-                        if known_operation_owner.get(known_operation) != known:
-                            raise ValueError(
-                                "shared operation references an unknown known Operation")
-                        current_record = self.ledger.operations[current_operation]
-                        known_record = self.ledger.operations[known_operation]
-                        if current_record.action != known_record.action:
-                            self.ledger.event(
-                                "shared_operation_pair_ignored",
-                                current_region_ref=current,
-                                known_region_ref=known,
-                                current_operation_ref=current_operation,
-                                known_operation_ref=known_operation,
-                                reason="动作类型不一致",
-                            )
-                            continue
-                        if reuse_level not in {"identity", "result"}:
-                            raise ValueError(
-                                "shared operation reuse_level must be identity or result")
-                        if reuse_level == "result" and not (
-                                known_operation_results.get(known_operation)
-                                and known_record.status == "verified"):
-                            reuse_level = "identity"
-                            self.ledger.event(
-                                "shared_operation_result_downgraded",
-                                current_region_ref=current,
-                                known_region_ref=known,
-                                current_operation_ref=current_operation,
-                                known_operation_ref=known_operation,
-                                reason=(
-                                    "候选 Variant 没有已验证的真实结果；"
-                                    "只共享 canonical Operation 身份"),
-                            )
-                        if current_operation in mapped:
-                            raise ValueError(
-                                "current Operation is shared more than once")
-                        mapped[current_operation] = known_operation
-                        operation_levels.setdefault(
-                            known, {})[current_operation] = reuse_level
-                        if reuse_level == "result":
-                            operation_result_texts.setdefault(
-                                known, {})[current_operation] = (
-                                    known_operation_results[known_operation])
-                elif decision not in {"separate", "uncertain"}:
-                    raise ValueError("invalid Region identity decision")
-                elif shared:
-                    raise ValueError(
-                        "separate or uncertain Region cannot share Operations")
-                elif known:
-                    self.ledger.event(
-                        "region_identity_comparison_ref_ignored",
-                        current_region_ref=current,
-                        decision=decision,
-                        known_region_ref=known,
-                        reason=(
-                            "分开或不确定结论不使用候选区块编号；"
-                            "保留结论并忽略该比较引用。"
-                        ),
-                    )
-            if seen != expected:
-                raise ValueError("Region identity response omitted current Regions")
-            for known, current_ids in reuse.items():
-                self.ledger = merge_region_identity(
-                    self.ledger,
-                    current_region_ids=current_ids,
-                    known_region_id=known,
-                    shared_operations=operation_reuse.get(known, {}),
-                    shared_operation_levels=operation_levels.get(known, {}),
-                    shared_result_texts=operation_result_texts.get(known, {}),
-                    reason="；".join(reasons[known]),
+        baseline = self.ledger
+        correction = ""
+        for review_attempt in range(2):
+            self.ledger = baseline.clone()
+            try:
+                result = self.agent.correspond_regions(
+                    payload=payload,
+                    screenshots=screenshots,
+                    correction=correction,
                 )
-        except (OSError, TypeError, ValueError) as exc:
-            self.ledger.event(
-                "region_identity_unresolved",
-                state_id=state_id,
-                region_ids=list(current_region_ids),
-                reason=str(exc)[:500],
+                self._apply_region_identity_result(
+                    result=result,
+                    payload=payload,
+                    allowed_known=allowed_known,
+                    current_region_ids=current_region_ids,
+                )
+                return
+            except (OSError, TypeError, ValueError) as exc:
+                self.ledger = baseline
+                issue = str(exc)[:500]
+                if review_attempt == 0:
+                    baseline.event(
+                        "region_identity_response_rejected",
+                        state_id=state_id,
+                        region_ids=list(current_region_ids),
+                        reason=issue,
+                    )
+                    correction = issue
+                    continue
+                baseline.event(
+                    "region_identity_unresolved",
+                    state_id=state_id,
+                    region_ids=list(current_region_ids),
+                    reason=issue,
+                )
+                return
+
+    def _apply_region_identity_result(
+        self,
+        *,
+        result: Dict[str, Any],
+        payload: Dict[str, Any],
+        allowed_known: set[str],
+        current_region_ids: Sequence[str],
+    ) -> None:
+        decisions = result.get("decisions")
+        if not isinstance(decisions, list):
+            raise ValueError("decisions must be an array")
+        expected = set(current_region_ids)
+        seen: set[str] = set()
+        reuse: Dict[str, List[str]] = {}
+        reasons: Dict[str, List[str]] = {}
+        operation_reuse: Dict[str, Dict[str, str]] = {}
+        operation_levels: Dict[str, Dict[str, str]] = {}
+        operation_result_texts: Dict[str, Dict[str, str]] = {}
+        component_relations: Dict[str, str] = {}
+        current_operation_owner = {
+            operation["operation_ref"]: region["current_region_ref"]
+            for region in payload["current_regions"]
+            for operation in region["operations"]
+        }
+        known_operation_owner = {
+            operation["operation_ref"]: region["known_region_ref"]
+            for region in payload["known_region_candidates"]
+            for operation in region["operations"]
+        }
+        known_operation_results = {
+            operation["operation_ref"]: str(
+                operation.get("verified_result") or "").strip()
+            for region in payload["known_region_candidates"]
+            for operation in region["operations"]
+        }
+        for item in decisions:
+            if not isinstance(item, dict):
+                raise ValueError("each Region decision must be an object")
+            current = str(item.get("current_region_ref") or "").strip()
+            decision = str(item.get("decision") or "").strip()
+            component_relation = str(
+                item.get("component_relation") or "").strip()
+            known = str(item.get("known_region_ref") or "").strip()
+            reason = str(item.get("reason") or "").strip()
+            shared = item.get("shared_operations")
+            if not isinstance(shared, list):
+                raise ValueError("shared_operations must be an array")
+            if current not in expected or current in seen:
+                raise ValueError(
+                    "Region decision has missing, duplicate, or unknown current ref")
+            seen.add(current)
+            component_relations[current] = component_relation
+            if decision == "reuse":
+                if component_relation not in {
+                        "same_complete_component",
+                        "reconstructing_fragment"}:
+                    raise ValueError(
+                        "reuse requires component_relation="
+                        "same_complete_component or reconstructing_fragment")
+                if known not in allowed_known:
+                    raise ValueError("reuse references an unknown candidate Region")
+                reuse.setdefault(known, []).append(current)
+                reasons.setdefault(known, []).append(reason)
+                mapped = operation_reuse.setdefault(known, {})
+                for pair in shared:
+                    if not isinstance(pair, dict):
+                        raise ValueError(
+                            "each shared operation must be an object")
+                    current_operation = str(
+                        pair.get("current_operation_ref") or "").strip()
+                    known_operation = str(
+                        pair.get("known_operation_ref") or "").strip()
+                    reuse_level = str(
+                        pair.get("reuse_level") or "").strip()
+                    if current_operation_owner.get(current_operation) != current:
+                        raise ValueError(
+                            "shared operation references an unknown current Operation")
+                    if known_operation_owner.get(known_operation) != known:
+                        raise ValueError(
+                            "shared operation references an unknown known Operation")
+                    current_record = self.ledger.operations[current_operation]
+                    known_record = self.ledger.operations[known_operation]
+                    if current_record.action != known_record.action:
+                        self.ledger.event(
+                            "shared_operation_pair_ignored",
+                            current_region_ref=current,
+                            known_region_ref=known,
+                            current_operation_ref=current_operation,
+                            known_operation_ref=known_operation,
+                            reason="动作类型不一致",
+                        )
+                        continue
+                    if reuse_level not in {"identity", "result"}:
+                        raise ValueError(
+                            "shared operation reuse_level must be identity or result")
+                    if reuse_level == "result" and not (
+                            known_operation_results.get(known_operation)
+                            and known_record.status == "verified"):
+                        reuse_level = "identity"
+                        self.ledger.event(
+                            "shared_operation_result_downgraded",
+                            current_region_ref=current,
+                            known_region_ref=known,
+                            current_operation_ref=current_operation,
+                            known_operation_ref=known_operation,
+                            reason=(
+                                "候选 Variant 没有已验证的真实结果；"
+                                "只共享 canonical Operation 身份"),
+                        )
+                    if current_operation in mapped:
+                        raise ValueError(
+                            "current Operation is shared more than once")
+                    mapped[current_operation] = known_operation
+                    operation_levels.setdefault(
+                        known, {})[current_operation] = reuse_level
+                    if reuse_level == "result":
+                        operation_result_texts.setdefault(
+                            known, {})[current_operation] = (
+                                known_operation_results[known_operation])
+            elif decision not in {"separate", "uncertain"}:
+                raise ValueError("invalid Region identity decision")
+            elif decision == "separate" and component_relation not in {
+                    "member_or_subregion", "trigger_or_result",
+                    "different_component"}:
+                raise ValueError(
+                    "separate requires a part, trigger/result, or different "
+                    "component_relation")
+            elif decision == "uncertain" and component_relation != "uncertain":
+                raise ValueError(
+                    "uncertain decision requires component_relation=uncertain")
+            elif shared:
+                raise ValueError(
+                    "separate or uncertain Region cannot share Operations")
+            elif known:
+                self.ledger.event(
+                    "region_identity_comparison_ref_ignored",
+                    current_region_ref=current,
+                    decision=decision,
+                    known_region_ref=known,
+                    reason=(
+                        "分开或不确定结论不使用候选区块编号；"
+                        "保留结论并忽略该比较引用。"
+                    ),
+                )
+        if seen != expected:
+            raise ValueError("Region identity response omitted current Regions")
+        for known, current_ids in reuse.items():
+            relations = [component_relations[item] for item in current_ids]
+            if relations == ["same_complete_component"]:
+                continue
+            if (len(relations) < 2
+                    or any(item != "reconstructing_fragment"
+                           for item in relations)):
+                raise ValueError(
+                    "同一候选 Region 的 reuse 必须是一个完整当前组件，或由至少"
+                    "两个全部标为 reconstructing_fragment 的当前片段共同重构"
+                    f"（候选 Region {known}）")
+        for known, current_ids in reuse.items():
+            self.ledger = merge_region_identity(
+                self.ledger,
+                current_region_ids=current_ids,
+                known_region_id=known,
+                shared_operations=operation_reuse.get(known, {}),
+                shared_operation_levels=operation_levels.get(known, {}),
+                shared_result_texts=operation_result_texts.get(known, {}),
+                reason="；".join(reasons[known]),
             )
 
     def _validate_action(self, task: Optional[Task], action: ActionRequest) -> str:
@@ -1227,6 +1291,24 @@ class ExplorationRuntime:
                     task_id=task.task_id,
                 )
                 page_report = None
+
+            if (page_report is not None
+                    and not page_report.survey_complete
+                    and turn.action is None):
+                self.correction = (
+                    "page_report.survey_complete=false 表示当前截图仍不足以完成"
+                    "清点；本轮必须同时执行一个 purpose=survey/recover 的观察"
+                    "动作，不能只重复提交相同的不完整清单。若后续只会出现"
+                    "同质内容，说明已足以完成清点，应改为提交 "
+                    "survey_complete=true 且 action=null。"
+                )
+                self.ledger.event(
+                    "incomplete_survey_without_observation_rejected",
+                    state_id=self.ledger.current_state_id,
+                    task_id=(task.task_id if task is not None else ""),
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
 
             if page_report is not None:
                 inventory = apply_page_report(

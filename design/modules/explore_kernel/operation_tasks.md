@@ -4,6 +4,9 @@
 
 调度层级为：`Page State -> canonical Region -> RegionVariant -> local Operation`。本地 Operation 本身就是最小探索任务，
 不再维护另一份按钮 TODO；Region 级 `CanonicalOperation` 只负责跨 Variant 命令身份和 bundle 去重，不直接持有任务状态。
+同一 State 的多个清点区块若经 Reviewer 证明只是共同重构一个已知完整 Region，会先收束成一个 RegionVariant；其中指向
+同一 `CanonicalOperation`、且没有真实动作证据的重复本地 Operation 也只保留一条任务。不同 State Variant 的本地
+Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份。
 
 ## 生命周期
 

@@ -44,6 +44,151 @@ def neighboring_region_candidates(
     return result
 
 
+def _merge_variant_operation(
+    ledger: ExplorationLedger,
+    *,
+    region_id: str,
+    variant_id: str,
+    representative_id: str,
+    duplicate_id: str,
+    reason: str,
+) -> None:
+    representative = ledger.operations[representative_id]
+    duplicate = ledger.operations[duplicate_id]
+    if any(
+            str(item.action.get("operation_ref") or "") == duplicate_id
+            for item in ledger.attempts.values()):
+        raise ValueError(
+            "cannot merge a same-Variant Operation after it has action evidence")
+    for occurrence_id in duplicate.source_occurrence_ids:
+        if occurrence_id not in representative.source_occurrence_ids:
+            representative.source_occurrence_ids.append(occurrence_id)
+    status_rank = {
+        "failed": 0,
+        "recorded": 1,
+        "deferred": 2,
+        "pending": 3,
+        "active": 4,
+        "verified": 5,
+    }
+    if status_rank.get(duplicate.status, -1) > status_rank.get(
+            representative.status, -1):
+        representative.status = duplicate.status
+        representative.result = duplicate.result
+        representative.reason = duplicate.reason
+    representative.attempt_count = max(
+        representative.attempt_count, duplicate.attempt_count)
+    if (not representative.reuse_candidate_operation_id
+            and duplicate.reuse_candidate_operation_id):
+        representative.reuse_candidate_operation_id = (
+            duplicate.reuse_candidate_operation_id)
+
+    operation_tasks = [
+        item for item in ledger.tasks.values()
+        if item.kind == "explore_operation"
+        and item.operation_id in {representative_id, duplicate_id}
+    ]
+    if operation_tasks:
+        owner_task = min(
+            operation_tasks,
+            key=lambda item: (item.created_seq, item.task_id),
+        )
+        owner_task.operation_id = representative_id
+        for task in operation_tasks:
+            if task.task_id == owner_task.task_id:
+                continue
+            if ledger.current_task_id == task.task_id:
+                ledger.current_task_id = owner_task.task_id
+            ledger.tasks.pop(task.task_id, None)
+
+    variant = ledger.region_variants[variant_id]
+    variant.operation_ids = [
+        item for item in variant.operation_ids if item != duplicate_id]
+    region = ledger.regions[region_id]
+    region.operation_ids = [
+        item for item in region.operation_ids if item != duplicate_id]
+    identity = ledger.canonical_operations.get(
+        duplicate.canonical_operation_id)
+    if identity is not None:
+        identity.operation_ids = [
+            item for item in identity.operation_ids if item != duplicate_id]
+    ledger.operations.pop(duplicate_id, None)
+    ledger.event(
+        "variant_operations_merged",
+        region_id=region_id,
+        variant_id=variant_id,
+        representative_operation_id=representative_id,
+        merged_operation_id=duplicate_id,
+        canonical_operation_id=representative.canonical_operation_id,
+        reason=reason,
+    )
+
+
+def _coalesce_region_variants_by_state(
+    ledger: ExplorationLedger,
+    *,
+    region_id: str,
+    reason: str,
+) -> None:
+    region = ledger.regions[region_id]
+    owner_by_state: Dict[str, str] = {}
+    for variant_id in list(region.variant_ids):
+        variant = ledger.region_variants[variant_id]
+        state_ids = {
+            ledger.occurrences[occurrence_id].state_id
+            for occurrence_id in variant.occurrence_ids
+        }
+        if len(state_ids) != 1:
+            raise ValueError(
+                "a RegionVariant must belong to exactly one Page State")
+        state_id = next(iter(state_ids))
+        owner_id = owner_by_state.get(state_id)
+        if owner_id is None:
+            owner_by_state[state_id] = variant_id
+            continue
+        owner = ledger.region_variants[owner_id]
+        for occurrence_id in variant.occurrence_ids:
+            occurrence = ledger.occurrences[occurrence_id]
+            occurrence.variant_id = owner_id
+            if occurrence_id not in owner.occurrence_ids:
+                owner.occurrence_ids.append(occurrence_id)
+        for operation_id in variant.operation_ids:
+            operation = ledger.operations[operation_id]
+            operation.variant_id = owner_id
+            if operation_id not in owner.operation_ids:
+                owner.operation_ids.append(operation_id)
+        region.variant_ids = [
+            item for item in region.variant_ids if item != variant_id]
+        ledger.region_variants.pop(variant_id, None)
+        ledger.event(
+            "region_variants_coalesced",
+            region_id=region_id,
+            state_id=state_id,
+            variant_id=owner_id,
+            merged_variant_id=variant_id,
+            reason=reason,
+        )
+
+    for variant_id in list(region.variant_ids):
+        variant = ledger.region_variants[variant_id]
+        representative_by_canonical: Dict[str, str] = {}
+        for operation_id in list(variant.operation_ids):
+            operation = ledger.operations[operation_id]
+            canonical_id = operation.canonical_operation_id or operation_id
+            representative_id = representative_by_canonical.get(canonical_id)
+            if representative_id is None:
+                representative_by_canonical[canonical_id] = operation_id
+                continue
+            _merge_variant_operation(
+                ledger,
+                region_id=region_id,
+                variant_id=variant_id,
+                representative_id=representative_id,
+                duplicate_id=operation_id,
+                reason=reason,
+            )
+
+
 def merge_region_identity(
     ledger: ExplorationLedger,
     *,
@@ -177,6 +322,11 @@ def merge_region_identity(
             if occurrence_id not in known.occurrence_ids:
                 known.occurrence_ids.append(occurrence_id)
         staged.regions.pop(current_region_id, None)
+    _coalesce_region_variants_by_state(
+        staged,
+        region_id=known_region_id,
+        reason=reason,
+    )
     staged.event(
         "regions_reused",
         current_region_ids=list(current_region_ids),

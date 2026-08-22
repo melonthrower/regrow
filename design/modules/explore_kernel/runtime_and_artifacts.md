@@ -10,10 +10,16 @@
 Reviewer 的显式配对可用 `reuse_level=identity` 先共享 Region 级 canonical Operation，而不继承任务或结果；
 `reuse_level=result` 才要求候选本地 Operation 已是 `verified` 且 `verified_result` 非空。缺少结果时 runtime 降级为
 `identity` 并记录事件，不把结果写成已验证。
+Reviewer 还必须给出组件结构关系。runtime 对整批回复做原子校验：一个候选只能接收一个完整当前组件，或接收至少两个
+共同重构片段；触发器/结果表面和成员/完整容器不能复用。首轮不合法时恢复原账本，把具体错误交回 Reviewer 重试一次；
+第二轮仍不合法则记录 unresolved，不保留半批结果。合法的同 State 重构片段随后合成一个 RegionVariant，并收束其中
+已明确配到同一 canonical 身份的无证据重复 Operation。
 
 页面清点可以在同一轮先保存不完整清单并继续执行一个 `survey/recover` 观察动作；刚建立的当前页面调查
 任务会立即绑定该动作。观察无效后无需重复提交同一份部分清单，也可调整参数继续观察。只有没有继续观察
 动作时，runtime 才要求提交完整 `page_report`。
+不完整 `page_report` 没有同时给出观察动作时，runtime 在写入前拒绝并提示二选一：执行真实 `survey/recover`，或在后续
+仅为同质内容时将清点标为完成。这避免相同截图、相同 false 清单反复消耗模型调用。
 若观察或恢复动作离开了尚未清点完成的来源 State，runtime 保留原调查任务并允许 `route` 返回；当前位置的
 `page_report` 会以具体的来源/当前位置编号拒绝，防止同一已完成清单被反复写入而原任务永远不结束。
 页面调查和操作任务各自最多使用十二次真实动作；最后一次仍先保存前后图并正常结算，任务若仍未结束才记录为

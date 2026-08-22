@@ -24,6 +24,14 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
                 "current_region_ref": {"type": "string", "minLength": 1},
                 "decision": {"type": "string", "enum": [
                     "reuse", "separate", "uncertain"]},
+                "component_relation": {"type": "string", "enum": [
+                    "same_complete_component",
+                    "reconstructing_fragment",
+                    "member_or_subregion",
+                    "trigger_or_result",
+                    "different_component",
+                    "uncertain",
+                ]},
                 "known_region_ref": {"type": "string"},
                 "shared_operations": {"type": "array", "items": {
                     "type": "object",
@@ -45,8 +53,8 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
                 "reason": {"type": "string", "minLength": 1},
             },
             "required": [
-                "current_region_ref", "decision", "known_region_ref",
-                "shared_operations", "reason"],
+                "current_region_ref", "decision", "component_relation",
+                "known_region_ref", "shared_operations", "reason"],
             "additionalProperties": False,
         }},
         "reason": {"type": "string", "minLength": 1},
@@ -61,13 +69,17 @@ REGION_IDENTITY_PROMPT = """\
 
 每个 current_region_ref 必须恰好判断一次。reuse 表示同一个完整组件在另一 Page/State 的出现：稳定功能角色、外层组件边界和交互层级必须相容，组件内部的状态操作可以变化。相同数据或功能对象、位置、形状、主题、相似布局或少量同名按钮都不能代替这些证据。
 
-若一边是概览/入口卡片，另一边是详情、编辑面板或弹层；或一边只是按钮/子区域，另一边是完整栏或容器，必须 separate，即使它们互相跳转或操作同一对象。多个当前小区块只有合起来确实重构同一个已知完整组件时，才可以全部 reuse 到该 known_region_ref；单个片段不能借此复用完整组件。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时可以携带页面上下文操作而 reuse。
+每个判断必须先填写 component_relation。same_complete_component 表示两边外层边界与抽象层级都是同一个完整组件，只能由单个当前区块 reuse；reconstructing_fragment 表示当前区块单独不是完整组件，但至少两个当前片段共同覆盖一个已知完整组件，这些片段必须全部指向同一 known_region_ref 后一起 reuse。单个列表项、按钮或子区域相对完整列表、栏或容器是 member_or_subregion，不能单独 reuse；入口与它打开的菜单、详情、编辑面板或弹层是 trigger_or_result，不能 reuse；其余明确不同用 different_component，证据不足用 uncertain。decision 必须与该结构关系一致。全局导航或应用栏仅在核心角色、外层边界和交互层级不变时使用 same_complete_component。
+
+例如旧截图把完整列表作为一个 Region，而当前截图把一个展开条目和其余折叠条目分成两个区块：若两者共同覆盖同一完整列表，两个当前区块都用 reconstructing_fragment 并指向旧列表；不能只把其中一个条目当成旧完整列表。Runtime 会把同一 State 的这些片段合成该 Region 的一个 Variant。
+
+操作的 verified_result 是因果效果证据，不是 Region 身份证据。若已知 Region 中的操作打开、显露或生成了当前 Region，当前被显露的菜单、弹层、详情或新组件仍必须与触发操作所在 Region 分开；不得因为结果文字提到当前组件，就把当前组件或它内部的命令配给触发操作。该边界没有“内容完全对应结果”的例外。
 
 Region reuse 不代表其中同名操作也相同。先比较当前状态中的直接职责和完整截图上下文：只要一边在完成步骤 A、另一边在完成步骤 B，即使控件和 target 同名也不得配对。shared_operations 只列属于同一个 Region 级 canonical Operation 的当前/已知本地操作，并为每对选择 reuse_level。
 
 identity 表示两边是同一个命令身份，但当前可执行性、选中状态、步骤或直接结果可能随 Variant 改变；框架只共享 canonical Operation，两个 Variant 的任务、状态和结果仍分别保存。result 进一步表示候选侧 verified_result 非空，而且从两张完整截图、控件角色与前景层级可以确认直接效果不可能因这两个 Variant 改变；框架可以让当前 Variant 直接复用该结果，不再点击。不能因为外观相同、位置相同或“通常会一样”使用 result。
 
-正例：两个未选中页面上的同一全局导航目标可用 result；同一标签在一边已选中、一边未选中时只用 identity；同一顶栏的加号在 World 页面是添加世界时钟、在 Timer 页面是添加计时器时不配对。分步选择器先选开始日期、再选结束日期时，日期格不配对；翻月或 Cancel 若职责和直接结果显然不受步骤影响，可用 result。被模态层遮挡、变暗或不能直接接收交互的背景控件不作为当前可执行 Operation 配对。separate/uncertain 时 shared_operations 必须为空。
+正例：两个未选中页面上的同一全局导航目标可用 result；同一标签在一边已选中、一边未选中时只用 identity；同一顶栏的加号在 World 页面是添加世界时钟、在 Timer 页面是添加计时器时不配对。分步选择器先选开始日期、再选结束日期时，日期格不配对；翻月或 Cancel 若职责和直接结果显然不受步骤影响，可用 result。模态层遮挡、变暗或暂时阻止交互只改变当前 Variant 的可执行性，不会把仍是同一完整组件的背景 Region 变成新 Region；对应命令若身份相同最多用 identity，绝不能复用 result，运行时也不会在遮挡下执行。separate/uncertain 时 shared_operations 必须为空。
 
 证据不足用 uncertain；确实不同用 separate。只有 reuse 填 known_region_ref，separate 和 uncertain 必须留空。不要修改区块内容，不要创造编号。
 """
@@ -168,9 +180,15 @@ class QwenExplorerAgent:
         *,
         payload: Dict[str, Any],
         screenshots: Sequence[bytes],
+        correction: str = "",
     ) -> Dict[str, Any]:
         user_prompt = "输入：\n" + json.dumps(
             payload, ensure_ascii=False, indent=2)
+        if str(correction or "").strip():
+            user_prompt += (
+                "\n\n上一回复未通过运行时合同。只修正以下问题并重新输出完整"
+                " decisions：\n" + str(correction).strip()
+            )
         return self._call(
             role="modular_region_identity",
             system_prompt=(REGION_IDENTITY_PROMPT

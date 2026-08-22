@@ -43,7 +43,8 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
   -> 主 Agent 报告 Page/State
   -> 新 State 先完成整页清点
   -> 为 occurrence 建立 Region Variant 和本地 Operation
-  -> 批量复用共享 Region，并分级共享 CanonicalOperation 身份/结果
+  -> 批量复用共享 Region；合法重构片段先合成同 State Variant
+  -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果
   -> 按已验证图距离选择一个 Variant 本地操作任务
   -> 主 Agent 自行路由、定位并执行一个动作
   -> 下一轮用动作前后截图结算

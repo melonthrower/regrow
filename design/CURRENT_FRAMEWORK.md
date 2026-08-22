@@ -54,6 +54,11 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 账本派发的操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant
 仍保留自己的本地 Operation、任务、状态和结果。唯一额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
+Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /
+trigger_or_result / different_component / uncertain` 结构关系，再决定 Region 是否复用。若当前截图把一个已知完整组件
+拆成多个区块，只有至少两个 `reconstructing_fragment` 共同指向同一 Region 才接受；runtime 随后把它们合成该
+State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOperation、且尚无动作证据的重复本地 Operation
+收束为一条。单个列表成员不能冒充完整列表，触发按钮和它打开的菜单/弹层也不能因动作结果文字而合并。
 任务队列为空后仍有一次最新截图补漏检查，`gaps=[]` 不再单独触发结束。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
 `complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
 `complete/gaps=[]`。该移动 run 首次 bundle 编译暴露同页 Region 别名归属错误，随后用不改写原证据的确定性投影修复
@@ -71,8 +76,10 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 `identity`，不撤销 Region 或 Operation 身份判断。
 未配对的页面专属菜单、添加或设置操作继续是不同 `CanonicalOperation`。同一导航标签在一边已选中、另一边未选中时
 可以共享身份但不能共享结果；分步选择器的开始日期与结束日期职责不同，不能配对。模态层后的变暗背景控件不是当前
-可执行 Operation，不能借共享身份跳过恢复。2026-08-22 的真实 Clock 双图 Qwen 探针已覆盖这些正反例；当前新合同只完成
-离线模型探针和聚焦测试，尚未据此重新声明桌面或移动端 live traversal 验收。
+可执行 Operation，不能借共享身份跳过恢复。2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
+菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
+只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，
+不能替代既有移动端闭合验收。
 每次有坐标的点击还会保存局部 `anchor.png`。当当前位置完整截图与上一轮 VLM 已确认帧字节完全相同、图中存在通往任务
 来源 State 的已验证有向路线、首跳来自成功点击且锚点的灰度和边缘匹配都唯一时，runtime 可直接重放该首跳，省去这一轮
 主 Agent 的入口定位；动作后的页面身份和可见结果仍由下一轮 VLM 用前后图确认。锚点不决定 Page/Region 身份，重复图标、
@@ -102,6 +109,8 @@ Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的�
 一份完整页面清单被接受后立即进入 Operation 调度；同一 Agent、同一截图不再重复确认。后续新结构按新 State 补清单，
 已完成 State 的重报可补遗漏，但不能在真实执行前静默降级已有 Operation。已派发 Operation 的动态说明明确当前轮就是
 清单后的执行轮，不能继续空回复等待框架再次派发。
+`page_report.survey_complete=false` 若没有同时给出 `purpose=survey/recover` 的真实观察动作会被拒绝；若模型已经确认
+后续只剩同质内容，应改为 `survey_complete=true` 结束清点，不能重复提交同一份不完整清单空转。
 动作落到系统选择器等委托外部界面时，主 Agent先用前后图结算入口；框架不登记外部 State 或图边，Android 先返回一次，
 未恢复目标应用才重新唤起。Android 优先按当前 Activity 的真实包名识别外部界面，不受目标任务栈归属覆盖；
 包名不可得时，模型明确报告 `external_app` 也采用相同处理。

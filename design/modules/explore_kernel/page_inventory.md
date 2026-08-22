@@ -15,6 +15,9 @@
 更新 `handling/reason`；只有完全隐藏或确实已不属于当前应用表面的旧区块才省略。
 若屏幕底边仍截断应用内容，必须保持 `survey_complete=false` 并先 `survey` 滚动；继续滚动只再出现同质结构和操作时，
 可停止而不必到达数据末尾。
+`survey_complete=false` 表示当前证据仍不够，因此同一轮必须带一个 `purpose=survey/recover` 的真实观察动作；只重复提交
+相同不完整清单会被 runtime 拒绝。若模型已根据一次滚动确认后续只有同质内容，应提交 `survey_complete=true` 和
+`action=null`，而不是继续用 false 等待框架替它决定。
 提交完整清单的同一轮不执行功能操作；框架写账并在下一轮派发精确 Operation。
 若主 Agent 仍夹带 `purpose=execute` 的动作，清单保留，动作被拒绝并收到具体纠正。
 纠正会按已保存清单的真实状态区分：已清点完整时等待下一轮精确 Operation；仍为

@@ -25,6 +25,7 @@ from .location import bind_screen
 from .models import (
     ActionAttempt,
     CanonicalOperation,
+    Element,
     Operation,
     Task,
     Transition,
@@ -141,7 +142,9 @@ class ExplorationRuntime:
             )
         elif task.kind == "survey_page":
             result["instruction"] = (
-                "只清点最新截图中的全部前景目标应用区块和操作，不执行功能。"
+                "清点最新截图中的前景目标应用区块、ElementOperation 和 "
+                "RegionOperation，不执行功能。首帧登记全部可见结构；滚动后只"
+                "补报新发现或变化内容，已登记但离屏的内容无需复制。"
                 "若这是动作后出现的菜单、弹层、面板、展开区或选择模式，"
                 "它是当前待清点结构；先完整登记，不能沿用旧 State 或先关闭。"
                 "survey/recover 动作的 operation_ref 留空。"
@@ -150,10 +153,17 @@ class ExplorationRuntime:
             operation = self.ledger.operations.get(task.operation_id)
             region = self.ledger.regions.get(
                 operation.region_id) if operation else None
+            element = (
+                self.ledger.elements.get(operation.element_id)
+                if operation else None
+            )
             result.update({
                 "operation_ref": task.operation_id,
                 "region": region.name if region else "",
+                "scope": operation.scope if operation else "",
+                "element": element.name if element else "",
                 "action": operation.action if operation else "",
+                "direction": operation.direction if operation else "",
                 "target": operation.target if operation else "",
                 "known_reason": operation.reason if operation else "",
             })
@@ -196,44 +206,15 @@ class ExplorationRuntime:
                 )
         return result
 
-    def _shared_region_cards(self) -> List[Dict[str, Any]]:
-        if not self.ledger.current_state_id:
-            return []
-        current_state = self.ledger.states[self.ledger.current_state_id]
-        cards = []
-        for region_id in neighboring_region_candidates(
-                self.ledger, self.ledger.current_state_id):
-            region = self.ledger.regions[region_id]
-            occurrences = [
-                self.ledger.occurrences[item]
-                for item in region.occurrence_ids
-                if self.ledger.occurrences[item].state_id
-                != self.ledger.current_state_id
-            ]
-            occurrence = next((
-                item for item in occurrences
-                if self.ledger.states[item.state_id].page_id
-                == current_state.page_id
-            ), occurrences[0] if occurrences else None)
-            if occurrence is None:
-                continue
-            source_state = self.ledger.states[occurrence.state_id]
-            source_page = self.ledger.pages[source_state.page_id]
-            cards.append({
-                "region_ref": region.region_id,
-                "variant_ref": occurrence.variant_id,
-                "name": region.name,
-                "summary": region.summary,
-                "seen_on_page": source_page.name,
-                "operations": [
-                    f"{item.action} {item.target}"
-                    for item in self.ledger.occurrence_operations(
-                        occurrence.occurrence_id)
-                ],
-            })
-        return cards
-
     def _context(self, task: Optional[Task], system_scope: str) -> Dict[str, Any]:
+        graph = known_graph(self.ledger)
+        needs_route = bool(
+            task is not None
+            and self.ledger.current_state_id not in task_source_states(
+                self.ledger, task)
+        )
+        if not needs_route:
+            graph["connections"] = []
         return {
             "图片": (
                 ["图1：待结算动作前完整截图", "图2：当前最新完整截图"]
@@ -256,8 +237,7 @@ class ExplorationRuntime:
             ),
             "当前任务": self._task_view(task),
             "当前页面已登记内容": current_page_record(self.ledger),
-            "可能复用的共享区块": self._shared_region_cards(),
-            "已知页面图": known_graph(self.ledger),
+            "已知页面图": graph,
             "当前任务最近动作": recent_actions(
                 self.ledger, task_id=task.task_id if task else ""),
         }
@@ -315,6 +295,9 @@ class ExplorationRuntime:
                             other_occurrences[0]].variant_id,
                         canonical_operation_id=(
                             identity.canonical_operation_id),
+                        scope=operation.scope,
+                        element_id=operation.element_id,
+                        direction=operation.direction,
                     )
                     self.ledger.operations[split_id] = split_operation
                     self.ledger.regions[operation.region_id].operation_ids.append(
@@ -325,6 +308,27 @@ class ExplorationRuntime:
                     if (split_variant is not None
                             and split_id not in split_variant.operation_ids):
                         split_variant.operation_ids.append(split_id)
+                    source_element = self.ledger.elements.get(
+                        split_operation.element_id)
+                    if source_element is not None:
+                        if source_element.variant_id != split_operation.variant_id:
+                            split_element_id = self.ledger.mint("element")
+                            split_element = Element(
+                                element_id=split_element_id,
+                                region_id=source_element.region_id,
+                                variant_id=split_operation.variant_id,
+                                name=source_element.name,
+                                source_occurrence_ids=list(other_occurrences),
+                            )
+                            self.ledger.elements[split_element_id] = split_element
+                            self.ledger.regions[
+                                split_element.region_id].element_ids.append(
+                                    split_element_id)
+                            if split_variant is not None:
+                                split_variant.element_ids.append(split_element_id)
+                            split_operation.element_id = split_element_id
+                            source_element = split_element
+                        source_element.operation_ids.append(split_id)
                     split_task_id = self.ledger.mint("task")
                     self.ledger.tasks[split_task_id] = Task(
                         task_id=split_task_id,
@@ -354,6 +358,8 @@ class ExplorationRuntime:
                         action=operation.action,
                         target=report.corrected_target,
                         operation_ids=[operation.operation_id],
+                        scope=operation.scope,
+                        direction=operation.direction,
                     )
                     self.ledger.canonical_operations[
                         canonical_operation_id] = identity
@@ -526,6 +532,11 @@ class ExplorationRuntime:
                         item.canonical_operation_id),
                     "action": item.action,
                     "target": item.target,
+                    "scope": item.scope,
+                    "element": (
+                        self.ledger.elements[item.element_id].name
+                        if item.element_id in self.ledger.elements else ""),
+                    "direction": item.direction,
                     "verified_result": self._verified_operation_result(
                         operation_id=item.operation_id,
                         state_id=state_id,
@@ -575,6 +586,11 @@ class ExplorationRuntime:
                         item.canonical_operation_id),
                     "action": item.action,
                     "target": item.target,
+                    "scope": item.scope,
+                    "element": (
+                        self.ledger.elements[item.element_id].name
+                        if item.element_id in self.ledger.elements else ""),
+                    "direction": item.direction,
                     "verified_result": self._verified_operation_result(
                         operation_id=item.operation_id,
                         state_id=candidate_state.state_id,
@@ -1115,6 +1131,16 @@ class ExplorationRuntime:
                         "若最新截图已证明该登记语义不成立，请用 "
                         "current_task_result=failed 记录原因并释放任务。"
                     )
+                if (operation is not None
+                        and operation.scope == "region"
+                        and operation.direction
+                        and action.direction != operation.direction):
+                    return (
+                        f"当前 RegionOperation 只验证 direction="
+                        f"{operation.direction}，不能改为 "
+                        f"{action.direction or '空值'}。请按登记方向执行，或在"
+                        "最新截图已证明登记错误时将当前任务记为 failed。"
+                    )
                 if (self.ledger.current_state_id not in source_states
                         and not same_region_visible):
                     return "当前不在该操作的已登记来源状态；请先用 route 动作找到目标"
@@ -1561,7 +1587,7 @@ class ExplorationRuntime:
             bundle_status = "compile_failed"
             bundle_error = str(exc)[:1000]
         completion = {
-            "schema": "modular_completion.v2",
+            "schema": "modular_completion.v3",
             "status": status,
             "stop_reason": stop_reason,
             "actions_used": self.actions_used,
@@ -1570,6 +1596,7 @@ class ExplorationRuntime:
             "states": len(self.ledger.states),
             "regions": len(self.ledger.regions),
             "region_variants": len(self.ledger.region_variants),
+            "elements": len(self.ledger.elements),
             "operations": len(self.ledger.canonical_operations),
             "operation_bindings": len(self.ledger.operations),
             "transitions": len(self.ledger.transitions),

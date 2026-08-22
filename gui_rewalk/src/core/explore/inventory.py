@@ -1,14 +1,15 @@
-"""Full foreground-page inventory acceptance and task creation."""
+"""Incremental Page-State inventory acceptance and task creation."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-from .contracts import OperationReport, PageReport, RegionReport
+from .contracts import ElementReport, OperationReport, PageReport, RegionReport
 from .ledger import ExplorationLedger
 from .models import (
     CanonicalOperation,
+    Element,
     Operation,
     Region,
     RegionOccurrence,
@@ -21,8 +22,13 @@ def _key(value: str) -> str:
     return " ".join(str(value or "").casefold().replace("_", " ").split())
 
 
-def _operation_signature(action: str, target: str) -> Tuple[str, str]:
-    return _key(action), _key(target)
+def _operation_signature(
+    scope: str,
+    action: str,
+    target: str,
+    direction: str = "",
+) -> Tuple[str, str, str, str]:
+    return _key(scope), _key(action), _key(target), _key(direction)
 
 
 @dataclass(frozen=True)
@@ -38,8 +44,22 @@ def _find_occurrence(
     state_id: str,
     report: RegionReport,
 ) -> Optional[RegionOccurrence]:
-    occurrences = ledger.state_occurrences(state_id)
-    matches = [item for item in occurrences if _key(item.name) == _key(report.name)]
+    matches = [
+        item for item in ledger.state_occurrences(state_id)
+        if _key(item.name) == _key(report.name)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _find_element(
+    ledger: ExplorationLedger,
+    variant_id: str,
+    report: ElementReport,
+) -> Optional[Element]:
+    matches = [
+        item for item in ledger.variant_elements(variant_id)
+        if _key(item.name) == _key(report.name)
+    ]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -47,11 +67,17 @@ def _find_operation(
     ledger: ExplorationLedger,
     variant_id: str,
     report: OperationReport,
+    *,
+    scope: str,
+    element_id: str = "",
 ) -> Optional[Operation]:
-    signature = _operation_signature(report.action, report.target)
+    signature = _operation_signature(
+        scope, report.action, report.target, report.direction)
     matches = [
         item for item in ledger.variant_operations(variant_id)
-        if _operation_signature(item.action, item.target) == signature
+        if item.element_id == element_id
+        and _operation_signature(
+            item.scope, item.action, item.target, item.direction) == signature
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -90,26 +116,112 @@ def _ensure_operation_task(
             task.reason = operation.reason
 
 
+def _accept_operation(
+    ledger: ExplorationLedger,
+    *,
+    state_id: str,
+    occurrence: RegionOccurrence,
+    variant: RegionVariant,
+    report: OperationReport,
+    scope: str,
+    element: Optional[Element],
+    allow_single_action_rebind: bool,
+) -> Operation:
+    element_id = element.element_id if element is not None else ""
+    operation = _find_operation(
+        ledger,
+        variant.variant_id,
+        report,
+        scope=scope,
+        element_id=element_id,
+    )
+    owner_operations = (
+        ledger.element_operations(element_id)
+        if element_id else [
+            item for item in ledger.variant_operations(variant.variant_id)
+            if item.scope == "region"
+        ]
+    )
+    same_action = [
+        item for item in owner_operations
+        if _key(item.action) == _key(report.action)
+        and _key(item.direction) == _key(report.direction)
+    ]
+    if (operation is None and allow_single_action_rebind
+            and len(same_action) == 1):
+        operation = same_action[0]
+        operation.target = report.target
+    desired = _status_for_handling(report.handling)
+    if operation is None:
+        operation_id = ledger.mint("operation")
+        operation = Operation(
+            operation_id=operation_id,
+            region_id=occurrence.region_id,
+            action=report.action,
+            target=report.target,
+            status=desired,
+            reason=report.reason,
+            variant_id=variant.variant_id,
+            scope=scope,
+            element_id=element_id,
+            direction=report.direction,
+        )
+        ledger.operations[operation_id] = operation
+        ledger.regions[occurrence.region_id].operation_ids.append(operation_id)
+        variant.operation_ids.append(operation_id)
+        if element is not None:
+            element.operation_ids.append(operation_id)
+        canonical_operation_id = ledger.mint("canonical_operation")
+        identity = CanonicalOperation(
+            canonical_operation_id=canonical_operation_id,
+            region_id=occurrence.region_id,
+            action=operation.action,
+            target=operation.target,
+            operation_ids=[operation_id],
+            scope=operation.scope,
+            direction=operation.direction,
+        )
+        ledger.canonical_operations[canonical_operation_id] = identity
+        ledger.regions[occurrence.region_id].canonical_operation_ids.append(
+            canonical_operation_id)
+        operation.canonical_operation_id = canonical_operation_id
+    else:
+        operation.reason = report.reason
+    if occurrence.occurrence_id not in operation.source_occurrence_ids:
+        operation.source_occurrence_ids.append(occurrence.occurrence_id)
+    operation.variant_id = variant.variant_id
+    operation.scope = scope
+    operation.element_id = element_id
+    operation.direction = report.direction
+    identity = ledger.ensure_operation_identity(operation.operation_id)
+    if identity.operation_ids == [operation.operation_id]:
+        identity.action = operation.action
+        identity.target = operation.target
+        identity.scope = operation.scope
+        identity.direction = operation.direction
+    _ensure_operation_task(ledger, operation, state_id=state_id)
+    return operation
+
+
 def apply_page_report(
     ledger: ExplorationLedger,
     *,
     state_id: str,
     report: PageReport,
 ) -> InventoryResult:
-    """Accept one complete Page-State report transactionally.
+    """Merge one current-frame inventory update transactionally.
 
-    The model may add facts, but a report cannot silently erase facts already
-    accepted for the same State.  A genuinely different structure should be
-    reported as a new material State by the location module.
+    The first report records the visible structure. Later survey frames add
+    newly revealed Elements or Region-native gestures; omission never deletes
+    facts that are merely off-screen. A materially different structure still
+    belongs in a new Page State.
     """
     if state_id not in ledger.states:
         return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}。")
     staged = ledger.clone()
     state = staged.states[state_id]
-    seen_occurrences: List[str] = []
-    seen_operations: Dict[str, set[Tuple[str, str]]] = {}
-    reported_operations: Dict[str, set[Tuple[str, str]]] = {}
     new_region_ids: List[str] = []
+    reported: set[Tuple[str, ...]] = set()
 
     for region_report in report.regions:
         occurrence = _find_occurrence(staged, state_id, region_report)
@@ -123,10 +235,7 @@ def apply_page_report(
             staged.regions[region_id] = region
             new_region_ids.append(region_id)
             variant_id = staged.mint("region_variant")
-            variant = RegionVariant(
-                variant_id=variant_id,
-                region_id=region_id,
-            )
+            variant = RegionVariant(variant_id=variant_id, region_id=region_id)
             staged.region_variants[variant_id] = variant
             region.variant_ids.append(variant_id)
             occurrence_id = staged.mint("occurrence")
@@ -146,112 +255,81 @@ def apply_page_report(
             occurrence.name = region_report.name
             occurrence.summary = region_report.summary
         variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
-        seen_occurrences.append(occurrence.occurrence_id)
-        seen_operations.setdefault(occurrence.region_id, set())
-        reported_operations.setdefault(occurrence.region_id, set())
-        action_counts: Dict[str, int] = {}
-        for item in region_report.operations:
-            action = _key(item.action)
-            action_counts[action] = action_counts.get(action, 0) + 1
-        existing_by_action: Dict[str, List[Operation]] = {}
-        for item in staged.variant_operations(variant.variant_id):
-            existing_by_action.setdefault(_key(item.action), []).append(item)
 
-        for operation_report in region_report.operations:
-            reported_signature = _operation_signature(
-                operation_report.action, operation_report.target)
-            if reported_signature in reported_operations[occurrence.region_id]:
-                return InventoryResult(False, ledger, issue=(
-                    f"区块 {region_report.name} 重复报告操作“"
-                    f"{operation_report.action} {operation_report.target}”。"))
-            reported_operations[occurrence.region_id].add(reported_signature)
-            operation = _find_operation(
-                staged, variant.variant_id, operation_report)
-            if operation is None:
-                same_action = existing_by_action.get(
-                    _key(operation_report.action), [])
-                if (action_counts.get(_key(operation_report.action)) == 1
-                        and len(same_action) == 1):
-                    operation = same_action[0]
-                    operation.action = operation_report.action
-                    operation.target = operation_report.target
-            desired = _status_for_handling(operation_report.handling)
-            if operation is None:
-                operation_id = staged.mint("operation")
-                operation = Operation(
-                    operation_id=operation_id,
+        for element_report in region_report.elements:
+            element = _find_element(staged, variant.variant_id, element_report)
+            if element is None:
+                element_id = staged.mint("element")
+                element = Element(
+                    element_id=element_id,
                     region_id=occurrence.region_id,
-                    action=operation_report.action,
-                    target=operation_report.target,
-                    status=desired,
-                    reason=operation_report.reason,
                     variant_id=variant.variant_id,
+                    name=element_report.name,
+                    source_occurrence_ids=[occurrence.occurrence_id],
                 )
-                staged.operations[operation_id] = operation
-                staged.regions[occurrence.region_id].operation_ids.append(
-                    operation_id)
-                variant.operation_ids.append(operation_id)
-                canonical_operation_id = staged.mint(
-                    "canonical_operation")
-                identity = CanonicalOperation(
-                    canonical_operation_id=canonical_operation_id,
-                    region_id=occurrence.region_id,
-                    action=operation.action,
-                    target=operation.target,
-                    operation_ids=[operation_id],
+                staged.elements[element_id] = element
+                staged.regions[occurrence.region_id].element_ids.append(element_id)
+                variant.element_ids.append(element_id)
+            elif occurrence.occurrence_id not in element.source_occurrence_ids:
+                element.source_occurrence_ids.append(occurrence.occurrence_id)
+            action_counts: dict[Tuple[str, str], int] = {}
+            for item in element_report.operations:
+                key = _key(item.action), _key(item.direction)
+                action_counts[key] = action_counts.get(key, 0) + 1
+            for operation_report in element_report.operations:
+                signature = (
+                    _key(region_report.name), _key(element_report.name),
+                    *_operation_signature(
+                        "element", operation_report.action,
+                        operation_report.target, operation_report.direction),
                 )
-                staged.canonical_operations[canonical_operation_id] = identity
-                staged.regions[
-                    occurrence.region_id].canonical_operation_ids.append(
-                        canonical_operation_id)
-                operation.canonical_operation_id = canonical_operation_id
-                existing_by_action.setdefault(
-                    _key(operation.action), []).append(operation)
-            elif (state.inventory_passes == 0
-                    and operation.status not in {"verified", "recorded"}):
-                operation.status = desired
-                operation.reason = operation_report.reason
-            seen_operations[occurrence.region_id].add(
-                _operation_signature(operation.action, operation.target))
-            if occurrence.occurrence_id not in operation.source_occurrence_ids:
-                operation.source_occurrence_ids.append(occurrence.occurrence_id)
-            operation.variant_id = operation.variant_id or variant.variant_id
-            identity = staged.ensure_operation_identity(
-                operation.operation_id)
-            if identity.operation_ids == [operation.operation_id]:
-                identity.action = operation.action
-                identity.target = operation.target
-            if operation.operation_id not in variant.operation_ids:
-                variant.operation_ids.append(operation.operation_id)
-            _ensure_operation_task(staged, operation, state_id=state_id)
+                if signature in reported:
+                    return InventoryResult(False, ledger, issue=(
+                        f"区块 {region_report.name} 的 Element "
+                        f"{element_report.name} 重复报告操作“"
+                        f"{operation_report.action} {operation_report.target}”。"))
+                reported.add(signature)
+                _accept_operation(
+                    staged,
+                    state_id=state_id,
+                    occurrence=occurrence,
+                    variant=variant,
+                    report=operation_report,
+                    scope="element",
+                    element=element,
+                    allow_single_action_rebind=(action_counts[
+                        (_key(operation_report.action),
+                         _key(operation_report.direction))] == 1),
+                )
 
-    omitted_regions = [
-        item for item in staged.state_occurrences(state_id)
-        if item.occurrence_id not in seen_occurrences
-    ]
-    if omitted_regions:
-        details = "、".join(
-            f"{item.region_id}（{item.name}）" for item in omitted_regions)
-        return InventoryResult(False, ledger, issue=(
-            "本轮完整页面清单遗漏了已登记区块：" + details
-            + "。若结构确实变化，请先登记为新的页面状态；否则补回这些区块。"
-        ))
-
-    omitted_operations: List[str] = []
-    for occurrence in staged.state_occurrences(state_id):
-        signatures = seen_operations.get(occurrence.region_id, set())
-        variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
-        for operation in staged.variant_operations(variant.variant_id):
-            if (_operation_signature(
-                    operation.action, operation.target) not in signatures):
-                omitted_operations.append(
-                    f"{operation.operation_id}（{operation.action} {operation.target}）")
-    if omitted_operations:
-        return InventoryResult(False, ledger, issue=(
-            "本轮完整页面清单遗漏了已登记操作："
-            + "、".join(omitted_operations)
-            + "。不需要执行的操作仍应以 handling=record 保留。"
-        ))
+        action_counts: dict[Tuple[str, str], int] = {}
+        for item in region_report.region_operations:
+            key = _key(item.action), _key(item.direction)
+            action_counts[key] = action_counts.get(key, 0) + 1
+        for operation_report in region_report.region_operations:
+            signature = (
+                _key(region_report.name), "",
+                *_operation_signature(
+                    "region", operation_report.action,
+                    operation_report.target, operation_report.direction),
+            )
+            if signature in reported:
+                return InventoryResult(False, ledger, issue=(
+                    f"区块 {region_report.name} 重复报告区域操作“"
+                    f"{operation_report.action} {operation_report.direction}”。"))
+            reported.add(signature)
+            _accept_operation(
+                staged,
+                state_id=state_id,
+                occurrence=occurrence,
+                variant=variant,
+                report=operation_report,
+                scope="region",
+                element=None,
+                allow_single_action_rebind=(action_counts[
+                    (_key(operation_report.action),
+                     _key(operation_report.direction))] == 1),
+            )
 
     state.inventory_passes = 1 if report.survey_complete else 0
     state.survey_complete = bool(report.survey_complete)
@@ -264,6 +342,7 @@ def apply_page_report(
         state_id=state_id,
         survey_complete=state.survey_complete,
         inventory_passes=state.inventory_passes,
+        reported_region_count=len(report.regions),
         region_ids=[item.region_id for item in staged.state_occurrences(state_id)],
     )
     return InventoryResult(

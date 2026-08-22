@@ -18,8 +18,8 @@
 4. 只有模型明确 `reuse` 才复用既有 `region_ref`；证据不足保持独立。区块复用本身不自动复用其中的操作。
 
 上述稳定判断原则与输出合同放在该角色的系统提示中；每轮用户消息只携带本次区块表和截图，避免重复静态规则。
-Reviewer 与主 Agent 使用同一完整表面定义：`拥有交互上下文 AND（拥有独立生命周期 OR 占据稳定应用槽）AND
-不是另一个可见表面的成员`。成员关系是硬否决；单个控件、列表成员、表单章节或对话框分区不能作为完整组件复用。
+Reviewer 与主 Agent 都把 Region 定义为共享局部上下文和变化边界的功能组件。控件数量、面积、边框和留白都不是硬判据；
+单按钮功能表面可以是完整 Region。“成员”只在它确实依属更大可见组件且没有独立变化边界时才否决；例如无独立边界的重复列表项仍只是列表 Region 的 Element。
 Region 名称中的展开、折叠、选中或具体数据只描述 Variant，不证明新的全局身份。
 
 位置、形状、主题、相似布局和部分同名操作都不能单独证明相同。多个当前小区块若只是把一个已知完整组件拆开，
@@ -42,11 +42,12 @@ runtime 不再追加第二个窄审计调用。Reviewer 在同一次完整截图
 
 - `Region` 是跨 Page/State 的全局功能组件身份；
 - `RegionVariant` 是该 Region 在一个具体可见状态中的结构形态；
-- 本地 `Operation` 属于一个 Variant，保存该处自己的任务、状态、结果和来源 occurrence；
+- `Element` 属于一个 Variant，保存明确交互落点及它的 ElementOperation；
+- 本地 `Operation` 的 owner 是 Element 或 Region 整体，保存该处自己的任务、状态、方向、结果和来源 occurrence；
 - `CanonicalOperation` 属于 Region，表示多个 Variant 本地 Operation 共同的命令身份。
 
 每个新 occurrence 初始建立自己的 Variant 和本地 Operation。区块确认相同后，仍只有同一次完整截图判断明确配对、且代码校验
-`action` 一致的本地 Operation 才指向同一个 `CanonicalOperation`。具体样本名与代表名可以不同，例如
+`scope + action + direction` 一致的本地 Operation 才可指向同一个 `CanonicalOperation`；ElementOperation 不与 RegionOperation 配对。具体样本名与代表名可以不同，例如
 “5:00 PM 闹钟的展开箭头”可与“任一闹钟的展开箭头”共享命令身份；canonical 名称保留已知代表，框架不按文字相似度猜测。
 未配对的页面专属菜单、添加或设置入口继续拥有不同 canonical 身份。
 

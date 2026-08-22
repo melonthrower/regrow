@@ -11,6 +11,7 @@ import json
 from .models import (
     ActionAttempt,
     CanonicalOperation,
+    Element,
     HistoryItem,
     Operation,
     Page,
@@ -34,7 +35,7 @@ class ExplorationLedger:
     stores accepted records, and exposes deterministic queries.
     """
 
-    schema = "modular_exploration.v2"
+    schema = "modular_exploration.v3"
 
     def __init__(self) -> None:
         self.pages: Dict[str, Page] = {}
@@ -42,6 +43,7 @@ class ExplorationLedger:
         self.regions: Dict[str, Region] = {}
         self.region_variants: Dict[str, RegionVariant] = {}
         self.canonical_operations: Dict[str, CanonicalOperation] = {}
+        self.elements: Dict[str, Element] = {}
         self.occurrences: Dict[str, RegionOccurrence] = {}
         self.operations: Dict[str, Operation] = {}
         self.tasks: Dict[str, Task] = {}
@@ -56,7 +58,7 @@ class ExplorationLedger:
             key: 1 for key in (
                 "page", "state", "region", "region_variant",
                 "canonical_operation", "occurrence", "operation",
-                "task", "attempt", "transition", "event", "history",
+                "element", "task", "attempt", "transition", "event", "history",
             )
         }
 
@@ -68,6 +70,7 @@ class ExplorationLedger:
             "page": "p", "state": "s", "region": "r",
             "region_variant": "rv", "occurrence": "ro",
             "canonical_operation": "co",
+            "element": "el",
             "operation": "o", "task": "t",
             "attempt": "a", "transition": "e", "event": "ev",
             "history": "h",
@@ -114,6 +117,22 @@ class ExplorationLedger:
             for oid in (variant.operation_ids if variant else [])
         ]
 
+    def variant_elements(self, variant_id: str) -> List[Element]:
+        variant = self.region_variants.get(variant_id)
+        return [
+            self.elements[element_id]
+            for element_id in (variant.element_ids if variant else [])
+            if element_id in self.elements
+        ]
+
+    def element_operations(self, element_id: str) -> List[Operation]:
+        element = self.elements.get(element_id)
+        return [
+            self.operations[operation_id]
+            for operation_id in (element.operation_ids if element else [])
+            if operation_id in self.operations
+        ]
+
     def occurrence_operations(self, occurrence_id: str) -> List[Operation]:
         occurrence = self.occurrences.get(occurrence_id)
         if occurrence is None:
@@ -151,6 +170,8 @@ class ExplorationLedger:
             action=operation.action,
             target=operation.target,
             operation_ids=[operation_id],
+            scope=operation.scope,
+            direction=operation.direction,
         )
         self.canonical_operations[canonical_operation_id] = identity
         operation.canonical_operation_id = canonical_operation_id
@@ -172,16 +193,25 @@ class ExplorationLedger:
             for item in self.region_operations(region.region_id)
             if occurrence_id in item.source_occurrence_ids
         ]
+        element_ids = [
+            element_id for element_id in region.element_ids
+            if self.elements.get(element_id) is not None
+            and occurrence_id in self.elements[element_id].source_occurrence_ids
+            and self.elements[element_id].variant_id in {"", variant_id}
+        ]
         variant = RegionVariant(
             variant_id=variant_id,
             region_id=region.region_id,
             occurrence_ids=[occurrence_id],
             operation_ids=operation_ids,
+            element_ids=element_ids,
         )
         self.region_variants[variant_id] = variant
         occurrence.variant_id = variant_id
         if variant_id not in region.variant_ids:
             region.variant_ids.append(variant_id)
+        for element_id in element_ids:
+            self.elements[element_id].variant_id = variant_id
         for operation_id in operation_ids:
             operation = self.operations[operation_id]
             operation.variant_id = operation.variant_id or variant_id
@@ -244,6 +274,7 @@ class ExplorationLedger:
                 record_dict(item) for item in self.region_variants.values()],
             "canonical_operations": [
                 record_dict(item) for item in self.canonical_operations.values()],
+            "elements": [record_dict(item) for item in self.elements.values()],
             "occurrences": [record_dict(item) for item in self.occurrences.values()],
             "operations": [record_dict(item) for item in self.operations.values()],
             "tasks": [record_dict(item) for item in self.tasks.values()],
@@ -282,6 +313,7 @@ class ExplorationLedger:
             ("region_variants", RegionVariant, "variant_id"),
             ("canonical_operations", CanonicalOperation,
              "canonical_operation_id"),
+            ("elements", Element, "element_id"),
             ("occurrences", RegionOccurrence, "occurrence_id"),
             ("operations", Operation, "operation_id"),
             ("tasks", Task, "task_id"),

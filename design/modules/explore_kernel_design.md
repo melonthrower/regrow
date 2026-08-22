@@ -1,9 +1,9 @@
 # 模块化探索内核索引
 
-最后更新：2026-08-22
+最后更新：2026-08-23
 
-状态：桌面与移动端 Clock 的既有连续真实遍历均已闭合；2026-08-22 新增的 Region Variant / CanonicalOperation
-合同已通过真实 Clock 截图 Qwen 探针和离线聚焦测试，尚未完成新合同下的连续真实重跑。
+状态：桌面与移动端 Clock 的既有连续真实遍历均已闭合；2026-08-23 的 v3 合同增加 ElementOperation / RegionOperation owner，
+允许单 Element Region，并把后续滚动清点改为增量合并。该合同已通过离线聚焦测试，但保存帧 Qwen 与双端连续真实重跑仍需明确授权将 GUI 截图发送给外部 Qwen API，未冒充为已验收。
 
 ## 目标
 
@@ -42,10 +42,10 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
   -> 系统前景归属
   -> 主 Agent 报告 Page/State
   -> 新 State 先完成整页清点
-  -> 为 occurrence 建立 Region Variant 和本地 Operation
+  -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
   -> 批量复用共享 Region；合法重构片段先合成同 State Variant
   -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果
-  -> 按已验证图距离选择一个 Variant 本地操作任务
+  -> 按已验证图距离选择一个 owner 明确的 Variant 本地操作任务
   -> 主 Agent 自行路由、定位并执行一个动作
   -> 下一轮用动作前后截图结算
   -> 保存真实连接并继续
@@ -65,8 +65,8 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 - 若有待结算动作，报告真实可见结果；
 - 可选一个动作。
 
-只有页面清点任务或结构确实变化时才提交完整 `page_report`。它列出所有前景目标应用区块，
-以及每个区块中的 `动作 + 控件名 + handling`。`handling` 只有：
+页面清点任务的首帧 `page_report` 列出全部可见 Region；后续滚动帧只补报新发现或变化的结构。
+每个 Region 含 `elements[].operations` 和 `region_operations`；前者属于明确控件，后者属于区块整体。Region 可只含一个 Element。`handling` 只有：
 
 - `explore`：需要真实执行；
 - `record`：对命令有用但功能已清楚，无需专门执行；

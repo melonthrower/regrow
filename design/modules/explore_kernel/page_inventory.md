@@ -7,19 +7,15 @@
 
 ## 合同
 
-首次到达新 State 时，主 Agent 先提交完整 `page_report`。它必须包含当前最前景目标应用界面的全部稳定区块，
-不能因为区块常驻、重复、简单或暂时没有操作而省略。操作系统栏、Dock、任务栏和其他应用不登记。
-`screen` 始终描述最新截图。`page_report` 是当前截图的完整快照而不是差量：真实动作显露菜单、弹层、面板、
-展开区或选择模式时，即使 Page 不变也先登记为新 State；新结构和仍可见的未变化区块都要清点，不能沿用旧 State、
-只报增量或在清点前把新结构关闭。未变化区块沿用输入中已有的区块名和“动作 + 控件名”，只按当前遮挡或前置条件
-更新 `handling/reason`；只有完全隐藏或确实已不属于当前应用表面的旧区块才省略。
+首次到达新 State 时，主 Agent 先提交首帧 `page_report`，覆盖当前最前景目标应用的全部可见稳定结构。
+`screen` 始终描述最新截图。同一调查的后续滚动帧改为增量合并：只补报新发现或发生变化的 Region、Element 和
+Operation；已登记但本轮离屏的事实不必复制，省略也不表示删除。真实动作显露菜单、弹层、面板、展开区或选择模式时，
+即使 Page 不变也先登记为新 State，再从该 State 的首帧完整清点。操作系统栏、Dock、任务栏和其他应用不登记。
 
-Region 清点使用统一的完整表面定义：候选必须拥有有意义的交互上下文，同时拥有独立生命周期或稳定应用槽，并且不是
-另一个可见表面的成员。主 Agent 默认把一个 Page 的主要内容槽登记为一个 Region；搜索区、快捷入口、卡片、空状态、
-表单章节、重复列表项和对话框分区保持为内部组成，只有能作为整体独立显示/隐藏、替换、滚动或获得焦点时才拆分。
-单个按钮或图标、toast、tooltip、一次性提示和装饰不单列为 Region。Region 名称描述跨 Variant 稳定的功能槽，
-不能使用 `Expanded / Collapsed / Selected`、当前数据值或某个列表成员作为全局身份。提交前，主 Agent 应把单控件候选、
-同一主要内容槽或滚动集合的分片归并，不能同时把父表面与成员作为平级 Region 输出。
+Region 是共享局部上下文和变化边界的功能组件；Element 是 Region 中有明确交互落点的控件。Region 边界由功能对象、稳定应用槽和
+共同显示/隐藏、替换、滚动、展开或聚焦的变化范围决定，不由面积、边框或控件数量决定。一个页面只有一个按钮时，该按钮是单个
+Element，它所属的主要功能表面仍是完整 Region。相反，列表中无独立边界的某个重复成员通常只是列表 Region 的 Element，不单独抬升为平级
+Region。toast、tooltip、一次性提示和装饰不登记。Region 名称描述跨 Variant 稳定的功能槽，不使用展开态、选中态或当前数据值。
 若屏幕底边仍截断应用内容，必须保持 `survey_complete=false` 并先 `survey` 滚动；继续滚动只再出现同质结构和操作时，
 可停止而不必到达数据末尾。
 `survey_complete=false` 表示当前证据仍不够，因此同一轮必须带一个 `purpose=survey/recover` 的真实观察动作；只重复提交
@@ -48,8 +44,10 @@ Region 清点使用统一的完整表面定义：候选必须拥有有意义的�
 单个页面调查累计十二次真实观察动作仍未完成时，框架如实把该调查记为 `failed` 并继续其他任务；已经保存的区块、
 截图和动作证据保留。该终态不表示页面已经清点完整，也不把无效观察算作覆盖。
 
-主 Agent 不输出区块编号；框架在接受清单后分配。新 occurrence 先得到自己的 `RegionVariant`，其中的本地 Operation
-只用“动作类型 + 控件名”区分，并选择一种处理方式。跨 Page/State 的共享 Region 只有经过区块身份调用明确配对后，
+主 Agent 不输出结构编号；框架在接受清单后为 Region、RegionVariant、Element 和 Operation 分配稳定 ID。
+`elements[].operations` 保存必须从具体 Element 发起的 `click/input_text/hover/long_press/double_click/right_click`；
+`region_operations` 保存直接作用于 Region 整体、没有唯一离散控件落点的 `scroll`，并强制携带 `up/down/left/right`。
+ElementOperation 不复制到 `region_operations`；Region 的整体能力由框架聚合其子 ElementOperation 和 RegionOperation。跨 Page/State 的共享 Region 只有经过区块身份调用明确配对后，
 才让两个本地 Operation 指向同一个 Region 级 `CanonicalOperation`；不会因为另一页面存在同名控件就自动共享身份或结果。
 动作类型直接使用运行时可执行值（如 `click`、`input_text`），功能语义放在控件名中：
 
@@ -77,7 +75,5 @@ Operation 的 target 必须保留区分命令身份所需的最小功能对象�
 
 ## 写入规则
 
-同一 State 后续重报完整清单时，不能静默省略已登记区块或操作。结构真的变化时，应先由位置模块登记新 State；
-否则框架返回遗漏对象的具体编号与名称，让主 Agent补回。框架不调用额外的页面完整性复核器。
-若同一 Region 中某动作在旧清单和新清单都各只有一条，允许其同质代表 target 更新；任一侧存在多个同动作目标时，
-仍按“动作类型 + target”精确区分，避免合并不同功能入口。
+同一 State 的后续调查帧只做加性合并：本轮未重报的旧 Region、Element 或 Operation 保留；结构真的物质变化仍由位置模块登记新 State。
+若某 owner 在旧、新报告中都只有一条同动作与同方向操作，允许同质代表 target 更新；任一侧有多个同动作目标时，必须精确分开，不能互相改名或折叠。

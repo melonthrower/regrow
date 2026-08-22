@@ -56,15 +56,15 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 
 ## 当前产物
 
-- `exploration_ledger.json`：`modular_exploration.v2` 页面、状态、canonical Region、Region Variant、occurrence、
-  Region 级 CanonicalOperation、Variant 本地 Operation、任务、动作和连接；
+- `exploration_ledger.json`：`modular_exploration.v3` 页面、状态、canonical Region、Region Variant、Element、occurrence、
+  Region 级 CanonicalOperation、Element/Region owner 的 Variant 本地 Operation、任务、动作和连接；
 - `events.jsonl`：按序保存结构更新、动作和恢复事实；
 - `screenshots/`：每轮完整截图；
 - `action_attempts/<attempt>/before.png|after.png`：动作证据；
 - `action_attempts/<attempt>/anchor.png`：首次真实落点周围的候选点击锚点；账本同一 ActionAttempt 保存
   `anchor_ref/anchor_offset_px`，只有成功 Transition 才可消费；
 - `_modular_debug.jsonl`：Qwen 输入、原始输出和 token 使用；
-- `modular_completion.json`：`modular_completion.v2` 完成状态、canonical/本地数量、gap 和 bundle 状态。
+- `modular_completion.json`：`modular_completion.v3` 完成状态、Region/Variant/Element/canonical/local 数量、gap 和 bundle 状态。
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 
@@ -78,7 +78,8 @@ runtime 会在已确认帧上先尝试已验证路线的唯一锚点重定位。
 
 运行结束时无论遍历完整或部分完成，都会先保存账本，再调用既有正式编译器。编译成功写
 `bundle_status=compiled` 及产物摘要；失败写 `bundle_status=compile_failed` 和简短错误，不把部分遍历冒充完整。
-投影不调用模型，也不从应用名称推断能力：只把已登记区块和操作写入语义清单，把真实成功动作写入动作边；
+投影不调用模型，也不从应用名称推断能力：ElementOperation 的 `subject` 投影为 Element，RegionOperation 的 `subject` 投影为 Region，
+Region 组同时列出 `element_refs`、`region_operation_refs` 和聚合后的 `capability_operation_refs`，不复制原始 Operation；真实成功动作才写入动作边。
 同页且有前后状态的已验证功能操作可形成可见状态变化证据，跨页跳转只作为导航证据。
 若同一 Page 的不同规范 Region 在不同 State 中使用了相同显示名，投影只在编译快照中追加各自 `region_ref` 以保持 occurrence 唯一；
 不会据此合并 Region，也不会改写探索账本或 VLM 上下文。

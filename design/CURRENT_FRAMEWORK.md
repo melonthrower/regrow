@@ -49,19 +49,18 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 
 `--modular-explore` 是 2026-08-21 起在独立分支实现的新探索内核入口。代码位于
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
-区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先完整清点新页面状态，
-再执行框架从 `Page State -> canonical Region -> Region Variant -> local Operation`
-账本派发的操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant
-仍保留自己的本地 Operation、任务、状态和结果。常规额外视觉角色只批量判断跨页区块
+区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先清点新页面状态，
+再执行框架从 `Page State -> canonical Region -> Region Variant -> Element/Region -> local Operation`
+账本派发的操作。`modular_exploration.v3` 中 ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
+Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant 仍保留自己的本地 Element、Operation、任务、状态和结果。常规额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /
 trigger_or_result / different_component / uncertain` 结构关系，再决定 Region 是否复用。若当前截图把一个已知完整组件
 拆成多个区块，只有至少两个 `reconstructing_fragment` 共同指向同一 Region 才接受；runtime 随后把它们合成该
 State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOperation、且尚无动作证据的重复本地 Operation
 收束为一条。单个列表成员不能冒充完整列表，触发按钮和它打开的菜单/弹层也不能因动作结果文字而合并。
-主 Agent 和 Reviewer 现在都按同一必要判定式理解 Region：候选必须拥有交互上下文，同时拥有独立生命周期或稳定应用槽，
-并且不是另一个可见表面的成员。主 Agent 默认把 Page 主要内容槽、同一滚动集合、表单和对话框分片归成完整表面，单按钮、
-toast 和 tooltip 不单列；Region 名称描述跨 Variant 稳定的功能槽。Reviewer 在一次批量调用中同时报告组件关系和显露因果；
+主 Agent 和 Reviewer 现在都把 Region 理解为共享局部上下文和变化边界的功能组件，不用面积、边框或控件数量决定边界。
+单按钮主要功能表面可以是完整 Region；无独立边界的重复列表成员仍是列表 Region 的 Element。Region 名称描述跨 Variant 稳定的功能槽。Reviewer 在一次批量调用中同时报告组件关系和显露因果；
 复用要求 `causal_relation=none`，触发器/结果表面必须分开并明确方向，runtime 原子校验后才落账，不再追加窄审计调用。
 任务队列为空后仍有一次最新截图补漏检查，`gaps=[]` 不再单独触发结束。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
 `complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
@@ -71,6 +70,8 @@ toast 和 tooltip 不单列；Region 名称描述跨 Variant 稳定的功能槽�
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
+当前 v3 的首帧清单仍完整，后续滚动帧改为只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
+页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
 框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个

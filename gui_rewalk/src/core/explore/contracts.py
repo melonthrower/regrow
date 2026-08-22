@@ -51,13 +51,21 @@ class OperationReport:
     target: str
     handling: str
     reason: str
+    direction: str = ""
+
+
+@dataclass(frozen=True)
+class ElementReport:
+    name: str
+    operations: Sequence[OperationReport]
 
 
 @dataclass(frozen=True)
 class RegionReport:
     name: str
     summary: str
-    operations: Sequence[OperationReport]
+    elements: Sequence[ElementReport]
+    region_operations: Sequence[OperationReport]
 
 
 @dataclass(frozen=True)
@@ -135,9 +143,11 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
     for region_raw in _array(raw.get("regions"), "page_report.regions"):
         if not isinstance(region_raw, Mapping):
             raise ValueError("each Region must be an object")
-        operations: List[OperationReport] = []
-        for operation_raw in _array(
-                region_raw.get("operations"), "Region.operations"):
+        def parse_operation(
+            operation_raw: Any,
+            *,
+            owner: str,
+        ) -> OperationReport:
             if not isinstance(operation_raw, Mapping):
                 raise ValueError("each operation must be an object")
             handling = _text(
@@ -145,20 +155,60 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
             ).casefold()
             if handling not in OPERATION_HANDLING:
                 raise ValueError("operation.handling is invalid")
-            operations.append(OperationReport(
-                action=_text(
-                    operation_raw.get("action"), required=True, limit=30,
-                ).casefold(),
+            action = _text(
+                operation_raw.get("action"), required=True, limit=30,
+            ).casefold()
+            direction = _text(
+                operation_raw.get("direction"), limit=20,
+            ).casefold()
+            if action not in ACTION_KINDS:
+                raise ValueError("operation.action is invalid")
+            if owner == "element" and action in {"scroll", "back", "wait"}:
+                raise ValueError(
+                    "Element operation must start from the Element; "
+                    "scroll/back/wait are not Element operations")
+            if owner == "region":
+                if action != "scroll":
+                    raise ValueError(
+                        "Region operation currently supports only scroll")
+                if direction not in {"up", "down", "left", "right"}:
+                    raise ValueError(
+                        "Region scroll operation requires a valid direction")
+            return OperationReport(
+                action=action,
                 target=_text(operation_raw.get("target"), required=True, limit=200),
                 handling=handling,
                 reason=_text(operation_raw.get("reason"), required=True),
+                direction=direction,
+            )
+
+        elements: List[ElementReport] = []
+        for element_raw in _array(
+                region_raw.get("elements"), "Region.elements"):
+            if not isinstance(element_raw, Mapping):
+                raise ValueError("each Element must be an object")
+            element_operations = [
+                parse_operation(item, owner="element")
+                for item in _array(
+                    element_raw.get("operations"), "Element.operations")
+            ]
+            elements.append(ElementReport(
+                name=_text(
+                    element_raw.get("name"), required=True, limit=200),
+                operations=element_operations,
             ))
-            if operations[-1].action not in ACTION_KINDS:
-                raise ValueError("operation.action is invalid")
+        region_operations = [
+            parse_operation(item, owner="region")
+            for item in _array(
+                region_raw.get("region_operations"),
+                "Region.region_operations",
+            )
+        ]
         regions.append(RegionReport(
             name=_text(region_raw.get("name"), required=True, limit=160),
             summary=_text(region_raw.get("summary"), required=True),
-            operations=operations,
+            elements=elements,
+            region_operations=region_operations,
         ))
     survey_complete = raw.get("survey_complete")
     if not isinstance(survey_complete, bool):
@@ -317,6 +367,6 @@ def parse_turn(
 
 __all__ = [
     "ACTION_KINDS", "ACTION_PURPOSES", "CURRENT_TASK_RESULTS", "AgentTurn", "ActionRequest",
-    "OperationReport", "PageReport", "PreviousActionReport", "RegionReport",
+    "ElementReport", "OperationReport", "PageReport", "PreviousActionReport", "RegionReport",
     "ScreenReport", "parse_turn",
 ]

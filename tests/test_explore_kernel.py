@@ -15,8 +15,9 @@ from gui_rewalk.src.core.explore.artifacts import ArtifactStore
 from gui_rewalk.src.core.explore.bundle import (
     _entry_snapshot,
     _projected_region_names,
+    _region_snapshot,
 )
-from gui_rewalk.src.core.explore.contracts import parse_turn
+from gui_rewalk.src.core.explore.contracts import ActionRequest, parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
@@ -217,6 +218,32 @@ def test_verified_operation_reuse_waits_for_both_visual_results(tmp_path):
 def _turn(
         *, screen, page_report=None, previous=None, action=None,
         current_task_result=None, finish=False):
+    if page_report is not None:
+        normalized_regions = []
+        for region in page_report["regions"]:
+            if "operations" not in region:
+                normalized_regions.append(region)
+                continue
+            element_operations = []
+            region_operations = []
+            for operation in region["operations"]:
+                if operation["action"] == "scroll":
+                    region_operations.append({
+                        **operation,
+                        "direction": operation.get("direction", "down"),
+                    })
+                else:
+                    element_operations.append(operation)
+            normalized_regions.append({
+                "name": region["name"],
+                "summary": region["summary"],
+                "elements": ([{
+                    "name": region["name"] + "交互控件",
+                    "operations": element_operations,
+                }] if element_operations else []),
+                "region_operations": region_operations,
+            })
+        page_report = {**page_report, "regions": normalized_regions}
     return {
         "app_scope": "target_app",
         "strategy": "完成当前任务后再选择下一项。",
@@ -446,24 +473,20 @@ def test_region_identity_rules_use_static_system_prompt():
         screenshots=[],
     )
 
-    assert "拥有一个有意义交互上下文的完整功能表面" in (
+    assert "共享局部上下文和变化边界" in captured["system_prompt"]
+    assert "单个按钮的功能表面仍可是完整 Region" in (
         captured["system_prompt"])
-    assert "选择仍保持任务一致的最大完整表面" in captured["system_prompt"]
-    assert "toast、tooltip、一次性提示" in captured["system_prompt"]
-    assert "仅含一个按钮或图标" in captured["system_prompt"]
-    assert "同一滚动集合中一个成员展开" in captured["system_prompt"]
-    assert "一个 Page 的主要内容槽默认是一个 Region" in (
+    assert "“单成员”不是否决条件" in captured["system_prompt"]
+    assert "重复列表项共同组成一个列表 Region" in (
         captured["system_prompt"])
-    assert "不能用 Expanded、Collapsed、Selected" in captured["system_prompt"]
-    assert "最后一项是硬否决" in captured["system_prompt"]
-    assert "触发它的按钮仍属于来源 Region" in captured["system_prompt"]
+    assert "toast、tooltip 和装饰" in captured["system_prompt"]
     assert "causal_relation" in captured["system_prompt"]
     assert "known_operation_reveals_current" in captured["system_prompt"]
     assert "reuse_level" in captured["system_prompt"]
     assert "只共享 canonical 身份" in captured["system_prompt"]
-    assert "动作 + 作用对象 + 直接效果" in captured["system_prompt"]
+    assert "owner scope + 动作 + direction" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
-    assert "拥有一个有意义交互上下文的完整功能表面" not in (
+    assert "共享局部上下文和变化边界" not in (
         captured["user_prompt"])
 
 
@@ -489,21 +512,17 @@ def test_region_identity_unwraps_only_a_valid_result_envelope():
 
 
 def test_main_prompt_requires_semantic_subject_for_generic_buttons():
-    assert "拥有一个有意义交互上下文的完整功能表面" in MAIN_SYSTEM_PROMPT
-    assert "仍保持任务一致的最大完整表面" in MAIN_SYSTEM_PROMPT
-    assert "相邻部分只有在各自都拥有独立交互上下文" in MAIN_SYSTEM_PROMPT
-    assert "toast、tooltip、一次性提示" in MAIN_SYSTEM_PROMPT
-    assert "仅含一个按钮或图标" in MAIN_SYSTEM_PROMPT
-    assert "同一滚动集合中的一个成员展开" in MAIN_SYSTEM_PROMPT
-    assert "主要内容槽默认只登记一个 Region" in MAIN_SYSTEM_PROMPT
-    assert "不能用 Expanded、Collapsed、Selected" in MAIN_SYSTEM_PROMPT
-    assert "最后一项是硬否决" in MAIN_SYSTEM_PROMPT
-    assert "输出 page_report 前强制归并一次" in MAIN_SYSTEM_PROMPT
-    assert "触发它的按钮仍属于来源 Region" in MAIN_SYSTEM_PROMPT
-    assert "重复列表项共同组成一个列表 Region" in MAIN_SYSTEM_PROMPT
-    assert "Add、Create、Done、Save、Delete、Apply、More、OK" in (
-        MAIN_SYSTEM_PROMPT)
-    assert "target 必须同时写出动作和作用对象" in MAIN_SYSTEM_PROMPT
+    assert "共享局部上下文和变化边界" in MAIN_SYSTEM_PROMPT
+    assert "一个 Region 可以只有一个 Element" in MAIN_SYSTEM_PROMPT
+    assert "单按钮的主要 Region" in MAIN_SYSTEM_PROMPT
+    assert "ElementOperation 保留在 Element 上" in MAIN_SYSTEM_PROMPT
+    assert "不要为了概括 Region 功能而复制" in MAIN_SYSTEM_PROMPT
+    assert "region_operations 只登记直接作用于整个 Region" in MAIN_SYSTEM_PROMPT
+    assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
+    assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
+    assert "重复列表或网格默认形成一个 Region" in MAIN_SYSTEM_PROMPT
+    assert "Add、Save、Delete、OK、More" in MAIN_SYSTEM_PROMPT
+    assert "控件名称 + 必要功能对象" in MAIN_SYSTEM_PROMPT
 
 
 def _region_relation_payload():
@@ -902,18 +921,12 @@ def test_contract_allows_empty_input_text():
     assert "“日历”和“联系人”主导航必须 explore" in MAIN_SYSTEM_PROMPT
     assert "当前“收件箱”才可 record" in MAIN_SYSTEM_PROMPT
     assert "打开菜单后先把菜单及全部稳定菜单项清点为新 State" in MAIN_SYSTEM_PROMPT
-    assert "page_report 是当前截图的完整快照而不是差量" in MAIN_SYSTEM_PROMPT
-    assert "仍可见的未变化区块" in MAIN_SYSTEM_PROMPT
-    assert "沿用输入中已有的区块名及“动作 + 控件名”" in MAIN_SYSTEM_PROMPT
+    assert "首个 page_report 覆盖首帧中全部可见稳定结构" in MAIN_SYSTEM_PROMPT
+    assert "之后的 survey 帧只补报新发现或变化" in MAIN_SYSTEM_PROMPT
     assert "会解锁后续核心操作的前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
-    assert "已显示为可输入字段时用 input_text" in MAIN_SYSTEM_PROMPT
     assert "仅翻页、筛选、切换显示方式或选择同质值" in MAIN_SYSTEM_PROMPT
-    assert "即使标题、时间、联系人或内容值不同" in MAIN_SYSTEM_PROMPT
-    assert "只在部分项出现且效果不同的操作仍单独登记" in MAIN_SYSTEM_PROMPT
-    assert "只选一个代表 explore，其余 record" in MAIN_SYSTEM_PROMPT
     assert "屏幕底边若截断应用内容" in MAIN_SYSTEM_PROMPT
-    assert "禁止用中性名称把两步合并" in MAIN_SYSTEM_PROMPT
     assert "普通选项本身应 record" in MAIN_SYSTEM_PROMPT
     assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
@@ -1067,7 +1080,7 @@ def test_contract_allows_empty_input_text():
         )
 
 
-def test_page_inventory_creates_tasks_and_rejects_silent_omission():
+def test_page_inventory_creates_tasks_and_preserves_offscreen_facts():
     ledger = _seed_ledger()
     repeated = bind_screen(
         ledger,
@@ -1171,12 +1184,139 @@ def test_page_inventory_creates_tasks_and_rejects_silent_omission():
         _turn(screen=_known_screen(), page_report=_report(include_start=False)),
         has_pending_action=False,
     ).page_report
-    rejected = apply_page_report(
+    incremental = apply_page_report(
         ledger, state_id="s1", report=incomplete_report)
 
-    assert rejected.ok is False
-    assert "o1" in rejected.issue
-    assert ledger.operations["o1"].status == "pending"
+    assert incremental.ok is True
+    assert incremental.ledger.operations["o1"].status == "pending"
+
+
+def test_single_element_region_and_region_operation_stay_distinct():
+    ledger = ExplorationLedger()
+    screen = parse_turn(
+        _turn(screen=_new_screen()), has_pending_action=False).screen
+    bound = bind_screen(
+        ledger, screen, screenshot_ref="screenshots/single-button.png")
+    report = parse_turn(_turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "name": "横向计时卡片",
+            "summary": "一个可横向滑动的计时功能区块",
+            "elements": [{
+                "name": "开始按钮",
+                "operations": [{
+                    "action": "click", "target": "开始计时按钮",
+                    "handling": "explore", "reason": "会改变计时状态。",
+                }],
+            }],
+            "region_operations": [{
+                "action": "scroll", "direction": "left",
+                "target": "横向计时卡片",
+                "handling": "explore", "reason": "可查看下一张卡片。",
+            }],
+        }],
+        "survey_complete": True,
+        "coverage_note": "单按钮 Region 及其横向滑动均已登记。",
+    }), has_pending_action=False).page_report
+
+    applied = apply_page_report(bound.ledger, state_id="s1", report=report)
+
+    assert applied.ok
+    assert len(applied.ledger.regions) == 1
+    assert len(applied.ledger.elements) == 1
+    element = next(iter(applied.ledger.elements.values()))
+    element_operation = applied.ledger.operations[element.operation_ids[0]]
+    region_operation = next(
+        item for item in applied.ledger.operations.values()
+        if item.scope == "region")
+    assert element_operation.scope == "element"
+    assert element_operation.element_id == element.element_id
+    assert region_operation.element_id == ""
+    assert region_operation.direction == "left"
+    assert set(applied.ledger.regions["r1"].operation_ids) == {
+        element_operation.operation_id, region_operation.operation_id}
+    projected_names = _projected_region_names(applied.ledger)
+    entries, _lookup = _entry_snapshot(applied.ledger, projected_names)
+    entry_by_scope = {
+        item["operation_scope"]: item for item in entries["entries"]}
+    assert entry_by_scope["element"]["subject"] == "开始按钮"
+    assert entry_by_scope["region"]["subject"] == "横向计时卡片"
+    assert entry_by_scope["region"]["direction"] == "left"
+    region_group = _region_snapshot(
+        applied.ledger, projected_names)["region_groups"]["groups"][0]
+    assert region_group["element_refs"] == [element.element_id]
+    assert region_group["region_operation_refs"] == [
+        region_operation.operation_id]
+    assert set(region_group["capability_operation_refs"]) == {
+        element_operation.operation_id, region_operation.operation_id}
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = applied.ledger
+    runtime.platform = "mobile"
+    task = applied.ledger.operation_task(region_operation.operation_id)
+    task.status = "active"
+    runtime.ledger.current_task_id = task.task_id
+    issue = runtime._validate_action(task, ActionRequest(
+        kind="scroll", purpose="execute", target="横向计时卡片",
+        point_1000=None, text="", direction="right", amount=650,
+        operation_ref=region_operation.operation_id,
+    ))
+    assert "direction=left" in issue
+
+    incremental_report = parse_turn(_turn(
+        screen=_known_screen(), page_report={
+            "regions": [{
+                "name": "横向计时卡片",
+                "summary": "滑动后显示了另一个控件",
+                "elements": [{
+                    "name": "重置按钮",
+                    "operations": [{
+                        "action": "click", "target": "重置计时按钮",
+                        "handling": "record", "reason": "直接效果清楚。",
+                    }],
+                }],
+                "region_operations": [],
+            }],
+            "survey_complete": True,
+            "coverage_note": "只补报新显露的 Element。",
+        }), has_pending_action=False).page_report
+    incremental = apply_page_report(
+        applied.ledger, state_id="s1", report=incremental_report)
+    assert incremental.ok
+    assert len(incremental.ledger.elements) == 2
+    assert element_operation.operation_id in incremental.ledger.operations
+
+
+def test_main_context_sends_routes_only_when_current_task_needs_navigation():
+    ledger = _seed_ledger()
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p1", name="运行中",
+        summary="另一状态", screenshot_ref="screenshots/running.png",
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.transitions.append(Transition(
+        transition_id="e1", source_state_id="s1", target_state_id="s2",
+        attempt_id="a1", action={"kind": "click", "target": "开始按钮"},
+        visible_result="进入运行中状态",
+    ))
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.app_name = "clocks"
+    runtime.platform = "desktop"
+    runtime.pending_attempt_id = ""
+    runtime.correction = ""
+    runtime.rejection_streak = 0
+    runtime.rejection_task_id = ""
+    task = ledger.operation_task("o1")
+
+    ledger.current_state_id = "s1"
+    at_source = runtime._context(task, "target")
+    assert at_source["已知页面图"]["connections"] == []
+
+    ledger.current_state_id = "s2"
+    away = runtime._context(task, "target")
+    assert away["已知页面图"]["connections"] == [{
+        "from": "s1", "to": "s2", "action": "开始按钮"}]
 
 
 def test_region_merge_reuses_only_reviewed_same_action_operations():
@@ -1907,11 +2047,15 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
     assert payload["known_region_candidates"][0]["operations"] == [{
         "operation_ref": "o1", "canonical_operation_ref": "co1",
         "action": "click", "target": "开始按钮",
+        "scope": "element", "element": "秒表显示与控制交互控件",
+        "direction": "",
         "verified_result": "点击后显示相同的菜单。",
     }]
     assert payload["current_regions"][0]["operations"] == [{
         "operation_ref": "o2", "canonical_operation_ref": "co2",
         "action": "click", "target": "更多选项",
+        "scope": "element", "element": "",
+        "direction": "",
         "verified_result": "",
     }]
 

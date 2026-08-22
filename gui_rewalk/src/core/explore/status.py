@@ -27,14 +27,20 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
     if operation is None:
         return f"探索未知操作 {task.operation_id}"
     region = ledger.regions.get(operation.region_id)
+    element = ledger.elements.get(operation.element_id)
+    owner = (
+        f"Element“{element.name}”" if element is not None
+        else "Region 整体"
+    )
+    direction = f" direction={operation.direction}" if operation.direction else ""
     if ledger.current_state_id not in task_source_states(ledger, task):
         return (
             f"先导航到操作来源，再探索 {region.name if region else operation.region_id} "
-            f"中的“{operation.action} {operation.target}”"
+            f"的 {owner} 中“{operation.action}{direction} {operation.target}”"
         )
     return (
-        f"探索 {region.name if region else operation.region_id} 中的“"
-        f"{operation.action} {operation.target}”"
+        f"探索 {region.name if region else operation.region_id} 的 {owner} 中“"
+        f"{operation.action}{direction} {operation.target}”"
     )
 
 
@@ -101,22 +107,42 @@ def current_page_record(ledger: ExplorationLedger) -> Dict[str, Any]:
     regions: List[Dict[str, Any]] = []
     for occurrence in ledger.state_occurrences(state.state_id):
         region = ledger.regions[occurrence.region_id]
+        variant = ledger.ensure_occurrence_variant(occurrence.occurrence_id)
+        elements = []
+        for element in ledger.variant_elements(variant.variant_id):
+            elements.append({
+                "element_ref": element.element_id,
+                "name": element.name,
+                "operations": [{
+                    "operation_ref": operation.operation_id,
+                    "canonical_operation_ref": (
+                        operation.canonical_operation_id),
+                    "action": operation.action,
+                    "target": operation.target,
+                    "status": operation.status,
+                    "reason": operation.reason,
+                    "result": operation.result,
+                } for operation in ledger.element_operations(
+                    element.element_id)],
+            })
         regions.append({
             "region_ref": region.region_id,
             "variant_ref": occurrence.variant_id,
             "name": occurrence.name,
             "summary": occurrence.summary,
-            "operations": [{
+            "elements": elements,
+            "region_operations": [{
                 "operation_ref": operation.operation_id,
                 "canonical_operation_ref": (
                     operation.canonical_operation_id),
                 "action": operation.action,
                 "target": operation.target,
+                "direction": operation.direction,
                 "status": operation.status,
                 "reason": operation.reason,
                 "result": operation.result,
-            } for operation in ledger.occurrence_operations(
-                occurrence.occurrence_id)],
+            } for operation in ledger.variant_operations(variant.variant_id)
+              if operation.scope == "region"],
         })
     return {
         "page_ref": page.page_id,

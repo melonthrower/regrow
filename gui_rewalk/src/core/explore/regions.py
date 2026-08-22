@@ -104,6 +104,10 @@ def _merge_variant_operation(
     variant = ledger.region_variants[variant_id]
     variant.operation_ids = [
         item for item in variant.operation_ids if item != duplicate_id]
+    if duplicate.element_id in ledger.elements:
+        element = ledger.elements[duplicate.element_id]
+        element.operation_ids = [
+            item for item in element.operation_ids if item != duplicate_id]
     region = ledger.regions[region_id]
     region.operation_ids = [
         item for item in region.operation_ids if item != duplicate_id]
@@ -157,6 +161,11 @@ def _coalesce_region_variants_by_state(
             operation.variant_id = owner_id
             if operation_id not in owner.operation_ids:
                 owner.operation_ids.append(operation_id)
+        for element_id in variant.element_ids:
+            element = ledger.elements[element_id]
+            element.variant_id = owner_id
+            if element_id not in owner.element_ids:
+                owner.element_ids.append(element_id)
         region.variant_ids = [
             item for item in region.variant_ids if item != variant_id]
         ledger.region_variants.pop(variant_id, None)
@@ -237,6 +246,10 @@ def merge_region_identity(
         known_operation = staged.operations[known_id]
         if _key(current_operation.action) != _key(known_operation.action):
             raise ValueError("shared Operations must have exact action")
+        if current_operation.scope != known_operation.scope:
+            raise ValueError("shared Operations must have exact owner scope")
+        if _key(current_operation.direction) != _key(known_operation.direction):
+            raise ValueError("shared RegionOperations must have exact direction")
         if levels.get(current_id, "identity") not in {"identity", "result"}:
             raise ValueError("shared Operation level must be identity or result")
     for current_region_id in current_region_ids:
@@ -311,6 +324,11 @@ def merge_region_identity(
             identity.region_id = known_region_id
             if canonical_operation_id not in known.canonical_operation_ids:
                 known.canonical_operation_ids.append(canonical_operation_id)
+        for element_id in list(current.element_ids):
+            element = staged.elements[element_id]
+            element.region_id = known_region_id
+            if element_id not in known.element_ids:
+                known.element_ids.append(element_id)
         for variant_id in list(current.variant_ids):
             variant = staged.region_variants[variant_id]
             variant.region_id = known_region_id
@@ -358,6 +376,10 @@ def merge_operation_identity(
         raise ValueError("verified Operations must share one canonical Region")
     if _key(current.action) != _key(known.action):
         raise ValueError("verified Operations must have exact action")
+    if current.scope != known.scope:
+        raise ValueError("verified Operations must have exact owner scope")
+    if _key(current.direction) != _key(known.direction):
+        raise ValueError("verified RegionOperations must have exact direction")
     if current.status != "verified" or known.status != "verified":
         raise ValueError("both Operations must be verified before reuse")
     for occurrence_id in list(

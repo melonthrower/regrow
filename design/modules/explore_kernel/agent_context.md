@@ -2,17 +2,16 @@
 
 ## 静态系统提示
 
-主 Agent 系统提示只说明最终产物、页面清点顺序、区块/操作抽象、三种处理方式、动作证据和安全边界，
+主 Agent 系统提示只说明最终产物、页面清点顺序、Region/Element 边界、ElementOperation/RegionOperation owner、三种处理方式、动作证据和安全边界，
 附短正反例。区块身份角色也把稳定的身份与操作复用原则放在自己的系统提示中；其用户消息只传本轮区块数据。
 两者都不写应用、页面或具体控件专用规则。输出 JSON Schema 随各自静态前缀发送，便于复用缓存。Region Reviewer 同时看到
 当前/候选 Variant 编号、本 Variant 的本地 Operation 和两张完整截图。候选 Operation 另有最小的 `verified_result`：
 只在候选代表 State 的真实成功动作已由前后图结算时出现。它是 `reuse_level=result` 的必要证据，但不是
 `reuse_level=identity` 的前置条件，也不是主 Agent 每轮上下文的一部分。
-Reviewer 对 Operation 先建立“动作 + 作用对象 + 直接效果”的语义签名。业务变更命令的对象不同就不配对，不能把不同
+Reviewer 对 Operation 先建立“owner scope + 动作 + direction + 作用对象 + 直接效果”的语义签名；ElementOperation 不与 RegionOperation 配对。业务变更命令的对象不同就不配对，不能把不同
 对象的 Add/Save/Delete 抽象成通用确认；只关闭当前同层表面的 Cancel/Close/Back 在直接效果一致时可以共享。
-常规 Region 判断只有一次批量 Reviewer，不再追加窄审计调用。主 Agent 和 Reviewer 的静态提示共享同一完整表面定义：
-候选必须拥有交互上下文，同时拥有独立生命周期或稳定应用槽，并且不是另一个可见表面的成员。主 Agent 还会在提交前归并
-单控件候选、主要内容槽及列表/表单/对话框分片；Reviewer 则同时输出组件关系与显露因果，runtime 对二者组合做原子校验。
+常规 Region 判断只有一次批量 Reviewer，不再追加窄审计调用。主 Agent 和 Reviewer 都把 Region 定义为共享局部上下文和变化边界的功能组件；
+控件数量不是边界判据，因此单按钮主要表面可以是完整 Region，而无独立边界的重复列表成员仍只是列表 Region 的 Element。Reviewer 同时输出组件关系与显露因果，runtime 对二者组合做原子校验。
 主 Agent 若偶发把实际回答包在 `type=object + properties` 外壳中，适配器解开一层后仍调用完全相同的
 `parse_turn` 合同；只有内层本身是完整合法回答才接受。真正的字段定义 Schema、缺字段对象或错误动作不会被宽松修复。
 
@@ -24,12 +23,12 @@ Reviewer 对 Operation 先建立“动作 + 作用对象 + 直接效果”的语
 - 代码生成的状态栏；
 - 当前任务；
 - 当前页面已登记内容；
-- 可能复用的共享区块；
-- 已知页面连接；
+- 已知 Page/State 身份；只在当前任务不在来源 State、确实需要路由时才附带页面连接；
 - 当前任务最近六条已结算动作；
 - 上一轮一个具体合同错误（若有）。
 
 完整页面清单保存在账本，不在每轮重复输出。待结算动作单独展示，也不进入最近动作造成重复。
+主 Agent 不消费 Region Reviewer 的候选卡片，因此该数据不再每轮发送；Region 复用仍由独立 Reviewer 负责。页面滚动调查在首帧后只补报增量结构，避免为离屏事实重复生成 token。
 操作任务的当前位置只增加来源 State 及其所属 Page 的编号和名称，供主 Agent 路由和回填已知状态；不复制来源页清单。
 派发目标不仅要在最新截图中可见，还必须能直接接收交互；打开的菜单或模态弹层仍在前景时，即使背景控件未被几何遮挡，
 主 Agent 也先以 `recover` 和空 Operation 编号关闭临时层，原任务保持未结算，下一轮再执行。

@@ -62,6 +62,12 @@ def _region_snapshot(
         groups.append({
             "region_ref": region.region_id,
             "variant_refs": list(region.variant_ids),
+            "element_refs": list(region.element_ids),
+            "region_operation_refs": [
+                item for item in region.operation_ids
+                if ledger.operations[item].scope == "region"
+            ],
+            "capability_operation_refs": list(region.operation_ids),
             "canonical_operation_refs": list(
                 region.canonical_operation_ids),
             "representative": occurrences[0],
@@ -99,11 +105,19 @@ def _entry_snapshot(
                 record = grouped.setdefault(page.page_id, {
                     "page_name": page.name,
                     "region_name": projected_names[occurrence_id],
+                    "subjects": [],
                     "state_ids": [],
                     "operation_ids": [],
                     "operation_state_ids": {},
                 })
                 record["state_ids"].append(state.state_id)
+                element = ledger.elements.get(operation.element_id)
+                subject = (
+                    element.name if operation.scope == "element" and element
+                    else projected_names[occurrence_id]
+                )
+                if subject not in record["subjects"]:
+                    record["subjects"].append(subject)
                 if operation.operation_id not in record["operation_ids"]:
                     record["operation_ids"].append(operation.operation_id)
                 record["operation_state_ids"].setdefault(
@@ -132,7 +146,9 @@ def _entry_snapshot(
                 "page_name": record["page_name"],
                 "region_name": record["region_name"],
                 "operation": identity.action,
-                "subject": record["region_name"],
+                "operation_scope": identity.scope,
+                "direction": identity.direction,
+                "subject": record["subjects"][0],
                 "target": identity.target,
                 "control_type": "control",
                 "status": status,

@@ -125,7 +125,8 @@
       "pages": [
         {"page_id": "mail.inbox", "title": "Inbox"},
         {"page_id": "mail.starred", "title": "Starred"},
-        {"page_id": "mail.thread", "title": "Weekly launch update"}
+        {"page_id": "mail.thread", "title": "Weekly launch update"},
+        {"page_id": "mail.chat", "title": "Product launch"}
       ],
       "guided_sequence": [
         {"action_id": "mail.compose.open", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.compose.modal", "mail.side-tools"]},
@@ -134,10 +135,12 @@
         {"action_id": "mail.thread.open-ai", "target_page": "mail.thread", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.thread.content", "mail.ai.panel", "mail.side-tools"]},
         {"action_id": "mail.thread.back", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"]},
         {"action_id": "mail.folder.starred", "target_page": "mail.starred", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.starred.list", "mail.side-tools"]},
-        {"action_id": "mail.folder.inbox", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"]}
+        {"action_id": "mail.folder.inbox", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"]},
+        {"action_id": "mail.app.chat", "target_page": "mail.chat", "regions": ["mail.appbar", "mail.workspace-rail", "chat.navigation", "chat.conversation", "mail.side-tools"]},
+        {"action_id": "mail.app.mail", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"]}
       ],
-      "expected_page_sequence": ["mail.inbox", "mail.inbox", "mail.inbox", "mail.thread", "mail.thread", "mail.inbox", "mail.starred", "mail.inbox"],
-      "contract": {"expected_page_count": 3, "expected_canonical_region_count": 9, "compose_and_ai_are_foreground_regions": true, "mail_shell_reused": true, "oracle_never_enters_model_prompt": true}
+      "expected_page_sequence": ["mail.inbox", "mail.inbox", "mail.inbox", "mail.thread", "mail.thread", "mail.inbox", "mail.starred", "mail.inbox", "mail.chat", "mail.inbox"],
+      "contract": {"expected_page_count": 4, "expected_canonical_region_count": 11, "compose_and_ai_are_foreground_regions": true, "mail_shell_reused": true, "app_rail_and_context_navigation_change_independently": true, "oracle_never_enters_model_prompt": true}
     },
     {
       "id": "spotify_like_desktop",

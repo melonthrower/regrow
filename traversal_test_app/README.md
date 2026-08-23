@@ -42,7 +42,7 @@ python gui_rewalk/run_visual_traversal.py `
 
 ```text
 Notion-like:  Projects database -> Peek -> full item -> Details -> Wiki preview -> Calendar -> Projects + Peek
-Gmail-like:   Inbox -> Compose -> Inbox -> Thread -> AI panel -> Inbox -> Starred -> Inbox
+Gmail-like:   Inbox -> Compose -> Inbox -> Thread -> AI panel -> Inbox -> Starred -> Inbox -> Chat -> Inbox
 Spotify-like: Home -> Now Playing -> Search -> Suggestions -> Library -> Home + Now Playing
 Maps-like:    Explore -> Results Sheet -> Place Sheet -> Directions -> Saved -> Place -> Explore + Place Sheet
 ```

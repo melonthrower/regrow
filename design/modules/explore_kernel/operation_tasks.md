@@ -3,7 +3,7 @@
 ## 层级
 
 调度层级为：`Page State -> canonical Region -> RegionVariant -> Element/Region -> local Operation`。
-ElementOperation 的 owner 是具体 Element；RegionOperation 的 owner 是 Region 整体，当前用于无唯一控件落点的方向滚动。两者都是可独立调度和结算的最小本地任务；
+ElementOperation 的 owner 是具体 Element；RegionOperation 的 owner 是 Region 整体，当前用于无唯一控件落点的方向滚动。ElementOperation 与会改变功能结构的横向 RegionOperation 是可独立调度和结算的最小本地任务；普通纵向列表的 up/down RegionOperation 由页面调查动作覆盖，保存为 `recorded` 能力而不在清点后重复调度。
 Region 能力是对子 ElementOperation 与 RegionOperation 的聚合，不通过复制操作实现。Region 级 `CanonicalOperation` 只负责跨 Variant 命令身份和 bundle 去重，不直接持有任务状态。
 同一 State 的多个清点区块若经 Reviewer 证明只是共同重构一个已知完整 Region，会先收束成一个 RegionVariant；其中指向
 同一 `CanonicalOperation`、且没有真实动作证据的重复本地 Operation 也只保留一条任务。不同 State Variant 的本地

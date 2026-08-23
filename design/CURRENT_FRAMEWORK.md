@@ -52,6 +52,7 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先清点新页面状态，
 再执行框架从 `Page State -> canonical Region -> Region Variant -> Element/Region -> local Operation`
 账本派发的操作。`modular_exploration.v3` 中 ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
+普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant 仍保留自己的本地 Element、Operation、任务、状态和结果。常规额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /

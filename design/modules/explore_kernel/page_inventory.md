@@ -47,6 +47,9 @@ Region。toast、tooltip、一次性提示和装饰不登记。Region 名称描�
 主 Agent 不输出结构编号；框架在接受清单后为 Region、RegionVariant、Element 和 Operation 分配稳定 ID。
 `elements[].operations` 保存必须从具体 Element 发起的 `click/input_text/hover/long_press/double_click/right_click`；
 `region_operations` 保存直接作用于 Region 整体、没有唯一离散控件落点的 `scroll`，并强制携带 `up/down/left/right`。
+普通纵向列表的 `up/down` scroll 以 `recorded` 能力写账，清点所需的真实滚动由当前 `survey_page` 以空
+`operation_ref` 执行，不在清点完成后再建立一条相同的 Operation 任务。横向翻卡/分页若会改变可见功能结构，仍可作为
+`explore` RegionOperation 单独调度；`defer` 的当前阻挡语义也保留。
 ElementOperation 不复制到 `region_operations`；Region 的整体能力由框架聚合其子 ElementOperation 和 RegionOperation。跨 Page/State 的共享 Region 只有经过区块身份调用明确配对后，
 才让两个本地 Operation 指向同一个 Region 级 `CanonicalOperation`；不会因为另一页面存在同名控件就自动共享身份或结果。
 动作类型直接使用运行时可执行值（如 `click`、`input_text`），功能语义放在控件名中：

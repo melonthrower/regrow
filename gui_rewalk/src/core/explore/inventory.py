@@ -82,7 +82,16 @@ def _find_operation(
     return matches[0] if len(matches) == 1 else None
 
 
-def _status_for_handling(handling: str) -> str:
+def _status_for_handling(
+    handling: str,
+    *,
+    scope: str,
+    direction: str = "",
+) -> str:
+    if (scope == "region"
+            and _key(direction) in {"up", "down"}
+            and handling == "explore"):
+        return "recorded"
     return {"explore": "pending", "record": "recorded", "defer": "deferred"}[
         handling]
 
@@ -151,7 +160,11 @@ def _accept_operation(
             and len(same_action) == 1):
         operation = same_action[0]
         operation.target = report.target
-    desired = _status_for_handling(report.handling)
+    desired = _status_for_handling(
+        report.handling,
+        scope=scope,
+        direction=report.direction,
+    )
     if operation is None:
         operation_id = ledger.mint("operation")
         operation = Operation(

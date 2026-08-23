@@ -518,6 +518,8 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
     assert "ElementOperation 保留在 Element 上" in MAIN_SYSTEM_PROMPT
     assert "不要为了概括 Region 功能而复制" in MAIN_SYSTEM_PROMPT
     assert "region_operations 只登记直接作用于整个 Region" in MAIN_SYSTEM_PROMPT
+    assert "普通纵向列表的 up/down scroll 登记为 record" in MAIN_SYSTEM_PROMPT
+    assert "横向翻卡或分页若会改变功能结构" in MAIN_SYSTEM_PROMPT
     assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
     assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
     assert "重复列表或网格默认形成一个 Region" in MAIN_SYSTEM_PROMPT
@@ -1293,6 +1295,41 @@ def test_single_element_region_and_region_operation_stay_distinct():
     assert len(incremental.ledger.elements) == 2
     assert element_operation.operation_id in incremental.ledger.operations
 
+
+def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():
+    ledger = ExplorationLedger()
+    screen = parse_turn(
+        _turn(screen=_new_screen()), has_pending_action=False).screen
+    bound = bind_screen(
+        ledger, screen, screenshot_ref="screenshots/vertical-list.png")
+    report = parse_turn(_turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "name": "声音列表",
+            "summary": "可纵向调查的连续声音列表",
+            "elements": [],
+            "region_operations": [{
+                "action": "scroll", "direction": "down",
+                "target": "声音列表",
+                "handling": "explore", "reason": "调查视口下方的内容。",
+            }],
+        }],
+        "survey_complete": False,
+        "coverage_note": "仍需向下调查。",
+    }), has_pending_action=False).page_report
+
+    applied = apply_page_report(bound.ledger, state_id="s1", report=report)
+
+    assert applied.ok
+    operation = next(iter(applied.ledger.operations.values()))
+    assert operation.scope == "region"
+    assert operation.direction == "down"
+    assert operation.status == "recorded"
+    assert applied.ledger.operation_task(operation.operation_id) is None
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = applied.ledger
+    task = applied.ledger.survey_task("s1")
+    assert "普通纵向 Region scroll 用 handling=record" in runtime._task_view(
+        task)["instruction"]
 
 def test_main_context_sends_routes_only_when_current_task_needs_navigation():
     ledger = _seed_ledger()

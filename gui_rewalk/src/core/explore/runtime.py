@@ -145,6 +145,8 @@ class ExplorationRuntime:
                 "清点最新截图中的前景目标应用区块、ElementOperation 和 "
                 "RegionOperation，不执行功能。首帧登记全部可见结构；滚动后只"
                 "补报新发现或变化内容，已登记但离屏的内容无需复制。"
+                "普通纵向 Region scroll 用 handling=record 登记能力；调查动作"
+                "本身用 purpose=survey、空 operation_ref，不能留下重复 Operation 任务。"
                 "若这是动作后出现的菜单、弹层、面板、展开区或选择模式，"
                 "它是当前待清点结构；先完整登记，不能沿用旧 State 或先关闭。"
                 "survey/recover 动作的 operation_ref 留空。"

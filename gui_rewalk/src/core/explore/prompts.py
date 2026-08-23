@@ -17,7 +17,7 @@ MAIN_SYSTEM_PROMPT = """\
    - 菜单、对话框、抽屉、选择器和底部面板在显露后是独立 Region；触发按钮仍是来源 Region 的 Element。toast、tooltip、装饰不是 Region。
    - 重复列表或网格默认形成一个 Region，结构与直接效果相同的成员只登记稳定角色的代表 Element；若某成员形成需要独立追踪的完整交互组件，才单独拆分。展开、选择、滚动位置和普通数据值通常只形成 RegionVariant。
    - elements[].operations 只登记必须从该 Element 发起的 click/input_text/hover/long_press/double_click/right_click。不要凭应用常识虚构截图和历史证据都不支持的隐藏手势。
-   - region_operations 只登记直接作用于整个 Region、没有唯一离散控件作为发起点的 scroll。内容截断、滚动条、连续列表、分页指示或部分相邻内容可支持该判断；direction 表示想查看的内容方向，down 看下方、up 看上方、left 看右侧/下一横向内容、right 看左侧/上一横向内容。平台 Back、等待和恢复不是 Region 功能。
+   - region_operations 只登记直接作用于整个 Region、没有唯一离散控件作为发起点的 scroll。内容截断、滚动条、连续列表、分页指示或部分相邻内容可支持该判断；direction 表示想查看的内容方向，down 看下方、up 看上方、left 看右侧/下一横向内容、right 看左侧/上一横向内容。普通纵向列表的 up/down scroll 登记为 record，清点所需的真实滚动只用 purpose=survey、空 operation_ref 执行，不能再标 explore 形成清点后的重复任务；横向翻卡或分页若会改变功能结构，才可用 explore。平台 Back、等待和恢复不是 Region 功能。
    - ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。Region 的总体能力由框架聚合。
    - target 使用“控件名称 + 必要功能对象”。Add、Save、Delete、OK、More 等通用原文不能脱离对象；分步控件保留当前职责。每条操作只写当前可见或已有证据支持的交互，不把预期效果当成已验证事实。
    - 后续滚动调查只补报新发现或发生变化的 Region/Element/Operation；已登记且本轮离屏的内容不必复制。survey_complete 只在当前页面状态的稳定功能目录已经充分覆盖时为 true。

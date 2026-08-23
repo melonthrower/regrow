@@ -3,8 +3,9 @@
 ## 静态系统提示
 
 主 Agent 系统提示只说明最终产物、页面清点顺序、Region/Element 边界、ElementOperation/RegionOperation owner、三种处理方式、动作证据和安全边界，
-附短正反例。区块身份角色也把稳定的身份与操作复用原则放在自己的系统提示中；其用户消息只传本轮区块数据。
-两者都不写应用、页面或具体控件专用规则。输出 JSON Schema 随各自静态前缀发送，便于复用缓存。Region Reviewer 同时看到
+附短正反例。另有两个窄角色：纯文字 Page Resolver 只比较来源/邻居/全局 PageCard 与当前落地事实；Region Reviewer
+把稳定的身份与操作复用原则放在自己的系统提示中，用户消息只传本轮 shortlist 区块数据。
+三个角色都不写应用、页面或具体控件专用规则。输出 JSON Schema 随各自静态前缀发送，便于复用缓存。Region Reviewer 同时看到
 当前/候选 Variant 编号、本 Variant 的本地 Operation 和两张完整截图。候选 Operation 另有最小的 `verified_result`：
 只在候选代表 State 的真实成功动作已由前后图结算时出现。它是 `reuse_level=result` 的必要证据，但不是
 `reuse_level=identity` 的前置条件，也不是主 Agent 每轮上下文的一部分。
@@ -12,6 +13,8 @@ Reviewer 对 Operation 先建立“owner scope + 动作 + direction + 作用对�
 对象的 Add/Save/Delete 抽象成通用确认；只关闭当前同层表面的 Cancel/Close/Back 在直接效果一致时可以共享。
 常规 Region 判断只有一次批量 Reviewer，不再追加窄审计调用。主 Agent 和 Reviewer 都把 Region 定义为共享局部上下文和变化边界的功能组件；
 控件数量不是边界判据，因此单按钮主要表面可以是完整 Region，而无独立边界的重复列表成员仍只是列表 Region 的 Element。Reviewer 同时输出组件关系与显露因果，runtime 对二者组合做原子校验。
+Page Resolver 完全不收截图或 Region 编号，只看紧凑文字事实并输出 `same_page/different_page/uncertain`；它不做动作规划、
+成功审核或 Region 合并。共享应用外壳不是同页证据，主要功能对象与核心工作才是 Page 边界。
 主 Agent 若偶发把实际回答包在 `type=object + properties` 外壳中，适配器解开一层后仍调用完全相同的
 `parse_turn` 合同；只有内层本身是完整合法回答才接受。真正的字段定义 Schema、缺字段对象或错误动作不会被宽松修复。
 

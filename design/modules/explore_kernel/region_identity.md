@@ -8,9 +8,12 @@
 
 页面清点完成后，对本状态中新出现的区块做一次批量视觉判断：
 
-1. 先取当前状态在已验证图中的相邻状态，再补入同一 Page 更早 State 中的其余规范区块，最后补入其余所有规范区块；
-   保持这个顺序并去重，使跨 Page 共享组件不会因本页已有候选而永远不被比较。
-2. 输入当前完整截图、候选区块所在状态的代表截图，以及两边区块的名称、Variant 编号、摘要和本 Variant 的完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短 `verified_result`；没有该 State 的真实结果就留空。
+1. 先按已验证图邻居、同一 Page 早期 State、其余全局 State 建立召回顺序，再用 Region 名称、摘要和本地 Operation
+   的精确结构做文字 shortlist。每个当前 Region 最多保留两个候选，整轮候选最多来自两个代表 State；通用
+   `Main Content` 名称若没有相同的非通用操作，不进入候选，避免把不同主要功能对象的内容区误合并。
+2. 输入当前完整截图、shortlist 候选区块所在 State 的代表截图，以及两边区块的名称、Variant 编号、摘要和本 Variant
+   的完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短
+   `verified_result`；没有该 State 的真实结果就留空。文字 shortlist 只控制 Reviewer 看什么，不自行决定 Region 身份。
 3. 每个当前区块先报告 `component_relation` 和独立的 `causal_relation`，再得到 `reuse / separate / uncertain`：一个完整当前组件用
    `same_complete_component`；共同重构旧完整组件的多个当前片段都用 `reconstructing_fragment`；单个成员/子区域、
    触发器/结果表面、不同组件和证据不足分别使用其明确关系。选择 `reuse` 时另外列出确实共享的当前/已知本地
@@ -50,6 +53,11 @@ runtime 不再追加第二个窄审计调用。Reviewer 在同一次完整截图
 `scope + action + direction` 一致的本地 Operation 才可指向同一个 `CanonicalOperation`；ElementOperation 不与 RegionOperation 配对。具体样本名与代表名可以不同，例如
 “5:00 PM 闹钟的展开箭头”可与“任一闹钟的展开箭头”共享命令身份；canonical 名称保留已知代表，框架不按文字相似度猜测。
 未配对的页面专属菜单、添加或设置入口继续拥有不同 canonical 身份。
+
+Reviewer 已确认 Region 相同后，runtime 可确定性补齐两边唯一且完全相同的
+`scope + action + direction + target` Operation 身份配对。这只处理 Home、Records 等稳定明确入口；
+`Add / More / Save / Delete` 等通用 target（含当前中英文表）不会自动配对，仍须 Reviewer 根据对象和直接效果明确判断。
+文字相似、同位置或同动作类型都不会触发这条快路径。
 
 若多个 `reconstructing_fragment` 位于同一 State 并复用同一 Region，runtime 把其 occurrence 与本地 Operation 移入该
 State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 Reviewer 配到同一 `CanonicalOperation`，且待删除项

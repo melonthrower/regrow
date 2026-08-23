@@ -23,6 +23,14 @@
 主要功能目的地是 Page 边界：顶层导航切换到另一主要功能时登记新 Page。同一功能内部打开添加或设置对话框、
 弹层、选择器仍属于原 Page；State 只用于这类操作集或功能组织发生变化的情况。
 
+真实动作落地且主 Agent 同轮提交 `page_report` 时，runtime 会在写账前调用一次纯文字 Page Resolver。输入只含
+来源 Page/State、入口及可见结果、当前 Page/State 提案和紧凑 PageCard；候选按来源 Page、已验证图邻居、其余全局
+Page 排序。PageCard 汇总该 Page 的名称、State 摘要、Region 摘要和 canonical Operation target，不附截图或完整历史。
+Resolver 只回答 `same_page / different_page / uncertain`：共享 Sidebar、Toolbar 或应用外壳不能单独证明同页，
+顶层导航选中项、主要功能对象和当前核心工作才决定 Page；菜单、Sheet、局部面板和选择状态通常仍留在来源 Page。
+结论与主 Agent 提案冲突时不结算待处理动作，而是给出精确 `known/new_page/new_state` 纠正并在下一轮复用原 before/after。
+`uncertain` 或非法引用同样 fail closed，不先写一条可能错误的图边。
+
 同一页面的滚动位置、焦点、悬停、时间和普通数值变化不建立新状态；只有后续可执行操作集合或功能组织实质变化时，
 才在已有 Page 下登记新 State。
 
@@ -33,7 +41,11 @@
 也只是当前清单更新，不构成旧 State 被替代。
 操作任务期间无动作地提前报告预期 State，或无动作地报告另一个 Page，框架仍拒绝写账；精确命中已有编号的枚举误写不受影响。
 
+已完成 State 还受一条结构污染保护：若主 Agent 把动作后的截图绑定到该旧 State，但新 `page_report` 与旧 occurrence 的
+名称、摘要和 Operation target 无法达到保守的一对一材料匹配，runtime 要求建立 `new_state`，不会把新组合加性并入旧
+State。该检查不决定 Page 或 Region 身份，只阻止一个已完成 State 逐次累积成多个互斥布局的并集。
+
 ## 当前限制
 
-当前版本信任主 Agent 的明确 `new/known` 判断；`uncertain` 会要求它根据已知页面记录重新判断。
-若 Clock 真实运行暴露同名页面或相似状态误合并，修正在本模块增加邻居优先的两图判断，不改页面清点或任务模块。
+Page Resolver 是动作落地时的文字关系复核，不是全局截图检索。没有待结算动作的自然加载新 State 仍由主 Agent报告；
+PageCard 的语义归纳也可能出错，因此 `uncertain` 保留待处理动作并要求重判，后续仍允许依据更多图边合并重复 Page。

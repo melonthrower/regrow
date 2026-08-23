@@ -33,6 +33,8 @@ from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT
 from gui_rewalk.src.core.explore.regions import (
     merge_region_identity,
     neighboring_region_candidates,
+    region_card_similarity,
+    shortlist_region_candidate_occurrences,
 )
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
 from gui_rewalk.src.core.explore.scope import ScopeGuard
@@ -477,6 +479,153 @@ def test_region_candidates_include_earlier_regions_from_same_page():
     assert neighboring_region_candidates(ledger, "s3") == ["r2", "r1", "r4"]
 
 
+def test_region_text_shortlist_prefers_neighbor_and_filters_unmatched_catalog():
+    ledger = _seed_ledger()
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "邻居状态", "显示共享导航",
+        "screenshots/s2.png", ["ro2", "ro5"], True, 1)
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.regions["r2"] = Region(
+        "r2", "全局导航", "切换主要页面", occurrence_ids=["ro2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r2", "s2", "全局导航", "切换主要页面")
+    ledger.regions["r5"] = Region(
+        "r5", "邻居辅助区块", "同一候选截图中的完整目录",
+        occurrence_ids=["ro5"])
+    ledger.occurrences["ro5"] = RegionOccurrence(
+        "ro5", "r5", "s2", "邻居辅助区块", "候选页辅助内容")
+    ledger.states["s3"] = PageState(
+        "s3", "p1", "当前状态", "再次显示共享导航",
+        "screenshots/s3.png", ["ro3"], True, 1)
+    ledger.pages["p1"].state_ids.append("s3")
+    ledger.regions["r3"] = Region(
+        "r3", "全局导航", "切换主要页面", occurrence_ids=["ro3"])
+    ledger.occurrences["ro3"] = RegionOccurrence(
+        "ro3", "r3", "s3", "全局导航", "切换主要页面")
+    ledger.pages["p2"] = Page("p2", "远端页", "远端候选", ["s4"])
+    ledger.states["s4"] = PageState(
+        "s4", "p2", "远端状态", "同名导航",
+        "screenshots/s4.png", ["ro4"], True, 1)
+    ledger.regions["r4"] = Region(
+        "r4", "全局导航", "切换主要页面", occurrence_ids=["ro4"])
+    ledger.occurrences["ro4"] = RegionOccurrence(
+        "ro4", "r4", "s4", "全局导航", "切换主要页面")
+    ledger.transitions.append(Transition(
+        "e1", "s2", "s3", "a1", {"kind": "click"}, "进入当前状态"))
+
+    shortlisted = shortlist_region_candidate_occurrences(
+        ledger,
+        state_id="s3",
+        current_region_ids=["r3"],
+        max_candidate_states=1,
+    )
+
+    assert shortlisted == [("r2", "ro2")]
+
+
+def test_region_shortlist_does_not_offer_generic_main_with_different_actions():
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page("p1", "Workspace", "工作区", ["s1", "s2"])
+    for state_id, region_id, occurrence_id, target in (
+        ("s1", "r1", "ro1", "Open records"),
+        ("s2", "r2", "ro2", "Open analytics"),
+    ):
+        ledger.states[state_id] = PageState(
+            state_id, "p1", state_id, "主内容状态",
+            f"screenshots/{state_id}.png", [occurrence_id], True, 1)
+        ledger.regions[region_id] = Region(
+            region_id, "Main Content Area", "主要内容区",
+            operation_ids=["o" + state_id[1:]],
+            occurrence_ids=[occurrence_id])
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, state_id,
+            "Main Content Area", "主要内容区")
+        ledger.operations["o" + state_id[1:]] = Operation(
+            "o" + state_id[1:], region_id, "click", target, "pending",
+            source_occurrence_ids=[occurrence_id])
+    ledger.transitions.append(Transition(
+        "e1", "s1", "s2", "a1", {"kind": "click"}, "进入分析页"))
+
+    assert shortlist_region_candidate_occurrences(
+        ledger, state_id="s2", current_region_ids=["r2"]) == []
+
+
+def test_confirmed_region_infers_exact_non_generic_operation_identity():
+    ledger = ExplorationLedger()
+    ledger.regions["r1"] = Region(
+        "r1", "Workspace Navigation", "共享导航",
+        operation_ids=["o1", "o3"], occurrence_ids=["ro1"])
+    ledger.regions["r2"] = Region(
+        "r2", "Workspace Navigation", "共享导航",
+        operation_ids=["o2", "o4"], occurrence_ids=["ro2"])
+    ledger.occurrences["ro1"] = RegionOccurrence(
+        "ro1", "r1", "s1", "Workspace Navigation", "共享导航")
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r2", "s2", "Workspace Navigation", "共享导航")
+    for operation_id, region_id, target, canonical_id in (
+        ("o1", "r1", "Home", "co1"),
+        ("o2", "r2", "Home", "co2"),
+        ("o3", "r1", "Add", "co3"),
+        ("o4", "r2", "Add", "co4"),
+    ):
+        occurrence_id = "ro1" if region_id == "r1" else "ro2"
+        ledger.operations[operation_id] = Operation(
+            operation_id, region_id, "click", target, "recorded",
+            source_occurrence_ids=[occurrence_id],
+            canonical_operation_id=canonical_id)
+        ledger.canonical_operations[canonical_id] = CanonicalOperation(
+            canonical_id, region_id, "click", target, [operation_id])
+        ledger.regions[region_id].canonical_operation_ids.append(canonical_id)
+
+    merged = merge_region_identity(
+        ledger,
+        current_region_ids=["r2"],
+        known_region_id="r1",
+        shared_operations={},
+        reason="完整截图确认是同一共享导航。",
+    )
+
+    assert merged.operations["o2"].canonical_operation_id == "co1"
+    assert merged.operations["o4"].canonical_operation_id == "co4"
+    assert any(
+        item["kind"] == "exact_operation_identity_inferred"
+        for item in merged.events)
+
+
+def test_region_card_similarity_keeps_inverse_operations_distinct():
+    shared = {
+        "left_name": "Workspace toolbar",
+        "left_summary": "共享工具栏",
+        "right_name": "Workspace toolbar",
+        "right_summary": "共享工具栏",
+    }
+    same = region_card_similarity(
+        **shared,
+        left_operations=[{
+            "action": "click", "scope": "element", "direction": "",
+            "target": "Show library",
+        }],
+        right_operations=[{
+            "action": "click", "scope": "element", "direction": "",
+            "target": "Show library",
+        }],
+    )
+    inverse = region_card_similarity(
+        **shared,
+        left_operations=[{
+            "action": "click", "scope": "element", "direction": "",
+            "target": "Hide library",
+        }],
+        right_operations=[{
+            "action": "click", "scope": "element", "direction": "",
+            "target": "Show library",
+        }],
+    )
+
+    assert same == pytest.approx(1.0)
+    assert inverse < 0.72
+
+
 def test_agent_unwraps_valid_schema_envelope_without_retry():
     agent = object.__new__(QwenExplorerAgent)
     prompts = []
@@ -515,6 +664,31 @@ def test_agent_still_rejects_incomplete_schema_envelope():
     assert turn.screen.page_name == "Stopwatch"
     assert len(prompts) == 2
     assert "只修正这个具体问题" in prompts[1]
+
+
+def test_page_relation_call_is_text_only():
+    agent = object.__new__(QwenExplorerAgent)
+    calls = []
+
+    def _call(**kwargs):
+        calls.append(kwargs)
+        return {
+            "relation": "different_page",
+            "matched_page_ref": "",
+            "proposed_page_name": "Records",
+            "reason": "顶层目的和主内容均已改变。",
+        }
+
+    agent._call = _call
+    result = agent.resolve_page(payload={
+        "source": {"page_ref": "p1"},
+        "current_proposal": {"page_name": "Records"},
+        "candidate_pages": [],
+    })
+
+    assert result["relation"] == "different_page"
+    assert calls[0]["role"] == "modular_page_relation"
+    assert calls[0]["screenshots"] == []
 
 
 def test_region_identity_rules_use_static_system_prompt():
@@ -2222,7 +2396,7 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
         survey_complete=True, inventory_passes=1,
     )
     ledger.regions["r2"] = Region(
-        region_id="r2", name="另一应用栏", summary="测试当前区块",
+        region_id="r2", name="秒表显示与控制", summary="测试当前区块",
         operation_ids=["o2"], occurrence_ids=["ro2"],
         variant_ids=["rv2"], canonical_operation_ids=["co2"],
     )
@@ -2230,14 +2404,14 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
         "rv2", "r2", ["ro2"], ["o2"])
     ledger.occurrences["ro2"] = RegionOccurrence(
         occurrence_id="ro2", region_id="r2", state_id="s2",
-        name="另一应用栏", summary="测试当前区块",
+        name="秒表显示与控制", summary="测试当前区块",
         variant_id="rv2",
     )
     ledger.canonical_operations["co2"] = CanonicalOperation(
-        "co2", "r2", "click", "更多选项", ["o2"])
+        "co2", "r2", "click", "开始按钮", ["o2"])
     ledger.operations["o2"] = Operation(
         operation_id="o2", region_id="r2", action="click",
-        target="更多选项", status="pending", source_occurrence_ids=["ro2"],
+        target="开始按钮", status="pending", source_occurrence_ids=["ro2"],
         variant_id="rv2", canonical_operation_id="co2",
     )
     ledger.attempts["a1"] = ActionAttempt(
@@ -2268,7 +2442,7 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
     }]
     assert payload["current_regions"][0]["operations"] == [{
         "operation_ref": "o2", "canonical_operation_ref": "co2",
-        "action": "click", "target": "更多选项",
+        "action": "click", "target": "开始按钮",
         "scope": "element", "element": "",
         "direction": "",
         "verified_result": "",
@@ -2372,6 +2546,24 @@ class _Agent:
             }
             for item in _kwargs["payload"]["current_regions"]
         ]}
+
+    @staticmethod
+    def resolve_page(*, payload):
+        proposal = payload["current_proposal"]
+        source_ref = payload["source"]["page_ref"]
+        if proposal["identity"] == "new_page":
+            return {
+                "relation": "different_page",
+                "matched_page_ref": "",
+                "proposed_page_name": proposal["page_name"],
+                "reason": "测试中的新主要功能页面。",
+            }
+        return {
+            "relation": "same_page",
+            "matched_page_ref": proposal["page_ref"] or source_ref,
+            "proposed_page_name": "",
+            "reason": "测试中的同一主要功能页面。",
+        }
 
 
 class _Env:
@@ -2581,6 +2773,189 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     ), has_pending_action=False).action
     assert "kind=click、purpose=execute" in runtime._validate_action(
         runtime.ledger.operation_task("o1"), wrong_kind)
+
+
+def test_pending_landing_rejects_material_structure_on_completed_known_state(
+        tmp_path):
+    material_report = {
+        "regions": [
+            {
+                "name": "秒表显示与控制",
+                "summary": "显示运行中的计时数字",
+                "operations": [],
+            },
+            {
+                "name": "检查器面板",
+                "summary": "新出现的独立右侧面板",
+                "operations": [{
+                    "action": "click",
+                    "target": "关闭检查器",
+                    "handling": "record",
+                    "reason": "直接关闭当前面板。",
+                }],
+            },
+        ],
+        "survey_complete": True,
+        "coverage_note": "当前布局已完整清点。",
+    }
+    previous = {
+        "attempt_ref": "a1",
+        "outcome": "success",
+        "task_result": "completed",
+        "visible_result": "秒表开始运行并出现检查器面板。",
+        "corrected_target": "",
+        "reason": "前后图显示开始操作生效。",
+    }
+    first = _turn(screen=_new_screen(), page_report=_report())
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    wrong_known = _turn(
+        screen=_known_screen(), page_report=material_report,
+        previous=previous)
+    new_state_screen = {
+        "identity": "new_state",
+        "page_ref": "p1",
+        "page_name": "Stopwatch",
+        "page_summary": "秒表功能页面",
+        "state_ref": "",
+        "state_name": "检查器打开",
+        "state_summary": "秒表运行且右侧检查器可见",
+    }
+    corrected = _turn(
+        screen=new_state_screen, page_report=material_report,
+        previous=previous)
+    finish = _turn(screen={
+        **new_state_screen,
+        "identity": "known",
+        "state_ref": "s2",
+    }, finish=True)
+    env = _Env(_png("white"), _png("gray"))
+    agent = _Agent([
+        (first, False), (execute, False), (wrong_known, True),
+        (corrected, True), (finish, False),
+    ])
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert len(env.actions) == 1
+    assert len(runtime.ledger.states) == 2
+    assert runtime.ledger.attempts["a1"].target_state_id == "s2"
+    assert len(runtime.ledger.states["s1"].region_occurrence_ids) == 1
+    assert len(runtime.ledger.states["s2"].region_occurrence_ids) == 2
+    assert "identity=new_state" in agent.contexts[3]["状态栏"]
+    assert any(
+        item["kind"] == "known_state_material_structure_rejected"
+        for item in runtime.ledger.events)
+
+
+def test_pending_new_state_is_rejected_when_text_resolver_finds_new_page(
+        tmp_path):
+    records_report = {
+        "regions": [{
+            "name": "Records Main Content",
+            "summary": "项目记录的主要功能内容",
+            "operations": [{
+                "action": "click",
+                "target": "Open record details",
+                "handling": "record",
+                "reason": "当前页面的记录入口。",
+            }],
+        }],
+        "survey_complete": True,
+        "coverage_note": "Records 页面结构已完整清点。",
+    }
+    previous = {
+        "attempt_ref": "a1",
+        "outcome": "success",
+        "task_result": "completed",
+        "visible_result": "顶层目的切换到 Records，主内容显示项目记录。",
+        "corrected_target": "",
+        "reason": "前后图显示进入 Records 主要页面。",
+    }
+    wrong_state = {
+        "identity": "new_state",
+        "page_ref": "p1",
+        "page_name": "Stopwatch",
+        "page_summary": "秒表功能页面",
+        "state_ref": "",
+        "state_name": "Records View",
+        "state_summary": "主要内容已切换为项目记录",
+    }
+    corrected_page = {
+        **wrong_state,
+        "identity": "new_page",
+        "page_ref": "",
+        "page_name": "Records",
+        "page_summary": "项目记录主要页面",
+        "state_name": "Default Records View",
+    }
+
+    class _PageAgent(_Agent):
+        @staticmethod
+        def resolve_page(*, payload):
+            return {
+                "relation": "different_page",
+                "matched_page_ref": "",
+                "proposed_page_name": "Records",
+                "reason": "主要内容和当前目的均从秒表切换为项目记录。",
+            }
+
+    agent = _PageAgent([
+        (_turn(screen=_new_screen(), page_report=_report()), False),
+        (_turn(screen=_known_screen(), action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        }), False),
+        (_turn(
+            screen=wrong_state, page_report=records_report,
+            previous=previous), True),
+        (_turn(
+            screen=corrected_page, page_report=records_report,
+            previous=previous), True),
+        (_turn(screen={
+            **corrected_page,
+            "identity": "known",
+            "page_ref": "p2",
+            "state_ref": "s2",
+        }, finish=True), False),
+    ])
+    env = _Env(_png("white"), _png("gray"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="workspace",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert [(page.page_id, page.name) for page in runtime.ledger.pages.values()] == [
+        ("p1", "Stopwatch"), ("p2", "Records")]
+    assert runtime.ledger.attempts["a1"].target_state_id == "s2"
+    assert "identity=new_page" in agent.contexts[3]["状态栏"]
+    assert any(
+        item["kind"] == "page_relation_reviewed"
+        and item["payload"]["relation"] == "different_page"
+        for item in runtime.ledger.events)
 
 
 def test_redundant_known_report_without_action_requires_immediate_progress(

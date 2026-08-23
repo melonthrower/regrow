@@ -18,7 +18,7 @@ from .anchors import (
 )
 from .artifacts import ArtifactStore
 from .bundle import compile_modular_bundle
-from .contracts import ActionRequest, AgentTurn
+from .contracts import ActionRequest, AgentTurn, PageReport
 from .inventory import apply_page_report
 from .ledger import ExplorationLedger
 from .location import bind_screen
@@ -33,7 +33,8 @@ from .models import (
 from .regions import (
     merge_operation_identity,
     merge_region_identity,
-    neighboring_region_candidates,
+    region_card_similarity,
+    shortlist_region_candidate_occurrences,
 )
 from .scope import ScopeGuard
 from .status import (
@@ -48,6 +49,7 @@ from .tasks import TaskScheduler, task_source_states
 MAX_OPERATION_ATTEMPTS = 12
 MAX_SURVEY_ATTEMPTS = 12
 MAX_CONSECUTIVE_ACTION_REJECTIONS = 4
+MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
 
 @dataclass(frozen=True)
@@ -524,7 +526,6 @@ class ExplorationRuntime:
             "current_regions": [],
             "known_region_candidates": [],
         }
-        current_state = self.ledger.states[state_id]
         for occurrence in self.ledger.state_occurrences(state_id):
             if occurrence.region_id not in current_region_ids:
                 continue
@@ -556,20 +557,14 @@ class ExplorationRuntime:
         screenshots = [current_screenshot]
         state_image_number: Dict[str, int] = {}
         allowed: set[str] = set()
-        for region_id in neighboring_region_candidates(self.ledger, state_id):
+        shortlisted = shortlist_region_candidate_occurrences(
+            self.ledger,
+            state_id=state_id,
+            current_region_ids=current_region_ids,
+        )
+        for region_id, occurrence_id in shortlisted:
             region = self.ledger.regions[region_id]
-            occurrences = [
-                self.ledger.occurrences[item]
-                for item in region.occurrence_ids
-                if self.ledger.occurrences[item].state_id != state_id
-            ]
-            occurrence = next((
-                item for item in occurrences
-                if self.ledger.states[item.state_id].page_id
-                == current_state.page_id
-            ), occurrences[0] if occurrences else None)
-            if occurrence is None:
-                continue
+            occurrence = self.ledger.occurrences[occurrence_id]
             candidate_state = self.ledger.states[occurrence.state_id]
             if candidate_state.state_id not in state_image_number:
                 try:
@@ -608,7 +603,236 @@ class ExplorationRuntime:
                         occurrence.occurrence_id)],
             })
             allowed.add(region.region_id)
+        self.ledger.event(
+            "region_identity_candidates_shortlisted",
+            state_id=state_id,
+            current_region_count=len(current_region_ids),
+            candidate_region_count=len(payload["known_region_candidates"]),
+            candidate_state_count=len(state_image_number),
+            candidate_state_limit=2,
+        )
         return payload, screenshots, allowed
+
+    def _page_card(self, page_id: str, *, tier: str) -> Dict[str, Any]:
+        page = self.ledger.pages[page_id]
+        region_ids: List[str] = []
+        state_rows = []
+        for state in self.ledger.page_states(page_id):
+            state_rows.append({
+                "state_ref": state.state_id,
+                "name": state.name,
+                "summary": state.summary,
+            })
+            for occurrence in self.ledger.state_occurrences(state.state_id):
+                if occurrence.region_id not in region_ids:
+                    region_ids.append(occurrence.region_id)
+        regions = []
+        for region_id in region_ids:
+            region = self.ledger.regions[region_id]
+            operations = []
+            seen = set()
+            for operation in self.ledger.region_canonical_operations(region_id):
+                signature = (
+                    operation.action, operation.target,
+                    operation.scope, operation.direction)
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                operations.append({
+                    "action": operation.action,
+                    "target": operation.target,
+                    "scope": operation.scope,
+                    "direction": operation.direction,
+                })
+            regions.append({
+                "name": region.name,
+                "summary": region.summary,
+                "operations": operations,
+            })
+        return {
+            "page_ref": page.page_id,
+            "name": page.name,
+            "summary": page.summary,
+            "tier": tier,
+            "states": state_rows,
+            "regions": regions,
+        }
+
+    def _page_relation_payload(self, turn: AgentTurn) -> tuple[Dict[str, Any], set[str]]:
+        attempt = self.ledger.attempts[self.pending_attempt_id]
+        source_state = self.ledger.states[attempt.source_state_id]
+        source_page_id = source_state.page_id
+        neighbor_page_ids: List[str] = []
+        for transition in self.ledger.transitions:
+            if transition.source_state_id == source_state.state_id:
+                target = self.ledger.states.get(transition.target_state_id)
+            elif transition.target_state_id == source_state.state_id:
+                target = self.ledger.states.get(transition.source_state_id)
+            else:
+                continue
+            if (target is not None and target.page_id != source_page_id
+                    and target.page_id not in neighbor_page_ids):
+                neighbor_page_ids.append(target.page_id)
+        ordered_page_ids = [source_page_id]
+        ordered_page_ids.extend(neighbor_page_ids)
+        ordered_page_ids.extend(
+            page_id for page_id in self.ledger.pages
+            if page_id not in ordered_page_ids)
+        candidates = [
+            self._page_card(
+                page_id,
+                tier=("source" if page_id == source_page_id
+                      else "neighbor" if page_id in neighbor_page_ids
+                      else "global"),
+            )
+            for page_id in ordered_page_ids
+        ]
+        report_regions = []
+        for region in (turn.page_report.regions if turn.page_report else []):
+            report_regions.append({
+                "name": region.name,
+                "summary": region.summary,
+                "operations": self._reported_region_operations(region),
+            })
+        previous = turn.previous_action
+        payload = {
+            "source": {
+                "page_ref": source_page_id,
+                "page_name": self.ledger.pages[source_page_id].name,
+                "state_ref": source_state.state_id,
+                "state_name": source_state.name,
+            },
+            "opening_action": {
+                "target": attempt.action.get("target", ""),
+                "purpose": attempt.purpose,
+                "visible_result": (
+                    previous.visible_result if previous is not None else ""),
+            },
+            "current_proposal": {
+                "identity": turn.screen.identity,
+                "page_ref": turn.screen.page_ref,
+                "page_name": turn.screen.page_name,
+                "page_summary": turn.screen.page_summary,
+                "state_name": turn.screen.state_name,
+                "state_summary": turn.screen.state_summary,
+                "regions": report_regions,
+            },
+            "candidate_pages": candidates,
+        }
+        return payload, set(ordered_page_ids)
+
+    def _page_relation_issue(self, turn: AgentTurn) -> str:
+        payload, allowed = self._page_relation_payload(turn)
+        try:
+            result = self.agent.resolve_page(payload=payload)
+        except (OSError, TypeError, ValueError) as exc:
+            self.ledger.event(
+                "page_relation_unresolved",
+                attempt_id=self.pending_attempt_id,
+                reason=str(exc)[:500],
+            )
+            return (
+                "Page 文字关系判断暂时不可用；待结算动作保持不变。请根据"
+                "当前主要功能目的、顶层导航选择和已知 Page 图重新判断，"
+                "不要仅凭共享应用外壳选择 Page。"
+            )
+        relation = str(result.get("relation") or "").strip()
+        matched = str(result.get("matched_page_ref") or "").strip()
+        proposed_name = str(result.get("proposed_page_name") or "").strip()
+        reason = str(result.get("reason") or "").strip()
+        if relation not in {"same_page", "different_page", "uncertain"}:
+            raise ValueError("page relation is invalid")
+        if matched and matched not in allowed:
+            raise ValueError("page relation references an unknown Page")
+        if not reason:
+            raise ValueError("page relation reason is required")
+        self.ledger.event(
+            "page_relation_reviewed",
+            attempt_id=self.pending_attempt_id,
+            relation=relation,
+            matched_page_ref=matched,
+            proposed_page_name=proposed_name,
+            reason=reason,
+        )
+        if relation == "uncertain":
+            return (
+                "当前主要 Page 仍不确定，待结算动作保持不变。请根据顶层"
+                f"导航、主要内容功能和以下判断重新报告：{reason}"
+            )
+        if relation == "same_page":
+            if not matched:
+                raise ValueError("same_page requires matched_page_ref")
+            if turn.screen.identity == "new_page" or turn.screen.page_ref != matched:
+                page = self.ledger.pages[matched]
+                return (
+                    f"文字 Page 关系确认当前仍属于 {matched}（{page.name}），"
+                    "不能登记为另一个 Page。请在该 Page 下根据当前结构改报 "
+                    "identity=known 或 new_state，并使用正确 page_ref。"
+                )
+            return ""
+        if matched:
+            page = self.ledger.pages[matched]
+            return (
+                f"文字 Page 关系确认当前主要目的属于另一个已知 Page "
+                f"{matched}（{page.name}），不是 {turn.screen.page_ref or 'NEW'}。"
+                "请用该 page_ref 重新判断 known/new_state；待结算动作保持不变。"
+            )
+        if turn.screen.identity == "new_page":
+            return ""
+        name = proposed_name or turn.screen.state_name or "新的主要功能页面"
+        return (
+            f"文字 Page 关系确认当前主要功能目的与候选 Page 均不同，不能"
+            f"作为 {turn.screen.page_ref} 的新 State。请改报 identity=new_page、"
+            f"page_ref=''、state_ref=''，建议页面名“{name}”；待结算动作保持不变。"
+        )
+
+    @staticmethod
+    def _reported_region_operations(region: Any) -> List[Dict[str, str]]:
+        operations = [{
+            "action": operation.action,
+            "target": operation.target,
+            "scope": "element",
+            "direction": operation.direction,
+        }
+            for element in region.elements
+            for operation in element.operations
+        ]
+        operations.extend({
+            "action": operation.action,
+            "target": operation.target,
+            "scope": "region",
+            "direction": operation.direction,
+        } for operation in region.region_operations)
+        return operations
+
+    @classmethod
+    def _page_report_materially_differs(
+        cls,
+        ledger: ExplorationLedger,
+        *,
+        state_id: str,
+        report: PageReport,
+    ) -> bool:
+        existing = ledger.state_occurrences(state_id)
+        if not existing:
+            return bool(report.regions)
+        for proposed in report.regions:
+            proposed_operations = cls._reported_region_operations(proposed)
+            best = max((
+                region_card_similarity(
+                    left_name=proposed.name,
+                    left_summary=proposed.summary,
+                    left_operations=proposed_operations,
+                    right_name=occurrence.name,
+                    right_summary=occurrence.summary,
+                    right_operations=ledger.occurrence_operations(
+                        occurrence.occurrence_id),
+                )
+                for occurrence in existing
+            ), default=0.0)
+            if best < MATERIAL_REGION_MATCH_THRESHOLD:
+                return True
+        return False
 
     def _verified_operation_result(
         self,
@@ -1317,6 +1541,50 @@ class ExplorationRuntime:
             )
             if not location.ok:
                 self.correction = location.issue
+                self.artifacts.checkpoint(self.ledger)
+                continue
+            if self.pending_attempt_id and turn.page_report is not None:
+                try:
+                    page_relation_issue = self._page_relation_issue(turn)
+                except (TypeError, ValueError) as exc:
+                    page_relation_issue = (
+                        "Page 文字关系回复不符合合同，待结算动作保持不变："
+                        + str(exc)[:500]
+                    )
+                    self.ledger.event(
+                        "page_relation_response_rejected",
+                        attempt_id=self.pending_attempt_id,
+                        reason=str(exc)[:500],
+                    )
+                if page_relation_issue:
+                    self.correction = page_relation_issue
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
+            bound_state = location.ledger.states.get(location.state_id)
+            if (self.pending_attempt_id
+                    and turn.screen.identity == "known"
+                    and turn.page_report is not None
+                    and bound_state is not None
+                    and bound_state.survey_complete
+                    and self._page_report_materially_differs(
+                        location.ledger,
+                        state_id=location.state_id,
+                        report=turn.page_report,
+                    )):
+                page = location.ledger.pages[bound_state.page_id]
+                self.correction = (
+                    f"当前截图仍属于页面 {page.page_id}（{page.name}），但可见 "
+                    f"Region/Operation 结构与已完成状态 {bound_state.state_id} "
+                    "不同，不能把新结构加性写入旧 State。请改用 "
+                    f"identity=new_state、page_ref={page.page_id}、state_ref=''，"
+                    "并提交当前截图的完整 page_report。待结算动作保持不变。"
+                )
+                self.ledger.event(
+                    "known_state_material_structure_rejected",
+                    attempt_id=self.pending_attempt_id,
+                    page_id=page.page_id,
+                    state_id=bound_state.state_id,
+                )
                 self.artifacts.checkpoint(self.ledger)
                 continue
             previous_state = self.ledger.states.get(

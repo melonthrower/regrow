@@ -42,6 +42,7 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 最新截图
   -> 系统前景归属
   -> 主 Agent 报告 Page/State
+  -> 待结算落地用来源/邻居/全局 PageCard 做纯文字 Page 关系复核
   -> 新 State 先完成整页清点
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
   -> 批量复用共享 Region；合法重构片段先合成同 State Variant
@@ -53,8 +54,8 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 ```
 
 页面清点和操作探索由同一个主 Agent 完成，但由两个任务阶段隔开：首次到达新状态时必须先清点，
-清点完成后才能派发操作。区块身份判断是唯一单独的视觉判断调用；它不规划动作、不审核主 Agent，
-只批量回答当前完整区块与已知完整区块是否相同。
+清点完成后才能派发操作。动作落地时的 Page Resolver 是独立纯文字关系调用；区块身份判断仍是唯一单独的视觉判断调用。
+两者都不规划动作或审核动作成功：前者只判断主要功能目的地，后者只批量回答 shortlist 当前/已知区块是否相同。
 
 ## Agent 接口
 
@@ -86,7 +87,8 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 
 - 新账本尚无独立 resume 入口；新运行必须从应用当前启动状态开始。
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
-- 页面身份继续由主 Agent直接报告；只有真实运行出现无法消除的身份歧义时，才为 `location.py` 增加最小成对视觉判断。
+- 页面身份由主 Agent首次报告；有待结算动作和结构报告时，再由纯文字 Page Resolver 用来源、已验证邻居和全局
+  PageCard 复核。`uncertain` 时不写账；当前没有为 Page 判别增加截图调用。
 
 ## Variant 持久化边界
 

@@ -1,4 +1,4 @@
-"""Qwen adapter for the main explorer and batch Region identity judgment."""
+"""Qwen adapter for the explorer, Page relation, and Region identity roles."""
 
 from __future__ import annotations
 
@@ -81,6 +81,30 @@ component_relation 只报告表面边界：单个当前完整表面与候选满�
 reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向；其他 separate 使用 causal_relation=none；证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
 
 Region reuse 不自动合并 Operation。shared_operations 只列“owner scope + 动作 + direction + 作用对象 + 直接效果”均相同的命令身份；ElementOperation 不与 RegionOperation 配对。不同业务对象的创建、提交、保存、删除或修改命令不共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。分步职责不同不配对，遮挡背景最多共享 identity。
+"""
+
+
+PAGE_RELATION_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "relation": {"type": "string", "enum": [
+            "same_page", "different_page", "uncertain"]},
+        "matched_page_ref": {"type": "string"},
+        "proposed_page_name": {"type": "string"},
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "relation", "matched_page_ref", "proposed_page_name", "reason"],
+    "additionalProperties": False,
+}
+
+
+PAGE_RELATION_PROMPT = """\
+你只根据结构化文字事实判断当前真实动作落地后，主要功能目的地是否仍属于候选 Page。你不判断坐标、Region 身份或动作成功。
+
+Page 以主要功能目的地为边界。顶层导航选中项、主要内容的功能对象和用户当前完成的核心工作共同决定 Page；相同应用外壳、Toolbar、Sidebar、Library 或 Inspector 不能单独证明 same_page。菜单、对话框、Sheet、局部展开、选择模式和状态控件变化通常仍属于来源 Page 的新 State。
+
+优先检查 source/neighbor 候选，再检查 global 候选。若当前主要目的与一个候选一致，返回 same_page 和该 page_ref；若与另一个已知候选一致，返回 different_page 和该 page_ref；若所有候选都不一致且当前主要目的清楚，返回 different_page、matched_page_ref 为空并给出简短 proposed_page_name。证据冲突时返回 uncertain。不要仅因布局位置、通用 Main Content 名称或共享 Region 相同而合并 Page。
 """
 
 
@@ -206,4 +230,25 @@ class QwenExplorerAgent:
             return dict(properties)
         return result
 
-__all__ = ["QwenExplorerAgent", "REGION_IDENTITY_SCHEMA"]
+    def resolve_page(self, *, payload: Dict[str, Any]) -> Dict[str, Any]:
+        result = self._call(
+            role="modular_page_relation",
+            system_prompt=(PAGE_RELATION_PROMPT
+                           + schema_instruction(PAGE_RELATION_SCHEMA)),
+            user_prompt="输入：\n" + json.dumps(
+                payload, ensure_ascii=False, indent=2),
+            screenshots=[],
+        )
+        properties = result.get("properties")
+        if (not isinstance(result.get("relation"), str)
+                and result.get("type") == "object"
+                and isinstance(properties, Mapping)
+                and isinstance(properties.get("relation"), str)):
+            return dict(properties)
+        return result
+
+__all__ = [
+    "PAGE_RELATION_SCHEMA",
+    "QwenExplorerAgent",
+    "REGION_IDENTITY_SCHEMA",
+]

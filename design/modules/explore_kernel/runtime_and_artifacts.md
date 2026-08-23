@@ -2,14 +2,23 @@
 
 ## 主循环职责
 
-`runtime.py` 只编排固定顺序：前景检查、选择任务、调用主 Agent、绑定 Page/State、结算上一动作、写页面清单、
-按需调用区块身份判断、验证并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
+`runtime.py` 只编排固定顺序：前景检查、选择任务、调用主 Agent、暂存 Page/State、按需做纯文字 Page 关系复核、
+结算上一动作、写页面清单、按需调用区块身份判断、验证并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
 
-区块身份调用把当前和候选 occurrence 所属的 `RegionVariant`、本地 Operation 及完整截图交给 Reviewer；候选代表 State 中
+待结算动作落地且带 `page_report` 时，Page Resolver 先比较来源/邻居/全局 PageCard 与当前提案，不接收截图。
+若它确认主要功能目的地不同、找出另一个已知 Page，或无法确定，runtime 都在写账和结算前给主 Agent具体纠正，保留同一个
+ActionAttempt 供下一轮重新报告。这样共享应用外壳不会把新 Page 降成旧 Page 的 State，也不会为关系复核重复传多张截图。
+随后，若一个已完成 known State 收到材料上不同的完整 Region 组合，结构保护会要求 `new_state`，不把新 occurrence
+写入旧布局。Page Resolver 判断 Page，结构保护只保证 State 不被污染，两者不代替 Region Reviewer。
+
+区块身份调用先用文字/操作结构把候选限制到最多两个代表 State，再把当前和 shortlist occurrence 所属的
+`RegionVariant`、本地 Operation 及完整截图交给 Reviewer；候选代表 State 中
 已由真实 `execute` 成功结算的 `ActionAttempt.visible_result` 另投影为最小 `verified_result`，不复制整段动作历史。
 Reviewer 的显式配对可用 `reuse_level=identity` 先共享 Region 级 canonical Operation，而不继承任务或结果；
 `reuse_level=result` 才要求候选本地 Operation 已是 `verified` 且 `verified_result` 非空。缺少结果时 runtime 降级为
 `identity` 并记录事件，不把结果写成已验证。
+Reviewer 已确认 Region 相同后，唯一且完全相同的非通用 Operation 签名可由 runtime 补齐 `identity` 配对；
+通用 Add/More/Save/Delete 类 target 不走该路径，避免把不同业务对象的动作合并。
 Reviewer 还必须给出组件结构关系。runtime 对整批回复做原子校验：一个候选只能接收一个完整当前组件，或接收至少两个
 共同重构片段；触发器/结果表面和成员/完整容器不能复用。首轮不合法时恢复原账本，把具体错误交回 Reviewer 重试一次；
 第二轮仍不合法则记录 unresolved，不保留半批结果。合法的同 State 重构片段随后合成一个 RegionVariant，并收束其中

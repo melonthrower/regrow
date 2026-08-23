@@ -60,6 +60,12 @@ survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸
 主 Agent 若仍在完整清点报告上附带动作，适配器保留原始回复但在解析前确定性丢弃动作，不为这个互斥分支重调模型，也不执行猜测动作。
 Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant 仍保留自己的本地 Element、Operation、任务、状态和结果。常规额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
+动作落地且带结构报告时另有一个纯文字 Page Resolver：它只读取来源 Page、已验证邻居、全局紧凑 PageCard 和当前
+主要功能事实，不接收截图。共享应用外壳不能把新的主要功能目的地降为旧 Page 的 State；结论冲突或不确定时，
+待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。Page 确定后，Region Reviewer 的候选先用文字/Operation
+结构 shortlist 到最多两个代表 State，再传完整截图确认；Reviewer 已确认 Region 相同后，完全相同且非通用的唯一
+Operation 签名可确定性共享 canonical 身份，Add/More/Save/Delete 等通用命令仍要求显式判断。
+已完成 known State 若收到材料上不同的 Region 组合，也会在写账前要求新 State，避免把互斥布局累积成并集。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /
 trigger_or_result / different_component / uncertain` 结构关系，再决定 Region 是否复用。若当前截图把一个已知完整组件
 拆成多个区块，只有至少两个 `reconstructing_fragment` 共同指向同一 Region 才接受；runtime 随后把它们合成该

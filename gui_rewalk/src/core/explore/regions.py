@@ -2,13 +2,244 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, Sequence
+from difflib import SequenceMatcher
+import re
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 from .ledger import ExplorationLedger
 
 
 def _key(value: str) -> str:
     return " ".join(str(value or "").casefold().replace("_", " ").split())
+
+
+def _text_tokens(value: str) -> List[str]:
+    return re.findall(
+        r"[a-z0-9]+|[\u4e00-\u9fff]",
+        str(value or "").casefold().replace("_", " "),
+    )
+
+
+def _text_similarity(left: str, right: str) -> float:
+    left_tokens = _text_tokens(left)
+    right_tokens = _text_tokens(right)
+    if not left_tokens or not right_tokens:
+        return 0.0
+    return SequenceMatcher(None, left_tokens, right_tokens).ratio()
+
+
+def _value(item: Any, name: str, default: str = "") -> str:
+    if isinstance(item, Mapping):
+        return str(item.get(name) or default)
+    return str(getattr(item, name, default) or default)
+
+
+def _operation_similarity(left: Any, right: Any) -> float:
+    for field in ("action", "scope", "direction"):
+        if _key(_value(left, field)) != _key(_value(right, field)):
+            return 0.0
+    left_target = _value(left, "target")
+    right_target = _value(right, "target")
+    similarity = _text_similarity(left_target, right_target)
+    left_tokens = _text_tokens(left_target)
+    right_tokens = _text_tokens(right_target)
+    if (left_tokens and right_tokens and left_tokens[0] != right_tokens[0]
+            and left_tokens[1:] == right_tokens[1:]):
+        similarity = min(similarity, 0.25)
+    return similarity
+
+
+_GENERIC_OPERATION_TARGETS = {
+    "add", "add button", "apply", "create", "delete", "done", "more",
+    "more options", "ok", "save", "添加", "添加按钮", "应用", "创建",
+    "删除", "完成", "更多", "更多选项", "确定", "保存",
+}
+
+
+def _operation_signature(item: Any) -> Tuple[str, str, str, str]:
+    return (
+        _key(_value(item, "action")),
+        _key(_value(item, "scope")),
+        _key(_value(item, "direction")),
+        _key(_value(item, "target")),
+    )
+
+
+def _has_exact_operation_overlap(
+    left_operations: Sequence[Any],
+    right_operations: Sequence[Any],
+) -> bool:
+    left = {
+        _operation_signature(item) for item in left_operations
+        if _operation_signature(item)[3] not in _GENERIC_OPERATION_TARGETS
+    }
+    right = {
+        _operation_signature(item) for item in right_operations
+        if _operation_signature(item)[3] not in _GENERIC_OPERATION_TARGETS
+    }
+    return bool(left & right)
+
+
+def _candidate_recall_score(
+    *,
+    left_name: str,
+    left_summary: str,
+    left_operations: Sequence[Any],
+    right_name: str,
+    right_summary: str,
+    right_operations: Sequence[Any],
+) -> float:
+    score = region_card_similarity(
+        left_name=left_name,
+        left_summary=left_summary,
+        left_operations=left_operations,
+        right_name=right_name,
+        right_summary=right_summary,
+        right_operations=right_operations,
+    )
+    exact_name = _key(left_name) == _key(right_name)
+    generic_main_names = {
+        "content", "content area", "main", "main area", "main content",
+        "main content area", "main view", "主要内容", "主要内容区", "主内容区",
+    }
+    if _has_exact_operation_overlap(left_operations, right_operations):
+        return score
+    if (not left_operations and not right_operations
+            and (exact_name or _text_similarity(left_name, right_name) >= 0.8)):
+        return score
+    if exact_name and _key(left_name) not in generic_main_names:
+        return score
+    return 0.0
+
+
+def region_card_similarity(
+    *,
+    left_name: str,
+    left_summary: str,
+    left_operations: Sequence[Any],
+    right_name: str,
+    right_summary: str,
+    right_operations: Sequence[Any],
+) -> float:
+    """Rank text/structure candidates without deciding Region identity."""
+    name_score = _text_similarity(left_name, right_name)
+    summary_score = _text_similarity(left_summary, right_summary)
+    if not left_operations and not right_operations:
+        return 0.75 * name_score + 0.25 * summary_score
+    operation_scores = [
+        max(
+            (_operation_similarity(left, right)
+             for right in right_operations),
+            default=0.0,
+        )
+        for left in left_operations
+    ]
+    operation_score = (
+        sum(operation_scores) / len(operation_scores)
+        if operation_scores else 0.0
+    )
+    return 0.45 * name_score + 0.10 * summary_score + 0.45 * operation_score
+
+
+def shortlist_region_candidate_occurrences(
+    ledger: ExplorationLedger,
+    *,
+    state_id: str,
+    current_region_ids: Sequence[str],
+    max_candidate_states: int = 2,
+    max_candidates_per_region: int = 2,
+    minimum_score: float = 0.32,
+) -> List[Tuple[str, str]]:
+    """Return text-ranked candidates from at most two relevant States.
+
+    Graph neighbors remain the strongest prior.  Text and local Operation
+    signatures only shortlist candidates; the screenshot Reviewer still owns
+    the final identity decision.
+    """
+    current_occurrences = {
+        item.region_id: item
+        for item in ledger.state_occurrences(state_id)
+        if item.region_id in current_region_ids
+    }
+    ordered_region_ids = neighboring_region_candidates(ledger, state_id)
+    order = {region_id: index for index, region_id in enumerate(
+        ordered_region_ids)}
+    neighbor_states = set()
+    for edge in ledger.transitions:
+        if edge.source_state_id == state_id:
+            neighbor_states.add(edge.target_state_id)
+        elif edge.target_state_id == state_id:
+            neighbor_states.add(edge.source_state_id)
+    current_state = ledger.states.get(state_id)
+
+    matches_by_current: Dict[str, List[Tuple[float, str, str]]] = {}
+    state_scores: Dict[str, float] = {}
+    state_tiers: Dict[str, int] = {}
+    for current_region_id, current_occurrence in current_occurrences.items():
+        current_operations = ledger.occurrence_operations(
+            current_occurrence.occurrence_id)
+        matches: List[Tuple[float, str, str]] = []
+        for candidate_region_id in ordered_region_ids:
+            candidate_region = ledger.regions[candidate_region_id]
+            for occurrence_id in candidate_region.occurrence_ids:
+                occurrence = ledger.occurrences[occurrence_id]
+                if occurrence.state_id == state_id:
+                    continue
+                candidate_operations = ledger.occurrence_operations(
+                    occurrence.occurrence_id)
+                score = _candidate_recall_score(
+                    left_name=current_occurrence.name,
+                    left_summary=current_occurrence.summary,
+                    left_operations=current_operations,
+                    right_name=occurrence.name,
+                    right_summary=occurrence.summary,
+                    right_operations=candidate_operations,
+                )
+                if score < minimum_score:
+                    continue
+                matches.append((score, candidate_region_id, occurrence_id))
+        matches.sort(key=lambda item: (
+            -item[0], order.get(item[1], len(order)), item[2]))
+        matches = matches[:max_candidates_per_region]
+        matches_by_current[current_region_id] = matches
+        for score, _, occurrence_id in matches:
+            candidate_state_id = ledger.occurrences[occurrence_id].state_id
+            candidate_state = ledger.states[candidate_state_id]
+            tier = (
+                0 if candidate_state_id in neighbor_states
+                else 1 if (current_state is not None
+                           and candidate_state.page_id == current_state.page_id)
+                else 2
+            )
+            state_scores[candidate_state_id] = (
+                state_scores.get(candidate_state_id, 0.0) + score)
+            state_tiers[candidate_state_id] = min(
+                state_tiers.get(candidate_state_id, tier), tier)
+
+    selected_state_ids = [
+        candidate_state_id for candidate_state_id, _ in sorted(
+            state_scores.items(),
+            key=lambda item: (
+                state_tiers[item[0]], -item[1], item[0]),
+        )[:max_candidate_states]
+    ]
+    state_order = {
+        candidate_state_id: index
+        for index, candidate_state_id in enumerate(selected_state_ids)
+    }
+    selected: Dict[str, Tuple[float, str]] = {}
+    for matches in matches_by_current.values():
+        for score, region_id, occurrence_id in matches:
+            if ledger.occurrences[occurrence_id].state_id not in state_order:
+                continue
+            previous = selected.get(region_id)
+            if previous is None or score > previous[0]:
+                selected[region_id] = (score, occurrence_id)
+    return [
+        (region_id, selected[region_id][1])
+        for region_id in ordered_region_ids
+        if region_id in selected
+    ]
 
 
 def neighboring_region_candidates(
@@ -220,6 +451,7 @@ def merge_region_identity(
     if known_region_id not in staged.regions:
         raise ValueError(f"unknown known Region: {known_region_id}")
     known = staged.regions[known_region_id]
+    operation_pairs = dict(shared_operations)
     levels = dict(shared_operation_levels or {})
     result_texts = dict(shared_result_texts or {})
     for region_id in [known_region_id, *current_region_ids]:
@@ -237,11 +469,32 @@ def merge_region_identity(
         for operation_id in staged.regions[region_id].operation_ids
     }
     known_operation_ids = set(known.operation_ids)
-    if not set(shared_operations).issubset(current_operation_ids):
+    if not set(operation_pairs).issubset(current_operation_ids):
         raise ValueError("shared operation references an unknown current Operation")
-    if not set(shared_operations.values()).issubset(known_operation_ids):
+    if not set(operation_pairs.values()).issubset(known_operation_ids):
         raise ValueError("shared operation references an unknown known Operation")
-    for current_id, known_id in shared_operations.items():
+    inferred_pairs: Dict[str, str] = {}
+    for current_id in sorted(current_operation_ids - set(operation_pairs)):
+        current_operation = staged.operations[current_id]
+        signature = _operation_signature(current_operation)
+        if signature[3] in _GENERIC_OPERATION_TARGETS:
+            continue
+        matches = [
+            known_id for known_id in known_operation_ids
+            if _operation_signature(staged.operations[known_id]) == signature
+        ]
+        if len(matches) == 1:
+            operation_pairs[current_id] = matches[0]
+            levels[current_id] = "identity"
+            inferred_pairs[current_id] = matches[0]
+    if inferred_pairs:
+        staged.event(
+            "exact_operation_identity_inferred",
+            current_region_ids=list(current_region_ids),
+            known_region_id=known_region_id,
+            shared_operations=inferred_pairs,
+        )
+    for current_id, known_id in operation_pairs.items():
         current_operation = staged.operations[current_id]
         known_operation = staged.operations[known_id]
         if _key(current_operation.action) != _key(known_operation.action):
@@ -261,7 +514,7 @@ def merge_region_identity(
         for operation_id in list(current.operation_ids):
             current_operation = staged.operations[operation_id]
             current_operation.region_id = known_region_id
-            representative_id = shared_operations.get(operation_id)
+            representative_id = operation_pairs.get(operation_id)
             representative = (
                 staged.operations.get(representative_id)
                 if representative_id else None
@@ -349,10 +602,10 @@ def merge_region_identity(
         "regions_reused",
         current_region_ids=list(current_region_ids),
         known_region_id=known_region_id,
-        shared_operations=dict(shared_operations),
+        shared_operations=dict(operation_pairs),
         shared_operation_levels={
             operation_id: levels.get(operation_id, "identity")
-            for operation_id in shared_operations
+            for operation_id in operation_pairs
         },
         reason=reason,
     )
@@ -417,4 +670,6 @@ __all__ = [
     "merge_operation_identity",
     "merge_region_identity",
     "neighboring_region_candidates",
+    "region_card_similarity",
+    "shortlist_region_candidate_occurrences",
 ]

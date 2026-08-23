@@ -38,6 +38,8 @@ Reviewer 对 Operation 先建立“owner scope + 动作 + direction + 作用对�
 除操作 target 保留截图原文和区分功能所需的最小上下文外，名称、摘要、策略和理由用中文。
 创建、提交、保存、删除或修改业务对象时，target 必须同时写出动作和作用对象；通用按钮原文不能替代功能语义。
 静态提示明确滚动 `direction` 是要查看的内容方向：`down` 查看下方内容，`up` 查看上方内容，不使用手指滑动方向解释。
+所有直接作用于当前界面的 click、input、hover、long press 和 scroll 都必须携带最新截图中的 `point_1000`；
+只有不需要视觉落点的 Back/Wait 可以为空。RegionOperation scroll 也不能因 owner 是 Region 而省略调查区域落点。
 系统提示中的“已知页面”只以本轮输入的页面图为准，不允许主 Agent 用应用常识把尚未登记的主要页面导航
 降为 `record`；目标 Page 不在图中时必须保留为 `explore`。系统提示用一个与目标应用无关的短主导航正例
 区分“当前已登记页面”和“模型知道但图中尚未登记的页面”，不新增应用专用规则。

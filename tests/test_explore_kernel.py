@@ -930,6 +930,8 @@ def test_contract_allows_empty_input_text():
     assert "普通选项本身应 record" in MAIN_SYSTEM_PROMPT
     assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
+    assert "hover 和 scroll 都必须填写当前截图中的 point_1000" in MAIN_SYSTEM_PROMPT
+    assert "只有 back/wait 可为 null" in MAIN_SYSTEM_PROMPT
     pending_status = render_status_bar(
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",

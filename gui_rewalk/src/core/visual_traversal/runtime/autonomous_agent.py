@@ -273,10 +273,11 @@ class CodexAutonomousAgent:
                 + ("\n\n" if system_prompt else "")
                 + prompt
             )
-            command.extend(["-o", output_path, request_prompt])
+            command.extend(["-o", output_path, "-"])
             completed = subprocess.run(
                 command,
                 cwd=temporary,
+                input=request_prompt,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

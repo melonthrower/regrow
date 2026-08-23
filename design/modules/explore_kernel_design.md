@@ -12,7 +12,8 @@ ElementOperation / RegionOperation owner、单 Element Region 与增量清点合
 guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和回退；新内核不导入旧遍历循环。
 模型后端默认是 `--explore-backend qwen_api`；`--explore-backend codex_cli --explore-model gpt-5.6-luna`
 通过仓库已有的 Codex CLI 结构化调用器驱动完全相同的三个模块化角色。Codex CLI 必须安装并已认证在
-实际运行主机；该后端不修改 Prompt、Region/Operation 数据模型、任务调度或 GUI 动作验证。
+实际运行主机；完整 Prompt 通过 stdin 传给 CLI，不占用 Windows 命令行参数长度。该后端不修改 Prompt、
+Region/Operation 数据模型、任务调度或 GUI 动作验证。
 
 本次重构只保留一个核心原则：
 

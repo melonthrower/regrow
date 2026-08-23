@@ -6023,6 +6023,53 @@ def test_page_identity_specialist_uses_stateless_codex_adapter(tmp_path) -> None
     assert '"via_action": "CLICK"' not in captured["prompt"]
 
 
+def test_codex_specialist_sends_long_prompt_through_stdin(
+    tmp_path, monkeypatch,
+) -> None:
+    captured = {}
+
+    class _Completed:
+        returncode = 0
+        stdout = json.dumps({
+            "type": "thread.started",
+            "thread_id": "thread-long-prompt",
+        })
+        stderr = ""
+
+    def _run(command, **kwargs):
+        captured["command"] = list(command)
+        captured["kwargs"] = dict(kwargs)
+        output_path = Path(command[command.index("-o") + 1])
+        output_path.write_text(
+            json.dumps({"reason": "valid response"}), encoding="utf-8")
+        return _Completed()
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.visual_traversal.runtime."
+        "autonomous_agent.subprocess.run",
+        _run,
+    )
+    agent = loop.CodexAutonomousAgent(
+        "gpt-5.6-luna", str(tmp_path), timeout=1)
+    prompt = "complex-page-context:" + ("x" * 40000)
+
+    result = agent.invoke_specialist(
+        tool_name="modular_main_agent",
+        prompt=prompt,
+        screenshots=[],
+        response_schema={
+            "type": "object",
+            "properties": {"reason": {"type": "string"}},
+            "required": ["reason"],
+            "additionalProperties": False,
+        },
+    )
+
+    assert result == {"reason": "valid response"}
+    assert captured["command"][-1] == "-"
+    assert captured["kwargs"]["input"] == prompt
+
+
 def test_page_identity_adapter_compares_source_and_variant_screenshots(
     tmp_path,
 ) -> None:

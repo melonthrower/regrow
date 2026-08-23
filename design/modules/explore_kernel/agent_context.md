@@ -13,6 +13,9 @@ Reviewer 对 Operation 先建立“owner scope + 动作 + direction + 作用对�
 对象的 Add/Save/Delete 抽象成通用确认；只关闭当前同层表面的 Cancel/Close/Back 在直接效果一致时可以共享。
 常规 Region 判断只有一次批量 Reviewer，不再追加窄审计调用。主 Agent 和 Reviewer 都把 Region 定义为共享局部上下文和变化边界的功能组件；
 控件数量不是边界判据，因此单按钮主要表面可以是完整 Region，而无独立边界的重复列表成员仍只是列表 Region 的 Element。Reviewer 同时输出组件关系与显露因果，runtime 对二者组合做原子校验。
+主 Agent 的首帧清点现在还明确要求先完成整页互斥分区，再输出 Region：同屏出现不等于同组，相邻且能独立变化的稳定槽分开，
+每个 Element 只归属一次，无离散按钮的主要画布/显示表面也必须覆盖。该要求只补充通用分组不变量，不包含 App、Page、控件或位置例外；
+当前没有增加新的分组 Reviewer 调用。
 Page Resolver 完全不收截图或 Region 编号，只看紧凑文字事实并输出 `same_page/different_page/uncertain`；它不做动作规划、
 成功审核或 Region 合并。共享应用外壳不是同页证据，主要功能对象与核心工作才是 Page 边界。
 主 Agent 若偶发把实际回答包在 `type=object + properties` 外壳中，适配器解开一层后仍调用完全相同的

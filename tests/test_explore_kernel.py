@@ -745,6 +745,12 @@ def test_region_identity_unwraps_only_a_valid_result_envelope():
 
 def test_main_prompt_requires_semantic_subject_for_generic_buttons():
     assert "共享局部上下文和变化边界" in MAIN_SYSTEM_PROMPT
+    assert "完整、互斥的 Region 分区" in MAIN_SYSTEM_PROMPT
+    assert "不要看到一个按钮就逐项新建 Region" in MAIN_SYSTEM_PROMPT
+    assert "同屏出现本身不能证明同组" in MAIN_SYSTEM_PROMPT
+    assert "相邻但能独立选择、滚动、出现或替换" in MAIN_SYSTEM_PROMPT
+    assert "即使没有离散 Element，也不能遗漏" in MAIN_SYSTEM_PROMPT
+    assert "所有主要功能表面均已覆盖" in MAIN_SYSTEM_PROMPT
     assert "一个 Region 可以只有一个 Element" in MAIN_SYSTEM_PROMPT
     assert "单按钮的主要 Region" in MAIN_SYSTEM_PROMPT
     assert "ElementOperation 保留在 Element 上" in MAIN_SYSTEM_PROMPT

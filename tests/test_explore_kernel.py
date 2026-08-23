@@ -425,6 +425,49 @@ def test_scheduler_prefers_new_current_region_at_same_distance():
     assert chosen.operation_id == "o2"
 
 
+def test_scheduler_suppresses_verified_canonical_sibling_without_result_reuse():
+    ledger = _seed_ledger()
+    known = ledger.operations["o1"]
+    known.status = "verified"
+    known.result = "搜索框显示 Beijing 结果。"
+    ledger.operation_task("o1").status = "done"
+    duplicate = Operation(
+        operation_id="o2",
+        region_id=known.region_id,
+        action=known.action,
+        target=known.target,
+        status="pending",
+        source_occurrence_ids=["ro1"],
+        canonical_operation_id=known.canonical_operation_id,
+        scope=known.scope,
+        element_id=known.element_id,
+    )
+    ledger.operations["o2"] = duplicate
+    ledger.canonical_operations[
+        known.canonical_operation_id].operation_ids.append("o2")
+    ledger.tasks["t-duplicate"] = Task(
+        task_id="t-duplicate",
+        kind="explore_operation",
+        status="pending",
+        state_id="s1",
+        operation_id="o2",
+        created_seq=99,
+    )
+
+    chosen = TaskScheduler().choose(ledger)
+
+    assert chosen is None
+    assert ledger.tasks["t-duplicate"].status == "done"
+    assert duplicate.status == "recorded"
+    assert duplicate.result == ""
+    assert any(
+        item["kind"] == "canonical_operation_task_suppressed"
+        and item["payload"].get("operation_id") == "o2"
+        and item["payload"].get("verified_operation_id") == "o1"
+        for item in ledger.events
+    )
+
+
 def test_region_candidates_include_earlier_regions_from_same_page():
     ledger = _seed_ledger()
     for state_id, region_id, occurrence_id, name in [
@@ -853,7 +896,12 @@ def test_codex_explorer_agent_uses_main_schema_and_parses_turn(
     assert turn.page_report is not None
     assert captured["tool_name"] == "modular_main_agent"
     assert captured["screenshots"] == [screenshot]
-    assert captured["response_schema"] == RESPONSE_SCHEMA
+    strict_previous = captured["response_schema"]["properties"][
+        "previous_action"]["anyOf"][0]
+    source_previous = RESPONSE_SCHEMA["properties"][
+        "previous_action"]["anyOf"][0]
+    assert "corrected_target" in strict_previous["required"]
+    assert "corrected_target" not in source_previous["required"]
     debug = json.loads(
         (tmp_path / "_modular_debug.jsonl").read_text(
             encoding="utf-8").splitlines()[-1])

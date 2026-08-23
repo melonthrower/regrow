@@ -94,13 +94,16 @@ Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
 框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
-Region 级 `CanonicalOperation`，各 Variant 的任务、状态和结果不继承；`result` 只有在候选侧已有真实
+Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
+一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；
+它们不复制已验证结果，也不宣称当前 Variant 已验证。`result` 只有在候选侧已有真实
 `verified_result`，且 Reviewer 从两张完整截图、控件职责、选中状态、当前步骤和前景层级确认直接效果不可能随
 Variant 改变时才允许复用结果并关闭当前本地任务。候选没有真实结果却请求 `result` 时，runtime 自动降级为
 `identity`，不撤销 Region 或 Operation 身份判断。
 未配对的页面专属菜单、添加或设置操作继续是不同 `CanonicalOperation`。同一导航标签在一边已选中、另一边未选中时
 可以共享身份但不能共享结果；分步选择器的开始日期与结束日期职责不同，不能配对。模态层后的变暗背景控件不是当前
-可执行 Operation，不能借共享身份跳过恢复。2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
+可执行 Operation；没有其他 verified 局部证据时仍须先恢复前景，有证据时只终止重复任务而不执行背景控件。
+2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
 菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
 只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，
 不能替代既有移动端闭合验收。

@@ -4,7 +4,10 @@
 
 调度层级为：`Page State -> canonical Region -> RegionVariant -> Element/Region -> local Operation`。
 ElementOperation 的 owner 是具体 Element；RegionOperation 的 owner 是 Region 整体，当前用于无唯一控件落点的方向滚动。ElementOperation 与会改变功能结构的横向 RegionOperation 是可独立调度和结算的最小本地任务；普通纵向列表的 up/down RegionOperation 由页面调查动作覆盖，保存为 `recorded` 能力而不在清点后重复调度。
-Region 能力是对子 ElementOperation 与 RegionOperation 的聚合，不通过复制操作实现。Region 级 `CanonicalOperation` 只负责跨 Variant 命令身份和 bundle 去重，不直接持有任务状态。
+Region 能力是对子 ElementOperation 与 RegionOperation 的聚合，不通过复制操作实现。Region 级 `CanonicalOperation`
+负责跨 Variant 命令身份和 bundle 去重，不直接持有任务状态。调度器选择下一任务前会检查该 canonical 身份中的本地
+Operation：只要已有一个 `verified`，其余开放任务就终止为 `done`，对应本地 Operation 保留为 `recorded`。
+框架不复制旧结果，也不把当前 Variant 写成已验证；这是“保留多个出现记录、只执行一次功能”的边界。
 同一 State 的多个清点区块若经 Reviewer 证明只是共同重构一个已知完整 Region，会先收束成一个 RegionVariant；其中指向
 同一 `CanonicalOperation`、且没有真实动作证据的重复本地 Operation 也只保留一条任务。不同 State Variant 的本地
 Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份。
@@ -33,8 +36,8 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 该预算只约束同一条未纠正的合同错误；不同拒绝原因不会累加，也不把被拒回复伪装成真实动作证据。
 
 新任务按已验证连接图的最短跳数选择；该距离只用于判断任务位置远近，因此忽略连接方向，真实连接证据仍保留方向。
-共享区块中的每个 Variant 本地 Operation 使用自己的来源 State；多个本地 Operation 即使共享一个 `CanonicalOperation`，
-也只有 Reviewer 明确给出 `reuse_level=result` 时才复用候选结果并关闭当前任务，`identity` 不改变调度。同距离时，当前 State 新显露且尚未在其他 State 出现的 Region
+共享区块中的每个 Variant 本地 Operation 使用自己的来源 State；`reuse_level=result` 可在完整截图证据充分时直接复制候选结果。
+`identity` 不复制结果，但同一 canonical 中一条本地 Operation 真正验证后，其他局部任务不再执行。同距离时，当前 State 新显露且尚未在其他 State 出现的 Region
 先于仍可见的旧背景 Region；多个新 Region 按当前完整清单顺序，随后才按任务创建顺序。框架不按按钮名、控件类型或主观重要性排序。
 图中暂时不连通但仍待办的任务也会被派发，主 Agent 先用 `route` 根据当前截图寻找来源状态，不会把“当前不可直达”误报为“没有任务”。
 若当前位置虽不是原来源 State，但同一规范 Region 仍在当前页面，主 Agent可依据最新截图确认同一精确控件及含义后直接执行；

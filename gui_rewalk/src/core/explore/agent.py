@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
 import json
@@ -281,6 +282,11 @@ class CodexExplorerAgent(QwenExplorerAgent):
         response_schema = schemas.get(role)
         if response_schema is None:
             raise ValueError(f"unsupported modular Codex role: {role}")
+        if role == "modular_main_agent":
+            response_schema = deepcopy(response_schema)
+            previous_action = response_schema["properties"][
+                "previous_action"]["anyOf"][0]
+            previous_action["required"].append("corrected_target")
         result = self.codex.invoke_specialist(
             tool_name=role,
             prompt=user_prompt,

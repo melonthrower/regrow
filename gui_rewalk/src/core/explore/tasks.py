@@ -9,6 +9,46 @@ from .ledger import ExplorationLedger
 from .models import Task
 
 
+def _suppress_verified_canonical_siblings(
+    ledger: ExplorationLedger,
+) -> None:
+    for task in ledger.tasks.values():
+        if (task.kind != "explore_operation"
+                or task.status not in {"pending", "active", "deferred"}
+                or not task.operation_id):
+            continue
+        operation = ledger.operations.get(task.operation_id)
+        identity = ledger.canonical_operations.get(
+            operation.canonical_operation_id if operation else "")
+        if operation is None or identity is None:
+            continue
+        verified_id = next((
+            operation_id
+            for operation_id in identity.operation_ids
+            if operation_id != operation.operation_id
+            and operation_id in ledger.operations
+            and ledger.operations[operation_id].status == "verified"
+        ), "")
+        if not verified_id:
+            continue
+        reason = (
+            "同一 CanonicalOperation 已由另一局部入口完成真实验证；"
+            "保留当前绑定但不重复执行，也不复用该 Variant 的结果。"
+        )
+        operation.status = "recorded"
+        operation.reason = reason
+        task.status = "done"
+        task.reason = reason
+        if ledger.current_task_id == task.task_id:
+            ledger.current_task_id = ""
+        ledger.event(
+            "canonical_operation_task_suppressed",
+            canonical_operation_id=identity.canonical_operation_id,
+            operation_id=operation.operation_id,
+            verified_operation_id=verified_id,
+        )
+
+
 def state_distances(ledger: ExplorationLedger, source_state_id: str) -> Dict[str, int]:
     distances = {source_state_id: 0} if source_state_id else {}
     queue = deque([source_state_id] if source_state_id else [])
@@ -44,6 +84,7 @@ class TaskScheduler:
     """Choose work only from persisted task state and verified transitions."""
 
     def choose(self, ledger: ExplorationLedger) -> Optional[Task]:
+        _suppress_verified_canonical_siblings(ledger)
         held = ledger.current_task()
         if held is not None and held.status == "active":
             return held

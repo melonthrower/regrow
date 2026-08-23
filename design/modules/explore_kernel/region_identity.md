@@ -64,9 +64,10 @@ State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 
 尚无真实 ActionAttempt，则只保留一个代表本地 Operation、合并来源 occurrence，并删除重复任务；不同 canonical 身份的
 状态专属操作继续留在该 Variant。不同 State 的 Variant 不做这种物理收束，只共享 canonical 命令身份。
 
-`reuse_level=identity` 只共享命令身份。两个 Variant 的本地 Operation 和任务都保留，因此一边 `verified` 或 `recorded`
-不会关闭另一边的 `pending / active / deferred`。这适用于同一导航标签在一边已选中、一边未选中，或控件身份相同但当前
-启用状态、步骤、直接结果仍可能不同的情况。
+`reuse_level=identity` 只共享命令身份。两个 Variant 的本地 Operation 都保留；一边 `verified` 后，调度器把另一边尚未执行的
+任务终止为 `done`，并将该局部 Operation 标成 `recorded`，但不复制结果。这保证同一 canonical 功能只真实执行一次，
+同时不把另一 Variant 的直接效果伪装成已验证。若 canonical 中还没有任何真实验证，各局部任务仍保持原状态；先失败或延期
+不会关闭其他入口。
 
 命令身份按完整截图中的“动作 + 作用对象 + 直接效果”判断，不按控件原文或通用交互模板判断。创建、提交、保存、删除、
 应用变更等业务操作必须把对象类型或主要目的地计入身份；不同对象上的 `Add / Create / Done / Save / Delete / Apply`

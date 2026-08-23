@@ -43,7 +43,7 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
   -> 系统前景归属
   -> 主 Agent 报告 Page/State
   -> 待结算落地用来源/邻居/全局 PageCard 做纯文字 Page 关系复核
-  -> 新 State 先把可见内容划成完整互斥 Region 分区并完成整页清点
+  -> 新 State 先完成整页清点
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
   -> 批量复用共享 Region；合法重构片段先合成同 State Variant
   -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果

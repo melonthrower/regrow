@@ -49,6 +49,7 @@ from .tasks import TaskScheduler, task_source_states
 MAX_OPERATION_ATTEMPTS = 12
 MAX_SURVEY_ATTEMPTS = 12
 MAX_CONSECUTIVE_ACTION_REJECTIONS = 4
+MAX_EXTERNAL_RECOVERY_ATTEMPTS = 3
 MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
 
@@ -104,6 +105,7 @@ class ExplorationRuntime:
         self.rejection_streak = 0
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
+        self.external_recovery_attempts = 0
 
     def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
         if task is None:
@@ -1448,11 +1450,26 @@ class ExplorationRuntime:
             screenshot = bytes(screenshot)
             frame_ref = self.artifacts.save_frame(screenshot)
             system_scope = self.scope.check()
+            if system_scope == "target":
+                self.external_recovery_attempts = 0
             if system_scope == "external" and not self.pending_attempt_id:
+                if (self.external_recovery_attempts
+                        >= MAX_EXTERNAL_RECOVERY_ATTEMPTS):
+                    stop_reason = "scope_recovery_exhausted"
+                    self.ledger.event(
+                        "external_surface_recovery_exhausted",
+                        attempts=self.external_recovery_attempts,
+                        reason=self.scope.last_reason,
+                        screenshot_ref=frame_ref,
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    break
+                self.external_recovery_attempts += 1
                 self.ledger.event(
                     "external_surface_recovered",
                     reason=self.scope.last_reason,
                     screenshot_ref=frame_ref,
+                    attempt=self.external_recovery_attempts,
                 )
                 observation = self.scope.recover() or {}
                 self.artifacts.checkpoint(self.ledger)

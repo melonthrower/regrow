@@ -65,6 +65,9 @@ runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“�
 Android 前景归属优先比较当前 Activity 的真实包名。其他包即使由目标应用启动、仍位于目标任务栈内，也属于外部界面：
 若有待结算动作，主 Agent仍可依据前后图描述入口效果，但外部画面不能登记为目标应用 Page/State；框架随后返回目标应用，
 返回失败才重新唤起。只有真实包名不可得时才退回任务归属判断并把不可判定情况交给主 Agent。
+若尚无待结算动作且目标应用连续三次恢复后仍不能进入前景，runtime 写
+`external_surface_recovery_exhausted` 并以 `scope_recovery_exhausted/partial` 收尾；不会无限 relaunch，也不会调用模型判断明确的
+包归属失败。任一次真实回到目标包会清零计数。
 
 ## 当前产物
 

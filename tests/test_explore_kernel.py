@@ -3718,6 +3718,56 @@ def test_runtime_settles_external_result_before_recovery(tmp_path):
     assert all(page.name != "系统选择器" for page in runtime.ledger.pages.values())
 
 
+def test_runtime_stops_after_repeated_external_recovery_without_model_calls(
+    tmp_path,
+):
+    finish = _turn(
+        screen=_new_screen(),
+        page_report=_report(include_start=False),
+        finish=True,
+    )
+    agent = _Agent([(finish, False)])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="unlaunchable-app",
+        platform="android",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=0,
+    )
+
+    class _AlwaysExternalThenTarget:
+        last_reason = "目标 App 无法进入前景"
+
+        def __init__(self):
+            self.checks = 0
+            self.recoveries = 0
+
+        def check(self):
+            self.checks += 1
+            return "external" if self.checks <= 4 else "target"
+
+        def recover(self):
+            self.recoveries += 1
+            return env._get_obs()
+
+    scope = _AlwaysExternalThenTarget()
+    runtime.scope = scope
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "partial"
+    assert result.stop_reason == "scope_recovery_exhausted"
+    assert scope.recoveries == 3
+    assert runtime.model_turns == 0
+    assert agent.contexts == []
+    assert any(
+        item["kind"] == "external_surface_recovery_exhausted"
+        for item in runtime.ledger.events
+    )
+
+
 def test_android_scope_uses_actual_foreground_package():
     class _Controller:
         def foreground_package(self):

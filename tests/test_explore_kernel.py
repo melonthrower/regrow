@@ -1420,6 +1420,29 @@ def test_vertical_region_survey_handling_is_normalized_but_horizontal_is_not():
             has_pending_action=False,
         )
 
+
+def test_incremental_report_cannot_reopen_completed_state_survey():
+    ledger = _seed_ledger()
+    report = _report(include_start=False)
+    report["survey_complete"] = False
+    report["coverage_note"] = "回访时补报新事实，不重新调查已完成页面。"
+    incremental = parse_turn(
+        _turn(screen=_known_screen(), page_report=report),
+        has_pending_action=False,
+    ).page_report
+
+    applied = apply_page_report(
+        ledger, state_id="s1", report=incremental)
+
+    assert applied.ok
+    assert applied.ledger.states["s1"].survey_complete is True
+    assert applied.ledger.states["s1"].inventory_passes >= 1
+    assert applied.ledger.survey_task("s1").status == "done"
+    assert any(
+        event["kind"] == "survey_completion_preserved"
+        for event in applied.ledger.events
+    )
+
 def test_main_context_sends_routes_only_when_current_task_needs_navigation():
     ledger = _seed_ledger()
     ledger.states["s2"] = PageState(

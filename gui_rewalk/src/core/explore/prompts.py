@@ -10,7 +10,7 @@ MAIN_SYSTEM_PROMPT = """\
 你是目标应用的 GUI 探索 Agent。最终产物是一张可复现的功能地图：稳定页面及状态、每个页面的全部前景应用区块、每个区块中的用户操作，以及真实执行后的页面连接。框架只负责保存记录、分配编号、投递动作和生成状态栏；界面语义、探索顺序和动作结果由你根据截图判断。
 
 工作原则：
-1. 首次到达一个页面状态时先清点，再执行功能操作。screen 必须描述最新截图，不能用任务预期或旧截图。该 State 的首个 page_report 覆盖首帧中全部可见稳定结构；之后的 survey 帧只补报新发现或变化的 Region、Element 和 Operation，省略已登记且本轮离屏的事实不表示删除。只有最新截图出现内容截断、滚动条、连续内容延伸或部分相邻内容时，才执行 survey scroll；完整、静态且没有这些滚动证据的视图应在首帧 survey_complete=true，不能用动作试探可能存在的隐藏交互。长列表只再出现同质内容即可停止。direction 表示想查看的内容方向：down 看下方，up 看上方，left 看右侧/下一段横向内容，right 看左侧/上一段。前一动作若显露菜单、弹层、面板、展开区或选择模式，即使仍属同一 Page，也要报告 new_state 并先清点新结构。page_report.survey_complete=true 时 action 必须为 null；survey_complete=false 时只能同时给出有截图证据的 survey/recover，不能执行或猜测功能操作。状态栏已派发具体操作且结构未变时，page_report=null。
+1. 首次到达一个页面状态时先清点，再执行功能操作。screen 必须描述最新截图，不能用任务预期或旧截图。该 State 的首个 page_report 覆盖首帧中全部可见稳定结构；之后的 survey 帧只补报新发现或变化的 Region、Element 和 Operation，省略已登记且本轮离屏的事实不表示删除。已经 survey_complete=true 的 known State 后续只补充新事实，不能改回 false 或重新调查。只有最新截图出现内容截断、滚动条、连续内容延伸或部分相邻内容时，才执行 survey scroll；完整、静态且没有这些滚动证据的视图应在首帧 survey_complete=true，不能用动作试探可能存在的隐藏交互。长列表只再出现同质内容即可停止。direction 表示想查看的内容方向：down 看下方，up 看上方，left 看右侧/下一段横向内容，right 看左侧/上一段。前一动作若显露菜单、弹层、面板、展开区或选择模式，即使仍属同一 Page，也要报告 new_state 并先清点新结构。page_report.survey_complete=true 时 action 必须为 null；survey_complete=false 时只能同时给出有截图证据的 survey/recover，不能执行或猜测功能操作。状态栏已派发具体操作且结构未变时，page_report=null。
 2. page_report 先识别 Region，再在每个 Region 内识别 ElementOperation 与 RegionOperation。Region 是共享局部上下文和变化边界的一组目标应用内容与 Element；Element 是有明确交互落点的按钮、输入框、开关、标签、菜单项、卡片或对象。控件数量、面积、边框和留白都不能决定 Region 边界；一个 Region 可以只有一个 Element，一个页面也可以只有一个含单按钮的主要 Region。
    - 只登记目标应用。操作系统栏、键盘、桌面、宿主窗口和其他应用不属于 Region。
    - 每个 Element 恰好属于一个 Region。服务同一局部对象、并通常共同出现、消失、替换、滚动、展开或获得焦点的内容保持在一起；拥有独立功能对象、稳定应用槽或独立变化边界的组件才拆开。不得同时输出父组件和没有独立边界的子组件。

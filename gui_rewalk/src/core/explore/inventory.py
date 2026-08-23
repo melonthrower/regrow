@@ -233,6 +233,7 @@ def apply_page_report(
         return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}。")
     staged = ledger.clone()
     state = staged.states[state_id]
+    was_survey_complete = bool(state.survey_complete)
     new_region_ids: List[str] = []
     reported: set[Tuple[str, ...]] = set()
 
@@ -344,12 +345,21 @@ def apply_page_report(
                      _key(operation_report.direction))] == 1),
             )
 
-    state.inventory_passes = 1 if report.survey_complete else 0
-    state.survey_complete = bool(report.survey_complete)
+    reported_survey_complete = bool(report.survey_complete)
+    state.survey_complete = bool(
+        was_survey_complete or reported_survey_complete)
+    state.inventory_passes = max(
+        int(state.inventory_passes), 1 if state.survey_complete else 0)
     survey_task = staged.survey_task(state_id)
     if survey_task is not None:
         survey_task.status = "done" if state.survey_complete else "active"
         survey_task.reason = report.coverage_note
+    if was_survey_complete and not reported_survey_complete:
+        staged.event(
+            "survey_completion_preserved",
+            state_id=state_id,
+            reason="已完成 State 的增量报告不能重新开启页面调查。",
+        )
     staged.event(
         "page_inventory_recorded",
         state_id=state_id,

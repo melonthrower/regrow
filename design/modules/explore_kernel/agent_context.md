@@ -29,6 +29,7 @@ Reviewer 对 Operation 先建立“owner scope + 动作 + direction + 作用对�
 
 完整页面清单保存在账本，不在每轮重复输出。待结算动作单独展示，也不进入最近动作造成重复。
 主 Agent 不消费 Region Reviewer 的候选卡片，因此该数据不再每轮发送；Region 复用仍由独立 Reviewer 负责。页面滚动调查在首帧后只补报增量结构，避免为离屏事实重复生成 token。
+同一 known State 一旦 `survey_complete=true`，后续回访只补充新事实，不能改回 false；框架会保留完成状态并继续原 Operation。
 操作任务的当前位置只增加来源 State 及其所属 Page 的编号和名称，供主 Agent 路由和回填已知状态；不复制来源页清单。
 派发目标不仅要在最新截图中可见，还必须能直接接收交互；打开的菜单或模态弹层仍在前景时，即使背景控件未被几何遮挡，
 主 Agent 也先以 `recover` 和空 Operation 编号关闭临时层，原任务保持未结算，下一轮再执行。

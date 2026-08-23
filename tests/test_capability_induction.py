@@ -729,6 +729,70 @@ def test_record_only_entry_projects_to_the_operation_catalog() -> None:
     }]
 
 
+def test_same_region_target_allows_distinct_operation_types() -> None:
+    graph = StateGraph("calc")
+    graph.add_state(
+        "sheet", [], "sheet.png", "calc",
+        page_name="Sheet", page_id="calc.sheet",
+        variant_id="default", perception_mode="autonomous_vlm",
+    )
+    entries = {
+        "entries": [
+            {
+                "entry_id": "cell-click",
+                "page_name": "Sheet",
+                "region_name": "Grid",
+                "target": "Any visible cell",
+                "operation": "click",
+                "source_state_ids": ["sheet"],
+            },
+            {
+                "entry_id": "cell-double-click",
+                "page_name": "Sheet",
+                "region_name": "Grid",
+                "target": "Any visible cell",
+                "operation": "double_click",
+                "source_state_ids": ["sheet"],
+            },
+            {
+                "entry_id": "grid-scroll-down",
+                "page_name": "Sheet",
+                "region_name": "Grid",
+                "target": "Spreadsheet grid",
+                "operation": "scroll",
+                "operation_scope": "region",
+                "direction": "down",
+                "source_state_ids": ["sheet"],
+            },
+            {
+                "entry_id": "grid-scroll-right",
+                "page_name": "Sheet",
+                "region_name": "Grid",
+                "target": "Spreadsheet grid",
+                "operation": "scroll",
+                "operation_scope": "region",
+                "direction": "right",
+                "source_state_ids": ["sheet"],
+            },
+        ],
+        "pending_actions": [],
+    }
+    regions = {"region_groups": {"groups": [{
+        "region_ref": "rg-grid",
+        "representative": {
+            "page_name": "Sheet",
+            "region_name": "Grid",
+            "state_ids": ["sheet"],
+        },
+        "occurrences": [],
+    }]}}
+
+    assert project_autonomous_inventory(graph, entries, regions) == 4
+    assert {
+        item["operation"] for item in graph.graph.nodes["sheet"]["elements"]
+    } == {"click", "double_click", "scroll"}
+
+
 def test_invalidated_entry_is_not_projected_as_an_operation() -> None:
     graph = StateGraph("reader")
     graph.add_state(

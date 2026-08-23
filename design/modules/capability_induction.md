@@ -125,6 +125,8 @@ annotated copy 上完成唯一一条正式投影：
 投影只携带稳定 Page/Region/Entry/Element 语义，不复制
 `temporary_bbox_1000` 或 frame id。semantic-only Entry 同时携带 `operation`、`subject`、`entry_status` 和
 `exploration_policy`，供编译器在顶层 `operation_catalog` 区分 `observed_only`、`action_verified`、`inferred` 与 `pending`；
+同一 State/Region 中的歧义键使用完整命令身份 `operation_scope + operation + direction + target`。因此同一单元格可同时有
+click/double_click，同一滚动表面也可同时有 down/right；只有完整命令身份仍相同而 entry_id 不同时才 fail closed。
 其中 `record_only` 只进入 `observed_only` 目录，不生成可执行 recipe，也不冒充动作证据；`invalidated` 入口只留在自主遍历审计账本，不投影为 Element 或操作目录。M13 必须在当前截图上
 重新 grounding。ActionAttempt 顶层 `element_id/element_label/region` 是已执行控件的
 唯一稳定事实；Click Review 与 `source_region_ref` 只保留为证据，不复制另一套 Element

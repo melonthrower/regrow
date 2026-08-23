@@ -856,7 +856,7 @@ def project_autonomous_inventory(
 
     records: List[Dict[str, Any]] = []
     seen_entry_ids = set()
-    seen_targets: Dict[Tuple[str, str, str], str] = {}
+    seen_targets: Dict[Tuple[str, str, str, str, str, str], str] = {}
     for raw in entries:
         if not isinstance(raw, dict):
             raise ValueError("each autonomous Entry must be an object")
@@ -866,6 +866,9 @@ def project_autonomous_inventory(
         page_name = _text(raw.get("page_name"))
         region_name = _text(raw.get("region_name"))
         target = _text(raw.get("target"))
+        operation = _text(raw.get("operation")) or target
+        operation_scope = _text(raw.get("operation_scope")) or "element"
+        direction = _text(raw.get("direction"))
         if not entry_id or not page_name or not region_name or not target:
             raise ValueError(
                 "each autonomous Entry needs entry_id, page_name, region_name "
@@ -904,18 +907,19 @@ def project_autonomous_inventory(
                     f"Entry {entry_id!r} State {state_id!r} has no owner "
                     f"Region {region['region_ref']!r} occurrence")
             target_key = (
-                state_id, region["region_ref"], target.casefold())
+                state_id, region["region_ref"], operation_scope.casefold(),
+                operation.casefold(), direction.casefold(), target.casefold())
             previous = seen_targets.get(target_key)
             if previous and previous != entry_id:
                 raise ValueError(
                     f"Entries {previous!r} and {entry_id!r} ambiguously name "
-                    "the same Region target in one State")
+                    "the same Region operation target in one State")
             seen_targets[target_key] = entry_id
             records.append({
                 "entry_id": entry_id,
                 "uid": AUTONOMOUS_ENTRY_UID_PREFIX + entry_id,
                 "target": target,
-                "operation": _text(raw.get("operation")) or target,
+                "operation": operation,
                 "subject": _text(raw.get("subject")) or region["region_name"],
                 "control_type": _text(raw.get("control_type")) or "control",
                 "entry_status": _text(raw.get("status")) or "discovered",

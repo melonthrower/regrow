@@ -161,6 +161,12 @@ class QwenExplorerAgent:
                 if (raw.get("type") == "object"
                         and isinstance(raw.get("properties"), Mapping)):
                     raw = dict(raw["properties"])
+                page_report = raw.get("page_report")
+                if (isinstance(page_report, Mapping)
+                        and page_report.get("survey_complete") is True
+                        and raw.get("action") is not None):
+                    raw = dict(raw)
+                    raw["action"] = None
                 return parse_turn(
                     raw,
                     has_pending_action=has_pending_action,

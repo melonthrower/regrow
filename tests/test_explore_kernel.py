@@ -520,11 +520,65 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
     assert "region_operations 只登记直接作用于整个 Region" in MAIN_SYSTEM_PROMPT
     assert "普通纵向列表的 up/down scroll 登记为 record" in MAIN_SYSTEM_PROMPT
     assert "横向翻卡或分页若会改变功能结构" in MAIN_SYSTEM_PROMPT
+    assert "完整、静态且没有这些滚动证据的视图" in MAIN_SYSTEM_PROMPT
+    assert "不得为了测试可能存在的隐藏交互而虚构 scroll" in MAIN_SYSTEM_PROMPT
+    assert "page_report.survey_complete=true 时 action 必须为 null" in MAIN_SYSTEM_PROMPT
     assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
     assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
     assert "重复列表或网格默认形成一个 Region" in MAIN_SYSTEM_PROMPT
     assert "Add、Save、Delete、OK、More" in MAIN_SYSTEM_PROMPT
     assert "控件名称 + 必要功能对象" in MAIN_SYSTEM_PROMPT
+
+
+def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
+    payload = _turn(
+        screen=_new_screen(),
+        page_report=_report(include_start=False),
+        action={
+            "kind": "click",
+            "purpose": "explore",
+            "target": "猜测存在的隐藏控件",
+            "point_1000": [500, 500],
+            "text": None,
+            "direction": None,
+            "amount": None,
+            "operation_ref": None,
+        },
+    )
+
+    class _Transport:
+        model_version = ""
+        last_prompt_tokens_details = {}
+
+        def __init__(self):
+            self.calls = 0
+
+        def predict_mm_with_policy(self, *_args, **_kwargs):
+            self.calls += 1
+            return json.dumps(payload, ensure_ascii=False), 10, 2, 1
+
+        @staticmethod
+        def parse_json(raw):
+            return json.loads(raw)
+
+    transport = _Transport()
+    agent = QwenExplorerAgent(
+        transport=transport,
+        model="qwen3.7-plus",
+        output_root=str(tmp_path),
+    )
+
+    turn = agent.decide(
+        context={}, screenshots=[], has_pending_action=False)
+
+    assert turn.page_report is not None
+    assert turn.page_report.survey_complete is True
+    assert turn.action is None
+    assert transport.calls == 1
+    debug = json.loads(
+        (tmp_path / "_modular_debug.jsonl").read_text(
+            encoding="utf-8").splitlines()[-1])
+    assert '"purpose": "explore"' in debug["raw_response"]
 
 
 def _region_relation_payload():
@@ -928,7 +982,7 @@ def test_contract_allows_empty_input_text():
     assert "会解锁后续核心操作的前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
     assert "仅翻页、筛选、切换显示方式或选择同质值" in MAIN_SYSTEM_PROMPT
-    assert "屏幕底边若截断应用内容" in MAIN_SYSTEM_PROMPT
+    assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT
     assert "普通选项本身应 record" in MAIN_SYSTEM_PROMPT
     assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
@@ -1329,6 +1383,10 @@ def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():
     runtime.ledger = applied.ledger
     task = applied.ledger.survey_task("s1")
     assert "普通纵向 Region scroll 用 handling=record" in runtime._task_view(
+        task)["instruction"]
+    assert "完整静态视图直接 survey_complete=true" in runtime._task_view(
+        task)["instruction"]
+    assert "survey_complete=true 时 action 必须为 null" in runtime._task_view(
         task)["instruction"]
 
 def test_main_context_sends_routes_only_when_current_task_needs_navigation():

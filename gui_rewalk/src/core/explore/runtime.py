@@ -1436,6 +1436,11 @@ class ExplorationRuntime:
         observation = dict(initial_observation or {})
         stop_reason = "model_turn_limit"
         while self.model_turns < self.max_turns:
+            if (self.actions_used >= self.max_actions
+                    and not self.pending_attempt_id
+                    and self.ledger.states):
+                stop_reason = "action_limit"
+                break
             screenshot = observation.get("screenshot")
             if not isinstance(screenshot, (bytes, bytearray)) or not screenshot:
                 stop_reason = "screenshot_unavailable"

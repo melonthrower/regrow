@@ -2899,6 +2899,101 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
         runtime.ledger.operation_task("o1"), wrong_kind)
 
 
+def test_action_limit_stops_before_an_extra_model_turn_after_settlement(
+    tmp_path,
+):
+    report = _report()
+    report["regions"][0]["operations"].append({
+        "action": "click",
+        "target": "重置按钮",
+        "handling": "explore",
+        "reason": "会重置当前秒表状态。",
+    })
+    first = _turn(screen=_new_screen(), page_report=report)
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    settle = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "outcome": "success",
+            "task_result": "completed",
+            "visible_result": "计时数字开始增加。",
+            "corrected_target": "",
+            "reason": "开始操作已生效。",
+        },
+    )
+    over_budget = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "重置按钮",
+            "point_1000": [600, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o2",
+        },
+    )
+    agent = _Agent([
+        (first, False),
+        (execute, False),
+        (settle, True),
+        (over_budget, False),
+    ])
+    env = _Env(_png("white"), _png("gray"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=1,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "partial"
+    assert result.stop_reason == "action_limit"
+    assert len(env.actions) == 1
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.model_turns == 3
+    assert len(agent.contexts) == 3
+
+
+def test_zero_action_budget_still_records_initial_inventory(tmp_path):
+    first = _turn(screen=_new_screen(), page_report=_report())
+    blocked_action = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    agent = _Agent([(first, False), (blocked_action, False)])
+    env = _Env(_png("white"), _png("gray"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=0,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "partial"
+    assert result.stop_reason == "action_limit"
+    assert runtime.model_turns == 1
+    assert len(runtime.ledger.pages) == 1
+    assert len(runtime.ledger.states) == 1
+    assert env.actions == []
+
+
 def test_pending_landing_rejects_material_structure_on_completed_known_state(
         tmp_path):
     material_report = {

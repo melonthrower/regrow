@@ -41,6 +41,9 @@ runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“�
 `page_report` 会以具体的来源/当前位置编号拒绝，防止同一已完成清单被反复写入而原任务永远不结束。
 页面调查和操作任务各自最多使用十二次真实动作；最后一次仍先保存前后图并正常结算，任务若仍未结束才记录为
 `failed`、释放当前任务并继续调度。失败不会删除已经保存的部分清单或动作证据。
+全局 `max_actions` 达到后，若最后一个 ActionAttempt 已完成结算且账本已有 State，runtime 在下一轮调用主 Agent 前直接以
+`action_limit` 收尾，避免让模型再提出一个确定不会执行的动作。`max_actions=0` 仍允许一次首屏 inventory；首次 State 写账后
+才按同一规则停止，因此可用于 Terminal/Thunderbird 等零动作只读图生成。
 操作任务若连续四次收到同一条动作合同拒绝，则无需等待全局模型轮数耗尽：runtime 将该任务记为 `failed`、保存拒绝次数和
 原因并调度下一项。被拒轮不生成 ActionAttempt、截图动作证据或连接。
 已完成清点的已知 State 在操作任务期间重报 `page_report` 时仍只忽略清单；但若同轮也没有 action 或

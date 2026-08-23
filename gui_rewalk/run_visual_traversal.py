@@ -162,8 +162,12 @@ def parse_args() -> argparse.Namespace:
         help="Run the independent modular exploration kernel. The legacy guided "
              "and autonomous loops remain available and unchanged.")
     p.add_argument(
+        "--explore-backend", choices=("qwen_api", "codex_cli"),
+        default="qwen_api",
+        help="Model transport for --modular-explore (default: qwen_api).")
+    p.add_argument(
         "--explore-model", default="qwen3.7-plus", metavar="MODEL",
-        help="Qwen model used by --modular-explore (default: qwen3.7-plus).")
+        help="Model used by --modular-explore (default: qwen3.7-plus).")
     p.add_argument(
         "--vlm_response_cache", default="", metavar="DIR",
         help="Optional persistent exact-request cache for raw VLM replies. A "
@@ -811,6 +815,7 @@ def run_full(args) -> int:
                 model=args.explore_model,
                 transport_agent=agent,
                 max_actions=args.max_actions,
+                backend=args.explore_backend,
                 relaunch_fn=relaunch_fn,
                 desktop_window_owner=desktop_window_owner,
             )
@@ -930,8 +935,9 @@ def main() -> int:
         if not str(args.explore_model or "").strip():
             logger.error("--explore-model cannot be empty")
             return 2
-        if not str(os.environ.get("DASHSCOPE_API_KEY") or "").strip():
-            logger.error("DASHSCOPE_API_KEY is required for --modular-explore")
+        if (args.explore_backend == "qwen_api"
+                and not str(os.environ.get("DASHSCOPE_API_KEY") or "").strip()):
+            logger.error("DASHSCOPE_API_KEY is required for qwen_api")
             return 2
     if args.autonomous_page_session and not args.autonomous_agent:
         logger.error("--autonomous-page-session requires --autonomous-agent")

@@ -51,7 +51,10 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先清点新页面状态，
 再执行框架从 `Page State -> canonical Region -> Region Variant -> Element/Region -> local Operation`
-账本派发的操作。`modular_exploration.v4` 延续 v3 的 owner 合同：ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
+账本派发的操作。模型传输默认仍为 `--explore-backend qwen_api`；显式选择 `codex_cli` 时复用现有
+Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` 运行同一 Prompt、Schema 和运行时，
+且不要求 `DASHSCOPE_API_KEY`。该开关只替换模型传输，不改变账本、调度、Region 身份或动作守卫。
+`modular_exploration.v4` 延续 v3 的 owner 合同：ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。

@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import time
 
 from .actions import action_dict, to_primitive, validate_for_platform
-from .agent import QwenExplorerAgent
+from .agent import CodexExplorerAgent, QwenExplorerAgent
 from .anchors import (
     STRONG_VISIBLE_CHANGE_RATIO,
     capture_click_anchor,
@@ -1892,6 +1892,28 @@ class ExplorationRuntime:
         )
 
 
+def _build_explorer_agent(
+    *,
+    backend: str,
+    transport_agent: Any,
+    model: str,
+    output_root: str,
+) -> Any:
+    backend_name = str(backend or "").strip().casefold()
+    if backend_name == "qwen_api":
+        return QwenExplorerAgent(
+            transport=transport_agent,
+            model=model,
+            output_root=output_root,
+        )
+    if backend_name == "codex_cli":
+        return CodexExplorerAgent(
+            model=model,
+            output_root=output_root,
+        )
+    raise ValueError(f"unknown modular explore backend: {backend}")
+
+
 def run(
     *,
     env: Any,
@@ -1901,12 +1923,14 @@ def run(
     model: str,
     transport_agent: Any,
     max_actions: int,
+    backend: str = "qwen_api",
     desktop_window_owner: Any = None,
     relaunch_fn: Any = None,
 ) -> ExplorationResult:
     platform = str(getattr(env, "vm_platform", "desktop") or "desktop")
-    agent = QwenExplorerAgent(
-        transport=transport_agent,
+    agent = _build_explorer_agent(
+        backend=backend,
+        transport_agent=transport_agent,
         model=model,
         output_root=output_root,
     )

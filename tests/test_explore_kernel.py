@@ -4,7 +4,10 @@ import json
 import pytest
 from PIL import Image, ImageDraw
 
-from gui_rewalk.src.core.explore.agent import QwenExplorerAgent
+from gui_rewalk.src.core.explore.agent import (
+    CodexExplorerAgent,
+    QwenExplorerAgent,
+)
 from gui_rewalk.src.core.explore.anchors import (
     capture_click_anchor,
     compare_action_effects,
@@ -29,14 +32,17 @@ from gui_rewalk.src.core.explore.models import (
     Task,
     Transition,
 )
-from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT
+from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT, RESPONSE_SCHEMA
 from gui_rewalk.src.core.explore.regions import (
     merge_region_identity,
     neighboring_region_candidates,
     region_card_similarity,
     shortlist_region_candidate_occurrences,
 )
-from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+from gui_rewalk.src.core.explore.runtime import (
+    ExplorationRuntime,
+    _build_explorer_agent,
+)
 from gui_rewalk.src.core.explore.scope import ScopeGuard
 from gui_rewalk.src.core.explore.status import render_status_bar
 from gui_rewalk.src.core.explore.tasks import TaskScheduler
@@ -811,6 +817,76 @@ def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
         (tmp_path / "_modular_debug.jsonl").read_text(
             encoding="utf-8").splitlines()[-1])
     assert '"purpose": "explore"' in debug["raw_response"]
+
+
+def test_codex_explorer_agent_uses_main_schema_and_parses_turn(
+    tmp_path, monkeypatch,
+):
+    payload = _turn(
+        screen=_new_screen(),
+        page_report=_report(include_start=False),
+    )
+    captured = {}
+
+    def _invoke_specialist(_self, **kwargs):
+        captured.update(kwargs)
+        return payload
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.agent."
+        "CodexAutonomousAgent.invoke_specialist",
+        _invoke_specialist,
+    )
+    screenshot = _png("navy")
+    agent = CodexExplorerAgent(
+        model="gpt-5.6-luna",
+        output_root=str(tmp_path),
+    )
+
+    turn = agent.decide(
+        context={"目标应用": "clocks"},
+        screenshots=[screenshot],
+        has_pending_action=False,
+    )
+
+    assert turn.screen.page_name == "Stopwatch"
+    assert turn.page_report is not None
+    assert captured["tool_name"] == "modular_main_agent"
+    assert captured["screenshots"] == [screenshot]
+    assert captured["response_schema"] == RESPONSE_SCHEMA
+    debug = json.loads(
+        (tmp_path / "_modular_debug.jsonl").read_text(
+            encoding="utf-8").splitlines()[-1])
+    assert debug["role"] == "modular_main_agent"
+    assert debug["backend"] == "codex_cli"
+
+
+def test_modular_runtime_selects_model_backend(tmp_path):
+    qwen_transport = object()
+
+    qwen = _build_explorer_agent(
+        backend="qwen_api",
+        transport_agent=qwen_transport,
+        model="qwen3.7-plus",
+        output_root=str(tmp_path / "qwen"),
+    )
+    codex = _build_explorer_agent(
+        backend="codex_cli",
+        transport_agent=None,
+        model="gpt-5.6-luna",
+        output_root=str(tmp_path / "codex"),
+    )
+
+    assert isinstance(qwen, QwenExplorerAgent)
+    assert qwen.transport is qwen_transport
+    assert isinstance(codex, CodexExplorerAgent)
+    with pytest.raises(ValueError, match="unknown modular explore backend"):
+        _build_explorer_agent(
+            backend="other",
+            transport_agent=None,
+            model="unused",
+            output_root=str(tmp_path / "other"),
+        )
 
 
 def _region_relation_payload():

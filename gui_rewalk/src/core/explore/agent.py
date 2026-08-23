@@ -13,6 +13,7 @@ from .prompts import (
     build_user_prompt,
     schema_instruction,
 )
+from ..visual_traversal.runtime.autonomous_agent import CodexAutonomousAgent
 
 
 REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
@@ -247,7 +248,62 @@ class QwenExplorerAgent:
             return dict(properties)
         return result
 
+
+class CodexExplorerAgent(QwenExplorerAgent):
+    """Use the existing structured Codex CLI caller for modular roles."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        output_root: str,
+        timeout: int = 300,
+    ) -> None:
+        self.model = str(model or "").strip()
+        self.timeout = int(timeout)
+        self.debug_path = Path(output_root) / "_modular_debug.jsonl"
+        self.codex = CodexAutonomousAgent(
+            self.model, output_root, timeout=self.timeout)
+
+    def _call(
+        self,
+        *,
+        role: str,
+        system_prompt: str,
+        user_prompt: str,
+        screenshots: Sequence[bytes],
+    ) -> Dict[str, Any]:
+        schemas = {
+            "modular_main_agent": RESPONSE_SCHEMA,
+            "modular_region_identity": REGION_IDENTITY_SCHEMA,
+            "modular_page_relation": PAGE_RELATION_SCHEMA,
+        }
+        response_schema = schemas.get(role)
+        if response_schema is None:
+            raise ValueError(f"unsupported modular Codex role: {role}")
+        result = self.codex.invoke_specialist(
+            tool_name=role,
+            prompt=user_prompt,
+            screenshots=list(screenshots),
+            response_schema=response_schema,
+            system_prompt=system_prompt,
+        )
+        self._debug({
+            "role": role,
+            "system_prompt": system_prompt,
+            "user_prompt": user_prompt,
+            "raw_response": json.dumps(result, ensure_ascii=False),
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "transport_attempts": 1,
+            "prompt_tokens_details": {},
+            "backend": "codex_cli",
+            "model": self.model,
+        })
+        return result
+
 __all__ = [
+    "CodexExplorerAgent",
     "PAGE_RELATION_SCHEMA",
     "QwenExplorerAgent",
     "REGION_IDENTITY_SCHEMA",

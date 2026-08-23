@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
+from gui_rewalk import run_visual_traversal as traversal_entry
 from gui_rewalk.env.local_html_gui_gen_env import LocalHTMLGUIGenEnv
 from gui_rewalk.run_visual_traversal import parse_args
 
@@ -66,11 +67,37 @@ def test_local_html_start_hash_cli_default_and_explicit(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_visual_traversal.py"])
     assert parse_args().local_html_start_hash == "#/inbox"
     assert parse_args().autonomous_test_target_edge is None
+    assert parse_args().explore_backend == "qwen_api"
 
     monkeypatch.setattr(
         sys, "argv",
         ["run_visual_traversal.py", "--local_html_start_hash", "#/workspace"])
     assert parse_args().local_html_start_hash == "#/workspace"
+
+
+def test_modular_explore_codex_backend_cli_and_preflight_without_qwen_key(
+    monkeypatch,
+):
+    monkeypatch.setattr(sys, "argv", [
+        "run_visual_traversal.py",
+        "--vm_provider", "local_html",
+        "--html_path", str(MINGLE),
+        "--app_name", "mingle",
+        "--modular-explore",
+        "--explore-backend", "codex_cli",
+        "--explore-model", "gpt-5.6-luna",
+        "--no_live_monitor",
+    ])
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.setattr(traversal_entry, "setup_live_monitor", lambda _args: None)
+    captured = []
+    monkeypatch.setattr(
+        traversal_entry, "run_full",
+        lambda args: captured.append(args) or 17,
+    )
+
+    assert traversal_entry.main() == 17
+    assert captured[0].explore_backend == "codex_cli"
 
 
 def test_autonomous_target_edge_cli_parses_exact_page_and_button(monkeypatch):

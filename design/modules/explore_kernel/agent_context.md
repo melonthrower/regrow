@@ -42,6 +42,8 @@ Reviewer 对 Operation 先建立“owner scope + 动作 + direction + 作用对�
 只有不需要视觉落点的 Back/Wait 可以为空。RegionOperation scroll 也不能因 owner 是 Region 而省略调查区域落点。
 普通纵向列表的 RegionOperation 以 `record` 登记；清点阶段需要的滚动由 `purpose=survey` 和空 `operation_ref` 执行，
 避免清点完成后再次调度相同 up/down 能力。会改变功能结构的横向翻卡/分页仍可 `explore`。
+`handling=survey` 是把动作 purpose 混入 Operation 分类的常见错误；合同层只对普通纵向 Region scroll 将其窄归一为
+`record`，横向 scroll 和其他非法 handling 仍拒绝，避免吞掉有功能结构意义的模型判断。
 survey scroll 只有在最新截图存在内容截断、滚动条、连续内容延伸或部分相邻内容证据时才允许；完整静态视图首帧
 直接 `survey_complete=true`，不为了猜测隐藏交互执行探测动作。完成清点的同轮 `action=null`；未完成时只附带有截图
 证据的 `survey/recover`，不猜测功能操作。

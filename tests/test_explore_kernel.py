@@ -1389,6 +1389,37 @@ def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():
     assert "survey_complete=true 时 action 必须为 null" in runtime._task_view(
         task)["instruction"]
 
+
+def test_vertical_region_survey_handling_is_normalized_but_horizontal_is_not():
+    report = {
+        "regions": [{
+            "name": "设置列表",
+            "summary": "包含被底部截断的连续设置项。",
+            "operations": [{
+                "action": "scroll", "direction": "down",
+                "target": "设置列表内容",
+                "handling": "survey", "reason": "继续清点下方内容。",
+            }],
+        }],
+        "survey_complete": False,
+        "coverage_note": "底部仍有截断内容。",
+    }
+    parsed = parse_turn(
+        _turn(screen=_new_screen(), page_report=report),
+        has_pending_action=False,
+    )
+
+    operation = parsed.page_report.regions[0].region_operations[0]
+    assert operation.direction == "down"
+    assert operation.handling == "record"
+
+    report["regions"][0]["operations"][0]["direction"] = "left"
+    with pytest.raises(ValueError, match="operation.handling is invalid"):
+        parse_turn(
+            _turn(screen=_new_screen(), page_report=report),
+            has_pending_action=False,
+        )
+
 def test_main_context_sends_routes_only_when_current_task_needs_navigation():
     ledger = _seed_ledger()
     ledger.states["s2"] = PageState(

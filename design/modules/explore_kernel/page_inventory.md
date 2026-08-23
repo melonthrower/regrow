@@ -50,6 +50,8 @@ Region。toast、tooltip、一次性提示和装饰不登记。Region 名称描�
 普通纵向列表的 `up/down` scroll 以 `recorded` 能力写账，清点所需的真实滚动由当前 `survey_page` 以空
 `operation_ref` 执行，不在清点完成后再建立一条相同的 Operation 任务。横向翻卡/分页若会改变可见功能结构，仍可作为
 `explore` RegionOperation 单独调度；`defer` 的当前阻挡语义也保留。
+若模型在普通纵向 Region scroll 上写出 `handling=survey`，解析器将其归一为 `record`，因为 survey 是真实调查动作的
+purpose 而不是 Operation lifecycle。该归一不适用于 left/right 或其他非法 handling。
 登记或真实执行 survey scroll 都必须由最新截图中的内容截断、滚动条、连续内容延伸或部分相邻内容支持；完整静态视图
 不登记猜测性的隐藏 scroll，并在首帧完成清点。`survey_complete=true` 的报告同轮不带动作；未完成报告只允许带
 `survey/recover` 观察动作。

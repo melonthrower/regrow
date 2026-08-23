@@ -53,6 +53,7 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 再执行框架从 `Page State -> canonical Region -> Region Variant -> Element/Region -> local Operation`
 账本派发的操作。`modular_exploration.v3` 中 ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
+模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。
 清点报告标记 `survey_complete=true` 时同轮 `action=null`；未完成时只允许附带有截图证据的 `survey/recover`。
 主 Agent 若仍在完整清点报告上附带动作，适配器保留原始回复但在解析前确定性丢弃动作，不为这个互斥分支重调模型，也不执行猜测动作。

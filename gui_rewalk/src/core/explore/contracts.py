@@ -150,17 +150,22 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
         ) -> OperationReport:
             if not isinstance(operation_raw, Mapping):
                 raise ValueError("each operation must be an object")
-            handling = _text(
-                operation_raw.get("handling"), required=True, limit=30,
-            ).casefold()
-            if handling not in OPERATION_HANDLING:
-                raise ValueError("operation.handling is invalid")
             action = _text(
                 operation_raw.get("action"), required=True, limit=30,
             ).casefold()
             direction = _text(
                 operation_raw.get("direction"), limit=20,
             ).casefold()
+            handling = _text(
+                operation_raw.get("handling"), required=True, limit=30,
+            ).casefold()
+            if (owner == "region"
+                    and action == "scroll"
+                    and direction in {"up", "down"}
+                    and handling == "survey"):
+                handling = "record"
+            if handling not in OPERATION_HANDLING:
+                raise ValueError("operation.handling is invalid")
             if action not in ACTION_KINDS:
                 raise ValueError("operation.action is invalid")
             if owner == "element" and action in {"scroll", "back", "wait"}:

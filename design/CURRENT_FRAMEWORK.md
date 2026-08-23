@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-22
+最后更新：2026-08-23
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -51,7 +51,7 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先清点新页面状态，
 再执行框架从 `Page State -> canonical Region -> Region Variant -> Element/Region -> local Operation`
-账本派发的操作。`modular_exploration.v3` 中 ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
+账本派发的操作。`modular_exploration.v4` 延续 v3 的 owner 合同：ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。
@@ -76,7 +76,11 @@ State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOp
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
-当前 v3 的首帧清单仍完整，后续滚动帧改为只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
+v4 只收窄模块化账本的持久化真值，不改变上述运行时语义：磁盘中的 `RegionVariant` 只保存
+`variant_id + region_id`，Occurrence、Element、Operation 和 CanonicalOperation 的父引用是结构真值；
+Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在加载后统一重建。当前 v3 账本仍可
+只读加载并忽略其中可能陈旧的反向列表，v1/v2 不新增迁移层，历史 artifacts 不改写。
+当前内核的首帧清单仍完整，后续滚动帧改为只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
 页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
 框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。

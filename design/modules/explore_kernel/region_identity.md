@@ -80,6 +80,14 @@ Variant 改变。候选没有真实结果时，runtime 确定性降级为 `ident
 不把该 Region 在其他页面积累的全部操作混入当前清单。bundle 按 `CanonicalOperation` 投影入口，同时保留
 `variant_operation_refs` 追溯各 State 的本地证据。
 
+### 持久化边界
+
+`RegionVariant` 是局部结构身份，不保存名称、摘要、截图、bbox、动态值或完整界面描述。v4 磁盘记录只含
+`variant_id/region_id`；Occurrence、Element 和 Operation 各自保存所属 Variant/Region 的父引用，真实动作证据仍在
+ActionAttempt 和 State screenshot 中。运行时需要的 `occurrence_ids/element_ids/operation_ids` 以及 Region 和
+CanonicalOperation 的反向集合由 loader 统一重建，避免合并后多份反向列表漂移。Variant 仍不可删除：它隔离不同
+State 中的本地 Operation 可用性和结果，防止 Running 的 Pause 与 Paused 的 Resume 等职责被扁平合并。
+
 ## 程序视觉边界
 
 局部图标或 Region crop 只能作为已验证入口的重定位证据，不能决定跨页 Region、Variant 或 Operation 身份。

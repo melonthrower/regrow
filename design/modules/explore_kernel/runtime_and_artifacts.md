@@ -56,8 +56,10 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 
 ## 当前产物
 
-- `exploration_ledger.json`：`modular_exploration.v3` 页面、状态、canonical Region、Region Variant、Element、occurrence、
-  Region 级 CanonicalOperation、Element/Region owner 的 Variant 本地 Operation、任务、动作和连接；
+- `exploration_ledger.json`：`modular_exploration.v4` 页面、状态、canonical Region、薄 Region Variant、Element、occurrence、
+  Region 级 CanonicalOperation、Element/Region owner 的 Variant 本地 Operation、任务、动作和连接。磁盘中的 Variant
+  只保存 `variant_id/region_id`；可由父引用反推的反向列表在加载后重建。loader 兼容直接前序 v3 并忽略其反向列表，
+  不改写历史文件；
 - `events.jsonl`：按序保存结构更新、动作和恢复事实；
 - `screenshots/`：每轮完整截图；
 - `action_attempts/<attempt>/before.png|after.png`：动作证据；

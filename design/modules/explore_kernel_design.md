@@ -2,8 +2,9 @@
 
 最后更新：2026-08-23
 
-状态：桌面与移动端 Clock 的既有连续真实遍历均已闭合；2026-08-23 的 v3 合同增加 ElementOperation / RegionOperation owner，
-允许单 Element Region，并把后续滚动清点改为增量合并。该合同已通过离线聚焦测试，但保存帧 Qwen 与双端连续真实重跑仍需明确授权将 GUI 截图发送给外部 Qwen API，未冒充为已验收。
+状态：桌面与移动端 Clock 的既有连续真实遍历均已闭合；2026-08-23 的 v4 账本延续 v3 的
+ElementOperation / RegionOperation owner、单 Element Region 与增量清点合同，并把 Variant 持久化收窄为
+父引用真值加加载时派生索引。该合同已通过离线聚焦测试和公开网页截图的合成 roundtrip；修改后的双端连续真实重跑尚未执行，未冒充为已验收。
 
 ## 目标
 
@@ -86,3 +87,13 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 - 新账本尚无独立 resume 入口；新运行必须从应用当前启动状态开始。
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
 - 页面身份继续由主 Agent直接报告；只有真实运行出现无法消除的身份歧义时，才为 `location.py` 增加最小成对视觉判断。
+
+## Variant 持久化边界
+
+- 运行时继续使用 Region、RegionVariant、Element、Operation 和 CanonicalOperation 的便捷双向索引。
+- `exploration_ledger.json` 的 v4 磁盘真值只保存不可反推的记录及其父引用；`RegionVariant` 只含
+  `variant_id/region_id`。Region、Variant、Element 和 CanonicalOperation 的反向成员列表不重复落盘。
+- `ExplorationLedger.load()` 从 Occurrence、Element、Operation 和 CanonicalOperation 的父引用重建反向索引；
+  v3 账本可加载并忽略陈旧反向列表。该兼容只覆盖直接前序 v3，不为历史 v1/v2 增加迁移层。
+- 公开 Gmail、Spotify、Slack 与 Google Maps 截图只验证结构表达和 parser；其中 Spotify 独立面板与 Maps
+  前景 Sheet 的合成 v4 roundtrip 通过，不是 live App、动作或遍历验收。

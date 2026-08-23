@@ -35,7 +35,8 @@ class ExplorationLedger:
     stores accepted records, and exposes deterministic queries.
     """
 
-    schema = "modular_exploration.v3"
+    schema = "modular_exploration.v4"
+    legacy_schemas = frozenset({"modular_exploration.v3"})
 
     def __init__(self) -> None:
         self.pages: Dict[str, Page] = {}
@@ -261,6 +262,16 @@ class ExplorationLedger:
         return item
 
     def snapshot(self) -> Dict[str, Any]:
+        def persisted_record(
+            item: Any,
+            *,
+            derived_fields: Iterable[str] = (),
+        ) -> Dict[str, Any]:
+            record = record_dict(item)
+            for key in derived_fields:
+                record.pop(key, None)
+            return record
+
         return {
             "schema": self.schema,
             "current_page_id": self.current_page_id,
@@ -269,12 +280,27 @@ class ExplorationLedger:
             "counters": dict(self._counters),
             "pages": [record_dict(item) for item in self.pages.values()],
             "states": [record_dict(item) for item in self.states.values()],
-            "regions": [record_dict(item) for item in self.regions.values()],
+            "regions": [
+                persisted_record(item, derived_fields=(
+                    "operation_ids", "occurrence_ids", "variant_ids",
+                    "canonical_operation_ids", "element_ids",
+                ))
+                for item in self.regions.values()
+            ],
             "region_variants": [
-                record_dict(item) for item in self.region_variants.values()],
+                persisted_record(item, derived_fields=(
+                    "occurrence_ids", "operation_ids", "element_ids",
+                ))
+                for item in self.region_variants.values()
+            ],
             "canonical_operations": [
-                record_dict(item) for item in self.canonical_operations.values()],
-            "elements": [record_dict(item) for item in self.elements.values()],
+                persisted_record(item, derived_fields=("operation_ids",))
+                for item in self.canonical_operations.values()
+            ],
+            "elements": [
+                persisted_record(item, derived_fields=("operation_ids",))
+                for item in self.elements.values()
+            ],
             "occurrences": [record_dict(item) for item in self.occurrences.values()],
             "operations": [record_dict(item) for item in self.operations.values()],
             "tasks": [record_dict(item) for item in self.tasks.values()],
@@ -300,10 +326,55 @@ class ExplorationLedger:
         return record_type(**{key: value for key, value in raw.items()
                               if key in allowed})
 
+    def _rebuild_derived_indexes(self) -> None:
+        """Rebuild in-memory reverse indexes from persisted parent refs."""
+        for region in self.regions.values():
+            region.operation_ids = []
+            region.occurrence_ids = []
+            region.variant_ids = []
+            region.canonical_operation_ids = []
+            region.element_ids = []
+        for variant in self.region_variants.values():
+            variant.occurrence_ids = []
+            variant.operation_ids = []
+            variant.element_ids = []
+            self.regions[variant.region_id].variant_ids.append(
+                variant.variant_id)
+        for identity in self.canonical_operations.values():
+            identity.operation_ids = []
+            self.regions[identity.region_id].canonical_operation_ids.append(
+                identity.canonical_operation_id)
+        for element in self.elements.values():
+            element.operation_ids = []
+            self.regions[element.region_id].element_ids.append(
+                element.element_id)
+            if element.variant_id:
+                self.region_variants[element.variant_id].element_ids.append(
+                    element.element_id)
+        for occurrence in self.occurrences.values():
+            self.regions[occurrence.region_id].occurrence_ids.append(
+                occurrence.occurrence_id)
+            if occurrence.variant_id:
+                self.region_variants[occurrence.variant_id].occurrence_ids.append(
+                    occurrence.occurrence_id)
+        for operation in self.operations.values():
+            self.regions[operation.region_id].operation_ids.append(
+                operation.operation_id)
+            if operation.variant_id:
+                self.region_variants[operation.variant_id].operation_ids.append(
+                    operation.operation_id)
+            if operation.element_id:
+                self.elements[operation.element_id].operation_ids.append(
+                    operation.operation_id)
+            if operation.canonical_operation_id:
+                self.canonical_operations[
+                    operation.canonical_operation_id
+                ].operation_ids.append(operation.operation_id)
+
     @classmethod
     def load(cls, path: str | Path) -> "ExplorationLedger":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        if raw.get("schema") != cls.schema:
+        if raw.get("schema") not in {cls.schema, *cls.legacy_schemas}:
             raise ValueError("unsupported modular exploration ledger schema")
         ledger = cls()
         collections: Iterable[tuple[str, Type[Any], str]] = (
@@ -338,6 +409,7 @@ class ExplorationLedger:
         for key, value in dict(raw.get("counters") or {}).items():
             if key in ledger._counters and isinstance(value, int) and value > 0:
                 ledger._counters[key] = value
+        ledger._rebuild_derived_indexes()
         return ledger
 
 

@@ -536,8 +536,12 @@ def _ensure_seed_file(env, vm_path: str, kind: str) -> bool:
         "print('seed_ok' if ok else 'seed_fail')\n"
     )
     try:
-        env.controller.execute_python_command("exec(%r)" % script)
-        return True
+        result = env.controller.execute_python_command("exec(%r)" % script)
+        output = (
+            str(result.get("output") or "")
+            if isinstance(result, dict) else str(result or "")
+        )
+        return any(line.strip() == "seed_ok" for line in output.splitlines())
     except Exception as e:
         logger.warning("Seed file %s (%s) failed: %s", vm_path, kind, e)
         return False

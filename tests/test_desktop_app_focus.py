@@ -19,6 +19,22 @@ WM_TRANSIENT_FOR:  not found.
 """
 
 
+def test_seed_file_reports_guest_creation_failure() -> None:
+    result = {"output": "seed_fail\n"}
+    env = SimpleNamespace(
+        controller=SimpleNamespace(
+            execute_python_command=lambda _command: result,
+        ),
+    )
+
+    assert app_lifecycle._ensure_seed_file(
+        env, "/home/user/Documents/budget.xlsx", "xlsx") is False
+
+    result["output"] = "seed_ok\n"
+    assert app_lifecycle._ensure_seed_file(
+        env, "/home/user/Documents/budget.xlsx", "xlsx") is True
+
+
 def test_desktop_window_owner_binds_launch_and_rejects_external_window(
     monkeypatch,
 ) -> None:

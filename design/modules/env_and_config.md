@@ -157,6 +157,8 @@ prompt 和截图像素全部一致的原始回复，因此 prompt 修改会自�
 ## config.py
 
 保留应用二进制、窗口别名、Android package/activity、裁剪和种子数据配置。`APP_WINDOW_NAME_MAP` 只表示桌面窗口/进程别名。
+桌面 `APP_SEED_FILE` 是 best-effort：guest 生成脚本必须在 controller 输出中明确返回 `seed_ok`，生命周期才把种子路径附加到
+启动命令；`seed_fail`、空输出或不支持的文件类型都回退为只启动应用本体，不能把不存在的路径传给应用并制造错误页。
 
 ## Local deployment entry
 

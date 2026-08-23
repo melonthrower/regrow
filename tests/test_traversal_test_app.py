@@ -27,7 +27,7 @@ def _open(page: Page, filename: str, route: str = "") -> None:
     page.wait_for_function("() => Boolean(window.__fixture)")
 
 
-def test_truth_points_to_four_small_standalone_pages() -> None:
+def test_truth_points_to_five_small_standalone_pages() -> None:
     oracle = _oracle()
     assert oracle["app_id"] == "quick_traversal_tests"
     assert [item["file"] for item in oracle["scenarios"]] == [
@@ -35,10 +35,12 @@ def test_truth_points_to_four_small_standalone_pages() -> None:
         "loop.html",
         "back.html",
         "region_merge.html",
+        "panel_combinations.html",
     ]
     for filename in (
         "index.html", "scroll.html", "loop.html", "back.html",
         "region_merge.html",
+        "panel_combinations.html",
     ):
         assert (FIXTURE / filename).is_file()
 
@@ -330,3 +332,60 @@ def test_shared_regions_keep_semantics_and_button_geometry_while_moving() -> Non
                 )
         page.close()
         browser.close()
+
+
+def test_panel_combinations_reuse_page_identity_across_region_changes() -> None:
+    truth = _oracle()["scenarios"][4]
+    expected_pages = {item["page_id"] for item in truth["pages"]}
+    sequence = truth["guided_sequence"]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1365, "height": 900})
+        _open(page, truth["file"], "#/home")
+
+        initial = page.evaluate("window.__fixture.snapshot()")
+        assert initial["pageId"] == "combo.home"
+        assert initial["regions"] == [
+            "combo.toolbar", "combo.navigation", "combo.main.home",
+            "combo.status"]
+
+        observed_pages = [initial["pageId"]]
+        for step in sequence:
+            page.locator(
+                f'[data-action-id="{step["action_id"]}"]'
+            ).click()
+            page.wait_for_function(
+                "expected => document.body.dataset.pageId === expected",
+                arg=step["target_page"],
+            )
+            snapshot = page.evaluate("window.__fixture.snapshot()")
+            observed_pages.append(snapshot["pageId"])
+            assert snapshot["regions"] == step["regions"]
+
+        final = page.evaluate("window.__fixture.snapshot()")
+        assert set(observed_pages) == expected_pages
+        assert observed_pages == [
+            "combo.home", "combo.records", "combo.analytics",
+            "combo.analytics", "combo.settings", "combo.home",
+        ]
+        assert final["pageId"] == initial["pageId"]
+        assert final["regions"] != initial["regions"]
+        assert "combo.library" in final["regions"]
+        assert "combo.inspector" in final["regions"]
+        assert "combo.review-sheet" not in final["regions"]
+
+        visits = final["visits"]
+        assert _contains_subsequence_for_fixture(
+            visits,
+            ["combo.home", "combo.records", "combo.analytics",
+             "combo.settings", "combo.home"],
+        )
+        browser.close()
+
+
+def _contains_subsequence_for_fixture(values: list[str], expected: list[str]) -> bool:
+    index = 0
+    for value in values:
+        if index < len(expected) and value == expected[index]:
+            index += 1
+    return index == len(expected)

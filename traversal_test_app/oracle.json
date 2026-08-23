@@ -64,6 +64,34 @@
         "expected_stable_region_count": 4,
         "expected_region_occurrence_count": 7
       }
+    },
+    {
+      "id": "page_region_combinations",
+      "file": "panel_combinations.html",
+      "pages": [
+        {"route": "/home", "page_id": "combo.home", "title": "Team overview", "main_region": "combo.main.home"},
+        {"route": "/records", "page_id": "combo.records", "title": "Project records", "main_region": "combo.main.records"},
+        {"route": "/analytics", "page_id": "combo.analytics", "title": "Performance analytics", "main_region": "combo.main.analytics"},
+        {"route": "/settings", "page_id": "combo.settings", "title": "Workspace settings", "main_region": "combo.main.settings"}
+      ],
+      "shared_regions": ["combo.toolbar", "combo.navigation", "combo.library", "combo.inspector", "combo.status"],
+      "foreground_regions": ["combo.review-sheet"],
+      "guided_sequence": [
+        {"action_id": "combo.home.begin", "target_page": "combo.records", "regions": ["combo.toolbar", "combo.navigation", "combo.library", "combo.main.records", "combo.status"]},
+        {"action_id": "combo.records.continue", "target_page": "combo.analytics", "regions": ["combo.toolbar", "combo.navigation", "combo.library", "combo.main.analytics", "combo.inspector", "combo.status"]},
+        {"action_id": "combo.analytics.review", "target_page": "combo.analytics", "regions": ["combo.toolbar", "combo.navigation", "combo.library", "combo.main.analytics", "combo.inspector", "combo.status", "combo.review-sheet"]},
+        {"action_id": "combo.sheet.continue", "target_page": "combo.settings", "regions": ["combo.toolbar", "combo.navigation", "combo.library", "combo.main.settings", "combo.inspector", "combo.status"]},
+        {"action_id": "combo.settings.finish", "target_page": "combo.home", "regions": ["combo.toolbar", "combo.navigation", "combo.library", "combo.main.home", "combo.inspector", "combo.status"]}
+      ],
+      "contract": {
+        "expected_page_count": 4,
+        "expected_canonical_region_count": 10,
+        "home_reused_after_long_route": true,
+        "home_region_composition_changes": true,
+        "shared_shell_regions_stable": true,
+        "foreground_sheet_is_independent": true,
+        "oracle_never_enters_model_prompt": true
+      }
     }
   ]
 }

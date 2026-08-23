@@ -122,6 +122,13 @@ Router 或 oracle 比较。Mingle 推荐显式传 `--screen_width 412 --screen_h
 账本与 completion；不验证 Android 系统栏、ADB、触控惯性、权限弹窗或平台生命周期，因此不能替代
 最终移动平台 smoke。`env.close()` 会关闭 page、context、browser 和 Playwright driver，不留后台实例。
 
+`traversal_test_app/panel_combinations.html` 是 Page/Region 组合压力 fixture：四个主要 Page 共用导航和
+状态栏，Library 与 Inspector 可独立显示，Analytics 另有前景 Quick Review Sheet；可见主路径在途中
+逐步增加这些 Region，经过 Records、Analytics、Settings 后以不同 Region 组合返回同一个 Home Page。
+`window.__fixture` 与 `oracle.json` 只供运行后的离线真值检查，不进入截图、Prompt、Page/Region 身份、
+grounding 或调度。该 fixture 用于诊断 Page 误拆分、共享 Region 复用、前景 Surface 独立性和长距离旧 Page
+重识别，不包含任何应用专用 Prompt 规则。
+
 Local HTML 默认仍是 screenshot/pixel-only。调试时可独立设置
 `--fixture_oracle_inventory on|off` 与
 `--fixture_oracle_grounding on|off`（默认均为 `off`）。前者提供当前可见的

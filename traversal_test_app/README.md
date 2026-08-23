@@ -1,6 +1,6 @@
 # Quick traversal tests
 
-四个独立小页面，一页只测试一种行为：
+五个独立小页面，一页只测试一种行为：
 
 | 页面 | 直达地址 | 测试内容 |
 |---|---|---|
@@ -8,6 +8,7 @@
 | `loop.html` | `http://127.0.0.1:8770/loop.html#/1` | Page 1 → 2 → 3 → 4 → 1；Page 2 需要滚动 |
 | `back.html` | `http://127.0.0.1:8770/back.html#/1` | 三页全连接；返回到真实来源并恢复进入位置 |
 | `region_merge.html` | `http://127.0.0.1:8770/region_merge.html#/overview` | 三页共享并重排 Region；按钮保持相同区内相对位置 |
+| `panel_combinations.html` | `http://127.0.0.1:8770/panel_combinations.html#/home` | 四个 Page 共享可独立开关的 Library/Inspector，并在长路径后用不同 Region 组合返回 Home |
 
 启动：
 
@@ -30,6 +31,39 @@ python gui_rewalk/run_visual_traversal.py `
 
 将 `scroll.html` 换成 `loop.html`、`back.html` 或 `region_merge.html` 即可测试其他环境。
 `oracle.json` 仅用于离线检查，不嵌入页面，也不注入 Agent。
+
+## Page 与 Region 组合入口
+
+`panel_combinations.html` 模拟主流复杂桌面应用的正交面板：四个主要 Page 共用导航和状态栏，Library 与
+Inspector 可独立出现，Analytics 另有前景 Quick Review Sheet。内置可见主路径为：
+
+```text
+Home
+  -> Records（Library 出现）
+  -> Analytics（Inspector 出现）
+  -> Analytics + Quick Review Sheet
+  -> Settings
+  -> Home（Library + Inspector 仍存在）
+```
+
+第一次和最后一次 Home 的 Region 组合不同，但 fixture Page truth 都是 `combo.home`。离线 oracle 用于检查
+Page 是否被错误拆分、共享导航/面板是否复用、Sheet 是否保持独立；真实模型不读取这些 ID。模块化内核可直接运行：
+
+```powershell
+python gui_rewalk/run_visual_traversal.py `
+  --vm_provider local_html `
+  --html_path traversal_test_app/panel_combinations.html `
+  --local_html_start_hash "#/home" `
+  --app_name atlas-panel-combinations `
+  --modular-explore `
+  --explore-model qwen3.7-plus `
+  --screen_width 1365 `
+  --screen_height 900 `
+  --max_actions 40 `
+  --no_live_monitor
+```
+
+该运行仍是 real-model/Local HTML 证据，不是 Android、桌面 VM 或真实产品 App 验收。
 
 ## 四个专用脚本
 

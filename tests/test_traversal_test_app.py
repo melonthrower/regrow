@@ -27,7 +27,7 @@ def _open(page: Page, filename: str, route: str = "") -> None:
     page.wait_for_function("() => Boolean(window.__fixture)")
 
 
-def test_truth_points_to_five_small_standalone_pages() -> None:
+def test_truth_points_to_nine_small_standalone_pages() -> None:
     oracle = _oracle()
     assert oracle["app_id"] == "quick_traversal_tests"
     assert [item["file"] for item in oracle["scenarios"]] == [
@@ -36,11 +36,19 @@ def test_truth_points_to_five_small_standalone_pages() -> None:
         "back.html",
         "region_merge.html",
         "panel_combinations.html",
+        "notion_like_desktop.html",
+        "gmail_like_desktop.html",
+        "spotify_like_desktop.html",
+        "maps_like_mobile.html",
     ]
     for filename in (
         "index.html", "scroll.html", "loop.html", "back.html",
         "region_merge.html",
         "panel_combinations.html",
+        "notion_like_desktop.html",
+        "gmail_like_desktop.html",
+        "spotify_like_desktop.html",
+        "maps_like_mobile.html",
     ):
         assert (FIXTURE / filename).is_file()
 
@@ -380,6 +388,95 @@ def test_panel_combinations_reuse_page_identity_across_region_changes() -> None:
             ["combo.home", "combo.records", "combo.analytics",
              "combo.settings", "combo.home"],
         )
+        browser.close()
+
+
+@pytest.mark.parametrize(("scenario_index", "viewport"), [
+    (5, {"width": 1365, "height": 900}),
+    (6, {"width": 1365, "height": 900}),
+    (7, {"width": 1365, "height": 900}),
+    (8, {"width": 430, "height": 900}),
+])
+def test_real_app_style_fixtures_separate_pages_from_surfaces(
+    scenario_index: int,
+    viewport: dict[str, int],
+) -> None:
+    truth = _oracle()["scenarios"][scenario_index]
+    expected_pages = {item["page_id"] for item in truth["pages"]}
+    sequence = truth["guided_sequence"]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport=viewport)
+        _open(page, truth["file"], truth["start_hash"])
+
+        initial = page.evaluate("window.__fixture.snapshot()")
+        assert initial["pageId"] == truth["expected_page_sequence"][0]
+        assert initial["regions"] == truth["initial_regions"]
+        assert all(
+            page.locator(f'[data-region-id="{region_id}"]').is_visible()
+            for region_id in initial["regions"]
+        )
+
+        observed_pages = [initial["pageId"]]
+        observed_regions = set(initial["regions"])
+        for step in sequence:
+            page.locator(
+                f'[data-action-id="{step["action_id"]}"]'
+            ).click()
+            page.wait_for_function(
+                "expected => document.body.dataset.pageId === expected",
+                arg=step["target_page"],
+            )
+            snapshot = page.evaluate("window.__fixture.snapshot()")
+            observed_pages.append(snapshot["pageId"])
+            assert snapshot["regions"] == step["regions"]
+            assert all(
+                page.locator(f'[data-region-id="{region_id}"]').is_visible()
+                for region_id in step["regions"]
+            )
+            observed_regions.update(snapshot["regions"])
+
+        assert set(observed_pages) == expected_pages
+        assert observed_pages == truth["expected_page_sequence"]
+        assert len(observed_regions) == (
+            truth["contract"]["expected_canonical_region_count"])
+        browser.close()
+
+
+def test_gmail_like_send_has_visible_local_result() -> None:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1365, "height": 900})
+        _open(page, "gmail_like_desktop.html", "#/inbox")
+        page.locator('[data-action-id="mail.compose.open"]').click()
+        page.locator('[data-action-id="mail.compose.send"]').click()
+
+        assert page.locator("#compose-backdrop").is_visible() is False
+        assert page.locator("#sent-toast").is_visible() is True
+        assert page.locator("#sent-toast").inner_text() == "Message sent"
+        assert page.evaluate("window.__fixture.snapshot().pageId") == "mail.inbox"
+        browser.close()
+
+
+def test_maps_like_secondary_actions_have_visible_local_results() -> None:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 430, "height": 900})
+        _open(page, "maps_like_mobile.html", "#/explore")
+        page.locator('[data-action-id="maps.search.open"]').click()
+        page.locator('[data-action-id="maps.results.harbor"]').click()
+        page.locator('[data-action-id="maps.place.save"]').click()
+        assert page.locator("#feedback").inner_text() == "Saved to Favorites"
+
+        page.locator('[data-action-id="maps.place.directions"]').click()
+        page.locator('[data-action-id="maps.route.drive"]').click()
+        assert page.locator("#feedback").inner_text() == (
+            "Driving route selected")
+
+        page.locator('[data-action-id="maps.nav.saved"]').click()
+        page.locator('[data-action-id="maps.saved.open-harbor"]').click()
+        page.locator('[data-action-id="maps.place.call"]').click()
+        assert page.locator("#feedback").inner_text() == "Call preview ready"
         browser.close()
 
 

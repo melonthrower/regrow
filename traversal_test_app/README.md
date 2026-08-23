@@ -1,6 +1,6 @@
 # Quick traversal tests
 
-五个独立小页面，一页只测试一种行为：
+九个独立小页面，一页只测试一种行为：
 
 | 页面 | 直达地址 | 测试内容 |
 |---|---|---|
@@ -9,6 +9,10 @@
 | `back.html` | `http://127.0.0.1:8770/back.html#/1` | 三页全连接；返回到真实来源并恢复进入位置 |
 | `region_merge.html` | `http://127.0.0.1:8770/region_merge.html#/overview` | 三页共享并重排 Region；按钮保持相同区内相对位置 |
 | `panel_combinations.html` | `http://127.0.0.1:8770/panel_combinations.html#/home` | 四个 Page 共享可独立开关的 Library/Inspector，并在长路径后用不同 Region 组合返回 Home |
+| `notion_like_desktop.html` | `http://127.0.0.1:8770/notion_like_desktop.html#/projects` | Notion-like 桌面数据库、Peek、全页条目、Details、Wiki 与 Calendar |
+| `gmail_like_desktop.html` | `http://127.0.0.1:8770/gmail_like_desktop.html#/inbox` | Gmail-like Inbox、Compose、邮件线程与 AI 侧栏 |
+| `spotify_like_desktop.html` | `http://127.0.0.1:8770/spotify_like_desktop.html#/home` | Spotify-like Home/Search/Library、Player 与 Now Playing |
+| `maps_like_mobile.html` | `http://127.0.0.1:8770/maps_like_mobile.html#/explore` | Maps-like 移动地图、结果 Sheet、Directions、Saved 与 Place |
 
 启动：
 
@@ -16,7 +20,7 @@
 python traversal_test_app/serve.py
 ```
 
-`index.html` 只是三个入口的简短目录。对框架做快速测试时建议直接把对应文件传给
+`index.html` 只是九个入口的简短目录。对框架做快速测试时建议直接把对应文件传给
 `--html_path`，避免遍历目录页：
 
 ```powershell
@@ -31,6 +35,36 @@ python gui_rewalk/run_visual_traversal.py `
 
 将 `scroll.html` 换成 `loop.html`、`back.html` 或 `region_merge.html` 即可测试其他环境。
 `oracle.json` 仅用于离线检查，不嵌入页面，也不注入 Agent。
+
+## 真实 App UI 模式入口
+
+四个 fixture 不复制品牌、Logo、账号或私有数据；每个 fixture 独立复现一种公开产品的可见结构模式：
+
+```text
+Notion-like:  Projects database -> Peek -> full item -> Details -> Wiki preview -> Calendar -> Projects + Peek
+Gmail-like:   Inbox -> Compose -> Inbox -> Thread -> AI panel -> Inbox -> Starred -> Inbox
+Spotify-like: Home -> Now Playing -> Search -> Suggestions -> Library -> Home + Now Playing
+Maps-like:    Explore -> Results Sheet -> Place Sheet -> Directions -> Saved -> Place -> Explore + Place Sheet
+```
+
+桌面 fixture 的模块化内核运行示例：
+
+```powershell
+python gui_rewalk/run_visual_traversal.py `
+  --vm_provider local_html `
+  --html_path traversal_test_app/notion_like_desktop.html `
+  --local_html_start_hash "#/projects" `
+  --app_name mosaic-notes `
+  --modular-explore `
+  --explore-model qwen3.7-plus `
+  --screen_width 1365 `
+  --screen_height 900 `
+  --max_actions 12 `
+  --no_live_monitor
+```
+
+移动 Maps-like fixture 使用 `--screen_width 430 --screen_height 900`。`window.__fixture` 和 `oracle.json`
+只用于动作后的离线真值核对，不进入模型 Prompt。
 
 ## Page 与 Region 组合入口
 

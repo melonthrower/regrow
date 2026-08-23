@@ -92,6 +92,94 @@
         "foreground_sheet_is_independent": true,
         "oracle_never_enters_model_prompt": true
       }
+    },
+    {
+      "id": "notion_like_desktop",
+      "file": "notion_like_desktop.html",
+      "start_hash": "#/projects",
+      "initial_regions": ["notes.titlebar", "notes.sidebar", "notes.projects.database"],
+      "pages": [
+        {"page_id": "notes.projects", "title": "Projects"},
+        {"page_id": "notes.project-item", "title": "Website refresh"},
+        {"page_id": "notes.wiki", "title": "Team wiki"},
+        {"page_id": "notes.calendar", "title": "Calendar"}
+      ],
+      "guided_sequence": [
+        {"action_id": "notes.projects.open-peek", "target_page": "notes.projects", "regions": ["notes.titlebar", "notes.sidebar", "notes.projects.database", "notes.project.peek"]},
+        {"action_id": "notes.peek.full-page", "target_page": "notes.project-item", "regions": ["notes.titlebar", "notes.sidebar", "notes.project.content"]},
+        {"action_id": "notes.project.show-details", "target_page": "notes.project-item", "regions": ["notes.titlebar", "notes.sidebar", "notes.project.content", "notes.project.details"]},
+        {"action_id": "notes.project.wiki", "target_page": "notes.wiki", "regions": ["notes.titlebar", "notes.sidebar", "notes.wiki.content"]},
+        {"action_id": "notes.wiki.open-research", "target_page": "notes.wiki", "regions": ["notes.titlebar", "notes.sidebar", "notes.wiki.content", "notes.wiki.preview"]},
+        {"action_id": "notes.wiki.preview-close", "target_page": "notes.wiki", "regions": ["notes.titlebar", "notes.sidebar", "notes.wiki.content"]},
+        {"action_id": "notes.wiki.calendar", "target_page": "notes.calendar", "regions": ["notes.titlebar", "notes.sidebar", "notes.calendar.grid"]},
+        {"action_id": "notes.calendar.return-projects", "target_page": "notes.projects", "regions": ["notes.titlebar", "notes.sidebar", "notes.projects.database", "notes.project.peek"]}
+      ],
+      "expected_page_sequence": ["notes.projects", "notes.projects", "notes.project-item", "notes.project-item", "notes.wiki", "notes.wiki", "notes.wiki", "notes.calendar", "notes.projects"],
+      "contract": {"expected_page_count": 4, "expected_canonical_region_count": 9, "peek_details_and_wiki_preview_stay_on_page": true, "long_return_reuses_projects": true, "oracle_never_enters_model_prompt": true}
+    },
+    {
+      "id": "gmail_like_desktop",
+      "file": "gmail_like_desktop.html",
+      "start_hash": "#/inbox",
+      "initial_regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"],
+      "pages": [
+        {"page_id": "mail.inbox", "title": "Inbox"},
+        {"page_id": "mail.starred", "title": "Starred"},
+        {"page_id": "mail.thread", "title": "Weekly launch update"}
+      ],
+      "guided_sequence": [
+        {"action_id": "mail.compose.open", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.compose.modal", "mail.side-tools"]},
+        {"action_id": "mail.compose.close", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"]},
+        {"action_id": "mail.inbox.open-thread", "target_page": "mail.thread", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.thread.content", "mail.side-tools"]},
+        {"action_id": "mail.thread.open-ai", "target_page": "mail.thread", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.thread.content", "mail.ai.panel", "mail.side-tools"]},
+        {"action_id": "mail.thread.back", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"]},
+        {"action_id": "mail.folder.starred", "target_page": "mail.starred", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.starred.list", "mail.side-tools"]},
+        {"action_id": "mail.folder.inbox", "target_page": "mail.inbox", "regions": ["mail.appbar", "mail.workspace-rail", "mail.folder-nav", "mail.inbox.list", "mail.side-tools"]}
+      ],
+      "expected_page_sequence": ["mail.inbox", "mail.inbox", "mail.inbox", "mail.thread", "mail.thread", "mail.inbox", "mail.starred", "mail.inbox"],
+      "contract": {"expected_page_count": 3, "expected_canonical_region_count": 9, "compose_and_ai_are_foreground_regions": true, "mail_shell_reused": true, "oracle_never_enters_model_prompt": true}
+    },
+    {
+      "id": "spotify_like_desktop",
+      "file": "spotify_like_desktop.html",
+      "start_hash": "#/home",
+      "initial_regions": ["music.sidebar", "music.home.content", "music.player"],
+      "pages": [
+        {"page_id": "music.home", "title": "Good afternoon"},
+        {"page_id": "music.search", "title": "Search"},
+        {"page_id": "music.library", "title": "Your Library"}
+      ],
+      "guided_sequence": [
+        {"action_id": "music.now.show", "target_page": "music.home", "regions": ["music.sidebar", "music.home.content", "music.now-playing", "music.player"]},
+        {"action_id": "music.nav.search", "target_page": "music.search", "regions": ["music.sidebar", "music.search.content", "music.now-playing", "music.player"]},
+        {"action_id": "music.search.focus", "target_page": "music.search", "regions": ["music.sidebar", "music.search.content", "music.search.suggestions", "music.now-playing", "music.player"]},
+        {"action_id": "music.nav.library", "target_page": "music.library", "regions": ["music.sidebar", "music.library.content", "music.now-playing", "music.player"]},
+        {"action_id": "music.library.return-home", "target_page": "music.home", "regions": ["music.sidebar", "music.home.content", "music.now-playing", "music.player"]}
+      ],
+      "expected_page_sequence": ["music.home", "music.home", "music.search", "music.search", "music.library", "music.home"],
+      "contract": {"expected_page_count": 3, "expected_canonical_region_count": 7, "now_playing_persists_across_pages": true, "search_suggestions_stay_on_search_page": true, "long_return_reuses_home": true, "oracle_never_enters_model_prompt": true}
+    },
+    {
+      "id": "maps_like_mobile",
+      "file": "maps_like_mobile.html",
+      "start_hash": "#/explore",
+      "initial_regions": ["maps.search", "maps.canvas", "maps.bottom-nav"],
+      "pages": [
+        {"page_id": "maps.explore", "title": "Explore map"},
+        {"page_id": "maps.directions", "title": "Directions"},
+        {"page_id": "maps.saved", "title": "Saved"},
+        {"page_id": "maps.place", "title": "Harbor Cafe"}
+      ],
+      "guided_sequence": [
+        {"action_id": "maps.search.open", "target_page": "maps.explore", "regions": ["maps.search", "maps.canvas", "maps.results.sheet", "maps.bottom-nav"]},
+        {"action_id": "maps.results.harbor", "target_page": "maps.explore", "regions": ["maps.search", "maps.canvas", "maps.place.sheet", "maps.bottom-nav"]},
+        {"action_id": "maps.place.directions", "target_page": "maps.directions", "regions": ["maps.search", "maps.canvas", "maps.directions.panel", "maps.bottom-nav"]},
+        {"action_id": "maps.nav.saved", "target_page": "maps.saved", "regions": ["maps.saved.list", "maps.bottom-nav"]},
+        {"action_id": "maps.saved.open-harbor", "target_page": "maps.place", "regions": ["maps.place.content", "maps.bottom-nav"]},
+        {"action_id": "maps.place.return-map", "target_page": "maps.explore", "regions": ["maps.search", "maps.canvas", "maps.place.sheet", "maps.bottom-nav"]}
+      ],
+      "expected_page_sequence": ["maps.explore", "maps.explore", "maps.explore", "maps.directions", "maps.saved", "maps.place", "maps.explore"],
+      "contract": {"expected_page_count": 4, "expected_canonical_region_count": 8, "sheets_stay_on_explore_page": true, "long_return_reuses_explore": true, "oracle_never_enters_model_prompt": true}
     }
   ]
 }

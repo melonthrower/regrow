@@ -50,6 +50,9 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 Scheduler 先把远端 task 恢复为 pending，再激活当前本地 task；后续 execute、Attempt 和结算都使用当前本地
 `operation_ref`。只有 canonical Region、动作/scope/direction 和当前 State binding 都一致时才切换；当前 binding
 为 deferred/不可执行、跨 Region 或 canonical 身份未确认时继续原任务并 `route`，不因 Region 同名直接执行远端 binding。
+任务切换时不把上一任务的动作拒绝带入当前 task。若当前位置已经是当前 Operation 的来源 State，且模型提出的动作类型
+和 target 正好命中该 Operation，runtime 不允许用 `purpose=route` 和空 ref 投递；它要求改为
+`purpose=execute + 当前本地 operation_ref`，避免真实功能点击只记成导航而无法结算。
 
 调度器先完成所有 `pending` 任务；之后按同样的图距离依次重新派发 `deferred`。主 Agent 到达来源后若操作已经可用就直接执行；
 若仍缺少前置，可用 `route` 完成必要的局部准备，再执行原操作。这样推后不是永久 gap，也不会抢占当前可用任务。

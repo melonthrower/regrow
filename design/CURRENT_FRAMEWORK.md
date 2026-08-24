@@ -130,6 +130,9 @@ New Alarm/New Timer 的 Dialog Header、只配对 Cancel、拒绝配对两个 Ad
 且已有同一 CanonicalOperation 的可执行本地 Operation/task，Scheduler 改为派发当前 State 的本地 binding，
 Attempt 也必须保存该本地 `operation_ref`；不会用远端 binding 冒充当前证据。当前 binding 为 deferred/不可执行、
 属于另一 Region 或尚未确认 canonical 身份时仍先 `route/recover`，原远端任务保持开放。通往尚未登记主要 Page 的顶层导航按待探索操作登记。
+Scheduler 从远端任务切到当前本地 binding 后，上一任务的动作拒绝和纠正不进入新任务状态栏。当前已经位于任务来源
+State，且 proposed action 的动作类型和 target 正好命中派发 Operation 时，不能用 `purpose=route` 绕开证据绑定；
+必须改报 `purpose=execute` 和当前本地 `operation_ref`。
 精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
 `entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
 新探索内核的页面清点动作不绑定 Operation；`survey / recover / route` 的 `operation_ref` 必须为空，避免把纠正轮或

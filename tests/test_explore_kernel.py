@@ -1683,6 +1683,7 @@ def test_alternating_action_rejections_release_current_task_for_other_work():
     assert ledger.operations[task.operation_id].status == "failed"
     assert ledger.current_task_id == ""
     assert runtime.rejection_streak == 0
+    assert runtime.correction == ""
     assert ledger.events[-1]["kind"] == "operation_rejection_budget_exhausted"
     assert runtime.scheduler.choose(ledger).task_id == another.task_id
 
@@ -1892,6 +1893,48 @@ def test_active_task_uses_current_canonical_binding_without_route():
     assert runtime.ledger.operations["o2"].status == "verified"
     assert runtime.ledger.operations["o1"].status == "recorded"
     assert held.status == "done"
+
+
+def test_current_binding_context_drops_previous_task_rejection():
+    ledger, held = _ledger_with_current_canonical_binding()
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.app_name = "clocks"
+    runtime.platform = "desktop"
+    runtime.pending_attempt_id = ""
+    runtime.state_identity_rechecks = set()
+    runtime.correction = "当前 State 没有本地 binding，请先 route。"
+    runtime.rejection_task_id = held.task_id
+    runtime.rejection_issue = runtime.correction
+    runtime.rejection_streak = 1
+
+    task = TaskScheduler().choose(ledger)
+    context = runtime._context(task, "target")
+
+    assert task.task_id == "t-current"
+    assert "必须修正" not in context["状态栏"]
+    assert "请先 route" not in context["状态栏"]
+
+
+def test_task_target_at_source_state_cannot_be_mislabeled_as_route():
+    ledger, _held = _ledger_with_current_canonical_binding()
+    task = TaskScheduler().choose(ledger)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "desktop"
+    runtime.ledger = ledger
+    action = parse_turn(_turn(
+        screen={**_known_screen(), "state_ref": "s2", "state_name": "运行状态"},
+        action={
+            "kind": "click", "purpose": "route", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "",
+        },
+    ), has_pending_action=False).action
+
+    issue = runtime._validate_action(task, action)
+
+    assert "purpose=execute" in issue
+    assert "operation_ref=o2" in issue
 
 
 def test_active_task_routes_when_current_canonical_binding_is_deferred():

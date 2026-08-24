@@ -270,6 +270,10 @@ class ExplorationRuntime:
 
     def _context(self, task: Optional[Task], system_scope: str) -> Dict[str, Any]:
         graph = known_graph(self.ledger)
+        correction = self.correction
+        if (self.rejection_task_id
+                and (task is None or task.task_id != self.rejection_task_id)):
+            correction = ""
         recheck_state_id = next((
             state_id
             for attempt_id, state_id in getattr(
@@ -295,7 +299,7 @@ class ExplorationRuntime:
                 task,
                 system_scope=system_scope,
                 pending_attempt_id=self.pending_attempt_id,
-                correction=self.correction,
+                correction=correction,
                 rejection_count=(
                     self.rejection_streak
                     if task is not None
@@ -607,8 +611,8 @@ class ExplorationRuntime:
             consecutive_count=count,
             reason=reason,
         )
-        self.correction = reason
         self._clear_action_rejections()
+        self.correction = ""
         return True
 
     def _region_identity_payload(
@@ -1426,12 +1430,14 @@ class ExplorationRuntime:
             }
             if (action.purpose == "route"
                     and self.ledger.current_state_id in source_states
-                    and action.operation_ref == task.operation_id
                     and operation is not None
-                    and action.kind == operation.action):
+                    and action.kind == operation.action
+                    and (action.operation_ref == task.operation_id
+                         or action.target == operation.target)):
                 return (
                     f"当前已在操作 {task.operation_id} 的来源状态；若正在执行派发的"
-                    f"“{operation.action} {operation.target}”，请使用 purpose=execute。"
+                    f"“{operation.action} {operation.target}”，请使用 "
+                    f"purpose=execute、operation_ref={task.operation_id}。"
                     "route 只用于尚未到达来源状态的中间步骤。"
                 )
             if action.purpose == "execute" and action.operation_ref != task.operation_id:

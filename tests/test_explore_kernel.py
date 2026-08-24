@@ -734,78 +734,6 @@ def test_confirmed_region_infers_exact_non_generic_operation_identity():
         for item in merged.events)
 
 
-def test_region_review_infers_single_variant_menu_operation_identity():
-    ledger = ExplorationLedger()
-    ledger.regions["r1"] = Region(
-        "r1", "Application Menu", "稳定应用菜单",
-        operation_ids=["o1", "o3"], occurrence_ids=["ro1", "ro3"],
-        variant_ids=["rv1", "rv3"],
-        canonical_operation_ids=["co1", "co3"],
-    )
-    ledger.regions["r2"] = Region(
-        "r2", "Application Menu", "当前状态应用菜单",
-        operation_ids=["o2"], occurrence_ids=["ro2"],
-        variant_ids=["rv2"], canonical_operation_ids=["co2"],
-    )
-    for occurrence_id, region_id, state_id, variant_id in (
-        ("ro1", "r1", "s1", "rv1"),
-        ("ro2", "r2", "s2", "rv2"),
-        ("ro3", "r1", "s3", "rv3"),
-    ):
-        ledger.occurrences[occurrence_id] = RegionOccurrence(
-            occurrence_id, region_id, state_id, "Application Menu",
-            "右上角应用菜单按钮", variant_id)
-        ledger.region_variants[variant_id] = RegionVariant(
-            variant_id, region_id, [occurrence_id],
-            ["o" + occurrence_id[2:]])
-    for operation_id, region_id, occurrence_id, variant_id, canonical_id in (
-        ("o1", "r1", "ro1", "rv1", "co1"),
-        ("o2", "r2", "ro2", "rv2", "co2"),
-        ("o3", "r1", "ro3", "rv3", "co3"),
-    ):
-        ledger.operations[operation_id] = Operation(
-            operation_id, region_id, "click", "菜单按钮", "pending",
-            source_occurrence_ids=[occurrence_id], variant_id=variant_id,
-            canonical_operation_id=canonical_id)
-        ledger.canonical_operations[canonical_id] = CanonicalOperation(
-            canonical_id, region_id, "click", "菜单按钮", [operation_id])
-
-    runtime = object.__new__(ExplorationRuntime)
-    runtime.ledger = ledger
-    runtime._apply_region_identity_result(
-        result={"decisions": [{
-            "current_region_ref": "r2",
-            "decision": "reuse",
-            "component_relation": "same_complete_component",
-            "causal_relation": "none",
-            "known_region_ref": "r1",
-            "shared_operations": [],
-            "reason": "完整截图确认是同一应用菜单组件。",
-        }]},
-        payload={
-            "current_regions": [{
-                "current_region_ref": "r2", "current_variant_ref": "rv2",
-                "operations": [{
-                    "operation_ref": "o2", "scope": "element",
-                    "action": "click", "direction": "", "target": "菜单按钮",
-                }],
-            }],
-            "known_region_candidates": [{
-                "known_region_ref": "r1", "known_variant_ref": "rv1",
-                "operations": [{
-                    "operation_ref": "o1", "scope": "element",
-                    "action": "click", "direction": "", "target": "菜单按钮",
-                }],
-            }],
-        },
-        allowed_known={"r1"},
-        current_region_ids=["r2"],
-    )
-
-    assert runtime.ledger.operations["o2"].canonical_operation_id == "co1"
-    assert runtime.ledger.operations["o3"].canonical_operation_id == "co3"
-
-
 def test_region_card_similarity_keeps_inverse_operations_distinct():
     shared = {
         "left_name": "Workspace toolbar",
@@ -931,6 +859,11 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "reuse_level" in captured["system_prompt"]
     assert "只共享 canonical 身份" in captured["system_prompt"]
     assert "owner scope + 动作 + direction" in captured["system_prompt"]
+    assert "动作 + 作用对象 + 直接效果" in captured["system_prompt"]
+    assert "provisional canonical_operation_ref" in captured["system_prompt"]
+    assert "依赖来源 State 或导航栈" in captured["system_prompt"]
+    assert "不同业务对象的 Add、Save、Delete" in captured["system_prompt"]
+    assert "主 Agent 只列当前 Variant 的本地事实" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "共享局部上下文和变化边界" not in (
         captured["user_prompt"])
@@ -1495,6 +1428,10 @@ def test_active_task_uses_current_canonical_binding_without_route():
         def save_attempt_before(attempt_id, _screenshot):
             return f"action_attempts/{attempt_id}/before.png"
 
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
     class _Env:
         @staticmethod
         def step(_primitive, pause):
@@ -1504,6 +1441,7 @@ def test_active_task_uses_current_canonical_binding_without_route():
     runtime = object.__new__(ExplorationRuntime)
     runtime.platform = "desktop"
     runtime.ledger = ledger
+    runtime.scheduler = scheduler
     runtime.artifacts = _Artifacts()
     runtime.env = _Env()
     runtime.actions_used = 0
@@ -1511,6 +1449,7 @@ def test_active_task_uses_current_canonical_binding_without_route():
     runtime.pending_before = b""
     runtime.confirmed_state_id = "s2"
     runtime.confirmed_screenshot = _png("white")
+    runtime.state_identity_rechecks = set()
 
     assert runtime._validate_action(task, action) == ""
     runtime._execute(task=task, action=action, screenshot=_png("white"))
@@ -1519,8 +1458,29 @@ def test_active_task_uses_current_canonical_binding_without_route():
     assert attempt.source_state_id == "s2"
     assert attempt.action["operation_ref"] == "o2"
 
-    scheduler.settle(
-        runtime.ledger, task, result="completed", reason="菜单已打开。")
+    settled_turn = parse_turn(
+        _turn(
+            screen={
+                **_known_screen(), "state_ref": "s2", "state_name": "运行状态",
+            },
+            previous={
+                "attempt_ref": attempt.attempt_id,
+                "outcome": "success",
+                "task_result": "completed",
+                "visible_result": "菜单已打开。",
+                "corrected_target": "",
+                "reason": "前后图确认当前本地菜单按钮已执行。",
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id=attempt.attempt_id,
+    )
+    runtime._settle_pending(
+        settled_turn, screenshot=_png("blue"), frame_ref="screenshots/after.png")
+    assert attempt.after_ref == "action_attempts/a1/after.png"
+    assert attempt.action["operation_ref"] == "o2"
+    assert runtime.ledger.operations["o2"].result == (
+        "前后图确认当前本地菜单按钮已执行。")
     assert scheduler.choose(runtime.ledger) is None
     assert runtime.ledger.operations["o2"].status == "verified"
     assert runtime.ledger.operations["o1"].status == "recorded"
@@ -1544,6 +1504,34 @@ def test_active_task_routes_when_current_canonical_binding_is_deferred():
 
     assert task is held
     assert "请先用 route" in runtime._validate_action(task, action)
+
+
+@pytest.mark.parametrize("boundary", ["cross_region", "unconfirmed_canonical"])
+def test_active_task_does_not_switch_without_same_region_confirmed_canonical(
+    boundary,
+):
+    ledger, held = _ledger_with_current_canonical_binding()
+    if boundary == "cross_region":
+        ledger.regions["r2"] = Region(
+            "r2", "Other Region", "不同规范区块",
+            operation_ids=["o2"], occurrence_ids=["ro2"],
+            variant_ids=["rv2"], element_ids=["el2"])
+        ledger.regions["r1"].operation_ids.remove("o2")
+        ledger.regions["r1"].occurrence_ids.remove("ro2")
+        ledger.regions["r1"].variant_ids.remove("rv2")
+        ledger.regions["r1"].element_ids.remove("el2")
+        ledger.operations["o2"].region_id = "r2"
+        ledger.occurrences["ro2"].region_id = "r2"
+        ledger.region_variants["rv2"].region_id = "r2"
+        ledger.elements["el2"].region_id = "r2"
+    else:
+        ledger.canonical_operations["co1"].operation_ids.remove("o2")
+        ledger.canonical_operations["co2"] = CanonicalOperation(
+            "co2", "r1", "click", "开始按钮", ["o2"])
+        ledger.operations["o2"].canonical_operation_id = "co2"
+
+    assert TaskScheduler().choose(ledger) is held
+    assert ledger.current_task_id == held.task_id
 
 
 def test_operation_kind_mismatch_names_the_only_valid_choices():

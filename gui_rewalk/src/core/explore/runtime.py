@@ -34,7 +34,6 @@ from .regions import (
     merge_operation_identity,
     merge_region_identity,
     region_card_similarity,
-    single_variant_exact_operation_pair,
     shortlist_region_candidate_occurrences,
 )
 from .scope import ScopeGuard
@@ -1113,16 +1112,6 @@ class ExplorationRuntime:
             for region in payload["known_region_candidates"]
             for operation in region["operations"]
         }
-        current_variant_owner = {
-            region["current_region_ref"]: str(
-                region.get("current_variant_ref") or "")
-            for region in payload["current_regions"]
-        }
-        known_variant_owner = {
-            region["known_region_ref"]: str(
-                region.get("known_variant_ref") or "")
-            for region in payload["known_region_candidates"]
-        }
         for item in decisions:
             if not isinstance(item, dict):
                 raise ValueError("each Region decision must be an object")
@@ -1213,15 +1202,6 @@ class ExplorationRuntime:
                         operation_result_texts.setdefault(
                             known, {})[current_operation] = (
                                 known_operation_results[known_operation])
-                inferred_pair = single_variant_exact_operation_pair(
-                    self.ledger,
-                    current_variant_id=current_variant_owner.get(current, ""),
-                    known_variant_id=known_variant_owner.get(known, ""),
-                )
-                if inferred_pair is not None and inferred_pair[0] not in mapped:
-                    mapped[inferred_pair[0]] = inferred_pair[1]
-                    operation_levels.setdefault(
-                        known, {})[inferred_pair[0]] = "identity"
             elif decision not in {"separate", "uncertain"}:
                 raise ValueError("invalid Region identity decision")
             elif decision == "separate" and component_relation not in {

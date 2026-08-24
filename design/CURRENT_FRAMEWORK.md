@@ -117,6 +117,11 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 任一 binding verified 后，该逻辑任务完成，其他 Stage 的 pending/deferred/failed binding 不再重复显示或阻塞完成，
 但原始记录不删除。模态解除后也不新建副本，Scheduler 使用同一逻辑任务中当前 Stage 已有的可执行 binding。
 完成报告以 `tasks/task_bindings` 分别显示逻辑任务数和本地证据数。
+一个真实 `route` Attempt 还可顺路满足另一个逻辑任务：runtime 只按精确 `action + target` 召回最多三个其他开放
+CanonicalOperation，同一次主 Agent 前后图结算仅能从该候选集回传 `previous_action.satisfied_operation_refs`。
+只有 outcome=success、target 未更正且 ref 属于候选时，框架才关闭候选组、把开放 binding 记为 recorded，并用
+`canonical_operation_task_satisfied` 事件关联原 Attempt；当前主任务不切换，本地 Operation 不冒充 verified，
+也不增加 Reviewer 或模型调用。
 2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
 菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
 只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，

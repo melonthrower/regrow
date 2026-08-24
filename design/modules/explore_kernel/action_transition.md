@@ -27,7 +27,10 @@
 若同一规范 Region 在当前 State 已有同一 CanonicalOperation 的可执行本地 binding，Scheduler 会改派该本地 task，
 Agent 随后只用当前本地 `operation_ref` 执行；远端 binding 不会写进本地 Attempt。没有这样的 pending 本地 task、
 binding 已 deferred/不可执行或 canonical 身份未确认时继续 `route/recover`，不能只凭 Region 可见执行远端 Operation。
-路由成功只更新位置与连接，不结算或替换原 Operation 任务。
+路由成功只更新位置与连接，不结算或替换原当前 Operation 任务。若该真实动作的精确 `action + target` 同时命中另一个
+开放 CanonicalOperation，框架会把它作为最多三个“可能顺路完成”候选交给正在结算前后图的主 Agent；只有 success、
+未更正 target 且 Agent 引用当轮候选时，才关闭那个其他逻辑任务。一次 Attempt 因而可同时建立 route Transition 和
+提供另一任务的覆盖证据，但不能靠当前截图、模糊名称或候选外编号记功。
 若已位于来源 State，并以当前 `operation_ref` 和相同动作类型操作派发目标，不能再标为 `route`；框架给出具体纠正，
 要求用 `execute` 结算。这样主导航操作不会因被误标为中间路线而到达目标页后仍保持 active。
 同一操作任务若连续三次以完全相同参数执行且前后图均为 `no_effect`，无论是目标动作还是导航、前置动作，

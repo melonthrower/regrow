@@ -33,6 +33,7 @@ identity。Page 阶段随后复用已有 Page-only Identity specialist，只接�
 - 当前页面已登记内容；
 - 已知 Page/State 身份；只在当前任务不在来源 State、确实需要路由时才附带页面连接；
 - 当前任务最近六条已结算动作；
+- 有待结算动作时，按该 Attempt 精确 `action + target` 召回的最多三个其他开放 CanonicalOperation（若有）；
 - 上一轮一个具体合同错误（若有）。
 
 完整页面清单保存在账本，不在每轮重复输出。待结算动作单独展示，也不进入最近动作造成重复。
@@ -44,6 +45,9 @@ identity。Page 阶段随后复用已有 Page-only Identity specialist，只接�
 主 Agent 的页面清单不含持久区块编号；Region、Variant、本地 Operation 和 canonical Operation 编号由框架分配，
 跨页复用由区块身份模块单独判断。当前页面回显同时给出 `variant_ref`、本地 `operation_ref` 和
 `canonical_operation_ref`，但主 Agent 执行动作仍只引用当前任务的本地 `operation_ref`。
+顺路候选不改变这一执行绑定：主 Agent 只在 `previous_action.satisfied_operation_refs` 中引用框架当轮给出的 canonical ref；
+runtime 要求真实 Attempt success、target 未更正且 ref 属于候选，再关闭候选逻辑任务。没有候选或没有直接前后图证据时
+该数组为空；这不增加模型调用，也不切换当前任务。
 除操作 target 保留截图原文和区分功能所需的最小上下文外，名称、摘要、策略和理由用中文。
 创建、提交、保存、删除或修改业务对象时，target 必须同时写出动作和作用对象；通用按钮原文不能替代功能语义。
 静态提示明确滚动 `direction` 是要查看的内容方向：`down` 查看下方内容，`up` 查看上方内容，不使用手指滑动方向解释。

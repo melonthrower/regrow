@@ -83,6 +83,7 @@ class PreviousActionReport:
     visible_result: str
     corrected_target: str
     reason: str
+    satisfied_operation_refs: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -244,6 +245,19 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
             "previous_action.task_result=completed requires outcome=success "
             "or conclusive no_effect evidence"
         )
+    satisfied_operation_refs = [
+        _text(item, required=True, limit=40)
+        for item in _array(
+            raw.get("satisfied_operation_refs", []),
+            "previous_action.satisfied_operation_refs",
+        )
+    ]
+    if len(satisfied_operation_refs) > 3:
+        raise ValueError(
+            "previous_action.satisfied_operation_refs accepts at most 3 refs")
+    if len(set(satisfied_operation_refs)) != len(satisfied_operation_refs):
+        raise ValueError(
+            "previous_action.satisfied_operation_refs contains duplicates")
     return PreviousActionReport(
         attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
         outcome=outcome,
@@ -251,6 +265,7 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         visible_result=_text(raw.get("visible_result"), required=True),
         corrected_target=_text(raw.get("corrected_target"), limit=200),
         reason=_text(raw.get("reason"), required=True),
+        satisfied_operation_refs=tuple(satisfied_operation_refs),
     )
 
 

@@ -14,6 +14,10 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 本地 Task 仍与这些 Operation binding 一一对应，以保存各 State 的可执行位置、状态和失败证据；对外任务计数和
 `gaps` 则按 `canonical Region + CanonicalOperation` 聚合为一个逻辑操作任务。任一 binding 已 `verified` 时，
 整个逻辑任务完成：其他 Stage 的开放 binding 不再调度，旧 failed binding 仍保留原始证据，但不再单独形成完成 gap。
+真实 `route` 动作也可能在当前任务途中顺路回答另一个开放逻辑任务。框架只按本次 Attempt 的精确
+`action + target` 召回最多三个非当前 CanonicalOperation；主 Agent 已在同一轮查看前后图，只有 outcome=success 且
+直接结果满足候选时才回传候选 ref。runtime 随后关闭该候选组的本地 Task，把开放 binding 记为 `recorded`，并用
+`canonical_operation_task_satisfied` 关联 Attempt；原当前任务保持 active，局部 binding 不伪装成 verified。
 
 ## 生命周期
 

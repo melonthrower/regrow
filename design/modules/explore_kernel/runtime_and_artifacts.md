@@ -4,6 +4,9 @@
 
 `runtime.py` 只编排固定顺序：前景检查、选择任务、调用主 Agent、暂存 Page/State、按需做纯文字 Page 关系复核、
 结算上一动作、写页面清单、按需调用区块身份判断、验证并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
+待结算 Attempt 还会按精确 `action + target` 召回最多三个其他开放 logical Operation 候选；同一次主 Agent 前后图结算可用
+`satisfied_operation_refs` 声明其中已被本次 success 动作顺路满足的项。runtime 在写动作结果前校验候选范围、outcome 和
+target 新鲜度，通过后关闭候选 Task、保留当前主 Task，并写 `canonical_operation_task_satisfied` 事件；不增加 Reviewer。
 
 待结算动作落地且带 `page_report` 时，Page Resolver 先比较来源/邻居/全局 PageCard 与当前提案，不接收截图。
 若它找出另一个已知 Page，且主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，runtime 接受一致结论并继续结算；

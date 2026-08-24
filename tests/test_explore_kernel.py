@@ -886,6 +886,195 @@ def test_deferred_bindings_remain_one_logical_gap_for_final_recheck():
     assert TaskScheduler().choose(ledger).task_id == "t1"
 
 
+def _opportunistic_world_route_runtime():
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page(
+        page_id="p1", name="世界时钟", summary="World 页面",
+        state_ids=["s1"])
+    ledger.pages["p4"] = Page(
+        page_id="p4", name="计时器", summary="Timer 页面",
+        state_ids=["s16"])
+    ledger.states["s1"] = PageState(
+        state_id="s1", page_id="p1", name="空世界时钟",
+        summary="World 空状态", screenshot_ref="screenshots/world.png",
+        survey_complete=True, inventory_passes=1)
+    ledger.states["s16"] = PageState(
+        state_id="s16", page_id="p4", name="两个计时器",
+        summary="Timer 状态", screenshot_ref="screenshots/timer.png",
+        survey_complete=True, inventory_passes=1)
+    ledger.regions["r-nav"] = Region(
+        region_id="r-nav", name="应用主导航栏", summary="共享顶部导航")
+    ledger.regions["r-stopwatch"] = Region(
+        region_id="r-stopwatch", name="秒表入口", summary="当前主任务")
+    ledger.operations["o-world"] = Operation(
+        operation_id="o-world", region_id="r-nav", action="click",
+        target="World 页签", status="deferred",
+        canonical_operation_id="co2")
+    ledger.operations["o-stopwatch"] = Operation(
+        operation_id="o-stopwatch", region_id="r-stopwatch", action="click",
+        target="Stopwatch 页签", status="active",
+        canonical_operation_id="co35")
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        canonical_operation_id="co2", region_id="r-nav", action="click",
+        target="World 页签", operation_ids=["o-world"])
+    ledger.canonical_operations["co35"] = CanonicalOperation(
+        canonical_operation_id="co35", region_id="r-stopwatch",
+        action="click", target="Stopwatch 页签",
+        operation_ids=["o-stopwatch"])
+    ledger.tasks["t-world"] = Task(
+        task_id="t-world", kind="explore_operation", status="deferred",
+        state_id="s16", operation_id="o-world",
+        reason="点击 World 后进入世界时钟页面。", created_seq=1)
+    ledger.tasks["t35"] = Task(
+        task_id="t35", kind="explore_operation", status="active",
+        state_id="s16", operation_id="o-stopwatch",
+        reason="进入秒表页面。", attempt_count=1, created_seq=2)
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s1"
+    ledger.current_task_id = "t35"
+    ledger.attempts["a21"] = ActionAttempt(
+        attempt_id="a21", task_id="t35", source_state_id="s16",
+        purpose="route", action={
+            "kind": "click", "purpose": "route", "target": "World 页签",
+            "point_1000": [375.0, 62.0], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "",
+        }, before_ref="action_attempts/a21/before.png")
+
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a21"
+    runtime.pending_before = _png("white")
+    runtime.state_identity_rechecks = set()
+    runtime.app_name = "clocks"
+    runtime.platform = "Linux"
+    runtime.correction = ""
+    runtime.last_context_task_id = None
+    runtime.rejection_streak = 0
+    runtime.rejection_task_id = ""
+    return runtime
+
+
+def test_route_attempt_offers_exact_open_operation_as_opportunistic_candidate():
+    runtime = _opportunistic_world_route_runtime()
+
+    candidates = [{
+        "canonical_operation_ref": "co2",
+        "action": "click",
+        "target": "World 页签",
+    }]
+    assert runtime._opportunistic_operation_candidates() == candidates
+    assert runtime._context(
+        runtime.ledger.tasks["t35"], "target"
+    )["可能顺路完成的任务"] == candidates
+
+
+def test_route_attempt_can_satisfy_other_operation_without_settling_primary_task():
+    runtime = _opportunistic_world_route_runtime()
+    turn = parse_turn(
+        _turn(
+            screen={
+                **_known_screen(), "page_ref": "p1", "page_name": "世界时钟",
+                "state_ref": "s1", "state_name": "空世界时钟",
+            },
+            previous={
+                "attempt_ref": "a21", "outcome": "success",
+                "task_result": "completed",
+                "visible_result": "点击 World 后进入世界时钟页面。",
+                "reason": "前后图确认顶部 World 页签成功进入 p1。",
+                "satisfied_operation_refs": ["co2"],
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id="a21",
+    )
+
+    assert runtime._validate_opportunistic_satisfaction(
+        turn.previous_action) == ""
+    runtime._settle_pending(
+        turn, screenshot=_png("blue"), frame_ref="screenshots/world.png")
+
+    assert runtime.ledger.tasks["t35"].status == "active"
+    assert runtime.ledger.tasks["t-world"].status == "done"
+    assert runtime.ledger.operations["o-world"].status == "recorded"
+    assert runtime.ledger.current_task_id == "t35"
+    assert runtime.ledger.transitions[-1].attempt_id == "a21"
+    assert any(
+        item["kind"] == "canonical_operation_task_satisfied"
+        and item["payload"]["canonical_operation_ref"] == "co2"
+        and item["payload"]["attempt_ref"] == "a21"
+        and item["payload"]["primary_task_ref"] == "t35"
+        for item in runtime.ledger.events)
+
+
+def test_opportunistic_satisfaction_rejects_unoffered_operation_ref():
+    runtime = _opportunistic_world_route_runtime()
+    report = parse_turn(
+        _turn(
+            screen={
+                **_known_screen(), "page_ref": "p1", "page_name": "世界时钟",
+                "state_ref": "s1", "state_name": "空世界时钟",
+            },
+            previous={
+                "attempt_ref": "a21", "outcome": "success",
+                "task_result": "completed",
+                "visible_result": "点击 World 后进入世界时钟页面。",
+                "reason": "不能借此完成无关任务。",
+                "satisfied_operation_refs": ["co999"],
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id="a21",
+    ).previous_action
+
+    issue = runtime._validate_opportunistic_satisfaction(report)
+
+    assert "co999" in issue
+    assert "候选" in issue
+    assert runtime.ledger.tasks["t-world"].status == "deferred"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "corrected_target", "expected_issue"),
+    [
+        ("no_effect", "", "outcome=success"),
+        ("success", "World 导航按钮", "更正了实际 target"),
+    ],
+)
+def test_opportunistic_satisfaction_requires_successful_uncorrected_action(
+    outcome,
+    corrected_target,
+    expected_issue,
+):
+    runtime = _opportunistic_world_route_runtime()
+    report = parse_turn(
+        _turn(
+            screen={
+                **_known_screen(), "page_ref": "p1", "page_name": "世界时钟",
+                "state_ref": "s1", "state_name": "空世界时钟",
+            },
+            previous={
+                "attempt_ref": "a21", "outcome": outcome,
+                "task_result": "retry",
+                "visible_result": "检查本次 World 导航结果。",
+                "corrected_target": corrected_target,
+                "reason": "只有成功且目标未更正的动作才能顺路记功。",
+                "satisfied_operation_refs": ["co2"],
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id="a21",
+    ).previous_action
+
+    assert expected_issue in runtime._validate_opportunistic_satisfaction(report)
+
+
 def test_region_candidates_include_earlier_regions_from_same_page():
     ledger = _seed_ledger()
     for state_id, region_id, occurrence_id, name in [

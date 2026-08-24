@@ -106,6 +106,7 @@ class ExplorationRuntime:
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.external_recovery_attempts = 0
+        self.state_identity_rechecks: set[tuple[str, str]] = set()
 
     def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
         if task is None:
@@ -220,6 +221,12 @@ class ExplorationRuntime:
 
     def _context(self, task: Optional[Task], system_scope: str) -> Dict[str, Any]:
         graph = known_graph(self.ledger)
+        recheck_state_id = next((
+            state_id
+            for attempt_id, state_id in getattr(
+                self, "state_identity_rechecks", set())
+            if attempt_id == self.pending_attempt_id
+        ), "")
         needs_route = bool(
             task is not None
             and self.ledger.current_state_id not in task_source_states(
@@ -227,7 +234,7 @@ class ExplorationRuntime:
         )
         if not needs_route:
             graph["connections"] = []
-        return {
+        context = {
             "图片": (
                 ["图1：待结算动作前完整截图", "图2：当前最新完整截图"]
                 if self.pending_attempt_id else ["图1：当前最新完整截图"]
@@ -253,6 +260,10 @@ class ExplorationRuntime:
             "当前任务最近动作": recent_actions(
                 self.ledger, task_id=task.task_id if task else ""),
         }
+        if recheck_state_id:
+            context["候选旧 State 已登记内容"] = current_page_record(
+                self.ledger, state_id=recheck_state_id)
+        return context
 
     def _settle_pending(
         self,
@@ -432,6 +443,10 @@ class ExplorationRuntime:
             after_ref=frame_ref,
         )
         self._fail_exhausted_task(task)
+        self.state_identity_rechecks = {
+            item for item in self.state_identity_rechecks
+            if item[0] != attempt.attempt_id
+        }
         self.pending_attempt_id = ""
         self.pending_before = b""
 
@@ -1583,32 +1598,55 @@ class ExplorationRuntime:
                     self.artifacts.checkpoint(self.ledger)
                     continue
             bound_state = location.ledger.states.get(location.state_id)
-            if (self.pending_attempt_id
-                    and turn.screen.identity == "known"
-                    and turn.page_report is not None
-                    and bound_state is not None
-                    and bound_state.survey_complete
-                    and self._page_report_materially_differs(
-                        location.ledger,
-                        state_id=location.state_id,
-                        report=turn.page_report,
-                    )):
-                page = location.ledger.pages[bound_state.page_id]
-                self.correction = (
-                    f"当前截图仍属于页面 {page.page_id}（{page.name}），但可见 "
-                    f"Region/Operation 结构与已完成状态 {bound_state.state_id} "
-                    "不同，不能把新结构加性写入旧 State。请改用 "
-                    f"identity=new_state、page_ref={page.page_id}、state_ref=''，"
-                    "并提交当前截图的完整 page_report。待结算动作保持不变。"
+            material_known_state_conflict = bool(
+                self.pending_attempt_id
+                and turn.screen.identity == "known"
+                and turn.page_report is not None
+                and bound_state is not None
+                and bound_state.survey_complete
+                and self._page_report_materially_differs(
+                    location.ledger,
+                    state_id=location.state_id,
+                    report=turn.page_report,
                 )
-                self.ledger.event(
-                    "known_state_material_structure_rejected",
-                    attempt_id=self.pending_attempt_id,
-                    page_id=page.page_id,
-                    state_id=bound_state.state_id,
-                )
-                self.artifacts.checkpoint(self.ledger)
-                continue
+            )
+            if material_known_state_conflict:
+                recheck_key = (self.pending_attempt_id, location.state_id)
+                if recheck_key in self.state_identity_rechecks:
+                    location.ledger.event(
+                        "known_state_partition_drift_ignored",
+                        attempt_id=self.pending_attempt_id,
+                        page_id=bound_state.page_id,
+                        state_id=bound_state.state_id,
+                        reason=(
+                            "主 Agent 在一次明确 State 身份重判后仍确认 known；"
+                            "复用旧 State 的持久 Region，并忽略重复 page_report。"
+                        ),
+                    )
+                else:
+                    self.state_identity_rechecks.add(recheck_key)
+                    page = location.ledger.pages[bound_state.page_id]
+                    self.correction = (
+                        f"当前截图被报告为已知状态 {bound_state.state_id}"
+                        f"（{bound_state.name}），但重复 page_report 的 Region/Operation "
+                        "结构与该状态的持久清单不同。这只触发一次 State Identity "
+                        "重判，不表示 Region 分块不同就一定是新 State。请比较当前"
+                        "可见操作集合：若仍是同一状态，请继续使用 "
+                        f"identity=known、page_ref={page.page_id}、"
+                        f"state_ref={bound_state.state_id}，并令 page_report=null；"
+                        "若确有新的弹窗、面板或操作集合，请改用 "
+                        f"identity=new_state、page_ref={page.page_id}、"
+                        "state_ref='' 并提交完整 page_report。待结算动作保持不变。"
+                    )
+                    self.ledger.event(
+                        "known_state_material_structure_rejected",
+                        attempt_id=self.pending_attempt_id,
+                        page_id=page.page_id,
+                        state_id=bound_state.state_id,
+                        state_identity_recheck=1,
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
             previous_state = self.ledger.states.get(
                 self.ledger.current_state_id)
             created_state = location.ledger.states.get(location.state_id)
@@ -1687,6 +1725,7 @@ class ExplorationRuntime:
                 redundant_page_report_ignored = True
 
             if (redundant_page_report_ignored
+                    and turn.previous_action is None
                     and turn.action is None
                     and not turn.current_task_result):
                 issue = (

@@ -8,8 +8,10 @@
 待结算动作落地且带 `page_report` 时，Page Resolver 先比较来源/邻居/全局 PageCard 与当前提案，不接收截图。
 若它确认主要功能目的地不同、找出另一个已知 Page，或无法确定，runtime 都在写账和结算前给主 Agent具体纠正，保留同一个
 ActionAttempt 供下一轮重新报告。这样共享应用外壳不会把新 Page 降成旧 Page 的 State，也不会为关系复核重复传多张截图。
-随后，若一个已完成 known State 收到材料上不同的完整 Region 组合，结构保护会要求 `new_state`，不把新 occurrence
-写入旧布局。Page Resolver 判断 Page，结构保护只保证 State 不被污染，两者不代替 Region Reviewer。
+随后，若一个已完成 known State 收到材料上不同的完整 Region 组合，runtime 先拒绝该重复清单并触发一次 State Identity
+重判；重判上下文按需附带候选旧 State 的持久 Region/Element/Operation 记录。再次确认 `known` 时丢弃新分块并复用旧
+State，确认 `new_state` 时才接受新清单。Page Resolver 判断 Page，这条保护只防止 State 被加性污染，不以 Region 差异
+直接决定 State，也不代替 Region Reviewer。
 
 区块身份调用先用文字/操作结构把候选限制到最多两个代表 State，再把当前和 shortlist occurrence 所属的
 `RegionVariant`、本地 Operation 及完整截图交给 Reviewer；候选代表 State 中
@@ -46,7 +48,7 @@ runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“�
 才按同一规则停止，因此可用于 Terminal/Thunderbird 等零动作只读图生成。
 操作任务若连续四次收到同一条动作合同拒绝，则无需等待全局模型轮数耗尽：runtime 将该任务记为 `failed`、保存拒绝次数和
 原因并调度下一项。被拒轮不生成 ActionAttempt、截图动作证据或连接。
-已完成清点的已知 State 在操作任务期间重报 `page_report` 时仍只忽略清单；但若同轮也没有 action 或
+已完成清点的已知 State 在操作任务期间重报 `page_report` 时仍只忽略清单；但若同轮也没有前一动作结算、action 或
 `current_task_result`，runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止“重复清单、等待下一轮”无限空转。
 活动 Operation 的其余回复也使用同一进展不变量：没有前一动作结算、账本新增、GUI 动作和任务结算的轮次一律拒绝，
 不通过关键词或应用状态猜测模型意图。

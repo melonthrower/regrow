@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-23
+最后更新：2026-08-24
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -68,7 +68,10 @@ Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalO
 待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。Page 确定后，Region Reviewer 的候选先用文字/Operation
 结构 shortlist 到最多两个代表 State，再传完整截图确认；Reviewer 已确认 Region 相同后，完全相同且非通用的唯一
 Operation 签名可确定性共享 canonical 身份，Add/More/Save/Delete 等通用命令仍要求显式判断。
-已完成 known State 若收到材料上不同的 Region 组合，也会在写账前要求新 State，避免把互斥布局累积成并集。
+已完成 known State 若收到材料上不同的 Region 组合，不会据此直接改判 State。runtime 先拒绝该重复清单并让主 Agent
+做一次 State Identity 重判；重判上下文只在该轮附带候选旧 State 的持久 Region/Element/Operation 记录。若仍确认
+`known`，runtime 忽略新分块、复用旧 State；若确认 `new_state`，才接受完整清单。这样既不把互斥布局累积成并集，
+也不让 Region 分块漂移反向决定 State 身份。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /
 trigger_or_result / different_component / uncertain` 结构关系，再决定 Region 是否复用。若当前截图把一个已知完整组件
 拆成多个区块，只有至少两个 `reconstructing_fragment` 共同指向同一 Region 才接受；runtime 随后把它们合成该

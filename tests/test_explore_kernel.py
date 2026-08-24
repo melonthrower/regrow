@@ -3082,6 +3082,84 @@ def test_pending_landing_rejects_material_structure_on_completed_known_state(
         for item in runtime.ledger.events)
 
 
+def test_known_state_partition_drift_is_rechecked_once_then_ignored(tmp_path):
+    split_report = {
+        "regions": [
+            {
+                "name": "秒表显示区",
+                "summary": "显示当前计时数字。",
+                "operations": [],
+            },
+            {
+                "name": "秒表控制区",
+                "summary": "提供开始计时操作。",
+                "operations": [{
+                    "action": "click",
+                    "target": "开始按钮",
+                    "handling": "explore",
+                    "reason": "开始计时并观察状态变化。",
+                }],
+            },
+        ],
+        "survey_complete": True,
+        "coverage_note": "同一秒表画面被重新描述成两个区块。",
+    }
+    previous = {
+        "attempt_ref": "a1",
+        "outcome": "success",
+        "task_result": "completed",
+        "visible_result": "点击后仍显示已登记的秒表状态。",
+        "corrected_target": "",
+        "reason": "前后图确认已返回旧状态。",
+    }
+    first = _turn(screen=_new_screen(), page_report=_report())
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    first_known = _turn(
+        screen=_known_screen(), page_report=split_report, previous=previous)
+    confirmed_known = _turn(
+        screen=_known_screen(), page_report=split_report, previous=previous,
+        finish=True)
+    fallback = _turn(
+        screen=_known_screen(), previous=previous, finish=True)
+    agent = _Agent([
+        (first, False), (execute, False), (first_known, True),
+        (confirmed_known, True), (fallback, True),
+    ])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert len(agent.contexts) == 4
+    candidate = agent.contexts[3]["候选旧 State 已登记内容"]
+    assert candidate["state_ref"] == "s1"
+    assert len(candidate["regions"]) == 1
+    assert len(runtime.ledger.states) == 1
+    assert runtime.ledger.attempts["a1"].target_state_id == "s1"
+    assert len(runtime.ledger.states["s1"].region_occurrence_ids) == 1
+    assert sum(
+        item["kind"] == "known_state_material_structure_rejected"
+        for item in runtime.ledger.events) == 1
+    assert any(
+        item["kind"] == "known_state_partition_drift_ignored"
+        for item in runtime.ledger.events)
+
+
 def test_pending_new_state_is_rejected_when_text_resolver_finds_new_page(
         tmp_path):
     records_report = {

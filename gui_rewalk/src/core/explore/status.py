@@ -106,9 +106,13 @@ def render_status_bar(
     return "\n".join(lines)
 
 
-def current_page_record(ledger: ExplorationLedger) -> Dict[str, Any]:
-    state = ledger.states.get(ledger.current_state_id)
-    page = ledger.pages.get(ledger.current_page_id)
+def current_page_record(
+    ledger: ExplorationLedger,
+    *,
+    state_id: str = "",
+) -> Dict[str, Any]:
+    state = ledger.states.get(state_id or ledger.current_state_id)
+    page = ledger.pages.get(state.page_id if state else "")
     if page is None or state is None:
         return {}
     regions: List[Dict[str, Any]] = []

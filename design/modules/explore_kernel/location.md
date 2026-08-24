@@ -42,8 +42,11 @@ Resolver 只回答 `same_page / different_page / uncertain`：共享 Sidebar、T
 操作任务期间无动作地提前报告预期 State，或无动作地报告另一个 Page，框架仍拒绝写账；精确命中已有编号的枚举误写不受影响。
 
 已完成 State 还受一条结构污染保护：若主 Agent 把动作后的截图绑定到该旧 State，但新 `page_report` 与旧 occurrence 的
-名称、摘要和 Operation target 无法达到保守的一对一材料匹配，runtime 要求建立 `new_state`，不会把新组合加性并入旧
-State。该检查不决定 Page 或 Region 身份，只阻止一个已完成 State 逐次累积成多个互斥布局的并集。
+名称、摘要和 Operation target 无法达到保守的一对一材料匹配，runtime 不会把新组合加性写入旧 State，也不会仅凭 Region
+差异直接要求 `new_state`。它保留同一个待结算动作，并只让主 Agent做一次 State Identity 重判；该轮额外提供候选旧 State
+已经保存的完整 Region、Element 和 Operation 记录。若主 Agent仍确认精确 `known`，runtime 丢弃重复 `page_report`、复用
+旧 State 的持久清单并继续结算；若改报 `new_state`，才登记新结构。该检查只保护写入边界，不决定 Page 或 Region 身份，
+也不会因同一截图的不同分块措辞无限重试。
 
 ## 当前限制
 

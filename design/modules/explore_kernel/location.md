@@ -65,3 +65,7 @@ Page Identity 的 `uncertain`、State locator 的 unresolved、shortlist 漏掉�
 或模型异常都使 resume 以 `resume_location_unresolved` fail closed；位置确认前不修改旧 ledger。Page Identity 明确返回
 `new` 时不调用 State 阶段，旧 ledger 继续加载但当前位置留空，下一轮只允许普通流程登记真实新 Page。该截图必须是当前运行环境的真实 observation，
 脱离实机的保存图片只能用于只读定位探针，不能据此执行后续 GUI 动作。
+
+上述定位只在 `ScopeGuard.check()==target` 后运行。若初始前景为 external/unknown，runtime 先调用一次现有
+`ScopeGuard.recover()` 并使用恢复后的 fresh observation；再次检查仍非 target 时返回 `resume_scope_unresolved`，不读取
+ledger 候选图、不调用 Page/State shortlist，也不写 checkpoint。

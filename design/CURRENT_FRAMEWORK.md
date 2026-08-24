@@ -154,6 +154,8 @@ Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的�
 由普通首帧流程登记新 Page；uncertain/unresolved 失败不改旧账本。定位成功后保留
 done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pending 的 ActionAttempt 改记 uncertain，所属任务
 成为 failed gap，避免重复执行可能已生效的动作。截图编号从旧最大值继续，旧 completion 归档后再写新结果。
+任何 resume locator 调用之前，ScopeGuard 必须先把前景确认成 `target`；一次现有 focus/relaunch 恢复后仍为
+`external/unknown` 时以 `resume_scope_unresolved` 停止，不能把 Settings 等外部截图送入目标 App 的 Page shortlist。
 最近动作已经结算后，若当前操作仍有具体阻挡或已被多次真实尝试证伪，主 Agent 可用短字段
 `current_task_result=deferred/failed` 释放当前任务；无动作的成功结算仍被禁止。
 Qwen 偶尔会把完整实际回答包在 `{"type":"object","properties":...}` 的 Schema 外壳中。适配器只取出

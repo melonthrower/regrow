@@ -2089,8 +2089,22 @@ def run(
         desktop_window_owner=desktop_window_owner,
         relaunch_fn=relaunch_fn,
     )
+    resume_observation = dict(initial_obs or {})
     if str(resume_path or "").strip():
-        screenshot = initial_obs.get("screenshot")
+        if runtime.scope.check() != "target":
+            recovered = runtime.scope.recover()
+            if isinstance(recovered, dict):
+                resume_observation = dict(recovered)
+        if runtime.scope.check() != "target":
+            return ExplorationResult(
+                status="partial",
+                stop_reason="resume_scope_unresolved",
+                actions_used=0,
+                model_turns=0,
+                output_root=output_root,
+                gaps=(runtime.scope.last_reason or "resume scope unresolved",),
+            )
+        screenshot = resume_observation.get("screenshot")
         if (not isinstance(screenshot, (bytes, bytearray))
                 or not screenshot
                 or not runtime.restore(str(resume_path), bytes(screenshot))):
@@ -2102,7 +2116,7 @@ def run(
                 output_root=output_root,
                 gaps=(runtime.resume_error or "resume location unresolved",),
             )
-    return runtime.run(initial_obs)
+    return runtime.run(resume_observation)
 
 
 __all__ = ["ExplorationResult", "ExplorationRuntime", "run"]

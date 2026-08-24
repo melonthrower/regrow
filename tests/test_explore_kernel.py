@@ -3436,6 +3436,73 @@ def test_top_level_modular_run_restores_before_exploring(tmp_path, monkeypatch):
     assert agent.contexts[0]["当前任务"]["kind"] == "completion_check"
 
 
+def test_top_level_resume_recovers_target_scope_before_location(
+    tmp_path, monkeypatch,
+):
+    ledger = _seed_ledger()
+    task = ledger.operation_task("o1")
+    task.status = "done"
+    ledger.operations["o1"].status = "recorded"
+    ledger.current_task_id = ""
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    target = _png("white")
+    (tmp_path / "screenshots" / "first.png").write_bytes(target)
+    external = _png("black")
+    agent = _Agent([(_turn(screen=_known_screen(), finish=True), False)])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime._build_explorer_agent",
+        lambda **_kwargs: agent)
+    checks = iter(["external", "target", "target"])
+    recoveries = []
+    monkeypatch.setattr(ScopeGuard, "check", lambda _self: next(checks))
+    monkeypatch.setattr(
+        ScopeGuard, "recover",
+        lambda _self: recoveries.append(True) or {"screenshot": target})
+
+    result = run_exploration(
+        env=_Env(external, external), app_name="clocks", output_root=str(tmp_path),
+        initial_obs={"screenshot": external}, model="fixture", transport_agent=None,
+        max_actions=10, backend="codex_cli",
+        resume_path=str(tmp_path / "exploration_ledger.json"),
+    )
+
+    assert result.status == "complete"
+    assert recoveries == [True]
+    assert agent.contexts[0]["当前页面已登记内容"]["state_ref"] == "s1"
+
+
+def test_top_level_resume_scope_failure_does_not_read_or_mutate_ledger(
+    tmp_path, monkeypatch,
+):
+    ledger = _seed_ledger()
+    path = tmp_path / "exploration_ledger.json"
+    ledger.save(path)
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    (tmp_path / "screenshots" / "first.png").write_bytes(_png("white"))
+    before = path.read_bytes()
+    agent = _ResumeLocationAgent(None, None)
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime._build_explorer_agent",
+        lambda **_kwargs: agent)
+    monkeypatch.setattr(ScopeGuard, "check", lambda _self: "external")
+    monkeypatch.setattr(
+        ScopeGuard, "recover", lambda _self: {"screenshot": _png("black")})
+
+    result = run_exploration(
+        env=_Env(_png("black"), _png("black")), app_name="clocks",
+        output_root=str(tmp_path), initial_obs={"screenshot": _png("black")},
+        model="fixture", transport_agent=None, max_actions=10,
+        backend="codex_cli", resume_path=str(path),
+    )
+
+    assert result.status == "partial"
+    assert result.stop_reason == "resume_scope_unresolved"
+    assert path.read_bytes() == before
+    assert agent.page_candidate_calls == []
+    assert agent.page_calls == []
+
+
 def test_modular_cli_accepts_exploration_ledger_resume(tmp_path, monkeypatch):
     ledger_path = tmp_path / "exploration_ledger.json"
     ledger_path.write_text("{}", encoding="utf-8")

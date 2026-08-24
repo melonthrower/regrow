@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 import time
 
@@ -37,6 +38,7 @@ from .regions import (
     region_card_similarity,
     shortlist_region_candidate_occurrences,
 )
+from .resume import apply_resume_location, locate_resume_position
 from .scope import ScopeGuard
 from .status import (
     current_page_record,
@@ -108,7 +110,49 @@ class ExplorationRuntime:
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.external_recovery_attempts = 0
+        self.resume_error = ""
         self.state_identity_rechecks: set[tuple[str, str]] = set()
+
+    def restore(self, ledger_path: str, live_screenshot: bytes) -> bool:
+        """Load a modular checkpoint and bind it to the current live frame."""
+        self.resume_error = ""
+        path = Path(ledger_path).resolve()
+        expected = (self.artifacts.root / "exploration_ledger.json").resolve()
+        if path != expected:
+            self.resume_error = "resume ledger must be in the active output root"
+            return False
+        try:
+            candidate = ExplorationLedger.load(path)
+        except (OSError, TypeError, ValueError) as exc:
+            self.resume_error = f"resume ledger unavailable: {type(exc).__name__}"
+            return False
+        located = locate_resume_position(
+            ledger=candidate,
+            artifacts=self.artifacts,
+            live_screenshot=live_screenshot,
+            agent=self.agent,
+        )
+        if not located.ok:
+            self.resume_error = located.reason or "resume location unresolved"
+            return False
+        apply_resume_location(
+            candidate, page_id=located.page_id, state_id=located.state_id)
+        candidate.event(
+            "resume_started",
+            ledger_path=str(path),
+            page_id=located.page_id,
+            state_id=located.state_id,
+            reason=located.reason,
+        )
+        self.ledger = candidate
+        self.actions_used = len(candidate.attempts)
+        self.pending_attempt_id = ""
+        self.pending_before = b""
+        self.confirmed_state_id = located.state_id
+        self.confirmed_screenshot = bytes(live_screenshot)
+        self.artifacts.archive_completion()
+        self.artifacts.checkpoint(self.ledger)
+        return True
 
     def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
         if task is None:
@@ -2023,6 +2067,7 @@ def run(
     backend: str = "qwen_api",
     desktop_window_owner: Any = None,
     relaunch_fn: Any = None,
+    resume_path: str = "",
 ) -> ExplorationResult:
     platform = str(getattr(env, "vm_platform", "desktop") or "desktop")
     agent = _build_explorer_agent(
@@ -2041,6 +2086,19 @@ def run(
         desktop_window_owner=desktop_window_owner,
         relaunch_fn=relaunch_fn,
     )
+    if str(resume_path or "").strip():
+        screenshot = initial_obs.get("screenshot")
+        if (not isinstance(screenshot, (bytes, bytearray))
+                or not screenshot
+                or not runtime.restore(str(resume_path), bytes(screenshot))):
+            return ExplorationResult(
+                status="partial",
+                stop_reason="resume_location_unresolved",
+                actions_used=0,
+                model_turns=0,
+                output_root=output_root,
+                gaps=(runtime.resume_error or "resume location unresolved",),
+            )
     return runtime.run(initial_obs)
 
 

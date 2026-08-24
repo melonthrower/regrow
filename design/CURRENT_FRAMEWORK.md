@@ -87,7 +87,8 @@ State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOp
 任务队列为空后仍有一次最新截图补漏检查，`gaps=[]` 不再单独触发结束。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
 `complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
 `complete/gaps=[]`。该移动 run 首次 bundle 编译暴露同页 Region 别名归属错误，随后用不改写原证据的确定性投影修复
-重编译为 98 个元素、21 个能力。新内核仍没有独立 resume 入口；上述是旧运行证据，不回写历史报告。当前 runtime
+重编译为 98 个元素、21 个能力。新内核可用 `--resume <run/exploration_ledger.json>` 续跑；上述旧运行证据不会因
+新 resume 合同被回写。当前 runtime
 把所有 `failed` 任务显式列入 `gaps`，最终只能得到 `partial`，不会再以结构终态掩盖未完成操作。
 运行结束会把新账本确定性投影到既有正式采集编译器，生成带区块与操作清单的采集图和能力图；编译成功不等于真实遍历通过。
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
@@ -147,6 +148,10 @@ Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的�
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把
 该任务记为 `failed` gap、继续其他任务。所有其他任务结束后以 `terminal_gaps/partial` 收尾，不调用额外 Reviewer，
 也不根据程序像素猜测界面是否已经恢复。
+模块化 resume 先加载 v3/v4 账本并用当前实机最新截图定位已知 Page/State：全局唯一字节命中不调用模型，否则复用
+现有 Page-only Identity，再只在该 Page 内比较 State 截图。定位只能返回已有编号或 unresolved；失败不改旧账本。定位成功后保留
+done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pending 的 ActionAttempt 改记 uncertain，所属任务
+成为 failed gap，避免重复执行可能已生效的动作。截图编号从旧最大值继续，旧 completion 归档后再写新结果。
 最近动作已经结算后，若当前操作仍有具体阻挡或已被多次真实尝试证伪，主 Agent 可用短字段
 `current_task_result=deferred/failed` 释放当前任务；无动作的成功结算仍被禁止。
 Qwen 偶尔会把完整实际回答包在 `{"type":"object","properties":...}` 的 Schema 外壳中。适配器只取出

@@ -62,6 +62,33 @@ def _preserve_android_resume_surface(
         return False
 
 
+def _preserve_desktop_resume_surface(
+    *,
+    env,
+    app_name: str,
+    resume_graph_path: str | None,
+    is_android: bool,
+    is_local_html: bool,
+    desktop_window_owner=None,
+) -> bool:
+    """Keep a live desktop resume surface only after exact window binding."""
+    if (
+        not resume_graph_path
+        or is_android
+        or is_local_html
+        or not str(app_name or "").strip()
+        or desktop_window_owner is None
+    ):
+        return False
+    try:
+        return desktop_window_owner.bind_active(app_name) is True
+    except Exception as exc:
+        logger.warning(
+            "RESUME: desktop window ownership check failed; restarting target "
+            "app instead: %s", exc)
+        return False
+
+
 def _prepare_environment_for_launch(
     *,
     env,
@@ -70,8 +97,10 @@ def _prepare_environment_for_launch(
     is_android: bool,
     is_local_html: bool,
     foreground_check=None,
+    desktop_window_owner=None,
+    preserve_desktop_resume: bool = False,
 ) -> bool:
-    """Reset ordinary starts; preserve only a confirmed Android resume surface."""
+    """Reset ordinary starts; preserve only a confirmed live resume surface."""
     preserve = _preserve_android_resume_surface(
         env=env,
         app_name=app_name,
@@ -80,6 +109,15 @@ def _prepare_environment_for_launch(
         is_local_html=is_local_html,
         foreground_check=foreground_check,
     )
+    if not preserve and preserve_desktop_resume:
+        preserve = _preserve_desktop_resume_surface(
+            env=env,
+            app_name=app_name,
+            resume_graph_path=resume_graph_path,
+            is_android=is_android,
+            is_local_html=is_local_html,
+            desktop_window_owner=desktop_window_owner,
+        )
     if not preserve:
         env.reset()
     return preserve
@@ -193,9 +231,10 @@ def parse_args() -> argparse.Namespace:
                    help="base dir for graph output; each run is saved under "
                         "<result_dir>/<YYYYMMDD>/<app_name>/ (date / app / files)")
     p.add_argument("--resume", default=None, metavar="GRAPH_JSON",
-                   help="Continue an existing traversal: path to a prior "
-                        "graph.json. Its dir becomes the output dir (writes back "
-                         "into the SAME graph), the in-memory dedup/identity ledgers "
+                   help="Continue an existing traversal: legacy modes take a prior "
+                        "graph.json; --modular-explore takes exploration_ledger.json. "
+                        "Its dir becomes the output dir (writes back "
+                        "into the SAME graph), the in-memory dedup/identity ledgers "
                          "are rebuilt from it, and exploration picks up where it "
                          "stopped (already-clicked buttons/sidebars are not re-"
                          "explored). Invalid, missing, or incompatible graphs fail "
@@ -744,10 +783,12 @@ def run_full(args) -> int:
         resume_graph_path=resume_graph_path,
         is_android=is_android,
         is_local_html=is_local_html,
+        desktop_window_owner=desktop_window_owner,
+        preserve_desktop_resume=bool(getattr(args, "modular_explore", False)),
     )
     if preserve_resume_surface:
         logger.info(
-            "RESUME: target Android package is already foreground; "
+            "RESUME: target application is already foreground; "
             "skipping environment reset to preserve the current surface")
     if not is_android and not is_local_html:
         time.sleep(60)
@@ -759,7 +800,7 @@ def run_full(args) -> int:
             and not resume_graph_path
         if preserve_resume_surface:
             logger.info(
-                "RESUME: target Android package is already foreground; "
+                "RESUME: target application is already foreground; "
                 "preserving the current surface without relaunch")
         else:
             logger.info(
@@ -818,6 +859,7 @@ def run_full(args) -> int:
                 backend=args.explore_backend,
                 relaunch_fn=relaunch_fn,
                 desktop_window_owner=desktop_window_owner,
+                resume_path=resume_graph_path or "",
             )
             logger.info(
                 "modular exploration stopped (%s, %s) -> %s",
@@ -925,8 +967,10 @@ def main() -> int:
     if args.modular_explore and args.autonomous_agent:
         logger.error("--modular-explore and --autonomous-agent are separate modes")
         return 2
-    if args.modular_explore and args.resume:
-        logger.error("--modular-explore does not yet support legacy --resume graphs")
+    if (args.modular_explore and args.resume
+            and os.path.basename(str(args.resume)) != "exploration_ledger.json"):
+        logger.error(
+            "--modular-explore --resume requires exploration_ledger.json")
         return 2
     if args.modular_explore:
         if args.perception_only:

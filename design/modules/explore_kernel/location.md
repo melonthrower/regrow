@@ -52,3 +52,14 @@ Resolver 只回答 `same_page / different_page / uncertain`：共享 Sidebar、T
 
 Page Resolver 是动作落地时的文字关系复核，不是全局截图检索。没有待结算动作的自然加载新 State 仍由主 Agent报告；
 PageCard 的语义归纳也可能出错，因此 `uncertain` 保留待处理动作并要求重判，后续仍允许依据更多图边合并重复 Page。
+
+## Resume 定位
+
+`--modular-explore --resume <exploration_ledger.json>` 使用当前实机最新完整截图重新绑定位置，不相信 checkpoint 中的
+`current_page_id/current_state_id`。先在全部 State screenshot 中检查唯一 byte-identical 命中；未命中时复用现有
+Page-only Identity specialist 比较当前截图、紧凑 Page 卡片和每页一个代表截图，再用 `KnownPageStateLocator` 只比较所选 Page 内的 State
+卡片与完整截图。两个角色只返回精确 known ref 或 unresolved，不创建、合并或修正 Page/State。
+
+Page Identity 的 `new/uncertain`、State locator 的 unresolved、候选截图缺失、重复 exact frame、非法引用或模型异常都使 resume 以
+`resume_location_unresolved` fail closed；位置确认前不修改旧 ledger。该截图必须是当前运行环境的真实 observation，
+脱离实机的保存图片只能用于只读定位探针，不能据此执行后续 GUI 动作。

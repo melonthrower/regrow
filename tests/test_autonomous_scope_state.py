@@ -8,6 +8,7 @@ import networkx as nx
 from gui_rewalk.run_visual_traversal import (
     _prepare_environment_for_launch,
     _preserve_android_resume_surface,
+    _preserve_desktop_resume_surface,
 )
 from gui_rewalk.src.core.visual_traversal.runtime.autonomous_action_execution import (
     _apply_scope_effects,
@@ -320,3 +321,48 @@ def test_android_resume_preserves_only_a_confirmed_foreground_surface() -> None:
         foreground_check=lambda *_args: False,
     ) is False
     assert restarted.reset_count == 1
+
+
+def test_desktop_resume_preserves_only_a_bound_target_surface() -> None:
+    env = object()
+
+    class Owner:
+        def __init__(self, result):
+            self.result = result
+            self.calls = []
+
+        def bind_active(self, app_name):
+            self.calls.append(app_name)
+            return self.result
+
+    kept_owner = Owner(True)
+    assert _preserve_desktop_resume_surface(
+        env=env, app_name="clocks", resume_graph_path="ledger.json",
+        is_android=False, is_local_html=False,
+        desktop_window_owner=kept_owner,
+    ) is True
+    assert kept_owner.calls == ["clocks"]
+
+    class Env:
+        reset_count = 0
+
+        def reset(self):
+            self.reset_count += 1
+
+    restarted = Env()
+    assert _prepare_environment_for_launch(
+        env=restarted, app_name="clocks", resume_graph_path="ledger.json",
+        is_android=False, is_local_html=False,
+        desktop_window_owner=Owner(False),
+        preserve_desktop_resume=True,
+    ) is False
+    assert restarted.reset_count == 1
+
+    legacy = Env()
+    assert _prepare_environment_for_launch(
+        env=legacy, app_name="clocks", resume_graph_path="graph.json",
+        is_android=False, is_local_html=False,
+        desktop_window_owner=Owner(True),
+        preserve_desktop_resume=False,
+    ) is False
+    assert legacy.reset_count == 1

@@ -15,6 +15,7 @@ from .prompts import (
     schema_instruction,
 )
 from ..visual_traversal.runtime.autonomous_agent import CodexAutonomousAgent
+from ..visual_traversal.runtime.autonomous_qwen import QwenAutonomousAgent
 
 
 REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
@@ -110,6 +111,18 @@ Page 以主要功能目的地为边界。顶层导航选中项、主要内容的
 """
 
 
+RESUME_STATE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": ["known", "unresolved"]},
+        "state_ref": {"type": "string"},
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": ["status", "state_ref", "reason"],
+    "additionalProperties": False,
+}
+
+
 class QwenExplorerAgent:
     def __init__(
         self,
@@ -125,6 +138,8 @@ class QwenExplorerAgent:
         self.debug_path = Path(output_root) / "_modular_debug.jsonl"
         if hasattr(self.transport, "model_version"):
             self.transport.model_version = self.model
+        self._page_identity_agent = QwenAutonomousAgent(
+            self.model, output_root, self.transport, timeout=timeout)
 
     def _debug(self, payload: Mapping[str, Any]) -> None:
         self.debug_path.parent.mkdir(parents=True, exist_ok=True)
@@ -249,6 +264,24 @@ class QwenExplorerAgent:
             return dict(properties)
         return result
 
+    def resolve_resume_page(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return self._page_identity_agent.resolve_page_identity(request)
+
+    def locate_resume_state(
+        self,
+        prompt: str,
+        screenshots: Sequence[bytes],
+    ) -> Dict[str, Any]:
+        return self._call(
+            role="modular_resume_state",
+            system_prompt=(
+                "你只把当前完整截图定位到指定 Page 中一个已登记 State；"
+                "不能创建或合并 State。"
+                + schema_instruction(RESUME_STATE_SCHEMA)),
+            user_prompt=prompt,
+            screenshots=screenshots,
+        )
+
 
 class CodexExplorerAgent(QwenExplorerAgent):
     """Use the existing structured Codex CLI caller for modular roles."""
@@ -265,6 +298,7 @@ class CodexExplorerAgent(QwenExplorerAgent):
         self.debug_path = Path(output_root) / "_modular_debug.jsonl"
         self.codex = CodexAutonomousAgent(
             self.model, output_root, timeout=self.timeout)
+        self._page_identity_agent = self.codex
 
     def _call(
         self,
@@ -278,6 +312,7 @@ class CodexExplorerAgent(QwenExplorerAgent):
             "modular_main_agent": RESPONSE_SCHEMA,
             "modular_region_identity": REGION_IDENTITY_SCHEMA,
             "modular_page_relation": PAGE_RELATION_SCHEMA,
+            "modular_resume_state": RESUME_STATE_SCHEMA,
         }
         response_schema = schemas.get(role)
         if response_schema is None:
@@ -313,4 +348,5 @@ __all__ = [
     "PAGE_RELATION_SCHEMA",
     "QwenExplorerAgent",
     "REGION_IDENTITY_SCHEMA",
+    "RESUME_STATE_SCHEMA",
 ]

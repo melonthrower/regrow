@@ -55,7 +55,8 @@
   验证和任意 verified live start 尚未接入真实采集。
 - [x] 为任意实机起步实现独立、只读的 `KnownPageStateLocator`：先由调用方确认目标 App 与 Page，再按该 Page 的
   State 摘要、持久 Region/Operation 结构和候选截图匹配当前帧；只返回精确 `known state_ref` 或 `unresolved`，
-  不在采集阶段临时新建 State 或污染遍历图。该 helper 尚未自动接入采集；`unresolved` 后恢复根 State 仍属下项。
+  不在采集阶段临时新建 State 或污染遍历图。该 helper 已接入模块化 traversal resume 的 Page→State 启动定位；
+  尚未自动替换 M13 采集的根计划，`unresolved` 后恢复根 State 仍属下项。
 - [ ] 明确根 State 的恢复合同：冷启动、数据保留重启或恢复快照后必须真实到达同一持久 State；若应用记住上次页面，
   需要 verified route 返回根 State，不能把“重新启动应用”本身当作已经回到根节点。
 

@@ -8,6 +8,12 @@
 待结算动作落地且带 `page_report` 时，Page Resolver 先比较来源/邻居/全局 PageCard 与当前提案，不接收截图。
 若它确认主要功能目的地不同、找出另一个已知 Page，或无法确定，runtime 都在写账和结算前给主 Agent具体纠正，保留同一个
 ActionAttempt 供下一轮重新报告。这样共享应用外壳不会把新 Page 降成旧 Page 的 State，也不会为关系复核重复传多张截图。
+
+模块化 resume 复用原 run 目录。`ArtifactStore` 初始化时扫描已有 `frame_*.png`，从最大编号继续写，不覆盖旧截图；
+ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 编号。旧 `modular_completion.json` 在成功定位后
+按序归档为 `modular_completion.pre_resume_NNN.json`，新 completion 只描述续跑后的总账本。
+定位成功前使用临时加载对象，不写回 checkpoint。成功后，未结算 pending attempt 保留原 before evidence、改记
+`uncertain` 并产生 failed gap；没有 pending action 的 active task/local Operation 回到 pending。历史终态和真实边不重开。
 随后，若一个已完成 known State 收到材料上不同的完整 Region 组合，runtime 先拒绝该重复清单并触发一次 State Identity
 重判；重判上下文按需附带候选旧 State 的持久 Region/Element/Operation 记录。再次确认 `known` 时丢弃新分块并复用旧
 State，确认 `new_state` 时才接受新清单。Page Resolver 判断 Page，这条保护只防止 State 被加性污染，不以 Region 差异

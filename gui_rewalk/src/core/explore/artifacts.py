@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict
 import json
+import re
 
 from .ledger import ExplorationLedger
 
@@ -17,7 +18,11 @@ class ArtifactStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.frames.mkdir(parents=True, exist_ok=True)
         self.attempts.mkdir(parents=True, exist_ok=True)
-        self.frame_count = 0
+        self.frame_count = max((
+            int(match.group(1))
+            for path in self.frames.glob("frame_*.png")
+            if (match := re.fullmatch(r"frame_(\d+)\.png", path.name))
+        ), default=0)
 
     def save_frame(self, screenshot: bytes) -> str:
         self.frame_count += 1
@@ -62,6 +67,18 @@ class ArtifactStore:
             encoding="utf-8",
         )
         return str(path)
+
+    def archive_completion(self) -> str:
+        path = self.root / "modular_completion.json"
+        if not path.is_file():
+            return ""
+        index = 1
+        while True:
+            archived = self.root / f"modular_completion.pre_resume_{index:03d}.json"
+            if not archived.exists():
+                path.replace(archived)
+                return str(archived)
+            index += 1
 
 
 __all__ = ["ArtifactStore"]

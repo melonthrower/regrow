@@ -89,7 +89,8 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
 
 ## 当前已知边界
 
-- 新账本尚无独立 resume 入口；新运行必须从应用当前启动状态开始。
+- 新账本可用 `--resume <exploration_ledger.json>` 续跑；runtime 以当前实机截图重新定位已知 Page/State，定位
+  unresolved 时不修改旧账本。任意新 State 的 resume 仍不支持，必须先由普通遍历登记。
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
 - 页面身份由主 Agent首次报告；有待结算动作和结构报告时，再由纯文字 Page Resolver 用来源、已验证邻居和全局
   PageCard 复核。`uncertain` 时不写账；当前没有为 Page 判别增加截图调用。

@@ -4,6 +4,8 @@ import json
 import pytest
 from PIL import Image, ImageDraw
 
+from gui_rewalk import run_visual_traversal
+
 from gui_rewalk.src.core.explore.agent import (
     CodexExplorerAgent,
     QwenExplorerAgent,
@@ -39,9 +41,14 @@ from gui_rewalk.src.core.explore.regions import (
     region_card_similarity,
     shortlist_region_candidate_occurrences,
 )
+from gui_rewalk.src.core.explore.resume import (
+    apply_resume_location,
+    locate_resume_position,
+)
 from gui_rewalk.src.core.explore.runtime import (
     ExplorationRuntime,
     _build_explorer_agent,
+    run as run_exploration,
 )
 from gui_rewalk.src.core.explore.scope import ScopeGuard
 from gui_rewalk.src.core.explore.status import known_graph, render_status_bar
@@ -140,6 +147,150 @@ def test_action_effect_comparison_requires_same_visible_change():
     assert different.accepted is False
 
 
+def test_artifact_store_continues_frame_numbers_without_overwrite(tmp_path):
+    screenshots = tmp_path / "screenshots"
+    screenshots.mkdir()
+    (screenshots / "frame_00001.png").write_bytes(b"first")
+    (screenshots / "frame_00003.png").write_bytes(b"third")
+
+    store = ArtifactStore(str(tmp_path))
+    saved = store.save_frame(b"fourth")
+
+    assert saved == "screenshots/frame_00004.png"
+    assert (screenshots / "frame_00001.png").read_bytes() == b"first"
+    assert (screenshots / "frame_00003.png").read_bytes() == b"third"
+    assert (screenshots / "frame_00004.png").read_bytes() == b"fourth"
+
+
+class _ResumeLocationAgent:
+    def __init__(self, page_result, state_result):
+        self.page_result = page_result
+        self.state_result = state_result
+        self.page_calls = []
+        self.state_calls = []
+
+    def resolve_resume_page(self, request):
+        self.page_calls.append(request)
+        return self.page_result
+
+    def locate_resume_state(self, prompt, screenshots):
+        self.state_calls.append((prompt, list(screenshots)))
+        return self.state_result
+
+
+def test_resume_location_uses_global_exact_state_without_model(tmp_path):
+    ledger = _seed_ledger()
+    store = ArtifactStore(str(tmp_path))
+    (tmp_path / "screenshots" / "first.png").write_bytes(b"known-state")
+    agent = _ResumeLocationAgent(None, None)
+
+    located = locate_resume_position(
+        ledger=ledger,
+        artifacts=store,
+        live_screenshot=b"known-state",
+        agent=agent,
+    )
+
+    assert located.ok is True
+    assert (located.page_id, located.state_id) == ("p1", "s1")
+    assert agent.page_calls == []
+    assert agent.state_calls == []
+
+
+def test_resume_location_resolves_page_then_state(tmp_path):
+    ledger = _seed_ledger()
+    ledger.pages["p2"] = Page("p2", "Alarms", "闹钟页面", ["s2", "s3"])
+    for state_id, frame, name in (
+        ("s2", b"alarm-empty", "空闹钟列表"),
+        ("s3", b"alarm-dialog", "新建闹钟对话框"),
+    ):
+        screenshot_ref = f"screenshots/{state_id}.png"
+        ledger.states[state_id] = PageState(
+            state_id, "p2", name, name, screenshot_ref, [], True, 1)
+        (tmp_path / "screenshots").mkdir(exist_ok=True)
+        (tmp_path / screenshot_ref).write_bytes(frame)
+    (tmp_path / "screenshots" / "first.png").write_bytes(b"world")
+    store = ArtifactStore(str(tmp_path))
+    agent = _ResumeLocationAgent(
+        {
+            "status": "known", "matched_page_name": "Alarms",
+            "reason": "Alarm Page.",
+        },
+        {"status": "known", "state_ref": "s3", "reason": "Dialog State."},
+    )
+
+    located = locate_resume_position(
+        ledger=ledger,
+        artifacts=store,
+        live_screenshot=b"live-alarm-dialog",
+        agent=agent,
+    )
+
+    assert located.ok is True
+    assert (located.page_id, located.state_id) == ("p2", "s3")
+    assert agent.page_calls[0]["current_screenshot"] == b"live-alarm-dialog"
+    assert [
+        item["representative_screenshot"]
+        for item in agent.page_calls[0]["registered_pages"]
+    ] == [b"world", b"alarm-empty"]
+    assert agent.state_calls[0][1] == [
+        b"live-alarm-dialog", b"alarm-empty", b"alarm-dialog"]
+
+
+def test_resume_location_unresolved_does_not_mutate_ledger(tmp_path):
+    ledger = _seed_ledger()
+    before = ledger.snapshot()
+    store = ArtifactStore(str(tmp_path))
+    (tmp_path / "screenshots" / "first.png").write_bytes(b"known-state")
+    agent = _ResumeLocationAgent(
+        {"status": "uncertain", "matched_page_name": "", "reason": "Ambiguous."},
+        None,
+    )
+
+    located = locate_resume_position(
+        ledger=ledger,
+        artifacts=store,
+        live_screenshot=b"different-live-state",
+        agent=agent,
+    )
+
+    assert located.ok is False
+    assert "Ambiguous" in located.reason
+    assert ledger.snapshot() == before
+
+
+def test_apply_resume_location_preserves_pending_attempt_as_failed_gap():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    operation = ledger.operations[task.operation_id]
+    operation.status = "active"
+    task.attempt_count = 1
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", task.task_id, "s1", "execute",
+        {"kind": "click", "purpose": "execute", "operation_ref": "o1"},
+        "action_attempts/a1/before.png",
+    )
+    another = Task(
+        "t-extra", "explore_operation", "active", "s1", "o-extra",
+        created_seq=99)
+    ledger.tasks[another.task_id] = another
+    ledger.operations["o-extra"] = Operation(
+        "o-extra", "r1", "click", "Extra", "active",
+        source_occurrence_ids=["ro1"])
+
+    apply_resume_location(ledger, page_id="p1", state_id="s1")
+
+    assert ledger.attempts["a1"].outcome == "uncertain"
+    assert task.status == "failed"
+    assert operation.status == "failed"
+    assert another.status == "pending"
+    assert ledger.operations["o-extra"].status == "pending"
+    assert ledger.current_task_id == ""
+    assert (ledger.current_page_id, ledger.current_state_id) == ("p1", "s1")
+    assert any(
+        item["kind"] == "resume_pending_attempt_abandoned"
+        and item["payload"]["attempt_id"] == "a1"
+        for item in ledger.events)
 def test_visible_change_ratio_distinguishes_local_noise_from_large_change():
     before = Image.new("RGB", (200, 200), "white")
     local = before.copy()
@@ -872,6 +1023,34 @@ def test_page_relation_call_is_text_only():
     assert result["relation"] == "different_page"
     assert calls[0]["role"] == "modular_page_relation"
     assert calls[0]["screenshots"] == []
+
+
+def test_resume_location_reuses_page_identity_and_adds_only_state_role():
+    agent = object.__new__(QwenExplorerAgent)
+    calls = []
+
+    class _PageIdentity:
+        def resolve_page_identity(self, request):
+            calls.append({"role": "page_identity", "request": request})
+            return {
+                "status": "known", "matched_page_name": "World",
+                "reason": "Page.",
+            }
+
+    def _call(**kwargs):
+        calls.append(kwargs)
+        return {"status": "known", "state_ref": "s1", "reason": "State."}
+
+    agent._page_identity_agent = _PageIdentity()
+    agent._call = _call
+    assert agent.resolve_resume_page({"current_screenshot": b"live"})[
+        "matched_page_name"] == "World"
+    assert agent.locate_resume_state("state prompt", [b"live", b"state"])[
+        "state_ref"] == "s1"
+    assert [item["role"] for item in calls] == [
+        "page_identity", "modular_resume_state"]
+    assert calls[0]["request"]["current_screenshot"] == b"live"
+    assert calls[1]["screenshots"] == [b"live", b"state"]
 
 
 def test_region_identity_rules_use_static_system_prompt():
@@ -3084,6 +3263,124 @@ def test_runtime_finishes_partial_when_only_failed_gaps_remain(tmp_path):
     assert completion["status"] == "partial"
     assert completion["stop_reason"] == "terminal_gaps"
     assert completion["gaps"] == list(result.gaps)
+
+
+def test_runtime_restores_ledger_and_continues_from_live_known_state(tmp_path):
+    ledger = _seed_ledger()
+    task = ledger.operation_task("o1")
+    task.status = "done"
+    ledger.operations["o1"].status = "recorded"
+    ledger.current_task_id = ""
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", task.task_id, "s1", "execute",
+        {"kind": "click", "purpose": "execute", "operation_ref": "o1"},
+        "action_attempts/a1/before.png", after_ref="action_attempts/a1/after.png",
+        outcome="success", visible_result="Already explored", target_state_id="s1")
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    live = _png("white")
+    (tmp_path / "screenshots" / "first.png").write_bytes(live)
+    (tmp_path / "modular_completion.json").write_text(
+        '{"status":"partial"}', encoding="utf-8")
+    agent = _Agent([(_turn(screen=_known_screen(), finish=True), False)])
+    runtime = ExplorationRuntime(
+        env=_Env(live, live), app_name="clocks", platform="desktop",
+        output_root=str(tmp_path), agent=agent, max_actions=10)
+
+    restored = runtime.restore(
+        str(tmp_path / "exploration_ledger.json"), live)
+    assert not (tmp_path / "modular_completion.json").exists()
+    assert (tmp_path / "modular_completion.pre_resume_001.json").read_text(
+        encoding="utf-8") == '{"status":"partial"}'
+    result = runtime.run({"screenshot": live})
+
+    assert restored is True
+    assert runtime.actions_used == 1
+    assert runtime.ledger.current_state_id == "s1"
+    assert result.status == "complete"
+    assert any(
+        item["kind"] == "resume_started" for item in runtime.ledger.events)
+
+
+def test_runtime_resume_location_failure_keeps_loaded_ledger_unmodified(tmp_path):
+    ledger = _seed_ledger()
+    path = tmp_path / "exploration_ledger.json"
+    ledger.save(path)
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    (tmp_path / "screenshots" / "first.png").write_bytes(b"known")
+    before = path.read_bytes()
+    agent = _ResumeLocationAgent(
+        {"status": "uncertain", "matched_page_name": "", "reason": "Ambiguous."},
+        None)
+    runtime = ExplorationRuntime(
+        env=_Env(b"live", b"live"), app_name="clocks", platform="desktop",
+        output_root=str(tmp_path), agent=agent, max_actions=10)
+
+    restored = runtime.restore(str(path), b"live")
+
+    assert restored is False
+    assert "Ambiguous" in runtime.resume_error
+    assert path.read_bytes() == before
+    assert runtime.ledger.pages == {}
+
+
+def test_top_level_modular_run_restores_before_exploring(tmp_path, monkeypatch):
+    ledger = _seed_ledger()
+    task = ledger.operation_task("o1")
+    task.status = "done"
+    ledger.operations["o1"].status = "recorded"
+    ledger.current_task_id = ""
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    live = _png("white")
+    (tmp_path / "screenshots" / "first.png").write_bytes(live)
+    agent = _Agent([(_turn(screen=_known_screen(), finish=True), False)])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime._build_explorer_agent",
+        lambda **_kwargs: agent)
+
+    result = run_exploration(
+        env=_Env(live, live), app_name="clocks", output_root=str(tmp_path),
+        initial_obs={"screenshot": live}, model="fixture", transport_agent=None,
+        max_actions=10, backend="codex_cli",
+        resume_path=str(tmp_path / "exploration_ledger.json"),
+    )
+
+    assert result.status == "complete"
+    assert agent.contexts[0]["当前页面已登记内容"]["state_ref"] == "s1"
+    assert agent.contexts[0]["当前任务"]["kind"] == "completion_check"
+
+
+def test_modular_cli_accepts_exploration_ledger_resume(tmp_path, monkeypatch):
+    ledger_path = tmp_path / "exploration_ledger.json"
+    ledger_path.write_text("{}", encoding="utf-8")
+    captured = {}
+    monkeypatch.setattr(
+        run_visual_traversal, "run_full",
+        lambda args: captured.update(vars(args)) or 0)
+    monkeypatch.setattr("sys.argv", [
+        "run_visual_traversal.py", "--modular-explore",
+        "--explore-backend", "codex_cli", "--explore-model", "gpt-5.6-luna",
+        "--resume", str(ledger_path),
+    ])
+
+    assert run_visual_traversal.main() == 0
+    assert captured["resume"] == str(ledger_path)
+
+
+def test_modular_cli_rejects_legacy_graph_resume_path(tmp_path, monkeypatch):
+    graph_path = tmp_path / "graph.json"
+    graph_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        run_visual_traversal, "run_full",
+        lambda _args: pytest.fail("invalid modular resume reached run_full"))
+    monkeypatch.setattr("sys.argv", [
+        "run_visual_traversal.py", "--modular-explore",
+        "--explore-backend", "codex_cli", "--explore-model", "gpt-5.6-luna",
+        "--resume", str(graph_path),
+    ])
+
+    assert run_visual_traversal.main() == 2
 
 
 def test_runtime_replays_verified_route_anchor_before_calling_agent(tmp_path):

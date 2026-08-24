@@ -144,9 +144,11 @@ provider 时 fail closed。Local HTML 将框架 `dx/dy`
 
 ### VMware provider 生命周期边界
 
-应用级 `data-preserving restart` 与 VM provider reset 是两层语义。当前正式桌面入口每次 fresh/resume
-都会执行 `env.reset()`；VMware provider 对已使用环境先回滚 `init_state` 快照，然后才做保留 app data 的
-kill/launch。入口 `finally` 调用 `env.close()` 并停止 VM。`--clean_start` 只决定回滚后的 app cache/data
+应用级 `data-preserving restart` 与 VM provider reset 是两层语义。普通 fresh 和旧模式 resume 仍执行
+`env.reset()`；模块化 resume 若能把当前 active desktop window 精确绑定为目标应用，则跳过 snapshot reset 和 app relaunch，
+保留当前 surface。绑定失败时仍走原 reset 加 data-preserving restart，随后只按真实新截图定位 State，不猜测旧位置。
+VMware provider 对需要 reset 的已使用环境先回滚 `init_state` 快照。入口 `finally` 调用 `env.close()` 并停止 VM。
+`--clean_start` 只决定回滚后的 app cache/data
 
 视觉入口可选 `--vlm_response_cache <directory>`。该目录属于模型调用层，不属于
 Local HTML、Android 或桌面环境状态；默认关闭。开启后仅精确复用角色、模型参数、完整

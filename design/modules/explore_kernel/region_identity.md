@@ -54,15 +54,10 @@ runtime 不再追加第二个窄审计调用。Reviewer 在同一次完整截图
 “5:00 PM 闹钟的展开箭头”可与“任一闹钟的展开箭头”共享命令身份；canonical 名称保留已知代表，框架不按文字相似度猜测。
 未配对的页面专属菜单、添加或设置入口继续拥有不同 canonical 身份。
 
-Reviewer 已确认 Region 相同后，runtime 可确定性补齐两边唯一且完全相同的
-`scope + action + direction + target` Operation 身份配对。这只处理 Home、Records 等稳定明确入口；
-`Add / More / Save / Delete` 等通用 target（含当前中英文表）不会自动配对，仍须 Reviewer 根据对象和直接效果明确判断。
-文字相似、同位置或同动作类型都不会触发这条快路径。
-
 Reviewer 是 Operation identity 的唯一语义裁决者。主 Agent 只提交当前 Variant 的本地 Operation 事实；两边不同的
 provisional `canonical_operation_ref` 只表示框架尚未合并，不能作为拒绝共享的理由。Reviewer 按动作、作用对象和直接效果
 填写 `shared_operations`：相同对象与效果可以共享；不同业务对象的 Add/Save/Delete 不共享；依赖来源 State 或导航栈的
-Back/Return/Close 也不共享。runtime 不新增第二套 singleton 或字符串自动判断，仍只保留上述既有非通用 exact inference。
+Back/Return/Close 也不共享。runtime 只校验 Reviewer 明确给出的配对，不再按 singleton 或精确字符串签名自动补配。
 
 若多个 `reconstructing_fragment` 位于同一 State 并复用同一 Region，runtime 把其 occurrence 与本地 Operation 移入该
 State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 Reviewer 配到同一 `CanonicalOperation`，且待删除项

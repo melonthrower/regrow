@@ -692,7 +692,7 @@ def test_region_shortlist_does_not_offer_generic_main_with_different_actions():
         ledger, state_id="s2", current_region_ids=["r2"]) == []
 
 
-def test_confirmed_region_infers_exact_non_generic_operation_identity():
+def test_confirmed_region_does_not_infer_unreviewed_operation_identity():
     ledger = ExplorationLedger()
     ledger.regions["r1"] = Region(
         "r1", "Workspace Navigation", "共享导航",
@@ -727,9 +727,9 @@ def test_confirmed_region_infers_exact_non_generic_operation_identity():
         reason="完整截图确认是同一共享导航。",
     )
 
-    assert merged.operations["o2"].canonical_operation_id == "co1"
+    assert merged.operations["o2"].canonical_operation_id == "co2"
     assert merged.operations["o4"].canonical_operation_id == "co4"
-    assert any(
+    assert not any(
         item["kind"] == "exact_operation_identity_inferred"
         for item in merged.events)
 

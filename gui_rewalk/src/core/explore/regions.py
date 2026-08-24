@@ -473,27 +473,6 @@ def merge_region_identity(
         raise ValueError("shared operation references an unknown current Operation")
     if not set(operation_pairs.values()).issubset(known_operation_ids):
         raise ValueError("shared operation references an unknown known Operation")
-    inferred_pairs: Dict[str, str] = {}
-    for current_id in sorted(current_operation_ids - set(operation_pairs)):
-        current_operation = staged.operations[current_id]
-        signature = _operation_signature(current_operation)
-        if signature[3] in _GENERIC_OPERATION_TARGETS:
-            continue
-        matches = [
-            known_id for known_id in known_operation_ids
-            if _operation_signature(staged.operations[known_id]) == signature
-        ]
-        if len(matches) == 1:
-            operation_pairs[current_id] = matches[0]
-            levels[current_id] = "identity"
-            inferred_pairs[current_id] = matches[0]
-    if inferred_pairs:
-        staged.event(
-            "exact_operation_identity_inferred",
-            current_region_ids=list(current_region_ids),
-            known_region_id=known_region_id,
-            shared_operations=inferred_pairs,
-        )
     for current_id, known_id in operation_pairs.items():
         current_operation = staged.operations[current_id]
         known_operation = staged.operations[known_id]

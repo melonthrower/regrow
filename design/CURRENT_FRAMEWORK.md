@@ -112,6 +112,11 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 未配对的页面专属菜单、添加或设置操作继续是不同 `CanonicalOperation`。同一导航标签在一边已选中、另一边未选中时
 可以共享身份但不能共享结果；分步选择器的开始日期与结束日期职责不同，不能配对。模态层后的变暗背景控件不是当前
 可执行 Operation；没有其他 verified 局部证据时仍须先恢复前景，有证据时只终止重复任务而不执行背景控件。
+本地 Operation Task 继续保存每个 State/Variant binding 的可执行与失败证据；用户侧任务计数和
+`modular_completion.json.gaps` 按 `canonical Region + CanonicalOperation` 派生为一个逻辑操作任务。
+任一 binding verified 后，该逻辑任务完成，其他 Stage 的 pending/deferred/failed binding 不再重复显示或阻塞完成，
+但原始记录不删除。模态解除后也不新建副本，Scheduler 使用同一逻辑任务中当前 Stage 已有的可执行 binding。
+完成报告以 `tasks/task_bindings` 分别显示逻辑任务数和本地证据数。
 2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
 菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
 只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，

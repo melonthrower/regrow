@@ -46,7 +46,7 @@ from .status import (
     recent_actions,
     render_status_bar,
 )
-from .tasks import TaskScheduler, task_source_states
+from .tasks import TaskScheduler, logical_task_count, task_source_states
 
 
 MAX_OPERATION_ATTEMPTS = 12
@@ -2031,6 +2031,8 @@ class ExplorationRuntime:
             "elements": len(self.ledger.elements),
             "operations": len(self.ledger.canonical_operations),
             "operation_bindings": len(self.ledger.operations),
+            "tasks": logical_task_count(self.ledger),
+            "task_bindings": len(self.ledger.tasks),
             "transitions": len(self.ledger.transitions),
             "gaps": gaps,
             "bundle_status": bundle_status,

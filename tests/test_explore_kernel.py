@@ -55,6 +55,7 @@ from gui_rewalk.src.core.explore.status import known_graph, render_status_bar
 from gui_rewalk.src.core.explore.tasks import (
     TaskScheduler,
     directed_state_distances,
+    logical_task_count,
 )
 
 
@@ -804,6 +805,85 @@ def test_scheduler_suppresses_verified_canonical_sibling_without_result_reuse():
         and item["payload"].get("verified_operation_id") == "o1"
         for item in ledger.events
     )
+
+
+def test_logical_tasks_group_same_canonical_operation_across_states():
+    ledger = ExplorationLedger()
+    ledger.regions["r1"] = Region(
+        region_id="r1", name="应用导航", summary="跨状态共享导航")
+    ledger.canonical_operations["co1"] = CanonicalOperation(
+        canonical_operation_id="co1", region_id="r1", action="click",
+        target="Stopwatch 页签", operation_ids=["o1", "o2"])
+    ledger.operations["o1"] = Operation(
+        operation_id="o1", region_id="r1", action="click",
+        target="Stopwatch 页签", status="deferred",
+        canonical_operation_id="co1")
+    ledger.operations["o2"] = Operation(
+        operation_id="o2", region_id="r1", action="click",
+        target="Stopwatch 页签", status="pending",
+        canonical_operation_id="co1")
+    ledger.tasks["survey-s1"] = Task(
+        task_id="survey-s1", kind="survey_page", status="done",
+        state_id="s1", created_seq=1)
+    ledger.tasks["t1"] = Task(
+        task_id="t1", kind="explore_operation", status="deferred",
+        state_id="s1", operation_id="o1", created_seq=2)
+    ledger.tasks["t2"] = Task(
+        task_id="t2", kind="explore_operation", status="pending",
+        state_id="s2", operation_id="o2", created_seq=3)
+
+    assert logical_task_count(ledger) == 2
+    assert TaskScheduler.gaps(ledger) == [
+        "co1 explore_operation bindings=o1,o2: pending"]
+
+
+def test_verified_binding_closes_logical_gap_but_keeps_failed_evidence():
+    ledger = ExplorationLedger()
+    ledger.regions["r1"] = Region(
+        region_id="r1", name="应用导航", summary="跨状态共享导航")
+    ledger.canonical_operations["co1"] = CanonicalOperation(
+        canonical_operation_id="co1", region_id="r1", action="click",
+        target="Stopwatch 页签", operation_ids=["o1", "o2"])
+    ledger.operations["o1"] = Operation(
+        operation_id="o1", region_id="r1", action="click",
+        target="Stopwatch 页签", status="failed",
+        canonical_operation_id="co1", result="旧 Stage 执行失败")
+    ledger.operations["o2"] = Operation(
+        operation_id="o2", region_id="r1", action="click",
+        target="Stopwatch 页签", status="verified",
+        canonical_operation_id="co1", result="另一 Stage 已验证")
+    ledger.tasks["t1"] = Task(
+        task_id="t1", kind="explore_operation", status="failed",
+        state_id="s1", operation_id="o1", reason="旧 Stage 执行失败",
+        created_seq=1)
+
+    assert TaskScheduler.gaps(ledger) == []
+    assert ledger.tasks["t1"].status == "failed"
+    assert ledger.operations["o1"].result == "旧 Stage 执行失败"
+
+
+def test_deferred_bindings_remain_one_logical_gap_for_final_recheck():
+    ledger = ExplorationLedger()
+    ledger.regions["r1"] = Region(
+        region_id="r1", name="应用导航", summary="跨状态共享导航")
+    ledger.canonical_operations["co1"] = CanonicalOperation(
+        canonical_operation_id="co1", region_id="r1", action="click",
+        target="World 页签", operation_ids=["o1", "o2"])
+    for index in (1, 2):
+        operation_id = f"o{index}"
+        task_id = f"t{index}"
+        ledger.operations[operation_id] = Operation(
+            operation_id=operation_id, region_id="r1", action="click",
+            target="World 页签", status="deferred",
+            canonical_operation_id="co1")
+        ledger.tasks[task_id] = Task(
+            task_id=task_id, kind="explore_operation", status="deferred",
+            state_id=f"s{index}", operation_id=operation_id,
+            created_seq=index)
+
+    assert TaskScheduler.gaps(ledger) == [
+        "co1 explore_operation bindings=o1,o2: deferred"]
+    assert TaskScheduler().choose(ledger).task_id == "t1"
 
 
 def test_region_candidates_include_earlier_regions_from_same_page():
@@ -3460,6 +3540,8 @@ def test_runtime_finishes_partial_when_only_failed_gaps_remain(tmp_path):
     assert completion["status"] == "partial"
     assert completion["stop_reason"] == "terminal_gaps"
     assert completion["gaps"] == list(result.gaps)
+    assert completion["tasks"] == 2
+    assert completion["task_bindings"] == 2
 
 
 def test_runtime_restores_ledger_and_continues_from_live_known_state(tmp_path):

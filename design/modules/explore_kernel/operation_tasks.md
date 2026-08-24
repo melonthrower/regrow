@@ -11,6 +11,9 @@ Operation：只要已有一个 `verified`，其余开放任务就终止为 `done
 同一 State 的多个清点区块若经 Reviewer 证明只是共同重构一个已知完整 Region，会先收束成一个 RegionVariant；其中指向
 同一 `CanonicalOperation`、且没有真实动作证据的重复本地 Operation 也只保留一条任务。不同 State Variant 的本地
 Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份。
+本地 Task 仍与这些 Operation binding 一一对应，以保存各 State 的可执行位置、状态和失败证据；对外任务计数和
+`gaps` 则按 `canonical Region + CanonicalOperation` 聚合为一个逻辑操作任务。任一 binding 已 `verified` 时，
+整个逻辑任务完成：其他 Stage 的开放 binding 不再调度，旧 failed binding 仍保留原始证据，但不再单独形成完成 gap。
 
 ## 生命周期
 
@@ -35,8 +38,9 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 真实动作之外，同一操作任务若连续四轮收到框架动作拒绝且没有真实动作或账本进展，也会记录为 `failed` 并继续调度。
 不同拒绝原因会在同一 active 任务内累计；任务切换或一次合法动作/账本进展才重置。被拒回复不伪装成真实动作证据。
 同一活动任务连续两次真实 `recover` 都以 `no_effect` 结算时，第二次结算后立即将任务和本地 Operation 标为
-`failed`，不再投递第三次恢复动作。Scheduler 继续其他 pending 任务；所有可运行任务结束后，failed 任务保留在
-`modular_completion.json.gaps`，运行以 `terminal_gaps/partial` 结束。
+`failed`，不再投递第三次恢复动作。Scheduler 继续其他 pending 任务；若同一 CanonicalOperation 没有任何
+verified binding，failed 逻辑任务保留在 `modular_completion.json.gaps`，运行以 `terminal_gaps/partial` 结束。
+另一 Stage 后来验证同一 canonical 身份时，旧 failed binding 只保留为局部证据，不再阻塞逻辑任务完成。
 
 新任务按已验证连接图的最短有向跳数选择；`directed_state_distances` 只沿 Transition 的
 `source_state_id -> target_state_id` 前进。当前 State 无法沿有向边到达的来源排在所有可达来源之后，
@@ -58,3 +62,5 @@ Scheduler 先把远端 task 恢复为 pending，再激活当前本地 task；后
 若仍缺少前置，可用 `route` 完成必要的局部准备，再执行原操作。这样推后不是永久 gap，也不会抢占当前可用任务。
 延期任务进入这次最终复查后，若仍确认没有可行路线或前置，主 Agent 必须记录为 `failed` 并释放；不能再次写
 `deferred` 形成无新证据的循环。
+模态框关闭或前置条件改变时不复制新 Task：Scheduler 继续使用该 logical task 中当前 Stage 已登记的可执行 binding。
+一条 binding 验证后，同 canonical 组的其他 deferred binding 不再进入最终复查。

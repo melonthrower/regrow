@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Dict, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from .ledger import ExplorationLedger
 from .models import Task
+
+
+def _operation_task_groups(
+    ledger: ExplorationLedger,
+) -> Dict[Tuple[str, str], List[Task]]:
+    groups: Dict[Tuple[str, str], List[Task]] = {}
+    for task in ledger.tasks.values():
+        if task.kind != "explore_operation" or not task.operation_id:
+            continue
+        operation = ledger.operations.get(task.operation_id)
+        if operation is None or not operation.canonical_operation_id:
+            key = ("", task.operation_id)
+        else:
+            key = (operation.region_id, operation.canonical_operation_id)
+        groups.setdefault(key, []).append(task)
+    return groups
+
+
+def logical_task_count(ledger: ExplorationLedger) -> int:
+    non_operation_tasks = sum(
+        task.kind != "explore_operation" for task in ledger.tasks.values())
+    return non_operation_tasks + len(_operation_task_groups(ledger))
 
 
 def _suppress_verified_canonical_siblings(
@@ -229,12 +251,53 @@ class TaskScheduler:
     def gaps(ledger: ExplorationLedger) -> list[str]:
         gaps = []
         for task in ledger.tasks.values():
-            if task.status in {"pending", "active", "deferred", "failed"}:
-                label = task.operation_id or task.state_id
+            if (task.kind != "explore_operation"
+                    and task.status in {
+                        "pending", "active", "deferred", "failed"
+                    }):
+                label = task.state_id
                 gaps.append(f"{task.task_id} {task.kind} {label}: {task.status}")
+        for (_region_id, canonical_id), tasks in _operation_task_groups(
+                ledger).items():
+            operations = [
+                ledger.operations[task.operation_id]
+                for task in tasks
+                if task.operation_id in ledger.operations
+            ]
+            identity = ledger.canonical_operations.get(canonical_id)
+            canonical_operations = [
+                ledger.operations[operation_id]
+                for operation_id in (identity.operation_ids if identity else [])
+                if operation_id in ledger.operations
+            ]
+            if any(
+                    operation.status == "verified"
+                    for operation in (canonical_operations or operations)):
+                continue
+            open_tasks = [
+                task for task in tasks
+                if task.status in {"pending", "active", "deferred", "failed"}
+            ]
+            if not open_tasks:
+                continue
+            status = next(
+                item for item in ("active", "pending", "deferred", "failed")
+                if any(task.status == item for task in open_tasks)
+            )
+            if len(tasks) == 1:
+                task = tasks[0]
+                gaps.append(
+                    f"{task.task_id} explore_operation "
+                    f"{task.operation_id}: {status}")
+                continue
+            binding_ids = ",".join(task.operation_id for task in tasks)
+            gaps.append(
+                f"{canonical_id} explore_operation "
+                f"bindings={binding_ids}: {status}")
         return gaps
 
 
 __all__ = [
-    "TaskScheduler", "directed_state_distances", "task_source_states",
+    "TaskScheduler", "directed_state_distances", "logical_task_count",
+    "task_source_states",
 ]

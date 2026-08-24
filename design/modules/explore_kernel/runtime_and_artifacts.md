@@ -105,7 +105,9 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 - `action_attempts/<attempt>/anchor.png`：首次真实落点周围的候选点击锚点；账本同一 ActionAttempt 保存
   `anchor_ref/anchor_offset_px`，只有成功 Transition 才可消费；
 - `_modular_debug.jsonl`：Qwen 输入、原始输出和 token 使用；
-- `modular_completion.json`：`modular_completion.v3` 完成状态、Region/Variant/Element/canonical/local 数量、gap 和 bundle 状态。
+- `modular_completion.json`：`modular_completion.v3` 完成状态、Region/Variant/Element/canonical/local 数量、gap 和 bundle 状态；
+  `tasks` 按 State survey 与 canonical Operation 逻辑任务计数，`task_bindings` 保留本地 Task 数，`gaps` 对同一 canonical
+  Region/Operation 的跨 Stage binding 只显示一次。已验证 binding 会关闭该逻辑 gap，但不删除其他 Stage 的失败证据。
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 
@@ -127,7 +129,8 @@ Region 组同时列出 `element_refs`、`region_operation_refs` 和聚合后的 
 同一 `CanonicalOperation` 在同一 Page 的多个 Variant 出现时，入口清单只输出一条并汇总全部来源 State，同时写出
 `variant_operation_refs` 追溯各本地 Operation；页面内 occurrence 名称变化先归一为该 canonical Region 在该 Page 的
 稳定投影名。跨 Page 出现时仍各自保留页面级入口引用。`modular_completion.json` 的 `operations` 计数 canonical
-Operation，另用 `operation_bindings` 和 `region_variants` 报告本地证据规模。
+Operation，另用 `operation_bindings` 和 `region_variants` 报告本地证据规模；任务同样以 `tasks/task_bindings`
+分别报告逻辑任务和本地 binding 规模。
 
 ## 当前真实结果
 

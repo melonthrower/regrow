@@ -136,20 +136,23 @@ class ExplorationRuntime:
             self.resume_error = located.reason or "resume location unresolved"
             return False
         apply_resume_location(
-            candidate, page_id=located.page_id, state_id=located.state_id)
+            candidate, page_id=located.page_id, state_id=located.state_id,
+            new_page=located.new_page)
         candidate.event(
             "resume_started",
             ledger_path=str(path),
             page_id=located.page_id,
             state_id=located.state_id,
+            new_page=located.new_page,
             reason=located.reason,
         )
         self.ledger = candidate
         self.actions_used = len(candidate.attempts)
         self.pending_attempt_id = ""
         self.pending_before = b""
-        self.confirmed_state_id = located.state_id
-        self.confirmed_screenshot = bytes(live_screenshot)
+        self.confirmed_state_id = "" if located.new_page else located.state_id
+        self.confirmed_screenshot = (
+            b"" if located.new_page else bytes(live_screenshot))
         self.artifacts.archive_completion()
         self.artifacts.checkpoint(self.ledger)
         return True

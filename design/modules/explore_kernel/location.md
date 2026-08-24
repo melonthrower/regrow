@@ -56,10 +56,12 @@ PageCard 的语义归纳也可能出错，因此 `uncertain` 保留待处理动�
 ## Resume 定位
 
 `--modular-explore --resume <exploration_ledger.json>` 使用当前实机最新完整截图重新绑定位置，不相信 checkpoint 中的
-`current_page_id/current_state_id`。先在全部 State screenshot 中检查唯一 byte-identical 命中；未命中时复用现有
-Page-only Identity specialist 比较当前截图、紧凑 Page 卡片和每页一个代表截图，再用 `KnownPageStateLocator` 只比较所选 Page 内的 State
-卡片与完整截图。两个角色只返回精确 known ref 或 unresolved，不创建、合并或修正 Page/State。
+`current_page_id/current_state_id`。先在全部 State screenshot 中检查唯一 byte-identical 命中；未命中时，Page candidate
+shortlist 只看当前图和全部紧凑 Page 卡，输出最多两个候选；现有 Page-only Identity specialist 再看当前图和这两个 Page
+代表截图。Page known 后，State shortlist 同样只看当前图和该 Page 的紧凑 State 卡，输出最多两个候选；
+`KnownPageStateLocator` 最后只比较这两个 State 的完整截图。shortlist 不是 identity 结论，也不存在全量截图 fallback。
 
-Page Identity 的 `new/uncertain`、State locator 的 unresolved、候选截图缺失、重复 exact frame、非法引用或模型异常都使 resume 以
-`resume_location_unresolved` fail closed；位置确认前不修改旧 ledger。该截图必须是当前运行环境的真实 observation，
+Page Identity 的 `uncertain`、State locator 的 unresolved、shortlist 漏掉正确候选、候选截图缺失、重复 exact frame、非法引用
+或模型异常都使 resume 以 `resume_location_unresolved` fail closed；位置确认前不修改旧 ledger。Page Identity 明确返回
+`new` 时不调用 State 阶段，旧 ledger 继续加载但当前位置留空，下一轮只允许普通流程登记真实新 Page。该截图必须是当前运行环境的真实 observation，
 脱离实机的保存图片只能用于只读定位探针，不能据此执行后续 GUI 动作。

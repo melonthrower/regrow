@@ -123,6 +123,34 @@ RESUME_STATE_SCHEMA: Dict[str, Any] = {
 }
 
 
+RESUME_PAGE_CANDIDATES_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "candidate_page_refs": {
+            "type": "array", "items": {"type": "string"},
+            "minItems": 1, "maxItems": 2,
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": ["candidate_page_refs", "reason"],
+    "additionalProperties": False,
+}
+
+
+RESUME_STATE_CANDIDATES_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "candidate_state_refs": {
+            "type": "array", "items": {"type": "string"},
+            "minItems": 1, "maxItems": 2,
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": ["candidate_state_refs", "reason"],
+    "additionalProperties": False,
+}
+
+
 class QwenExplorerAgent:
     def __init__(
         self,
@@ -267,6 +295,36 @@ class QwenExplorerAgent:
     def resolve_resume_page(self, request: Dict[str, Any]) -> Dict[str, Any]:
         return self._page_identity_agent.resolve_page_identity(request)
 
+    def shortlist_resume_pages(
+        self,
+        prompt: str,
+        screenshot: bytes,
+    ) -> Dict[str, Any]:
+        return self._call(
+            role="modular_resume_page_candidates",
+            system_prompt=(
+                "你只为后续 Page Identity 从已登记 Page 中选择最多两个候选；"
+                "候选不代表同页结论。"
+                + schema_instruction(RESUME_PAGE_CANDIDATES_SCHEMA)),
+            user_prompt=prompt,
+            screenshots=[screenshot],
+        )
+
+    def shortlist_resume_states(
+        self,
+        prompt: str,
+        screenshot: bytes,
+    ) -> Dict[str, Any]:
+        return self._call(
+            role="modular_resume_state_candidates",
+            system_prompt=(
+                "你只为后续 State Identity 从指定 Page 的已登记 State 中选择"
+                "最多两个候选；候选不代表 identity 结论。"
+                + schema_instruction(RESUME_STATE_CANDIDATES_SCHEMA)),
+            user_prompt=prompt,
+            screenshots=[screenshot],
+        )
+
     def locate_resume_state(
         self,
         prompt: str,
@@ -312,6 +370,8 @@ class CodexExplorerAgent(QwenExplorerAgent):
             "modular_main_agent": RESPONSE_SCHEMA,
             "modular_region_identity": REGION_IDENTITY_SCHEMA,
             "modular_page_relation": PAGE_RELATION_SCHEMA,
+            "modular_resume_page_candidates": RESUME_PAGE_CANDIDATES_SCHEMA,
+            "modular_resume_state_candidates": RESUME_STATE_CANDIDATES_SCHEMA,
             "modular_resume_state": RESUME_STATE_SCHEMA,
         }
         response_schema = schemas.get(role)
@@ -348,5 +408,7 @@ __all__ = [
     "PAGE_RELATION_SCHEMA",
     "QwenExplorerAgent",
     "REGION_IDENTITY_SCHEMA",
+    "RESUME_PAGE_CANDIDATES_SCHEMA",
+    "RESUME_STATE_CANDIDATES_SCHEMA",
     "RESUME_STATE_SCHEMA",
 ]

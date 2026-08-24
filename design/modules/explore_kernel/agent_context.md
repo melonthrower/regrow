@@ -18,9 +18,10 @@ Page Resolver 完全不收截图或 Region 编号，只看紧凑文字事实并�
 主 Agent 若偶发把实际回答包在 `type=object + properties` 外壳中，适配器解开一层后仍调用完全相同的
 `parse_turn` 合同；只有内层本身是完整合法回答才接受。真正的字段定义 Schema、缺字段对象或错误动作不会被宽松修复。
 
-Resume 的 Page 阶段复用已有 Page-only Identity specialist：它看当前完整截图、Page 卡片和每页一个代表截图，resume
-只接受其 known 结论并映射到既有 `page_ref`。随后新增的 State locator 只看该 Page 的 State 卡片和完整截图，只返回
-`known state_ref|unresolved`。两个阶段都不接收当前任务、动作历史或路由，不写 Page/State，也不进入普通每轮 Prompt。
+Resume 的 Page/State 两阶段各有一个只看当前图和紧凑文字卡的 candidate shortlist，输出最多两个已有 ref；它们不做
+identity。Page 阶段随后复用已有 Page-only Identity specialist，只接收 shortlist 的最多两个代表截图；known 映射到既有
+`page_ref`，new 交给普通登记，uncertain fail closed。State locator 同样只接收 shortlist 的最多两个 State 截图并返回
+`known state_ref|unresolved`。这些启动调用不接收当前任务、动作历史或路由，也不进入普通每轮 Prompt。
 
 ## 动态输入
 

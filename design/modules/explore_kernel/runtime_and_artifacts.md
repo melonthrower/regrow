@@ -14,6 +14,8 @@ ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 
 按序归档为 `modular_completion.pre_resume_NNN.json`，新 completion 只描述续跑后的总账本。
 定位成功前使用临时加载对象，不写回 checkpoint。成功后，未结算 pending attempt 保留原 before evidence、改记
 `uncertain` 并产生 failed gap；没有 pending action 的 active task/local Operation 回到 pending。历史终态和真实边不重开。
+若 Page Identity 确认当前截图属于图外 new Page，resume 仍应用上述中断归一化，但不绑定旧 Page/State；主循环下一轮
+以加载后的旧图和空当前位置处理当前截图，按普通 `new_page + page_report` 合同登记，不把它降级为旧 State。
 随后，若一个已完成 known State 收到材料上不同的完整 Region 组合，runtime 先拒绝该重复清单并触发一次 State Identity
 重判；重判上下文按需附带候选旧 State 的持久 Region/Element/Operation 记录。再次确认 `known` 时丢弃新分块并复用旧
 State，确认 `new_state` 时才接受新清单。Page Resolver 判断 Page，这条保护只防止 State 被加性污染，不以 Region 差异

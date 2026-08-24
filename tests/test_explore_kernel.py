@@ -163,11 +163,32 @@ def test_artifact_store_continues_frame_numbers_without_overwrite(tmp_path):
 
 
 class _ResumeLocationAgent:
-    def __init__(self, page_result, state_result):
+    def __init__(
+        self,
+        page_result,
+        state_result,
+        *,
+        page_candidates=None,
+        state_candidates=None,
+    ):
         self.page_result = page_result
         self.state_result = state_result
+        self.page_candidates = page_candidates or {
+            "candidate_page_refs": ["p1"], "reason": "Closest Page."}
+        self.state_candidates = state_candidates or {
+            "candidate_state_refs": ["s1"], "reason": "Closest State."}
         self.page_calls = []
         self.state_calls = []
+        self.page_candidate_calls = []
+        self.state_candidate_calls = []
+
+    def shortlist_resume_pages(self, prompt, screenshot):
+        self.page_candidate_calls.append((prompt, screenshot))
+        return self.page_candidates
+
+    def shortlist_resume_states(self, prompt, screenshot):
+        self.state_candidate_calls.append((prompt, screenshot))
+        return self.state_candidates
 
     def resolve_resume_page(self, request):
         self.page_calls.append(request)
@@ -195,14 +216,18 @@ def test_resume_location_uses_global_exact_state_without_model(tmp_path):
     assert (located.page_id, located.state_id) == ("p1", "s1")
     assert agent.page_calls == []
     assert agent.state_calls == []
+    assert agent.page_candidate_calls == []
+    assert agent.state_candidate_calls == []
 
 
 def test_resume_location_resolves_page_then_state(tmp_path):
     ledger = _seed_ledger()
-    ledger.pages["p2"] = Page("p2", "Alarms", "闹钟页面", ["s2", "s3"])
+    ledger.pages["p2"] = Page(
+        "p2", "Alarms", "闹钟页面", ["s2", "s3", "s4"])
     for state_id, frame, name in (
         ("s2", b"alarm-empty", "空闹钟列表"),
         ("s3", b"alarm-dialog", "新建闹钟对话框"),
+        ("s4", b"alarm-menu", "时长菜单"),
     ):
         screenshot_ref = f"screenshots/{state_id}.png"
         ledger.states[state_id] = PageState(
@@ -217,6 +242,10 @@ def test_resume_location_resolves_page_then_state(tmp_path):
             "reason": "Alarm Page.",
         },
         {"status": "known", "state_ref": "s3", "reason": "Dialog State."},
+        page_candidates={
+            "candidate_page_refs": ["p2", "p1"], "reason": "Two Pages."},
+        state_candidates={
+            "candidate_state_refs": ["s3", "s2"], "reason": "Two States."},
     )
 
     located = locate_resume_position(
@@ -232,9 +261,11 @@ def test_resume_location_resolves_page_then_state(tmp_path):
     assert [
         item["representative_screenshot"]
         for item in agent.page_calls[0]["registered_pages"]
-    ] == [b"world", b"alarm-empty"]
+    ] == [b"alarm-empty", b"world"]
     assert agent.state_calls[0][1] == [
-        b"live-alarm-dialog", b"alarm-empty", b"alarm-dialog"]
+        b"live-alarm-dialog", b"alarm-dialog", b"alarm-empty"]
+    assert len(agent.page_calls[0]["registered_pages"]) == 2
+    assert len(agent.state_calls[0][1]) == 3
 
 
 def test_resume_location_unresolved_does_not_mutate_ledger(tmp_path):
@@ -257,6 +288,34 @@ def test_resume_location_unresolved_does_not_mutate_ledger(tmp_path):
     assert located.ok is False
     assert "Ambiguous" in located.reason
     assert ledger.snapshot() == before
+
+
+def test_resume_location_accepts_a_visually_new_page_without_state_guess(tmp_path):
+    ledger = _seed_ledger()
+    store = ArtifactStore(str(tmp_path))
+    (tmp_path / "screenshots" / "first.png").write_bytes(b"world")
+    agent = _ResumeLocationAgent(
+        {
+            "status": "new", "matched_page_name": "",
+            "reason": "The current major function is absent from the graph.",
+        },
+        None,
+        page_candidates={
+            "candidate_page_refs": ["p1"], "reason": "Rule out World."},
+    )
+
+    located = locate_resume_position(
+        ledger=ledger,
+        artifacts=store,
+        live_screenshot=b"new-page",
+        agent=agent,
+    )
+
+    assert located.ok is True
+    assert located.new_page is True
+    assert (located.page_id, located.state_id) == ("", "")
+    assert agent.state_candidate_calls == []
+    assert agent.state_calls == []
 
 
 def test_apply_resume_location_preserves_pending_attempt_as_failed_gap():
@@ -290,6 +349,21 @@ def test_apply_resume_location_preserves_pending_attempt_as_failed_gap():
     assert any(
         item["kind"] == "resume_pending_attempt_abandoned"
         and item["payload"]["attempt_id"] == "a1"
+        for item in ledger.events)
+
+
+def test_apply_resume_location_leaves_new_page_unbound_for_normal_registration():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+
+    apply_resume_location(
+        ledger, page_id="", state_id="", new_page=True)
+
+    assert (ledger.current_page_id, ledger.current_state_id) == ("", "")
+    assert ledger.current_task_id == ""
+    assert task.status == "pending"
+    assert any(
+        item["kind"] == "resume_location_new_page"
         for item in ledger.events)
 def test_visible_change_ratio_distinguishes_local_noise_from_large_change():
     before = Image.new("RGB", (200, 200), "white")
@@ -1039,18 +1113,29 @@ def test_resume_location_reuses_page_identity_and_adds_only_state_role():
 
     def _call(**kwargs):
         calls.append(kwargs)
+        if kwargs["role"] == "modular_resume_page_candidates":
+            return {"candidate_page_refs": ["p1"], "reason": "Page candidate."}
+        if kwargs["role"] == "modular_resume_state_candidates":
+            return {"candidate_state_refs": ["s1"], "reason": "State candidate."}
         return {"status": "known", "state_ref": "s1", "reason": "State."}
 
     agent._page_identity_agent = _PageIdentity()
     agent._call = _call
+    assert agent.shortlist_resume_pages("pages", b"live")[
+        "candidate_page_refs"] == ["p1"]
     assert agent.resolve_resume_page({"current_screenshot": b"live"})[
         "matched_page_name"] == "World"
+    assert agent.shortlist_resume_states("states", b"live")[
+        "candidate_state_refs"] == ["s1"]
     assert agent.locate_resume_state("state prompt", [b"live", b"state"])[
         "state_ref"] == "s1"
     assert [item["role"] for item in calls] == [
-        "page_identity", "modular_resume_state"]
-    assert calls[0]["request"]["current_screenshot"] == b"live"
-    assert calls[1]["screenshots"] == [b"live", b"state"]
+        "modular_resume_page_candidates", "page_identity",
+        "modular_resume_state_candidates", "modular_resume_state"]
+    assert calls[0]["screenshots"] == [b"live"]
+    assert calls[1]["request"]["current_screenshot"] == b"live"
+    assert calls[2]["screenshots"] == [b"live"]
+    assert calls[3]["screenshots"] == [b"live", b"state"]
 
 
 def test_region_identity_rules_use_static_system_prompt():

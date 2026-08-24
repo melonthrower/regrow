@@ -57,6 +57,10 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 `modular_exploration.v4` 延续 v3 的 owner 合同：ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。
+主 Agent 的 `handling=explore` 只用于发现、启用或验证能够完成用户任务的应用功能表面及必要前置；新的视觉结构本身不再
+自动成为任务。菜单容器可打开一次清点入口，但帮助、快捷键文档、About/版本、许可证、Credits/致谢及其内部搜索、筛选、
+展开一律 `record`。设置、偏好、账户、权限、同步等会改变应用行为的配置表面仍属任务功能；同质数据筛选只有在解锁提交、
+开始、继续等新任务控件时才 `explore`。该边界复用现有 `explore/record/defer`，不增加页面或任务类型。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。
 清点报告标记 `survey_complete=true` 时同轮 `action=null`；未完成时只允许附带有截图证据的 `survey/recover`。
 同一 State 的 `survey_complete` 单调；完成后的增量报告即使误写 `false` 也只补事实，不会重新开启 survey 任务。

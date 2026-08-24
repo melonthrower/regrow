@@ -1327,6 +1327,14 @@ def test_operation_kind_mismatch_names_the_only_valid_choices():
     assert "准备动作请用 route" not in issue
 
 
+def test_main_prompt_limits_explore_to_task_capability_surfaces():
+    assert "出现新的视觉结构本身不足以设为 explore" in MAIN_SYSTEM_PROMPT
+    assert "不能因为入口会打开新对话框或页面就全部 explore" in MAIN_SYSTEM_PROMPT
+    assert "设置、偏好、账户、权限、同步" in MAIN_SYSTEM_PROMPT
+    assert "只展示说明、参考、帮助、快捷键文档" in MAIN_SYSTEM_PROMPT
+    assert "搜索或筛选若只改变同质数据项的可见范围" in MAIN_SYSTEM_PROMPT
+
+
 def test_contract_allows_empty_input_text():
     assert "“已知”只指输入的已知页面图" in MAIN_SYSTEM_PROMPT
     assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT
@@ -1337,7 +1345,7 @@ def test_contract_allows_empty_input_text():
     assert "之后的 survey 帧只补报新发现或变化" in MAIN_SYSTEM_PROMPT
     assert "会解锁后续核心操作的前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
-    assert "仅翻页、筛选、切换显示方式或选择同质值" in MAIN_SYSTEM_PROMPT
+    assert "仅翻页、切换显示方式、选择同质值" in MAIN_SYSTEM_PROMPT
     assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT
     assert "普通选项本身应 record" in MAIN_SYSTEM_PROMPT
     assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT

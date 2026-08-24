@@ -1895,25 +1895,62 @@ def test_active_task_uses_current_canonical_binding_without_route():
     assert held.status == "done"
 
 
-def test_current_binding_context_drops_previous_task_rejection():
+def test_current_binding_context_drops_any_previous_task_correction():
     ledger, held = _ledger_with_current_canonical_binding()
+    held.strategy = "上一任务要求返回旧状态。"
+    ledger.attempts["a-old"] = ActionAttempt(
+        "a-old", held.task_id, "s1", "recover",
+        {"kind": "click", "purpose": "recover", "target": "旧任务恢复按钮"},
+        "action_attempts/a-old/before.png",
+        after_ref="action_attempts/a-old/after.png",
+        outcome="no_effect", visible_result="上一任务恢复没有效果。",
+        target_state_id="s1",
+    )
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = ledger
     runtime.app_name = "clocks"
     runtime.platform = "desktop"
     runtime.pending_attempt_id = ""
     runtime.state_identity_rechecks = set()
-    runtime.correction = "当前 State 没有本地 binding，请先 route。"
-    runtime.rejection_task_id = held.task_id
-    runtime.rejection_issue = runtime.correction
-    runtime.rejection_streak = 1
+    runtime.correction = "上一任务的 page_report 不符合当前 State。"
+    runtime.rejection_task_id = ""
+    runtime.rejection_issue = ""
+    runtime.rejection_streak = 0
+    runtime.last_context_task_id = held.task_id
 
     task = TaskScheduler().choose(ledger)
     context = runtime._context(task, "target")
+    serialized = json.dumps(context, ensure_ascii=False)
 
     assert task.task_id == "t-current"
     assert "必须修正" not in context["状态栏"]
-    assert "请先 route" not in context["状态栏"]
+    assert "上一任务" not in serialized
+    assert "旧任务恢复按钮" not in serialized
+    assert context["当前页面已登记内容"]["state_ref"] == "s2"
+    assert any(
+        item["state_ref"] == "s1"
+        for item in context["已知页面图"]["states"])
+
+
+def test_same_task_context_keeps_its_correction():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.app_name = "clocks"
+    runtime.platform = "desktop"
+    runtime.pending_attempt_id = ""
+    runtime.state_identity_rechecks = set()
+    runtime.correction = "当前任务必须修正 page_report。"
+    runtime.rejection_task_id = ""
+    runtime.rejection_issue = ""
+    runtime.rejection_streak = 0
+    runtime.last_context_task_id = task.task_id
+
+    context = runtime._context(task, "target")
+
+    assert "必须修正" in context["状态栏"]
+    assert "page_report" in context["状态栏"]
 
 
 def test_task_target_at_source_state_cannot_be_mislabeled_as_route():

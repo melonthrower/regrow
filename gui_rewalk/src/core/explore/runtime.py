@@ -107,6 +107,7 @@ class ExplorationRuntime:
         self.rejection_task_id = ""
         self.rejection_issue = ""
         self.rejection_streak = 0
+        self.last_context_task_id: Optional[str] = None
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.external_recovery_attempts = 0
@@ -270,10 +271,13 @@ class ExplorationRuntime:
 
     def _context(self, task: Optional[Task], system_scope: str) -> Dict[str, Any]:
         graph = known_graph(self.ledger)
+        task_id = task.task_id if task is not None else ""
+        last_task_id = getattr(self, "last_context_task_id", None)
+        if last_task_id not in {None, ""} and task_id != last_task_id:
+            self.correction = ""
+            self._clear_action_rejections()
+        self.last_context_task_id = task_id
         correction = self.correction
-        if (self.rejection_task_id
-                and (task is None or task.task_id != self.rejection_task_id)):
-            correction = ""
         recheck_state_id = next((
             state_id
             for attempt_id, state_id in getattr(

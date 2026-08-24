@@ -226,12 +226,19 @@ def apply_resume_location(
     for attempt in ledger.attempts.values():
         if attempt.outcome != "pending":
             continue
+        auxiliary_attempt = bool(
+            attempt.purpose in {"route", "recover", "survey"}
+            and not str(attempt.action.get("operation_ref") or "").strip()
+        )
         attempt.outcome = "uncertain"
         attempt.visible_result = (
+            "运行在辅助动作落地结算前中断；resume 无法证明该动作是否生效，"
+            "但该动作没有执行绑定 Operation，原任务继续保持 pending。"
+            if auxiliary_attempt else
             "运行在动作落地结算前中断；resume 无法证明该动作是否生效。")
         attempt.target_state_id = ""
         task = ledger.tasks.get(attempt.task_id)
-        if task is not None:
+        if task is not None and not auxiliary_attempt:
             pending_task_ids.add(task.task_id)
             scheduler.settle(
                 ledger,

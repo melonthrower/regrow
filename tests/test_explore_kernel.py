@@ -352,6 +352,26 @@ def test_apply_resume_location_preserves_pending_attempt_as_failed_gap():
         for item in ledger.events)
 
 
+def test_apply_resume_location_reopens_interrupted_auxiliary_task():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    operation = ledger.operations[task.operation_id]
+    operation.status = "active"
+    task.attempt_count = 1
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", task.task_id, "s1", "recover",
+        {"kind": "click", "purpose": "recover", "operation_ref": ""},
+        "action_attempts/a1/before.png",
+    )
+
+    apply_resume_location(ledger, page_id="p1", state_id="s1")
+
+    assert ledger.attempts["a1"].outcome == "uncertain"
+    assert task.status == "pending"
+    assert operation.status == "pending"
+    assert ledger.current_task_id == ""
+
+
 def test_apply_resume_location_leaves_new_page_unbound_for_normal_registration():
     ledger = _seed_ledger()
     task = TaskScheduler().choose(ledger)
@@ -1625,9 +1645,16 @@ def test_two_no_effect_recoveries_fail_current_task_and_leave_gap():
         f"{task.task_id} explore_operation {task.operation_id}: failed"]
 
 
-def test_repeated_identical_action_rejection_fails_only_current_operation():
+def test_alternating_action_rejections_release_current_task_for_other_work():
     ledger = _seed_ledger()
     task = TaskScheduler().choose(ledger)
+    another = Task(
+        "t-extra", "explore_operation", "pending", "s1", "o-extra",
+        created_seq=99)
+    ledger.tasks[another.task_id] = another
+    ledger.operations["o-extra"] = Operation(
+        "o-extra", "r1", "click", "Extra", "pending",
+        source_occurrence_ids=["ro1"])
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = ledger
     runtime.scheduler = TaskScheduler()
@@ -1635,24 +1662,29 @@ def test_repeated_identical_action_rejection_fails_only_current_operation():
     runtime.rejection_task_id = ""
     runtime.rejection_issue = ""
     runtime.rejection_streak = 0
-    issue = "当前任务 o1 仍未结束，本轮却提交 o2。"
+    issues = [
+        "当前 State 没有该任务可执行的本地 Operation binding。",
+        "当前任务 o1 仍未结束，本轮却提交 o2。",
+    ]
 
     for count in range(1, 4):
+        issue = issues[(count - 1) % len(issues)]
         assert runtime._record_action_rejection(task, issue) is False
         assert task.status == "active"
         assert runtime.rejection_streak == count
     status = render_status_bar(
-        ledger, task, system_scope="target", correction=issue,
+        ledger, task, system_scope="target", correction=issues[0],
         rejection_count=runtime.rejection_streak, rejection_limit=4,
     )
-    assert "当前任务同类拒绝：3/4 次" in status
+    assert "当前任务动作拒绝：3/4 次" in status
 
-    assert runtime._record_action_rejection(task, issue) is True
+    assert runtime._record_action_rejection(task, issues[1]) is True
     assert task.status == "failed"
     assert ledger.operations[task.operation_id].status == "failed"
     assert ledger.current_task_id == ""
     assert runtime.rejection_streak == 0
     assert ledger.events[-1]["kind"] == "operation_rejection_budget_exhausted"
+    assert runtime.scheduler.choose(ledger).task_id == another.task_id
 
 
 def test_page_survey_attempt_budget_records_failure_and_releases_task():

@@ -14,7 +14,9 @@
 ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 编号。旧 `modular_completion.json` 在成功定位后
 按序归档为 `modular_completion.pre_resume_NNN.json`，新 completion 只描述续跑后的总账本。
 定位成功前使用临时加载对象，不写回 checkpoint。成功后，未结算 pending attempt 保留原 before evidence、改记
-`uncertain` 并产生 failed gap；没有 pending action 的 active task/local Operation 回到 pending。历史终态和真实边不重开。
+`uncertain`。实际 `execute` 且绑定非空 `operation_ref` 的中断产生 failed gap，避免重复业务动作；未绑定 Operation 的
+`route/recover/survey` 中断不代表功能 Operation 已执行，原 task/local Operation 回到 pending。其他没有 pending action 的
+active task/local Operation 同样回到 pending。历史终态和真实边不重开。
 若 Page Identity 确认当前截图属于图外 new Page，resume 仍应用上述中断归一化，但不绑定旧 Page/State；主循环下一轮
 以加载后的旧图和空当前位置处理当前截图，按普通 `new_page + page_report` 合同登记，不把它降级为旧 State。
 Resume 的前景归属门位于 ledger load/location 之前；外部 Settings 等画面只能触发现有非图恢复或
@@ -57,8 +59,9 @@ runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“�
 全局 `max_actions` 达到后，若最后一个 ActionAttempt 已完成结算且账本已有 State，runtime 在下一轮调用主 Agent 前直接以
 `action_limit` 收尾，避免让模型再提出一个确定不会执行的动作。`max_actions=0` 仍允许一次首屏 inventory；首次 State 写账后
 才按同一规则停止，因此可用于 Terminal/Thunderbird 等零动作只读图生成。
-操作任务若连续四次收到同一条动作合同拒绝，则无需等待全局模型轮数耗尽：runtime 将该任务记为 `failed`、保存拒绝次数和
-原因并调度下一项。被拒轮不生成 ActionAttempt、截图动作证据或连接。
+操作任务若连续四轮收到动作合同拒绝且没有真实动作或账本进展，则无需等待全局模型轮数耗尽：runtime 将该任务记为
+`failed`、保存拒绝次数和最后原因并调度下一项；拒绝理由改写不重置同一任务的计数。被拒轮不生成
+ActionAttempt、截图动作证据或连接。
 已完成清点的已知 State 在操作任务期间重报 `page_report` 时仍只忽略清单；但若同轮也没有前一动作结算、action 或
 `current_task_result`，runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止“重复清单、等待下一轮”无限空转。
 活动 Operation 的其余回复也使用同一进展不变量：没有前一动作结算、账本新增、GUI 动作和任务结算的轮次一律拒绝，

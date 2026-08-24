@@ -100,7 +100,7 @@ def render_status_bar(
         lines.append(f"- 必须修正：{correction}")
     if rejection_count and rejection_limit:
         lines.append(
-            f"- 当前任务同类拒绝：{rejection_count}/{rejection_limit} 次；"
+            f"- 当前任务动作拒绝：{rejection_count}/{rejection_limit} 次；"
             "达到上限会如实记为失败并继续其他任务"
         )
     return "\n".join(lines)

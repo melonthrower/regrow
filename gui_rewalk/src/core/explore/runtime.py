@@ -574,13 +574,12 @@ class ExplorationRuntime:
         task_id = task.task_id if task is not None else ""
         count = 0
         if task is not None and task.kind == "explore_operation":
-            if (self.rejection_task_id == task_id
-                    and self.rejection_issue == issue):
+            if self.rejection_task_id == task_id:
                 self.rejection_streak += 1
             else:
                 self.rejection_task_id = task_id
-                self.rejection_issue = issue
                 self.rejection_streak = 1
+            self.rejection_issue = issue
             count = self.rejection_streak
         else:
             self._clear_action_rejections()
@@ -596,7 +595,7 @@ class ExplorationRuntime:
                 or count < MAX_CONSECUTIVE_ACTION_REJECTIONS):
             return False
         reason = (
-            f"当前操作连续 {count} 次收到同一框架纠正仍未修正；"
+            f"当前操作连续 {count} 次收到框架动作纠正仍无真实进展；"
             "为避免拒绝循环，记录为 failed 并继续其他任务。"
         )
         self.scheduler.settle(

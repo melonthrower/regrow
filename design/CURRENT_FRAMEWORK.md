@@ -143,8 +143,8 @@ Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的�
 无动作地登记另一个 Page 或在操作任务中提前虚构结果 State 仍会被拒绝。
 操作任务先调度 `pending`，全部完成后才按图距离重新派发 `deferred`；主 Agent 可用 `route` 完成必要前置，
 再真实执行原操作；最终复查仍没有可行路线或前置时记录为 `failed`，不能再次延期形成循环。
-同一操作任务连续四次收到完全相同的动作合同拒绝仍未修正时，框架把该操作记为 `failed` 并继续其他任务；
-拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
+同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
+拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把
 该任务记为 `failed` gap、继续其他任务。所有其他任务结束后以 `terminal_gaps/partial` 收尾，不调用额外 Reviewer，
 也不根据程序像素猜测界面是否已经恢复。
@@ -152,8 +152,10 @@ Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的�
 各先用“当前图 + 全部紧凑文字卡” shortlist 最多两个候选，再复用现有 Page-only Identity 和 Page 内 State locator 做
 视觉确认。任何视觉确认最多接收当前图加两张候选图，不回退全量截图。Page Identity 明确为 new 时保留旧账本但清空当前位置，
 由普通首帧流程登记新 Page；uncertain/unresolved 失败不改旧账本。定位成功后保留
-done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pending 的 ActionAttempt 改记 uncertain，所属任务
-成为 failed gap，避免重复执行可能已生效的动作。截图编号从旧最大值继续，旧 completion 归档后再写新结果。
+done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pending 的 ActionAttempt 改记 uncertain。
+只有实际 `execute` 且绑定非空 `operation_ref` 的中断会把所属任务记为 failed gap，避免重复执行可能已生效的功能动作；
+未绑定 Operation 的 `route/recover/survey` 中断只保留 uncertain Attempt，原任务和本地 Operation 回到 pending。
+截图编号从旧最大值继续，旧 completion 归档后再写新结果。
 任何 resume locator 调用之前，ScopeGuard 必须先把前景确认成 `target`；一次现有 focus/relaunch 恢复后仍为
 `external/unknown` 时以 `resume_scope_unresolved` 停止，不能把 Settings 等外部截图送入目标 App 的 Page shortlist。
 最近动作已经结算后，若当前操作仍有具体阻挡或已被多次真实尝试证伪，主 Agent 可用短字段

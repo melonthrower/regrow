@@ -4,10 +4,11 @@
 
 This is an offline-first research path beside the existing capability and M13
 modules. It does not alter traversal, graph persistence, or live collection.
-The two implementation files are:
+The implementation files are:
 
 - `gui_rewalk/src/core/scenario/region_function_research.py`
 - `gui_rewalk/src/core/scenario/function_collection_research.py`
+- `gui_rewalk/src/core/scenario/live_state_locator.py`
 - `gui_rewalk/src/core/scenario/agent_trajectory_audit.py`
 
 There is intentionally no CLI yet. Callers inject VLM-like objects exposing
@@ -61,8 +62,18 @@ coordinator replans the unfinished functions.
 `ShortestFunctionPlanner` derives the default start from the one graph node with
 an empty `action_path_from_root`, unless the caller supplies an explicit start.
 For one to five functions it enumerates function permutations and candidate
-locations, computes unweighted directed shortest paths, and returns the lowest
-total hop plan. Sorted candidates and successors give deterministic ties.
+locations, computes unweighted directed shortest paths, and never infers a
+reverse route. A function `location` is a State-local binding where that
+operation is already executable and groundable, so its v1 reveal cost is zero.
+An optional positive integer `execution_steps` defaults to one and counts GUI
+primitives through the target result; cleanup and recovery are outside v1.
+
+Each leg reports `access_distance`. Each execution row reports
+`access_distance`, `execution_steps`, and their sum `completion_cost`; the plan
+also reports `total_completion_cost` while retaining `total_hops`. Planning
+minimizes total completion cost after directed route feasibility is established.
+For a fixed selected set, execution-step cost is constant across permutations,
+so existing deterministic function/location/path tie ordering is preserved.
 
 ## Collection coordination
 
@@ -77,6 +88,16 @@ active. After true, the caller supplies or re-identifies the current graph node,
 and remaining functions are replanned from it. A missing/unknown node, missing
 target screenshot, or unavailable directed route fails the small state machine.
 The coordinator never executes GUI actions.
+
+`KnownPageStateLocator` is an optional, read-only helper for a future arbitrary
+live start. It first restricts candidates to an already confirmed `page_ref`.
+A unique byte-identical candidate returns without a model call; otherwise one
+`predict_mm(prompt, images)` judgment receives the live frame, State cards, and
+candidate screenshots. Only an exact known candidate ref is returned. Missing
+evidence, duplicate exact frames, malformed/unknown/new replies and transport
+errors return unresolved. The helper never creates, merges, or updates a State.
+`FunctionCollectionCoordinator.locate_start_state()` only delegates to this
+helper; it does not replace the existing root plan or replan automatically.
 
 ## Agent-caused trajectory failure audit
 
@@ -101,13 +122,20 @@ Focused tests use temporary node artifacts, generated test images, fake VLMs,
 and in-memory NetworkX graphs. No VM, device, GUI action, external VLM, or
 network call is exercised. A later experiment must connect these helpers to a
 collector callback loop and validate real screenshots before claiming live
-collection behavior.
+collection behavior. In particular, arbitrary-State live collection and
+fallback/recovery to the reproducible root are not integrated or live-validated.
 
 Verification (offline only): `python -B -m pytest -q
 tests/test_region_function_research.py tests/test_function_collection_research.py`
 -> `11 passed`; targeted `python -m py_compile` and `git diff --check` both
 exited 0. A read-only smoke call to `read_region_artifacts()` on the existing
 Android Clock run loaded 6 Regions; it made no VLM or GUI call.
+
+The 2026-08-24 directed-distance, cost, and read-only locator follow-up ran
+`tests/test_explore_kernel.py tests/test_function_collection_research.py
+tests/test_live_state_locator.py` offline: `104 passed in 1.28s`. Targeted
+`py_compile` and `git diff --check` exited 0. No arbitrary-State live
+collection, VM, emulator, device, or external VLM was exercised.
 
 Region-image persistence follow-up (offline only): semantic registration now
 persists its already-localized transient crops as

@@ -162,8 +162,15 @@ def _stable_shortest_path(graph: nx.DiGraph, source: str, target: str) -> List[s
     raise nx.NetworkXNoPath
 
 
+def _execution_steps(function: Mapping[str, Any]) -> int:
+    value = function.get("execution_steps", 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise FunctionPlanError("execution_steps must be a positive integer")
+    return value
+
+
 class ShortestFunctionPlanner:
-    """Enumerate 1--5 function orders and locations, minimizing directed hops."""
+    """Enumerate orders and locations, minimizing directed completion cost."""
 
     def __init__(self, graph: nx.DiGraph, functions: Iterable[Mapping[str, Any]]):
         if not graph.is_directed():
@@ -195,6 +202,11 @@ class ShortestFunctionPlanner:
         selected = validate_selected_capabilities(selected, self.functions)
         start = self.start_node(start_node)
         constraints = _normalise_order_constraints(order_constraints, selected)
+        execution_steps = {
+            _ref_key(ref): _execution_steps(
+                self.index[(ref["region_id"], ref["name"])])
+            for ref in selected
+        }
 
         best: Optional[Tuple[Any, Dict[str, Any]]] = None
         for order in itertools.permutations(selected):
@@ -218,7 +230,9 @@ class ShortestFunctionPlanner:
             for locations in itertools.product(*location_sets):
                 cursor = start
                 total_hops = 0
+                total_completion_cost = 0
                 legs = []
+                execution_order = []
                 possible = True
                 for ref, location in zip(order, locations):
                     try:
@@ -226,20 +240,29 @@ class ShortestFunctionPlanner:
                     except (nx.NetworkXNoPath, nx.NodeNotFound):
                         possible = False
                         break
-                    total_hops += len(route) - 1
+                    access_distance = len(route) - 1
+                    function_steps = execution_steps[_ref_key(ref)]
+                    completion_cost = access_distance + function_steps
+                    total_hops += access_distance
+                    total_completion_cost += completion_cost
                     legs.append({
                         "source_node": cursor,
                         "target_node": location,
                         "route_nodes": route,
+                        "access_distance": access_distance,
+                    })
+                    execution_order.append({
+                        **dict(ref),
+                        "node_id": location,
+                        "access_distance": access_distance,
+                        "execution_steps": function_steps,
+                        "completion_cost": completion_cost,
                     })
                     cursor = location
                 if not possible:
                     continue
-                execution_order = [
-                    {**dict(ref), "node_id": location}
-                    for ref, location in zip(order, locations)
-                ]
                 tie = (
+                    total_completion_cost,
                     total_hops,
                     tuple(_ref_key(item) for item in order),
                     tuple(locations),
@@ -250,6 +273,7 @@ class ShortestFunctionPlanner:
                     "execution_order": execution_order,
                     "legs": legs,
                     "total_hops": total_hops,
+                    "total_completion_cost": total_completion_cost,
                 }
                 if best is None or tie < best[0]:
                     best = (tie, result)
@@ -399,6 +423,7 @@ class FunctionCollectionCoordinator:
         *,
         start_node: Optional[str] = None,
         order_constraints: Optional[Sequence[Mapping[str, Any]]] = None,
+        state_locator: Optional[Any] = None,
     ):
         self.planner = planner
         self.remaining = validate_selected_capabilities(
@@ -406,6 +431,7 @@ class FunctionCollectionCoordinator:
         self.target_screenshots = dict(target_screenshots)
         self.arrival_judge = arrival_judge
         self.goal_judge = goal_judge
+        self.state_locator = state_locator
         self.order_constraints = [
             {"before": before, "after": after}
             for before, after in _normalise_order_constraints(
@@ -419,6 +445,22 @@ class FunctionCollectionCoordinator:
             start_node=start_node,
             order_constraints=self.order_constraints,
         )
+
+    def locate_start_state(
+        self,
+        live_screenshot: Any,
+        candidates: Sequence[Mapping[str, Any]],
+        *,
+        page_ref: str,
+    ) -> Optional[str]:
+        if self.state_locator is None:
+            return None
+        try:
+            state_ref = self.state_locator.locate(
+                live_screenshot, candidates, page_ref=page_ref)
+        except Exception:
+            return None
+        return state_ref if isinstance(state_ref, str) and state_ref else None
 
     @property
     def current_target(self) -> Optional[Dict[str, Any]]:

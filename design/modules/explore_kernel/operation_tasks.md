@@ -35,7 +35,10 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 真实动作之外，同一操作任务若连续四次收到完全相同的框架动作拒绝而仍原样重交，也会记录为 `failed` 并继续调度。
 该预算只约束同一条未纠正的合同错误；不同拒绝原因不会累加，也不把被拒回复伪装成真实动作证据。
 
-新任务按已验证连接图的最短跳数选择；该距离只用于判断任务位置远近，因此忽略连接方向，真实连接证据仍保留方向。
+新任务按已验证连接图的最短有向跳数选择；`directed_state_distances` 只沿 Transition 的
+`source_state_id -> target_state_id` 前进。当前 State 无法沿有向边到达的来源排在所有可达来源之后，
+不能借用反向邻近关系成为可执行路线。`known_graph` 状态栏使用同一结果。Page/State/Region identity
+候选召回仍可在自己的边界内查看入边和出边邻近性，但该邻近性不称为可达距离，也不进入 Scheduler。
 共享区块中的每个 Variant 本地 Operation 使用自己的来源 State；`reuse_level=result` 可在完整截图证据充分时直接复制候选结果。
 `identity` 不复制结果，但同一 canonical 中一条本地 Operation 真正验证后，其他局部任务不再执行。同距离时，当前 State 新显露且尚未在其他 State 出现的 Region
 先于仍可见的旧背景 Region；多个新 Region 按当前完整清单顺序，随后才按任务创建顺序。框架不按按钮名、控件类型或主观重要性排序。

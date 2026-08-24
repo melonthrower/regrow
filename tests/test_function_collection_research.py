@@ -74,6 +74,73 @@ def test_order_constraint_filters_shorter_but_invalid_order():
     assert plan["total_hops"] == 3
 
 
+def _operation_cost_fixture(*, execution_steps=None):
+    graph = nx.DiGraph()
+    graph.add_node("root", action_path_from_root=[])
+    graph.add_edges_from([
+        ("root", "alarms"),
+        ("alarms", "dialog"),
+        ("root", "other-step"),
+        ("other-step", "other"),
+    ])
+    function = {
+        "name": "Create alarm",
+        "description": "Creates one alarm.",
+        "region_id": "r-create-alarm",
+        "parameters": [],
+        "locations": ["alarms", "other"],
+    }
+    if execution_steps is not None:
+        function["execution_steps"] = execution_steps
+    selected = {
+        "region_id": "r-create-alarm",
+        "name": "Create alarm",
+        "parameters": {},
+    }
+    return graph, function, selected
+
+
+def test_access_distance_and_completion_cost_follow_directed_routes():
+    graph, function, selected = _operation_cost_fixture()
+    planner = ShortestFunctionPlanner(graph, [function])
+
+    local = planner.plan([selected], start_node="alarms")
+    assert local["legs"][0]["access_distance"] == 0
+    assert local["execution_order"][0]["access_distance"] == 0
+    assert local["execution_order"][0]["execution_steps"] == 1
+    assert local["execution_order"][0]["completion_cost"] == 1
+    assert local["total_completion_cost"] == 1
+
+    routed = planner.plan([selected], start_node="root")
+    assert routed["legs"][0]["access_distance"] == 1
+    assert routed["execution_order"][0]["access_distance"] == 1
+    assert routed["execution_order"][0]["completion_cost"] == 2
+    assert routed["total_completion_cost"] == 2
+
+    with pytest.raises(FunctionPlanError, match="no directed route"):
+        planner.plan([selected], start_node="dialog")
+
+
+def test_completion_cost_uses_positive_integer_execution_steps():
+    graph, function, selected = _operation_cost_fixture(execution_steps=3)
+
+    plan = ShortestFunctionPlanner(graph, [function]).plan(
+        [selected], start_node="alarms")
+
+    assert plan["execution_order"][0]["execution_steps"] == 3
+    assert plan["execution_order"][0]["completion_cost"] == 3
+    assert plan["total_completion_cost"] == 3
+
+
+@pytest.mark.parametrize("invalid", [True, 0, -1, 1.5, "2"])
+def test_completion_cost_rejects_invalid_execution_steps(invalid):
+    graph, function, selected = _operation_cost_fixture(
+        execution_steps=invalid)
+
+    with pytest.raises(FunctionPlanError, match="positive integer"):
+        ShortestFunctionPlanner(graph, [function]).plan([selected])
+
+
 class _QueueVLM:
     def __init__(self, responses):
         self.responses = list(responses)
@@ -223,6 +290,43 @@ def test_coordinator_keeps_remaining_order_constraints_when_replanning():
     assert coordinator.phase == "navigation"
     assert coordinator.navigation_guidance == {
         "target_node": "b", "route_nodes": ["a", "c", "b"]}
+
+
+def test_coordinator_locates_an_optional_start_without_replanning():
+    class _StateLocator:
+        def __init__(self):
+            self.calls = []
+
+        def locate(self, live_screenshot, candidates, *, page_ref):
+            self.calls.append((live_screenshot, candidates, page_ref))
+            return "a"
+
+    candidates = [{"state_ref": "a"}]
+    locator = _StateLocator()
+    coordinator = FunctionCollectionCoordinator(
+        ShortestFunctionPlanner(_graph(), FUNCTIONS),
+        [A],
+        {"a": "page-a", "z": "page-z"},
+        PageArrivalJudge(_QueueVLM([])),
+        GoalCompletionJudge(_QueueVLM([])),
+        state_locator=locator,
+    )
+
+    assert coordinator.plan["start_node"] == "s"
+    assert coordinator.locate_start_state(
+        b"live", candidates, page_ref="p1") == "a"
+    assert locator.calls == [(b"live", candidates, "p1")]
+    assert coordinator.plan["start_node"] == "s"
+
+    without_locator = FunctionCollectionCoordinator(
+        ShortestFunctionPlanner(_graph(), FUNCTIONS),
+        [A],
+        {"a": "page-a", "z": "page-z"},
+        PageArrivalJudge(_QueueVLM([])),
+        GoalCompletionJudge(_QueueVLM([])),
+    )
+    assert without_locator.locate_start_state(
+        b"live", candidates, page_ref="p1") is None
 
 
 def test_planner_supports_five_functions_and_rejects_six():

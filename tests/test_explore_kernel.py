@@ -44,8 +44,11 @@ from gui_rewalk.src.core.explore.runtime import (
     _build_explorer_agent,
 )
 from gui_rewalk.src.core.explore.scope import ScopeGuard
-from gui_rewalk.src.core.explore.status import render_status_bar
-from gui_rewalk.src.core.explore.tasks import TaskScheduler
+from gui_rewalk.src.core.explore.status import known_graph, render_status_bar
+from gui_rewalk.src.core.explore.tasks import (
+    TaskScheduler,
+    directed_state_distances,
+)
 
 
 def _png(color):
@@ -325,6 +328,96 @@ def _seed_ledger():
     assert applied.ok
     assert applied.ledger.states["s1"].survey_complete is True
     return applied.ledger
+
+
+def _directed_route_ledger():
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page(
+        page_id="p1", name="Test Page", summary="Directed route fixture",
+        state_ids=["s1", "s2", "s3"],
+    )
+    for state_id in ("s1", "s2", "s3"):
+        ledger.states[state_id] = PageState(
+            state_id=state_id,
+            page_id="p1",
+            name=state_id,
+            summary=f"State {state_id}",
+            screenshot_ref=f"screenshots/{state_id}.png",
+            survey_complete=True,
+            inventory_passes=1,
+        )
+    ledger.transitions.extend([
+        Transition(
+            transition_id="e12", source_state_id="s1",
+            target_state_id="s2", attempt_id="a12",
+            action={"kind": "click", "target": "Next"},
+            visible_result="Reached s2",
+        ),
+        Transition(
+            transition_id="e23", source_state_id="s2",
+            target_state_id="s3", attempt_id="a23",
+            action={"kind": "click", "target": "Next"},
+            visible_result="Reached s3",
+        ),
+    ])
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s3"
+    return ledger
+
+
+def test_directed_state_distance_does_not_infer_reverse_reachability():
+    ledger = _directed_route_ledger()
+
+    assert directed_state_distances(
+        ledger, "s1") == {"s1": 0, "s2": 1, "s3": 2}
+    assert directed_state_distances(ledger, "s3") == {"s3": 0}
+
+    states = {
+        item["state_ref"]: item
+        for item in known_graph(ledger)["states"]
+    }
+    assert states["s1"]["distance"] is None
+
+
+def test_scheduler_prefers_directed_reachable_source():
+    ledger = _directed_route_ledger()
+    ledger.pages["p1"].state_ids.extend(["s4", "s5"])
+    for state_id in ("s4", "s5"):
+        ledger.states[state_id] = PageState(
+            state_id=state_id,
+            page_id="p1",
+            name=state_id,
+            summary=f"State {state_id}",
+            screenshot_ref=f"screenshots/{state_id}.png",
+            survey_complete=True,
+            inventory_passes=1,
+        )
+    ledger.transitions.extend([
+        Transition(
+            transition_id="e34", source_state_id="s3",
+            target_state_id="s4", attempt_id="a34",
+            action={"kind": "click", "target": "Next"},
+            visible_result="Reached s4",
+        ),
+        Transition(
+            transition_id="e45", source_state_id="s4",
+            target_state_id="s5", attempt_id="a45",
+            action={"kind": "click", "target": "Next"},
+            visible_result="Reached s5",
+        ),
+    ])
+    ledger.tasks["t-unreachable"] = Task(
+        task_id="t-unreachable", kind="survey_page", status="pending",
+        state_id="s1", created_seq=1,
+    )
+    ledger.tasks["t-reachable"] = Task(
+        task_id="t-reachable", kind="survey_page", status="pending",
+        state_id="s5", created_seq=2,
+    )
+
+    chosen = TaskScheduler().choose(ledger)
+
+    assert chosen.task_id == "t-reachable"
 
 
 def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):

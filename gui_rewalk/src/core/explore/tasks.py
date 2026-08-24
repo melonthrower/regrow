@@ -49,15 +49,16 @@ def _suppress_verified_canonical_siblings(
         )
 
 
-def state_distances(ledger: ExplorationLedger, source_state_id: str) -> Dict[str, int]:
+def directed_state_distances(
+    ledger: ExplorationLedger,
+    source_state_id: str,
+) -> Dict[str, int]:
     distances = {source_state_id: 0} if source_state_id else {}
     queue = deque([source_state_id] if source_state_id else [])
     adjacency: Dict[str, list[str]] = {}
     for transition in ledger.transitions:
         adjacency.setdefault(transition.source_state_id, []).append(
             transition.target_state_id)
-        adjacency.setdefault(transition.target_state_id, []).append(
-            transition.source_state_id)
     while queue:
         current = queue.popleft()
         for target in adjacency.get(current, []):
@@ -105,7 +106,7 @@ class TaskScheduler:
         if not candidates:
             ledger.current_task_id = ""
             return None
-        distances = state_distances(ledger, ledger.current_state_id)
+        distances = directed_state_distances(ledger, ledger.current_state_id)
         current_occurrences = ledger.state_occurrences(ledger.current_state_id)
         current_region_order = {
             occurrence.region_id: index
@@ -197,4 +198,6 @@ class TaskScheduler:
         return gaps
 
 
-__all__ = ["TaskScheduler", "state_distances", "task_source_states"]
+__all__ = [
+    "TaskScheduler", "directed_state_distances", "task_source_states",
+]

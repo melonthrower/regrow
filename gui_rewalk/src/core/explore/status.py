@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from .ledger import ExplorationLedger
 from .models import Task
-from .tasks import state_distances, task_source_states
+from .tasks import directed_state_distances, task_source_states
 
 
 def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
@@ -168,7 +168,7 @@ def current_page_record(
 
 
 def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
-    distances = state_distances(ledger, ledger.current_state_id)
+    distances = directed_state_distances(ledger, ledger.current_state_id)
     states = []
     for state in ledger.states.values():
         page = ledger.pages[state.page_id]

@@ -1291,6 +1291,76 @@ def test_operation_attempt_budget_records_failure_and_releases_task():
     assert ledger.events[-1]["kind"] == "operation_attempt_budget_exhausted"
 
 
+def test_two_no_effect_recoveries_fail_current_task_and_leave_gap():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    operation = ledger.operations[task.operation_id]
+    operation.status = "active"
+
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = ""
+    runtime.pending_before = b""
+    runtime.state_identity_rechecks = set()
+
+    def settle_recovery(attempt_id, target, point):
+        ledger.attempts[attempt_id] = ActionAttempt(
+            attempt_id=attempt_id,
+            task_id=task.task_id,
+            source_state_id="s1",
+            purpose="recover",
+            action={
+                "kind": "click", "purpose": "recover", "target": target,
+                "point_1000": point, "text": "", "direction": "",
+                "amount": 650, "operation_ref": "",
+            },
+            before_ref=f"action_attempts/{attempt_id}/before.png",
+        )
+        task.attempt_count += 1
+        runtime.pending_attempt_id = attempt_id
+        runtime.pending_before = _png("white")
+        turn = parse_turn(
+            _turn(
+                screen=_known_screen(),
+                previous={
+                    "attempt_ref": attempt_id,
+                    "outcome": "no_effect",
+                    "task_result": "retry",
+                    "visible_result": "前景菜单没有关闭。",
+                    "reason": "恢复动作没有产生可见结果。",
+                },
+            ),
+            has_pending_action=True,
+            pending_attempt_id=attempt_id,
+        )
+        runtime._settle_pending(
+            turn, screenshot=_png("white"),
+            frame_ref=f"screenshots/{attempt_id}.png")
+
+    settle_recovery("a1", "关闭菜单", [574, 606])
+    assert task.status == "active"
+
+    settle_recovery("a2", "点击菜单外部", [430, 700])
+
+    assert task.status == "failed"
+    assert operation.status == "failed"
+    assert ledger.current_task_id == ""
+    assert any(
+        item["kind"] == "recovery_no_effect_budget_exhausted"
+        and item["payload"]["task_id"] == task.task_id
+        and item["payload"]["attempt_count"] == 2
+        for item in ledger.events)
+    assert TaskScheduler.gaps(ledger) == [
+        f"{task.task_id} explore_operation {task.operation_id}: failed"]
+
+
 def test_repeated_identical_action_rejection_fails_only_current_operation():
     ledger = _seed_ledger()
     task = TaskScheduler().choose(ledger)
@@ -2986,6 +3056,36 @@ class _Env:
         return self.observation
 
 
+def test_runtime_finishes_partial_when_only_failed_gaps_remain(tmp_path):
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    TaskScheduler.settle(
+        ledger, task, result="failed", reason="恢复尝试已耗尽。")
+    agent = _Agent([(_turn(screen=_known_screen(), finish=True), False)])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=1,
+    )
+    runtime.ledger = ledger
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "partial"
+    assert result.stop_reason == "terminal_gaps"
+    assert result.gaps == (
+        f"{task.task_id} explore_operation {task.operation_id}: failed",)
+    completion = json.loads(
+        (tmp_path / "modular_completion.json").read_text(encoding="utf-8"))
+    assert completion["status"] == "partial"
+    assert completion["stop_reason"] == "terminal_gaps"
+    assert completion["gaps"] == list(result.gaps)
+
+
 def test_runtime_replays_verified_route_anchor_before_calling_agent(tmp_path):
     before = _image_png(_anchor_scene(x=90))
     after = _image_png(_anchor_scene(x=210))
@@ -3089,7 +3189,8 @@ def test_runtime_replays_verified_route_anchor_before_calling_agent(tmp_path):
 
     result = runtime.run(env._get_obs())
 
-    assert result.status == "complete"
+    assert result.status == "partial"
+    assert result.stop_reason == "terminal_gaps"
     assert len(env.actions) == 1
     assert agent.pending_flags == [True, False, False]
     assert runtime.model_turns == 3
@@ -3656,7 +3757,9 @@ def test_runtime_can_release_current_operation_without_another_action(tmp_path):
 
     result = runtime.run(env._get_obs())
 
-    assert result.status == "complete"
+    assert result.status == "partial"
+    assert result.stop_reason == "terminal_gaps"
+    assert len(result.gaps) == 2
     assert result.actions_used == 0
     assert [runtime.ledger.operations[item].status for item in ("o1", "o2")] == [
         "failed", "failed"]
@@ -3987,7 +4090,9 @@ def test_incomplete_report_correction_does_not_promise_operation_dispatch(tmp_pa
 
     result = runtime.run(env._get_obs())
 
-    assert result.status == "complete"
+    assert result.status == "partial"
+    assert result.stop_reason == "terminal_gaps"
+    assert len(result.gaps) == 1
     correction = agent.contexts[1]["状态栏"]
     assert "survey_complete=false" in correction
     assert "框架不会派发功能操作" in correction

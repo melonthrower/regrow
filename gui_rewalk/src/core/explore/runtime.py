@@ -26,6 +26,7 @@ from .models import (
     ActionAttempt,
     CanonicalOperation,
     Element,
+    OPEN_TASK_STATES,
     Operation,
     Task,
     Transition,
@@ -50,6 +51,7 @@ MAX_OPERATION_ATTEMPTS = 12
 MAX_SURVEY_ATTEMPTS = 12
 MAX_CONSECUTIVE_ACTION_REJECTIONS = 4
 MAX_EXTERNAL_RECOVERY_ATTEMPTS = 3
+MAX_NO_EFFECT_RECOVERY_ATTEMPTS = 2
 MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
 
@@ -442,6 +444,7 @@ class ExplorationRuntime:
             target_state_id=attempt.target_state_id,
             after_ref=frame_ref,
         )
+        self._fail_repeated_no_effect_recovery(task)
         self._fail_exhausted_task(task)
         self.state_identity_rechecks = {
             item for item in self.state_identity_rechecks
@@ -449,6 +452,36 @@ class ExplorationRuntime:
         }
         self.pending_attempt_id = ""
         self.pending_before = b""
+
+    def _fail_repeated_no_effect_recovery(
+        self,
+        task: Optional[Task],
+    ) -> bool:
+        if task is None or task.status != "active":
+            return False
+        count = 0
+        for attempt in reversed(list(self.ledger.attempts.values())):
+            if attempt.task_id != task.task_id:
+                break
+            if attempt.purpose != "recover" or attempt.outcome != "no_effect":
+                break
+            count += 1
+        if count < MAX_NO_EFFECT_RECOVERY_ATTEMPTS:
+            return False
+        reason = (
+            f"当前任务连续 {count} 次真实 recover 均无可见效果；"
+            "不再执行第三次恢复动作，保留 failed gap 并继续其他任务。"
+        )
+        self.scheduler.settle(
+            self.ledger, task, result="failed", reason=reason)
+        self.ledger.event(
+            "recovery_no_effect_budget_exhausted",
+            task_id=task.task_id,
+            operation_id=task.operation_id,
+            attempt_count=count,
+            reason=reason,
+        )
+        return True
 
     def _fail_exhausted_task(self, task: Optional[Task]) -> bool:
         if task is None or task.status != "active":
@@ -1903,6 +1936,12 @@ class ExplorationRuntime:
                 stop_reason = "complete"
                 break
             if turn.finish and gaps:
+                if (not self.pending_attempt_id
+                        and not any(
+                            task.status in OPEN_TASK_STATES
+                            for task in self.ledger.tasks.values())):
+                    stop_reason = "terminal_gaps"
+                    break
                 self.correction = "仍有未结算任务：" + "；".join(gaps[:6])
             observation = self.env._get_obs() or observation
         gaps = self.scheduler.gaps(self.ledger)

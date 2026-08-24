@@ -229,7 +229,7 @@ class TaskScheduler:
     def gaps(ledger: ExplorationLedger) -> list[str]:
         gaps = []
         for task in ledger.tasks.values():
-            if task.status in {"pending", "active", "deferred"}:
+            if task.status in {"pending", "active", "deferred", "failed"}:
                 label = task.operation_id or task.state_id
                 gaps.append(f"{task.task_id} {task.kind} {label}: {task.status}")
         return gaps

@@ -17,7 +17,7 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 - `pending`：已登记且可调度；
 - `active`：当前主 Agent 正在路由、定位或执行；
 - `deferred`：当前有具体阻挡或前置条件；
-- `done / failed / cancelled`：终态。
+- `done / failed / cancelled`：终态；其中 `failed` 仍是完成报告中的显式 gap。
 
 页面清点任务优先于该 State 的操作任务。一个操作任务一旦派发，会跨中间路由、滚动、定位和恢复保持 active，
 直到真实执行后结算、明确延期或失败，不会被途中看到的其他按钮抢占。
@@ -34,6 +34,9 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 该终态只说明本轮探索未完成，不推断控件不存在、功能无效或已经覆盖。
 真实动作之外，同一操作任务若连续四次收到完全相同的框架动作拒绝而仍原样重交，也会记录为 `failed` 并继续调度。
 该预算只约束同一条未纠正的合同错误；不同拒绝原因不会累加，也不把被拒回复伪装成真实动作证据。
+同一活动任务连续两次真实 `recover` 都以 `no_effect` 结算时，第二次结算后立即将任务和本地 Operation 标为
+`failed`，不再投递第三次恢复动作。Scheduler 继续其他 pending 任务；所有可运行任务结束后，failed 任务保留在
+`modular_completion.json.gaps`，运行以 `terminal_gaps/partial` 结束。
 
 新任务按已验证连接图的最短有向跳数选择；`directed_state_distances` 只沿 Transition 的
 `source_state_id -> target_state_id` 前进。当前 State 无法沿有向边到达的来源排在所有可达来源之后，

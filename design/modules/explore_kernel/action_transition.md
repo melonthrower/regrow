@@ -33,6 +33,9 @@ binding 已 deferred/不可执行或 canonical 身份未确认时继续 `route/r
 同一操作任务若连续三次以完全相同参数执行且前后图均为 `no_effect`，无论是目标动作还是导航、前置动作，
 框架都拒绝第四次原样投递，并要求主 Agent改变点位、方向或幅度等可验证参数，或用
 `current_task_result=failed` 保存证据后释放任务。框架不据此猜测成功。
+`recover` 使用更窄的语义预算：同一任务连续两次真实恢复动作均为 `no_effect` 时，无论目标文字和点位是否变化，
+第二次结算后都停止该恢复链并留下 failed gap。该规则只计数 Agent 已报告的恢复结果，不读取像素、不判断菜单是否
+实际关闭，也不把恢复动作写成 Operation 或 Transition。
 若同一 Operation 通过改变参数绕开精确重复闸门，但累计十二次真实动作仍未结算，动作结算后会记录
 `operation_attempt_budget_exhausted` 并把任务置为 `failed`；其余任务继续，不消耗剩余全局预算追逐单一目标。
 

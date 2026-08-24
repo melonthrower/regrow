@@ -42,7 +42,7 @@ runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“�
 若观察或恢复动作离开了尚未清点完成的来源 State，runtime 保留原调查任务并允许 `route` 返回；当前位置的
 `page_report` 会以具体的来源/当前位置编号拒绝，防止同一已完成清单被反复写入而原任务永远不结束。
 页面调查和操作任务各自最多使用十二次真实动作；最后一次仍先保存前后图并正常结算，任务若仍未结束才记录为
-`failed`、释放当前任务并继续调度。失败不会删除已经保存的部分清单或动作证据。
+`failed`、释放当前任务并继续调度。失败不会删除已经保存的部分清单或动作证据，并会保留为完成 gap。
 全局 `max_actions` 达到后，若最后一个 ActionAttempt 已完成结算且账本已有 State，runtime 在下一轮调用主 Agent 前直接以
 `action_limit` 收尾，避免让模型再提出一个确定不会执行的动作。`max_actions=0` 仍允许一次首屏 inventory；首次 State 写账后
 才按同一规则停止，因此可用于 Terminal/Thunderbird 等零动作只读图生成。
@@ -54,6 +54,9 @@ runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“�
 不通过关键词或应用状态猜测模型意图。
 任务队列为空时，runtime 不再只发送 `task=none`，而是发送一次 `completion_check`：明确当前 `gaps=[]` 只证明
 已登记账本闭合，要求主 Agent 对照最新截图补报仍可见但未登记的区块或操作；当前可见结构确已登记完整时才结束。
+同一任务连续两次真实 `recover + no_effect` 时，runtime 在第二次 ActionAttempt 正常落盘后将该任务置为 `failed`，
+不再等待第三个恢复提案。failed 任务纳入 `gaps`；其余任务继续调度，最后一次 completion check 后以
+`stop_reason=terminal_gaps`、`status=partial` 结束。该路径不调用额外模型，也不使用像素变化决定真实 State。
 
 状态栏中的待结算动作是框架已经真实执行的事实，不是待审核请求。主 Agent 必须比较动作前后图填写
 `previous_action`；即使没有可见变化也报告 `no_effect`，不能跳过结算直接提出下一动作。

@@ -11,6 +11,8 @@
 1. 先按已验证图邻居、同一 Page 早期 State、其余全局 State 建立召回顺序，再用 Region 名称、摘要和本地 Operation
    的精确结构做文字 shortlist。每个当前 Region 最多保留两个候选，整轮候选最多来自两个代表 State；通用
    `Main Content` 名称若没有相同的非通用操作，不进入候选，避免把不同主要功能对象的内容区误合并。
+   同一个 canonical Region 若在多个候选 State 都有 occurrence，最终只发送一个 Variant，并按已选 State 的
+   邻居/同 Page 优先级选择，而不让编号更早的跨 Page Variant 在同分时覆盖它。
 2. 输入当前完整截图、shortlist 候选区块所在 State 的代表截图，以及两边区块的名称、Variant 编号、摘要和本 Variant
    的完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短
    `verified_result`；没有该 State 的真实结果就留空。文字 shortlist 只控制 Reviewer 看什么，不自行决定 Region 身份。
@@ -120,3 +122,9 @@ known_operation_reveals_current`。这是保存截图合同证据，不等于修
 输出前归并。三次保存截图探针中，Clock 首屏均把浮动按钮归回主内容，Pro Expense 均保留独立底部面板；Chrome 输出
 3、3、4 个 Region。移动展开列表最终有 2/3 输出单一稳定 `Alarm List`，另 1/3 仍拆成展开成员与折叠列表，而且该两图
 上下文中的 Add 按钮仍 3/3 被单列。该结果证明 Prompt 改善但仍有不稳定边界，不能写成准确合并或 live 验收。
+
+2026-08-24 的桌面 Clock Luna 短跑在 6 个动作时主动停止：World 与 Alarms 首次比较时，Reviewer 先显式配对导航和菜单、
+并正确拒绝把 Add World Clock 与 Add Alarm 共享；但同一 canonical 应用栏的候选 occurrence 在同分时选到了较早的 World
+Variant，而不是同 Page 的 Alarms Variant。Reviewer 因而看不到旧 Add Alarm，运行连续三次打开 New Alarm 并创建两个闹钟。
+shortlist 现已在同一 canonical Region 的历史 occurrence 间优先已选的邻居/同 Page State，离线回归通过；修复后的 Clock
+尚未 live 重跑，不能把当前 State 本地 binding 表述为实机验收通过。

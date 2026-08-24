@@ -230,10 +230,18 @@ def shortlist_region_candidate_occurrences(
     selected: Dict[str, Tuple[float, str]] = {}
     for matches in matches_by_current.values():
         for score, region_id, occurrence_id in matches:
-            if ledger.occurrences[occurrence_id].state_id not in state_order:
+            candidate_state_id = ledger.occurrences[occurrence_id].state_id
+            if candidate_state_id not in state_order:
                 continue
             previous = selected.get(region_id)
-            if previous is None or score > previous[0]:
+            previous_state_order = (
+                state_order[ledger.occurrences[previous[1]].state_id]
+                if previous is not None else len(state_order)
+            )
+            if (previous is None
+                    or state_order[candidate_state_id] < previous_state_order
+                    or (state_order[candidate_state_id] == previous_state_order
+                        and score > previous[0])):
                 selected[region_id] = (score, occurrence_id)
     return [
         (region_id, selected[region_id][1])

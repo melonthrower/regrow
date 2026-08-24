@@ -665,6 +665,47 @@ def test_region_text_shortlist_prefers_neighbor_and_filters_unmatched_catalog():
     assert shortlisted == [("r2", "ro2")]
 
 
+def test_region_shortlist_prefers_same_page_variant_of_shared_region():
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page("p1", "World", "世界时钟", ["s1"])
+    ledger.pages["p2"] = Page(
+        "p2", "Alarms", "闹钟", ["s2", "s3"])
+    for state_id, page_id, occurrence_id, region_id, variant_id in (
+        ("s1", "p1", "ro1", "r1", "rv1"),
+        ("s2", "p2", "ro2", "r1", "rv2"),
+        ("s3", "p2", "ro3", "r2", "rv3"),
+    ):
+        ledger.states[state_id] = PageState(
+            state_id, page_id, state_id, "显示应用工具栏",
+            f"screenshots/{state_id}.png", [occurrence_id], True, 1)
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, state_id,
+            "应用工具栏", "提供应用菜单", variant_id)
+        operation_id = "o" + state_id[1:]
+        ledger.region_variants[variant_id] = RegionVariant(
+            variant_id, region_id, [occurrence_id], [operation_id])
+        ledger.operations[operation_id] = Operation(
+            operation_id, region_id, "click", "应用菜单按钮", "pending",
+            source_occurrence_ids=[occurrence_id], variant_id=variant_id)
+    ledger.regions["r1"] = Region(
+        "r1", "应用工具栏", "提供应用菜单",
+        operation_ids=["o1", "o2"], occurrence_ids=["ro1", "ro2"],
+        variant_ids=["rv1", "rv2"])
+    ledger.regions["r2"] = Region(
+        "r2", "应用工具栏", "提供应用菜单",
+        operation_ids=["o3"], occurrence_ids=["ro3"],
+        variant_ids=["rv3"])
+
+    shortlisted = shortlist_region_candidate_occurrences(
+        ledger,
+        state_id="s3",
+        current_region_ids=["r2"],
+        max_candidate_states=2,
+    )
+
+    assert shortlisted == [("r1", "ro2")]
+
+
 def test_region_shortlist_does_not_offer_generic_main_with_different_actions():
     ledger = ExplorationLedger()
     ledger.pages["p1"] = Page("p1", "Workspace", "工作区", ["s1", "s2"])

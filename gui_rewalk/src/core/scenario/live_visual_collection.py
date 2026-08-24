@@ -58,15 +58,19 @@ class EngineVisualAdapter:
         *,
         activate_fn: Optional[Callable[[], Any]] = None,
         pause: float = 0.8,
+        state_locator: Any = None,
     ) -> None:
         self.env = env
         self.engine = engine
         self.app_id = str(app_id)
         self.activate_fn = activate_fn
         self.pause = max(0.0, float(pause))
+        self.state_locator = state_locator
         self._last_obs: Any = None
         self._last_live_elements: List[Any] = []
         self._result_bindings: Dict[str, Dict[str, Any]] = {}
+        self._identity_valid = False
+        self._identified_state: Optional[str] = None
 
     @property
     def current_node_id(self) -> Optional[str]:
@@ -75,6 +79,7 @@ class EngineVisualAdapter:
         return self.identify(self._last_obs)
 
     def activate(self) -> Any:
+        self._invalidate_identity()
         if self.activate_fn is not None:
             result = self.activate_fn()
             if isinstance(result, Mapping) and result.get("screenshot") is not None:
@@ -88,7 +93,100 @@ class EngineVisualAdapter:
         return self._last_obs
 
     def identify(self, observation: Any) -> Optional[str]:
-        return self.engine._router_identify(observation)
+        if self._identity_valid:
+            return self._identified_state
+        if self.state_locator is None:
+            return self._remember_identity(
+                self.engine._router_identify(observation))
+        screenshot = observation.get("screenshot") if isinstance(
+            observation, Mapping) else None
+        if not screenshot:
+            return self._remember_identity(None)
+        registry = self.engine.registry
+        exact = list(registry.exact_frame_state_ids(screenshot))
+        if len(exact) == 1:
+            return self._remember_identity(str(exact[0]))
+        resolution = self.engine.identity_resolver.resolve(screenshot)
+        page_ref = ""
+        if resolution.known:
+            page_state = str(resolution.state_id)
+            page_ref = str(
+                registry.page_id_of(page_state)
+                or self.engine._state_data.get(page_state, {}).get("page_id")
+                or ""
+            )
+        else:
+            judge = getattr(self.engine, "page_judge", None)
+            shortlisted = tuple(getattr(
+                judge, "last_candidate_page_ids", ()) or ())
+            if (getattr(judge, "last_selection_status", "") == "selected"
+                    and len(shortlisted) == 1):
+                page_ref = str(shortlisted[0])
+        if not page_ref:
+            return self._remember_identity(None)
+        return self._remember_identity(
+            self.state_locator.locate(
+                screenshot,
+                self._known_state_candidates(page_ref),
+                page_ref=page_ref,
+            )
+        )
+
+    def _remember_identity(self, state_id: Any) -> Optional[str]:
+        self._identified_state = (
+            str(state_id) if state_id is not None and str(state_id) else None)
+        self._identity_valid = True
+        return self._identified_state
+
+    def _invalidate_identity(self) -> None:
+        self._identity_valid = False
+        self._identified_state = None
+
+    def _known_state_candidates(self, page_ref: str) -> List[Dict[str, Any]]:
+        candidates = []
+        registry = self.engine.registry
+        for state_ref, state in self.engine._state_data.items():
+            if str(state.get("page_id") or "") != page_ref:
+                continue
+            regions: Dict[str, List[str]] = {}
+            for element in state.get("elements") or []:
+                if getattr(element, "interactive", None) is False:
+                    continue
+                name = str(getattr(element, "name", "") or "").strip()
+                if not name:
+                    continue
+                region = str(
+                    getattr(element, "region", "")
+                    or getattr(element, "region_id", "")
+                    or "page"
+                ).strip()
+                regions.setdefault(region, [])
+                if name not in regions[region]:
+                    regions[region].append(name)
+            screenshot = None
+            path = registry.known_path(str(state_ref))
+            if path:
+                try:
+                    with open(path, "rb") as stream:
+                        screenshot = stream.read()
+                except OSError:
+                    screenshot = None
+            facts = state.get("observed_facts") or {}
+            summary = ", ".join(
+                f"{key}={value}" for key, value in facts.items()) \
+                if isinstance(facts, Mapping) else ""
+            candidates.append({
+                "state_ref": str(state_ref),
+                "page_ref": page_ref,
+                "state_name": str(state.get("variant_id") or state_ref),
+                "state_summary": summary,
+                "regions": [
+                    {"name": name, "operations": operations}
+                    for name, operations in regions.items()
+                ],
+                "screenshot": screenshot,
+            })
+        return candidates
 
     def ground(self, action_spec: Mapping[str, Any], observation: Any) -> Any:
         """Rebind a graph edge or capability ref to this live frame."""
@@ -150,6 +248,7 @@ class EngineVisualAdapter:
             if not isinstance(action, Mapping):
                 raise ValueError("grounded GUI action must be an object")
             primitive = dict(action)
+            self._invalidate_identity()
             result = self.env.step(primitive, pause=self.pause)
             if isinstance(grounded_action, MutableMapping):
                 grounded_action["primitive_actions"].append(primitive)
@@ -203,6 +302,7 @@ class EngineVisualAdapter:
                     if not isinstance(action, Mapping):
                         raise RuntimeError("grounded recipe primitive is not an object")
                     primitive = copy.deepcopy(dict(action))
+                    self._invalidate_identity()
                     result = self.env.step(primitive, pause=self.pause)
                     actual_actions.append(primitive)
                     record["actions"].append(primitive)
@@ -819,7 +919,18 @@ class EngineVisualAdapter:
     ) -> Optional[Dict[str, Any]]:
         if target is None:
             return None
-        center = self.engine._live_center_for(target, obs)
+        perception = getattr(self.engine, "perception", None)
+        previous_semantic = bool(getattr(
+            perception, "use_semantic_inventory", False))
+        semantic_only = str(getattr(
+            target, "geometry_status", "") or "") == "semantic_only"
+        if semantic_only and perception is not None:
+            perception.use_semantic_inventory = True
+        try:
+            center = self.engine._live_center_for(target, obs)
+        finally:
+            if semantic_only and perception is not None:
+                perception.use_semantic_inventory = previous_semantic
         if center is None:
             return None
         region_bbox = list(getattr(target, "region_bbox", []) or [])
@@ -935,7 +1046,10 @@ def _element_matches_scope(
         return False
     wanted_region = _norm(region)
     if (wanted_region and wanted_region != "fullscreen"
-            and _norm(getattr(element, "region", "")) != wanted_region):
+            and wanted_region not in {
+                _norm(getattr(element, "region", "")),
+                _norm(getattr(element, "region_id", "")),
+            }):
         return False
     if not element_type:
         return True

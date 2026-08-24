@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -67,6 +68,132 @@ class Engine:
 
     def _settle(self, obs):
         return obs
+
+
+def test_identify_resolves_page_then_exact_known_state(tmp_path):
+    screenshot_paths = {}
+    for state_id in ("s1", "s2"):
+        path = tmp_path / f"{state_id}.png"
+        path.write_bytes(f"known-{state_id}".encode())
+        screenshot_paths[state_id] = str(path)
+
+    class _Registry:
+        @staticmethod
+        def exact_frame_state_ids(_screenshot):
+            return []
+
+        @staticmethod
+        def page_id_of(_state_id):
+            return "p1"
+
+        @staticmethod
+        def known_path(state_id):
+            return screenshot_paths[state_id]
+
+    class _Resolver:
+        @staticmethod
+        def resolve(_screenshot):
+            return SimpleNamespace(known=False, state_id="")
+
+    class _PageJudge:
+        last_selection_status = "selected"
+        last_candidate_page_ids = ("p1",)
+
+    class _Engine:
+        registry = _Registry()
+        identity_resolver = _Resolver()
+        page_judge = _PageJudge()
+        _state_data = {
+            "s1": {
+                "page_id": "p1", "page_name": "Stopwatch",
+                "variant_id": "s1", "semantic_blocks": [],
+                "elements": [Element(1, "Start", region_id="controls")],
+            },
+            "s2": {
+                "page_id": "p1", "page_name": "Stopwatch",
+                "variant_id": "s2", "semantic_blocks": [],
+                "elements": [Element(2, "Pause", region_id="controls")],
+            },
+        }
+
+    class _StateLocator:
+        def __init__(self):
+            self.call = None
+            self.calls = 0
+
+        def locate(self, screenshot, candidates, *, page_ref):
+            self.calls += 1
+            self.call = (screenshot, candidates, page_ref)
+            return "s2"
+
+    locator = _StateLocator()
+    adapter = EngineVisualAdapter(
+        Env(), _Engine(), "clock", pause=0, state_locator=locator)
+
+    assert adapter.identify({"screenshot": b"live"}) == "s2"
+    assert locator.call[0] == b"live"
+    assert locator.call[2] == "p1"
+    assert [row["state_ref"] for row in locator.call[1]] == ["s1", "s2"]
+    assert locator.call[1][0]["regions"] == [{
+        "name": "content", "operations": ["Start"]}]
+    assert adapter.identify({"screenshot": b"live-again"}) == "s2"
+    assert locator.calls == 1, "State identity is stable until a GUI action"
+    adapter.execute({
+        "actions": [{
+            "action_type": "PRESS", "parameters": {"key": "enter"}}],
+    })
+    assert adapter.identify({"screenshot": b"after-action"}) == "s2"
+    assert locator.calls == 2
+
+
+def test_graph_edge_region_ref_matches_the_stored_region_id():
+    env = Env()
+    engine = Engine()
+    target = engine._state_data["root"]["elements"][0]
+    target.region = "Top Navigation Bar"
+    target.region_id = "r1"
+    adapter = EngineVisualAdapter(env, engine, "clock", pause=0)
+
+    grounded = adapter.ground({
+        "kind": "graph_edge",
+        "source_node": "root",
+        "edge": {
+            "element_label": "Open Details",
+            "region": "r1",
+            "action": {"action_type": "CLICK"},
+        },
+    }, env.obs)
+
+    assert grounded["element_name"] == "Open Details"
+    assert grounded["actions"][0]["parameters"]["x"] == 121
+
+
+def test_semantic_only_targets_use_targeted_grounding_without_global_mode():
+    env = Env()
+    engine = Engine()
+    target = engine._state_data["root"]["elements"][0]
+    target.geometry_status = "semantic_only"
+    engine.perception.use_semantic_inventory = False
+    observed_modes = []
+
+    def live_center(_target, _obs):
+        observed_modes.append(engine.perception.use_semantic_inventory)
+        return [121, 81]
+
+    engine._live_center_for = live_center
+    adapter = EngineVisualAdapter(env, engine, "clock", pause=0)
+
+    grounded = adapter.ground({
+        "kind": "graph_edge", "source_node": "root",
+        "edge": {
+            "element_label": "Open Details",
+            "action": {"action_type": "CLICK"},
+        },
+    }, env.obs)
+
+    assert grounded is not None
+    assert observed_modes == [True]
+    assert engine.perception.use_semantic_inventory is False
 
 
 class DynamicEnv:

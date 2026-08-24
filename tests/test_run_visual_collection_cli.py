@@ -7,12 +7,16 @@ import sys
 import tempfile
 from pathlib import Path
 
+from PIL import Image
+
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gui_rewalk.run_visual_collection import (  # noqa: E402
+    _build_collection_model_agent,
+    _load_collection_perception_models,
     build_parser,
     execute_prepared,
     main,
@@ -24,10 +28,19 @@ from gui_rewalk.src.core.graph.state_graph import StateGraph  # noqa: E402
 def _fixture(root: Path) -> tuple[Path, Path, Path]:
     graph_path = root / "graph.json"
     graph = StateGraph("settings")
-    graph.graph.add_node("n1", state_type="visual", page_name="Bluetooth")
+    graph.graph.add_node(
+        "n1",
+        state_type="visual",
+        page_id="p1",
+        page_name="Bluetooth",
+        screenshot_path="C:/remote/run/screenshots/frame_00001.png",
+    )
     graph.save(str(graph_path))
 
     node_dir = root / "nodes"
+    screenshot = node_dir / "screenshots" / "frame_00001.png"
+    screenshot.parent.mkdir(parents=True)
+    Image.new("RGB", (8, 8), "white").save(screenshot)
     artifact = node_dir / "n1" / "page_capabilities.json"
     artifact.parent.mkdir(parents=True)
     artifact.write_text(json.dumps({
@@ -73,6 +86,7 @@ def main_test() -> int:
     assert help_run.returncode == 0, help_run.stderr
     assert "APP_ID=GRAPH_JSON" in help_run.stdout
     assert "--validate-only" in help_run.stdout
+    assert "--model-backend" in help_run.stdout
 
     with tempfile.TemporaryDirectory() as temporary:
         graph_path, node_dir, instruction = _fixture(Path(temporary))
@@ -84,10 +98,28 @@ def main_test() -> int:
             "--validate-only",
         ]
         args = build_parser().parse_args(argv)
+        assert args.model_backend == "qwen_api"
+        luna_args = build_parser().parse_args([
+            *argv,
+            "--model-backend", "codex_cli",
+            "--model-version", "gpt-5.6-luna",
+        ])
+        assert luna_args.model_backend == "codex_cli"
+        assert luna_args.model_version == "gpt-5.6-luna"
+        luna_args.output_root = str(Path(temporary) / "luna-output")
+        luna_args.vlm_grounding = True
+        assert _build_collection_model_agent(
+            luna_args).__class__.__name__ == "CodexGUIGenAgent"
+        assert _load_collection_perception_models(luna_args) == (None, None)
         prepared = prepare_collection(args)
         assert set(prepared.app_graphs) == {"settings"}
         assert prepared.launch_names["settings"] == "gnome-settings"
         assert prepared.capability_count == 1
+        assert prepared.app_graphs["settings"].graph.nodes["n1"][
+            "screenshot_path"] == str(
+                (node_dir / "screenshots" / "frame_00001.png").resolve())
+        assert prepared.app_graphs["settings"].graph.nodes["n1"][
+            "visual_fingerprint"]["phash"]
         ref = prepared.instruction["capability_refs"][0]
         assert ref["node_id"] == "n1"
         assert ref["target_node"] == "n1"

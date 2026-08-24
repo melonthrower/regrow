@@ -30,8 +30,14 @@ python gui_rewalk/run_visual_collection.py `
   --node-dir calendar=path/to/calendar/node_artifacts `
   --initial-app settings `
   --vm-provider vmware `
-  --path-to-vm path/to/machine.vmx
+  --path-to-vm path/to/machine.vmx `
+  --model-backend codex_cli `
+  --model-version gpt-5.6-luna
 ```
+
+`--model-backend` 默认是 `qwen_api`，保持原有 DashScope 行为。`codex_cli`
+使用本机已登录的 Codex CLI，以 read-only sandbox、当前 Prompt 和当前截图做无会话隐藏
+状态的调用；它不读取 `DASHSCOPE_API_KEY`，也不改变 executor 或动作授权边界。
 
 正式 autonomous 输入是 collection-ready bundle：annotated schema-v3 graph、
 独立 `gui_rewalk.capability_graph.v1`、node artifacts 与截图/trace 证据。raw
@@ -46,6 +52,10 @@ induction 的编译输入；M13 不读取这些 sidecar，也不接受任何模�
 `--capability-graph` 的历史应用继续从 `*/page_capabilities.json` 联邦 catalog
 解析；提供该参数的应用只从独立能力图解析，不回退 sidecar 能力描述。M13 会计算
 `--graph` 的 SHA-256，并要求它与能力图的 `source_graph_digest` 完全一致。
+从其他机器复制 bundle 时，节点可能仍保存原机器的绝对 `screenshot_path`。若该路径已
+失效而 `node-dir/screenshots/<原文件名>` 存在，M13 只在加载后的内存图中重绑定路径；
+若 fingerprint 为空，则从该本地截图补算。源 graph 文件不改写，digest 校验仍针对原始
+字节。
 
 历史 sidecar 路径仍要求 `availability_status=verified`。独立能力图路径只接受
 `verification_level=effect_verified|composable`，并重新检查能力 ID、入口
@@ -66,7 +76,7 @@ CLI 不接受 credential 参数；现有模型 transport 只从环境读取凭�
 每个 ref 至少包含 `ref_id/app_id/node_id/target_node/name`，并可带 `requires/depends_on/params/action_steps` 及 capability 的 success contract。执行器：
 
 1. 将 ref 间的显式 `depends_on`、requires-to-ref 依赖、顶层 dependencies 与 `fixed_order` 合并成依赖 DAG；
-2. 在当前 ready refs 中按 `app switch cost + app 内 route cost + capability action_steps` 选择成本最低者；
+2. 在当前 ready refs 中按 `app switch cost + app 内 route cost + capability action_steps` 选择成本最低者；一个 capability 有多个 `entry_surfaces` 时，route cost 取当前 State 到各有效入口的最小值；
 3. app 内 route 使用 edge `action_steps` 的 NetworkX shortest path；无字段按 1；
 4. 跨 app switch 是显式 1 GUI step，并记录 `graphs_merged=false`；
 5. `fixed_order=true` 时严格保持 ref 顺序，不能为了省一步破坏用户语义。
@@ -79,6 +89,12 @@ digest、entry surface、Region/Element、参数域、recipe 与 effect contract
 只证明这两个能力曾形成可恢复关系；`--validate-only` 只证明合同可消费，不证明 fresh
 GUI 上已经完成创建、删除或 baseline restoration。
 这保证的是**在现有图、已声明成本和依赖约束内**的最少 GUI 操作路径，不声称解决未知 UI 状态上的全局最优控制。
+
+live identity 先接受唯一 byte-identical State；否则用现有 Page 候选卡缩小 Page，再由
+`KnownPageStateLocator` 只在该 Page 的已知 State 中比较结构与完整截图。Page 的复杂
+Stage 代表图可能与当前简单 Stage 不同，因此 Page shortlist 不是最终身份；精确 State
+匹配才是 route/landing 的结论。同一个 GUI 动作事务内只做一次身份识别，直到执行真实
+primitive 才失效，防止 `ensure_app/route/perform_action` 重复调用模型。
 
 ## 前置资源与解锁
 
@@ -200,7 +216,26 @@ python -B tools/test_run_visual_collection_cli.py
 python -m pytest -q tools/test_federated_capability_catalog.py tools/test_visual_collection_executor.py --basetemp _scratch/pytest_visual_collection
 ```
 
-全部通过，其中 prerequisite runtime 为 11 tests、visual prerequisite agent 为 12 tests、pytest catalog/executor 合并批次为 18 passed。`test_live_visual_collection.py` 的 “live” 指 traversal-backed adapter 契约测试，仍使用离线 stub，不是 VMware/Android 真机。当前尚未在 Settings、VS Code、Clock/Alarm、Calendar、Todo 上运行真实 M13 episode，也未调用真实 VLM。
+全部通过，其中 prerequisite runtime 为 11 tests、visual prerequisite agent 为 12 tests、pytest catalog/executor 合并批次为 18 passed。`test_live_visual_collection.py` 的 “live” 指 traversal-backed adapter 契约测试，仍使用离线 stub，不是 VMware/Android 真机。
+
+## 2026-08-25 Desktop Clock Luna live smoke
+
+本地 VMware `init_state` 上使用 `gpt-5.6-luna` 执行能力
+`cap_99175034fa20d269`（click Start button），从 fresh World 空状态出发。M13 从能力的
+两个 `entry_surfaces` 选择更近的 s3，而不是主记录 s10；真实轨迹为：
+
+1. s1 World -> s2 Alarms，点击 Alarms；
+2. s2 Alarms -> s3 Stopwatch，点击 Stopwatch；
+3. s3 -> s11，点击 Start。
+
+episode 位于
+`artifacts/clock_luna_collection_48e90d85/collections/desktop/20260825/clocks/episodes/CAP002_start_stopwatch_luna_07/`。
+`meta.json` 为 `complete/success=true/3 steps`；逐张检查的最终截图显示计时
+`00:00:38.8`、Pause 和可用 Lap。该 run 的角色 ledger 记录 17 次调用、266.266 秒
+模型延迟；`_codex_gui_debug.jsonl` 还包含 4 次页内 State locator 与 2 次 ref/final
+completion 直调，因此实际为 23 次 Luna 调用。当前 ledger 对这些直调不完备，且 Page
+候选仍会先做一次代表图对比；本结果证明链路可运行，不证明调用成本已经最优。未运行
+Android M13 或完整框架 certification gate。
 
 ## 首批 live 验收
 

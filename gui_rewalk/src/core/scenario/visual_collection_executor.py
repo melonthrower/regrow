@@ -507,9 +507,15 @@ class VisualCollectionExecutor:
     def _candidate_sort_key(self, ref: CapabilityExecutionRef) -> Tuple[float, str]:
         switch_cost = 1 if self._current_app and self._current_app != ref.app_id else 0
         source = self._nodes.get(ref.app_id) or self._adapter_node_hint(ref.app_id)
-        route_cost = self._route_cost(ref.app_id, source, ref.node_id)
-        if route_cost is None:
-            route_cost = math.inf
+        route_cost = min(
+            (
+                cost for cost in (
+                    self._route_cost(ref.app_id, source, node_id)
+                    for node_id in self._entry_nodes(ref)
+                ) if cost is not None
+            ),
+            default=math.inf,
+        )
         prerequisite_cost = _estimated_precondition_steps(ref, self._blackboard)
         return (
             switch_cost + route_cost + prerequisite_cost + ref.action_steps,
@@ -532,6 +538,35 @@ class VisualCollectionExecutor:
         if len(roots) == 1:
             return str(roots[0])
         return None
+
+    def _entry_nodes(self, ref: CapabilityExecutionRef) -> List[str]:
+        graph = self._graph(ref.app_id)
+        nodes = [ref.node_id]
+        surfaces = ref.raw.get("entry_surfaces") or []
+        if isinstance(surfaces, Mapping):
+            surfaces = [surfaces]
+        if isinstance(surfaces, Sequence) and not isinstance(
+                surfaces, (str, bytes)):
+            for surface in surfaces:
+                if not isinstance(surface, Mapping):
+                    continue
+                state_id = str(surface.get("state_id") or "").strip()
+                if state_id:
+                    nodes.append(state_id)
+        valid = [
+            node_id for node_id in dict.fromkeys(nodes)
+            if node_id and node_id in graph
+        ]
+        return valid or [ref.node_id]
+
+    def _nearest_entry_node(self, ref: CapabilityExecutionRef) -> str:
+        source = self._nodes.get(ref.app_id) or self._adapter_node_hint(ref.app_id)
+        ranked = []
+        for index, node_id in enumerate(self._entry_nodes(ref)):
+            cost = self._route_cost(ref.app_id, source, node_id)
+            if cost is not None:
+                ranked.append((cost, index, node_id))
+        return min(ranked)[2] if ranked else ref.node_id
 
     # -- ref execution ------------------------------------------------------
 
@@ -559,12 +594,16 @@ class VisualCollectionExecutor:
             self._errors.append(reason)
             return result
 
+        entry_node = self._nearest_entry_node(ref)
+        result["entry_node"] = entry_node
+
         # Prefer checking gates on the capability entry surface.  If that
         # surface is currently unreachable (for example an alarm-populated list
         # while the list is empty), resolve the prerequisite from the current
         # surface first, then replan.  This handles both target-local Unlock
         # gates and resource-creation gates without hard-coding app semantics.
-        route_ok, route_reason, provenance = self._route_to(ref.app_id, ref.node_id)
+        route_ok, route_reason, provenance = self._route_to(
+            ref.app_id, entry_node)
         result["route_provenance"] = provenance
         if not route_ok:
             if not self._runtime_requirements.get(ref.ref_id):
@@ -579,9 +618,9 @@ class VisualCollectionExecutor:
             return result
 
         current_after_gate = self._nodes.get(ref.app_id)
-        if not route_ok or current_after_gate != ref.node_id:
+        if not route_ok or current_after_gate != entry_node:
             retry_ok, retry_reason, retry_provenance = self._route_to(
-                ref.app_id, ref.node_id)
+                ref.app_id, entry_node)
             result["route_provenance"] = list(provenance) + list(retry_provenance)
             if not retry_ok:
                 result.update(status="route_failed", reason=retry_reason)
@@ -590,10 +629,10 @@ class VisualCollectionExecutor:
 
         before = self._capture(ref.app_id)
         before_node = self._identify(ref.app_id, before)
-        if before_node != ref.node_id:
+        if before_node != entry_node:
             result.update(
                 status="entry_identity_failed",
-                reason=f"expected entry {ref.node_id!r}, identified {before_node!r}",
+                reason=f"expected entry {entry_node!r}, identified {before_node!r}",
             )
             return result
 
@@ -612,26 +651,28 @@ class VisualCollectionExecutor:
                 result.update(status="ref_verification_failed", reason=verdict.get("reason", ""))
             return result
 
+        capability_ref = ref.to_dict()
+        capability_ref["node_id"] = entry_node
         action_spec = {
             "kind": "capability",
             "app_id": ref.app_id,
             "ref_id": ref.ref_id,
             "name": ref.name,
             "params": dict(ref.params),
-            "capability_ref": ref.to_dict(),
+            "capability_ref": capability_ref,
         }
         provenance = {
             "kind": "capability",
             "graph_app_id": ref.app_id,
             "capability_ref_id": ref.ref_id,
-            "entry_node": ref.node_id,
+            "entry_node": entry_node,
             "target_node": ref.target_node,
         }
         step = self._perform_action(
             ref.app_id,
             action_spec,
             action_steps=ref.action_steps,
-            expected_source=ref.node_id,
+            expected_source=entry_node,
             provenance=provenance,
         )
         result["trajectory_step"] = step.get("step")

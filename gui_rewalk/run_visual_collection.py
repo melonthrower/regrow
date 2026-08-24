@@ -105,6 +105,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--model", default="Qwen")
     parser.add_argument("--model-version", default="qwen3.7-plus")
+    parser.add_argument(
+        "--model-backend", choices=("qwen_api", "codex_cli"),
+        default="qwen_api",
+        help="VLM transport for collection (default: qwen_api).",
+    )
     parser.add_argument("--max-tokens", type=int, default=2000)
     parser.add_argument("--temperature", type=float, default=0.2)
     parser.add_argument("--enable-thinking", action="store_true")
@@ -631,6 +636,22 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
             raise ValueError(f"cannot load graph for {app_id!r}: {exc}") from exc
         if graph.graph.number_of_nodes() == 0:
             raise ValueError(f"graph for {app_id!r} has no nodes")
+        screenshot_root = node_dirs[app_id] / "screenshots"
+        for _state_id, node in graph.graph.nodes(data=True):
+            recorded = Path(str(node.get("screenshot_path") or ""))
+            if not recorded.name:
+                continue
+            evidence_path = recorded
+            if not evidence_path.is_file():
+                local = screenshot_root / recorded.name
+                if local.is_file():
+                    evidence_path = local.resolve()
+                    node["screenshot_path"] = str(evidence_path)
+            fingerprint = node.get("visual_fingerprint") or {}
+            if evidence_path.is_file() and not fingerprint.get("phash"):
+                node["visual_fingerprint"] = \
+                    StateGraph.compute_visual_fingerprint(
+                        evidence_path.read_bytes())
         app_graphs[app_id] = graph
 
     capability_graphs = {
@@ -679,13 +700,48 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
     )
 
 
+def _build_collection_model_agent(args: argparse.Namespace) -> Any:
+    if args.model_backend == "codex_cli":
+        from gui_rewalk.env.codex_gui_gen_agent import CodexGUIGenAgent
+        return CodexGUIGenAgent(
+            model_version=args.model_version,
+            output_root=args.output_root,
+            action_space="gen_data",
+        )
+    from gui_rewalk.env.gui_gen_agent import GUIGenAgent
+    return GUIGenAgent(
+        model=args.model,
+        model_version=args.model_version,
+        max_tokens=args.max_tokens,
+        temperature=args.temperature,
+        enable_thinking=args.enable_thinking,
+    )
+
+
+def _load_collection_perception_models(
+    args: argparse.Namespace,
+) -> tuple[Any, Any]:
+    if args.vlm_grounding:
+        yolo = None
+    else:
+        from gui_rewalk.env.utils import get_yolo_model
+        yolo = get_yolo_model(args.ocr_model_path)
+    caption_mp = None
+    if args.caption_weights and os.path.isdir(args.caption_weights):
+        from gui_rewalk.env.utils import get_caption_model_processor
+        caption_mp = get_caption_model_processor(
+            model_path=args.caption_weights)
+    return yolo, caption_mp
+
+
 def build_live_runtime(
     args: argparse.Namespace, prepared: PreparedCollection
 ) -> LiveRuntime:
     """Build the existing screenshot runtime; no action runs in this factory."""
-    from gui_rewalk.env.gui_gen_agent import GUIGenAgent
-    from gui_rewalk.run_visual_traversal import _build_perception
     from gui_rewalk.src.core.scenario.live_visual_collection import EngineVisualAdapter
+    from gui_rewalk.src.core.scenario.live_state_locator import (
+        KnownPageStateLocator,
+    )
     from gui_rewalk.src.core.scenario.visual_collection_executor import (
         VLMCompletionVerifier,
         VisualCollectionExecutor,
@@ -696,13 +752,7 @@ def build_live_runtime(
     from gui_rewalk.src.core.visual_traversal.visual_engine import VisualTraversalEngine
     from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
 
-    agent = GUIGenAgent(
-        model=args.model,
-        model_version=args.model_version,
-        max_tokens=args.max_tokens,
-        temperature=args.temperature,
-        enable_thinking=args.enable_thinking,
-    )
+    agent = _build_collection_model_agent(args)
     is_android = args.vm_provider == "android"
     if is_android:
         from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
@@ -741,7 +791,7 @@ def build_live_runtime(
         env.reset()
         if not is_android and args.startup_wait > 0:
             time.sleep(float(args.startup_wait))
-        yolo, caption_mp = _build_perception(args)
+        yolo, caption_mp = _load_collection_perception_models(args)
         runtime_root = Path(args.output_root).expanduser().resolve() / \
             "_m13_runtime" / _safe_path_component(
                 args.uid or str(os.getpid()), str(os.getpid()))
@@ -806,6 +856,7 @@ def build_live_runtime(
                 app_id,
                 activate_fn=activate,
                 pause=args.settle_pause,
+                state_locator=KnownPageStateLocator(agent),
             )
 
         prerequisite_agent = VisualPrerequisiteAgent(

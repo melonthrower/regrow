@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-24
+最后更新：2026-08-25
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -893,6 +893,19 @@ recipe/effects/predicate，而不信 instruction 副本或读取 autonomous side
 legacy capability 的落点检查不放宽。离线 compile 不调用 live VLM，也不进入 M13
 执行。具体 Clock World 四 Variant 目标 fixture 与当前拒绝边界见
 `design/modules/capability_induction.md`。
+
+M13 模型传输默认仍是 `qwen_api`；显式
+`--model-backend codex_cli --model-version gpt-5.6-luna` 时，只替换截图/VLM
+传输，继续使用同一规划、grounding、动作、effect 和写盘合同。外部拷贝的 annotated
+graph 若保留失效的绝对截图路径，入口只在内存中按
+`node-dir/screenshots/<basename>` 重绑定；缺失的 fingerprint 也只从该本地证据图
+重算，不改源 graph 文件或 capability digest。live State 先按 Page 候选缩小范围，再由
+页内 `KnownPageStateLocator` 选择精确 State；同一真实 GUI 动作前复用一次结论，动作后
+必须重判。一个 capability 有多个 `entry_surfaces` 时，调度按当前 State 到各入口的有向
+route cost 选最近可达 binding，而不是固定走主 `node_id`。2026-08-25 的本地桌面
+Clock Luna 验收从 World 出发，以 3 个动作完成
+`World -> Alarms -> Stopwatch -> Start`，最终截图显示计时运行和 Pause；具体证据与当前
+调用成本见 `design/modules/visual_collection.md`。
 
 During ordinary autonomous settlement, the same Qwen main-Agent call must return
 `previous_action.business_effect=null` or one directly consumed visible

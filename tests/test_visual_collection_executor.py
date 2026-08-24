@@ -211,6 +211,39 @@ def test_blank_target_uses_effect_verification_for_variant_landing() -> None:
     assert result["ref_results"][0]["arrived_node"] == "after"
 
 
+def test_capability_routes_to_the_nearest_recorded_entry_surface() -> None:
+    graph = _graph(
+        ("root", "near", "go_near", 1),
+        ("root", "middle", "go_middle", 1),
+        ("middle", "far", "go_far", 1),
+    )
+    adapter = _Adapter("app", "root", {
+        "go_near": "near",
+        "go_middle": "middle",
+        "go_far": "far",
+        "do_start": "near",
+    })
+    executor = VisualCollectionExecutor(
+        {"app": graph}, {"app": adapter}, _Verifier())
+    ref = _ref("start", "app", "far", action="do_start")
+    ref["target_node"] = ""
+    ref["entry_surfaces"] = [
+        {"state_id": "far"},
+        {"state_id": "near"},
+    ]
+
+    result = executor.execute(
+        {"instruction": "start", "capability_refs": [ref]},
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert adapter.executed == ["go_near", "do_start"]
+    assert result["ref_results"][0]["entry_node"] == "near"
+    assert result["trajectory"][-1]["action_spec"][
+        "capability_ref"]["node_id"] == "near"
+
+
 
 def test_inverse_direction_fails_ref_and_agent_audit() -> None:
     adapter = _Adapter("app", "page", {"toggle": "page"})

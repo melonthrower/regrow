@@ -28,7 +28,9 @@
 Page 排序。PageCard 汇总该 Page 的名称、State 摘要、Region 摘要和 canonical Operation target，不附截图或完整历史。
 Resolver 只回答 `same_page / different_page / uncertain`：共享 Sidebar、Toolbar 或应用外壳不能单独证明同页，
 顶层导航选中项、主要功能对象和当前核心工作才决定 Page；菜单、Sheet、局部面板和选择状态通常仍留在来源 Page。
-结论与主 Agent 提案冲突时不结算待处理动作，而是给出精确 `known/new_page/new_state` 纠正并在下一轮复用原 before/after。
+`different_page` 匹配另一个已知 Page 时，若主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，两者结论一致，
+runtime 直接继续 State 绑定和动作结算；只有匹配结果与主 Agent 提案冲突时才给出精确
+`known/new_page/new_state` 纠正并在下一轮复用原 before/after。
 `uncertain` 或非法引用同样 fail closed，不先写一条可能错误的图边。
 
 同一页面的滚动位置、焦点、悬停、时间和普通数值变化不建立新状态；只有后续可执行操作集合或功能组织实质变化时，

@@ -868,6 +868,9 @@ class ExplorationRuntime:
                 )
             return ""
         if matched:
+            if (turn.screen.identity in {"known", "new_state"}
+                    and turn.screen.page_ref == matched):
+                return ""
             page = self.ledger.pages[matched]
             return (
                 f"文字 Page 关系确认当前主要目的属于另一个已知 Page "

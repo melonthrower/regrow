@@ -6,8 +6,9 @@
 结算上一动作、写页面清单、按需调用区块身份判断、验证并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
 
 待结算动作落地且带 `page_report` 时，Page Resolver 先比较来源/邻居/全局 PageCard 与当前提案，不接收截图。
-若它确认主要功能目的地不同、找出另一个已知 Page，或无法确定，runtime 都在写账和结算前给主 Agent具体纠正，保留同一个
-ActionAttempt 供下一轮重新报告。这样共享应用外壳不会把新 Page 降成旧 Page 的 State，也不会为关系复核重复传多张截图。
+若它找出另一个已知 Page，且主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，runtime 接受一致结论并继续结算；
+匹配结果与主 Agent 提案冲突或 Resolver 无法确定时，才在写账和结算前给主 Agent具体纠正，保留同一个 ActionAttempt
+供下一轮重新报告。这样共享应用外壳不会把新 Page 降成旧 Page 的 State，也不会为已经一致的关系结论重复调用 Resolver。
 
 模块化 resume 复用原 run 目录。`ArtifactStore` 初始化时扫描已有 `frame_*.png`，从最大编号继续写，不覆盖旧截图；
 ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 编号。旧 `modular_completion.json` 在成功定位后

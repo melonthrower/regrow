@@ -4084,6 +4084,60 @@ def test_pending_new_state_is_rejected_when_text_resolver_finds_new_page(
         for item in runtime.ledger.events)
 
 
+def test_page_relation_accepts_known_destination_when_reports_agree():
+    ledger = _seed_ledger()
+    ledger.pages["p2"] = Page(
+        page_id="p2", name="Alarms", summary="闹钟页面", state_ids=["s2"])
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p2", name="空闹钟列表",
+        summary="当前没有闹钟", screenshot_ref="screenshots/alarms.png",
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.attempts["a1"] = ActionAttempt(
+        attempt_id="a1", task_id="t1", source_state_id="s2",
+        purpose="execute", action={"kind": "click", "target": "World 标签"},
+        before_ref="action_attempts/a1/before.png",
+    )
+
+    class _KnownDestinationAgent:
+        @staticmethod
+        def resolve_page(*, payload):
+            assert payload["source"]["page_ref"] == "p2"
+            assert payload["current_proposal"]["page_ref"] == "p1"
+            return {
+                "relation": "different_page",
+                "matched_page_ref": "p1",
+                "proposed_page_name": "",
+                "reason": "当前主要功能已从 Alarms 返回已知 World 页面。",
+            }
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.pending_attempt_id = "a1"
+    runtime.agent = _KnownDestinationAgent()
+    turn = parse_turn(
+        _turn(
+            screen=_known_screen(),
+            page_report=_report(),
+            previous={
+                "attempt_ref": "a1",
+                "outcome": "success",
+                "task_result": "completed",
+                "visible_result": "World 标签已选中并显示世界时钟空列表。",
+                "corrected_target": "",
+                "reason": "动作后主要内容切换到 World。",
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id="a1",
+    )
+
+    assert runtime._page_relation_issue(turn) == ""
+    reviewed = runtime.ledger.events[-1]
+    assert reviewed["kind"] == "page_relation_reviewed"
+    assert reviewed["payload"]["matched_page_ref"] == "p1"
+
+
 def test_redundant_known_report_without_action_requires_immediate_progress(
         tmp_path):
     first = _turn(screen=_new_screen(), page_report=_report())

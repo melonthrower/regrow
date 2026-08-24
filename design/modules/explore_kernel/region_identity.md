@@ -126,5 +126,7 @@ known_operation_reveals_current`。这是保存截图合同证据，不等于修
 2026-08-24 的桌面 Clock Luna 短跑在 6 个动作时主动停止：World 与 Alarms 首次比较时，Reviewer 先显式配对导航和菜单、
 并正确拒绝把 Add World Clock 与 Add Alarm 共享；但同一 canonical 应用栏的候选 occurrence 在同分时选到了较早的 World
 Variant，而不是同 Page 的 Alarms Variant。Reviewer 因而看不到旧 Add Alarm，运行连续三次打开 New Alarm 并创建两个闹钟。
-shortlist 现已在同一 canonical Region 的历史 occurrence 间优先已选的邻居/同 Page State，离线回归通过；修复后的 Clock
-尚未 live 重跑，不能把当前 State 本地 binding 表述为实机验收通过。
+shortlist 现已在同一 canonical Region 的历史 occurrence 间优先已选的邻居/同 Page State，离线回归通过。修复后的
+Clock 短跑在 World 添加流程中复用了同 Page 对话框 Variant，并从新 World State 直接执行当前本地 Alarms binding、没有
+route 回旧 State；但进入 New Alarm 后陷入 Ring Duration 菜单的三次无效 recover，在到达两闹钟前停止。因此通用当前 State
+binding 已有 live 正例，Alarm Add 的精确去重仍未 live 验收。

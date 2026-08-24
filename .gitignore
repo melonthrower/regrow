@@ -114,6 +114,7 @@ _*.js
 /issues/
 /research/
 /docs/superpowers/
+/.worktrees/
 /design/*
 !/design/CURRENT_FRAMEWORK.md
 !/design/modules/

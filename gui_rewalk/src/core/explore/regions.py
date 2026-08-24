@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 import re
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .ledger import ExplorationLedger
 
@@ -63,6 +63,24 @@ def _operation_signature(item: Any) -> Tuple[str, str, str, str]:
         _key(_value(item, "direction")),
         _key(_value(item, "target")),
     )
+
+
+def single_variant_exact_operation_pair(
+    ledger: ExplorationLedger,
+    *,
+    current_variant_id: str,
+    known_variant_id: str,
+) -> Optional[Tuple[str, str]]:
+    """Return one exact reviewed Variant-local pair, excluding risky generics."""
+    current = ledger.variant_operations(current_variant_id)
+    known = ledger.variant_operations(known_variant_id)
+    if len(current) != 1 or len(known) != 1:
+        return None
+    signature = _operation_signature(current[0])
+    if (signature != _operation_signature(known[0])
+            or signature[3] in _GENERIC_OPERATION_TARGETS):
+        return None
+    return current[0].operation_id, known[0].operation_id
 
 
 def _has_exact_operation_overlap(
@@ -671,5 +689,6 @@ __all__ = [
     "merge_region_identity",
     "neighboring_region_candidates",
     "region_card_similarity",
+    "single_variant_exact_operation_pair",
     "shortlist_region_candidate_occurrences",
 ]

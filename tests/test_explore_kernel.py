@@ -25,7 +25,7 @@ from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
 from gui_rewalk.src.core.explore.models import (
-    ActionAttempt, CanonicalOperation, Operation, Page, Region,
+    ActionAttempt, CanonicalOperation, Element, Operation, Page, Region,
     PageState,
     RegionOccurrence,
     RegionVariant,
@@ -734,6 +734,78 @@ def test_confirmed_region_infers_exact_non_generic_operation_identity():
         for item in merged.events)
 
 
+def test_region_review_infers_single_variant_menu_operation_identity():
+    ledger = ExplorationLedger()
+    ledger.regions["r1"] = Region(
+        "r1", "Application Menu", "稳定应用菜单",
+        operation_ids=["o1", "o3"], occurrence_ids=["ro1", "ro3"],
+        variant_ids=["rv1", "rv3"],
+        canonical_operation_ids=["co1", "co3"],
+    )
+    ledger.regions["r2"] = Region(
+        "r2", "Application Menu", "当前状态应用菜单",
+        operation_ids=["o2"], occurrence_ids=["ro2"],
+        variant_ids=["rv2"], canonical_operation_ids=["co2"],
+    )
+    for occurrence_id, region_id, state_id, variant_id in (
+        ("ro1", "r1", "s1", "rv1"),
+        ("ro2", "r2", "s2", "rv2"),
+        ("ro3", "r1", "s3", "rv3"),
+    ):
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, state_id, "Application Menu",
+            "右上角应用菜单按钮", variant_id)
+        ledger.region_variants[variant_id] = RegionVariant(
+            variant_id, region_id, [occurrence_id],
+            ["o" + occurrence_id[2:]])
+    for operation_id, region_id, occurrence_id, variant_id, canonical_id in (
+        ("o1", "r1", "ro1", "rv1", "co1"),
+        ("o2", "r2", "ro2", "rv2", "co2"),
+        ("o3", "r1", "ro3", "rv3", "co3"),
+    ):
+        ledger.operations[operation_id] = Operation(
+            operation_id, region_id, "click", "菜单按钮", "pending",
+            source_occurrence_ids=[occurrence_id], variant_id=variant_id,
+            canonical_operation_id=canonical_id)
+        ledger.canonical_operations[canonical_id] = CanonicalOperation(
+            canonical_id, region_id, "click", "菜单按钮", [operation_id])
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime._apply_region_identity_result(
+        result={"decisions": [{
+            "current_region_ref": "r2",
+            "decision": "reuse",
+            "component_relation": "same_complete_component",
+            "causal_relation": "none",
+            "known_region_ref": "r1",
+            "shared_operations": [],
+            "reason": "完整截图确认是同一应用菜单组件。",
+        }]},
+        payload={
+            "current_regions": [{
+                "current_region_ref": "r2", "current_variant_ref": "rv2",
+                "operations": [{
+                    "operation_ref": "o2", "scope": "element",
+                    "action": "click", "direction": "", "target": "菜单按钮",
+                }],
+            }],
+            "known_region_candidates": [{
+                "known_region_ref": "r1", "known_variant_ref": "rv1",
+                "operations": [{
+                    "operation_ref": "o1", "scope": "element",
+                    "action": "click", "direction": "", "target": "菜单按钮",
+                }],
+            }],
+        },
+        allowed_known={"r1"},
+        current_region_ids=["r2"],
+    )
+
+    assert runtime.ledger.operations["o2"].canonical_operation_id == "co1"
+    assert runtime.ledger.operations["o3"].canonical_operation_id == "co3"
+
+
 def test_region_card_similarity_keeps_inverse_operations_distinct():
     shared = {
         "left_name": "Workspace toolbar",
@@ -1366,8 +1438,9 @@ def test_bundle_projects_shared_operation_once_per_page():
     assert lookup["o1", "s1"] == lookup["o2", "s2"] == "co1"
 
 
-def test_exact_operation_can_execute_in_visible_reused_region():
+def _ledger_with_current_canonical_binding(*, executable=True):
     ledger = _seed_ledger()
+    held = TaskScheduler().choose(ledger)
     ledger.states["s2"] = PageState(
         state_id="s2", page_id="p1", name="运行状态", summary="控制区仍可见",
         screenshot_ref="screenshots/second.png", region_occurrence_ids=["ro2"],
@@ -1376,10 +1449,86 @@ def test_exact_operation_can_execute_in_visible_reused_region():
     ledger.pages["p1"].state_ids.append("s2")
     ledger.occurrences["ro2"] = RegionOccurrence(
         occurrence_id="ro2", region_id="r1", state_id="s2",
-        name="秒表显示与控制", summary="同一控制区的运行状态",
+        name="秒表显示与控制", summary="同一控制区的运行状态", variant_id="rv2",
     )
     ledger.regions["r1"].occurrence_ids.append("ro2")
+    ledger.regions["r1"].variant_ids.append("rv2")
+    ledger.regions["r1"].operation_ids.append("o2")
+    ledger.regions["r1"].element_ids.append("el2")
+    ledger.region_variants["rv2"] = RegionVariant(
+        "rv2", "r1", ["ro2"], ["o2"], ["el2"])
+    ledger.elements["el2"] = Element(
+        "el2", "r1", "rv2", "开始按钮", ["o2"], ["ro2"])
+    status = "pending" if executable else "deferred"
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "click", "开始按钮", status,
+        source_occurrence_ids=["ro2"], variant_id="rv2",
+        canonical_operation_id="co1", element_id="el2")
+    ledger.canonical_operations["co1"].operation_ids.append("o2")
+    ledger.tasks["t-current"] = Task(
+        "t-current", "explore_operation", status, "s2", "o2",
+        created_seq=99)
     ledger.current_state_id = "s2"
+    return ledger, held
+
+
+def test_active_task_uses_current_canonical_binding_without_route():
+    ledger, held = _ledger_with_current_canonical_binding()
+    scheduler = TaskScheduler()
+
+    task = scheduler.choose(ledger)
+
+    assert task.operation_id == "o2"
+    assert held.status == "pending"
+    assert ledger.current_task_id == "t-current"
+    action = parse_turn(_turn(
+        screen={**_known_screen(), "state_ref": "s2", "state_name": "运行状态"},
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o2",
+        },
+    ), has_pending_action=False).action
+
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_before(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/before.png"
+
+    class _Env:
+        @staticmethod
+        def step(_primitive, pause):
+            assert pause == 2.0
+            return {"screenshot": _png("white")}
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "desktop"
+    runtime.ledger = ledger
+    runtime.artifacts = _Artifacts()
+    runtime.env = _Env()
+    runtime.actions_used = 0
+    runtime.pending_attempt_id = ""
+    runtime.pending_before = b""
+    runtime.confirmed_state_id = "s2"
+    runtime.confirmed_screenshot = _png("white")
+
+    assert runtime._validate_action(task, action) == ""
+    runtime._execute(task=task, action=action, screenshot=_png("white"))
+    attempt = runtime.ledger.attempts[runtime.pending_attempt_id]
+    assert attempt.task_id == "t-current"
+    assert attempt.source_state_id == "s2"
+    assert attempt.action["operation_ref"] == "o2"
+
+    scheduler.settle(
+        runtime.ledger, task, result="completed", reason="菜单已打开。")
+    assert scheduler.choose(runtime.ledger) is None
+    assert runtime.ledger.operations["o2"].status == "verified"
+    assert runtime.ledger.operations["o1"].status == "recorded"
+    assert held.status == "done"
+
+
+def test_active_task_routes_when_current_canonical_binding_is_deferred():
+    ledger, held = _ledger_with_current_canonical_binding(executable=False)
     task = TaskScheduler().choose(ledger)
     action = parse_turn(_turn(
         screen={**_known_screen(), "state_ref": "s2", "state_name": "运行状态"},
@@ -1393,8 +1542,8 @@ def test_exact_operation_can_execute_in_visible_reused_region():
     runtime.platform = "desktop"
     runtime.ledger = ledger
 
-    assert runtime._validate_action(task, action) == ""
-    assert "依据最新截图核对精确控件" in runtime._task_view(task)["instruction"]
+    assert task is held
+    assert "请先用 route" in runtime._validate_action(task, action)
 
 
 def test_operation_kind_mismatch_names_the_only_valid_choices():

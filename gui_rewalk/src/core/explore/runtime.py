@@ -34,6 +34,7 @@ from .regions import (
     merge_operation_identity,
     merge_region_identity,
     region_card_similarity,
+    single_variant_exact_operation_pair,
     shortlist_region_candidate_occurrences,
 )
 from .scope import ScopeGuard
@@ -1112,6 +1113,16 @@ class ExplorationRuntime:
             for region in payload["known_region_candidates"]
             for operation in region["operations"]
         }
+        current_variant_owner = {
+            region["current_region_ref"]: str(
+                region.get("current_variant_ref") or "")
+            for region in payload["current_regions"]
+        }
+        known_variant_owner = {
+            region["known_region_ref"]: str(
+                region.get("known_variant_ref") or "")
+            for region in payload["known_region_candidates"]
+        }
         for item in decisions:
             if not isinstance(item, dict):
                 raise ValueError("each Region decision must be an object")
@@ -1202,6 +1213,15 @@ class ExplorationRuntime:
                         operation_result_texts.setdefault(
                             known, {})[current_operation] = (
                                 known_operation_results[known_operation])
+                inferred_pair = single_variant_exact_operation_pair(
+                    self.ledger,
+                    current_variant_id=current_variant_owner.get(current, ""),
+                    known_variant_id=known_variant_owner.get(known, ""),
+                )
+                if inferred_pair is not None and inferred_pair[0] not in mapped:
+                    mapped[inferred_pair[0]] = inferred_pair[1]
+                    operation_levels.setdefault(
+                        known, {})[inferred_pair[0]] = "identity"
             elif decision not in {"separate", "uncertain"}:
                 raise ValueError("invalid Region identity decision")
             elif decision == "separate" and component_relation not in {
@@ -1342,11 +1362,6 @@ class ExplorationRuntime:
                 self.ledger.occurrences[oid].state_id
                 for oid in (operation.source_occurrence_ids if operation else [])
             }
-            same_region_visible = any(
-                item.region_id == operation.region_id
-                for item in self.ledger.state_occurrences(
-                    self.ledger.current_state_id)
-            ) if operation is not None else False
             if (action.purpose == "route"
                     and self.ledger.current_state_id in source_states
                     and action.operation_ref == task.operation_id
@@ -1390,9 +1405,11 @@ class ExplorationRuntime:
                         f"{action.direction or '空值'}。请按登记方向执行，或在"
                         "最新截图已证明登记错误时将当前任务记为 failed。"
                     )
-                if (self.ledger.current_state_id not in source_states
-                        and not same_region_visible):
-                    return "当前不在该操作的已登记来源状态；请先用 route 动作找到目标"
+                if self.ledger.current_state_id not in source_states:
+                    return (
+                        "当前 State 没有该任务可执行的本地 Operation binding；"
+                        "请先用 route 动作找到目标"
+                    )
         return ""
 
     def _execute(

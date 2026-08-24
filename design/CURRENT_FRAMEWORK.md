@@ -72,6 +72,10 @@ Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalO
 待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。Page 确定后，Region Reviewer 的候选先用文字/Operation
 结构 shortlist 到最多两个代表 State，再传完整截图确认；Reviewer 已确认 Region 相同后，完全相同且非通用的唯一
 Operation 签名可确定性共享 canonical 身份，Add/More/Save/Delete 等通用命令仍要求显式判断。
+若 Reviewer 已确认同一 Region，且它实际比较的当前/候选 Variant 各自都只有一个本地 Operation，
+两者 `scope + action + direction + target` 又完全相同，runtime 也可只在这两个 reviewed Variant 间补齐
+canonical 身份；该窄规则允许稳定菜单按钮，但仍排除 Add/More/Save/Delete 等业务通用 target，多 Operation
+Region 也不走此规则。
 已完成 known State 若收到材料上不同的 Region 组合，不会据此直接改判 State。runtime 先拒绝该重复清单并让主 Agent
 做一次 State Identity 重判；重判上下文只在该轮附带候选旧 State 的持久 Region/Element/Operation 记录。若仍确认
 `known`，runtime 忽略新分块、复用旧 State；若确认 `new_state`，才接受完整清单。这样既不把互斥布局累积成并集，
@@ -125,8 +129,9 @@ New Alarm/New Timer 的 Dialog Header、只配对 Cancel、拒绝配对两个 Ad
 新内核的本地 Operation 使用“可执行动作类型 + 当前 Variant 中的语义控件名”；跨 Variant 的
 `CanonicalOperation` 只由 Region Reviewer 的显式配对建立。功能任务只有同类型 `execute` 动作才能结算，
 聚焦、定位和导航等准备动作只保持任务 active。来源 State 用于调度与路线提示；若当前 State 仍出现同一规范 Region，
-主 Agent 可根据最新截图确认精确控件、含义一致且能直接接收交互后执行；打开的菜单或模态弹层仍在前景时，即使背景控件
-未被几何遮挡也先用 `recover` 关闭临时层，原任务保持 active。框架不因旧状态编号强制绕回。通往尚未登记主要 Page 的顶层导航按待探索操作登记。
+且已有同一 CanonicalOperation 的可执行本地 Operation/task，Scheduler 改为派发当前 State 的本地 binding，
+Attempt 也必须保存该本地 `operation_ref`；不会用远端 binding 冒充当前证据。当前 binding 为 deferred/不可执行、
+属于另一 Region 或尚未确认 canonical 身份时仍先 `route/recover`，原远端任务保持开放。通往尚未登记主要 Page 的顶层导航按待探索操作登记。
 精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
 `entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
 新探索内核的页面清点动作不绑定 Operation；`survey / recover / route` 的 `operation_ref` 必须为空，避免把纠正轮或

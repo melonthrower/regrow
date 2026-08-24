@@ -24,8 +24,9 @@
 这不会切换或结算被借用的另一个操作任务。若上一尝试已结算为 `unchanged`，反馈还会明确旧任务仍未结束：
 主 Agent只能继续当前精确操作、用 `route` 创造前置，或令 `action=null` 后显式延期/失败，不能直接执行下一项。
 若当前不在该 Operation 的任一已登记来源 State，状态栏保留原任务。当前 State 不含所属规范 Region 时要求先执行 `route`；
-若同一规范 Region 在当前 State 仍可见，则由主 Agent 根据最新截图核对精确控件及当前含义：目标确实可见且语义一致时可直接
-`execute`，不存在或含义已变时再 `route`。来源 State 继续用于调度和路线提示，但不以旧状态编号否定当前视觉事实。
+若同一规范 Region 在当前 State 已有同一 CanonicalOperation 的可执行本地 binding，Scheduler 会改派该本地 task，
+Agent 随后只用当前本地 `operation_ref` 执行；远端 binding 不会写进本地 Attempt。没有这样的 pending 本地 task、
+binding 已 deferred/不可执行或 canonical 身份未确认时继续 `route/recover`，不能只凭 Region 可见执行远端 Operation。
 路由成功只更新位置与连接，不结算或替换原 Operation 任务。
 若已位于来源 State，并以当前 `operation_ref` 和相同动作类型操作派发目标，不能再标为 `route`；框架给出具体纠正，
 要求用 `execute` 结算。这样主导航操作不会因被误标为中间路线而到达目标页后仍保持 active。

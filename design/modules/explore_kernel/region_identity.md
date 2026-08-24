@@ -59,6 +59,11 @@ Reviewer 已确认 Region 相同后，runtime 可确定性补齐两边唯一且�
 `Add / More / Save / Delete` 等通用 target（含当前中英文表）不会自动配对，仍须 Reviewer 根据对象和直接效果明确判断。
 文字相似、同位置或同动作类型都不会触发这条快路径。
 
+当已确认 `reuse` 的 Reviewer payload 精确给出当前与候选 Variant，且两边 Variant 各只有一个本地 Operation 时，
+runtime 只比较这两个 State-local binding；四项签名完全相同即可补 canonical 身份，不再被同一 Region 其他历史
+Variant 的重复签名制造歧义。该规则仍排除上述 Add/More/Save/Delete 通用业务 target；任一 Variant 有多个 Operation、
+直接对象写入 target 后不同，或候选不是本轮 reviewed Variant 时均不自动配对。
+
 若多个 `reconstructing_fragment` 位于同一 State 并复用同一 Region，runtime 把其 occurrence 与本地 Operation 移入该
 State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 Reviewer 配到同一 `CanonicalOperation`，且待删除项
 尚无真实 ActionAttempt，则只保留一个代表本地 Operation、合并来源 occurrence，并删除重复任务；不同 canonical 身份的

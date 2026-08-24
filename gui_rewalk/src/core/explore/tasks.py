@@ -87,6 +87,43 @@ class TaskScheduler:
     def choose(self, ledger: ExplorationLedger) -> Optional[Task]:
         _suppress_verified_canonical_siblings(ledger)
         held = ledger.current_task()
+        if (held is not None and held.status == "active"
+                and held.kind == "explore_operation"
+                and held.operation_id
+                and ledger.current_state_id not in task_source_states(
+                    ledger, held)):
+            operation = ledger.operations.get(held.operation_id)
+            identity = ledger.canonical_operations.get(
+                operation.canonical_operation_id if operation else "")
+            for operation_id in (identity.operation_ids if identity else []):
+                candidate = ledger.operations.get(operation_id)
+                candidate_task = ledger.operation_task(operation_id)
+                candidate_states = {
+                    ledger.occurrences[item].state_id
+                    for item in (candidate.source_occurrence_ids
+                                 if candidate else [])
+                    if item in ledger.occurrences
+                }
+                if (candidate is None
+                        or operation is None
+                        or operation_id == operation.operation_id
+                        or candidate.region_id != operation.region_id
+                        or identity.region_id != operation.region_id
+                        or candidate.action != operation.action
+                        or candidate.scope != operation.scope
+                        or candidate.direction != operation.direction
+                        or candidate.status != "pending"
+                        or candidate_task is None
+                        or candidate_task.status != "pending"
+                        or ledger.current_state_id not in candidate_states):
+                    continue
+                held.status = "pending"
+                if operation.status == "active":
+                    operation.status = "pending"
+                candidate_task.status = "active"
+                ledger.current_task_id = candidate_task.task_id
+                held = candidate_task
+                break
         if held is not None and held.status == "active":
             return held
         current_survey = ledger.survey_task(ledger.current_state_id)

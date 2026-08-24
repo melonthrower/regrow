@@ -43,8 +43,10 @@ Operation 仍各自保存，`identity` 配对只让它们共享 canonical 身份
 `identity` 不复制结果，但同一 canonical 中一条本地 Operation 真正验证后，其他局部任务不再执行。同距离时，当前 State 新显露且尚未在其他 State 出现的 Region
 先于仍可见的旧背景 Region；多个新 Region 按当前完整清单顺序，随后才按任务创建顺序。框架不按按钮名、控件类型或主观重要性排序。
 图中暂时不连通但仍待办的任务也会被派发，主 Agent 先用 `route` 根据当前截图寻找来源状态，不会把“当前不可直达”误报为“没有任务”。
-若当前位置虽不是原来源 State，但同一规范 Region 仍在当前页面，主 Agent可依据最新截图确认同一精确控件及含义后直接执行；
-框架不强迫它为了状态编号返回旧画面，也不会仅凭 Region 相同自动认定控件语义相同。
+若 active 任务离开原来源 State，但当前位置已有同一 CanonicalOperation 的 `pending` 本地 Operation/task，
+Scheduler 先把远端 task 恢复为 pending，再激活当前本地 task；后续 execute、Attempt 和结算都使用当前本地
+`operation_ref`。只有 canonical Region、动作/scope/direction 和当前 State binding 都一致时才切换；当前 binding
+为 deferred/不可执行、跨 Region 或 canonical 身份未确认时继续原任务并 `route`，不因 Region 同名直接执行远端 binding。
 
 调度器先完成所有 `pending` 任务；之后按同样的图距离依次重新派发 `deferred`。主 Agent 到达来源后若操作已经可用就直接执行；
 若仍缺少前置，可用 `route` 完成必要的局部准备，再执行原操作。这样推后不是永久 gap，也不会抢占当前可用任务。

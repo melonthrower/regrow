@@ -204,18 +204,18 @@ def _surface_app_window(env, app_name: str) -> bool:
     if mobile_ops.is_android_env(env):
         return False
     try:
-        listing = _run_vm_command(env, ["wmctrl", "-l"], timeout=10)
+        listing = _run_vm_command(env, ["wmctrl", "-lx"], timeout=10)
     except Exception as exc:
-        logger.debug("surface: wmctrl -l failed for '%s': %s", app_name, exc)
+        logger.debug("surface: wmctrl -lx failed for '%s': %s", app_name, exc)
         return False
     cands = [c.lower() for c in _window_focus_candidates(app_name) if c]
     for line in listing.splitlines():
-        parts = line.split(None, 3)
-        if len(parts) < 4:
+        parts = line.split(None, 4)
+        if len(parts) < 5:
             continue
-        wid, title = parts[0], parts[3]
-        tl = title.lower()
-        if not any(c in tl for c in cands):
+        wid, wm_class, title = parts[0], parts[2], parts[4]
+        window_identity = f"{wm_class} {title}".lower()
+        if not any(c in window_identity for c in cands):
             continue
         for args in (["-ir", wid, "-b", "remove,hidden"],
                      ["-ir", wid, "-b", "remove,shaded"],

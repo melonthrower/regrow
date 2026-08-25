@@ -98,6 +98,30 @@ def test_desktop_window_owner_reactivates_bound_window(monkeypatch) -> None:
     assert ["wmctrl", "-ia", "0x3400011"] in commands
 
 
+def test_surface_app_window_matches_wm_class_when_title_is_generic(
+    monkeypatch,
+) -> None:
+    commands = []
+
+    def run(_env, command, timeout=10):
+        commands.append(command)
+        if command == ["wmctrl", "-lx"]:
+            return (
+                "0x03e00003  0 org.gnome.Nautilus.Org.gnome.Nautilus "
+                "user-virtual-machine Home\n"
+            )
+        if command == ["wmctrl", "-l"]:
+            return "0x03e00003  0 user-virtual-machine Home\n"
+        return ""
+
+    monkeypatch.setattr(
+        app_lifecycle.mobile_ops, "is_android_env", lambda _env: False)
+    monkeypatch.setattr(app_lifecycle, "_run_vm_command", run)
+
+    assert app_lifecycle._surface_app_window(object(), "files") is True
+    assert ["wmctrl", "-ia", "0x03e00003"] in commands
+
+
 def test_wait_for_app_uses_desktop_owner_before_visual_fallback(
     monkeypatch,
 ) -> None:

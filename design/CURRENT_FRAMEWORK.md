@@ -789,7 +789,8 @@ Region、entry、temporary-state 和最近 trace；旧帧 bbox 及旧 current pa
 当前支持 VMware/桌面、Android/ADB、Docker/OSWorld 相关桌面路径，以及用于快速诊断的
 `local_html`。Dayline 与 Mingle 是仓库自带确定性 fixture，不是生产 App adapter。
 
-桌面前台归属不依赖 accessibility tree：应用启动时绑定本次实际拉起的 X11 窗口 ID/PID，
+桌面前台归属不依赖 accessibility tree：应用启动时用 WM_CLASS 与窗口标题共同拉起目标窗口，
+再绑定本次实际拉起的 X11 窗口 ID/PID，
 遍历期通过 `_NET_ACTIVE_WINDOW`、`WM_CLASS`、PID 和 `WM_TRANSIENT_FOR` 判断当前窗口是否
 仍属于目标应用。首次绑定在启动超时内进行有界系统轮询，覆盖窗口出现和 active-window 更新竞态。
 系统归属证据暂时不可用时，框架等待稳定后重读一次；仍不可用则由自主遍历主 Agent 根据当前截图和可用的最近确认截图判断，

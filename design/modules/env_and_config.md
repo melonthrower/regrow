@@ -71,7 +71,9 @@ loader 要求 version 1、HTTPS base URL、非空 key/model、受支持的 reaso
 `DesktopWindowOwner`；后续通过 `_NET_ACTIVE_WINDOW`、PID 和 `WM_TRANSIENT_FOR` 判断窗口
 归属，不解析 UI 树。只有窗口管理器证据不可用或首次绑定无法确认时才调用截图 appear checker，
 并在其确认后绑定当前窗口。首次绑定最多进行 3 次系统轮询，以覆盖窗口尚未列出或已被
-`wmctrl` 抬起但 active-window 属性尚未更新的短暂竞态。Android 使用 foreground
+`wmctrl` 抬起但 active-window 属性尚未更新的短暂竞态。桌面窗口拉起使用 `wmctrl -lx`
+同时匹配 WM_CLASS 与标题，因此 Files 的 `Home`、Terminal 的 shell 路径等通用标题仍可通过
+既有 `APP_WINDOW_NAME_MAP` 类名绑定、激活和最大化。Android 使用 foreground
 activity/task ownership。
 
 启动语义必须区分：

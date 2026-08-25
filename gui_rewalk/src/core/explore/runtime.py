@@ -9,7 +9,12 @@ from typing import Any, Dict, List, Optional, Sequence
 import time
 
 from .actions import action_dict, to_primitive, validate_for_platform
-from .agent import CodexExplorerAgent, QwenExplorerAgent
+from .agent import (
+    CodexExplorerAgent,
+    OpenAIAPIExplorerAgent,
+    QwenExplorerAgent,
+)
+from .api_config import ExploreAPIConfig
 from .anchors import (
     STRONG_VISIBLE_CHANGE_RATIO,
     capture_click_anchor,
@@ -2180,6 +2185,7 @@ def _build_explorer_agent(
     transport_agent: Any,
     model: str,
     output_root: str,
+    api_config: Optional[ExploreAPIConfig] = None,
 ) -> Any:
     backend_name = str(backend or "").strip().casefold()
     if backend_name == "qwen_api":
@@ -2191,6 +2197,17 @@ def _build_explorer_agent(
     if backend_name == "codex_cli":
         return CodexExplorerAgent(
             model=model,
+            output_root=output_root,
+        )
+    if backend_name == "openai_api":
+        if not isinstance(api_config, ExploreAPIConfig):
+            raise ValueError("openai_api requires validated local API config")
+        return OpenAIAPIExplorerAgent(
+            base_url=api_config.base_url,
+            api_key=api_config.api_key,
+            model=api_config.model,
+            reasoning_effort=api_config.reasoning_effort,
+            timeout=api_config.timeout_seconds,
             output_root=output_root,
         )
     raise ValueError(f"unknown modular explore backend: {backend}")
@@ -2209,6 +2226,7 @@ def run(
     desktop_window_owner: Any = None,
     relaunch_fn: Any = None,
     resume_path: str = "",
+    api_config: Optional[ExploreAPIConfig] = None,
 ) -> ExplorationResult:
     platform = str(getattr(env, "vm_platform", "desktop") or "desktop")
     agent = _build_explorer_agent(
@@ -2216,6 +2234,7 @@ def run(
         transport_agent=transport_agent,
         model=model,
         output_root=output_root,
+        api_config=api_config,
     )
     runtime = ExplorationRuntime(
         env=env,

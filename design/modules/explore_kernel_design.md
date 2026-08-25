@@ -15,6 +15,14 @@ guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和�
 实际运行主机；完整 Prompt 通过 stdin 传给 CLI，不占用 Windows 命令行参数长度。该后端不修改 Prompt、
 Region/Operation 数据模型、任务调度或 GUI 动作验证。
 
+`--explore-backend openai_api` 复用同一模块化 Agent、Page Identity 请求构造、Prompt、严格 Schema、
+解析和运行时，只把 specialist 调用换成 OpenAI-compatible `POST <base_url>/responses`。用户文本与每张
+完整截图分别编码为 `input_text` 和 PNG/JPEG data URL `input_image`，Schema 放在
+`text.format={type: json_schema, strict: true}`，reasoning effort 来自本地 YAML，且 `store=false`。
+运行调试记录保存配置模型、服务端响应的 effective model、input/output/cached/reasoning token 计数，
+不保存 Authorization header 或 key。当前离线假 HTTP 边界验证只证明请求、解析、usage 和续跑 Page Identity
+接线；在用户填入本地 key 前，不把它描述为智增增真实接口、图片或严格 Schema 的运行验收。
+
 本次重构只保留一个核心原则：
 
 > 主 Agent 判断当前截图中的界面语义和下一步；框架提供紧凑状态、投递动作、保存证据并维护可验证的图。

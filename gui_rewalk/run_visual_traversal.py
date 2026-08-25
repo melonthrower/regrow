@@ -28,6 +28,12 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from gui_rewalk.src.core.explore.api_config import (
+    ExploreAPIConfig,
+    load_explore_api_config,
+    local_explore_api_config_path,
+)
+
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("visual_traversal.entry")
@@ -200,12 +206,13 @@ def parse_args() -> argparse.Namespace:
         help="Run the independent modular exploration kernel. The legacy guided "
              "and autonomous loops remain available and unchanged.")
     p.add_argument(
-        "--explore-backend", choices=("qwen_api", "codex_cli"),
+        "--explore-backend", choices=("qwen_api", "codex_cli", "openai_api"),
         default="qwen_api",
         help="Model transport for --modular-explore (default: qwen_api).")
     p.add_argument(
         "--explore-model", default="qwen3.7-plus", metavar="MODEL",
-        help="Model used by --modular-explore (default: qwen3.7-plus).")
+        help="Model used by --modular-explore (default: qwen3.7-plus); "
+             "openai_api uses the model in .guiwalk.local.yaml.")
     p.add_argument(
         "--vlm_response_cache", default="", metavar="DIR",
         help="Optional persistent exact-request cache for raw VLM replies. A "
@@ -645,6 +652,12 @@ def run_perception_only(args) -> int:
 
 
 def run_full(args) -> int:
+    if (getattr(args, "modular_explore", False)
+            and getattr(args, "explore_backend", "") == "openai_api"
+            and not isinstance(
+                getattr(args, "_explore_api_config", None), ExploreAPIConfig)):
+        logger.error("openai_api requires validated local API config")
+        return 2
     from gui_rewalk.env.gui_gen_agent import GUIGenAgent
     if getattr(args, "autonomous_agent", False):
         from gui_rewalk.src.core.visual_traversal.runtime import autonomous_loop
@@ -860,6 +873,7 @@ def run_full(args) -> int:
                 relaunch_fn=relaunch_fn,
                 desktop_window_owner=desktop_window_owner,
                 resume_path=resume_graph_path or "",
+                api_config=getattr(args, "_explore_api_config", None),
             )
             logger.info(
                 "modular exploration stopped (%s, %s) -> %s",
@@ -983,6 +997,14 @@ def main() -> int:
                 and not str(os.environ.get("DASHSCOPE_API_KEY") or "").strip()):
             logger.error("DASHSCOPE_API_KEY is required for qwen_api")
             return 2
+        if args.explore_backend == "openai_api":
+            try:
+                args._explore_api_config = load_explore_api_config(
+                    local_explore_api_config_path())
+            except ValueError as exc:
+                logger.error("openai_api configuration error: %s", exc)
+                return 2
+            args.explore_model = args._explore_api_config.model
     if args.autonomous_page_session and not args.autonomous_agent:
         logger.error("--autonomous-page-session requires --autonomous-agent")
         return 2

@@ -29,6 +29,7 @@ OmniParser/
 .env.local
 *.env
 !*.env.example
+/.guiwalk.local.yaml
 
 # ── 凭据 / SSH ──────────────────────────────────────────────
 .ssh/

@@ -40,7 +40,29 @@
 - Ark 与 DashScope-compatible backend
 - `parse_json()` 与 `reset()`
 
-旧 screenshot+A11y/A11y-only/SoM observation 分支和对应 prompts 已删除。凭据只从环境变量读取；源码没有可用默认 key。
+旧 screenshot+A11y/A11y-only/SoM observation 分支和对应 prompts 已删除。默认 Qwen/Ark transport 的凭据只从环境变量读取；源码没有可用默认 key。
+
+### 模块化探索的本地 OpenAI-compatible 配置
+
+`--modular-explore --explore-backend openai_api` 是独立显式后端，只读取仓库根目录
+`.guiwalk.local.yaml`。该文件以 `/.guiwalk.local.yaml` 精确规则被 Git 忽略，当前合同为：
+
+```yaml
+version: 1
+explore_api:
+  base_url: https://api.zhizengzeng.com/v1
+  api_key: ""
+  model: gpt-5.6-luna
+  reasoning_effort: medium
+  timeout_seconds: 300
+```
+
+`api_key` 由用户只在本机明文填写；它不会写入 Prompt、调试 JSONL、文档默认值、源码或环境变量。
+loader 要求 version 1、HTTPS base URL、非空 key/model、受支持的 reasoning effort 和正整数 timeout；
+任何缺失或非法值都在 live monitor、VM、模拟器和目标 App 启动前返回。有效配置只作为当前进程内的私有
+`args` 值传给模块化 runtime，不读取或修改 CC Switch、`~/.codex`、`CODEX_HOME`、`OPENAI_API_KEY`
+或 `OPENAI_BASE_URL`。明文文件仍可被同一机器上有权限的其他进程读取，Git ignore 只防止误提交，
+不构成操作系统级密钥保护。
 
 ## app_lifecycle.py
 

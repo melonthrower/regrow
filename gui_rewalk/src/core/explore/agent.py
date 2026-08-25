@@ -5,7 +5,10 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
+import base64
 import json
+
+import requests
 
 from .contracts import AgentTurn, parse_turn
 from .prompts import (
@@ -354,6 +357,7 @@ class CodexExplorerAgent(QwenExplorerAgent):
         self.model = str(model or "").strip()
         self.timeout = int(timeout)
         self.debug_path = Path(output_root) / "_modular_debug.jsonl"
+        self.backend = "codex_cli"
         self.codex = CodexAutonomousAgent(
             self.model, output_root, timeout=self.timeout)
         self._page_identity_agent = self.codex
@@ -395,17 +399,143 @@ class CodexExplorerAgent(QwenExplorerAgent):
             "system_prompt": system_prompt,
             "user_prompt": user_prompt,
             "raw_response": json.dumps(result, ensure_ascii=False),
-            "prompt_tokens": None,
-            "completion_tokens": None,
+            "prompt_tokens": (getattr(
+                self, "_last_api_usage", {}) or {}).get("input_tokens"),
+            "completion_tokens": (getattr(
+                self, "_last_api_usage", {}) or {}).get("output_tokens"),
             "transport_attempts": 1,
-            "prompt_tokens_details": {},
-            "backend": "codex_cli",
+            "prompt_tokens_details": dict((getattr(
+                self, "_last_api_usage", {}) or {}).get(
+                    "input_tokens_details") or {}),
+            "output_tokens_details": dict((getattr(
+                self, "_last_api_usage", {}) or {}).get(
+                    "output_tokens_details") or {}),
+            "backend": self.backend,
             "model": self.model,
+            "effective_model": (
+                str(getattr(self, "_last_effective_model", "") or "").strip()
+                or self.model),
         })
+        return result
+
+
+class OpenAIAPIExplorerAgent(CodexExplorerAgent):
+    """Call an OpenAI-compatible Responses endpoint for modular roles."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        reasoning_effort: str,
+        output_root: str,
+        timeout: int = 300,
+    ) -> None:
+        self.base_url = str(base_url or "").strip().rstrip("/")
+        self.api_key = str(api_key or "").strip()
+        self.model = str(model or "").strip()
+        self.reasoning_effort = str(reasoning_effort or "medium").strip()
+        self.timeout = int(timeout)
+        self.debug_path = Path(output_root) / "_modular_debug.jsonl"
+        self.backend = "openai_api"
+        self.codex = self
+        self._page_identity_agent = self
+        self._last_api_usage: Dict[str, Any] = {}
+        self._last_effective_model = ""
+
+    def resolve_page_identity(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return CodexAutonomousAgent.resolve_page_identity(self, request)
+
+    def invoke_specialist(
+        self,
+        *,
+        tool_name: str,
+        prompt: str,
+        screenshots: Sequence[bytes],
+        response_schema: Dict[str, Any],
+        system_prompt: str,
+    ) -> Dict[str, Any]:
+        content: list[Dict[str, Any]] = [{
+            "type": "input_text",
+            "text": prompt,
+        }]
+        for screenshot in screenshots:
+            image = bytes(screenshot)
+            mime_type = (
+                "image/jpeg" if image.startswith(b"\xff\xd8") else "image/png")
+            encoded = base64.b64encode(image).decode("ascii")
+            content.append({
+                "type": "input_image",
+                "image_url": f"data:{mime_type};base64,{encoded}",
+            })
+        payload = {
+            "model": self.model,
+            "instructions": system_prompt,
+            "input": [{"role": "user", "content": content}],
+            "reasoning": {"effort": self.reasoning_effort},
+            "text": {"format": {
+                "type": "json_schema",
+                "name": tool_name,
+                "schema": response_schema,
+                "strict": True,
+            }},
+            "store": False,
+        }
+        try:
+            response = requests.post(
+                self.base_url + "/responses",
+                headers={
+                    "Authorization": "Bearer " + self.api_key,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise RuntimeError(
+                "Responses API request failed: " + type(exc).__name__
+            ) from None
+        try:
+            response.raise_for_status()
+        except requests.RequestException:
+            raise RuntimeError(
+                f"Responses API request failed: HTTP {response.status_code}"
+            ) from None
+        try:
+            body = response.json()
+        except ValueError:
+            raise RuntimeError("Responses API returned invalid JSON") from None
+        if not isinstance(body, Mapping):
+            raise RuntimeError("Responses API returned an invalid response object")
+        output_text = body.get("output_text")
+        if not isinstance(output_text, str) or not output_text.strip():
+            parts = []
+            for item in body.get("output") or []:
+                if not isinstance(item, Mapping):
+                    continue
+                for block in item.get("content") or []:
+                    if (isinstance(block, Mapping)
+                            and block.get("type") == "output_text"
+                            and isinstance(block.get("text"), str)):
+                        parts.append(block["text"])
+            output_text = "".join(parts)
+        if not isinstance(output_text, str) or not output_text.strip():
+            raise RuntimeError("Responses API response has no output_text")
+        try:
+            result = json.loads(output_text)
+        except json.JSONDecodeError:
+            raise RuntimeError("Responses API output_text is not valid JSON") from None
+        if not isinstance(result, dict):
+            raise RuntimeError("Responses API output_text is not a JSON object")
+        usage = body.get("usage")
+        self._last_api_usage = dict(usage) if isinstance(usage, Mapping) else {}
+        self._last_effective_model = str(body.get("model") or "").strip()
         return result
 
 __all__ = [
     "CodexExplorerAgent",
+    "OpenAIAPIExplorerAgent",
     "PAGE_RELATION_SCHEMA",
     "QwenExplorerAgent",
     "REGION_IDENTITY_SCHEMA",

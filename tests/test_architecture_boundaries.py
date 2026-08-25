@@ -165,6 +165,20 @@ def test_scroll_and_stitch_are_canonical_grounding_modules() -> None:
         encoding="utf-8-sig").splitlines()) < 2800
 
 
+def test_collection_workflow_does_not_enter_traversal_or_explore_packages() -> None:
+    traversal_entry = ROOT / "gui_rewalk" / "run_visual_traversal.py"
+    assert not any(
+        name.endswith("scenario.visual_collection_executor")
+        for name in _imports(traversal_entry)
+    )
+    assert "VLMCollectionWorkflowAgent" not in traversal_entry.read_text(
+        encoding="utf-8-sig")
+    explore_root = ROOT / "gui_rewalk" / "src" / "core" / "explore"
+    for path in explore_root.glob("*.py"):
+        assert "VLMCollectionWorkflowAgent" not in path.read_text(
+            encoding="utf-8-sig")
+
+
 def test_foreground_recovery_is_canonical_runtime_behavior() -> None:
     base = ROOT / "gui_rewalk" / "src" / "core" / "visual_traversal"
     from gui_rewalk.src.core.visual_traversal.runtime.recovery import (

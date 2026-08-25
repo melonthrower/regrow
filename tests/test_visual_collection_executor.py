@@ -6,6 +6,7 @@ fake adapters expose opaque observations and deterministic visual identities.
 
 from __future__ import annotations
 
+import json
 import sys
 from collections import deque
 from pathlib import Path
@@ -19,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gui_rewalk.src.core.scenario.visual_collection_executor import (
+    VLMCollectionWorkflowAgent,
     VLMCompletionVerifier,
     VisualCollectionExecutor,
 )
@@ -40,6 +42,7 @@ class _Adapter:
             self.transitions[action] = deque(destinations)
         self.activations = 0
         self.grounded: list[str] = []
+        self.workflow_grounded: list[str] = []
         self.executed: list[str] = []
         self.calls: list[str] = []
 
@@ -80,6 +83,15 @@ class _Adapter:
             if len(destinations) > 1:
                 destinations.popleft()
 
+    def ground_workflow_click(
+        self, target: str, decision: Mapping[str, Any], _observation: Any,
+    ) -> Any:
+        click = decision.get("next_click") or {}
+        if click.get("target") != target:
+            return None
+        self.workflow_grounded.append(target)
+        return {"action": f"click {target}"}
+
     def settle(self, _execution_result: Any = None) -> None:
         self.calls.append("settle")
 
@@ -101,6 +113,90 @@ class _Verifier:
     def verify_final(self, _instruction, _observation, _context):
         self.final_calls += 1
         return {"complete": self.final, "reason": "fake final verdict"}
+
+
+class _WorkflowAgent:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def confirm(self, **request):
+        self.calls.append(request)
+        result = {
+            "matches_expected": True,
+            "previous_action": "success",
+            "reason": "The screenshot agrees with the predicted graph State.",
+        }
+        if request.get("next_target"):
+            result["next_click"] = {
+                "target": request["next_target"],
+                "bbox_1000": [100, 100, 300, 200],
+                "click_point_1000": [200, 150],
+            }
+        else:
+            result["next_click"] = None
+        return result
+
+
+class _WorkflowTransport:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def predict_mm_with_policy(
+        self, user_prompt, images, *, max_attempts,
+        timeout_seconds, system_prompt,
+    ):
+        self.calls.append({
+            "user_prompt": user_prompt,
+            "images": images,
+            "max_attempts": max_attempts,
+            "timeout_seconds": timeout_seconds,
+            "system_prompt": system_prompt,
+        })
+        return json.dumps({
+            "matches_expected": True,
+            "previous_action": "success",
+            "reason": "Stopwatch shows Start and Lap with no menu.",
+            "next_click": {
+                "target": "Start",
+                "bbox_1000": [400, 500, 500, 600],
+                "click_point_1000": [450, 550],
+            },
+        }), 10, 5, 1
+
+    @staticmethod
+    def parse_json(raw):
+        return json.loads(raw)
+
+
+def test_workflow_agent_receives_compact_natural_language_not_state_schema():
+    transport = _WorkflowTransport()
+    agent = VLMCollectionWorkflowAgent(transport, timeout=45)
+
+    result = agent.confirm(
+        screenshot=b"frame",
+        expected_state=(
+            "s3，Stopwatch 页面；Main Content Area 有 "
+            "Start button、Lap button"),
+        previous_action="从 s2 点击 Stopwatch，预计到达 s3。",
+        remaining_route=(
+            "1. 点击 Start，预计到达 s11，Stopwatch 页面；"
+            "Main Content Area 有 Pause button、Lap button。"),
+        recent_steps=["从 s1 点击 Alarms，已到达 s2。"],
+        next_target="Start",
+    )
+
+    assert result["matches_expected"] is True
+    call = transport.calls[0]
+    assert call["images"] == [b"frame"]
+    assert call["max_attempts"] == 1
+    assert call["timeout_seconds"] == 45
+    assert "框架预计当前位置：\ns3，Stopwatch 页面" in call["user_prompt"]
+    assert "最近操作：\n- 从 s1 点击 Alarms，已到达 s2。" in \
+        call["user_prompt"]
+    assert "后续路线：\n1. 点击 Start" in call["user_prompt"]
+    assert "expected_state" not in call["user_prompt"]
+    assert "visible_regions" not in call["user_prompt"]
+    assert result["next_click"]["target"] == "Start"
 
 
 class _OutcomeVerifier(_Verifier):
@@ -192,6 +288,42 @@ def test_directional_outcome_is_recorded_and_audited() -> None:
     }
     assert step["verification"]["outcome_match"] is True
 
+
+def test_directional_outcome_keeps_explicit_verifier_with_workflow_agent() -> None:
+    adapter = _Adapter("app", "page", {"toggle": "page"})
+    graph = _graph()
+    graph.add_node(
+        "page", page_name="Setting",
+        semantic_blocks=[{
+            "role": "Main Content Area", "element_names": ["Toggle"]}])
+    verifier = _OutcomeVerifier(True)
+    executor = VisualCollectionExecutor(
+        {"app": graph}, {"app": adapter}, verifier,
+        workflow_agent=_WorkflowAgent())
+    ref = _ref(
+        "toggle", "app", "page", action="toggle", desired_outcome=True)
+    ref["target_node"] = ""
+    ref["verification_level"] = "effect_verified"
+    ref["risk_level"] = "normal"
+    ref["effects"] = [{
+        "kind": "state_change",
+        "changes": [{
+            "fact": "visible_state",
+            "scope": {"state_id": "page"},
+            "value": "page",
+        }],
+    }]
+
+    result = executor.execute(
+        {"instruction": "toggle", "capability_refs": [ref]},
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert verifier.ref_order == ["toggle"]
+    assert verifier.final_calls == 1
+    assert result["trajectory"][0]["effect"]["observed_outcome"] is True
+
 def test_blank_target_uses_effect_verification_for_variant_landing() -> None:
     adapter = _Adapter("app", "before", {"save": "after"})
     graph = _graph()
@@ -242,6 +374,131 @@ def test_capability_routes_to_the_nearest_recorded_entry_surface() -> None:
     assert result["ref_results"][0]["entry_node"] == "near"
     assert result["trajectory"][-1]["action_spec"][
         "capability_ref"]["node_id"] == "near"
+
+
+def test_workflow_agent_confirms_predicted_states_with_natural_route_context():
+    graph = _graph(
+        ("s1", "s2", "click Alarms", 1),
+        ("s2", "s3", "click Stopwatch", 1),
+    )
+    graph.add_node("s11")
+    graph.nodes["s1"].update(
+        page_name="World",
+        semantic_blocks=[{
+            "role": "Main Content Area",
+            "element_names": ["Add World Clock button"],
+        }],
+    )
+    graph.nodes["s2"].update(
+        page_name="Alarms",
+        semantic_blocks=[{
+            "role": "Main Content Area",
+            "element_names": ["Add Alarm button"],
+        }],
+    )
+    graph.nodes["s3"].update(
+        page_name="Stopwatch",
+        semantic_blocks=[{
+            "role": "Main Content Area",
+            "element_names": ["Start button", "Lap button"],
+        }],
+    )
+    graph.nodes["s11"].update(
+        page_name="Stopwatch",
+        semantic_blocks=[{
+            "role": "Main Content Area",
+            "element_names": ["Pause button", "Lap button"],
+        }],
+    )
+    adapter = _Adapter("clock", "s1", {
+        "click Alarms": "s2",
+        "click Stopwatch": "s3",
+        "click Start": "s11",
+    })
+    verifier = _Verifier()
+    workflow = _WorkflowAgent()
+    executor = VisualCollectionExecutor(
+        {"clock": graph},
+        {"clock": adapter},
+        verifier,
+        workflow_agent=workflow,
+    )
+    ref = _ref("start", "clock", "s3", action="click Start")
+    ref["target_node"] = ""
+    ref["verification_level"] = "effect_verified"
+    ref["risk_level"] = "normal"
+    ref["effects"] = [{
+        "kind": "state_change",
+        "changes": [{
+            "fact": "visible_state",
+            "scope": {"page_id": "p3", "state_id": "s11"},
+            "value": "s11",
+        }],
+    }]
+
+    result = executor.execute(
+        {"instruction": "start the stopwatch", "capability_refs": [ref]},
+        initial_app_id="clock",
+    )
+
+    assert result["success"] is True
+    assert adapter.executed == [
+        "click Alarms", "click Stopwatch", "click Start"]
+    assert adapter.grounded == ["click Alarms"]
+    assert adapter.workflow_grounded == ["Stopwatch", "Start"]
+    assert adapter.calls.count("identify") == 1
+    assert len(workflow.calls) == 3
+    assert "s2，Alarms 页面；Main Content Area 有 Add Alarm button" in \
+        workflow.calls[0]["expected_state"]
+    assert "点击 Stopwatch，预计到达 s3，Stopwatch 页面；" in \
+        workflow.calls[0]["remaining_route"]
+    assert "Start button、Lap button" in workflow.calls[0]["remaining_route"]
+    assert workflow.calls[1]["recent_steps"] == [
+        "从 s1 点击 Alarms，已到达 s2。"]
+    assert workflow.calls[2]["remaining_route"] == "没有后续动作。"
+    assert verifier.ref_order == []
+    assert verifier.final_calls == 0
+
+
+def test_workflow_mismatch_falls_back_to_full_live_identity():
+    class _MismatchWorkflow:
+        def confirm(self, **_request):
+            return {
+                "matches_expected": False,
+                "previous_action": "unexpected",
+                "reason": "An unexpected dialog is in the foreground.",
+                "next_click": None,
+            }
+
+    graph = _graph(("s1", "s2", "go expected", 1))
+    graph.add_node("sx")
+    adapter = _Adapter("app", "s1", {"go expected": "sx"})
+    executor = VisualCollectionExecutor(
+        {"app": graph}, {"app": adapter}, _Verifier(),
+        workflow_agent=_MismatchWorkflow())
+    executor._current_app = "app"
+    executor._nodes["app"] = "s1"
+    executor._workflow_confirmed_nodes["app"] = "s1"
+
+    step = executor._perform_action(
+        "app",
+        {
+            "kind": "graph_edge",
+            "edge": {"action": "go expected"},
+        },
+        action_steps=1,
+        expected_source="s1",
+        provenance={"kind": "graph_edge"},
+        workflow_expected_landing="s2",
+        workflow_action_label="go expected",
+        workflow_remaining_route="没有后续动作。",
+    )
+
+    assert step["arrived_node"] == "sx"
+    assert adapter.calls.count("identify") == 1
+    assert executor._workflow_confirmed_nodes["app"] == "sx"
+    assert executor._trajectory[0]["workflow_review"][
+        "matches_expected"] is False
 
 
 

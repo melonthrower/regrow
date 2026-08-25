@@ -907,6 +907,17 @@ Clock Luna 验收从 World 出发，以 3 个动作完成
 `World -> Alarms -> Stopwatch -> Start`，最终截图显示计时运行和 Pause；具体证据与当前
 调用成本见 `design/modules/visual_collection.md`。
 
+M13 当前另有一个只属于采集执行器的连续 workflow；遍历入口和 `explore/` 不导入它。
+实机启动仍完整定位一次，之后框架把预计 State 投影成一行自然语言（Page、主要 Region
+及可见操作），并附剩余路线和最近三步。每个真实动作后的同一次 workflow Agent 调用
+同时结算上一步、确认预计落点，并在清楚看到下一条已知安全 CLICK 时给出当前帧
+normalized bbox/point。框架只接受目标文字精确对应计划、坐标位于自身 bbox 和活动窗口内
+的结果；普通 verified graph edge 与 `effect_verified|composable + normal|safe` capability
+可直接执行，其他动作继续走原 grounding/Reviewer。Agent 报 mismatch、no-effect、输出
+缺失或几何无效时，旧 Page/State 定位和 grounding 自动接管。没有
+`desired_outcome` 的最后一个 workflow 结论已直接证明 effect State 时，同一结论也作为
+ref/final verdict，不再对同一截图重复验收；方向性 outcome 仍走原 verifier。
+
 During ordinary autonomous settlement, the same Qwen main-Agent call must return
 `previous_action.business_effect=null` or one directly consumed visible
 `state_change`, `object_creation`, `object_removal` or `query_result` naming one

@@ -199,6 +199,61 @@ class EngineVisualAdapter:
         # kind. They must still cross the same screenshot-only grounding gate.
         return self._ground_prerequisite_action(action_spec, observation)
 
+    def ground_workflow_click(
+        self,
+        target: str,
+        decision: Mapping[str, Any],
+        observation: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Convert one reviewed current-frame normalized point to a click."""
+        click = decision.get("next_click")
+        if not isinstance(click, Mapping) \
+                or _norm(click.get("target")) != _norm(target):
+            return None
+        bbox = click.get("bbox_1000")
+        point = click.get("click_point_1000")
+        try:
+            bbox = [int(value) for value in bbox]
+            point = [int(value) for value in point]
+        except (TypeError, ValueError):
+            return None
+        if (len(bbox) != 4 or len(point) != 2
+                or not (0 <= bbox[0] < bbox[2] <= 1000)
+                or not (0 <= bbox[1] < bbox[3] <= 1000)
+                or not (bbox[0] <= point[0] <= bbox[2])
+                or not (bbox[1] <= point[1] <= bbox[3])):
+            return None
+        screenshot = observation.get("screenshot") if isinstance(
+            observation, Mapping) else None
+        if not screenshot:
+            return None
+        try:
+            import io
+            from PIL import Image
+            width, height = Image.open(io.BytesIO(screenshot)).size
+        except Exception:
+            return None
+        x = round(point[0] * width / 1000)
+        y = round(point[1] * height / 1000)
+        window = getattr(
+            getattr(self.engine, "perception", None),
+            "window_px_override", None)
+        if isinstance(window, (list, tuple)) and len(window) == 4:
+            wx, wy, ww, wh = [int(value) for value in window]
+            if not (wx <= x <= wx + ww and wy <= y <= wy + wh):
+                return None
+        return {
+            "actions": [{
+                "action_type": "CLICK",
+                "parameters": {"x": x, "y": y, "button": "left"},
+            }],
+            "gui_action_count": 1,
+            "element_name": str(target),
+            "grounding_source": "workflow_agent_current_frame",
+            "workflow_bbox_1000": bbox,
+            "workflow_click_point_1000": point,
+        }
+
     def grounded_elements(self, observation: Any) -> List[Dict[str, Any]]:
         """Return freshly perceived controls for prerequisite VLM grounding."""
         screenshot = observation.get("screenshot") if isinstance(

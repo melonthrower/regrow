@@ -96,6 +96,36 @@ Stage 代表图可能与当前简单 Stage 不同，因此 Page shortlist 不是
 匹配才是 route/landing 的结论。同一个 GUI 动作事务内只做一次身份识别，直到执行真实
 primitive 才失效，防止 `ensure_app/route/perform_action` 重复调用模型。
 
+## 连续采集 workflow
+
+这条 workflow 只在 M13 内使用，不改变遍历阶段。开始时仍用现有 locator 确认一次实机
+位置；之后不再为每个已知有向边重新执行全局 Page shortlist、代表图比较和 State 全量
+匹配。框架从现有 graph 临时生成自然语言，不新增持久 State 类型。例如：
+
+```text
+框架预计当前位置：
+s3，Stopwatch 页面；Main Content Area 有 Start button、Lap button
+
+后续路线：
+1. 点击 Start，预计到达 s11，Stopwatch 页面；Main Content Area 有 Pause button、Lap button。
+
+最近操作：
+- 从 s1 点击 Alarms，已到达 s2。
+- 从 s2 点击 Stopwatch，已到达 s3。
+```
+
+Agent 每轮只返回截图是否符合预计位置、上一动作是否成功、简短理由，以及可选的下一
+安全点击 bbox/point。最近历史最多三步。下一点击必须精确对应框架计划；normalized point
+必须在自身 bbox 内，换算后的像素还须在当前活动窗口内。首步、目标不清楚、非 CLICK、
+危险/未验证 capability、模型不匹配或几何无效都沿用旧 grounding 和 Reviewer。落地不
+匹配时 workflow 不改图，旧 live identity 识别真实 State 后按现有 Router 重规划。
+
+离线三步合同中，旧 identity 只在启动时调用一次，后续三个落地各使用一个 workflow
+turn；第二和第三个安全点击直接使用前一 turn 的当前帧定位。没有方向性
+`desired_outcome` 时，独立 ref/final verifier 不再重复调用；方向性结果仍须报告可见
+`observed_outcome` 并沿用原 verifier。该结果只证明离线控制流与 Prompt 投影，尚未进行
+新的 VM/Luna live 成本验收。
+
 ## 前置资源与解锁
 
 优先尝试到达 ref entry surface；若该 surface 因缺资源不可达但 ref 有 runtime requirement，则先在当前可见表面处理前置，再从真实落点重规划。

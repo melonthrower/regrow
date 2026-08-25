@@ -743,6 +743,7 @@ def build_live_runtime(
         KnownPageStateLocator,
     )
     from gui_rewalk.src.core.scenario.visual_collection_executor import (
+        VLMCollectionWorkflowAgent,
         VLMCompletionVerifier,
         VisualCollectionExecutor,
     )
@@ -868,6 +869,8 @@ def build_live_runtime(
             precondition_resolver=prerequisite_agent,
             max_replans=args.max_replans,
             stop_on_failure=True,
+            workflow_agent=VLMCollectionWorkflowAgent(
+                agent, timeout=int(getattr(agent, "timeout", 120))),
         )
         return LiveRuntime(
             env=env,

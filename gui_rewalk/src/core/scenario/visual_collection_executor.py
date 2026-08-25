@@ -14,9 +14,10 @@ Adapter contract (all observations are opaque to this module)::
     settle(execution_result=None) -> None
     activate() -> optional execution_result             # optional
 
-The completion verifier must explicitly approve every capability reference and
-the final instruction.  Missing/malformed verifier output, unknown visual state,
-failed grounding, and route derailment all fail closed.
+The completion verifier approves ordinary capability references and the final
+instruction.  A collection-only workflow Agent may reuse one explicit
+predicted-effect-State confirmation for both gates; malformed output, unknown
+visual state, failed grounding, and route derailment still fail closed.
 """
 
 from __future__ import annotations
@@ -253,6 +254,104 @@ class VLMCompletionVerifier:
             return {"complete": False, "reason": f"verifier failure: {exc}"}
 
 
+class VLMCollectionWorkflowAgent:
+    """Confirm one predicted landing from compact natural-language context."""
+
+    def __init__(self, agent: Any, *, timeout: int = 120) -> None:
+        self.agent = agent
+        self.timeout = max(1, int(timeout))
+
+    def confirm(
+        self,
+        *,
+        screenshot: Any,
+        expected_state: str,
+        previous_action: str,
+        remaining_route: str,
+        recent_steps: Sequence[str],
+        next_target: str = "",
+    ) -> Dict[str, Any]:
+        recent = "\n".join(
+            f"- {step}" for step in list(recent_steps)[-3:]
+        ) or "- 无"
+        user_prompt = (
+            f"框架预计当前位置：\n{expected_state}\n\n"
+            f"上一步：\n{previous_action}\n\n"
+            f"后续路线：\n{remaining_route}\n\n"
+            f"下一步需要执行：\n"
+            f"{('点击 ' + next_target) if next_target else '没有下一步'}\n\n"
+            f"最近操作：\n{recent}\n\n"
+            "请看最新截图。时间、计数、普通数据和窗口尺寸变化可以忽略；"
+            "主要 Page、主要功能区域、前景菜单或对话框、关键操作按钮冲突时，"
+            "不能认为位置一致。"
+        )
+        system_prompt = (
+            "你只确认上一步是否成功到达框架描述的位置。不要重新规划路线，"
+            "不要创建新页面身份。只输出 JSON："
+            '{"matches_expected":true|false,'
+            '"previous_action":"success|no_effect|unexpected",'
+            '"reason":"简短截图依据",'
+            '"next_click":null或'
+            '{"target":"下一步目标","bbox_1000":[x0,y0,x1,y1],'
+            '"click_point_1000":[x,y]}}。'
+            "只有截图中清楚看到下一步目标时才能给 next_click；坐标使用 0~1000。"
+        )
+        if hasattr(self.agent, "predict_mm_with_policy"):
+            raw = self.agent.predict_mm_with_policy(
+                user_prompt,
+                [screenshot],
+                max_attempts=1,
+                timeout_seconds=float(self.timeout),
+                system_prompt=system_prompt,
+            )
+        else:
+            raw = self.agent.predict_mm(user_prompt, [screenshot])
+        if isinstance(raw, tuple):
+            raw = raw[0] if raw else ""
+        parsed = self.agent.parse_json(raw) if hasattr(
+            self.agent, "parse_json") else None
+        if not isinstance(parsed, Mapping):
+            raise ValueError("workflow Agent did not return a JSON object")
+        matches = parsed.get("matches_expected")
+        previous = str(parsed.get("previous_action") or "")
+        reason = str(parsed.get("reason") or "").strip()
+        if not isinstance(matches, bool) \
+                or previous not in {"success", "no_effect", "unexpected"} \
+                or not reason:
+            raise ValueError("workflow Agent reply violates the minimal contract")
+        next_click = parsed.get("next_click")
+        if next_click is not None:
+            if not isinstance(next_click, Mapping):
+                raise ValueError("workflow next_click is not an object")
+            target = str(next_click.get("target") or "").strip()
+            bbox = next_click.get("bbox_1000")
+            point = next_click.get("click_point_1000")
+            if not target or not isinstance(bbox, list) or len(bbox) != 4 \
+                    or not isinstance(point, list) or len(point) != 2:
+                raise ValueError("workflow next_click is incomplete")
+            try:
+                bbox = [int(value) for value in bbox]
+                point = [int(value) for value in point]
+            except (TypeError, ValueError) as exc:
+                raise ValueError("workflow next_click coordinates are invalid") from exc
+            if not (0 <= bbox[0] < bbox[2] <= 1000
+                    and 0 <= bbox[1] < bbox[3] <= 1000
+                    and bbox[0] <= point[0] <= bbox[2]
+                    and bbox[1] <= point[1] <= bbox[3]):
+                raise ValueError("workflow next_click is outside its bbox")
+            next_click = {
+                "target": target,
+                "bbox_1000": bbox,
+                "click_point_1000": point,
+            }
+        return {
+            "matches_expected": matches,
+            "previous_action": previous,
+            "reason": reason,
+            "next_click": next_click,
+        }
+
+
 def _visual_payload(value: Any) -> Any:
     """Convert an observation/screenshot byte string to a model image payload."""
     if isinstance(value, Mapping) and value.get("screenshot") is not None:
@@ -289,6 +388,7 @@ class VisualCollectionExecutor:
         max_route_correction_retries: int = 1,
         stop_on_failure: bool = True,
         cleanup_run_resources: bool = True,
+        workflow_agent: Any = None,
     ) -> None:
         self.app_graphs = dict(app_graphs)
         self.app_adapters = dict(app_adapters)
@@ -300,6 +400,7 @@ class VisualCollectionExecutor:
             0, int(max_route_correction_retries))
         self.stop_on_failure = bool(stop_on_failure)
         self.cleanup_run_resources = bool(cleanup_run_resources)
+        self.workflow_agent = workflow_agent
         self._reset_run_state()
 
     def execute(
@@ -418,7 +519,9 @@ class VisualCollectionExecutor:
             try:
                 final_obs = self._capture(self._current_app)
                 self._observations[self._current_app] = final_obs
-                node = self._identify(self._current_app, final_obs)
+                node = self._workflow_confirmed_nodes.get(self._current_app)
+                if not node:
+                    node = self._identify(self._current_app, final_obs)
                 if node:
                     self._nodes[self._current_app] = node
             except Exception as exc:
@@ -568,9 +671,149 @@ class VisualCollectionExecutor:
                 ranked.append((cost, index, node_id))
         return min(ranked)[2] if ranked else ref.node_id
 
+    def _state_description(self, app_id: str, state_id: str) -> str:
+        graph = self._graph(app_id)
+        node = graph.nodes[state_id] if state_id in graph else {}
+        page = str(node.get("page_name") or state_id).strip()
+        blocks = [
+            block for block in (node.get("semantic_blocks") or [])
+            if isinstance(block, Mapping)
+        ]
+        content = [
+            block for block in blocks
+            if "navigation" not in str(block.get("role") or "").casefold()
+        ] or blocks
+        descriptions = []
+        for block in content[:2]:
+            role = " ".join(str(
+                block.get("role") or block.get("name") or "界面区域"
+            ).split())
+            names = [
+                " ".join(str(value).split())
+                for value in (block.get("element_names") or [])
+                if str(value).strip()
+            ][:4]
+            if names:
+                descriptions.append(f"{role} 有 {'、'.join(names)}")
+        suffix = f"；{'；'.join(descriptions)}" if descriptions else ""
+        return f"{state_id}，{page} 页面{suffix}"
+
+    @staticmethod
+    def _natural_action_label(value: Any) -> str:
+        label = " ".join(str(value or "").split())
+        return re.sub(r"^(?:click|tap)\s+", "", label, flags=re.I)
+
+    @staticmethod
+    def _workflow_target_key(value: Any) -> str:
+        return re.sub(
+            r"[^0-9a-z\u4e00-\u9fff]+", "",
+            str(value or "").casefold())
+
+    def _effect_state_id(self, ref: CapabilityExecutionRef) -> str:
+        graph = self._graph(ref.app_id)
+        found = []
+        for effect in ref.raw.get("effects") or []:
+            if not isinstance(effect, Mapping):
+                continue
+            for change in effect.get("changes") or []:
+                if not isinstance(change, Mapping):
+                    continue
+                scope = change.get("scope") or {}
+                state_id = str(
+                    scope.get("state_id") if isinstance(scope, Mapping)
+                    else ""
+                ).strip()
+                if state_id and state_id in graph:
+                    found.append(state_id)
+        unique = list(dict.fromkeys(found))
+        return unique[0] if len(unique) == 1 else ""
+
+    def _remaining_route_text(
+        self,
+        app_id: str,
+        hops: Sequence[_RouteHop],
+        final_step: Optional[Tuple[str, str]] = None,
+    ) -> str:
+        lines = []
+        for hop in hops:
+            label = self._natural_action_label(
+                hop.edge.get("element_label")
+                or hop.edge.get("semantic_description")
+                or hop.edge.get("action"))
+            lines.append(
+                f"点击 {label}，预计到达 "
+                f"{self._state_description(app_id, hop.target)}。")
+        if final_step and final_step[1]:
+            lines.append(
+                f"点击 {self._natural_action_label(final_step[0])}，预计到达 "
+                f"{self._state_description(app_id, final_step[1])}。")
+        if not lines:
+            return "没有后续动作。"
+        return "\n".join(
+            f"{index}. {line}" for index, line in enumerate(lines, 1))
+
+    def _next_route_target(
+        self,
+        hops: Sequence[_RouteHop],
+        final_step: Optional[Tuple[str, str]] = None,
+    ) -> str:
+        if hops:
+            edge = hops[0].edge
+            return self._natural_action_label(
+                edge.get("element_label")
+                or edge.get("semantic_description")
+                or edge.get("action"))
+        if final_step:
+            return self._natural_action_label(final_step[0])
+        return ""
+
+    def _confirm_workflow_landing(
+        self,
+        *,
+        app_id: str,
+        source: str,
+        target: str,
+        action_label: str,
+        observation: Any,
+        remaining_route: str,
+        next_target: str,
+    ) -> Dict[str, Any]:
+        if self.workflow_agent is None:
+            return {}
+        screenshot = observation.get("screenshot") if isinstance(
+            observation, Mapping) else observation
+        try:
+            result = self.workflow_agent.confirm(
+                screenshot=screenshot,
+                expected_state=self._state_description(app_id, target),
+                previous_action=(
+                    f"从 {source} 点击 "
+                    f"{self._natural_action_label(action_label)}，预计到达 {target}。"
+                ),
+                remaining_route=remaining_route,
+                recent_steps=list(self._workflow_recent_steps[-3:]),
+                next_target=next_target,
+            )
+        except Exception as exc:
+            return {
+                "matches_expected": False,
+                "previous_action": "unexpected",
+                "reason": f"workflow Agent unavailable: {exc}",
+            }
+        return dict(result) if isinstance(result, Mapping) else {}
+
+    @staticmethod
+    def _workflow_accepts(decision: Mapping[str, Any]) -> bool:
+        return (
+            decision.get("matches_expected") is True
+            and str(decision.get("previous_action") or "") == "success"
+            and bool(str(decision.get("reason") or "").strip())
+        )
+
     # -- ref execution ------------------------------------------------------
 
     def _execute_ref(self, ref: CapabilityExecutionRef) -> Dict[str, Any]:
+        self._workflow_final_verdict = {}
         result: Dict[str, Any] = {
             "ref_id": ref.ref_id,
             "app_id": ref.app_id,
@@ -596,6 +839,19 @@ class VisualCollectionExecutor:
 
         entry_node = self._nearest_entry_node(ref)
         result["entry_node"] = entry_node
+        effect_state = self._effect_state_id(ref)
+        recipe = ref.raw.get("execution_recipe") or []
+        recipe_step = recipe[0] if isinstance(recipe, list) and recipe \
+            and isinstance(recipe[0], Mapping) else {}
+        selector = recipe_step.get("selector") or {} \
+            if isinstance(recipe_step, Mapping) else {}
+        final_action_label = str(
+            (selector.get("element_label") or "")
+            if isinstance(selector, Mapping)
+            else ""
+        ) or str(ref.raw.get("action") or ref.name)
+        final_step = (
+            (final_action_label, effect_state) if effect_state else None)
 
         # Prefer checking gates on the capability entry surface.  If that
         # surface is currently unreachable (for example an alarm-populated list
@@ -603,7 +859,7 @@ class VisualCollectionExecutor:
         # surface first, then replan.  This handles both target-local Unlock
         # gates and resource-creation gates without hard-coding app semantics.
         route_ok, route_reason, provenance = self._route_to(
-            ref.app_id, entry_node)
+            ref.app_id, entry_node, final_step=final_step)
         result["route_provenance"] = provenance
         if not route_ok:
             if not self._runtime_requirements.get(ref.ref_id):
@@ -620,7 +876,7 @@ class VisualCollectionExecutor:
         current_after_gate = self._nodes.get(ref.app_id)
         if not route_ok or current_after_gate != entry_node:
             retry_ok, retry_reason, retry_provenance = self._route_to(
-                ref.app_id, entry_node)
+                ref.app_id, entry_node, final_step=final_step)
             result["route_provenance"] = list(provenance) + list(retry_provenance)
             if not retry_ok:
                 result.update(status="route_failed", reason=retry_reason)
@@ -628,7 +884,9 @@ class VisualCollectionExecutor:
                 return result
 
         before = self._capture(ref.app_id)
-        before_node = self._identify(ref.app_id, before)
+        before_node = self._workflow_confirmed_nodes.get(ref.app_id)
+        if not before_node:
+            before_node = self._identify(ref.app_id, before)
         if before_node != entry_node:
             result.update(
                 status="entry_identity_failed",
@@ -674,6 +932,9 @@ class VisualCollectionExecutor:
             action_steps=ref.action_steps,
             expected_source=entry_node,
             provenance=provenance,
+            workflow_expected_landing=effect_state,
+            workflow_action_label=final_action_label,
+            workflow_remaining_route="没有后续动作。",
         )
         result["trajectory_step"] = step.get("step")
         if not step["executed"]:
@@ -691,7 +952,19 @@ class VisualCollectionExecutor:
             )
             return result
 
-        verdict = self._verify_ref(ref, step["before"], step["after"])
+        workflow_review = self._trajectory[step["step"]].get(
+            "workflow_review") or {}
+        if (ref.desired_outcome is None
+                and effect_state and landed == effect_state
+                and self._workflow_accepts(workflow_review)):
+            verdict = {
+                "complete": True,
+                "reason": str(workflow_review.get("reason") or ""),
+                "workflow_confirmed_state": effect_state,
+            }
+            self._workflow_final_verdict = dict(verdict)
+        else:
+            verdict = self._verify_ref(ref, step["before"], step["after"])
         result["verification"] = verdict
         trace_step = self._trajectory[step["step"]]
         trace_step["ref_id"] = ref.ref_id
@@ -847,6 +1120,8 @@ class VisualCollectionExecutor:
         self._observations[app_id] = observation
         if node:
             self._nodes[app_id] = node
+            if self.workflow_agent is not None:
+                self._workflow_confirmed_nodes[app_id] = node
         if is_switch:
             self._app_switches += 1
             self._total_action_steps += 1
@@ -914,12 +1189,20 @@ class VisualCollectionExecutor:
             )
         return hops
 
-    def _route_to(self, app_id: str, target: str) -> Tuple[bool, str, List[Dict[str, Any]]]:
+    def _route_to(
+        self,
+        app_id: str,
+        target: str,
+        *,
+        final_step: Optional[Tuple[str, str]] = None,
+    ) -> Tuple[bool, str, List[Dict[str, Any]]]:
         provenance: List[Dict[str, Any]] = []
         deviations = 0
         while True:
             observation = self._capture(app_id)
-            current = self._identify(app_id, observation)
+            current = self._workflow_confirmed_nodes.get(app_id)
+            if not current:
+                current = self._identify(app_id, observation)
             self._observations[app_id] = observation
             if not current:
                 return False, f"cannot identify current page in app {app_id!r}", provenance
@@ -931,7 +1214,7 @@ class VisualCollectionExecutor:
                 return False, f"no verified graph path {current!r} -> {target!r} in {app_id!r}", provenance
 
             replanning = False
-            for hop in route:
+            for hop_index, hop in enumerate(route):
                 action_spec = {
                     "kind": "graph_edge",
                     "app_id": app_id,
@@ -954,6 +1237,15 @@ class VisualCollectionExecutor:
                     action_steps=hop.action_steps,
                     expected_source=hop.source,
                     provenance=edge_provenance,
+                    workflow_expected_landing=hop.target,
+                    workflow_action_label=(
+                        hop.edge.get("element_label")
+                        or hop.edge.get("semantic_description")
+                        or hop.edge.get("action")),
+                    workflow_remaining_route=self._remaining_route_text(
+                        app_id, route[hop_index + 1:], final_step),
+                    workflow_next_target=self._next_route_target(
+                        route[hop_index + 1:], final_step),
                 )
                 record = {
                     "source": hop.source,
@@ -1005,11 +1297,17 @@ class VisualCollectionExecutor:
         action_steps: int,
         expected_source: Optional[str],
         provenance: Mapping[str, Any],
+        workflow_expected_landing: str = "",
+        workflow_action_label: Any = "",
+        workflow_remaining_route: str = "没有后续动作。",
+        workflow_next_target: str = "",
     ) -> Dict[str, Any]:
         adapter = self.app_adapters[app_id]
         try:
             before = self._capture(app_id)
-            source = self._identify(app_id, before)
+            source = self._workflow_confirmed_nodes.get(app_id)
+            if not source:
+                source = self._identify(app_id, before)
         except Exception as exc:
             return {"executed": False, "status": "capture_failed", "reason": str(exc)}
         if not source:
@@ -1028,7 +1326,29 @@ class VisualCollectionExecutor:
 
         source_arrival_context = self._arrival_sources.get(app_id, "")
         try:
-            grounded = _call_compatible(adapter.ground, action_spec, before)
+            grounded = None
+            prepared_click = self._workflow_next_clicks.pop(app_id, None)
+            workflow_ground = getattr(adapter, "ground_workflow_click", None)
+            planned_target = self._natural_action_label(workflow_action_label)
+            capability = action_spec.get("capability_ref") or {}
+            workflow_safe = action_spec.get("kind") == "graph_edge" or (
+                action_spec.get("kind") == "capability"
+                and isinstance(capability, Mapping)
+                and str(capability.get("verification_level") or "") in {
+                    "effect_verified", "composable"}
+                and str(capability.get("risk_level") or "normal")
+                in {"normal", "safe"}
+            )
+            if (workflow_safe and isinstance(prepared_click, Mapping)
+                    and callable(workflow_ground)
+                    and self._workflow_target_key(
+                        prepared_click.get("target")) == self._workflow_target_key(
+                        planned_target)):
+                grounded = _call_compatible(
+                    workflow_ground, planned_target,
+                    {"next_click": dict(prepared_click)}, before)
+            if grounded is None:
+                grounded = _call_compatible(adapter.ground, action_spec, before)
         except Exception as exc:
             return {"executed": False, "status": "grounding_failed", "reason": str(exc)}
         if grounded is None:
@@ -1047,7 +1367,31 @@ class VisualCollectionExecutor:
             if callable(settle):
                 _call_compatible(settle, execution_result)
             after = self._capture(app_id)
-            arrived = self._identify(app_id, after)
+            workflow_decision = self._confirm_workflow_landing(
+                app_id=app_id,
+                source=str(source or ""),
+                target=workflow_expected_landing,
+                action_label=workflow_action_label,
+                observation=after,
+                remaining_route=workflow_remaining_route,
+                next_target=workflow_next_target,
+            ) if workflow_expected_landing else {}
+            if workflow_expected_landing and self._workflow_accepts(
+                    workflow_decision):
+                arrived = workflow_expected_landing
+                self._workflow_confirmed_nodes[app_id] = arrived
+                next_click = workflow_decision.get("next_click")
+                if (workflow_next_target and isinstance(next_click, Mapping)
+                        and self._workflow_target_key(
+                            next_click.get("target")) == self._workflow_target_key(
+                            workflow_next_target)):
+                    self._workflow_next_clicks[app_id] = dict(next_click)
+            else:
+                self._workflow_confirmed_nodes.pop(app_id, None)
+                self._workflow_next_clicks.pop(app_id, None)
+                arrived = self._identify(app_id, after)
+                if arrived and self.workflow_agent is not None:
+                    self._workflow_confirmed_nodes[app_id] = arrived
         except Exception as exc:
             executed_count = 0
             if isinstance(grounded, Mapping):
@@ -1119,6 +1463,10 @@ class VisualCollectionExecutor:
             self._nodes[app_id] = arrived
             if arrived != source:
                 self._arrival_sources[app_id] = source
+            self._workflow_recent_steps.append(
+                f"从 {source} 点击 "
+                f"{self._natural_action_label(workflow_action_label)}，"
+                f"已到达 {arrived}。")
         step_index = len(self._trajectory)
         self._trajectory.append(
             {
@@ -1135,6 +1483,7 @@ class VisualCollectionExecutor:
                 "committed": False,
                 "graph_provenance": dict(provenance),
                 "source_arrival_context": source_arrival_context,
+                "workflow_review": workflow_decision,
             }
         )
         return {
@@ -1235,6 +1584,8 @@ class VisualCollectionExecutor:
             return {"complete": False, "reason": f"ref verifier failed: {exc}"}
 
     def _verify_final(self, observation: Any) -> Dict[str, Any]:
+        if self._workflow_final_verdict and not self._failed_refs:
+            return dict(self._workflow_final_verdict)
         verifier = self.completion_verifier
         context = self._runtime_context(None)
         context["completed_refs"] = list(self._completed_refs)
@@ -1294,6 +1645,10 @@ class VisualCollectionExecutor:
         self._arrival_sources: Dict[str, str] = {}
         self._route_tainted = False
         self._route_corrections: List[Dict[str, Any]] = []
+        self._workflow_confirmed_nodes: Dict[str, str] = {}
+        self._workflow_recent_steps: List[str] = []
+        self._workflow_next_clicks: Dict[str, Dict[str, Any]] = {}
+        self._workflow_final_verdict: Dict[str, Any] = {}
         self._cleanup_result: Dict[str, Any] = {
             "status": "not_required", "gui_action_count": 0, "results": []
         }

@@ -1,10 +1,13 @@
 """Offline checks for the traversal-backed M13 live adapter."""
 from __future__ import annotations
 
+import io
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -194,6 +197,36 @@ def test_semantic_only_targets_use_targeted_grounding_without_global_mode():
     assert grounded is not None
     assert observed_modes == [True]
     assert engine.perception.use_semantic_inventory is False
+
+
+def test_workflow_click_uses_only_valid_current_frame_normalized_geometry():
+    stream = io.BytesIO()
+    Image.new("RGB", (1000, 500), "white").save(stream, format="PNG")
+    observation = {"screenshot": stream.getvalue(), "node": "root"}
+    adapter = EngineVisualAdapter(Env(), Engine(), "clock", pause=0)
+    decision = {"next_click": {
+        "target": "Stopwatch",
+        "bbox_1000": [400, 100, 600, 300],
+        "click_point_1000": [500, 200],
+    }}
+
+    grounded = adapter.ground_workflow_click(
+        "Stopwatch", decision, observation)
+
+    assert grounded["actions"] == [{
+        "action_type": "CLICK",
+        "parameters": {"x": 500, "y": 100, "button": "left"},
+    }]
+    assert grounded["grounding_source"] == "workflow_agent_current_frame"
+    assert adapter.ground_workflow_click(
+        "Alarms", decision, observation) is None
+    outside = {"next_click": {
+        "target": "Stopwatch",
+        "bbox_1000": [400, 100, 600, 300],
+        "click_point_1000": [900, 200],
+    }}
+    assert adapter.ground_workflow_click(
+        "Stopwatch", outside, observation) is None
 
 
 class DynamicEnv:

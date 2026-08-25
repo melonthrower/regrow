@@ -137,16 +137,19 @@ def test_task_synthesis_only_uses_effect_verified_or_composable() -> None:
 
 
 class _CompositionAgent:
-    def __init__(self) -> None:
+    def __init__(self, skeleton_id: str = "sk001") -> None:
         self.prompt = ""
+        self.skeleton_id = skeleton_id
 
     def predict_mm(self, prompt, _images):
         self.prompt = prompt
         return json.dumps({
             "instructions": [{
+                "skeleton_id": self.skeleton_id,
                 "instruction": "在世界时钟中添加伦敦。",
+                # The framework must ignore any attempted capability rewrite.
                 "capabilities": [{
-                    "capability_id": "add_world_clock",
+                    "capability_id": "invented_capability",
                     "params": {},
                 }],
             }],
@@ -177,7 +180,7 @@ def test_composition_uses_short_cards_then_fetches_only_selected_recipe() -> Non
         "action_type": "CLICK",
         "selector": {"element_label": "secret-final-add-target"},
     }]
-    graph["capabilities"].append(add_city)
+    graph["capabilities"] = [add_city]
     agent = _CompositionAgent()
 
     drafts = compose_instruction_drafts(graph, agent, n=1)
@@ -210,6 +213,31 @@ def test_composition_uses_short_cards_then_fetches_only_selected_recipe() -> Non
         "The selected city appears as a clock card.")
     assert all(
         item["capability_id"] != "create_alarm" for item in context)
+
+
+def test_composition_pages_large_catalog_without_letting_agent_choose_refs() -> None:
+    graph = _capability_graph()
+    capabilities = []
+    for index in range(10):
+        capability = _capability(f"cap_{index}", "discovered")
+        capability["name"] = f"Feature {index}"
+        capability["entry_surfaces"][0]["page_id"] = "settings"
+        capability["execution_recipe"][0]["selector"][
+            "element_label"] = f"secret recipe target {index}"
+        capabilities.append(capability)
+    graph["capabilities"] = capabilities
+    agent = _CompositionAgent(skeleton_id="sk002")
+
+    drafts = compose_instruction_drafts(graph, agent, n=1, start=1)
+
+    assert [
+        item["capability_id"] for item in drafts[0]["capabilities"]
+    ] == ["cap_1"]
+    assert "Feature 1" in agent.prompt
+    assert "Feature 0" not in agent.prompt
+    assert "Feature 2" not in agent.prompt
+    assert "Feature 3" not in agent.prompt
+    assert "secret recipe target" not in agent.prompt
 
 
 

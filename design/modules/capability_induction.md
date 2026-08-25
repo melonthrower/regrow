@@ -157,12 +157,22 @@ compiler 不调用 live VLM、不进入 M13 collection，也不调用 Region bin
 ## Downstream task bridge
 
 Task composition now uses two read-only views over the same capability graph.
-`compose_instruction_drafts()` sends the composition Agent only compact cards:
-capability ID, natural name, Page, at most three observed parameter examples
-(or domain values), and the short outcome description. It does not send
-`execution_recipe`, predicates, evidence refs, screenshots, or raw attempts.
-The Agent returns natural instruction text plus exact capability IDs and
-parameter bindings.
+`compose_instruction_drafts()` first makes immutable framework skeletons, then
+sends only the requested `start:n` slice to the composition Agent. Each visible
+card contains capability ID, natural name, Page, at most three observed
+parameter examples (or domain values), fixed parameters, and the short outcome
+description. It does not send `execution_recipe`, predicates, evidence refs,
+screenshots, raw attempts, or the rest of a large catalog. The Agent returns
+only `skeleton_id + instruction`; any model-supplied capability or parameter
+rewrite is ignored.
+
+The current skeleton is intentionally one existing capability. The saved Clock
+catalog still contains button-level records such as `click Add Alarm button`
+and `click Add button`; grouping neighboring cards would create structurally
+valid but semantically false tasks. Multi-capability skeletons therefore wait
+for a separate evidence-backed business-capability regrouping step. Pagination
+solves prompt growth now without pretending that arbitrary Page-local actions
+already form one user goal.
 
 When induction has only one unconfirmed value in each `parameter_candidates`
 slot, the card labels that tuple as an `observed_example`; it can make a saved

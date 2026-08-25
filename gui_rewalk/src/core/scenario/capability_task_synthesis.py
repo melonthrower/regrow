@@ -28,18 +28,18 @@ def _parameter_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-_COMPOSITION_PROMPT = """你是 GUI 用户任务设计助手。请只根据下面的简短功能卡生成 {n} 条自然、实用的用户指令。
+_COMPOSITION_PROMPT = """你是 GUI 用户任务文案助手。下面的任务骨架已经由框架选定。
 
 要求：
-1. 可以组合相关功能，但不要把页面导航写进用户指令。
-2. 每个子目标都必须对应一张功能卡，参数只能使用卡片提供的例子。
-3. 不要描述点击步骤；步骤会在任务选定后由框架另行提供。
+1. 只把每个骨架润色成一条自然、实用的用户指令。
+2. 不得增加、删除或替换功能，不得修改参数。
+3. 不要写页面导航或点击步骤；如果无法自然表达，instruction 返回空字符串。
 4. 只输出 JSON：
-{{"instructions":[{{"instruction":"...","capabilities":[{{"capability_id":"...","params":{{}}}}]}}]}}
+{{"instructions":[{{"skeleton_id":"sk001","instruction":"..."}}]}}
 
-功能卡：
+任务骨架：
 应用：{app_id}
-{cards}
+{skeletons}
 """
 
 
@@ -130,21 +130,52 @@ def _validated_selection(
     return {"capability_id": capability_id, "params": params}
 
 
+def _instruction_skeletons(
+    capabilities: Mapping[str, Mapping[str, Any]],
+) -> List[Dict[str, Any]]:
+    skeletons: List[Dict[str, Any]] = []
+    for card in _compact_capability_cards(capabilities):
+        capability = capabilities[card["capability_id"]]
+        defaults, _, _ = _parameter_defaults(capability)
+        params = _parameter_examples(capability, defaults)[0]
+        selection = _validated_selection({
+            "capability_id": card["capability_id"],
+            "params": params,
+        }, capabilities)
+        visible_card = dict(card)
+        visible_card["params"] = selection["params"]
+        skeletons.append({
+            "skeleton_id": f"sk{len(skeletons) + 1:03d}",
+            "capabilities": [visible_card],
+            "selections": [selection],
+        })
+    return skeletons
+
+
 def compose_instruction_drafts(
     capability_graph: Mapping[str, Any],
     agent: Any,
     *,
     n: int = 6,
+    start: int = 0,
 ) -> List[Dict[str, Any]]:
-    """Ask an Agent to compose tasks from compact cards, never full recipes."""
+    """Let an Agent polish framework-selected, bounded task skeletons."""
     capabilities = _composition_capabilities(capability_graph)
     if not capabilities:
         return []
-    cards = _compact_capability_cards(capabilities)
+    limit = max(1, int(n))
+    start = max(0, int(start))
+    skeletons = _instruction_skeletons(capabilities)[start:start + limit]
+    if not skeletons:
+        return []
+    visible_skeletons = [{
+        "skeleton_id": item["skeleton_id"],
+        "capabilities": item["capabilities"],
+    } for item in skeletons]
     prompt = _COMPOSITION_PROMPT.format(
-        n=max(1, int(n)),
         app_id=_text(capability_graph.get("app_id")),
-        cards=json.dumps(cards, ensure_ascii=False, separators=(",", ":")),
+        skeletons=json.dumps(
+            visible_skeletons, ensure_ascii=False, separators=(",", ":")),
     )
     try:
         response, *_ = agent.predict_mm(prompt, [])
@@ -156,27 +187,22 @@ def compose_instruction_drafts(
     raw_instructions = payload.get("instructions")
     if not isinstance(raw_instructions, list):
         return []
+    skeleton_by_id = {item["skeleton_id"]: item for item in skeletons}
     drafts: List[Dict[str, Any]] = []
+    seen = set()
     for raw_instruction in raw_instructions:
         if not isinstance(raw_instruction, Mapping):
             continue
+        skeleton_id = _text(raw_instruction.get("skeleton_id"))
         instruction = _text(raw_instruction.get("instruction"))
-        raw_selections = raw_instruction.get("capabilities")
-        if not instruction or not isinstance(raw_selections, list) or not raw_selections:
+        skeleton = skeleton_by_id.get(skeleton_id)
+        if not instruction or skeleton is None or skeleton_id in seen:
             continue
-        try:
-            selections = [
-                _validated_selection(item, capabilities)
-                for item in raw_selections if isinstance(item, Mapping)
-            ]
-        except ValueError:
-            continue
-        if len(selections) != len(raw_selections):
-            continue
-        ids = [item["capability_id"] for item in selections]
-        if len(set(ids)) != len(ids):
-            continue
-        drafts.append({"instruction": instruction, "capabilities": selections})
+        seen.add(skeleton_id)
+        drafts.append({
+            "instruction": instruction,
+            "capabilities": copy.deepcopy(skeleton["selections"]),
+        })
     return drafts
 
 

@@ -270,6 +270,7 @@ class VLMCollectionWorkflowAgent:
         remaining_route: str,
         recent_steps: Sequence[str],
         next_target: str = "",
+        required_region: str = "",
     ) -> Dict[str, Any]:
         recent = "\n".join(
             f"- {step}" for step in list(recent_steps)[-3:]
@@ -280,6 +281,8 @@ class VLMCollectionWorkflowAgent:
             f"后续路线：\n{remaining_route}\n\n"
             f"下一步需要执行：\n"
             f"{('点击 ' + next_target) if next_target else '没有下一步'}\n\n"
+            f"如果整个 Stage 对不上，只检查下一步需要的区块：\n"
+            f"{required_region or '没有可单独复用的区块'}\n\n"
             f"最近操作：\n{recent}\n\n"
             "请看最新截图。时间、计数、普通数据和窗口尺寸变化可以忽略；"
             "主要 Page、主要功能区域、前景菜单或对话框、关键操作按钮冲突时，"
@@ -288,13 +291,16 @@ class VLMCollectionWorkflowAgent:
         system_prompt = (
             "你只确认上一步是否成功到达框架描述的位置。不要重新规划路线，"
             "不要创建新页面身份。只输出 JSON："
-            '{"matches_expected":true|false,'
+            '{"match_scope":"stage|region|none",'
+            '"matches_expected":true|false,'
             '"previous_action":"success|no_effect|unexpected",'
             '"reason":"简短截图依据",'
             '"next_click":null或'
             '{"target":"下一步目标","bbox_1000":[x0,y0,x1,y1],'
             '"click_point_1000":[x,y]}}。'
             "只有截图中清楚看到下一步目标时才能给 next_click；坐标使用 0~1000。"
+            "match_scope=region 只用于下一步所需区块本身处于当前活动表面且目标可操作；"
+            "弹窗后方、变暗背景或仅文字相似的区块必须返回 none。"
         )
         if hasattr(self.agent, "predict_mm_with_policy"):
             raw = self.agent.predict_mm_with_policy(
@@ -313,12 +319,18 @@ class VLMCollectionWorkflowAgent:
         if not isinstance(parsed, Mapping):
             raise ValueError("workflow Agent did not return a JSON object")
         matches = parsed.get("matches_expected")
+        scope = str(parsed.get("match_scope") or (
+            "stage" if matches is True else "none"))
         previous = str(parsed.get("previous_action") or "")
         reason = str(parsed.get("reason") or "").strip()
-        if not isinstance(matches, bool) \
+        if scope not in {"stage", "region", "none"} \
+                or not isinstance(matches, bool) \
+                or matches != (scope == "stage") \
                 or previous not in {"success", "no_effect", "unexpected"} \
                 or not reason:
             raise ValueError("workflow Agent reply violates the minimal contract")
+        if scope == "region" and (not required_region or not next_target):
+            raise ValueError("workflow region match has no required next Region")
         next_click = parsed.get("next_click")
         if next_click is not None:
             if not isinstance(next_click, Mapping):
@@ -345,6 +357,7 @@ class VLMCollectionWorkflowAgent:
                 "click_point_1000": point,
             }
         return {
+            "match_scope": scope,
             "matches_expected": matches,
             "previous_action": previous,
             "reason": reason,
@@ -767,6 +780,39 @@ class VisualCollectionExecutor:
             return self._natural_action_label(final_step[0])
         return ""
 
+    def _next_required_region(
+        self, app_id: str, hops: Sequence[_RouteHop],
+    ) -> str:
+        if not hops:
+            return ""
+        hop = hops[0]
+        region_ref = str(hop.edge.get("region") or "").strip()
+        if not region_ref:
+            return ""
+        graph = self._graph(app_id)
+        node = graph.nodes[hop.source] if hop.source in graph else {}
+        matched = None
+        for block in node.get("semantic_blocks") or []:
+            if not isinstance(block, Mapping):
+                continue
+            if region_ref in {
+                str(block.get("region_id") or ""),
+                str(block.get("role") or ""),
+            }:
+                matched = block
+                break
+        if matched is None:
+            return ""
+        role = " ".join(str(
+            matched.get("role") or region_ref).split())
+        names = [
+            " ".join(str(value).split())
+            for value in (matched.get("element_names") or [])
+            if str(value).strip()
+        ][:6]
+        controls = f"，包含 {'、'.join(names)}" if names else ""
+        return f"{region_ref}，{role}{controls}"
+
     def _confirm_workflow_landing(
         self,
         *,
@@ -777,6 +823,7 @@ class VisualCollectionExecutor:
         observation: Any,
         remaining_route: str,
         next_target: str,
+        required_region: str,
     ) -> Dict[str, Any]:
         if self.workflow_agent is None:
             return {}
@@ -793,6 +840,7 @@ class VisualCollectionExecutor:
                 remaining_route=remaining_route,
                 recent_steps=list(self._workflow_recent_steps[-3:]),
                 next_target=next_target,
+                required_region=required_region,
             )
         except Exception as exc:
             return {
@@ -805,9 +853,29 @@ class VisualCollectionExecutor:
     @staticmethod
     def _workflow_accepts(decision: Mapping[str, Any]) -> bool:
         return (
-            decision.get("matches_expected") is True
+            str(decision.get("match_scope") or "stage") == "stage"
+            and decision.get("matches_expected") is True
             and str(decision.get("previous_action") or "") == "success"
             and bool(str(decision.get("reason") or "").strip())
+        )
+
+    @staticmethod
+    def _workflow_accepts_region(
+        decision: Mapping[str, Any], *, required_region: str,
+        next_target: str,
+    ) -> bool:
+        click = decision.get("next_click")
+        return (
+            bool(required_region)
+            and bool(next_target)
+            and str(decision.get("match_scope") or "") == "region"
+            and decision.get("matches_expected") is False
+            and str(decision.get("previous_action") or "") == "success"
+            and bool(str(decision.get("reason") or "").strip())
+            and isinstance(click, Mapping)
+            and VisualCollectionExecutor._workflow_target_key(
+                click.get("target"))
+            == VisualCollectionExecutor._workflow_target_key(next_target)
         )
 
     # -- ref execution ------------------------------------------------------
@@ -1246,6 +1314,8 @@ class VisualCollectionExecutor:
                         app_id, route[hop_index + 1:], final_step),
                     workflow_next_target=self._next_route_target(
                         route[hop_index + 1:], final_step),
+                    workflow_required_region=self._next_required_region(
+                        app_id, route[hop_index + 1:]),
                 )
                 record = {
                     "source": hop.source,
@@ -1255,6 +1325,7 @@ class VisualCollectionExecutor:
                     "committed": False,
                     "trajectory_step": step.get("step"),
                     "edge": dict(hop.edge),
+                    "region_only": bool(step.get("region_only")),
                 }
                 provenance.append(record)
                 if not step["executed"]:
@@ -1266,6 +1337,14 @@ class VisualCollectionExecutor:
                         replanning = True
                         break
                     return False, step.get("reason") or step["status"], provenance
+                if step.get("region_only"):
+                    if hop_index + 1 >= len(route):
+                        return False, (
+                            "region-only landing did not reenter a known State"
+                        ), provenance
+                    self._trajectory[step["step"]]["committed"] = True
+                    record["committed"] = True
+                    continue
                 landed = step.get("arrived_node")
                 if landed == hop.target:
                     self._trajectory[step["step"]]["committed"] = True
@@ -1301,11 +1380,19 @@ class VisualCollectionExecutor:
         workflow_action_label: Any = "",
         workflow_remaining_route: str = "没有后续动作。",
         workflow_next_target: str = "",
+        workflow_required_region: str = "",
     ) -> Dict[str, Any]:
         adapter = self.app_adapters[app_id]
+        source_region_only = False
         try:
             before = self._capture(app_id)
             source = self._workflow_confirmed_nodes.get(app_id)
+            region_context = self._workflow_region_only.get(app_id) or {}
+            if (not source
+                    and region_context.get("planned_state") == expected_source
+                    and app_id in self._workflow_next_clicks):
+                source = expected_source
+                source_region_only = True
             if not source:
                 source = self._identify(app_id, before)
         except Exception as exc:
@@ -1375,20 +1462,40 @@ class VisualCollectionExecutor:
                 observation=after,
                 remaining_route=workflow_remaining_route,
                 next_target=workflow_next_target,
+                required_region=workflow_required_region,
             ) if workflow_expected_landing else {}
             if workflow_expected_landing and self._workflow_accepts(
                     workflow_decision):
                 arrived = workflow_expected_landing
                 self._workflow_confirmed_nodes[app_id] = arrived
+                self._workflow_region_only.pop(app_id, None)
                 next_click = workflow_decision.get("next_click")
                 if (workflow_next_target and isinstance(next_click, Mapping)
                         and self._workflow_target_key(
                             next_click.get("target")) == self._workflow_target_key(
                             workflow_next_target)):
                     self._workflow_next_clicks[app_id] = dict(next_click)
+                region_only_match = False
+            elif (workflow_expected_landing
+                  and not self._workflow_region_only.get(app_id)
+                  and self._workflow_accepts_region(
+                      workflow_decision,
+                      required_region=workflow_required_region,
+                      next_target=workflow_next_target)):
+                arrived = None
+                region_only_match = True
+                self._workflow_confirmed_nodes.pop(app_id, None)
+                self._workflow_region_only[app_id] = {
+                    "planned_state": workflow_expected_landing,
+                    "region": workflow_required_region,
+                }
+                self._workflow_next_clicks[app_id] = dict(
+                    workflow_decision["next_click"])
             else:
+                region_only_match = False
                 self._workflow_confirmed_nodes.pop(app_id, None)
                 self._workflow_next_clicks.pop(app_id, None)
+                self._workflow_region_only.pop(app_id, None)
                 arrived = self._identify(app_id, after)
                 if arrived and self.workflow_agent is not None:
                     self._workflow_confirmed_nodes[app_id] = arrived
@@ -1459,7 +1566,12 @@ class VisualCollectionExecutor:
         action_steps = max(0, int(action_steps))
         self._total_action_steps += action_steps
         self._observations[app_id] = after
-        if arrived:
+        if region_only_match:
+            self._workflow_recent_steps.append(
+                f"从 {source} 点击 "
+                f"{self._natural_action_label(workflow_action_label)}，"
+                f"完整 Stage 未确认，只确认下一步所需区块。")
+        elif arrived:
             self._nodes[app_id] = arrived
             if arrived != source:
                 self._arrival_sources[app_id] = source
@@ -1478,12 +1590,13 @@ class VisualCollectionExecutor:
                 "grounding": grounded,
                 "observation_before": before,
                 "observation_after": after,
-                "context_node_id": source,
+                "context_node_id": None if source_region_only else source,
                 "arrived_node_id": arrived,
                 "committed": False,
                 "graph_provenance": dict(provenance),
                 "source_arrival_context": source_arrival_context,
                 "workflow_review": workflow_decision,
+                "workflow_region_only": region_only_match,
             }
         )
         return {
@@ -1494,6 +1607,7 @@ class VisualCollectionExecutor:
             "after": after,
             "source_node": source,
             "arrived_node": arrived,
+            "region_only": region_only_match,
             "source_arrival_context": source_arrival_context,
         }
 
@@ -1648,6 +1762,7 @@ class VisualCollectionExecutor:
         self._workflow_confirmed_nodes: Dict[str, str] = {}
         self._workflow_recent_steps: List[str] = []
         self._workflow_next_clicks: Dict[str, Dict[str, Any]] = {}
+        self._workflow_region_only: Dict[str, Dict[str, str]] = {}
         self._workflow_final_verdict: Dict[str, Any] = {}
         self._cleanup_result: Dict[str, Any] = {
             "status": "not_required", "gui_action_count": 0, "results": []

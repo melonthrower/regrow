@@ -917,6 +917,11 @@ normalized bbox/point。框架只接受目标文字精确对应计划、坐标�
 缺失或几何无效时，旧 Page/State 定位和 grounding 自动接管。没有
 `desired_outcome` 的最后一个 workflow 结论已直接证明 effect State 时，同一结论也作为
 ref/final verdict，不再对同一截图重复验收；方向性 outcome 仍走原 verifier。
+若完整 Stage 不匹配但后续仍有一条已知 graph edge，workflow 同轮只比较该边来源 Region
+的角色、已有控件和精确目标。活动 Region 匹配时最多允许一次 Region-only 安全 CLICK；
+该 step 保存 `workflow_region_only=true` 且不写 `arrived_node_id/current State`，下一动作后
+必须重新进入已知 Stage。连续第二次仍只能局部匹配时，旧 live locator 接管并在无法定位
+时停止；collection 不创建 State/Region，也不改完成图。
 
 During ordinary autonomous settlement, the same Qwen main-Agent call must return
 `previous_action.business_effect=null` or one directly consumed visible

@@ -501,6 +501,88 @@ def test_workflow_mismatch_falls_back_to_full_live_identity():
         "matches_expected"] is False
 
 
+def test_one_region_only_hop_can_reenter_a_known_stage():
+    class _RegionThenStageWorkflow:
+        def __init__(self):
+            self.calls = []
+
+        def confirm(self, **request):
+            self.calls.append(request)
+            if len(self.calls) == 1:
+                return {
+                    "match_scope": "region",
+                    "matches_expected": False,
+                    "previous_action": "success",
+                    "reason": (
+                        "The whole Alarms Stage differs, but the active top "
+                        "navigation region and Stopwatch target match."),
+                    "next_click": {
+                        "target": "Stopwatch",
+                        "bbox_1000": [400, 0, 600, 100],
+                        "click_point_1000": [500, 50],
+                    },
+                }
+            return {
+                "match_scope": "stage",
+                "matches_expected": True,
+                "previous_action": "success",
+                "reason": "The Stopwatch Stage matches s3.",
+                "next_click": None,
+            }
+
+    graph = _graph(
+        ("s1", "s2", "click Alarms", 1),
+        ("s2", "s3", "click Stopwatch", 1),
+    )
+    graph.edges["s2", "s3"]["region"] = "r1"
+    graph.nodes["s2"].update(
+        page_name="Alarms",
+        semantic_blocks=[{
+            "region_id": "r1",
+            "role": "Top Navigation Bar",
+            "element_names": [
+                "World", "Alarms", "Stopwatch", "Timer", "Menu"],
+        }, {
+            "region_id": "r4",
+            "role": "Main Content Area",
+            "element_names": ["Add Alarm button"],
+        }],
+    )
+    graph.nodes["s3"].update(
+        page_name="Stopwatch",
+        semantic_blocks=[{
+            "region_id": "r6",
+            "role": "Main Content Area",
+            "element_names": ["Start button", "Lap button"],
+        }],
+    )
+    adapter = _Adapter("clock", "s1", {
+        "click Alarms": "s2",
+        "click Stopwatch": "s3",
+    })
+    workflow = _RegionThenStageWorkflow()
+    executor = VisualCollectionExecutor(
+        {"clock": graph}, {"clock": adapter}, _Verifier(),
+        workflow_agent=workflow)
+    executor._current_app = "clock"
+    executor._nodes["clock"] = "s1"
+    executor._workflow_confirmed_nodes["clock"] = "s1"
+
+    ok, reason, provenance = executor._route_to("clock", "s3")
+
+    assert ok is True, reason
+    assert adapter.executed == ["click Alarms", "click Stopwatch"]
+    assert adapter.workflow_grounded == ["Stopwatch"]
+    assert adapter.calls.count("identify") == 0
+    assert executor._trajectory[0]["arrived_node_id"] is None
+    assert executor._trajectory[0]["workflow_review"][
+        "match_scope"] == "region"
+    assert provenance[0]["region_only"] is True
+    assert executor._trajectory[1]["arrived_node_id"] == "s3"
+    assert "Top Navigation Bar，包含 World、Alarms、Stopwatch、Timer" in \
+        workflow.calls[0]["required_region"]
+
+
 
 def test_inverse_direction_fails_ref_and_agent_audit() -> None:
     adapter = _Adapter("app", "page", {"toggle": "page"})

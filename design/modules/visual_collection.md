@@ -120,6 +120,20 @@ Agent 每轮只返回截图是否符合预计位置、上一动作是否成功�
 危险/未验证 capability、模型不匹配或几何无效都沿用旧 grounding 和 Reviewer。落地不
 匹配时 workflow 不改图，旧 live identity 识别真实 State 后按现有 Router 重规划。
 
+完整 Stage 不匹配时，同一 workflow turn 还可检查“下一条已知 graph edge 所需的一个
+Region”。输入仍是自然语言，例如：
+
+```text
+如果整个 Stage 对不上，只检查下一步需要的区块：
+r1，Top Navigation Bar，包含 World、Alarms、Stopwatch、Timer、Menu
+```
+
+仅当该 Region 是当前活动表面、下一目标精确匹配且给出合法当前帧 bbox/point 时，允许
+一次 Region-only safe CLICK。框架不把当前画面登记为预计 State：对应 step 的
+`arrived_node_id` 为空，只在 `workflow_review/workflow_region_only` 中保存局部证据。
+下一动作后必须匹配回一个已知 Stage；若连续第二次仍只能局部匹配，立即调用旧 locator，
+无法定位则停止并留下补图需求。该路径不创建 Region、State 或 traversal edge。
+
 离线三步合同中，旧 identity 只在启动时调用一次，后续三个落地各使用一个 workflow
 turn；第二和第三个安全点击直接使用前一 turn 的当前帧定位。没有方向性
 `desired_outcome` 时，独立 ref/final verifier 不再重复调用；方向性结果仍须报告可见

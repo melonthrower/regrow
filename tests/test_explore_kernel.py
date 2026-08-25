@@ -1040,6 +1040,32 @@ def test_opportunistic_satisfaction_rejects_unoffered_operation_ref():
     assert runtime.ledger.tasks["t-world"].status == "deferred"
 
 
+def test_codex_response_schema_omits_unsupported_unique_items_keyword():
+    satisfied_refs = RESPONSE_SCHEMA["properties"]["previous_action"][
+        "anyOf"][0]["properties"]["satisfied_operation_refs"]
+
+    assert "uniqueItems" not in satisfied_refs
+
+
+def test_previous_action_rejects_duplicate_satisfied_operation_refs():
+    with pytest.raises(ValueError, match="contains duplicates"):
+        parse_turn(
+            _turn(
+                screen=_known_screen(),
+                previous={
+                    "attempt_ref": "a21",
+                    "outcome": "success",
+                    "task_result": "completed",
+                    "visible_result": "同一候选被重复列出。",
+                    "reason": "重复引用不能通过确定性合同。",
+                    "satisfied_operation_refs": ["co2", "co2"],
+                },
+            ),
+            has_pending_action=True,
+            pending_attempt_id="a21",
+        )
+
+
 @pytest.mark.parametrize(
     ("outcome", "corrected_target", "expected_issue"),
     [
@@ -1593,7 +1619,9 @@ def test_codex_explorer_agent_uses_main_schema_and_parses_turn(
     source_previous = RESPONSE_SCHEMA["properties"][
         "previous_action"]["anyOf"][0]
     assert "corrected_target" in strict_previous["required"]
+    assert "satisfied_operation_refs" in strict_previous["required"]
     assert "corrected_target" not in source_previous["required"]
+    assert "satisfied_operation_refs" not in source_previous["required"]
     debug = json.loads(
         (tmp_path / "_modular_debug.jsonl").read_text(
             encoding="utf-8").splitlines()[-1])

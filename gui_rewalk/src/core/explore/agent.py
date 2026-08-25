@@ -382,6 +382,7 @@ class CodexExplorerAgent(QwenExplorerAgent):
             previous_action = response_schema["properties"][
                 "previous_action"]["anyOf"][0]
             previous_action["required"].append("corrected_target")
+            previous_action["required"].append("satisfied_operation_refs")
         result = self.codex.invoke_specialist(
             tool_name=role,
             prompt=user_prompt,

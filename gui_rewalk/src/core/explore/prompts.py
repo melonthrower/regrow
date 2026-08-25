@@ -69,7 +69,6 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                     "type": "array",
                     "items": {"type": "string", "minLength": 1},
                     "maxItems": 3,
-                    "uniqueItems": True,
                 },
             },
             "required": [

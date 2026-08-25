@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any, Dict, List, Mapping, Tuple
 
 from .capability_induction import CAPABILITY_GRAPH_SCHEMA
@@ -25,6 +26,217 @@ def _parameter_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+_COMPOSITION_PROMPT = """你是 GUI 用户任务设计助手。请只根据下面的简短功能卡生成 {n} 条自然、实用的用户指令。
+
+要求：
+1. 可以组合相关功能，但不要把页面导航写进用户指令。
+2. 每个子目标都必须对应一张功能卡，参数只能使用卡片提供的例子。
+3. 不要描述点击步骤；步骤会在任务选定后由框架另行提供。
+4. 只输出 JSON：
+{{"instructions":[{{"instruction":"...","capabilities":[{{"capability_id":"...","params":{{}}}}]}}]}}
+
+功能卡：
+应用：{app_id}
+{cards}
+"""
+
+
+def _composition_capabilities(
+    capability_graph: Mapping[str, Any],
+) -> Dict[str, Mapping[str, Any]]:
+    if not isinstance(capability_graph, Mapping):
+        raise ValueError("capability graph must be an object")
+    if capability_graph.get("schema_version") != CAPABILITY_GRAPH_SCHEMA:
+        raise ValueError("unsupported capability graph schema")
+    raw_capabilities = capability_graph.get("capabilities")
+    if not isinstance(raw_capabilities, list):
+        raise ValueError("capability graph capabilities must be a list")
+    by_id: Dict[str, Mapping[str, Any]] = {}
+    for raw in raw_capabilities:
+        if not isinstance(raw, Mapping):
+            raise ValueError("capability graph capabilities must contain objects")
+        capability_id = _text(raw.get("capability_id"))
+        if not capability_id or capability_id in by_id:
+            raise ValueError(
+                "capability graph needs unique non-empty capability_id values")
+        recipe = raw.get("execution_recipe")
+        if _text(raw.get("name")) and isinstance(recipe, list) and recipe:
+            by_id[capability_id] = raw
+    return by_id
+
+
+def _compact_capability_cards(
+    capabilities: Mapping[str, Mapping[str, Any]],
+) -> List[Dict[str, Any]]:
+    cards: List[Dict[str, Any]] = []
+    for capability_id, capability in capabilities.items():
+        surface = next((
+            item for item in (capability.get("entry_surfaces") or [])
+            if isinstance(item, Mapping)
+        ), {})
+        card: Dict[str, Any] = {
+            "capability_id": capability_id,
+            "name": _text(capability.get("name")),
+        }
+        page_id = _text(surface.get("page_id"))
+        if page_id:
+            card["page"] = page_id
+        defaults, _, _ = _parameter_defaults(capability)
+        if defaults:
+            card["parameter_examples"] = _parameter_examples(
+                capability, defaults)[:3]
+        elif _candidate_example(capability):
+            card["observed_example"] = _candidate_example(capability)
+        outcome = _text(capability.get("predicate_description"))
+        if outcome:
+            card["outcome"] = outcome
+        cards.append(card)
+    return cards
+
+
+def _candidate_example(capability: Mapping[str, Any]) -> Dict[str, Any]:
+    candidates = capability.get("parameter_candidates")
+    if not isinstance(candidates, Mapping) or not candidates:
+        return {}
+    if not all(isinstance(values, list) and len(values) == 1
+               for values in candidates.values()):
+        return {}
+    return {
+        str(name): copy.deepcopy(values[0])
+        for name, values in candidates.items()
+    }
+
+
+def _validated_selection(
+    raw: Mapping[str, Any],
+    capabilities: Mapping[str, Mapping[str, Any]],
+) -> Dict[str, Any]:
+    capability_id = _text(raw.get("capability_id"))
+    capability = capabilities.get(capability_id)
+    if capability is None:
+        raise ValueError(f"unknown capability_id {capability_id!r}")
+    params = raw.get("params") or {}
+    if not isinstance(params, Mapping):
+        raise ValueError(f"capability {capability_id!r} params must be an object")
+    params = {str(key): copy.deepcopy(value) for key, value in params.items()}
+    defaults, _, _ = _parameter_defaults(capability)
+    examples = _parameter_examples(capability, defaults)
+    if set(params) != set(defaults) or _stable(params) not in {
+            _stable(item) for item in examples}:
+        raise ValueError(
+            f"capability {capability_id!r} params are not an observed example")
+    return {"capability_id": capability_id, "params": params}
+
+
+def compose_instruction_drafts(
+    capability_graph: Mapping[str, Any],
+    agent: Any,
+    *,
+    n: int = 6,
+) -> List[Dict[str, Any]]:
+    """Ask an Agent to compose tasks from compact cards, never full recipes."""
+    capabilities = _composition_capabilities(capability_graph)
+    if not capabilities:
+        return []
+    cards = _compact_capability_cards(capabilities)
+    prompt = _COMPOSITION_PROMPT.format(
+        n=max(1, int(n)),
+        app_id=_text(capability_graph.get("app_id")),
+        cards=json.dumps(cards, ensure_ascii=False, separators=(",", ":")),
+    )
+    try:
+        response, *_ = agent.predict_mm(prompt, [])
+        raw = str(response or "").strip()
+        match = re.search(r"\{.*\}", raw, re.S)
+        payload = json.loads(match.group(0) if match else raw)
+    except Exception:
+        return []
+    raw_instructions = payload.get("instructions")
+    if not isinstance(raw_instructions, list):
+        return []
+    drafts: List[Dict[str, Any]] = []
+    for raw_instruction in raw_instructions:
+        if not isinstance(raw_instruction, Mapping):
+            continue
+        instruction = _text(raw_instruction.get("instruction"))
+        raw_selections = raw_instruction.get("capabilities")
+        if not instruction or not isinstance(raw_selections, list) or not raw_selections:
+            continue
+        try:
+            selections = [
+                _validated_selection(item, capabilities)
+                for item in raw_selections if isinstance(item, Mapping)
+            ]
+        except ValueError:
+            continue
+        if len(selections) != len(raw_selections):
+            continue
+        ids = [item["capability_id"] for item in selections]
+        if len(set(ids)) != len(ids):
+            continue
+        drafts.append({"instruction": instruction, "capabilities": selections})
+    return drafts
+
+
+def _bind_recipe_value(value: Any, params: Mapping[str, Any]) -> Any:
+    if not isinstance(value, str):
+        return value
+    for name, replacement in params.items():
+        value = value.replace(f"{{{{{name}}}}}", _parameter_text(replacement))
+    return value
+
+
+def _recipe_step_text(
+    raw: Mapping[str, Any], params: Mapping[str, Any],
+) -> str:
+    action = _text(
+        raw.get("action_type") or raw.get("kind") or raw.get("action")
+    ).upper()
+    selector = raw.get("selector")
+    target = ""
+    if isinstance(selector, Mapping):
+        target = _text(
+            selector.get("element_label")
+            or selector.get("description")
+            or selector.get("target"))
+    parameters = raw.get("parameters")
+    text_value = ""
+    if isinstance(parameters, Mapping):
+        text_value = _text(_bind_recipe_value(parameters.get("text"), params))
+    if action in {"TYPE", "TYPING", "INPUT_TEXT"} and text_value:
+        return f"{action} {text_value}" + (f" in {target}" if target else "")
+    return " ".join(part for part in (action, target) if part)
+
+
+def selected_capability_context(
+    capability_graph: Mapping[str, Any],
+    selections: List[Mapping[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return concise successful recipes only for the selected capabilities."""
+    capabilities = _composition_capabilities(capability_graph)
+    context: List[Dict[str, Any]] = []
+    for raw in selections:
+        selection = _validated_selection(raw, capabilities)
+        capability = capabilities[selection["capability_id"]]
+        recipe = capability.get("execution_recipe") or []
+        render_params = selection["params"] or _candidate_example(capability)
+        steps = [
+            _recipe_step_text(step, render_params)
+            for step in recipe if isinstance(step, Mapping)
+        ]
+        context.append({
+            "capability_id": selection["capability_id"],
+            "name": _text(capability.get("name")),
+            "params": selection["params"],
+            "steps": [step for step in steps if step],
+            "success": (
+                _text(capability.get("predicate_description"))
+                or _text(capability.get("name"))
+            ),
+        })
+    return context
 
 
 def _entry_surface(capability: Mapping[str, Any]) -> Dict[str, Any]:

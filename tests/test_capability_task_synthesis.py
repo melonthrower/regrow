@@ -16,6 +16,8 @@ from gui_rewalk.src.core.scenario.capability_instruction_gen import (
     _is_verified_capability,
 )
 from gui_rewalk.src.core.scenario.capability_task_synthesis import (
+    compose_instruction_drafts,
+    selected_capability_context,
     synthesize_cleanup_cycle_instructions,
     synthesize_single_capability_instructions,
 )
@@ -132,6 +134,82 @@ def test_task_synthesis_only_uses_effect_verified_or_composable() -> None:
     assert _is_verified_capability({"verification_level": "composable"}) is True
     assert _is_verified_capability({"availability_status": "verified"}) is True
     assert _is_verified_capability({}) is True
+
+
+class _CompositionAgent:
+    def __init__(self) -> None:
+        self.prompt = ""
+
+    def predict_mm(self, prompt, _images):
+        self.prompt = prompt
+        return json.dumps({
+            "instructions": [{
+                "instruction": "在世界时钟中添加伦敦。",
+                "capabilities": [{
+                    "capability_id": "add_world_clock",
+                    "params": {},
+                }],
+            }],
+        }), None
+
+
+def test_composition_uses_short_cards_then_fetches_only_selected_recipe() -> None:
+    graph = _capability_graph()
+    add_city = _capability(
+        "add_world_clock",
+        "discovered",
+    )
+    add_city["parameter_candidates"] = {"city_query": ["London"]}
+    add_city["name"] = "Add a world clock"
+    add_city["entry_surfaces"][0]["page_id"] = "world"
+    add_city["predicate_description"] = "The selected city appears as a clock card."
+    add_city["execution_recipe"] = [{
+        "action_type": "CLICK",
+        "selector": {"element_label": "Add world clock"},
+    }, {
+        "action_type": "TYPE",
+        "selector": {"element_label": "City search"},
+        "parameters": {"text": "{{city_query}}"},
+    }, {
+        "action_type": "CLICK",
+        "selector": {"element_label": "Matching city result"},
+    }, {
+        "action_type": "CLICK",
+        "selector": {"element_label": "secret-final-add-target"},
+    }]
+    graph["capabilities"].append(add_city)
+    agent = _CompositionAgent()
+
+    drafts = compose_instruction_drafts(graph, agent, n=1)
+
+    assert drafts == [{
+        "instruction": "在世界时钟中添加伦敦。",
+        "capabilities": [{
+            "capability_id": "add_world_clock",
+            "params": {},
+        }],
+    }]
+    assert "Add a world clock" in agent.prompt
+    assert "London" in agent.prompt
+    assert "execution_recipe" not in agent.prompt
+    assert "evidence_refs" not in agent.prompt
+    assert "secret-final-add-target" not in agent.prompt
+
+    context = selected_capability_context(
+        graph, drafts[0]["capabilities"])
+
+    assert [item["capability_id"] for item in context] == ["add_world_clock"]
+    assert context[0]["params"] == {}
+    assert context[0]["steps"] == [
+        "CLICK Add world clock",
+        "TYPE London in City search",
+        "CLICK Matching city result",
+        "CLICK secret-final-add-target",
+    ]
+    assert context[0]["success"] == (
+        "The selected city appears as a clock card.")
+    assert all(
+        item["capability_id"] != "create_alarm" for item in context)
 
 
 

@@ -156,6 +156,29 @@ compiler 不调用 live VLM、不进入 M13 collection，也不调用 Region bin
 
 ## Downstream task bridge
 
+Task composition now uses two read-only views over the same capability graph.
+`compose_instruction_drafts()` sends the composition Agent only compact cards:
+capability ID, natural name, Page, at most three observed parameter examples
+(or domain values), and the short outcome description. It does not send
+`execution_recipe`, predicates, evidence refs, screenshots, or raw attempts.
+The Agent returns natural instruction text plus exact capability IDs and
+parameter bindings.
+
+When induction has only one unconfirmed value in each `parameter_candidates`
+slot, the card labels that tuple as an `observed_example`; it can make a saved
+recipe readable (for example `TYPE London`) but is not promoted to a confirmed
+parameter domain and cannot authorize an arbitrary new value.
+
+After a draft is selected, `selected_capability_context()` retrieves only those
+capabilities and renders their parameter-bound successful steps plus the short
+completion description. This is an on-demand Agent context view, not a new
+field in the capability graph and not another evidence authority. Recipe-backed
+`discovered` records may appear in the drafting catalog so traversal discoveries
+can inform task ideas; this does not change the stricter M13 authority hydration
+or its `effect_verified|composable` execution gate. Raw traversal evidence stays
+in the graph bundle and is consulted only through existing debugging or
+verification paths.
+
 `capability_task_synthesis.py` consumes the independent capability graph directly.
 It admits only `verification_level=effect_verified` or `composable`; an explicit
 `discovered` or `executable` record cannot fall through the historical

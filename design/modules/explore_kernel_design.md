@@ -44,7 +44,9 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
 
 跨页面清点、Region/Operation identity、Task 物化与 Scheduler 的下一版已批准设计见
 [Foreground Region、任务复用与覆盖优先调度设计](explore_kernel/foreground_task_reuse_design.md)。
-该文档描述待实现合同，不改变本页下方记录的当前运行行为或既有 live 证据。
+对应的逐步 TDD 实施方案见
+[Foreground Region Task Reuse Implementation Plan](explore_kernel/foreground_task_reuse_implementation_plan.md)。
+这些文档描述待实现合同，不改变本页下方记录的当前运行行为或既有 live 证据。
 
 ## 模块文档规则
 

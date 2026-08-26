@@ -121,6 +121,14 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   所属模拟器资源。运行仍有 49 个 pending/deferred Operation gap，且只完成一次
   Settings Region 滑动，因此是 bounded pilot，不是完整遍历证书；模拟器资源
   清理也不是目标任务的 out-of-band business cleanup 验收。
+- [x] 完成独立 `region_reachability.pilot.v0` 的桌面 Clock / GNOME Settings
+  teacher-student live pilot：底层只保存 `RegionState -- Operation/Event --> RegionState`，
+  Page 仅作语义宏。规范化 Clock 图包含 12 Region、58 RegionState、80 ActionAttempt、
+  109 reachability edges，状态为 `complete_with_policy_exclusions`；Settings 图包含
+  59 Region、206 RegionState、145 ActionAttempt、286 reachability edges，但 Sound 分类
+  两次正确落点后应用消失，因此验收为 `partial_failed_gap`。该结果只证明 Region 可达图
+  能从真实动作构建并形成多跳路径；运行中使用了 Codex 教师反馈，未验证 Luna-only，
+  也未验证编译后路线的多步快速重放。
 - [ ] 形成一份最小稳定 Prompt 合同：只定义 Page/State、共享 Region/当前页面版本、
   Element/Region Operation、`known/new/uncertain`、安全边界、前一动作结算、单步语义
   动作和 bounded finish；不让 Luna 分配 ID、复制 owner 样板或同时负责坐标换算。
@@ -133,17 +141,27 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
 - [ ] 将教师纠错统一归类为 `missing_context / semantic / schema-owner / grounding /
   action-space / safety-stop`，为每类错误保存 Luna 原始回答、前后截图、最小纠正和
   建议归属；只把可重复的规律沉淀为 Prompt、上下文检索、确定性门禁或定位器规则。
+- [ ] 为独立 Region 可达图建立 framework-owned CanonicalOperation ID、精确 owner
+  binding 和同质 Operation 代表组；禁止依靠自由文本 target 合并。当前 Clock / Settings
+  分别产生 221 / 735 条本地 Operation，Settings 还需两条教师 owner correction 才能闭合，
+  因此现有文本身份合同未验收。
+- [ ] 实现 Region 路线编译快路径：一次规划已验证 RegionEvent 链，每步只从 fresh screenshot
+  grounding 下一 Operation；仅在目标缺失、候选边、外部/失败落点和最终结果时调用高层 Luna。
+  当前 pilot 的每个动作仍由高层 Luna 逐轮选择，不能作为该快路径的运行证据。
 - [ ] 在相同功能覆盖下缩减 Luna 动态上下文并实测成本：当前三个 pilot 的高层
   prompt 峰值分别为 14,117、13,236 和 10,436 input tokens；在未比较覆盖、错误
   率和 API `cached_tokens` 前，不得宣称分阶段 Region 上下文更低成本或更高效。
-- [ ] 用固定动作预算先在 Clock、再在 VS Code 运行无 Codex 监督的 Luna-only 验收：
+- [ ] 用固定合同先在 Clock、再在 Settings 和 VS Code 运行无 Codex 监督的 Luna-only 验收：
   检查页面/区块身份、重复动作、长页面停止、外部页面污染、grounding 错误恢复、
-  未结算 gap 和输入 token；通过该验收前，teacher-student pilot 只是 Prompt 设计证据。
+  未结算 gap 和输入 token；不得在运行中修改 Prompt/harness 或注入教师反馈。新 Region pilot
+  的 Clock / Settings 高层 input token 峰值分别为 12,828 / 17,892，Settings 仍为 partial；
+  通过干净重跑前，teacher-student pilot 只是 Prompt 设计证据。
 
 本地证据根分别为 `artifacts/oracle_current_graph_clock_20260826/`、
 `artifacts/oracle_current_graph_vscode_20260826/`、
 `artifacts/oracle_current_graph_mobile_clock_20260826/` 和
-`artifacts/luna_coordinate_probe_20260826/`。`artifacts/` 被 Git 忽略，因此这些路径是当前
+`artifacts/luna_coordinate_probe_20260826/`，以及
+`artifacts/region_reachability_pilot_20260827/`。`artifacts/` 被 Git 忽略，因此这些路径是当前
 工作区的 live-run 审计根，不是跨 clone 可用的持久实验数据集。
 
 ## 5. 任务质量门

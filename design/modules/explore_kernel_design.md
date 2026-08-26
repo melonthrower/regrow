@@ -1,6 +1,6 @@
 # 模块化探索内核索引
 
-最后更新：2026-08-23
+最后更新：2026-08-26
 
 状态：桌面与移动端 Clock 的既有连续真实遍历均已闭合；2026-08-23 的 v4 账本延续 v3 的
 ElementOperation / RegionOperation owner、单 Element Region 与增量清点合同，并把 Variant 持久化收窄为
@@ -41,6 +41,10 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
 | 一个动作是否执行、产生什么真实连接 | `actions.py`、`runtime.py` | [动作与连接](explore_kernel/action_transition.md) |
 | Agent 每轮看到什么、提示词是否重复 | `status.py`、`prompts.py`、`contracts.py` | [提示词与状态栏](explore_kernel/agent_context.md) |
 | 主循环、证据文件、完成结果和正式编译 | `runtime.py`、`artifacts.py`、`bundle.py` | [运行与产物](explore_kernel/runtime_and_artifacts.md) |
+
+跨页面清点、Region/Operation identity、Task 物化与 Scheduler 的下一版已批准设计见
+[Foreground Region、任务复用与覆盖优先调度设计](explore_kernel/foreground_task_reuse_design.md)。
+该文档描述待实现合同，不改变本页下方记录的当前运行行为或既有 live 证据。
 
 ## 模块文档规则
 

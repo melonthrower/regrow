@@ -69,6 +69,20 @@ Never place API keys, tokens, passwords, private endpoints, or other credentials
 in documentation or source defaults. Historical documents under `research/` are
 snapshots, not the current source of truth.
 
+## Research-goal memory
+
+`design/RESEARCH_GOAL.md` is the durable source of truth for the current research
+question, contribution boundary, target method chain, and experiment acceptance
+criteria. Read it before work that changes paper framing, Region/capability
+claims, task synthesis, trajectory collection, or evaluation design.
+
+Update it in the same task when those goals or evidence boundaries change. Mark
+an item complete only after its stated implementation and verification are both
+finished. Remove rejected, superseded, or disproven directions from the current
+document instead of retaining an obsolete-plan section; Git and
+`design/changelog/` provide history. Unchecked goals are not current framework
+truth and must not override `design/CURRENT_FRAMEWORK.md` or module documents.
+
 ## Single-agent workflow
 
 Use the root agent directly for investigation, planning, implementation, tests,

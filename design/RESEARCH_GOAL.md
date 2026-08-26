@@ -1,6 +1,6 @@
 # GUI Agent 轨迹构造全局研究目标
 
-最后更新：2026-08-26
+最后更新：2026-08-27
 
 本文是本项目当前研究方向、贡献边界和验收目标的唯一真值。它回答“我们要验证什么”，
 不替代 `design/CURRENT_FRAMEWORK.md` 和 `design/modules/*.md` 中的当前实现合同。
@@ -98,6 +98,53 @@
 - [ ] 并列目标必须具有同一用户场景，不能只是两个可达 Operation 的随机拼接。
 - [ ] 条件目标必须保存条件观察、实际分支、未选分支和结果证据。
 - [ ] 多目标重组必须检查目标间冲突、共享对象、执行顺序和最终可验证性。
+
+### 4.5 Luna 独立控制 harness Prompt 研究
+
+该子目标暂时独立于主框架实现：通过可审计的 teacher-student live pilot，查找低级
+API 模型需要什么稳定 Prompt、动态历史、动作空间和确定性门禁，才能独立生成当前
+Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师和错误标注器；
+最终验收必须由无 Codex 在线纠错的 Luna-only harness 完成。当前不因该子目标修改
+`gui_rewalk/`、目标先行任务生成、Capability 组合或 out-of-band cleanup 合同。
+
+- [x] 完成桌面 Clock、VS Code 和移动 Google Clock 的 Luna API teacher-student
+  bounded pilot；请求记录均确认 effective model 为 `gpt-5.6-luna` 且
+  `store=false`，三个 pilot 均产生 `modular_exploration.v4`、`tasks=0` 和 schema-3
+  编译产物。这只验证了低级模型可在显式图上下文中探索并生图，不是任一
+  应用的完整遍历、Capability 验收或目标任务采集证据。
+- [x] 在同屏坐标探针中，Luna 对 `0..1000` 与 raw-pixel 两种明确坐标合同均为
+  14/14 目标框命中；移动 Clock 进一步完成 12/12 次独立 fresh-frame
+  raw-pixel grounding，0 次纠正。该结果只支持“高层语义选路与坐标定位
+  可分离”，不构成跨应用 grounding 准确率结论。
+- [x] 移动 Clock 在精确包 `com.google.android.deskclock` 上完成 20 个真实动作、
+  6 Page、13 State、72 local Operation 和 18 Transition 的单应用 pilot，并精确清理
+  所属模拟器资源。运行仍有 49 个 pending/deferred Operation gap，且只完成一次
+  Settings Region 滑动，因此是 bounded pilot，不是完整遍历证书；模拟器资源
+  清理也不是目标任务的 out-of-band business cleanup 验收。
+- [ ] 形成一份最小稳定 Prompt 合同：只定义 Page/State、共享 Region/当前页面版本、
+  Element/Region Operation、`known/new/uncertain`、安全边界、前一动作结算、单步语义
+  动作和 bounded finish；不让 Luna 分配 ID、复制 owner 样板或同时负责坐标换算。
+- [ ] 在独立 harness 中验证“高层 Luna 只选 Element/Operation 语义目标”与“独立
+  grounder 仅从最新截图返回 raw pixel”的分工；错误落点单独记为
+  `grounding_error`，不让高层 Luna 重复选路，也不得污染语义图或历史坐标。
+- [ ] 实验不依赖独立 Task/TODO 的控制方式：由 Operation 终态、当前 Region 清点
+  覆盖和可滚动 Region 的顶部/新内容/到底或同质停止证据驱动下一步与结束；
+  当前移动 Clock 仍有 49 个 gap 且未证明 Settings 到底，因此未验收。
+- [ ] 将教师纠错统一归类为 `missing_context / semantic / schema-owner / grounding /
+  action-space / safety-stop`，为每类错误保存 Luna 原始回答、前后截图、最小纠正和
+  建议归属；只把可重复的规律沉淀为 Prompt、上下文检索、确定性门禁或定位器规则。
+- [ ] 在相同功能覆盖下缩减 Luna 动态上下文并实测成本：当前三个 pilot 的高层
+  prompt 峰值分别为 14,117、13,236 和 10,436 input tokens；在未比较覆盖、错误
+  率和 API `cached_tokens` 前，不得宣称分阶段 Region 上下文更低成本或更高效。
+- [ ] 用固定动作预算先在 Clock、再在 VS Code 运行无 Codex 监督的 Luna-only 验收：
+  检查页面/区块身份、重复动作、长页面停止、外部页面污染、grounding 错误恢复、
+  未结算 gap 和输入 token；通过该验收前，teacher-student pilot 只是 Prompt 设计证据。
+
+本地证据根分别为 `artifacts/oracle_current_graph_clock_20260826/`、
+`artifacts/oracle_current_graph_vscode_20260826/`、
+`artifacts/oracle_current_graph_mobile_clock_20260826/` 和
+`artifacts/luna_coordinate_probe_20260826/`。`artifacts/` 被 Git 忽略，因此这些路径是当前
+工作区的 live-run 审计根，不是跨 clone 可用的持久实验数据集。
 
 ## 5. 任务质量门
 

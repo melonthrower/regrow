@@ -144,13 +144,26 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
 - [ ] 为独立 Region 可达图建立 framework-owned CanonicalOperation ID、精确 owner
   binding 和同质 Operation 代表组；禁止依靠自由文本 target 合并。当前 Clock / Settings
   分别产生 221 / 735 条本地 Operation，Settings 还需两条教师 owner correction 才能闭合，
-  因此现有文本身份合同未验收。
+  因此现有文本身份合同未验收。主框架账本已经提供稳定的 `r/rv/co/o` 编号与本地 binding；
+  缺口是独立 harness 尚未把这些 framework-owned ref 投影给 Luna 并拒绝其自由造号，
+  不是再发明一套编号。两张保存截图的窄探针已得到 2/2 精确 ref 选择：Clock 前景
+  Shortcuts 为 `r2/co2/o2`，Settings 前景 Never 菜单为 `r11/co11/o11`；它只证明 Luna
+  能在候选完备时遵守编号和 owner，不是 live runtime 集成或新 Region 分配验收。
 - [ ] 实现 Region 路线编译快路径：一次规划已验证 RegionEvent 链，每步只从 fresh screenshot
   grounding 下一 Operation；仅在目标缺失、候选边、外部/失败落点和最终结果时调用高层 Luna。
-  当前 pilot 的每个动作仍由高层 Luna 逐轮选择，不能作为该快路径的运行证据。
+  当前 pilot 的每个动作仍由高层 Luna 逐轮选择，不能作为该快路径的运行证据。主框架已有一条
+  更保守的同图点击锚点路线重放：只在完整截图字节相同、首跳已验证且局部锚点唯一时省略当轮
+  主 Agent；它可以复用，但尚未验证“编译整条 RegionEvent 路线后逐步 fresh grounding”。
 - [ ] 在相同功能覆盖下缩减 Luna 动态上下文并实测成本：当前三个 pilot 的高层
   prompt 峰值分别为 14,117、13,236 和 10,436 input tokens；在未比较覆盖、错误
-  率和 API `cached_tokens` 前，不得宣称分阶段 Region 上下文更低成本或更高效。
+  率和 API `cached_tokens` 前，不得宣称分阶段 Region 上下文更低成本或更高效。新 Region
+  pilot 日志中，高层调用通常只命中稳定系统段（Clock 为 1,291 tokens；Settings 除早期
+  Prompt 外也为 1,291），全部 231 次 fresh-grounder 调用均为 0 cache hit；一次完整输入
+  与截图相同的重试命中 14,675。随后纯文本探针表明：同一 user 消息内即使拆成多个 content
+  block，动态后缀变化仍为 0/5,445 命中；把稳定前缀单独放入前置 developer message 后，
+  动态 user 后缀变化可命中 5,442/5,452。该结果只证明当前智增增/Luna transport 的实测
+  分段方式；下一版应把固定路线、稳定 ref 与合同放入独立稳定消息，把最新截图、pending
+  结算和当前步骤留在末尾动态消息，并在真实覆盖不变时重新核算 token/费用。
 - [ ] 用固定合同先在 Clock、再在 Settings 和 VS Code 运行无 Codex 监督的 Luna-only 验收：
   检查页面/区块身份、重复动作、长页面停止、外部页面污染、grounding 错误恢复、
   未结算 gap 和输入 token；不得在运行中修改 Prompt/harness 或注入教师反馈。新 Region pilot

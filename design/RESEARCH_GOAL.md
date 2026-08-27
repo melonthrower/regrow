@@ -106,6 +106,8 @@ API 模型需要什么稳定 Prompt、动态历史、动作空间和确定性门
 Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师和错误标注器；
 最终验收必须由无 Codex 在线纠错的 Luna-only harness 完成。当前不因该子目标修改
 `gui_rewalk/`、目标先行任务生成、Capability 组合或 out-of-band cleanup 合同。
+完整经验、建议协议、失败转化和下一轮交接统一维护在
+`design/LUNA_REGION_HARNESS_DESIGN.md`；该文档是独立研究设计，不代表未勾选项目已经实现。
 
 - [x] 完成桌面 Clock、VS Code 和移动 Google Clock 的 Luna API teacher-student
   bounded pilot；请求记录均确认 effective model 为 `gpt-5.6-luna` 且

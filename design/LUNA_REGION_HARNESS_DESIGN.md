@@ -475,3 +475,28 @@ RegionState/Event 和 stable Operation ref。只有连续滚动和操作闭合�
 > Luna harness 研究，不修改主框架目标。第一步为独立 harness 接入 framework-owned
 > `r/rv/co/o` 和稳定 developer/dynamic user 消息分层，先做离线合同与保存截图验证；不要
 > 启动完整遍历。完成后说明证据边界，再等待我决定是否开始 Luna-only Clock live run。
+
+## 11. 2026-08-28 独立 harness 的最小实现与 teacher-student 试跑
+
+新增的 `tools/luna_region_harness.py` 是独立研究工具，不导入或修改主框架的
+`ExplorationRuntime`。它当前实现了：framework-shaped `r/rv/co/o/a/e` 分配；Luna 的
+ref-only 已知选择和无编号新候选；owner、精确 pending、no-effect、前景安全和 false-finish
+确定性门；稳定 developer/ref workset 与动态 user screenshot/before-after 的消息分层；fresh
+grounder；controller-owned before/action/after；以及 Prompt/retrieval/gate/grounder 归因日志。
+`back/wait` 不经 Grounder，符合主框架的无坐标动作合同。`tests/test_luna_region_harness.py`
+覆盖 ref/owner、pending、候选分配、消息分层、路线帧新鲜性、teacher evidence、false-finish、
+safety defer 与 Back 的离线行为。
+
+该版本仍只是 Phase-A protocol harness：它的 `luna_region_harness_graph.v1` 保存稳定 ref 和
+局部证据，尚未生成或编译正式 `modular_exploration.v4` bundle；也尚未接入完整 RegionEvent
+多跳编译路线。不得把它写成主框架已迁移或正式图产物已兼容。
+
+一次实际 `gpt-5.6-luna` teacher-student Clock 开发试跑使用了独立 controller，运行前后均无
+Codex/Luna-only 混淆：Luna 首次把 `status=new` 的必填 `region_ref` 写成 `"unknown"`，harness
+拒绝并回传“新候选必须空 ref”的最小修正；随后它真实打开 application menu，before/action/after
+由 controller 保存。试跑还暴露并转化了三项规则：同轮精确结算 pending 后可计划下一动作；
+false finish 必须回退继续；安全拒绝应 defer 当前 `oN` 并继续其他 binding。一个 8-action 段以
+前景菜单中的 Back 被错误送去 Grounder 而 `partial/grounding_replan_budget` 结束；修复后，最终
+1-action 段验证 Back 直接执行并在局部已登记图上得到 `complete/gaps=[]`。所有这些 run 都是
+`teacher_student_live_pilot`，不是 Luna-only 验收、完整 Clock 遍历或成本结论；controller 已关闭
+且 Ubuntu0 VM 已释放。

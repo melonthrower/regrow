@@ -63,6 +63,7 @@ MAX_CONSECUTIVE_ACTION_REJECTIONS = 4
 MAX_EXTERNAL_RECOVERY_ATTEMPTS = 3
 MAX_NO_EFFECT_RECOVERY_ATTEMPTS = 2
 MAX_PAGE_RELATION_CONFLICTS = 4
+DETOUR_POINT_REPEAT_RADIUS_1000 = 25.0
 MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
 
@@ -1594,6 +1595,28 @@ class ExplorationRuntime:
             purpose = "recover"
         return replace(action, purpose=purpose, operation_ref="")
 
+    @staticmethod
+    def _near_repeated_detour(
+        previous: ActionAttempt,
+        action: ActionRequest,
+    ) -> bool:
+        requested = action_dict(action)
+        if any(
+            previous.action.get(key) != requested.get(key)
+            for key in ("kind", "operation_ref", "direction", "text")
+        ):
+            return False
+        old_point = previous.action.get("point_1000")
+        new_point = requested.get("point_1000")
+        if (not isinstance(old_point, list) or len(old_point) != 2
+                or not isinstance(new_point, list) or len(new_point) != 2):
+            return previous.action == requested
+        distance_squared = sum(
+            (float(old) - float(new)) ** 2
+            for old, new in zip(old_point, new_point)
+        )
+        return distance_squared <= DETOUR_POINT_REPEAT_RADIUS_1000 ** 2
+
     def _validate_action(self, task: Optional[Task], action: ActionRequest) -> str:
         issue = validate_for_platform(action, platform=self.platform)
         if issue:
@@ -1685,7 +1708,7 @@ class ExplorationRuntime:
                         if attempt.task_id == task.task_id
                     ), None)
                     if (previous is not None
-                            and previous.action == action_dict(action)
+                            and self._near_repeated_detour(previous, action)
                             and previous.source_state_id
                             == previous.target_state_id
                             and previous.outcome in {

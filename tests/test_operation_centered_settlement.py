@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from gui_rewalk.src.core.explore.contracts import (
@@ -510,7 +512,7 @@ def test_same_terminal_detour_cannot_repeat_without_state_progress():
         "detour", "focus", "s1", "execute",
         {
             "kind": "click", "purpose": "execute",
-            "target": "Alarms tab", "point_1000": [500, 80],
+            "target": "Alarms tab", "point_1000": [501, 81],
             "text": "", "direction": "", "amount": 650,
             "operation_ref": "o1", "owner_ref": "el1",
         },
@@ -521,3 +523,5 @@ def test_same_terminal_detour_cannot_repeat_without_state_progress():
     issue = runtime._validate_action(focus, action)
 
     assert "同一前置 owner" in issue
+    assert runtime._validate_action(
+        focus, replace(action, point_1000=[500, 200])) == ""

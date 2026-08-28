@@ -132,7 +132,8 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 ActionAttempt；模型不再输出 `purpose/operation_ref`。一次动作若顺手点击另一个已登记 owner，Attempt/History
 仍归当前 Focus Task，真实 owner 由 `action.operation_ref` 记录并可自动完成它自己的 Operation Task，原 Focus
 保持 active，不再召回模型侧候选或接收 `satisfied_operation_refs`。同一前置 owner 在当前 Focus 中执行但
-没有 State 进展后不能立即原样重复，绕行动作仍进入当前 Focus 的最近动作与尝试预算。
+没有 State 进展后，相同 operation/action/direction/text 且点位距离不超过 25/1000 的近重复会被拒绝；
+明显改变点位仍可真实重新定位。绕行动作继续进入当前 Focus 的最近动作与尝试预算。
 2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
 菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
 只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，

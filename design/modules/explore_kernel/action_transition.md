@@ -41,9 +41,10 @@ owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 T
 从 operation_ref 反查实际 Operation Task 作为 probe owner。若派发 Timer 但实际打开 Menu，只能完成
 Menu 的已登记 click，Timer 不会因为自然语言理由被关闭。
 
-同一 Focus 中某个前置 owner 已执行、但 `source_state == target_state` 时，不能立即原样重复该 owner；
-模型必须改用其他可见 owner、恢复动作或继续目标 Operation。该规则让 route/detour 也进入当前 Focus
-的最近动作和尝试预算，避免已 verified 的路径控件被反复点击。
+同一 Focus 中某个前置 owner 已执行、但 `source_state == target_state` 时，若下一次仍是相同
+operation/action/direction/text 且点位距离不超过 25/1000，就视为近重复并拒绝；模型必须显著改变
+grounding、改用其他可见 owner、恢复动作或继续目标 Operation。该规则既阻止 1 像素抖动绕过，又允许
+明显改变点位的真实重新定位，并让 route/detour 进入当前 Focus 的最近动作和尝试预算。
 
 没有 completed owner 时，框架只按前后图变化记录 `no_effect` 或 `uncertain`，不猜测成功。重复
 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。

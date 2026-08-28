@@ -5,7 +5,8 @@
 状态：2026-08-28 已把模型侧任务结算改为 owner-centered 合同：Luna 只选当前
 Element/Region owner、回填 completed owner action 与 Region memory；框架绑定本地 Operation 并派生
 Task/completion。Semantic Exploration Focus 只投影全局图，不新增持久图或任务类型。该合同已有离线
-聚焦验证；修改后的新鲜 Luna Clock 完整遍历尚未执行，既有 Clock 闭合 run 不冒充本版验收。
+聚焦验证；提交 `d69a7d99` 已完成 Codex 监督的 fresh Luna Clock live acceptance，固定合同的
+无监督 Luna-only run 仍未执行。
 
 ## 目标
 
@@ -103,6 +104,12 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 
 ## 真实验收
 
+- owner-centered Luna Clock（Codex supervised）：
+  `runs/luna_clock_task_reconcile_d69a7d99_20260828_214908`，24 动作、48 个主 Agent turn、
+  4 Page、13 State、21 Region、127 Element、54 CanonicalOperation/108 local binding、16 Transition，
+  `complete/gaps=[]/bundle=compiled`；11 个 Capability，21/21 Region memory 已投影。该 run 验收主框架
+  集成，不替代无监督 Luna-only acceptance。
+
 - 桌面 Clock：`desktop_clock_modular_b0038526_20260821_0436`，89 个动作、4 个 Page、20 个 State、
   `gaps=[]`，原 run bundle 编译为 124 个元素、20 个能力。
 - 移动 Clock：`android_clock_modular_f0d727e4_20260821_1356`，67 个动作、7 个 Page、21 个 State、
@@ -117,8 +124,8 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
 - 页面身份由主 Agent首次报告；有待结算动作和结构报告时，再由纯文字 Page Resolver 用来源、已验证邻居和全局
   PageCard 复核。`uncertain` 时不写账；当前没有为 Page 判别增加截图调用。
-- 本版 owner-centered settlement 与 Region memory 只有 saved/offline 聚焦验证，尚无固定 Prompt 的
-  Luna-only 完整 Clock acceptance；teacher-student run 必须单独标注，不能替代该缺口。
+- 本版 owner-centered settlement 与 Region memory 已有 saved/offline 和 Codex-supervised live acceptance；
+  尚无固定 Prompt 的无监督 Luna-only 完整 Clock acceptance，两类证据不能合并报告。
 
 ## Variant 持久化边界
 

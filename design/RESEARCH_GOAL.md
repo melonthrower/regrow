@@ -131,15 +131,22 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   两次正确落点后应用消失，因此验收为 `partial_failed_gap`。该结果只证明 Region 可达图
   能从真实动作构建并形成多跳路径；运行中使用了 Codex 教师反馈，未验证 Luna-only，
   也未验证编译后路线的多步快速重放。
+- [x] 主框架 owner-centered 合同完成一次 Codex-supervised fresh Clock live acceptance：
+  js1 `runs/luna_clock_task_reconcile_d69a7d99_20260828_214908` 使用 effective
+  `gpt-5.6-luna`，24 动作、48 个主 Agent turn、15 次 Page Resolver、9 次 Region Reviewer，
+  得到 4 Page、13 State、21 Region、127 Element、54 CanonicalOperation/108 local binding、
+  16 Transition，`complete/gaps=[]/bundle=compiled`；11 个 Capability，21/21 Region 有 memory。
+  该结果证明主框架集成可闭合，但开发期间使用过 Codex 监督，不能替代最终 Luna-only acceptance。
 - [x] 形成一份最小稳定 Prompt 合同：只定义 Page/State、共享 Region/当前页面版本、
   Element/Region Operation、`known/new/uncertain`、安全边界、前一动作结算、单步语义
   动作和 bounded finish；不让 Luna 分配 ID 或报告 Task 终态。2026-08-28 主框架严格
   Schema 已改为 owner action + completed owner + Region function info，坐标仍由同一 Luna
-  在最新截图直接输出 `point_1000`；本项有本地合同/API 边界测试，不代表 live acceptance。
+  在最新截图直接输出 `point_1000`；本项已有本地合同/API 边界测试和 Codex-supervised live
+  acceptance，不代表无监督 Luna-only acceptance。
 - [x] 模型协议不依赖独立 Task/TODO：由 Operation 终态、当前 Region 清点
   覆盖和可滚动 Region 的顶部/新内容/到底或同质停止证据驱动下一步与结束；
   内部 Task 只保留为 framework-owned scheduler binding，模型不再输出
-  `task_result/current_task_result/purpose=route`。新鲜 Clock 完整遍历仍需另行验收。
+  `task_result/current_task_result/purpose=route`。Codex-supervised fresh Clock 已闭合；无监督验收仍待完成。
 - [ ] 将教师纠错统一归类为 `missing_context / semantic / schema-owner / grounding /
   action-space / safety-stop`，为每类错误保存 Luna 原始回答、前后截图、最小纠正和
   建议归属；只把可重复的规律沉淀为 Prompt、上下文检索、确定性门禁或定位器规则。
@@ -169,7 +176,10 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   block，动态后缀变化仍为 0/5,445 命中；把稳定前缀单独放入前置 developer message 后，
   动态 user 后缀变化可命中 5,442/5,452。该结果只证明当前智增增/Luna transport 的实测
   分段方式；下一版应把固定路线、稳定 ref 与合同放入独立稳定消息，把最新截图、pending
-  结算和当前步骤留在末尾动态消息，并在真实覆盖不变时重新核算 token/费用。
+  结算和当前步骤留在末尾动态消息，并在真实覆盖不变时重新核算 token/费用。新的 supervised
+  complete Clock run 中，48 次主 Agent 调用全部有 cache hit，cached tokens 合计 195,024，单次
+  input 峰值 10,723；Region Reviewer 9/9 有 cache hit，Page Resolver 0/15。该单 run 尚未构成
+  相同覆盖 A/B，故本项仍未完成。
 - [ ] 用固定合同先在 Clock、再在 Settings 和 VS Code 运行无 Codex 监督的 Luna-only 验收：
   检查页面/区块身份、重复动作、长页面停止、外部页面污染、grounding 错误恢复、
   未结算 gap 和输入 token；不得在运行中修改 Prompt/harness 或注入教师反馈。新 Region pilot
@@ -180,8 +190,9 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
 `artifacts/oracle_current_graph_vscode_20260826/`、
 `artifacts/oracle_current_graph_mobile_clock_20260826/` 和
 `artifacts/luna_coordinate_probe_20260826/`，以及
-`artifacts/region_reachability_pilot_20260827/`。`artifacts/` 被 Git 忽略，因此这些路径是当前
-工作区的 live-run 审计根，不是跨 clone 可用的持久实验数据集。
+`artifacts/region_reachability_pilot_20260827/`；主框架 supervised complete 证据位于 js1
+`/data/shenghonghui/projects/gui-rewalk/runs/luna_clock_task_reconcile_d69a7d99_20260828_214908/`。
+本地 `artifacts/` 被 Git 忽略，因此本地路径不是跨 clone 可用的持久实验数据集。
 
 ## 5. 任务质量门
 

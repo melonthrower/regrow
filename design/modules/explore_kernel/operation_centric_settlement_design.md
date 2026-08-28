@@ -1,7 +1,8 @@
 # Operation-centered settlement and Region memory design
 
-状态：2026-08-28 已接入主框架并通过本地聚焦测试；新鲜 Luna Clock 完整遍历尚未执行，
-因此运行验收仍为 pending。
+状态：2026-08-28 已接入主框架并通过本地聚焦测试；提交 `d69a7d99` 在 js1 完成
+Codex 监督的 fresh Luna Clock live acceptance：`complete/gaps=[]/bundle=compiled`。固定合同的
+无监督 Luna-only acceptance 仍是独立未完成证据。
 
 ## 目标
 
@@ -114,4 +115,5 @@ Region memory 与 App overview 只帮助 LLM理解和检索。前置条件、业
 4. [x] 参数值域只保存可见值和代表行为，不逐值建立 Operation；
 5. [x] Region memory 可随新增事实更新，但不能授权图中不存在的 Operation；
 6. [x] 当前 Focus 可投影 Page/Region/目标与 Region memory，而全局 ID 和证据保持唯一；
-7. [ ] 新鲜 Desktop Clock Luna API run 得到 `complete/gaps=[]/bundle=compiled`，并单独报告动作与调用数。
+7. [x] 新鲜 Desktop Clock Luna API run 得到 `complete/gaps=[]/bundle=compiled`：24 动作、48 次
+   主 Agent、15 次 Page Resolver、9 次 Region Reviewer；证据明确标为 Codex supervised。

@@ -99,6 +99,12 @@ State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOp
 重编译为 98 个元素、21 个能力。新内核可用 `--resume <run/exploration_ledger.json>` 续跑；上述旧运行证据不会因
 新 resume 合同被回写。当前 runtime
 把所有 `failed` 任务显式列入 `gaps`，最终只能得到 `partial`，不会再以结构终态掩盖未完成操作。
+owner-centered 合同的 fresh js1 Clock run
+`runs/luna_clock_task_reconcile_d69a7d99_20260828_214908` 已在 Codex 监督下闭合：24 动作、48 个
+主 Agent turn、15 次 Page Resolver、9 次 Region Reviewer；4 Page、13 State、21 Region、
+127 Element、54 CanonicalOperation/108 local binding、16 Transition，`complete/gaps=[]/bundle=compiled`。
+正式 bundle 含 11 个 Capability，21/21 Region group 有 memory。该证据是 supervised live acceptance，
+不替代仍未执行的固定合同无监督 Luna-only acceptance。
 运行结束会把新账本确定性投影到既有正式采集编译器，生成带区块与操作清单的采集图和能力图；编译成功不等于真实遍历通过。
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。

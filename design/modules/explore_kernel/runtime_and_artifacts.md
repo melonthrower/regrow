@@ -143,6 +143,11 @@ Operation，另用 `operation_bindings` 和 `region_variants` 报告本地证据
 
 ## 当前真实结果
 
+- owner-centered Luna Clock（Codex supervised，提交 `d69a7d99`）：24 动作、48 个主 Agent turn、
+  15 次 Page Resolver、9 次 Region Reviewer；4 Page、13 State、21 Region、127 Element、
+  54 CanonicalOperation/108 local binding、16 Transition，`complete/gaps=[]/bundle=compiled`。
+  21/21 Region group 含 memory，正式 bundle 产生 11 个 Capability。该证据不等于无监督 Luna-only run。
+
 - 桌面 Clock 连续遍历：89 个动作、4 个 Page、20 个 State、`gaps=[]`，原 run bundle 编译成功。
 - 移动 Clock 连续遍历：67 个动作、7 个 Page、21 个 State、`gaps=[]`；原 run 在遍历闭合后的 bundle 阶段发现
   owner Region 状态别名错误。修复后对同一只读账本做独立重编译，得到 98 个元素和 21 个能力。

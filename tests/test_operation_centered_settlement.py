@@ -34,7 +34,10 @@ from gui_rewalk.src.core.explore.settlement import (
     resolve_action_operation,
     settle_completed_actions,
 )
-from gui_rewalk.src.core.explore.status import semantic_exploration_focus
+from gui_rewalk.src.core.explore.status import (
+    pending_action_record,
+    semantic_exploration_focus,
+)
 from gui_rewalk.src.core.explore.tasks import TaskScheduler
 
 
@@ -370,3 +373,19 @@ def test_survey_return_can_use_and_complete_a_registered_navigation_owner():
 
     assert bound.operation_ref == "o1"
     assert runtime._validate_action(survey, bound) == ""
+
+
+def test_pending_context_echoes_exact_dispatched_owner_and_allowed_regions():
+    ledger = _ledger()
+
+    record = pending_action_record(ledger, "a1")
+
+    assert record == {
+        "attempt_ref": "a1",
+        "kind": "click",
+        "owner_ref": "el1",
+        "target": "Alarms tab",
+        "direction": "",
+        "allowed_function_region_refs": ["r1"],
+    }
+    assert "operation_ref" not in record

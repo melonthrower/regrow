@@ -19,6 +19,8 @@ API `cached_tokens`，不能从消息形状推断。
 
 - 最新完整截图；存在 pending Attempt 时再给 before 图；
 - 代码生成的短状态栏；
+- 有 pending Attempt 时，回显精确 `attempt_ref/kind/owner_ref/target/direction` 和允许更新 memory 的
+  source Region refs；
 - `探索焦点`：当前 Page -> Region -> 目标操作的自然语言路径、目标和同 Page Region memory；
 - 当前页面已登记的 Region、Variant、Element、Operation 和状态；
 - 已知 Page/State；只有确实需要返回来源时才带连接；
@@ -86,6 +88,8 @@ Capability 的前置条件、effect、对象 binding 或成功谓词。
 
 框架只接受当前 pending Attempt；`completed=true` 必须与实际 primitive 一致，并能在 before
 Variant 唯一映射。错误落点只可完成实际命中的已登记 owner，不会完成原派发 Operation。
+模型必须从 pending 详情复制 ref，不能把控件名称、结果区名称或 after 新对象名称当成 ref；
+`function_info` 只能引用 pending 卡列出的 source Region refs。
 映射成功后框架自动把本地 Operation 标为 verified、关闭其派生 Task，并复用现有
 CanonicalOperation 去重合同。一次动作可顺手完成另一个 owner；其 Attempt 和 Task 归属实际
 Operation，原 Focus Task 保持 active。

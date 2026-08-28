@@ -214,6 +214,29 @@ def semantic_exploration_focus(
     }
 
 
+def pending_action_record(
+    ledger: ExplorationLedger,
+    attempt_ref: str,
+) -> Dict[str, Any]:
+    """Echo the exact model-facing owner facts for one pending Attempt."""
+    attempt = ledger.attempts.get(attempt_ref)
+    if attempt is None:
+        return {}
+    action = attempt.action
+    return {
+        "attempt_ref": attempt.attempt_id,
+        "kind": str(action.get("kind") or ""),
+        "owner_ref": str(action.get("owner_ref") or ""),
+        "target": str(action.get("target") or ""),
+        "direction": str(action.get("direction") or ""),
+        "allowed_function_region_refs": [
+            occurrence.region_id
+            for occurrence in ledger.state_occurrences(
+                attempt.source_state_id)
+        ],
+    }
+
+
 def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
     distances = directed_state_distances(ledger, ledger.current_state_id)
     states = []
@@ -253,6 +276,6 @@ def recent_actions(
 
 
 __all__ = [
-    "current_page_record", "known_graph", "recent_actions", "render_status_bar",
-    "semantic_exploration_focus",
+    "current_page_record", "known_graph", "pending_action_record",
+    "recent_actions", "render_status_bar", "semantic_exploration_focus",
 ]

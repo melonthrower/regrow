@@ -28,6 +28,9 @@ recover 状态分类。`route` 因而只是一种框架连接语义，不是 Lun
 - `function_info`：更新既有 Region 的自然语言 memory；
 - `reason`：短的可见依据。
 
+动态上下文同时回显该 pending Attempt 的精确 `kind/owner_ref/target/direction`，以及允许更新 memory
+的 source Region refs。模型复制 ref，不从控件名称或 after 新表面重新猜 ref。
+
 框架校验 completed action 与 Attempt primitive 一致，并在 before Variant 中唯一映射；候选外
 owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 Task 是否完成。映射成功即由框架
 把本地 Operation 标为 verified、关闭其派生 Task；CanonicalOperation 已有真实证据时，继续使用

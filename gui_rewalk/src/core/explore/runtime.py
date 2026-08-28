@@ -49,6 +49,7 @@ from .settlement import resolve_action_operation, settle_completed_actions
 from .status import (
     current_page_record,
     known_graph,
+    pending_action_record,
     recent_actions,
     render_status_bar,
     semantic_exploration_focus,
@@ -324,6 +325,9 @@ class ExplorationRuntime:
             "当前焦点最近动作": recent_actions(
                 self.ledger, task_id=task.task_id if task else ""),
         }
+        if self.pending_attempt_id:
+            context["待结算动作详情"] = pending_action_record(
+                self.ledger, self.pending_attempt_id)
         if recheck_state_id:
             context["候选旧 State 已登记内容"] = current_page_record(
                 self.ledger, state_id=recheck_state_id)

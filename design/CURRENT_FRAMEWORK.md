@@ -152,6 +152,8 @@ Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新�
 Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派生 Task 和重复 canonical binding。模型不再输出
 `outcome/task_result/current_task_result/corrected_target`。候选外 owner、动作或方向冲突、错误落点和歧义 fail closed。
 没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。
+pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，
+不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
 
 每个 Region 新增自然语言 `memory`，概括功能、当前状态、可见参数值域、同质代表、是否显露不同结构和 gap。
 memory 投影到当前页面卡、Semantic Focus 与 `modular_regions.json`，只供检索和后续指令生成理解；它不授权

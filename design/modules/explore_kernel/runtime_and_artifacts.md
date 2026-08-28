@@ -15,6 +15,10 @@ owner，但原 Focus Task 不会被错误释放；不再召回或接收模型侧
 若它找出另一个已知 Page，且主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，runtime 接受一致结论并继续结算；
 匹配结果与主 Agent 提案冲突或 Resolver 无法确定时，才在写账和结算前给主 Agent具体纠正，保留同一个 ActionAttempt
 供下一轮重新报告。这样共享应用外壳不会把新 Page 降成旧 Page 的 State，也不会为已经一致的关系结论重复调用 Resolver。
+若同一 pending Attempt 连续四次仍无法让主 Agent Page 提案与 Resolver 对齐，runtime 以
+`page_relation_conflict_budget_exhausted` 记录 false arrival：用空 completed owner 把 Attempt 结算为
+no-effect/uncertain，不验证 Operation、不建边、不接受冲突 page_report，并清除 confirmed frame，强制下一轮
+从最新截图重新识别。该门禁避免 Page 纠正无限消耗模型调用。
 
 模块化 resume 复用原 run 目录。`ArtifactStore` 初始化时扫描已有 `frame_*.png`，从最大编号继续写，不覆盖旧截图；
 ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 编号。旧 `modular_completion.json` 在成功定位后

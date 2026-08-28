@@ -50,6 +50,10 @@ Transition 的 action 使用 ActionAttempt 中的真实本地 Operation binding�
 外部应用画面不登记为目标 Page/State。ScopeGuard 仍负责恢复，应用消失应报告为环境/前景失败，
 不能改写成 grounding error。
 
+同一 pending Attempt 的主 Agent Page 提案若连续四次仍与 Page Resolver 冲突，runtime 按
+`false_arrival/uncertain` 收束：丢弃该轮 completed owner，不验证 Operation、不建 Transition，保留
+来源位置并清空 confirmed frame，下一轮只根据最新截图重新识别。该上限只解决纠正循环，不替代 Page identity。
+
 ## 已验证点击锚点
 
 普通 click 投递时仍保存局部 `anchor.png`。只有已有成功 Transition、当前完整截图与已确认帧字节

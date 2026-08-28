@@ -62,6 +62,7 @@ MAX_SURVEY_ATTEMPTS = 12
 MAX_CONSECUTIVE_ACTION_REJECTIONS = 4
 MAX_EXTERNAL_RECOVERY_ATTEMPTS = 3
 MAX_NO_EFFECT_RECOVERY_ATTEMPTS = 2
+MAX_PAGE_RELATION_CONFLICTS = 4
 MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
 
@@ -121,6 +122,7 @@ class ExplorationRuntime:
         self.external_recovery_attempts = 0
         self.resume_error = ""
         self.state_identity_rechecks: set[tuple[str, str]] = set()
+        self.page_relation_conflict_counts: Dict[str, int] = {}
 
     def restore(self, ledger_path: str, live_screenshot: bytes) -> bool:
         """Load a modular checkpoint and bind it to the current live frame."""
@@ -658,8 +660,60 @@ class ExplorationRuntime:
             item for item in self.state_identity_rechecks
             if item[0] != attempt.attempt_id
         }
+        getattr(self, "page_relation_conflict_counts", {}).pop(
+            attempt.attempt_id, None)
         self.pending_attempt_id = ""
         self.pending_before = b""
+
+    def _settle_page_relation_false_arrival(
+        self,
+        turn: AgentTurn,
+        *,
+        screenshot: bytes,
+        frame_ref: str,
+        issue: str,
+    ) -> None:
+        """Release a pending action after repeated Page proposal conflicts."""
+        attempt_id = self.pending_attempt_id
+        report = turn.previous_action
+        if not attempt_id or report is None:
+            return
+        safe_report = replace(
+            report,
+            element_actions=(),
+            region_actions=(),
+            function_info=(),
+            outcome="",
+            task_result="",
+            visible_result="",
+            corrected_target="",
+            satisfied_operation_refs=(),
+            reason=(
+                "连续 Page 关系冲突，框架按 false arrival 保留来源位置；"
+                "不接受本轮 completed owner。"
+            ),
+        )
+        self._settle_pending(
+            replace(
+                turn,
+                previous_action=safe_report,
+                page_report=None,
+                action=None,
+                current_task_result="",
+                finish=False,
+            ),
+            screenshot=screenshot,
+            frame_ref=frame_ref,
+        )
+        self.confirmed_state_id = ""
+        self.confirmed_screenshot = b""
+        self.ledger.event(
+            "page_relation_conflict_budget_exhausted",
+            attempt_id=attempt_id,
+            conflict_count=MAX_PAGE_RELATION_CONFLICTS,
+            outcome=self.ledger.attempts[attempt_id].outcome,
+            reason=issue[:500],
+        )
 
     def _fail_repeated_no_effect_recovery(
         self,
@@ -1895,7 +1949,26 @@ class ExplorationRuntime:
                         reason=str(exc)[:500],
                     )
                 if page_relation_issue:
-                    self.correction = page_relation_issue
+                    conflict_counts = getattr(
+                        self, "page_relation_conflict_counts", {})
+                    count = conflict_counts.get(
+                        self.pending_attempt_id, 0) + 1
+                    conflict_counts[self.pending_attempt_id] = count
+                    self.page_relation_conflict_counts = conflict_counts
+                    if count >= MAX_PAGE_RELATION_CONFLICTS:
+                        self._settle_page_relation_false_arrival(
+                            turn,
+                            screenshot=screenshot,
+                            frame_ref=frame_ref,
+                            issue=page_relation_issue,
+                        )
+                        self.correction = (
+                            "同一动作的 Page 提案连续冲突，已按 false arrival "
+                            "保留来源位置且未完成 owner。请只依据最新截图重新"
+                            "识别当前 Page/State。"
+                        )
+                    else:
+                        self.correction = page_relation_issue
                     self.artifacts.checkpoint(self.ledger)
                     continue
             bound_state = location.ledger.states.get(location.state_id)

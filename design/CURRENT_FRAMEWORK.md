@@ -170,6 +170,9 @@ Operation，也不替代 Capability 的前置条件、effect、对象 binding �
 无动作地登记另一个 Page 或在操作任务中提前虚构结果 State 仍会被拒绝。
 内部 Operation Task 先调度 `pending`，全部完成后才按图距离复查 `deferred`；模型只操作 owner，
 Task 状态由 completed owner、清点、Scope、重复 no-effect、拒绝和 Attempt 上限确定性派生。
+Scheduler 选择前确定性对齐 open Task 与 terminal Operation：verified/recorded -> done、failed -> failed、
+cancelled -> cancelled，并清除相应 current ref，避免 Region/Variant 合并后出现 Operation 已终态但
+Task 仍 active 的 orphan gap。
 同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
 拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把

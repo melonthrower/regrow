@@ -47,6 +47,9 @@ CanonicalOperation 的可执行本地 binding，优先使用当前 binding。pen
 内部状态保持 `pending / active / deferred / done / failed / cancelled`。模型不能直接写这些状态；
 框架通过真实 completed owner、页面清点结果、Scope/active-surface、重复 no-effect、动作拒绝上限、
 恢复上限和十二次 Attempt 上限推进。failed 仍是正式 gap，不冒充已验证。
+Scheduler 每次选择前还会把 open Task 与其 terminal Operation 对齐：verified/recorded -> done，
+failed -> failed，cancelled -> cancelled，并清除指向该 Task 的 current ref。该门禁修复 Region/Variant
+合并后可能留下的“Operation 已终态、Task 仍 active”漂移，不改变 Operation 真值。
 
 普通纵向列表的 up/down RegionOperation 由 survey 证据覆盖并保存为 recorded，不在清点后逐项调度。
 参数值不是 Task：选择器入口是一个 Operation，值域和代表行为写 Region memory。明显不同的 Custom

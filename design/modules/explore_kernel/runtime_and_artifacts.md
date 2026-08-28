@@ -72,6 +72,9 @@ runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“�
 操作任务若连续四轮收到动作合同拒绝且没有真实动作或账本进展，则无需等待全局模型轮数耗尽：runtime 将该任务记为
 `failed`、保存拒绝次数和最后原因并调度下一项；拒绝理由改写不重置同一任务的计数。被拒轮不生成
 ActionAttempt、截图动作证据或连接。
+Scheduler 每次选择前还会对齐 open Task 与 terminal Operation：verified/recorded -> done，
+failed -> failed，cancelled -> cancelled，并清除 current ref。这样 Region/Variant 合并或拒绝收束后
+不会留下“Operation 已终态、Task 仍 active”的 orphan gap。
 runtime 以 transient `last_context_task_id` 约束全部 correction：只要离开一个非空旧 task，上一任务纠正与动作拒绝计数
 就不进入新 task 或无任务上下文；同一 task 的纠正继续保留。初始化、Scope 和首次 Page/State 登记阶段尚未绑定 task 的
 全局纠正可以进入随后创建的首个 survey task。拒绝预算释放的失败理由只写 event/gap。

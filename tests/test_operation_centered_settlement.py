@@ -525,3 +525,28 @@ def test_same_terminal_detour_cannot_repeat_without_state_progress():
     assert "同一前置 owner" in issue
     assert runtime._validate_action(
         focus, replace(action, point_1000=[500, 200])) == ""
+
+
+@pytest.mark.parametrize(("operation_status", "task_status"), (
+    ("verified", "done"),
+    ("recorded", "done"),
+    ("failed", "failed"),
+    ("cancelled", "cancelled"),
+))
+def test_scheduler_reconciles_open_task_from_terminal_operation(
+    operation_status,
+    task_status,
+):
+    ledger = _ledger()
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s1"
+    ledger.current_task_id = ""
+    ledger.operations["o1"].status = operation_status
+    ledger.operations["o1"].result = "terminal operation evidence"
+    ledger.tasks["t1"].status = "active"
+
+    chosen = TaskScheduler().choose(ledger)
+
+    assert chosen is None
+    assert ledger.tasks["t1"].status == task_status
+    assert ledger.tasks["t1"].reason == "terminal operation evidence"

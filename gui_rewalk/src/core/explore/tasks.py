@@ -71,6 +71,39 @@ def _suppress_verified_canonical_siblings(
         )
 
 
+def _reconcile_terminal_operation_tasks(
+    ledger: ExplorationLedger,
+) -> None:
+    terminal_task_status = {
+        "verified": "done",
+        "recorded": "done",
+        "failed": "failed",
+        "cancelled": "cancelled",
+    }
+    for task in ledger.tasks.values():
+        if (task.kind != "explore_operation"
+                or task.status not in {"pending", "active", "deferred"}):
+            continue
+        operation = ledger.operations.get(task.operation_id)
+        target_status = terminal_task_status.get(
+            operation.status if operation is not None else "")
+        if operation is None or target_status is None:
+            continue
+        old_status = task.status
+        task.status = target_status
+        task.reason = operation.result or operation.reason
+        if ledger.current_task_id == task.task_id:
+            ledger.current_task_id = ""
+        ledger.event(
+            "operation_task_terminal_reconciled",
+            task_id=task.task_id,
+            operation_id=operation.operation_id,
+            old_task_status=old_status,
+            operation_status=operation.status,
+            task_status=target_status,
+        )
+
+
 def directed_state_distances(
     ledger: ExplorationLedger,
     source_state_id: str,
@@ -107,6 +140,7 @@ class TaskScheduler:
     """Choose work only from persisted task state and verified transitions."""
 
     def choose(self, ledger: ExplorationLedger) -> Optional[Task]:
+        _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)
         held = ledger.current_task()
         if (held is not None and held.status == "active"

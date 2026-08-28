@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-26
+最后更新：2026-08-28
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -69,7 +69,7 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 展开一律 `record`。设置、偏好、账户、权限、同步等会改变应用行为的配置表面仍属任务功能；同质数据筛选只有在解锁提交、
 开始、继续等新任务控件时才 `explore`。该边界复用现有 `explore/record/defer`，不增加页面或任务类型。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。
-清点报告标记 `survey_complete=true` 时同轮 `action=null`；未完成时只允许附带有截图证据的 `survey/recover`。
+清点报告标记 `survey_complete=true` 时同轮 `action=null`；未完成时只允许附带有截图证据且 `owner_ref` 为空的调查/恢复动作。
 同一 State 的 `survey_complete` 单调；完成后的增量报告即使误写 `false` 也只补事实，不会重新开启 survey 任务。
 主 Agent 若仍在完整清点报告上附带动作，适配器保留原始回复但在解析前确定性丢弃动作，不为这个互斥分支重调模型，也不执行猜测动作。
 Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant 仍保留自己的本地 Element、Operation、任务、状态和结果。常规额外视觉角色只批量判断跨页区块
@@ -101,10 +101,11 @@ State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOp
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
-v4 只收窄模块化账本的持久化真值，不改变上述运行时语义：磁盘中的 `RegionVariant` 只保存
+v4 的结构持久化仍保持父引用真值：磁盘中的 `RegionVariant` 只保存
 `variant_id + region_id`，Occurrence、Element、Operation 和 CanonicalOperation 的父引用是结构真值；
 Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在加载后统一重建。当前 v3 账本仍可
-只读加载并忽略其中可能陈旧的反向列表，v1/v2 不新增迁移层，历史 artifacts 不改写。
+只读加载并忽略其中可能陈旧的反向列表，v1/v2 不新增迁移层，历史 artifacts 不改写。Region 的可选
+`memory` 是不可反推的自然语言事实，随 Region 正向记录持久化；旧 v4 账本缺少该字段时按空值加载。
 当前内核的首帧清单仍完整，后续滚动帧改为只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
 页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
@@ -124,11 +125,11 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 任一 binding verified 后，该逻辑任务完成，其他 Stage 的 pending/deferred/failed binding 不再重复显示或阻塞完成，
 但原始记录不删除。模态解除后也不新建副本，Scheduler 使用同一逻辑任务中当前 Stage 已有的可执行 binding。
 完成报告以 `tasks/task_bindings` 分别显示逻辑任务数和本地证据数。
-一个真实 `route` Attempt 还可顺路满足另一个逻辑任务：runtime 只按精确 `action + target` 召回最多三个其他开放
-CanonicalOperation，同一次主 Agent 前后图结算仅能从该候选集回传 `previous_action.satisfied_operation_refs`。
-只有 outcome=success、target 未更正且 ref 属于候选时，框架才关闭候选组、把开放 binding 记为 recorded，并用
-`canonical_operation_task_satisfied` 事件关联原 Attempt；当前主任务不切换，本地 Operation 不冒充 verified，
-也不增加 Reviewer 或模型调用。
+模型动作现在只提交当前卡片中的 `owner_ref + primitive`。runtime 在当前 State 的 RegionVariant 中按
+`owner + action + direction` 唯一解析本地 Operation，并把 `operation_ref` 与内部 purpose 写入
+ActionAttempt；模型不再输出 `purpose/operation_ref`。一次动作若顺手点击另一个已登记 owner，Attempt 归属
+实际 Operation 的 Task，该 Operation 可自动完成，原 Focus Task 保持 active，不再召回模型侧候选或接收
+`satisfied_operation_refs`。
 2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
 菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
 只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，
@@ -141,29 +142,25 @@ New Alarm/New Timer 的 Dialog Header、只配对 Cancel、拒绝配对两个 Ad
 来源 State 的已验证有向路线、首跳来自成功点击且锚点的灰度和边缘匹配都唯一时，runtime 可直接重放该首跳，省去这一轮
 主 Agent 的入口定位；动作后的页面身份和可见结果仍由下一轮 VLM 用前后图确认。锚点不决定 Page/Region 身份，重复图标、
 页面自然变化、前景层变化、低分或多处匹配均回退主 Agent。
-新内核的本地 Operation 使用“可执行动作类型 + 当前 Variant 中的语义控件名”；跨 Variant 的
-`CanonicalOperation` 只由 Region Reviewer 的显式配对建立。功能任务只有同类型 `execute` 动作才能结算，
-聚焦、定位和导航等准备动作只保持任务 active。来源 State 用于调度与路线提示；若当前 State 仍出现同一规范 Region，
-且已有同一 CanonicalOperation 的可执行本地 Operation/task，Scheduler 改为派发当前 State 的本地 binding，
-Attempt 也必须保存该本地 `operation_ref`；不会用远端 binding 冒充当前证据。当前 binding 为 deferred/不可执行、
-属于另一 Region 或尚未确认 canonical 身份时仍先 `route/recover`，原远端任务保持开放。通往尚未登记主要 Page 的顶层导航按待探索操作登记。
-Scheduler 从远端任务切到当前本地 binding 或其他任务后，上一任务产生的任何纠正不进入新任务状态栏；同一任务的
-纠正继续保留。当前已经位于任务来源
-State，且 proposed action 的动作类型和 target 正好命中派发 Operation 时，不能用 `purpose=route` 绕开证据绑定；
-必须改报 `purpose=execute` 和当前本地 `operation_ref`。
-精确输入入口会在任务上下文标明 `control_type=input`。只有 `input_text` 可以作为该任务的
-`entry_attempt`；单纯点击输入框只能用于定位或聚焦，不能把输入操作结算为完成。
-新探索内核的页面清点动作不绑定 Operation；`survey / recover / route` 的 `operation_ref` 必须为空，避免把纠正轮或
-未提交清单中的陈旧编号写入动作证据。
-新探索内核的动作结算必须在 `previous_action.attempt_ref` 精确回填当前待结算编号；旧动作结果不能结算最新动作。
-`outcome` 与任务完成分开表达：精确动作的前后图若证明 `no_effect` 本身已经回答当前探索问题，可同时写
-`task_result=completed`；框架保存无变化证据但不生成状态变化边。失败、归属不确定或落点不可信不能借此完成。
-若真实成功落点证明派发目标命名错误，主 Agent 可在同一结算中给出 `corrected_target`；框架按本次来源 occurrence 更正
-Operation 和连接语义，必要时先拆开共享 Region 中其他 State 的同位置操作，不改写原始动作证据。
+新内核的本地 Operation 使用“当前 Variant 的精确 owner + 可执行动作类型 + direction”；跨 Variant 的
+`CanonicalOperation` 仍只由 Region Reviewer 的显式配对建立。`Semantic Exploration Focus` 仅从当前内部
+Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新增持久 Task 或子图。来源 State 继续用于调度和
+已验证路线；当前 State 有可执行本地 binding 时必须使用该 binding，远端 Operation 不冒充本地证据。
+
+待结算动作必须精确回填 `previous_action.attempt_ref`。主 Agent 只列 before/after 直接证明的
+`element_actions/region_actions` 和 `function_info`；框架校验 completed owner 与实际 primitive 一致、在 before
+Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派生 Task 和重复 canonical binding。模型不再输出
+`outcome/task_result/current_task_result/corrected_target`。候选外 owner、动作或方向冲突、错误落点和歧义 fail closed。
+没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。
+
+每个 Region 新增自然语言 `memory`，概括功能、当前状态、可见参数值域、同质代表、是否显露不同结构和 gap。
+memory 投影到当前页面卡、Semantic Focus 与 `modular_regions.json`，只供检索和后续指令生成理解；它不授权
+Operation，也不替代 Capability 的前置条件、effect、对象 binding 或成功谓词。参数值不逐项建立 Operation；
+同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation，普通值只选一个代表。
 同一 Page 因加载完成或异步结果自然产生新的可见功能结构时，允许无紧邻动作登记新 State，即使框架刚切换任务；
 无动作地登记另一个 Page 或在操作任务中提前虚构结果 State 仍会被拒绝。
-操作任务先调度 `pending`，全部完成后才按图距离重新派发 `deferred`；主 Agent 可用 `route` 完成必要前置，
-再真实执行原操作；最终复查仍没有可行路线或前置时记录为 `failed`，不能再次延期形成循环。
+内部 Operation Task 先调度 `pending`，全部完成后才按图距离复查 `deferred`；模型只操作 owner，
+Task 状态由 completed owner、清点、Scope、重复 no-effect、拒绝和 Attempt 上限确定性派生。
 同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
 拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把
@@ -179,8 +176,8 @@ done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pend
 截图编号从旧最大值继续，旧 completion 归档后再写新结果。
 任何 resume locator 调用之前，ScopeGuard 必须先把前景确认成 `target`；一次现有 focus/relaunch 恢复后仍为
 `external/unknown` 时以 `resume_scope_unresolved` 停止，不能把 Settings 等外部截图送入目标 App 的 Page shortlist。
-最近动作已经结算后，若当前操作仍有具体阻挡或已被多次真实尝试证伪，主 Agent 可用短字段
-`current_task_result=deferred/failed` 释放当前任务；无动作的成功结算仍被禁止。
+最近动作已经结算后若当前操作仍有阻挡，模型继续用当前可见 owner 导航或用空 owner 恢复；达到拒绝、
+恢复或 Attempt 上限后，框架自动保留 failed gap，不要求模型提交 Task 终态。
 Qwen 偶尔会把完整实际回答包在 `{"type":"object","properties":...}` 的 Schema 外壳中。适配器只取出
 `properties` 后继续执行同一套严格 AgentTurn 校验；缺字段、错误枚举、待结算编号或动作合同仍会拒绝，真正的字段定义
 Schema 不会被当成动作执行。
@@ -188,16 +185,17 @@ Schema 不会被当成动作执行。
 已完成 State 的重报可补遗漏，但不能在真实执行前静默降级已有 Operation。已派发 Operation 的动态说明明确当前轮就是
 清单后的执行轮，不能继续空回复等待框架再次派发。
 操作任务位于已清点的已知 State 时，重复 `page_report + action=null` 会被明确拒绝：清单仍不改写账本，但模型必须立即
-执行当前 Operation、先 route/recover 处理真实阻挡，或如实延期/失败；连续同错沿用四次拒绝预算，避免空耗模型轮数。
+执行页面卡中的目标 owner，或先以当前可见 owner 导航/空 owner 恢复；连续同错沿用四次拒绝预算，避免空耗模型轮数。
 相同预算覆盖所有活动 Operation 的零进展轮：若没有前一动作结算、账本新增、GUI 动作或任务结算，即使换了自然语言理由
 也会被拒绝，因此守卫不依赖某个页面、控件名或固定回复文本。
-`page_report.survey_complete=false` 若没有同时给出 `purpose=survey/recover` 的真实观察动作会被拒绝；若模型已经确认
+`page_report.survey_complete=false` 若没有同时给出空 `owner_ref` 的真实调查/恢复动作会被拒绝；若模型已经确认
 后续只剩同质内容，应改为 `survey_complete=true` 结束清点，不能重复提交同一份不完整清单空转。
 滚动 `direction` 统一表示要查看的内容方向：`down` 查看当前视口下方、`up` 查看上方，不表示手指或滚轮的物理方向。
 同一页面调查若同方向连续三次真实滚动均为 `no_effect`，第 4 次会在执行前被拒绝；只改变点位不能继续消耗调查预算，
 主 Agent 必须换方向、换调查区域，或依据已有证据结束清点。
-待结算动作若被主 Agent 报为 `no_effect`，但去除窄系统栏后的前后截图有至少 8% 像素发生明显变化，runtime 拒绝该
-结算并要求重新比较两图。该底线只排除“完全无变化”的自相矛盾报告，不替主 Agent 判断变化属于哪个 Page/State 或结果语义。
+待结算回复没有 completed owner 时，runtime 只用保守前后图差异把 Attempt 记为 `no_effect` 或
+`uncertain`；它不据此完成 Task、创建 Page/State 或解释业务结果。completed owner 仍必须通过实际 primitive 和
+before Variant 的确定性映射。
 动作落到系统选择器等委托外部界面时，主 Agent先用前后图结算入口；框架不登记外部 State 或图边，Android 先返回一次，
 未恢复目标应用才重新唤起。Android 优先按当前 Activity 的真实包名识别外部界面，不受目标任务栈归属覆盖；
 包名不可得时，模型明确报告 `external_app` 也采用相同处理。

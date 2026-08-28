@@ -1,10 +1,11 @@
 # 模块化探索内核索引
 
-最后更新：2026-08-26
+最后更新：2026-08-28
 
-状态：桌面与移动端 Clock 的既有连续真实遍历均已闭合；2026-08-23 的 v4 账本延续 v3 的
-ElementOperation / RegionOperation owner、单 Element Region 与增量清点合同，并把 Variant 持久化收窄为
-父引用真值加加载时派生索引。该合同已通过离线聚焦测试和公开网页截图的合成 roundtrip；修改后的双端连续真实重跑尚未执行，未冒充为已验收。
+状态：2026-08-28 已把模型侧任务结算改为 owner-centered 合同：Luna 只选当前
+Element/Region owner、回填 completed owner action 与 Region memory；框架绑定本地 Operation 并派生
+Task/completion。Semantic Exploration Focus 只投影全局图，不新增持久图或任务类型。该合同已有离线
+聚焦验证；修改后的新鲜 Luna Clock 完整遍历尚未执行，既有 Clock 闭合 run 不冒充本版验收。
 
 ## 目标
 
@@ -25,7 +26,8 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
 
 本次重构只保留一个核心原则：
 
-> 主 Agent 判断当前截图中的界面语义和下一步；框架提供紧凑状态、投递动作、保存证据并维护可验证的图。
+> 主 Agent 判断当前截图中的界面语义、owner 动作和功能信息；框架绑定 Operation、结算内部 Task、
+> 保存证据并维护唯一的可验证图。
 
 框架不按应用名、按钮名、控件类型、位置或相似度猜测功能。每个模型字段都必须直接服务于页面清点、
 区块复用、操作调度、动作结算或错误修正。
@@ -65,9 +67,10 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
   -> 批量复用共享 Region；合法重构片段先合成同 State Variant
   -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果
-  -> 按已验证图距离选择一个 owner 明确的 Variant 本地操作任务
-  -> 主 Agent 自行路由、定位并执行一个动作
-  -> 下一轮用动作前后截图结算
+  -> 按已验证图距离选择内部 Task，并投影自然语言 Semantic Exploration Focus
+  -> 主 Agent 从当前卡片选择 owner、定位并执行一个动作
+  -> 框架把 owner/action 绑定本地 Operation
+  -> 下一轮根据 completed owner action 自动结算 Operation/Task
   -> 保存真实连接并继续
 ```
 
@@ -82,15 +85,19 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
 - 当前应用归属；
 - 当前 Page/State；
 - 一句当前推进思路；
-- 若有待结算动作，报告真实可见结果；
+- 若有待结算动作，只报告完成的 Element/Region action 与 Region function info；
 - 可选一个动作。
 
 页面清点任务的首帧 `page_report` 列出全部可见 Region；后续滚动帧只补报新发现或变化的结构。
-每个 Region 含 `elements[].operations` 和 `region_operations`；前者属于明确控件，后者属于区块整体。Region 可只含一个 Element。`handling` 只有：
+每个 Region 含 `memory`、`elements[].operations` 和 `region_operations`；前者概括功能、参数值域、
+代表行为和 gap，后两者分别属于明确控件与区块整体。Region 可只含一个 Element。`handling` 只有：
 
 - `explore`：需要真实执行；
 - `record`：对命令有用但功能已清楚，无需专门执行；
 - `defer`：当前禁用、遮挡或缺少具体前置。
+
+模型动作不再携带 purpose 或 Operation ID。非空 `owner_ref` 由框架在当前 Variant 中按 action/direction
+唯一解析；空 owner 表示调查、恢复、Back 或 Wait。参数实例不逐值建立 Operation，同质值只选一个代表。
 
 ## 真实验收
 
@@ -108,6 +115,8 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
 - 页面身份由主 Agent首次报告；有待结算动作和结构报告时，再由纯文字 Page Resolver 用来源、已验证邻居和全局
   PageCard 复核。`uncertain` 时不写账；当前没有为 Page 判别增加截图调用。
+- 本版 owner-centered settlement 与 Region memory 只有 saved/offline 聚焦验证，尚无固定 Prompt 的
+  Luna-only 完整 Clock acceptance；teacher-student run 必须单独标注，不能替代该缺口。
 
 ## Variant 持久化边界
 

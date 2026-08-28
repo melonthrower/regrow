@@ -245,6 +245,7 @@ def apply_page_report(
                 region_id=region_id,
                 name=region_report.name,
                 summary=region_report.summary,
+                memory=region_report.memory or region_report.summary,
             )
             staged.regions[region_id] = region
             new_region_ids.append(region_id)
@@ -268,6 +269,8 @@ def apply_page_report(
         else:
             occurrence.name = region_report.name
             occurrence.summary = region_report.summary
+            if region_report.memory:
+                staged.regions[occurrence.region_id].memory = region_report.memory
         variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
 
         for element_report in region_report.elements:
@@ -290,6 +293,12 @@ def apply_page_report(
             for item in element_report.operations:
                 key = _key(item.action), _key(item.direction)
                 action_counts[key] = action_counts.get(key, 0) + 1
+            if any(count > 1 for count in action_counts.values()):
+                return InventoryResult(False, ledger, issue=(
+                    f"区块 {region_report.name} 的 Element "
+                    f"{element_report.name} 为同一 owner/action 登记了多个 "
+                    "Operation。参数值应写入 Region memory，并只保留一个代表动作。"
+                ))
             for operation_report in element_report.operations:
                 signature = (
                     _key(region_report.name), _key(element_report.name),
@@ -320,6 +329,11 @@ def apply_page_report(
         for item in region_report.region_operations:
             key = _key(item.action), _key(item.direction)
             action_counts[key] = action_counts.get(key, 0) + 1
+        if any(count > 1 for count in action_counts.values()):
+            return InventoryResult(False, ledger, issue=(
+                f"区块 {region_report.name} 为同一 owner/action/direction "
+                "登记了多个 RegionOperation。只保留一个代表动作。"
+            ))
         for operation_report in region_report.region_operations:
             signature = (
                 _key(region_report.name), "",

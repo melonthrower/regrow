@@ -61,6 +61,7 @@ def _region_snapshot(
             continue
         groups.append({
             "region_ref": region.region_id,
+            "memory": region.memory or region.summary,
             "variant_refs": list(region.variant_ids),
             "element_refs": list(region.element_ids),
             "region_operation_refs": [

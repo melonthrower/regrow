@@ -64,7 +64,7 @@ def render_status_bar(
         )
     )
     lines.append(f"- 系统前景判断：{system_scope}")
-    lines.append(f"- 当前任务：{_task_text(ledger, task)}")
+    lines.append(f"- 当前探索焦点：{_task_text(ledger, task)}")
     lines.append(
         "- 本轮回填合同：app_scope=target_app 时 screen 必须非空并描述最新截图；"
         + (
@@ -93,8 +93,8 @@ def render_status_bar(
         if last_attempt is not None and last_attempt.outcome == "no_effect":
             lines.append(
                 "- 当前决策约束：上一动作无可见效果，当前操作任务仍未结束；"
-                "继续尝试当前 operation_ref，或 action=null 并用 "
-                "current_task_result=deferred/failed 释放任务，不能直接执行下一项操作"
+                "不要原样重复。可改变可靠点位，或用空 owner_ref 的恢复动作；"
+                "达到确定性上限后框架会保留 failed gap。"
             )
     if correction:
         lines.append(f"- 必须修正：{correction}")
@@ -141,6 +141,7 @@ def current_page_record(
             "variant_ref": occurrence.variant_id,
             "name": occurrence.name,
             "summary": occurrence.summary,
+            "memory": region.memory or occurrence.summary,
             "elements": elements,
             "region_operations": [{
                 "operation_ref": operation.operation_id,
@@ -164,6 +165,52 @@ def current_page_record(
         "state_summary": state.summary,
         "survey_complete": state.survey_complete,
         "regions": regions,
+    }
+
+
+def semantic_exploration_focus(
+    ledger: ExplorationLedger,
+    task: Optional[Task],
+) -> Dict[str, Any]:
+    """Project a compact semantic focus from the one persistent graph."""
+    operation = (
+        ledger.operations.get(task.operation_id)
+        if task is not None and task.kind == "explore_operation" else None
+    )
+    source_state = ledger.states.get(task.state_id if task is not None else "")
+    page = ledger.pages.get(
+        source_state.page_id if source_state is not None
+        else ledger.current_page_id
+    )
+    region = ledger.regions.get(operation.region_id if operation else "")
+    path = [item for item in (
+        page.name if page else "",
+        region.name if region else "",
+        operation.target if operation else "",
+    ) if item]
+    region_memories: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    if page is not None:
+        for state_id in page.state_ids:
+            for occurrence in ledger.state_occurrences(state_id):
+                if occurrence.region_id in seen:
+                    continue
+                seen.add(occurrence.region_id)
+                item = ledger.regions[occurrence.region_id]
+                region_memories.append({
+                    "region_ref": item.region_id,
+                    "name": item.name,
+                    "memory": item.memory or item.summary,
+                })
+    return {
+        "path": path,
+        "goal": (
+            f"探索 {operation.action} {operation.target} 及其显露的功能表面"
+            if operation is not None else
+            f"清点 {page.name} 的功能表面" if page is not None else
+            "识别并清点当前应用"
+        ),
+        "region_memories": region_memories,
     }
 
 
@@ -207,4 +254,5 @@ def recent_actions(
 
 __all__ = [
     "current_page_record", "known_graph", "recent_actions", "render_status_bar",
+    "semantic_exploration_focus",
 ]

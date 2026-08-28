@@ -42,6 +42,7 @@ class Region:
     variant_ids: List[str] = field(default_factory=list)
     canonical_operation_ids: List[str] = field(default_factory=list)
     element_ids: List[str] = field(default_factory=list)
+    memory: str = ""
 
 
 @dataclass

@@ -66,6 +66,7 @@ class RegionReport:
     summary: str
     elements: Sequence[ElementReport]
     region_operations: Sequence[OperationReport]
+    memory: str = ""
 
 
 @dataclass(frozen=True)
@@ -76,13 +77,37 @@ class PageReport:
 
 
 @dataclass(frozen=True)
+class CompletedElementAction:
+    element_ref: str
+    action: str
+    completed: bool
+
+
+@dataclass(frozen=True)
+class CompletedRegionAction:
+    region_ref: str
+    action: str
+    completed: bool
+    direction: str = ""
+
+
+@dataclass(frozen=True)
+class FunctionInfoUpdate:
+    region_ref: str
+    memory: str
+
+
+@dataclass(frozen=True)
 class PreviousActionReport:
     attempt_ref: str
-    outcome: str
-    task_result: str
-    visible_result: str
-    corrected_target: str
     reason: str
+    element_actions: Sequence[CompletedElementAction] = ()
+    region_actions: Sequence[CompletedRegionAction] = ()
+    function_info: Sequence[FunctionInfoUpdate] = ()
+    outcome: str = ""
+    task_result: str = ""
+    visible_result: str = ""
+    corrected_target: str = ""
     satisfied_operation_refs: Sequence[str] = ()
 
 
@@ -96,6 +121,7 @@ class ActionRequest:
     direction: str
     amount: int
     operation_ref: str
+    owner_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -215,6 +241,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
             summary=_text(region_raw.get("summary"), required=True),
             elements=elements,
             region_operations=region_operations,
+            memory=_text(region_raw.get("memory")),
         ))
     survey_complete = raw.get("survey_complete")
     if not isinstance(survey_complete, bool):
@@ -231,6 +258,68 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         return None
     if not isinstance(raw, Mapping):
         raise ValueError("previous_action must be an object or null")
+    if any(key in raw for key in (
+            "element_actions", "region_actions", "function_info")):
+        element_actions: List[CompletedElementAction] = []
+        for item in _array(
+                raw.get("element_actions", []),
+                "previous_action.element_actions"):
+            if not isinstance(item, Mapping):
+                raise ValueError("each completed Element action must be an object")
+            action = _text(item.get("action"), required=True, limit=30).casefold()
+            if action not in ACTION_KINDS - {"scroll", "back", "wait"}:
+                raise ValueError("completed Element action is invalid")
+            completed = item.get("completed")
+            if not isinstance(completed, bool):
+                raise ValueError("completed Element action requires boolean completed")
+            element_actions.append(CompletedElementAction(
+                element_ref=_text(
+                    item.get("element_ref"), required=True, limit=40),
+                action=action,
+                completed=completed,
+            ))
+        region_actions: List[CompletedRegionAction] = []
+        for item in _array(
+                raw.get("region_actions", []),
+                "previous_action.region_actions"):
+            if not isinstance(item, Mapping):
+                raise ValueError("each completed Region action must be an object")
+            action = _text(item.get("action"), required=True, limit=30).casefold()
+            direction = _text(item.get("direction"), limit=20).casefold()
+            if action != "scroll" or direction not in {
+                    "up", "down", "left", "right"}:
+                raise ValueError("completed Region action must be a directed scroll")
+            completed = item.get("completed")
+            if not isinstance(completed, bool):
+                raise ValueError("completed Region action requires boolean completed")
+            region_actions.append(CompletedRegionAction(
+                region_ref=_text(
+                    item.get("region_ref"), required=True, limit=40),
+                action=action,
+                completed=completed,
+                direction=direction,
+            ))
+        function_info: List[FunctionInfoUpdate] = []
+        for item in _array(
+                raw.get("function_info", []),
+                "previous_action.function_info"):
+            if not isinstance(item, Mapping):
+                raise ValueError("each function_info item must be an object")
+            function_info.append(FunctionInfoUpdate(
+                region_ref=_text(
+                    item.get("region_ref"), required=True, limit=40),
+                memory=_text(item.get("memory"), required=True),
+            ))
+        return PreviousActionReport(
+            attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
+            reason=_text(raw.get("reason"), required=True),
+            element_actions=tuple(element_actions),
+            region_actions=tuple(region_actions),
+            function_info=tuple(function_info),
+        )
+
+    # Legacy parser support for saved fixtures. The live schema no longer
+    # exposes these task-centric fields to the model.
     outcome = _text(raw.get("outcome"), required=True, limit=30).casefold()
     task_result = _text(
         raw.get("task_result"), required=True, limit=30,
@@ -275,10 +364,10 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
     if not isinstance(raw, Mapping):
         raise ValueError("action must be an object or null")
     kind = _text(raw.get("kind"), required=True, limit=30).casefold()
-    purpose = _text(raw.get("purpose"), required=True, limit=30).casefold()
+    purpose = _text(raw.get("purpose"), limit=30).casefold()
     if kind not in ACTION_KINDS:
         raise ValueError("action.kind is invalid")
-    if purpose not in ACTION_PURPOSES:
+    if purpose and purpose not in ACTION_PURPOSES:
         raise ValueError("action.purpose is invalid")
     point = raw.get("point_1000")
     if point is not None:
@@ -310,6 +399,7 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
         direction=direction,
         amount=amount_raw,
         operation_ref=_text(raw.get("operation_ref"), limit=40),
+        owner_ref=_text(raw.get("owner_ref"), limit=40),
     )
 
 
@@ -387,6 +477,7 @@ def parse_turn(
 
 __all__ = [
     "ACTION_KINDS", "ACTION_PURPOSES", "CURRENT_TASK_RESULTS", "AgentTurn", "ActionRequest",
+    "CompletedElementAction", "CompletedRegionAction", "FunctionInfoUpdate",
     "ElementReport", "OperationReport", "PageReport", "PreviousActionReport", "RegionReport",
     "ScreenReport", "parse_turn",
 ]

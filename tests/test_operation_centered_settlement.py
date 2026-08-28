@@ -1,0 +1,372 @@
+import pytest
+
+from gui_rewalk.src.core.explore.contracts import (
+    ActionRequest,
+    AgentTurn,
+    CompletedElementAction,
+    CompletedRegionAction,
+    ElementReport,
+    FunctionInfoUpdate,
+    OperationReport,
+    PageReport,
+    PreviousActionReport,
+    RegionReport,
+    parse_turn,
+)
+from gui_rewalk.src.core.explore.bundle import _projected_region_names, _region_snapshot
+from gui_rewalk.src.core.explore.ledger import ExplorationLedger
+from gui_rewalk.src.core.explore.inventory import apply_page_report
+from gui_rewalk.src.core.explore.models import (
+    ActionAttempt,
+    CanonicalOperation,
+    Element,
+    Operation,
+    Page,
+    PageState,
+    Region,
+    RegionOccurrence,
+    RegionVariant,
+    Task,
+)
+from gui_rewalk.src.core.explore.prompts import RESPONSE_SCHEMA
+from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+from gui_rewalk.src.core.explore.settlement import (
+    resolve_action_operation,
+    settle_completed_actions,
+)
+from gui_rewalk.src.core.explore.status import semantic_exploration_focus
+from gui_rewalk.src.core.explore.tasks import TaskScheduler
+
+
+def _ledger() -> ExplorationLedger:
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page("p1", "World", "World page", ["s1"])
+    ledger.states["s1"] = PageState(
+        "s1", "p1", "World empty", "World page", "screenshots/s1.png",
+        ["ro1"], True, 1,
+    )
+    ledger.regions["r1"] = Region(
+        "r1", "Top navigation", "App navigation",
+        operation_ids=["o1"], occurrence_ids=["ro1"],
+        variant_ids=["rv1"], canonical_operation_ids=["co1"],
+        element_ids=["el1"],
+    )
+    ledger.region_variants["rv1"] = RegionVariant("rv1", "r1", ["ro1"], ["o1"], ["el1"])
+    ledger.occurrences["ro1"] = RegionOccurrence("ro1", "r1", "s1", "Top navigation", "App navigation", "rv1")
+    ledger.elements["el1"] = Element("el1", "r1", "rv1", "Alarms tab", ["o1"], ["ro1"])
+    ledger.operations["o1"] = Operation(
+        "o1", "r1", "click", "Alarms tab", "active",
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co1", element_id="el1",
+    )
+    ledger.canonical_operations["co1"] = CanonicalOperation(
+        "co1", "r1", "click", "Alarms tab", ["o1"])
+    ledger.tasks["t1"] = Task("t1", "explore_operation", "active", "s1", "o1")
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", "t1", "s1", "operation", {
+            "kind": "click", "owner_ref": "el1", "operation_ref": "o1",
+            "target": "Alarms tab",
+        }, "action_attempts/a1/before.png",
+    )
+    return ledger
+
+
+def test_element_action_completion_automatically_finishes_operation_task():
+    ledger = _ledger()
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el1", "click", True),),
+        region_actions=(),
+        function_info=(FunctionInfoUpdate("r1", "顶部导航可切换主要功能页面。"),),
+        reason="Alarms is selected and the Alarm page is visible.",
+    )
+
+    settled = settle_completed_actions(ledger, ledger.attempts["a1"], report)
+
+    assert settled.operation_refs == ("o1",)
+    assert ledger.operations["o1"].status == "verified"
+    assert ledger.tasks["t1"].status == "done"
+    assert ledger.regions["r1"].memory == "顶部导航可切换主要功能页面。"
+
+
+def test_wrong_element_completion_cannot_finish_dispatched_operation():
+    ledger = _ledger()
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el999", "click", True),),
+        region_actions=(),
+        function_info=(),
+        reason="A menu opened instead of Alarms.",
+    )
+
+    with pytest.raises(ValueError, match="source Variant"):
+        settle_completed_actions(ledger, ledger.attempts["a1"], report)
+
+    assert ledger.operations["o1"].status == "active"
+    assert ledger.tasks["t1"].status == "active"
+
+
+def test_model_contract_uses_owner_actions_not_task_results_or_route():
+    previous = RESPONSE_SCHEMA["properties"]["previous_action"]["anyOf"][0]
+    action = RESPONSE_SCHEMA["properties"]["action"]["anyOf"][0]
+
+    assert set(previous["properties"]) == {
+        "attempt_ref", "element_actions", "region_actions",
+        "function_info", "reason",
+    }
+    assert "owner_ref" in action["properties"]
+    assert "purpose" not in action["properties"]
+    assert "operation_ref" not in action["properties"]
+    assert "current_task_result" not in RESPONSE_SCHEMA["properties"]
+
+
+def test_new_model_contract_parses_completed_actions_and_owner_ref():
+    turn = parse_turn({
+        "app_scope": "target_app",
+        "strategy": "切换到闹钟，并顺手记录导航功能。",
+        "screen": {
+            "identity": "known",
+            "page_ref": "p1",
+            "page_name": "Clock",
+            "page_summary": "Clock main window",
+            "state_ref": "s1",
+            "state_name": "World clock",
+            "state_summary": "World clock tab",
+        },
+        "previous_action": {
+            "attempt_ref": "a1",
+            "element_actions": [{
+                "element_ref": "el1", "action": "click", "completed": True,
+            }],
+            "region_actions": [],
+            "function_info": [{
+                "region_ref": "r1", "memory": "顶部导航可切换主要功能。",
+            }],
+            "reason": "闹钟页面已经出现。",
+        },
+        "page_report": None,
+        "action": {
+            "kind": "click",
+            "owner_ref": "el1",
+            "target": "Alarms tab",
+            "point_1000": [500, 80],
+            "text": None,
+            "direction": None,
+            "amount": None,
+        },
+        "finish": False,
+        "reason": "继续探索闹钟。",
+    }, has_pending_action=True, pending_attempt_id="a1")
+
+    assert turn.previous_action.element_actions[0].element_ref == "el1"
+    assert turn.action.owner_ref == "el1"
+    assert turn.action.purpose == ""
+    assert turn.current_task_result == ""
+
+
+def test_region_action_maps_by_current_variant_and_direction():
+    ledger = _ledger()
+    ledger.regions["r1"].operation_ids.append("o2")
+    ledger.region_variants["rv1"].operation_ids.append("o2")
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "scroll", "Alarm list", "pending",
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co2", scope="region", direction="down",
+    )
+
+    assert resolve_action_operation(
+        ledger, state_id="s1", owner_ref="r1", action="scroll",
+        direction="down",
+    ) == "o2"
+
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        region_actions=(CompletedRegionAction("r1", "scroll", True, "down"),),
+        reason="列表向下滚动并显示新内容。",
+    )
+    ledger.attempts["a1"].action = {
+        "kind": "scroll", "direction": "down", "owner_ref": "r1",
+        "operation_ref": "o2",
+    }
+    settled = settle_completed_actions(ledger, ledger.attempts["a1"], report)
+    assert settled.operation_refs == ("o2",)
+
+
+def test_semantic_focus_projects_region_memory_without_a_second_graph():
+    ledger = _ledger()
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s1"
+    ledger.regions["r1"].memory = "顶部导航可切换 World、Alarm、Timer。"
+
+    focus = semantic_exploration_focus(ledger, ledger.tasks["t1"])
+
+    assert focus["path"] == ["World", "Top navigation", "Alarms tab"]
+    assert focus["region_memories"] == [{
+        "region_ref": "r1",
+        "name": "Top navigation",
+        "memory": "顶部导航可切换 World、Alarm、Timer。",
+    }]
+    assert "operation_ref" not in focus
+
+
+def test_runtime_binds_model_owner_to_framework_operation():
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _ledger()
+    runtime.ledger.current_page_id = "p1"
+    runtime.ledger.current_state_id = "s1"
+    action = ActionRequest(
+        kind="click", purpose="", target="Alarms tab",
+        point_1000=[500, 80], text="", direction="", amount=650,
+        operation_ref="", owner_ref="el1",
+    )
+
+    bound = runtime._bind_action(runtime.ledger.tasks["t1"], action)
+
+    assert bound.purpose == "execute"
+    assert bound.operation_ref == "o1"
+    assert bound.owner_ref == "el1"
+
+
+def test_runtime_derives_task_settlement_from_completed_owner_action():
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _ledger()
+    runtime.ledger.current_page_id = "p1"
+    runtime.ledger.current_state_id = "s1"
+    runtime.ledger.current_task_id = "t1"
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a1"
+    runtime.pending_before = b"not-an-image"
+    runtime.state_identity_rechecks = set()
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el1", "click", True),),
+        reason="Alarms 页面已经出现。",
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="继续探索 Alarms", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+
+    runtime._settle_pending(
+        turn, screenshot=b"not-an-image", frame_ref="screenshots/after.png")
+
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.ledger.operations["o1"].status == "verified"
+    assert runtime.ledger.tasks["t1"].status == "done"
+    assert runtime.pending_attempt_id == ""
+
+
+def test_formal_region_projection_keeps_natural_language_memory():
+    ledger = _ledger()
+    ledger.regions["r1"].memory = "顶部导航可进入 Alarm，并可继续探索编辑器。"
+
+    snapshot = _region_snapshot(ledger, _projected_region_names(ledger))
+
+    assert snapshot["region_groups"]["groups"][0]["memory"] == (
+        "顶部导航可进入 Alarm，并可继续探索编辑器。"
+    )
+
+
+def test_inventory_rejects_parameter_values_as_duplicate_owner_actions():
+    ledger = _ledger()
+    report = PageReport(regions=(RegionReport(
+        name="Top navigation",
+        summary="App navigation",
+        memory="导航可选择主要页面。",
+        elements=(ElementReport("Alarms tab", operations=(
+            OperationReport("click", "Alarms value 1", "explore", "代表值"),
+            OperationReport("click", "Alarms value 2", "explore", "重复值"),
+        )),),
+        region_operations=(),
+    ),), survey_complete=True, coverage_note="完整")
+
+    result = apply_page_report(ledger, state_id="s1", report=report)
+
+    assert result.ok is False
+    assert "同一 owner/action" in result.issue
+
+
+def test_opportunistic_owner_completion_keeps_current_focus_task_active():
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    ledger = _ledger()
+    ledger.elements["el2"] = Element(
+        "el2", "r1", "rv1", "Timer tab", ["o2"], ["ro1"])
+    ledger.regions["r1"].element_ids.append("el2")
+    ledger.region_variants["rv1"].element_ids.append("el2")
+    ledger.regions["r1"].operation_ids.append("o2")
+    ledger.region_variants["rv1"].operation_ids.append("o2")
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "click", "Timer tab", "pending",
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co2", element_id="el2",
+    )
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r1", "click", "Timer tab", ["o2"])
+    ledger.tasks["t2"] = Task(
+        "t2", "explore_operation", "pending", "s1", "o2")
+    ledger.attempts["a2"] = ActionAttempt(
+        "a2", "t2", "s1", "execute",
+        {"kind": "click", "owner_ref": "el2", "operation_ref": "o2"},
+        "action_attempts/a2/before.png",
+    )
+    ledger.current_task_id = "t1"
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a2"
+    runtime.pending_before = b"not-an-image"
+    runtime.state_identity_rechecks = set()
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    turn = AgentTurn(
+        app_scope="target_app", strategy="顺手进入 Timer", screen=None,
+        previous_action=PreviousActionReport(
+            attempt_ref="a2",
+            element_actions=(CompletedElementAction("el2", "click", True),),
+            reason="Timer 页面已经出现。",
+        ),
+        page_report=None, action=None, current_task_result="", finish=False,
+        reason="Timer 页面已经出现。",
+    )
+
+    runtime._settle_pending(
+        turn, screenshot=b"not-an-image", frame_ref="screenshots/after.png")
+
+    assert ledger.tasks["t2"].status == "done"
+    assert ledger.tasks["t1"].status == "active"
+    assert ledger.current_task_id == "t1"
+
+
+def test_survey_return_can_use_and_complete_a_registered_navigation_owner():
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _ledger()
+    runtime.platform = "desktop"
+    runtime.ledger.states["s2"] = PageState(
+        "s2", "p1", "Alarm editor", "Editor", "screenshots/s2.png")
+    runtime.ledger.pages["p1"].state_ids.append("s2")
+    survey = Task("ts", "survey_page", "active", state_id="s2")
+    runtime.ledger.tasks["ts"] = survey
+    runtime.ledger.current_page_id = "p1"
+    runtime.ledger.current_state_id = "s1"
+    action = ActionRequest(
+        kind="click", purpose="", target="Alarms tab",
+        point_1000=[500, 80], text="", direction="", amount=650,
+        operation_ref="", owner_ref="el1",
+    )
+
+    bound = runtime._bind_action(survey, action)
+
+    assert bound.operation_ref == "o1"
+    assert runtime._validate_action(survey, bound) == ""

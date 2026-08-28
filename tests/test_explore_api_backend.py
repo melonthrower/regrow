@@ -163,6 +163,7 @@ def _main_turn_payload():
             "regions": [{
                 "name": "秒表显示",
                 "summary": "显示当前计时结果",
+                "memory": "秒表显示区尚未启动，当前没有计时结果。",
                 "elements": [],
                 "region_operations": [],
             }],
@@ -170,7 +171,6 @@ def _main_turn_payload():
             "coverage_note": "当前完整视图无需滚动。",
         },
         "action": None,
-        "current_task_result": None,
         "finish": False,
         "reason": "完整截图显示全部稳定功能区。",
     }
@@ -252,8 +252,11 @@ def test_openai_api_agent_sends_image_strict_schema_and_records_usage(
     assert response_format["strict"] is True
     strict_previous = response_format["schema"]["properties"][
         "previous_action"]["anyOf"][0]
-    assert "corrected_target" in strict_previous["required"]
-    assert "satisfied_operation_refs" in strict_previous["required"]
+    assert strict_previous["required"] == [
+        "attempt_ref", "element_actions", "region_actions",
+        "function_info", "reason",
+    ]
+    assert "task_result" not in strict_previous["properties"]
 
     debug_text = (tmp_path / "_modular_debug.jsonl").read_text(
         encoding="utf-8")

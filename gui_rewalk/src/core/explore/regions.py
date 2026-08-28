@@ -498,6 +498,8 @@ def merge_region_identity(
         current = staged.regions.get(current_region_id)
         if current is None:
             raise ValueError(f"unknown current Region: {current_region_id}")
+        if current.memory:
+            known.memory = current.memory
         for operation_id in list(current.operation_ids):
             current_operation = staged.operations[operation_id]
             current_operation.region_id = known_region_id

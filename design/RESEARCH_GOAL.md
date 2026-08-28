@@ -131,26 +131,30 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   两次正确落点后应用消失，因此验收为 `partial_failed_gap`。该结果只证明 Region 可达图
   能从真实动作构建并形成多跳路径；运行中使用了 Codex 教师反馈，未验证 Luna-only，
   也未验证编译后路线的多步快速重放。
-- [ ] 形成一份最小稳定 Prompt 合同：只定义 Page/State、共享 Region/当前页面版本、
+- [x] 形成一份最小稳定 Prompt 合同：只定义 Page/State、共享 Region/当前页面版本、
   Element/Region Operation、`known/new/uncertain`、安全边界、前一动作结算、单步语义
-  动作和 bounded finish；不让 Luna 分配 ID、复制 owner 样板或同时负责坐标换算。
-- [ ] 在独立 harness 中验证“高层 Luna 只选 Element/Operation 语义目标”与“独立
-  grounder 仅从最新截图返回 raw pixel”的分工；错误落点单独记为
-  `grounding_error`，不让高层 Luna 重复选路，也不得污染语义图或历史坐标。
-- [ ] 实验不依赖独立 Task/TODO 的控制方式：由 Operation 终态、当前 Region 清点
+  动作和 bounded finish；不让 Luna 分配 ID 或报告 Task 终态。2026-08-28 主框架严格
+  Schema 已改为 owner action + completed owner + Region function info，坐标仍由同一 Luna
+  在最新截图直接输出 `point_1000`；本项有本地合同/API 边界测试，不代表 live acceptance。
+- [x] 模型协议不依赖独立 Task/TODO：由 Operation 终态、当前 Region 清点
   覆盖和可滚动 Region 的顶部/新内容/到底或同质停止证据驱动下一步与结束；
-  当前移动 Clock 仍有 49 个 gap 且未证明 Settings 到底，因此未验收。
+  内部 Task 只保留为 framework-owned scheduler binding，模型不再输出
+  `task_result/current_task_result/purpose=route`。新鲜 Clock 完整遍历仍需另行验收。
 - [ ] 将教师纠错统一归类为 `missing_context / semantic / schema-owner / grounding /
   action-space / safety-stop`，为每类错误保存 Luna 原始回答、前后截图、最小纠正和
   建议归属；只把可重复的规律沉淀为 Prompt、上下文检索、确定性门禁或定位器规则。
-- [ ] 为独立 Region 可达图建立 framework-owned CanonicalOperation ID、精确 owner
+- [x] 在主框架使用 framework-owned CanonicalOperation ID、精确 owner
   binding 和同质 Operation 代表组；禁止依靠自由文本 target 合并。当前 Clock / Settings
   分别产生 221 / 735 条本地 Operation，Settings 还需两条教师 owner correction 才能闭合，
   因此现有文本身份合同未验收。主框架账本已经提供稳定的 `r/rv/co/o` 编号与本地 binding；
-  缺口是独立 harness 尚未把这些 framework-owned ref 投影给 Luna 并拒绝其自由造号，
-  不是再发明一套编号。两张保存截图的窄探针已得到 2/2 精确 ref 选择：Clock 前景
-  Shortcuts 为 `r2/co2/o2`，Settings 前景 Never 菜单为 `r11/co11/o11`；它只证明 Luna
-  能在候选完备时遵守编号和 owner，不是 live runtime 集成或新 Region 分配验收。
+  2026-08-28 已不再维护第二套 harness 图：主 Agent 从当前卡片引用 `element_ref/region_ref`，
+  runtime 在 before Variant 唯一映射本地 Operation；新对象仍只由 `page_report` 提交无编号
+  候选并由框架分配 ID。同一 `owner + action + direction` 多 Operation 会被拒绝，参数值域写
+  Region memory。该实现有本地测试，仍需固定 Prompt 的 Luna-only live 验收。
+- [x] 用 `Semantic Exploration Focus` 作为 scheduler/context projection：当前 Page、Region、
+  目标操作和同 Page Region memory 形成自然语言嵌套焦点；全局图、ID、Operation 和证据仍只有
+  一份，不新增持久 Task/子图。Region memory 同时投影到正式 Region bundle，供后续指令生成
+  检索，但不替代 Capability 前置条件、effect、对象 binding 或成功谓词。
 - [ ] 实现 Region 路线编译快路径：一次规划已验证 RegionEvent 链，每步只从 fresh screenshot
   grounding 下一 Operation；仅在目标缺失、候选边、外部/失败落点和最终结果时调用高层 Luna。
   当前 pilot 的每个动作仍由高层 Luna 逐轮选择，不能作为该快路径的运行证据。主框架已有一条

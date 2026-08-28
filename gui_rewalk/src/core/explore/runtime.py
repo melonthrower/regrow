@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 import time
@@ -45,11 +45,13 @@ from .regions import (
 )
 from .resume import apply_resume_location, locate_resume_position
 from .scope import ScopeGuard
+from .settlement import resolve_action_operation, settle_completed_actions
 from .status import (
     current_page_record,
     known_graph,
     recent_actions,
     render_status_bar,
+    semantic_exploration_focus,
 )
 from .tasks import TaskScheduler, logical_task_count, task_source_states
 
@@ -316,15 +318,12 @@ class ExplorationRuntime:
                 ),
                 rejection_limit=MAX_CONSECUTIVE_ACTION_REJECTIONS,
             ),
-            "当前任务": self._task_view(task),
+            "探索焦点": semantic_exploration_focus(self.ledger, task),
             "当前页面已登记内容": current_page_record(self.ledger),
             "已知页面图": graph,
-            "当前任务最近动作": recent_actions(
+            "当前焦点最近动作": recent_actions(
                 self.ledger, task_id=task.task_id if task else ""),
         }
-        opportunistic_candidates = self._opportunistic_operation_candidates()
-        if opportunistic_candidates:
-            context["可能顺路完成的任务"] = opportunistic_candidates
         if recheck_state_id:
             context["候选旧 State 已登记内容"] = current_page_record(
                 self.ledger, state_id=recheck_state_id)
@@ -457,6 +456,27 @@ class ExplorationRuntime:
         report = turn.previous_action
         attempt.after_ref = self.artifacts.save_attempt_after(
             attempt.attempt_id, screenshot)
+        settled_operation_refs: Sequence[str] = ()
+        framework_settled = not report.outcome
+        if framework_settled:
+            settlement = settle_completed_actions(self.ledger, attempt, report)
+            settled_operation_refs = settlement.operation_refs
+            change_ratio = visible_change_ratio(self.pending_before, screenshot)
+            primary_operation_ref = str(
+                attempt.action.get("operation_ref") or "")
+            primary_completed = bool(
+                primary_operation_ref
+                and primary_operation_ref in settled_operation_refs)
+            report = replace(
+                report,
+                outcome=(
+                    "success" if settled_operation_refs else
+                    "no_effect" if change_ratio is not None
+                    and change_ratio < 0.002 else "uncertain"
+                ),
+                task_result="completed" if primary_completed else "retry",
+                visible_result=report.reason,
+            )
         attempt.outcome = report.outcome
         attempt.visible_result = report.visible_result
         attempt.target_state_id = self.ledger.current_state_id
@@ -595,7 +615,10 @@ class ExplorationRuntime:
                 action=transition_action,
                 visible_result=report.visible_result,
             ))
-        if task is not None and attempt.purpose == "execute":
+        if (task is not None
+                and not framework_settled
+                and attempt.purpose == "execute"
+                and attempt.action.get("operation_ref") == task.operation_id):
             self.scheduler.settle(
                 self.ledger,
                 task,
@@ -603,6 +626,9 @@ class ExplorationRuntime:
                 reason=report.reason,
             )
             self._reconcile_verified_operation_reuse(task.operation_id)
+        for operation_ref in settled_operation_refs:
+            if task is None or operation_ref != task.operation_id:
+                self._reconcile_verified_operation_reuse(operation_ref)
         self._settle_opportunistic_operations(report, attempt=attempt)
         self.ledger.add_history(
             task_id=attempt.task_id,
@@ -1479,6 +1505,37 @@ class ExplorationRuntime:
                 reason="；".join(reasons[known]),
             )
 
+    def _bind_action(
+        self,
+        task: Optional[Task],
+        action: ActionRequest,
+    ) -> ActionRequest:
+        """Turn the model's owner action into framework-internal routing data."""
+        if action.purpose:
+            return action
+        if action.owner_ref:
+            operation_ref = resolve_action_operation(
+                self.ledger,
+                state_id=self.ledger.current_state_id,
+                owner_ref=action.owner_ref,
+                action=action.kind,
+                direction=action.direction,
+            )
+            return replace(
+                action, purpose="execute", operation_ref=operation_ref)
+        if task is not None and task.kind == "survey_page":
+            purpose = (
+                "survey" if self.ledger.current_state_id == task.state_id
+                else "route"
+            )
+        elif (task is not None
+                and self.ledger.current_state_id not in task_source_states(
+                    self.ledger, task)):
+            purpose = "route"
+        else:
+            purpose = "recover"
+        return replace(action, purpose=purpose, operation_ref="")
+
     def _validate_action(self, task: Optional[Task], action: ActionRequest) -> str:
         issue = validate_for_platform(action, platform=self.platform)
         if issue:
@@ -1499,8 +1556,7 @@ class ExplorationRuntime:
                 return (
                     f"同一任务已连续 {repeated} 次以完全相同参数执行且均无可见"
                     "效果，不能再次原样投递。请改变点位、方向或幅度等可验证"
-                    "参数；若截图和历史已足以证明不可行，使用 "
-                    "current_task_result=failed 记录原因并释放任务。"
+                    "参数；达到确定性尝试上限后，框架会自动保留 failed gap。"
                 )
         if task.kind == "survey_page":
             if action.kind == "scroll":
@@ -1528,20 +1584,24 @@ class ExplorationRuntime:
                         "足够时提交 survey_complete=true。"
                     )
             away_from_source = self.ledger.current_state_id != task.state_id
+            if (away_from_source
+                    and action.owner_ref
+                    and action.operation_ref):
+                return ""
             allowed = {"route", "recover"} if away_from_source else {
                 "survey", "recover"}
             if action.purpose not in allowed:
                 if away_from_source:
                     return (
                         f"当前调查任务属于 {task.state_id}，当前位置是 "
-                        f"{self.ledger.current_state_id}；请先用 purpose=route 返回"
-                        "来源状态，再提交该状态的完整 page_report。"
+                        f"{self.ledger.current_state_id}；请用当前可见且已登记的 "
+                        "owner 逐步返回来源状态，再提交完整 page_report。"
                     )
                 return (
                     "页面清点任务不能执行功能或导航操作。若当前页面已经清点完整，"
                     "请提交 page_report.survey_complete=true 且 action=null；框架保存"
                     "清单后会在下一轮派发已登记操作。若仍未完整，只能执行 "
-                    "purpose=survey/recover 的观察动作。"
+                    "owner_ref 为空的调查或恢复动作。"
                 )
             if action.operation_ref:
                 return (
@@ -1550,6 +1610,16 @@ class ExplorationRuntime:
                     f"不能使用 {action.operation_ref}。"
                 )
         if task.kind == "explore_operation":
+            if action.owner_ref and action.purpose == "execute":
+                operation = self.ledger.operations.get(action.operation_ref)
+                if operation is None:
+                    return "owner_ref 没有映射到当前 Variant 的 Operation"
+                if operation.action != action.kind:
+                    return "owner_ref 映射的 Operation 与动作类型不一致"
+                if (operation.scope == "region"
+                        and operation.direction != action.direction):
+                    return "owner_ref 映射的 RegionOperation 方向不一致"
+                return ""
             operation = self.ledger.operations.get(task.operation_id)
             source_states = {
                 self.ledger.occurrences[oid].state_id
@@ -1621,9 +1691,13 @@ class ExplorationRuntime:
         )
         attempt_id = self.ledger.mint("attempt")
         before_ref = self.artifacts.save_attempt_before(attempt_id, screenshot)
+        attempt_task = (
+            self.ledger.operation_task(action.operation_ref)
+            if action.operation_ref else None
+        ) or task
         attempt = ActionAttempt(
             attempt_id=attempt_id,
-            task_id=task.task_id,
+            task_id=attempt_task.task_id,
             source_state_id=self.ledger.current_state_id,
             purpose=action.purpose,
             action=action_dict(action),
@@ -1636,16 +1710,20 @@ class ExplorationRuntime:
                     attempt_id, captured.png)
                 attempt.anchor_offset_px = list(captured.click_offset_px)
         self.ledger.attempts[attempt_id] = attempt
-        task.attempt_count += 1
-        if task.kind == "explore_operation" and task.operation_id:
-            operation = self.ledger.operations.get(task.operation_id)
+        attempt_task.attempt_count += 1
+        if action.operation_ref:
+            operation = self.ledger.operations.get(action.operation_ref)
             if operation is not None:
-                operation.status = "active"
+                if (attempt_task.task_id == task.task_id
+                        and operation.status in {
+                            "pending", "active", "deferred", "failed"
+                        }):
+                    operation.status = "active"
                 operation.attempt_count += 1
         self.ledger.event(
             "action_executed",
             attempt_id=attempt_id,
-            task_id=task.task_id,
+            task_id=attempt_task.task_id,
             action=attempt.action,
             before_ref=before_ref,
         )
@@ -1738,8 +1816,15 @@ class ExplorationRuntime:
                 task.strategy = turn.strategy
 
             if system_scope == "external" or turn.app_scope == "external_app":
-                self._settle_pending(
-                    turn, screenshot=screenshot, frame_ref=frame_ref)
+                try:
+                    self._settle_pending(
+                        turn, screenshot=screenshot, frame_ref=frame_ref)
+                except ValueError as exc:
+                    self.ledger.event(
+                        "completed_action_report_rejected",
+                        attempt_id=self.pending_attempt_id,
+                        reason=str(exc)[:500],
+                    )
                 self.ledger.event(
                     "model_reported_external_surface",
                     reason=(self.scope.last_reason
@@ -1903,7 +1988,20 @@ class ExplorationRuntime:
                 self.correction = opportunistic_issue
                 self.artifacts.checkpoint(self.ledger)
                 continue
-            self._settle_pending(turn, screenshot=screenshot, frame_ref=frame_ref)
+            try:
+                self._settle_pending(
+                    turn, screenshot=screenshot, frame_ref=frame_ref)
+            except ValueError as exc:
+                self.correction = (
+                    "动作完成登记无法映射到 before Variant：" + str(exc)[:400]
+                )
+                self.ledger.event(
+                    "completed_action_report_rejected",
+                    attempt_id=self.pending_attempt_id,
+                    reason=str(exc)[:500],
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
             self.confirmed_state_id = self.ledger.current_state_id
             self.confirmed_screenshot = screenshot
 
@@ -1917,8 +2015,8 @@ class ExplorationRuntime:
                 self.correction = (
                     f"当前任务要清点 {task.state_id}，但当前位置是 "
                     f"{self.ledger.current_state_id}；不能用当前位置的重复清单结算"
-                    "另一个状态。请令 page_report=null，并用 purpose=route 返回"
-                    "任务来源状态。"
+                    "另一个状态。请令 page_report=null，并用当前可见 owner 逐步"
+                    "返回来源状态。"
                 )
                 self.ledger.event(
                     "survey_report_wrong_state_rejected",
@@ -1949,9 +2047,8 @@ class ExplorationRuntime:
                 issue = (
                     "当前 State 的完整清单已经保存，本轮重复 page_report 已忽略；"
                     "不能再用 action=null 等待下一轮派发。当前 Operation 已经在"
-                    "状态栏中，请令 page_report=null 并立即执行它；若确有阻挡，"
-                    "请执行 route/recover，或用 current_task_result=deferred/failed "
-                    "如实结算。"
+                    "页面卡片中，请令 page_report=null 并填写其 owner_ref 执行；"
+                    "若确有阻挡，先用空 owner_ref 的恢复动作。"
                 )
                 self.ledger.event(
                     "redundant_page_report_without_progress_rejected",
@@ -1967,7 +2064,7 @@ class ExplorationRuntime:
                     and turn.action is None):
                 self.correction = (
                     "page_report.survey_complete=false 表示当前截图仍不足以完成"
-                    "清点；本轮必须同时执行一个 purpose=survey/recover 的观察"
+                    "清点；本轮必须同时执行一个 owner_ref 为空的调查或恢复"
                     "动作，不能只重复提交相同的不完整清单。若后续只会出现"
                     "同质内容，说明已足以完成清点，应改为提交 "
                     "survey_complete=true 且 action=null。"
@@ -2003,18 +2100,19 @@ class ExplorationRuntime:
                         screenshot=screenshot,
                     )
                 if (turn.action is not None
-                        and turn.action.purpose == "execute"):
+                        and (turn.action.owner_ref
+                             or turn.action.purpose == "execute")):
                     if confirmed_state.survey_complete:
                         self.correction = (
                             "页面清单已保存，但不能在提交 page_report 的同一轮"
-                            "执行功能操作。请下一轮使用框架派发的 "
-                            "operation_ref。"
+                            "执行功能操作。请下一轮从当前页面卡片填写 owner_ref。"
                         )
                     else:
                         self.correction = (
                             "本轮 page_report 仍标记 survey_complete=false，"
                             "页面调查尚未完成，框架不会派发功能操作。请继续使用 "
-                            "purpose=survey/recover 取得缺失证据；确认清单完整时提交 "
+                            "空 owner_ref 的调查或恢复动作取得缺失证据；确认清单"
+                            "完整时提交 "
                             "survey_complete=true 且 action=null。清点完成只表示可见"
                             "区块和操作已经列全，不要求先点击已列操作；若你只是想"
                             "点击清单中的下一项，说明应先完成清点。"
@@ -2022,14 +2120,16 @@ class ExplorationRuntime:
                     self.ledger.event(
                         "same_turn_operation_rejected",
                         state_id=self.ledger.current_state_id,
-                        operation_ref=turn.action.operation_ref,
+                        owner_ref=turn.action.owner_ref,
                     )
                     self.artifacts.checkpoint(self.ledger)
                     continue
             current_survey = self.ledger.survey_task(self.ledger.current_state_id)
             survey_observation = bool(
                 turn.action is not None
-                and turn.action.purpose in {"survey", "recover"}
+                and not turn.action.owner_ref
+                and (not turn.action.purpose
+                     or turn.action.purpose in {"survey", "recover"})
             )
             if (current_survey is not None
                     and current_survey.status in {"pending", "active"}
@@ -2053,9 +2153,8 @@ class ExplorationRuntime:
                 issue = (
                     "本轮没有结算前一动作、登记新页面事实、执行 GUI 动作或"
                     "结算当前 Operation，因此没有产生任何探索进展。请立即执行"
-                    "状态栏中的当前 Operation；若目标尚不可达，先执行 "
-                    "route/recover，或用 current_task_result=deferred/failed "
-                    "如实结算，不能只等待下一轮。"
+                    "页面卡片中的目标 owner；若目标尚不可达，先用当前可见 owner"
+                    "导航或用空 owner_ref 恢复，不能只等待下一轮。"
                 )
                 self.ledger.event(
                     "operation_turn_without_progress_rejected",
@@ -2094,14 +2193,20 @@ class ExplorationRuntime:
                 continue
             if turn.action is not None:
                 active_task = self.ledger.current_task()
+                try:
+                    bound_action = self._bind_action(active_task, turn.action)
+                except ValueError as exc:
+                    self._record_action_rejection(active_task, str(exc))
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
                 if (active_task is None
                         and current_survey is not None
                         and current_survey.status in {"pending", "active"}
-                        and turn.action.purpose in {"survey", "recover"}):
+                        and bound_action.purpose in {"survey", "recover"}):
                     current_survey.status = "active"
                     self.ledger.current_task_id = current_survey.task_id
                     active_task = current_survey
-                issue = self._validate_action(active_task, turn.action)
+                issue = self._validate_action(active_task, bound_action)
                 if issue:
                     self._record_action_rejection(active_task, issue)
                     self.artifacts.checkpoint(self.ledger)
@@ -2112,7 +2217,7 @@ class ExplorationRuntime:
                 self._clear_action_rejections()
                 observation = self._execute(
                     task=active_task,
-                    action=turn.action,
+                    action=bound_action,
                     screenshot=screenshot,
                 )
                 self.artifacts.checkpoint(self.ledger)

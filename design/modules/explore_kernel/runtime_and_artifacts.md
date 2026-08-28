@@ -2,11 +2,14 @@
 
 ## 主循环职责
 
-`runtime.py` 只编排固定顺序：前景检查、选择任务、调用主 Agent、暂存 Page/State、按需做纯文字 Page 关系复核、
-结算上一动作、写页面清单、按需调用区块身份判断、验证并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
-待结算 Attempt 还会按精确 `action + target` 召回最多三个其他开放 logical Operation 候选；同一次主 Agent 前后图结算可用
-`satisfied_operation_refs` 声明其中已被本次 success 动作顺路满足的项。runtime 在写动作结果前校验候选范围、outcome 和
-target 新鲜度，通过后关闭候选 Task、保留当前主 Task，并写 `canonical_operation_task_satisfied` 事件；不增加 Reviewer。
+`runtime.py` 只编排固定顺序：前景检查、选择内部 Task、投影 Semantic Exploration Focus、调用主 Agent、
+暂存 Page/State、按需做纯文字 Page 关系复核、按 owner/action 自动结算上一动作、写页面清单、按需调用
+区块身份判断、绑定并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
+
+模型动作的非空 `owner_ref` 在当前 State 的 Variant 中唯一解析本地 Operation；解析后的
+`operation_ref` 和内部 purpose 只写 ActionAttempt，不回显为模型决策字段。待结算时 runtime 校验模型报告的
+completed Element/Region action 与真实 primitive 一致，再关闭实际 Operation 的派生 Task。一次动作可完成另一个
+owner，但原 Focus Task 不会被错误释放；不再召回或接收模型侧 `satisfied_operation_refs`。
 
 待结算动作落地且带 `page_report` 时，Page Resolver 先比较来源/邻居/全局 PageCard 与当前提案，不接收截图。
 若它找出另一个已知 Page，且主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，runtime 接受一致结论并继续结算；
@@ -68,10 +71,9 @@ ActionAttempt、截图动作证据或连接。
 runtime 以 transient `last_context_task_id` 约束全部 correction：只要离开一个非空旧 task，上一任务纠正与动作拒绝计数
 就不进入新 task 或无任务上下文；同一 task 的纠正继续保留。初始化、Scope 和首次 Page/State 登记阶段尚未绑定 task 的
 全局纠正可以进入随后创建的首个 survey task。拒绝预算释放的失败理由只写 event/gap。
-当前位置已属于派发 Operation 的来源 State，且 action kind/target 精确命中该 Operation 时，
-`route + 空 operation_ref` 在执行前拒绝，并要求 `execute + 本地 operation_ref`。
-已完成清点的已知 State 在操作任务期间重报 `page_report` 时仍只忽略清单；但若同轮也没有前一动作结算、action 或
-`current_task_result`，runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止“重复清单、等待下一轮”无限空转。
+当前位置已属于某 Operation 的来源 State时，模型直接填写当前卡片的 owner；框架自动绑定本地 Operation。
+已完成清点的已知 State 在操作任务期间重报 `page_report` 时仍只忽略清单；但若同轮也没有前一动作结算或 action，
+runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止“重复清单、等待下一轮”无限空转。
 活动 Operation 的其余回复也使用同一进展不变量：没有前一动作结算、账本新增、GUI 动作和任务结算的轮次一律拒绝，
 不通过关键词或应用状态猜测模型意图。
 任务队列为空时，runtime 不再只发送 `task=none`，而是发送一次 `completion_check`：明确当前 `gaps=[]` 只证明
@@ -80,14 +82,10 @@ runtime 以 transient `last_context_task_id` 约束全部 correction：只要离
 不再等待第三个恢复提案。failed 任务纳入 `gaps`；其余任务继续调度，最后一次 completion check 后以
 `stop_reason=terminal_gaps`、`status=partial` 结束。该路径不调用额外模型，也不使用像素变化决定真实 State。
 
-状态栏中的待结算动作是框架已经真实执行的事实，不是待审核请求。主 Agent 必须比较动作前后图填写
-`previous_action`；即使没有可见变化也报告 `no_effect`，不能跳过结算直接提出下一动作。
-当 `no_effect` 本身已经回答当前探索问题时，runtime 接受 `task_result=completed` 并关闭 Operation；由于没有可见状态变化，
-它只保存前后截图和无变化结论，不创建 Transition。`failed/uncertain + completed` 仍为无效合同。
-待结算动作清空后，`current_task_result=deferred/failed` 会由 runtime 只结算当前 active 操作并立即重新调度；
-它不创建动作、截图证据或连接，也不接受 `completed`。
-待结算动作本身已经报告同一个 `deferred/failed` 时，重复的 `current_task_result` 会被确定性忽略，以动作前后图
-结算为准；不一致的双重结论仍作为合同错误返回。
+状态栏中的待结算动作是框架已经真实执行的事实。主 Agent 必须比较 before/after 并只回填实际完成的
+Element/Region action 和 Region function info；不能跳过结算直接提出下一动作。框架按 owner/action 唯一映射
+Operation，并从真实绑定自动更新 Task/completion。没有 completed owner 时只保存 `no_effect/uncertain` 证据，
+不创建成功 Transition，也不让模型用自然语言批准 Task。
 
 Android 前景归属优先比较当前 Activity 的真实包名。其他包即使由目标应用启动、仍位于目标任务栈内，也属于外部界面：
 若有待结算动作，主 Agent仍可依据前后图描述入口效果，但外部画面不能登记为目标应用 Page/State；框架随后返回目标应用，
@@ -98,7 +96,7 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 
 ## 当前产物
 
-- `exploration_ledger.json`：`modular_exploration.v4` 页面、状态、canonical Region、薄 Region Variant、Element、occurrence、
+- `exploration_ledger.json`：`modular_exploration.v4` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、
   Region 级 CanonicalOperation、Element/Region owner 的 Variant 本地 Operation、任务、动作和连接。磁盘中的 Variant
   只保存 `variant_id/region_id`；可由父引用反推的反向列表在加载后重建。loader 兼容直接前序 v3 并忽略其反向列表，
   不改写历史文件；
@@ -112,6 +110,7 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
   `tasks` 按 State survey 与 canonical Operation 逻辑任务计数，`task_bindings` 保留本地 Task 数，`gaps` 对同一 canonical
   Region/Operation 的跨 Stage binding 只显示一次。已验证 binding 会关闭该逻辑 gap，但不删除其他 Stage 的失败证据。
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
+  `modular_regions.json` 的每个 Region group 另带自然语言 `memory`，供后续指令生成检索；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 
 runtime 会在已确认帧上先尝试已验证路线的唯一锚点重定位。命中时直接投递首跳并跳过本轮主 Agent；下一轮仍把 before/after

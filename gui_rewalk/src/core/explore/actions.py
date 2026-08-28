@@ -99,6 +99,8 @@ def to_primitive(
 
 def action_dict(action: ActionRequest) -> Dict[str, Any]:
     value = asdict(action)
+    if not value.get("owner_ref"):
+        value.pop("owner_ref", None)
     if value.get("point_1000") is not None:
         value["point_1000"] = list(value["point_1000"])
     return value

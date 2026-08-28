@@ -491,13 +491,18 @@ def _turn(
                     })
                 else:
                     element_operations.append(operation)
+            elements = ([{
+                "name": region["name"] + "交互控件",
+                "operations": element_operations,
+            }] if len(element_operations) == 1 else [{
+                "name": operation["target"],
+                "operations": [operation],
+            } for operation in element_operations])
             normalized_regions.append({
                 "name": region["name"],
                 "summary": region["summary"],
-                "elements": ([{
-                    "name": region["name"] + "交互控件",
-                    "operations": element_operations,
-                }] if element_operations else []),
+                "memory": region.get("memory", region["summary"]),
+                "elements": elements,
                 "region_operations": region_operations,
             })
         page_report = {**page_report, "regions": normalized_regions}
@@ -961,7 +966,7 @@ def _opportunistic_world_route_runtime():
     return runtime
 
 
-def test_route_attempt_offers_exact_open_operation_as_opportunistic_candidate():
+def test_context_uses_focus_instead_of_model_facing_opportunistic_tasks():
     runtime = _opportunistic_world_route_runtime()
 
     candidates = [{
@@ -970,9 +975,9 @@ def test_route_attempt_offers_exact_open_operation_as_opportunistic_candidate():
         "target": "World 页签",
     }]
     assert runtime._opportunistic_operation_candidates() == candidates
-    assert runtime._context(
-        runtime.ledger.tasks["t35"], "target"
-    )["可能顺路完成的任务"] == candidates
+    context = runtime._context(runtime.ledger.tasks["t35"], "target")
+    assert "可能顺路完成的任务" not in context
+    assert context["探索焦点"]["goal"]
 
 
 def test_route_attempt_can_satisfy_other_operation_without_settling_primary_task():
@@ -1041,10 +1046,10 @@ def test_opportunistic_satisfaction_rejects_unoffered_operation_ref():
 
 
 def test_codex_response_schema_omits_unsupported_unique_items_keyword():
-    satisfied_refs = RESPONSE_SCHEMA["properties"]["previous_action"][
-        "anyOf"][0]["properties"]["satisfied_operation_refs"]
+    completed_actions = RESPONSE_SCHEMA["properties"]["previous_action"][
+        "anyOf"][0]["properties"]["element_actions"]
 
-    assert "uniqueItems" not in satisfied_refs
+    assert "uniqueItems" not in completed_actions
 
 
 def test_previous_action_rejects_duplicate_satisfied_operation_refs():
@@ -1618,10 +1623,8 @@ def test_codex_explorer_agent_uses_main_schema_and_parses_turn(
         "previous_action"]["anyOf"][0]
     source_previous = RESPONSE_SCHEMA["properties"][
         "previous_action"]["anyOf"][0]
-    assert "corrected_target" in strict_previous["required"]
-    assert "satisfied_operation_refs" in strict_previous["required"]
-    assert "corrected_target" not in source_previous["required"]
-    assert "satisfied_operation_refs" not in source_previous["required"]
+    assert strict_previous == source_previous
+    assert "task_result" not in strict_previous["properties"]
     debug = json.loads(
         (tmp_path / "_modular_debug.jsonl").read_text(
             encoding="utf-8").splitlines()[-1])
@@ -1781,7 +1784,7 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
         )
     repeated_issue = runtime._validate_action(task, repeated_action)
     assert "连续 3 次以完全相同参数执行且均无可见效果" in repeated_issue
-    assert "current_task_result=failed" in repeated_issue
+    assert "框架会自动保留 failed gap" in repeated_issue
     for attempt in ledger.attempts.values():
         attempt.purpose = "route"
         attempt.action["purpose"] = "route"
@@ -1837,7 +1840,7 @@ def test_survey_task_routes_back_to_its_source_state():
     ), has_pending_action=False).action
     issue = runtime._validate_action(survey, wrong_survey)
     assert "当前调查任务属于 s1" in issue
-    assert "purpose=route" in issue
+    assert "当前可见且已登记的 owner" in issue
 
 
 def test_page_state_mismatch_names_the_correct_owner():
@@ -2362,7 +2365,8 @@ def test_contract_allows_empty_input_text():
     assert "仅翻页、切换显示方式、选择同质值" in MAIN_SYSTEM_PROMPT
     assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT
     assert "普通选项本身应 record" in MAIN_SYSTEM_PROMPT
-    assert "purpose=recover、空 operation_ref" in MAIN_SYSTEM_PROMPT
+    assert "调查、恢复、返回和等待填空字符串" in MAIN_SYSTEM_PROMPT
+    assert "不要输出 Operation/Task 编号或动作 purpose" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
     assert "hover 和 scroll 都必须填写当前截图中的 point_1000" in MAIN_SYSTEM_PROMPT
     assert "只有 back/wait 可为 null" in MAIN_SYSTEM_PROMPT
@@ -2392,7 +2396,7 @@ def test_contract_allows_empty_input_text():
     active_status = render_status_bar(
         active_ledger, active_task, system_scope="target")
     assert "上一动作无可见效果，当前操作任务仍未结束" in active_status
-    assert "current_task_result=deferred/failed" in active_status
+    assert "达到确定性上限后框架会保留 failed gap" in active_status
 
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = active_ledger
@@ -3844,7 +3848,7 @@ def test_top_level_modular_run_restores_before_exploring(tmp_path, monkeypatch):
 
     assert result.status == "complete"
     assert agent.contexts[0]["当前页面已登记内容"]["state_ref"] == "s1"
-    assert agent.contexts[0]["当前任务"]["kind"] == "completion_check"
+    assert agent.contexts[0]["探索焦点"]["goal"].startswith("清点 Stopwatch")
 
 
 def test_top_level_resume_recovers_target_scope_before_location(
@@ -4964,7 +4968,7 @@ def test_runtime_rejects_incomplete_report_without_observation_action(tmp_path):
     assert result.actions_used == 1
     assert len(env.actions) == 1
     assert runtime.ledger.states["s1"].survey_complete is True
-    assert "本轮必须同时执行一个 purpose=survey/recover" in (
+    assert "本轮必须同时执行一个 owner_ref 为空的调查或恢复" in (
         agent.contexts[1]["状态栏"])
     assert [
         item for item in runtime.ledger.events

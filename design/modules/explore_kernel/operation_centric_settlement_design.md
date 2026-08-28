@@ -1,6 +1,7 @@
 # Operation-centered settlement and Region memory design
 
-状态：用户已确认的待实现设计；不代表当前 runtime 已具备此行为。
+状态：2026-08-28 已接入主框架并通过本地聚焦测试；新鲜 Luna Clock 完整遍历尚未执行，
+因此运行验收仍为 pending。
 
 ## 目标
 
@@ -73,6 +74,31 @@ Operation，自动更新 Operation/Task、Attempt、Transition 和 completion。
 选择一个同质代表。代表选择只检查是否显露新 Region/新控件/不同操作集合：没有则完成入口探索；
 `Custom...` 等明显不同分支各允许一个代表。框架不逐值生成 Task 或执行计划。
 
+## Semantic Exploration Focus
+
+原设计中的可嵌套语义子图统一称为 Semantic Exploration Focus。Focus 替代 model-facing 的
+长期 ExplorationTask：它只给 Luna 一个自然语言高层目标，并投影当前范围相关的全局 Page、Region、
+Operation、Region memory 和短历史。例如：
+
+```text
+Clock
+└─ Alarm
+   ├─ Alarm List
+   ├─ Alarm Editor
+   │  ├─ Repeat selector
+   │  └─ Ring Duration selector
+   └─ Alarm Detail
+```
+
+Focus 是 scheduler/context projection，不是第二张图：不重新分配 ID，不复制 Operation、Attempt、
+Transition 或证据；共享导航 Region 可被多个 Focus 引用，跨 Focus 关系仍只写全局图。Luna 可在真实动作
+显露独立功能表面时提出子 Focus，框架只在新 Page/Region 已接受且属于父语义范围时建立引用。子 Focus
+完成后自然语言 memory 折叠到父 Focus。
+
+第一版只实现当前 Focus 的自然语言目标和 Region memory 投影，不新增持久任务类型；现有 Task 暂时保留为
+框架内部调度 binding，并完全由 Operation 状态派生。Focus completion 由无 pending、范围内 Region 已清点、
+Operation 已终态、子 Focus 已闭合或形成明确 gap 推导，Luna 不报告 Focus/Task 完成。
+
 ## 后续指令生成边界
 
 Region memory 与 App overview 只帮助 LLM理解和检索。前置条件、业务 effect、对象 binding、recipe
@@ -82,9 +108,10 @@ Region memory 与 App overview 只帮助 LLM理解和检索。前置条件、业
 
 ## 成功标准
 
-1. 旧 `route` 点击 Alarms/Stopwatch/Timer 后，owner/action 直接映射并关闭对应导航 Operation；
-2. Luna 不再输出或决定 Task 完成；
-3. 错误落点不关闭派发 Operation，可完成实际命中的已登记动作；
-4. 参数值域只保存可见值和代表行为，不逐值建立 Operation；
-5. Region memory 可随新增事实更新，但不能授权图中不存在的 Operation；
-6. 新鲜 Desktop Clock Luna API run 得到 `complete/gaps=[]/bundle=compiled`，并单独报告动作与调用数。
+1. [x] 旧 `route` 点击改为 owner/action 直接映射并关闭对应导航 Operation；
+2. [x] Luna 不再输出或决定 Task 完成；
+3. [x] 错误落点不关闭派发 Operation，可完成实际命中的已登记动作；
+4. [x] 参数值域只保存可见值和代表行为，不逐值建立 Operation；
+5. [x] Region memory 可随新增事实更新，但不能授权图中不存在的 Operation；
+6. [x] 当前 Focus 可投影 Page/Region/目标与 Region memory，而全局 ID 和证据保持唯一；
+7. [ ] 新鲜 Desktop Clock Luna API run 得到 `complete/gaps=[]/bundle=compiled`，并单独报告动作与调用数。

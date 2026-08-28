@@ -320,7 +320,7 @@ def test_opportunistic_owner_completion_keeps_current_focus_task_active():
     ledger.tasks["t2"] = Task(
         "t2", "explore_operation", "pending", "s1", "o2")
     ledger.attempts["a2"] = ActionAttempt(
-        "a2", "t2", "s1", "execute",
+        "a2", "t1", "s1", "execute",
         {"kind": "click", "owner_ref": "el2", "operation_ref": "o2"},
         "action_attempts/a2/before.png",
     )
@@ -433,3 +433,91 @@ def test_repeated_page_conflict_settles_false_arrival_without_verifying_owner():
     assert runtime.ledger.transitions == []
     assert runtime.ledger.events[-1]["kind"] == (
         "page_relation_conflict_budget_exhausted")
+
+
+def test_detour_attempt_stays_attributed_to_current_focus(monkeypatch):
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_before(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/before.png"
+
+    class _Env:
+        @staticmethod
+        def _get_obs():
+            return {}
+
+    ledger = _ledger()
+    ledger.elements["el2"] = Element(
+        "el2", "r1", "rv1", "Timer tab", ["o2"], ["ro1"])
+    ledger.regions["r1"].element_ids.append("el2")
+    ledger.region_variants["rv1"].element_ids.append("el2")
+    ledger.regions["r1"].operation_ids.append("o2")
+    ledger.region_variants["rv1"].operation_ids.append("o2")
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "click", "Timer tab", "verified",
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co2", element_id="el2",
+    )
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r1", "click", "Timer tab", ["o2"])
+    ledger.tasks["t2"] = Task(
+        "t2", "explore_operation", "done", "s1", "o2")
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.env = _Env()
+    runtime.artifacts = _Artifacts()
+    runtime.platform = "desktop"
+    runtime.actions_used = 0
+    runtime.pending_attempt_id = ""
+    runtime.pending_before = b""
+    runtime.confirmed_state_id = "s1"
+    runtime.confirmed_screenshot = b"before"
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.to_primitive",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.time.sleep",
+        lambda *_args, **_kwargs: None,
+    )
+    action = ActionRequest(
+        kind="click", purpose="execute", target="Timer tab",
+        point_1000=[500, 80], text="", direction="", amount=650,
+        operation_ref="o2", owner_ref="el2",
+    )
+
+    runtime._execute(
+        task=ledger.tasks["t1"], action=action, screenshot=b"before")
+
+    attempt = ledger.attempts[runtime.pending_attempt_id]
+    assert attempt.task_id == "t1"
+    assert ledger.tasks["t1"].attempt_count == 1
+    assert ledger.tasks["t2"].attempt_count == 0
+
+
+def test_same_terminal_detour_cannot_repeat_without_state_progress():
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _ledger()
+    runtime.platform = "desktop"
+    action = ActionRequest(
+        kind="click", purpose="execute", target="Alarms tab",
+        point_1000=[500, 80], text="", direction="", amount=650,
+        operation_ref="o1", owner_ref="el1",
+    )
+    focus = Task("focus", "explore_operation", "active", "s1", "other")
+    runtime.ledger.tasks["focus"] = focus
+    runtime.ledger.attempts["detour"] = ActionAttempt(
+        "detour", "focus", "s1", "execute",
+        {
+            "kind": "click", "purpose": "execute",
+            "target": "Alarms tab", "point_1000": [500, 80],
+            "text": "", "direction": "", "amount": 650,
+            "operation_ref": "o1", "owner_ref": "el1",
+        },
+        "before.png", after_ref="after.png", outcome="success",
+        target_state_id="s1",
+    )
+
+    issue = runtime._validate_action(focus, action)
+
+    assert "同一前置 owner" in issue

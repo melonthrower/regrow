@@ -281,8 +281,11 @@ def _build_graph(
             "after_ref": attempt.after_ref,
         }
         if attempt.purpose == "execute" and entry_id and region_ref:
+            operation_task = ledger.operation_task(operation_ref)
             evidence.update({
-                "probe_id": attempt.task_id,
+                "probe_id": (
+                    operation_task.task_id
+                    if operation_task is not None else attempt.task_id),
                 "explicit_entry_task": True,
                 "entry_id": entry_id,
                 "source_region_ref": region_ref,

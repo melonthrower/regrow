@@ -91,8 +91,9 @@ Variant 唯一映射。错误落点只可完成实际命中的已登记 owner，
 模型必须从 pending 详情复制 ref，不能把控件名称、结果区名称或 after 新对象名称当成 ref；
 `function_info` 只能引用 pending 卡列出的 source Region refs。
 映射成功后框架自动把本地 Operation 标为 verified、关闭其派生 Task，并复用现有
-CanonicalOperation 去重合同。一次动作可顺手完成另一个 owner；其 Attempt 和 Task 归属实际
-Operation，原 Focus Task 保持 active。
+CanonicalOperation 去重合同。一次动作可顺手完成另一个 owner；Attempt/History 仍归当前
+Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的 Operation Task，原 Focus
+保持 active。这样当前 Focus 的最近动作、重复检测和尝试预算不会丢失绕行动作。
 
 Region identity、Operation identity 和 Operation result 仍分别审核。Region memory 和模型理由
 都不能更改 owner/action 真值，也不能把遮挡背景、外部应用或未登记候选写成已验证功能。

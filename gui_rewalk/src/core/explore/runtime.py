@@ -1677,6 +1677,24 @@ class ExplorationRuntime:
                 if (operation.scope == "region"
                         and operation.direction != action.direction):
                     return "owner_ref 映射的 RegionOperation 方向不一致"
+                if action.operation_ref != task.operation_id:
+                    previous = next((
+                        attempt
+                        for attempt in reversed(list(
+                            self.ledger.attempts.values()))
+                        if attempt.task_id == task.task_id
+                    ), None)
+                    if (previous is not None
+                            and previous.action == action_dict(action)
+                            and previous.source_state_id
+                            == previous.target_state_id
+                            and previous.outcome in {
+                                "success", "no_effect", "uncertain"}):
+                        return (
+                            "同一前置 owner 已在当前 Focus 中执行但没有产生 State "
+                            "进展，不能立即原样重复。请改用其他当前可见 owner、"
+                            "恢复动作，或继续目标 Operation。"
+                        )
                 return ""
             operation = self.ledger.operations.get(task.operation_id)
             source_states = {
@@ -1749,13 +1767,9 @@ class ExplorationRuntime:
         )
         attempt_id = self.ledger.mint("attempt")
         before_ref = self.artifacts.save_attempt_before(attempt_id, screenshot)
-        attempt_task = (
-            self.ledger.operation_task(action.operation_ref)
-            if action.operation_ref else None
-        ) or task
         attempt = ActionAttempt(
             attempt_id=attempt_id,
-            task_id=attempt_task.task_id,
+            task_id=task.task_id,
             source_state_id=self.ledger.current_state_id,
             purpose=action.purpose,
             action=action_dict(action),
@@ -1768,11 +1782,11 @@ class ExplorationRuntime:
                     attempt_id, captured.png)
                 attempt.anchor_offset_px = list(captured.click_offset_px)
         self.ledger.attempts[attempt_id] = attempt
-        attempt_task.attempt_count += 1
+        task.attempt_count += 1
         if action.operation_ref:
             operation = self.ledger.operations.get(action.operation_ref)
             if operation is not None:
-                if (attempt_task.task_id == task.task_id
+                if (action.operation_ref == task.operation_id
                         and operation.status in {
                             "pending", "active", "deferred", "failed"
                         }):
@@ -1781,7 +1795,7 @@ class ExplorationRuntime:
         self.ledger.event(
             "action_executed",
             attempt_id=attempt_id,
-            task_id=attempt_task.task_id,
+            task_id=task.task_id,
             action=attempt.action,
             before_ref=before_ref,
         )

@@ -29,9 +29,11 @@ Region memory 即时投影自然语言路径与目标。Focus 不分配新 ID、
 3. 按现有 CanonicalOperation 身份关闭重复 binding，但保留局部证据；
 4. 重算 logical gap 和 completion。
 
-一次动作可顺手完成当前页面的另一个 owner。Attempt 归属实际 Operation 的 Task，那个 Task 关闭，
-原 Focus Task 仍 active。旧的“route 动作只建边、不结算路过控件”模型侧分支已取消；`route` 只保留
-为框架内部连接分类。
+一次动作可顺手完成当前页面的另一个 owner。Attempt/History 归当前 Focus Task，真实 owner 由
+`action.operation_ref` 记录；那个 owner 的 Operation Task 可关闭，原 Focus Task 仍 active。旧的
+“route 动作只建边、不结算路过控件”模型侧分支已取消；`route` 只保留为框架内部连接分类。
+同一前置 owner 在同一 Focus 中执行且没有 State 进展后，不能立即原样重复；绕行动作因此仍受当前
+Focus 的最近动作、拒绝和尝试预算约束。
 
 错误落点、候选外 owner、primitive 不同或 before Variant 中不唯一时不结算。Region memory、reason、
 screen identity 和 target 文本都不能替代 owner/action binding。

@@ -36,9 +36,14 @@ owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 T
 把本地 Operation 标为 verified、关闭其派生 Task；CanonicalOperation 已有真实证据时，继续使用
 现有合同关闭重复 binding 并保留原始证据。
 
-一次动作如果点击了另一个已登记 owner，Attempt 归属实际 Operation 的 Task；实际 Operation 可被
-顺手结算，原 Focus Task 保持 active。若派发 Timer 但实际打开 Menu，只能完成 Menu 的已登记 click，
-Timer 不会因为自然语言理由被关闭。
+一次动作如果点击了另一个已登记 owner，Attempt/History 仍归当前 Focus Task，真实 owner 由
+`action.operation_ref` 保存；实际 Operation 可被顺手结算，原 Focus Task 保持 active。正式 bundle
+从 operation_ref 反查实际 Operation Task 作为 probe owner。若派发 Timer 但实际打开 Menu，只能完成
+Menu 的已登记 click，Timer 不会因为自然语言理由被关闭。
+
+同一 Focus 中某个前置 owner 已执行、但 `source_state == target_state` 时，不能立即原样重复该 owner；
+模型必须改用其他可见 owner、恢复动作或继续目标 Operation。该规则让 route/detour 也进入当前 Focus
+的最近动作和尝试预算，避免已 verified 的路径控件被反复点击。
 
 没有 completed owner 时，框架只按前后图变化记录 `no_effect` 或 `uncertain`，不猜测成功。重复
 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。

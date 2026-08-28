@@ -475,20 +475,27 @@ class OpenAIAPIExplorerAgent(CodexExplorerAgent):
             }},
             "store": False,
         }
-        try:
-            response = requests.post(
-                self.base_url + "/responses",
-                headers={
-                    "Authorization": "Bearer " + self.api_key,
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise RuntimeError(
-                "Responses API request failed: " + type(exc).__name__
-            ) from None
+        response = None
+        for request_attempt in range(2):
+            try:
+                response = requests.post(
+                    self.base_url + "/responses",
+                    headers={
+                        "Authorization": "Bearer " + self.api_key,
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=self.timeout,
+                )
+                break
+            except requests.RequestException as exc:
+                if request_attempt == 0:
+                    continue
+                raise RuntimeError(
+                    "Responses API request failed: " + type(exc).__name__
+                ) from None
+        if response is None:
+            raise RuntimeError("Responses API request failed")
         try:
             response.raise_for_status()
         except requests.RequestException:

@@ -61,6 +61,8 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 `.guiwalk.local.yaml`，以其中的 HTTPS `base_url`、明文 `api_key`、模型、reasoning effort 和 timeout
 直接调用 OpenAI-compatible `/responses`；配置缺失或非法会在 live monitor、VM 或模拟器构造前失败，
 不会修改 CC Switch、Codex 配置或通用环境变量。该开关只替换模型传输，不改变账本、调度、Region 身份或动作守卫。
+请求在尚未返回模型回复时遇到 `requests.RequestException` 会立即重试一次；第二次仍失败则原样报告
+`environment_failure` 并停止，不无限重试。未收到模型决策就不会投递 GUI action，因此该重试不重复业务动作。
 `modular_exploration.v4` 延续 v3 的 owner 合同：ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。

@@ -23,6 +23,8 @@ Region/Operation 数据模型、任务调度或 GUI 动作验证。
 运行调试记录保存配置模型、服务端响应的 effective model、input/output/cached/reasoning token 计数，
 不保存 Authorization header 或 key。当前离线假 HTTP 边界验证只证明请求、解析、usage 和续跑 Page Identity
 接线；在用户填入本地 key 前，不把它描述为智增增真实接口、图片或严格 Schema 的运行验收。
+连接在模型回复返回前异常时，transport 立即重试一次；第二次仍失败就报告环境失败。该重试发生在
+GUI action 生成/投递之前，不会重复已执行动作，也不扩展为持续重试策略。
 
 本次重构只保留一个核心原则：
 

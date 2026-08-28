@@ -306,6 +306,46 @@ def test_openai_api_agent_redacts_key_from_http_errors(tmp_path, monkeypatch):
     assert "plain-local-key" not in str(caught.value)
 
 
+def test_openai_api_agent_retries_one_connection_error(tmp_path, monkeypatch):
+    calls = []
+    response_body = {
+        "model": "gpt-5.6-luna",
+        "output": [{
+            "type": "message",
+            "content": [{
+                "type": "output_text",
+                "text": json.dumps(_main_turn_payload(), ensure_ascii=False),
+            }],
+        }],
+        "usage": {"input_tokens": 20, "output_tokens": 5},
+    }
+
+    def _post(_url, **_kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise requests.ConnectionError("temporary disconnect")
+        return _FakeResponse(response_body)
+
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.agent.requests.post", _post)
+    agent = OpenAIAPIExplorerAgent(
+        base_url="https://example.test/v1",
+        api_key="plain-local-key",
+        model="gpt-5.6-luna",
+        reasoning_effort="medium",
+        output_root=str(tmp_path),
+    )
+
+    turn = agent.decide(
+        context={"target_app": "clock"},
+        screenshots=[b"screenshot"],
+        has_pending_action=False,
+    )
+
+    assert turn.screen.page_name == "Stopwatch"
+    assert len(calls) == 2
+
+
 def test_openai_api_resume_page_identity_uses_responses_backend(
     tmp_path, monkeypatch,
 ):

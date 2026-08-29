@@ -1,5 +1,6 @@
 import subprocess
 
+from gui_rewalk.src.config.config import get_android_package
 from tools.mobileworld_external_env import (
     MOBILEWORLD_APP_PACKAGES,
     ExternalADBController,
@@ -32,6 +33,10 @@ def test_mobileworld_mapping_contains_only_the_fifteen_gui_apps():
         "messages", "settings", "taodian",
     ]
     assert all(not name.startswith("mcp-") for name in MOBILEWORLD_APP_PACKAGES)
+
+
+def test_android_chrome_has_a_launchable_mobile_package():
+    assert get_android_package("android_chrome") == "com.android.chrome"
 
 
 def test_external_controller_scroll_uses_content_direction_from_visible_point():

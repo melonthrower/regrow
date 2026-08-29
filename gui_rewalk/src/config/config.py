@@ -358,6 +358,7 @@ APP_PACKAGE_MAP: Dict[str, tuple] = {
     "android_calculator": ("com.google.android.calculator", ""),
     "android_files": ("com.google.android.documentsui", ""),
     "android_contacts": ("com.google.android.contacts", ""),
+    "android_chrome": ("com.android.chrome", ""),
     # ── 新增 AOSP/Google 内置(无需登录, 有丰富UI, 2026-06-19扩展) ──
     "android_calendar": ("com.google.android.calendar", ""),
     "android_camera": ("com.android.camera2", ""),

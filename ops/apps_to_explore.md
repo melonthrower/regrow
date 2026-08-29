@@ -48,6 +48,13 @@
 - **难种/低收益**：SMS、Contacts（A13 无头锁死）、OpenTracks（GPS）
 - **不用种**：OsmAnd（自带地图）、Camera/Settings/Chrome（非数据驱动）、VLC（用 Music）、MiniWoB（内置）
 
+### MobileWorld 对标集合（与 AndroidWorld 清单分开）
+
+官方 `mw info app` 返回 20 项：15 个 GUI 应用为 Calendar、Camera、Chrome、Clock、Contacts、Docreader、
+Files、Gallery、Mail、Maps、Mastodon、Mattermost、Messages、Settings、Taodian；其余
+`MCP-Amap/Github/arXiv/jina/stockstar` 是工具服务，不是 GUI 应用，不能计入遍历完成数。
+MobileWorld 使用自己的容器镜像、应用后端和快照，不能用本节 AndroidWorld seeded AVD 的同名应用结果替代。
+
 ---
 
 ## 二、桌面端（OSWorld / GNOME）

@@ -113,6 +113,11 @@ owner-centered 合同的 fresh js1 Clock run
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
+
+MobileWorld 的显式实验入口为 `tools/mobileworld_external_env.py`：框架和 Luna transport 在宿主机运行，连接调用方
+已启动的官方容器转发 ADB serial；它不接管容器、AVD、后端或快照生命周期，也不改变默认 AndroidWorld 入口。
+官方 `mw info app` 的 20 项中只有 15 项是 GUI 应用，5 项 `MCP-*` 是工具服务，不进入 GUI 遍历队列。每个应用的
+结果、图审计和问题记录相互独立；该入口的离线适配测试不等于任何 MobileWorld live 应用已完成遍历。
 v5 的结构持久化仍保持父引用真值：磁盘中的 `RegionVariant` 只保存
 `variant_id + region_id`，Occurrence、Element、Operation 和 CanonicalOperation 的父引用是结构真值；
 Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在加载后统一重建。当前 v3 账本仍可

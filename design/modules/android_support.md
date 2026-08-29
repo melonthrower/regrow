@@ -69,14 +69,26 @@ Android controller 连接时，第三方 loader 的 INFO 日志不得输出整�
 `loader.load(config)` 期间临时把 absl verbosity 提升到 WARNING，并在 `finally` 恢复；历史日志若已
 暴露凭据仍需轮换凭据并限制/清理日志。
 
+## MobileWorld 外部 ADB 入口
+
+`tools/mobileworld_external_env.py` 是显式实验入口，用于把模块化 Explore Kernel 连接到调用方已经启动的
+MobileWorld 容器模拟器。它不创建、停止、清数据或恢复容器/AVD，只控制命令行指定的转发 ADB serial；容器生命周期、
+后端和初始快照仍由官方 MobileWorld CLI 所有。Luna transport 在宿主机运行并读取既有 Git-ignored 私有 YAML，
+API key 不复制进容器。
+
+该工具只列官方 15 个 GUI 应用；`MCP-Amap/Github/arXiv/jina/stockstar` 是工具服务，不冒充可遍历 GUI 应用。
+每个 app 单独输出一个模块化账本和 completion，顺序运行器必须在每个 app 后独立检查 Region/Operation 重复、
+owner、Transition、滚动、gap 和 token，不能把“队列跑完”当成全部应用完成。`docreader` 没有官方直接 launcher
+映射，必须从 live 镜像解析真实打开路径后才能运行，不能猜包名。
+
 ## 验证
 
-离线边界由 `tools/test_architecture_boundaries.py` 覆盖；loader 日志 guard 由
+离线边界由 `tests/test_architecture_boundaries.py` 覆盖；loader 日志 guard 由
 `python -B tools/test_android_env_log_guard.py` 覆盖（2 tests，OK）。2026-07-12 对 queue runner 运行
 `bash -n ops/run_mobile_queue_traverse.sh` 通过；这只是静态语法验证。真机修改还需在调试台核对
 screenshot、grounding、动作、落地状态、attempt、commit 与完成证书。
 
-2026-07-12 另运行 `python -B tools/test_visual_stitch.py`，合成回归证明 6 帧动态 Android 系统栏只保留一个 top 和一个 bottom copy、composite seam 中系统 provenance 行为 0，且 middle tile 的人造系统元素被全部过滤而三个 app 元素全保留；`python -B tools/test_stitch_node_integration.py` 也 PASS，覆盖 short/tall 引擎接线、tiled merge 和 viewport 坐标回映。`test_system_ui_band.py`、`test_architecture_boundaries.py` 和相关 `py_compile` 同样通过。以上均是本机离线/合成验证，未启动 emulator 或真实 VLM，不能替代 Android Settings live 认证。
+2026-07-12 另运行 `python -B tools/test_visual_stitch.py`，合成回归证明 6 帧动态 Android 系统栏只保留一个 top 和一个 bottom copy、composite seam 中系统 provenance 行为 0，且 middle tile 的人造系统元素被全部过滤而三个 app 元素全保留；`python -B tools/test_stitch_node_integration.py` 也 PASS，覆盖 short/tall 引擎接线、tiled merge 和 viewport 坐标回映。`test_system_ui_band.py`、`test_architecture_boundaries.py` 和相关 `py_compile` 的逐次结果以对应变更日志为准。以上均是本机离线/合成验证，未启动 emulator 或真实 VLM，不能替代 Android Settings live 认证。
 
 2026-07-12 popup 门禁离线运行 `python -B tools/test_popup_surface_guard.py` 通过，覆盖 active-surface 解析/元素绑定、0 swipe static ledger 和点击前 overlay 存续核对；相关 modal/rebind/run-state 测试亦通过。本批次没有操作 emulator，也没有调用真实 VLM，不能替代 Notifications 排序菜单的 live 复测。
 

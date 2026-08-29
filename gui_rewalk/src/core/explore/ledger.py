@@ -35,8 +35,10 @@ class ExplorationLedger:
     stores accepted records, and exposes deterministic queries.
     """
 
-    schema = "modular_exploration.v4"
-    legacy_schemas = frozenset({"modular_exploration.v3"})
+    schema = "modular_exploration.v5"
+    legacy_schemas = frozenset({
+        "modular_exploration.v3", "modular_exploration.v4",
+    })
 
     def __init__(self) -> None:
         self.pages: Dict[str, Page] = {}
@@ -377,6 +379,7 @@ class ExplorationLedger:
         if raw.get("schema") not in {cls.schema, *cls.legacy_schemas}:
             raise ValueError("unsupported modular exploration ledger schema")
         ledger = cls()
+        ledger.schema = str(raw.get("schema") or cls.schema)
         collections: Iterable[tuple[str, Type[Any], str]] = (
             ("pages", Page, "page_id"),
             ("states", PageState, "state_id"),

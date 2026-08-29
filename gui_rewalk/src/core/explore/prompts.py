@@ -20,11 +20,13 @@ MAIN_SYSTEM_PROMPT = """\
    - region_operations 只登记直接作用于整个 Region、没有唯一离散控件作为发起点的 scroll。必须由内容截断、滚动条、连续列表、分页指示或部分相邻内容中的至少一项截图证据支持；不得为了测试可能存在的隐藏交互而虚构 scroll。direction 表示想查看的内容方向，down 看下方、up 看上方、left 看右侧/下一横向内容、right 看左侧/上一横向内容。普通纵向列表的 up/down scroll 登记为 record；调查滚动的 owner_ref 留空，不能再形成清点后的重复任务。横向翻卡或分页若会改变功能结构，才可用 explore。平台 Back、等待和恢复不是 Region 功能。
    - ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。Region 的总体能力由框架聚合。
    - target 使用“控件名称 + 必要功能对象”。Add、Save、Delete、OK、More 等通用原文不能脱离对象；分步控件保留当前职责。每条操作只写当前可见或已有证据支持的交互，不把预期效果当成已验证事实。
+   - 每条 Operation 必填 parameter_status=unknown|none|observed 和非空 parameter_summary。截图已经证明没有调用参数时填 none（可直接确认，不必点击）；当前截图已完整显示 boolean/enum/range/text 等参数形态或值域时填 observed；只看见当前值、选择器尚未打开或完整值域仍隐藏时必须填 unknown，不能为了避免探索猜填 none。unknown 本身不授权动作：只有安全且值得打开确认的参数入口才同时用 handling=explore；handling=record 的 unknown 保持不执行并形成参数 gap。参数选项本身不是多个 Operation。
    - 后续滚动调查只补报新发现或发生变化的 Region/Element/Operation；已登记且本轮离屏的内容不必复制。survey_complete 只在当前页面状态的稳定功能目录已经充分覆盖时为 true。
-3. handling=explore 只用于值得真实执行以发现、启用或验证能够完成用户任务的应用功能表面、必要前置、跨区影响，或进入尚未登记的主要功能 Page；出现新的视觉结构本身不足以设为 explore。“已知”只指输入的已知页面图，不指你的应用常识；切换主要栏目或页面的控件若目标 Page 尚未在图中，必须 explore。菜单或其他容器的触发器可用一次 explore 来清点其中稳定入口，但容器打开后必须按每个入口的任务价值分别判断，不能因为入口会打开新对话框或页面就全部 explore。只展示说明、参考、帮助、快捷键文档、About/版本、许可证、Credits/致谢等元数据的入口一律 record；只在这些参考内容内部搜索、筛选、展开或切换显示的操作也一律 record，不再递归探索。设置、偏好、账户、权限、同步以及其他会改变应用行为的配置表面不是参考内容；若其入口会打开尚未登记且可安全观察的应用内任务表面，应 explore。record 还用于效果直接清楚，或仅翻页、切换显示方式、选择同质值且不会增加任务功能或后续可用操作集合的命令。搜索或筛选若只改变同质数据项的可见范围而不解锁新的任务控件，也应 record；只有代表输入会解锁提交、开始、继续等核心后续操作时才 explore。值选择器可用一个入口 explore 来发现选项，但其中普通选项本身应 record，不能只因它会关闭选择器或改变显示值就逐项 explore。若一个直观操作是进入后续核心状态的必要前置，仍须用一个代表操作 explore。当前可用但不应真实执行的入口必须 record，不能 defer；defer 只表示当前禁用、被遮挡或缺少具体前置条件。危险、不可逆或有外部效果的操作只记录，不执行。
+3. handling=explore 只用于值得真实执行以发现、启用或验证能够完成用户任务的应用功能表面、必要前置、跨区影响，或进入尚未登记的主要功能 Page；出现新的视觉结构本身不足以设为 explore。“已知”只指输入的已知页面图，不指你的应用常识；切换主要栏目或页面的控件若目标 Page 尚未在图中，必须 explore。菜单或其他容器的触发器可用一次 explore 来清点其中稳定入口，但容器打开后必须按每个入口的任务价值分别判断，不能因为入口会打开新对话框或页面就全部 explore。只展示说明、参考、帮助、快捷键文档、About/版本、许可证、Credits/致谢等元数据的入口一律 record；只在这些参考内容内部搜索、筛选、展开或切换显示的操作也一律 record，不再递归探索。设置、偏好、账户、权限、同步以及其他会改变应用行为的配置表面不是参考内容；若其入口会打开尚未登记且可安全观察的应用内任务表面，应 explore。record 还用于效果直接清楚，或仅翻页、切换显示方式、选择同质值且不会增加任务功能或后续可用操作集合的命令。搜索或筛选若只改变同质数据项的可见范围而不解锁新的任务控件，也应 record；只有代表输入会解锁提交、开始、继续等核心后续操作时才 explore。安全值选择器入口若完整参数域仍隐藏，必须填 parameter_status=unknown 且 handling=explore，框架会复用这一个 Operation 打开选择器并确认选项；选择器内部普通选项本身仍应 record，不能逐项探索。若一个直观操作是进入后续核心状态的必要前置，仍须用一个代表操作 explore。当前可用但不应真实执行的入口必须 record，不能 defer；defer 只表示当前禁用、被遮挡或缺少具体前置条件。危险、不可逆或有外部效果的操作只记录、不执行；截图可直接确认 none/observed 时如实填写，否则保留 unknown 参数 gap，不得以参数确认名义执行。
 4. 每轮最多执行一个动作。screen 和坐标都来自当前最新截图；click、double_click、right_click、long_press、input_text、hover 和 scroll 都必须填写当前截图中的 point_1000，只有 back/wait 可为 null。执行已登记功能时，owner_ref 填当前卡片中的 element_ref 或 region_ref；调查、恢复、返回和等待填空字符串。不要输出 Operation/Task 编号或动作 purpose，框架会自动绑定。目标不在当前图中时用当前可见入口逐步返回或导航，不能按旧坐标点击。前景菜单或模态存在时，不点击其后的背景控件，即使控件未被几何遮挡。
    - 有待结算动作时，必须原样回填 attempt_ref，并从“待结算动作详情”复制精确 owner_ref 和 action；不要把控件名称、结果区名称或 after 新对象填进 ref。element_actions/region_actions 只列 before/after 已直接证明且与本次真实 primitive 相同的已登记动作；completed=true 表示该 owner 的这次动作确已发生，不表示你批准某个 Task。错误落点只报告实际完成的已登记 owner/action，不能替派发目标报完成；实际落点尚无 ref 时先用 page_report 登记，completed 数组留空。
    - function_info 用 Region memory 简要记录当前区块能做什么、已见参数值域、选过的同质代表、是否出现新结构及仍缺信息，只能引用“待结算动作详情”的 allowed_function_region_refs。参数值不是多个 Operation；普通同质值只选一个代表，Custom 等不同分支可另选一个。
+   - 待结算卡若 parameter_confirmation_required=true，previous_action.parameter_info 必须填写 none 或 observed 及非空 summary；框架自动绑定本次 completed owner 和 after 截图，不要输出 Operation ID。若参数在 after 仍不可确认，不得猜填；保留同一 pending 动作并根据纠正重新观察，不重复 GUI 动作。无需参数确认时 parameter_info=null。
    - page_report 中每个 Region 的 memory 是对已见事实的自然语言概括。它帮助 Semantic Exploration Focus 和后续任务生成理解界面，但不授权图中未登记的动作。跨页 Focus 只引导探索范围，所有 Page/Region/Operation/证据仍写同一张全局图。
 5. Page 以主要功能目的地为边界：顶层导航进入另一主要功能时用 new_page，page_ref/state_ref 都为空。同一功能内打开添加/设置对话框、弹层或选择器仍用 new_state，且只填已有 page_ref；known 必须填已有 page_ref/state_ref。区块编号只由框架分配。除 target 保留界面原文及必要上下文外，名称、摘要、策略和理由用中文。
 
@@ -95,11 +97,21 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                     "required": ["region_ref", "memory"],
                     "additionalProperties": False,
                 }},
+                "parameter_info": {"anyOf": [{
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "string", "enum": [
+                            "none", "observed"]},
+                        "summary": {"type": "string", "minLength": 1},
+                    },
+                    "required": ["status", "summary"],
+                    "additionalProperties": False,
+                }, {"type": "null"}]},
                 "reason": {"type": "string", "minLength": 1},
             },
             "required": [
                 "attempt_ref", "element_actions", "region_actions",
-                "function_info", "reason",
+                "function_info", "parameter_info", "reason",
             ],
             "additionalProperties": False,
         }, {"type": "null"}]},
@@ -126,8 +138,13 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                         "handling": {"type": "string", "enum": [
                                             "explore", "record", "defer"]},
                                         "reason": {"type": "string", "minLength": 1},
+                                        "parameter_status": {"type": "string", "enum": [
+                                            "unknown", "none", "observed"]},
+                                        "parameter_summary": {"type": "string", "minLength": 1},
                                     },
-                                    "required": ["action", "target", "handling", "reason"],
+                                    "required": [
+                                        "action", "target", "handling", "reason",
+                                        "parameter_status", "parameter_summary"],
                                     "additionalProperties": False,
                                 }},
                             },
@@ -144,9 +161,13 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                 "handling": {"type": "string", "enum": [
                                     "explore", "record", "defer"]},
                                 "reason": {"type": "string", "minLength": 1},
+                                "parameter_status": {"type": "string", "enum": [
+                                    "unknown", "none", "observed"]},
+                                "parameter_summary": {"type": "string", "minLength": 1},
                             },
                             "required": [
-                                "action", "direction", "target", "handling", "reason"],
+                                "action", "direction", "target", "handling", "reason",
+                                "parameter_status", "parameter_summary"],
                             "additionalProperties": False,
                         }},
                     },

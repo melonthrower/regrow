@@ -158,6 +158,11 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   runtime 在 before Variant 唯一映射本地 Operation；新对象仍只由 `page_report` 提交无编号
   候选并由框架分配 ID。同一 `owner + action + direction` 多 Operation 会被拒绝，参数值域写
   Region memory。该实现有本地测试，仍需固定 Prompt 的 Luna-only live 验收。
+- [ ] 验证 Operation 参数确认合同：新 v5 run 的每个 Operation 必须显式为
+  `none/observed/unknown`；直接可见的无参数和参数域不执行，安全隐藏选择器只执行一个入口，
+  普通参数值不逐项建立 Operation。`record + unknown` 必须保留参数 gap 且不能扩大动作授权。
+  当前实现和离线聚焦测试已完成；只有新的移动 Clock supervised live pilot 完成参数覆盖审计后，
+  才能标记本项实现验收，最终 Luna-only acceptance 仍单独保留。
 - [x] 用 `Semantic Exploration Focus` 作为 scheduler/context projection：当前 Page、Region、
   目标操作和同 Page Region memory 形成自然语言嵌套焦点；全局图、ID、Operation 和证据仍只有
   一份，不新增持久 Task/子图。Region memory 同时投影到正式 Region bundle，供后续指令生成

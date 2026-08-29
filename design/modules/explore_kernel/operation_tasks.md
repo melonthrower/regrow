@@ -55,6 +55,14 @@ failed -> failed，cancelled -> cancelled，并清除指向该 Task 的 current 
 参数值不是 Task：选择器入口是一个 Operation，值域和代表行为写 Region memory。明显不同的 Custom
 分支可形成一个额外代表入口或显露的新 Region。
 
+## 参数确认调度
+
+v5 参数确认不新增 Task 类型：`unknown + explore` 复用原 `explore_operation`，动作后的
+`parameter_info` 与 completed owner 一起结算；`unknown + record` 不创建任务，只产生
+`parameter_unknown` logical gap。任一 canonical binding 已有 `none/observed` 即关闭该逻辑参数 gap。
+对 v5，逻辑 Operation 的所有 binding 都仍为 `unknown` 时，即使 Operation 已 recorded、任务队列为空，
+也不能得到 complete。
+
 ## Completion
 
 对外 logical task 和 gap 仍按 `canonical Region + CanonicalOperation` 聚合。任一 binding 有 verified

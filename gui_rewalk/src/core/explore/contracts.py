@@ -11,6 +11,7 @@ SCREEN_IDENTITIES = frozenset({
     "new_page", "new_state", "known", "uncertain",
 })
 OPERATION_HANDLING = frozenset({"explore", "record", "defer"})
+PARAMETER_STATUSES = frozenset({"unknown", "none", "observed"})
 ACTION_KINDS = frozenset({
     "click", "double_click", "right_click", "long_press", "input_text",
     "hover", "scroll", "back", "wait",
@@ -52,6 +53,8 @@ class OperationReport:
     handling: str
     reason: str
     direction: str = ""
+    parameter_status: str = "unknown"
+    parameter_summary: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,12 +101,19 @@ class FunctionInfoUpdate:
 
 
 @dataclass(frozen=True)
+class ParameterInfoUpdate:
+    status: str
+    summary: str
+
+
+@dataclass(frozen=True)
 class PreviousActionReport:
     attempt_ref: str
     reason: str
     element_actions: Sequence[CompletedElementAction] = ()
     region_actions: Sequence[CompletedRegionAction] = ()
     function_info: Sequence[FunctionInfoUpdate] = ()
+    parameter_info: Optional[ParameterInfoUpdate] = None
     outcome: str = ""
     task_result: str = ""
     visible_result: str = ""
@@ -193,6 +203,15 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 handling = "record"
             if handling not in OPERATION_HANDLING:
                 raise ValueError("operation.handling is invalid")
+            if not _text(operation_raw.get("parameter_status")):
+                raise ValueError("operation.parameter_status is required")
+            if not _text(operation_raw.get("parameter_summary")):
+                raise ValueError("operation.parameter_summary is required")
+            parameter_status = _text(
+                operation_raw.get("parameter_status"), limit=30,
+            ).casefold()
+            if parameter_status not in PARAMETER_STATUSES:
+                raise ValueError("operation.parameter_status is invalid")
             if action not in ACTION_KINDS:
                 raise ValueError("operation.action is invalid")
             if owner == "element" and action in {"scroll", "back", "wait"}:
@@ -212,6 +231,11 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 handling=handling,
                 reason=_text(operation_raw.get("reason"), required=True),
                 direction=direction,
+                parameter_status=parameter_status,
+                parameter_summary=_text(
+                    operation_raw.get("parameter_summary"),
+                    required=True,
+                ),
             )
 
         elements: List[ElementReport] = []
@@ -310,12 +334,30 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
                     item.get("region_ref"), required=True, limit=40),
                 memory=_text(item.get("memory"), required=True),
             ))
+        parameter_info_raw = raw.get("parameter_info")
+        parameter_info = None
+        if parameter_info_raw is not None:
+            if not isinstance(parameter_info_raw, Mapping):
+                raise ValueError(
+                    "previous_action.parameter_info must be an object or null")
+            status = _text(
+                parameter_info_raw.get("status"), required=True, limit=30,
+            ).casefold()
+            if status not in {"none", "observed"}:
+                raise ValueError(
+                    "previous_action.parameter_info.status is invalid")
+            parameter_info = ParameterInfoUpdate(
+                status=status,
+                summary=_text(
+                    parameter_info_raw.get("summary"), required=True),
+            )
         return PreviousActionReport(
             attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
             reason=_text(raw.get("reason"), required=True),
             element_actions=tuple(element_actions),
             region_actions=tuple(region_actions),
             function_info=tuple(function_info),
+            parameter_info=parameter_info,
         )
 
     # Legacy parser support for saved fixtures. The live schema no longer
@@ -478,6 +520,7 @@ def parse_turn(
 __all__ = [
     "ACTION_KINDS", "ACTION_PURPOSES", "CURRENT_TASK_RESULTS", "AgentTurn", "ActionRequest",
     "CompletedElementAction", "CompletedRegionAction", "FunctionInfoUpdate",
+    "ParameterInfoUpdate",
     "ElementReport", "OperationReport", "PageReport", "PreviousActionReport", "RegionReport",
     "ScreenReport", "parse_turn",
 ]

@@ -181,9 +181,27 @@ def settle_completed_actions(
             raise ValueError(
                 f"function_info Region {item.region_ref} is not in the source State")
         memory_updates.append((region, item.memory))
+    unique_refs = tuple(dict.fromkeys(operation_refs))
+    if report.parameter_info is not None and len(unique_refs) != 1:
+        raise ValueError(
+            "parameter confirmation requires exactly one completed owner")
+    if len(unique_refs) == 1:
+        operation = ledger.operations[unique_refs[0]]
+        info = report.parameter_info
+        if operation.parameter_status == "unknown" and info is None:
+            raise ValueError(
+                "parameter confirmation is required before settling this Operation")
+        if info is not None:
+            if (operation.parameter_status not in {"unknown", info.status}):
+                raise ValueError(
+                    "parameter confirmation conflicts with saved evidence")
+            operation.parameter_status = info.status
+            operation.parameter_summary = info.summary
+            if (attempt.after_ref
+                    and attempt.after_ref not in operation.parameter_evidence_refs):
+                operation.parameter_evidence_refs.append(attempt.after_ref)
     for region, memory in memory_updates:
         region.memory = memory
-    unique_refs = tuple(dict.fromkeys(operation_refs))
     task_refs = _mark_done(ledger, unique_refs, reason=report.reason)
     return SettlementResult(unique_refs, task_refs)
 

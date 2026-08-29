@@ -38,8 +38,9 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
             f"先导航到操作来源，再探索 {region.name if region else operation.region_id} "
             f"的 {owner} 中“{operation.action}{direction} {operation.target}”"
         )
+    verb = "确认参数" if operation.parameter_status == "unknown" else "探索"
     return (
-        f"探索 {region.name if region else operation.region_id} 的 {owner} 中“"
+        f"{verb} {region.name if region else operation.region_id} 的 {owner} 中“"
         f"{operation.action}{direction} {operation.target}”"
     )
 
@@ -133,6 +134,10 @@ def current_page_record(
                     "status": operation.status,
                     "reason": operation.reason,
                     "result": operation.result,
+                    "parameter_status": operation.parameter_status,
+                    "parameter_summary": operation.parameter_summary,
+                    "parameter_evidence_refs": list(
+                        operation.parameter_evidence_refs),
                 } for operation in ledger.element_operations(
                     element.element_id)],
             })
@@ -153,6 +158,10 @@ def current_page_record(
                 "status": operation.status,
                 "reason": operation.reason,
                 "result": operation.result,
+                "parameter_status": operation.parameter_status,
+                "parameter_summary": operation.parameter_summary,
+                "parameter_evidence_refs": list(
+                    operation.parameter_evidence_refs),
             } for operation in ledger.variant_operations(variant.variant_id)
               if operation.scope == "region"],
         })
@@ -223,12 +232,20 @@ def pending_action_record(
     if attempt is None:
         return {}
     action = attempt.action
+    operation = ledger.operations.get(str(action.get("operation_ref") or ""))
     return {
         "attempt_ref": attempt.attempt_id,
         "kind": str(action.get("kind") or ""),
         "owner_ref": str(action.get("owner_ref") or ""),
         "target": str(action.get("target") or ""),
         "direction": str(action.get("direction") or ""),
+        "parameter_confirmation_required": bool(
+            operation is not None
+            and operation.parameter_status == "unknown"),
+        "parameter_status": (
+            operation.parameter_status if operation is not None else ""),
+        "parameter_summary": (
+            operation.parameter_summary if operation is not None else ""),
         "allowed_function_region_refs": [
             occurrence.region_id
             for occurrence in ledger.state_occurrences(

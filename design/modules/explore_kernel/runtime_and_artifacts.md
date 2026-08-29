@@ -103,10 +103,12 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 
 ## 当前产物
 
-- `exploration_ledger.json`：`modular_exploration.v4` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、
+- `exploration_ledger.json`：`modular_exploration.v5` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、
   Region 级 CanonicalOperation、Element/Region owner 的 Variant 本地 Operation、任务、动作和连接。磁盘中的 Variant
   只保存 `variant_id/region_id`；可由父引用反推的反向列表在加载后重建。loader 兼容直接前序 v3 并忽略其反向列表，
   不改写历史文件；
+  v5 Operation 另保存 `parameter_status/parameter_summary/parameter_evidence_refs`；v3/v4 旧账本保留原
+  schema，只读加载时缺字段显示为 unknown，但不追溯生成历史参数 gap；
 - `events.jsonl`：按序保存结构更新、动作和恢复事实；
 - `screenshots/`：每轮完整截图；
 - `action_attempts/<attempt>/before.png|after.png`：动作证据；
@@ -117,6 +119,8 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
   `tasks` 按 State survey 与 canonical Operation 逻辑任务计数，`task_bindings` 保留本地 Task 数，`gaps` 对同一 canonical
   Region/Operation 的跨 Stage binding 只显示一次。已验证 binding 会关闭该逻辑 gap，但不删除其他 Stage 的失败证据。
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
+  `modular_entries.json` 按 canonical entry 聚合参数状态、说明和截图证据引用；这些自然语言候选不改写
+  capability induction 的 formal parameter binding 规则；
   `modular_regions.json` 的每个 Region group 另带自然语言 `memory`，供后续指令生成检索；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 

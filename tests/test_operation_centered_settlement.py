@@ -63,6 +63,7 @@ def _ledger() -> ExplorationLedger:
         "o1", "r1", "click", "Alarms tab", "active",
         source_occurrence_ids=["ro1"], variant_id="rv1",
         canonical_operation_id="co1", element_id="el1",
+        parameter_status="none", parameter_summary="无参数",
     )
     ledger.canonical_operations["co1"] = CanonicalOperation(
         "co1", "r1", "click", "Alarms tab", ["o1"])
@@ -117,7 +118,7 @@ def test_model_contract_uses_owner_actions_not_task_results_or_route():
 
     assert set(previous["properties"]) == {
         "attempt_ref", "element_actions", "region_actions",
-        "function_info", "reason",
+        "function_info", "parameter_info", "reason",
     }
     assert "owner_ref" in action["properties"]
     assert "purpose" not in action["properties"]
@@ -147,6 +148,7 @@ def test_new_model_contract_parses_completed_actions_and_owner_ref():
             "function_info": [{
                 "region_ref": "r1", "memory": "顶部导航可切换主要功能。",
             }],
+            "parameter_info": None,
             "reason": "闹钟页面已经出现。",
         },
         "page_report": None,
@@ -177,6 +179,7 @@ def test_region_action_maps_by_current_variant_and_direction():
         "o2", "r1", "scroll", "Alarm list", "pending",
         source_occurrence_ids=["ro1"], variant_id="rv1",
         canonical_operation_id="co2", scope="region", direction="down",
+        parameter_status="observed", parameter_summary="direction=down",
     )
 
     assert resolve_action_operation(
@@ -316,6 +319,7 @@ def test_opportunistic_owner_completion_keeps_current_focus_task_active():
         "o2", "r1", "click", "Timer tab", "pending",
         source_occurrence_ids=["ro1"], variant_id="rv1",
         canonical_operation_id="co2", element_id="el2",
+        parameter_status="none", parameter_summary="无参数",
     )
     ledger.canonical_operations["co2"] = CanonicalOperation(
         "co2", "r1", "click", "Timer tab", ["o2"])
@@ -388,6 +392,9 @@ def test_pending_context_echoes_exact_dispatched_owner_and_allowed_regions():
         "owner_ref": "el1",
         "target": "Alarms tab",
         "direction": "",
+        "parameter_confirmation_required": False,
+        "parameter_status": "none",
+        "parameter_summary": "无参数",
         "allowed_function_region_refs": ["r1"],
     }
     assert "operation_ref" not in record

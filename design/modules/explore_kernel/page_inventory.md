@@ -87,6 +87,14 @@ Operation 的 target 必须保留区分命令身份所需的最小功能对象�
 但它们所属的稳定 Region 仍可复用。相反，翻月或 Cancel 等直接职责不随步骤变化的操作可由 Reviewer 跨 Variant 配对。
 `defer` 不是低优先级分类：当前可用但不值得探索的命令应使用 `record`。
 
+## 参数确认
+
+每条 Operation 必填 `parameter_status=unknown|none|observed` 与非空说明。截图可直接证明
+无参数或完整参数域时分别填 `none/observed`，框架把本轮清单截图作为证据，不要求点击。
+只见当前值或参数域仍隐藏时填 `unknown`；安全入口若需要打开确认还必须明确
+`handling=explore`。`record + unknown` 保持不执行并留下参数 gap，危险、外部或不可逆入口
+不会因参数确认获得新授权。参数选项仍不建立独立 Operation。
+
 ## 写入规则
 
 同一 State 的后续调查帧只做加性合并：本轮未重报的旧 Region、Element 或 Operation 保留；结构真的物质变化仍由位置模块登记新 State。

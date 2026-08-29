@@ -26,6 +26,8 @@ recover 状态分类。`route` 因而只是一种框架连接语义，不是 Lun
 - `element_actions`：实际 primitive 直接完成的已登记 Element 动作；
 - `region_actions`：实际完成的 Region scroll 及方向；
 - `function_info`：更新既有 Region 的自然语言 memory；
+- `parameter_info`：仅在 pending 卡要求参数确认时，以 `none/observed + summary` 更新本次
+  completed owner；框架自动绑定 Operation 和 after screenshot；
 - `reason`：短的可见依据。
 
 动态上下文同时回显该 pending Attempt 的精确 `kind/owner_ref/target/direction`，以及允许更新 memory
@@ -48,6 +50,8 @@ grounding、改用其他可见 owner、恢复动作或继续目标 Operation。�
 
 没有 completed owner 时，框架只按前后图变化记录 `no_effect` 或 `uncertain`，不猜测成功。重复
 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
+未知参数的 Operation 即使 completed owner 正确，也必须先通过参数确认再结算；报告缺失或冲突时
+保留同一 pending Attempt，下一轮只修正报告，不重新执行真实动作。
 
 ## Transition
 

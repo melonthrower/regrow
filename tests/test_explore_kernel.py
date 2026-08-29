@@ -51,7 +51,13 @@ from gui_rewalk.src.core.explore.runtime import (
     run as run_exploration,
 )
 from gui_rewalk.src.core.explore.scope import ScopeGuard
-from gui_rewalk.src.core.explore.status import known_graph, render_status_bar
+from gui_rewalk.src.core.explore.settlement import settle_completed_actions
+from gui_rewalk.src.core.explore.status import (
+    current_page_record,
+    known_graph,
+    pending_action_record,
+    render_status_bar,
+)
 from gui_rewalk.src.core.explore.tasks import (
     TaskScheduler,
     directed_state_distances,
@@ -476,14 +482,35 @@ def _turn(
         *, screen, page_report=None, previous=None, action=None,
         current_task_result=None, finish=False):
     if page_report is not None:
+        def parameterized(operation):
+            return {
+                "parameter_status": "none",
+                "parameter_summary": "无参数",
+                **operation,
+            }
+
         normalized_regions = []
         for region in page_report["regions"]:
             if "operations" not in region:
-                normalized_regions.append(region)
+                normalized_regions.append({
+                    **region,
+                    "elements": [{
+                        **element,
+                        "operations": [
+                            parameterized(operation)
+                            for operation in element["operations"]
+                        ],
+                    } for element in region.get("elements", [])],
+                    "region_operations": [
+                        parameterized(operation)
+                        for operation in region.get("region_operations", [])
+                    ],
+                })
                 continue
             element_operations = []
             region_operations = []
             for operation in region["operations"]:
+                operation = parameterized(operation)
                 if operation["action"] == "scroll":
                     region_operations.append({
                         **operation,
@@ -561,6 +588,357 @@ def _report(*, include_start=True):
         "survey_complete": True,
         "coverage_note": "当前页面无需滚动，全部稳定区块已清点。",
     }
+
+
+def test_operation_report_requires_parameter_confirmation_fields():
+    raw = _turn(screen=_new_screen(), page_report=_report())
+    operation = raw["page_report"]["regions"][0]["elements"][0]["operations"][0]
+    operation.pop("parameter_status")
+    operation.pop("parameter_summary")
+
+    with pytest.raises(ValueError, match="parameter_status"):
+        parse_turn(raw, has_pending_action=False)
+
+
+def test_operation_report_parses_observed_parameter_summary():
+    raw = _turn(screen=_new_screen(), page_report=_report())
+    operation = raw["page_report"]["regions"][0]["elements"][0]["operations"][0]
+    operation.update(
+        parameter_status="observed",
+        parameter_summary="可选 Digital、Analog；未逐项执行",
+    )
+
+    parsed = parse_turn(raw, has_pending_action=False)
+    report = parsed.page_report.regions[0].elements[0].operations[0]
+
+    assert report.parameter_status == "observed"
+    assert report.parameter_summary == "可选 Digital、Analog；未逐项执行"
+
+
+def test_previous_action_parses_owner_bound_parameter_info():
+    parsed = parse_turn(_turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "element_actions": [{
+                "element_ref": "el1",
+                "action": "click",
+                "completed": True,
+            }],
+            "region_actions": [],
+            "function_info": [],
+            "parameter_info": {
+                "status": "observed",
+                "summary": "可选 Control volume、Snooze、Dismiss",
+            },
+            "reason": "选择器已经打开并显示完整值域。",
+        },
+    ), has_pending_action=True)
+
+    assert parsed.previous_action.parameter_info.status == "observed"
+    assert parsed.previous_action.parameter_info.summary == (
+        "可选 Control volume、Snooze、Dismiss")
+
+
+def _parameter_ledger(parameter_status, *, handling="record"):
+    ledger = ExplorationLedger()
+    screen = parse_turn(
+        _turn(screen=_new_screen(), page_report={
+            "regions": [],
+            "survey_complete": True,
+            "coverage_note": "位置夹具。",
+        }),
+        has_pending_action=False,
+    ).screen
+    bound = bind_screen(
+        ledger, screen, screenshot_ref="screenshots/parameter-source.png")
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "name": "参数设置",
+            "summary": "包含一个参数化设置。",
+            "memory": "当前值可见，完整值域待确认。",
+            "elements": [{
+                "name": "Volume buttons",
+                "operations": [{
+                    "action": "click",
+                    "target": "选择音量按钮行为",
+                    "handling": handling,
+                    "reason": "打开选择器确认完整参数域。",
+                    "parameter_status": parameter_status,
+                    "parameter_summary": (
+                        "完整值域尚未观察"
+                        if parameter_status == "unknown" else "无参数"
+                    ),
+                }],
+            }],
+            "region_operations": [],
+        }],
+        "survey_complete": True,
+        "coverage_note": "参数设置已登记。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+    applied = apply_page_report(bound.ledger, state_id="s1", report=report)
+    assert applied.ok
+    return applied.ledger
+
+
+def test_unknown_record_operation_remains_non_executable_parameter_gap():
+    ledger = _parameter_ledger("unknown", handling="record")
+    operation = next(iter(ledger.operations.values()))
+
+    assert operation.status == "recorded"
+    assert operation.parameter_status == "unknown"
+    assert operation.parameter_evidence_refs == []
+    assert ledger.operation_task(operation.operation_id) is None
+    assert TaskScheduler.gaps(ledger) == [
+        f"{operation.canonical_operation_id} parameter_unknown: "
+        "完整值域尚未观察"
+    ]
+
+
+def test_unknown_explore_operation_is_pending_for_one_parameter_probe():
+    ledger = _parameter_ledger("unknown", handling="explore")
+    operation = next(iter(ledger.operations.values()))
+
+    assert operation.status == "pending"
+    assert ledger.operation_task(operation.operation_id).status == "pending"
+
+
+def test_direct_none_confirmation_is_recorded_with_inventory_screenshot():
+    ledger = _parameter_ledger("none", handling="record")
+    operation = next(iter(ledger.operations.values()))
+
+    assert operation.status == "recorded"
+    assert operation.parameter_status == "none"
+    assert operation.parameter_evidence_refs == [
+        "screenshots/parameter-source.png"]
+    assert ledger.operation_task(operation.operation_id) is None
+
+
+def test_incremental_parameter_confirmation_uses_current_inventory_frame():
+    ledger = _parameter_ledger("unknown", handling="record")
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "name": "参数设置",
+            "summary": "包含一个参数化设置。",
+            "memory": "已经观察完整参数域。",
+            "elements": [{
+                "name": "Volume buttons",
+                "operations": [{
+                    "action": "click",
+                    "target": "选择音量按钮行为",
+                    "handling": "record",
+                    "reason": "参数已经从当前截图确认。",
+                    "parameter_status": "observed",
+                    "parameter_summary": "Control volume、Snooze、Dismiss",
+                }],
+            }],
+            "region_operations": [],
+        }],
+        "survey_complete": True,
+        "coverage_note": "参数设置已补充。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+
+    applied = apply_page_report(
+        ledger,
+        state_id="s1",
+        report=report,
+        screenshot_ref="screenshots/current-inventory.png",
+    )
+
+    assert applied.ok
+    operation = next(iter(applied.ledger.operations.values()))
+    assert operation.parameter_status == "observed"
+    assert operation.parameter_evidence_refs == [
+        "screenshots/current-inventory.png"]
+
+
+def _pending_parameter_attempt(ledger):
+    operation = next(iter(ledger.operations.values()))
+    task = ledger.operation_task(operation.operation_id)
+    attempt = ActionAttempt(
+        attempt_id="a1",
+        task_id=task.task_id,
+        source_state_id="s1",
+        purpose="execute",
+        action={
+            "kind": "click",
+            "owner_ref": operation.element_id,
+            "operation_ref": operation.operation_id,
+        },
+        before_ref="action_attempts/a1/before.png",
+        after_ref="action_attempts/a1/after.png",
+    )
+    ledger.attempts[attempt.attempt_id] = attempt
+    return operation, attempt
+
+
+def _owner_previous(parameter_info, *, function_info=None):
+    return parse_turn(_turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "element_actions": [{
+                "element_ref": "el1",
+                "action": "click",
+                "completed": True,
+            }],
+            "region_actions": [],
+            "function_info": function_info or [],
+            "parameter_info": parameter_info,
+            "reason": "真实点击已打开参数选择器。",
+        },
+    ), has_pending_action=True).previous_action
+
+
+def test_unknown_operation_rejects_settlement_without_parameter_info():
+    ledger = _parameter_ledger("unknown", handling="explore")
+    operation, attempt = _pending_parameter_attempt(ledger)
+
+    with pytest.raises(ValueError, match="parameter confirmation"):
+        settle_completed_actions(
+            ledger, attempt, _owner_previous(None))
+
+    assert operation.status == "pending"
+    assert operation.parameter_status == "unknown"
+
+
+def test_settlement_binds_observed_parameters_to_completed_owner():
+    ledger = _parameter_ledger("unknown", handling="explore")
+    operation, attempt = _pending_parameter_attempt(ledger)
+
+    settlement = settle_completed_actions(
+        ledger,
+        attempt,
+        _owner_previous({
+            "status": "observed",
+            "summary": "可选 Control volume、Snooze、Dismiss；未逐项执行",
+        }),
+    )
+
+    assert settlement.operation_refs == (operation.operation_id,)
+    assert operation.status == "verified"
+    assert operation.parameter_status == "observed"
+    assert operation.parameter_summary == (
+        "可选 Control volume、Snooze、Dismiss；未逐项执行")
+    assert operation.parameter_evidence_refs == [
+        "action_attempts/a1/after.png"]
+
+
+def test_conflicting_parameter_confirmation_is_rejected():
+    ledger = _parameter_ledger("none", handling="explore")
+    operation, attempt = _pending_parameter_attempt(ledger)
+    region = next(iter(ledger.regions.values()))
+    old_memory = region.memory
+
+    with pytest.raises(ValueError, match="conflicts"):
+        settle_completed_actions(
+            ledger,
+            attempt,
+            _owner_previous({
+                "status": "observed",
+                "summary": "出现了一个参数列表",
+            }, function_info=[{
+                "region_ref": region.region_id,
+                "memory": "不应在冲突结算中写入。",
+            }]),
+        )
+
+    assert operation.parameter_status == "none"
+    assert region.memory == old_memory
+
+
+def test_v5_completion_reports_one_canonical_parameter_gap():
+    ledger = _parameter_ledger("unknown")
+    operation = next(iter(ledger.operations.values()))
+
+    gaps = TaskScheduler.gaps(ledger)
+
+    assert gaps == [
+        f"{operation.canonical_operation_id} parameter_unknown: "
+        "完整值域尚未观察"
+    ]
+
+
+def test_legacy_v4_load_does_not_retroactively_create_parameter_gap(tmp_path):
+    ledger = _parameter_ledger("unknown")
+    path = tmp_path / "legacy.json"
+    payload = ledger.snapshot()
+    payload["schema"] = "modular_exploration.v4"
+    for operation in payload["operations"]:
+        operation.pop("parameter_status", None)
+        operation.pop("parameter_summary", None)
+        operation.pop("parameter_evidence_refs", None)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = ExplorationLedger.load(path)
+
+    assert loaded.schema == "modular_exploration.v4"
+    assert next(iter(loaded.operations.values())).parameter_status == "unknown"
+    assert not any("parameter_unknown" in gap
+                   for gap in TaskScheduler.gaps(loaded))
+
+
+def test_parameter_confirmation_is_projected_to_canonical_entry():
+    ledger = _parameter_ledger("unknown")
+    operation = next(iter(ledger.operations.values()))
+    operation.parameter_status = "observed"
+    operation.parameter_summary = "可选 Control volume、Snooze、Dismiss"
+    operation.parameter_evidence_refs = ["screenshots/selector.png"]
+
+    entries, _ = _entry_snapshot(ledger, _projected_region_names(ledger))
+    entry = entries["entries"][0]
+
+    assert entry["parameter_status"] == "observed"
+    assert entry["parameter_summaries"] == [
+        "可选 Control volume、Snooze、Dismiss"]
+    assert entry["parameter_evidence_refs"] == ["screenshots/selector.png"]
+
+
+def test_parameter_status_is_visible_in_page_and_pending_cards():
+    ledger = _parameter_ledger("unknown", handling="explore")
+    operation, attempt = _pending_parameter_attempt(ledger)
+
+    page_operation = current_page_record(ledger)["regions"][0][
+        "elements"][0]["operations"][0]
+    pending = pending_action_record(ledger, attempt.attempt_id)
+
+    assert page_operation["parameter_status"] == "unknown"
+    assert page_operation["parameter_summary"] == "完整值域尚未观察"
+    assert pending["parameter_confirmation_required"] is True
+    assert pending["parameter_status"] == "unknown"
+
+
+def test_response_schema_requires_operation_and_pending_parameter_fields():
+    page_report = RESPONSE_SCHEMA["properties"]["page_report"]["anyOf"][0]
+    region = page_report["properties"]["regions"]["items"]
+    element_operation = region["properties"]["elements"]["items"][
+        "properties"]["operations"]["items"]
+    region_operation = region["properties"]["region_operations"]["items"]
+    previous = RESPONSE_SCHEMA["properties"]["previous_action"]["anyOf"][0]
+
+    assert "parameter_status" in element_operation["required"]
+    assert "parameter_summary" in element_operation["required"]
+    assert "parameter_status" in region_operation["required"]
+    assert "parameter_summary" in region_operation["required"]
+    assert "parameter_info" in previous["required"]
+    assert previous["properties"]["parameter_info"]["anyOf"][0][
+        "properties"]["status"]["enum"] == ["none", "observed"]
+
+
+def test_unknown_parameter_task_view_requires_one_confirmation_action():
+    ledger = _parameter_ledger("unknown", handling="explore")
+    operation = next(iter(ledger.operations.values()))
+    task = ledger.operation_task(operation.operation_id)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+
+    view = runtime._task_view(task)
+
+    assert view["parameter_status"] == "unknown"
+    assert view["parameter_summary"] == "完整值域尚未观察"
+    assert view["parameter_confirmation_required"] is True
 
 
 def _seed_ledger():
@@ -682,7 +1060,7 @@ def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     ledger.save(path)
     saved = json.loads(path.read_text(encoding="utf-8"))
 
-    assert saved["schema"] == "modular_exploration.v4"
+    assert saved["schema"] == "modular_exploration.v5"
     assert set(saved["region_variants"][0]) == {"variant_id", "region_id"}
     assert not ({
         "operation_ids", "occurrence_ids", "variant_ids",
@@ -822,11 +1200,13 @@ def test_logical_tasks_group_same_canonical_operation_across_states():
     ledger.operations["o1"] = Operation(
         operation_id="o1", region_id="r1", action="click",
         target="Stopwatch 页签", status="deferred",
-        canonical_operation_id="co1")
+        canonical_operation_id="co1",
+        parameter_status="none", parameter_summary="无参数")
     ledger.operations["o2"] = Operation(
         operation_id="o2", region_id="r1", action="click",
         target="Stopwatch 页签", status="pending",
-        canonical_operation_id="co1")
+        canonical_operation_id="co1",
+        parameter_status="none", parameter_summary="无参数")
     ledger.tasks["survey-s1"] = Task(
         task_id="survey-s1", kind="survey_page", status="done",
         state_id="s1", created_seq=1)
@@ -852,11 +1232,13 @@ def test_verified_binding_closes_logical_gap_but_keeps_failed_evidence():
     ledger.operations["o1"] = Operation(
         operation_id="o1", region_id="r1", action="click",
         target="Stopwatch 页签", status="failed",
-        canonical_operation_id="co1", result="旧 Stage 执行失败")
+        canonical_operation_id="co1", result="旧 Stage 执行失败",
+        parameter_status="none", parameter_summary="无参数")
     ledger.operations["o2"] = Operation(
         operation_id="o2", region_id="r1", action="click",
         target="Stopwatch 页签", status="verified",
-        canonical_operation_id="co1", result="另一 Stage 已验证")
+        canonical_operation_id="co1", result="另一 Stage 已验证",
+        parameter_status="none", parameter_summary="无参数")
     ledger.tasks["t1"] = Task(
         task_id="t1", kind="explore_operation", status="failed",
         state_id="s1", operation_id="o1", reason="旧 Stage 执行失败",
@@ -880,7 +1262,8 @@ def test_deferred_bindings_remain_one_logical_gap_for_final_recheck():
         ledger.operations[operation_id] = Operation(
             operation_id=operation_id, region_id="r1", action="click",
             target="World 页签", status="deferred",
-            canonical_operation_id="co1")
+            canonical_operation_id="co1",
+            parameter_status="none", parameter_summary="无参数")
         ledger.tasks[task_id] = Task(
             task_id=task_id, kind="explore_operation", status="deferred",
             state_id=f"s{index}", operation_id=operation_id,
@@ -2364,7 +2747,7 @@ def test_contract_allows_empty_input_text():
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
     assert "仅翻页、切换显示方式、选择同质值" in MAIN_SYSTEM_PROMPT
     assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT
-    assert "普通选项本身应 record" in MAIN_SYSTEM_PROMPT
+    assert "普通选项本身仍应 record" in MAIN_SYSTEM_PROMPT
     assert "调查、恢复、返回和等待填空字符串" in MAIN_SYSTEM_PROMPT
     assert "不要输出 Operation/Task 编号或动作 purpose" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT

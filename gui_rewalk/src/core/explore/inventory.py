@@ -135,6 +135,7 @@ def _accept_operation(
     scope: str,
     element: Optional[Element],
     allow_single_action_rebind: bool,
+    screenshot_ref: str,
 ) -> Operation:
     element_id = element.element_id if element is not None else ""
     operation = _find_operation(
@@ -165,6 +166,10 @@ def _accept_operation(
         scope=scope,
         direction=report.direction,
     )
+    parameter_evidence_ref = (
+        screenshot_ref or ledger.states[state_id].screenshot_ref
+        if report.parameter_status in {"none", "observed"} else ""
+    )
     if operation is None:
         operation_id = ledger.mint("operation")
         operation = Operation(
@@ -178,6 +183,10 @@ def _accept_operation(
             scope=scope,
             element_id=element_id,
             direction=report.direction,
+            parameter_status=report.parameter_status,
+            parameter_summary=report.parameter_summary,
+            parameter_evidence_refs=(
+                [parameter_evidence_ref] if parameter_evidence_ref else []),
         )
         ledger.operations[operation_id] = operation
         ledger.regions[occurrence.region_id].operation_ids.append(operation_id)
@@ -200,6 +209,22 @@ def _accept_operation(
         operation.canonical_operation_id = canonical_operation_id
     else:
         operation.reason = report.reason
+        previous_parameter_status = operation.parameter_status
+        if (operation.parameter_status not in {
+                "unknown", report.parameter_status}
+                and report.parameter_status != "unknown"):
+            raise ValueError(
+                "operation parameter confirmation conflicts with saved evidence")
+        if operation.parameter_status == "unknown":
+            operation.parameter_status = report.parameter_status
+            operation.parameter_summary = report.parameter_summary
+        if (parameter_evidence_ref
+                and parameter_evidence_ref not in operation.parameter_evidence_refs):
+            operation.parameter_evidence_refs.append(parameter_evidence_ref)
+        if (previous_parameter_status == "unknown"
+                and operation.status in {"pending", "deferred", "recorded"}
+                and operation.attempt_count == 0):
+            operation.status = desired
     if occurrence.occurrence_id not in operation.source_occurrence_ids:
         operation.source_occurrence_ids.append(occurrence.occurrence_id)
     operation.variant_id = variant.variant_id
@@ -221,6 +246,7 @@ def apply_page_report(
     *,
     state_id: str,
     report: PageReport,
+    screenshot_ref: str = "",
 ) -> InventoryResult:
     """Merge one current-frame inventory update transactionally.
 
@@ -323,6 +349,7 @@ def apply_page_report(
                     allow_single_action_rebind=(action_counts[
                         (_key(operation_report.action),
                          _key(operation_report.direction))] == 1),
+                    screenshot_ref=screenshot_ref,
                 )
 
         action_counts: dict[Tuple[str, str], int] = {}
@@ -357,6 +384,7 @@ def apply_page_report(
                 allow_single_action_rebind=(action_counts[
                     (_key(operation_report.action),
                      _key(operation_report.direction))] == 1),
+                screenshot_ref=screenshot_ref,
             )
 
     reported_survey_complete = bool(report.survey_complete)

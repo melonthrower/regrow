@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-28
+最后更新：2026-08-29
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -63,7 +63,11 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 不会修改 CC Switch、Codex 配置或通用环境变量。该开关只替换模型传输，不改变账本、调度、Region 身份或动作守卫。
 请求在尚未返回模型回复时遇到 `requests.RequestException` 会立即重试一次；第二次仍失败则原样报告
 `environment_failure` 并停止，不无限重试。未收到模型决策就不会投递 GUI action，因此该重试不重复业务动作。
-`modular_exploration.v4` 延续 v3 的 owner 合同：ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
+`modular_exploration.v5` 延续 v4 的 owner 合同，并为每个 Variant-local Operation 持久化
+`parameter_status=unknown|none|observed`、非空 `parameter_summary` 和框架附加的截图证据引用。
+无参数或当前截图已完整显示参数域时可直接确认，不要求点击；安全且参数域仍隐藏的入口由 Luna
+显式使用 `handling=explore + unknown` 执行一次，`record + unknown` 不扩大动作授权但形成
+`parameter_unknown` completion gap。ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。
 主 Agent 的 `handling=explore` 只用于发现、启用或验证能够完成用户任务的应用功能表面及必要前置；新的视觉结构本身不再
@@ -109,7 +113,7 @@ owner-centered 合同的 fresh js1 Clock run
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
-v4 的结构持久化仍保持父引用真值：磁盘中的 `RegionVariant` 只保存
+v5 的结构持久化仍保持父引用真值：磁盘中的 `RegionVariant` 只保存
 `variant_id + region_id`，Occurrence、Element、Operation 和 CanonicalOperation 的父引用是结构真值；
 Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在加载后统一重建。当前 v3 账本仍可
 只读加载并忽略其中可能陈旧的反向列表，v1/v2 不新增迁移层，历史 artifacts 不改写。Region 的可选
@@ -158,7 +162,7 @@ Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新�
 已验证路线；当前 State 有可执行本地 binding 时必须使用该 binding，远端 Operation 不冒充本地证据。
 
 待结算动作必须精确回填 `previous_action.attempt_ref`。主 Agent 只列 before/after 直接证明的
-`element_actions/region_actions` 和 `function_info`；框架校验 completed owner 与实际 primitive 一致、在 before
+`element_actions/region_actions`、`function_info` 和 owner-bound `parameter_info`；框架校验 completed owner 与实际 primitive 一致、在 before
 Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派生 Task 和重复 canonical binding。模型不再输出
 `outcome/task_result/current_task_result/corrected_target`。候选外 owner、动作或方向冲突、错误落点和歧义 fail closed。
 没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。
@@ -168,7 +172,10 @@ pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 sou
 不接受 completed owner、不验证 Operation、不建 Transition，保留来源位置并清空 confirmed frame，下一轮
 只依据最新截图重新识别；这样 Page identity 门禁不会变成无上限纠正循环。
 
-每个 Region 新增自然语言 `memory`，概括功能、当前状态、可见参数值域、同质代表、是否显露不同结构和 gap。
+每个 Region 保留自然语言 `memory`，概括功能、当前状态、可见参数值域、同质代表、是否显露不同结构和 gap。
+v5 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构化参数确认状态与说明，框架把清单当前帧或
+动作 after 帧附为证据；同一 CanonicalOperation 任一 binding 已 `none/observed` 即满足逻辑参数覆盖，
+其余 Variant 的原始 unknown 仍保留，不伪装成逐 Variant 验证。
 memory 投影到当前页面卡、Semantic Focus 与 `modular_regions.json`，只供检索和后续指令生成理解；它不授权
 Operation，也不替代 Capability 的前置条件、effect、对象 binding 或成功谓词。参数值不逐项建立 Operation；
 同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation，普通值只选一个代表。

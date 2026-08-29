@@ -328,6 +328,24 @@ class TaskScheduler:
             gaps.append(
                 f"{canonical_id} explore_operation "
                 f"bindings={binding_ids}: {status}")
+        if ledger.schema == "modular_exploration.v5":
+            for identity in ledger.canonical_operations.values():
+                bindings = [
+                    ledger.operations[operation_id]
+                    for operation_id in identity.operation_ids
+                    if operation_id in ledger.operations
+                ]
+                if not bindings or any(
+                        operation.parameter_status in {"none", "observed"}
+                        for operation in bindings):
+                    continue
+                summary = next((
+                    operation.parameter_summary for operation in bindings
+                    if operation.parameter_summary
+                ), "参数尚未确认")
+                gaps.append(
+                    f"{identity.canonical_operation_id} parameter_unknown: "
+                    f"{summary}")
         return gaps
 
 

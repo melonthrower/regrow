@@ -10,6 +10,7 @@ OPEN_TASK_STATES = frozenset({"pending", "active", "deferred"})
 FINAL_TASK_STATES = frozenset({"done", "failed", "cancelled"})
 OPEN_OPERATION_STATES = frozenset({"pending", "active", "deferred"})
 FINAL_OPERATION_STATES = frozenset({"verified", "recorded", "failed", "cancelled"})
+PARAMETER_STATUSES = frozenset({"unknown", "none", "observed"})
 
 
 @dataclass
@@ -102,6 +103,9 @@ class Operation:
     scope: str = "element"
     element_id: str = ""
     direction: str = ""
+    parameter_status: str = "unknown"
+    parameter_summary: str = ""
+    parameter_evidence_refs: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -165,6 +169,7 @@ __all__ = [
     "ActionAttempt", "CanonicalOperation", "Element", "FINAL_OPERATION_STATES",
     "FINAL_TASK_STATES", "HistoryItem", "OPEN_OPERATION_STATES",
     "OPEN_TASK_STATES", "Operation",
+    "PARAMETER_STATUSES",
     "Page", "PageState", "Region", "RegionOccurrence", "RegionVariant",
     "Task", "Transition", "record_dict",
 ]

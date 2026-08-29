@@ -1,12 +1,13 @@
 # 模块化探索内核索引
 
-最后更新：2026-08-28
+最后更新：2026-08-29
 
-状态：2026-08-28 已把模型侧任务结算改为 owner-centered 合同：Luna 只选当前
-Element/Region owner、回填 completed owner action 与 Region memory；框架绑定本地 Operation 并派生
-Task/completion。Semantic Exploration Focus 只投影全局图，不新增持久图或任务类型。该合同已有离线
-聚焦验证；提交 `d69a7d99` 已完成 Codex 监督的 fresh Luna Clock live acceptance，固定合同的
-无监督 Luna-only run 仍未执行。
+状态：2026-08-29 已在 owner-centered 合同上增加 Operation 参数确认：Luna 只选当前
+Element/Region owner、回填 completed owner action、Region memory 与本轮参数信息；框架绑定本地
+Operation 并派生 Task/completion。每条新 Operation 同时填 `unknown|none|observed` 与参数说明；
+只有安全 `unknown + explore` 复用原 Operation 动作取证，`record + unknown` 只形成 gap。
+Semantic Exploration Focus 只投影全局图，不新增持久图或任务类型。参数合同已有离线聚焦验证；
+新的移动 Clock live 重跑尚未完成，不能用 `d69a7d99` 的旧 v4 证据替代。
 
 ## 目标
 
@@ -130,7 +131,8 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 ## Variant 持久化边界
 
 - 运行时继续使用 Region、RegionVariant、Element、Operation 和 CanonicalOperation 的便捷双向索引。
-- `exploration_ledger.json` 的 v4 磁盘真值只保存不可反推的记录及其父引用；`RegionVariant` 只含
+- `exploration_ledger.json` 的 v5 磁盘真值只保存不可反推的记录及其父引用；Operation 另保存参数
+  确认状态、说明和证据 refs，`RegionVariant` 只含
   `variant_id/region_id`。Region、Variant、Element 和 CanonicalOperation 的反向成员列表不重复落盘。
 - `ExplorationLedger.load()` 从 Occurrence、Element、Operation 和 CanonicalOperation 的父引用重建反向索引；
   v3 账本可加载并忽略陈旧反向列表。该兼容只覆盖直接前序 v3，不为历史 v1/v2 增加迁移层。

@@ -140,6 +140,23 @@ def _entry_snapshot(
                     "verified", "recorded", "failed", "cancelled")
                 if any(item.status == status for item in page_bindings)
             ), page_bindings[0].status)
+            parameter_status = (
+                "observed" if any(
+                    item.parameter_status == "observed"
+                    for item in page_bindings) else
+                "none" if any(
+                    item.parameter_status == "none"
+                    for item in page_bindings) else "unknown"
+            )
+            parameter_summaries = list(dict.fromkeys(
+                item.parameter_summary for item in page_bindings
+                if item.parameter_summary
+            ))
+            parameter_evidence_refs = list(dict.fromkeys(
+                evidence_ref
+                for item in page_bindings
+                for evidence_ref in item.parameter_evidence_refs
+            ))
             entries.append({
                 "entry_id": entry_id,
                 "canonical_operation_ref": identity.canonical_operation_id,
@@ -158,6 +175,9 @@ def _entry_snapshot(
                 "source_state_id": unique_states[0],
                 "source_state_ids": unique_states,
                 "task_eligible": False,
+                "parameter_status": parameter_status,
+                "parameter_summaries": parameter_summaries,
+                "parameter_evidence_refs": parameter_evidence_refs,
             })
             for operation_id, state_ids in record[
                     "operation_state_ids"].items():

@@ -240,6 +240,13 @@ class ExplorationRuntime:
                 "direction": operation.direction if operation else "",
                 "target": operation.target if operation else "",
                 "known_reason": operation.reason if operation else "",
+                "parameter_status": (
+                    operation.parameter_status if operation else ""),
+                "parameter_summary": (
+                    operation.parameter_summary if operation else ""),
+                "parameter_confirmation_required": bool(
+                    operation is not None
+                    and operation.parameter_status == "unknown"),
             })
             source_states = sorted(task_source_states(self.ledger, task))
             result["source_state_refs"] = source_states
@@ -269,6 +276,14 @@ class ExplorationRuntime:
                     "完成必要的局部准备，再执行原操作。若复查后确认没有可行"
                     "路线或前置，使用 current_task_result=failed 记录原因并释放"
                     "任务，不能再次 deferred。"
+                )
+            elif (operation is not None
+                    and operation.parameter_status == "unknown"):
+                result["instruction"] = (
+                    "当前 Operation 的完整参数域尚未确认。本轮只执行这一个已登记"
+                    " owner 来打开选择器或参数表面；下一轮根据 before/after 在 "
+                    "previous_action.parameter_info 填 none 或 observed 及完整自然语言"
+                    "说明。普通同质参数只记录值域和一个代表，不逐项执行。"
                 )
             else:
                 result["instruction"] = (
@@ -2196,6 +2211,7 @@ class ExplorationRuntime:
                     self.ledger,
                     state_id=self.ledger.current_state_id,
                     report=page_report,
+                    screenshot_ref=frame_ref,
                 )
                 if not inventory.ok:
                     self.correction = inventory.issue

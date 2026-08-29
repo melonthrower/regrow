@@ -44,6 +44,10 @@ Capability 的前置条件、effect、对象 binding 或成功谓词。
 `Custom...` 等明显不同分支可另选一个。框架拒绝同一 Variant 中同一
 `owner + action + direction` 的多个 Operation，值域必须进入 Region memory。
 
+v5 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary`。`none/observed`
+可直接来自当前截图；`unknown` 只表达仍缺证据，不自动授权动作。安全选择器使用
+`handling=explore + unknown`，危险或不应执行的入口保持 `record`，参数未知则如实留下 gap。
+
 ## 动作请求
 
 模型动作只有 GUI primitive 和 owner：
@@ -90,6 +94,9 @@ Capability 的前置条件、effect、对象 binding 或成功谓词。
 Variant 唯一映射。错误落点只可完成实际命中的已登记 owner，不会完成原派发 Operation。
 模型必须从 pending 详情复制 ref，不能把控件名称、结果区名称或 after 新对象名称当成 ref；
 `function_info` 只能引用 pending 卡列出的 source Region refs。
+当 pending 卡标记 `parameter_confirmation_required=true` 时，`parameter_info` 必须为
+`none/observed` 与非空 summary；它由框架绑定 completed owner，不含 Operation ID。无需参数确认时为
+`null`。缺失或冲突时同一 pending Attempt 保留，Luna只修正报告，不重复 GUI 动作。
 映射成功后框架自动把本地 Operation 标为 verified、关闭其派生 Task，并复用现有
 CanonicalOperation 去重合同。一次动作可顺手完成另一个 owner；Attempt/History 仍归当前
 Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的 Operation Task，原 Focus

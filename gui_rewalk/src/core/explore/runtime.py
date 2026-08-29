@@ -852,6 +852,7 @@ class ExplorationRuntime:
         payload: Dict[str, Any] = {
             "current_regions": [],
             "known_region_candidates": [],
+            "source_transition": None,
         }
         for occurrence in self.ledger.state_occurrences(state_id):
             if occurrence.region_id not in current_region_ids:
@@ -889,6 +890,44 @@ class ExplorationRuntime:
             state_id=state_id,
             current_region_ids=current_region_ids,
         )
+        source_candidate: Optional[tuple[str, str]] = None
+        for transition in reversed(self.ledger.transitions):
+            if transition.target_state_id != state_id:
+                continue
+            attempt = self.ledger.attempts.get(transition.attempt_id)
+            if attempt is None:
+                continue
+            operation_ref = str(attempt.action.get("operation_ref") or "")
+            operation = self.ledger.operations.get(operation_ref)
+            if operation is None:
+                continue
+            source_occurrence = next((
+                self.ledger.occurrences[occurrence_id]
+                for occurrence_id in operation.source_occurrence_ids
+                if (occurrence_id in self.ledger.occurrences
+                    and self.ledger.occurrences[occurrence_id].state_id
+                    == attempt.source_state_id)
+            ), None)
+            if source_occurrence is None:
+                continue
+            source_candidate = (
+                operation.region_id, source_occurrence.occurrence_id)
+            payload["source_transition"] = {
+                "attempt_ref": attempt.attempt_id,
+                "source_state_ref": attempt.source_state_id,
+                "target_state_ref": state_id,
+                "source_region_ref": operation.region_id,
+                "operation_ref": operation.operation_id,
+                "action": operation.action,
+                "target": operation.target,
+                "visible_result": (
+                    attempt.visible_result or transition.visible_result),
+            }
+            break
+        if source_candidate is not None:
+            shortlisted = [source_candidate] + [
+                item for item in shortlisted if item[0] != source_candidate[0]
+            ]
         for region_id, occurrence_id in shortlisted:
             region = self.ledger.regions[region_id]
             occurrence = self.ledger.occurrences[occurrence_id]
@@ -937,6 +976,7 @@ class ExplorationRuntime:
             candidate_region_count=len(payload["known_region_candidates"]),
             candidate_state_count=len(state_image_number),
             candidate_state_limit=2,
+            source_candidate_included=source_candidate is not None,
         )
         return payload, screenshots, allowed
 

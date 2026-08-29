@@ -9,6 +9,7 @@ from gui_rewalk import run_visual_traversal
 from gui_rewalk.src.core.explore.agent import (
     CodexExplorerAgent,
     QwenExplorerAgent,
+    REGION_IDENTITY_PROMPT,
 )
 from gui_rewalk.src.core.explore.anchors import (
     capture_click_anchor,
@@ -1964,6 +1965,9 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
     assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
     assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
     assert "重复列表或网格默认形成一个 Region" in MAIN_SYSTEM_PROMPT
+    assert "即使内联显示在列表成员内部" in MAIN_SYSTEM_PROMPT
+    assert "完整任务上下文" in MAIN_SYSTEM_PROMPT
+    assert "即使内联显示在列表成员内部" in REGION_IDENTITY_PROMPT
     assert "Add、Save、Delete、OK、More" in MAIN_SYSTEM_PROMPT
     assert "控件名称 + 必要功能对象" in MAIN_SYSTEM_PROMPT
 
@@ -4031,6 +4035,73 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
         "direction": "",
         "verified_result": "",
     }]
+
+
+def test_region_identity_payload_always_includes_incoming_source_region():
+    ledger = _seed_ledger()
+    source_operation = next(iter(ledger.operations.values()))
+    source_operation.status = "verified"
+    source_operation.result = "展开代表项后显露独立编辑功能。"
+    ledger.pages["p2"] = Page(
+        page_id="p2", name="Editor", summary="独立编辑页面", state_ids=["s2"])
+    ledger.states["s2"] = PageState(
+        state_id="s2", page_id="p2", name="编辑状态", summary="完整编辑功能",
+        screenshot_ref="screenshots/current.png", region_occurrence_ids=["ro2"],
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.regions["r2"] = Region(
+        region_id="r2", name="对象编辑功能", summary="一组独立编辑操作",
+        occurrence_ids=["ro2"], variant_ids=["rv2"],
+    )
+    ledger.region_variants["rv2"] = RegionVariant(
+        variant_id="rv2", region_id="r2", occurrence_ids=["ro2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        occurrence_id="ro2", region_id="r2", state_id="s2",
+        name="对象编辑功能", summary="一组独立编辑操作",
+        variant_id="rv2",
+    )
+    ledger.attempts["a1"] = ActionAttempt(
+        attempt_id="a1", task_id="t1", source_state_id="s1",
+        purpose="execute", action={
+            "kind": "click", "operation_ref": source_operation.operation_id,
+        }, before_ref="before.png", after_ref="after.png",
+        outcome="success", visible_result="展开代表项后显露独立编辑功能。",
+        target_state_id="s2",
+    )
+    ledger.transitions.append(Transition(
+        transition_id="e1", source_state_id="s1", target_state_id="s2",
+        attempt_id="a1", action={
+            "kind": "click", "operation_ref": source_operation.operation_id,
+        }, visible_result="展开代表项后显露独立编辑功能。",
+    ))
+
+    class _Artifacts:
+        @staticmethod
+        def read(relative_path):
+            return str(relative_path).encode("utf-8")
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.artifacts = _Artifacts()
+
+    payload, screenshots, allowed = runtime._region_identity_payload(
+        state_id="s2", current_region_ids=["r2"],
+        current_screenshot=b"current")
+
+    assert allowed == {source_operation.region_id}
+    assert payload["known_region_candidates"][0]["known_region_ref"] == (
+        source_operation.region_id)
+    assert payload["source_transition"] == {
+        "attempt_ref": "a1",
+        "source_state_ref": "s1",
+        "target_state_ref": "s2",
+        "source_region_ref": source_operation.region_id,
+        "operation_ref": source_operation.operation_id,
+        "action": "click",
+        "target": source_operation.target,
+        "visible_result": "展开代表项后显露独立编辑功能。",
+    }
+    assert screenshots == [b"current", b"screenshots/first.png"]
 
 
 def test_region_review_ignores_comparison_ref_for_separate_decision():

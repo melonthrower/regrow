@@ -13,6 +13,9 @@
    `Main Content` 名称若没有相同的非通用操作，不进入候选，避免把不同主要功能对象的内容区误合并。
    同一个 canonical Region 若在多个候选 State 都有 occurrence，最终只发送一个 Variant，并按已选 State 的
    邻居/同 Page 优先级选择，而不让编号更早的跨 Page Variant 在同分时覆盖它。
+   当前 State 若由一条带本地 Operation 的真实 Transition 到达，该 Operation 的来源 Region/Occurrence 不受上述
+   两个代表 State 上限约束，作为必带 `source_transition` 候选发送；它用于判断新 Region 是否由来源操作显露，
+   不表示来源与结果应复用。
 2. 输入当前完整截图、shortlist 候选区块所在 State 的代表截图，以及两边区块的名称、Variant 编号、摘要和本 Variant
    的完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短
    `verified_result`；没有该 State 的真实结果就留空。文字 shortlist 只控制 Reviewer 看什么，不自行决定 Region 身份。
@@ -26,6 +29,9 @@
 Reviewer 与主 Agent 都把 Region 定义为共享局部上下文和变化边界的功能组件。控件数量、面积、边框和留白都不是硬判据；
 单按钮功能表面可以是完整 Region。“成员”只在它确实依属更大可见组件且没有独立变化边界时才否决；例如无独立边界的重复列表项仍只是列表 Region 的 Element。
 Region 名称中的展开、折叠、选中或具体数据只描述 Variant，不证明新的全局身份。
+普通展开只显示更多被动内容时遵守该原则；代表项展开若显露一组共同出现/消失、服务于该对象并可独立完成用户任务的
+完整任务上下文，即使内联显示，也属于新的结果 Region。Reviewer 应结合 `source_transition` 返回
+`separate / trigger_or_result / known_operation_reveals_current`，来源列表与结果编辑表面的 Operation 不配对。
 
 位置、形状、主题、相似布局和部分同名操作都不能单独证明相同。多个当前小区块若只是把一个已知完整组件拆开，
 只有它们合起来确实重构该完整组件时才可共同复用；单个片段不能借此复用完整组件，代码随后合并合法组的 occurrence。

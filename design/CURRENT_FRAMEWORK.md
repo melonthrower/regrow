@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-29
+最后更新：2026-08-30
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -144,10 +144,12 @@ ActionAttempt；模型不再输出 `purpose/operation_ref`。一次动作若顺�
 保持 active，不再召回模型侧候选或接收 `satisfied_operation_refs`。同一前置 owner 在当前 Focus 中执行但
 没有 State 进展后，相同 operation/action/direction/text 且点位距离不超过 25/1000 的近重复会被拒绝；
 明显改变点位仍可真实重新定位。绕行动作继续进入当前 Focus 的最近动作与尝试预算。
-2026-08-22 的真实移动 Clock 连续试跑已覆盖菜单、展开列表与日期选择器：
-菜单保持独立，展开条目与其余折叠条目共同重构同一 Alarm List Variant，跨 Variant 的应用栏、底部导航和日期控件
-只凭完整截图完成 canonical Operation 身份配对。该 run 后续停在声音长列表的清点累积合同，状态仍是 `partial`，
-不能替代既有移动端闭合验收。
+Region 边界区分普通展示变化与独立任务表面：列表成员只增加被动信息、同质字段或原有操作时保持列表 Region Variant；
+若代表项展开后显露一组共同出现/消失、服务于该对象并可独立完成用户任务的完整编辑或详情上下文，即使内联显示在
+列表内部，也登记为独立结果 Region，触发 Element 仍属于来源列表。Region Reviewer 输入会无条件附带进入当前 State
+的真实来源 Region、Operation 和 visible result，作为 `source_transition` 判断
+`separate / trigger_or_result`，不受常规两个候选 State 上限约束。2026-08-22 把展开条目与折叠列表共同重构为单一
+Alarm List Variant 的旧试跑只保留为历史证据，不再代表当前边界。
 Operation 身份使用完整截图中的“动作 + 作用对象 + 直接效果”。创建、提交、保存、删除或应用业务变更的通用按钮必须把
 对象类型或主要目的地计入 target 和 Reviewer 判断，不能把不同对象的 Add/Done/Save/Delete 抽象成同一个“确认”；
 只控制当前同层表面的 Cancel/Close/Back 在直接效果一致时可以共享。桌面 Clock 保存截图的三次正式 Qwen 重放均复用了

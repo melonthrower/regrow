@@ -137,6 +137,12 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   得到 4 Page、13 State、21 Region、127 Element、54 CanonicalOperation/108 local binding、
   16 Transition，`complete/gaps=[]/bundle=compiled`；11 个 Capability，21/21 Region 有 memory。
   该结果证明主框架集成可闭合，但开发期间使用过 Codex 监督，不能替代最终 Luna-only acceptance。
+- [x] 修正内联展开的 Region 边界：普通被动展开仍是来源 Variant；显露一组共同出现/消失、服务于单一对象且
+  可独立完成任务的编辑上下文时建立独立结果 Region，来源 Element/Operation 保持原 owner。Reviewer 的候选输入
+  必带进入当前 State 的真实来源 Region/Operation/visible result，不受普通候选 State 上限约束。聚焦测试为
+  `131 passed`；移动 Clock `a137` 保存截图 Luna 探针返回
+  `separate / trigger_or_result / known_operation_reveals_current`，输入 7,611 tokens。该证据是 saved-frame
+  Prompt/接线验证，不是修改后的 live 遍历或多应用验收。
 - [x] 形成一份最小稳定 Prompt 合同：只定义 Page/State、共享 Region/当前页面版本、
   Element/Region Operation、`known/new/uncertain`、安全边界、前一动作结算、单步语义
   动作和 bounded finish；不让 Luna 分配 ID 或报告 Task 终态。2026-08-28 主框架严格

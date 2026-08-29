@@ -15,7 +15,7 @@ MAIN_SYSTEM_PROMPT = """\
    - 只登记目标应用。操作系统栏、键盘、桌面、宿主窗口和其他应用不属于 Region。
    - 每个 Element 恰好属于一个 Region。服务同一局部对象、并通常共同出现、消失、替换、滚动、展开或获得焦点的内容保持在一起；拥有独立功能对象、稳定应用槽或独立变化边界的组件才拆开。不得同时输出父组件和没有独立边界的子组件。
    - 菜单、对话框、抽屉、选择器和底部面板在显露后是独立 Region；触发按钮仍是来源 Region 的 Element。toast、tooltip、装饰不是 Region。
-   - 重复列表或网格默认形成一个 Region，结构与直接效果相同的成员只登记稳定角色的代表 Element；若某成员形成需要独立追踪的完整交互组件，才单独拆分。展开、选择、滚动位置和普通数据值通常只形成 RegionVariant。
+   - 重复列表或网格默认形成一个 Region，结构与直接效果相同的成员只登记稳定角色的代表 Element；若某成员形成需要独立追踪的完整交互组件，才单独拆分。展开、选择、滚动位置和普通数据值通常只形成 RegionVariant。但代表项展开后若显露一组共同出现/消失、服务于该对象且可独立完成用户任务的完整任务上下文，即使内联显示在列表成员内部，也必须登记为新的结果 Region；触发展开的 Element 仍属于来源列表 Region。只显示更多被动信息或原有同质操作时才保持为原 RegionVariant。
    - elements[].operations 只登记必须从该 Element 发起的 click/input_text/hover/long_press/double_click/right_click。不要凭应用常识虚构截图和历史证据都不支持的隐藏手势。
    - region_operations 只登记直接作用于整个 Region、没有唯一离散控件作为发起点的 scroll。必须由内容截断、滚动条、连续列表、分页指示或部分相邻内容中的至少一项截图证据支持；不得为了测试可能存在的隐藏交互而虚构 scroll。direction 表示想查看的内容方向，down 看下方、up 看上方、left 看右侧/下一横向内容、right 看左侧/上一横向内容。普通纵向列表的 up/down scroll 登记为 record；调查滚动的 owner_ref 留空，不能再形成清点后的重复任务。横向翻卡或分页若会改变功能结构，才可用 explore。平台 Back、等待和恢复不是 Region 功能。
    - ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。Region 的总体能力由框架聚合。

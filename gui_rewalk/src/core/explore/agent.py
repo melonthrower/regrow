@@ -77,9 +77,9 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
 
 
 REGION_IDENTITY_PROMPT = """\
-你判断当前截图中的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是当前完整截图，后续图片是候选所在 State；文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
+你判断当前截图中的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是当前完整截图，后续图片是候选所在 State；文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。输入若含 source_transition，它是进入当前 State 的真实动作及来源 Region，必须用于判断 trigger_or_result，不表示两边应复用。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
 
-Region 是目标应用中共享局部上下文和变化边界的功能组件；Element 是 Region 内拥有明确交互落点的控件。边界由功能对象、稳定应用槽和共同显示/隐藏、替换、滚动、展开或聚焦的变化范围决定，不由面积、边框或控件数量决定。一个只有单个按钮的功能表面仍可是完整 Region；“单成员”不是否决条件。但列表中一个无独立边界的重复成员、表单中一个局部字段，通常只是更大 Region 的 Element；重复列表项共同组成一个列表 Region。同一组件的展开、选中、滚动位置和局部编辑通常只形成 RegionVariant。菜单、对话框、抽屉、选择器或底部面板显露后，若形成独立交互上下文，则是新 Region；触发按钮仍属来源 Region。操作系统栏、键盘、桌面、宿主窗口、其他应用、toast、tooltip 和装饰不属于目标应用 Region。Region 名称必须描述跨 Variant 稳定的功能槽，不能使用 Expanded、Selected、当前数据值或某个成员名称。
+Region 是目标应用中共享局部上下文和变化边界的功能组件；Element 是 Region 内拥有明确交互落点的控件。边界由功能对象、稳定应用槽和共同显示/隐藏、替换、滚动、展开或聚焦的变化范围决定，不由面积、边框或控件数量决定。一个只有单个按钮的功能表面仍可是完整 Region；“单成员”不是否决条件。但列表中一个无独立边界的重复成员、表单中一个局部字段，通常只是更大 Region 的 Element；重复列表项共同组成一个列表 Region。同一组件的展开、选中、滚动位置和普通数据变化通常只形成 RegionVariant。若代表项展开后显露一组共同出现/消失、服务于该对象且可独立完成用户任务的完整任务上下文，即使内联显示在列表成员内部，也属于新的结果 Region；触发展开的 Element 仍属来源列表 Region。菜单、对话框、抽屉、选择器或底部面板显露后，若形成独立交互上下文，也属于新 Region。操作系统栏、键盘、桌面、宿主窗口、其他应用、toast、tooltip 和装饰不属于目标应用 Region。Region 名称必须描述跨 Variant 稳定的功能槽，不能使用 Expanded、Selected、当前数据值或某个成员名称。
 
 component_relation 只报告表面边界：单个当前完整表面与候选满足上述同一性时用 same_complete_component；当前清点若把候选截图中已经完整存在的同一功能表面拆成至少两个列表成员、表单分区或其他局部片段，而这些片段合起来覆盖该表面，就全部用 reconstructing_fragment；只有单个成员或当前片段集合仍未覆盖候选完整表面时用 member_or_subregion；入口相对它显露的新表面用 trigger_or_result；其余用 different_component 或 uncertain。不要为了迁就当前名称而把局部片段解释成完整组件，也不要把同类应用栏、列表、表单或对话框一概视为同一个功能对象。causal_relation 独立报告跨表面因果：候选 Operation 显露当前表面用 known_operation_reveals_current，反向用 current_operation_reveals_known，没有跨表面显露用 none，看不清用 uncertain。verified_result 只作为因果证据。
 

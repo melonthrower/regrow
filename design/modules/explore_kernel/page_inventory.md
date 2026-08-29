@@ -16,6 +16,10 @@ Region 是共享局部上下文和变化边界的功能组件；Element 是 Regi
 共同显示/隐藏、替换、滚动、展开或聚焦的变化范围决定，不由面积、边框或控件数量决定。一个页面只有一个按钮时，该按钮是单个
 Element，它所属的主要功能表面仍是完整 Region。相反，列表中无独立边界的某个重复成员通常只是列表 Region 的 Element，不单独抬升为平级
 Region。toast、tooltip、一次性提示和装饰不登记。Region 名称描述跨 Variant 稳定的功能槽，不使用展开态、选中态或当前数据值。
+列表代表项的普通展开若只增加被动信息、同质字段或原有操作，仍属于列表 Region 的 Variant；若展开后显露一组
+共同出现/消失、服务于该对象并可独立完成用户任务的完整编辑或详情上下文，即使它内联显示在列表成员内部，也必须
+登记为独立结果 Region。触发展开的 Element 继续属于来源列表 Region，两者通过真实 ActionAttempt/Transition 和
+Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 Region 的内部 Operation 挂回来源列表。
 若屏幕底边仍截断应用内容，必须保持 `survey_complete=false` 并用空 `owner_ref` 调查滚动；继续滚动只再出现同质结构和操作时，
 可停止而不必到达数据末尾。
 `survey_complete=false` 表示当前证据仍不够，因此同一轮必须带一个空 `owner_ref` 的调查或恢复动作；只重复提交

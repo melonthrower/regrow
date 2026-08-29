@@ -69,6 +69,8 @@ completed owner 唯一解析出的 Operation，并把 after screenshot 作为证
 其历史 Operation 缺字段时按 `unknown` 显示，但不为未执行的旧 binding 追溯生成参数 gap。
 新 v5 逻辑 Operation 若全部 binding 都为 `unknown`，completion 增加
 `parameter_unknown` gap；不得以 `recorded` 或任务队列为空关闭。
+同一 CanonicalOperation 的 binding 若同时出现 `none` 与 `observed`，completion 增加
+`parameter_conflict` gap；bundle 保留 `parameter_conflict=true`，不能用 observed 优先级掩盖误报。
 
 `current_page_record`、pending card、`modular_entries.json` 和 Region/Entry 上下文显示
 参数状态、summary 和证据引用。Capability induction 仍只把真实 ActionAttempt 中出现的
@@ -84,7 +86,7 @@ completed owner 唯一解析出的 Operation，并把 after screenshot 作为证
 
 ## 验收
 
-离线合同至少证明：必填字段解析、unknown 强制派发、截图直认 none/observed、pending
+离线合同至少证明：必填字段解析、explore-only unknown 派发、record unknown 安全 gap、截图直认 none/observed、pending
 参数结算、冲突拒绝、canonical 参数 gap、旧账本只读兼容和 bundle 投影。随后使用固定
 Prompt 在独立 Android Clock 上运行 Codex-supervised Luna API pilot，单独报告参数覆盖、
 真实动作、重复动作、gap、token/cache 和 bundle；它不替代最终无监督 Luna-only acceptance。

@@ -861,6 +861,31 @@ def test_v5_completion_reports_one_canonical_parameter_gap():
     ]
 
 
+def test_v5_completion_reports_conflicting_canonical_parameter_evidence():
+    ledger = _parameter_ledger("none")
+    first = next(iter(ledger.operations.values()))
+    identity = ledger.canonical_operations[first.canonical_operation_id]
+    second = Operation(
+        operation_id="o-conflict",
+        region_id=first.region_id,
+        action=first.action,
+        target=first.target,
+        status="verified",
+        canonical_operation_id=identity.canonical_operation_id,
+        parameter_status="observed",
+        parameter_summary="可选 Control volume、Snooze、Dismiss",
+        parameter_evidence_refs=["screenshots/selector.png"],
+        source_occurrence_ids=list(first.source_occurrence_ids),
+        variant_id=first.variant_id,
+    )
+    ledger.operations[second.operation_id] = second
+    identity.operation_ids.append(second.operation_id)
+
+    assert TaskScheduler.gaps(ledger) == [
+        f"{identity.canonical_operation_id} parameter_conflict: none,observed"
+    ]
+
+
 def test_legacy_v4_load_does_not_retroactively_create_parameter_gap(tmp_path):
     ledger = _parameter_ledger("unknown")
     path = tmp_path / "legacy.json"
@@ -894,6 +919,32 @@ def test_parameter_confirmation_is_projected_to_canonical_entry():
     assert entry["parameter_summaries"] == [
         "可选 Control volume、Snooze、Dismiss"]
     assert entry["parameter_evidence_refs"] == ["screenshots/selector.png"]
+    assert entry["parameter_conflict"] is False
+
+
+def test_conflicting_parameter_bindings_are_visible_in_bundle_projection():
+    ledger = _parameter_ledger("none")
+    first = next(iter(ledger.operations.values()))
+    identity = ledger.canonical_operations[first.canonical_operation_id]
+    second = Operation(
+        operation_id="o-conflict",
+        region_id=first.region_id,
+        action=first.action,
+        target=first.target,
+        status="verified",
+        canonical_operation_id=identity.canonical_operation_id,
+        parameter_status="observed",
+        parameter_summary="可选 Control volume、Snooze、Dismiss",
+        parameter_evidence_refs=["screenshots/selector.png"],
+        source_occurrence_ids=list(first.source_occurrence_ids),
+        variant_id=first.variant_id,
+    )
+    ledger.operations[second.operation_id] = second
+    identity.operation_ids.append(second.operation_id)
+
+    entries, _ = _entry_snapshot(ledger, _projected_region_names(ledger))
+
+    assert entries["entries"][0]["parameter_conflict"] is True
 
 
 def test_parameter_status_is_visible_in_page_and_pending_cards():

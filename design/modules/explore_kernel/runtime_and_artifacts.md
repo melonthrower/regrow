@@ -120,7 +120,8 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
   Region/Operation 的跨 Stage binding 只显示一次。已验证 binding 会关闭该逻辑 gap，但不删除其他 Stage 的失败证据。
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
   `modular_entries.json` 按 canonical entry 聚合参数状态、说明和截图证据引用；这些自然语言候选不改写
-  capability induction 的 formal parameter binding 规则；
+  capability induction 的 formal parameter binding 规则；none/observed 并存时另写
+  `parameter_conflict=true`，completion 同时保留冲突 gap；
   `modular_regions.json` 的每个 Region group 另带自然语言 `memory`，供后续指令生成检索；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 

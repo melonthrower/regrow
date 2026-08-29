@@ -7,7 +7,9 @@ Element/Region owner、回填 completed owner action、Region memory 与本轮�
 Operation 并派生 Task/completion。每条新 Operation 同时填 `unknown|none|observed` 与参数说明；
 只有安全 `unknown + explore` 复用原 Operation 动作取证，`record + unknown` 只形成 gap。
 Semantic Exploration Focus 只投影全局图，不新增持久图或任务类型。参数合同已有离线聚焦验证；
-新的移动 Clock live 重跑尚未完成，不能用 `d69a7d99` 的旧 v4 证据替代。
+新的移动 Clock supervised live 重跑已产生 v5 参数证据，但因 emulator disappearance 后 resume
+进入 Screensaver external-surface 无动作循环而被 Codex 停止，状态仍是 partial；不能用该 run 或
+`d69a7d99` 的旧 v4 证据替代无监督 acceptance。
 
 ## 目标
 

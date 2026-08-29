@@ -69,9 +69,9 @@
 - Consumes: local Operation parameter confirmation evidence.
 - Produces: canonical entry fields `parameter_status`, `parameter_summaries`, and `parameter_evidence_refs` without changing capability parameterization.
 
-- [ ] Write a failing bundle test showing a canonical entry aggregates one observed binding and retains its evidence refs.
+- [ ] Write failing bundle tests showing a canonical entry aggregates one observed binding, retains its evidence refs, and exposes conflicting none/observed bindings.
 - [ ] Run it and confirm the projection fields are absent.
-- [ ] Add deterministic aggregation to `_entry_snapshot`; keep `_effect_observation.parameter_bindings` unchanged.
+- [ ] Add deterministic aggregation and `parameter_conflict` to `_entry_snapshot`; keep `_effect_observation.parameter_bindings` unchanged.
 - [ ] Run bundle and adjacent capability compilation tests.
 
 ### Task 4: Document and verify the shared contract

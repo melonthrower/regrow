@@ -176,6 +176,8 @@ pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 sou
 v5 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构化参数确认状态与说明，框架把清单当前帧或
 动作 after 帧附为证据；同一 CanonicalOperation 任一 binding 已 `none/observed` 即满足逻辑参数覆盖，
 其余 Variant 的原始 unknown 仍保留，不伪装成逐 Variant 验证。
+若同一 canonical 身份同时出现 `none` 与 `observed`，v5 生成 `parameter_conflict` gap，并在 entry
+投影中显式标记；不能以 observed 优先隐藏跨 Variant 参数误报。
 memory 投影到当前页面卡、Semantic Focus 与 `modular_regions.json`，只供检索和后续指令生成理解；它不授权
 Operation，也不替代 Capability 的前置条件、effect、对象 binding 或成功谓词。参数值不逐项建立 Operation；
 同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation，普通值只选一个代表。

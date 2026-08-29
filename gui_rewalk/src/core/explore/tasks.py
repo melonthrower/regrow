@@ -335,9 +335,16 @@ class TaskScheduler:
                     for operation_id in identity.operation_ids
                     if operation_id in ledger.operations
                 ]
-                if not bindings or any(
-                        operation.parameter_status in {"none", "observed"}
-                        for operation in bindings):
+                parameter_statuses = {
+                    operation.parameter_status for operation in bindings
+                }
+                settled_statuses = parameter_statuses & {"none", "observed"}
+                if len(settled_statuses) > 1:
+                    gaps.append(
+                        f"{identity.canonical_operation_id} "
+                        "parameter_conflict: none,observed")
+                    continue
+                if not bindings or settled_statuses:
                     continue
                 summary = next((
                     operation.parameter_summary for operation in bindings

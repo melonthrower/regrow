@@ -148,6 +148,10 @@ def _entry_snapshot(
                     item.parameter_status == "none"
                     for item in page_bindings) else "unknown"
             )
+            parameter_conflict = (
+                {item.parameter_status for item in page_bindings}
+                >= {"none", "observed"}
+            )
             parameter_summaries = list(dict.fromkeys(
                 item.parameter_summary for item in page_bindings
                 if item.parameter_summary
@@ -176,6 +180,7 @@ def _entry_snapshot(
                 "source_state_ids": unique_states,
                 "task_eligible": False,
                 "parameter_status": parameter_status,
+                "parameter_conflict": parameter_conflict,
                 "parameter_summaries": parameter_summaries,
                 "parameter_evidence_refs": parameter_evidence_refs,
             })

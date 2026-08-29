@@ -60,6 +60,7 @@ failed -> failed，cancelled -> cancelled，并清除指向该 Task 的 current 
 v5 参数确认不新增 Task 类型：`unknown + explore` 复用原 `explore_operation`，动作后的
 `parameter_info` 与 completed owner 一起结算；`unknown + record` 不创建任务，只产生
 `parameter_unknown` logical gap。任一 canonical binding 已有 `none/observed` 即关闭该逻辑参数 gap。
+同一 canonical 同时存在 `none` 与 `observed` 时改为 `parameter_conflict` gap，不把任一结论冒充共识。
 对 v5，逻辑 Operation 的所有 binding 都仍为 `unknown` 时，即使 Operation 已 recorded、任务队列为空，
 也不能得到 complete。
 

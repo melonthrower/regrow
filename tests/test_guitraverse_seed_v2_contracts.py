@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from tools.guitraverse_seed import (
     load_assets_lock,
     load_v2_manifest,
 )
+from tools.guitraverse_seed.locks import validate_apps_lock_records
 
 
 ADAPTER_IDS = (
@@ -438,3 +440,8 @@ def test_locks_accept_full_spdx_and_reject_unsafe_path_and_digest_collisions(tmp
         load_assets_lock(_write_yaml(tmp_path, "unsafe-path.yaml", assets))
     with pytest.raises(ValueError, match="mapping key"):
         canonical_digest({1: "one", "1": "string one"})
+
+
+def test_hand_built_invalid_app_lock_records_are_rejected(tmp_path):
+    lock = load_apps_lock(_write_yaml(tmp_path, "apps.yaml", valid_apps_lock()))
+    assert not validate_apps_lock_records(replace(lock, entries=(replace(lock.entries[0], sha256="BAD"), *lock.entries[1:])))

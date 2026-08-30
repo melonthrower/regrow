@@ -125,6 +125,16 @@ def load_apps_lock(path: str | Path) -> AppsLock:
     return AppsLock(raw["schema"], raw["release_id"], raw["state"], entries)
 
 
+def validate_apps_lock_records(lock: AppsLock) -> bool:
+    try:
+        if lock.schema != "guitraverse.mobile_apps_lock.v2" or lock.release_id != "guitraverse_mobile_seed_v2" or lock.state != "locked":
+            return False
+        entries = tuple(_parse_app({**dataclasses.asdict(entry), "abis": list(entry.abis)}) for entry in lock.entries)
+        return tuple(entry.adapter_id for entry in entries) == ADAPTER_IDS and len({entry.package for entry in entries}) == len(entries) and len({entry.gcs_object for entry in entries}) == len(entries)
+    except (ManifestError, TypeError):
+        return False
+
+
 def _freeze(value: Any, label: str) -> object:
     if isinstance(value, dict):
         if any(not isinstance(key, str) or not key for key in value):
@@ -181,6 +191,16 @@ def load_assets_lock(path: str | Path) -> AssetsLock:
     if len({entry.asset_id for entry in entries}) != len(entries) or len({entry.device_path for entry in entries}) != len(entries):
         raise ManifestError("asset IDs and paths must be unique")
     return AssetsLock(raw["schema"], raw["release_id"], raw["state"], provenance_items, entries)
+
+
+def validate_assets_lock_records(lock: AssetsLock) -> bool:
+    try:
+        if lock.schema != "guitraverse.mobile_assets_lock.v2" or lock.release_id != "guitraverse_mobile_seed_v2" or lock.state != "locked" or not lock.entries:
+            return False
+        entries = tuple(_parse_asset({**dataclasses.asdict(entry), "generation_params": dict(entry.generation_params)}) for entry in lock.entries)
+        return len({entry.asset_id for entry in entries}) == len(entries) and len({entry.device_path for entry in entries}) == len(entries)
+    except (ManifestError, TypeError):
+        return False
 
 
 def _json_value(value: Any) -> Any:

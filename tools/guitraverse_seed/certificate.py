@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from .contracts import SeedCertificate
-from .locks import canonical_digest
+from .locks import canonical_digest, validate_apps_lock_records, validate_assets_lock_records
 from .manifest_v2 import ADAPTER_IDS
 
 
@@ -17,7 +17,7 @@ def certificate_ready(certificate: SeedCertificate) -> bool:
         return False
     if certificate.profile is None or certificate.apps_lock is None or certificate.assets_lock is None:
         return False
-    if certificate.apps_lock.state != "locked" or certificate.assets_lock.state != "locked" or not certificate.assets_lock.entries:
+    if not validate_apps_lock_records(certificate.apps_lock) or not validate_assets_lock_records(certificate.assets_lock):
         return False
     if tuple(entry.adapter_id for entry in certificate.apps_lock.entries) != ADAPTER_IDS:
         return False

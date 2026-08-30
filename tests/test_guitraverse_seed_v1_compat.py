@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import tools.guitraverse_mobile_seed as legacy
@@ -83,6 +84,23 @@ def test_legacy_public_exports_and_v1_package_api_are_available():
     assert callable(seed.save_snapshot)
     assert callable(seed.load_snapshot)
     assert callable(seed.main)
+
+
+def test_legacy_script_help_runs_from_the_repository_root_without_adb():
+    repo_root = Path(__file__).resolve().parents[1]
+
+    result = subprocess.run(
+        [sys.executable, "-B", "tools/guitraverse_mobile_seed.py", "--help"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert "usage: guitraverse_mobile_seed.py" in result.stdout
+    assert "{plan,apply,verify,snapshot-save,snapshot-load}" in result.stdout
+    assert result.stderr == ""
 
 
 def test_default_manifest_still_resolves_to_the_tracked_v1_yaml():

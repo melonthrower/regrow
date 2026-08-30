@@ -1,5 +1,19 @@
 # M13 纯视觉采集执行器
 
+## 单任务 scenario delta（离线合同）
+
+`src/core/scenario/collection_scenario_delta.py` 定义独立的
+`guitraverse.scenario_delta.v1` 小型增量合同。根对象严格限定为
+`schema/task_id/base_snapshot/mutations/assertions`；首版只能追加 inbound SMS 或向
+`Documents/GUITRAVERSE/...`、`Documents/Markor/GUITRAVERSE/...` 写入 `.txt/.md`。
+`apply_scenario_delta()` 在精确 snapshot 名称匹配后才执行固定 ADB 参数，并对每项使用
+content query 或 `cat` 读回；它不生成 GUI step、不调用全量 seed，也不执行任意 shell/SQL。
+
+`evaluate_scenario_delta()` 只把非空 scalar binding 写成断言期望，独立核查 sent SMS
+的 recipient/body 同行证据或文件精确内容。两个报告都含 schema、task_id、digest、ok、items；
+读回或断言不匹配只能报告 `ok=false`，不能被记为成功。此模块的离线 fake-device 测试不构成
+emulator 或 GUI 采集验收。
+
 ## 定位
 
 旧 `ScenarioExecutor` 已删除。现役 M13 从 capability-backed instruction 和每个应用独立的视觉图开始，在桌面或 Android 的实时截图上执行最少 GUI 操作路径，并输出带图 provenance 的 screenshot-only episode。

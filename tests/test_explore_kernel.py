@@ -1988,6 +1988,7 @@ def test_main_prompt_separates_scroll_settlement_from_retry_evidence():
     assert "仍有截断或滚动条只能支持下一次 bounded retry" \
         in MAIN_SYSTEM_PROMPT
     assert "不能把未来重试的理由写成本次 success" in MAIN_SYSTEM_PROMPT
+    assert "系统键盘或输入法可见时不得执行 scroll" in MAIN_SYSTEM_PROMPT
 
 
 def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
@@ -5383,6 +5384,106 @@ def test_runtime_rejects_no_effect_when_frames_change_strongly(tmp_path):
     assert len(rejected) == 1
     assert rejected[0]["payload"]["changed_pixel_ratio"] > 0.90
     assert "存在大面积可见变化" in agent.contexts[2]["状态栏"]
+
+
+def test_runtime_rejects_android_scroll_while_soft_keyboard_visible():
+    class _KeyboardEnv:
+        keyboard_visible = True
+
+        def is_soft_keyboard_visible(self):
+            return self.keyboard_visible
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "android"
+    runtime.env = _KeyboardEnv()
+    runtime.ledger = _seed_ledger()
+    task = Task("t-keyboard", "survey_page", "active", "s1")
+    action = ActionRequest(
+        kind="scroll", purpose="survey", target="搜索结果列表",
+        point_1000=[500, 500], text="", direction="down", amount=500,
+        operation_ref="",
+    )
+
+    issue = runtime._validate_action(task, action)
+
+    assert "软键盘" in issue
+    runtime.env.keyboard_visible = False
+    assert runtime._validate_action(task, action) == ""
+
+
+def test_runtime_quarantines_changed_inventory_after_uncompleted_owner_scroll(
+    tmp_path,
+):
+    complete_report = _report(include_start=False)
+    incomplete_report = {**complete_report, "survey_complete": False}
+    scroll = {
+        "kind": "scroll", "purpose": "survey", "target": "搜索结果列表",
+        "point_1000": [500, 600], "text": "", "direction": "down",
+        "amount": 500, "operation_ref": "",
+    }
+    first = _turn(
+        screen=_new_screen(), page_report=incomplete_report, action=scroll)
+    contaminated_report = {
+        "regions": [{
+            "name": "空搜索结果",
+            "summary": "No items found",
+            "memory": "不应合并到原搜索结果 State。",
+            "operations": [],
+        }],
+        "survey_complete": True,
+        "coverage_note": "错误滚动后出现互斥内容。",
+    }
+    mismatched = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1",
+            "element_actions": [],
+            "region_actions": [{
+                "region_ref": "r1", "action": "scroll",
+                "direction": "down", "completed": False,
+            }],
+            "function_info": [{
+                "region_ref": "r1",
+                "memory": "错误落点改变了输入值，不应持久化。",
+            }],
+            "parameter_info": None,
+            "reason": "列表没有位移，但当前画面内容已改变。",
+        },
+        page_report=contaminated_report,
+    )
+    finish = _turn(
+        screen=_known_screen(), page_report=complete_report, finish=True)
+    agent = _Agent([
+        (first, False), (mismatched, True), (finish, False),
+    ])
+    env = _Env(_png("white"), _png("black"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert result.actions_used == 1
+    assert runtime.ledger.attempts["a1"].outcome == "uncertain"
+    assert not any(
+        region.name == "空搜索结果"
+        for region in runtime.ledger.regions.values())
+    assert not any(
+        "错误落点" in region.memory
+        for region in runtime.ledger.regions.values())
+    quarantined = [
+        item for item in runtime.ledger.events
+        if item["kind"] == "scroll_visual_mismatch_quarantined"
+    ]
+    assert len(quarantined) == 1
+    assert quarantined[0]["payload"]["inventory_quarantined"] is True
+    assert "隔离" in agent.contexts[2]["状态栏"]
 
 
 def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):

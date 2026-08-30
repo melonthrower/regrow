@@ -225,6 +225,9 @@ Named-snapshot `close()` 是幂等的；丢失 owned Popen 句柄后不退回按
 Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、clear 或输入前缀；错误码
 `input_text_unsupported_non_ascii` 随本次 `env.step()` observation 返回给模块化 runtime。ASCII 输入、
 默认 clear-before-replace 与其他平台输入路径不变。
+`AndroidGUIGenEnv.is_soft_keyboard_visible()` 只读调用 `dumpsys input_method`，仅解析当前
+`mInputShown/mInputViewShown/mIsInputViewShown` boolean flag；无法取得支持的 flag 时返回 unknown，不猜测。
+模块化 runtime 只在明确为 true 时阻止 scroll，查询本身不隐藏键盘、不执行 GUI 动作。
 js1 最小 live probe 在 v1 read-only 实例上请求非 ASCII input，收到该错误码且 before/after screenshot
 SHA-256 相同；该证据只验证投递前拒绝，不证明应用内任意 Unicode 输入需求已得到替代支持。
 

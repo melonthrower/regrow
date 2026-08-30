@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -168,6 +169,23 @@ class AndroidGUIGenEnv(gym.Env):
             capture_output=True, text=True, timeout=timeout,
         )
         return (result.stdout or "") + (result.stderr or "")
+
+    def is_soft_keyboard_visible(self) -> Optional[bool]:
+        """Read the current Android IME input-view state without changing it."""
+        try:
+            output = self._adb(
+                "shell", "dumpsys", "input_method", timeout=10)
+        except Exception:
+            return None
+        flags = re.findall(
+            r"\b(?:mInputShown|mInputViewShown|mIsInputViewShown)\s*=\s*"
+            r"(true|false)\b",
+            output,
+            flags=re.IGNORECASE,
+        )
+        if not flags:
+            return None
+        return any(value.casefold() == "true" for value in flags)
 
     def _device_online(self) -> bool:
         try:

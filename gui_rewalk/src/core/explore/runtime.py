@@ -1798,6 +1798,20 @@ class ExplorationRuntime:
         issue = validate_for_platform(action, platform=self.platform)
         if issue:
             return issue
+        if is_android(self.platform) and action.kind == "scroll":
+            keyboard_check = getattr(
+                self.env, "is_soft_keyboard_visible", None)
+            if callable(keyboard_check):
+                try:
+                    keyboard_visible = keyboard_check()
+                except Exception:
+                    keyboard_visible = None
+                if keyboard_visible is True:
+                    return (
+                        "Android 软键盘仍可见，不能执行 scroll；请先用 back "
+                        "隐藏键盘，取得 fresh screenshot 后再从目标应用内容区域"
+                        "选择滚动点。"
+                    )
         if task is None:
             return "当前没有可运行任务，不能执行新动作"
         if task.kind == "explore_operation":
@@ -2142,6 +2156,62 @@ class ExplorationRuntime:
                 self.artifacts.checkpoint(self.ledger)
                 observation = self.env._get_obs() or observation
                 continue
+
+            if (self.pending_attempt_id
+                    and turn.previous_action is not None
+                    and not turn.previous_action.outcome
+                    and str(self.ledger.attempts[
+                        self.pending_attempt_id].action.get("kind") or "")
+                    == "scroll"):
+                completed_owner = any(
+                    item.completed
+                    for item in (
+                        tuple(turn.previous_action.element_actions)
+                        + tuple(turn.previous_action.region_actions)
+                    )
+                )
+                change_ratio = visible_change_ratio(
+                    self.pending_before, screenshot)
+                if (not completed_owner
+                        and change_ratio is not None
+                        and change_ratio >= 0.002):
+                    attempt_id = self.pending_attempt_id
+                    safe_report = replace(
+                        turn.previous_action,
+                        function_info=(),
+                        parameter_info=None,
+                    )
+                    safe_turn = replace(
+                        turn,
+                        previous_action=safe_report,
+                        page_report=None,
+                        action=None,
+                        current_task_result="",
+                        finish=False,
+                    )
+                    self._settle_pending(
+                        safe_turn,
+                        screenshot=screenshot,
+                        frame_ref=frame_ref,
+                    )
+                    self.ledger.event(
+                        "scroll_visual_mismatch_quarantined",
+                        attempt_id=attempt_id,
+                        changed_pixel_ratio=round(change_ratio, 7),
+                        inventory_quarantined=True,
+                        function_info_quarantined=True,
+                    )
+                    self.correction = (
+                        "滚动被报告为 completed=false，但前后截图仍有可见变化。"
+                        "框架已把本次结算为 uncertain，并隔离本轮 function_info "
+                        "和 page_report，未将最新画面合并到来源 State。请先根据 "
+                        "fresh screenshot 恢复：若键盘或输入法接收了手势，先用 "
+                        "back 隐藏键盘并恢复原参数；恢复前不得把当前画面复用为"
+                        "旧 State 或登记新 inventory。"
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    observation = self.env._get_obs() or observation
+                    continue
 
             if (self.pending_attempt_id
                     and turn.previous_action is not None

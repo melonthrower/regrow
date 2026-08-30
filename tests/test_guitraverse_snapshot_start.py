@@ -50,6 +50,21 @@ def test_explicit_android_snapshot_is_loaded_into_read_only_overlay():
     assert command[index + 1] == "guitraverse_mobile_seed_v1"
 
 
+def test_android_keyboard_visibility_uses_actual_input_view_flags():
+    env = _env()
+    env._adb = lambda *_args, **_kwargs: (
+        "mShowRequested=true mInputShown=true mInputViewShown=true")
+
+    assert env.is_soft_keyboard_visible() is True
+
+    env._adb = lambda *_args, **_kwargs: (
+        "mShowRequested=true mInputShown=false mInputViewShown=false")
+    assert env.is_soft_keyboard_visible() is False
+
+    env._adb = lambda *_args, **_kwargs: "no supported input-view flag"
+    assert env.is_soft_keyboard_visible() is None
+
+
 def test_existing_serial_with_wrong_avd_fails_before_controller_attach():
     env = _env(
         snapshot_name="guitraverse_mobile_seed_v1",

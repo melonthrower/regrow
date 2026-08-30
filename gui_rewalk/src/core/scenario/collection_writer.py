@@ -509,6 +509,12 @@ class CollectionWriter:
             "agent_audit": self._json_safe(result.get("agent_audit") or {}),
             "errors": self._json_safe(result.get("errors") or []),
             "cleanup_report": self._json_safe(result.get("cleanup_report") or {}),
+            "scenario_setup": self._json_safe(
+                result.get("scenario_setup") or {}),
+            "scenario_evaluation": self._json_safe(
+                result.get("scenario_evaluation") or {}),
+            "data_bindings": self._json_safe(
+                result.get("data_bindings") or {}),
         }
         for key in ("type", "fixed_order", "runtime_slots", "params"):
             if key in source_meta:
@@ -524,6 +530,9 @@ class CollectionWriter:
             "graph_provenance": self._json_safe(
                 result.get("graph_provenance") or []),
             "agent_audit": self._json_safe(result.get("agent_audit") or {}),
+            "scenario_setup": meta["scenario_setup"],
+            "scenario_evaluation": meta["scenario_evaluation"],
+            "data_bindings": meta["data_bindings"],
             "steps": out_steps,
         }
         with open(os.path.join(ep_dir, "meta.json"), "w", encoding="utf-8") as stream:

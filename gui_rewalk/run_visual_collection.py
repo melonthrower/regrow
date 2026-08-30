@@ -43,6 +43,7 @@ class PreparedCollection:
     node_dirs: Dict[str, Path]
     launch_names: Dict[str, str]
     capability_count: int
+    scenario_delta: Any = None
 
 
 @dataclass
@@ -52,6 +53,9 @@ class LiveRuntime:
     prerequisite_agent: Any
     adapters: Dict[str, Any]
     engines: Dict[str, Any]
+    scenario_delta: Any = None
+    scenario_setup: Optional[Dict[str, Any]] = None
+    scenario_device: Any = None
 
     def close(self) -> None:
         for engine in self.engines.values():
@@ -100,6 +104,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--android-grpc-port", type=int, default=8554)
     parser.add_argument("--avd-name", default="")
     parser.add_argument(
+        "--android-snapshot-name", default="",
+        help="Boot Android from this named read-only whole-AVD snapshot.")
+    parser.add_argument(
+        "--scenario-delta", default="", metavar="DELTA_JSON",
+        help="Typed per-task Android setup/evaluator delta applied after reset.")
+    parser.add_argument(
         "--startup-wait", type=float, default=60.0,
         help="Desktop seconds to wait after env.reset (0 for an already-ready VM).")
 
@@ -131,6 +141,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--collection-app", default="federated")
     parser.add_argument("--uid", default="")
     return parser
+
+
+def _android_environment_kwargs(
+    args: argparse.Namespace, action_space: str,
+) -> Dict[str, Any]:
+    from gui_rewalk.src.config.config import ANDROID_DEFAULT_AVD
+
+    snapshot_name = str(getattr(args, "android_snapshot_name", "") or "")
+    return {
+        "avd_name": args.avd_name or ANDROID_DEFAULT_AVD,
+        "console_port": args.android_console_port,
+        "grpc_port": args.android_grpc_port,
+        "action_space": action_space,
+        "headless": True,
+        "snapshot_name": snapshot_name or "init_state",
+        "boot_from_snapshot": bool(snapshot_name),
+    }
 
 
 def _assignment_map(
@@ -216,6 +243,71 @@ def _parameter_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _runtime_from_slot(value: Any, label: str) -> str:
+    if not isinstance(value, Mapping) or "from_slot" not in value:
+        return ""
+    if set(value) != {"from_slot"}:
+        raise ValueError(f"{label} runtime binding must contain only from_slot")
+    slot = value.get("from_slot")
+    if not isinstance(slot, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", slot):
+        raise ValueError(f"{label} from_slot must be a stable ASCII identifier")
+    return slot
+
+
+def _validate_runtime_instruction_refs(
+    refs: Sequence[Mapping[str, Any]],
+) -> None:
+    producers: Dict[str, str] = {}
+    for index, ref in enumerate(refs):
+        output_slot = ref.get("output_slot") or ""
+        if output_slot:
+            if not isinstance(output_slot, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_]*", output_slot):
+                raise ValueError(
+                    f"capability_refs[{index}].output_slot must be a stable ASCII identifier")
+            if output_slot in producers:
+                raise ValueError(f"duplicate output_slot {output_slot!r}")
+            producers[output_slot] = str(ref.get("ref_id") or "")
+
+    for index, ref in enumerate(refs):
+        params = ref.get("params") or {}
+        if not isinstance(params, Mapping):
+            continue
+        dependencies = ref.get("depends_on") or []
+        if isinstance(dependencies, str):
+            dependencies = [dependencies]
+        dependency_ids = {str(value) for value in dependencies}
+        for name, value in params.items():
+            slot = _runtime_from_slot(
+                value, f"capability_refs[{index}].params[{name!r}]")
+            if not slot:
+                continue
+            producer = producers.get(slot)
+            if not producer:
+                raise ValueError(
+                    f"capability_refs[{index}] from_slot {slot!r} has no producer")
+            if producer not in dependency_ids:
+                raise ValueError(
+                    f"capability_refs[{index}] must depends_on producer {producer!r} "
+                    f"for from_slot {slot!r}")
+
+
+def _validate_scenario_delta_binding(
+    scenario_delta: Any,
+    instruction: Mapping[str, Any],
+    snapshot_name: str,
+) -> None:
+    if str(getattr(scenario_delta, "base_snapshot", "") or "") != snapshot_name:
+        raise ValueError(
+            "scenario delta base_snapshot does not match "
+            "--android-snapshot-name")
+    instruction_id = str(instruction.get("instruction_id") or "").strip()
+    if not instruction_id or str(
+            getattr(scenario_delta, "task_id", "") or "") != instruction_id:
+        raise ValueError(
+            "scenario delta task_id does not match instruction_id")
 
 
 def _mapping_list(value: Any, label: str, *, non_empty: bool = False) -> List[Dict[str, Any]]:
@@ -384,6 +476,7 @@ def _hydrate_capability_graph_ref(
     params = dict(params)
     parameter_names = set()
     parameter_domains: Dict[str, List[Any]] = {}
+    runtime_param_types: Dict[str, str] = {}
     for parameter in parameter_specs:
         name = str(parameter.get("name") or "").strip()
         domain = parameter.get("domain")
@@ -396,6 +489,16 @@ def _hydrate_capability_graph_ref(
         if name not in params:
             raise ValueError(
                 f"capability_refs[{index}] is missing parameter {name!r}")
+        from_slot = _runtime_from_slot(
+            params[name], f"capability_refs[{index}].params[{name!r}]")
+        if from_slot:
+            if len(parameter_specs) != 1 or len(set(map(_stable_json, values))) < 2 \
+                    or any(not isinstance(value, str) for value in values):
+                raise ValueError(
+                    f"capability_refs[{index}] runtime parameter {name!r} "
+                    "requires one string parameter with two observed values")
+            runtime_param_types[name] = "string"
+            continue
         if _stable_json(params[name]) not in {_stable_json(value) for value in values}:
             raise ValueError(
                 f"capability_refs[{index}] parameter {name!r} is outside its "
@@ -431,7 +534,7 @@ def _hydrate_capability_graph_ref(
                     f"capability {identifier!r} parameter_examples contains "
                     "a value outside its confirmed domain")
             examples.append(example)
-        if _stable_json(params) not in {
+        if not runtime_param_types and _stable_json(params) not in {
                 _stable_json(example) for example in examples}:
             raise ValueError(
                 f"capability_refs[{index}] params are not an observed "
@@ -441,6 +544,12 @@ def _hydrate_capability_graph_ref(
         f"capability {identifier!r} execution_recipe",
         non_empty=True,
     )
+    recipe_text = json.dumps(recipe, ensure_ascii=False, sort_keys=True)
+    for name in runtime_param_types:
+        if f"{{{{{name}}}}}" not in recipe_text:
+            raise ValueError(
+                f"capability {identifier!r} runtime parameter {name!r} "
+                "is not used by its execution recipe")
     effects = _mapping_list(
         capability.get("effects"),
         f"capability {identifier!r} effects",
@@ -461,7 +570,8 @@ def _hydrate_capability_graph_ref(
         raise ValueError(f"capability_refs[{index}].depends_on must be a list")
 
     slot = next(iter(parameter_names)) if len(parameter_names) == 1 else ""
-    value = _parameter_text(params[slot]) if slot else ""
+    value = "<runtime>" if runtime_param_types else (
+        _parameter_text(params[slot]) if slot else "")
     hydrated = {
         "ref_id": str(raw.get("ref_id") or identifier),
         "app_id": app_id,
@@ -474,7 +584,8 @@ def _hydrate_capability_graph_ref(
         "param_type": "enum" if parameter_names else "none",
         "slot": slot,
         "value": value,
-        "runtime": False,
+        "runtime": bool(runtime_param_types),
+        "runtime_param_types": runtime_param_types,
         "params": params,
         "requires": preconditions,
         "depends_on": [str(value) for value in depends_on],
@@ -494,6 +605,9 @@ def _hydrate_capability_graph_ref(
         "source_path": str(authority.get("path") or ""),
         "source_graph_digest": str(authority.get("source_graph_digest") or ""),
     }
+    output_slot = raw.get("output_slot") or ""
+    if output_slot:
+        hydrated["output_slot"] = output_slot
     if "desired_outcome" in raw:
         hydrated["desired_outcome"] = raw.get("desired_outcome")
     return hydrated
@@ -584,6 +698,7 @@ def _hydrate_instruction(
                 f"capability_refs[{index}] target node {target_node!r} is absent from {app_id!r}")
         hydrated.append(base)
 
+    _validate_runtime_instruction_refs(hydrated)
     value = dict(instruction)
     value["capability_refs"] = hydrated
     apps = value.get("apps_involved") or []
@@ -687,6 +802,23 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
         app_graphs,
         capability_graphs,
     )
+    scenario_delta = None
+    delta_path_value = str(getattr(args, "scenario_delta", "") or "").strip()
+    if delta_path_value:
+        if args.vm_provider != "android":
+            raise ValueError("--scenario-delta is supported only for Android")
+        snapshot_name = str(
+            getattr(args, "android_snapshot_name", "") or "").strip()
+        if not snapshot_name:
+            raise ValueError(
+                "--scenario-delta requires --android-snapshot-name")
+        from gui_rewalk.src.core.scenario.collection_scenario_delta import (
+            load_scenario_delta,
+        )
+        scenario_delta = load_scenario_delta(
+            Path(delta_path_value).expanduser().resolve())
+        _validate_scenario_delta_binding(
+            scenario_delta, instruction, snapshot_name)
     initial_app = str(args.initial_app or "")
     if initial_app and initial_app not in app_graphs:
         raise ValueError(f"--initial-app names unknown app {initial_app!r}")
@@ -697,6 +829,7 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
         node_dirs=node_dirs,
         launch_names=launch_names,
         capability_count=capability_count,
+        scenario_delta=scenario_delta,
     )
 
 
@@ -758,20 +891,14 @@ def build_live_runtime(
     if is_android:
         from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
         from gui_rewalk.src.config.config import (
-            ANDROID_DEFAULT_AVD,
             ANDROID_NAV_BAR_CROP_PX,
             ANDROID_STATUS_BAR_CROP_PX,
         )
         from gui_rewalk.src.core.graph import state_graph as state_graph_module
         state_graph_module.set_visual_crop(
             ANDROID_STATUS_BAR_CROP_PX, ANDROID_NAV_BAR_CROP_PX)
-        env = AndroidGUIGenEnv(
-            avd_name=args.avd_name or ANDROID_DEFAULT_AVD,
-            console_port=args.android_console_port,
-            grpc_port=args.android_grpc_port,
-            action_space=agent.action_space,
-            headless=True,
-        )
+        env = AndroidGUIGenEnv(**_android_environment_kwargs(
+            args, agent.action_space))
     else:
         from gui_rewalk.env.desktop_gui_gen_env import DesktopGUIGenEnv
         from gui_rewalk.src.core.visual_traversal import visual_filter
@@ -787,9 +914,26 @@ def build_live_runtime(
 
     adapters: Dict[str, Any] = {}
     engines: Dict[str, Any] = {}
+    scenario_setup: Dict[str, Any] = {}
+    scenario_device = None
     try:
         agent.reset(logger)
         env.reset()
+        if prepared.scenario_delta is not None:
+            if not is_android:
+                raise RuntimeError("scenario delta requires Android")
+            from tools.guitraverse_seed.adb import AdbClient
+            from gui_rewalk.src.core.scenario.collection_scenario_delta import (
+                apply_scenario_delta,
+            )
+            scenario_device = AdbClient(env.adb_path, env.serial)
+            scenario_setup = apply_scenario_delta(
+                prepared.scenario_delta,
+                scenario_device,
+                expected_snapshot=str(args.android_snapshot_name),
+            )
+            if not scenario_setup.get("ok"):
+                raise RuntimeError("scenario delta setup verification failed")
         if not is_android and args.startup_wait > 0:
             time.sleep(float(args.startup_wait))
         yolo, caption_mp = _load_collection_perception_models(args)
@@ -878,6 +1022,9 @@ def build_live_runtime(
             prerequisite_agent=prerequisite_agent,
             adapters=adapters,
             engines=engines,
+            scenario_delta=prepared.scenario_delta,
+            scenario_setup=scenario_setup,
+            scenario_device=scenario_device,
         )
     except Exception:
         for engine in engines.values():
@@ -892,12 +1039,26 @@ def build_live_runtime(
         raise
 
 
+def _declared_output_bindings(
+    instruction: Mapping[str, Any], blackboard: Mapping[str, Any],
+) -> Dict[str, Any]:
+    slots = []
+    for ref in instruction.get("capability_refs") or []:
+        if not isinstance(ref, Mapping):
+            continue
+        slot = str(ref.get("output_slot") or "").strip()
+        if slot and slot not in slots:
+            slots.append(slot)
+    return {slot: blackboard[slot] for slot in slots if slot in blackboard}
+
+
 def execute_prepared(
     args: argparse.Namespace,
     prepared: PreparedCollection,
     *,
     runtime_factory: Callable[[argparse.Namespace, PreparedCollection], LiveRuntime] =
         build_live_runtime,
+    scenario_evaluator: Optional[Callable[[Any, Any, Mapping[str, Any]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     from gui_rewalk.src.core.scenario.collection_writer import CollectionWriter
 
@@ -929,6 +1090,46 @@ def execute_prepared(
             raise execution_error
         if result is None:
             raise RuntimeError("visual executor returned no result")
+        setup_report = dict(getattr(runtime, "scenario_setup", None) or {})
+        if setup_report:
+            result["scenario_setup"] = setup_report
+        blackboard = result.get("blackboard") or {}
+        if not isinstance(blackboard, Mapping):
+            blackboard = {}
+        data_bindings = _declared_output_bindings(
+            prepared.instruction, blackboard)
+        result["data_bindings"] = data_bindings
+        scenario_delta = getattr(runtime, "scenario_delta", None)
+        if scenario_delta is not None:
+            if scenario_evaluator is None:
+                from gui_rewalk.src.core.scenario.collection_scenario_delta import (
+                    evaluate_scenario_delta,
+                )
+                scenario_evaluator = evaluate_scenario_delta
+            try:
+                evaluation = scenario_evaluator(
+                    scenario_delta,
+                    getattr(runtime, "scenario_device", None),
+                    data_bindings,
+                )
+            except Exception as exc:
+                evaluation = {
+                    "schema": "guitraverse.scenario_evaluation.v1",
+                    "task_id": str(
+                        getattr(scenario_delta, "task_id", "") or ""),
+                    "digest": str(
+                        getattr(scenario_delta, "digest", "") or ""),
+                    "ok": False,
+                    "items": [],
+                    "error": str(exc),
+                }
+            result["scenario_evaluation"] = dict(evaluation)
+            if not evaluation.get("ok"):
+                result["success"] = False
+                result["scenario_success"] = False
+                result["final_status"] = "scenario_assertion_failed"
+                result.setdefault("errors", []).append(
+                    "scenario delta assertions failed")
         # Current executors clean in _finish(). The second call is intentional
         # as an abnormal-exit safety net and must be idempotent; preserve the
         # first report/count instead of replacing it with "already_clean".

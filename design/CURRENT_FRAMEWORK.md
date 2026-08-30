@@ -978,6 +978,17 @@ Clock Luna 验收从 World 出发，以 3 个动作完成
 `World -> Alarms -> Stopwatch -> Start`，最终截图显示计时运行和 Pause；具体证据与当前
 调用成本见 `design/modules/visual_collection.md`。
 
+M13 Android 入口现在可显式从 named whole-AVD snapshot 启动，并在 `env.reset()` 后应用一个
+严格 typed 的 per-task scenario delta；delta setup、GUI trajectory 和 deterministic evaluator
+分开落盘。delta 的 `base_snapshot` 和 `task_id` 分别必须精确匹配 CLI snapshot 与 instruction ID；
+失败 evaluation 仍保存 delta digest。跨应用值传递只开放显式
+`output_slot -> query_result scalar -> from_slot`：来源 ref
+必须完成可见验收，目标 ref 必须显式依赖唯一 producer；capability-graph 参数还须是具有至少两个
+真实字符串样例、且 recipe 实际消费的唯一参数。全部 output slot 在执行前保留，prerequisite binding
+不得预写或覆盖。缺值、非 scalar、类型不符或断言失败均 fail closed。
+该实现不改变遍历图、Capability induction、自动任务合成或 cleanup 合同；当前只有离线测试，不能
+写成短信到文档 live collection 已通过。
+
 M13 当前另有一个只属于采集执行器的连续 workflow；遍历入口和 `explore/` 不导入它。
 实机启动仍完整定位一次，之后框架把预计 State 投影成一行自然语言（Page、主要 Region
 及可见操作），并附剩余路线和最近三步。每个真实动作后的同一次 workflow Agent 调用

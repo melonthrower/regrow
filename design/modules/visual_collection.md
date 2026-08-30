@@ -5,10 +5,13 @@
 `src/core/scenario/collection_scenario_delta.py` 定义独立的
 `guitraverse.scenario_delta.v1` 小型增量合同。根对象严格限定为
 `schema/task_id/base_snapshot/mutations/assertions`；首版只能追加 inbound SMS 或向
-`Documents/GUITRAVERSE/...`、`Documents/Markor/GUITRAVERSE/...` 写入 `.txt/.md`。
+`Documents/GUITRAVERSE/...`、`Documents/Markor/GUITRAVERSE/...` 写入 `.txt/.md`；每个
+路径 segment 还必须是 `[A-Za-z0-9._-]+`，因此不能把 shell 元字符带入 ADB 参数。
 `apply_scenario_delta()` 在精确 snapshot 名称匹配后才执行固定 ADB 参数；text file 会先用
 固定 `shell mkdir -p <safe-parent>` 创建由已验证路径推导的父目录，再 push，并对每项使用
-content query 或 `cat` 读回。它不生成 GUI step、不调用全量 seed，也不执行任意 shell/SQL。
+`content query --projection address:body` 或 `cat` 读回。SMS 只接受同一 query row 的完整
+address 和末尾 body 字段精确相等，body 中的逗号保留为正文。它不生成 GUI step、不调用全量 seed，
+也不执行任意 shell/SQL。
 
 `evaluate_scenario_delta()` 只把非空 scalar binding 写成断言期望，独立核查 sent SMS
 的 recipient/body 同行证据或文件精确内容。setup report 固定为 `guitraverse.scenario_setup.v1`，
@@ -54,6 +57,11 @@ python gui_rewalk/run_visual_collection.py `
 `--model-backend` 默认是 `qwen_api`，保持原有 DashScope 行为。`codex_cli`
 使用本机已登录的 Codex CLI，以 read-only sandbox、当前 Prompt 和当前截图做无会话隐藏
 状态的调用；它不读取 `DASHSCOPE_API_KEY`，也不改变 executor 或动作授权边界。
+Android collection 可显式传 `--android-snapshot-name`；环境继续使用既有 read-only/
+no-snapshot-save 启动合同。可选 `--scenario-delta` 在启动 GUI 前严格加载并核对
+`base_snapshot`，且 delta `task_id` 必须精确等于 instruction ID；只在 `env.reset()` 完成后、
+首次 App 激活和截图采集前执行 setup。
+setup/evaluation/data bindings 独立写入 episode meta/trajectory 顶层，不伪装成 GUI step。
 
 正式 autonomous 输入是 collection-ready bundle：annotated schema-v3 graph、
 独立 `gui_rewalk.capability_graph.v1`、node artifacts 与截图/trace 证据。raw
@@ -263,7 +271,17 @@ observer; offline tests do not establish real-device visual accuracy.
 
 ## 跨应用边界
 
-应用图始终独立。联邦 instruction 的 ref 用 `app_id` 指向对应图；切 app step 只记录逻辑 boundary provenance，不在 A 图末节点与 B 图初节点之间伪造状态边。当前跨应用目标由功能 refs 组合；任意“从 A 截图抽取值并动态注入 B 参数”的通用 observable dataflow 尚未实现，不应从现有 `blackboard` 字段推断它已经可用。
+应用图始终独立。联邦 instruction 的 ref 用 `app_id` 指向对应图；切 app step 只记录逻辑
+boundary provenance，不在 A 图末节点与 B 图初节点之间伪造状态边。当前只实现一个窄的
+单标量桥：来源 ref 显式声明 `output_slot`，仍须通过 fresh screenshot 的 ref verifier；
+`complete=true` 时必须同时返回非空 scalar `query_result`，框架才写入本轮 blackboard。
+全部声明的 output slot 在本轮开始时即保留；prerequisite binding 不能预写或覆盖这些槽位，
+只有对应 query ref verifier 可以写入。
+目标 ref 以唯一 `{from_slot: "<slot>"}` 参数、显式 `depends_on` 来源 ref 后使用该值。
+capability-graph hydration 只对“唯一 string 参数、至少两个真实 observed values、recipe 实际
+使用该槽”的能力开放；执行前再次检查 producer、依赖、类型和值。普通结构化参数保持原合同。
+这不等于通用 observable dataflow：不支持对象、数组、表达式、隐式依赖或自动跨应用任务合成；
+当前只有离线合同验证，首个短信到文档的 live pilot 尚未完成。
 
 ## 2026-07-11 离线验证
 

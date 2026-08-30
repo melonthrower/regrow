@@ -90,6 +90,7 @@ def test_html_endpoint_contains_refresh_and_all_input_controls():
     assert "Home" in html
     assert "Recents" in html
     assert "275" in html
+    assert "event.deltaY > 0 ? -distance : distance" in html
 
 
 def test_adb_failure_is_returned_as_a_clear_gateway_error():

@@ -117,7 +117,7 @@ image.addEventListener('pointerup', event => {{
 image.addEventListener('wheel', event => {{
   event.preventDefault();
   const from = point(event), distance = Math.max(100, Math.round(image.naturalHeight * 0.3));
-  const to = {{x: from.x, y: Math.max(0, Math.min(image.naturalHeight, from.y + (event.deltaY < 0 ? -distance : distance)))}};
+  const to = {{x: from.x, y: Math.max(0, Math.min(image.naturalHeight, from.y + (event.deltaY > 0 ? -distance : distance)))}};
   post('/swipe', {{x1: from.x, y1: from.y, x2: to.x, y2: to.y, duration_ms: 250}});
 }}, {{passive: false}});
 document.querySelectorAll('[data-key]').forEach(button => button.addEventListener('click', () => post('/key', {{key: button.dataset.key}})));

@@ -120,7 +120,7 @@ def valid_manifest() -> dict:
         _dataset("clock", 2, ["alarm", "world_clock", "editable"]),
         _dataset(
             "shared_files",
-            12,
+            23,
             ["document", "image", "audio", "video", "multiple_directories", "no_result_query"],
         ),
     ]
@@ -157,7 +157,7 @@ def valid_manifest() -> dict:
                             "shape_tags": ["shared_reference", "searchable", "detail"]
                             if index == 1
                             else ["shared_reference"],
-                            "data": {"shared_seed_id": target},
+                            "data": {"shared_seed_id": f"shared_files_{index:02d}" if adapter_id != "simple_sms" else f"sms_{index:02d}"},
                         }
                         for index in range(1, count + 1)
                     ],
@@ -239,7 +239,7 @@ def test_tracked_v2_manifest_is_the_literal_traversal_inventory():
         "system_calendar": 10,
         "call_logs": 10,
         "clock": 2,
-        "shared_files": 12,
+        "shared_files": 23,
     }
     assert {dataset.dataset_id: dataset.expected_count for dataset in profile.app_datasets} == APP_COUNTS
 
@@ -336,7 +336,7 @@ def test_asset_entry_requires_safe_path_hash_and_mapping_generation_parameters(t
         "entries": [
             {
                 "asset_id": "tone_one",
-                "device_path": "Music/tone_one.wav",
+                "device_path": "GUITRAVERSE/Music/tone_one.wav",
                 "kind": "audio",
                 "sha256": "c" * 64,
                 "size_bytes": 128,
@@ -396,5 +396,42 @@ def _ready_certificate(*, partial_adapter: str = "") -> SeedCertificate:
 
 
 def test_certificate_readiness_requires_every_app_to_be_complete():
-    assert certificate_ready(_ready_certificate())
+    assert not certificate_ready(_ready_certificate())
     assert not certificate_ready(_ready_certificate(partial_adapter="joplin"))
+
+
+def test_certificate_rejects_invented_digests_without_locked_bound_inputs():
+    assert not certificate_ready(_ready_certificate())
+
+
+@pytest.mark.parametrize(
+    ("mutate", "error"),
+    [
+        (lambda value: value["shared_datasets"][0]["objects"][0].update(display_name="https://example.org"), "url"),
+        (lambda value: value["shared_datasets"][0].update(required_shapes=["not valid"]), "shape"),
+        (lambda value: value["app_datasets"][5]["objects"][1]["data"].update(shared_seed_id="shared_files_01"), "reference"),
+    ],
+)
+def test_manifest_rejects_unsafe_metadata_and_wrong_or_duplicate_references(tmp_path, mutate, error):
+    payload = valid_manifest()
+    mutate(payload)
+    with pytest.raises(ValueError, match=error):
+        load_v2_manifest(_write_yaml(tmp_path, "unsafe.yaml", payload))
+
+
+def test_locks_accept_full_spdx_and_reject_unsafe_path_and_digest_collisions(tmp_path):
+    payload = valid_apps_lock()
+    payload["entries"][0]["spdx_license"] = "ISC"
+    assert load_apps_lock(_write_yaml(tmp_path, "isc.yaml", payload)).entries[0].spdx_license == "ISC"
+
+    assets = {
+        "schema": "guitraverse.mobile_assets_lock.v2", "release_id": "guitraverse_mobile_seed_v2", "state": "locked",
+        "generator_provenance": {"generator_id": "guitraverse.assets", "generator_version": "v1"},
+        "entries": [{"asset_id": "one", "device_path": "GUITRAVERSE\\tone.wav", "kind": "audio", "sha256": "c" * 64,
+                     "size_bytes": 1, "source_type": "generated", "source": "tone", "generator_id": "guitraverse.assets",
+                     "generator_version": "v1", "generation_params": {}, "spdx_license": "CC0-1.0"}],
+    }
+    with pytest.raises(ValueError, match="device_path"):
+        load_assets_lock(_write_yaml(tmp_path, "unsafe-path.yaml", assets))
+    with pytest.raises(ValueError, match="mapping key"):
+        canonical_digest({1: "one", "1": "string one"})

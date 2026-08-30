@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import yaml
+from packaging.licenses import InvalidLicenseExpression, canonicalize_license_expression
 
 from .contracts import ApkLockEntry, AppsLock, AssetLockEntry, AssetsLock, ManifestError
 from .manifest_v2 import ADAPTER_IDS
@@ -16,11 +17,6 @@ from .manifest_v2 import ADAPTER_IDS
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PACKAGE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\Z")
-_SPDX = frozenset({
-    "Apache-2.0", "MIT", "MPL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only",
-    "GPL-3.0-or-later", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only",
-    "LGPL-3.0-or-later", "AGPL-3.0-only", "AGPL-3.0-or-later", "BSD-2-Clause", "BSD-3-Clause",
-})
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z")
 
 
@@ -57,9 +53,12 @@ def _sha(value: object, label: str) -> str:
 
 
 def _spdx(value: object, label: str) -> str:
-    if not isinstance(value, str) or value not in _SPDX:
+    if not isinstance(value, str) or value.lower() in {"unknown", "proprietary"}:
         raise ManifestError(f"{label} license must be a known SPDX identifier")
-    return value
+    try:
+        return canonicalize_license_expression(value)
+    except InvalidLicenseExpression as exc:
+        raise ManifestError(f"{label} license must be a known SPDX identifier") from exc
 
 
 def _https(value: str, label: str) -> None:
@@ -148,7 +147,7 @@ def _parse_asset(raw: Any) -> AssetLockEntry:
     _strict(raw, fields, "asset entry")
     device_path = _text(raw, "device_path", "asset entry")
     parts = device_path.split("/")
-    if device_path.startswith("/") or any(part in {"", ".", ".."} for part in parts):
+    if "\\" in device_path or re.match(r"[A-Za-z]:|[a-zA-Z][a-zA-Z0-9+.-]*:", device_path) or any(ord(char) < 32 for char in device_path) or device_path.startswith("/") or any(part in {"", ".", ".."} for part in parts) or parts[0] != "GUITRAVERSE":
         raise ManifestError("asset device_path must be seed-owned relative")
     size_bytes = raw["size_bytes"]
     if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes <= 0:
@@ -188,6 +187,8 @@ def _json_value(value: Any) -> Any:
     if dataclasses.is_dataclass(value):
         return {field.name: _json_value(getattr(value, field.name)) for field in dataclasses.fields(value)}
     if isinstance(value, dict):
+        if any(not isinstance(key, str) for key in value):
+            raise ManifestError("canonical digest mapping key must be a string")
         return {str(key): _json_value(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
         return [_json_value(item) for item in value]

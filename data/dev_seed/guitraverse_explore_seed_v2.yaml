@@ -70,21 +70,32 @@ shared_datasets:
       - {seed_id: clock_01, display_name: Seed alarm, shape_tags: [alarm, editable], data: {time: '07:15', label: Morning seed}}
       - {seed_id: clock_02, display_name: Seed world clock, shape_tags: [world_clock], data: {city: London, label: Archive time}}
   - dataset_id: shared_files
-    expected_count: 12
+    expected_count: 23
     required_shapes: [document, image, audio, video, multiple_directories, searchable, detail, no_result_query]
     objects:
-      - {seed_id: shared_files_01, display_name: Field notebook, shape_tags: [document, multiple_directories, searchable, detail], data: {path: Documents/field_notebook.txt, kind: text}}
-      - {seed_id: shared_files_02, display_name: Route guide, shape_tags: [document], data: {path: Downloads/route_guide.pdf, kind: pdf}}
-      - {seed_id: shared_files_03, display_name: Blue landscape, shape_tags: [image], data: {path: Pictures/blue_landscape.png, kind: image}}
-      - {seed_id: shared_files_04, display_name: Red receipt, shape_tags: [image], data: {path: Pictures/receipts/red_receipt.png, kind: image}}
-      - {seed_id: shared_files_05, display_name: Green map, shape_tags: [image], data: {path: Pictures/maps/green_map.jpg, kind: image}}
-      - {seed_id: shared_files_06, display_name: Seed tone, shape_tags: [audio], data: {path: Music/seed_tone.wav, kind: audio}}
-      - {seed_id: shared_files_07, display_name: Walk tone, shape_tags: [audio], data: {path: Music/walk_tone.wav, kind: audio}}
-      - {seed_id: shared_files_08, display_name: Archive tone, shape_tags: [audio], data: {path: Music/archive/archive_tone.wav, kind: audio}}
-      - {seed_id: shared_files_09, display_name: Seed clip, shape_tags: [video], data: {path: Movies/seed_clip.mp4, kind: video}}
-      - {seed_id: shared_files_10, display_name: Route clip, shape_tags: [video], data: {path: Movies/routes/route_clip.mp4, kind: video}}
-      - {seed_id: shared_files_11, display_name: Empty folder marker, shape_tags: [no_result_query], data: {path: Documents/empty_seed_folder, kind: directory}}
-      - {seed_id: shared_files_12, display_name: Checklist file, shape_tags: [document], data: {path: Documents/checklists/seed_checklist.md, kind: text}}
+      - {seed_id: shared_files_01, display_name: Field notebook, shape_tags: [document, multiple_directories, searchable, detail], data: {path: GUITRAVERSE/Documents/field_notebook.txt, kind: text}}
+      - {seed_id: shared_files_02, display_name: Route guide, shape_tags: [document], data: {path: GUITRAVERSE/Downloads/route_guide.pdf, kind: pdf}}
+      - {seed_id: shared_files_03, display_name: Blue landscape, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/blue_landscape.png, kind: image}}
+      - {seed_id: shared_files_04, display_name: Red receipt, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/red_receipt.png, kind: image}}
+      - {seed_id: shared_files_05, display_name: Green map, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/green_map.jpg, kind: image}}
+      - {seed_id: shared_files_06, display_name: Seed tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/seed_tone.wav, kind: audio}}
+      - {seed_id: shared_files_07, display_name: Walk tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/walk_tone.wav, kind: audio}}
+      - {seed_id: shared_files_08, display_name: Archive tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/archive_tone.wav, kind: audio}}
+      - {seed_id: shared_files_09, display_name: Seed clip, shape_tags: [video], data: {path: GUITRAVERSE/Movies/seed_clip.mp4, kind: video}}
+      - {seed_id: shared_files_10, display_name: Route clip, shape_tags: [video], data: {path: GUITRAVERSE/Movies/route_clip.mp4, kind: video}}
+      - {seed_id: shared_files_11, display_name: Empty folder marker, shape_tags: [no_result_query], data: {path: GUITRAVERSE/Documents/empty_seed_folder, kind: directory}}
+      - {seed_id: shared_files_12, display_name: Checklist tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/checklist_tone.wav, kind: audio}}
+      - {seed_id: shared_files_13, display_name: Gold landscape, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/gold_landscape.png, kind: image}}
+      - {seed_id: shared_files_14, display_name: Violet receipt, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/violet_receipt.png, kind: image}}
+      - {seed_id: shared_files_15, display_name: Orange map, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/orange_map.jpg, kind: image}}
+      - {seed_id: shared_files_16, display_name: Silver image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/silver_image.jpg, kind: image}}
+      - {seed_id: shared_files_17, display_name: Black image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/black_image.jpg, kind: image}}
+      - {seed_id: shared_files_18, display_name: Tone eighteen, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_eighteen.wav, kind: audio}}
+      - {seed_id: shared_files_19, display_name: Tone nineteen, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_nineteen.wav, kind: audio}}
+      - {seed_id: shared_files_20, display_name: Tone twenty, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty.wav, kind: audio}}
+      - {seed_id: shared_files_21, display_name: Tone twenty one, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_one.wav, kind: audio}}
+      - {seed_id: shared_files_22, display_name: Tone twenty two, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_two.wav, kind: audio}}
+      - {seed_id: shared_files_23, display_name: Tone twenty three, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_three.wav, kind: audio}}
 app_datasets:
   - dataset_id: markor
     expected_count: 10
@@ -159,13 +170,13 @@ app_datasets:
       - {seed_id: simple_gallery_ref_01, display_name: Gallery field image, shape_tags: [shared_reference, searchable, detail, multiple_directories], data: {shared_seed_id: shared_files_03}}
       - {seed_id: simple_gallery_ref_02, display_name: Gallery receipt, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_04}}
       - {seed_id: simple_gallery_ref_03, display_name: Gallery map, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_05}}
-      - {seed_id: simple_gallery_ref_04, display_name: Gallery image four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_03}}
-      - {seed_id: simple_gallery_ref_05, display_name: Gallery image five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_04}}
-      - {seed_id: simple_gallery_ref_06, display_name: Gallery image six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_05}}
-      - {seed_id: simple_gallery_ref_07, display_name: Gallery image seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_03}}
-      - {seed_id: simple_gallery_ref_08, display_name: Gallery image eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_04}}
-      - {seed_id: simple_gallery_ref_09, display_name: Gallery image nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_05}}
-      - {seed_id: simple_gallery_ref_10, display_name: Gallery image ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_03}}
+      - {seed_id: simple_gallery_ref_04, display_name: Gallery image four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_13}}
+      - {seed_id: simple_gallery_ref_05, display_name: Gallery image five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_14}}
+      - {seed_id: simple_gallery_ref_06, display_name: Gallery image six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_15}}
+      - {seed_id: simple_gallery_ref_07, display_name: Gallery image seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_16}}
+      - {seed_id: simple_gallery_ref_08, display_name: Gallery image eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_17}}
+      - {seed_id: simple_gallery_ref_09, display_name: Gallery image nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_09}}
+      - {seed_id: simple_gallery_ref_10, display_name: Gallery image ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_10}}
   - dataset_id: simple_sms
     expected_count: 10
     required_shapes: [shared_reference, searchable, detail, multiple_conversations]
@@ -255,11 +266,11 @@ app_datasets:
       - {seed_id: vlc_ref_03, display_name: VLC tone three, shape_tags: [shared_reference, audio], data: {shared_seed_id: shared_files_08}}
       - {seed_id: vlc_ref_04, display_name: VLC clip one, shape_tags: [shared_reference, video], data: {shared_seed_id: shared_files_09}}
       - {seed_id: vlc_ref_05, display_name: VLC clip two, shape_tags: [shared_reference, video], data: {shared_seed_id: shared_files_10}}
-      - {seed_id: vlc_ref_06, display_name: VLC tone four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}
-      - {seed_id: vlc_ref_07, display_name: VLC tone five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_07}}
-      - {seed_id: vlc_ref_08, display_name: VLC tone six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
-      - {seed_id: vlc_ref_09, display_name: VLC clip three, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_09}}
-      - {seed_id: vlc_ref_10, display_name: VLC clip four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_10}}
+      - {seed_id: vlc_ref_06, display_name: VLC tone four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_12}}
+      - {seed_id: vlc_ref_07, display_name: VLC tone five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_18}}
+      - {seed_id: vlc_ref_08, display_name: VLC tone six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_19}}
+      - {seed_id: vlc_ref_09, display_name: VLC tone seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_20}}
+      - {seed_id: vlc_ref_10, display_name: VLC tone eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_21}}
   - dataset_id: joplin
     expected_count: 10
     required_shapes: [short, long, checklist, complete, incomplete, multiple_folders, searchable, detail, editable, safe_delete, no_result_query]
@@ -282,10 +293,10 @@ app_datasets:
       - {seed_id: retro_music_ref_01, display_name: Retro seed tone, shape_tags: [shared_reference, searchable, detail, favorite], data: {shared_seed_id: shared_files_06}}
       - {seed_id: retro_music_ref_02, display_name: Retro walk tone, shape_tags: [shared_reference, non_favorite], data: {shared_seed_id: shared_files_07}}
       - {seed_id: retro_music_ref_03, display_name: Retro archive tone, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
-      - {seed_id: retro_music_ref_04, display_name: Retro tone four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}
-      - {seed_id: retro_music_ref_05, display_name: Retro tone five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_07}}
-      - {seed_id: retro_music_ref_06, display_name: Retro tone six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
-      - {seed_id: retro_music_ref_07, display_name: Retro tone seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}
-      - {seed_id: retro_music_ref_08, display_name: Retro tone eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_07}}
-      - {seed_id: retro_music_ref_09, display_name: Retro tone nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
-      - {seed_id: retro_music_ref_10, display_name: Retro tone ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}
+      - {seed_id: retro_music_ref_04, display_name: Retro tone four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_12}}
+      - {seed_id: retro_music_ref_05, display_name: Retro tone five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_18}}
+      - {seed_id: retro_music_ref_06, display_name: Retro tone six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_19}}
+      - {seed_id: retro_music_ref_07, display_name: Retro tone seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_20}}
+      - {seed_id: retro_music_ref_08, display_name: Retro tone eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_21}}
+      - {seed_id: retro_music_ref_09, display_name: Retro tone nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_22}}
+      - {seed_id: retro_music_ref_10, display_name: Retro tone ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_23}}

@@ -52,6 +52,10 @@ def _strings(value: Any, scope: str) -> tuple[str, ...]:
         raise ManifestError(f"{scope} must be a non-empty string list")
     if len(set(value)) != len(value):
         raise ManifestError(f"{scope} contains duplicates")
+    for item in value:
+        _freeze(item, scope)
+        if "shape" in scope and not re.fullmatch(r"[a-z][a-z0-9_]*", item):
+            raise ManifestError(f"{scope} must use stable ASCII shape identifiers")
     return tuple(value)
 
 
@@ -93,6 +97,7 @@ def _parse_object(raw: Any, scope: str) -> TraversalSeedObject:
         raise ManifestError(f"{scope} seed_id must be stable ASCII")
     if not isinstance(display_name, str) or not display_name:
         raise ManifestError(f"{scope} display_name is required")
+    _freeze(display_name, scope)
     shapes = _strings(raw["shape_tags"], f"{scope} shape_tags")
     if not isinstance(raw["data"], dict):
         raise ManifestError(f"{scope} data must be a mapping")
@@ -148,8 +153,8 @@ def _validate_dataset_inventory(profile: TraversalSeedProfile) -> None:
             raise ManifestError(f"{name} count must be 10")
     if shared["clock"].expected_count < 1:
         raise ManifestError("clock requires representatives")
-    if not 10 <= shared["shared_files"].expected_count <= 15:
-        raise ManifestError("shared_files count must be 10-15")
+    if not 20 <= shared["shared_files"].expected_count <= 25:
+        raise ManifestError("shared_files count must be 20-25")
     for adapter_id, count in _APP_COUNTS.items():
         if apps[adapter_id].expected_count != count:
             raise ManifestError(f"{adapter_id} has an invalid count")
@@ -170,9 +175,25 @@ def _validate_dataset_inventory(profile: TraversalSeedProfile) -> None:
     shared_ids = {item.seed_id for dataset in profile.shared_datasets for item in dataset.objects}
     for dataset in profile.app_datasets:
         if dataset.reference_only:
+            references: set[str] = set()
             for item in dataset.objects:
-                if _thaw_data(item.data)["shared_seed_id"] not in shared_ids:
+                target = _thaw_data(item.data)["shared_seed_id"]
+                if target not in shared_ids:
                     raise ManifestError("dangling shared reference")
+                if target in references:
+                    raise ManifestError("duplicate shared reference")
+                references.add(target)
+                target_object = next(value for value in (obj for group in profile.shared_datasets for obj in group.objects) if value.seed_id == target)
+                kind = _thaw_data(target_object.data).get("kind")
+                allowed = {
+                    "simple_sms": {None}, "simple_gallery": {"image", "video"},
+                    "retro_music": {"audio"}, "vlc": {"audio", "video"},
+                }[dataset.dataset_id]
+                if dataset.dataset_id == "simple_sms":
+                    if not target.startswith("sms_"):
+                        raise ManifestError("reference domain is invalid")
+                elif kind is not None and kind not in allowed:
+                    raise ManifestError("reference kind is invalid")
 
 
 def load_v2_manifest(path: str | Path) -> TraversalSeedProfile:

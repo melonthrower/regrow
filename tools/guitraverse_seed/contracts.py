@@ -226,3 +226,6 @@ class SeedCertificate:
     isolation: CertificateIsolation
     known_gaps: tuple[str, ...]
     valid_until: str
+    profile: TraversalSeedProfile | None = None
+    apps_lock: AppsLock | None = None
+    assets_lock: AssetsLock | None = None

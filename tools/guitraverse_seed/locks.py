@@ -92,7 +92,7 @@ def _parse_app(raw: Any) -> ApkLockEntry:
     if not _PACKAGE.fullmatch(package):
         raise ManifestError("APK package syntax is invalid")
     abis = raw["abis"]
-    if not isinstance(abis, list) or not abis or any(not isinstance(item, str) or not item for item in abis) or len(set(abis)) != len(abis):
+    if not isinstance(abis, list) or any(not isinstance(item, str) or not item for item in abis) or len(set(abis)) != len(abis):
         raise ManifestError("APK ABI list is invalid")
     upstream_url = _text(raw, "upstream_url", "APK entry")
     _https(upstream_url, "APK upstream_url")

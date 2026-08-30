@@ -195,3 +195,22 @@ def test_render_lock_requires_complete_entries_and_is_deterministic(tmp_path):
     assert render_lock((entry,)) == render_lock((entry,))
     with pytest.raises(MetadataError, match="complete"):
         render_lock((replace(entry, spdx_license=""),))
+
+
+@pytest.mark.parametrize("field", ("upstream_url", "upstream_revision", "spdx_license", "trademark_note", "verified_at"))
+def test_incomplete_locked_metadata_stops_before_sdk_or_adb(tmp_path, field):
+    path = _apk(tmp_path / "fixture.apk")
+    entry = replace(_entry(path), **{field: ""})
+    runner_calls = []
+
+    def runner(*args, **_kwargs):
+        runner_calls.append(args)
+        raise AssertionError("SDK inspection must not run")
+
+    with pytest.raises(MetadataError, match="complete"):
+        verify_locked_apk(entry, path, {"aapt": "aapt", "apksigner": "apksigner"}, runner=runner)
+    adb = _Adb()
+    with pytest.raises(MetadataError, match="complete"):
+        install_locked_apk(entry, path, _context(), adb, {"aapt": "aapt", "apksigner": "apksigner"}, "guitraverse_mobile_seed_v2", runner=runner)
+    assert runner_calls == []
+    assert adb.calls == []

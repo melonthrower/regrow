@@ -17,6 +17,7 @@ from tools.guitraverse_seed import (
     load_apps_lock,
     load_assets_lock,
     load_v2_manifest,
+    render_lock,
 )
 from tools.guitraverse_seed.locks import validate_apps_lock_records, validate_assets_lock_records
 
@@ -290,6 +291,18 @@ def test_apps_and_assets_locks_round_trip(tmp_path):
     assert tuple(entry.adapter_id for entry in apps.entries) == ADAPTER_IDS
     assert assets.state == "draft"
     assert assets.entries == ()
+
+
+def test_apps_lock_and_render_allow_a_pure_java_apk_without_abis(tmp_path):
+    payload = valid_apps_lock()
+    payload["entries"][0]["abis"] = []
+    lock = load_apps_lock(_write_yaml(tmp_path, "pure-java.yaml", payload))
+
+    rendered = render_lock(lock.entries)
+    round_trip = load_apps_lock(_write_yaml(tmp_path, "pure-java-rendered.yaml", yaml.safe_load(rendered)))
+
+    assert lock.entries[0].abis == ()
+    assert round_trip.entries[0].abis == ()
 
 
 @pytest.mark.parametrize(

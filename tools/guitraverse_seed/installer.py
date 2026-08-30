@@ -197,13 +197,17 @@ def inspect_apk(
 def _complete_entry(entry: ApkLockEntry) -> bool:
     values = asdict(entry)
     required = ("adapter_id", "display_name", "gcs_object", "sha256", "size_bytes", "package", "version_name",
-                "version_code", "signer_sha256", "abis", "min_sdk", "target_sdk", "upstream_url", "upstream_revision",
+                "version_code", "signer_sha256", "min_sdk", "target_sdk", "upstream_url", "upstream_revision",
                 "spdx_license", "trademark_note", "verified_at")
     return (all(values[name] for name in required)
             and isinstance(values["size_bytes"], int) and values["size_bytes"] > 0
             and isinstance(values["version_code"], int) and values["version_code"] > 0
             and isinstance(values["min_sdk"], int) and values["min_sdk"] > 0
             and isinstance(values["target_sdk"], int) and values["target_sdk"] > 0
+            and isinstance(values["redistributable"], bool)
+            and isinstance(values["abis"], tuple)
+            and all(isinstance(abi, str) and abi for abi in values["abis"])
+            and len(set(values["abis"])) == len(values["abis"])
             and _SHA256.fullmatch(values["sha256"]) is not None
             and _SHA256.fullmatch(values["signer_sha256"]) is not None)
 
@@ -227,6 +231,8 @@ def verify_locked_apk(
     sdk_tools: Mapping[str, str] | str | Path,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> InspectedApk:
+    if not isinstance(entry, ApkLockEntry) or not _complete_entry(entry):
+        raise MetadataError("verify_locked_apk requires a complete ApkLockEntry")
     apk = Path(path)
     if not apk.is_file():
         raise MetadataError("locked APK file is missing")

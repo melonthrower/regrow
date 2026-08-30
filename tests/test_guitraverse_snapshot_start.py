@@ -66,6 +66,11 @@ def test_android_keyboard_visibility_uses_actual_input_view_flags():
     env._adb = lambda *_args, **_kwargs: "no supported input-view flag"
     assert env.is_soft_keyboard_visible() is None
 
+    env._adb = lambda *_args, **_kwargs: (
+        f"mCurMethodId={android_gui_gen_env.HEADLESS_IME_ID}\n"
+        "mInputShown=true mIsInputViewShown=false")
+    assert env.is_soft_keyboard_visible() is False
+
 
 def test_android_active_text_input_uses_served_connection_state():
     env = _env()

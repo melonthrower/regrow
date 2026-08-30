@@ -191,6 +191,8 @@ class AndroidGUIGenEnv(gym.Env):
                 "shell", "dumpsys", "input_method", timeout=10)
         except Exception:
             return None
+        if f"mCurMethodId={HEADLESS_IME_ID}" in output:
+            return False
         for field in (
                 "mInputShown", "mInputViewShown", "mIsInputViewShown"):
             flags = re.findall(

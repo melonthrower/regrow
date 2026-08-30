@@ -232,7 +232,9 @@ Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、c
 默认 clear-before-replace 与其他平台输入路径不变。
 `AndroidGUIGenEnv.is_soft_keyboard_visible()` 只读调用 `dumpsys input_method`，仅解析当前
 `mInputShown/mInputViewShown/mIsInputViewShown` boolean flag；无法取得支持的 flag 时返回 unknown，不猜测。
-模块化 runtime 只在明确为 true 时阻止 scroll，查询本身不隐藏键盘、不执行 GUI 动作。
+当前方法为 pinned `UnicodeIME` 时，即使 Android 内部 `mInputShown=true` 也按无可见键盘处理，因为该 IME 不创建
+input view；其他 IME 仍按 shown flag 判断。模块化 runtime 只在明确有可见键盘时阻止 scroll，查询本身不隐藏键盘、
+不执行 GUI 动作。
 `has_active_text_input()` 同时读取当前 `mServedInputConnection`；named-snapshot controller 用它决定 input_text
 是否可跳过 tap，以及 tap 后能否继续 clear/type。焦点状态 unavailable 或 tap 后仍非 active 时 fail closed。
 js1 最小 live probe 在 v1 read-only 实例上请求非 ASCII input，收到该错误码且 before/after screenshot

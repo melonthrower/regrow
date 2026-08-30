@@ -38,6 +38,7 @@ from .models import (
     Transition,
 )
 from .regions import (
+    is_generic_operation_target,
     merge_operation_identity,
     merge_region_identity,
     region_card_similarity,
@@ -470,6 +471,95 @@ class ExplorationRuntime:
                 operation_refs=[task.operation_id for task in satisfied_tasks],
                 reason=report.reason,
             )
+        self._settle_same_page_exact_element_operations(
+            report,
+            attempt=attempt,
+        )
+
+    def _settle_same_page_exact_element_operations(
+        self,
+        report: Any,
+        *,
+        attempt: ActionAttempt,
+    ) -> None:
+        primary_ref = str(attempt.action.get("operation_ref") or "")
+        primary = self.ledger.operations.get(primary_ref)
+        primary_element = self.ledger.elements.get(
+            primary.element_id if primary is not None else "")
+        if (report.outcome != "success"
+                or attempt.purpose != "execute"
+                or primary is None
+                or primary.status != "verified"
+                or primary.scope != "element"
+                or primary_element is None
+                or primary.parameter_status == "unknown"
+                or is_generic_operation_target(primary.target)):
+            return
+
+        def page_ids(operation: Operation) -> set[str]:
+            result = set()
+            for occurrence_id in operation.source_occurrence_ids:
+                occurrence = self.ledger.occurrences.get(occurrence_id)
+                state = self.ledger.states.get(
+                    occurrence.state_id if occurrence is not None else "")
+                if state is not None:
+                    result.add(state.page_id)
+            return result
+
+        primary_pages = page_ids(primary)
+        primary_signature = tuple(self._operation_match_key(value) for value in (
+            primary.action,
+            primary.scope,
+            primary.direction,
+            primary.target,
+            primary_element.name,
+        ))
+        if not primary_pages:
+            return
+        satisfied_tasks = []
+        for task in self.ledger.tasks.values():
+            if (task.kind != "explore_operation"
+                    or task.task_id == attempt.task_id
+                    or task.status not in {"pending", "active", "deferred"}):
+                continue
+            operation = self.ledger.operations.get(task.operation_id)
+            element = self.ledger.elements.get(
+                operation.element_id if operation is not None else "")
+            if (operation is None
+                    or operation.operation_id == primary.operation_id
+                    or operation.status not in {"pending", "active", "deferred"}
+                    or operation.scope != "element"
+                    or element is None
+                    or operation.parameter_status != primary.parameter_status
+                    or not (page_ids(operation) & primary_pages)):
+                continue
+            signature = tuple(self._operation_match_key(value) for value in (
+                operation.action,
+                operation.scope,
+                operation.direction,
+                operation.target,
+                element.name,
+            ))
+            if signature != primary_signature:
+                continue
+            operation.status = "recorded"
+            operation.reason = (
+                "同一 Page 的同名 Element 已有完全相同 Operation 的真实完成证据。")
+            task.status = "done"
+            task.reason = operation.reason
+            if self.ledger.current_task_id == task.task_id:
+                self.ledger.current_task_id = ""
+            satisfied_tasks.append(task)
+        if not satisfied_tasks:
+            return
+        self.ledger.event(
+            "same_page_exact_element_operation_satisfied",
+            attempt_ref=attempt.attempt_id,
+            verified_operation_ref=primary.operation_id,
+            task_refs=[task.task_id for task in satisfied_tasks],
+            operation_refs=[task.operation_id for task in satisfied_tasks],
+            reason=report.reason,
+        )
 
     def _settle_pending(
         self,

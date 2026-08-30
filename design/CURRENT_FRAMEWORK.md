@@ -193,6 +193,8 @@ completion 为 `no_effect/retry`；避免只输入 ASCII 前缀却把 Operation 
 `attempt_ref` 的 Transition；内部 purpose 不再让 survey/recover 产生断链。
 pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，
 不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
+同一 Page 中若两个 ElementOperation 的 Element 名、非通用 target、action/scope/direction 和已确认参数状态完全一致，
+任一 binding verified 后框架自动把另一 binding 记为 recorded 并关闭其 Task；不同 Region/Canonical ID 和原始证据不合并。
 同一 pending 的主 Agent Page 提案若连续四次仍与 Page Resolver 冲突，runtime 按 false arrival 收束：
 不接受 completed owner、不验证 Operation、不建 Transition，保留来源位置并清空 confirmed frame，下一轮
 只依据最新截图重新识别；这样 Page identity 门禁不会变成无上限纠正循环。

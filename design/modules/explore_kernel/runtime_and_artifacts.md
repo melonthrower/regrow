@@ -99,6 +99,10 @@ Element/Region action 和 Region function info；不能跳过结算直接提出�
 Operation，并从真实绑定自动更新 Task/completion。没有 completed owner 时只保存 `no_effect/uncertain` 证据，
 不创建成功 Transition，也不让模型用自然语言批准 Task；上述 scroll mismatch quarantine 还保证这类失败结算不更新
 Region memory 或补写 State inventory。
+一个 verified ElementOperation 还会由框架检查同一 Page 的其他 binding：仅当 Element 名、action/target/scope/direction
+完全相同、parameter status 已确认且 target 不是 Add/Save/Delete/OK 等通用词时，重复 Operation 标为 `recorded`、
+对应 Task 置为 done。该路径不合并 Region 或 canonical ID，也不复制结果，只防止同一持久控件因 RegionVariant 分块
+差异被再次路由执行。
 
 Android 前景归属优先比较当前 Activity 的真实包名。其他包即使由目标应用启动、仍位于目标任务栈内，也属于外部界面：
 若有待结算动作，主 Agent仍可依据前后图描述入口效果，但外部画面不能登记为目标应用 Page/State；框架随后返回目标应用，

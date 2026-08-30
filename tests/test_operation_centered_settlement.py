@@ -646,6 +646,104 @@ def test_opportunistic_owner_completion_keeps_current_focus_task_active():
     assert ledger.current_task_id == "t1"
 
 
+def _same_page_duplicate_element_runtime(*, target):
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    ledger = _ledger()
+    ledger.operations["o1"].target = target
+    ledger.operations["o1"].status = "active"
+    ledger.operations["o1"].parameter_status = "none"
+    ledger.operations["o1"].parameter_summary = "无参数"
+    ledger.elements["el1"].name = target
+    ledger.canonical_operations["co1"].target = target
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "Search state", "Search", "screenshots/s2.png",
+        region_occurrence_ids=["ro2"], survey_complete=True,
+        inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.regions["r2"] = Region(
+        "r2", "Search toolbar", "Search toolbar variant",
+        occurrence_ids=["ro2"], canonical_operation_ids=["co2"],
+        operation_ids=["o2"], element_ids=["el2"],
+    )
+    ledger.region_variants["rv2"] = RegionVariant(
+        "rv2", "r2", ["ro2"], ["o2"], ["el2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r2", "s2", "Search toolbar", "Search", "rv2")
+    ledger.elements["el2"] = Element(
+        "el2", "r2", "rv2", target, ["o2"], ["ro2"])
+    ledger.operations["o2"] = Operation(
+        "o2", "r2", "click", target, "active",
+        source_occurrence_ids=["ro2"], variant_id="rv2",
+        canonical_operation_id="co2", element_id="el2",
+        parameter_status="none", parameter_summary="无参数",
+    )
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r2", "click", target, ["o2"])
+    ledger.tasks["t2"] = Task(
+        "t2", "explore_operation", "active", "s2", "o2")
+    ledger.attempts["a2"] = ActionAttempt(
+        "a2", "t2", "s2", "execute",
+        {"kind": "click", "owner_ref": "el2", "operation_ref": "o2"},
+        "action_attempts/a2/before.png",
+    )
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s2"
+    ledger.current_task_id = "t2"
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a2"
+    runtime.pending_before = b"not-an-image"
+    runtime.state_identity_rechecks = set()
+    runtime.page_relation_conflict_counts = {}
+    runtime.restart_recovery_task_id = ""
+    runtime.restarted_recovery_task_ids = set()
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    report = PreviousActionReport(
+        attempt_ref="a2",
+        element_actions=(CompletedElementAction("el2", "click", True),),
+        reason="同一 Page 的第二个工具栏设置按钮到达同一设置功能。",
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="结算设置按钮", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+    return runtime, turn
+
+
+def test_same_page_exact_element_operation_closes_duplicate_binding():
+    runtime, turn = _same_page_duplicate_element_runtime(target="日历设置")
+
+    runtime._settle_pending(
+        turn, screenshot=b"not-an-image", frame_ref="screenshots/after.png")
+
+    assert runtime.ledger.tasks["t2"].status == "done"
+    assert runtime.ledger.tasks["t1"].status == "done"
+    assert runtime.ledger.operations["o1"].status == "recorded"
+    assert runtime.ledger.current_task_id == ""
+    assert any(
+        item["kind"] == "same_page_exact_element_operation_satisfied"
+        for item in runtime.ledger.events)
+
+
+def test_same_page_generic_element_target_is_not_auto_satisfied():
+    runtime, turn = _same_page_duplicate_element_runtime(target="保存")
+
+    runtime._settle_pending(
+        turn, screenshot=b"not-an-image", frame_ref="screenshots/after.png")
+
+    assert runtime.ledger.tasks["t2"].status == "done"
+    assert runtime.ledger.tasks["t1"].status == "active"
+    assert runtime.ledger.operations["o1"].status == "active"
+
+
 def test_survey_return_can_use_and_complete_a_registered_navigation_owner():
     runtime = ExplorationRuntime.__new__(ExplorationRuntime)
     runtime.ledger = _ledger()

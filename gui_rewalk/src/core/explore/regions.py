@@ -56,6 +56,10 @@ _GENERIC_OPERATION_TARGETS = {
 }
 
 
+def is_generic_operation_target(value: str) -> bool:
+    return _key(value) in _GENERIC_OPERATION_TARGETS
+
+
 def _operation_signature(item: Any) -> Tuple[str, str, str, str]:
     return (
         _key(_value(item, "action")),
@@ -656,6 +660,7 @@ def merge_operation_identity(
 
 
 __all__ = [
+    "is_generic_operation_target",
     "merge_operation_identity",
     "merge_region_identity",
     "neighboring_region_candidates",

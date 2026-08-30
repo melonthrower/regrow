@@ -62,6 +62,9 @@ ASCII 代表值重做；第二次同 Operation 仍失败沿用 no-effect gap 上
 `action.operation_ref` 保存；实际 Operation 可被顺手结算，原 Focus Task 保持 active。正式 bundle
 从 operation_ref 反查实际 Operation Task 作为 probe owner。若派发 Timer 但实际打开 Menu，只能完成
 Menu 的已登记 click，Timer 不会因为自然语言理由被关闭。
+同一 Page 内若两个不同 Region/Variant 各自登记了同名 Element 和完全相同的非通用 Operation，任一 binding
+真实 verified 后，框架会把另一 binding 记为 recorded 并关闭其 Task。Region/CanonicalOperation 仍各自保留，
+因此该自动去重只影响调度，不把两个不同区块强行合并。
 
 同一 Focus 中某个前置 owner 已执行、但 `source_state == target_state` 时，若下一次仍是相同
 operation/action/direction/text 且点位距离不超过 25/1000，就视为近重复并拒绝；模型必须显著改变

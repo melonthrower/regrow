@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gui_rewalk.src.core.scenario.visual_collection_executor import (
+    CapabilityExecutionRef,
     VLMCollectionWorkflowAgent,
     VLMCompletionVerifier,
     VisualCollectionExecutor,
@@ -43,6 +44,7 @@ class _Adapter:
         self.activations = 0
         self.grounded: list[str] = []
         self.workflow_grounded: list[str] = []
+        self.capability_params: list[Dict[str, Any]] = []
         self.executed: list[str] = []
         self.calls: list[str] = []
 
@@ -68,6 +70,7 @@ class _Adapter:
             action = action_spec["edge"].get("action")
         else:
             action = action_spec["capability_ref"].get("action") or action_spec["ref_id"]
+            self.capability_params.append(dict(action_spec["capability_ref"].get("params") or {}))
         if not action:
             return None
         self.grounded.append(str(action))
@@ -238,6 +241,8 @@ def _ref(
     depends_on=None,
     action_steps: int = 1,
     desired_outcome: Any = None,
+    params: Optional[Mapping[str, Any]] = None,
+    output_slot: str = "",
 ) -> Dict[str, Any]:
     value = {
         "ref_id": ref_id,
@@ -248,12 +253,184 @@ def _ref(
         "action": action or f"do_{ref_id}",
         "requires": requires or [],
         "depends_on": depends_on or [],
-        "params": {"value": ref_id},
+        "params": dict(params) if params is not None else {"value": ref_id},
         "action_steps": action_steps,
     }
     if desired_outcome is not None:
         value["desired_outcome"] = desired_outcome
+    if output_slot:
+        value["output_slot"] = output_slot
     return value
+
+
+class _RuntimeVerifier(_Verifier):
+    def __init__(self, query_results: Mapping[str, Any]) -> None:
+        super().__init__()
+        self.query_results = dict(query_results)
+
+    def verify_ref(self, ref, _before, _after, _context):
+        self.ref_order.append(ref["ref_id"])
+        verdict = {
+            "complete": True,
+            "reason": "fake runtime query verdict",
+        }
+        if ref["ref_id"] in self.query_results:
+            verdict["query_result"] = self.query_results[ref["ref_id"]]
+        return verdict
+
+
+def test_verified_scalar_query_result_binds_dependent_runtime_param() -> None:
+    adapter = _Adapter("app", "page", {"read": "page", "use": "page"})
+    verifier = _RuntimeVerifier({"read": "selected item"})
+    result = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, verifier,
+    ).execute(
+        {
+            "instruction": "read then use the selected item",
+            "capability_refs": [
+                _ref("read", "app", "page", action="read", output_slot="item"),
+                _ref(
+                    "use", "app", "page", action="use", depends_on=["read"],
+                    params={"value": {"from_slot": "item"}},
+                ),
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert result["blackboard"]["item"] == "selected item"
+    assert result["ref_results"][0]["verification"]["query_result"] == "selected item"
+    assert result["trajectory"][0]["verification"]["query_result"] == "selected item"
+    assert adapter.capability_params == [{"value": "read"}, {"value": "selected item"}]
+
+
+def test_output_slot_rejects_missing_or_non_scalar_query_result() -> None:
+    for query_results in ({}, {"read": ["not", "scalar"]}):
+        adapter = _Adapter("app", "page", {"read": "page"})
+        result = VisualCollectionExecutor(
+            {"app": _graph()}, {"app": adapter},
+            _RuntimeVerifier(query_results),
+        ).execute(
+            {
+                "instruction": "read a runtime value",
+                "capability_refs": [
+                    _ref("read", "app", "page", action="read", output_slot="item"),
+                ],
+            },
+            initial_app_id="app",
+        )
+
+        assert result["success"] is False
+        assert result["ref_results"][0]["status"] == "ref_verification_failed"
+        assert result["ref_results"][0]["committed"] is False
+        assert result["trajectory"][0]["committed"] is False
+        assert "item" not in result["blackboard"]
+
+
+def test_runtime_binding_missing_slot_and_type_mismatch_fail_before_target_action() -> None:
+    adapter = _Adapter("app", "page", {"read": "page", "use": "page"})
+    source = _ref("read", "app", "page", action="read", output_slot="item")
+    source["runtime_param_types"] = {"value": "string"}
+    target = _ref(
+        "use", "app", "page", action="use", depends_on=["read"],
+        params={"value": {"from_slot": "item"}},
+    )
+    target["runtime_param_types"] = {"value": "string"}
+    executor = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _RuntimeVerifier({"read": 7}),
+    )
+    result = executor.execute(
+        {"instruction": "use runtime item", "capability_refs": [source, target]},
+        initial_app_id="app",
+    )
+
+    assert adapter.executed == ["read"]
+    assert result["ref_results"][1]["status"] == "runtime_binding_failed"
+    assert result["ref_results"][1]["committed"] is False
+    assert adapter.capability_params == [{"value": "read"}]
+
+    executor._reset_run_state()
+    missing = executor._bind_runtime_ref(
+        CapabilityExecutionRef.from_mapping(target, 0)
+    )
+    assert missing[0] is None
+    assert missing[1] == "runtime slot 'item' is missing"
+    assert adapter.executed == ["read"]
+
+
+def test_runtime_slot_contract_rejects_missing_dependency_and_malformed_tokens() -> None:
+    cases = [
+        _ref(
+            "use", "app", "page", depends_on=[],
+            params={"value": {"from_slot": "item"}},
+        ),
+        _ref(
+            "use", "app", "page", depends_on=["read"],
+            params={"value": {"from_slot": "item", "extra": True}},
+        ),
+        _ref(
+            "use", "app", "page", depends_on=["read"],
+            params={"value": {"from_slot": ""}},
+        ),
+    ]
+    for target in cases:
+        adapter = _Adapter("app", "page", {"read": "page", "use": "page"})
+        source = _ref("read", "app", "page", action="read", output_slot="item")
+        result = VisualCollectionExecutor(
+            {"app": _graph()}, {"app": adapter}, _RuntimeVerifier({"read": "ok"}),
+        ).execute(
+            {"instruction": "invalid runtime contract", "capability_refs": [source, target]},
+            initial_app_id="app",
+        )
+
+        assert result["final_status"] == "invalid_instruction"
+        assert adapter.executed == []
+
+
+def test_output_slot_vlm_prompt_requires_query_result() -> None:
+    class _Agent:
+        def __init__(self) -> None:
+            self.prompt = ""
+
+        def predict_mm(self, prompt, _images):
+            self.prompt = prompt
+            return '{"complete": true, "reason": "visible", "query_result": "x"}'
+
+    agent = _Agent()
+    verdict = VLMCompletionVerifier(agent).verify_ref(
+        {"ref_id": "read", "output_slot": "item"}, "before", "after", {},
+    )
+
+    assert verdict["query_result"] == "x"
+    assert '"query_result"' in agent.prompt
+
+
+def test_output_slot_forces_ref_verifier_instead_of_workflow_effect_shortcut() -> None:
+    graph = _graph()
+    graph.add_node("page")
+    adapter = _Adapter("app", "page", {"read": "page"})
+    verifier = _RuntimeVerifier({"read": "visible query value"})
+    ref = _ref("read", "app", "page", action="read", output_slot="item")
+    ref["target_node"] = ""
+    ref["verification_level"] = "effect_verified"
+    ref["risk_level"] = "normal"
+    ref["effects"] = [{
+        "kind": "state_change",
+        "changes": [{"scope": {"state_id": "page"}}],
+    }]
+
+    result = VisualCollectionExecutor(
+        {"app": graph}, {"app": adapter}, verifier,
+        workflow_agent=_WorkflowAgent(),
+    ).execute(
+        {"instruction": "read query value", "capability_refs": [ref]},
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert verifier.ref_order == ["read"]
+    assert result["blackboard"]["item"] == "visible query value"
 
 
 def test_directional_outcome_is_recorded_and_audited() -> None:

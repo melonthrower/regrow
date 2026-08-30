@@ -26,7 +26,7 @@ import inspect
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 import networkx as nx
@@ -79,6 +79,7 @@ class CapabilityExecutionRef:
     requires: Tuple[Any, ...] = ()
     depends_on: Tuple[str, ...] = ()
     params: Mapping[str, Any] = field(default_factory=dict)
+    output_slot: str = ""
     desired_outcome: Any = None
     action_steps: int = 1
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False)
@@ -112,6 +113,7 @@ class CapabilityExecutionRef:
         params = raw.get("params") or {}
         if not isinstance(params, Mapping):
             params = {}
+        output_slot = str(raw.get("output_slot") or "").strip()
         return cls(
             ref_id=ref_id,
             app_id=app_id,
@@ -121,6 +123,7 @@ class CapabilityExecutionRef:
             requires=tuple(requires_raw),
             depends_on=tuple(str(v).strip() for v in depends_raw if str(v).strip()),
             params=dict(params),
+            output_slot=output_slot,
             desired_outcome=raw.get("desired_outcome"),
             action_steps=_action_steps(raw, default=1, allow_zero=True),
             raw=dict(raw),
@@ -138,6 +141,7 @@ class CapabilityExecutionRef:
                 "requires": list(self.requires),
                 "depends_on": list(self.depends_on),
                 "params": dict(self.params),
+                "output_slot": self.output_slot,
                 "action_steps": self.action_steps,
             }
         )
@@ -187,8 +191,17 @@ class VLMCompletionVerifier:
         context: Mapping[str, Any],
     ) -> Dict[str, Any]:
         desired_outcome = ref.get("desired_outcome")
+        output_slot = str(ref.get("output_slot") or "").strip()
         outcome_contract = ""
-        if desired_outcome is not None:
+        if output_slot:
+            outcome_contract = (
+                "Return JSON {\"complete\":true|false,\"reason\":\"...\","
+                "\"query_result\":<the visible non-empty string, boolean, integer, "
+                "or finite number>}. query_result is required when complete is true "
+                "and must be read from the after screenshot.\n"
+                f"Requested runtime output slot: {output_slot}\n"
+            )
+        elif desired_outcome is not None:
             outcome_contract = (
                 "The requested result has an explicit direction. Return JSON "
                 "{\"complete\":true|false,\"observed_outcome\":<the visible "
@@ -506,7 +519,20 @@ class VisualCollectionExecutor:
 
             ref = min(ready, key=self._candidate_sort_key)
             pending.remove(ref.ref_id)
-            outcome = self._execute_ref(ref)
+            bound_ref, binding_reason = self._bind_runtime_ref(ref)
+            if bound_ref is None:
+                outcome = {
+                    "ref_id": ref.ref_id,
+                    "app_id": ref.app_id,
+                    "node_id": ref.node_id,
+                    "target_node": ref.target_node,
+                    "committed": False,
+                    "status": "runtime_binding_failed",
+                    "reason": binding_reason,
+                    "route_provenance": [],
+                }
+            else:
+                outcome = self._execute_ref(bound_ref)
             self._ref_results.append(outcome)
             if outcome.get("committed"):
                 completed.add(ref.ref_id)
@@ -568,6 +594,7 @@ class VisualCollectionExecutor:
         ids = [ref.ref_id for ref in refs]
         if len(ids) != len(set(ids)):
             return "capability ref ids must be unique"
+        producers: Dict[str, CapabilityExecutionRef] = {}
         for ref in refs:
             if not ref.app_id:
                 return f"capability ref {ref.ref_id!r} has no app_id"
@@ -577,7 +604,84 @@ class VisualCollectionExecutor:
                 return f"capability ref {ref.ref_id!r} names unknown graph {ref.app_id!r}"
             if ref.app_id not in self.app_adapters:
                 return f"capability ref {ref.ref_id!r} names unknown adapter {ref.app_id!r}"
+            if "output_slot" in ref.raw and not isinstance(
+                    ref.raw.get("output_slot"), str):
+                return f"capability ref {ref.ref_id!r} has non-string output_slot"
+            if ref.output_slot:
+                if ref.output_slot in producers:
+                    return f"runtime output_slot {ref.output_slot!r} has multiple producers"
+                producers[ref.output_slot] = ref
+            runtime_types = ref.raw.get("runtime_param_types")
+            if runtime_types is not None and not isinstance(runtime_types, Mapping):
+                return f"capability ref {ref.ref_id!r} has invalid runtime_param_types"
+            if isinstance(runtime_types, Mapping):
+                for name, expected in runtime_types.items():
+                    if name not in ref.params or expected not in {
+                            "string", "number", "boolean"}:
+                        return f"capability ref {ref.ref_id!r} has invalid runtime parameter type"
+
+        for ref in refs:
+            for name, value in ref.params.items():
+                if isinstance(value, Mapping):
+                    if set(value) != {"from_slot"}:
+                        return f"runtime parameter {name!r} has invalid token shape"
+                    slot = value.get("from_slot")
+                    if not isinstance(slot, str) or not slot.strip():
+                        return f"runtime parameter {name!r} has empty from_slot"
+                    producer = producers.get(slot)
+                    if producer is None:
+                        return f"runtime parameter {name!r} names unknown output_slot {slot!r}"
+                    if producer.ref_id == ref.ref_id or producer.ref_id not in ref.depends_on:
+                        return (
+                            f"runtime parameter {name!r} must depend_on producer "
+                            f"{producer.ref_id!r}"
+                        )
+                elif not _is_runtime_scalar(value):
+                    return f"runtime parameter {name!r} must be scalar"
         return ""
+
+    def _bind_runtime_ref(
+        self, ref: CapabilityExecutionRef,
+    ) -> Tuple[Optional[CapabilityExecutionRef], str]:
+        params: Dict[str, Any] = {}
+        for name, value in ref.params.items():
+            if isinstance(value, Mapping):
+                slot = str(value.get("from_slot") or "").strip()
+                if slot not in self._blackboard:
+                    return None, f"runtime slot {slot!r} is missing"
+                value = self._blackboard[slot]
+                if not _is_runtime_scalar(value):
+                    return None, f"runtime slot {slot!r} has invalid scalar value"
+            params[str(name)] = value
+
+        runtime_types = ref.raw.get("runtime_param_types") or {}
+        if isinstance(runtime_types, Mapping):
+            for name, expected in runtime_types.items():
+                value = params.get(str(name))
+                if not _matches_runtime_type(value, expected):
+                    return None, (
+                        f"runtime parameter {name!r} does not match {expected!r}"
+                    )
+
+        raw = dict(ref.raw)
+        raw["params"] = dict(params)
+        return replace(ref, params=params, raw=raw), ""
+
+    def _bind_output_slot(
+        self, ref: CapabilityExecutionRef, verdict: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        result = dict(verdict)
+        if not ref.output_slot or not result.get("complete"):
+            return result
+        value = result.get("query_result")
+        if not _is_runtime_scalar(value):
+            result["complete"] = False
+            result["reason"] = (
+                f"runtime output_slot {ref.output_slot!r} requires a non-empty scalar query_result"
+            )
+            return result
+        self._blackboard[ref.output_slot] = value
+        return result
 
     def _dependency_model(
         self,
@@ -965,7 +1069,8 @@ class VisualCollectionExecutor:
         if precondition.get("skip_capability") or ref.action_steps == 0:
             after = before
             landed = before_node
-            verdict = self._verify_ref(ref, before, after)
+            verdict = self._bind_output_slot(
+                ref, self._verify_ref(ref, before, after))
             result["verification"] = verdict
             if verdict.get("complete"):
                 result.update(
@@ -1022,7 +1127,8 @@ class VisualCollectionExecutor:
 
         workflow_review = self._trajectory[step["step"]].get(
             "workflow_review") or {}
-        if (ref.desired_outcome is None
+        if (not ref.output_slot
+                and ref.desired_outcome is None
                 and effect_state and landed == effect_state
                 and self._workflow_accepts(workflow_review)):
             verdict = {
@@ -1033,6 +1139,7 @@ class VisualCollectionExecutor:
             self._workflow_final_verdict = dict(verdict)
         else:
             verdict = self._verify_ref(ref, step["before"], step["after"])
+        verdict = self._bind_output_slot(ref, verdict)
         result["verification"] = verdict
         trace_step = self._trajectory[step["step"]]
         trace_step["ref_id"] = ref.ref_id
@@ -2129,6 +2236,25 @@ def _normalize_verdict(raw: Any) -> Dict[str, Any]:
     verdict["complete"] = value
     verdict.setdefault("reason", "")
     return verdict
+
+
+def _is_runtime_scalar(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, bool) or isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _matches_runtime_type(value: Any, expected: Any) -> bool:
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "number":
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and (not isinstance(value, float) or math.isfinite(value)))
+    return False
 
 
 def _normalized_outcome(value: Any) -> Any:

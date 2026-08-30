@@ -158,7 +158,10 @@ Retro Music 仅通过 shared seed ID 引用共享对象，MiniWoB 只声明 laun
 不匹配和悬空共享引用；公开返回的 records 均为 frozen tuple 边界。
 
 APK lock 与 asset lock 分开：APK source 只允许官方 AndroidWorld HTTPS GCS，且需已验证的 APK/signer hash、
-包/版本/SDK/ABI/许可证/来源字段；本阶段不创建 APK lock。asset lock 当前是含 generator provenance 的
+包/版本/SDK/ABI/许可证/来源字段。v2 的离线 installer 固定 16 个官方对象（VLC `_13050407` 为当前选中项，
+`_13050408` 只作为命名 alternate），下载先在临时文件中重新 hash 后原子写缓存，install 前/后分别用
+`aapt`/`apksigner` 与 `pm path`/`dumpsys package` fail-closed 核验；它不推断许可证、不会写 APK lock，也尚无
+APK/设备 live evidence。asset lock 当前是含 generator provenance 的
 `draft` 空 entries，只有 Task 5 的确定性生成后才能变为 `locked`。Certificate readiness 合同要求全部 16 app
 的 install/setup/data/GUI evidence、共享域、已保存且 listed 的 v2 snapshot、A/B isolation、无 gap 和
 `valid_until`；这些是 fail-closed schema 条件，不是 live 验收。

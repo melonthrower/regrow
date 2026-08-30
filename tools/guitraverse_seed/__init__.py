@@ -31,6 +31,20 @@ from .contracts import (
 )
 from .locks import canonical_digest, load_apps_lock, load_assets_lock
 from .manifest_v2 import load_v2_manifest
+from .androidworld_apps import ANDROIDWORLD_APPS, VLC_ALTERNATE_CANDIDATE, AndroidWorldApkSource
+from .installer import (
+    DownloadError,
+    DownloadedApk,
+    InstallError,
+    InstallResult,
+    InspectedApk,
+    MetadataError,
+    download_apks,
+    inspect_apk,
+    install_locked_apk,
+    render_lock,
+    verify_locked_apk,
+)
 
 
 load_v1_manifest = load_manifest
@@ -50,4 +64,8 @@ __all__ = [
     "CertificateIsolation", "SeedCertificate", "SharedSeedStatus", "TraversalSeedDataset",
     "TraversalSeedObject", "TraversalSeedProfile", "canonical_digest", "certificate_ready",
     "load_apps_lock", "load_assets_lock", "load_v2_manifest",
+    "ANDROIDWORLD_APPS", "VLC_ALTERNATE_CANDIDATE", "AndroidWorldApkSource",
+    "DownloadError", "DownloadedApk", "InstallError", "InstallResult", "InspectedApk",
+    "MetadataError", "download_apks", "inspect_apk", "install_locked_apk", "render_lock",
+    "verify_locked_apk",
 ]

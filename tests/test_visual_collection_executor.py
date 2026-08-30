@@ -45,6 +45,7 @@ class _Adapter:
         self.grounded: list[str] = []
         self.workflow_grounded: list[str] = []
         self.capability_params: list[Dict[str, Any]] = []
+        self.capability_refs: list[Dict[str, Any]] = []
         self.executed: list[str] = []
         self.calls: list[str] = []
 
@@ -71,6 +72,7 @@ class _Adapter:
         else:
             action = action_spec["capability_ref"].get("action") or action_spec["ref_id"]
             self.capability_params.append(dict(action_spec["capability_ref"].get("params") or {}))
+            self.capability_refs.append(dict(action_spec["capability_ref"]))
         if not action:
             return None
         self.grounded.append(str(action))
@@ -431,6 +433,74 @@ def test_output_slot_forces_ref_verifier_instead_of_workflow_effect_shortcut() -
     assert result["success"] is True
     assert verifier.ref_order == ["read"]
     assert result["blackboard"]["item"] == "visible query value"
+
+
+def test_ordinary_structured_params_remain_capability_authority_values() -> None:
+    structured = {
+        "selection": {"labels": ["one", "two"], "match": "exact"},
+        "flags": ["keep", {"visible": True}],
+    }
+    adapter = _Adapter("app", "page", {"use": "page"})
+    result = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _Verifier(),
+    ).execute(
+        {
+            "instruction": "use the prevalidated structured parameters",
+            "capability_refs": [
+                _ref("use", "app", "page", action="use", params=structured),
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert adapter.capability_params == [structured]
+
+
+def test_manual_output_slot_must_be_stable_ascii_name() -> None:
+    adapter = _Adapter("app", "page", {"read": "page"})
+    result = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _RuntimeVerifier({"read": "x"}),
+    ).execute(
+        {
+            "instruction": "read a value",
+            "capability_refs": [
+                _ref("read", "app", "page", action="read", output_slot="Bad-Slot"),
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["final_status"] == "invalid_instruction"
+    assert adapter.executed == []
+
+
+def test_bound_runtime_param_replaces_raw_value_and_runtime_metadata() -> None:
+    adapter = _Adapter("app", "page", {"read": "page", "use": "page"})
+    target = _ref(
+        "use", "app", "page", action="use", depends_on=["read"],
+        params={"text": {"from_slot": "item"}},
+    )
+    target.update({"slot": "text", "value": "<runtime>", "runtime": True})
+    result = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter},
+        _RuntimeVerifier({"read": "selected text"}),
+    ).execute(
+        {
+            "instruction": "read then use a value",
+            "capability_refs": [
+                _ref("read", "app", "page", action="read", output_slot="item"),
+                target,
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    bound = adapter.capability_refs[1]
+    assert bound["params"] == {"text": "selected text"}
+    assert bound["value"] == "selected text"
+    assert bound["runtime"] is False
 
 
 def test_directional_outcome_is_recorded_and_audited() -> None:

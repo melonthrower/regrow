@@ -608,6 +608,8 @@ class VisualCollectionExecutor:
                     ref.raw.get("output_slot"), str):
                 return f"capability ref {ref.ref_id!r} has non-string output_slot"
             if ref.output_slot:
+                if not re.fullmatch(r"[a-z][a-z0-9_]*", ref.output_slot):
+                    return f"capability ref {ref.ref_id!r} has invalid output_slot"
                 if ref.output_slot in producers:
                     return f"runtime output_slot {ref.output_slot!r} has multiple producers"
                 producers[ref.output_slot] = ref
@@ -622,7 +624,7 @@ class VisualCollectionExecutor:
 
         for ref in refs:
             for name, value in ref.params.items():
-                if isinstance(value, Mapping):
+                if isinstance(value, Mapping) and "from_slot" in value:
                     if set(value) != {"from_slot"}:
                         return f"runtime parameter {name!r} has invalid token shape"
                     slot = value.get("from_slot")
@@ -636,8 +638,6 @@ class VisualCollectionExecutor:
                             f"runtime parameter {name!r} must depend_on producer "
                             f"{producer.ref_id!r}"
                         )
-                elif not _is_runtime_scalar(value):
-                    return f"runtime parameter {name!r} must be scalar"
         return ""
 
     def _bind_runtime_ref(
@@ -645,7 +645,7 @@ class VisualCollectionExecutor:
     ) -> Tuple[Optional[CapabilityExecutionRef], str]:
         params: Dict[str, Any] = {}
         for name, value in ref.params.items():
-            if isinstance(value, Mapping):
+            if isinstance(value, Mapping) and "from_slot" in value:
                 slot = str(value.get("from_slot") or "").strip()
                 if slot not in self._blackboard:
                     return None, f"runtime slot {slot!r} is missing"
@@ -665,6 +665,10 @@ class VisualCollectionExecutor:
 
         raw = dict(ref.raw)
         raw["params"] = dict(params)
+        slot = raw.get("slot")
+        if isinstance(slot, str) and slot in params:
+            raw["value"] = params[slot]
+            raw["runtime"] = False
         return replace(ref, params=params, raw=raw), ""
 
     def _bind_output_slot(

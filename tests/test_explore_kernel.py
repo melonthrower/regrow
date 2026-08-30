@@ -4287,6 +4287,9 @@ def test_runtime_finishes_partial_when_only_failed_gaps_remain(tmp_path):
     assert completion["gaps"] == list(result.gaps)
     assert completion["tasks"] == 2
     assert completion["task_bindings"] == 2
+    graph = json.loads(
+        (tmp_path / "modular_graph.json").read_text(encoding="utf-8"))
+    assert graph["stop_reason"] == "terminal_gaps"
 
 
 def test_runtime_restores_ledger_and_continues_from_live_known_state(tmp_path):
@@ -4652,6 +4655,12 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     completion = json.loads(
         (tmp_path / "modular_completion.json").read_text(encoding="utf-8"))
     assert completion["bundle_status"] == "compiled"
+    graph = json.loads(
+        (tmp_path / "modular_graph.json").read_text(encoding="utf-8"))
+    assert graph["stop_reason"] == "frontier_empty"
+    assert {
+        node["page_identity_version"] for node in graph["nodes"]
+    } == {"semantic_page_variant_v1"}
     assert completion["bundle"]["projected_elements"] == 1
     assert (tmp_path / "annotated_graph.json").exists()
     assert (tmp_path / "capability_graph.json").exists()

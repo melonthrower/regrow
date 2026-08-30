@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^guitraverse_mobile_seed_v[1-9][0-9]*$')]
-    [string]$SnapshotName = 'guitraverse_mobile_seed_v1',
+    [string]$SnapshotName = 'guitraverse_mobile_seed_v2',
 
     [ValidatePattern('^guitraverse_mobile_seed$')]
     [string]$AvdName = 'guitraverse_mobile_seed',

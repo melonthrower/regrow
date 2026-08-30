@@ -233,8 +233,10 @@ preflight 先读 persist，空值时只读回退 product；两者都不等于 ma
 
 截至 2026-08-30：1-5 已完成离线实现与聚焦测试；遍历 CLI 只有显式
 `--android_snapshot_name` 才在 read-only overlay 启动时加载版本化基线，wrapper 的 `-PlanOnly` 不启动
-任何环境。6 的 seed/双实例恢复已经用下述 live 报告完成；7 的应用遍历尚未开始，不能把环境基线
-当作图或指令采集结果。
+任何环境。6 的 seed/双实例恢复已经用下述 live 报告完成。7 的逐 App 遍历已经开始：Markor 保留为
+API 中断前的 partial，Clipper 的静态服务页完成并由 saved live artifact 的离线重编译得到 certified；
+Simple Calendar 的首次并发实例在动作 0 前启动超时，等待单实例顺序重试。其余 App 仍待运行，不能把
+环境基线、partial 或离线重编译当作整批图或指令采集完成。
 
 ## 10. 当前 live 基线证据
 
@@ -274,3 +276,6 @@ calendar/photos 六域全部为 true。
 lock 不存在、assets lock 为 `draft`，也没有 profile/lock/code hash 完整绑定的 certificate，故不标记为
 可开源发布完成。每次遍历或采集仍应从这个 snapshot 新建 read-only overlay；setup/seed/恢复证据不得进入
 探索 Attempt、Capability 或训练轨迹。
+
+`ops/run_guitraverse_seeded_mobile.ps1` 的默认 snapshot 已切到当前 16-App 开发基线
+`guitraverse_mobile_seed_v2`；显式 `-SnapshotName guitraverse_mobile_seed_v1` 仍保留，只用于旧基线复验。

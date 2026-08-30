@@ -139,6 +139,10 @@ Attempt 的完成数组；失败不是新 State/Transition，也不改写为 gro
   capability induction 的 formal parameter binding 规则；none/observed 并存时另写
   `parameter_conflict=true`，completion 同时保留冲突 gap；
   `modular_regions.json` 的每个 Region group 另带自然语言 `memory`，供后续指令生成检索；
+- 完整 modular run 的 `stop_reason=complete` 在正式图中投影为 completion certificate 使用的
+  `frontier_empty`；partial 原因保持原值，不会被伪装为完整。State 的
+  `page_identity_version` 固定为当前 `semantic_page_variant_v1`，ledger schema 只保留在
+  `exploration_ledger.json`，不再误用为 Page/Variant identity version；
 - `annotated_graph.json`、`capability_graph.json`：正式编译器生成的采集图和能力图。
 
 runtime 会在已确认帧上先尝试已验证路线的唯一锚点重定位。命中时直接投递首跳并跳过本轮主 Agent；下一轮仍把 before/after

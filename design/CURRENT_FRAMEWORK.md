@@ -110,6 +110,9 @@ owner-centered 合同的 fresh js1 Clock run
 正式 bundle 含 11 个 Capability，21/21 Region group 有 memory。该证据是 supervised live acceptance，
 不替代仍未执行的固定合同无监督 Luna-only acceptance。
 运行结束会把新账本确定性投影到既有正式采集编译器，生成带区块与操作清单的采集图和能力图；编译成功不等于真实遍历通过。
+投影图只在 modular runtime `complete/gaps=[]` 时把 stop reason 写为 formal `frontier_empty`；partial 原因原样
+保留。Page/Variant identity version 固定为 `semantic_page_variant_v1`，不能用
+`modular_exploration.v5` ledger schema 代替。
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
@@ -853,6 +856,7 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 `-read-only -no-snapshot-save` overlay 上显式加载该 snapshot，空值保持旧启动行为。启动或复用
 目标 serial 时必须由 emulator console 返回精确 AVD 名；端口被其他 AVD 占用时在连接 controller 前
 fail closed。GUITRAVERSE wrapper 只接受 `guitraverse_mobile_seed_vN`，且从不添加 `--clean_start`。
+该 wrapper 默认选择当前 16-App 开发基线 `guitraverse_mobile_seed_v2`；仍可显式传 v1 做旧基线复验。
 js1 的 `guitraverse_mobile_seed_v1` 已完成六域 seed、snapshot listed 和两次 read-only overlay 隔离
 live 验收；它仍只是可复现环境入口，不是任何应用遍历、Capability 或 Luna-only acceptance 结论。
 `tools.guitraverse_seed` 另提供 v2 manifest、APK/asset lock 与 certificate 合同，以及 official AndroidWorld

@@ -2568,6 +2568,7 @@ class ExplorationRuntime:
                 self.ledger,
                 output_root=self.output_root,
                 app_name=self.app_name,
+                stop_reason=stop_reason,
             )
         except (OSError, TypeError, ValueError) as exc:
             bundle_status = "compile_failed"

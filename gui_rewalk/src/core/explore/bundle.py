@@ -267,10 +267,14 @@ def _build_graph(
     output_root: Path,
     app_name: str,
     entry_lookup: Dict[Tuple[str, str], str],
+    stop_reason: str,
 ) -> Any:
     from gui_rewalk.src.core.graph.state_graph import StateGraph
 
     graph = StateGraph(app_name)
+    graph.stop_reason = (
+        "frontier_empty" if stop_reason == "complete"
+        else str(stop_reason or "incomplete"))
     for state in ledger.states.values():
         page = ledger.pages[state.page_id]
         graph.add_state(
@@ -281,7 +285,7 @@ def _build_graph(
             page_name=page.name,
             page_id=page.page_id,
             variant_id=state.state_id,
-            page_identity_version=ledger.schema,
+            page_identity_version="semantic_page_variant_v1",
             variant_signature={"name": state.name},
             observed_facts={"summary": state.summary},
             perception_mode="autonomous_vlm",
@@ -365,6 +369,7 @@ def compile_modular_bundle(
     *,
     output_root: str,
     app_name: str,
+    stop_reason: str,
 ) -> Dict[str, Any]:
     from gui_rewalk.src.core.scenario.capability_induction import (
         compile_collection_bundle,
@@ -382,7 +387,12 @@ def compile_modular_bundle(
     _write_json(entries_path, entries)
     _write_json(regions_path, _region_snapshot(ledger, projected_names))
     graph = _build_graph(
-        ledger, output_root=root, app_name=app_name, entry_lookup=lookup)
+        ledger,
+        output_root=root,
+        app_name=app_name,
+        entry_lookup=lookup,
+        stop_reason=stop_reason,
+    )
     graph.save(str(graph_path))
     result = compile_collection_bundle(
         str(graph_path),

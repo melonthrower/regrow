@@ -147,6 +147,21 @@ Calendar Provider/SQLite 与 media scan；不能调用官方 task `initialize_ta
 Seed 内容至少覆盖：空/非空列表、搜索、详情、选择、编辑、创建、删除/恢复候选和同质代表。外部发送、
 真实账户、敏感权限、真实联系人和不可逆系统操作不进入 seed。
 
+### v2 traversal seed draft 合同
+
+v2 保留 v1 manifest/loader/CLI 的默认和 digest 合同。新的
+`data/dev_seed/guitraverse_explore_seed_v2.yaml` 只声明固定的 16 个 AndroidWorld adapter、共享 Contacts/SMS/
+Calendar/CallLog/Clock/files-media 代表数据以及各 app 的 shape-tagged 记录；Gallery、Simple SMS、VLC 和
+Retro Music 仅通过 shared seed ID 引用共享对象，MiniWoB 只声明 launcher/built-in-page reachability，未伪造记录。
+`tools.guitraverse_seed` 的 v2 loader 严格拒绝未知字段、非保留号码、外部 URL、邮箱、凭据键、计数/shape
+不匹配和悬空共享引用；公开返回的 records 均为 frozen tuple 边界。
+
+APK lock 与 asset lock 分开：APK source 只允许官方 AndroidWorld HTTPS GCS，且需已验证的 APK/signer hash、
+包/版本/SDK/ABI/许可证/来源字段；本阶段不创建 APK lock。asset lock 当前是含 generator provenance 的
+`draft` 空 entries，只有 Task 5 的确定性生成后才能变为 `locked`。Certificate readiness 合同要求全部 16 app
+的 install/setup/data/GUI evidence、共享域、已保存且 listed 的 v2 snapshot、A/B isolation、无 gap 和
+`valid_until`；这些是 fail-closed schema 条件，不是 live 验收。
+
 ## 7. 工具与产物
 
 实施阶段新增：

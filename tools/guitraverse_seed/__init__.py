@@ -15,6 +15,22 @@ from .manifest_v1 import (
     load_manifest,
 )
 from .shared_v1 import apply_seed, load_snapshot, save_snapshot, verify_seed
+from .certificate import certificate_ready
+from .contracts import (
+    ApkLockEntry,
+    AppSeedStatus,
+    AppsLock,
+    AssetLockEntry,
+    AssetsLock,
+    CertificateIsolation,
+    SeedCertificate,
+    SharedSeedStatus,
+    TraversalSeedDataset,
+    TraversalSeedObject,
+    TraversalSeedProfile,
+)
+from .locks import canonical_digest, load_apps_lock, load_assets_lock
+from .manifest_v2 import load_v2_manifest
 
 
 load_v1_manifest = load_manifest
@@ -30,4 +46,8 @@ __all__ = [
     "canonical_manifest_digest", "load_manifest", "load_snapshot",
     "load_v1_manifest", "main", "preflight_device", "save_snapshot",
     "verify_seed", "verify_v1_seed",
+    "ApkLockEntry", "AppSeedStatus", "AppsLock", "AssetLockEntry", "AssetsLock",
+    "CertificateIsolation", "SeedCertificate", "SharedSeedStatus", "TraversalSeedDataset",
+    "TraversalSeedObject", "TraversalSeedProfile", "canonical_digest", "certificate_ready",
+    "load_apps_lock", "load_assets_lock", "load_v2_manifest",
 ]

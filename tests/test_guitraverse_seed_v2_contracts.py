@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tools.guitraverse_seed import (
+    AppSeedStatus,
+    CertificateIsolation,
+    SeedCertificate,
+    SharedSeedStatus,
+    canonical_digest,
+    certificate_ready,
+    load_apps_lock,
+    load_assets_lock,
+    load_v2_manifest,
+)
+
+
+ADAPTER_IDS = (
+    "markor",
+    "clipper",
+    "simple_calendar",
+    "tasks_org",
+    "simple_draw",
+    "simple_gallery",
+    "simple_sms",
+    "audio_recorder",
+    "miniwob",
+    "pro_expense",
+    "broccoli",
+    "osmand",
+    "open_tracks",
+    "vlc",
+    "joplin",
+    "retro_music",
+)
+
+
+APP_COUNTS = {
+    "markor": 10,
+    "clipper": 10,
+    "simple_calendar": 10,
+    "tasks_org": 10,
+    "simple_draw": 5,
+    "simple_gallery": 10,
+    "simple_sms": 10,
+    "audio_recorder": 5,
+    "miniwob": 0,
+    "pro_expense": 10,
+    "broccoli": 10,
+    "osmand": 10,
+    "open_tracks": 4,
+    "vlc": 10,
+    "joplin": 10,
+    "retro_music": 10,
+}
+
+
+def _objects(prefix: str, count: int, shapes: list[str], *, data_key: str = "text") -> list[dict]:
+    return [
+        {
+            "seed_id": f"{prefix}_{index:02d}",
+            "display_name": f"{prefix} representative {index}",
+            "shape_tags": shapes if index == 1 else [shapes[0]],
+            "data": {data_key: f"synthetic {prefix} value {index}"},
+        }
+        for index in range(1, count + 1)
+    ]
+
+
+def _dataset(dataset_id: str, count: int, shapes: list[str], objects: list[dict] | None = None, **extra) -> dict:
+    return {
+        "dataset_id": dataset_id,
+        "expected_count": count,
+        "required_shapes": shapes,
+        "objects": _objects(dataset_id, count, shapes) if objects is None else objects,
+        **extra,
+    }
+
+
+def valid_manifest() -> dict:
+    shared = [
+        _dataset(
+            "contacts",
+            10,
+            ["reserved_number", "searchable", "detail", "editable", "safe_delete"],
+            [
+                {
+                    "seed_id": f"contact_{index:02d}",
+                    "display_name": f"Seed Contact {index}",
+                    "shape_tags": ["reserved_number", "searchable", "detail", "editable", "safe_delete"]
+                    if index == 1
+                    else ["reserved_number"],
+                    "data": {"phone": f"55501{index:02d}"},
+                }
+                for index in range(1, 11)
+            ],
+        ),
+        _dataset(
+            "sms",
+            10,
+            ["inbound", "multiple_conversations", "searchable", "detail"],
+            [
+                {
+                    "seed_id": f"sms_{index:02d}",
+                    "display_name": f"Inbound message {index}",
+                    "shape_tags": ["inbound", "multiple_conversations", "searchable", "detail"]
+                    if index == 1
+                    else ["inbound"],
+                    "data": {"sender": f"55501{index:02d}", "body": f"Synthetic inbound {index}"},
+                }
+                for index in range(1, 11)
+            ],
+        ),
+        _dataset("system_calendar", 10, ["past", "today", "future", "recurring", "editable"]),
+        _dataset("call_logs", 10, ["inbound", "outbound", "missed", "detail"]),
+        _dataset("clock", 2, ["alarm", "world_clock", "editable"]),
+        _dataset(
+            "shared_files",
+            12,
+            ["document", "image", "audio", "video", "multiple_directories", "no_result_query"],
+        ),
+    ]
+    app_datasets = []
+    reference_targets = {
+        "simple_gallery": "shared_files_01",
+        "simple_sms": "sms_01",
+        "vlc": "shared_files_02",
+        "retro_music": "shared_files_03",
+    }
+    for adapter_id in ADAPTER_IDS:
+        count = APP_COUNTS[adapter_id]
+        if adapter_id == "miniwob":
+            app_datasets.append(
+                _dataset(
+                    adapter_id,
+                    0,
+                    ["launcher_reachable", "built_in_page_reachable"],
+                    [],
+                    declared_shapes=["launcher_reachable", "built_in_page_reachable"],
+                )
+            )
+        elif adapter_id in reference_targets:
+            target = reference_targets[adapter_id]
+            app_datasets.append(
+                _dataset(
+                    adapter_id,
+                    count,
+                    ["shared_reference", "searchable", "detail"],
+                    [
+                        {
+                            "seed_id": f"{adapter_id}_ref_{index:02d}",
+                            "display_name": f"{adapter_id} reference {index}",
+                            "shape_tags": ["shared_reference", "searchable", "detail"]
+                            if index == 1
+                            else ["shared_reference"],
+                            "data": {"shared_seed_id": target},
+                        }
+                        for index in range(1, count + 1)
+                    ],
+                    reference_only=True,
+                )
+            )
+        else:
+            app_datasets.append(
+                _dataset(adapter_id, count, ["searchable", "detail", "editable", "safe_delete"])
+            )
+    return {
+        "schema": "guitraverse.explore_seed.v2",
+        "release_id": "guitraverse_mobile_seed_v2",
+        "profile": "guitraverse_mobile_seed_v2",
+        "snapshot_name": "guitraverse_mobile_seed_v2",
+        "builder_avd": "guitraverse_mobile_seed",
+        "source_snapshot": "guitraverse_mobile_seed_v1",
+        "prng_seed": 20260830,
+        "adapters": list(ADAPTER_IDS),
+        "shared_datasets": shared,
+        "app_datasets": app_datasets,
+    }
+
+
+def valid_apps_lock() -> dict:
+    return {
+        "schema": "guitraverse.mobile_apps_lock.v2",
+        "release_id": "guitraverse_mobile_seed_v2",
+        "state": "locked",
+        "entries": [
+            {
+                "adapter_id": adapter_id,
+                "display_name": f"{adapter_id} app",
+                "gcs_object": f"https://storage.googleapis.com/gresearch/android_world/{adapter_id}.apk",
+                "sha256": "a" * 64,
+                "size_bytes": 1024,
+                "package": f"org.guitraverse.{adapter_id}",
+                "version_name": "1.2.3",
+                "version_code": 123,
+                "signer_sha256": "b" * 64,
+                "abis": ["x86_64"],
+                "min_sdk": 23,
+                "target_sdk": 33,
+                "upstream_url": "https://example.org/source",
+                "upstream_revision": "v1.2.3",
+                "spdx_license": "Apache-2.0",
+                "redistributable": True,
+                "trademark_note": "Synthetic contract fixture only.",
+                "verified_at": "2026-08-30T12:00:00Z",
+            }
+            for adapter_id in ADAPTER_IDS
+        ],
+    }
+
+
+def _write_yaml(tmp_path, name: str, payload: dict):
+    path = tmp_path / name
+    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_v2_manifest_round_trip_has_exact_adapters_and_immutable_data(tmp_path):
+    profile = load_v2_manifest(_write_yaml(tmp_path, "profile.yaml", valid_manifest()))
+
+    assert profile.adapter_ids == ADAPTER_IDS
+    assert profile.release_id == "guitraverse_mobile_seed_v2"
+    assert isinstance(profile.shared_datasets, tuple)
+    assert isinstance(profile.shared_datasets[0].objects[0].data, tuple)
+
+
+def test_tracked_v2_manifest_is_the_literal_traversal_inventory():
+    manifest_path = Path(__file__).resolve().parents[1] / "data" / "dev_seed" / "guitraverse_explore_seed_v2.yaml"
+    profile = load_v2_manifest(manifest_path)
+
+    assert profile.adapter_ids == ADAPTER_IDS
+    assert {dataset.dataset_id: dataset.expected_count for dataset in profile.shared_datasets} == {
+        "contacts": 10,
+        "sms": 10,
+        "system_calendar": 10,
+        "call_logs": 10,
+        "clock": 2,
+        "shared_files": 12,
+    }
+    assert {dataset.dataset_id: dataset.expected_count for dataset in profile.app_datasets} == APP_COUNTS
+
+
+@pytest.mark.parametrize(
+    ("mutate", "error"),
+    [
+        (lambda value: value.update(adapters=list(ADAPTER_IDS[:-1])), "adapter"),
+        (lambda value: value.update(adapters=[*ADAPTER_IDS[:-1], "markor"]), "adapter"),
+        (lambda value: value.update(adapters=[*ADAPTER_IDS, "unexpected"]), "adapter"),
+        (lambda value: value.update(unexpected=True), "unknown"),
+        (lambda value: value["shared_datasets"][0].update(expected_count=9), "count"),
+        (lambda value: value["shared_datasets"][0]["objects"][0].update(shape_tags=["reserved_number"]), "shape"),
+        (lambda value: value["app_datasets"][5]["objects"][0]["data"].update(shared_seed_id="missing_seed"), "shared"),
+        (lambda value: value["shared_datasets"][0]["objects"][0]["data"].update(phone="12025550123"), "reserved"),
+        (lambda value: value["shared_datasets"][0]["objects"][0]["data"].update(url="https://example.org"), "url"),
+        (lambda value: value["shared_datasets"][0]["objects"][0]["data"].update(api_key="not-a-secret"), "credential"),
+    ],
+)
+def test_v2_manifest_rejects_invalid_contract_content(tmp_path, mutate, error):
+    payload = valid_manifest()
+    mutate(payload)
+
+    with pytest.raises(ValueError, match=error):
+        load_v2_manifest(_write_yaml(tmp_path, "invalid.yaml", payload))
+
+
+def test_apps_and_assets_locks_round_trip(tmp_path):
+    apps = load_apps_lock(_write_yaml(tmp_path, "apps.yaml", valid_apps_lock()))
+    assets = load_assets_lock(
+        _write_yaml(
+            tmp_path,
+            "assets.yaml",
+            {
+                "schema": "guitraverse.mobile_assets_lock.v2",
+                "release_id": "guitraverse_mobile_seed_v2",
+                "state": "draft",
+                "generator_provenance": {"generator_id": "guitraverse.assets", "generator_version": "v1"},
+                "entries": [],
+            },
+        )
+    )
+
+    assert tuple(entry.adapter_id for entry in apps.entries) == ADAPTER_IDS
+    assert assets.state == "draft"
+    assert assets.entries == ()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("gcs_object", "http://storage.googleapis.com/gresearch/android_world/markor.apk", "GCS"),
+        ("sha256", "", "sha256"),
+        ("size_bytes", 0, "size"),
+        ("package", "not a package", "package"),
+        ("version_name", "", "version"),
+        ("version_code", 0, "version"),
+        ("signer_sha256", "B" * 64, "signer"),
+        ("spdx_license", "unknown", "license"),
+    ],
+)
+def test_apps_lock_rejects_unverified_metadata(tmp_path, field, value, error):
+    payload = valid_apps_lock()
+    payload["entries"][0][field] = value
+
+    with pytest.raises(ValueError, match=error):
+        load_apps_lock(_write_yaml(tmp_path, "apps-invalid.yaml", payload))
+
+
+def test_locked_assets_cannot_be_empty_and_unknown_asset_fields_are_rejected(tmp_path):
+    locked_empty = {
+        "schema": "guitraverse.mobile_assets_lock.v2",
+        "release_id": "guitraverse_mobile_seed_v2",
+        "state": "locked",
+        "generator_provenance": {"generator_id": "guitraverse.assets", "generator_version": "v1"},
+        "entries": [],
+    }
+    with pytest.raises(ValueError, match="locked"):
+        load_assets_lock(_write_yaml(tmp_path, "assets-locked.yaml", locked_empty))
+
+    draft_with_unknown = deepcopy(locked_empty)
+    draft_with_unknown["state"] = "draft"
+    draft_with_unknown["unexpected"] = True
+    with pytest.raises(ValueError, match="unknown"):
+        load_assets_lock(_write_yaml(tmp_path, "assets-unknown.yaml", draft_with_unknown))
+
+
+def test_asset_entry_requires_safe_path_hash_and_mapping_generation_parameters(tmp_path):
+    payload = {
+        "schema": "guitraverse.mobile_assets_lock.v2",
+        "release_id": "guitraverse_mobile_seed_v2",
+        "state": "locked",
+        "generator_provenance": {"generator_id": "guitraverse.assets", "generator_version": "v1"},
+        "entries": [
+            {
+                "asset_id": "tone_one",
+                "device_path": "Music/tone_one.wav",
+                "kind": "audio",
+                "sha256": "c" * 64,
+                "size_bytes": 128,
+                "source_type": "generated",
+                "source": "deterministic tone",
+                "generator_id": "guitraverse.assets",
+                "generator_version": "v1",
+                "generation_params": "host dependent",
+                "spdx_license": "Apache-2.0",
+            }
+        ],
+    }
+
+    with pytest.raises(ValueError, match="generation_params"):
+        load_assets_lock(_write_yaml(tmp_path, "assets-invalid-params.yaml", payload))
+
+
+def test_canonical_digest_ignores_mapping_key_order():
+    assert canonical_digest({"outer": {"b": 2, "a": 1}, "a": [3, 2]}) == canonical_digest(
+        {"a": [3, 2], "outer": {"a": 1, "b": 2}}
+    )
+
+
+def _ready_certificate(*, partial_adapter: str = "") -> SeedCertificate:
+    app_statuses = tuple(
+        AppSeedStatus(
+            adapter_id=adapter_id,
+            installed=True,
+            setup=True,
+            data=True,
+            gui=True,
+            evidence=(f"evidence/{adapter_id}.json",),
+            partial_reason="needs retry" if adapter_id == partial_adapter else "",
+        )
+        for adapter_id in ADAPTER_IDS
+    )
+    shared_statuses = tuple(
+        SharedSeedStatus(domain=domain, passed=True, evidence=(f"evidence/{domain}.json",))
+        for domain in ("contacts", "sms", "calendar", "call_logs", "clock", "files_media")
+    )
+    return SeedCertificate(
+        release_id="guitraverse_mobile_seed_v2",
+        snapshot_name="guitraverse_mobile_seed_v2",
+        code_commit="ee28c07c",
+        manifest_digest="c" * 64,
+        apps_lock_digest="d" * 64,
+        assets_lock_digest="e" * 64,
+        generator_provenance="guitraverse.assets@v1",
+        app_statuses=app_statuses,
+        shared_statuses=shared_statuses,
+        snapshot_saved=True,
+        snapshot_list=("guitraverse_mobile_seed_v1", "guitraverse_mobile_seed_v2"),
+        isolation=CertificateIsolation(True, True, ("evidence/isolation.json",)),
+        known_gaps=(),
+        valid_until="2026-12-31T00:00:00Z",
+    )
+
+
+def test_certificate_readiness_requires_every_app_to_be_complete():
+    assert certificate_ready(_ready_certificate())
+    assert not certificate_ready(_ready_certificate(partial_adapter="joplin"))

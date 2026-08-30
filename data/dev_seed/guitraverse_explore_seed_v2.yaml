@@ -1,0 +1,291 @@
+schema: guitraverse.explore_seed.v2
+release_id: guitraverse_mobile_seed_v2
+profile: guitraverse_mobile_seed_v2
+snapshot_name: guitraverse_mobile_seed_v2
+builder_avd: guitraverse_mobile_seed
+source_snapshot: guitraverse_mobile_seed_v1
+prng_seed: 20260830
+adapters: [markor, clipper, simple_calendar, tasks_org, simple_draw, simple_gallery, simple_sms, audio_recorder, miniwob, pro_expense, broccoli, osmand, open_tracks, vlc, joplin, retro_music]
+shared_datasets:
+  - dataset_id: contacts
+    expected_count: 10
+    required_shapes: [reserved_number, searchable, detail, editable, safe_delete, favorite, non_favorite]
+    objects:
+      - {seed_id: contact_01, display_name: Ada Seed, shape_tags: [reserved_number, searchable, detail, editable, safe_delete, favorite], data: {phone: '5550101', group: field_notes}}
+      - {seed_id: contact_02, display_name: Ben Seed, shape_tags: [reserved_number, non_favorite], data: {phone: '5550102', group: field_notes}}
+      - {seed_id: contact_03, display_name: Cy Seed, shape_tags: [reserved_number], data: {phone: '5550103', group: routes}}
+      - {seed_id: contact_04, display_name: Dee Seed, shape_tags: [reserved_number], data: {phone: '5550104', group: routes}}
+      - {seed_id: contact_05, display_name: Eli Seed, shape_tags: [reserved_number], data: {phone: '5550105', group: errands}}
+      - {seed_id: contact_06, display_name: Faye Seed, shape_tags: [reserved_number], data: {phone: '5550106', group: errands}}
+      - {seed_id: contact_07, display_name: Gio Seed, shape_tags: [reserved_number], data: {phone: '5550107', group: media}}
+      - {seed_id: contact_08, display_name: Hui Seed, shape_tags: [reserved_number], data: {phone: '5550108', group: media}}
+      - {seed_id: contact_09, display_name: Ira Seed, shape_tags: [reserved_number], data: {phone: '5550109', group: archive}}
+      - {seed_id: contact_10, display_name: Jo Seed, shape_tags: [reserved_number], data: {phone: '5550110', group: archive}}
+  - dataset_id: sms
+    expected_count: 10
+    required_shapes: [inbound, multiple_conversations, searchable, detail, short, long]
+    objects:
+      - {seed_id: sms_01, display_name: Field update, shape_tags: [inbound, multiple_conversations, searchable, detail, short], data: {sender: '5550101', body: "Trail notes are ready"}}
+      - {seed_id: sms_02, display_name: Route change, shape_tags: [inbound, long], data: {sender: '5550102', body: "Use the alternate route after the bridge and keep the checklist in the archive folder"}}
+      - {seed_id: sms_03, display_name: Receipt note, shape_tags: [inbound], data: {sender: '5550103', body: "Receipt tagged"}}
+      - {seed_id: sms_04, display_name: Audio note, shape_tags: [inbound], data: {sender: '5550104', body: "Audio sample indexed"}}
+      - {seed_id: sms_05, display_name: Calendar note, shape_tags: [inbound], data: {sender: '5550105', body: "Today event updated"}}
+      - {seed_id: sms_06, display_name: Marker note, shape_tags: [inbound], data: {sender: '5550106', body: "Marker saved"}}
+      - {seed_id: sms_07, display_name: Task note, shape_tags: [inbound], data: {sender: '5550107', body: "Task remains open"}}
+      - {seed_id: sms_08, display_name: Gallery note, shape_tags: [inbound], data: {sender: '5550108', body: "Gallery image ready"}}
+      - {seed_id: sms_09, display_name: Archive note, shape_tags: [inbound], data: {sender: '5550109', body: "Archive folder empty"}}
+      - {seed_id: sms_10, display_name: Summary note, shape_tags: [inbound], data: {sender: '5550110', body: "Synthetic seed summary"}}
+  - dataset_id: system_calendar
+    expected_count: 10
+    required_shapes: [past, today, future, recurring, searchable, detail, editable]
+    objects:
+      - {seed_id: calendar_01, display_name: Prior planning, shape_tags: [past, searchable, detail, editable], data: {relative_day: -14, category: planning}}
+      - {seed_id: calendar_02, display_name: Prior review, shape_tags: [past], data: {relative_day: -3, category: review}}
+      - {seed_id: calendar_03, display_name: Today focus, shape_tags: [today], data: {relative_day: 0, category: focus}}
+      - {seed_id: calendar_04, display_name: Today short check, shape_tags: [today], data: {relative_day: 0, category: check}}
+      - {seed_id: calendar_05, display_name: Tomorrow route, shape_tags: [future], data: {relative_day: 1, category: routes}}
+      - {seed_id: calendar_06, display_name: Weekly archive, shape_tags: [future, recurring], data: {relative_day: 2, recurrence: weekly}}
+      - {seed_id: calendar_07, display_name: Future media, shape_tags: [future], data: {relative_day: 5, category: media}}
+      - {seed_id: calendar_08, display_name: Monthly notes, shape_tags: [future, recurring], data: {relative_day: 8, recurrence: monthly}}
+      - {seed_id: calendar_09, display_name: Future task, shape_tags: [future], data: {relative_day: 12, category: tasks}}
+      - {seed_id: calendar_10, display_name: Future free slot, shape_tags: [future], data: {relative_day: 20, category: free}}
+  - dataset_id: call_logs
+    expected_count: 10
+    required_shapes: [incoming, outgoing, missed, searchable, detail]
+    objects:
+      - {seed_id: call_01, display_name: Ada incoming, shape_tags: [incoming, searchable, detail], data: {phone: '5550101', duration_seconds: 32}}
+      - {seed_id: call_02, display_name: Ben outgoing, shape_tags: [outgoing], data: {phone: '5550102', duration_seconds: 18}}
+      - {seed_id: call_03, display_name: Cy missed, shape_tags: [missed], data: {phone: '5550103', duration_seconds: 0}}
+      - {seed_id: call_04, display_name: Dee incoming, shape_tags: [incoming], data: {phone: '5550104', duration_seconds: 44}}
+      - {seed_id: call_05, display_name: Eli outgoing, shape_tags: [outgoing], data: {phone: '5550105', duration_seconds: 9}}
+      - {seed_id: call_06, display_name: Faye missed, shape_tags: [missed], data: {phone: '5550106', duration_seconds: 0}}
+      - {seed_id: call_07, display_name: Gio incoming, shape_tags: [incoming], data: {phone: '5550107', duration_seconds: 61}}
+      - {seed_id: call_08, display_name: Hui outgoing, shape_tags: [outgoing], data: {phone: '5550108', duration_seconds: 12}}
+      - {seed_id: call_09, display_name: Ira missed, shape_tags: [missed], data: {phone: '5550109', duration_seconds: 0}}
+      - {seed_id: call_10, display_name: Jo incoming, shape_tags: [incoming], data: {phone: '5550110', duration_seconds: 27}}
+  - dataset_id: clock
+    expected_count: 2
+    required_shapes: [alarm, world_clock, editable]
+    objects:
+      - {seed_id: clock_01, display_name: Seed alarm, shape_tags: [alarm, editable], data: {time: '07:15', label: Morning seed}}
+      - {seed_id: clock_02, display_name: Seed world clock, shape_tags: [world_clock], data: {city: London, label: Archive time}}
+  - dataset_id: shared_files
+    expected_count: 12
+    required_shapes: [document, image, audio, video, multiple_directories, searchable, detail, no_result_query]
+    objects:
+      - {seed_id: shared_files_01, display_name: Field notebook, shape_tags: [document, multiple_directories, searchable, detail], data: {path: Documents/field_notebook.txt, kind: text}}
+      - {seed_id: shared_files_02, display_name: Route guide, shape_tags: [document], data: {path: Downloads/route_guide.pdf, kind: pdf}}
+      - {seed_id: shared_files_03, display_name: Blue landscape, shape_tags: [image], data: {path: Pictures/blue_landscape.png, kind: image}}
+      - {seed_id: shared_files_04, display_name: Red receipt, shape_tags: [image], data: {path: Pictures/receipts/red_receipt.png, kind: image}}
+      - {seed_id: shared_files_05, display_name: Green map, shape_tags: [image], data: {path: Pictures/maps/green_map.jpg, kind: image}}
+      - {seed_id: shared_files_06, display_name: Seed tone, shape_tags: [audio], data: {path: Music/seed_tone.wav, kind: audio}}
+      - {seed_id: shared_files_07, display_name: Walk tone, shape_tags: [audio], data: {path: Music/walk_tone.wav, kind: audio}}
+      - {seed_id: shared_files_08, display_name: Archive tone, shape_tags: [audio], data: {path: Music/archive/archive_tone.wav, kind: audio}}
+      - {seed_id: shared_files_09, display_name: Seed clip, shape_tags: [video], data: {path: Movies/seed_clip.mp4, kind: video}}
+      - {seed_id: shared_files_10, display_name: Route clip, shape_tags: [video], data: {path: Movies/routes/route_clip.mp4, kind: video}}
+      - {seed_id: shared_files_11, display_name: Empty folder marker, shape_tags: [no_result_query], data: {path: Documents/empty_seed_folder, kind: directory}}
+      - {seed_id: shared_files_12, display_name: Checklist file, shape_tags: [document], data: {path: Documents/checklists/seed_checklist.md, kind: text}}
+app_datasets:
+  - dataset_id: markor
+    expected_count: 10
+    required_shapes: [short, long, checklist, multiple_folders, searchable, detail, editable, safe_delete]
+    objects:
+      - {seed_id: markor_01, display_name: Quick field note, shape_tags: [short, multiple_folders, searchable, detail, editable, safe_delete], data: {folder: inbox, text: "short note"}}
+      - {seed_id: markor_02, display_name: Long route note, shape_tags: [long], data: {folder: routes, text: "long synthetic route description"}}
+      - {seed_id: markor_03, display_name: Packing checklist, shape_tags: [checklist], data: {folder: checklists, text: "checklist item"}}
+      - {seed_id: markor_04, display_name: Archive note, shape_tags: [short], data: {folder: archive, text: "archive"}}
+      - {seed_id: markor_05, display_name: Media note, shape_tags: [short], data: {folder: media, text: "media"}}
+      - {seed_id: markor_06, display_name: Draft note, shape_tags: [short], data: {folder: inbox, text: "draft"}}
+      - {seed_id: markor_07, display_name: Map note, shape_tags: [short], data: {folder: routes, text: "map"}}
+      - {seed_id: markor_08, display_name: Recipe note, shape_tags: [short], data: {folder: archive, text: "recipe"}}
+      - {seed_id: markor_09, display_name: Audio note, shape_tags: [short], data: {folder: media, text: "audio"}}
+      - {seed_id: markor_10, display_name: Empty category note, shape_tags: [short], data: {folder: empty, text: "placeholder"}}
+  - dataset_id: clipper
+    expected_count: 10
+    required_shapes: [short, long, multiple_categories, searchable, detail, editable, safe_delete]
+    objects:
+      - {seed_id: clipper_01, display_name: Short clip, shape_tags: [short, multiple_categories, searchable, detail, editable, safe_delete], data: {category: inbox, text: "alpha"}}
+      - {seed_id: clipper_02, display_name: Long clip, shape_tags: [long], data: {category: routes, text: "long clip text"}}
+      - {seed_id: clipper_03, display_name: Check clip, shape_tags: [short], data: {category: tasks, text: "check"}}
+      - {seed_id: clipper_04, display_name: Media clip, shape_tags: [short], data: {category: media, text: "media"}}
+      - {seed_id: clipper_05, display_name: Archive clip, shape_tags: [short], data: {category: archive, text: "archive"}}
+      - {seed_id: clipper_06, display_name: Plain clip, shape_tags: [short], data: {category: inbox, text: "plain"}}
+      - {seed_id: clipper_07, display_name: Map clip, shape_tags: [short], data: {category: routes, text: "map"}}
+      - {seed_id: clipper_08, display_name: Expense clip, shape_tags: [short], data: {category: finance, text: "expense"}}
+      - {seed_id: clipper_09, display_name: Recipe clip, shape_tags: [short], data: {category: food, text: "recipe"}}
+      - {seed_id: clipper_10, display_name: Empty clip, shape_tags: [short], data: {category: empty, text: "empty"}}
+  - dataset_id: simple_calendar
+    expected_count: 10
+    required_shapes: [past, today, future, recurring, searchable, detail, editable]
+    objects:
+      - {seed_id: simple_calendar_01, display_name: Past local event, shape_tags: [past, searchable, detail, editable], data: {relative_day: -7, category: local}}
+      - {seed_id: simple_calendar_02, display_name: Today local event, shape_tags: [today], data: {relative_day: 0, category: local}}
+      - {seed_id: simple_calendar_03, display_name: Future local event, shape_tags: [future], data: {relative_day: 3, category: local}}
+      - {seed_id: simple_calendar_04, display_name: Weekly local event, shape_tags: [future, recurring], data: {relative_day: 4, recurrence: weekly}}
+      - {seed_id: simple_calendar_05, display_name: Local event five, shape_tags: [future], data: {relative_day: 5}}
+      - {seed_id: simple_calendar_06, display_name: Local event six, shape_tags: [future], data: {relative_day: 6}}
+      - {seed_id: simple_calendar_07, display_name: Local event seven, shape_tags: [future], data: {relative_day: 7}}
+      - {seed_id: simple_calendar_08, display_name: Local event eight, shape_tags: [future], data: {relative_day: 8}}
+      - {seed_id: simple_calendar_09, display_name: Local event nine, shape_tags: [future], data: {relative_day: 9}}
+      - {seed_id: simple_calendar_10, display_name: Local event ten, shape_tags: [future], data: {relative_day: 10}}
+  - dataset_id: tasks_org
+    expected_count: 10
+    required_shapes: [complete, incomplete, priority, no_priority, past, future, searchable, detail, editable, safe_delete, no_result_query]
+    objects:
+      - {seed_id: tasks_org_01, display_name: Finish route, shape_tags: [complete, priority, past, searchable, detail, editable, safe_delete], data: {list: routes}}
+      - {seed_id: tasks_org_02, display_name: Review notes, shape_tags: [incomplete, no_priority, future], data: {list: notes}}
+      - {seed_id: tasks_org_03, display_name: File receipt, shape_tags: [incomplete, priority], data: {list: errands}}
+      - {seed_id: tasks_org_04, display_name: Listen sample, shape_tags: [complete], data: {list: media}}
+      - {seed_id: tasks_org_05, display_name: Empty list query, shape_tags: [incomplete, no_result_query], data: {list: empty}}
+      - {seed_id: tasks_org_06, display_name: Plan marker, shape_tags: [incomplete], data: {list: routes}}
+      - {seed_id: tasks_org_07, display_name: Sort archive, shape_tags: [complete], data: {list: archive}}
+      - {seed_id: tasks_org_08, display_name: Check recipe, shape_tags: [incomplete], data: {list: food}}
+      - {seed_id: tasks_org_09, display_name: Draw sketch, shape_tags: [incomplete], data: {list: media}}
+      - {seed_id: tasks_org_10, display_name: Call contact, shape_tags: [complete], data: {list: errands}}
+  - dataset_id: simple_draw
+    expected_count: 5
+    required_shapes: [homogeneous_representative, distinct_branch, searchable, detail, safe_delete]
+    objects:
+      - {seed_id: simple_draw_01, display_name: Blue square, shape_tags: [homogeneous_representative, searchable, detail, safe_delete], data: {color: blue, size: small}}
+      - {seed_id: simple_draw_02, display_name: Red circle, shape_tags: [homogeneous_representative], data: {color: red, size: medium}}
+      - {seed_id: simple_draw_03, display_name: Green line, shape_tags: [homogeneous_representative], data: {color: green, size: large}}
+      - {seed_id: simple_draw_04, display_name: Yellow branch, shape_tags: [distinct_branch], data: {color: yellow, size: wide}}
+      - {seed_id: simple_draw_05, display_name: Empty canvas, shape_tags: [distinct_branch], data: {color: white, size: blank}}
+  - dataset_id: simple_gallery
+    expected_count: 10
+    required_shapes: [shared_reference, searchable, detail, multiple_directories]
+    reference_only: true
+    objects:
+      - {seed_id: simple_gallery_ref_01, display_name: Gallery field image, shape_tags: [shared_reference, searchable, detail, multiple_directories], data: {shared_seed_id: shared_files_03}}
+      - {seed_id: simple_gallery_ref_02, display_name: Gallery receipt, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_04}}
+      - {seed_id: simple_gallery_ref_03, display_name: Gallery map, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_05}}
+      - {seed_id: simple_gallery_ref_04, display_name: Gallery image four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_03}}
+      - {seed_id: simple_gallery_ref_05, display_name: Gallery image five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_04}}
+      - {seed_id: simple_gallery_ref_06, display_name: Gallery image six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_05}}
+      - {seed_id: simple_gallery_ref_07, display_name: Gallery image seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_03}}
+      - {seed_id: simple_gallery_ref_08, display_name: Gallery image eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_04}}
+      - {seed_id: simple_gallery_ref_09, display_name: Gallery image nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_05}}
+      - {seed_id: simple_gallery_ref_10, display_name: Gallery image ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_03}}
+  - dataset_id: simple_sms
+    expected_count: 10
+    required_shapes: [shared_reference, searchable, detail, multiple_conversations]
+    reference_only: true
+    objects:
+      - {seed_id: simple_sms_ref_01, display_name: Simple SMS field, shape_tags: [shared_reference, searchable, detail, multiple_conversations], data: {shared_seed_id: sms_01}}
+      - {seed_id: simple_sms_ref_02, display_name: Simple SMS route, shape_tags: [shared_reference], data: {shared_seed_id: sms_02}}
+      - {seed_id: simple_sms_ref_03, display_name: Simple SMS receipt, shape_tags: [shared_reference], data: {shared_seed_id: sms_03}}
+      - {seed_id: simple_sms_ref_04, display_name: Simple SMS audio, shape_tags: [shared_reference], data: {shared_seed_id: sms_04}}
+      - {seed_id: simple_sms_ref_05, display_name: Simple SMS calendar, shape_tags: [shared_reference], data: {shared_seed_id: sms_05}}
+      - {seed_id: simple_sms_ref_06, display_name: Simple SMS marker, shape_tags: [shared_reference], data: {shared_seed_id: sms_06}}
+      - {seed_id: simple_sms_ref_07, display_name: Simple SMS task, shape_tags: [shared_reference], data: {shared_seed_id: sms_07}}
+      - {seed_id: simple_sms_ref_08, display_name: Simple SMS gallery, shape_tags: [shared_reference], data: {shared_seed_id: sms_08}}
+      - {seed_id: simple_sms_ref_09, display_name: Simple SMS archive, shape_tags: [shared_reference], data: {shared_seed_id: sms_09}}
+      - {seed_id: simple_sms_ref_10, display_name: Simple SMS summary, shape_tags: [shared_reference], data: {shared_seed_id: sms_10}}
+  - dataset_id: audio_recorder
+    expected_count: 5
+    required_shapes: [homogeneous_representative, distinct_branch, searchable, detail, safe_delete]
+    objects:
+      - {seed_id: audio_recorder_01, display_name: One second tone, shape_tags: [homogeneous_representative, searchable, detail, safe_delete], data: {duration_seconds: 1, category: tone}}
+      - {seed_id: audio_recorder_02, display_name: Short field tone, shape_tags: [homogeneous_representative], data: {duration_seconds: 4, category: field}}
+      - {seed_id: audio_recorder_03, display_name: Archive tone, shape_tags: [homogeneous_representative], data: {duration_seconds: 8, category: archive}}
+      - {seed_id: audio_recorder_04, display_name: Long route tone, shape_tags: [distinct_branch], data: {duration_seconds: 16, category: route}}
+      - {seed_id: audio_recorder_05, display_name: Empty label tone, shape_tags: [distinct_branch], data: {duration_seconds: 2, category: unlabeled}}
+  - dataset_id: miniwob
+    expected_count: 0
+    required_shapes: [launcher_reachable, built_in_page_reachable]
+    declared_shapes: [launcher_reachable, built_in_page_reachable]
+    objects: []
+  - dataset_id: pro_expense
+    expected_count: 10
+    required_shapes: [past, today, future, multiple_categories, searchable, detail, editable, safe_delete]
+    objects:
+      - {seed_id: pro_expense_01, display_name: Past transit, shape_tags: [past, multiple_categories, searchable, detail, editable, safe_delete], data: {category: transit, amount_cents: 325}}
+      - {seed_id: pro_expense_02, display_name: Today food, shape_tags: [today], data: {category: food, amount_cents: 875}}
+      - {seed_id: pro_expense_03, display_name: Future budget, shape_tags: [future], data: {category: supplies, amount_cents: 1200}}
+      - {seed_id: pro_expense_04, display_name: Archive fee, shape_tags: [past], data: {category: archive, amount_cents: 200}}
+      - {seed_id: pro_expense_05, display_name: Audio fee, shape_tags: [today], data: {category: media, amount_cents: 650}}
+      - {seed_id: pro_expense_06, display_name: Map fee, shape_tags: [future], data: {category: routes, amount_cents: 400}}
+      - {seed_id: pro_expense_07, display_name: Recipe fee, shape_tags: [past], data: {category: food, amount_cents: 510}}
+      - {seed_id: pro_expense_08, display_name: Note fee, shape_tags: [today], data: {category: notes, amount_cents: 190}}
+      - {seed_id: pro_expense_09, display_name: Sketch fee, shape_tags: [future], data: {category: media, amount_cents: 760}}
+      - {seed_id: pro_expense_10, display_name: Empty fee, shape_tags: [past], data: {category: empty, amount_cents: 0}}
+  - dataset_id: broccoli
+    expected_count: 10
+    required_shapes: [short, long, favorite, non_favorite, multiple_categories, searchable, detail, editable, safe_delete, no_result_query]
+    objects:
+      - {seed_id: broccoli_01, display_name: Quick salad, shape_tags: [short, favorite, multiple_categories, searchable, detail, editable, safe_delete], data: {category: lunch, ingredients: 3}}
+      - {seed_id: broccoli_02, display_name: Long stew, shape_tags: [long, non_favorite], data: {category: dinner, ingredients: 9}}
+      - {seed_id: broccoli_03, display_name: Archive soup, shape_tags: [short], data: {category: archive, ingredients: 4}}
+      - {seed_id: broccoli_04, display_name: Map snack, shape_tags: [short], data: {category: travel, ingredients: 2}}
+      - {seed_id: broccoli_05, display_name: Media pasta, shape_tags: [long], data: {category: dinner, ingredients: 7}}
+      - {seed_id: broccoli_06, display_name: Field bread, shape_tags: [short], data: {category: lunch, ingredients: 5}}
+      - {seed_id: broccoli_07, display_name: Empty search recipe, shape_tags: [short, no_result_query], data: {category: empty, ingredients: 1}}
+      - {seed_id: broccoli_08, display_name: Green bowl, shape_tags: [short], data: {category: lunch, ingredients: 6}}
+      - {seed_id: broccoli_09, display_name: Red bowl, shape_tags: [short], data: {category: dinner, ingredients: 5}}
+      - {seed_id: broccoli_10, display_name: Blue bowl, shape_tags: [short], data: {category: archive, ingredients: 4}}
+  - dataset_id: osmand
+    expected_count: 10
+    required_shapes: [homogeneous_representative, distinct_branch, searchable, detail, editable, safe_delete]
+    objects:
+      - {seed_id: osmand_01, display_name: North marker, shape_tags: [homogeneous_representative, searchable, detail, editable, safe_delete], data: {category: north}}
+      - {seed_id: osmand_02, display_name: East marker, shape_tags: [homogeneous_representative], data: {category: east}}
+      - {seed_id: osmand_03, display_name: South marker, shape_tags: [homogeneous_representative], data: {category: south}}
+      - {seed_id: osmand_04, display_name: West marker, shape_tags: [homogeneous_representative], data: {category: west}}
+      - {seed_id: osmand_05, display_name: Trail marker, shape_tags: [homogeneous_representative], data: {category: trail}}
+      - {seed_id: osmand_06, display_name: Archive marker, shape_tags: [homogeneous_representative], data: {category: archive}}
+      - {seed_id: osmand_07, display_name: Food marker, shape_tags: [homogeneous_representative], data: {category: food}}
+      - {seed_id: osmand_08, display_name: Media marker, shape_tags: [homogeneous_representative], data: {category: media}}
+      - {seed_id: osmand_09, display_name: Empty marker, shape_tags: [distinct_branch], data: {category: empty}}
+      - {seed_id: osmand_10, display_name: Favorite marker, shape_tags: [distinct_branch], data: {category: favorite}}
+  - dataset_id: open_tracks
+    expected_count: 4
+    required_shapes: [short, long, homogeneous_representative, distinct_branch, searchable, detail]
+    objects:
+      - {seed_id: open_tracks_01, display_name: Short loop, shape_tags: [short, homogeneous_representative, searchable, detail], data: {duration_minutes: 5, distance_meters: 400}}
+      - {seed_id: open_tracks_02, display_name: Medium loop, shape_tags: [homogeneous_representative], data: {duration_minutes: 18, distance_meters: 1800}}
+      - {seed_id: open_tracks_03, display_name: Long loop, shape_tags: [long, homogeneous_representative], data: {duration_minutes: 42, distance_meters: 5200}}
+      - {seed_id: open_tracks_04, display_name: Branch trail, shape_tags: [distinct_branch], data: {duration_minutes: 25, distance_meters: 2400}}
+  - dataset_id: vlc
+    expected_count: 10
+    required_shapes: [shared_reference, searchable, detail, audio, video]
+    reference_only: true
+    objects:
+      - {seed_id: vlc_ref_01, display_name: VLC tone one, shape_tags: [shared_reference, searchable, detail, audio], data: {shared_seed_id: shared_files_06}}
+      - {seed_id: vlc_ref_02, display_name: VLC tone two, shape_tags: [shared_reference, audio], data: {shared_seed_id: shared_files_07}}
+      - {seed_id: vlc_ref_03, display_name: VLC tone three, shape_tags: [shared_reference, audio], data: {shared_seed_id: shared_files_08}}
+      - {seed_id: vlc_ref_04, display_name: VLC clip one, shape_tags: [shared_reference, video], data: {shared_seed_id: shared_files_09}}
+      - {seed_id: vlc_ref_05, display_name: VLC clip two, shape_tags: [shared_reference, video], data: {shared_seed_id: shared_files_10}}
+      - {seed_id: vlc_ref_06, display_name: VLC tone four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}
+      - {seed_id: vlc_ref_07, display_name: VLC tone five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_07}}
+      - {seed_id: vlc_ref_08, display_name: VLC tone six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
+      - {seed_id: vlc_ref_09, display_name: VLC clip three, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_09}}
+      - {seed_id: vlc_ref_10, display_name: VLC clip four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_10}}
+  - dataset_id: joplin
+    expected_count: 10
+    required_shapes: [short, long, checklist, complete, incomplete, multiple_folders, searchable, detail, editable, safe_delete, no_result_query]
+    objects:
+      - {seed_id: joplin_01, display_name: Inbox note, shape_tags: [short, complete, multiple_folders, searchable, detail, editable, safe_delete], data: {folder: inbox, todo: true}}
+      - {seed_id: joplin_02, display_name: Long archive note, shape_tags: [long, incomplete], data: {folder: archive, todo: true}}
+      - {seed_id: joplin_03, display_name: Checklist note, shape_tags: [checklist], data: {folder: checklists, todo: false}}
+      - {seed_id: joplin_04, display_name: Route note, shape_tags: [short], data: {folder: routes, todo: false}}
+      - {seed_id: joplin_05, display_name: Media note, shape_tags: [short], data: {folder: media, todo: true}}
+      - {seed_id: joplin_06, display_name: Recipe note, shape_tags: [short], data: {folder: archive, todo: false}}
+      - {seed_id: joplin_07, display_name: Task note, shape_tags: [short], data: {folder: inbox, todo: true}}
+      - {seed_id: joplin_08, display_name: Map note, shape_tags: [short], data: {folder: routes, todo: false}}
+      - {seed_id: joplin_09, display_name: Empty query note, shape_tags: [short, no_result_query], data: {folder: empty, todo: false}}
+      - {seed_id: joplin_10, display_name: Field note, shape_tags: [short], data: {folder: checklists, todo: true}}
+  - dataset_id: retro_music
+    expected_count: 10
+    required_shapes: [shared_reference, searchable, detail, favorite, non_favorite]
+    reference_only: true
+    objects:
+      - {seed_id: retro_music_ref_01, display_name: Retro seed tone, shape_tags: [shared_reference, searchable, detail, favorite], data: {shared_seed_id: shared_files_06}}
+      - {seed_id: retro_music_ref_02, display_name: Retro walk tone, shape_tags: [shared_reference, non_favorite], data: {shared_seed_id: shared_files_07}}
+      - {seed_id: retro_music_ref_03, display_name: Retro archive tone, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
+      - {seed_id: retro_music_ref_04, display_name: Retro tone four, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}
+      - {seed_id: retro_music_ref_05, display_name: Retro tone five, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_07}}
+      - {seed_id: retro_music_ref_06, display_name: Retro tone six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
+      - {seed_id: retro_music_ref_07, display_name: Retro tone seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}
+      - {seed_id: retro_music_ref_08, display_name: Retro tone eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_07}}
+      - {seed_id: retro_music_ref_09, display_name: Retro tone nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_08}}
+      - {seed_id: retro_music_ref_10, display_name: Retro tone ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_06}}

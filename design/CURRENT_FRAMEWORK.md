@@ -855,6 +855,9 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 fail closed。GUITRAVERSE wrapper 只接受 `guitraverse_mobile_seed_vN`，且从不添加 `--clean_start`。
 js1 的 `guitraverse_mobile_seed_v1` 已完成六域 seed、snapshot listed 和两次 read-only overlay 隔离
 live 验收；它仍只是可复现环境入口，不是任何应用遍历、Capability 或 Luna-only acceptance 结论。
+`tools.guitraverse_seed` 另提供 v2 的纯离线 manifest、APK/asset lock 与 certificate 合同：
+`guitraverse_explore_seed_v2.yaml` 固定 16 个 adapter 的 traversal-oriented 合成对象，assets lock 当前明确为
+`draft`；没有 v2 APK metadata lock、设备写入、GUI smoke、snapshot 或 isolation 运行时证据。
 Android read-only emulator 同时固定 `-gpu swiftshader_indirect -feature -Vulkan`，与 seeded snapshot
 的图形模式一致。
 Android 前台归属先检查顶部 Activity；若功能流委托给另一系统 Activity，则只在该 Activity 仍位于

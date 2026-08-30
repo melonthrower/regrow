@@ -1,0 +1,7 @@
+schema: guitraverse.mobile_assets_lock.v2
+release_id: guitraverse_mobile_seed_v2
+state: draft
+generator_provenance:
+  generator_id: guitraverse.assets
+  generator_version: v1
+entries: []

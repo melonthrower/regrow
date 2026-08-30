@@ -152,7 +152,9 @@ Seed 内容至少覆盖：空/非空列表、搜索、详情、选择、编辑�
 实施阶段新增：
 
 - `data/dev_seed/guitraverse_mobile_seed_v1.yaml`：唯一 seed 真值；
-- `tools/guitraverse_mobile_seed.py`：`plan / apply / verify / snapshot-save / snapshot-load`；
+- `tools/guitraverse_mobile_seed.py`：兼容的薄 CLI façade，保留 `plan / apply / verify / snapshot-save / snapshot-load`；
+- `tools/guitraverse_seed/`：v1 manifest、ADB、共享 apply/verify、报告和 CLI 实现；package 同时提供
+  `load_v1_manifest`、`build_v1_plan`、`apply_v1_seed`、`verify_v1_seed`、snapshot 与 `main` 入口；
 - `ops/run_guitraverse_seeded_mobile.ps1`：每次 run 从版本化只读基线启动；
 - `artifacts/guitraverse_seed_reports/<version>/`：命令计划、manifest digest、设备查询和验证报告。
 

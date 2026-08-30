@@ -240,6 +240,57 @@ def test_contact_seed_reuses_existing_guitraverse_raw_row_without_sort_query(
                for command in rendered)
 
 
+def test_contact_seed_removes_only_duplicate_rows_for_seed_raw_contacts(
+    tmp_path,
+):
+    manifest = load_manifest(_write_manifest(tmp_path, _payload()))
+
+    class _DuplicateContactRun:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, argv, **_kwargs):
+            call = tuple(str(item) for item in argv)
+            self.calls.append(call)
+            args = call[3:]
+            joined = " ".join(args)
+            if (args[:3] == ("shell", "content", "query")
+                    and "raw_contacts" in joined):
+                stdout = (
+                    "Row: 0 _id=1, account_name=GUITRAVERSE\n"
+                    "Row: 1 _id=2, account_name=GUITRAVERSE\n"
+                )
+            elif args[:3] == ("shell", "content", "query"):
+                stdout = (
+                    "Row: 0 _id=10, raw_contact_id=1, "
+                    "mimetype=vnd.android.cursor.item/name, "
+                    "data1=GUITRAVERSE Seed Alice\n"
+                    "Row: 1 _id=11, raw_contact_id=1, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550101\n"
+                    "Row: 2 _id=12, raw_contact_id=1, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550101\n"
+                    "Row: 3 _id=20, raw_contact_id=2, "
+                    "mimetype=vnd.android.cursor.item/name, "
+                    "data1=GUITRAVERSE Seed Bob\n"
+                    "Row: 4 _id=21, raw_contact_id=2, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550102\n"
+                    "Row: 5 _id=22, raw_contact_id=2, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550102\n"
+                )
+            else:
+                stdout = "Deleted 1 row.\n"
+            return subprocess.CompletedProcess(call, 0, stdout, "")
+
+    fake = _DuplicateContactRun()
+    _apply_contacts(manifest, _client(fake))
+
+    deletes = [call[3:] for call in fake.calls
+               if call[3:6] == ("shell", "content", "delete")]
+    assert [command[command.index("--where") + 1] for command in deletes] == [
+        "_id=12", "_id=22",
+    ]
+
+
 class _FakeRun:
     def __init__(
         self,
@@ -289,6 +340,19 @@ class _FakeRun:
                 stdout = (
                     "Row: 0 display_name=GUITRAVERSE Seed Alice, number=5550101\n"
                     "Row: 1 display_name=GUITRAVERSE Seed Bob, number=5550102\n"
+                )
+            elif "com.android.contacts/data" in joined:
+                stdout = (
+                    "Row: 0 raw_contact_id=1, "
+                    "mimetype=vnd.android.cursor.item/name, "
+                    "data1=GUITRAVERSE Seed Alice\n"
+                    "Row: 1 raw_contact_id=1, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550101\n"
+                    "Row: 2 raw_contact_id=2, "
+                    "mimetype=vnd.android.cursor.item/name, "
+                    "data1=GUITRAVERSE Seed Bob\n"
+                    "Row: 3 raw_contact_id=2, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550102\n"
                 )
             elif "sms/inbox" in joined:
                 stdout = (
@@ -395,6 +459,41 @@ def test_verify_does_not_treat_missing_file_error_text_as_present(tmp_path):
 
     assert result["domains"]["files"] is False
     assert result["ok"] is False
+
+
+def test_verify_reads_contacts_data_when_legacy_phones_uri_is_empty(tmp_path):
+    manifest = load_manifest(_write_manifest(tmp_path, _payload()))
+
+    class _DataContactsRun(_FakeRun):
+        def __call__(self, argv, **kwargs):
+            call = tuple(str(item) for item in argv)
+            args = call[3:]
+            joined = " ".join(args)
+            if (args[:3] == ("shell", "content", "query")
+                    and "content://contacts/phones/" in joined):
+                self.calls.append(call)
+                return subprocess.CompletedProcess(
+                    call, 0, "No result found.\n", "")
+            if (args[:3] == ("shell", "content", "query")
+                    and "content://com.android.contacts/data" in joined):
+                self.calls.append(call)
+                return subprocess.CompletedProcess(call, 0, (
+                    "Row: 0 raw_contact_id=1, "
+                    "mimetype=vnd.android.cursor.item/name, "
+                    "data1=GUITRAVERSE Seed Alice\n"
+                    "Row: 1 raw_contact_id=1, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550101\n"
+                    "Row: 2 raw_contact_id=2, "
+                    "mimetype=vnd.android.cursor.item/name, "
+                    "data1=GUITRAVERSE Seed Bob\n"
+                    "Row: 3 raw_contact_id=2, "
+                    "mimetype=vnd.android.cursor.item/phone_v2, data1=5550102\n"
+                ), "")
+            return super().__call__(argv, **kwargs)
+
+    result = verify_seed(manifest, _client(_DataContactsRun()))
+
+    assert result["domains"]["contacts"] is True
 
 
 def test_snapshot_mutation_requires_exact_version_confirmation(tmp_path):

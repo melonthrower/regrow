@@ -419,8 +419,9 @@ def verify_seed(manifest: SeedManifest, adb: AdbClient) -> dict[str, Any]:
     domains: dict[str, bool] = {"system": not errors}
 
     contacts = adb.run(
-        "shell", "content", "query", "--uri", "content://contacts/phones/",
-        "--projection", "display_name:number")
+        "shell", "content", "query", "--uri",
+        "content://com.android.contacts/data", "--projection",
+        "raw_contact_id:mimetype:data1")
     domains["contacts"] = _query_ok(
         contacts, [value for item in manifest.contacts for value in (item.name, item.number)])
 
@@ -542,13 +543,16 @@ def _apply_system(manifest: SeedManifest, adb: AdbClient) -> None:
 
 def _apply_contacts(manifest: SeedManifest, adb: AdbClient) -> None:
     existing = adb.run(
-        "shell", "content", "query", "--uri", "content://contacts/phones/",
-        "--projection", "display_name:number", check=False)
-    phone_rows = adb.run(
         "shell", "content", "query", "--uri",
-        "content://com.android.contacts/data/phones", "--projection",
-        "raw_contact_id:display_name:number", check=False)
-    used_raw_ids = set(re.findall(r"raw_contact_id=(\d+)", phone_rows))
+        "content://com.android.contacts/data", "--projection",
+        "raw_contact_id:mimetype:data1", check=False)
+    used_raw_ids = {
+        match.group(1)
+        for line in existing.splitlines()
+        if "mimetype=vnd.android.cursor.item/phone_v2" in line
+        for match in [re.search(r"raw_contact_id=(\d+)", line)]
+        if match is not None
+    }
     for contact in manifest.contacts:
         if contact.name in existing and contact.number in existing:
             continue
@@ -613,6 +617,57 @@ def _apply_contacts(manifest: SeedManifest, adb: AdbClient) -> None:
         )
         used_raw_ids.add(raw_id)
         existing += f"\n{contact.name} {contact.number}"
+    _deduplicate_seed_contact_rows(manifest, adb)
+
+
+def _deduplicate_seed_contact_rows(
+    manifest: SeedManifest,
+    adb: AdbClient,
+) -> None:
+    raw = adb.run(
+        "shell", "content", "query", "--uri",
+        "content://com.android.contacts/raw_contacts", "--projection",
+        "_id:account_name:account_type", check=False)
+    raw_ids = {
+        match.group(1)
+        for line in raw.splitlines()
+        if "account_name=GUITRAVERSE" in line
+        for match in [re.search(r"_id=(\d+)", line)]
+        if match is not None
+    }
+    data = adb.run(
+        "shell", "content", "query", "--uri",
+        "content://com.android.contacts/data", "--projection",
+        "_id:raw_contact_id:mimetype:data1", check=False)
+    allowed_values = {
+        "vnd.android.cursor.item/name": {
+            contact.name for contact in manifest.contacts},
+        "vnd.android.cursor.item/phone_v2": {
+            contact.number for contact in manifest.contacts},
+    }
+    groups: dict[tuple[str, str, str], list[int]] = {}
+    for line in data.splitlines():
+        data_id = re.search(r"(?:^| )_id=(\d+)", line)
+        raw_id = re.search(r"raw_contact_id=(\d+)", line)
+        mimetype = re.search(r"mimetype=([^,]+)", line)
+        value = re.search(r"data1=(.*)$", line)
+        if not all((data_id, raw_id, mimetype, value)):
+            continue
+        raw_value = raw_id.group(1)
+        mime_value = mimetype.group(1)
+        data_value = value.group(1)
+        if (raw_value not in raw_ids
+                or data_value not in allowed_values.get(mime_value, set())):
+            continue
+        groups.setdefault(
+            (raw_value, mime_value, data_value), []).append(
+                int(data_id.group(1)))
+    for ids in groups.values():
+        for duplicate_id in sorted(ids)[1:]:
+            adb.run(
+                "shell", "content", "delete", "--uri",
+                "content://com.android.contacts/data", "--where",
+                f"_id={duplicate_id}")
 
 
 def _push_assets(manifest: SeedManifest, adb: AdbClient, assets: Mapping[str, Path]) -> None:

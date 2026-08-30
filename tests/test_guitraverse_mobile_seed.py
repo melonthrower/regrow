@@ -180,11 +180,13 @@ class _FakeRun:
         *,
         avd_name="guitraverse_mobile_seed",
         missing_package="",
+        missing_file=False,
         persist_locale="en-US",
         product_locale="en-US",
     ):
         self.avd_name = avd_name
         self.missing_package = missing_package
+        self.missing_file = missing_file
         self.persist_locale = persist_locale
         self.product_locale = product_locale
         self.calls: list[tuple[str, ...]] = []
@@ -240,7 +242,18 @@ class _FakeRun:
             elif "media/external/audio" in joined:
                 stdout = "Row: 0 _display_name=guitraverse_seed_audio.mp3\n"
         elif args[:3] == ("shell", "ls", "-1"):
-            stdout = args[3].rsplit("/", 1)[-1] + "\n"
+            if self.missing_file:
+                returncode = 1
+                stdout = f"ls: {args[3]}: No such file or directory\n"
+            else:
+                stdout = args[3].rsplit("/", 1)[-1] + "\n"
+        elif args[:2] == ("shell", "find"):
+            name = args[args.index("-name") + 1]
+            if self.missing_file:
+                returncode = 1
+                stdout = f"find: {args[2]}/{name}: No such file or directory\n"
+            else:
+                stdout = f"{args[2]}/{name}\n"
         elif args == ("emu", "avd", "snapshot", "list"):
             stdout = "guitraverse_mobile_seed_v1\nOK\n"
         return subprocess.CompletedProcess(call, returncode, stdout, "")
@@ -306,6 +319,16 @@ def test_verify_is_read_only_and_checks_every_seed_domain(tmp_path):
     forbidden = (" settings put ", " content insert ", " content delete ",
                  " push ", " emu sms send ", " snapshot save ", " snapshot load ")
     assert not any(token in command for token in forbidden for command in rendered)
+
+
+def test_verify_does_not_treat_missing_file_error_text_as_present(tmp_path):
+    manifest = load_manifest(_write_manifest(tmp_path, _payload()))
+    missing = _FakeRun(missing_file=True)
+
+    result = verify_seed(manifest, _client(missing))
+
+    assert result["domains"]["files"] is False
+    assert result["ok"] is False
 
 
 def test_snapshot_mutation_requires_exact_version_confirmation(tmp_path):

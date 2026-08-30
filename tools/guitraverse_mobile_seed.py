@@ -419,8 +419,12 @@ def verify_seed(manifest: SeedManifest, adb: AdbClient) -> dict[str, Any]:
 
     file_results = []
     for item in manifest.files:
-        output = adb.run("shell", "ls", "-1", f"/sdcard/{item.path}", check=False)
-        file_results.append(PurePosixPath(item.path).name in output)
+        remote = PurePosixPath("/sdcard") / item.path
+        output = adb.run(
+            "shell", "find", str(remote.parent), "-maxdepth", "1",
+            "-type", "f", "-name", remote.name, "-print", check=False)
+        file_results.append(any(
+            line.strip() == str(remote) for line in output.splitlines()))
     domains["files"] = all(file_results)
 
     messages = adb.run(

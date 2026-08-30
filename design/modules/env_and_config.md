@@ -206,10 +206,14 @@ messages/calendar/photos 独立 verify 全 true。read-only run A 的 airplane/f
 
 `run_visual_traversal.py --android_snapshot_name <name>` 显式把 whole-AVD snapshot 传给
 `AndroidGUIGenEnv(snapshot_name=..., boot_from_snapshot=True)`。环境只在该 opt-in 模式给 emulator 添加
-`-snapshot <name>`，默认启动命令不变；两种模式都继续使用 `-read-only -no-snapshot-save`。如果指定
+`-snapshot <name>`，空 snapshot 仍保持旧的 cold/default 选择语义；两种模式都继续使用
+`-read-only -no-snapshot-save`。如果指定
 console port 已有设备，或新设备启动后，环境都会通过 `adb emu avd name` 核对精确 AVD，错误/空结果
 均在 controller attach 前失败。`ops/run_guitraverse_seeded_mobile.ps1` 固定上述只读组合，`-PlanOnly`
 可在不启动 emulator、模型或应用的情况下审计完整 argv。
+Android read-only 实例统一增加 `-feature -Vulkan`（禁用 Vulkan feature），与 seed 保存时的 renderer
+合同一致，避免 VLC/snapshot 因 Vulkan 状态不一致而不可保存或加载；软件 GPU 仍为
+`swiftshader_indirect`。
 
 ## Local deployment entry
 

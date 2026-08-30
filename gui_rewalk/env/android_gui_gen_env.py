@@ -267,6 +267,9 @@ class AndroidGUIGenEnv(gym.Env):
             "-no-boot-anim",
             # software GPU: headless servers have no display for host GPU.
             "-gpu", "swiftshader_indirect",
+            # Keep snapshot/renderer compatibility with the seeded mobile AVD;
+            # the leading '-' disables the Vulkan feature.
+            "-feature", "-Vulkan",
         ]
         if self.boot_from_snapshot:
             cmd.extend(["-snapshot", self.snapshot_name])

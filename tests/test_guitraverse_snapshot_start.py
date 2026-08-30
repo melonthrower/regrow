@@ -44,6 +44,8 @@ def test_explicit_android_snapshot_is_loaded_into_read_only_overlay():
 
     assert "-read-only" in command
     assert "-no-snapshot-save" in command
+    feature_index = command.index("-feature")
+    assert command[feature_index + 1] == "-Vulkan"
     index = command.index("-snapshot")
     assert command[index + 1] == "guitraverse_mobile_seed_v1"
 

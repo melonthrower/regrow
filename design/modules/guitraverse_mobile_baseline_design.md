@@ -151,7 +151,7 @@ Seed 内容至少覆盖：空/非空列表、搜索、详情、选择、编辑�
 
 v2 保留 v1 manifest/loader/CLI 的默认和 digest 合同。新的
 `data/dev_seed/guitraverse_explore_seed_v2.yaml` 只声明固定的 16 个 AndroidWorld adapter、共享 Contacts/SMS/
-Calendar/CallLog/Clock/files-media 代表数据以及各 app 的 shape-tagged 记录；共享 files/media pool 当前有 23 个
+Calendar/CallLog/Clock/files-media 代表数据以及各 app 的 shape-tagged 记录；共享 files/media pool 当前有 25 个
 受控 `GUITRAVERSE/` 路径对象；Gallery、Simple SMS、VLC 和
 Retro Music 仅通过 shared seed ID 引用共享对象，MiniWoB 只声明 launcher/built-in-page reachability，未伪造记录。
 `tools.guitraverse_seed` 的 v2 loader 严格拒绝未知字段、非保留号码、外部 URL、邮箱、凭据键、计数/shape

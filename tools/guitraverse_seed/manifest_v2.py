@@ -172,7 +172,8 @@ def _validate_dataset_inventory(profile: TraversalSeedProfile) -> None:
     all_ids = [item.seed_id for dataset in (*profile.shared_datasets, *profile.app_datasets) for item in dataset.objects]
     if len(set(all_ids)) != len(all_ids):
         raise ManifestError("duplicate seed id")
-    shared_ids = {item.seed_id for dataset in profile.shared_datasets for item in dataset.objects}
+    shared_by_dataset = {dataset.dataset_id: {item.seed_id: item for item in dataset.objects} for dataset in profile.shared_datasets}
+    shared_ids = {seed_id for values in shared_by_dataset.values() for seed_id in values}
     for dataset in profile.app_datasets:
         if dataset.reference_only:
             references: set[str] = set()
@@ -183,16 +184,16 @@ def _validate_dataset_inventory(profile: TraversalSeedProfile) -> None:
                 if target in references:
                     raise ManifestError("duplicate shared reference")
                 references.add(target)
-                target_object = next(value for value in (obj for group in profile.shared_datasets for obj in group.objects) if value.seed_id == target)
+                target_dataset = "sms" if dataset.dataset_id == "simple_sms" else "shared_files"
+                if target not in shared_by_dataset[target_dataset]:
+                    raise ManifestError("reference domain is invalid")
+                target_object = shared_by_dataset[target_dataset][target]
                 kind = _thaw_data(target_object.data).get("kind")
                 allowed = {
                     "simple_sms": {None}, "simple_gallery": {"image", "video"},
                     "retro_music": {"audio"}, "vlc": {"audio", "video"},
                 }[dataset.dataset_id]
-                if dataset.dataset_id == "simple_sms":
-                    if not target.startswith("sms_"):
-                        raise ManifestError("reference domain is invalid")
-                elif kind is not None and kind not in allowed:
+                if dataset.dataset_id != "simple_sms" and kind not in allowed:
                     raise ManifestError("reference kind is invalid")
 
 

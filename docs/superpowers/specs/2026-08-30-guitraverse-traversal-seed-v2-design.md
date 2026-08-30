@@ -178,7 +178,7 @@ Attempt 或用户指令。
 - Contacts：扩展到 10 个 reserved-number 联系人；
 - Messages：扩展到 10 条入站短信，与 Simple SMS 共享 Provider；
 - Google Calendar：10 个系统 Provider 事件，包含每周重复项，降低日期老化；
-- Files/Photos：共享约 10–15 个文档、图片、音频和少量视频；
+- Files/Photos：共享 20–25 个文档、图片、音频和少量视频；当前 25 个对象用于让多个 app 各自显示真实不同条目；
 - Dialer：10 条合成 call-log 记录，并验证联系人关联；
 - Clock：显式建立少量闹钟/世界时钟代表，不能再依赖 snapshot 隐含数据；
 - Chrome：完成 onboarding，使用本地稳定页面/书签做少量展示数据，不依赖真实账号；

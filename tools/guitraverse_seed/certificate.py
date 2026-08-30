@@ -19,6 +19,10 @@ def certificate_ready(certificate: SeedCertificate) -> bool:
         return False
     if certificate.apps_lock.state != "locked" or certificate.assets_lock.state != "locked" or not certificate.assets_lock.entries:
         return False
+    if tuple(entry.adapter_id for entry in certificate.apps_lock.entries) != ADAPTER_IDS:
+        return False
+    if any(not entry.asset_id or not entry.device_path or not _SHA256.fullmatch(entry.sha256) or entry.size_bytes <= 0 for entry in certificate.assets_lock.entries):
+        return False
     if certificate.profile.release_id != certificate.release_id or certificate.apps_lock.release_id != certificate.release_id or certificate.assets_lock.release_id != certificate.release_id:
         return False
     if (canonical_digest(certificate.profile), canonical_digest(certificate.apps_lock), canonical_digest(certificate.assets_lock)) != (certificate.manifest_digest, certificate.apps_lock_digest, certificate.assets_lock_digest):

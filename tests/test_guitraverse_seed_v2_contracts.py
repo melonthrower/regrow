@@ -124,6 +124,8 @@ def valid_manifest() -> dict:
             ["document", "image", "audio", "video", "multiple_directories", "no_result_query"],
         ),
     ]
+    for index, item in enumerate(shared[-1]["objects"], 1):
+        item["data"] = {"kind": "image" if index <= 10 else "audio" if index <= 20 else "video"}
     app_datasets = []
     reference_targets = {
         "simple_gallery": "shared_files_01",
@@ -157,7 +159,7 @@ def valid_manifest() -> dict:
                             "shape_tags": ["shared_reference", "searchable", "detail"]
                             if index == 1
                             else ["shared_reference"],
-                            "data": {"shared_seed_id": f"shared_files_{index:02d}" if adapter_id != "simple_sms" else f"sms_{index:02d}"},
+                            "data": {"shared_seed_id": f"sms_{index:02d}" if adapter_id == "simple_sms" else f"shared_files_{index:02d}" if adapter_id == "simple_gallery" else f"shared_files_{index + 10:02d}" if adapter_id == "retro_music" else f"shared_files_{index + 10:02d}"},
                         }
                         for index in range(1, count + 1)
                     ],
@@ -239,7 +241,7 @@ def test_tracked_v2_manifest_is_the_literal_traversal_inventory():
         "system_calendar": 10,
         "call_logs": 10,
         "clock": 2,
-        "shared_files": 23,
+        "shared_files": 25,
     }
     assert {dataset.dataset_id: dataset.expected_count for dataset in profile.app_datasets} == APP_COUNTS
 
@@ -410,6 +412,7 @@ def test_certificate_rejects_invented_digests_without_locked_bound_inputs():
         (lambda value: value["shared_datasets"][0]["objects"][0].update(display_name="https://example.org"), "url"),
         (lambda value: value["shared_datasets"][0].update(required_shapes=["not valid"]), "shape"),
         (lambda value: value["app_datasets"][5]["objects"][1]["data"].update(shared_seed_id="shared_files_01"), "reference"),
+        (lambda value: value["app_datasets"][5]["objects"][0]["data"].update(shared_seed_id="contact_01"), "reference"),
     ],
 )
 def test_manifest_rejects_unsafe_metadata_and_wrong_or_duplicate_references(tmp_path, mutate, error):

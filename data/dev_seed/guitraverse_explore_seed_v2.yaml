@@ -70,7 +70,7 @@ shared_datasets:
       - {seed_id: clock_01, display_name: Seed alarm, shape_tags: [alarm, editable], data: {time: '07:15', label: Morning seed}}
       - {seed_id: clock_02, display_name: Seed world clock, shape_tags: [world_clock], data: {city: London, label: Archive time}}
   - dataset_id: shared_files
-    expected_count: 23
+    expected_count: 25
     required_shapes: [document, image, audio, video, multiple_directories, searchable, detail, no_result_query]
     objects:
       - {seed_id: shared_files_01, display_name: Field notebook, shape_tags: [document, multiple_directories, searchable, detail], data: {path: GUITRAVERSE/Documents/field_notebook.txt, kind: text}}
@@ -96,6 +96,8 @@ shared_datasets:
       - {seed_id: shared_files_21, display_name: Tone twenty one, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_one.wav, kind: audio}}
       - {seed_id: shared_files_22, display_name: Tone twenty two, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_two.wav, kind: audio}}
       - {seed_id: shared_files_23, display_name: Tone twenty three, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_three.wav, kind: audio}}
+      - {seed_id: shared_files_24, display_name: White image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/white_image.jpg, kind: image}}
+      - {seed_id: shared_files_25, display_name: Brown image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/brown_image.jpg, kind: image}}
 app_datasets:
   - dataset_id: markor
     expected_count: 10
@@ -175,8 +177,8 @@ app_datasets:
       - {seed_id: simple_gallery_ref_06, display_name: Gallery image six, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_15}}
       - {seed_id: simple_gallery_ref_07, display_name: Gallery image seven, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_16}}
       - {seed_id: simple_gallery_ref_08, display_name: Gallery image eight, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_17}}
-      - {seed_id: simple_gallery_ref_09, display_name: Gallery image nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_09}}
-      - {seed_id: simple_gallery_ref_10, display_name: Gallery image ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_10}}
+      - {seed_id: simple_gallery_ref_09, display_name: Gallery image nine, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_24}}
+      - {seed_id: simple_gallery_ref_10, display_name: Gallery image ten, shape_tags: [shared_reference], data: {shared_seed_id: shared_files_25}}
   - dataset_id: simple_sms
     expected_count: 10
     required_shapes: [shared_reference, searchable, detail, multiple_conversations]

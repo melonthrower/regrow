@@ -11,13 +11,15 @@ from dataclasses import asdict, dataclass
 import datetime as dt
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
-import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 from typing import Any, Callable, Iterable, Mapping, Sequence
+import wave
 
 from PIL import Image, ImageDraw
 import yaml
@@ -490,16 +492,18 @@ def _make_image(path: Path, label: str, color: str) -> None:
 
 
 def _make_audio(path: Path, title: str) -> None:
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise DeviceGuardError("ffmpeg is required before applying the audio seed")
-    result = subprocess.run([
-        ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i",
-        "sine=frequency=440:duration=2", "-metadata", f"title={title}",
-        "-metadata", "artist=GUITRAVERSE Seed", "-y", str(path),
-    ], capture_output=True, text=True, timeout=60)
-    if result.returncode != 0:
-        raise DeviceGuardError(f"ffmpeg failed: {result.stderr.strip()[:300]}")
+    del title
+    sample_rate = 8000
+    frame_count = sample_rate * 2
+    frames = bytearray()
+    for index in range(frame_count):
+        value = round(12000 * math.sin(2 * math.pi * 440 * index / sample_rate))
+        frames.extend(struct.pack("<h", value))
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(sample_rate)
+        stream.writeframes(bytes(frames))
 
 
 def _local_assets(manifest: SeedManifest, root: Path) -> dict[str, Path]:

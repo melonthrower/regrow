@@ -112,7 +112,7 @@ files:
   - Downloads/guitraverse_seed_note.txt
   - Documents/guitraverse_seed_document.pdf
   - Pictures/guitraverse_seed_image.png
-  - Music/guitraverse_seed_audio.mp3
+  - Music/guitraverse_seed_audio.wav
 messages:
   - {from: "5550101", body: "Seed meeting moved to 3 PM"}
   - {from: "5550102", body: "Seed photo received"}

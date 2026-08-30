@@ -23,6 +23,7 @@ from tools.guitraverse_mobile_seed import (
     preflight_device,
     save_snapshot,
     verify_seed,
+    _local_assets,
 )
 
 
@@ -61,7 +62,7 @@ def _payload() -> dict:
                 "title": "GUITRAVERSE Seed Document",
             },
             {
-                "path": "Music/guitraverse_seed_audio.mp3",
+                "path": "Music/guitraverse_seed_audio.wav",
                 "kind": "audio",
                 "title": "GUITRAVERSE Seed Tone",
             },
@@ -174,6 +175,16 @@ def test_manifest_digest_and_plan_are_deterministic(tmp_path):
     assert "pm clear" not in json.dumps(plan)
 
 
+def test_audio_seed_is_generated_without_an_external_encoder(tmp_path):
+    manifest = load_manifest(_write_manifest(tmp_path, _payload()))
+
+    assets = _local_assets(manifest, tmp_path)
+    audio = assets["Music/guitraverse_seed_audio.wav"].read_bytes()
+
+    assert audio[:4] == b"RIFF"
+    assert audio[8:12] == b"WAVE"
+
+
 class _FakeRun:
     def __init__(
         self,
@@ -240,7 +251,7 @@ class _FakeRun:
                     "Row: 1 _display_name=guitraverse_seed_receipt.png\n"
                 )
             elif "media/external/audio" in joined:
-                stdout = "Row: 0 _display_name=guitraverse_seed_audio.mp3\n"
+                stdout = "Row: 0 _display_name=guitraverse_seed_audio.wav\n"
         elif args[:3] == ("shell", "ls", "-1"):
             if self.missing_file:
                 returncode = 1

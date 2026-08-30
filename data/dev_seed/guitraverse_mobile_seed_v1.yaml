@@ -30,7 +30,7 @@ files:
   - path: Pictures/guitraverse_seed_image.png
     kind: image
     title: GUITRAVERSE Seed Image
-  - path: Music/guitraverse_seed_audio.mp3
+  - path: Music/guitraverse_seed_audio.wav
     kind: audio
     title: GUITRAVERSE Seed Tone
 messages:

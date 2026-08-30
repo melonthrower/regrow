@@ -197,6 +197,9 @@ def validate_assets_lock_records(lock: AssetsLock) -> bool:
     try:
         if lock.schema != "guitraverse.mobile_assets_lock.v2" or lock.release_id != "guitraverse_mobile_seed_v2" or lock.state != "locked" or not lock.entries:
             return False
+        provenance = dict(lock.generator_provenance)
+        if set(provenance) != {"generator_id", "generator_version"} or not all(isinstance(value, str) and value for value in provenance.values()):
+            return False
         entries = tuple(_parse_asset({**dataclasses.asdict(entry), "generation_params": dict(entry.generation_params)}) for entry in lock.entries)
         return len({entry.asset_id for entry in entries}) == len(entries) and len({entry.device_path for entry in entries}) == len(entries)
     except (ManifestError, TypeError):

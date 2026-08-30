@@ -18,7 +18,7 @@ from tools.guitraverse_seed import (
     load_assets_lock,
     load_v2_manifest,
 )
-from tools.guitraverse_seed.locks import validate_apps_lock_records
+from tools.guitraverse_seed.locks import validate_apps_lock_records, validate_assets_lock_records
 
 
 ADAPTER_IDS = (
@@ -445,3 +445,9 @@ def test_locks_accept_full_spdx_and_reject_unsafe_path_and_digest_collisions(tmp
 def test_hand_built_invalid_app_lock_records_are_rejected(tmp_path):
     lock = load_apps_lock(_write_yaml(tmp_path, "apps.yaml", valid_apps_lock()))
     assert not validate_apps_lock_records(replace(lock, entries=(replace(lock.entries[0], sha256="BAD"), *lock.entries[1:])))
+
+
+def test_hand_built_assets_lock_requires_generator_provenance(tmp_path):
+    payload = {"schema": "guitraverse.mobile_assets_lock.v2", "release_id": "guitraverse_mobile_seed_v2", "state": "locked", "generator_provenance": {"generator_id": "g", "generator_version": "v"}, "entries": [{"asset_id": "a", "device_path": "GUITRAVERSE/a", "kind": "text", "sha256": "a" * 64, "size_bytes": 1, "source_type": "generated", "source": "s", "generator_id": "g", "generator_version": "v", "generation_params": {}, "spdx_license": "MIT"}]}
+    lock = load_assets_lock(_write_yaml(tmp_path, "assets-valid.yaml", payload))
+    assert not validate_assets_lock_records(replace(lock, generator_provenance=(("generator_id", ""), ("generator_version", ""))))

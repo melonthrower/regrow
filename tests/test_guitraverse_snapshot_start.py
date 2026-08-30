@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import sys
 import pytest
 
 from gui_rewalk import run_visual_traversal
+from gui_rewalk.env import android_gui_gen_env
 from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
 
 
@@ -81,33 +83,81 @@ def test_android_active_text_input_uses_served_connection_state():
     assert env.has_active_text_input() is None
 
 
-def test_named_snapshot_disables_soft_imes_inside_its_overlay_only():
+def test_pinned_headless_ime_asset_matches_release_digest():
+    path = android_gui_gen_env.HEADLESS_IME_APK_PATH
+
+    assert path.is_file()
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == (
+        android_gui_gen_env.HEADLESS_IME_SHA256)
+
+
+def test_named_snapshot_configures_pinned_headless_ime(
+    tmp_path, monkeypatch,
+):
     env = _env(
         snapshot_name="guitraverse_mobile_seed_v2",
         boot_from_snapshot=True,
     )
-    calls = []
-    listings = iter([
-        "ime.one/.First\nime.two/.Second\n",
-        "",
-    ])
+    env.adb_path = "adb"
+    env.serial = "emulator-5612"
+    apk = tmp_path / "headless-ime.apk"
+    apk.write_bytes(b"pinned headless ime")
+    monkeypatch.setattr(android_gui_gen_env, "HEADLESS_IME_APK_PATH", apk)
+    monkeypatch.setattr(
+        android_gui_gen_env,
+        "HEADLESS_IME_SHA256",
+        hashlib.sha256(apk.read_bytes()).hexdigest(),
+    )
+    shell_calls = []
+    selected = {"attempts": 0}
 
     def adb(*args, **_kwargs):
-        calls.append(args)
-        if args == ("shell", "ime", "list", "-s"):
-            return next(listings)
+        shell_calls.append(args)
+        if args[:4] == ("shell", "ime", "set", "--user"):
+            selected["attempts"] += 1
+        if args == (
+                "shell", "settings", "get", "secure",
+                "default_input_method"):
+            return (
+                android_gui_gen_env.HEADLESS_IME_ID
+                if selected["attempts"] >= 2 else "old.ime/.Old")
         return ""
 
     env._adb = adb
+    installs = []
+    monkeypatch.setattr(
+        android_gui_gen_env.subprocess,
+        "run",
+        lambda command, **kwargs: (
+            installs.append((command, kwargs))
+            or subprocess.CompletedProcess(command, 0, "Success\n", "")
+        ),
+    )
+    monkeypatch.setattr(android_gui_gen_env.time, "sleep", lambda _seconds: None)
 
-    env._disable_soft_input_methods()
+    env._configure_headless_input_method()
 
-    assert calls == [
-        ("shell", "ime", "list", "-s"),
-        ("shell", "ime", "disable", "--user", "0", "ime.one/.First"),
-        ("shell", "ime", "disable", "--user", "0", "ime.two/.Second"),
-        ("shell", "ime", "list", "-s"),
-    ]
+    assert installs[0][0] == [
+        "adb", "-s", "emulator-5612", "install", "-r", "-g", str(apk)]
+    assert selected["attempts"] == 2
+    assert shell_calls[-1] == (
+        "shell", "settings", "get", "secure", "default_input_method")
+
+
+def test_named_snapshot_rejects_unpinned_headless_ime(
+    tmp_path, monkeypatch,
+):
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    apk = tmp_path / "headless-ime.apk"
+    apk.write_bytes(b"unexpected artifact")
+    monkeypatch.setattr(android_gui_gen_env, "HEADLESS_IME_APK_PATH", apk)
+    monkeypatch.setattr(android_gui_gen_env, "HEADLESS_IME_SHA256", "0" * 64)
+
+    with pytest.raises(RuntimeError, match="digest mismatch"):
+        env._configure_headless_input_method()
 
 
 def test_existing_serial_with_wrong_avd_fails_before_controller_attach():

@@ -182,8 +182,9 @@ Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派�
 仍有截断可支持换落点或幅度的 bounded retry。owner-centered scroll 若全部 completed=false 但截图仍变化，runtime
 在身份绑定前将其结算为 `uncertain` 并隔离 function info/page report，不能把异常 landing 合并到来源 State。
 Android scroll 前还会读取系统 IME shown flag；软键盘可见时要求 Back 后 fresh-frame 重定位，避免滑动落入
-Gboard 被解释为输入。named-snapshot overlay 还会禁用全部 enabled soft IME；Android `input_text` 继续走既有
-ADB request，不安装 Keyboard APK。已有 active input connection 时跳过模型点位；否则只 tap 一次并在 clear/type 前
+Gboard 被解释为输入。named-snapshot overlay 还会校验、安装并选择 pinned Appium Settings v7.1.3
+`UnicodeIME`；它是 Apache-2.0 的无输入视图 helper，APK hash 固定且只存在于 run-local overlay。Android
+`input_text` 继续走既有 ADB request。已有 active input connection 时跳过模型点位；否则只 tap 一次并在 clear/type 前
 验证焦点，失败返回 delivery error。该错误 landing 在 State bind 前隔离，不能污染图。input_text 默认清空后替换；明显的 `0..1`
 小数坐标不再被当作 `point_1000` 接受。
 Android 非 ASCII `input_text` 也在 tap/clear 前确定性拒绝，并通过 action delivery error 覆盖模型

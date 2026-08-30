@@ -29,8 +29,10 @@ android_world's controller on top.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+from pathlib import Path
 import re
 import subprocess
 import time
@@ -41,6 +43,18 @@ import gymnasium as gym
 from gui_rewalk.env.android_controller import AndroidController
 
 logger = logging.getLogger("desktopenv.android.env")
+
+HEADLESS_IME_APK_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "third_party"
+    / "android_ime"
+    / "appium_settings_v7.1.3"
+    / "io.appium.settings-v7.1.3.apk"
+)
+HEADLESS_IME_SHA256 = (
+    "16af5bb042573f300755ce09c84811ef9f2ffc585a3ed0b930a44c599df2fa32"
+)
+HEADLESS_IME_ID = "io.appium.settings/.UnicodeIME"
 
 
 def _default_sdk_root() -> str:
@@ -207,41 +221,56 @@ class AndroidGUIGenEnv(gym.Env):
             return False
         return "finished=false" in value and "isactive()=true" in value
 
-    def _disable_soft_input_methods(self) -> None:
-        """Disable enabled IMEs only inside an owned read-only snapshot overlay."""
-        if not self.boot_from_snapshot:
-            return
-        try:
-            enabled = [
-                line.strip()
-                for line in self._adb(
-                    "shell", "ime", "list", "-s", timeout=10,
-                ).splitlines()
-                if "/" in line and not any(char.isspace() for char in line)
-            ]
-            for input_method in enabled:
-                self._adb(
-                    "shell", "ime", "disable", "--user", "0",
-                    input_method, timeout=10,
-                )
-            remaining = [
-                line.strip()
-                for line in self._adb(
-                    "shell", "ime", "list", "-s", timeout=10,
-                ).splitlines()
-                if "/" in line and not any(char.isspace() for char in line)
-            ]
-        except Exception as exc:
-            logger.warning("Failed to disable snapshot IMEs: %s", exc)
-            return
-        if remaining:
-            logger.warning(
-                "Snapshot overlay still has enabled IMEs: %s", remaining)
-        else:
-            logger.info(
-                "Disabled %d soft IME(s) in the read-only snapshot overlay",
-                len(enabled),
+    def _configure_headless_input_method(self) -> None:
+        """Install and select the pinned no-view IME in an owned overlay."""
+        configured = str(os.environ.get(
+            "GUI_REWALK_HEADLESS_IME_APK", "") or "").strip()
+        apk_path = (
+            Path(configured).expanduser()
+            if configured else HEADLESS_IME_APK_PATH
+        )
+        if not apk_path.is_file():
+            raise RuntimeError(f"headless IME APK is missing: {apk_path}")
+        digest = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+        if digest != HEADLESS_IME_SHA256:
+            raise RuntimeError(
+                "headless IME APK digest mismatch: "
+                f"expected {HEADLESS_IME_SHA256}, got {digest}")
+        installed = subprocess.run(
+            [
+                self.adb_path, "-s", self.serial,
+                "install", "-r", "-g", str(apk_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        if installed.returncode != 0:
+            detail = (installed.stderr or installed.stdout or "").strip()
+            raise RuntimeError(
+                "headless IME install failed: " + detail[:300])
+        for _attempt in range(10):
+            self._adb(
+                "shell", "ime", "enable", "--user", "0",
+                HEADLESS_IME_ID, timeout=10,
             )
+            self._adb(
+                "shell", "ime", "set", "--user", "0",
+                HEADLESS_IME_ID, timeout=10,
+            )
+            current = self._adb(
+                "shell", "settings", "get", "secure",
+                "default_input_method", timeout=10,
+            ).strip()
+            if current == HEADLESS_IME_ID:
+                logger.info(
+                    "Configured pinned headless IME in snapshot overlay: %s",
+                    HEADLESS_IME_ID,
+                )
+                return
+            time.sleep(0.5)
+        raise RuntimeError(
+            "headless IME did not become the default input method")
 
     def _device_online(self) -> bool:
         try:
@@ -471,7 +500,7 @@ class AndroidGUIGenEnv(gym.Env):
         self._aw_env = interface.AsyncAndroidEnv(aw_controller)
         self.controller = AndroidController(aw_controller)
         if getattr(self, "boot_from_snapshot", False):
-            self._disable_soft_input_methods()
+            self._configure_headless_input_method()
             self.controller.active_text_input_check = self.has_active_text_input
         logger.info("AndroidController connected (grpc=%d)", self.grpc_port)
 

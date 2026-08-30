@@ -9,8 +9,8 @@ input、scroll、Back 和 Wait；Android 支持 click、long press、input、scr
 有视觉落点的动作必须使用最新截图中的 `point_1000`，空输入字符串合法。两个坐标都位于 `0..1`
 且含小数时视为误用了归一化尺度并 fail closed，不自动放大。Android `input_text` 默认以
 `clear_text=true` 清空当前字段后输入完整目标值，避免非空字段把代表输入追加到旧文本。
-named-snapshot overlay 会禁用设备中已启用的 soft IME；controller 仍通过 AndroidWorld 的 ADB text request
-输入，不安装或依赖额外 Keyboard APK。若系统已有 active served input connection，`input_text` 跳过模型坐标、
+named-snapshot overlay 会安装并选择仓库锁定的 Appium Settings `UnicodeIME`。该 Apache-2.0 helper 不创建
+输入视图；controller 仍通过 AndroidWorld 的 ADB text request 输入。若系统已有 active served input connection，`input_text` 跳过模型坐标、
 直接清空并注入；没有焦点时才 tap 一次，并在 clear/type 前重新读取 input connection。tap 后仍无焦点则返回
 `input_text_target_not_focused`，不输入任何文本。
 

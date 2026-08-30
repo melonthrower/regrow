@@ -221,9 +221,11 @@ Named-snapshot run 现在要求目标 serial 启动前未被占用；ADB 列表�
 snapshot 的 run 继续沿用“默认保留 emulator，显式 `GUI_REWALK_KILL_EMULATOR=1` 才关闭”的旧行为。
 Named-snapshot `close()` 是幂等的；丢失 owned Popen 句柄后不退回按 serial 终止。这保证逐 App遍历/
 逐 instruction collection 从 fresh overlay 开始，同时不会按名称终止其他 QEMU。
-同一 owned read-only overlay 在 controller attach 后列出并禁用全部 enabled soft IME；该设备状态随 QEMU overlay
-销毁，不写回 named snapshot，也不影响普通未指定 snapshot 的 Android run。文本仍由现有 AndroidWorld ADB
-request 注入，不需要附加 ADB Keyboard APK。
+同一 owned read-only overlay 在 controller attach 后安装并选择仓库锁定的 Appium Settings v7.1.3
+`UnicodeIME`；APK SHA-256 固定为
+`16af5bb042573f300755ce09c84811ef9f2ffc585a3ed0b930a44c599df2fa32`，缺失、hash 不符、安装失败或默认
+IME 未切换都会让环境启动失败。helper 状态随 QEMU overlay 销毁，不写回 named snapshot，也不影响普通未指定
+snapshot 的 Android run。文本仍由现有 AndroidWorld ADB request 注入；helper 不创建输入视图。
 
 Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、clear 或输入前缀；错误码
 `input_text_unsupported_non_ascii` 随本次 `env.step()` observation 返回给模块化 runtime。ASCII 输入、

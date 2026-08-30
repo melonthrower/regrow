@@ -35,12 +35,12 @@ ANDROIDWORLD_APPS = (
     AndroidWorldApkSource("broccoli", "com.flauschcode.broccoli", "com.flauschcode.broccoli_1020600.apk"),
     AndroidWorldApkSource("osmand", "net.osmand", "net.osmand-4.6.13.apk"),
     AndroidWorldApkSource("open_tracks", "de.dennisguse.opentracks", "de.dennisguse.opentracks_5705.apk"),
-    AndroidWorldApkSource("vlc", "org.videolan.vlc", "org.videolan.vlc_13050407.apk"),
+    AndroidWorldApkSource("vlc", "org.videolan.vlc", "org.videolan.vlc_13050408.apk"),
     AndroidWorldApkSource("joplin", "net.cozic.joplin", "net.cozic.joplin_2097740.apk"),
     AndroidWorldApkSource("retro_music", "code.name.monkey.retromusic", "code.name.monkey.retromusic_10603.apk"),
 )
 
-# AndroidWorld also carries this VLC build.  It is retained only as a named
-# alternate; the x86/x86_64 candidate remains the selected registry object.
+# AndroidWorld also carries this VLC build. It is retained as the named
+# alternate because the v2 builder live check selected the other candidate.
 VLC_ALTERNATE_CANDIDATE = AndroidWorldApkSource(
-    "vlc", "org.videolan.vlc", "org.videolan.vlc_13050408.apk")
+    "vlc", "org.videolan.vlc", "org.videolan.vlc_13050407.apk")

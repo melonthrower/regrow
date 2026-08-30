@@ -1,7 +1,8 @@
 # GUITRAVERSE Traversal Seed v2 Design
 
 日期：2026-08-30
-状态：已获得用户方向批准，等待本文审阅后进入实施计划。
+状态：已获得用户方向批准；已有 live-validated v2 snapshot prototype，但 tracked replay/lock/certificate
+尚未闭合，不能称为开源发布完成。
 
 ## 1. 目标
 
@@ -155,19 +156,19 @@ Attempt 或用户指令。
 | Adapter | Package | Traversal seed 目标 | 数据验证 |
 |---|---|---|---|
 | Markor | `net.gsantner.markor` | 10 个 Markdown/TXT 笔记，分目录、长短和 checklist | 精确文件 + GUI 列表 |
-| Clipper | `ca.zgrs.clipper` | 10 条不同长度/类别的本地剪贴记录 | 私有 DB seed rows + GUI |
+| Clipper | `ca.zgrs.clipper` | 1 个结构化 current clipboard 值；该 APK 不提供历史列表 | `clipper.get` + GUI |
 | Simple Calendar | `com.simplemobiletools.calendar.pro` | 10 个过去/今天/未来/重复事件 | 固定 schema DB + GUI |
 | Tasks.org | `org.tasks` | 10 个完成/未完成、优先级、due/无 due 任务 | 固定 schema DB + GUI |
-| Simple Draw | `com.simplemobiletools.draw.pro` | 5 个不同尺寸/颜色的绘图 | app 文件/MediaStore + GUI |
+| Simple Draw | `com.simplemobiletools.draw.pro` | 5 个不同尺寸/颜色 PNG | 系统 picker 可见 + 代表项可打开 |
 | Simple Gallery | `com.simplemobiletools.gallery.pro` | 共享 10 张照片，多个目录/尺寸 | MediaStore + GUI 相册 |
 | Simple SMS | `com.simplemobiletools.smsmessenger` | 共享 10 条入站短信和多个会话；overlay 中临时切换默认 SMS | SMS Provider + GUI |
-| Audio Recorder | `com.dimowner.audiorecorder` | 5 个不同长度的本地录音文件 | app/media 文件 + GUI |
+| Audio Recorder | `com.dimowner.audiorecorder` | 5 个不同长度的 app-owned M4A | `records.db` 索引 + GUI |
 | MiniWoB++ | `com.google.androidenv.miniwob` | 使用内置任务页面，不注入伪记录 | launcher + 内置页面 smoke |
 | Pro Expense | `com.arduia.expense` | 10 条不同日期、金额、分类、备注的支出 | 固定 schema DB + GUI |
 | Broccoli | `com.flauschcode.broccoli` | 10 个不同分类/收藏/食材长度的菜谱 | 固定 schema DB + GUI |
-| OsmAnd | `net.osmand` | 官方离线地图 + 10 个本地 marker | 文件/marker DB + GUI |
+| OsmAnd | `net.osmand` | 官方离线地图 + 10 个本地 marker | nullable group key + serialized description + GUI |
 | OpenTracks | `de.dennisguse.opentracks` | 3–5 条不同距离/时长的合成轨迹 | 固定 schema DB + GUI |
-| VLC | `org.videolan.vlc` | 共享 10 个音频及少量视频 | MediaStore/VLC scan + GUI |
+| VLC | `org.videolan.vlc` | 共享 10 个音频及 2 个视频 | MediaStore/VLC scan + GUI |
 | Joplin | `net.cozic.joplin` | 3 个 folder 中 10 个 note/todo | 固定 schema DB + GUI |
 | Retro Music | `code.name.monkey.retromusic` | 共享 10 个带稳定标题/艺术家的音频 | MediaStore + GUI |
 
@@ -178,9 +179,9 @@ Attempt 或用户指令。
 - Contacts：扩展到 10 个 reserved-number 联系人；
 - Messages：扩展到 10 条入站短信，与 Simple SMS 共享 Provider；
 - Google Calendar：10 个系统 Provider 事件，包含每周重复项，降低日期老化；
-- Files/Photos：共享 20–25 个文档、图片、音频和少量视频；当前 25 个对象用于让多个 app 各自显示真实不同条目；
+- Files/Photos：共享 24 个对象：2 个文档、10 张图片、10 个带标签 MP3 和 2 个视频；
 - Dialer：10 条合成 call-log 记录，并验证联系人关联；
-- Clock：显式建立少量闹钟/世界时钟代表，不能再依赖 snapshot 隐含数据；
+- Clock：显式建立 07:15、18:40 两个闹钟和 London 世界时钟，不能再依赖 snapshot 隐含数据；
 - Chrome：完成 onboarding，使用本地稳定页面/书签做少量展示数据，不依赖真实账号；
 - Settings/Camera：固定系统状态并完成基础 GUI smoke，不为凑数量制造对象。
 

@@ -855,12 +855,16 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 fail closed。GUITRAVERSE wrapper 只接受 `guitraverse_mobile_seed_vN`，且从不添加 `--clean_start`。
 js1 的 `guitraverse_mobile_seed_v1` 已完成六域 seed、snapshot listed 和两次 read-only overlay 隔离
 live 验收；它仍只是可复现环境入口，不是任何应用遍历、Capability 或 Luna-only acceptance 结论。
-`tools.guitraverse_seed` 另提供 v2 的纯离线 manifest、APK/asset lock 与 certificate 合同，以及 explicit exports 的
-官方 AndroidWorld APK 下载/inspect/locked-install helpers：
-`guitraverse_explore_seed_v2.yaml` 固定 16 个 adapter 的 traversal-oriented 合成对象，assets lock 当前明确为
-`draft`；downloader 仅接受官方 GCS 前缀、临时文件 hash 后原子缓存，installer 在 `aapt`/`apksigner` 与
-`pm path`/`dumpsys package` 都匹配后才返回，但没有 v2 APK metadata lock、设备写入、GUI smoke、snapshot 或
-isolation 运行时证据。
+`tools.guitraverse_seed` 另提供 v2 manifest、APK/asset lock 与 certificate 合同，以及 official AndroidWorld
+APK 的下载/inspect/locked-install helpers。js1 已有一个开发用 `guitraverse_mobile_seed_v2` snapshot：16 个
+第三方包均完成 package/version/launcher live 检查并有逐 App GUI smoke，shared 六域在 read-only run B
+全部通过；run A 对 CallLog、共享图片、Tasks 私有状态和 airplane mode 的四项扰动没有回写 snapshot。
+这仍不是正式 release certificate：tracked APK metadata lock 尚未完成，assets lock 仍是 `draft`，当前 App
+seed 过程也尚未收敛成可从仓库一键重放的 adapter。`guitraverse_explore_seed_v2.yaml` 已按 live 事实将
+Clipper 收敛为单个 current clipboard，并使用 Android 标准媒体根目录、MP3 时长/标签、Draw/Recorder 路径
+以及 OsmAnd 的实际序列化描述与 nullable `group_key`；这些是开发基线合同，不是遍历、Capability 或
+Luna-only acceptance 证据。其余 App dataset 仍是待与 snapshot 全量对账的 target inventory；当前 snapshot
+未绑定该 manifest digest，16/16 GUI smoke 也不自动证明每个 shape tag 均已满足。
 Android read-only emulator 同时固定 `-gpu swiftshader_indirect -feature -Vulkan`，与 seeded snapshot
 的图形模式一致。
 Android 前台归属先检查顶部 Activity；若功能流委托给另一系统 Activity，则只在该 Activity 仍位于

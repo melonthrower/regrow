@@ -64,40 +64,40 @@ shared_datasets:
       - {seed_id: call_09, display_name: Ira missed, shape_tags: [missed], data: {phone: '5550109', duration_seconds: 0}}
       - {seed_id: call_10, display_name: Jo incoming, shape_tags: [incoming], data: {phone: '5550110', duration_seconds: 27}}
   - dataset_id: clock
-    expected_count: 2
+    expected_count: 3
     required_shapes: [alarm, world_clock, editable]
     objects:
-      - {seed_id: clock_01, display_name: Seed alarm, shape_tags: [alarm, editable], data: {time: '07:15', label: Morning seed}}
-      - {seed_id: clock_02, display_name: Seed world clock, shape_tags: [world_clock], data: {city: London, label: Archive time}}
+      - {seed_id: clock_01, display_name: Morning alarm, shape_tags: [alarm, editable], data: {time: '07:15', label: Morning}}
+      - {seed_id: clock_02, display_name: Evening alarm, shape_tags: [alarm, editable], data: {time: '18:40', label: Evening}}
+      - {seed_id: clock_03, display_name: London world clock, shape_tags: [world_clock], data: {city: London}}
   - dataset_id: shared_files
-    expected_count: 25
-    required_shapes: [document, image, audio, video, multiple_directories, searchable, detail, no_result_query]
+    expected_count: 24
+    required_shapes: [document, image, audio, video, multiple_directories, searchable, detail]
     objects:
-      - {seed_id: shared_files_01, display_name: Field notebook, shape_tags: [document, multiple_directories, searchable, detail], data: {path: GUITRAVERSE/Documents/field_notebook.txt, kind: text}}
-      - {seed_id: shared_files_02, display_name: Route guide, shape_tags: [document], data: {path: GUITRAVERSE/Downloads/route_guide.pdf, kind: pdf}}
-      - {seed_id: shared_files_03, display_name: Blue landscape, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/blue_landscape.png, kind: image}}
-      - {seed_id: shared_files_04, display_name: Red receipt, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/red_receipt.png, kind: image}}
-      - {seed_id: shared_files_05, display_name: Green map, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/green_map.jpg, kind: image}}
-      - {seed_id: shared_files_06, display_name: Seed tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/seed_tone.wav, kind: audio}}
-      - {seed_id: shared_files_07, display_name: Walk tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/walk_tone.wav, kind: audio}}
-      - {seed_id: shared_files_08, display_name: Archive tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/archive_tone.wav, kind: audio}}
-      - {seed_id: shared_files_09, display_name: Seed clip, shape_tags: [video], data: {path: GUITRAVERSE/Movies/seed_clip.mp4, kind: video}}
-      - {seed_id: shared_files_10, display_name: Route clip, shape_tags: [video], data: {path: GUITRAVERSE/Movies/route_clip.mp4, kind: video}}
-      - {seed_id: shared_files_11, display_name: Empty folder marker, shape_tags: [no_result_query], data: {path: GUITRAVERSE/Documents/empty_seed_folder, kind: directory}}
-      - {seed_id: shared_files_12, display_name: Checklist tone, shape_tags: [audio], data: {path: GUITRAVERSE/Music/checklist_tone.wav, kind: audio}}
-      - {seed_id: shared_files_13, display_name: Gold landscape, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/gold_landscape.png, kind: image}}
-      - {seed_id: shared_files_14, display_name: Violet receipt, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/violet_receipt.png, kind: image}}
-      - {seed_id: shared_files_15, display_name: Orange map, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/orange_map.jpg, kind: image}}
-      - {seed_id: shared_files_16, display_name: Silver image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/silver_image.jpg, kind: image}}
-      - {seed_id: shared_files_17, display_name: Black image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/black_image.jpg, kind: image}}
-      - {seed_id: shared_files_18, display_name: Tone eighteen, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_eighteen.wav, kind: audio}}
-      - {seed_id: shared_files_19, display_name: Tone nineteen, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_nineteen.wav, kind: audio}}
-      - {seed_id: shared_files_20, display_name: Tone twenty, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty.wav, kind: audio}}
-      - {seed_id: shared_files_21, display_name: Tone twenty one, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_one.wav, kind: audio}}
-      - {seed_id: shared_files_22, display_name: Tone twenty two, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_two.wav, kind: audio}}
-      - {seed_id: shared_files_23, display_name: Tone twenty three, shape_tags: [audio], data: {path: GUITRAVERSE/Music/tone_twenty_three.wav, kind: audio}}
-      - {seed_id: shared_files_24, display_name: White image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/white_image.jpg, kind: image}}
-      - {seed_id: shared_files_25, display_name: Brown image, shape_tags: [image], data: {path: GUITRAVERSE/Pictures/brown_image.jpg, kind: image}}
+      - {seed_id: shared_files_01, display_name: Field notebook, shape_tags: [document, multiple_directories, searchable, detail], data: {path: Documents/GUITRAVERSE/field_notebook.txt, kind: text}}
+      - {seed_id: shared_files_02, display_name: Route guide, shape_tags: [document], data: {path: Download/GUITRAVERSE/route_guide.pdf, kind: pdf}}
+      - {seed_id: shared_files_03, display_name: Blue landscape, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_01.png, kind: image}}
+      - {seed_id: shared_files_04, display_name: Red receipt, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_02.png, kind: image}}
+      - {seed_id: shared_files_05, display_name: Green map, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_03.png, kind: image}}
+      - {seed_id: shared_files_06, display_name: Seed tone, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_01.mp3, kind: audio, title: GUITRAVERSE Tone 01, artist: GUITRAVERSE Artist 1, duration_seconds: 35}}
+      - {seed_id: shared_files_07, display_name: Walk tone, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_02.mp3, kind: audio, title: GUITRAVERSE Tone 02, artist: GUITRAVERSE Artist 2, duration_seconds: 40}}
+      - {seed_id: shared_files_08, display_name: Archive tone, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_03.mp3, kind: audio, title: GUITRAVERSE Tone 03, artist: GUITRAVERSE Artist 3, duration_seconds: 45}}
+      - {seed_id: shared_files_09, display_name: Seed clip, shape_tags: [video], data: {path: Movies/GUITRAVERSE/seed_clip.mp4, kind: video}}
+      - {seed_id: shared_files_10, display_name: Route clip, shape_tags: [video], data: {path: Movies/GUITRAVERSE/route_clip.mp4, kind: video}}
+      - {seed_id: shared_files_12, display_name: Checklist tone, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_04.mp3, kind: audio, title: GUITRAVERSE Tone 04, artist: GUITRAVERSE Artist 1, duration_seconds: 50}}
+      - {seed_id: shared_files_13, display_name: Gold landscape, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_04.png, kind: image}}
+      - {seed_id: shared_files_14, display_name: Violet receipt, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_05.png, kind: image}}
+      - {seed_id: shared_files_15, display_name: Orange map, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_06.png, kind: image}}
+      - {seed_id: shared_files_16, display_name: Silver image, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_07.png, kind: image}}
+      - {seed_id: shared_files_17, display_name: Black image, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_08.png, kind: image}}
+      - {seed_id: shared_files_18, display_name: Tone eighteen, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_05.mp3, kind: audio, title: GUITRAVERSE Tone 05, artist: GUITRAVERSE Artist 2, duration_seconds: 55}}
+      - {seed_id: shared_files_19, display_name: Tone nineteen, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_06.mp3, kind: audio, title: GUITRAVERSE Tone 06, artist: GUITRAVERSE Artist 3, duration_seconds: 60}}
+      - {seed_id: shared_files_20, display_name: Tone twenty, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_07.mp3, kind: audio, title: GUITRAVERSE Tone 07, artist: GUITRAVERSE Artist 1, duration_seconds: 65}}
+      - {seed_id: shared_files_21, display_name: Tone twenty one, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_08.mp3, kind: audio, title: GUITRAVERSE Tone 08, artist: GUITRAVERSE Artist 2, duration_seconds: 70}}
+      - {seed_id: shared_files_22, display_name: Tone twenty two, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_09.mp3, kind: audio, title: GUITRAVERSE Tone 09, artist: GUITRAVERSE Artist 3, duration_seconds: 75}}
+      - {seed_id: shared_files_23, display_name: Tone twenty three, shape_tags: [audio], data: {path: Music/GUITRAVERSE/tone_10.mp3, kind: audio, title: GUITRAVERSE Tone 10, artist: GUITRAVERSE Artist 1, duration_seconds: 80}}
+      - {seed_id: shared_files_24, display_name: White image, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_09.png, kind: image}}
+      - {seed_id: shared_files_25, display_name: Brown image, shape_tags: [image], data: {path: Pictures/GUITRAVERSE/photo_10.png, kind: image}}
 app_datasets:
   - dataset_id: markor
     expected_count: 10
@@ -114,19 +114,10 @@ app_datasets:
       - {seed_id: markor_09, display_name: Audio note, shape_tags: [short], data: {folder: media, text: "audio"}}
       - {seed_id: markor_10, display_name: Empty category note, shape_tags: [short], data: {folder: empty, text: "placeholder"}}
   - dataset_id: clipper
-    expected_count: 10
-    required_shapes: [short, long, multiple_categories, searchable, detail, editable, safe_delete]
+    expected_count: 1
+    required_shapes: [current_clipboard, structured_text, service_reachable]
     objects:
-      - {seed_id: clipper_01, display_name: Short clip, shape_tags: [short, multiple_categories, searchable, detail, editable, safe_delete], data: {category: inbox, text: "alpha"}}
-      - {seed_id: clipper_02, display_name: Long clip, shape_tags: [long], data: {category: routes, text: "long clip text"}}
-      - {seed_id: clipper_03, display_name: Check clip, shape_tags: [short], data: {category: tasks, text: "check"}}
-      - {seed_id: clipper_04, display_name: Media clip, shape_tags: [short], data: {category: media, text: "media"}}
-      - {seed_id: clipper_05, display_name: Archive clip, shape_tags: [short], data: {category: archive, text: "archive"}}
-      - {seed_id: clipper_06, display_name: Plain clip, shape_tags: [short], data: {category: inbox, text: "plain"}}
-      - {seed_id: clipper_07, display_name: Map clip, shape_tags: [short], data: {category: routes, text: "map"}}
-      - {seed_id: clipper_08, display_name: Expense clip, shape_tags: [short], data: {category: finance, text: "expense"}}
-      - {seed_id: clipper_09, display_name: Recipe clip, shape_tags: [short], data: {category: food, text: "recipe"}}
-      - {seed_id: clipper_10, display_name: Empty clip, shape_tags: [short], data: {category: empty, text: "empty"}}
+      - {seed_id: clipper_01, display_name: Structured current clipboard, shape_tags: [current_clipboard, structured_text, service_reachable], data: {text: GUITRAVERSE_Seed_clipboard_route_dinner_receipt_audio_calendar_marker_task_gallery_archive_summary}}
   - dataset_id: simple_calendar
     expected_count: 10
     required_shapes: [past, today, future, recurring, searchable, detail, editable]
@@ -159,11 +150,11 @@ app_datasets:
     expected_count: 5
     required_shapes: [homogeneous_representative, distinct_branch, searchable, detail, safe_delete]
     objects:
-      - {seed_id: simple_draw_01, display_name: Blue square, shape_tags: [homogeneous_representative, searchable, detail, safe_delete], data: {color: blue, size: small}}
-      - {seed_id: simple_draw_02, display_name: Red circle, shape_tags: [homogeneous_representative], data: {color: red, size: medium}}
-      - {seed_id: simple_draw_03, display_name: Green line, shape_tags: [homogeneous_representative], data: {color: green, size: large}}
-      - {seed_id: simple_draw_04, display_name: Yellow branch, shape_tags: [distinct_branch], data: {color: yellow, size: wide}}
-      - {seed_id: simple_draw_05, display_name: Empty canvas, shape_tags: [distinct_branch], data: {color: white, size: blank}}
+      - {seed_id: simple_draw_01, display_name: Blue square, shape_tags: [homogeneous_representative, searchable, detail, safe_delete], data: {path: Pictures/GUITRAVERSE/SimpleDraw/blue_square.png, color: blue, size: small}}
+      - {seed_id: simple_draw_02, display_name: Red circle, shape_tags: [homogeneous_representative], data: {path: Pictures/GUITRAVERSE/SimpleDraw/red_circle.png, color: red, size: medium}}
+      - {seed_id: simple_draw_03, display_name: Green line, shape_tags: [homogeneous_representative], data: {path: Pictures/GUITRAVERSE/SimpleDraw/green_line.png, color: green, size: large}}
+      - {seed_id: simple_draw_04, display_name: Yellow branch, shape_tags: [distinct_branch], data: {path: Pictures/GUITRAVERSE/SimpleDraw/yellow_branch.png, color: yellow, size: wide}}
+      - {seed_id: simple_draw_05, display_name: Empty canvas, shape_tags: [distinct_branch], data: {path: Pictures/GUITRAVERSE/SimpleDraw/white_canvas.png, color: white, size: blank}}
   - dataset_id: simple_gallery
     expected_count: 10
     required_shapes: [shared_reference, searchable, detail, multiple_directories]
@@ -198,11 +189,11 @@ app_datasets:
     expected_count: 5
     required_shapes: [homogeneous_representative, distinct_branch, searchable, detail, safe_delete]
     objects:
-      - {seed_id: audio_recorder_01, display_name: One second tone, shape_tags: [homogeneous_representative, searchable, detail, safe_delete], data: {duration_seconds: 1, category: tone}}
-      - {seed_id: audio_recorder_02, display_name: Short field tone, shape_tags: [homogeneous_representative], data: {duration_seconds: 4, category: field}}
-      - {seed_id: audio_recorder_03, display_name: Archive tone, shape_tags: [homogeneous_representative], data: {duration_seconds: 8, category: archive}}
-      - {seed_id: audio_recorder_04, display_name: Long route tone, shape_tags: [distinct_branch], data: {duration_seconds: 16, category: route}}
-      - {seed_id: audio_recorder_05, display_name: Empty label tone, shape_tags: [distinct_branch], data: {duration_seconds: 2, category: unlabeled}}
+      - {seed_id: audio_recorder_01, display_name: GUITRAVERSE Recording 01, shape_tags: [homogeneous_representative, searchable, detail, safe_delete], data: {path: Android/data/com.dimowner.audiorecorder/files/Music/records/recording_01.m4a, duration_seconds: 1, duration_db_microseconds: 1000000, db_indexed: true, category: tone}}
+      - {seed_id: audio_recorder_02, display_name: GUITRAVERSE Recording 02, shape_tags: [homogeneous_representative], data: {path: Android/data/com.dimowner.audiorecorder/files/Music/records/recording_02.m4a, duration_seconds: 4, duration_db_microseconds: 4000000, db_indexed: true, category: field}}
+      - {seed_id: audio_recorder_03, display_name: GUITRAVERSE Recording 03, shape_tags: [homogeneous_representative], data: {path: Android/data/com.dimowner.audiorecorder/files/Music/records/recording_03.m4a, duration_seconds: 8, duration_db_microseconds: 8000000, db_indexed: true, category: archive}}
+      - {seed_id: audio_recorder_04, display_name: GUITRAVERSE Recording 04, shape_tags: [distinct_branch], data: {path: Android/data/com.dimowner.audiorecorder/files/Music/records/recording_04.m4a, duration_seconds: 16, duration_db_microseconds: 16000000, db_indexed: true, category: route}}
+      - {seed_id: audio_recorder_05, display_name: GUITRAVERSE Recording 05, shape_tags: [distinct_branch], data: {path: Android/data/com.dimowner.audiorecorder/files/Music/records/recording_05.m4a, duration_seconds: 2, duration_db_microseconds: 2000000, db_indexed: true, category: unlabeled}}
   - dataset_id: miniwob
     expected_count: 0
     required_shapes: [launcher_reachable, built_in_page_reachable]
@@ -240,16 +231,16 @@ app_datasets:
     expected_count: 10
     required_shapes: [homogeneous_representative, distinct_branch, searchable, detail, editable, safe_delete]
     objects:
-      - {seed_id: osmand_01, display_name: North marker, shape_tags: [homogeneous_representative, searchable, detail, editable, safe_delete], data: {category: north}}
-      - {seed_id: osmand_02, display_name: East marker, shape_tags: [homogeneous_representative], data: {category: east}}
-      - {seed_id: osmand_03, display_name: South marker, shape_tags: [homogeneous_representative], data: {category: south}}
-      - {seed_id: osmand_04, display_name: West marker, shape_tags: [homogeneous_representative], data: {category: west}}
-      - {seed_id: osmand_05, display_name: Trail marker, shape_tags: [homogeneous_representative], data: {category: trail}}
-      - {seed_id: osmand_06, display_name: Archive marker, shape_tags: [homogeneous_representative], data: {category: archive}}
-      - {seed_id: osmand_07, display_name: Food marker, shape_tags: [homogeneous_representative], data: {category: food}}
-      - {seed_id: osmand_08, display_name: Media marker, shape_tags: [homogeneous_representative], data: {category: media}}
-      - {seed_id: osmand_09, display_name: Empty marker, shape_tags: [distinct_branch], data: {category: empty}}
-      - {seed_id: osmand_10, display_name: Favorite marker, shape_tags: [distinct_branch], data: {category: favorite}}
+      - {seed_id: osmand_01, display_name: GUITRAVERSE Seed Balzers, shape_tags: [homogeneous_representative, searchable, detail, editable, safe_delete], data: {marker_id: guitraverse_seed_01, latitude: 47.067, longitude: 9.501, serialized_description: "location#GUITRAVERSE Seed Balzers", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_02, display_name: GUITRAVERSE Seed Bendern, shape_tags: [homogeneous_representative], data: {marker_id: guitraverse_seed_02, latitude: 47.210, longitude: 9.506, serialized_description: "location#GUITRAVERSE Seed Bendern", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_03, display_name: GUITRAVERSE Seed Malbun, shape_tags: [homogeneous_representative], data: {marker_id: guitraverse_seed_03, latitude: 47.102, longitude: 9.607, serialized_description: "location#GUITRAVERSE Seed Malbun", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_04, display_name: GUITRAVERSE Seed Ruggell, shape_tags: [homogeneous_representative], data: {marker_id: guitraverse_seed_04, latitude: 47.240, longitude: 9.525, serialized_description: "location#GUITRAVERSE Seed Ruggell", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_05, display_name: GUITRAVERSE Seed Schaan, shape_tags: [homogeneous_representative], data: {marker_id: guitraverse_seed_05, latitude: 47.166, longitude: 9.510, serialized_description: "location#GUITRAVERSE Seed Schaan", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_06, display_name: GUITRAVERSE Seed Vaduz, shape_tags: [homogeneous_representative], data: {marker_id: guitraverse_seed_06, latitude: 47.141, longitude: 9.521, serialized_description: "location#GUITRAVERSE Seed Vaduz", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_07, display_name: GUITRAVERSE Seed Triesen, shape_tags: [homogeneous_representative], data: {marker_id: guitraverse_seed_07, latitude: 47.109, longitude: 9.526, serialized_description: "location#GUITRAVERSE Seed Triesen", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_08, display_name: GUITRAVERSE Seed Eschen, shape_tags: [homogeneous_representative], data: {marker_id: guitraverse_seed_08, latitude: 47.210, longitude: 9.522, serialized_description: "location#GUITRAVERSE Seed Eschen", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_09, display_name: GUITRAVERSE Seed Gamprin, shape_tags: [distinct_branch], data: {marker_id: guitraverse_seed_09, latitude: 47.220, longitude: 9.510, serialized_description: "location#GUITRAVERSE Seed Gamprin", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
+      - {seed_id: osmand_10, display_name: GUITRAVERSE Seed Planken, shape_tags: [distinct_branch], data: {marker_id: guitraverse_seed_10, latitude: 47.185, longitude: 9.544, serialized_description: "location#GUITRAVERSE Seed Planken", group_name: GUITRAVERSE Seed, group_key: null, marker_next_key: null}}
   - dataset_id: open_tracks
     expected_count: 4
     required_shapes: [short, long, homogeneous_representative, distinct_branch, searchable, detail]

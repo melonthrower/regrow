@@ -18,6 +18,7 @@ from .manifest_v2 import ADAPTER_IDS
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PACKAGE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\Z")
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z")
+_ANDROID_SHARED_ROOTS = frozenset({"DCIM", "Documents", "Download", "Movies", "Music", "Pictures"})
 
 
 def _load(path: str | Path, label: str) -> dict[str, Any]:
@@ -157,7 +158,10 @@ def _parse_asset(raw: Any) -> AssetLockEntry:
     _strict(raw, fields, "asset entry")
     device_path = _text(raw, "device_path", "asset entry")
     parts = device_path.split("/")
-    if "\\" in device_path or re.match(r"[A-Za-z]:|[a-zA-Z][a-zA-Z0-9+.-]*:", device_path) or any(ord(char) < 32 for char in device_path) or device_path.startswith("/") or any(part in {"", ".", ".."} for part in parts) or parts[0] != "GUITRAVERSE":
+    seed_owned = parts[0] == "GUITRAVERSE" or (
+        len(parts) > 1 and parts[0] in _ANDROID_SHARED_ROOTS and parts[1] == "GUITRAVERSE"
+    )
+    if "\\" in device_path or re.match(r"[A-Za-z]:|[a-zA-Z][a-zA-Z0-9+.-]*:", device_path) or any(ord(char) < 32 for char in device_path) or device_path.startswith("/") or any(part in {"", ".", ".."} for part in parts) or not seed_owned:
         raise ManifestError("asset device_path must be seed-owned relative")
     size_bytes = raw["size_bytes"]
     if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes <= 0:

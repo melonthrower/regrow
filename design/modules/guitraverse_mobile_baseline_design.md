@@ -2,9 +2,10 @@
 
 日期：2026-08-30
 
-状态：用户已批准目标与命名；2026-08-30 已实现干扰恢复、manifest、受保护 apply/snapshot 和
-snapshot-at-boot，并在 js1 专用 Android 13 AVD 上完成六域 live seed 与两个 read-only 实例隔离验收。
-修改后框架的 Luna Clock smoke、多应用遍历和无监督 Luna-only acceptance 仍未完成。
+状态：用户已批准目标与命名；v1 已完成六域 live seed 与 read-only 隔离。2026-08-30 又构建了一个
+含 16 个第三方 App 的 v2 开发 snapshot，并完成逐 App GUI smoke、shared 六域复验和四类状态的 A/B
+隔离。v2 尚缺 tracked APK/assets lock、可重放 App adapter 和正式 certificate，因此当前只可作开发遍历
+基线，不能写成已发布的开源 seed。修改后框架的多应用完整遍历和无监督 Luna-only acceptance 仍未完成。
 
 第一次 v1 Clock smoke 已运行但失败：系统事实确认
 `com.google.android.deskclock/.ScreensaverActivity` 属于目标包，Luna 却连续把系统风格全屏教学提示写成
@@ -151,17 +152,25 @@ Seed 内容至少覆盖：空/非空列表、搜索、详情、选择、编辑�
 
 v2 保留 v1 manifest/loader/CLI 的默认和 digest 合同。新的
 `data/dev_seed/guitraverse_explore_seed_v2.yaml` 只声明固定的 16 个 AndroidWorld adapter、共享 Contacts/SMS/
-Calendar/CallLog/Clock/files-media 代表数据以及各 app 的 shape-tagged 记录；共享 files/media pool 当前有 25 个
-受控 `GUITRAVERSE/` 路径对象；Gallery、Simple SMS、VLC 和
+Calendar/CallLog/Clock/files-media 代表数据以及各 app 的 shape-tagged 记录；shared pool 当前有 24 个
+真实存在的对象，使用 `Documents/GUITRAVERSE`、`Pictures/GUITRAVERSE`、`Music/GUITRAVERSE` 等 Android
+标准目录；Gallery、Simple SMS、VLC 和
 Retro Music 仅通过 shared seed ID 引用共享对象，MiniWoB 只声明 launcher/built-in-page reachability，未伪造记录。
+Clipper APK 实测只提供一个 `clipper.set/get` current-clipboard service，不是十条历史记录管理器，因此 v2
+只声明一个结构化 clipboard 值，不再制造十个不可验证对象。
+上述 shared/Clipper/Draw/Recorder/OsmAnd/Clock 字段已按 live 事实修正；其余 App dataset 仍是 target
+inventory，尚未与当前 snapshot 全量对账或 digest 绑定。逐 App GUI 截图只能证明可达和代表项可见，不能
+自动证明 profile 中每个日期、完成态、分类和 shape tag 都已满足。
 `tools.guitraverse_seed` 的 v2 loader 严格拒绝未知字段、非保留号码、外部 URL、邮箱、凭据键、计数/shape
 不匹配和悬空共享引用；公开返回的 records 均为 frozen tuple 边界。
 
 APK lock 与 asset lock 分开：APK source 只允许官方 AndroidWorld HTTPS GCS，且需已验证的 APK/signer hash、
-包/版本/SDK/ABI/许可证/来源字段。v2 的离线 installer 固定 16 个官方对象（VLC `_13050407` 为当前选中项，
-`_13050408` 只作为命名 alternate），下载先在临时文件中重新 hash 后原子写缓存，install 前/后分别用
-`aapt`/`apksigner` 与 `pm path`/`dumpsys package` fail-closed 核验；它不推断许可证、不会写 APK lock，也尚无
-APK/设备 live evidence。纯 Java APK 的 ABI lock 值可以为空；若 APK 含 native `lib/*.so`，inspection 仍要求
+包/版本/SDK/ABI/许可证/来源字段。v2 的离线 installer 固定 16 个官方对象；VLC live builder 使用并验证
+`_13050408`，因此 registry 选择该对象，`_13050407` 只保留为命名 alternate。下载先在临时文件中重新 hash
+后原子写缓存，install 前/后分别用
+`aapt`/`apksigner` 与 `pm path`/`dumpsys package` fail-closed 核验；它不推断许可证、不会写 APK lock。当前
+builder 上已有 16/16 package/version/launcher live 结果，但没有将不完整的许可证和上游字段伪造成 tracked
+lock。纯 Java APK 的 ABI lock 值可以为空；若 APK 含 native `lib/*.so`，inspection 仍要求
 `aapt` 报出 ABI。asset lock 当前是含 generator provenance 的
 `draft` 空 entries，只有 Task 5 的确定性生成后才能变为 `locked`。Certificate readiness 合同要求全部 16 app
 的 install/setup/data/GUI evidence、共享域、已保存且 listed 的 v2 snapshot、A/B isolation、无 gap 和
@@ -239,3 +248,29 @@ read-only run A 从 v1 启动后六域通过，随后精确删除 synthetic note
 system/files 失败；实例销毁后，run B 从同一 v1 启动，`20260830T080841Z_verify.json` 再次六域全 true，
 且 note 恢复、airplane=0。这证明 run overlay 没有回写基线。上述是环境 seed/snapshot 验收，不是 Luna
 遍历、图质量、Capability 或指令采集证据。
+
+## 11. v2 开发 snapshot 的 live 结果
+
+js1 专用 AVD `guitraverse_mobile_seed` 已保存并列出 `guitraverse_mobile_seed_v2`，同时保留 v1。16 个
+第三方 App 均能解析 launcher 并启动；每个 App 都保存了独立 GUI screenshot。数据侧的重要现场结论是：
+
+- Retro 只展示超过其默认最小时长的媒体，因此 shared audio 改为 10 个带 title/artist 的 MP3，时长
+  35–80 秒；VLC 同时可见这 10 个音频和 2 个视频。
+- Simple Draw 通过系统文件选择器展示并打开 5 个 `Pictures/GUITRAVERSE/SimpleDraw/*.png`；不能把
+  “文件存在”误写成 App 自带图库 DB。
+- Audio Recorder 需要 app-owned M4A 与 `records.db` 索引；该版本 duration 列使用微秒，而不是毫秒。
+- OsmAnd 读取 marker 时要求 `group_key=NULL`，名称使用其 `PointDescription` 序列化形状
+  `location#<name>`；否则 DB 有行但列表仍为空或显示泛化名称。
+- MiniWoB 普通 launcher 只能证明包可启动；内置页面 smoke 显式选择 `click-button` 并验证 utterance，
+  没有点击任务目标。
+
+run A 从 v2 启动后，精确删除一条 CallLog、删除 `photo_10.png`、开启 airplane mode，并在 Tasks 中勾选
+`GUITRAVERSE Seed Review notes`。销毁 A 后从同一 snapshot 启动 run B：CallLog 恢复为 10、图片恢复、
+airplane 回到 0，Tasks UI/XML 显示该条目重新为 unchecked；shared verify 报告
+`read_only_b/guitraverse_mobile_seed_v2/20260830T130012Z_verify.json` 的 system/contacts/files/messages/
+calendar/photos 六域全部为 true。
+
+上述只证明当前 snapshot 的开发可用性和隔离性。因为 App seed 仍含开发期脚本/人工 setup，tracked apps
+lock 不存在、assets lock 为 `draft`，也没有 profile/lock/code hash 完整绑定的 certificate，故不标记为
+可开源发布完成。每次遍历或采集仍应从这个 snapshot 新建 read-only overlay；setup/seed/恢复证据不得进入
+探索 Attempt、Capability 或训练轨迹。

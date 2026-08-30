@@ -44,7 +44,7 @@ ADAPTER_IDS = (
 
 APP_COUNTS = {
     "markor": 10,
-    "clipper": 10,
+    "clipper": 1,
     "simple_calendar": 10,
     "tasks_org": 10,
     "simple_draw": 5,
@@ -233,6 +233,28 @@ def test_v2_manifest_round_trip_has_exact_adapters_and_immutable_data(tmp_path):
     assert isinstance(profile.shared_datasets[0].objects[0].data, tuple)
 
 
+def test_v2_manifest_accepts_one_current_clipboard_value_instead_of_fake_history(tmp_path):
+    payload = valid_manifest()
+    clipper = next(item for item in payload["app_datasets"] if item["dataset_id"] == "clipper")
+    clipper.update(
+        expected_count=1,
+        required_shapes=["current_clipboard", "structured_text", "service_reachable"],
+        objects=[
+            {
+                "seed_id": "clipper_01",
+                "display_name": "Structured current clipboard",
+                "shape_tags": ["current_clipboard", "structured_text", "service_reachable"],
+                "data": {"text": "GUITRAVERSE_Seed_clipboard_route_dinner_receipt"},
+            }
+        ],
+    )
+
+    profile = load_v2_manifest(_write_yaml(tmp_path, "single-clipboard.yaml", payload))
+
+    dataset = next(item for item in profile.app_datasets if item.dataset_id == "clipper")
+    assert dataset.expected_count == 1
+
+
 def test_tracked_v2_manifest_is_the_literal_traversal_inventory():
     manifest_path = Path(__file__).resolve().parents[1] / "data" / "dev_seed" / "guitraverse_explore_seed_v2.yaml"
     profile = load_v2_manifest(manifest_path)
@@ -243,10 +265,60 @@ def test_tracked_v2_manifest_is_the_literal_traversal_inventory():
         "sms": 10,
         "system_calendar": 10,
         "call_logs": 10,
-        "clock": 2,
-        "shared_files": 25,
+        "clock": 3,
+        "shared_files": 24,
     }
     assert {dataset.dataset_id: dataset.expected_count for dataset in profile.app_datasets} == APP_COUNTS
+
+
+def test_tracked_v2_manifest_uses_live_verified_paths_and_storage_units():
+    manifest_path = Path(__file__).resolve().parents[1] / "data" / "dev_seed" / "guitraverse_explore_seed_v2.yaml"
+    profile = load_v2_manifest(manifest_path)
+    shared = {item.seed_id: dict(item.data) for dataset in profile.shared_datasets for item in dataset.objects}
+    apps = {
+        dataset.dataset_id: {item.seed_id: dict(item.data) for item in dataset.objects}
+        for dataset in profile.app_datasets
+    }
+    datasets = {item.dataset_id: item for item in (*profile.shared_datasets, *profile.app_datasets)}
+
+    assert shared["shared_files_01"]["path"] == "Documents/GUITRAVERSE/field_notebook.txt"
+    assert shared["shared_files_03"]["path"] == "Pictures/GUITRAVERSE/photo_01.png"
+    assert shared["shared_files_06"] == {
+        "artist": "GUITRAVERSE Artist 1",
+        "duration_seconds": 35,
+        "kind": "audio",
+        "path": "Music/GUITRAVERSE/tone_01.mp3",
+        "title": "GUITRAVERSE Tone 01",
+    }
+    assert [shared[seed_id]["duration_seconds"] for seed_id in (
+        "shared_files_06", "shared_files_07", "shared_files_08", "shared_files_12", "shared_files_18",
+        "shared_files_19", "shared_files_20", "shared_files_21", "shared_files_22", "shared_files_23",
+    )] == list(range(35, 81, 5))
+    assert [shared[seed_id]["path"] for seed_id in (
+        "shared_files_03", "shared_files_04", "shared_files_05", "shared_files_13", "shared_files_14",
+        "shared_files_15", "shared_files_16", "shared_files_17", "shared_files_24", "shared_files_25",
+    )] == [f"Pictures/GUITRAVERSE/photo_{index:02d}.png" for index in range(1, 11)]
+    assert [value["path"] for value in apps["simple_draw"].values()] == [
+        "Pictures/GUITRAVERSE/SimpleDraw/blue_square.png",
+        "Pictures/GUITRAVERSE/SimpleDraw/red_circle.png",
+        "Pictures/GUITRAVERSE/SimpleDraw/green_line.png",
+        "Pictures/GUITRAVERSE/SimpleDraw/yellow_branch.png",
+        "Pictures/GUITRAVERSE/SimpleDraw/white_canvas.png",
+    ]
+    assert [value["duration_db_microseconds"] for value in apps["audio_recorder"].values()] == [
+        1_000_000, 4_000_000, 8_000_000, 16_000_000, 2_000_000,
+    ]
+    assert all(value["db_indexed"] is True for value in apps["audio_recorder"].values())
+    assert all(value["group_key"] is None for value in apps["osmand"].values())
+    assert all(value["marker_next_key"] is None for value in apps["osmand"].values())
+    assert apps["osmand"]["osmand_01"]["serialized_description"] == "location#GUITRAVERSE Seed Balzers"
+    assert datasets["clipper"].expected_count == 1
+    assert dict(datasets["clipper"].objects[0].data)["text"].startswith("GUITRAVERSE_Seed_clipboard_")
+    assert [dict(item.data) for item in datasets["clock"].objects] == [
+        {"label": "Morning", "time": "07:15"},
+        {"label": "Evening", "time": "18:40"},
+        {"city": "London"},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -369,6 +441,37 @@ def test_asset_entry_requires_safe_path_hash_and_mapping_generation_parameters(t
 
     with pytest.raises(ValueError, match="generation_params"):
         load_assets_lock(_write_yaml(tmp_path, "assets-invalid-params.yaml", payload))
+
+
+def test_asset_lock_accepts_standard_android_media_root_with_seed_component(tmp_path):
+    payload = {
+        "schema": "guitraverse.mobile_assets_lock.v2",
+        "release_id": "guitraverse_mobile_seed_v2",
+        "state": "locked",
+        "generator_provenance": {"generator_id": "guitraverse.assets", "generator_version": "v1"},
+        "entries": [
+            {
+                "asset_id": "tone_one",
+                "device_path": "Music/GUITRAVERSE/tone_01.mp3",
+                "kind": "audio",
+                "sha256": "c" * 64,
+                "size_bytes": 128,
+                "source_type": "generated",
+                "source": "deterministic tone",
+                "generator_id": "guitraverse.assets",
+                "generator_version": "v1",
+                "generation_params": {},
+                "spdx_license": "CC0-1.0",
+            }
+        ],
+    }
+
+    lock = load_assets_lock(_write_yaml(tmp_path, "standard-media-root.yaml", payload))
+    assert lock.entries[0].device_path == "Music/GUITRAVERSE/tone_01.mp3"
+
+    payload["entries"][0]["device_path"] = "Music/unowned/tone_01.mp3"
+    with pytest.raises(ValueError, match="device_path"):
+        load_assets_lock(_write_yaml(tmp_path, "unowned-media-root.yaml", payload))
 
 
 def test_canonical_digest_ignores_mapping_key_order():

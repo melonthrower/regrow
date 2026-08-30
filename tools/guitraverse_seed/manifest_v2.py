@@ -17,7 +17,7 @@ ADAPTER_IDS = (
 )
 _SHARED_DATASET_IDS = ("contacts", "sms", "system_calendar", "call_logs", "clock", "shared_files")
 _APP_COUNTS = {
-    "markor": 10, "clipper": 10, "simple_calendar": 10, "tasks_org": 10,
+    "markor": 10, "clipper": 1, "simple_calendar": 10, "tasks_org": 10,
     "simple_draw": 5, "simple_gallery": 10, "simple_sms": 10, "audio_recorder": 5,
     "miniwob": 0, "pro_expense": 10, "broccoli": 10, "osmand": 10,
     "vlc": 10, "joplin": 10, "retro_music": 10,

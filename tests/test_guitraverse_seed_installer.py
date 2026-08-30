@@ -91,11 +91,11 @@ def test_exact_androidworld_registry_and_vlc_alternate_are_explicit():
         ("broccoli", "com.flauschcode.broccoli", "com.flauschcode.broccoli_1020600.apk"),
         ("osmand", "net.osmand", "net.osmand-4.6.13.apk"),
         ("open_tracks", "de.dennisguse.opentracks", "de.dennisguse.opentracks_5705.apk"),
-        ("vlc", "org.videolan.vlc", "org.videolan.vlc_13050407.apk"),
+        ("vlc", "org.videolan.vlc", "org.videolan.vlc_13050408.apk"),
         ("joplin", "net.cozic.joplin", "net.cozic.joplin_2097740.apk"),
         ("retro_music", "code.name.monkey.retromusic", "code.name.monkey.retromusic_10603.apk"),
     ]
-    assert VLC_ALTERNATE_CANDIDATE.filename == "org.videolan.vlc_13050408.apk"
+    assert VLC_ALTERNATE_CANDIDATE.filename == "org.videolan.vlc_13050407.apk"
     assert all(item.gcs_object.startswith("https://storage.googleapis.com/gresearch/android_world/") for item in ANDROIDWORLD_APPS)
 
 

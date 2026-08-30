@@ -221,6 +221,9 @@ Named-snapshot run 现在要求目标 serial 启动前未被占用；ADB 列表�
 snapshot 的 run 继续沿用“默认保留 emulator，显式 `GUI_REWALK_KILL_EMULATOR=1` 才关闭”的旧行为。
 Named-snapshot `close()` 是幂等的；丢失 owned Popen 句柄后不退回按 serial 终止。这保证逐 App遍历/
 逐 instruction collection 从 fresh overlay 开始，同时不会按名称终止其他 QEMU。
+同一 owned read-only overlay 在 controller attach 后列出并禁用全部 enabled soft IME；该设备状态随 QEMU overlay
+销毁，不写回 named snapshot，也不影响普通未指定 snapshot 的 Android run。文本仍由现有 AndroidWorld ADB
+request 注入，不需要附加 ADB Keyboard APK。
 
 Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、clear 或输入前缀；错误码
 `input_text_unsupported_non_ascii` 随本次 `env.step()` observation 返回给模块化 runtime。ASCII 输入、
@@ -228,6 +231,8 @@ Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、c
 `AndroidGUIGenEnv.is_soft_keyboard_visible()` 只读调用 `dumpsys input_method`，仅解析当前
 `mInputShown/mInputViewShown/mIsInputViewShown` boolean flag；无法取得支持的 flag 时返回 unknown，不猜测。
 模块化 runtime 只在明确为 true 时阻止 scroll，查询本身不隐藏键盘、不执行 GUI 动作。
+`has_active_text_input()` 同时读取当前 `mServedInputConnection`；named-snapshot controller 用它决定 input_text
+是否可跳过 tap，以及 tap 后能否继续 clear/type。焦点状态 unavailable 或 tap 后仍非 active 时 fail closed。
 js1 最小 live probe 在 v1 read-only 实例上请求非 ASCII input，收到该错误码且 before/after screenshot
 SHA-256 相同；该证据只验证投递前拒绝，不证明应用内任意 Unicode 输入需求已得到替代支持。
 

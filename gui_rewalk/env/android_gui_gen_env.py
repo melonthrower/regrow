@@ -177,15 +177,71 @@ class AndroidGUIGenEnv(gym.Env):
                 "shell", "dumpsys", "input_method", timeout=10)
         except Exception:
             return None
-        flags = re.findall(
-            r"\b(?:mInputShown|mInputViewShown|mIsInputViewShown)\s*=\s*"
-            r"(true|false)\b",
-            output,
-            flags=re.IGNORECASE,
-        )
-        if not flags:
+        for field in (
+                "mInputShown", "mInputViewShown", "mIsInputViewShown"):
+            flags = re.findall(
+                rf"\b{field}\s*=\s*(true|false)\b",
+                output,
+                flags=re.IGNORECASE,
+            )
+            if flags:
+                return any(value.casefold() == "true" for value in flags)
+        return None
+
+    def has_active_text_input(self) -> Optional[bool]:
+        """Return whether Android exposes one live served input connection."""
+        try:
+            output = self._adb(
+                "shell", "dumpsys", "input_method", timeout=10)
+        except Exception:
             return None
-        return any(value.casefold() == "true" for value in flags)
+        match = re.search(
+            r"^\s*mServedInputConnection=(.+)$",
+            output,
+            flags=re.MULTILINE,
+        )
+        if match is None:
+            return None
+        value = match.group(1).strip().casefold()
+        if value == "null":
+            return False
+        return "finished=false" in value and "isactive()=true" in value
+
+    def _disable_soft_input_methods(self) -> None:
+        """Disable enabled IMEs only inside an owned read-only snapshot overlay."""
+        if not self.boot_from_snapshot:
+            return
+        try:
+            enabled = [
+                line.strip()
+                for line in self._adb(
+                    "shell", "ime", "list", "-s", timeout=10,
+                ).splitlines()
+                if "/" in line and not any(char.isspace() for char in line)
+            ]
+            for input_method in enabled:
+                self._adb(
+                    "shell", "ime", "disable", "--user", "0",
+                    input_method, timeout=10,
+                )
+            remaining = [
+                line.strip()
+                for line in self._adb(
+                    "shell", "ime", "list", "-s", timeout=10,
+                ).splitlines()
+                if "/" in line and not any(char.isspace() for char in line)
+            ]
+        except Exception as exc:
+            logger.warning("Failed to disable snapshot IMEs: %s", exc)
+            return
+        if remaining:
+            logger.warning(
+                "Snapshot overlay still has enabled IMEs: %s", remaining)
+        else:
+            logger.info(
+                "Disabled %d soft IME(s) in the read-only snapshot overlay",
+                len(enabled),
+            )
 
     def _device_online(self) -> bool:
         try:
@@ -414,6 +470,9 @@ class AndroidGUIGenEnv(gym.Env):
         )
         self._aw_env = interface.AsyncAndroidEnv(aw_controller)
         self.controller = AndroidController(aw_controller)
+        if getattr(self, "boot_from_snapshot", False):
+            self._disable_soft_input_methods()
+            self.controller.active_text_input_check = self.has_active_text_input
         logger.info("AndroidController connected (grpc=%d)", self.grpc_port)
 
     def _wait_for_ready(self, timeout: int = 180):

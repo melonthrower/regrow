@@ -67,6 +67,76 @@ def test_android_controller_focuses_input_text_target_before_typing(monkeypatch)
     ]
 
 
+def test_android_controller_reuses_verified_focused_input_without_tap(
+    monkeypatch,
+):
+    from gui_rewalk.env import android_controller
+
+    events = []
+    adb_utils = ModuleType("android_world.env.adb_utils")
+    adb_utils.tap_screen = (
+        lambda x, y, env: events.append(("tap", x, y, env)))
+    adb_utils.type_text = (
+        lambda value, env: events.append(("type", value, env)))
+    env_module = ModuleType("android_world.env")
+    env_module.adb_utils = adb_utils
+    world_module = ModuleType("android_world")
+    world_module.env = env_module
+    monkeypatch.setitem(sys.modules, "android_world", world_module)
+    monkeypatch.setitem(sys.modules, "android_world.env", env_module)
+    monkeypatch.setitem(sys.modules, "android_world.env.adb_utils", adb_utils)
+    monkeypatch.setattr(android_controller.time, "sleep", lambda _seconds: None)
+    controller = android_controller.AndroidController.__new__(
+        android_controller.AndroidController)
+    controller._ctrl = SimpleNamespace(env="android-env")
+    controller.screen_size = (720, 1280)
+    controller.active_text_input_check = lambda: True
+
+    controller.execute_gui_action({
+        "action_type": "input_text",
+        "x": 120,
+        "y": 240,
+        "text": "Oslo",
+    })
+
+    assert events == [("type", "Oslo", "android-env")]
+
+
+def test_android_controller_does_not_type_when_tap_misses_input(monkeypatch):
+    from gui_rewalk.env import android_controller
+
+    events = []
+    focus_states = iter([False, False])
+    adb_utils = ModuleType("android_world.env.adb_utils")
+    adb_utils.tap_screen = (
+        lambda x, y, env: events.append(("tap", x, y, env)))
+    adb_utils.type_text = (
+        lambda value, env: events.append(("type", value, env)))
+    env_module = ModuleType("android_world.env")
+    env_module.adb_utils = adb_utils
+    world_module = ModuleType("android_world")
+    world_module.env = env_module
+    monkeypatch.setitem(sys.modules, "android_world", world_module)
+    monkeypatch.setitem(sys.modules, "android_world.env", env_module)
+    monkeypatch.setitem(sys.modules, "android_world.env.adb_utils", adb_utils)
+    monkeypatch.setattr(android_controller.time, "sleep", lambda _seconds: None)
+    controller = android_controller.AndroidController.__new__(
+        android_controller.AndroidController)
+    controller._ctrl = SimpleNamespace(env="android-env")
+    controller.screen_size = (720, 1280)
+    controller.active_text_input_check = lambda: next(focus_states)
+
+    controller.execute_gui_action({
+        "action_type": "input_text",
+        "x": 120,
+        "y": 240,
+        "text": "Oslo",
+    })
+
+    assert events == [("tap", 120, 240, "android-env")]
+    assert controller.last_action_error == "input_text_target_not_focused"
+
+
 def test_android_controller_clears_existing_text_before_replacement(monkeypatch):
     from gui_rewalk.env import android_controller
 

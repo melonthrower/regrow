@@ -5486,6 +5486,106 @@ def test_runtime_quarantines_changed_inventory_after_uncompleted_owner_scroll(
     assert "隔离" in agent.contexts[2]["状态栏"]
 
 
+def test_runtime_quarantines_delivery_error_landing_before_state_binding(
+    tmp_path,
+):
+    input_report = {
+        "regions": [{
+            "name": "搜索工具栏",
+            "summary": "提供搜索输入",
+            "memory": "搜索输入框尚未填写。",
+            "operations": [{
+                "action": "input_text",
+                "target": "Search 输入框",
+                "handling": "explore",
+                "reason": "代表输入会显示搜索结果。",
+            }],
+        }],
+        "survey_complete": True,
+        "coverage_note": "搜索页清点完成。",
+    }
+    first = _turn(screen=_new_screen(), page_report=input_report)
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "input_text", "purpose": "execute",
+            "owner_ref": "el1", "target": "Search 输入框",
+            "point_1000": [500, 200], "text": "GUITRAV",
+            "direction": "", "amount": 650, "operation_ref": "o1",
+        },
+    )
+    selector_report = {
+        "regions": [{
+            "name": "月份年份选择器",
+            "summary": "错误点位打开的选择器",
+            "memory": "不应进入目标输入 Operation 的图。",
+            "operations": [],
+        }],
+        "survey_complete": True,
+        "coverage_note": "错误 landing。",
+    }
+    wrong_landing = _turn(
+        screen={
+            **_known_screen(),
+            "identity": "new_state",
+            "state_ref": "",
+            "state_name": "月份年份选择器",
+            "state_summary": "错误 input_text 点位打开了选择器。",
+        },
+        previous={
+            "attempt_ref": "a1",
+            "element_actions": [{
+                "element_ref": "el1", "action": "input_text",
+                "completed": True,
+            }],
+            "region_actions": [],
+            "function_info": [{
+                "region_ref": "r1",
+                "memory": "错误 landing 不应写入。",
+            }],
+            "parameter_info": None,
+            "reason": "错误点位没有聚焦输入框。",
+        },
+        page_report=selector_report,
+    )
+    release = _turn(
+        screen=_known_screen(), current_task_result="failed")
+    finish = _turn(screen=_known_screen(), finish=True)
+
+    class _DeliveryErrorEnv(_Env):
+        def step(self, action, pause=0):
+            observation = super().step(action, pause=pause)
+            observation["action_error"] = "input_text_target_not_focused"
+            return observation
+
+    agent = _Agent([
+        (first, False), (execute, False), (wrong_landing, True),
+        (release, False), (finish, False),
+    ])
+    env = _DeliveryErrorEnv(_png("white"), _png("black"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="android",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "partial"
+    assert len(runtime.ledger.states) == 1
+    assert not any(
+        region.name == "月份年份选择器"
+        for region in runtime.ledger.regions.values())
+    assert runtime.ledger.attempts["a1"].outcome == "no_effect"
+    assert any(
+        item["kind"] == "action_delivery_error_landing_quarantined"
+        for item in runtime.ledger.events)
+    assert "异常 landing" in agent.contexts[3]["状态栏"]
+
+
 def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):
     empty_report = _report(include_start=False)
     incomplete = {**empty_report, "survey_complete": False}

@@ -188,12 +188,42 @@ class AndroidController:
                         "Android input_text rejected before delivery: "
                         "non-ASCII text is unsupported")
                     return
+                focus_check = getattr(
+                    self, "active_text_input_check", None)
+                strict_focus_check = bool(
+                    native_type == "input_text" and callable(focus_check))
+                focused = None
+                if strict_focus_check:
+                    try:
+                        focused = focus_check()
+                    except Exception:
+                        focused = None
+                    if focused is None:
+                        self.last_action_error = (
+                            "input_text_focus_state_unavailable")
+                        logger.error(
+                            "Android input_text rejected: focused input state "
+                            "is unavailable")
+                        return
                 if (native_type == "input_text"
                         and params.get("x") is not None
-                        and params.get("y") is not None):
+                        and params.get("y") is not None
+                        and focused is not True):
                     adb_utils.tap_screen(
                         int(params["x"]), int(params["y"]), env)
                     time.sleep(1.0)
+                    if strict_focus_check:
+                        try:
+                            focused = focus_check()
+                        except Exception:
+                            focused = None
+                        if focused is not True:
+                            self.last_action_error = (
+                                "input_text_target_not_focused")
+                            logger.error(
+                                "Android input_text rejected: target tap did "
+                                "not create an active text input connection")
+                            return
                 if native_type == "input_text" and params.get("clear_text"):
                     adb_utils.issue_generic_request([
                         "shell", "input", "keycombination", "113", "29",

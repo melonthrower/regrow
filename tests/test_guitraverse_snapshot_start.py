@@ -58,11 +58,56 @@ def test_android_keyboard_visibility_uses_actual_input_view_flags():
     assert env.is_soft_keyboard_visible() is True
 
     env._adb = lambda *_args, **_kwargs: (
-        "mShowRequested=true mInputShown=false mInputViewShown=false")
+        "mShowRequested=true mInputShown=false mIsInputViewShown=true")
     assert env.is_soft_keyboard_visible() is False
 
     env._adb = lambda *_args, **_kwargs: "no supported input-view flag"
     assert env.is_soft_keyboard_visible() is None
+
+
+def test_android_active_text_input_uses_served_connection_state():
+    env = _env()
+    env._adb = lambda *_args, **_kwargs: (
+        "mServedView=android.widget.EditText{abc .F......}\n"
+        "mServedInputConnection=RemoteInputConnectionImpl{"
+        "finished=false mParentInputMethodManager.isActive()=true}")
+
+    assert env.has_active_text_input() is True
+
+    env._adb = lambda *_args, **_kwargs: "mServedInputConnection=null"
+    assert env.has_active_text_input() is False
+
+    env._adb = lambda *_args, **_kwargs: "no served connection field"
+    assert env.has_active_text_input() is None
+
+
+def test_named_snapshot_disables_soft_imes_inside_its_overlay_only():
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    calls = []
+    listings = iter([
+        "ime.one/.First\nime.two/.Second\n",
+        "",
+    ])
+
+    def adb(*args, **_kwargs):
+        calls.append(args)
+        if args == ("shell", "ime", "list", "-s"):
+            return next(listings)
+        return ""
+
+    env._adb = adb
+
+    env._disable_soft_input_methods()
+
+    assert calls == [
+        ("shell", "ime", "list", "-s"),
+        ("shell", "ime", "disable", "--user", "0", "ime.one/.First"),
+        ("shell", "ime", "disable", "--user", "0", "ime.two/.Second"),
+        ("shell", "ime", "list", "-s"),
+    ]
 
 
 def test_existing_serial_with_wrong_avd_fails_before_controller_attach():

@@ -2159,6 +2159,40 @@ class ExplorationRuntime:
 
             if (self.pending_attempt_id
                     and turn.previous_action is not None
+                    and self.pending_action_error):
+                attempt_id = self.pending_attempt_id
+                delivery_error = self.pending_action_error
+                safe_turn = replace(
+                    turn,
+                    page_report=None,
+                    action=None,
+                    current_task_result="",
+                    finish=False,
+                )
+                self._settle_pending(
+                    safe_turn,
+                    screenshot=screenshot,
+                    frame_ref=frame_ref,
+                )
+                self.ledger.event(
+                    "action_delivery_error_landing_quarantined",
+                    attempt_id=attempt_id,
+                    error=delivery_error,
+                    inventory_quarantined=True,
+                )
+                self.correction = (
+                    f"动作投递返回 {delivery_error}；框架已把本次结算为 "
+                    "no_effect/retry，并隔离异常 landing 的 page_report 和"
+                    "同轮 action，未登记新 State。请基于 fresh screenshot 先"
+                    "恢复到来源状态；输入动作只有在目标字段获得真实编辑焦点"
+                    "后才能重试。"
+                )
+                self.artifacts.checkpoint(self.ledger)
+                observation = self.env._get_obs() or observation
+                continue
+
+            if (self.pending_attempt_id
+                    and turn.previous_action is not None
                     and not turn.previous_action.outcome
                     and str(self.ledger.attempts[
                         self.pending_attempt_id].action.get("kind") or "")

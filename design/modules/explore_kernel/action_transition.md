@@ -1,6 +1,6 @@
 # 动作、自动结算与连接
 
-最后更新：2026-08-28
+最后更新：2026-08-31
 
 ## 模型动作与内部动作
 
@@ -9,6 +9,10 @@ input、scroll、Back 和 Wait；Android 支持 click、long press、input、scr
 有视觉落点的动作必须使用最新截图中的 `point_1000`，空输入字符串合法。两个坐标都位于 `0..1`
 且含小数时视为误用了归一化尺度并 fail closed，不自动放大。Android `input_text` 默认以
 `clear_text=true` 清空当前字段后输入完整目标值，避免非空字段把代表输入追加到旧文本。
+named-snapshot overlay 会禁用设备中已启用的 soft IME；controller 仍通过 AndroidWorld 的 ADB text request
+输入，不安装或依赖额外 Keyboard APK。若系统已有 active served input connection，`input_text` 跳过模型坐标、
+直接清空并注入；没有焦点时才 tap 一次，并在 clear/type 前重新读取 input connection。tap 后仍无焦点则返回
+`input_text_target_not_focused`，不输入任何文本。
 
 模型不填写 purpose 或 Operation ID，只填写 `owner_ref`：
 
@@ -50,6 +54,9 @@ completed owner，把 Attempt 记为 `no_effect`，Operation 保持 active。下
 controller 在点击/清空/输入前拒绝，environment 把 `action_error` 随 after observation 返回；runtime 清空
 completed owner 并把 Attempt 记为 `no_effect/retry`，Operation 保持 active。下一次可用 fresh frame 和
 ASCII 代表值重做；第二次同 Operation 仍失败沿用 no-effect gap 上限，不能把部分输入写成 success。
+严格焦点检查的 unavailable/miss 使用相同 delivery-error 通道。runtime 在 Page/State bind 前结算该 Attempt，
+隔离 after landing 的 page report 和同轮 action；错误 tap 即使打开选择器或其他目标应用 surface，也不能登记为
+输入 Operation 的目标 State。
 
 一次动作如果点击了另一个已登记 owner，Attempt/History 仍归当前 Focus Task，真实 owner 由
 `action.operation_ref` 保存；实际 Operation 可被顺手结算，原 Focus Task 保持 active。正式 bundle

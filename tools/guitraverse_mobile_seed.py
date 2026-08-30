@@ -527,11 +527,9 @@ def _local_assets(manifest: SeedManifest, root: Path) -> dict[str, Path]:
 
 
 def _apply_system(manifest: SeedManifest, adb: AdbClient) -> None:
-    airplane = "1" if manifest.system.airplane_mode else "0"
+    airplane = "enable" if manifest.system.airplane_mode else "disable"
     wifi = "enable" if manifest.system.wifi else "disable"
-    adb.run("shell", "settings", "put", "global", "airplane_mode_on", airplane)
-    adb.run("shell", "am", "broadcast", "-a", "android.intent.action.AIRPLANE_MODE",
-            "--ez", "state", str(manifest.system.airplane_mode).casefold())
+    adb.run("shell", "cmd", "connectivity", "airplane-mode", airplane)
     adb.run("shell", "svc", "wifi", wifi)
     adb.run("shell", "settings", "put", "system", "accelerometer_rotation", "0")
     adb.run("shell", "settings", "put", "system", "user_rotation", "0")

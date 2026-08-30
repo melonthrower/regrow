@@ -23,6 +23,7 @@ from tools.guitraverse_mobile_seed import (
     preflight_device,
     save_snapshot,
     verify_seed,
+    _apply_system,
     _local_assets,
 )
 
@@ -183,6 +184,21 @@ def test_audio_seed_is_generated_without_an_external_encoder(tmp_path):
 
     assert audio[:4] == b"RIFF"
     assert audio[8:12] == b"WAVE"
+
+
+def test_system_seed_uses_android_connectivity_command_not_protected_broadcast(
+    tmp_path,
+):
+    manifest = load_manifest(_write_manifest(tmp_path, _payload()))
+    fake = _FakeRun()
+    client = _client(fake)
+
+    _apply_system(manifest, client)
+
+    commands = [call[3:] for call in fake.calls]
+    assert ("shell", "cmd", "connectivity", "airplane-mode", "disable") in commands
+    assert not any(command[:3] == ("shell", "am", "broadcast")
+                   for command in commands)
 
 
 class _FakeRun:

@@ -112,6 +112,23 @@ def test_load_rejects_unrecognized_or_unsafe_delta_values(tmp_path, change):
         load_scenario_delta(path)
 
 
+@pytest.mark.parametrize("unsafe_path", [
+    "Documents/GUITRAVERSE/x;id;#.txt",
+    "Documents/GUITRAVERSE/x space.txt",
+    "Documents/GUITRAVERSE/x$HOME.txt",
+    "Documents/GUITRAVERSE/x&y.txt",
+    "Documents/GUITRAVERSE/x|y.txt",
+    "Documents/GUITRAVERSE/x'quote.txt",
+    "Documents/GUITRAVERSE/x`quote.txt",
+    "Documents/GUITRAVERSE/x\nnewline.txt",
+])
+def test_load_rejects_shell_metacharacters_in_text_file_segments(tmp_path, unsafe_path):
+    with pytest.raises(DeltaError):
+        load_scenario_delta(_write_delta(tmp_path, mutations=[{
+            "kind": "text_file", "path": unsafe_path, "content": "x",
+        }], assertions=[]))
+
+
 def test_apply_requires_the_exact_base_snapshot_before_mutating(tmp_path):
     delta = load_scenario_delta(_write_delta(tmp_path))
     device = _Device()
@@ -142,7 +159,8 @@ def test_apply_uses_fixed_adb_operations_and_reads_each_mutation_back(tmp_path):
     }
     assert device.calls[0][0] == ("emu", "sms", "send", "5550101", "Reply with READY")
     assert device.calls[1][0] == (
-        "shell", "content", "query", "--uri", "content://sms/inbox"
+        "shell", "content", "query", "--uri", "content://sms/inbox",
+        "--projection", "address:body",
     )
     assert device.calls[2][0] == (
         "shell", "mkdir", "-p", "/sdcard/Documents/Markor/GUITRAVERSE"
@@ -187,7 +205,8 @@ def test_evaluate_checks_scalar_bound_values_against_device_evidence(tmp_path):
         {"kind": "file_text_equals", "ok": True, "path": "Documents/Markor/GUITRAVERSE/note.md", "from_slot": "saved_note"},
     ]
     assert device.calls[0][0] == (
-        "shell", "content", "query", "--uri", "content://sms/sent"
+        "shell", "content", "query", "--uri", "content://sms/sent",
+        "--projection", "address:body",
     )
 
 
@@ -216,3 +235,20 @@ def test_evaluate_requires_sms_recipient_and_body_on_the_same_row(tmp_path):
         "kind": "outgoing_sms_equals", "ok": False,
         "recipient": "5550102", "from_slot": "reply",
     }]
+
+
+@pytest.mark.parametrize(("output", "reply", "expected_ok"), [
+    ("Row: 0 address=55501020, body=READY", "READY", False),
+    ("Row: 0 address=5550102, body=READY NOW", "READY", False),
+    ("Row: 0 address=5550102, body=READY, WITH COMMA", "READY, WITH COMMA", True),
+])
+def test_evaluate_sms_fields_require_exact_values_with_comma_body(
+    tmp_path, output, reply, expected_ok,
+):
+    delta = load_scenario_delta(_write_delta(tmp_path, mutations=[], assertions=[{
+        "kind": "outgoing_sms_equals", "recipient": "5550102", "from_slot": "reply",
+    }]))
+
+    report = evaluate_scenario_delta(delta, _Device(sms_output=output), {"reply": reply})
+
+    assert report["ok"] is expected_ok

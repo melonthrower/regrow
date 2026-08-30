@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import tempfile
 from typing import Any, Mapping
 
@@ -15,6 +16,9 @@ SCHEMA = "guitraverse.scenario_delta.v1"
 _ROOT_FIELDS = {"schema", "task_id", "base_snapshot", "mutations", "assertions"}
 _PHONE_PREFIX = "55501"
 _MAX_TEXT_LENGTH = 4096
+_SAFE_PATH_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
+_SMS_ADDRESS = re.compile(r"(?:^|[\s,])address=([^,\s]+)(?=,|$)")
+_SMS_BODY = re.compile(r"(?:^|[\s,])body=(.*)$")
 
 
 class DeltaError(ValueError):
@@ -96,6 +100,7 @@ def apply_scenario_delta(
             )
             observed = device.run(
                 "shell", "content", "query", "--uri", "content://sms/inbox",
+                "--projection", "address:body",
                 timeout=30, check=True,
             )
             items.append({
@@ -135,6 +140,7 @@ def evaluate_scenario_delta(
         if assertion.kind == "outgoing_sms_equals":
             observed = device.run(
                 "shell", "content", "query", "--uri", "content://sms/sent",
+                "--projection", "address:body",
                 timeout=30, check=True,
             )
             items.append({
@@ -242,6 +248,8 @@ def _scenario_path(value: Any) -> str:
     parts = path.split("/")
     if any(not part or part in {".", ".."} for part in parts):
         raise DeltaError("path cannot contain empty or dot segments")
+    if any(_SAFE_PATH_SEGMENT.fullmatch(part) is None for part in parts):
+        raise DeltaError("path segments must use safe ASCII filename characters")
     allowed = (
         len(parts) >= 3 and parts[:2] == ["Documents", "GUITRAVERSE"]
     ) or (
@@ -258,7 +266,14 @@ def _remote_path(path: str) -> str:
 
 def _sms_row_contains(output: Any, address: str, body: str) -> bool:
     for line in str(output).splitlines():
-        if f"address={address}" in line and f"body={body}" in line:
+        address_match = _SMS_ADDRESS.search(line)
+        body_match = _SMS_BODY.search(line)
+        if (
+            address_match is not None
+            and body_match is not None
+            and address_match.group(1) == address
+            and body_match.group(1) == body
+        ):
             return True
     return False
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 import time
 
-from .actions import action_dict, to_primitive, validate_for_platform
+from .actions import action_dict, is_android, to_primitive, validate_for_platform
 from .agent import (
     CodexExplorerAgent,
     OpenAIAPIExplorerAgent,
@@ -62,7 +62,9 @@ MAX_SURVEY_ATTEMPTS = 12
 MAX_CONSECUTIVE_ACTION_REJECTIONS = 4
 MAX_EXTERNAL_RECOVERY_ATTEMPTS = 3
 MAX_NO_EFFECT_RECOVERY_ATTEMPTS = 2
+MAX_NO_EFFECT_OPERATION_ATTEMPTS = 2
 MAX_PAGE_RELATION_CONFLICTS = 4
+UNCHANGED_CLICK_RATIO = 0.0001
 DETOUR_POINT_REPEAT_RADIUS_1000 = 25.0
 MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
@@ -121,6 +123,8 @@ class ExplorationRuntime:
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.external_recovery_attempts = 0
+        self.restart_recovery_task_id = ""
+        self.restarted_recovery_task_ids: set[str] = set()
         self.resume_error = ""
         self.state_identity_rechecks: set[tuple[str, str]] = set()
         self.page_relation_conflict_counts: Dict[str, int] = {}
@@ -486,15 +490,25 @@ class ExplorationRuntime:
             and change_ratio is not None
             and change_ratio < 0.002
         )
-        if zero_movement_scroll:
+        unchanged_click = bool(
+            str(attempt.action.get("kind") or "") == "click"
+            and change_ratio is not None
+            and change_ratio <= UNCHANGED_CLICK_RATIO
+        )
+        if zero_movement_scroll or unchanged_click:
             report = replace(
                 report,
+                element_actions=(),
+                region_actions=(),
+                parameter_info=None,
                 outcome="no_effect",
                 task_result="retry",
                 visible_result=report.reason,
             )
             self.ledger.event(
-                "scroll_no_movement_overrode_completion",
+                ("scroll_no_movement_overrode_completion"
+                 if zero_movement_scroll else
+                 "click_no_movement_overrode_completion"),
                 attempt_id=attempt.attempt_id,
                 changed_pixel_ratio=round(change_ratio, 7),
             )
@@ -690,6 +704,7 @@ class ExplorationRuntime:
             after_ref=frame_ref,
         )
         self._fail_repeated_no_effect_recovery(task)
+        self._fail_repeated_no_effect_operation(task)
         self._fail_exhausted_task(task)
         self.state_identity_rechecks = {
             item for item in self.state_identity_rechecks
@@ -765,14 +780,81 @@ class ExplorationRuntime:
             count += 1
         if count < MAX_NO_EFFECT_RECOVERY_ATTEMPTS:
             return False
+        restarted = getattr(self, "restarted_recovery_task_ids", set())
+        if (is_android(getattr(self, "platform", "desktop"))
+                and task.task_id not in restarted):
+            self.restart_recovery_task_id = task.task_id
+            self.ledger.event(
+                "recovery_process_restart_requested",
+                task_id=task.task_id,
+                operation_id=task.operation_id,
+                attempt_count=count,
+                reason=(
+                    "连续 recover 无可见效果；下一步执行不清数据的 "
+                    "force-stop + relaunch。"
+                ),
+            )
+            return False
         reason = (
             f"当前任务连续 {count} 次真实 recover 均无可见效果；"
-            "不再执行第三次恢复动作，保留 failed gap 并继续其他任务。"
+            "且不清数据的进程重启后仍未恢复；保留 failed gap 并继续其他任务。"
         )
         self.scheduler.settle(
             self.ledger, task, result="failed", reason=reason)
         self.ledger.event(
             "recovery_no_effect_budget_exhausted",
+            task_id=task.task_id,
+            operation_id=task.operation_id,
+            attempt_count=count,
+            reason=reason,
+        )
+        return True
+
+    def _perform_requested_restart(self) -> Dict[str, Any]:
+        task_id = str(getattr(self, "restart_recovery_task_id", "") or "")
+        if not task_id:
+            return {}
+        self.restart_recovery_task_id = ""
+        self.restarted_recovery_task_ids.add(task_id)
+        observation = self.scope.restart_preserving_data()
+        self.confirmed_state_id = ""
+        self.confirmed_screenshot = b""
+        self.correction = (
+            "连续恢复动作无效，框架已关闭目标应用进程并在保留数据的情况下"
+            "重新打开；请只根据这张 fresh screenshot 重新识别当前位置。"
+        )
+        self.ledger.event(
+            "recovery_process_restarted",
+            task_id=task_id,
+            reason="force-stop + relaunch without pm clear",
+        )
+        return dict(observation or {})
+
+    def _fail_repeated_no_effect_operation(
+        self,
+        task: Optional[Task],
+    ) -> bool:
+        if (task is None or task.status != "active"
+                or task.kind != "explore_operation" or not task.operation_id):
+            return False
+        count = 0
+        for attempt in reversed(list(self.ledger.attempts.values())):
+            if (attempt.task_id == task.task_id
+                    and attempt.purpose == "execute"
+                    and attempt.action.get("operation_ref") == task.operation_id
+                    and attempt.outcome == "no_effect"):
+                count += 1
+        if count < MAX_NO_EFFECT_OPERATION_ATTEMPTS:
+            return False
+        reason = (
+            f"同一 Operation 已在 fresh-frame grounding 后执行 {count} 次，"
+            "仍无可见直接效果；记录为 grounding 或应用校验 gap，"
+            "不再把无效点击标记为成功。"
+        )
+        self.scheduler.settle(
+            self.ledger, task, result="failed", reason=reason)
+        self.ledger.event(
+            "operation_no_effect_retry_exhausted",
             task_id=task.task_id,
             operation_id=task.operation_id,
             attempt_count=count,
@@ -2188,6 +2270,10 @@ class ExplorationRuntime:
                     attempt_id=self.pending_attempt_id,
                     reason=str(exc)[:500],
                 )
+                self.artifacts.checkpoint(self.ledger)
+                continue
+            if self.restart_recovery_task_id:
+                observation = self._perform_requested_restart()
                 self.artifacts.checkpoint(self.ledger)
                 continue
             self.confirmed_state_id = self.ledger.current_state_id

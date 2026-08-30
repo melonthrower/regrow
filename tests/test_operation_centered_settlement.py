@@ -304,6 +304,75 @@ def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_complete
     assert runtime.pending_attempt_id == ""
 
 
+def test_identical_frame_click_is_no_effect_even_when_model_marks_owner_completed(
+    monkeypatch,
+):
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _ledger()
+    runtime.ledger.current_page_id = "p1"
+    runtime.ledger.current_state_id = "s1"
+    runtime.ledger.current_task_id = "t1"
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a1"
+    runtime.pending_before = b"before"
+    runtime.state_identity_rechecks = set()
+    runtime.page_relation_conflict_counts = {}
+    runtime.restart_recovery_task_id = ""
+    runtime.restarted_recovery_task_ids = set()
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
+        lambda *_args: 0.0,
+    )
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el1", "click", True),),
+        reason="点击后界面完全没有变化。",
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="换一个可靠落点重试", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+
+    runtime._settle_pending(
+        turn, screenshot=b"after", frame_ref="screenshots/after.png")
+
+    assert runtime.ledger.attempts["a1"].outcome == "no_effect"
+    assert runtime.ledger.operations["o1"].status == "active"
+    assert runtime.ledger.tasks["t1"].status == "active"
+    assert runtime.pending_attempt_id == ""
+
+
+def test_second_no_effect_execute_attempt_closes_operation_as_failed_gap():
+    ledger = _ledger()
+    ledger.attempts["a1"].purpose = "execute"
+    ledger.attempts["a1"].outcome = "no_effect"
+    ledger.attempts["a2"] = ActionAttempt(
+        "a2", "t1", "s1", "execute", {
+            "kind": "click", "owner_ref": "el1", "operation_ref": "o1",
+            "target": "Alarms tab", "point_1000": [620, 80],
+        }, "action_attempts/a2/before.png", outcome="no_effect",
+    )
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+
+    exhausted = runtime._fail_repeated_no_effect_operation(
+        ledger.tasks["t1"])
+
+    assert exhausted is True
+    assert ledger.tasks["t1"].status == "failed"
+    assert ledger.operations["o1"].status == "failed"
+    assert "fresh-frame" in ledger.tasks["t1"].reason
+
+
 def test_successful_survey_scroll_to_new_state_records_transition(monkeypatch):
     class _Artifacts:
         @staticmethod

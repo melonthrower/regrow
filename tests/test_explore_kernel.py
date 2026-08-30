@@ -4900,7 +4900,7 @@ def test_known_state_partition_drift_is_rechecked_once_then_ignored(tmp_path):
         (first, False), (execute, False), (first_known, True),
         (confirmed_known, True), (fallback, True),
     ])
-    env = _Env(_png("white"), _png("white"))
+    env = _Env(_png("white"), _png("gray"))
     runtime = ExplorationRuntime(
         env=env,
         app_name="clocks",
@@ -5753,3 +5753,103 @@ def test_android_recovery_relaunches_when_back_stays_external():
 
     assert guard.recover() == {"screenshot": b"target"}
     assert relaunches == [True]
+
+
+def test_android_process_restart_uses_data_preserving_relaunch_directly():
+    class _AndroidEnv:
+        platform = "android"
+
+        @staticmethod
+        def _get_obs():
+            return {"screenshot": b"fallback"}
+
+    relaunches = []
+    guard = ScopeGuard(
+        env=_AndroidEnv(),
+        app_name="android_clock",
+        platform="Android",
+        relaunch_fn=lambda: relaunches.append("force-stop+launch") or {
+            "screenshot": b"fresh-entry",
+        },
+    )
+
+    assert guard.restart_preserving_data() == {
+        "screenshot": b"fresh-entry",
+    }
+    assert relaunches == ["force-stop+launch"]
+
+
+def test_repeated_recover_no_effect_requests_one_restart_before_failed_gap():
+    ledger = ExplorationLedger()
+    ledger.tasks["t1"] = Task(
+        "t1", "survey_page", "active", state_id="s1")
+    ledger.current_task_id = "t1"
+    for attempt_id in ("a1", "a2"):
+        ledger.attempts[attempt_id] = ActionAttempt(
+            attempt_id,
+            "t1",
+            "s1",
+            "recover",
+            {"kind": "back"},
+            f"action_attempts/{attempt_id}/before.png",
+            outcome="no_effect",
+        )
+
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.platform = "Android"
+    runtime.restart_recovery_task_id = ""
+    runtime.restarted_recovery_task_ids = set()
+
+    first_exhaustion = runtime._fail_repeated_no_effect_recovery(
+        ledger.tasks["t1"])
+
+    assert first_exhaustion is False
+    assert ledger.tasks["t1"].status == "active"
+    assert runtime.restart_recovery_task_id == "t1"
+
+    runtime.restart_recovery_task_id = ""
+    runtime.restarted_recovery_task_ids.add("t1")
+    second_exhaustion = runtime._fail_repeated_no_effect_recovery(
+        ledger.tasks["t1"])
+
+    assert second_exhaustion is True
+    assert ledger.tasks["t1"].status == "failed"
+
+
+def test_desktop_recover_no_effect_keeps_existing_failed_gap_behavior():
+    ledger = ExplorationLedger()
+    ledger.tasks["t1"] = Task(
+        "t1", "survey_page", "active", state_id="s1")
+    ledger.current_task_id = "t1"
+    for attempt_id in ("a1", "a2"):
+        ledger.attempts[attempt_id] = ActionAttempt(
+            attempt_id,
+            "t1",
+            "s1",
+            "recover",
+            {"kind": "back"},
+            f"action_attempts/{attempt_id}/before.png",
+            outcome="no_effect",
+        )
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.platform = "desktop"
+    runtime.restart_recovery_task_id = ""
+    runtime.restarted_recovery_task_ids = set()
+
+    exhausted = runtime._fail_repeated_no_effect_recovery(
+        ledger.tasks["t1"])
+
+    assert exhausted is True
+    assert ledger.tasks["t1"].status == "failed"
+    assert runtime.restart_recovery_task_id == ""
+
+
+def test_interruption_prompt_continues_visible_work_and_never_selects_login():
+    assert "未遮挡且可直接交互的功能" in MAIN_SYSTEM_PROMPT
+    assert "明确显示加载、倒计时、扫描或异步进度" in MAIN_SYSTEM_PROMPT
+    assert "外部登录、添加账号、账号选择或身份授权入口绝不执行" in MAIN_SYSTEM_PROMPT
+    assert "external_auth_required" in MAIN_SYSTEM_PROMPT

@@ -72,6 +72,11 @@ v5 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary
 所有有视觉落点的动作仍使用最新截图的 `point_1000`；只有 Back/Wait 可为空。前景菜单或
 模态存在时，背景 owner 即使未被几何遮挡也不可执行。
 
+临时干扰不新增持久类型：局部遮挡但仍有可直接交互功能时继续可见清点，不能用 wait 阻塞整页；
+wait 只在截图明确显示加载、倒计时、扫描或异步进度时使用。接管输入的干扰依次考虑前景安全关闭/
+确认、界面明确手势和平台 Back。外部登录、添加账号、账号选择和身份授权入口只登记为 `defer`，
+绝不执行；阻断核心功能时 Operation reason 写 `external_auth_required`，形成可读 gap，而不是点击登录。
+
 ## pending 回填
 
 模型必须精确回填 `attempt_ref`，但只报告已完成的 owner 动作和功能信息：

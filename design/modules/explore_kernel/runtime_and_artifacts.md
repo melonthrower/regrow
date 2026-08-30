@@ -101,6 +101,12 @@ Android 前景归属优先比较当前 Activity 的真实包名。其他包即�
 `external_surface_recovery_exhausted` 并以 `scope_recovery_exhausted/partial` 收尾；不会无限 relaunch，也不会调用模型判断明确的
 包归属失败。任一次真实回到目标包会清零计数。
 
+目标应用仍在前景、但同一任务的两个真实 recover Attempt 均无可见效果时，Android runtime 会安排一次
+out-of-band data-preserving process restart。该动作复用入口注入的 `restart_app_preserving_data()`，所以
+实际顺序是 force-stop、launch、等待前景，不执行 `pm clear`。重启不计探索动作、不创建 State/Transition，
+也不写 Capability；旧 Task/Operation 与失败 Attempt 保留，下一轮只清 confirmed-frame 绑定并使用重启后的
+fresh screenshot。相同任务至多使用一次这种进程重启。
+
 ## 当前产物
 
 - `exploration_ledger.json`：`modular_exploration.v5` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、

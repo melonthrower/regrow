@@ -75,6 +75,10 @@ class ScopeGuard:
                     return self.env._get_obs()
             except Exception:
                 pass
+        return self.restart_preserving_data()
+
+    def restart_preserving_data(self) -> Any:
+        """Force-stop and relaunch through the injected lifecycle callback."""
         if self.relaunch_fn is not None:
             return self.relaunch_fn()
         return self.env._get_obs()

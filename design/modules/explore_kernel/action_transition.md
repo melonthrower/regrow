@@ -42,6 +42,10 @@ owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 T
 scroll 另有动作效果门禁：before/after 没有可见位移时，即使模型把 Region scroll 报为
 `completed=true`，runtime 也先将该 Attempt 结算为 `no_effect`，不验证 Operation。当前仍有截断只
 支持后续换落点或幅度的 bounded retry，不能倒推本次 success。
+click 的完成报告也不能覆盖完全相同的应用内容证据：变化比例不超过保守门限时，runtime 清空本轮
+completed owner，把 Attempt 记为 `no_effect`，Operation 保持 active。下一次必须使用 fresh screenshot
+重新定位并显著改变点位；同一 Operation 第二次真实执行仍无效果时，以 grounding 或应用校验 failed gap
+收束，不继续消耗通用十二动作预算。两次失败 Attempt 的 before/action/after 都保留。
 
 一次动作如果点击了另一个已登记 owner，Attempt/History 仍归当前 Focus Task，真实 owner 由
 `action.operation_ref` 保存；实际 Operation 可被顺手结算，原 Focus Task 保持 active。正式 bundle
@@ -57,6 +61,11 @@ grounding、改用其他可见 owner、恢复动作或继续目标 Operation。�
 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 未知参数的 Operation 即使 completed owner 正确，也必须先通过参数确认再结算；报告缺失或冲突时
 保留同一 pending Attempt，下一轮只修正报告，不重新执行真实动作。
+
+Android 同一任务连续两次 `recover` 均无可见效果时，不直接执行第三次 Back/点击恢复。框架先通过
+既有 data-preserving lifecycle 执行一次 `force-stop + launch`，不调用 `pm clear`，也不生成图边或
+Capability evidence；随后只根据 fresh screenshot 重新定位。重启后仍进入同一无效恢复序列才形成
+failed gap。桌面端维持原有两次无效恢复后收束行为。
 
 ## Transition
 

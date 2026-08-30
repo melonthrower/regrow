@@ -483,6 +483,9 @@ class VisualCollectionExecutor:
         if validation_error:
             self._errors.append(validation_error)
             return self._finish("invalid_instruction", final_verification=None)
+        self._reserved_query_slots = {
+            ref.output_slot for ref in refs if ref.output_slot
+        }
 
         deps, runtime_requirements = self._dependency_model(refs, self._instruction)
         self._runtime_requirements = runtime_requirements
@@ -1198,6 +1201,18 @@ class VisualCollectionExecutor:
                 }
             decision = _normalize_precondition(raw)
             evidence.append(decision.evidence)
+            reserved = sorted(
+                set(decision.bindings).intersection(self._reserved_query_slots))
+            if reserved:
+                return {
+                    "satisfied": False,
+                    "skip_capability": False,
+                    "reason": (
+                        "precondition attempted reserved query slot "
+                        f"{reserved[0]!r}"
+                    ),
+                    "evidence": evidence,
+                }
             if decision.bindings:
                 self._blackboard.update(decision.bindings)
             if decision.action_steps or decision.action_events:
@@ -1855,6 +1870,7 @@ class VisualCollectionExecutor:
     def _reset_run_state(self) -> None:
         self._instruction: Dict[str, Any] = {}
         self._runtime_requirements: Dict[str, List[Any]] = {}
+        self._reserved_query_slots: set[str] = set()
         self._current_app: Optional[str] = None
         self._observations: Dict[str, Any] = {}
         self._nodes: Dict[str, str] = {}

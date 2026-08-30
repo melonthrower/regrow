@@ -503,6 +503,66 @@ def test_bound_runtime_param_replaces_raw_value_and_runtime_metadata() -> None:
     assert bound["runtime"] is False
 
 
+def test_precondition_cannot_overwrite_reserved_query_output_slot() -> None:
+    adapter = _Adapter(
+        "app", "page", {"read": "page", "middle": "page", "use": "page"},
+    )
+
+    def resolver(_requirement, ref, _context):
+        if ref["ref_id"] == "middle":
+            return {"satisfied": True, "bindings": {"item": "B"}}
+        return {"satisfied": True}
+
+    result = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _RuntimeVerifier({"read": "A"}),
+        precondition_resolver=resolver,
+    ).execute(
+        {
+            "instruction": "read then use the query value",
+            "capability_refs": [
+                _ref("read", "app", "page", action="read", output_slot="item"),
+                _ref(
+                    "middle", "app", "page", action="middle", requires=["setup"],
+                    depends_on=["read"],
+                ),
+                _ref(
+                    "use", "app", "page", action="use", depends_on=["read", "middle"],
+                    params={"value": {"from_slot": "item"}},
+                ),
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert adapter.executed == ["read"]
+    assert result["blackboard"]["item"] == "A"
+    assert result["ref_results"][1]["status"] == "skipped_precondition"
+    assert result["ref_results"][1]["reason"] == "precondition attempted reserved query slot 'item'"
+    assert result["ref_results"][2]["status"] == "not_attempted"
+
+
+def test_precondition_keeps_nonreserved_bindings() -> None:
+    adapter = _Adapter("app", "page", {"use": "page"})
+    result = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _Verifier(),
+        precondition_resolver=lambda *_args: {
+            "satisfied": True, "bindings": {"session": "ordinary"},
+        },
+    ).execute(
+        {
+            "instruction": "use ordinary precondition binding",
+            "capability_refs": [
+                _ref("use", "app", "page", action="use", requires=["setup"]),
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert result["success"] is True
+    assert result["blackboard"]["session"] == "ordinary"
+    assert adapter.executed == ["use"]
+
+
 def test_directional_outcome_is_recorded_and_audited() -> None:
     adapter = _Adapter("app", "page", {"toggle": "page"})
     executor = VisualCollectionExecutor(

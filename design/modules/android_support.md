@@ -81,6 +81,23 @@ API key 不复制进容器。
 owner、Transition、滚动、gap 和 token，不能把“队列跑完”当成全部应用完成。`docreader` 没有官方直接 launcher
 映射，必须从 live 镜像解析真实打开路径后才能运行，不能猜包名。
 
+## Local Android web mirror (2026-08-30)
+
+`tools/android_web_mirror.py` is a standalone local inspection/input bridge for
+one already-running Android device. It requires an explicit `--adb`, `--serial`,
+and `--port`; `--host` defaults to `127.0.0.1` and only accepts that loopback
+address or `localhost`. `GET /` serves the single-page mirror, `GET /frame.png`
+uses `adb -s <serial> exec-out screencap -p`, and the page refreshes at the
+bounded `--refresh-ms` interval.
+
+The browser can submit only JSON integer tap/swipe coordinates and the three
+fixed Back/Home/Recents key names. The service rejects malformed, out-of-range,
+or extra fields and maps accepted requests to fixed argv ADB commands; it does
+not expose a shell, text entry, arbitrary keyevents, authentication, or a
+network listener beyond loopback. This convenience tool does not create,
+restart, stop, seed, or otherwise own the emulator. Its offline tests do not
+prove a live ADB connection, browser input mapping, or emulator behavior.
+
 ## 验证
 
 离线边界由 `tests/test_architecture_boundaries.py` 覆盖；loader 日志 guard 由

@@ -94,7 +94,9 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 - 若有待结算动作，只报告完成的 Element/Region action 与 Region function info；
 - 可选一个动作。
 
-页面清点任务的首帧 `page_report` 列出全部可见 Region；后续滚动帧只补报新发现或变化的结构。
+页面清点任务的首帧 `page_report` 只列当前 active surface 的全部可见 Region；接管输入的菜单、
+弹层或对话框之后的背景只作截图上下文，不建立当前 binding。普通页面中仍可直接交互的持久导航、
+工具栏、侧栏和主要内容继续登记。后续滚动帧只补报新发现或变化的结构。
 每个 Region 含 `memory`、`elements[].operations` 和 `region_operations`；前者概括功能、参数值域、
 代表行为和 gap，后两者分别属于明确控件与区块整体。Region 可只含一个 Element。`handling` 只有：
 

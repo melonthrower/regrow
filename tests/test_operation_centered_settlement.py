@@ -1,7 +1,10 @@
 from dataclasses import replace
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
+from gui_rewalk.src.core.explore.actions import to_primitive
 from gui_rewalk.src.core.explore.contracts import (
     ActionRequest,
     AgentTurn,
@@ -13,6 +16,7 @@ from gui_rewalk.src.core.explore.contracts import (
     PageReport,
     PreviousActionReport,
     RegionReport,
+    _parse_action,
     parse_turn,
 )
 from gui_rewalk.src.core.explore.bundle import _projected_region_names, _region_snapshot
@@ -171,6 +175,41 @@ def test_new_model_contract_parses_completed_actions_and_owner_ref():
     assert turn.current_task_result == ""
 
 
+def test_action_contract_rejects_ambiguous_zero_to_one_coordinate_scale():
+    with pytest.raises(ValueError, match="ambiguous 0..1 coordinate scale"):
+        _parse_action({
+            "kind": "click",
+            "owner_ref": "el1",
+            "target": "Clear search",
+            "point_1000": [0.941, 0.082],
+            "text": None,
+            "direction": None,
+            "amount": None,
+        })
+
+
+def test_android_input_text_primitive_replaces_existing_text():
+    image = Image.new("RGB", (100, 200), "white")
+    screenshot = BytesIO()
+    image.save(screenshot, format="PNG")
+    action = ActionRequest(
+        kind="input_text", purpose="execute", target="Hotspot name",
+        point_1000=[500, 500], text="AndroidAP_Test", direction="",
+        amount=650, operation_ref="o1", owner_ref="el1",
+    )
+
+    primitive = to_primitive(
+        action, screenshot=screenshot.getvalue(), platform="Android")
+
+    assert primitive == {
+        "action_type": "input_text",
+        "x": 50,
+        "y": 100,
+        "text": "AndroidAP_Test",
+        "clear_text": True,
+    }
+
+
 def test_region_action_maps_by_current_variant_and_direction():
     ledger = _ledger()
     ledger.regions["r1"].operation_ids.append("o2")
@@ -198,6 +237,71 @@ def test_region_action_maps_by_current_variant_and_direction():
     }
     settled = settle_completed_actions(ledger, ledger.attempts["a1"], report)
     assert settled.operation_refs == ("o2",)
+
+
+def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_completed(
+    monkeypatch,
+):
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    ledger = _ledger()
+    ledger.regions["r1"].operation_ids.append("o2")
+    ledger.region_variants["rv1"].operation_ids.append("o2")
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "scroll", "Alarm list", "pending",
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co2", scope="region", direction="down",
+        parameter_status="observed", parameter_summary="direction=down",
+    )
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r1", "scroll", "Alarm list", ["o2"],
+        scope="region", direction="down",
+    )
+    ledger.tasks["t1"] = Task("t1", "survey_page", "active", "s1")
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", "t1", "s1", "survey", {
+            "kind": "scroll", "direction": "down", "target": "Alarm list",
+        }, "action_attempts/a1/before.png",
+    )
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s1"
+    ledger.current_task_id = "t1"
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a1"
+    runtime.pending_before = b"before"
+    runtime.state_identity_rechecks = set()
+    runtime.page_relation_conflict_counts = {}
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
+        lambda *_args: 0.0,
+    )
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        region_actions=(CompletedRegionAction("r1", "scroll", True, "down"),),
+        reason=(
+            "本次滚动没有产生位移；列表仍有截断，后续可调整落点重试。"
+        ),
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="调整落点后继续调查", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+
+    runtime._settle_pending(
+        turn, screenshot=b"after", frame_ref="screenshots/after.png")
+
+    assert ledger.attempts["a1"].outcome == "no_effect"
+    assert ledger.operations["o2"].status == "pending"
+    assert ledger.tasks["t1"].status == "active"
+    assert runtime.pending_attempt_id == ""
 
 
 def test_semantic_focus_projects_region_memory_without_a_second_graph():

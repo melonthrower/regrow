@@ -418,6 +418,10 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
                            and 0 <= float(value) <= 1000 for value in point)):
             raise ValueError("action.point_1000 must be [x,y] in 0..1000 or null")
         point = [float(point[0]), float(point[1])]
+        if (max(point) <= 1.0
+                and any(value not in {0.0, 1.0} for value in point)):
+            raise ValueError(
+                "action.point_1000 uses an ambiguous 0..1 coordinate scale")
     targeted = kind in {
         "click", "double_click", "right_click", "long_press", "input_text",
         "hover", "scroll",

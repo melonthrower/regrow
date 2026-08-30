@@ -67,6 +67,48 @@ def test_android_controller_focuses_input_text_target_before_typing(monkeypatch)
     ]
 
 
+def test_android_controller_clears_existing_text_before_replacement(monkeypatch):
+    from gui_rewalk.env import android_controller
+
+    events = []
+    adb_utils = ModuleType("android_world.env.adb_utils")
+    adb_utils.tap_screen = (
+        lambda x, y, env: events.append(("tap", x, y, env)))
+    adb_utils.issue_generic_request = (
+        lambda command, env: events.append(("clear", command, env)))
+    adb_utils.type_text = (
+        lambda value, env: events.append(("type", value, env)))
+    env_module = ModuleType("android_world.env")
+    env_module.adb_utils = adb_utils
+    world_module = ModuleType("android_world")
+    world_module.env = env_module
+    monkeypatch.setitem(sys.modules, "android_world", world_module)
+    monkeypatch.setitem(sys.modules, "android_world.env", env_module)
+    monkeypatch.setitem(sys.modules, "android_world.env.adb_utils", adb_utils)
+    monkeypatch.setattr(android_controller.time, "sleep", lambda _seconds: None)
+    controller = android_controller.AndroidController.__new__(
+        android_controller.AndroidController)
+    controller._ctrl = SimpleNamespace(env="android-env")
+    controller.screen_size = (720, 1280)
+
+    controller.execute_gui_action({
+        "action_type": "input_text",
+        "x": 120,
+        "y": 240,
+        "text": "Oslo",
+        "clear_text": True,
+    })
+
+    assert events == [
+        ("tap", 120, 240, "android-env"),
+        ("clear", [
+            "shell", "input", "keycombination", "113", "29", "&&",
+            "input", "keyevent", "67",
+        ], "android-env"),
+        ("type", "Oslo", "android-env"),
+    ]
+
+
 def test_desktop_controller_accepts_osworld_native_aliases(monkeypatch):
     from gui_rewalk.env import osworld_reload
 

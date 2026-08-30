@@ -123,7 +123,9 @@ v5 的结构持久化仍保持父引用真值：磁盘中的 `RegionVariant` 只
 Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在加载后统一重建。当前 v3 账本仍可
 只读加载并忽略其中可能陈旧的反向列表，v1/v2 不新增迁移层，历史 artifacts 不改写。Region 的可选
 `memory` 是不可反推的自然语言事实，随 Region 正向记录持久化；旧 v4 账本缺少该字段时按空值加载。
-当前内核的首帧清单仍完整，后续滚动帧改为只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
+当前内核的首帧清单只覆盖当前最前景、可直接交互的 active surface；接管输入的菜单、弹层、对话框、
+抽屉、选择器或底部面板之后的背景不进入当前 State 的 Region/Operation 目录，也不生成 binding。
+普通页面中仍可直接交互的持久导航、工具栏、侧栏和主要内容继续登记。后续滚动帧只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
 页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
 框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。
@@ -172,7 +174,10 @@ Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新�
 `element_actions/region_actions`、`function_info` 和 owner-bound `parameter_info`；框架校验 completed owner 与实际 primitive 一致、在 before
 Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派生 Task 和重复 canonical binding。模型不再输出
 `outcome/task_result/current_task_result/corrected_target`。候选外 owner、动作或方向冲突、错误落点和歧义 fail closed。
-没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。
+没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。scroll
+前后无可见位移时，即使模型报告 completed owner 也由 runtime 覆盖为 `no_effect`，Operation 保持开放；
+仍有截断可支持换落点或幅度的 bounded retry。Android `input_text` 默认清空后替换；明显的 `0..1`
+小数坐标不再被当作 `point_1000` 接受。
 pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，
 不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
 同一 pending 的主 Agent Page 提案若连续四次仍与 Page Resolver 冲突，runtime 按 false arrival 收束：

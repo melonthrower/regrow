@@ -89,7 +89,8 @@ def to_primitive(
         }
     if action.kind == "input_text":
         return ({
-            "action_type": "input_text", "x": x, "y": y, "text": action.text,
+            "action_type": "input_text", "x": x, "y": y,
+            "text": action.text, "clear_text": True,
         } if mobile else {
             "action_type": "TYPING",
             "parameters": {"x": x, "y": y, "text": action.text},

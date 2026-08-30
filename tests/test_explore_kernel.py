@@ -1972,6 +1972,24 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
     assert "控件名称 + 必要功能对象" in MAIN_SYSTEM_PROMPT
 
 
+def test_main_prompt_inventory_is_active_surface_only():
+    assert "只清点当前最前景且能直接接收用户交互的目标应用 surface" \
+        in MAIN_SYSTEM_PROMPT
+    assert "被该 surface 接管的背景只作为截图上下文" \
+        in MAIN_SYSTEM_PROMPT
+    assert "不登记为当前 State 的 Region、Element 或 Operation" \
+        in MAIN_SYSTEM_PROMPT
+    assert "仍可直接交互的持久导航栏、工具栏或侧栏继续登记" \
+        in MAIN_SYSTEM_PROMPT
+
+
+def test_main_prompt_separates_scroll_settlement_from_retry_evidence():
+    assert "scroll 的 completed=true 必须由内容位移" in MAIN_SYSTEM_PROMPT
+    assert "仍有截断或滚动条只能支持下一次 bounded retry" \
+        in MAIN_SYSTEM_PROMPT
+    assert "不能把未来重试的理由写成本次 success" in MAIN_SYSTEM_PROMPT
+
+
 def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
     payload = _turn(
         screen=_new_screen(),
@@ -2796,7 +2814,8 @@ def test_contract_allows_empty_input_text():
     assert "“日历”和“联系人”主导航必须 explore" in MAIN_SYSTEM_PROMPT
     assert "当前“收件箱”才可 record" in MAIN_SYSTEM_PROMPT
     assert "打开菜单后先把菜单及全部稳定菜单项清点为新 State" in MAIN_SYSTEM_PROMPT
-    assert "首个 page_report 覆盖首帧中全部可见稳定结构" in MAIN_SYSTEM_PROMPT
+    assert "首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构" \
+        in MAIN_SYSTEM_PROMPT
     assert "之后的 survey 帧只补报新发现或变化" in MAIN_SYSTEM_PROMPT
     assert "会解锁后续核心操作的前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT

@@ -6,7 +6,9 @@
 
 主 Agent 每轮最多提出一个 primitive。桌面支持 click、double click、right click、hover、
 input、scroll、Back 和 Wait；Android 支持 click、long press、input、scroll、Back 和 Wait。
-有视觉落点的动作必须使用最新截图中的 `point_1000`，空输入字符串合法。
+有视觉落点的动作必须使用最新截图中的 `point_1000`，空输入字符串合法。两个坐标都位于 `0..1`
+且含小数时视为误用了归一化尺度并 fail closed，不自动放大。Android `input_text` 默认以
+`clear_text=true` 清空当前字段后输入完整目标值，避免非空字段把代表输入追加到旧文本。
 
 模型不填写 purpose 或 Operation ID，只填写 `owner_ref`：
 
@@ -37,6 +39,9 @@ recover 状态分类。`route` 因而只是一种框架连接语义，不是 Lun
 owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 Task 是否完成。映射成功即由框架
 把本地 Operation 标为 verified、关闭其派生 Task；CanonicalOperation 已有真实证据时，继续使用
 现有合同关闭重复 binding 并保留原始证据。
+scroll 另有动作效果门禁：before/after 没有可见位移时，即使模型把 Region scroll 报为
+`completed=true`，runtime 也先将该 Attempt 结算为 `no_effect`，不验证 Operation。当前仍有截断只
+支持后续换落点或幅度的 bounded retry，不能倒推本次 success。
 
 一次动作如果点击了另一个已登记 owner，Attempt/History 仍归当前 Focus Task，真实 owner 由
 `action.operation_ref` 保存；实际 Operation 可被顺手结算，原 Focus Task 保持 active。正式 bundle

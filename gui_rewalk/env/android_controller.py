@@ -185,6 +185,12 @@ class AndroidController:
                     adb_utils.tap_screen(
                         int(params["x"]), int(params["y"]), env)
                     time.sleep(1.0)
+                if native_type == "input_text" and params.get("clear_text"):
+                    adb_utils.issue_generic_request([
+                        "shell", "input", "keycombination", "113", "29",
+                        "&&", "input", "keyevent", "67",
+                    ], env)
+                    time.sleep(1.0)
                 adb_utils.type_text(text, env)
 
         elif action_type == "PRESS":

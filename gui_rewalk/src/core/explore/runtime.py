@@ -480,10 +480,27 @@ class ExplorationRuntime:
             attempt.attempt_id, screenshot)
         settled_operation_refs: Sequence[str] = ()
         framework_settled = not report.outcome
-        if framework_settled:
+        change_ratio = visible_change_ratio(self.pending_before, screenshot)
+        zero_movement_scroll = bool(
+            str(attempt.action.get("kind") or "") == "scroll"
+            and change_ratio is not None
+            and change_ratio < 0.002
+        )
+        if zero_movement_scroll:
+            report = replace(
+                report,
+                outcome="no_effect",
+                task_result="retry",
+                visible_result=report.reason,
+            )
+            self.ledger.event(
+                "scroll_no_movement_overrode_completion",
+                attempt_id=attempt.attempt_id,
+                changed_pixel_ratio=round(change_ratio, 7),
+            )
+        elif framework_settled:
             settlement = settle_completed_actions(self.ledger, attempt, report)
             settled_operation_refs = settlement.operation_refs
-            change_ratio = visible_change_ratio(self.pending_before, screenshot)
             primary_operation_ref = str(
                 attempt.action.get("operation_ref") or "")
             primary_completed = bool(

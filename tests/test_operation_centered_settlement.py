@@ -304,6 +304,69 @@ def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_complete
     assert runtime.pending_attempt_id == ""
 
 
+def test_successful_survey_scroll_to_new_state_records_transition(monkeypatch):
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    ledger = _ledger()
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "World lower viewport", "More rows", "screenshots/s2.png")
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.regions["r1"].operation_ids.append("o2")
+    ledger.region_variants["rv1"].operation_ids.append("o2")
+    ledger.operations["o2"] = Operation(
+        "o2", "r1", "scroll", "World list", "pending",
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co2", scope="region", direction="down",
+        parameter_status="observed", parameter_summary="direction=down",
+    )
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r1", "scroll", "World list", ["o2"],
+        scope="region", direction="down",
+    )
+    ledger.tasks["t1"] = Task("t1", "survey_page", "active", "s1")
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", "t1", "s1", "survey", {
+            "kind": "scroll", "direction": "down", "target": "World list",
+        }, "action_attempts/a1/before.png",
+    )
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s2"
+    ledger.current_task_id = "t1"
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a1"
+    runtime.pending_before = b"before"
+    runtime.state_identity_rechecks = set()
+    runtime.page_relation_conflict_counts = {}
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
+        lambda *_args: 0.1,
+    )
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        region_actions=(CompletedRegionAction("r1", "scroll", True, "down"),),
+        reason="列表滚动并显示新的行。",
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="清点新内容", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+
+    runtime._settle_pending(
+        turn, screenshot=b"after", frame_ref="screenshots/after.png")
+
+    assert ledger.attempts["a1"].outcome == "success"
+    assert [(edge.source_state_id, edge.target_state_id, edge.attempt_id)
+            for edge in ledger.transitions] == [("s1", "s2", "a1")]
+
+
 def test_semantic_focus_projects_region_memory_without_a_second_graph():
     ledger = _ledger()
     ledger.current_page_id = "p1"

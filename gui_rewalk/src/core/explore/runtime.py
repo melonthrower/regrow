@@ -644,7 +644,9 @@ class ExplorationRuntime:
                 and attempt.source_state_id
                 and attempt.target_state_id
                 and attempt.source_state_id != attempt.target_state_id
-                and attempt.purpose in {"execute", "route"}):
+                and attempt.purpose in {
+                    "execute", "route", "survey", "recover"
+                }):
             transition_id = self.ledger.mint("transition")
             self.ledger.transitions.append(Transition(
                 transition_id=transition_id,

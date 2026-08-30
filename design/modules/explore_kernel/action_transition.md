@@ -62,6 +62,8 @@ no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 
 只有真实 Attempt 已结算、落地 State 已确定、来源与目标不同且动作成功时才写 Transition。
 Transition 的 action 使用 ActionAttempt 中的真实本地 Operation binding；Region memory 不生成边。
+`execute/route/survey/recover` 中任一真实成功动作只要产生并接受了不同 State，都保存关联同一
+`attempt_ref` 的 Transition；purpose 只描述动作在当时任务中的角色，不决定连接是否存在。
 外部应用画面不登记为目标 Page/State。ScopeGuard 仍负责恢复，应用消失应报告为环境/前景失败，
 不能改写成 grounding error。
 

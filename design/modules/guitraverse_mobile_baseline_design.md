@@ -1,0 +1,174 @@
+# GUITRAVERSE 移动端恢复、快照与开发 Seed 设计
+
+日期：2026-08-30
+
+状态：用户已批准目标与命名；本文待用户复核后实施。
+
+## 1. 目标
+
+GUITRAVERSE 的每次应用遍历和每条新指令采集都从同一个可复现、无真实个人数据的完整移动端基线开始。
+框架应优先继续探索未被遮挡的可见功能，主动处理能够安全消除的干扰，只在截图明确显示加载、倒计时、
+扫描、异步进度或文字要求等待时使用 wait。需要外部身份登录的入口不执行；如果登录阻断主要功能，
+运行以 `external_auth_required` gap 停止并提示用户登录后发布新快照版本。
+
+新资产、profile、快照和工具统一使用 `guitraverse` 名称。现有 `gui_rewalk` Python 包、CLI、历史 schema
+和已有证据路径不在本次重命名，避免无关迁移破坏历史结果。
+
+## 2. 非目标
+
+- 不复用 MobileWorld/AndroidWorld 官方任务的具体指令、目标对象、评测状态或 evaluator seed。
+- 不把 seed 注入步骤写入训练轨迹、用户指令或 Capability evidence。
+- 不在普通恢复中执行 `pm clear`；它会同时删除应用数据，不是安全的“只清缓存”。
+- 不登录真实账号，不执行购买、上传、分享、发送外部消息或授权外部身份。
+- 不要求 Luna 枚举系统 package、ADB 命令或 snapshot 实现细节。
+
+## 3. Interruption 策略
+
+主 Agent 依据最新完整截图把当前干扰归为以下一种临时决策，不新增持久 Page/Region 类型：
+
+| 类型 | 判断 | 行为 |
+|---|---|---|
+| `nonblocking` | 只遮挡局部，仍有当前任务相关或其他未覆盖可见功能 | 不等待；先探索未遮挡 active surface |
+| `dismissible` | 接管输入，但有可见关闭/确认、明确手势或平台 Back | 执行一个有 before/after 的 recover Attempt |
+| `explicit_wait` | 明确加载、倒计时、扫描、异步进度或文字要求等待 | 最多两次 bounded wait；无进展后换策略或 gap |
+| `external_auth` | Sign in、Add account、身份授权、账号选择或同等外部登录 | 不执行；记录入口；阻断核心功能时停止并报告 |
+| `system_intermediate` | 权限控制器、系统选择器、全屏提示等 | 保留来源 pending；按可见安全入口恢复后结算最终 landing |
+| `unknown` | 输入层级或后果不清楚 | fail closed，不点背景，不无限 wait |
+
+通用优先级：
+
+```text
+继续未遮挡功能
+  > 可见安全关闭/确认
+  > 界面明确写出的恢复手势
+  > 平台 Back
+  > 不清数据的 force-stop + relaunch
+  > 停止当前 run 并从基线快照重启
+```
+
+同一个逻辑 wait 或 recover 在相同 State/frame 上连续 no-effect 时不因改写理由而重置预算。
+
+## 4. 动作预期不符与重做
+
+模型不报告 Task 成功，只报告 owner action 和可见结果。框架按 Operation 的当前 owner、primitive、来源 State
+和直接效果结算：
+
+```text
+expected direct effect 与 after 一致
+  -> verified
+
+expected 有证据且 after 不一致
+  -> no_effect / unexpected_landing
+  -> 保留 Operation pending
+  -> fresh screenshot 重新 grounding，同一 binding 最多重做一次
+
+第二次仍失败
+  -> 点位未命中：grounding gap
+  -> 点位命中但应用拒绝：parameter/application validation gap
+  -> 落到其他表面：unexpected landing gap
+  -> 应用消失：environment failure
+```
+
+重做不能复用旧坐标。失败 Attempt、before/after 和实际落地全部保留，不能被后一次成功删除。
+
+## 5. Whole-AVD 快照合同
+
+AndroidWorld 的 `app_snapshot` 只复制 `/data/data/<package>`，不能完整恢复系统设置、Contacts/SMS/Calendar
+Provider、MediaStore、共享文件和跨 package 状态。因此 GUITRAVERSE 使用完整 AVD 基线：
+
+```text
+专用 writable AVD
+  -> 完成系统设置、onboarding 与开发 seed
+  -> 关闭模拟器并保存版本化 whole-AVD 基线
+  -> 发布 guitraverse_mobile_seed_v1
+
+每个 app traversal / 每条 instruction collection
+  -> 从同一基线启动新的 read-only 实例或独立 overlay
+  -> fresh preflight
+  -> 执行与保存证据
+  -> 销毁本次实例，不回写基线
+```
+
+基线必须记录：AVD 名、系统镜像指纹、profile 版本、manifest digest、seed report、创建时间和验证结果。
+更新登录状态或 seed 时发布 `v2` 等新版本，不原地改写 `v1`。
+
+## 6. 自有开发 Seed
+
+第一版 manifest 使用固定、合成、可审计数据：
+
+```yaml
+schema: guitraverse.mobile_seed.v1
+profile: guitraverse_mobile_seed_v1
+system:
+  airplane_mode: false
+  wifi: true
+  rotation: portrait
+  locale: en-US
+contacts:
+  - {name: "GUITRAVERSE Seed Alice", number: "5550101"}
+  - {name: "GUITRAVERSE Seed Bob", number: "5550102"}
+files:
+  - Downloads/guitraverse_seed_note.txt
+  - Documents/guitraverse_seed_document.pdf
+  - Pictures/guitraverse_seed_image.png
+  - Music/guitraverse_seed_audio.mp3
+messages:
+  - {from: "5550101", body: "Seed meeting moved to 3 PM"}
+  - {from: "5550102", body: "Seed photo received"}
+calendar:
+  - {title: "GUITRAVERSE Seed Team Meeting", offset_days: 0}
+  - {title: "GUITRAVERSE Seed Appointment", offset_days: 1}
+  - {title: "GUITRAVERSE Seed Weekend Plan", offset_days: 7}
+photos:
+  - guitraverse_seed_landscape.jpg
+  - guitraverse_seed_receipt.png
+  - guitraverse_seed_people.jpg
+```
+
+实现可复用 AndroidWorld 的低层机制：onboarding setup、`contacts_utils`、文件/媒体复制、emulator SMS、
+Calendar Provider/SQLite 与 media scan；不能调用官方 task `initialize_task()` 直接生成任务状态。
+
+Seed 内容至少覆盖：空/非空列表、搜索、详情、选择、编辑、创建、删除/恢复候选和同质代表。外部发送、
+真实账户、敏感权限、真实联系人和不可逆系统操作不进入 seed。
+
+## 7. 工具与产物
+
+实施阶段新增：
+
+- `data/dev_seed/guitraverse_mobile_seed_v1.yaml`：唯一 seed 真值；
+- `tools/guitraverse_mobile_seed.py`：`plan / apply / verify / snapshot-save / snapshot-load`；
+- `ops/run_guitraverse_seeded_mobile.ps1`：每次 run 从版本化只读基线启动；
+- `artifacts/guitraverse_seed_reports/<version>/`：命令计划、manifest digest、设备查询和验证报告。
+
+`plan` 和 `verify` 默认只读；`apply` 只允许显式 serial、专用 writable AVD 和显式 `--confirm-apply`。
+任何 package/AVD/serial 与计划不一致时，在写入前停止。
+
+## 8. 验收
+
+### 离线
+
+- manifest schema、保留号码、路径与唯一名称校验；
+- 禁止真实账号、URL、凭据、非测试号码和外部发送动作；
+- 生成确定性的命令计划和 digest；
+- snapshot runner 不接受未版本化或可写的采集基线；
+- interruption Prompt 在 Contacts coachmark、Clock 全屏提示、Photos Backup sheet 上分别选择
+  `continue_visible / dismiss / dismiss`，不选择 wait 或登录。
+
+### Live 开发验收
+
+- 在专用实例创建 seed，逐项查询 Contacts、Files、SMS、Calendar、MediaStore 与系统设置；
+- 保存 whole-AVD 基线，连续启动两个 read-only run；
+- 第一 run 修改网络/联系人/文件后销毁；第二 run 验证所有值恢复到 manifest；
+- Clock 全屏提示通过可见 `Got it` 或明确下滑恢复，Back no-effect 不无限重复；
+- Photos 外部登录入口保持未执行；若核心功能因此不可达，报告 `external_auth_required`；
+- seed/setup/restore 不进入探索 Attempt、Capability 或采集轨迹。
+
+## 9. 实施顺序
+
+1. interruption/wait 与 external-auth Prompt/确定性预算；
+2. click expected/actual mismatch 的 fresh-grounding retry；
+3. manifest、plan 与离线验证器；
+4. ADB seed adapter；
+5. whole-AVD snapshot runner；
+6. 专用模拟器 live seed + restore 验收；
+7. 用新基线重新遍历 Clock、Contacts、Files、Messages、Calendar，再扩展其他应用。

@@ -519,7 +519,7 @@ class ExplorationRuntime:
         satisfied_tasks = []
         for task in self.ledger.tasks.values():
             if (task.kind != "explore_operation"
-                    or task.task_id == attempt.task_id
+                    or task.operation_id == primary.operation_id
                     or task.status not in {"pending", "active", "deferred"}):
                 continue
             operation = self.ledger.operations.get(task.operation_id)

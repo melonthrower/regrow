@@ -687,13 +687,13 @@ def _same_page_duplicate_element_runtime(*, target):
     ledger.tasks["t2"] = Task(
         "t2", "explore_operation", "active", "s2", "o2")
     ledger.attempts["a2"] = ActionAttempt(
-        "a2", "t2", "s2", "execute",
+        "a2", "t1", "s2", "execute",
         {"kind": "click", "owner_ref": "el2", "operation_ref": "o2"},
         "action_attempts/a2/before.png",
     )
     ledger.current_page_id = "p1"
     ledger.current_state_id = "s2"
-    ledger.current_task_id = "t2"
+    ledger.current_task_id = "t1"
     runtime = ExplorationRuntime.__new__(ExplorationRuntime)
     runtime.ledger = ledger
     runtime.scheduler = TaskScheduler()

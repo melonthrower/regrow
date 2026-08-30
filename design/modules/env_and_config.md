@@ -198,6 +198,12 @@ seed 报告写到 `artifacts/guitraverse_seed_reports/<profile>/`，不进入 tr
 Capability 或指令轨迹。当前只有 manifest/fake-ADB/plan 的离线验证；真实 provider 写入和 whole-AVD
 恢复仍须单独 live 验收。
 
+2026-08-30 已在 js1 专用 `guitraverse_mobile_seed` AVD 发布
+`guitraverse_mobile_seed_v1`：manifest digest
+`35482990e5290fd3d9bf0e880f35a6436a10a8dd6397cd3cad93ce2f5fa2e94a`，system/contacts/files/
+messages/calendar/photos 独立 verify 全 true。read-only run A 的 airplane/file 扰动在 run B 中完全恢复。
+该证据只验收 out-of-band 环境基线和 overlay 隔离，不计入 GUI trajectory 或 Capability evidence。
+
 `run_visual_traversal.py --android_snapshot_name <name>` 显式把 whole-AVD snapshot 传给
 `AndroidGUIGenEnv(snapshot_name=..., boot_from_snapshot=True)`。环境只在该 opt-in 模式给 emulator 添加
 `-snapshot <name>`，默认启动命令不变；两种模式都继续使用 `-read-only -no-snapshot-save`。如果指定

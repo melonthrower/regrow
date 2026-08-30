@@ -2,8 +2,9 @@
 
 日期：2026-08-30
 
-状态：用户已批准目标与命名；2026-08-30 已实现干扰恢复、manifest、离线 plan/verify、受保护
-apply/snapshot 命令，live seed 与 whole-snapshot 隔离验收仍未执行。
+状态：用户已批准目标与命名；2026-08-30 已实现干扰恢复、manifest、受保护 apply/snapshot 和
+snapshot-at-boot，并在 js1 专用 Android 13 AVD 上完成六域 live seed 与两个 read-only 实例隔离验收。
+修改后框架的 Luna Clock smoke、多应用遍历和无监督 Luna-only acceptance 仍未完成。
 
 ## 1. 目标
 
@@ -187,4 +188,18 @@ preflight 先读 persist，空值时只读回退 product；两者都不等于 ma
 
 截至 2026-08-30：1-5 已完成离线实现与聚焦测试；遍历 CLI 只有显式
 `--android_snapshot_name` 才在 read-only overlay 启动时加载版本化基线，wrapper 的 `-PlanOnly` 不启动
-任何环境。6-7 尚未开始，不能把 argv/单元测试当作 snapshot 已存在或恢复成功。
+任何环境。6 的 seed/双实例恢复已经用下述 live 报告完成；7 的应用遍历尚未开始，不能把环境基线
+当作图或指令采集结果。
+
+## 10. 当前 live 基线证据
+
+js1 新项目位于 `/data/shenghonghui/projects/guitraverse/repo`，专用 AVD 为
+`guitraverse_mobile_seed`，snapshot 为 `guitraverse_mobile_seed_v1`，manifest digest 为
+`35482990e5290fd3d9bf0e880f35a6436a10a8dd6397cd3cad93ce2f5fa2e94a`。独立 verify 报告
+`20260830T080558Z_verify.json` 对 system/contacts/files/messages/calendar/photos 六域均为 true；
+`20260830T080616Z_snapshot-save.json` 确认 snapshot listed。
+
+read-only run A 从 v1 启动后六域通过，随后精确删除 synthetic note 并开启 airplane mode，verify 只在
+system/files 失败；实例销毁后，run B 从同一 v1 启动，`20260830T080841Z_verify.json` 再次六域全 true，
+且 note 恢复、airplane=0。这证明 run overlay 没有回写基线。上述是环境 seed/snapshot 验收，不是 Luna
+遍历、图质量、Capability 或指令采集证据。

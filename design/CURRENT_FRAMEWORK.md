@@ -851,6 +851,8 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 `-read-only -no-snapshot-save` overlay 上显式加载该 snapshot，空值保持旧启动行为。启动或复用
 目标 serial 时必须由 emulator console 返回精确 AVD 名；端口被其他 AVD 占用时在连接 controller 前
 fail closed。GUITRAVERSE wrapper 只接受 `guitraverse_mobile_seed_vN`，且从不添加 `--clean_start`。
+js1 的 `guitraverse_mobile_seed_v1` 已完成六域 seed、snapshot listed 和两次 read-only overlay 隔离
+live 验收；它仍只是可复现环境入口，不是任何应用遍历、Capability 或 Luna-only acceptance 结论。
 Android 前台归属先检查顶部 Activity；若功能流委托给另一系统 Activity，则只在该 Activity 仍位于
 以目标应用为 affinity/root 的当前前台 task 时继续。切换到另一个 task 才视为离开应用，不维护
 应用或系统组件白名单。

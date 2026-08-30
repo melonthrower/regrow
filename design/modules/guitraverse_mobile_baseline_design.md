@@ -16,7 +16,9 @@ post-fix v1 Clock smoke 已验证该缺口关闭：全屏提示成为 `target_ap
 before/after 的真实 a3，一次完成 s3->s1；没有 external loop。run 在 20 actions 后以 action_limit/
 partial 结束，3 Page、13 State、17 Region、13 Transition、bundle compiled、10 Capability，仍有 13 个
 pending/parameter gap，不能作为完整 Clock 遍历。该 run 另暴露 Android 非 ASCII 部分输入被误结算，
-已完成离线 delivery-error 修复；post-fix 最小验证仍待执行。
+已完成 delivery-error 修复；js1 read-only 5612 最小 live probe 返回
+`input_text_unsupported_non_ascii` 且前后截图哈希一致，证明没有 tap/clear/部分输入。该 probe 不是
+真实文本任务的 Luna 轨迹验收。
 
 ## 1. 目标
 

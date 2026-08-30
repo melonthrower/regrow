@@ -218,6 +218,8 @@ Android read-only 实例统一增加 `-feature -Vulkan`（禁用 Vulkan feature�
 Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、clear 或输入前缀；错误码
 `input_text_unsupported_non_ascii` 随本次 `env.step()` observation 返回给模块化 runtime。ASCII 输入、
 默认 clear-before-replace 与其他平台输入路径不变。
+js1 最小 live probe 在 v1 read-only 实例上请求非 ASCII input，收到该错误码且 before/after screenshot
+SHA-256 相同；该证据只验证投递前拒绝，不证明应用内任意 Unicode 输入需求已得到替代支持。
 
 ## Local deployment entry
 

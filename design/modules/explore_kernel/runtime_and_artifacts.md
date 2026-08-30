@@ -107,6 +107,11 @@ out-of-band data-preserving process restart。该动作复用入口注入的 `re
 也不写 Capability；旧 Task/Operation 与失败 Attempt 保留，下一轮只清 confirmed-frame 绑定并使用重启后的
 fresh screenshot。相同任务至多使用一次这种进程重启。
 
+若 system scope 已为 `target`、模型却上报 `external_app`，runtime 不执行模型 action，也不把当前画面
+送入 external recovery；它保存 `model_external_scope_conflict_rejected` 并要求下一轮按目标应用 active
+surface 重报。连续三次仍冲突则以 `model_scope_conflict_exhausted/partial` 有界停止，避免同一截图持续
+调用模型。真正的 system scope `external` 保持既有恢复合同。
+
 ## 当前产物
 
 - `exploration_ledger.json`：`modular_exploration.v5` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、

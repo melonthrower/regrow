@@ -77,6 +77,11 @@ wait 只在截图明确显示加载、倒计时、扫描或异步进度时使用
 确认、界面明确手势和平台 Back。外部登录、添加账号、账号选择和身份授权入口只登记为 `defer`，
 绝不执行；阻断核心功能时 Operation reason 写 `external_auth_required`，形成可读 gap，而不是点击登录。
 
+动态状态栏的 system scope 是应用归属权威信号。`target` 表示顶部 Activity/窗口已经由框架确认属于目标
+应用；系统风格全屏教学、screensaver、onboarding 或权限说明不能仅凭外观改报 `external_app`，模型仍须
+填写 `target_app` 并处理当前 active surface。`external` 才进入非图恢复。该规则不把外部包白名单化，
+也不允许模型用截图覆盖系统包/窗口证据。
+
 ## pending 回填
 
 模型必须精确回填 `attempt_ref`，但只报告已完成的 owner 动作和功能信息：

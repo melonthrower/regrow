@@ -856,6 +856,9 @@ live 验收；它仍只是可复现环境入口，不是任何应用遍历、Cap
 Android 前台归属先检查顶部 Activity；若功能流委托给另一系统 Activity，则只在该 Activity 仍位于
 以目标应用为 affinity/root 的当前前台 task 时继续。切换到另一个 task 才视为离开应用，不维护
 应用或系统组件白名单。
+模块化主 Agent 不能用视觉风格覆盖该系统事实：system scope 已确认 `target` 而模型填
+`external_app` 时，runtime 只返回纠正、不执行 external recovery；连续三次冲突以
+`model_scope_conflict_exhausted/partial` 收束。
 动作后仍无截图不再直接等同于应用崩溃：运行时先执行一次平台返回并重新观察；若恢复到目标应用，
 只把该来源入口记为 `unobservable_surface` 并继续其他 frontier，若仍不可观察才进入既有有界
 relaunch/失败关闭路径。空帧本身永不登记为 State。

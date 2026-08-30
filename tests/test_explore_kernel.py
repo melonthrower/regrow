@@ -5672,6 +5672,99 @@ def test_runtime_stops_after_repeated_external_recovery_without_model_calls(
     )
 
 
+def test_system_target_scope_rejects_model_external_label_without_recovery(
+    tmp_path,
+):
+    external = _turn(screen=None)
+    external["app_scope"] = "external_app"
+    external["strategy"] = "把全屏提示误判为外部界面。"
+    target = _turn(
+        screen=_new_screen(),
+        page_report=_report(include_start=False),
+        finish=True,
+    )
+    agent = _Agent([(external, False), (target, False)])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="android_clock",
+        platform="android",
+        output_root=str(tmp_path),
+        agent=agent,
+        max_actions=0,
+    )
+
+    class _TargetScope:
+        last_reason = "Android 前景包：com.google.android.deskclock"
+
+        def __init__(self):
+            self.recoveries = 0
+
+        @staticmethod
+        def check():
+            return "target"
+
+        def recover(self):
+            self.recoveries += 1
+            return env._get_obs()
+
+    scope = _TargetScope()
+    runtime.scope = scope
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert scope.recoveries == 0
+    assert env.actions == []
+    assert "系统前景已确认属于目标应用" in agent.contexts[1]["状态栏"]
+    assert any(
+        item["kind"] == "model_external_scope_conflict_rejected"
+        for item in runtime.ledger.events
+    )
+
+
+def test_prompt_follows_framework_target_scope_for_system_style_surfaces():
+    assert "系统前景归属为 target" in MAIN_SYSTEM_PROMPT
+    assert "仍必须填写 target_app" in MAIN_SYSTEM_PROMPT
+
+
+def test_repeated_model_external_label_on_target_scope_stops_bounded(
+    tmp_path,
+):
+    external = _turn(screen=None)
+    external["app_scope"] = "external_app"
+    target = _turn(
+        screen=_new_screen(), page_report=_report(include_start=False),
+        finish=True)
+    agent = _Agent([
+        (external, False), (external, False), (external, False),
+        (target, False),
+    ])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(
+        env=env, app_name="android_clock", platform="android",
+        output_root=str(tmp_path), agent=agent, max_actions=0)
+
+    class _TargetScope:
+        last_reason = "Android 前景包：com.google.android.deskclock"
+
+        @staticmethod
+        def check():
+            return "target"
+
+        @staticmethod
+        def recover():
+            raise AssertionError("target-owned surface must not recover as external")
+
+    runtime.scope = _TargetScope()
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "partial"
+    assert result.stop_reason == "model_scope_conflict_exhausted"
+    assert runtime.model_turns == 3
+
+
 def test_android_scope_uses_actual_foreground_package():
     class _Controller:
         def foreground_package(self):

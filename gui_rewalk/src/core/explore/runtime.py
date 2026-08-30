@@ -123,6 +123,7 @@ class ExplorationRuntime:
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.external_recovery_attempts = 0
+        self.model_scope_conflicts = 0
         self.restart_recovery_task_id = ""
         self.restarted_recovery_task_ids: set[str] = set()
         self.resume_error = ""
@@ -2066,6 +2067,28 @@ class ExplorationRuntime:
             if task is not None:
                 task.strategy = turn.strategy
 
+            if system_scope == "target" and turn.app_scope == "external_app":
+                self.model_scope_conflicts += 1
+                self.ledger.event(
+                    "model_external_scope_conflict_rejected",
+                    conflict_count=self.model_scope_conflicts,
+                    reason=self.scope.last_reason,
+                    screenshot_ref=frame_ref,
+                )
+                if self.model_scope_conflicts >= 3:
+                    stop_reason = "model_scope_conflict_exhausted"
+                    self.artifacts.checkpoint(self.ledger)
+                    break
+                self.correction = (
+                    "系统前景已确认属于目标应用；即使界面使用系统风格、全屏"
+                    "教学提示或 screensaver 外观，也必须填写 target_app，并把"
+                    "当前最前景可见内容作为目标应用 surface 处理。不要再次"
+                    "填写 external_app。"
+                )
+                self.artifacts.checkpoint(self.ledger)
+                observation = self.env._get_obs() or observation
+                continue
+            self.model_scope_conflicts = 0
             if system_scope == "external" or turn.app_scope == "external_app":
                 try:
                     self._settle_pending(

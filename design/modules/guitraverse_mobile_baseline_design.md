@@ -6,6 +6,12 @@
 snapshot-at-boot，并在 js1 专用 Android 13 AVD 上完成六域 live seed 与两个 read-only 实例隔离验收。
 修改后框架的 Luna Clock smoke、多应用遍历和无监督 Luna-only acceptance 仍未完成。
 
+第一次 v1 Clock smoke 已运行但失败：系统事实确认
+`com.google.android.deskclock/.ScreensaverActivity` 属于目标包，Luna 却连续把系统风格全屏教学提示写成
+`external_app`；旧 runtime 丢弃其 `Got it` action 并反复 Back/recover。run 由 Codex 为避免调用浪费而
+停止，只有 2 Attempt/1 Transition，无 completion，不能当作遍历证据。对应 system-scope 冲突门禁已完成
+离线修复，新的 saved-frame probe 和 live 重跑待执行。
+
 ## 1. 目标
 
 GUITRAVERSE 的每次应用遍历和每条新指令采集都从同一个可复现、无真实个人数据的完整移动端基线开始。

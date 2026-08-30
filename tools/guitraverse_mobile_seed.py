@@ -539,23 +539,56 @@ def _apply_contacts(manifest: SeedManifest, adb: AdbClient) -> None:
     existing = adb.run(
         "shell", "content", "query", "--uri", "content://contacts/phones/",
         "--projection", "display_name:number", check=False)
+    phone_rows = adb.run(
+        "shell", "content", "query", "--uri",
+        "content://com.android.contacts/data/phones", "--projection",
+        "raw_contact_id:display_name:number", check=False)
+    used_raw_ids = set(re.findall(r"raw_contact_id=(\d+)", phone_rows))
     for contact in manifest.contacts:
         if contact.name in existing and contact.number in existing:
             continue
-        adb.run(
-            "shell", "content", "insert", "--uri",
-            "content://com.android.contacts/raw_contacts",
-            "--bind", "account_name:s:GUITRAVERSE",
-            "--bind", "account_type:s:LOCAL",
-        )
         raw = adb.run(
             "shell", "content", "query", "--uri",
-            "content://com.android.contacts/raw_contacts", "--projection", "_id",
-            "--sort", "_id DESC", check=False)
-        match = re.search(r"_id=(\d+)", raw)
-        if match is None:
-            raise DeviceGuardError("contact provider did not return a raw contact id")
-        raw_id = match.group(1)
+            "content://com.android.contacts/raw_contacts", "--projection",
+            "_id:account_name:account_type", check=False)
+        raw_ids = {
+            match.group(1)
+            for line in raw.splitlines()
+            if "account_name=GUITRAVERSE" in line
+            for match in [re.search(r"_id=(\d+)", line)]
+            if match is not None
+        }
+        unused = sorted(raw_ids - used_raw_ids, key=int)
+        if unused:
+            raw_id = unused[0]
+        else:
+            inserted = adb.run(
+                "shell", "content", "insert", "--uri",
+                "content://com.android.contacts/raw_contacts",
+                "--bind", "account_name:s:GUITRAVERSE",
+                "--bind", "account_type:s:LOCAL",
+            )
+            match = re.search(r"raw_contacts/(\d+)", inserted)
+            if match is not None:
+                raw_id = match.group(1)
+            else:
+                refreshed = adb.run(
+                    "shell", "content", "query", "--uri",
+                    "content://com.android.contacts/raw_contacts", "--projection",
+                    "_id:account_name:account_type", check=False)
+                refreshed_ids = {
+                    item.group(1)
+                    for line in refreshed.splitlines()
+                    if "account_name=GUITRAVERSE" in line
+                    for item in [re.search(r"_id=(\d+)", line)]
+                    if item is not None
+                }
+                new_ids = sorted(
+                    refreshed_ids - raw_ids - used_raw_ids, key=int)
+                if not new_ids:
+                    raise DeviceGuardError(
+                        "contact provider did not return a raw contact id")
+                raw_id = new_ids[-1]
         adb.run(
             "shell", "content", "insert", "--uri",
             "content://com.android.contacts/data",
@@ -571,6 +604,8 @@ def _apply_contacts(manifest: SeedManifest, adb: AdbClient) -> None:
             "--bind", f"data1:s:{contact.number}",
             "--bind", "data2:i:2",
         )
+        used_raw_ids.add(raw_id)
+        existing += f"\n{contact.name} {contact.number}"
 
 
 def _push_assets(manifest: SeedManifest, adb: AdbClient, assets: Mapping[str, Path]) -> None:

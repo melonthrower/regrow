@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import json
 import subprocess
 from pathlib import Path
@@ -23,6 +24,7 @@ from tools.guitraverse_mobile_seed import (
     preflight_device,
     save_snapshot,
     verify_seed,
+    _apply_contacts,
     _apply_system,
     _local_assets,
 )
@@ -199,6 +201,41 @@ def test_system_seed_uses_android_connectivity_command_not_protected_broadcast(
     assert ("shell", "cmd", "connectivity", "airplane-mode", "disable") in commands
     assert not any(command[:3] == ("shell", "am", "broadcast")
                    for command in commands)
+
+
+def test_contact_seed_reuses_existing_guitraverse_raw_row_without_sort_query(
+    tmp_path,
+):
+    manifest = load_manifest(_write_manifest(tmp_path, _payload()))
+    manifest = replace(manifest, contacts=manifest.contacts[:1])
+
+    class _ContactRun:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, argv, **_kwargs):
+            call = tuple(str(item) for item in argv)
+            self.calls.append(call)
+            args = call[3:]
+            if (args[:3] == ("shell", "content", "query")
+                    and "contacts/phones" in " ".join(args)):
+                stdout = "No result found.\n"
+            elif (args[:3] == ("shell", "content", "query")
+                    and "raw_contacts" in " ".join(args)):
+                assert "--sort" not in args
+                stdout = "Row: 0 _id=1, account_name=GUITRAVERSE\n"
+            elif (args[:3] == ("shell", "content", "insert")
+                    and args[4] == "content://com.android.contacts/raw_contacts"):
+                raise AssertionError("existing unused raw contact should be reused")
+            else:
+                stdout = "Inserted row.\n"
+            return subprocess.CompletedProcess(call, 0, stdout, "")
+
+    fake = _ContactRun()
+    _apply_contacts(manifest, _client(fake))
+
+    rendered = [" ".join(call) for call in fake.calls]
+    assert any("raw_contact_id:i:1" in command for command in rendered)
 
 
 class _FakeRun:

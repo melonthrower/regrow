@@ -151,6 +151,10 @@ AVD 名为 `guitraverse_mobile_seed`。`apply` 使用系统 Contacts/SMS/Calenda
 这些接线目前只有 fake-ADB 边界和真实本地 `plan` 证据；provider 权限、包名和写入结果必须在专用
 writable AVD 上逐项 live 验证，失败时不能保存基线 snapshot。
 
+Android 13 fresh AVD 可能不设置 `persist.sys.locale`，但仍以 `ro.product.locale` 提供产品 locale。
+preflight 先读 persist，空值时只读回退 product；两者都不等于 manifest 的 `en-US` 才拒绝。工具不会
+为了通过守卫去修改 locale。
+
 ## 8. 验收
 
 ### 离线

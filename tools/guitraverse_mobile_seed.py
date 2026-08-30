@@ -378,6 +378,8 @@ def preflight_device(manifest: SeedManifest, adb: AdbClient) -> DeviceIdentity:
     if not booted:
         raise DeviceGuardError("emulator boot is incomplete")
     locale = adb.run("shell", "getprop", "persist.sys.locale").strip()
+    if not locale:
+        locale = adb.run("shell", "getprop", "ro.product.locale").strip()
     if locale != manifest.system.locale:
         raise DeviceGuardError(
             f"locale mismatch: expected {manifest.system.locale}, got {locale or 'unknown'}")

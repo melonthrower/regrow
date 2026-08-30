@@ -175,9 +175,18 @@ def test_manifest_digest_and_plan_are_deterministic(tmp_path):
 
 
 class _FakeRun:
-    def __init__(self, *, avd_name="guitraverse_mobile_seed", missing_package=""):
+    def __init__(
+        self,
+        *,
+        avd_name="guitraverse_mobile_seed",
+        missing_package="",
+        persist_locale="en-US",
+        product_locale="en-US",
+    ):
         self.avd_name = avd_name
         self.missing_package = missing_package
+        self.persist_locale = persist_locale
+        self.product_locale = product_locale
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, argv, **_kwargs):
@@ -193,7 +202,9 @@ class _FakeRun:
         elif args == ("shell", "getprop", "sys.boot_completed"):
             stdout = "1\n"
         elif args == ("shell", "getprop", "persist.sys.locale"):
-            stdout = "en-US\n"
+            stdout = f"{self.persist_locale}\n"
+        elif args == ("shell", "getprop", "ro.product.locale"):
+            stdout = f"{self.product_locale}\n"
         elif args[:3] == ("shell", "pm", "path"):
             package = args[3]
             if package == self.missing_package:
@@ -267,6 +278,17 @@ def test_wrong_avd_or_missing_package_stops_before_first_mutation(tmp_path):
     with pytest.raises(DeviceGuardError, match="required package"):
         preflight_device(manifest, _client(missing))
     assert not any(" put " in " ".join(call) for call in missing.calls)
+
+
+def test_preflight_uses_product_locale_when_fresh_avd_has_no_persist_locale(
+    tmp_path,
+):
+    manifest = load_manifest(_write_manifest(tmp_path, _payload()))
+    fresh_avd = _FakeRun(persist_locale="", product_locale="en-US")
+
+    identity = preflight_device(manifest, _client(fresh_avd))
+
+    assert identity.locale == "en-US"
 
 
 def test_verify_is_read_only_and_checks_every_seed_domain(tmp_path):

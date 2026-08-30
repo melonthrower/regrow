@@ -236,6 +236,8 @@ def test_contact_seed_reuses_existing_guitraverse_raw_row_without_sort_query(
 
     rendered = [" ".join(call) for call in fake.calls]
     assert any("raw_contact_id:i:1" in command for command in rendered)
+    assert any("data1:s:'GUITRAVERSE Seed Alice'" in command
+               for command in rendered)
 
 
 class _FakeRun:

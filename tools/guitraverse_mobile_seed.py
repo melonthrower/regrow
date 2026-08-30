@@ -14,6 +14,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -399,6 +400,10 @@ def _query_ok(output: str, expected: Iterable[str]) -> bool:
     return all(str(item).casefold() in normalized for item in expected)
 
 
+def _content_bind(column: str, value_type: str, value: Any) -> str:
+    return f"{column}:{value_type}:{shlex.quote(str(value))}"
+
+
 def verify_seed(manifest: SeedManifest, adb: AdbClient) -> dict[str, Any]:
     identity = preflight_device(manifest, adb)
     errors: list[str] = []
@@ -565,8 +570,8 @@ def _apply_contacts(manifest: SeedManifest, adb: AdbClient) -> None:
             inserted = adb.run(
                 "shell", "content", "insert", "--uri",
                 "content://com.android.contacts/raw_contacts",
-                "--bind", "account_name:s:GUITRAVERSE",
-                "--bind", "account_type:s:LOCAL",
+                "--bind", _content_bind("account_name", "s", "GUITRAVERSE"),
+                "--bind", _content_bind("account_type", "s", "LOCAL"),
             )
             match = re.search(r"raw_contacts/(\d+)", inserted)
             if match is not None:
@@ -592,17 +597,19 @@ def _apply_contacts(manifest: SeedManifest, adb: AdbClient) -> None:
         adb.run(
             "shell", "content", "insert", "--uri",
             "content://com.android.contacts/data",
-            "--bind", f"raw_contact_id:i:{raw_id}",
-            "--bind", "mimetype:s:vnd.android.cursor.item/name",
-            "--bind", f"data1:s:{contact.name}",
+            "--bind", _content_bind("raw_contact_id", "i", raw_id),
+            "--bind", _content_bind(
+                "mimetype", "s", "vnd.android.cursor.item/name"),
+            "--bind", _content_bind("data1", "s", contact.name),
         )
         adb.run(
             "shell", "content", "insert", "--uri",
             "content://com.android.contacts/data",
-            "--bind", f"raw_contact_id:i:{raw_id}",
-            "--bind", "mimetype:s:vnd.android.cursor.item/phone_v2",
-            "--bind", f"data1:s:{contact.number}",
-            "--bind", "data2:i:2",
+            "--bind", _content_bind("raw_contact_id", "i", raw_id),
+            "--bind", _content_bind(
+                "mimetype", "s", "vnd.android.cursor.item/phone_v2"),
+            "--bind", _content_bind("data1", "s", contact.number),
+            "--bind", _content_bind("data2", "i", 2),
         )
         used_raw_ids.add(raw_id)
         existing += f"\n{contact.name} {contact.number}"
@@ -641,15 +648,17 @@ def _calendar_id(adb: AdbClient) -> str:
         "&account_name=GUITRAVERSE&account_type=LOCAL"
     )
     adb.run(
-        "shell", "content", "insert", "--uri", uri,
-        "--bind", "account_name:s:GUITRAVERSE",
-        "--bind", "account_type:s:LOCAL",
-        "--bind", "name:s:GUITRAVERSE",
-        "--bind", "calendar_displayName:s:GUITRAVERSE",
-        "--bind", "calendar_color:i:-12627531",
-        "--bind", "calendar_access_level:i:700",
-        "--bind", "ownerAccount:s:GUITRAVERSE",
-        "--bind", "visible:i:1", "--bind", "sync_events:i:1",
+        "shell", "content", "insert", "--uri", shlex.quote(uri),
+        "--bind", _content_bind("account_name", "s", "GUITRAVERSE"),
+        "--bind", _content_bind("account_type", "s", "LOCAL"),
+        "--bind", _content_bind("name", "s", "GUITRAVERSE"),
+        "--bind", _content_bind(
+            "calendar_displayName", "s", "GUITRAVERSE"),
+        "--bind", _content_bind("calendar_color", "i", -12627531),
+        "--bind", _content_bind("calendar_access_level", "i", 700),
+        "--bind", _content_bind("ownerAccount", "s", "GUITRAVERSE"),
+        "--bind", _content_bind("visible", "i", 1),
+        "--bind", _content_bind("sync_events", "i", 1),
     )
     output = adb.run(
         "shell", "content", "query", "--uri",
@@ -678,11 +687,13 @@ def _apply_calendar(manifest: SeedManifest, adb: AdbClient) -> None:
         adb.run(
             "shell", "content", "insert", "--uri",
             "content://com.android.calendar/events",
-            "--bind", f"calendar_id:i:{calendar_id}",
-            "--bind", f"title:s:{event.title}",
-            "--bind", f"dtstart:l:{round(start.timestamp() * 1000)}",
-            "--bind", f"dtend:l:{round(end.timestamp() * 1000)}",
-            "--bind", "eventTimezone:s:UTC",
+            "--bind", _content_bind("calendar_id", "i", calendar_id),
+            "--bind", _content_bind("title", "s", event.title),
+            "--bind", _content_bind(
+                "dtstart", "l", round(start.timestamp() * 1000)),
+            "--bind", _content_bind(
+                "dtend", "l", round(end.timestamp() * 1000)),
+            "--bind", _content_bind("eventTimezone", "s", "UTC"),
         )
 
 

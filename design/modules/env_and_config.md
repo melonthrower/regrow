@@ -186,6 +186,18 @@ prompt 和截图像素全部一致的原始回复，因此 prompt 修改会自�
 桌面 `APP_SEED_FILE` 是 best-effort：guest 生成脚本必须在 controller 输出中明确返回 `seed_ok`，生命周期才把种子路径附加到
 启动命令；`seed_fail`、空输出或不支持的文件类型都回退为只启动应用本体，不能把不存在的路径传给应用并制造错误页。
 
+## GUITRAVERSE 移动开发基线
+
+`data/dev_seed/guitraverse_mobile_seed_v1.yaml` 是当前合成移动 seed 真值，
+`tools/guitraverse_mobile_seed.py` 提供 `plan/apply/verify/snapshot-save/snapshot-load`。工具只接受
+`emulator-<port>` 和专用 `guitraverse_mobile_seed` AVD；写操作的确认串必须与版本化 profile/snapshot
+完全一致。它在写入前核对 boot、locale 和 required package；普通遍历恢复仍只使用
+`restart_app_preserving_data()`，不会调用该 seed 工具或 `pm clear`。
+
+seed 报告写到 `artifacts/guitraverse_seed_reports/<profile>/`，不进入 traversal run root、Attempt、
+Capability 或指令轨迹。当前只有 manifest/fake-ADB/plan 的离线验证；真实 provider 写入和 whole-AVD
+恢复仍须单独 live 验收。
+
 ## Local deployment entry
 
 `run_local_visual.ps1` is the portable Windows launcher for the active desktop

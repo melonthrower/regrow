@@ -1,0 +1,63 @@
+schema: guitraverse.mobile_seed.v1
+profile: guitraverse_mobile_seed_v1
+avd_name: guitraverse_mobile_seed
+snapshot_name: guitraverse_mobile_seed_v1
+required_packages:
+  - com.android.providers.contacts
+  - com.android.providers.telephony
+  - com.android.providers.calendar
+  - com.google.android.providers.media.module
+  - com.google.android.documentsui
+system:
+  airplane_mode: false
+  wifi: true
+  rotation: portrait
+  locale: en-US
+contacts:
+  - name: GUITRAVERSE Seed Alice
+    number: "5550101"
+  - name: GUITRAVERSE Seed Bob
+    number: "5550102"
+files:
+  - path: Download/guitraverse_seed_note.txt
+    kind: text
+    content: |
+      GUITRAVERSE synthetic seed note.
+      Review the app traversal map at 3 PM.
+  - path: Documents/guitraverse_seed_document.pdf
+    kind: pdf
+    title: GUITRAVERSE Seed Document
+  - path: Pictures/guitraverse_seed_image.png
+    kind: image
+    title: GUITRAVERSE Seed Image
+  - path: Music/guitraverse_seed_audio.mp3
+    kind: audio
+    title: GUITRAVERSE Seed Tone
+messages:
+  - from: "5550101"
+    body: Seed meeting moved to 3 PM
+  - from: "5550102"
+    body: Seed photo received
+calendar:
+  - title: GUITRAVERSE Seed Team Meeting
+    offset_days: 0
+    hour: 15
+    duration_minutes: 60
+  - title: GUITRAVERSE Seed Appointment
+    offset_days: 1
+    hour: 10
+    duration_minutes: 30
+  - title: GUITRAVERSE Seed Weekend Plan
+    offset_days: 7
+    hour: 11
+    duration_minutes: 90
+photos:
+  - path: DCIM/Camera/guitraverse_seed_landscape.jpg
+    label: GUITRAVERSE Seed Landscape
+    color: "#3f6f8f"
+  - path: Pictures/guitraverse_seed_receipt.png
+    label: GUITRAVERSE Seed Receipt
+    color: "#8f6f3f"
+  - path: DCIM/Camera/guitraverse_seed_people.jpg
+    label: GUITRAVERSE Seed People
+    color: "#6f3f8f"

@@ -2,7 +2,8 @@
 
 日期：2026-08-30
 
-状态：用户已批准目标与命名；本文待用户复核后实施。
+状态：用户已批准目标与命名；2026-08-30 已实现干扰恢复、manifest、离线 plan/verify、受保护
+apply/snapshot 命令，live seed 与 whole-snapshot 隔离验收仍未执行。
 
 ## 1. 目标
 
@@ -143,6 +144,13 @@ Seed 内容至少覆盖：空/非空列表、搜索、详情、选择、编辑�
 `plan` 和 `verify` 默认只读；`apply` 只允许显式 serial、专用 writable AVD 和显式 `--confirm-apply`。
 任何 package/AVD/serial 与计划不一致时，在写入前停止。
 
+当前 `tools/guitraverse_mobile_seed.py` 的确认参数必须精确等于
+`guitraverse_mobile_seed_v1`，只接受本机 `emulator-<port>` serial，并通过 emulator console 核对
+AVD 名为 `guitraverse_mobile_seed`。`apply` 使用系统 Contacts/SMS/Calendar/MediaStore provider 和
+精确 `/sdcard` 合成路径；不调用 AndroidWorld task `initialize_task()`，也不执行 `pm clear`。
+这些接线目前只有 fake-ADB 边界和真实本地 `plan` 证据；provider 权限、包名和写入结果必须在专用
+writable AVD 上逐项 live 验证，失败时不能保存基线 snapshot。
+
 ## 8. 验收
 
 ### 离线
@@ -172,3 +180,6 @@ Seed 内容至少覆盖：空/非空列表、搜索、详情、选择、编辑�
 5. whole-AVD snapshot runner；
 6. 专用模拟器 live seed + restore 验收；
 7. 用新基线重新遍历 Clock、Contacts、Files、Messages、Calendar，再扩展其他应用。
+
+截至 2026-08-30：1-4 已完成离线实现与聚焦测试；5 的受保护 snapshot-save/load 命令已在 seed
+工具内实现，但遍历 CLI 的显式 snapshot-at-boot 和只读 runner 尚待下一步；6-7 尚未开始。

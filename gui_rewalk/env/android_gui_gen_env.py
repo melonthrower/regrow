@@ -457,8 +457,13 @@ class AndroidGUIGenEnv(gym.Env):
             time.sleep(3)
         if self.action_space == "gen_data":
             self.controller.execute_gui_action(action_json_dict)
+        action_error = str(
+            getattr(self.controller, "last_action_error", "") or "")
         time.sleep(pause)
-        return self._get_obs()
+        observation = self._get_obs()
+        if action_error:
+            observation["action_error"] = action_error
+        return observation
 
     def close(self):
         try:

@@ -113,6 +113,7 @@ class ExplorationRuntime:
         )
         self.pending_attempt_id = ""
         self.pending_before = b""
+        self.pending_action_error = ""
         self.correction = ""
         self.actions_used = 0
         self.model_turns = 0
@@ -486,6 +487,8 @@ class ExplorationRuntime:
         settled_operation_refs: Sequence[str] = ()
         framework_settled = not report.outcome
         change_ratio = visible_change_ratio(self.pending_before, screenshot)
+        delivery_error = str(
+            getattr(self, "pending_action_error", "") or "")
         zero_movement_scroll = bool(
             str(attempt.action.get("kind") or "") == "scroll"
             and change_ratio is not None
@@ -496,7 +499,23 @@ class ExplorationRuntime:
             and change_ratio is not None
             and change_ratio <= UNCHANGED_CLICK_RATIO
         )
-        if zero_movement_scroll or unchanged_click:
+        if delivery_error:
+            report = replace(
+                report,
+                element_actions=(),
+                region_actions=(),
+                parameter_info=None,
+                outcome="no_effect",
+                task_result="retry",
+                visible_result=delivery_error,
+            )
+            self.ledger.event(
+                "action_delivery_error_overrode_completion",
+                attempt_id=attempt.attempt_id,
+                action_kind=str(attempt.action.get("kind") or ""),
+                error=delivery_error,
+            )
+        elif zero_movement_scroll or unchanged_click:
             report = replace(
                 report,
                 element_actions=(),
@@ -715,6 +734,7 @@ class ExplorationRuntime:
             attempt.attempt_id, None)
         self.pending_attempt_id = ""
         self.pending_before = b""
+        self.pending_action_error = ""
 
     def _settle_page_relation_false_arrival(
         self,
@@ -1984,6 +2004,8 @@ class ExplorationRuntime:
             observation = self.env._get_obs()
         else:
             observation = self.env.step(primitive, pause=2.0)
+        self.pending_action_error = str(
+            (observation or {}).get("action_error") or "")
         self.actions_used += 1
         self.pending_attempt_id = attempt_id
         self.pending_before = screenshot

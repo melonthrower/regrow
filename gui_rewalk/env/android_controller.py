@@ -128,6 +128,7 @@ class AndroidController:
         """Execute a desktop-format action dict on the Android device."""
         from android_world.env import adb_utils
 
+        self.last_action_error = ""
         action_type = action_json_dict.get("action_type")
         if action_type in ("WAIT", "FAIL", "FINISHED", "DONE", "wait"):
             return
@@ -179,6 +180,14 @@ class AndroidController:
         elif action_type == "TYPE":
             text = params.get("text", "")
             if text:
+                if (native_type == "input_text"
+                        and any(ord(char) > 127 for char in text)):
+                    self.last_action_error = (
+                        "input_text_unsupported_non_ascii")
+                    logger.error(
+                        "Android input_text rejected before delivery: "
+                        "non-ASCII text is unsupported")
+                    return
                 if (native_type == "input_text"
                         and params.get("x") is not None
                         and params.get("y") is not None):

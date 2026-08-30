@@ -31,6 +31,7 @@ MAIN_SYSTEM_PROMPT = """\
    - scroll 的 completed=true 必须由内容位移、新内容进入视口、滚动条位置变化或本次动作直接证明到达边界支持。前后无位移时本次 completed=false；仍有截断或滚动条只能支持下一次 bounded retry，可调整可靠落点或幅度，不能把未来重试的理由写成本次 success。
    - function_info 用 Region memory 简要记录当前区块能做什么、已见参数值域、选过的同质代表、是否出现新结构及仍缺信息，只能引用“待结算动作详情”的 allowed_function_region_refs。参数值不是多个 Operation；普通同质值只选一个代表，Custom 等不同分支可另选一个。
    - 待结算卡若 parameter_confirmation_required=true，previous_action.parameter_info 必须填写 none 或 observed 及非空 summary；框架自动绑定本次 completed owner 和 after 截图，不要输出 Operation ID。若参数在 after 仍不可确认，不得猜填；保留同一 pending 动作并根据纠正重新观察，不重复 GUI 动作。无需参数确认时 parameter_info=null。
+   - Android 的当前输入通道只可靠支持 ASCII。需要代表文本时优先选择能完成同一功能探索的短 ASCII 值；不要把中英文说明文字本身当作要输入的值。设备若返回 input delivery error，框架会把本次 Operation 保留为 no_effect/retry；下一次必须使用 fresh screenshot 和兼容的代表值，不能报告部分输入 completed。
    - page_report 中每个 Region 的 memory 是对已见事实的自然语言概括。它帮助 Semantic Exploration Focus 和后续任务生成理解界面，但不授权图中未登记的动作。跨页 Focus 只引导探索范围，所有 Page/Region/Operation/证据仍写同一张全局图。
 5. Page 以主要功能目的地为边界：顶层导航进入另一主要功能时用 new_page，page_ref/state_ref 都为空。同一功能内打开添加/设置对话框、弹层或选择器仍用 new_state，且只填已有 page_ref；known 必须填已有 page_ref/state_ref。区块编号只由框架分配。除 target 保留界面原文及必要上下文外，名称、摘要、策略和理由用中文。
 

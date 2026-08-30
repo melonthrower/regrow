@@ -142,6 +142,11 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   得到 4 Page、13 State、21 Region、127 Element、54 CanonicalOperation/108 local binding、
   16 Transition，`complete/gaps=[]/bundle=compiled`；11 个 Capability，21/21 Region 有 memory。
   该结果证明主框架集成可闭合，但开发期间使用过 Codex 监督，不能替代最终 Luna-only acceptance。
+- [x] js1 `guitraverse_mobile_seed_v1` 上完成一次 20-action Codex-supervised post-fix Clock smoke：
+  system target 的全屏教学提示被 Luna 正确登记为目标 Page/Region，`Got it` 形成真实 Attempt/Transition；
+  零位移 scroll 三次上限和同图 click `no_effect` 门禁获得 live 正例。run 以 action_limit/partial 结束，
+  仍有 13 个 gap，且发现非 ASCII 部分输入误结算；因此只验收对应门禁，不替代完整遍历、图质量或
+  无监督 Luna-only acceptance。
 - [x] 修正内联展开的 Region 边界：普通被动展开仍是来源 Variant；显露一组共同出现/消失、服务于单一对象且
   可独立完成任务的编辑上下文时建立独立结果 Region，来源 Element/Operation 保持原 owner。Reviewer 的候选输入
   必带进入当前 State 的真实来源 Region/Operation/visible result，不受普通候选 State 上限约束。聚焦测试为

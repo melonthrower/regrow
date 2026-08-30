@@ -64,6 +64,28 @@ def test_existing_serial_with_wrong_avd_fails_before_controller_attach():
         env._start_emulator()
 
 
+def test_android_env_step_forwards_controller_action_error(monkeypatch):
+    env = object.__new__(AndroidGUIGenEnv)
+    env.action_space = "gen_data"
+    env.is_environment_used = False
+    env._step_no = 0
+
+    class _Controller:
+        last_action_error = ""
+
+        def execute_gui_action(self, _action):
+            self.last_action_error = "input_text_unsupported_non_ascii"
+
+    env.controller = _Controller()
+    env._get_obs = lambda: {"screenshot": b"after", "terminal": None}
+    monkeypatch.setattr(
+        "gui_rewalk.env.android_gui_gen_env.time.sleep", lambda _seconds: None)
+
+    observation = env.step({"action_type": "input_text", "text": "闹钟"})
+
+    assert observation["action_error"] == "input_text_unsupported_non_ascii"
+
+
 def test_traversal_cli_accepts_explicit_android_snapshot(monkeypatch):
     monkeypatch.setattr(sys, "argv", [
         "run_visual_traversal.py",

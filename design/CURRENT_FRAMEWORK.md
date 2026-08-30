@@ -178,6 +178,8 @@ Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派�
 前后无可见位移时，即使模型报告 completed owner 也由 runtime 覆盖为 `no_effect`，Operation 保持开放；
 仍有截断可支持换落点或幅度的 bounded retry。Android `input_text` 默认清空后替换；明显的 `0..1`
 小数坐标不再被当作 `point_1000` 接受。
+Android 非 ASCII `input_text` 也在 tap/clear 前确定性拒绝，并通过 action delivery error 覆盖模型
+completion 为 `no_effect/retry`；避免只输入 ASCII 前缀却把 Operation 标成 verified。
 任何 `execute/route/survey/recover` 成功动作只要落到不同且已接受的目标 State，都保存关联该
 `attempt_ref` 的 Transition；内部 purpose 不再让 survey/recover 产生断链。
 pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，

@@ -46,6 +46,10 @@ click 的完成报告也不能覆盖完全相同的应用内容证据：变化�
 completed owner，把 Attempt 记为 `no_effect`，Operation 保持 active。下一次必须使用 fresh screenshot
 重新定位并显著改变点位；同一 Operation 第二次真实执行仍无效果时，以 grounding 或应用校验 failed gap
 收束，不继续消耗通用十二动作预算。两次失败 Attempt 的 before/action/after 都保留。
+平台动作投递错误同样先于 owner settlement。Android `input_text` 若含当前输入通道不支持的非 ASCII，
+controller 在点击/清空/输入前拒绝，environment 把 `action_error` 随 after observation 返回；runtime 清空
+completed owner 并把 Attempt 记为 `no_effect/retry`，Operation 保持 active。下一次可用 fresh frame 和
+ASCII 代表值重做；第二次同 Operation 仍失败沿用 no-effect gap 上限，不能把部分输入写成 success。
 
 一次动作如果点击了另一个已登记 owner，Attempt/History 仍归当前 Focus Task，真实 owner 由
 `action.operation_ref` 保存；实际 Operation 可被顺手结算，原 Focus Task 保持 active。正式 bundle

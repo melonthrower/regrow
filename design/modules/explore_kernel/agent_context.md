@@ -82,6 +82,10 @@ wait 只在截图明确显示加载、倒计时、扫描或异步进度时使用
 填写 `target_app` 并处理当前 active surface。`external` 才进入非图恢复。该规则不把外部包白名单化，
 也不允许模型用截图覆盖系统包/窗口证据。
 
+Android 参数代表输入优先使用短 ASCII 值。当前 AndroidWorld 输入通道会把非 ASCII 词归一化为空或
+丢失字符，因此中文说明文字不能直接当作 action.text。设备 delivery error 后，模型下一轮只能根据 fresh
+frame 改用兼容代表值或保留 gap，不能把已出现的 ASCII 前缀当作完整输入。
+
 ## pending 回填
 
 模型必须精确回填 `attempt_ref`，但只报告已完成的 owner 动作和功能信息：

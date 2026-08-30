@@ -12,6 +12,12 @@ snapshot-at-boot，并在 js1 专用 Android 13 AVD 上完成六域 live seed �
 停止，只有 2 Attempt/1 Transition，无 completion，不能当作遍历证据。对应 system-scope 冲突门禁已完成
 离线修复，新的 saved-frame probe 和 live 重跑待执行。
 
+post-fix v1 Clock smoke 已验证该缺口关闭：全屏提示成为 `target_app` 的 p2/s3/r6，`Got it` 是带
+before/after 的真实 a3，一次完成 s3->s1；没有 external loop。run 在 20 actions 后以 action_limit/
+partial 结束，3 Page、13 State、17 Region、13 Transition、bundle compiled、10 Capability，仍有 13 个
+pending/parameter gap，不能作为完整 Clock 遍历。该 run 另暴露 Android 非 ASCII 部分输入被误结算，
+已完成离线 delivery-error 修复；post-fix 最小验证仍待执行。
+
 ## 1. 目标
 
 GUITRAVERSE 的每次应用遍历和每条新指令采集都从同一个可复现、无真实个人数据的完整移动端基线开始。

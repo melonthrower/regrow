@@ -215,6 +215,10 @@ Android read-only 实例统一增加 `-feature -Vulkan`（禁用 Vulkan feature�
 合同一致，避免 VLC/snapshot 因 Vulkan 状态不一致而不可保存或加载；软件 GPU 仍为
 `swiftshader_indirect`。
 
+Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、clear 或输入前缀；错误码
+`input_text_unsupported_non_ascii` 随本次 `env.step()` observation 返回给模块化 runtime。ASCII 输入、
+默认 clear-before-replace 与其他平台输入路径不变。
+
 ## Local deployment entry
 
 `run_local_visual.ps1` is the portable Windows launcher for the active desktop

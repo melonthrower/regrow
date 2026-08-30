@@ -112,6 +112,11 @@ fresh screenshot。相同任务至多使用一次这种进程重启。
 surface 重报。连续三次仍冲突则以 `model_scope_conflict_exhausted/partial` 有界停止，避免同一截图持续
 调用模型。真正的 system scope `external` 保持既有恢复合同。
 
+Android controller 的确定性投递失败通过 observation `action_error` 进入同一 pending Attempt。runtime
+在 settlement 前以 `action_delivery_error_overrode_completion` 覆盖模型 completed owner，并清空该
+Attempt 的完成数组；失败不是新 State/Transition，也不改写为 grounding success。该字段只属于当前
+真实动作，下一动作开始时 controller 重置，不污染后续 observation。
+
 ## 当前产物
 
 - `exploration_ledger.json`：`modular_exploration.v5` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、

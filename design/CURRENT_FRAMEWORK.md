@@ -867,6 +867,11 @@ Luna-only acceptance 证据。其余 App dataset 仍是待与 snapshot 全量对
 未绑定该 manifest digest，16/16 GUI smoke 也不自动证明每个 shape tag 均已满足。
 Android read-only emulator 同时固定 `-gpu swiftshader_indirect -feature -Vulkan`，与 seeded snapshot
 的图形模式一致。
+显式 named-snapshot run 把 ADB 中 `device/offline/unauthorized` 等任一同 serial 记录都视为占用；该 run
+只能使用自己新启动的 read-only overlay，并在正常 close 或 boot timeout 时终止自己持有的 emulator
+`Popen`。重复 close 不按 serial 杀进程；普通无 snapshot run 的默认保留行为不变。
+该边界来自 v2 并发启动现场：两个实例在动作 0 前持续 offline 并超时，旧构造异常留下 QEMU；它们单独
+归类为 environment failure，不计作 Luna/App/图失败。
 Android 前台归属先检查顶部 Activity；若功能流委托给另一系统 Activity，则只在该 Activity 仍位于
 以目标应用为 affinity/root 的当前前台 task 时继续。切换到另一个 task 才视为离开应用，不维护
 应用或系统组件白名单。

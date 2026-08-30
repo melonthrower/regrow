@@ -182,6 +182,23 @@ class AndroidGUIGenEnv(gym.Env):
             pass
         return False
 
+    def _serial_present(self) -> bool:
+        try:
+            result = subprocess.run(
+                [self.adb_path, "devices"],
+                capture_output=True, text=True, timeout=15,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "cannot verify serial availability") from exc
+        output = result.stdout or ""
+        if result.returncode != 0 or "List of devices attached" not in output:
+            raise RuntimeError("cannot verify serial availability")
+        return any(
+            line.split() and line.split()[0] == self.serial
+            for line in output.splitlines()
+        )
+
     def _restart_adb_server(
         self, *, wait_for_target: bool = False, timeout: float = 30.0
     ) -> bool:
@@ -291,8 +308,14 @@ class AndroidGUIGenEnv(gym.Env):
         device_online = self._device_online()
         if device_online and self._boot_completed():
             self._validate_running_avd()
+            if self.boot_from_snapshot:
+                raise RuntimeError(
+                    "named snapshot run requires an unused serial")
             logger.info("Emulator %s already running", self.serial)
             return
+        if self.boot_from_snapshot and self._serial_present():
+            raise RuntimeError(
+                "named snapshot run requires an unused serial")
         if not device_online:
             # Rebuild only the local ADB control daemon. Never reset the host
             # network stack, DNS, adapter, or proxy.
@@ -314,9 +337,27 @@ class AndroidGUIGenEnv(gym.Env):
                 time.sleep(5)
                 return
             time.sleep(3)
+        self._terminate_owned_emulator()
         raise RuntimeError(
             f"Emulator '{self.avd_name}' did not boot within {self.boot_timeout}s"
         )
+
+    def _terminate_owned_emulator(self) -> None:
+        process = getattr(self, "_emulator_proc", None)
+        if process is None:
+            return
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        except Exception as exc:
+            logger.warning("Failed to stop owned emulator process: %s", exc)
+        finally:
+            self._emulator_proc = None
 
     def _connect_controller(self):
         # NOTE: 不用 env_launcher / get_controller（前者的 import 链经
@@ -471,10 +512,15 @@ class AndroidGUIGenEnv(gym.Env):
                 self._aw_env.close()
         except Exception:
             pass
-        # Keep the emulator running by default so repeated runs are fast;
-        # set GUI_REWALK_KILL_EMULATOR=1 to shut it down on close.
-        if os.environ.get("GUI_REWALK_KILL_EMULATOR") == "1":
-            self.provider.stop_emulator()
+        # Ordinary runs keep a reused emulator for speed. Named-snapshot runs
+        # own an isolated overlay and always release the process they started.
+        if self.boot_from_snapshot:
+            self._terminate_owned_emulator()
+        elif os.environ.get("GUI_REWALK_KILL_EMULATOR") == "1":
+            if self._emulator_proc is not None:
+                self._terminate_owned_emulator()
+            else:
+                self.provider.stop_emulator()
 
     @property
     def vm_platform(self):

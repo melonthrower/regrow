@@ -64,6 +64,201 @@ def test_existing_serial_with_wrong_avd_fails_before_controller_attach():
         env._start_emulator()
 
 
+def test_named_snapshot_run_rejects_an_already_running_serial():
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    env.serial = "emulator-5612"
+    env._device_online = lambda: True
+    env._boot_completed = lambda: True
+    env._adb = lambda *_args, **_kwargs: "guitraverse_mobile_seed\nOK\n"
+
+    with pytest.raises(RuntimeError, match="unused serial"):
+        env._start_emulator()
+
+
+def test_named_snapshot_run_rejects_an_offline_serial(monkeypatch):
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    env.serial = "emulator-5612"
+    env._device_online = lambda: False
+    env._serial_present = lambda: True
+    env._restart_adb_server = lambda **_kwargs: False
+    monkeypatch.setattr(
+        "gui_rewalk.env.android_gui_gen_env.subprocess.Popen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("occupied serial must fail before Popen")),
+    )
+
+    with pytest.raises(RuntimeError, match="unused serial"):
+        env._start_emulator()
+
+
+@pytest.mark.parametrize("probe", [
+    subprocess.TimeoutExpired("adb devices", 15),
+    subprocess.CompletedProcess(["adb", "devices"], 1, "", "failed"),
+    subprocess.CompletedProcess(["adb", "devices"], 0, "", ""),
+])
+def test_named_snapshot_serial_probe_failure_is_fail_closed(
+    monkeypatch, probe,
+):
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    env.serial = "emulator-5612"
+    env.adb_path = "adb"
+    env._device_online = lambda: False
+    if isinstance(probe, BaseException):
+        monkeypatch.setattr(
+            "gui_rewalk.env.android_gui_gen_env.subprocess.run",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(probe),
+        )
+    else:
+        monkeypatch.setattr(
+            "gui_rewalk.env.android_gui_gen_env.subprocess.run",
+            lambda *_args, **_kwargs: probe,
+        )
+    monkeypatch.setattr(
+        "gui_rewalk.env.android_gui_gen_env.subprocess.Popen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("failed ownership probe must not start Popen")),
+    )
+
+    with pytest.raises(RuntimeError, match="cannot verify serial availability"):
+        env._start_emulator()
+
+
+class _OwnedProcess:
+    def __init__(self):
+        self.terminated = False
+        self.killed = False
+        self.waited = []
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout):
+        self.waited.append(timeout)
+        return 0
+
+
+def test_boot_timeout_terminates_the_owned_emulator(monkeypatch):
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    env.serial = "emulator-5612"
+    env.adb_path = "adb"
+    env.boot_timeout = 0
+    env._device_online = lambda: False
+    env._restart_adb_server = lambda **_kwargs: False
+    process = _OwnedProcess()
+    monkeypatch.setattr(
+        "gui_rewalk.env.android_gui_gen_env.subprocess.run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            ["adb", "devices"], 0, "List of devices attached\n", ""),
+    )
+    monkeypatch.setattr(
+        "gui_rewalk.env.android_gui_gen_env.subprocess.Popen",
+        lambda *_args, **_kwargs: process,
+    )
+
+    with pytest.raises(RuntimeError, match="did not boot"):
+        env._start_emulator()
+
+    assert process.terminated is True
+    assert process.waited == [10]
+    assert env._emulator_proc is None
+
+
+def test_named_snapshot_close_terminates_the_owned_emulator(monkeypatch):
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    env._aw_env = None
+    env.provider = type("Provider", (), {"stop_emulator": lambda self: None})()
+    process = _OwnedProcess()
+    env._emulator_proc = process
+    monkeypatch.delenv("GUI_REWALK_KILL_EMULATOR", raising=False)
+
+    env.close()
+
+    assert process.terminated is True
+    assert process.waited == [10]
+    assert env._emulator_proc is None
+
+
+def test_named_snapshot_close_is_idempotent_and_never_kills_by_serial(
+    monkeypatch,
+):
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    env._aw_env = None
+    calls = []
+    env.provider = type("Provider", (), {
+        "stop_emulator": lambda self: calls.append("serial-kill"),
+    })()
+    env._emulator_proc = _OwnedProcess()
+    monkeypatch.delenv("GUI_REWALK_KILL_EMULATOR", raising=False)
+
+    env.close()
+    env.close()
+
+    assert calls == []
+
+
+def test_owned_process_uses_kill_only_after_terminate_timeout():
+    class _StubbornProcess(_OwnedProcess):
+        def wait(self, timeout):
+            self.waited.append(timeout)
+            if not self.killed:
+                raise subprocess.TimeoutExpired("emulator", timeout)
+            return 0
+
+    env = _env(
+        snapshot_name="guitraverse_mobile_seed_v2",
+        boot_from_snapshot=True,
+    )
+    process = _StubbornProcess()
+    env._emulator_proc = process
+
+    env._terminate_owned_emulator()
+
+    assert process.terminated is True
+    assert process.killed is True
+    assert process.waited == [10, 5]
+    assert env._emulator_proc is None
+
+
+def test_ordinary_close_keeps_emulator_unless_explicitly_requested(monkeypatch):
+    env = _env(boot_from_snapshot=False)
+    env._aw_env = None
+    env.provider = type("Provider", (), {"stop_emulator": lambda self: None})()
+    process = _OwnedProcess()
+    env._emulator_proc = process
+    monkeypatch.delenv("GUI_REWALK_KILL_EMULATOR", raising=False)
+
+    env.close()
+    assert process.terminated is False
+
+    monkeypatch.setenv("GUI_REWALK_KILL_EMULATOR", "1")
+    env.close()
+    assert process.terminated is True
+
+
 def test_android_env_step_forwards_controller_action_error(monkeypatch):
     env = object.__new__(AndroidGUIGenEnv)
     env.action_space = "gen_data"

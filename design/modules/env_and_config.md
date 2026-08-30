@@ -214,6 +214,13 @@ console port 已有设备，或新设备启动后，环境都会通过 `adb emu 
 Android read-only 实例统一增加 `-feature -Vulkan`（禁用 Vulkan feature），与 seed 保存时的 renderer
 合同一致，避免 VLC/snapshot 因 Vulkan 状态不一致而不可保存或加载；软件 GPU 仍为
 `swiftshader_indirect`。
+Named-snapshot run 现在要求目标 serial 启动前未被占用；ADB 列表中 `device/offline/unauthorized` 等任一
+状态都算占用。同名 AVD 已在线也不复用，因为框架无法证明它
+仍处于请求的 snapshot 基线。该 run 自己启动的 read-only emulator 在 `close()` 时始终终止；启动超过
+`boot_timeout` 仍未 ready 时也先 terminate、必要时 kill 自己的 `Popen` 子进程再抛环境错误。普通未指定
+snapshot 的 run 继续沿用“默认保留 emulator，显式 `GUI_REWALK_KILL_EMULATOR=1` 才关闭”的旧行为。
+Named-snapshot `close()` 是幂等的；丢失 owned Popen 句柄后不退回按 serial 终止。这保证逐 App遍历/
+逐 instruction collection 从 fresh overlay 开始，同时不会按名称终止其他 QEMU。
 
 Android `input_text` 在 controller 投递前拒绝非 ASCII，且不先 tap、clear 或输入前缀；错误码
 `input_text_unsupported_non_ascii` 随本次 `env.step()` observation 返回给模块化 runtime。ASCII 输入、

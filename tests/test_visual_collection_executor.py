@@ -541,6 +541,56 @@ def test_precondition_cannot_overwrite_reserved_query_output_slot() -> None:
     assert result["ref_results"][2]["status"] == "not_attempted"
 
 
+def test_reserved_slot_collision_retains_reported_precondition_action_evidence() -> None:
+    adapter = _Adapter(
+        "app", "page", {"read": "page", "middle": "page", "use": "page"},
+    )
+
+    def resolver(_requirement, ref, _context):
+        if ref["ref_id"] == "middle":
+            return {
+                "satisfied": True,
+                "bindings": {"item": "B"},
+                "action_steps": 1,
+                "action_events": [{
+                    "action_id": "setup_click",
+                    "action_spec": {"action_type": "CLICK"},
+                    "action_steps": 1,
+                    "committed": True,
+                }],
+            }
+        return {"satisfied": True}
+
+    result = VisualCollectionExecutor(
+        {"app": _graph()}, {"app": adapter}, _RuntimeVerifier({"read": "A"}),
+        precondition_resolver=resolver,
+    ).execute(
+        {
+            "instruction": "read, set up, then use the query value",
+            "capability_refs": [
+                _ref("read", "app", "page", action="read", output_slot="item"),
+                _ref(
+                    "middle", "app", "page", action="middle", requires=["setup"],
+                    depends_on=["read"],
+                ),
+                _ref(
+                    "use", "app", "page", action="use", depends_on=["read", "middle"],
+                    params={"value": {"from_slot": "item"}},
+                ),
+            ],
+        },
+        initial_app_id="app",
+    )
+
+    assert adapter.executed == ["read"]
+    assert result["blackboard"]["item"] == "A"
+    assert result["ref_results"][1]["status"] == "skipped_precondition"
+    assert result["total_action_steps"] == 2
+    assert result["trajectory"][-1]["kind"] == "precondition"
+    assert result["trajectory"][-1]["action_id"] == "setup_click"
+    assert result["trajectory"][-1]["action_steps"] == 1
+
+
 def test_precondition_keeps_nonreserved_bindings() -> None:
     adapter = _Adapter("app", "page", {"use": "page"})
     result = VisualCollectionExecutor(

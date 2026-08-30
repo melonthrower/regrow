@@ -1201,20 +1201,6 @@ class VisualCollectionExecutor:
                 }
             decision = _normalize_precondition(raw)
             evidence.append(decision.evidence)
-            reserved = sorted(
-                set(decision.bindings).intersection(self._reserved_query_slots))
-            if reserved:
-                return {
-                    "satisfied": False,
-                    "skip_capability": False,
-                    "reason": (
-                        "precondition attempted reserved query slot "
-                        f"{reserved[0]!r}"
-                    ),
-                    "evidence": evidence,
-                }
-            if decision.bindings:
-                self._blackboard.update(decision.bindings)
             if decision.action_steps or decision.action_events:
                 self._total_action_steps += decision.action_steps
                 if decision.action_events:
@@ -1260,6 +1246,20 @@ class VisualCollectionExecutor:
                             },
                         }
                     )
+            reserved = sorted(
+                set(decision.bindings).intersection(self._reserved_query_slots))
+            if reserved:
+                return {
+                    "satisfied": False,
+                    "skip_capability": False,
+                    "reason": (
+                        "precondition attempted reserved query slot "
+                        f"{reserved[0]!r}"
+                    ),
+                    "evidence": evidence,
+                }
+            if decision.bindings:
+                self._blackboard.update(decision.bindings)
             if not decision.satisfied:
                 return {
                     "satisfied": False,

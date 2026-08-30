@@ -50,9 +50,11 @@ class _Device:
         self.files = dict(files or {})
         self.calls = []
         self.pushes = []
+        self.events = []
 
     def run(self, *args, timeout, check):
         self.calls.append((args, timeout, check))
+        self.events.append(("run", args))
         if args[:4] == ("emu", "sms", "send", "5550101"):
             return "OK"
         if args[:5] in {
@@ -60,12 +62,15 @@ class _Device:
             ("shell", "content", "query", "--uri", "content://sms/sent"),
         }:
             return self.sms_output
+        if args == ("shell", "mkdir", "-p", "/sdcard/Documents/Markor/GUITRAVERSE"):
+            return ""
         if args[:2] == ("shell", "cat"):
             return self.files.get(args[2], "")
         raise AssertionError(args)
 
     def push(self, local, remote):
         self.pushes.append((str(local), remote))
+        self.events.append(("push", remote))
         self.files[remote] = open(local, encoding="utf-8").read()
         return "1 file pushed"
 
@@ -126,7 +131,7 @@ def test_apply_uses_fixed_adb_operations_and_reads_each_mutation_back(tmp_path):
     report = apply_scenario_delta(delta, device, "guitraverse_mobile_seed_v2")
 
     assert report == {
-        "schema": "guitraverse.scenario_delta.v1",
+        "schema": "guitraverse.scenario_setup.v1",
         "task_id": "markor_reply",
         "digest": delta.digest,
         "ok": True,
@@ -139,7 +144,13 @@ def test_apply_uses_fixed_adb_operations_and_reads_each_mutation_back(tmp_path):
     assert device.calls[1][0] == (
         "shell", "content", "query", "--uri", "content://sms/inbox"
     )
+    assert device.calls[2][0] == (
+        "shell", "mkdir", "-p", "/sdcard/Documents/Markor/GUITRAVERSE"
+    )
     assert device.pushes[0][1] == remote
+    assert device.events.index((
+        "run", ("shell", "mkdir", "-p", "/sdcard/Documents/Markor/GUITRAVERSE")
+    )) < device.events.index(("push", remote))
     assert device.calls[-1][0] == ("shell", "cat", remote)
     assert all(timeout > 0 and check is True for _, timeout, check in device.calls)
 
@@ -170,6 +181,7 @@ def test_evaluate_checks_scalar_bound_values_against_device_evidence(tmp_path):
         delta, device, {"reply": "READY", "saved_note": "Saved locally"})
 
     assert report["ok"] is True
+    assert report["schema"] == "guitraverse.scenario_evaluation.v1"
     assert report["items"] == [
         {"kind": "outgoing_sms_equals", "ok": True, "recipient": "5550102", "from_slot": "reply"},
         {"kind": "file_text_equals", "ok": True, "path": "Documents/Markor/GUITRAVERSE/note.md", "from_slot": "saved_note"},

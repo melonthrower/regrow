@@ -6,11 +6,13 @@
 `guitraverse.scenario_delta.v1` 小型增量合同。根对象严格限定为
 `schema/task_id/base_snapshot/mutations/assertions`；首版只能追加 inbound SMS 或向
 `Documents/GUITRAVERSE/...`、`Documents/Markor/GUITRAVERSE/...` 写入 `.txt/.md`。
-`apply_scenario_delta()` 在精确 snapshot 名称匹配后才执行固定 ADB 参数，并对每项使用
-content query 或 `cat` 读回；它不生成 GUI step、不调用全量 seed，也不执行任意 shell/SQL。
+`apply_scenario_delta()` 在精确 snapshot 名称匹配后才执行固定 ADB 参数；text file 会先用
+固定 `shell mkdir -p <safe-parent>` 创建由已验证路径推导的父目录，再 push，并对每项使用
+content query 或 `cat` 读回。它不生成 GUI step、不调用全量 seed，也不执行任意 shell/SQL。
 
 `evaluate_scenario_delta()` 只把非空 scalar binding 写成断言期望，独立核查 sent SMS
-的 recipient/body 同行证据或文件精确内容。两个报告都含 schema、task_id、digest、ok、items；
+的 recipient/body 同行证据或文件精确内容。setup report 固定为 `guitraverse.scenario_setup.v1`，
+evaluation report 固定为 `guitraverse.scenario_evaluation.v1`；两者都含 task_id、digest、ok、items；
 读回或断言不匹配只能报告 `ok=false`，不能被记为成功。此模块的离线 fake-device 测试不构成
 emulator 或 GUI 采集验收。
 

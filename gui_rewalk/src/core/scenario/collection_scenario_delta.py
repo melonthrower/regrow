@@ -105,6 +105,10 @@ def apply_scenario_delta(
             })
         else:
             remote = _remote_path(mutation.path)
+            device.run(
+                "shell", "mkdir", "-p", remote.rsplit("/", 1)[0],
+                timeout=30, check=True,
+            )
             with tempfile.TemporaryDirectory(prefix="scenario_delta_") as directory:
                 local = Path(directory) / "content"
                 local.write_text(mutation.content, encoding="utf-8")
@@ -115,7 +119,7 @@ def apply_scenario_delta(
                 "ok": observed == mutation.content,
                 "path": mutation.path,
             })
-    return _report(delta, items)
+    return _report(delta, items, "guitraverse.scenario_setup.v1")
 
 
 def evaluate_scenario_delta(
@@ -149,7 +153,7 @@ def evaluate_scenario_delta(
                 "path": assertion.path,
                 "from_slot": assertion.from_slot,
             })
-    return _report(delta, items)
+    return _report(delta, items, "guitraverse.scenario_evaluation.v1")
 
 
 def _load_mutations(value: Any) -> tuple[ScenarioMutation, ...]:
@@ -276,9 +280,11 @@ def _validate_bindings(bindings: Mapping[str, Any]) -> None:
             raise DeltaError(f"binding {slot!r} must be a non-empty scalar")
 
 
-def _report(delta: ScenarioDelta, items: list[dict[str, Any]]) -> dict[str, Any]:
+def _report(
+    delta: ScenarioDelta, items: list[dict[str, Any]], report_schema: str,
+) -> dict[str, Any]:
     return {
-        "schema": delta.schema,
+        "schema": report_schema,
         "task_id": delta.task_id,
         "digest": delta.digest,
         "ok": all(item["ok"] for item in items),

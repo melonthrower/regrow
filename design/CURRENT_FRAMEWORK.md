@@ -827,6 +827,7 @@ Region、entry、temporary-state 和最近 trace；旧帧 bbox 及旧 current pa
 | `gui_rewalk/run_graph_quality.py` | 只读图质量检查与可选证据标注 |
 | `gui_rewalk/run_visual_collection.py` | M13 capability-backed 视觉轨迹执行与落盘 |
 | `run_local_visual.ps1` | 本地 VMware 桌面遍历入口 |
+| `ops/run_guitraverse_seeded_mobile.ps1` | 从版本化 GUITRAVERSE whole-AVD snapshot 启动一次只读 overlay 的模块化 Android 遍历；`-PlanOnly` 只输出 argv |
 | `ops/pull_remote_run_evidence.ps1` | 白名单回收远端结果/日志；拒绝符号链接、超限证据与 `repo/OSWorld` |
 
 当前支持 VMware/桌面、Android/ADB、Docker/OSWorld 相关桌面路径，以及用于快速诊断的
@@ -846,6 +847,10 @@ Region、entry、temporary-state 和最近 trace；旧帧 bbox 及旧 current pa
 Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实时截图失败时只执行一次有界的
 `kill-server -> start-server -> 等目标重连 -> 重连 controller -> 重试截图`。该恢复不重置宿主机
 网卡、DNS、代理或模型 HTTP 连接；目标已经在线时启动阶段不会例行重启 ADB。
+`--android_snapshot_name <name>` 是 opt-in whole-AVD 启动入口；非空时 emulator 在既有
+`-read-only -no-snapshot-save` overlay 上显式加载该 snapshot，空值保持旧启动行为。启动或复用
+目标 serial 时必须由 emulator console 返回精确 AVD 名；端口被其他 AVD 占用时在连接 controller 前
+fail closed。GUITRAVERSE wrapper 只接受 `guitraverse_mobile_seed_vN`，且从不添加 `--clean_start`。
 Android 前台归属先检查顶部 Activity；若功能流委托给另一系统 Activity，则只在该 Activity 仍位于
 以目标应用为 affinity/root 的当前前台 task 时继续。切换到另一个 task 才视为离开应用，不维护
 应用或系统组件白名单。

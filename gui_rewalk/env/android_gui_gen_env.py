@@ -117,6 +117,7 @@ class AndroidGUIGenEnv(gym.Env):
         grpc_port: int = 8554,
         sdk_root: str = "",
         snapshot_name: str = "init_state",
+        boot_from_snapshot: bool = False,
         action_space: str = "gen_data",
         screen_size: Tuple[int, int] = (1080, 2400),
         headless: bool = False,
@@ -135,6 +136,7 @@ class AndroidGUIGenEnv(gym.Env):
             self.emulator_path = os.path.join(self.sdk_root, "emulator", "emulator")
         self.serial = f"emulator-{console_port}"
         self.snapshot_name = snapshot_name
+        self.boot_from_snapshot = bool(boot_from_snapshot)
         self.headless = headless
         self.require_terminal = False
         self.os_type = "Android"
@@ -247,16 +249,7 @@ class AndroidGUIGenEnv(gym.Env):
         except Exception:
             return False
 
-    def _start_emulator(self):
-        device_online = self._device_online()
-        if device_online and self._boot_completed():
-            logger.info("Emulator %s already running", self.serial)
-            return
-        if not device_online:
-            # Rebuild only the local ADB control daemon. Never reset the host
-            # network stack, DNS, adapter, or proxy.
-            self._restart_adb_server()
-
+    def _emulator_command(self) -> List[str]:
         cmd = [
             self.emulator_path,
             "-avd", self.avd_name,
@@ -275,8 +268,34 @@ class AndroidGUIGenEnv(gym.Env):
             # software GPU: headless servers have no display for host GPU.
             "-gpu", "swiftshader_indirect",
         ]
+        if self.boot_from_snapshot:
+            cmd.extend(["-snapshot", self.snapshot_name])
         if self.headless:
             cmd.append("-no-window")
+        return cmd
+
+    def _validate_running_avd(self) -> None:
+        output = self._adb("emu", "avd", "name", timeout=15)
+        names = [line.strip() for line in output.splitlines()
+                 if line.strip() and line.strip().upper() != "OK"]
+        actual = names[0] if names else ""
+        if actual != self.avd_name:
+            raise RuntimeError(
+                f"AVD mismatch on {self.serial}: expected {self.avd_name}, "
+                f"got {actual or 'unknown'}")
+
+    def _start_emulator(self):
+        device_online = self._device_online()
+        if device_online and self._boot_completed():
+            self._validate_running_avd()
+            logger.info("Emulator %s already running", self.serial)
+            return
+        if not device_online:
+            # Rebuild only the local ADB control daemon. Never reset the host
+            # network stack, DNS, adapter, or proxy.
+            self._restart_adb_server()
+
+        cmd = self._emulator_command()
         logger.info("Starting emulator: %s", " ".join(cmd))
         self._emulator_proc = subprocess.Popen(
             cmd,
@@ -287,6 +306,7 @@ class AndroidGUIGenEnv(gym.Env):
         deadline = time.time() + self.boot_timeout
         while time.time() < deadline:
             if self._device_online() and self._boot_completed():
+                self._validate_running_avd()
                 logger.info("Emulator booted (%s)", self.serial)
                 time.sleep(5)
                 return

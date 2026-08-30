@@ -198,6 +198,13 @@ seed 报告写到 `artifacts/guitraverse_seed_reports/<profile>/`，不进入 tr
 Capability 或指令轨迹。当前只有 manifest/fake-ADB/plan 的离线验证；真实 provider 写入和 whole-AVD
 恢复仍须单独 live 验收。
 
+`run_visual_traversal.py --android_snapshot_name <name>` 显式把 whole-AVD snapshot 传给
+`AndroidGUIGenEnv(snapshot_name=..., boot_from_snapshot=True)`。环境只在该 opt-in 模式给 emulator 添加
+`-snapshot <name>`，默认启动命令不变；两种模式都继续使用 `-read-only -no-snapshot-save`。如果指定
+console port 已有设备，或新设备启动后，环境都会通过 `adb emu avd name` 核对精确 AVD，错误/空结果
+均在 controller attach 前失败。`ops/run_guitraverse_seeded_mobile.ps1` 固定上述只读组合，`-PlanOnly`
+可在不启动 emulator、模型或应用的情况下审计完整 argv。
+
 ## Local deployment entry
 
 `run_local_visual.ps1` is the portable Windows launcher for the active desktop

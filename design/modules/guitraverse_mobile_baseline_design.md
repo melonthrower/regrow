@@ -181,5 +181,6 @@ writable AVD 上逐项 live 验证，失败时不能保存基线 snapshot。
 6. 专用模拟器 live seed + restore 验收；
 7. 用新基线重新遍历 Clock、Contacts、Files、Messages、Calendar，再扩展其他应用。
 
-截至 2026-08-30：1-4 已完成离线实现与聚焦测试；5 的受保护 snapshot-save/load 命令已在 seed
-工具内实现，但遍历 CLI 的显式 snapshot-at-boot 和只读 runner 尚待下一步；6-7 尚未开始。
+截至 2026-08-30：1-5 已完成离线实现与聚焦测试；遍历 CLI 只有显式
+`--android_snapshot_name` 才在 read-only overlay 启动时加载版本化基线，wrapper 的 `-PlanOnly` 不启动
+任何环境。6-7 尚未开始，不能把 argv/单元测试当作 snapshot 已存在或恢复成功。

@@ -20,6 +20,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -37,6 +38,16 @@ from gui_rewalk.src.core.explore.api_config import (
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("visual_traversal.entry")
+
+
+def _parse_android_snapshot_name(value: str) -> str:
+    name = str(value or "").strip()
+    if not name:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise argparse.ArgumentTypeError(
+            "Android snapshot name must contain only letters, digits, '.', '_' or '-'")
+    return name
 
 
 def _preserve_android_resume_surface(
@@ -173,6 +184,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--android_console_port", type=int, default=5554)
     p.add_argument("--android_grpc_port", type=int, default=8554)
     p.add_argument("--avd_name", default="")
+    p.add_argument(
+        "--android_snapshot_name",
+        type=_parse_android_snapshot_name,
+        default="",
+        help="Explicit whole-AVD snapshot to load when starting the read-only "
+             "Android emulator. Empty preserves the existing startup behavior.",
+    )
     # models
     p.add_argument("--model", default="Qwen")
     p.add_argument("--model_version", default="qwen3.7-plus")
@@ -699,6 +717,8 @@ def run_full(args) -> int:
             avd_name=args.avd_name or ANDROID_DEFAULT_AVD,
             console_port=args.android_console_port,
             grpc_port=args.android_grpc_port,
+            snapshot_name=args.android_snapshot_name or "init_state",
+            boot_from_snapshot=bool(args.android_snapshot_name),
             action_space=agent.action_space,
             headless=True,
         )

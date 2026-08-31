@@ -83,8 +83,8 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 动态上下文同时投影自然语言 Focus、精确任务 Page/State/Region/Element/Operation refs 和实际动作回执。
 同一焦点内已经 success 的非目标 Operation 不允许重复。上述调度和回执都只派生自
 Task/Attempt/Transition，不新增持久 Operation 图。
-精确任务卡还从来源 State occurrence 派生 `required_region_refs`，并把较早同 State/祖先 State
-开放任务投影为探索 DAG 前驱；前驱未闭合时，后代 Operation不能 execute。
+精确任务卡还投影目标 local Operation所属 Region、Variant、Occurrence和可执行 source State。
+Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续遍历路线，不转化为预先禁止执行的 Operation顺序。
 
 页面清点和操作探索由同一个主 Agent 完成，但由两个任务阶段隔开：首次到达新状态时必须先清点，
 清点完成后才能派发操作。动作落地时的 Page Resolver 是独立纯文字关系调用；区块身份判断仍是唯一单独的视觉判断调用。

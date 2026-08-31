@@ -2,7 +2,7 @@
 
 最后更新：2026-09-01
 
-状态：2026-09-01 已实现来源 BFS、前置 Region、派生探索 DAG、精确动作回执和双重执行门，并通过离线聚焦回归；新鲜 live Clock 验收待执行。
+状态：2026-09-01 已实现来源 BFS、精确本地 Operation前置、动作回执和非目标防重复，并通过离线聚焦回归；新鲜 live Clock验收待执行。
 
 ## 目标
 
@@ -37,29 +37,41 @@ survey s2
 s1 frontier 闭合后再深入 s2 的 Operation
 ```
 
-第一次执行未知入口仍被允许；只有新 State 清点后，调度才要求先闭合祖先 frontier。会改变数据的 Add/Save/Delete 不靠名字硬编码，而由来源 frontier 是否闭合、真实落地和可返回路线共同约束。
+第一次执行未知入口仍被允许；新 State 清点后，调度优先回到较早来源继续探索，但这只是选任务顺序，
+不是禁止 Add/Save/Delete 的执行门。数据变化后的真实落地和返回路线照常记录。
 
-## Operation 前置 Region 与探索 DAG
+## Operation 的精确前置与恢复拓扑
 
-每个本地 Operation 的执行前置由现有来源 State 完整派生：
+每个本地 Operation 的执行前置就是其 owner 所在的精确局部结构：
 
 ```text
-required_state_ref = Task.state_id
-required_region_refs = required_state_ref 当前全部前景 Region
+required_region_ref
+required_variant_ref
+required_occurrence_refs
+source_state_refs
 ```
 
-不复制到 Operation schema；来源 State、occurrence 和 Region 已是持久真值。任务卡每轮展开这些 refs。
+这些字段都由现有 Operation/Occurrence/Task 父引用派生，不复制到新 schema。相同全局 Region 在另一
+Variant 中若没有该 local Operation binding，不能冒充当前任务前置；这也区分不同标签页中外观相同但作用对象不同的加号。
 
-探索 DAG 也从现有任务和 Transition 重算：
+Add/Save/Delete 等 Operation 可以正常执行，不按名称或预测风险预先阻止。若它使后续任务的精确
+RegionVariant 不再可见，任务保持开放，Luna根据任务卡中的来源 State/Region/Variant refs探索恢复：
 
-- 同一来源 State 中，较早 `created_seq` Task 是较晚 Task 的前驱；
-- 祖先 State 中仍开放的 Task 是后代 State Operation 的前驱；
-- 只有前驱全部终态，后代 Operation 才可 `execute`；
-- survey 当前 State 和返回祖先来源的 Back/verified route 不受阻塞。
+- 使用当前可见 Back/Cancel/Delete/导航等 Operation；
+- 每个恢复动作照常保存 Attempt和真实 Transition；
+- 到达任一含目标 local binding 的 source State 后执行焦点 Operation；
+- 无法恢复时保留 gap，不用相似 Operation反复替代。
 
-若当前已经离开焦点来源且祖先 frontier 仍开放，Luna不能执行当前后代表面的未验证功能 owner；只能使用空 owner 的 Back/recover，或使用已有 verified Transition 明确返回焦点来源的 route。这样最终 Add/Save 不会在同层入口闭合前破坏空列表等前置 Region。
+因此探索拓扑不是 Operation先后约束，而是：
 
-这张 DAG 是可重算的 Scheduler/context view，不是第二份持久语义图。事件、Attempt 和 Transition继续保存实际证据。
+```text
+Task -> required RegionVariant/local Operation
+current State -> verified/探索中的 Region Transition -> source State
+```
+
+后续高级目标的前置条件则由到达最终目标 Region所需的 Region链、Capability entry surface、recipe和
+precondition组成。例如 `Alarm列表 Region -> Alarm编辑 Region -> Ring Duration选择器 Region`。
+这属于现有 Capability/采集阶段，不反向变成在线 Operation排序规则。
 
 ## 精确任务卡和动作回执
 
@@ -98,8 +110,8 @@ Luna 仍只提交最新截图中的 `owner_ref`。框架解析后才写实际 Op
 - 离开 s1 到 s2 并完成 s2 survey 后，较早的 s1 Operation 优先于 s2 新 Operation；
 - 不相关且不可达的旧 State 不抢占当前可达任务；
 - `o91` 在焦点 `o68` 中成功一次后，第二次执行 `o91` 被拒绝；
-- 每张精确任务卡列出 `required_region_refs` 和开放前驱 Operation；
-- 祖先 frontier 未闭合时，后代 Operation execute 被拒绝，Back或verified return仍允许；
+- 每张精确任务卡列出目标 Operation所属 Region、Variant、Occurrence和可执行 source State；
+- Add/Save 后目标 binding消失时，Luna能根据精确前置 refs探索恢复路线，不重复替代 Operation；
 - Agent上下文同时显示焦点和实际动作的全部精确 refs；
 - 现有 current canonical binding、survey优先和 verified route测试保持通过；
 - 新鲜桌面 Clock Luna run 不再出现同一焦点下 `o15` 或 `o91/o92` 多次成功执行。

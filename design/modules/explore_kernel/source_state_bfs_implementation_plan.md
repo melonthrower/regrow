@@ -29,25 +29,25 @@
 - Consumes: `Task.state_id`, `Task.created_seq`, `ExplorationLedger.transitions`.
 - Produces: `ancestor_state_distances(ledger, current_state_id) -> Dict[str, int]` and a BFS-first scheduling key.
 
-- [ ] **Step 1: Change the existing directed-reachability test into a RED ancestor-frontier test**
+- [x] **Step 1: Change the existing directed-reachability test into a RED ancestor-frontier test**
 
 ```python
 chosen = TaskScheduler().choose(ledger)
 assert chosen.task_id == "t-unreachable"  # s1 is an ancestor of current s3
 ```
 
-- [ ] **Step 2: Add a RED unrelated-state fallback test**
+- [x] **Step 2: Add a RED unrelated-state fallback test**
 
 ```python
 assert "detached" not in ancestor_state_distances(ledger, "s3")
 assert TaskScheduler().choose(ledger).task_id == "t-reachable"
 ```
 
-- [ ] **Step 3: Run the two tests and verify the ancestor case fails for the old distance-first Scheduler**
+- [x] **Step 3: Run the two tests and verify the ancestor case fails for the old distance-first Scheduler**
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py -k "ancestor_frontier or unrelated_unreachable"`
 
-- [ ] **Step 4: Implement reverse Transition traversal and prefer `created_seq` within the ancestor frontier**
+- [x] **Step 4: Implement reverse Transition traversal and prefer `created_seq` within the ancestor frontier**
 
 ```python
 def ancestor_state_distances(ledger, current_state_id):
@@ -67,26 +67,24 @@ def ancestor_state_distances(ledger, current_state_id):
     return distances
 ```
 
-- [ ] **Step 5: Run Scheduler-adjacent tests**
+- [x] **Step 5: Run Scheduler-adjacent tests**
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py -k "scheduler or directed_state_distance or current_binding"`
 
-### Task 2: Operation Preconditions and Exploration DAG
+### Task 2: Exact Local Preconditions and Recovery Topology
 
 **Files:**
-- Modify: `gui_rewalk/src/core/explore/tasks.py`
 - Modify: `gui_rewalk/src/core/explore/runtime.py`
 - Test: `tests/test_explore_kernel.py`
 
 **Interfaces:**
-- Produces: `task_required_region_ids(ledger, task)` and `exploration_predecessor_tasks(ledger, task)`.
-- Enforces: descendant Operation execution is blocked while same-State/ancestor predecessors remain open.
+- Produces exact task-card fields from existing Operation/Occurrence/Task refs.
+- Preserves Add/Save execution; missing bindings become Region/State recovery goals, not ordering blocks.
 
-- [ ] **Step 1: Add RED tests for required Region projection and ancestor predecessor refs**
-- [ ] **Step 2: Add a RED runtime test proving a manually active descendant Operation cannot execute while an ancestor Task remains pending**
-- [ ] **Step 3: Implement derived preconditions/DAG and make Scheduler release a held descendant Task when predecessors appear**
-- [ ] **Step 4: Allow only empty-owner Back/recover or a verified return operation while away from a focus source with an open source frontier**
-- [ ] **Step 5: Run Scheduler, route, recovery and context tests**
+- [x] **Step 1: Add RED assertions for `required_region_ref`, `required_variant_ref`, `required_occurrence_refs` and `source_state_refs`**
+- [x] **Step 2: Project these refs in `_task_view()` without adding persisted fields**
+- [x] **Step 3: Verify the existing away-from-source instruction requires Region/State recovery and still permits current visible recovery Operations**
+- [x] **Step 4: Run task-card, route, recovery and context tests**
 
 ### Task 3: Exact Task Card and Action Receipts
 
@@ -99,7 +97,7 @@ Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kern
 - Consumes: Task, Operation, Region, Element, Attempt and current Page/State.
 - Produces: `_task_view()` exact refs and `recent_actions()` Attempt receipts.
 
-- [ ] **Step 1: Add a RED context test**
+- [x] **Step 1: Add a RED context test**
 
 ```python
 card = runtime._context(task, "target")["当前任务精确卡"]
@@ -108,7 +106,7 @@ assert card["region_ref"] == "r24"
 assert card["element_ref"] == "el75"
 ```
 
-- [ ] **Step 2: Add a RED action-receipt test for focus o68 / actual o91**
+- [x] **Step 2: Add a RED action-receipt test for focus o68 / actual o91**
 
 ```python
 receipt = context["当前焦点动作回执"][-1]
@@ -117,9 +115,9 @@ assert receipt["actual_operation_ref"] == "o91"
 assert receipt["completed_focus"] is False
 ```
 
-- [ ] **Step 3: Project the existing `_task_view(task)` into `_context()` and derive receipts from Attempts**
+- [x] **Step 3: Project the existing `_task_view(task)` into `_context()` and derive receipts from Attempts**
 
-- [ ] **Step 4: Run context/status tests**
+- [x] **Step 4: Run context/status tests**
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py -k "task_view or exact_task_card or action_receipt or context"`
 
@@ -133,7 +131,7 @@ Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kern
 - Consumes: bound current action, active focus Task, prior Attempts under that Task.
 - Produces: deterministic validation error naming focus and actual Operation refs plus exact source State.
 
-- [ ] **Step 1: Add a RED test with one successful o91 Attempt under focus o68**
+- [x] **Step 1: Add a RED test with one successful o91 Attempt under focus o68**
 
 ```python
 issue = runtime._validate_action(focus_task, second_o91_action)
@@ -141,13 +139,13 @@ assert "o91 已在当前焦点中成功执行" in issue
 assert "返回来源 State s13" in issue
 ```
 
-- [ ] **Step 2: Verify old near-point-only logic allows the changed-point repeat**
+- [x] **Step 2: Verify old near-point-only logic allows the changed-point repeat**
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py::test_successful_nonfocus_operation_cannot_repeat_within_focus`
 
-- [ ] **Step 3: Implement the successful non-focus Operation guard before the near-point guard**
+- [x] **Step 3: Implement the successful non-focus Operation guard before the near-point guard**
 
-- [ ] **Step 4: Verify focus Operation retries and no-effect re-grounding remain allowed**
+- [x] **Step 4: Verify focus Operation retries and no-effect re-grounding remain allowed**
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py -k "nonfocus or repeated_detour or no_effect"`
 
@@ -159,8 +157,8 @@ Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kern
 - Modify: `design/CURRENT_FRAMEWORK.md`
 - Modify: `design/changelog/2026-09.md`
 
-- [ ] **Step 1: Update current-state docs and record exact focused verification**
-- [ ] **Step 2: Run focused regression, `py_compile`, and `git diff --check`**
+- [x] **Step 1: Update current-state docs and record exact focused verification**
+- [x] **Step 2: Run focused regression, `py_compile`, and `git diff --check`**
 - [ ] **Step 3: Stage exact task-owned paths and create a local commit**
 - [ ] **Step 4: Deploy committed HEAD to a new isolated js1 run root**
 - [ ] **Step 5: Run desktop Clock with Luna API and audit Alarm coverage, duplicate actual Operations per focus, Region reveal edges, gaps, bundle, quality, cost, and cleanup**

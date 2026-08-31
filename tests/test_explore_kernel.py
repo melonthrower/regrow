@@ -1134,103 +1134,6 @@ def test_scheduler_ignores_unrelated_unreachable_older_state():
     assert chosen.task_id == "t-reachable"
 
 
-def _ledger_with_open_ancestor_and_descendant_operations():
-    ledger = _seed_ledger()
-    ancestor = ledger.operation_task("o1")
-    ancestor.status = "pending"
-    ledger.operations["o1"].status = "pending"
-    ledger.states["s2"] = PageState(
-        state_id="s2", page_id="p1", name="子表面", summary="来源操作打开的子表面",
-        screenshot_ref="screenshots/s2.png", region_occurrence_ids=["ro2"],
-        survey_complete=True, inventory_passes=1,
-    )
-    ledger.pages["p1"].state_ids.append("s2")
-    ledger.regions["r2"] = Region(
-        "r2", "子表面 Region", "后代功能区", operation_ids=["o2"],
-        occurrence_ids=["ro2"], variant_ids=["rv2"], element_ids=["el2"])
-    ledger.region_variants["rv2"] = RegionVariant(
-        "rv2", "r2", ["ro2"], ["o2"], ["el2"])
-    ledger.occurrences["ro2"] = RegionOccurrence(
-        "ro2", "r2", "s2", "子表面 Region", "后代功能区", "rv2")
-    ledger.elements["el2"] = Element(
-        "el2", "r2", "rv2", "提交按钮", ["o2"], ["ro2"])
-    ledger.operations["o2"] = Operation(
-        "o2", "r2", "click", "提交子表面", "pending",
-        source_occurrence_ids=["ro2"], variant_id="rv2", element_id="el2")
-    descendant = Task(
-        "t-descendant", "explore_operation", "pending", "s2", "o2",
-        created_seq=99)
-    ledger.tasks[descendant.task_id] = descendant
-    ledger.transitions.append(Transition(
-        "e1", "s1", "s2", "a1",
-        {"kind": "click", "operation_ref": "o1"}, "打开子表面"))
-    ledger.current_page_id = "p1"
-    ledger.current_state_id = "s2"
-    ledger.current_task_id = ""
-    return ledger, ancestor, descendant
-
-
-def test_exact_task_card_projects_required_regions_and_operation_predecessors():
-    ledger, ancestor, descendant = (
-        _ledger_with_open_ancestor_and_descendant_operations())
-    runtime = object.__new__(ExplorationRuntime)
-    runtime.ledger = ledger
-
-    card = runtime._task_view(descendant)
-
-    assert card["required_region_refs"] == ["r2"]
-    assert card["predecessor_task_refs"] == [ancestor.task_id]
-    assert card["predecessor_operation_refs"] == ["o1"]
-    assert card["source_frontier_closed"] is False
-
-
-def test_descendant_operation_cannot_execute_with_open_ancestor_frontier():
-    ledger, ancestor, descendant = (
-        _ledger_with_open_ancestor_and_descendant_operations())
-    descendant.status = "active"
-    ledger.current_task_id = descendant.task_id
-    runtime = object.__new__(ExplorationRuntime)
-    runtime.ledger = ledger
-    runtime.platform = "desktop"
-    action = ActionRequest(
-        kind="click", purpose="execute", target="提交子表面",
-        point_1000=[500.0, 500.0], text="", direction="", amount=650,
-        operation_ref="o2", owner_ref="el2",
-    )
-
-    issue = runtime._validate_action(descendant, action)
-
-    assert f"前驱任务 {ancestor.task_id}" in issue
-    assert "Operation o1" in issue
-    assert "不能执行后代 Operation o2" in issue
-
-
-def test_away_from_focus_source_rejects_unverified_function_owner_but_allows_back():
-    ledger, ancestor, _descendant = (
-        _ledger_with_open_ancestor_and_descendant_operations())
-    ancestor.status = "active"
-    ledger.current_task_id = ancestor.task_id
-    runtime = object.__new__(ExplorationRuntime)
-    runtime.ledger = ledger
-    runtime.platform = "desktop"
-    descendant_action = ActionRequest(
-        kind="click", purpose="execute", target="提交子表面",
-        point_1000=[500.0, 500.0], text="", direction="", amount=650,
-        operation_ref="o2", owner_ref="el2",
-    )
-    back = ActionRequest(
-        kind="back", purpose="route", target="返回来源",
-        point_1000=None, text="", direction="", amount=650,
-        operation_ref="", owner_ref="",
-    )
-
-    issue = runtime._validate_action(ancestor, descendant_action)
-
-    assert "当前仍需返回焦点来源 State s1" in issue
-    assert "不能执行未验证的当前功能 Operation o2" in issue
-    assert runtime._validate_action(ancestor, back) == ""
-
-
 def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     ledger = _seed_ledger()
     before_region = _region_snapshot(
@@ -3111,6 +3014,9 @@ def test_context_exposes_exact_focus_refs_and_actual_action_receipt():
     assert card["operation_ref"] == "o1"
     assert card["region_ref"] == "r1"
     assert card["element_ref"] == "el1"
+    assert card["required_region_ref"] == "r1"
+    assert card["required_variant_ref"] == "rv1"
+    assert card["required_occurrence_refs"] == ["ro1"]
     assert card["current_state_ref"] == "s1"
     assert card["source_state_refs"] == ["s1"]
     assert card["at_source_state"] is True

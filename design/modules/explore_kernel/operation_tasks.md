@@ -47,11 +47,10 @@ screen identity 和 target 文本都不能替代 owner/action binding。
 不会抢占当前可达任务。当前 State 若已有同一 Region/CanonicalOperation 的可执行本地 binding，
 active Task 仍优先切换到该 binding。pending 全部处理后再复查 deferred。
 
-每个 Task 的前置 Region 由 `task.state_id` 的完整 foreground occurrence 集合派生。较早同 State Task
-和祖先 State 的开放 Task 形成当前 Task 的探索前驱；前驱未终态时，即使 resume 或异常状态把后代
-Task 设为 active，Scheduler 也会释放它，runtime 同时拒绝后代 Operation execute。离开焦点来源后，
-只能使用空 owner 的 Back/recover 或已有 verified Transition 明确返回来源的 Operation；不能把当前
-后代表面的未知功能 owner 当作返回动作。
+每个 Task 的执行前置是目标 local Operation 所属的精确 Region、Variant、Occurrence及其 source State，
+不是来源 State 的全部 Region。Add/Save等操作允许正常执行；若它让后续焦点 binding消失，Task保持开放，
+Luna根据精确任务卡探索 Back、Cancel、Delete、导航或环境恢复，直到重新到达含该 local binding 的 State。
+恢复动作照常进入 Attempt/Transition，不能用相似 Operation反复替代焦点。
 
 同一焦点中，一个非焦点 Operation 已有真实 success 后不得再次执行；换坐标或绕回同一表面不绕过。
 Luna必须返回精确来源 State、选择另一个尚未成功的准备操作，或如实留下 gap。框架不因替代操作

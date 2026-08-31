@@ -255,12 +255,10 @@ class AndroidGUIGenEnv(gym.Env):
                 "headless IME install failed: " + detail[:300])
         for _attempt in range(10):
             self._adb(
-                "shell", "ime", "enable", "--user", "0",
-                HEADLESS_IME_ID, timeout=10,
+                "shell", "ime", "enable", HEADLESS_IME_ID, timeout=10,
             )
             self._adb(
-                "shell", "ime", "set", "--user", "0",
-                HEADLESS_IME_ID, timeout=10,
+                "shell", "ime", "set", HEADLESS_IME_ID, timeout=10,
             )
             current = self._adb(
                 "shell", "settings", "get", "secure",
@@ -499,6 +497,7 @@ class AndroidGUIGenEnv(gym.Env):
             env_instance,
             install_a11y_forwarding_app=False,
         )
+        self._android_env = env_instance
         self._aw_env = interface.AsyncAndroidEnv(aw_controller)
         self.controller = AndroidController(aw_controller)
         if getattr(self, "boot_from_snapshot", False):

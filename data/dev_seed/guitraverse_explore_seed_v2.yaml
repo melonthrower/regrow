@@ -103,16 +103,16 @@ app_datasets:
     expected_count: 10
     required_shapes: [short, long, checklist, multiple_folders, searchable, detail, editable, safe_delete]
     objects:
-      - {seed_id: markor_01, display_name: Quick field note, shape_tags: [short, multiple_folders, searchable, detail, editable, safe_delete], data: {folder: inbox, text: "short note"}}
-      - {seed_id: markor_02, display_name: Long route note, shape_tags: [long], data: {folder: routes, text: "long synthetic route description"}}
-      - {seed_id: markor_03, display_name: Packing checklist, shape_tags: [checklist], data: {folder: checklists, text: "checklist item"}}
-      - {seed_id: markor_04, display_name: Archive note, shape_tags: [short], data: {folder: archive, text: "archive"}}
-      - {seed_id: markor_05, display_name: Media note, shape_tags: [short], data: {folder: media, text: "media"}}
-      - {seed_id: markor_06, display_name: Draft note, shape_tags: [short], data: {folder: inbox, text: "draft"}}
-      - {seed_id: markor_07, display_name: Map note, shape_tags: [short], data: {folder: routes, text: "map"}}
-      - {seed_id: markor_08, display_name: Recipe note, shape_tags: [short], data: {folder: archive, text: "recipe"}}
-      - {seed_id: markor_09, display_name: Audio note, shape_tags: [short], data: {folder: media, text: "audio"}}
-      - {seed_id: markor_10, display_name: Empty category note, shape_tags: [short], data: {folder: empty, text: "placeholder"}}
+      - {seed_id: markor_01, display_name: Quick field note, shape_tags: [short, multiple_folders, searchable, detail, editable, safe_delete], data: {folder: inbox, path: Documents/Markor/inbox/field_notes.md, text: "short note"}}
+      - {seed_id: markor_02, display_name: Long route note, shape_tags: [long], data: {folder: routes, path: Documents/Markor/routes/route_overview.md, text: "long synthetic route description"}}
+      - {seed_id: markor_03, display_name: Packing checklist, shape_tags: [checklist], data: {folder: checklists, path: Documents/Markor/checklists/packing_list.md, text: "checklist item"}}
+      - {seed_id: markor_04, display_name: Archive note, shape_tags: [short], data: {folder: archive, path: Documents/Markor/archive/archive_note.md, text: "archive"}}
+      - {seed_id: markor_05, display_name: Media note, shape_tags: [short], data: {folder: media, path: Documents/Markor/media/media_notes.md, text: "media"}}
+      - {seed_id: markor_06, display_name: Draft note, shape_tags: [short], data: {folder: inbox, path: Documents/Markor/inbox/draft_note.md, text: "draft"}}
+      - {seed_id: markor_07, display_name: Map note, shape_tags: [short], data: {folder: routes, path: Documents/Markor/routes/map_notes.md, text: "map"}}
+      - {seed_id: markor_08, display_name: Recipe note, shape_tags: [short], data: {folder: archive, path: Documents/Markor/archive/recipe_notes.md, text: "recipe"}}
+      - {seed_id: markor_09, display_name: Audio note, shape_tags: [short], data: {folder: media, path: Documents/Markor/media/audio_notes.md, text: "audio"}}
+      - {seed_id: markor_10, display_name: Empty category note, shape_tags: [short], data: {folder: empty, path: Documents/Markor/empty/search_hint.md, text: "placeholder"}}
   - dataset_id: clipper
     expected_count: 1
     required_shapes: [current_clipboard, structured_text, service_reachable]

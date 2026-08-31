@@ -641,6 +641,14 @@ def _hydrate_capability_graph_ref(
         "source_graph_digest": str(authority.get("source_graph_digest") or ""),
     }
     capability_seed_objects = capability.get("seed_objects")
+    if (
+        any(str(item.get("kind") or "").casefold() == "resource"
+            for item in preconditions)
+        and capability_seed_objects is None
+    ):
+        raise ValueError(
+            f"capability {identifier!r} has a resource precondition and needs "
+            "authoritative seed_objects")
     if capability_seed_objects is not None:
         if (
             not isinstance(capability_seed_objects, list)

@@ -158,6 +158,30 @@ def test_existing_authority_without_data_binding_stays_collection_compatible() -
     assert plan["objects"] == []
 
 
+def test_resource_precondition_requires_authoritative_seed_binding() -> None:
+    authority = _runtime_authority()
+    authority["by_id"]["write_text"]["preconditions"] = [{
+        "kind": "resource", "fact": "note_exists",
+    }]
+    raw = {
+        "ref_id": "write",
+        "app_id": "broccoli",
+        "capability_id": "write_text",
+        "depends_on": [],
+        "params": {"text": "alpha"},
+    }
+
+    with pytest.raises(ValueError, match="seed_objects"):
+        collection_entry._hydrate_capability_graph_ref(
+            raw, 1, "broccoli", authority, _runtime_graph())
+
+    authority["by_id"]["write_text"]["seed_objects"] = ["broccoli_01"]
+    hydrated = collection_entry._hydrate_capability_graph_ref(
+        raw, 1, "broccoli", authority, _runtime_graph())
+
+    assert hydrated["seed_objects"] == ["broccoli_01"]
+
+
 def test_collection_seed_manifest_builds_exact_provenance_plan() -> None:
     args = SimpleNamespace(
         vm_provider="android",

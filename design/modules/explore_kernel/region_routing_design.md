@@ -1,0 +1,110 @@
+# Region 可见性关系与路由
+
+最后更新：2026-09-01
+
+状态：已确认设计，待实现与验证。
+
+## 目标
+
+路由目标从“到达某个已知 Page/State”提升为“到达目标 Region”。即使当前界面从未探索，
+只要其中一个 Region 与它的当前本地 Operation 能复用已有身份，框架也能从已验证关系中
+选择下一跳；每一步仍基于 fresh screenshot 定位并验证真实落地。
+
+## 唯一图真值
+
+不新增第二份持久 Region 图。现有对象各自保存一种事实：
+
+- `Page`：Region 的逻辑分组；同一全局 Region 可属于多个 Page；
+- `PageState`：当前截图真正可见的 RegionOccurrence 集合；
+- `Transition`：一次真实成功动作连接的来源/目标 State；
+- `Operation`：动作所属 Region、Variant、Element 与 CanonicalOperation；
+- `Transition.revealed_region_ids/hidden_region_ids`：这次动作后新出现/消失的全局 Region。
+
+`RegionRoutingView` 只从上述事实编译，不分配新的 Region/Operation ID，不复制截图或证据。
+
+## Page 与 State
+
+`Page` 的 Region 集合是其全部已接受 State 中 RegionOccurrence 的并集，表示“逻辑上属于
+这个 Page”，不保证每张截图都可见或可交互。`PageState` 的 occurrence 才是当前可见集合。
+弹窗、滚动和遮挡只改变 State 可见集合；共享导航 Region 可以同时属于多个 Page。
+
+## Region 可见性关系
+
+成功 Transition 的 Region 关系为：
+
+```text
+source RegionVariant/local Operation
+  -> revealed RegionVariant(s)
+  -> hidden Region(s)
+  -> target State
+```
+
+目标 State 完成清点与 Region identity 合并后，框架用规范 Region 集合计算：
+
+- `revealed = target visible Regions - source visible Regions`，并保留 Reviewer 已确认的显露项；
+- `hidden = source visible Regions - target visible Regions`；
+- 相同 Region 的普通值/选中变化只形成 Variant，不制造 reveal/hide。
+
+一次 Operation 可以显露或隐藏多个 Region。关系保存真实 `attempt_ref/source_state/target_state`
+证据；失败、uncertain、外部画面和未完成清点不生成关系。
+
+## 上下文相关按钮
+
+Region 路由边不能只用 `Region + click`。每条关系必须保留：
+
+```text
+source_region_ref
+source_variant_ref
+local_operation_ref
+canonical_operation_ref
+source_state_ref
+target_state_ref
+revealed_region_refs
+hidden_region_refs
+attempt_ref
+```
+
+例如同一主导航 Region：
+
+```text
+World Variant / Add World Clock -> 添加世界时钟 Region
+Alarms Variant / Add Alarm      -> 新建闹钟 Region
+Timer Variant / Add Timer       -> 新建计时器 Region
+```
+
+不同业务对象的 Add 不共享 CanonicalOperation。若同一 CanonicalOperation 在多个已验证
+Variant 上具有相同 reveal/hide 效果，新出现的 Variant 可通过当前本地 binding 复用该关系；
+若效果签名冲突且当前 Variant 没有直接证据，路由必须返回 ambiguous，不猜测。
+
+## 路由
+
+输入为当前 State 的可见 occurrence 和目标 `region_ref`。若目标已可见则返回空路线。否则：
+
+1. 枚举当前可见 Variant 的本地 Operation；
+2. 查找同 Region、同 CanonicalOperation 的已验证 Region 关系；
+3. 精确 Variant 优先；没有精确证据时，只允许复用效果签名唯一的 canonical 关系；
+4. 第一跳可从新登记、此前未见的 State 发出；其后的目标 State 与 occurrence 来自真实证据；
+5. BFS 以目标 Region 是否可见为完成条件，返回每跳的本地 owner、目标 Region 和证据；
+6. runtime 把路线投影到任务卡，Luna仍在每张 fresh screenshot 中重新定位当前 owner；
+7. 实际落地没有出现预期 Region、按钮不唯一或前景改变时，停止路线并重新规划。
+
+Page 不作为路由节点，只提供候选 Region 分组与语义上下文。
+
+## 输出
+
+正式模块化 bundle 增加派生文件 `modular_region_routes.json`：
+
+- `page_region_groups`：Page 到全局 Region 的逻辑成员关系；
+- `relations`：带 Variant/CanonicalOperation 条件和证据的 Region 可见性关系。
+
+现有 `annotated_graph`、Capability、M13 和 cleanup 合同不改变。
+
+## 验收
+
+- World/Alarms/Timer 共用主导航 Region，但三个 Add 只能使用各自 Variant 与 CanonicalOperation；
+- 从一个新 State 复用已知 Region 与 stable canonical effect 时能得到第一跳；
+- canonical effect 冲突时新 Variant 不得到路线；
+- 一个动作可同时 reveal/hide 多个 Region；
+- Page 分组是 Region 并集，State 仍保留真实可见子集；
+- ledger save/load、Region merge 和 bundle 保留所有关系；
+- 现有 State Router、Task、Capability 与 owner settlement 聚焦测试保持通过。

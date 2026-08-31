@@ -62,10 +62,12 @@ def test_collection_parser_exposes_named_snapshot_and_scenario_delta() -> None:
         "--avd-name", "guitraverse_mobile_seed",
         "--android-snapshot-name", "guitraverse_mobile_seed_v2",
         "--scenario-delta", "dining.json",
+        "--seed-manifest", "data/dev_seed/guitraverse_explore_seed_v2.yaml",
     ])
 
     assert args.android_snapshot_name == "guitraverse_mobile_seed_v2"
     assert args.scenario_delta == "dining.json"
+    assert args.seed_manifest == "data/dev_seed/guitraverse_explore_seed_v2.yaml"
     assert collection_entry._android_environment_kwargs(
         args, "gen_data") == {
             "avd_name": "guitraverse_mobile_seed",
@@ -104,6 +106,65 @@ def test_capability_hydration_accepts_one_observed_string_from_slot() -> None:
             {"ref_id": "read", "output_slot": "dining_info", "depends_on": [], "params": {}},
             without_dependency,
         ])
+
+
+def test_seed_objects_are_copied_only_from_capability_authority() -> None:
+    authority = _runtime_authority()
+    authority["by_id"]["write_text"]["seed_objects"] = ["markor_01"]
+    raw = {
+        "ref_id": "write",
+        "app_id": "notes",
+        "capability_id": "write_text",
+        "depends_on": [],
+        "params": {"text": "alpha"},
+    }
+
+    hydrated = collection_entry._hydrate_capability_graph_ref(
+        raw, 1, "notes", authority, _runtime_graph())
+
+    assert hydrated["seed_objects"] == ["markor_01"]
+    with pytest.raises(ValueError, match="cannot choose seed_objects"):
+        collection_entry._hydrate_capability_graph_ref(
+            dict(raw, seed_objects=["markor_02"]),
+            1,
+            "notes",
+            authority,
+            _runtime_graph(),
+        )
+
+
+def test_collection_seed_manifest_builds_exact_provenance_plan() -> None:
+    args = SimpleNamespace(
+        vm_provider="android",
+        android_snapshot_name="guitraverse_mobile_clean_base_v1",
+        seed_manifest=str(
+            Path(__file__).resolve().parents[1]
+            / "data" / "dev_seed" / "guitraverse_explore_seed_v2.yaml"),
+    )
+    delta = SimpleNamespace(
+        schema="guitraverse.scenario_delta.v1",
+        task_id="dining-copy",
+        base_snapshot="guitraverse_mobile_clean_base_v1",
+        mutations=(),
+        assertions=(),
+        digest="d" * 64,
+    )
+
+    plan = collection_entry._build_collection_seed_plan(
+        args,
+        {
+            "capability_refs": [{
+                "app_id": "simple_sms",
+                "seed_objects": ["simple_sms_ref_01"],
+            }],
+        },
+        delta,
+    )
+
+    assert plan["base_snapshot"] == "guitraverse_mobile_clean_base_v1"
+    assert plan["apps"] == ["simple_sms"]
+    assert [item["seed_id"] for item in plan["objects"]] == ["sms_01"]
+    assert plan["scenario_delta_digest"] == "d" * 64
 
 
 class _Cleanup:

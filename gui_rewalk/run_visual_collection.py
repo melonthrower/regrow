@@ -44,6 +44,7 @@ class PreparedCollection:
     launch_names: Dict[str, str]
     capability_count: int
     scenario_delta: Any = None
+    seed_plan: Any = None
 
 
 @dataclass
@@ -56,6 +57,9 @@ class LiveRuntime:
     scenario_delta: Any = None
     scenario_setup: Optional[Dict[str, Any]] = None
     scenario_device: Any = None
+    seed_plan: Any = None
+    seed_setup: Optional[Dict[str, Any]] = None
+    seed_plan_path: str = ""
 
     def close(self) -> None:
         for engine in self.engines.values():
@@ -109,6 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--scenario-delta", default="", metavar="DELTA_JSON",
         help="Typed per-task Android setup/evaluator delta applied after reset.")
+    parser.add_argument(
+        "--seed-manifest", default="", metavar="V2_MANIFEST_YAML",
+        help="Build an exact on-demand v2 SeedPlan from immutable capability bindings.")
     parser.add_argument(
         "--startup-wait", type=float, default=60.0,
         help="Desktop seconds to wait after env.reset (0 for an already-ready VM).")
@@ -310,6 +317,30 @@ def _validate_scenario_delta_binding(
             "scenario delta task_id does not match instruction_id")
 
 
+def _build_collection_seed_plan(
+    args: argparse.Namespace,
+    instruction: Mapping[str, Any],
+    scenario_delta: Any,
+) -> Any:
+    """Freeze Android setup provenance before the visual runtime is built."""
+    manifest = str(getattr(args, "seed_manifest", "") or "").strip()
+    if not manifest:
+        return None
+    if args.vm_provider != "android":
+        raise ValueError("--seed-manifest is supported only for Android")
+    snapshot_name = str(
+        getattr(args, "android_snapshot_name", "") or "").strip()
+    if not snapshot_name:
+        raise ValueError("--seed-manifest requires --android-snapshot-name")
+    from tools.guitraverse_seed.v2_runtime import build_collection_seed_plan
+    return build_collection_seed_plan(
+        manifest,
+        base_snapshot=snapshot_name,
+        capability_refs=instruction["capability_refs"],
+        scenario_delta=scenario_delta,
+    )
+
+
 def _mapping_list(value: Any, label: str, *, non_empty: bool = False) -> List[Dict[str, Any]]:
     if not isinstance(value, list) or (non_empty and not value):
         requirement = "a non-empty list" if non_empty else "a list"
@@ -425,6 +456,10 @@ def _hydrate_capability_graph_ref(
         raise ValueError(
             f"capability_refs[{index}] does not resolve in {app_id!r}: "
             f"unknown capability_id {identifier!r}")
+    if "seed_objects" in raw:
+        raise ValueError(
+            "instruction capability refs cannot choose seed_objects; "
+            "they must come from immutable capability authority")
     verification_level = str(
         capability.get("verification_level") or "").strip().casefold()
     if verification_level not in TASK_ELIGIBLE_VERIFICATION_LEVELS:
@@ -605,6 +640,16 @@ def _hydrate_capability_graph_ref(
         "source_path": str(authority.get("path") or ""),
         "source_graph_digest": str(authority.get("source_graph_digest") or ""),
     }
+    capability_seed_objects = capability.get("seed_objects")
+    if capability_seed_objects is not None:
+        if (
+            not isinstance(capability_seed_objects, list)
+            or not capability_seed_objects
+            or not all(isinstance(item, str) and item for item in capability_seed_objects)
+        ):
+            raise ValueError(
+                f"capability {identifier!r} seed_objects must be a non-empty string list")
+        hydrated["seed_objects"] = list(capability_seed_objects)
     output_slot = raw.get("output_slot") or ""
     if output_slot:
         hydrated["output_slot"] = output_slot
@@ -641,6 +686,10 @@ def _hydrate_instruction(
                 app_graphs[app_id],
             ))
             continue
+        if "seed_objects" in raw:
+            raise ValueError(
+                "legacy capability refs cannot choose seed_objects; "
+                "use an immutable capability graph binding")
         capability_id = str(raw.get("capability_id") or "").strip()
         identifier = capability_id
         if identifier.startswith(f"{app_id}::"):
@@ -822,6 +871,7 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
     initial_app = str(args.initial_app or "")
     if initial_app and initial_app not in app_graphs:
         raise ValueError(f"--initial-app names unknown app {initial_app!r}")
+    seed_plan = _build_collection_seed_plan(args, instruction, scenario_delta)
     return PreparedCollection(
         instruction=instruction,
         app_graphs=app_graphs,
@@ -830,6 +880,7 @@ def prepare_collection(args: argparse.Namespace) -> PreparedCollection:
         launch_names=launch_names,
         capability_count=capability_count,
         scenario_delta=scenario_delta,
+        seed_plan=seed_plan,
     )
 
 
@@ -915,10 +966,36 @@ def build_live_runtime(
     adapters: Dict[str, Any] = {}
     engines: Dict[str, Any] = {}
     scenario_setup: Dict[str, Any] = {}
+    seed_setup: Dict[str, Any] = {}
     scenario_device = None
+    runtime_root = Path(args.output_root).expanduser().resolve() / \
+        "_m13_runtime" / _safe_path_component(
+            args.uid or str(os.getpid()), str(os.getpid()))
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    seed_plan_path = ""
     try:
         agent.reset(logger)
         env.reset()
+        if prepared.seed_plan is not None:
+            if not is_android:
+                raise RuntimeError("seed plan requires Android")
+            from tools.guitraverse_seed.adb import AdbClient
+            from tools.guitraverse_seed.v2_runtime import (
+                apply_seed_plan,
+                write_seed_plan,
+            )
+            seed_plan_file = write_seed_plan(
+                runtime_root / "seed_plan.json", prepared.seed_plan)
+            seed_plan_path = str(seed_plan_file)
+            scenario_device = AdbClient(env.adb_path, env.serial)
+            seed_setup = apply_seed_plan(
+                prepared.seed_plan,
+                scenario_device,
+                expected_snapshot=str(args.android_snapshot_name),
+                environment=env,
+            )
+            if not seed_setup.get("ok"):
+                raise RuntimeError("seed plan setup verification failed")
         if prepared.scenario_delta is not None:
             if not is_android:
                 raise RuntimeError("scenario delta requires Android")
@@ -926,7 +1003,8 @@ def build_live_runtime(
             from gui_rewalk.src.core.scenario.collection_scenario_delta import (
                 apply_scenario_delta,
             )
-            scenario_device = AdbClient(env.adb_path, env.serial)
+            if scenario_device is None:
+                scenario_device = AdbClient(env.adb_path, env.serial)
             scenario_setup = apply_scenario_delta(
                 prepared.scenario_delta,
                 scenario_device,
@@ -937,11 +1015,6 @@ def build_live_runtime(
         if not is_android and args.startup_wait > 0:
             time.sleep(float(args.startup_wait))
         yolo, caption_mp = _load_collection_perception_models(args)
-        runtime_root = Path(args.output_root).expanduser().resolve() / \
-            "_m13_runtime" / _safe_path_component(
-                args.uid or str(os.getpid()), str(os.getpid()))
-        runtime_root.mkdir(parents=True, exist_ok=True)
-
         from gui_rewalk.src.core.app_lifecycle import (
             DesktopWindowOwner,
             launch_app,
@@ -1025,6 +1098,9 @@ def build_live_runtime(
             scenario_delta=prepared.scenario_delta,
             scenario_setup=scenario_setup,
             scenario_device=scenario_device,
+            seed_plan=prepared.seed_plan,
+            seed_setup=seed_setup,
+            seed_plan_path=seed_plan_path,
         )
     except Exception:
         for engine in engines.values():

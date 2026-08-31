@@ -453,7 +453,7 @@ def test_seeded_runner_plan_is_read_only_and_never_requests_clean_start():
     assert "--clean_start" not in arguments
 
 
-def test_seeded_runner_defaults_to_current_v2_snapshot():
+def test_seeded_runner_defaults_to_clean_base_and_on_demand_manifest():
     result = subprocess.run([
         "powershell.exe", "-NoProfile", "-File", str(RUNNER),
         "-PlanOnly",
@@ -463,6 +463,8 @@ def test_seeded_runner_defaults_to_current_v2_snapshot():
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     arguments = payload["arguments"]
-    assert payload["snapshot_name"] == "guitraverse_mobile_seed_v2"
+    assert payload["snapshot_name"] == "guitraverse_mobile_clean_base_v1"
     assert arguments[arguments.index("--android_snapshot_name") + 1] == (
-        "guitraverse_mobile_seed_v2")
+        "guitraverse_mobile_clean_base_v1")
+    assert arguments[arguments.index("--seed_manifest") + 1].endswith(
+        "data\\dev_seed\\guitraverse_explore_seed_v2.yaml")

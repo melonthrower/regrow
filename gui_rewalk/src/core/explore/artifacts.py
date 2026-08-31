@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional
 import json
 import re
 
@@ -11,7 +11,12 @@ from .ledger import ExplorationLedger
 
 
 class ArtifactStore:
-    def __init__(self, output_root: str) -> None:
+    def __init__(
+        self,
+        output_root: str,
+        *,
+        checkpoint_callback: Optional[Callable[[ExplorationLedger], None]] = None,
+    ) -> None:
         self.root = Path(output_root)
         self.frames = self.root / "screenshots"
         self.attempts = self.root / "action_attempts"
@@ -23,6 +28,7 @@ class ArtifactStore:
             for path in self.frames.glob("frame_*.png")
             if (match := re.fullmatch(r"frame_(\d+)\.png", path.name))
         ), default=0)
+        self.checkpoint_callback = checkpoint_callback
 
     def save_frame(self, screenshot: bytes) -> str:
         self.frame_count += 1
@@ -59,6 +65,8 @@ class ArtifactStore:
         with (self.root / "events.jsonl").open("w", encoding="utf-8") as stream:
             for event in ledger.events:
                 stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+        if self.checkpoint_callback is not None:
+            self.checkpoint_callback(ledger)
 
     def write_completion(self, payload: Dict[str, Any]) -> str:
         path = self.root / "modular_completion.json"

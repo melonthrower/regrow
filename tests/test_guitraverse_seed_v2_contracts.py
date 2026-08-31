@@ -282,13 +282,13 @@ def test_tracked_v2_manifest_uses_live_verified_paths_and_storage_units():
     datasets = {item.dataset_id: item for item in (*profile.shared_datasets, *profile.app_datasets)}
 
     assert shared["shared_files_01"]["path"] == "Documents/GUITRAVERSE/field_notebook.txt"
-    assert shared["shared_files_03"]["path"] == "Pictures/GUITRAVERSE/photo_01.png"
+    assert shared["shared_files_03"]["path"] == "Pictures/GUITRAVERSE/coastal_view.png"
     assert shared["shared_files_06"] == {
-        "artist": "GUITRAVERSE Artist 1",
+        "artist": "Field Recordings",
         "duration_seconds": 35,
         "kind": "audio",
-        "path": "Music/GUITRAVERSE/tone_01.mp3",
-        "title": "GUITRAVERSE Tone 01",
+        "path": "Music/GUITRAVERSE/morning_walk.mp3",
+        "title": "Morning Walk",
     }
     assert [shared[seed_id]["duration_seconds"] for seed_id in (
         "shared_files_06", "shared_files_07", "shared_files_08", "shared_files_12", "shared_files_18",
@@ -297,7 +297,18 @@ def test_tracked_v2_manifest_uses_live_verified_paths_and_storage_units():
     assert [shared[seed_id]["path"] for seed_id in (
         "shared_files_03", "shared_files_04", "shared_files_05", "shared_files_13", "shared_files_14",
         "shared_files_15", "shared_files_16", "shared_files_17", "shared_files_24", "shared_files_25",
-    )] == [f"Pictures/GUITRAVERSE/photo_{index:02d}.png" for index in range(1, 11)]
+    )] == [
+        "Pictures/GUITRAVERSE/coastal_view.png",
+        "Pictures/GUITRAVERSE/market_receipt.png",
+        "Pictures/GUITRAVERSE/trail_map.png",
+        "Pictures/GUITRAVERSE/sunset_field.png",
+        "Pictures/GUITRAVERSE/violet_receipt.png",
+        "Pictures/GUITRAVERSE/orchard_map.png",
+        "Pictures/GUITRAVERSE/silver_lake.png",
+        "Pictures/GUITRAVERSE/black_stone.png",
+        "Pictures/GUITRAVERSE/white_canvas.png",
+        "Pictures/GUITRAVERSE/brown_trail.png",
+    ]
     assert [value["path"] for value in apps["simple_draw"].values()] == [
         "Pictures/GUITRAVERSE/SimpleDraw/blue_square.png",
         "Pictures/GUITRAVERSE/SimpleDraw/red_circle.png",
@@ -311,14 +322,29 @@ def test_tracked_v2_manifest_uses_live_verified_paths_and_storage_units():
     assert all(value["db_indexed"] is True for value in apps["audio_recorder"].values())
     assert all(value["group_key"] is None for value in apps["osmand"].values())
     assert all(value["marker_next_key"] is None for value in apps["osmand"].values())
-    assert apps["osmand"]["osmand_01"]["serialized_description"] == "location#GUITRAVERSE Seed Balzers"
+    assert apps["osmand"]["osmand_01"]["serialized_description"] == "location#Balzers"
     assert datasets["clipper"].expected_count == 1
-    assert dict(datasets["clipper"].objects[0].data)["text"].startswith("GUITRAVERSE_Seed_clipboard_")
+    assert dict(datasets["clipper"].objects[0].data)["text"].startswith("Route dinner receipt")
     assert [dict(item.data) for item in datasets["clock"].objects] == [
         {"label": "Morning", "time": "07:15"},
         {"label": "Evening", "time": "18:40"},
         {"city": "London"},
     ]
+
+
+def test_tracked_v2_manifest_keeps_internal_ids_out_of_gui_visible_content():
+    manifest_path = Path(__file__).resolve().parents[1] / "data" / "dev_seed" / "guitraverse_explore_seed_v2.yaml"
+    profile = load_v2_manifest(manifest_path)
+    visible = [
+        value
+        for dataset in (*profile.shared_datasets, *profile.app_datasets)
+        for item in dataset.objects
+        for value in (item.display_name, *map(str, dict(item.data).values()))
+    ]
+
+    assert not any("guitraverse seed" in value.casefold() for value in visible)
+    assert not any("seed tone" in value.casefold() for value in visible)
+    assert not any("photo_" in value.casefold() for value in visible)
 
 
 @pytest.mark.parametrize(

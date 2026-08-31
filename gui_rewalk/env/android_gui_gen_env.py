@@ -137,6 +137,7 @@ class AndroidGUIGenEnv(gym.Env):
         screen_size: Tuple[int, int] = (1080, 2400),
         headless: bool = False,
         boot_timeout: float = 300.0,
+        allow_snapshot_writes: bool = False,
         **_: Any,
     ):
         self.avd_name = avd_name
@@ -152,6 +153,7 @@ class AndroidGUIGenEnv(gym.Env):
         self.serial = f"emulator-{console_port}"
         self.snapshot_name = snapshot_name
         self.boot_from_snapshot = bool(boot_from_snapshot)
+        self.allow_snapshot_writes = bool(allow_snapshot_writes)
         self.headless = headless
         self.require_terminal = False
         self.os_type = "Android"
@@ -378,13 +380,11 @@ class AndroidGUIGenEnv(gym.Env):
             "-port", str(self.console_port),
             "-grpc", str(self.grpc_port),
             "-no-audio",
-            # -read-only lets many emulator instances boot off the SAME AVD
-            # image concurrently (each gets an ephemeral writable overlay that
-            # is discarded on exit) — required for W-way parallel collection
-            # from a single AVD without per-worker AVD copies. Implies cold
-            # boot / no snapshot write-back, which is also the cleanest per-run
-            # state for trajectory collection.
-            "-read-only",
+            # Default -read-only lets many emulator instances boot off the same
+            # AVD with disposable overlays. A run-owned checkpoint explicitly
+            # opts into one exclusive writable overlay so its whole-AVD state can
+            # be paired with the exploration ledger.
+            *([] if getattr(self, "allow_snapshot_writes", False) else ["-read-only"]),
             "-no-snapshot-save",
             "-no-boot-anim",
             # software GPU: headless servers have no display for host GPU.

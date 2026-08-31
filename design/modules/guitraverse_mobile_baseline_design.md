@@ -5,7 +5,8 @@
 状态：用户已批准目标与命名；v1 已完成六域 live seed 与 read-only 隔离。2026-08-30 又构建了一个
 含 16 个第三方 App 的 v2 开发 snapshot，并完成逐 App GUI smoke、shared 六域复验和四类状态的 A/B
 隔离。v2 尚缺 tracked APK/assets lock、可重放 App adapter 和正式 certificate，因此当前只可作开发遍历
-基线，不能写成已发布的开源 seed。修改后框架的多应用完整遍历和无监督 Luna-only acceptance 仍未完成。
+基线，不能写成已发布的开源 seed。2026-08-31 起正式运行方向改为 clean base + 按需 SeedPlan；旧 v2 不再是
+按需 runner 的默认数据基线。修改后框架的多应用完整遍历和无监督 Luna-only acceptance 仍未完成。
 
 第一次 v1 Clock smoke 已运行但失败：系统事实确认
 `com.google.android.deskclock/.ScreensaverActivity` 属于目标包，Luna 却连续把系统风格全屏教学提示写成
@@ -109,7 +110,27 @@ Provider、MediaStore、共享文件和跨 package 状态。因此 GUITRAVERSE �
 基线必须记录：AVD 名、系统镜像指纹、profile 版本、manifest digest、seed report、创建时间和验证结果。
 更新登录状态或 seed 时发布 `v2` 等新版本，不原地改写 `v1`。
 
-## 6. 自有开发 Seed
+## 6. Clean base、按需 SeedPlan 与 run checkpoint
+
+正式 clean base 名为 `guitraverse_mobile_clean_base_v1`，只含已安装 APK、必要 onboarding/setup 和系统配置，
+不含任一 app traversal/collection data。每个新 traversal 从它启动，再由 v2 清单生成
+`guitraverse.seed_plan.v1`：plan 固定 base snapshot、app、dataset、内部稳定 `seed_id`、用户可见的具体内容、
+manifest digest 和自身 digest。遍历选择目标 app 的完整 dataset，且只解开该 app 的必要 shared reference；
+collection 只接受 capability authority 固化的 `seed_objects` 和 typed `scenario_delta` 的并集，instruction raw ref
+不能自由扩张对象。所有 apply 都在首个 App launch 与 Luna/M13 前完成并 readback；环境 provenance 存在 run 的
+`environment/` 下，不进入 Page/Region/Operation、ActionAttempt、Capability、用户指令或训练轨迹。
+
+当前最小 adapter 闭环为 Broccoli 的 AndroidWorld SQLite 写入/逐 recipe readback、SMS Provider，以及 shared files
+供给的 Gallery/VLC/Retro 文件与媒体读回。其他 v2 dataset 还没有仓库内已验证的可重放 adapter；请求它们时必须
+fail closed，不能重用历史全量 v2 snapshot 或重放探索动作。上述范围是离线实现/测试合同，尚不构成 clean base 或
+任何 app 的新 live 验收。
+
+中断恢复只使用 run-owned `guitraverse.run_checkpoint.v1`：每个 checkpoint 保存一个 whole-AVD snapshot 与一个
+同 generation 的 ledger copy，二者以 ledger digest、seed-plan digest、最后 settled attempt、app/package version
+绑定。只在没有 pending attempt 时创建对，因此崩溃后的恢复不会用更晚 ledger 配更早环境，也不会再次结算 pending
+action；只保留最近一到两个一致对，complete 后删除。旧 run 没有该环境对只能视为 partial，不是精确恢复。
+
+## 7. 自有开发 Seed
 
 第一版 manifest 使用固定、合成、可审计数据：
 
@@ -176,7 +197,7 @@ lock。纯 Java APK 的 ABI lock 值可以为空；若 APK 含 native `lib/*.so`
 的 install/setup/data/GUI evidence、共享域、已保存且 listed 的 v2 snapshot、A/B isolation、无 gap 和
 `valid_until`；这些是 fail-closed schema 条件，不是 live 验收。
 
-## 7. 工具与产物
+## 8. 工具与产物
 
 实施阶段新增：
 
@@ -201,7 +222,7 @@ Android 13 fresh AVD 可能不设置 `persist.sys.locale`，但仍以 `ro.produc
 preflight 先读 persist，空值时只读回退 product；两者都不等于 manifest 的 `en-US` 才拒绝。工具不会
 为了通过守卫去修改 locale。
 
-## 8. 验收
+## 9. 验收
 
 ### 离线
 
@@ -221,7 +242,7 @@ preflight 先读 persist，空值时只读回退 product；两者都不等于 ma
 - Photos 外部登录入口保持未执行；若核心功能因此不可达，报告 `external_auth_required`；
 - seed/setup/restore 不进入探索 Attempt、Capability 或采集轨迹。
 
-## 9. 实施顺序
+## 10. 实施顺序
 
 1. interruption/wait 与 external-auth Prompt/确定性预算；
 2. click expected/actual mismatch 的 fresh-grounding retry；
@@ -238,7 +259,7 @@ API 中断前的 partial，Clipper 的静态服务页完成并由 saved live art
 Simple Calendar 的首次并发实例在动作 0 前启动超时，等待单实例顺序重试。其余 App 仍待运行，不能把
 环境基线、partial 或离线重编译当作整批图或指令采集完成。
 
-## 10. 当前 live 基线证据
+## 11. 当前 live 基线证据
 
 js1 新项目位于 `/data/shenghonghui/projects/guitraverse/repo`，专用 AVD 为
 `guitraverse_mobile_seed`，snapshot 为 `guitraverse_mobile_seed_v1`，manifest digest 为
@@ -251,7 +272,7 @@ system/files 失败；实例销毁后，run B 从同一 v1 启动，`20260830T08
 且 note 恢复、airplane=0。这证明 run overlay 没有回写基线。上述是环境 seed/snapshot 验收，不是 Luna
 遍历、图质量、Capability 或指令采集证据。
 
-## 11. v2 开发 snapshot 的 live 结果
+## 12. v2 开发 snapshot 的 live 结果
 
 js1 专用 AVD `guitraverse_mobile_seed` 已保存并列出 `guitraverse_mobile_seed_v2`，同时保留 v1。16 个
 第三方 App 均能解析 launcher 并启动；每个 App 都保存了独立 GUI screenshot。数据侧的重要现场结论是：
@@ -277,5 +298,6 @@ lock 不存在、assets lock 为 `draft`，也没有 profile/lock/code hash 完�
 可开源发布完成。每次遍历或采集仍应从这个 snapshot 新建 read-only overlay；setup/seed/恢复证据不得进入
 探索 Attempt、Capability 或训练轨迹。
 
-`ops/run_guitraverse_seeded_mobile.ps1` 的默认 snapshot 已切到当前 16-App 开发基线
-`guitraverse_mobile_seed_v2`；显式 `-SnapshotName guitraverse_mobile_seed_v1` 仍保留，只用于旧基线复验。
+这段 v2 live 结果是历史开发证据。正式 `ops/run_guitraverse_seeded_mobile.ps1` 现默认 clean base
+`guitraverse_mobile_clean_base_v1` 并传入 v2 manifest 生成按需 plan；显式 v1/v2 仅用于旧基线复验，不能替代
+新 run 的 plan apply/readback。

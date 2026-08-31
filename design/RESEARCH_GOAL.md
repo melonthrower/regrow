@@ -96,8 +96,8 @@
 - [ ] 保存任务动作、路线动作、实际落地 State、对象绑定和最终业务效果。
 - [ ] 只有最终 success predicate / desired outcome 得到可见证据时才接受轨迹。
 - [ ] cleanup 单独执行、单独审计；cleanup 失败不改写已采集任务的业务结果。
-- [ ] 用 typed per-task scenario delta 和显式单标量 `output_slot/from_slot` 完成首个跨应用 live pilot：
-  从 fresh v2 overlay 中读取一条合成就餐信息，经已验证依赖传给回复与文档写入能力，并分别用
+- [ ] 用 typed per-task scenario delta、精确 SeedPlan 和显式单标量 `output_slot/from_slot` 完成首个跨应用 live pilot：
+  从 clean base 的按需 overlay 中读取一条合成就餐信息，经已验证依赖传给回复与文档写入能力，并分别用
   SMS Provider 和文件内容确定性验收。当前最小代码与离线测试已完成，但尚无真实 GUI episode，
   不提前声明通用 dataflow 或自动跨应用任务合成。
 

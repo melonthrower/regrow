@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [ValidatePattern('^guitraverse_mobile_seed_v[1-9][0-9]*$')]
-    [string]$SnapshotName = 'guitraverse_mobile_seed_v2',
+    [ValidatePattern('^guitraverse_mobile_(?:clean_base|seed)_v[1-9][0-9]*$')]
+    [string]$SnapshotName = 'guitraverse_mobile_clean_base_v1',
 
     [ValidatePattern('^guitraverse_mobile_seed$')]
     [string]$AvdName = 'guitraverse_mobile_seed',
@@ -29,6 +29,12 @@ param(
 
     [string]$ResultDir = '',
 
+    [string]$SeedManifest = '',
+
+    [string]$RunCheckpointRoot = '',
+
+    [string]$RunCheckpointId = '',
+
     [switch]$PlanOnly
 )
 
@@ -41,6 +47,9 @@ if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) {
 if (-not $ResultDir) {
     $ResultDir = Join-Path $repoRoot 'artifacts\guitraverse_runs'
 }
+if (-not $SeedManifest) {
+    $SeedManifest = Join-Path $repoRoot 'data\dev_seed\guitraverse_explore_seed_v2.yaml'
+}
 
 $arguments = @(
     $entryPoint,
@@ -49,6 +58,7 @@ $arguments = @(
     '--android_snapshot_name', $SnapshotName,
     '--android_console_port', [string]$ConsolePort,
     '--android_grpc_port', [string]$GrpcPort,
+    '--seed_manifest', $SeedManifest,
     '--app_name', $AppName,
     '--modular-explore',
     '--explore-backend', $ExploreBackend,
@@ -58,6 +68,13 @@ $arguments = @(
     '--no_live_monitor'
 )
 
+if ($RunCheckpointRoot) {
+    $arguments += '--run_checkpoint_root', $RunCheckpointRoot
+}
+if ($RunCheckpointId) {
+    $arguments += '--run_checkpoint_id', $RunCheckpointId
+}
+
 if ($PlanOnly) {
     [ordered]@{
         schema = 'guitraverse.seeded_mobile_run.plan.v1'
@@ -65,7 +82,10 @@ if ($PlanOnly) {
         arguments = $arguments
         avd_name = $AvdName
         snapshot_name = $SnapshotName
-        read_only_overlay = $true
+        seed_manifest = $SeedManifest
+        run_checkpoint_root = $RunCheckpointRoot
+        run_checkpoint_id = $RunCheckpointId
+        read_only_overlay = -not [bool]$RunCheckpointRoot
         clears_app_data = $false
     } | ConvertTo-Json -Depth 4
     exit 0

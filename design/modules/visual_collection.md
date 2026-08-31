@@ -1,6 +1,12 @@
 # M13 纯视觉采集执行器
 
-## 单任务 scenario delta（离线合同）
+## 按需 SeedPlan 与单任务 scenario delta（离线合同）
+
+Android collection 可选 `--seed-manifest`。它只在 `--android-snapshot-name` 精确绑定的 clean base 上，将 capability
+graph authority 固定的 `seed_objects` 与 typed scenario delta 形成 `guitraverse.seed_plan.v1`；raw instruction ref
+不能指定对象。plan 在 `env.reset()` 后、首次 App 激活和任何模型调用前写到 runtime `seed_plan.json`，apply/readback
+失败立即停止。该 setup 是环境 provenance，不加入 GUI step 或 instruction 内容；delta 仍保持下述独立 evaluator
+合同。
 
 `src/core/scenario/collection_scenario_delta.py` 定义独立的
 `guitraverse.scenario_delta.v1` 小型增量合同。根对象严格限定为
@@ -58,7 +64,7 @@ python gui_rewalk/run_visual_collection.py `
 使用本机已登录的 Codex CLI，以 read-only sandbox、当前 Prompt 和当前截图做无会话隐藏
 状态的调用；它不读取 `DASHSCOPE_API_KEY`，也不改变 executor 或动作授权边界。
 Android collection 可显式传 `--android-snapshot-name`；环境继续使用既有 read-only/
-no-snapshot-save 启动合同。可选 `--scenario-delta` 在启动 GUI 前严格加载并核对
+no-snapshot-save 启动合同。可选 `--seed-manifest` 与 `--scenario-delta` 在启动 GUI 前严格加载并核对
 `base_snapshot`，且 delta `task_id` 必须精确等于 instruction ID；只在 `env.reset()` 完成后、
 首次 App 激活和截图采集前执行 setup。
 setup/evaluation/data bindings 独立写入 episode meta/trajectory 顶层，不伪装成 GUI step。

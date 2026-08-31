@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 import time
 
 from .actions import action_dict, is_android, to_primitive, validate_for_platform
@@ -94,6 +94,11 @@ class ExplorationRuntime:
         max_actions: int,
         desktop_window_owner: Any = None,
         relaunch_fn: Any = None,
+        run_checkpoint: Any = None,
+        package_versions: Optional[Mapping[str, str]] = None,
+        seed_plan_digest: str = "",
+        save_environment: Any = None,
+        delete_environment: Any = None,
     ) -> None:
         self.env = env
         self.app_name = app_name
@@ -104,7 +109,17 @@ class ExplorationRuntime:
         self.max_turns = max(12, self.max_actions * 4)
         self.ledger = ExplorationLedger()
         self.scheduler = TaskScheduler()
-        self.artifacts = ArtifactStore(output_root)
+        self.run_checkpoint = run_checkpoint
+        self.package_versions = dict(package_versions or {})
+        self.seed_plan_digest = str(seed_plan_digest or "")
+        self.save_environment = save_environment
+        self.delete_environment = delete_environment
+        self.artifacts = ArtifactStore(
+            output_root,
+            checkpoint_callback=(
+                self._checkpoint_run_environment
+                if run_checkpoint is not None else None),
+        )
         self.scope = ScopeGuard(
             env=env,
             app_name=app_name,
@@ -131,6 +146,23 @@ class ExplorationRuntime:
         self.resume_error = ""
         self.state_identity_rechecks: set[tuple[str, str]] = set()
         self.page_relation_conflict_counts: Dict[str, int] = {}
+
+    def _checkpoint_run_environment(self, ledger: ExplorationLedger) -> None:
+        """Persist only a settled ledger beside its exact run-owned AVD state."""
+        if (
+            self.run_checkpoint is None
+            or self.save_environment is None
+            or self.delete_environment is None
+        ):
+            return
+        self.run_checkpoint.save(
+            ledger.snapshot(),
+            app_id=self.app_name,
+            package_versions=self.package_versions,
+            seed_plan_digest=self.seed_plan_digest,
+            save_environment=self.save_environment,
+            delete_environment=self.delete_environment,
+        )
 
     def restore(self, ledger_path: str, live_screenshot: bytes) -> bool:
         """Load a modular checkpoint and bind it to the current live frame."""
@@ -2847,6 +2879,11 @@ def run(
     relaunch_fn: Any = None,
     resume_path: str = "",
     api_config: Optional[ExploreAPIConfig] = None,
+    run_checkpoint: Any = None,
+    package_versions: Optional[Mapping[str, str]] = None,
+    seed_plan_digest: str = "",
+    save_environment: Any = None,
+    delete_environment: Any = None,
 ) -> ExplorationResult:
     platform = str(getattr(env, "vm_platform", "desktop") or "desktop")
     agent = _build_explorer_agent(
@@ -2865,6 +2902,11 @@ def run(
         max_actions=max_actions,
         desktop_window_owner=desktop_window_owner,
         relaunch_fn=relaunch_fn,
+        run_checkpoint=run_checkpoint,
+        package_versions=package_versions,
+        seed_plan_digest=seed_plan_digest,
+        save_environment=save_environment,
+        delete_environment=delete_environment,
     )
     resume_observation = dict(initial_obs or {})
     if str(resume_path or "").strip():
@@ -2893,7 +2935,11 @@ def run(
                 output_root=output_root,
                 gaps=(runtime.resume_error or "resume location unresolved",),
             )
-    return runtime.run(resume_observation)
+    result = runtime.run(resume_observation)
+    if result.status == "complete" and run_checkpoint is not None \
+            and delete_environment is not None:
+        run_checkpoint.clear(delete_environment=delete_environment)
+    return result
 
 
 __all__ = ["ExplorationResult", "ExplorationRuntime", "run"]

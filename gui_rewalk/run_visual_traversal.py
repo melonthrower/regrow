@@ -50,6 +50,29 @@ def _parse_android_snapshot_name(value: str) -> str:
     return name
 
 
+def _checkpoint_package_versions(env, app_name: str) -> dict[str, str]:
+    """Read the exact installed target package version for checkpoint provenance."""
+    package = ""
+    from tools.guitraverse_seed.androidworld_apps import ANDROIDWORLD_APPS
+    for item in ANDROIDWORLD_APPS:
+        if item.adapter_id == app_name:
+            package = item.package
+            break
+    if not package:
+        raise ValueError(
+            f"run checkpoint has no package mapping for app {app_name!r}")
+    output = env._adb("shell", "dumpsys", "package", package, timeout=30)
+    version_name = re.search(r"\bversionName=([^\s]+)", output)
+    version_code = re.search(r"\bversionCode=(\d+)", output)
+    if version_name is None or version_code is None:
+        raise ValueError(f"cannot read installed package version for {package!r}")
+    return {package: f"{version_name.group(1)}+{version_code.group(1)}"}
+
+
+def _snapshot_list_contains(output: str, snapshot_name: str) -> bool:
+    return any(line.strip() == snapshot_name for line in output.splitlines())
+
+
 def _preserve_android_resume_surface(
     *,
     env,
@@ -264,6 +287,18 @@ def parse_args() -> argparse.Namespace:
                          "stopped (already-clicked buttons/sidebars are not re-"
                          "explored). Invalid, missing, or incompatible graphs fail "
                          "closed and are never replaced by a fresh run.")
+    p.add_argument(
+        "--seed_manifest", default="", metavar="V2_MANIFEST_YAML",
+        help="Build and apply one exact on-demand v2 SeedPlan before a fresh "
+             "Android modular traversal. It never falls back to the historical "
+             "full v2 development snapshot.")
+    p.add_argument(
+        "--run_checkpoint_root", default="", metavar="RUN_DIR",
+        help="Run-owned Android checkpoint directory. A matching pair resumes "
+             "without reseeding; a fresh directory starts from SeedPlan.")
+    p.add_argument(
+        "--run_checkpoint_id", default="", metavar="RUN_ID",
+        help="Stable identifier for the one or two retained run checkpoint pairs.")
     p.add_argument(
         "--semantic_inventory", action="store_true",
         help="BBox-free Qwen semantic blocks/elements; geometry is produced only "
@@ -683,6 +718,42 @@ def run_full(args) -> int:
         from gui_rewalk.src.core.visual_traversal.visual_perception import VisualPerception
         from gui_rewalk.src.core.visual_traversal import visual_engine
 
+    run_checkpoint_store = None
+    run_checkpoint_record = None
+    checkpoint_root = str(
+        getattr(args, "run_checkpoint_root", "") or "").strip()
+    if checkpoint_root:
+        if args.vm_provider != "android" or not args.modular_explore:
+            logger.error("run checkpoints require Android modular exploration")
+            return 2
+        from gui_rewalk.src.core.explore.run_checkpoint import RunCheckpointStore
+        checkpoint_root = os.path.abspath(checkpoint_root)
+        checkpoint_id = str(
+            getattr(args, "run_checkpoint_id", "") or args.app_name or "").strip()
+        try:
+            run_checkpoint_store = RunCheckpointStore(
+                checkpoint_root, run_id=checkpoint_id)
+            run_checkpoint_record = run_checkpoint_store.latest(
+                environment_exists=lambda _name: True)
+        except ValueError:
+            if getattr(args, "resume", None):
+                logger.error(
+                    "legacy resume has no matching run checkpoint and is only partial")
+                return 2
+        else:
+            if getattr(args, "resume", None):
+                logger.error("--resume conflicts with an automatic run checkpoint resume")
+                return 2
+            ledger_path = os.path.abspath(run_checkpoint_record["ledger_path"])
+            resume_path = os.path.join(checkpoint_root, "exploration_ledger.json")
+            try:
+                with open(ledger_path, "rb") as source, open(resume_path, "wb") as destination:
+                    destination.write(source.read())
+            except OSError as exc:
+                logger.error("run checkpoint ledger restore preparation failed: %s", exc)
+                return 2
+            args.resume = resume_path
+
     if getattr(args, "resume", None):
         resume_candidate = os.path.abspath(args.resume)
         if not os.path.isfile(resume_candidate):
@@ -721,6 +792,7 @@ def run_full(args) -> int:
             boot_from_snapshot=bool(args.android_snapshot_name),
             action_space=agent.action_space,
             headless=True,
+            allow_snapshot_writes=run_checkpoint_store is not None,
         )
     elif is_local_html:
         from pathlib import Path
@@ -787,7 +859,14 @@ def run_full(args) -> int:
             # file disappears between validation and environment construction.
             logger.error("RESUME: graph path disappeared before load: %s", rp)
             return 2
-    if resume_graph_path is None:
+    if resume_graph_path is None and run_checkpoint_store is not None:
+        output_root = checkpoint_root
+        if os.path.isdir(output_root) and os.listdir(output_root):
+            logger.error(
+                "new run checkpoint directory is not empty: %s", output_root)
+            env.close()
+            return 2
+    if resume_graph_path is None and run_checkpoint_store is None:
         _date, _hms = time.strftime("%Y%m%d"), time.strftime("%H%M%S")
         _app = args.app_name or "app"
         output_root = os.path.join(args.result_dir, _date, _app)
@@ -795,6 +874,60 @@ def run_full(args) -> int:
             output_root = os.path.join(args.result_dir, _date, f"{_app}_{_hms}")
     os.makedirs(output_root, exist_ok=True)
     logger.info("graph output -> %s", output_root)
+
+    seed_plan = None
+    if run_checkpoint_record is not None:
+        try:
+            run_checkpoint_record = run_checkpoint_store.latest(
+                environment_exists=lambda name: _snapshot_list_contains(
+                    env.provider.list_snapshots(), name))
+            env._revert_to_snapshot()
+            from tools.guitraverse_seed.v2_runtime import load_seed_plan
+            seed_plan = load_seed_plan(
+                os.path.join(output_root, "environment", "seed_plan.json"))
+            if seed_plan["digest"] != run_checkpoint_record["seed_plan_digest"]:
+                raise ValueError("checkpoint seed plan digest does not match its ledger pair")
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.error("run checkpoint restore failed: %s", exc)
+            env.close()
+            return 2
+    if (str(getattr(args, "seed_manifest", "") or "").strip()
+            and run_checkpoint_record is None):
+        if not is_android:
+            logger.error("--seed_manifest is supported only for Android")
+            env.close()
+            return 2
+        if resume_graph_path is not None:
+            logger.error("a resumed traversal must use its run checkpoint, not reseed")
+            env.close()
+            return 2
+        snapshot_name = str(args.android_snapshot_name or "").strip()
+        if not snapshot_name:
+            logger.error("--seed_manifest requires --android_snapshot_name")
+            env.close()
+            return 2
+        from tools.guitraverse_seed.v2_runtime import (
+            build_traversal_seed_plan,
+            write_seed_plan,
+        )
+        try:
+            seed_plan = build_traversal_seed_plan(
+                args.seed_manifest,
+                base_snapshot=snapshot_name,
+                app_id=args.app_name,
+            )
+            write_seed_plan(
+                os.path.join(output_root, "environment", "seed_plan.json"),
+                seed_plan,
+            )
+        except (OSError, ValueError) as exc:
+            logger.error("seed plan preparation failed: %s", exc)
+            env.close()
+            return 2
+    if run_checkpoint_store is not None and seed_plan is None:
+        logger.error("run checkpoints require a fresh SeedPlan or a matching restored plan")
+        env.close()
+        return 2
 
     from gui_rewalk.src.core.app_lifecycle import (
         DesktopWindowOwner,
@@ -823,6 +956,27 @@ def run_full(args) -> int:
         logger.info(
             "RESUME: target application is already foreground; "
             "skipping environment reset to preserve the current surface")
+    if seed_plan is not None and run_checkpoint_record is None:
+        from tools.guitraverse_seed.adb import AdbClient
+        from tools.guitraverse_seed.v2_runtime import apply_seed_plan
+        try:
+            seed_setup = apply_seed_plan(
+                seed_plan,
+                AdbClient(env.adb_path, env.serial),
+                expected_snapshot=str(args.android_snapshot_name),
+                environment=env,
+            )
+            with open(
+                os.path.join(output_root, "environment", "seed_setup.json"),
+                "w", encoding="utf-8",
+            ) as stream:
+                json.dump(seed_setup, stream, ensure_ascii=False, indent=2)
+            if not seed_setup.get("ok"):
+                raise RuntimeError("seed plan readback failed")
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.error("seed setup failed before traversal: %s", exc)
+            env.close()
+            return 2
     if not is_android and not is_local_html:
         time.sleep(60)
     # Preserve application data by default so existing prerequisite resources
@@ -878,6 +1032,35 @@ def run_full(args) -> int:
                 time.sleep(60)
         return env._get_obs()
 
+    checkpoint_package_versions = {}
+    save_run_environment = None
+    delete_run_environment = None
+    if run_checkpoint_store is not None:
+        try:
+            checkpoint_package_versions = _checkpoint_package_versions(
+                env, args.app_name)
+            if (
+                run_checkpoint_record is not None
+                and checkpoint_package_versions
+                != run_checkpoint_record["package_versions"]
+            ):
+                raise ValueError(
+                    "run checkpoint package version does not match the restored environment")
+        except ValueError as exc:
+            logger.error("run checkpoint package provenance failed: %s", exc)
+            env.close()
+            return 2
+
+        def save_run_environment(snapshot_name: str) -> None:
+            env._save_state(snapshot_name)
+            if not _snapshot_list_contains(
+                    env.provider.list_snapshots(), snapshot_name):
+                raise RuntimeError(
+                    f"run checkpoint snapshot was not listed: {snapshot_name}")
+
+        def delete_run_environment(snapshot_name: str) -> None:
+            env._delete_snapshot(snapshot_name)
+
     try:
         if getattr(args, "modular_explore", False):
             from gui_rewalk.src.core.explore import runtime as explore_runtime
@@ -894,6 +1077,11 @@ def run_full(args) -> int:
                 desktop_window_owner=desktop_window_owner,
                 resume_path=resume_graph_path or "",
                 api_config=getattr(args, "_explore_api_config", None),
+                run_checkpoint=run_checkpoint_store,
+                package_versions=checkpoint_package_versions,
+                seed_plan_digest=(seed_plan or {}).get("digest", ""),
+                save_environment=save_run_environment,
+                delete_environment=delete_run_environment,
             )
             logger.info(
                 "modular exploration stopped (%s, %s) -> %s",

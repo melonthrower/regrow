@@ -863,8 +863,20 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 `--android_snapshot_name <name>` 是 opt-in whole-AVD 启动入口；非空时 emulator 在既有
 `-read-only -no-snapshot-save` overlay 上显式加载该 snapshot，空值保持旧启动行为。启动或复用
 目标 serial 时必须由 emulator console 返回精确 AVD 名；端口被其他 AVD 占用时在连接 controller 前
-fail closed。GUITRAVERSE wrapper 只接受 `guitraverse_mobile_seed_vN`，且从不添加 `--clean_start`。
-该 wrapper 默认选择当前 16-App 开发基线 `guitraverse_mobile_seed_v2`；仍可显式传 v1 做旧基线复验。
+fail closed。GUITRAVERSE 的正式 on-demand runner 默认要求 `guitraverse_mobile_clean_base_v1`，且从不添加
+`--clean_start`。clean base 只含已安装 APK、必要 onboarding/setup 与系统配置，不含 traversal/collection data；
+`--seed_manifest` 从 v2 清单生成不可变 `guitraverse.seed_plan.v1`，并在首次 App 激活前 apply/readback。plan 固定
+base snapshot、目标 app、dataset/object 的具体内容、manifest digest 与自身 digest；未注册 dataset adapter 或任一
+读回失败都在模型启动前停止。当前离线闭环覆盖 Broccoli 私有 SQLite、SMS Provider 和 Gallery/VLC/Retro 所需 shared
+files/media；其余 v2 dataset 仍 fail closed，不能回退全量数据。`guitraverse_mobile_clean_base_v1` 是正式目标快照名，
+本工作树尚未声称它已完成新的 emulator live 创建/验收；历史 `guitraverse_mobile_seed_v1/v2` 只用于旧开发证据或
+显式复验，不能作为按需 runner 的默认数据基线。
+
+Android modular traversal 的可选 run-owned checkpoint 仅在无 pending ActionAttempt 的 settled ledger 边界保存
+whole-AVD 环境与 ledger 副本，使用双方 digest、seed-plan digest、最后 settled attempt、app/package version 组成
+`guitraverse.run_checkpoint.v1`。只保留一到两个完整匹配对；恢复只接受同一对的 snapshot 和 ledger，缺件、digest/
+package 不符或旧 `--resume` 均不能声称精确恢复；complete 后删除 retained pairs。checkpoint run 为取得可保存的
+whole-AVD state 使用独占 writable overlay，普通 named-snapshot run 的 read-only 合同不变。
 js1 的 `guitraverse_mobile_seed_v1` 已完成六域 seed、snapshot listed 和两次 read-only overlay 隔离
 live 验收；它仍只是可复现环境入口，不是任何应用遍历、Capability 或 Luna-only acceptance 结论。
 `tools.guitraverse_seed` 另提供 v2 manifest、APK/asset lock 与 certificate 合同，以及 official AndroidWorld

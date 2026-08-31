@@ -2031,6 +2031,11 @@ def test_main_prompt_requires_visible_effect_for_completed_owner_action():
         in MAIN_SYSTEM_PROMPT
 
 
+def test_main_prompt_leaves_parameter_info_null_after_no_effect():
+    assert "completed=false 时 parameter_info=null" in MAIN_SYSTEM_PROMPT
+    assert "参数状态保持 unknown" in MAIN_SYSTEM_PROMPT
+
+
 def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
     payload = _turn(
         screen=_new_screen(),

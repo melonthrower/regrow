@@ -116,8 +116,9 @@ tooltip 时必须填 false。错误落点只可完成实际生效的已登记 ow
 模型必须从 pending 详情复制 ref，不能把控件名称、结果区名称或 after 新对象名称当成 ref；
 `function_info` 只能引用 pending 卡列出的 source Region refs。
 当 pending 卡标记 `parameter_confirmation_required=true` 时，`parameter_info` 必须为
-`none/observed` 与非空 summary；它由框架绑定 completed owner，不含 Operation ID。无需参数确认时为
-`null`。缺失或冲突时同一 pending Attempt 保留，Luna只修正报告，不重复 GUI 动作。
+`none/observed` 与非空 summary，但仅限 owner 动作 `completed=true`；它由框架绑定 completed owner，
+不含 Operation ID。动作未生效时填 `completed=false, parameter_info=null`，参数保持 `unknown`，
+Attempt 按 no-effect/retry 结算后再 fresh-frame 重定位。无需参数确认时也为 `null`。
 映射成功后框架自动把本地 Operation 标为 verified、关闭其派生 Task，并复用现有
 CanonicalOperation 去重合同。一次动作可顺手完成另一个 owner；Attempt/History 仍归当前
 Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的 Operation Task，原 Focus

@@ -187,6 +187,8 @@ Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派�
 `outcome/task_result/current_task_result/corrected_target`。候选外 owner、动作或方向冲突、错误落点和歧义 fail closed。
 `completed=true` 还必须由 after 截图证明该 Operation 的直接可见效果；动作已投递、鼠标落在附近或只出现
 tooltip 都不等于完成。没有效果证据时模型填 false，框架保留 Operation 并允许 fresh-frame 重定位。
+参数确认也只绑定 completed owner：参数入口未生效时填 `completed=false, parameter_info=null`，
+Operation 保持 `unknown` 并按 no-effect/retry 结算，不能卡在同一 pending Attempt 上反复改报告。
 没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。scroll
 前后无可见位移时，即使模型报告 completed owner 也由 runtime 覆盖为 `no_effect`，Operation 保持开放；
 仍有截断可支持换落点或幅度的 bounded retry。owner-centered scroll 若全部 completed=false 但截图仍变化，runtime

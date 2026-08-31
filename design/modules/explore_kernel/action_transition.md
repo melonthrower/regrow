@@ -76,6 +76,9 @@ grounding、改用其他可见 owner、恢复动作或继续目标 Operation。�
 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 未知参数的 Operation 即使 completed owner 正确，也必须先通过参数确认再结算；报告缺失或冲突时
 保留同一 pending Attempt，下一轮只修正报告，不重新执行真实动作。
+若参数入口没有产生可见效果，模型必须填 `completed=false, parameter_info=null`；框架将 Attempt
+结算为 no-effect/retry，Operation 参数保持 `unknown`，再基于 fresh screenshot 重新定位。不能要求
+模型为未生效的点击猜填参数，也不能把同一 pending 报告留在纠正循环中。
 
 Android 同一任务连续两次 `recover` 均无可见效果时，不直接执行第三次 Back/点击恢复。框架先通过
 既有 data-preserving lifecycle 执行一次 `force-stop + launch`，不调用 `pm clear`，也不生成图边或

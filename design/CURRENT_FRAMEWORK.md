@@ -220,6 +220,10 @@ Operation，也不替代 Capability 的前置条件、effect、对象 binding �
 无动作地登记另一个 Page 或在操作任务中提前虚构结果 State 仍会被拒绝。
 内部 Operation Task 先调度 `pending`，全部完成后才按图距离复查 `deferred`；模型只操作 owner，
 Task 状态由 completed owner、清点、Scope、重复 no-effect、拒绝和 Attempt 上限确定性派生。
+新 State 清点后，Scheduler 先沿 Transition 反向选择当前/祖先 State 中 `created_seq` 更早的任务，
+闭合来源 frontier 后再深入新 State；无祖先候选时才使用原有 verified 有向距离。动态输入另含
+精确任务 Page/State/Region/Element/Operation refs 和实际动作回执。同一焦点中一个非目标
+Operation 真实 success 一次后不得再次执行，必须返回精确来源或如实形成 gap。
 Scheduler 选择前确定性对齐 open Task 与 terminal Operation：verified/recorded -> done、failed -> failed、
 cancelled -> cancelled，并清除相应 current ref，避免 Region/Variant 合并后出现 Operation 已终态但
 Task 仍 active 的 orphan gap。

@@ -73,12 +73,16 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
   -> 批量复用共享 Region，并把已确认的“来源 Operation 显露当前 Region”写回真实 Transition；合法重构片段先合成同 State Variant
   -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果
-  -> 按已验证图距离选择内部 Task，并投影自然语言 Semantic Exploration Focus
+  -> 新 State 清点后先按来源 State BFS 闭合祖先 frontier；无祖先候选时再按已验证图距离选择 Task
   -> 主 Agent 从当前卡片选择 owner、定位并执行一个动作
   -> 框架把 owner/action 绑定本地 Operation
   -> 下一轮根据 completed owner action 自动结算 Operation/Task
   -> 保存真实连接并继续
 ```
+
+动态上下文同时投影自然语言 Focus、精确任务 Page/State/Region/Element/Operation refs 和实际动作回执。
+同一焦点内已经 success 的非目标 Operation 不允许重复。上述调度和回执都只派生自
+Task/Attempt/Transition，不新增持久 Operation 图。
 
 页面清点和操作探索由同一个主 Agent 完成，但由两个任务阶段隔开：首次到达新状态时必须先清点，
 清点完成后才能派发操作。动作落地时的 Page Resolver 是独立纯文字关系调用；区块身份判断仍是唯一单独的视觉判断调用。

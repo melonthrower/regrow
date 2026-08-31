@@ -1,6 +1,6 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
-最后更新：2026-08-28
+最后更新：2026-09-01
 
 ## 当前原则
 
@@ -22,9 +22,12 @@ API `cached_tokens`，不能从消息形状推断。
 - 有 pending Attempt 时，回显精确 `attempt_ref/kind/owner_ref/target/direction` 和允许更新 memory 的
   source Region refs；
 - `探索焦点`：当前 Page -> Region -> 目标操作的自然语言路径、目标和同 Page Region memory；
+- `当前任务精确卡`：焦点 Page/State/Region/Element/Operation refs、当前位置、全部来源 State，
+  以及是否已经到达精确来源；
 - 当前页面已登记的 Region、Variant、Element、Operation 和状态；
 - 已知 Page/State；只有确实需要返回来源时才带连接；
-- 当前焦点最近六条动作；
+- 当前焦点最近六条动作回执：每条列焦点 Operation、实际 Region/Element/Operation、
+  source/target State、outcome、visible result 和是否精确完成焦点；
 - 一个最新合同错误（若有）。
 
 `Semantic Exploration Focus` 是全局图的 scheduler/context projection，不是第二张图，也不
@@ -32,6 +35,9 @@ API `cached_tokens`，不能从消息形状推断。
 嵌套语义范围，但所有 Page、Region、Operation、Attempt、Transition 和证据仍只有一份。
 第一版从当前内部 Task 和 Region memory 即时投影；Focus completion 由账本终态和 gap 推导，
 不由模型报告。
+
+Luna 仍只提交当前截图中的 `owner_ref`，框架解析并执行后才回显实际 Operation。若实际 Operation
+不是当前焦点，回执明确显示两者编号差异；该实际 Operation success 一次后不能在同一焦点再次执行。
 
 ## 页面与 Region memory
 

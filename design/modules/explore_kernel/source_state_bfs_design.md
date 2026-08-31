@@ -2,7 +2,7 @@
 
 最后更新：2026-09-01
 
-状态：用户已批准，待实现和 live 验收。
+状态：2026-09-01 已实现并通过离线聚焦回归；新鲜 live Clock 验收待执行。
 
 ## 目标
 
@@ -79,4 +79,3 @@ Luna 仍只提交最新截图中的 `owner_ref`。框架解析后才写实际 Op
 - Agent上下文同时显示焦点和实际动作的全部精确 refs；
 - 现有 current canonical binding、survey优先和 verified route测试保持通过；
 - 新鲜桌面 Clock Luna run 不再出现同一焦点下 `o15` 或 `o91/o92` 多次成功执行。
-

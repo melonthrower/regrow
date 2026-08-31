@@ -227,6 +227,8 @@ class ExplorationRuntime:
             "task_ref": task.task_id,
             "kind": task.kind,
             "source_state_ref": task.state_id,
+            "current_page_ref": self.ledger.current_page_id,
+            "current_state_ref": self.ledger.current_state_id,
             "attempt_count": task.attempt_count,
         }
         source_state = self.ledger.states.get(task.state_id)
@@ -272,6 +274,8 @@ class ExplorationRuntime:
             )
             result.update({
                 "operation_ref": task.operation_id,
+                "region_ref": operation.region_id if operation else "",
+                "element_ref": operation.element_id if operation else "",
                 "region": region.name if region else "",
                 "scope": operation.scope if operation else "",
                 "element": element.name if element else "",
@@ -289,6 +293,11 @@ class ExplorationRuntime:
             })
             source_states = sorted(task_source_states(self.ledger, task))
             result["source_state_refs"] = source_states
+            result["at_source_state"] = (
+                self.ledger.current_state_id in source_states)
+            result["required_source_state_ref"] = (
+                task.state_id if task.state_id in source_states
+                else source_states[0] if source_states else task.state_id)
             if self.ledger.current_state_id not in source_states:
                 same_region_visible = any(
                     item.region_id == operation.region_id
@@ -377,9 +386,10 @@ class ExplorationRuntime:
                 rejection_limit=MAX_CONSECUTIVE_ACTION_REJECTIONS,
             ),
             "探索焦点": semantic_exploration_focus(self.ledger, task),
+            "当前任务精确卡": self._task_view(task),
             "当前页面已登记内容": current_page_record(self.ledger),
             "已知页面图": graph,
-            "当前焦点最近动作": recent_actions(
+            "当前焦点动作回执": recent_actions(
                 self.ledger, task_id=task.task_id if task else ""),
         }
         if self.pending_attempt_id:
@@ -2086,6 +2096,29 @@ class ExplorationRuntime:
                         and operation.direction != action.direction):
                     return "owner_ref 映射的 RegionOperation 方向不一致"
                 if action.operation_ref != task.operation_id:
+                    successful = next((
+                        attempt
+                        for attempt in reversed(list(
+                            self.ledger.attempts.values()))
+                        if attempt.task_id == task.task_id
+                        and attempt.outcome == "success"
+                        and str(attempt.action.get("operation_ref") or "")
+                        == action.operation_ref
+                    ), None)
+                    if successful is not None:
+                        source_states = sorted(task_source_states(
+                            self.ledger, task))
+                        required_source = (
+                            task.state_id if task.state_id in source_states
+                            else source_states[0] if source_states
+                            else task.state_id)
+                        return (
+                            f"实际 Operation {action.operation_ref} 已在当前焦点中"
+                            f"成功执行，但没有完成焦点 Operation "
+                            f"{task.operation_id}；不得再次执行同一替代操作。"
+                            f"请返回来源 State {required_source} 后执行精确焦点，"
+                            "或选择尚未成功的准备/导航操作。"
+                        )
                     previous = next((
                         attempt
                         for attempt in reversed(list(

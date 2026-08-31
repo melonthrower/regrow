@@ -1,6 +1,6 @@
 # 内部 Operation Task 与探索焦点
 
-最后更新：2026-08-28
+最后更新：2026-09-01
 
 ## 层级与真值
 
@@ -41,8 +41,15 @@ screen identity 和 target 文本都不能替代 owner/action binding。
 
 ## 调度与终态
 
-页面清点优先于 Operation。Scheduler 继续按已验证有向图距离选择来源；当前 State 若已有同一
-CanonicalOperation 的可执行本地 binding，优先使用当前 binding。pending 全部处理后再复查 deferred。
+页面清点优先于 Operation。当前 State 清点完成后，Scheduler 从当前 State 沿 verified Transition
+反向求祖先 frontier；存在当前/祖先来源任务时，按 `created_seq` 选择最早任务，先闭合较早来源 State，
+再深入新显露 State。没有祖先 frontier 时才按已验证有向图距离选择来源。不相关且不可达的旧 State
+不会抢占当前可达任务。当前 State 若已有同一 Region/CanonicalOperation 的可执行本地 binding，
+active Task 仍优先切换到该 binding。pending 全部处理后再复查 deferred。
+
+同一焦点中，一个非焦点 Operation 已有真实 success 后不得再次执行；换坐标或绕回同一表面不绕过。
+Luna必须返回精确来源 State、选择另一个尚未成功的准备操作，或如实留下 gap。框架不因替代操作
+文字相似而结算焦点。
 
 内部状态保持 `pending / active / deferred / done / failed / cancelled`。模型不能直接写这些状态；
 框架通过真实 completed owner、页面清点结果、Scope/active-surface、重复 no-effect、动作拒绝上限、

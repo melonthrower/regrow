@@ -1061,7 +1061,7 @@ def test_directed_state_distance_does_not_infer_reverse_reachability():
     assert states["s1"]["distance"] is None
 
 
-def test_scheduler_prefers_directed_reachable_source():
+def test_scheduler_returns_to_earlier_ancestor_frontier_before_deeper_work():
     ledger = _directed_route_ledger()
     ledger.pages["p1"].state_ids.extend(["s4", "s5"])
     for state_id in ("s4", "s5"):
@@ -1095,6 +1095,38 @@ def test_scheduler_prefers_directed_reachable_source():
     ledger.tasks["t-reachable"] = Task(
         task_id="t-reachable", kind="survey_page", status="pending",
         state_id="s5", created_seq=2,
+    )
+
+    chosen = TaskScheduler().choose(ledger)
+
+    assert chosen.task_id == "t-unreachable"
+
+
+def test_scheduler_ignores_unrelated_unreachable_older_state():
+    ledger = _directed_route_ledger()
+    ledger.states["detached"] = PageState(
+        state_id="detached", page_id="p1", name="detached",
+        summary="与当前路径无连接", screenshot_ref="screenshots/detached.png",
+        survey_complete=True, inventory_passes=1,
+    )
+    ledger.pages["p1"].state_ids.extend(["detached", "s4"])
+    ledger.states["s4"] = PageState(
+        state_id="s4", page_id="p1", name="s4", summary="可达目标",
+        screenshot_ref="screenshots/s4.png", survey_complete=True,
+        inventory_passes=1,
+    )
+    ledger.transitions.append(Transition(
+        transition_id="e34", source_state_id="s3", target_state_id="s4",
+        attempt_id="a34", action={"kind": "click", "target": "Next"},
+        visible_result="Reached s4",
+    ))
+    ledger.tasks["t-detached"] = Task(
+        task_id="t-detached", kind="survey_page", status="pending",
+        state_id="detached", created_seq=1,
+    )
+    ledger.tasks["t-reachable"] = Task(
+        task_id="t-reachable", kind="survey_page", status="pending",
+        state_id="s4", created_seq=2,
     )
 
     chosen = TaskScheduler().choose(ledger)
@@ -2922,6 +2954,99 @@ def test_same_task_context_keeps_its_correction():
 
     assert "必须修正" in context["状态栏"]
     assert "page_report" in context["状态栏"]
+
+
+def _focus_with_successful_nonfocus_attempt():
+    ledger = _seed_ledger()
+    focus = ledger.operation_task("o1")
+    focus.status = "active"
+    ledger.current_task_id = focus.task_id
+    ledger.regions["r2"] = Region(
+        "r2", "替代区块", "当前可见但不是焦点来源",
+        operation_ids=["o2"], occurrence_ids=["ro2"],
+        variant_ids=["rv2"], element_ids=["el2"])
+    ledger.region_variants["rv2"] = RegionVariant(
+        "rv2", "r2", ["ro2"], ["o2"], ["el2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r2", "s1", "替代区块", "当前可见但不是焦点来源",
+        "rv2")
+    ledger.states["s1"].region_occurrence_ids.append("ro2")
+    ledger.elements["el2"] = Element(
+        "el2", "r2", "rv2", "替代按钮", ["o2"], ["ro2"])
+    ledger.operations["o2"] = Operation(
+        "o2", "r2", "click", "替代按钮", "verified",
+        source_occurrence_ids=["ro2"], result="替代入口已打开",
+        variant_id="rv2", element_id="el2")
+    ledger.attempts["a-nonfocus"] = ActionAttempt(
+        "a-nonfocus", focus.task_id, "s1", "execute",
+        {
+            "kind": "click", "purpose": "execute",
+            "target": "替代按钮", "point_1000": [100.0, 100.0],
+            "text": "", "direction": "", "amount": 650,
+            "operation_ref": "o2", "owner_ref": "el2",
+        },
+        "action_attempts/a-nonfocus/before.png",
+        after_ref="action_attempts/a-nonfocus/after.png",
+        outcome="success", visible_result="替代入口已打开",
+        target_state_id="s1",
+    )
+    return ledger, focus
+
+
+def test_context_exposes_exact_focus_refs_and_actual_action_receipt():
+    ledger, focus = _focus_with_successful_nonfocus_attempt()
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.app_name = "clocks"
+    runtime.platform = "desktop"
+    runtime.pending_attempt_id = ""
+    runtime.state_identity_rechecks = set()
+    runtime.correction = ""
+    runtime.rejection_task_id = ""
+    runtime.rejection_issue = ""
+    runtime.rejection_streak = 0
+    runtime.last_context_task_id = focus.task_id
+
+    context = runtime._context(focus, "target")
+    card = context["当前任务精确卡"]
+    receipt = context["当前焦点动作回执"][-1]
+
+    assert card["operation_ref"] == "o1"
+    assert card["region_ref"] == "r1"
+    assert card["element_ref"] == "el1"
+    assert card["current_state_ref"] == "s1"
+    assert card["source_state_refs"] == ["s1"]
+    assert card["at_source_state"] is True
+    assert receipt == {
+        "attempt_ref": "a-nonfocus",
+        "focus_operation_ref": "o1",
+        "actual_operation_ref": "o2",
+        "actual_region_ref": "r2",
+        "actual_element_ref": "el2",
+        "source_state_ref": "s1",
+        "target_state_ref": "s1",
+        "outcome": "success",
+        "visible_result": "替代入口已打开",
+        "completed_focus": False,
+    }
+
+
+def test_successful_nonfocus_operation_cannot_repeat_within_focus():
+    ledger, focus = _focus_with_successful_nonfocus_attempt()
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.platform = "desktop"
+    repeated = ActionRequest(
+        kind="click", purpose="execute", target="替代按钮",
+        point_1000=[800.0, 700.0], text="", direction="", amount=650,
+        operation_ref="o2", owner_ref="el2",
+    )
+
+    issue = runtime._validate_action(focus, repeated)
+
+    assert "实际 Operation o2 已在当前焦点中成功执行" in issue
+    assert "焦点 Operation o1" in issue
+    assert "返回来源 State s1" in issue
 
 
 def test_task_target_at_source_state_cannot_be_mislabeled_as_route():

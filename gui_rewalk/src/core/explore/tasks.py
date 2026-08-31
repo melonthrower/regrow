@@ -124,6 +124,27 @@ def directed_state_distances(
     return distances
 
 
+def ancestor_state_distances(
+    ledger: ExplorationLedger,
+    current_state_id: str,
+) -> Dict[str, int]:
+    """Return current/ancestor States by reversing verified Transitions."""
+    distances = {current_state_id: 0} if current_state_id else {}
+    queue = deque([current_state_id] if current_state_id else [])
+    reverse: Dict[str, list[str]] = {}
+    for transition in ledger.transitions:
+        reverse.setdefault(transition.target_state_id, []).append(
+            transition.source_state_id)
+    while queue:
+        current = queue.popleft()
+        for source in reverse.get(current, []):
+            if source in distances:
+                continue
+            distances[source] = distances[current] + 1
+            queue.append(source)
+    return distances
+
+
 def task_source_states(ledger: ExplorationLedger, task: Task) -> Set[str]:
     if task.kind != "explore_operation" or not task.operation_id:
         return {task.state_id} if task.state_id else set()
@@ -199,6 +220,20 @@ class TaskScheduler:
         if not candidates:
             ledger.current_task_id = ""
             return None
+        ancestors = ancestor_state_distances(
+            ledger, ledger.current_state_id)
+        ancestor_candidates = [
+            task for task in candidates
+            if task.state_id in ancestors
+        ]
+        if ancestor_candidates:
+            task = min(
+                ancestor_candidates,
+                key=lambda item: (item.created_seq, ancestors[item.state_id]),
+            )
+            task.status = "active"
+            ledger.current_task_id = task.task_id
+            return task
         distances = directed_state_distances(ledger, ledger.current_state_id)
         current_occurrences = ledger.state_occurrences(ledger.current_state_id)
         current_region_order = {
@@ -357,6 +392,6 @@ class TaskScheduler:
 
 
 __all__ = [
-    "TaskScheduler", "directed_state_distances", "logical_task_count",
-    "task_source_states",
+    "TaskScheduler", "ancestor_state_distances", "directed_state_distances",
+    "logical_task_count", "task_source_states",
 ]

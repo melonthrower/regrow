@@ -280,15 +280,39 @@ def recent_actions(
     task_id: str,
     limit: int = 6,
 ) -> List[Dict[str, Any]]:
-    relevant = [item for item in ledger.history if item.task_id == task_id]
+    task = ledger.tasks.get(task_id)
+    focus_operation_ref = (
+        task.operation_id
+        if task is not None and task.kind == "explore_operation" else ""
+    )
+    relevant = [
+        item for item in ledger.attempts.values()
+        if item.task_id == task_id
+    ]
     return [{
-        "purpose": item.purpose,
-        "action": item.action,
-        "target": item.target,
-        "parameters": item.parameters,
-        "result": item.result,
-        "source_state": item.source_state_id,
-        "target_state": item.target_state_id,
+        "attempt_ref": item.attempt_id,
+        "focus_operation_ref": focus_operation_ref,
+        "actual_operation_ref": str(
+            item.action.get("operation_ref") or ""),
+        "actual_region_ref": (
+            ledger.operations[str(item.action.get("operation_ref"))].region_id
+            if str(item.action.get("operation_ref") or "")
+            in ledger.operations else ""
+        ),
+        "actual_element_ref": (
+            ledger.operations[str(item.action.get("operation_ref"))].element_id
+            if str(item.action.get("operation_ref") or "")
+            in ledger.operations else ""
+        ),
+        "source_state_ref": item.source_state_id,
+        "target_state_ref": item.target_state_id,
+        "outcome": item.outcome,
+        "visible_result": item.visible_result,
+        "completed_focus": bool(
+            focus_operation_ref
+            and str(item.action.get("operation_ref") or "")
+            == focus_operation_ref
+            and item.outcome == "success"),
     } for item in relevant[-limit:]]
 
 

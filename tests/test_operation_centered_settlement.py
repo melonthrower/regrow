@@ -890,7 +890,7 @@ def test_detour_attempt_stays_attributed_to_current_focus(monkeypatch):
     assert ledger.tasks["t2"].attempt_count == 0
 
 
-def test_same_terminal_detour_cannot_repeat_without_state_progress():
+def test_successful_terminal_detour_cannot_repeat_at_another_point():
     runtime = ExplorationRuntime.__new__(ExplorationRuntime)
     runtime.ledger = _ledger()
     runtime.platform = "desktop"
@@ -915,9 +915,11 @@ def test_same_terminal_detour_cannot_repeat_without_state_progress():
 
     issue = runtime._validate_action(focus, action)
 
-    assert "同一前置 owner" in issue
-    assert runtime._validate_action(
-        focus, replace(action, point_1000=[500, 200])) == ""
+    assert "实际 Operation o1 已在当前焦点中成功执行" in issue
+    assert "焦点 Operation other" in issue
+    far_issue = runtime._validate_action(
+        focus, replace(action, point_1000=[500, 200]))
+    assert "实际 Operation o1 已在当前焦点中成功执行" in far_issue
 
 
 @pytest.mark.parametrize(("operation_status", "task_status"), (

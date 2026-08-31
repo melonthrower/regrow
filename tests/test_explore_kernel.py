@@ -2024,6 +2024,13 @@ def test_main_prompt_separates_scroll_settlement_from_retry_evidence():
     assert "系统键盘或输入法可见时不得执行 scroll" in MAIN_SYSTEM_PROMPT
 
 
+def test_main_prompt_requires_visible_effect_for_completed_owner_action():
+    assert "动作已投递或鼠标落在控件上不等于 completed=true" \
+        in MAIN_SYSTEM_PROMPT
+    assert "没有证明该操作的直接可见效果时必须 completed=false" \
+        in MAIN_SYSTEM_PROMPT
+
+
 def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
     payload = _turn(
         screen=_new_screen(),

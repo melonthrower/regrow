@@ -185,6 +185,8 @@ Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新�
 `element_actions/region_actions`、`function_info` 和 owner-bound `parameter_info`；框架校验 completed owner 与实际 primitive 一致、在 before
 Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派生 Task 和重复 canonical binding。模型不再输出
 `outcome/task_result/current_task_result/corrected_target`。候选外 owner、动作或方向冲突、错误落点和歧义 fail closed。
+`completed=true` 还必须由 after 截图证明该 Operation 的直接可见效果；动作已投递、鼠标落在附近或只出现
+tooltip 都不等于完成。没有效果证据时模型填 false，框架保留 Operation 并允许 fresh-frame 重定位。
 没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。scroll
 前后无可见位移时，即使模型报告 completed owner 也由 runtime 覆盖为 `no_effect`，Operation 保持开放；
 仍有截断可支持换落点或幅度的 bounded retry。owner-centered scroll 若全部 completed=false 但截图仍变化，runtime

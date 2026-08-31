@@ -110,8 +110,9 @@ frame 改用兼容代表值或保留 gap，不能把已出现的 ASCII 前缀当
 }
 ```
 
-框架只接受当前 pending Attempt；`completed=true` 必须与实际 primitive 一致，并能在 before
-Variant 唯一映射。错误落点只可完成实际命中的已登记 owner，不会完成原派发 Operation。
+框架只接受当前 pending Attempt；`completed=true` 必须与实际 primitive 一致、能在 before
+Variant 唯一映射，并由 after 截图证明该 Operation 的直接可见效果。动作已投递、鼠标落在附近或只出现
+tooltip 时必须填 false。错误落点只可完成实际生效的已登记 owner，不会完成原派发 Operation。
 模型必须从 pending 详情复制 ref，不能把控件名称、结果区名称或 after 新对象名称当成 ref；
 `function_info` 只能引用 pending 卡列出的 source Region refs。
 当 pending 卡标记 `parameter_confirmation_required=true` 时，`parameter_info` 必须为

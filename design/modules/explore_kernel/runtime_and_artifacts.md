@@ -99,6 +99,8 @@ Element/Region action 和 Region function info；不能跳过结算直接提出�
 Operation，并从真实绑定自动更新 Task/completion。没有 completed owner 时只保存 `no_effect/uncertain` 证据，
 不创建成功 Transition，也不让模型用自然语言批准 Task；上述 scroll mismatch quarantine 还保证这类失败结算不更新
 Region memory 或补写 State inventory。
+`completed=true` 表示 after 截图已证明 Operation 的直接可见效果，不表示 controller 仅投递了 primitive；
+落点偏移、只出现 tooltip 或界面无相应效果时必须为 false，并继续使用 fresh screenshot 重新定位。
 一个 verified ElementOperation 还会由框架检查同一 Page 的其他 binding：仅当 Element 名、action/target/scope/direction
 完全相同、parameter status 已确认且 target 不是 Add/Save/Delete/OK 等通用词时，重复 Operation 标为 `recorded`、
 对应 Task 置为 done。该路径不合并 Region 或 canonical ID，也不复制结果，只防止同一持久控件因 RegionVariant 分块

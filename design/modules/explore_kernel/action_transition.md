@@ -29,7 +29,7 @@ recover 状态分类。`route` 因而只是一种框架连接语义，不是 Lun
 每次真实动作保存 `before.png`，下一轮把 before 和最新 after 同时交给主 Agent。
 `previous_action.attempt_ref` 必须精确等于当前 pending Attempt。模型回填：
 
-- `element_actions`：实际 primitive 直接完成的已登记 Element 动作；
+- `element_actions`：after 截图直接证明已产生预期可见效果的已登记 Element 动作；
 - `region_actions`：实际完成的 Region scroll 及方向；
 - `function_info`：更新既有 Region 的自然语言 memory；
 - `parameter_info`：仅在 pending 卡要求参数确认时，以 `none/observed + summary` 更新本次
@@ -39,8 +39,9 @@ recover 状态分类。`route` 因而只是一种框架连接语义，不是 Lun
 动态上下文同时回显该 pending Attempt 的精确 `kind/owner_ref/target/direction`，以及允许更新 memory
 的 source Region refs。模型复制 ref，不从控件名称或 after 新表面重新猜 ref。
 
-框架校验 completed action 与 Attempt primitive 一致，并在 before Variant 中唯一映射；候选外
-owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 Task 是否完成。映射成功即由框架
+框架校验 completed action 与 Attempt primitive 一致，并在 before Variant 中唯一映射；`completed=true`
+还要求 after 截图证明该 Operation 的直接可见效果。动作已投递、鼠标落在附近或只出现 tooltip
+仍填 false。候选外 owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 Task 是否完成。映射成功即由框架
 把本地 Operation 标为 verified、关闭其派生 Task；CanonicalOperation 已有真实证据时，继续使用
 现有合同关闭重复 binding 并保留原始证据。
 scroll 另有动作效果门禁：before/after 没有可见位移时，即使模型把 Region scroll 报为

@@ -19,6 +19,7 @@ from gui_rewalk.src.core.explore.anchors import (
 )
 from gui_rewalk.src.core.explore.artifacts import ArtifactStore
 from gui_rewalk.src.core.explore.bundle import (
+    _build_graph,
     _entry_snapshot,
     _projected_region_names,
     _region_snapshot,
@@ -2166,9 +2167,50 @@ def test_region_identity_runtime_rejects_relation_contradictions(
         )
 
 
-def test_region_identity_accepts_trigger_result_as_separate_surface():
+def test_region_identity_accepts_trigger_result_as_separate_surface(tmp_path):
+    runtime, payload = _region_reveal_runtime()
+
+
+def _region_reveal_runtime(*, target_region_id="r2"):
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = _seed_ledger()
+    source_operation = runtime.ledger.operations["o1"]
+    runtime.ledger.pages["p2"] = Page("p2", "Result", "结果页", ["s2"])
+    runtime.ledger.states["s2"] = PageState(
+        "s2", "p2", "结果状态", "显示动作后的前景区块",
+        "screenshots/result.png", ["ro-result"], True, 1)
+    runtime.ledger.regions["r2"] = Region(
+        "r2", "待判断区块", "Luna 报告的目标 Region")
+    if target_region_id != "r2":
+        runtime.ledger.regions[target_region_id] = Region(
+            target_region_id, "真实结果区块", "动作后的前景内容")
+    runtime.ledger.regions[target_region_id].occurrence_ids.append("ro-result")
+    runtime.ledger.occurrences["ro-result"] = RegionOccurrence(
+        "ro-result", target_region_id, "s2", "结果区块", "动作后出现")
+    action = {
+        "kind": "click", "operation_ref": source_operation.operation_id,
+        "target": source_operation.target,
+    }
+    runtime.ledger.attempts["a1"] = ActionAttempt(
+        "a1", "t1", "s1", "execute", action, "before.png",
+        after_ref="after.png", outcome="success",
+        visible_result="结果区块已显示。", target_state_id="s2")
+    runtime.ledger.transitions.append(Transition(
+        "e1", "s1", "s2", "a1", action, "结果区块已显示。"))
+    payload = {
+        **_region_relation_payload(),
+        "source_transition": {
+            "attempt_ref": "a1",
+            "source_state_ref": "s1",
+            "target_state_ref": "s2",
+            "source_region_ref": source_operation.region_id,
+            "operation_ref": source_operation.operation_id,
+            "action": "click",
+            "target": source_operation.target,
+            "visible_result": "结果区块已显示。",
+        },
+    }
+    return runtime, payload
 
     runtime._apply_region_identity_result(
         result={"decisions": [{
@@ -2178,10 +2220,94 @@ def test_region_identity_accepts_trigger_result_as_separate_surface():
             "known_region_ref": "", "shared_operations": [],
             "reason": "候选操作显露当前独立表面。",
         }]},
-        payload=_region_relation_payload(),
+        payload=payload,
         allowed_known={"r1"},
         current_region_ids=["r2"],
     )
+
+    assert getattr(
+        runtime.ledger.transitions[0], "revealed_region_ids", []) == ["r2"]
+    runtime.ledger.save(tmp_path / "ledger.json")
+    restored = ExplorationLedger.load(tmp_path / "ledger.json")
+    assert restored.transitions[0].revealed_region_ids == ["r2"]
+
+
+def test_region_identity_rejects_revealed_region_without_exact_transition():
+    runtime, payload = _region_reveal_runtime()
+    payload["source_transition"]["attempt_ref"] = "missing"
+
+    with pytest.raises(ValueError, match="exact incoming Transition"):
+        runtime._apply_region_identity_result(
+            result={"decisions": [{
+                "current_region_ref": "r2", "decision": "separate",
+                "component_relation": "trigger_or_result",
+                "causal_relation": "known_operation_reveals_current",
+                "known_region_ref": "", "shared_operations": [],
+                "reason": "候选操作显露当前独立表面。",
+            }]},
+            payload=payload,
+            allowed_known={"r1"},
+            current_region_ids=["r2"],
+        )
+
+
+def test_region_identity_rejects_background_region_as_revealed():
+    runtime, payload = _region_reveal_runtime(target_region_id="r3")
+
+    with pytest.raises(ValueError, match="incoming target State"):
+        runtime._apply_region_identity_result(
+            result={"decisions": [{
+                "current_region_ref": "r2", "decision": "separate",
+                "component_relation": "trigger_or_result",
+                "causal_relation": "known_operation_reveals_current",
+                "known_region_ref": "", "shared_operations": [],
+                "reason": "错误地把背景区块当成动作结果。",
+            }]},
+            payload=payload,
+            allowed_known={"r1"},
+            current_region_ids=["r2"],
+        )
+
+
+def test_bundle_projects_revealed_regions_on_the_existing_action_edge(tmp_path):
+    runtime, _payload = _region_reveal_runtime()
+    ledger = runtime.ledger
+    ledger.transitions[0].revealed_region_ids = ["r2"]
+
+    graph = _build_graph(
+        ledger,
+        output_root=tmp_path,
+        app_name="test-app",
+        entry_lookup={},
+        stop_reason="complete",
+    )
+
+    edge = graph.action_edges[0]
+    assert edge["region"] == "r1"
+    assert edge["attempts"][0]["evidence"]["revealed_region_refs"] == ["r2"]
+
+
+def test_region_merge_rewrites_revealed_region_reference():
+    ledger = _seed_ledger()
+    ledger.regions["r2"] = Region(
+        "r2", "结果区块副本", "稍后确认与 r1 相同",
+        occurrence_ids=["ro2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r2", "s1", "结果区块副本", "稍后确认与 r1 相同")
+    ledger.states["s1"].region_occurrence_ids.append("ro2")
+    ledger.transitions.append(Transition(
+        "e1", "s1", "s1", "a1", {"kind": "click"},
+        "结果区块已显示。", revealed_region_ids=["r2"]))
+
+    merged = merge_region_identity(
+        ledger,
+        current_region_ids=["r2"],
+        known_region_id="r1",
+        shared_operations={},
+        reason="完整截图确认是同一个稳定 Region。",
+    )
+
+    assert merged.transitions[0].revealed_region_ids == ["r1"]
 
 
 def test_exact_operation_at_source_cannot_be_mislabeled_as_route():

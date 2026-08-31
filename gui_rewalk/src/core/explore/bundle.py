@@ -309,6 +309,9 @@ def _build_graph(
             "before_ref": attempt.before_ref,
             "after_ref": attempt.after_ref,
         }
+        if transition is not None and transition.revealed_region_ids:
+            evidence["revealed_region_refs"] = list(
+                transition.revealed_region_ids)
         if attempt.purpose == "execute" and entry_id and region_ref:
             operation_task = ledger.operation_task(operation_ref)
             evidence.update({

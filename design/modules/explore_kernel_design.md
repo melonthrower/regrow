@@ -1,6 +1,6 @@
 # 模块化探索内核索引
 
-最后更新：2026-08-29
+最后更新：2026-09-01
 
 状态：2026-08-29 已在 owner-centered 合同上增加 Operation 参数确认：Luna 只选当前
 Element/Region owner、回填 completed owner action、Region memory 与本轮参数信息；框架绑定本地
@@ -71,7 +71,7 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
   -> 待结算落地用来源/邻居/全局 PageCard 做纯文字 Page 关系复核
   -> 新 State 先完成整页清点
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
-  -> 批量复用共享 Region；合法重构片段先合成同 State Variant
+  -> 批量复用共享 Region，并把已确认的“来源 Operation 显露当前 Region”写回真实 Transition；合法重构片段先合成同 State Variant
   -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果
   -> 按已验证图距离选择内部 Task，并投影自然语言 Semantic Exploration Focus
   -> 主 Agent 从当前卡片选择 owner、定位并执行一个动作
@@ -106,6 +106,9 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 
 模型动作不再携带 purpose 或 Operation ID。非空 `owner_ref` 由框架在当前 Variant 中按 action/direction
 唯一解析；空 owner 表示调查、恢复、Back 或 Wait。参数实例不逐值建立 Operation，同质值只选一个代表。
+动作后新 Region 尚无正式编号，因此主 Agent 不提前猜 `region_ref`。页面清点分配编号后，现有 Region Reviewer
+在同一次身份调用中判断来源 Operation 是否显露当前前景 Region；框架把通过精确 Transition 校验的结果保存，
+不增加一轮模型调用。
 
 ## 真实验收
 

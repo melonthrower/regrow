@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-08-30
+最后更新：2026-09-01
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -97,6 +97,11 @@ State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOp
 主 Agent 和 Reviewer 现在都把 Region 理解为共享局部上下文和变化边界的功能组件，不用面积、边框或控件数量决定边界。
 单按钮主要功能表面可以是完整 Region；无独立边界的重复列表成员仍是列表 Region 的 Element。Region 名称描述跨 Variant 稳定的功能槽。Reviewer 在一次批量调用中同时报告组件关系和显露因果；
 复用要求 `causal_relation=none`，触发器/结果表面必须分开并明确方向，runtime 原子校验后才落账，不再追加窄审计调用。
+当 Reviewer 明确判定进入当前 State 的真实 Operation 显露某个当前前景 Region 时，runtime 只在
+`attempt_ref + source/target State + operation_ref + source Region` 全部匹配同一真实 Transition 后，
+把目标 `region_ref` 追加到该 Transition 的 `revealed_region_ids`。旧/背景 Region 不在目标 State 时拒绝；
+该字段随 Region identity 合并改写，并在正式 `action_edges[].attempts[].evidence.revealed_region_refs`
+中输出。来源 Region 仍由真实 Operation owner 反查，不新增主 Agent 字段、额外 Luna 调用或第二份图真值。
 任务队列为空后仍有一次最新截图补漏检查，`gaps=[]` 不再单独触发结束。桌面与移动端 Clock 均已完成真实连续遍历：桌面 run 在 89 个动作后得到
 `complete/gaps=[]/bundle=compiled`；移动 run 在去除共享区块重复 Operation 后于 67 个动作得到
 `complete/gaps=[]`。该移动 run 首次 bundle 编译暴露同页 Region 别名归属错误，随后用不改写原证据的确定性投影修复

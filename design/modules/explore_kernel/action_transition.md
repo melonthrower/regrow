@@ -1,6 +1,6 @@
 # 动作、自动结算与连接
 
-最后更新：2026-08-31
+最后更新：2026-09-01
 
 ## 模型动作与内部动作
 
@@ -89,6 +89,13 @@ Transition 的 action 使用 ActionAttempt 中的真实本地 Operation binding�
 `attempt_ref` 的 Transition；purpose 只描述动作在当时任务中的角色，不决定连接是否存在。
 外部应用画面不登记为目标 Page/State。ScopeGuard 仍负责恢复，应用消失应报告为环境/前景失败，
 不能改写成 grounding error。
+
+新 State 完成前景 Region 清点后，现有 Region Reviewer 会同时判断触发器与结果表面的显露关系。
+`known_operation_reveals_current` 只有在 Reviewer 所见 `source_transition` 与账本中的
+`attempt_ref/source_state/target_state/operation_ref/source Region` 全部一致，且目标 Region 确实属于
+目标 State 时，才追加到该 Transition 的 `revealed_region_ids`。没有显露新 Region 时列表保持为空；
+背景或旧 Region 不能写入。Region 后续确认复用时同步改写这些引用。正式 bundle 把它投影为原
+action attempt 的 `evidence.revealed_region_refs`，来源仍由 Operation owner 反查，所以没有第二套动作边或图真值。
 
 同一 pending Attempt 的主 Agent Page 提案若连续四次仍与 Page Resolver 冲突，runtime 按
 `false_arrival/uncertain` 收束：丢弃该轮 completed owner，不验证 Operation、不建 Transition，保留

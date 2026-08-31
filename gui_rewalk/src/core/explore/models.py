@@ -145,6 +145,7 @@ class Transition:
     attempt_id: str
     action: Dict[str, Any]
     visible_result: str
+    revealed_region_ids: List[str] = field(default_factory=list)
 
 
 @dataclass

@@ -586,6 +586,17 @@ def merge_region_identity(
             if occurrence_id not in known.occurrence_ids:
                 known.occurrence_ids.append(occurrence_id)
         staged.regions.pop(current_region_id, None)
+    merged_region_ids = set(current_region_ids)
+    for transition in staged.transitions:
+        rewritten: List[str] = []
+        for region_id in transition.revealed_region_ids:
+            resolved = (
+                known_region_id
+                if region_id in merged_region_ids else region_id
+            )
+            if resolved not in rewritten:
+                rewritten.append(resolved)
+        transition.revealed_region_ids = rewritten
     _coalesce_region_variants_by_state(
         staged,
         region_id=known_region_id,

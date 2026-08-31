@@ -1693,6 +1693,8 @@ class ExplorationRuntime:
         operation_levels: Dict[str, Dict[str, str]] = {}
         operation_result_texts: Dict[str, Dict[str, str]] = {}
         component_relations: Dict[str, str] = {}
+        revealed_region_ids: List[str] = []
+        incoming_attempt_ref = ""
         current_operation_owner = {
             operation["operation_ref"]: region["current_region_ref"]
             for region in payload["current_regions"]
@@ -1839,6 +1841,44 @@ class ExplorationRuntime:
                         "保留结论并忽略该比较引用。"
                     ),
                 )
+            if causal_relation == "known_operation_reveals_current":
+                source_transition = payload.get("source_transition")
+                if not isinstance(source_transition, dict):
+                    raise ValueError(
+                        "revealed Region requires an exact incoming Transition")
+                attempt_ref = str(
+                    source_transition.get("attempt_ref") or "").strip()
+                transition = next((
+                    candidate for candidate in self.ledger.transitions
+                    if candidate.attempt_id == attempt_ref
+                    and candidate.source_state_id == str(
+                        source_transition.get("source_state_ref") or "")
+                    and candidate.target_state_id == str(
+                        source_transition.get("target_state_ref") or "")
+                    and str(candidate.action.get("operation_ref") or "")
+                    == str(source_transition.get("operation_ref") or "")
+                ), None)
+                operation = self.ledger.operations.get(str(
+                    source_transition.get("operation_ref") or ""))
+                if (transition is None or operation is None
+                        or operation.region_id != str(
+                            source_transition.get("source_region_ref") or "")):
+                    raise ValueError(
+                        "revealed Region requires an exact incoming Transition")
+                target_region_ids = {
+                    occurrence.region_id
+                    for occurrence in self.ledger.state_occurrences(
+                        transition.target_state_id)
+                }
+                if current not in target_region_ids:
+                    raise ValueError(
+                        "revealed Region is not in the incoming target State")
+                if incoming_attempt_ref and incoming_attempt_ref != attempt_ref:
+                    raise ValueError(
+                        "one Region review cannot settle multiple incoming Transitions")
+                incoming_attempt_ref = attempt_ref
+                if current not in revealed_region_ids:
+                    revealed_region_ids.append(current)
         if seen != expected:
             raise ValueError("Region identity response omitted current Regions")
         for known, current_ids in reuse.items():
@@ -1862,6 +1902,13 @@ class ExplorationRuntime:
                 shared_result_texts=operation_result_texts.get(known, {}),
                 reason="；".join(reasons[known]),
             )
+        if incoming_attempt_ref:
+            incoming_transition = next(
+                item for item in self.ledger.transitions
+                if item.attempt_id == incoming_attempt_ref)
+            for region_id in revealed_region_ids:
+                if region_id not in incoming_transition.revealed_region_ids:
+                    incoming_transition.revealed_region_ids.append(region_id)
 
     def _bind_action(
         self,

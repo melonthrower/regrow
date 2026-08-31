@@ -135,6 +135,8 @@ Attempt 的完成数组；失败不是新 State/Transition，也不改写为 gro
   不改写历史文件；
   v5 Operation 另保存 `parameter_status/parameter_summary/parameter_evidence_refs`；v3/v4 旧账本保留原
   schema，只读加载时缺字段显示为 unknown，但不追溯生成历史参数 gap；
+  Transition 可选保存 `revealed_region_ids`，表示同一次 Region Reviewer 已确认由该真实动作显露的目标前景 Region；
+  旧 v5 记录缺少该字段时按空列表加载；
 - `events.jsonl`：按序保存结构更新、动作和恢复事实；
 - `screenshots/`：每轮完整截图；
 - `action_attempts/<attempt>/before.png|after.png`：动作证据；
@@ -167,6 +169,8 @@ runtime 会在已确认帧上先尝试已验证路线的唯一锚点重定位。
 `bundle_status=compiled` 及产物摘要；失败写 `bundle_status=compile_failed` 和简短错误，不把部分遍历冒充完整。
 投影不调用模型，也不从应用名称推断能力：ElementOperation 的 `subject` 投影为 Element，RegionOperation 的 `subject` 投影为 Region，
 Region 组同时列出 `element_refs`、`region_operation_refs` 和聚合后的 `capability_operation_refs`，不复制原始 Operation；真实成功动作才写入动作边。
+若 Transition 含已确认显露关系，同一个正式 action attempt 的 evidence 另含 `revealed_region_refs`；来源 Region
+继续使用动作 Operation owner，不创建平行 Region 边账本。
 同页且有前后状态的已验证功能操作可形成可见状态变化证据，跨页跳转只作为导航证据。
 若同一 Page 的不同规范 Region 在不同 State 中使用了相同显示名，投影只在编译快照中追加各自 `region_ref` 以保持 occurrence 唯一；
 不会据此合并 Region，也不会改写探索账本或 VLM 上下文。

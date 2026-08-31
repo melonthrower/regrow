@@ -42,6 +42,9 @@ runtime 不再追加第二个窄审计调用。Reviewer 在同一次完整截图
 `causal_relation=none`；`trigger_or_result` 必须 `separate` 并明确是候选 Operation 显露当前表面，还是反向显露。
 非因果的 `separate` 必须使用 `none`，不确定结论的两个关系字段都必须为 `uncertain`。这些组合由 runtime 原子校验，
 非法整批会带具体错误重试一次；第二次仍不合法时保持原账本。
+若方向是进入当前 State 的已验证来源 Operation 显露当前 Region，runtime 还会核对 Reviewer 输入中的精确
+Transition 与当前前景 Region 集合，再把该 Region 记到 Transition；Reviewer 不需要也不能在页面清点前猜新编号。
+该记录只表达“这个真实操作使该 Region 可见”，不表示目标 Region 的内部 Operation 已验证。
 全局导航/应用栏可以在复用同一区块时新增页面上下文操作；但不同主要功能对象的内容区不能因共用空状态/添加模板而合并。
 反过来，相同功能对象也不证明区块相同：概览或入口卡片与详情、编辑面板、弹层属于不同交互表面，
 按钮或子区域与完整栏、容器也不是同一组件。它们之间的关联由真实动作连接表达，不由 Region 身份合并表达。

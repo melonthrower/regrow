@@ -79,6 +79,8 @@ no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 若参数入口没有产生可见效果，模型必须填 `completed=false, parameter_info=null`；框架将 Attempt
 结算为 no-effect/retry，Operation 参数保持 `unknown`，再基于 fresh screenshot 重新定位。不能要求
 模型为未生效的点击猜填参数，也不能把同一 pending 报告留在纠正循环中。
+即使模型违反该约束，只要本轮没有任何 completed owner，runtime 也会丢弃无法绑定的
+`parameter_info`，记录 `parameter_info_ignored_without_completed_owner` 后继续保守结算。
 
 Android 同一任务连续两次 `recover` 均无可见效果时，不直接执行第三次 Back/点击恢复。框架先通过
 既有 data-preserving lifecycle 执行一次 `force-stop + launch`，不调用 `pm clear`，也不生成图边或

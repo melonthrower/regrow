@@ -13,6 +13,7 @@ from gui_rewalk.src.core.explore.contracts import (
     ElementReport,
     FunctionInfoUpdate,
     OperationReport,
+    ParameterInfoUpdate,
     PageReport,
     PreviousActionReport,
     RegionReport,
@@ -348,6 +349,61 @@ def test_identical_frame_click_is_no_effect_even_when_model_marks_owner_complete
     assert runtime.ledger.operations["o1"].status == "active"
     assert runtime.ledger.tasks["t1"].status == "active"
     assert runtime.pending_attempt_id == ""
+
+
+def test_unbound_parameter_info_is_ignored_when_owner_is_not_completed(
+    monkeypatch,
+):
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _ledger()
+    operation = runtime.ledger.operations["o1"]
+    operation.parameter_status = "unknown"
+    operation.parameter_summary = "完整值域尚未观察"
+    runtime.ledger.current_page_id = "p1"
+    runtime.ledger.current_state_id = "s1"
+    runtime.ledger.current_task_id = "t1"
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a1"
+    runtime.pending_before = b"before"
+    runtime.state_identity_rechecks = set()
+    runtime.page_relation_conflict_counts = {}
+    runtime.restart_recovery_task_id = ""
+    runtime.restarted_recovery_task_ids = set()
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
+        lambda *_args: 0.001,
+    )
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el1", "click", False),),
+        parameter_info=ParameterInfoUpdate(
+            "observed", "当前仍只看见 5 minutes，值域未展开"),
+        reason="参数入口点击后没有展开。",
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="使用新截图重新定位", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+
+    runtime._settle_pending(
+        turn, screenshot=b"after", frame_ref="screenshots/after.png")
+
+    assert runtime.ledger.attempts["a1"].outcome == "no_effect"
+    assert operation.status == "active"
+    assert operation.parameter_status == "unknown"
+    assert runtime.pending_attempt_id == ""
+    assert any(
+        item["kind"] == "parameter_info_ignored_without_completed_owner"
+        for item in runtime.ledger.events
+    )
 
 
 def test_second_no_effect_execute_attempt_closes_operation_as_failed_gap():

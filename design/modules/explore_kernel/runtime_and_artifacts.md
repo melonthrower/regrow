@@ -104,6 +104,8 @@ Region memory 或补写 State inventory。
 需要参数确认的 owner 若 `completed=false`，`parameter_info` 必须为 null；runtime 保留
 `parameter_status=unknown` 并先结算 no-effect/retry，不能用“参数确认必须绑定 completed owner”把
 同一 pending Attempt 留在无限纠正循环中。
+模型误填参数时，runtime 在 Operation settlement 前确定性清空未绑定的 `parameter_info`，保存
+`parameter_info_ignored_without_completed_owner` 事件；不从自然语言 reason 推断参数或成功。
 一个 verified ElementOperation 还会由框架检查同一 Page 的其他 binding：仅当 Element 名、action/target/scope/direction
 完全相同、parameter status 已确认且 target 不是 Add/Save/Delete/OK 等通用词时，重复 Operation 标为 `recorded`、
 对应 Task 置为 done。该路径不合并 Region 或 canonical ID，也不复制结果，只防止同一持久控件因 RegionVariant 分块

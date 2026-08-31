@@ -624,6 +624,23 @@ class ExplorationRuntime:
             return
         attempt = self.ledger.attempts[self.pending_attempt_id]
         report = turn.previous_action
+        if (not report.outcome
+                and report.parameter_info is not None
+                and not any(
+                    item.completed
+                    for item in (
+                        tuple(report.element_actions)
+                        + tuple(report.region_actions)
+                    ))):
+            report = replace(report, parameter_info=None)
+            self.ledger.event(
+                "parameter_info_ignored_without_completed_owner",
+                attempt_id=attempt.attempt_id,
+                reason=(
+                    "没有 completed owner；参数信息不能绑定到 Operation，"
+                    "本次先按可见结果结算。"
+                ),
+            )
         attempt.after_ref = self.artifacts.save_attempt_after(
             attempt.attempt_id, screenshot)
         settled_operation_refs: Sequence[str] = ()

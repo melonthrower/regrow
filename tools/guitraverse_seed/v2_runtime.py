@@ -12,13 +12,19 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import time
 from typing import Any, Mapping, Sequence
+import uuid
 
 from .contracts import TraversalSeedDataset, TraversalSeedObject
 from .manifest_v2 import load_v2_manifest
+from .runtime_apps import dataset_id_for_runtime_app
 
 
 SEED_PLAN_SCHEMA = "guitraverse.seed_plan.v1"
+_NO_OBJECT_DATASETS = frozenset({
+    "miniwob", "simple_gallery", "simple_sms", "vlc", "retro_music",
+})
 
 
 def build_traversal_seed_plan(
@@ -29,11 +35,13 @@ def build_traversal_seed_plan(
 ) -> dict[str, Any]:
     """Select one app's declared traversal dataset and required shared data."""
     profile, digest = _profile_and_digest(manifest_path)
-    selected = _select_traversal_objects(profile, app_id)
+    dataset_id = dataset_id_for_runtime_app(app_id)
+    selected = _select_traversal_objects(profile, dataset_id)
     return _make_plan(
         base_snapshot=base_snapshot,
         manifest_digest=digest,
         apps=[app_id],
+        datasets=[dataset_id],
         objects=selected,
         scenario_delta=None,
     )
@@ -55,24 +63,31 @@ def build_collection_seed_plan(
     profile, digest = _profile_and_digest(manifest_path)
     selected: dict[str, tuple[str, TraversalSeedObject]] = {}
     apps: set[str] = set()
+    datasets: set[str] = set()
     for index, ref in enumerate(capability_refs):
         if not isinstance(ref, Mapping):
             raise ValueError(f"capability_refs[{index}] must be an object")
         app_id = _required_text(ref.get("app_id"), f"capability_refs[{index}].app_id")
         apps.add(app_id)
+        dataset_id = dataset_id_for_runtime_app(app_id)
+        datasets.add(dataset_id)
         object_ids = ref.get("seed_objects")
+        if object_ids is None:
+            continue
         if not isinstance(object_ids, list) or not object_ids:
             raise ValueError(
                 f"capability_refs[{index}] must declare non-empty seed_objects")
         for raw_seed_id in object_ids:
             seed_id = _required_text(raw_seed_id, "seed_objects entry")
-            dataset, obj = _object_for_app(profile, app_id, seed_id)
-            selected[obj.seed_id] = (dataset.dataset_id, obj)
+            object_dataset_id, obj = _object_for_app(
+                profile, dataset_id, seed_id)
+            selected[obj.seed_id] = (object_dataset_id, obj)
     delta_payload = _scenario_payload(scenario_delta)
     return _make_plan(
         base_snapshot=base_snapshot,
         manifest_digest=digest,
         apps=sorted(apps),
+        datasets=sorted(datasets),
         objects=list(selected.values()),
         scenario_delta=delta_payload,
     )
@@ -119,17 +134,19 @@ def apply_seed_plan(
     validated = _validate_plan(plan)
     if validated["base_snapshot"] != expected_snapshot:
         raise ValueError("seed plan base_snapshot does not match the live snapshot")
-    adapters = {
-        "sms": _apply_sms,
-        "broccoli": _apply_broccoli,
-        "shared_files": _apply_shared_files,
-    }
+    adapters = _default_dataset_adapters()
     adapters.update(dict(dataset_adapters or {}))
-    grouped: dict[str, list[dict[str, Any]]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {
+        dataset_id: [] for dataset_id in validated["datasets"]
+    }
     for item in validated["objects"]:
         grouped.setdefault(item["dataset_id"], []).append(item)
     items = []
+    dataset_checks = []
     for dataset_id, objects in grouped.items():
+        if not objects and dataset_id not in _NO_OBJECT_DATASETS:
+            dataset_checks.append({"dataset_id": dataset_id, "ok": True})
+            continue
         adapter = adapters.get(dataset_id)
         if adapter is None:
             raise ValueError(
@@ -137,6 +154,10 @@ def apply_seed_plan(
         outcomes = list(adapter(objects, device, environment))
         if len(outcomes) != len(objects) or not all(isinstance(value, bool) for value in outcomes):
             raise ValueError(f"{dataset_id!r} injector must return one boolean per object")
+        dataset_checks.append({
+            "dataset_id": dataset_id,
+            "ok": all(outcomes) if objects else True,
+        })
         items.extend({
             "dataset_id": item["dataset_id"],
             "seed_id": item["seed_id"],
@@ -147,8 +168,10 @@ def apply_seed_plan(
         "base_snapshot": validated["base_snapshot"],
         "manifest_digest": validated["manifest_digest"],
         "digest": validated["digest"],
-        "ok": all(item["ok"] for item in items),
+        "ok": all(item["ok"] for item in items) and all(
+            item["ok"] for item in dataset_checks),
         "items": items,
+        "dataset_checks": dataset_checks,
     }
 
 
@@ -159,11 +182,13 @@ def _profile_and_digest(path: str | Path) -> tuple[Any, str]:
     return load_v2_manifest(manifest), hashlib.sha256(manifest.read_bytes()).hexdigest()
 
 
-def _select_traversal_objects(profile: Any, app_id: str) -> list[tuple[str, TraversalSeedObject]]:
+def _select_traversal_objects(
+    profile: Any, dataset_id: str,
+) -> list[tuple[str, TraversalSeedObject]]:
     apps = _datasets(profile.app_datasets)
-    if app_id not in apps:
-        raise ValueError(f"v2 manifest has no traversal dataset for {app_id!r}")
-    dataset = apps[app_id]
+    if dataset_id not in apps:
+        raise ValueError(f"v2 manifest has no traversal dataset for {dataset_id!r}")
+    dataset = apps[dataset_id]
     if not dataset.reference_only:
         return [(dataset.dataset_id, item) for item in dataset.objects]
     return [
@@ -174,16 +199,16 @@ def _select_traversal_objects(profile: Any, app_id: str) -> list[tuple[str, Trav
 
 def _object_for_app(
     profile: Any,
-    app_id: str,
+    dataset_id: str,
     seed_id: str,
-) -> tuple[TraversalSeedDataset, TraversalSeedObject]:
+) -> tuple[str, TraversalSeedObject]:
     apps = _datasets(profile.app_datasets)
-    if app_id not in apps:
-        raise ValueError(f"v2 manifest has no dataset for {app_id!r}")
-    dataset = apps[app_id]
+    if dataset_id not in apps:
+        raise ValueError(f"v2 manifest has no dataset for {dataset_id!r}")
+    dataset = apps[dataset_id]
     ref_dataset, ref_object = _find_object(dataset, seed_id)
     if not dataset.reference_only:
-        return ref_dataset, ref_object
+        return ref_dataset.dataset_id, ref_object
     resolved_dataset, resolved_object = _resolve_reference(profile, dataset, ref_object)
     return resolved_dataset, resolved_object
 
@@ -192,14 +217,14 @@ def _resolve_reference(
     profile: Any,
     dataset: TraversalSeedDataset,
     reference: TraversalSeedObject,
-) -> tuple[TraversalSeedDataset, TraversalSeedObject]:
+) -> tuple[str, TraversalSeedObject]:
     target_id = _plain(dict(reference.data).get("shared_seed_id"))
     if not isinstance(target_id, str):
         raise ValueError(f"{dataset.dataset_id} reference has no shared_seed_id")
     for shared in profile.shared_datasets:
         for item in shared.objects:
             if item.seed_id == target_id:
-                return shared, item
+                return shared.dataset_id, item
     raise ValueError(f"{dataset.dataset_id} reference targets unknown {target_id!r}")
 
 
@@ -222,6 +247,7 @@ def _make_plan(
     base_snapshot: str,
     manifest_digest: str,
     apps: Sequence[str],
+    datasets: Sequence[str],
     objects: Sequence[tuple[str, TraversalSeedObject]],
     scenario_delta: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
@@ -243,6 +269,7 @@ def _make_plan(
         "base_snapshot": snapshot,
         "manifest_digest": manifest_digest,
         "apps": sorted(set(apps)),
+        "datasets": sorted(set(datasets)),
         "objects": entries,
         "scenario_delta_digest": (
             str(scenario_delta["digest"]) if scenario_delta is not None else ""
@@ -277,13 +304,20 @@ def _validate_plan(value: Mapping[str, Any]) -> dict[str, Any]:
     plan = _plain(dict(value))
     expected_fields = {
         "schema", "base_snapshot", "manifest_digest", "apps", "objects",
-        "scenario_delta_digest", "scenario_delta", "digest",
+        "datasets", "scenario_delta_digest", "scenario_delta", "digest",
     }
     if set(plan) != expected_fields:
         raise ValueError("seed plan fields must match schema v1 exactly")
     if plan["schema"] != SEED_PLAN_SCHEMA:
         raise ValueError("unsupported seed plan schema")
     _required_text(plan["base_snapshot"], "base_snapshot")
+    if (
+        not isinstance(plan["datasets"], list)
+        or not plan["datasets"]
+        or any(not isinstance(item, str) or not item for item in plan["datasets"])
+        or len(set(plan["datasets"])) != len(plan["datasets"])
+    ):
+        raise ValueError("seed plan datasets must be a unique non-empty string list")
     for field in ("manifest_digest", "digest"):
         if not isinstance(plan[field], str) or len(plan[field]) != 64:
             raise ValueError(f"seed plan {field} must be a SHA-256 digest")
@@ -386,6 +420,322 @@ def _apply_broccoli(
         )
         for expected in rows
     ]
+
+
+def _default_dataset_adapters() -> dict[str, Any]:
+    """The literal v2 dataset set; each handler owns its native storage tier."""
+    return {
+        "markor": _apply_markor,
+        "clipper": _apply_clipper,
+        "simple_calendar": _apply_simple_calendar,
+        "tasks_org": _apply_tasks_org,
+        "simple_draw": _apply_simple_draw,
+        "audio_recorder": _apply_audio_recorder,
+        "pro_expense": _apply_pro_expense,
+        "broccoli": _apply_broccoli,
+        "osmand": _apply_osmand,
+        "open_tracks": _apply_open_tracks,
+        "joplin": _apply_joplin,
+        "miniwob": _no_data_adapter("miniwob"),
+        "simple_gallery": _no_data_adapter("simple_gallery"),
+        "simple_sms": _no_data_adapter("simple_sms"),
+        "vlc": _no_data_adapter("vlc"),
+        "retro_music": _no_data_adapter("retro_music"),
+        "sms": _apply_sms,
+        "shared_files": _apply_shared_files,
+    }
+
+
+def _require_androidworld(environment: Any, dataset_id: str) -> Any:
+    aw_env = getattr(environment, "_aw_env", None) if environment is not None else None
+    if aw_env is None:
+        raise ValueError(
+            f"{dataset_id} injection requires an attached AndroidWorld environment")
+    return aw_env
+
+
+def _no_data_adapter(dataset_id: str) -> Any:
+    return lambda objects, device, environment: _apply_no_data_app(
+        dataset_id, objects, device, environment)
+
+
+def _apply_no_data_app(
+    dataset_id: str,
+    objects: Sequence[Mapping[str, Any]], device: Any, _environment: Any,
+) -> list[bool]:
+    if objects:
+        raise ValueError("no-data app adapter received unexpected objects")
+    from .runtime_apps import package_for_dataset
+    package = package_for_dataset(dataset_id)
+    output = device.run("shell", "pm", "path", package, timeout=30, check=True)
+    if "package:" not in str(output):
+        raise ValueError(f"no-data app package is not installed: {package}")
+    return []
+
+
+def _apply_markor(
+    objects: Sequence[Mapping[str, Any]], device: Any, _environment: Any,
+) -> list[bool]:
+    results = []
+    for item in objects:
+        data = dict(item["data"])
+        folder = _safe_filename(data.get("folder"), f"{item['seed_id']}.folder")
+        name = _safe_filename(item["seed_id"], "seed_id") + ".md"
+        remote = f"/sdcard/Documents/Markor/{folder}/{name}"
+        text = "# " + str(item["display_name"]) + "\n\n" + _required_text(
+            data.get("text"), f"{item['seed_id']}.text") + "\n"
+        results.append(_push_text_and_readback(device, remote, text))
+    return results
+
+
+def _apply_clipper(
+    objects: Sequence[Mapping[str, Any]], _device: Any, environment: Any,
+) -> list[bool]:
+    aw_env = _require_androidworld(environment, "clipper")
+    try:
+        from android_world.env import adb_utils
+    except ImportError as exc:
+        raise ValueError("clipper injection requires the AndroidWorld adapter") from exc
+    results = []
+    for item in objects:
+        text = _required_text(item["data"].get("text"), f"{item['seed_id']}.text")
+        adb_utils.set_clipboard_contents(text, aw_env.controller)
+        results.append(adb_utils.get_clipboard_contents(aw_env.controller) == text)
+    return results
+
+
+def _apply_simple_calendar(
+    objects: Sequence[Mapping[str, Any]], _device: Any, environment: Any,
+) -> list[bool]:
+    aw_env = _require_androidworld(environment, "simple_calendar")
+    try:
+        from android_world.task_evals.single.calendar import calendar_utils
+        from android_world.task_evals.utils import sqlite_schema_utils
+    except ImportError as exc:
+        raise ValueError("calendar injection requires the AndroidWorld adapter") from exc
+    now = int(time.time())
+    rows = []
+    for item in objects:
+        data = dict(item["data"])
+        relative_day = data.get("relative_day", 0)
+        if not isinstance(relative_day, int):
+            raise ValueError(f"{item['seed_id']}.relative_day must be an integer")
+        start = now + relative_day * 86400 + 12 * 3600
+        rows.append(sqlite_schema_utils.CalendarEvent(
+            start_ts=start,
+            end_ts=start + 3600,
+            title=str(item["display_name"]),
+            repeat_interval=1 if data.get("recurrence") == "weekly" else 0,
+            repeat_rule=1 if data.get("recurrence") == "weekly" else 0,
+        ))
+    calendar_utils.clear_calendar_db(aw_env)
+    calendar_utils.add_events(rows, aw_env)
+    from android_world.task_evals.utils import sqlite_utils
+    observed = sqlite_utils.get_rows_from_remote_device(
+        calendar_utils.EVENTS_TABLE,
+        calendar_utils.DB_PATH,
+        sqlite_schema_utils.CalendarEvent,
+        aw_env,
+    )
+    return [any(row.title == expected.title for row in observed) for expected in rows]
+
+
+def _apply_tasks_org(
+    objects: Sequence[Mapping[str, Any]], _device: Any, environment: Any,
+) -> list[bool]:
+    aw_env = _require_androidworld(environment, "tasks_org")
+    try:
+        from android_world.task_evals.information_retrieval import task_app_utils
+        from android_world.task_evals.utils import sqlite_schema_utils
+    except ImportError as exc:
+        raise ValueError("tasks injection requires the AndroidWorld adapter") from exc
+    rows = []
+    for item in objects:
+        shapes = set(item["shape_tags"])
+        rows.append(sqlite_schema_utils.Task(
+            title=str(item["display_name"]),
+            importance=3 if "priority" in shapes else 0,
+            completed=1 if "complete" in shapes else 0,
+            remoteId=uuid.uuid4().hex,
+        ))
+    task_app_utils.clear_task_db(aw_env)
+    task_app_utils.add_tasks(rows, aw_env)
+    observed = task_app_utils.list_rows(aw_env)
+    return [any(row.title == expected.title for row in observed) for expected in rows]
+
+
+def _apply_simple_draw(
+    objects: Sequence[Mapping[str, Any]], device: Any, _environment: Any,
+) -> list[bool]:
+    color_map = {
+        "blue": "#2e5d9f", "red": "#a94848", "green": "#4d8c57",
+        "yellow": "#b99a32", "white": "#eeeeee",
+    }
+    outcomes = []
+    for item in objects:
+        data = dict(item["data"])
+        relative = _safe_device_path(data.get("path"), item["seed_id"])
+        remote = "/sdcard/" + relative
+        with tempfile.TemporaryDirectory(prefix="guitraverse_draw_") as directory:
+            local = Path(directory) / Path(relative).name
+            from .shared_v1 import _make_image
+            _make_image(local, str(item["display_name"]), color_map.get(str(data.get("color")), "#385170"))
+            device.run("shell", "mkdir", "-p", remote.rsplit("/", 1)[0], timeout=30, check=True)
+            device.push(local, remote)
+            digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        outcomes.append(_sha256sum_matches(
+            str(device.run("shell", "sha256sum", remote, timeout=30, check=True)), digest))
+    return outcomes
+
+
+def _apply_audio_recorder(
+    objects: Sequence[Mapping[str, Any]], device: Any, _environment: Any,
+) -> list[bool]:
+    try:
+        from pydub import AudioSegment
+    except ImportError as exc:
+        raise ValueError("audio recorder injection requires pydub and ffmpeg") from exc
+    outcomes = []
+    for item in objects:
+        data = dict(item["data"])
+        remote = "/sdcard/" + _safe_device_path(data.get("path"), item["seed_id"])
+        duration = int(data["duration_seconds"]) * 1000
+        with tempfile.TemporaryDirectory(prefix="guitraverse_recorder_") as directory:
+            local = Path(directory) / Path(remote).name
+            AudioSegment.silent(duration=duration).export(local, format="ipod")
+            device.run("shell", "mkdir", "-p", remote.rsplit("/", 1)[0], timeout=30, check=True)
+            device.push(local, remote)
+            digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        outcomes.append(_sha256sum_matches(
+            str(device.run("shell", "sha256sum", remote, timeout=30, check=True)), digest))
+        device.run(
+            "shell", "am", "broadcast", "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d",
+            f"file://{remote}", timeout=30, check=False,
+        )
+    return outcomes
+
+
+def _apply_pro_expense(
+    objects: Sequence[Mapping[str, Any]], _device: Any, environment: Any,
+) -> list[bool]:
+    aw_env = _require_androidworld(environment, "pro_expense")
+    try:
+        from android_world.task_evals.single import expense
+        from android_world.task_evals.utils import sqlite_schema_utils, sqlite_utils
+    except ImportError as exc:
+        raise ValueError("expense injection requires the AndroidWorld adapter") from exc
+    category_ids = {
+        "food": 3, "transit": 7, "supplies": 1, "archive": 1,
+        "media": 6, "routes": 7, "notes": 1, "empty": 1,
+    }
+    rows = [
+        sqlite_schema_utils.Expense(
+            name=str(item["display_name"]),
+            amount=int(item["data"]["amount_cents"]),
+            category=category_ids.get(str(item["data"].get("category")), 1),
+            note=str(item["data"].get("category") or ""),
+        )
+        for item in objects
+    ]
+    sqlite_utils.delete_all_rows_from_table(
+        expense._TABLE_NAME, expense._DB_PATH, aw_env, expense._APP_NAME)
+    sqlite_utils.insert_rows_to_remote_db(
+        rows, expense._DB_KEY, expense._TABLE_NAME, expense._DB_PATH,
+        expense._APP_NAME, aw_env)
+    observed = sqlite_utils.get_rows_from_remote_device(
+        expense._TABLE_NAME, expense._DB_PATH, sqlite_schema_utils.Expense, aw_env)
+    return [
+        any(row.name == expected.name and row.amount == expected.amount for row in observed)
+        for expected in rows
+    ]
+
+
+def _apply_osmand(
+    objects: Sequence[Mapping[str, Any]], _device: Any, environment: Any,
+) -> list[bool]:
+    aw_env = _require_androidworld(environment, "osmand")
+    try:
+        from android_world.task_evals.single.osmand import OsmAndMarker
+        from android_world.task_evals.utils import sqlite_schema_utils
+    except ImportError as exc:
+        raise ValueError("OsmAnd injection requires the AndroidWorld adapter") from exc
+    app = OsmAndMarker({"location": "Balzers, Liechtenstein"})
+    app._clear_db(aw_env)
+    rows = [
+        sqlite_schema_utils.OsmAndMapMarker(
+            marker_id=str(item["data"]["marker_id"]),
+            marker_lat=float(item["data"]["latitude"]),
+            marker_lon=float(item["data"]["longitude"]),
+            marker_description=str(item["data"]["serialized_description"]),
+            group_name=str(item["data"]["group_name"]),
+            group_key=item["data"].get("group_key"),
+            marker_next_key=item["data"].get("marker_next_key"),
+            title=str(item["display_name"]),
+        )
+        for item in objects
+    ]
+    app.add_rows(rows, aw_env)
+    observed = app.list_rows(aw_env)
+    return [any(row.marker_id == expected.marker_id for row in observed) for expected in rows]
+
+
+def _apply_open_tracks(
+    objects: Sequence[Mapping[str, Any]], _device: Any, environment: Any,
+) -> list[bool]:
+    aw_env = _require_androidworld(environment, "open_tracks")
+    try:
+        from android_world.task_evals.information_retrieval import activity_app_utils
+        from android_world.task_evals.utils import sqlite_schema_utils
+    except ImportError as exc:
+        raise ValueError("OpenTracks injection requires the AndroidWorld adapter") from exc
+    now = int(time.time() * 1000)
+    rows = []
+    for index, item in enumerate(objects):
+        duration = int(item["data"]["duration_minutes"]) * 60 * 1000
+        distance = float(item["data"]["distance_meters"])
+        start = now - (index + 1) * 86400000
+        rows.append(sqlite_schema_utils.SportsActivity(
+            name=str(item["display_name"]),
+            category="walking",
+            activity_type="walking",
+            totaldistance=distance,
+            starttime=start,
+            stoptime=start + duration,
+            totaltime=duration,
+            movingtime=duration,
+            avgspeed=distance / max(duration / 1000.0, 1.0),
+            avgmovingspeed=distance / max(duration / 1000.0, 1.0),
+        ))
+    activity_app_utils.clear_db(aw_env)
+    activity_app_utils._add_activities(rows, aw_env)
+    observed = activity_app_utils.list_rows(aw_env)
+    return [any(row.name == expected.name for row in observed) for expected in rows]
+
+
+def _apply_joplin(
+    objects: Sequence[Mapping[str, Any]], _device: Any, environment: Any,
+) -> list[bool]:
+    aw_env = _require_androidworld(environment, "joplin")
+    try:
+        from android_world.task_evals.information_retrieval import joplin_app_utils
+    except ImportError as exc:
+        raise ValueError("Joplin injection requires the AndroidWorld adapter") from exc
+    joplin_app_utils.clear_dbs(aw_env)
+    folders: dict[str, str] = {}
+    rows = []
+    for item in objects:
+        data = dict(item["data"])
+        title = str(item["display_name"])
+        body = title + "\n"
+        rows.append(joplin_app_utils.create_note(
+            str(data["folder"]), title, body, folders, aw_env,
+            is_todo=bool(data.get("todo")),
+            todo_completed="complete" in set(item["shape_tags"]),
+        ))
+    joplin_app_utils.add_notes(rows, aw_env)
+    observed = joplin_app_utils.list_notes(aw_env)
+    return [any(row.title == expected.title for row in observed) for expected in rows]
 
 
 def _apply_shared_files(

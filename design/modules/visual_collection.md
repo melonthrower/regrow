@@ -3,10 +3,11 @@
 ## 按需 SeedPlan 与单任务 scenario delta（离线合同）
 
 Android collection 可选 `--seed-manifest`。它只在 `--android-snapshot-name` 精确绑定的 clean base 上，将 capability
-graph authority 固定的 `seed_objects` 与 typed scenario delta 形成 `guitraverse.seed_plan.v1`；raw instruction ref
-不能指定对象。plan 在 `env.reset()` 后、首次 App 激活和任何模型调用前写到 runtime `seed_plan.json`，apply/readback
-失败立即停止。该 setup 是环境 provenance，不加入 GUI step 或 instruction 内容；delta 仍保持下述独立 evaluator
-合同。
+graph authority 固定的可选 `seed_objects` 与 typed scenario delta 形成 `guitraverse.seed_plan.v1`；raw instruction ref
+不能指定对象。没有 authority binding 的既有 Capability 保留零对象 SeedPlan（不猜测或全量注入），从而保持旧 graph 的
+collection compatibility；需要特定已有数据的 Capability 必须在 authority 中显式绑定。plan 在 `env.reset()` 后、首次
+App 激活和任何模型调用前写到 runtime `seed_plan.json`，apply/readback 失败立即停止。该 setup 是环境 provenance，
+不加入 GUI step 或 instruction 内容；delta 仍保持下述独立 evaluator 合同。
 
 `src/core/scenario/collection_scenario_delta.py` 定义独立的
 `guitraverse.scenario_delta.v1` 小型增量合同。根对象严格限定为

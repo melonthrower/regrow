@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
-    [ValidatePattern('^guitraverse_mobile_(?:clean_base|seed)_v[1-9][0-9]*$')]
-    [string]$SnapshotName = 'guitraverse_mobile_clean_base_v1',
+    [ValidateScript({
+        $_ -eq '' -or $_ -match '^guitraverse_mobile_(?:clean_base|seed)_v[1-9][0-9]*$'
+    })]
+    [string]$SnapshotName = '',
 
     [ValidatePattern('^guitraverse_mobile_seed$')]
     [string]$AvdName = 'guitraverse_mobile_seed',
@@ -49,6 +51,9 @@ if (-not $ResultDir) {
 }
 if (-not $SeedManifest) {
     $SeedManifest = Join-Path $repoRoot 'data\dev_seed\guitraverse_explore_seed_v2.yaml'
+}
+if (-not $PlanOnly -and -not $SnapshotName) {
+    throw 'SnapshotName must name an explicitly created clean base before a seeded run.'
 }
 
 $arguments = @(

@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from gui_rewalk.src.core.explore.artifacts import ArtifactStore
 from gui_rewalk.src.core.explore.run_checkpoint import RunCheckpointStore
+from gui_rewalk import run_visual_traversal
+from tools.guitraverse_seed.v2_runtime import (
+    build_traversal_seed_plan,
+    write_seed_plan,
+)
 
 
 class _Snapshots:
@@ -116,3 +122,123 @@ def test_artifact_checkpoint_notifies_run_checkpoint_after_writing_ledger(tmp_pa
     artifacts.checkpoint(_PersistableLedger())
 
     assert observed == [True]
+
+
+def test_artifact_checkpoint_notifies_only_new_settled_boundaries(tmp_path: Path) -> None:
+    class _Ledger:
+        events: list[dict] = []
+
+        def __init__(self, attempts: list[dict]) -> None:
+            self.attempts = attempts
+
+        def save(self, path: Path) -> None:
+            path.write_text("{}", encoding="utf-8")
+
+        def snapshot(self) -> dict:
+            return {"attempts": self.attempts}
+
+    observed: list[str] = []
+    artifacts = ArtifactStore(
+        str(tmp_path),
+        checkpoint_callback=lambda ledger: observed.append(
+            ledger.snapshot()["attempts"][-1]["attempt_id"]
+            if ledger.snapshot()["attempts"] else "initial"),
+    )
+
+    artifacts.checkpoint(_Ledger([]))
+    artifacts.checkpoint(_Ledger([]))
+    artifacts.checkpoint(_Ledger([{"attempt_id": "a1", "outcome": ""}]))
+    artifacts.checkpoint(_Ledger([{"attempt_id": "a1", "outcome": "success"}]))
+    artifacts.checkpoint(_Ledger([{"attempt_id": "a1", "outcome": "success"}]))
+
+    assert observed == ["initial", "a1"]
+
+
+def test_run_checkpoint_resume_boots_the_recorded_environment_snapshot(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    manifest = (
+        Path(__file__).resolve().parents[1]
+        / "data" / "dev_seed" / "guitraverse_explore_seed_v2.yaml"
+    )
+    plan = build_traversal_seed_plan(
+        manifest,
+        base_snapshot="guitraverse_mobile_clean_base_v1",
+        app_id="broccoli",
+    )
+    write_seed_plan(tmp_path / "environment" / "seed_plan.json", plan)
+    snapshots = _Snapshots()
+    store = RunCheckpointStore(tmp_path, run_id="broccoli")
+    record = store.save(
+        {"attempts": [], "events": []},
+        app_id="broccoli",
+        package_versions={"com.flauschcode.broccoli": "1.0+1"},
+        seed_plan_digest=plan["digest"],
+        save_environment=snapshots.save,
+        delete_environment=snapshots.delete,
+    )
+    assert record is not None
+
+    constructed: list[str] = []
+
+    class _Env:
+        def __init__(self, *, snapshot_name, **_kwargs) -> None:
+            constructed.append(snapshot_name)
+            self.snapshot_name = snapshot_name
+            self.serial = "emulator-5612"
+            self.adb_path = "adb"
+            self._aw_env = object()
+            self.provider = SimpleNamespace(
+                list_snapshots=lambda: record["environment_snapshot"],
+            )
+            self.restored = False
+
+        def _revert_to_snapshot(self) -> None:
+            assert self.snapshot_name == record["environment_snapshot"]
+            self.restored = True
+
+        def _get_obs(self):
+            return {"screenshot": b"frame"}
+
+        def _adb(self, *_args, **_kwargs):
+            return "versionCode=1 versionName=1.0"
+
+        def close(self) -> None:
+            return None
+
+    class _Agent:
+        action_space = "gen_data"
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def reset(self, _logger) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "gui_rewalk.env.android_gui_gen_env.AndroidGUIGenEnv", _Env)
+    monkeypatch.setattr("gui_rewalk.env.gui_gen_agent.GUIGenAgent", _Agent)
+    monkeypatch.setattr(
+        run_visual_traversal,
+        "_prepare_environment_for_launch",
+        lambda **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.run",
+        lambda **_kwargs: SimpleNamespace(
+            status="partial", stop_reason="test", output_root=str(tmp_path)),
+    )
+    monkeypatch.setattr("sys.argv", [
+        "run_visual_traversal.py",
+        "--modular-explore",
+        "--explore-backend", "codex_cli",
+        "--explore-model", "fixture",
+        "--vm_provider", "android",
+        "--app_name", "broccoli",
+        "--android_snapshot_name", "guitraverse_mobile_clean_base_v1",
+        "--run_checkpoint_root", str(tmp_path),
+        "--run_checkpoint_id", "broccoli",
+    ])
+
+    assert run_visual_traversal.run_full(run_visual_traversal.parse_args()) == 3
+    assert constructed == [record["environment_snapshot"]]

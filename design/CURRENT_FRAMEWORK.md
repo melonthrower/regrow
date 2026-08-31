@@ -863,14 +863,15 @@ Android 环境在目标 serial 不在线时会先重建本机 ADB daemon；实�
 `--android_snapshot_name <name>` 是 opt-in whole-AVD 启动入口；非空时 emulator 在既有
 `-read-only -no-snapshot-save` overlay 上显式加载该 snapshot，空值保持旧启动行为。启动或复用
 目标 serial 时必须由 emulator console 返回精确 AVD 名；端口被其他 AVD 占用时在连接 controller 前
-fail closed。GUITRAVERSE 的正式 on-demand runner 默认要求 `guitraverse_mobile_clean_base_v1`，且从不添加
-`--clean_start`。clean base 只含已安装 APK、必要 onboarding/setup 与系统配置，不含 traversal/collection data；
+fail closed。GUITRAVERSE 的 on-demand runner 不再默认假定某个 clean base 存在：操作者必须显式传入已经创建并列出的
+`guitraverse_mobile_clean_base_vN`，且 runner 从不添加 `--clean_start`。clean base 只含已安装 APK、必要 onboarding/setup
+与系统配置，不含 traversal/collection data；
 `--seed_manifest` 从 v2 清单生成不可变 `guitraverse.seed_plan.v1`，并在首次 App 激活前 apply/readback。plan 固定
 base snapshot、目标 app、dataset/object 的具体内容、manifest digest 与自身 digest；未注册 dataset adapter 或任一
-读回失败都在模型启动前停止。当前离线闭环覆盖 Broccoli 私有 SQLite、SMS Provider 和 Gallery/VLC/Retro 所需 shared
-files/media；其余 v2 dataset 仍 fail closed，不能回退全量数据。`guitraverse_mobile_clean_base_v1` 是正式目标快照名，
-本工作树尚未声称它已完成新的 emulator live 创建/验收；历史 `guitraverse_mobile_seed_v1/v2` 只用于旧开发证据或
-显式复验，不能作为按需 runner 的默认数据基线。
+读回失败都在模型启动前停止。代码 registry 覆盖 16 个 v2 dataset 的 SQLite/provider/file-media/no-data adapter；
+所有 adapter 仍只通过离线 fake-device/dispatch 契约验证，尚未把完整 16-App apply/readback 放到新的专用 clean base
+做 live 验收。`guitraverse_mobile_clean_base_v1` 仅是正式目标命名，本工作树不声称它已创建或 listed；历史
+`guitraverse_mobile_seed_v1/v2` 只用于旧开发证据或显式复验，不能作为按需 runner 的默认数据基线。
 
 Android modular traversal 的可选 run-owned checkpoint 仅在无 pending ActionAttempt 的 settled ledger 边界保存
 whole-AVD 环境与 ledger 副本，使用双方 digest、seed-plan digest、最后 settled attempt、app/package version 组成

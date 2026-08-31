@@ -112,18 +112,20 @@ Provider、MediaStore、共享文件和跨 package 状态。因此 GUITRAVERSE �
 
 ## 6. Clean base、按需 SeedPlan 与 run checkpoint
 
-正式 clean base 名为 `guitraverse_mobile_clean_base_v1`，只含已安装 APK、必要 onboarding/setup 和系统配置，
-不含任一 app traversal/collection data。每个新 traversal 从它启动，再由 v2 清单生成
+正式 clean base 使用 `guitraverse_mobile_clean_base_vN` 命名，只含已安装 APK、必要 onboarding/setup 和系统配置，
+不含任一 app traversal/collection data。它必须由操作者先创建、列出并显式传给 runner；当前仓库不把一个尚未
+现场验证的名字设为默认。每个新 traversal 从它启动，再由 v2 清单生成
 `guitraverse.seed_plan.v1`：plan 固定 base snapshot、app、dataset、内部稳定 `seed_id`、用户可见的具体内容、
 manifest digest 和自身 digest。遍历选择目标 app 的完整 dataset，且只解开该 app 的必要 shared reference；
 collection 只接受 capability authority 固化的 `seed_objects` 和 typed `scenario_delta` 的并集，instruction raw ref
 不能自由扩张对象。所有 apply 都在首个 App launch 与 Luna/M13 前完成并 readback；环境 provenance 存在 run 的
 `environment/` 下，不进入 Page/Region/Operation、ActionAttempt、Capability、用户指令或训练轨迹。
 
-当前最小 adapter 闭环为 Broccoli 的 AndroidWorld SQLite 写入/逐 recipe readback、SMS Provider，以及 shared files
-供给的 Gallery/VLC/Retro 文件与媒体读回。其他 v2 dataset 还没有仓库内已验证的可重放 adapter；请求它们时必须
-fail closed，不能重用历史全量 v2 snapshot 或重放探索动作。上述范围是离线实现/测试合同，尚不构成 clean base 或
-任何 app 的新 live 验收。
+代码 adapter registry 覆盖 16 个 v2 dataset：Markor/Clipper、Simple Calendar、Tasks、Simple Draw、Audio Recorder、
+Pro Expense、Broccoli、OsmAnd、OpenTracks、Joplin、四个 reference-only media/SMS app，以及 MiniWoB 的显式 no-op
+presence check。它们分别复用 AndroidWorld SQLite/provider helpers 或确定性文件/媒体注入；任何注入/readback 失败仍
+fail closed，不能重用历史全量 v2 snapshot 或重放探索动作。上述范围目前是离线实现/dispatch/readback 契约，尚不构成
+clean base 或任何 app 的新 live 验收。
 
 中断恢复只使用 run-owned `guitraverse.run_checkpoint.v1`：每个 checkpoint 保存一个 whole-AVD snapshot 与一个
 同 generation 的 ledger copy，二者以 ledger digest、seed-plan digest、最后 settled attempt、app/package version
@@ -298,6 +300,5 @@ lock 不存在、assets lock 为 `draft`，也没有 profile/lock/code hash 完�
 可开源发布完成。每次遍历或采集仍应从这个 snapshot 新建 read-only overlay；setup/seed/恢复证据不得进入
 探索 Attempt、Capability 或训练轨迹。
 
-这段 v2 live 结果是历史开发证据。正式 `ops/run_guitraverse_seeded_mobile.ps1` 现默认 clean base
-`guitraverse_mobile_clean_base_v1` 并传入 v2 manifest 生成按需 plan；显式 v1/v2 仅用于旧基线复验，不能替代
-新 run 的 plan apply/readback。
+这段 v2 live 结果是历史开发证据。正式 `ops/run_guitraverse_seeded_mobile.ps1` 要求操作者显式给出已经创建的
+clean base，并传入 v2 manifest 生成按需 plan；显式 v1/v2 仅用于旧基线复验，不能替代新 run 的 plan apply/readback。

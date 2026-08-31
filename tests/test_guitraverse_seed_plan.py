@@ -79,11 +79,50 @@ def test_collection_plan_unions_exact_ref_objects_and_scenario_delta() -> None:
     assert plan["scenario_delta"]["mutations"][0]["content"] == "Friday 19:00"
 
 
+def test_collection_plan_allows_an_authoritative_capability_without_seed_data() -> None:
+    plan = build_collection_seed_plan(
+        MANIFEST,
+        base_snapshot="guitraverse_mobile_clean_base_v1",
+        capability_refs=[{"app_id": "broccoli"}],
+    )
+
+    assert plan["apps"] == ["broccoli"]
+    assert plan["objects"] == []
+
+
+def test_minimal_no_data_app_is_explicitly_verified_as_a_noop() -> None:
+    plan = build_traversal_seed_plan(
+        MANIFEST,
+        base_snapshot="guitraverse_mobile_clean_base_v1",
+        app_id="miniwob",
+    )
+
+    assert plan["datasets"] == ["miniwob"]
+
+    class _Device:
+        def run(self, *args, **_kwargs) -> str:
+            assert args == (
+                "shell", "pm", "path", "com.google.androidenv.miniwob")
+            return "package:/data/app/miniwob.apk"
+
+    report = apply_seed_plan(
+        plan,
+        _Device(),
+        expected_snapshot="guitraverse_mobile_clean_base_v1",
+    )
+
+    assert report["dataset_checks"] == [{
+        "dataset_id": "miniwob", "ok": True,
+    }]
+
+
 class _Device:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
 
     def run(self, *args, **_kwargs) -> str:
+        if args[:3] == ("shell", "pm", "path"):
+            return "package:/data/app/app.apk"
         if args[:3] == ("emu", "sms", "send"):
             self.sent.append((args[3], args[4]))
             return ""
@@ -155,6 +194,8 @@ class _FileDevice:
         return ""
 
     def run(self, *args, **_kwargs) -> str:
+        if args[:3] == ("shell", "pm", "path"):
+            return "package:/data/app/app.apk"
         if args[:2] == ("shell", "mkdir") or args[:3] == (
                 "shell", "am", "broadcast"):
             return ""

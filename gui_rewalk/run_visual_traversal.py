@@ -52,15 +52,8 @@ def _parse_android_snapshot_name(value: str) -> str:
 
 def _checkpoint_package_versions(env, app_name: str) -> dict[str, str]:
     """Read the exact installed target package version for checkpoint provenance."""
-    package = ""
-    from tools.guitraverse_seed.androidworld_apps import ANDROIDWORLD_APPS
-    for item in ANDROIDWORLD_APPS:
-        if item.adapter_id == app_name:
-            package = item.package
-            break
-    if not package:
-        raise ValueError(
-            f"run checkpoint has no package mapping for app {app_name!r}")
+    from tools.guitraverse_seed.runtime_apps import package_for_runtime_app
+    package = package_for_runtime_app(app_name)
     output = env._adb("shell", "dumpsys", "package", package, timeout=30)
     version_name = re.search(r"\bversionName=([^\s]+)", output)
     version_code = re.search(r"\bversionCode=(\d+)", output)
@@ -752,6 +745,8 @@ def run_full(args) -> int:
             except OSError as exc:
                 logger.error("run checkpoint ledger restore preparation failed: %s", exc)
                 return 2
+            args.android_snapshot_name = run_checkpoint_record[
+                "environment_snapshot"]
             args.resume = resume_path
 
     if getattr(args, "resume", None):

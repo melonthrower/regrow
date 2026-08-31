@@ -453,7 +453,7 @@ def test_seeded_runner_plan_is_read_only_and_never_requests_clean_start():
     assert "--clean_start" not in arguments
 
 
-def test_seeded_runner_defaults_to_clean_base_and_on_demand_manifest():
+def test_seeded_runner_requires_an_explicit_clean_base_snapshot():
     result = subprocess.run([
         "powershell.exe", "-NoProfile", "-File", str(RUNNER),
         "-PlanOnly",
@@ -463,8 +463,18 @@ def test_seeded_runner_defaults_to_clean_base_and_on_demand_manifest():
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     arguments = payload["arguments"]
-    assert payload["snapshot_name"] == "guitraverse_mobile_clean_base_v1"
+    assert payload["snapshot_name"] == ""
     assert arguments[arguments.index("--android_snapshot_name") + 1] == (
-        "guitraverse_mobile_clean_base_v1")
+        "")
     assert arguments[arguments.index("--seed_manifest") + 1].endswith(
         "data\\dev_seed\\guitraverse_explore_seed_v2.yaml")
+
+
+def test_seeded_runner_refuses_to_start_without_an_explicit_snapshot():
+    result = subprocess.run([
+        "powershell.exe", "-NoProfile", "-File", str(RUNNER),
+        "-AppName", "broccoli",
+    ], capture_output=True, text=True, timeout=30)
+
+    assert result.returncode != 0
+    assert "SnapshotName must name an explicitly created clean base" in result.stderr

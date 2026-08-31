@@ -29,6 +29,7 @@ class ArtifactStore:
             if (match := re.fullmatch(r"frame_(\d+)\.png", path.name))
         ), default=0)
         self.checkpoint_callback = checkpoint_callback
+        self._last_checkpoint_callback_key: str | None = None
 
     def save_frame(self, screenshot: bytes) -> str:
         self.frame_count += 1
@@ -65,8 +66,14 @@ class ArtifactStore:
         with (self.root / "events.jsonl").open("w", encoding="utf-8") as stream:
             for event in ledger.events:
                 stream.write(json.dumps(event, ensure_ascii=False) + "\n")
-        if self.checkpoint_callback is not None:
+        callback_key = _settled_checkpoint_key(ledger)
+        if (
+            self.checkpoint_callback is not None
+            and callback_key is not None
+            and callback_key != self._last_checkpoint_callback_key
+        ):
             self.checkpoint_callback(ledger)
+            self._last_checkpoint_callback_key = callback_key
 
     def write_completion(self, payload: Dict[str, Any]) -> str:
         path = self.root / "modular_completion.json"
@@ -90,3 +97,22 @@ class ArtifactStore:
 
 
 __all__ = ["ArtifactStore"]
+
+
+def _settled_checkpoint_key(ledger: ExplorationLedger) -> str | None:
+    """Allow one initial pair and then only newly settled real attempts."""
+    snapshot = getattr(ledger, "snapshot", None)
+    if not callable(snapshot):
+        return "legacy"
+    attempts = snapshot().get("attempts")
+    if not isinstance(attempts, list):
+        return None
+    if not attempts:
+        return "initial"
+    last_attempt = attempts[-1]
+    if not isinstance(last_attempt, dict):
+        return None
+    if any(not str(item.get("outcome") or "") for item in attempts if isinstance(item, dict)):
+        return None
+    attempt_id = str(last_attempt.get("attempt_id") or "")
+    return "attempt:" + attempt_id if attempt_id else None

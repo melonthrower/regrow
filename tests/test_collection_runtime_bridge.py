@@ -133,6 +133,31 @@ def test_seed_objects_are_copied_only_from_capability_authority() -> None:
         )
 
 
+def test_existing_authority_without_data_binding_stays_collection_compatible() -> None:
+    raw = {
+        "ref_id": "write",
+        "app_id": "broccoli",
+        "capability_id": "write_text",
+        "depends_on": [],
+        "params": {"text": "alpha"},
+    }
+    hydrated = collection_entry._hydrate_capability_graph_ref(
+        raw, 1, "broccoli", _runtime_authority(), _runtime_graph())
+    args = SimpleNamespace(
+        vm_provider="android",
+        android_snapshot_name="guitraverse_mobile_clean_base_v1",
+        seed_manifest=str(
+            Path(__file__).resolve().parents[1]
+            / "data" / "dev_seed" / "guitraverse_explore_seed_v2.yaml"),
+    )
+
+    plan = collection_entry._build_collection_seed_plan(
+        args, {"capability_refs": [hydrated]}, None)
+
+    assert plan["apps"] == ["broccoli"]
+    assert plan["objects"] == []
+
+
 def test_collection_seed_manifest_builds_exact_provenance_plan() -> None:
     args = SimpleNamespace(
         vm_provider="android",

@@ -38,6 +38,9 @@ from gui_rewalk.src.core.explore.models import (
 )
 from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT, RESPONSE_SCHEMA
 from gui_rewalk.src.core.explore.region_routes import (
+    page_region_refs,
+    plan_region_route,
+    region_relations,
     refresh_transition_region_effects,
 )
 from gui_rewalk.src.core.explore.regions import (
@@ -2305,6 +2308,271 @@ def test_transition_region_effects_wait_for_complete_target_inventory():
         runtime.ledger, transition) is False
     assert transition.revealed_region_ids == []
     assert transition.hidden_region_ids == []
+
+
+def _contextual_region_route_ledger():
+    ledger = ExplorationLedger()
+    ledger.pages["p-world"] = Page(
+        "p-world", "World", "世界时钟", ["s-world", "s-world-dialog"])
+    ledger.pages["p-alarm"] = Page(
+        "p-alarm", "Alarms", "闹钟",
+        ["s-alarm", "s-alarm-editor", "s-duration"])
+    ledger.pages["p-unseen"] = Page(
+        "p-unseen", "Unknown", "此前未探索页面", ["s-unseen"])
+    for state_id, page_id, occurrence_ids in (
+        ("s-world", "p-world", ["ro-nav-world", "ro-world-body"]),
+        ("s-world-dialog", "p-world", ["ro-world-dialog"]),
+        ("s-alarm", "p-alarm", ["ro-nav-alarm"]),
+        ("s-alarm-editor", "p-alarm", ["ro-alarm-editor"]),
+        ("s-duration", "p-alarm", ["ro-duration"]),
+        ("s-unseen", "p-unseen", ["ro-nav-unseen"]),
+    ):
+        ledger.states[state_id] = PageState(
+            state_id, page_id, state_id, state_id,
+            f"screenshots/{state_id}.png", occurrence_ids, True, 1)
+    for region_id, name in (
+        ("r-nav", "主导航"),
+        ("r-world-body", "世界时钟空状态"),
+        ("r-world-dialog", "添加世界时钟"),
+        ("r-alarm-editor", "新建闹钟"),
+        ("r-duration", "响铃时长选择器"),
+    ):
+        ledger.regions[region_id] = Region(region_id, name, name)
+
+    def occurrence(occurrence_id, region_id, state_id, variant_id):
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, state_id, region_id, region_id,
+            variant_id)
+        ledger.region_variants[variant_id] = RegionVariant(
+            variant_id, region_id, [occurrence_id])
+        ledger.regions[region_id].occurrence_ids.append(occurrence_id)
+        ledger.regions[region_id].variant_ids.append(variant_id)
+
+    occurrence("ro-nav-world", "r-nav", "s-world", "rv-nav-world")
+    occurrence("ro-world-body", "r-world-body", "s-world", "rv-world-body")
+    occurrence(
+        "ro-world-dialog", "r-world-dialog", "s-world-dialog",
+        "rv-world-dialog")
+    occurrence("ro-nav-alarm", "r-nav", "s-alarm", "rv-nav-alarm")
+    occurrence(
+        "ro-alarm-editor", "r-alarm-editor", "s-alarm-editor",
+        "rv-alarm-editor")
+    occurrence(
+        "ro-duration", "r-duration", "s-duration", "rv-duration")
+    occurrence("ro-nav-unseen", "r-nav", "s-unseen", "rv-nav-unseen")
+
+    def operation(
+        operation_id, canonical_id, variant_id, occurrence_id, element_id,
+        target,
+    ):
+        ledger.elements[element_id] = Element(
+            element_id, "r-nav", variant_id, target,
+            [operation_id], [occurrence_id])
+        ledger.operations[operation_id] = Operation(
+            operation_id, "r-nav", "click", target, "verified",
+            source_occurrence_ids=[occurrence_id], variant_id=variant_id,
+            canonical_operation_id=canonical_id, element_id=element_id,
+            parameter_status="none", parameter_summary="无参数")
+        ledger.region_variants[variant_id].element_ids.append(element_id)
+        ledger.region_variants[variant_id].operation_ids.append(operation_id)
+        ledger.regions["r-nav"].element_ids.append(element_id)
+        ledger.regions["r-nav"].operation_ids.append(operation_id)
+        return ledger.operations[operation_id]
+
+    world = operation(
+        "o-world", "co-world", "rv-nav-world", "ro-nav-world",
+        "el-world", "Add World Clock")
+    alarm = operation(
+        "o-alarm", "co-alarm", "rv-nav-alarm", "ro-nav-alarm",
+        "el-alarm", "Add Alarm")
+    operation(
+        "o-unseen", "co-alarm", "rv-nav-unseen", "ro-nav-unseen",
+        "el-unseen", "Add Alarm")
+    ledger.canonical_operations["co-world"] = CanonicalOperation(
+        "co-world", "r-nav", "click", "Add World Clock", ["o-world"])
+    ledger.canonical_operations["co-alarm"] = CanonicalOperation(
+        "co-alarm", "r-nav", "click", "Add Alarm",
+        ["o-alarm", "o-unseen"])
+    ledger.regions["r-nav"].canonical_operation_ids = [
+        "co-world", "co-alarm"]
+
+    def transition(
+        transition_id, attempt_id, operation_record, source_state,
+        target_state, revealed, hidden,
+    ):
+        action = {
+            "kind": "click",
+            "operation_ref": operation_record.operation_id,
+            "owner_ref": operation_record.element_id,
+            "target": operation_record.target,
+        }
+        ledger.attempts[attempt_id] = ActionAttempt(
+            attempt_id, f"task-{attempt_id}", source_state, "execute",
+            action, f"{attempt_id}-before.png", after_ref=f"{attempt_id}-after.png",
+            outcome="success", target_state_id=target_state)
+        ledger.transitions.append(Transition(
+            transition_id, source_state, target_state, attempt_id, action,
+            f"{operation_record.target} 生效",
+            revealed_region_ids=list(revealed),
+            hidden_region_ids=list(hidden)))
+
+    transition(
+        "e-world", "a-world", world, "s-world", "s-world-dialog",
+        ["r-world-dialog"], ["r-nav", "r-world-body"])
+    transition(
+        "e-alarm", "a-alarm", alarm, "s-alarm", "s-alarm-editor",
+        ["r-alarm-editor"], ["r-nav"])
+    ledger.elements["el-duration"] = Element(
+        "el-duration", "r-alarm-editor", "rv-alarm-editor",
+        "Ring Duration", ["o-duration"], ["ro-alarm-editor"])
+    ledger.operations["o-duration"] = Operation(
+        "o-duration", "r-alarm-editor", "click", "Ring Duration",
+        "verified", source_occurrence_ids=["ro-alarm-editor"],
+        variant_id="rv-alarm-editor", canonical_operation_id="co-duration",
+        element_id="el-duration", parameter_status="unknown",
+        parameter_summary="完整值域尚未观察")
+    ledger.canonical_operations["co-duration"] = CanonicalOperation(
+        "co-duration", "r-alarm-editor", "click", "Ring Duration",
+        ["o-duration"])
+    ledger.region_variants["rv-alarm-editor"].element_ids.append(
+        "el-duration")
+    ledger.region_variants["rv-alarm-editor"].operation_ids.append(
+        "o-duration")
+    ledger.regions["r-alarm-editor"].element_ids.append("el-duration")
+    ledger.regions["r-alarm-editor"].operation_ids.append("o-duration")
+    ledger.regions["r-alarm-editor"].canonical_operation_ids.append(
+        "co-duration")
+    transition(
+        "e-duration", "a-duration", ledger.operations["o-duration"],
+        "s-alarm-editor", "s-duration", ["r-duration"],
+        ["r-alarm-editor"])
+    ledger.current_page_id = "p-unseen"
+    ledger.current_state_id = "s-unseen"
+    return ledger
+
+
+def test_page_region_group_is_union_of_page_state_regions():
+    ledger = _contextual_region_route_ledger()
+
+    assert page_region_refs(ledger, "p-world") == [
+        "r-nav", "r-world-body", "r-world-dialog"]
+
+
+def test_region_route_uses_context_specific_add_operation():
+    ledger = _contextual_region_route_ledger()
+
+    alarm_plan = plan_region_route(
+        ledger, current_state_id="s-alarm",
+        target_region_id="r-alarm-editor")
+    wrong_plan = plan_region_route(
+        ledger, current_state_id="s-alarm",
+        target_region_id="r-world-dialog")
+
+    assert alarm_plan["status"] == "ready"
+    assert alarm_plan["steps"][0]["operation_ref"] == "o-alarm"
+    assert alarm_plan["steps"][0]["source_variant_ref"] == "rv-nav-alarm"
+    assert alarm_plan["steps"][0]["expected_revealed_region_refs"] == [
+        "r-alarm-editor"]
+    assert wrong_plan["status"] == "unreachable"
+
+
+def test_unseen_state_reuses_only_stable_canonical_region_effect():
+    ledger = _contextual_region_route_ledger()
+
+    plan = plan_region_route(
+        ledger, current_state_id="s-unseen",
+        target_region_id="r-alarm-editor")
+
+    assert plan["status"] == "ready"
+    assert plan["steps"][0]["operation_ref"] == "o-unseen"
+    assert plan["steps"][0]["evidence_transition_ref"] == "e-alarm"
+    assert plan["steps"][0]["evidence_source_variant_ref"] == "rv-nav-alarm"
+
+
+def test_region_route_plans_multiple_region_hops_to_target():
+    ledger = _contextual_region_route_ledger()
+
+    plan = plan_region_route(
+        ledger, current_state_id="s-alarm",
+        target_region_id="r-duration")
+
+    assert plan["status"] == "ready"
+    assert [item["operation_ref"] for item in plan["steps"]] == [
+        "o-alarm", "o-duration"]
+    assert plan["steps"][-1]["expected_revealed_region_refs"] == [
+        "r-duration"]
+
+
+def test_shared_region_is_not_arrived_without_target_operation_context():
+    ledger = _contextual_region_route_ledger()
+
+    plan = plan_region_route(
+        ledger, current_state_id="s-unseen", target_region_id="r-nav",
+        target_operation_id="o-world")
+
+    assert plan["status"] == "unreachable"
+    assert plan["steps"] == []
+
+
+def test_exact_task_card_projects_region_route_to_required_binding():
+    ledger = _contextual_region_route_ledger()
+    task = Task(
+        "t-duration", "explore_operation", "active",
+        "s-alarm-editor", "o-duration")
+    ledger.tasks[task.task_id] = task
+    ledger.current_page_id = "p-alarm"
+    ledger.current_state_id = "s-alarm"
+    ledger.current_task_id = task.task_id
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+
+    card = runtime._task_view(task)
+
+    assert card["required_region_ref"] == "r-alarm-editor"
+    assert card["required_variant_ref"] == "rv-alarm-editor"
+    assert card["region_route"]["status"] == "ready"
+    assert card["region_route"]["target_canonical_operation_ref"] == (
+        "co-duration")
+    assert card["region_route"]["steps"][0]["operation_ref"] == "o-alarm"
+    assert "Region 路线第一跳" in card["instruction"]
+
+
+def test_unseen_variant_does_not_reuse_conflicting_canonical_effects():
+    ledger = _contextual_region_route_ledger()
+    other = Region("r-other", "另一个添加结果", "另一个业务对象")
+    ledger.regions[other.region_id] = other
+    ledger.pages["p-alarm"].state_ids.append("s-other")
+    ledger.states["s-other"] = PageState(
+        "s-other", "p-alarm", "其他添加结果", "其他添加结果",
+        "screenshots/s-other.png", ["ro-other"], True, 1)
+    ledger.occurrences["ro-other"] = RegionOccurrence(
+        "ro-other", "r-other", "s-other", "其他添加结果",
+        "其他添加结果", "rv-other")
+    ledger.region_variants["rv-other"] = RegionVariant(
+        "rv-other", "r-other", ["ro-other"])
+    other.occurrence_ids = ["ro-other"]
+    other.variant_ids = ["rv-other"]
+    action = {
+        "kind": "click", "operation_ref": "o-alarm",
+        "owner_ref": "el-alarm", "target": "Add Alarm",
+    }
+    ledger.attempts["a-conflict"] = ActionAttempt(
+        "a-conflict", "task-conflict", "s-alarm", "execute", action,
+        "before.png", after_ref="after.png", outcome="success",
+        target_state_id="s-other")
+    ledger.transitions.append(Transition(
+        "e-conflict", "s-alarm", "s-other", "a-conflict", action,
+        "出现另一个业务对象", revealed_region_ids=["r-other"]))
+
+    plan = plan_region_route(
+        ledger, current_state_id="s-unseen",
+        target_region_id="r-alarm-editor")
+
+    assert plan["status"] == "ambiguous"
+    assert plan["steps"] == []
+    relations = region_relations(ledger)
+    assert {item["evidence_transition_ref"] for item in relations} >= {
+        "e-alarm", "e-conflict"}
 
 
 def test_region_review_collapses_duplicate_levels_for_same_operation_pair():

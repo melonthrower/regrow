@@ -60,7 +60,10 @@ from .tasks import (
     logical_task_count,
     task_source_states,
 )
-from .region_routes import refresh_transition_region_effects
+from .region_routes import (
+    plan_region_route,
+    refresh_transition_region_effects,
+)
 
 
 MAX_OPERATION_ATTEMPTS = 12
@@ -304,12 +307,38 @@ class ExplorationRuntime:
                 operation.variant_id if operation else "")
             result["required_occurrence_refs"] = (
                 list(operation.source_occurrence_ids) if operation else [])
+            result["region_route"] = plan_region_route(
+                self.ledger,
+                current_state_id=self.ledger.current_state_id,
+                target_region_id=(operation.region_id if operation else ""),
+                target_operation_id=(operation.operation_id if operation else ""),
+            )
             result["at_source_state"] = (
                 self.ledger.current_state_id in source_states)
             result["required_source_state_ref"] = (
                 task.state_id if task.state_id in source_states
                 else source_states[0] if source_states else task.state_id)
             if self.ledger.current_state_id not in source_states:
+                region_route = result["region_route"]
+                if (region_route.get("status") == "ready"
+                        and region_route.get("steps")):
+                    first = region_route["steps"][0]
+                    result["instruction"] = (
+                        "当前精确 binding 不在前景；Region 路线第一跳是当前 "
+                        f"{first['source_variant_ref']} 中的 "
+                        f"{first['operation_ref']}（{first['target']}）。"
+                        "只在最新截图确认该 owner 可交互时执行；动作后必须"
+                        "验证 expected_revealed_region_refs，再重新规划，不能"
+                        "沿用旧坐标或用同 Region 的其他上下文按钮替代。"
+                    )
+                    return result
+                if region_route.get("status") == "ambiguous":
+                    result["instruction"] = (
+                        "当前 Region 的同一命令在不同 Variant 有冲突效果，"
+                        "不能猜测路线。请先依据最新截图清点或导航到有直接"
+                        "Transition 证据的 Variant。"
+                    )
+                    return result
                 same_region_visible = any(
                     item.region_id == operation.region_id
                     for item in self.ledger.state_occurrences(

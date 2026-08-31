@@ -2,7 +2,7 @@
 
 最后更新：2026-09-01
 
-状态：2026-09-01 已实现 Transition 的 Region reveal/hide 落账、持久化与合并改写；路由编译与 runtime 消费待实现。
+状态：2026-09-01 已实现 Transition 的 Region reveal/hide 落账、Page Region并集、上下文相关 Region BFS与精确任务卡投影；bundle 输出待实现。
 
 ## 目标
 

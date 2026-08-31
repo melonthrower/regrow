@@ -52,6 +52,10 @@ active Task 仍优先切换到该 binding。pending 全部处理后再复查 def
 Luna根据精确任务卡探索 Back、Cancel、Delete、导航或环境恢复，直到重新到达含该 local binding 的 State。
 恢复动作照常进入 Attempt/Transition，不能用相似 Operation反复替代焦点。
 
+若当前不在来源，任务卡从 Region可见性关系规划到目标 Region与目标 canonical binding。精确来源
+Variant证据优先；此前未见 State中的新 Variant只有在当前本地 Operation共享 canonical identity，
+且该 canonical的已验证 reveal/hide效果签名唯一时才能复用。效果冲突则保持 ambiguous。
+
 同一焦点中，一个非焦点 Operation 已有真实 success 后不得再次执行；换坐标或绕回同一表面不绕过。
 Luna必须返回精确来源 State、选择另一个尚未成功的准备操作，或如实留下 gap。框架不因替代操作
 文字相似而结算焦点。

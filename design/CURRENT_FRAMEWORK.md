@@ -236,6 +236,9 @@ Task 的执行前置是目标 local Operation所属的精确 Region/Variant/Occu
 不是整屏 Region集合。Add/Save可以执行；其后焦点 binding若消失，Luna根据精确任务卡探索恢复到任一
 含该 binding 的 State，恢复动作照常形成 Attempt/Transition。高级目标的前置条件仍由 Capability
 entry surface、recipe和到达最终目标 Region的 Region链表达，不反向变成在线 Operation顺序门。
+runtime 另从 Transition 编译带 source RegionVariant、CanonicalOperation 和 reveal/hide 效果的
+`RegionRoutingView`。任务不在来源时以目标 Region和目标 canonical binding规划；Page只提供 Region
+逻辑分组，State occurrence仍是每跳可执行性的真值。同一 Region中上下文不同的 Add不共享错误路线。
 Scheduler 选择前确定性对齐 open Task 与 terminal Operation：verified/recorded -> done、failed -> failed、
 cancelled -> cancelled，并清除相应 current ref，避免 Region/Variant 合并后出现 Operation 已终态但
 Task 仍 active 的 orphan gap。

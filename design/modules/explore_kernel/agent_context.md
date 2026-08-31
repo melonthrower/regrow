@@ -24,6 +24,8 @@ API `cached_tokens`，不能从消息形状推断。
 - `探索焦点`：当前 Page -> Region -> 目标操作的自然语言路径、目标和同 Page Region memory；
 - `当前任务精确卡`：焦点 Page/State/Region/Element/Operation refs、当前位置、全部来源 State，
   是否已经到达精确来源，以及目标 local Operation 所属 Region/Variant/Occurrence；
+- `region_route`：以目标 Region和目标 CanonicalOperation为完成条件的最短已验证路线；每跳列当前
+  local owner、来源 Variant、预期 reveal/hide Region与 Transition/Attempt证据；
 - 当前页面已登记的 Region、Variant、Element、Operation 和状态；
 - 已知 Page/State；只有确实需要返回来源时才带连接；
 - 当前焦点最近六条动作回执：每条列焦点 Operation、实际 Region/Element/Operation、
@@ -125,6 +127,10 @@ Attempt 按 no-effect/retry 结算后再 fresh-frame 重定位。无需参数确
 CanonicalOperation 去重合同。一次动作可顺手完成另一个 owner；Attempt/History 仍归当前
 Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的 Operation Task，原 Focus
 保持 active。这样当前 Focus 的最近动作、重复检测和尝试预算不会丢失绕行动作。
+
+当前任务的精确 binding不可见时，Luna只执行 `region_route.steps[0]` 在最新截图中的当前 owner。
+路线的 evidence Variant只证明关系，不能提供旧坐标；动作后必须核对预期 Region是否出现，再由框架
+重新规划。相同 Region中若 canonical effect因 Variant冲突，路线状态为 ambiguous，不允许用同形按钮替代。
 
 Region identity、Operation identity 和 Operation result 仍分别审核。Region memory 和模型理由
 都不能更改 owner/action 真值，也不能把遮挡背景、外部应用或未登记候选写成已验证功能。

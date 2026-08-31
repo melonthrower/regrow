@@ -50,18 +50,17 @@
 - Produces `region_relations(ledger)`.
 - Produces `plan_region_route(ledger, current_state_id, target_region_id)`.
 
-- [ ] Add RED fixtures where one shared navigation Region has World, Alarms, and Timer Variants with different Add CanonicalOperations and effects.
-- [ ] Prove the exact current Variant selects only its own Add relation.
-- [ ] Prove a new Variant may reuse a stable canonical effect through its current local binding.
-- [ ] Prove conflicting effect signatures return no route for an unseen Variant.
-- [ ] Implement deterministic shortest Region route planning and Page membership union.
-- [ ] Run Region route planner tests.
+- [x] Add RED fixtures where one shared navigation Region has World, Alarms, and Timer Variants with different Add CanonicalOperations and effects.
+- [x] Prove the exact current Variant selects only its own Add relation.
+- [x] Prove a new Variant may reuse a stable canonical effect through its current local binding.
+- [x] Prove conflicting effect signatures return no route for an unseen Variant.
+- [x] Implement deterministic shortest Region route planning and Page membership union.
+- [x] Run Region route planner tests.
 
 ### Task 3: Feed Region Routes to Luna
 
 **Files:**
 - Modify: `gui_rewalk/src/core/explore/runtime.py`
-- Modify: `gui_rewalk/src/core/explore/status.py`
 - Modify: `design/modules/explore_kernel/agent_context.md`
 - Test: `tests/test_explore_kernel.py`
 
@@ -69,10 +68,10 @@
 - Extends exact task cards with `required_region_ref` and `region_route`.
 - Keeps existing State connections as landing evidence, not the semantic route target.
 
-- [ ] Add a RED context test for an away-from-source task whose target Region has a two-hop Region route.
-- [ ] Project compact route steps with current local `operation_ref/owner_ref`, expected revealed/hidden Regions, and evidence.
-- [ ] Update the instruction so Luna executes only the current fresh-frame owner and replans if the expected Region is absent.
-- [ ] Verify current local binding, modal foreground, State route, and action receipt tests remain green.
+- [x] Add a RED context test for an away-from-source task whose target Region has a two-hop Region route.
+- [x] Project compact route steps with current local `operation_ref/owner_ref`, expected revealed/hidden Regions, and evidence.
+- [x] Update the instruction so Luna executes only the current fresh-frame owner and replans if the expected Region is absent.
+- [x] Verify current local binding, modal foreground, State route, and action receipt tests remain green.
 
 ### Task 4: Compile Page Groups and Region Route Artifact
 

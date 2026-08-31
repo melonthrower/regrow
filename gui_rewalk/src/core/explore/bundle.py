@@ -7,6 +7,11 @@ from typing import Any, Dict, List, Tuple
 import json
 
 from .ledger import ExplorationLedger
+from .region_routes import (
+    page_region_refs,
+    refresh_transition_region_effects,
+    region_relations,
+)
 
 
 def _write_json(path: Path, payload: Dict[str, Any]) -> None:
@@ -80,6 +85,21 @@ def _region_snapshot(
             "schema": "gui_rewalk.autonomous_region_groups.v6",
             "groups": groups,
         },
+    }
+
+
+def _region_route_snapshot(ledger: ExplorationLedger) -> Dict[str, Any]:
+    projected = ledger.clone()
+    for transition in projected.transitions:
+        refresh_transition_region_effects(projected, transition)
+    return {
+        "schema": "modular_region_routes.v1",
+        "page_region_groups": [{
+            "page_ref": page.page_id,
+            "page_name": page.name,
+            "region_refs": page_region_refs(projected, page.page_id),
+        } for page in projected.pages.values()],
+        "relations": region_relations(projected),
     }
 
 
@@ -312,6 +332,9 @@ def _build_graph(
         if transition is not None and transition.revealed_region_ids:
             evidence["revealed_region_refs"] = list(
                 transition.revealed_region_ids)
+        if transition is not None and transition.hidden_region_ids:
+            evidence["hidden_region_refs"] = list(
+                transition.hidden_region_ids)
         if attempt.purpose == "execute" and entry_id and region_ref:
             operation_task = ledger.operation_task(operation_ref)
             evidence.update({
@@ -383,12 +406,14 @@ def compile_modular_bundle(
     graph_path = root / "modular_graph.json"
     entries_path = root / "modular_entries.json"
     regions_path = root / "modular_regions.json"
+    region_routes_path = root / "modular_region_routes.json"
     annotated_path = root / "annotated_graph.json"
     capability_path = root / "capability_graph.json"
     projected_names = _projected_region_names(ledger)
     entries, lookup = _entry_snapshot(ledger, projected_names)
     _write_json(entries_path, entries)
     _write_json(regions_path, _region_snapshot(ledger, projected_names))
+    _write_json(region_routes_path, _region_route_snapshot(ledger))
     graph = _build_graph(
         ledger,
         output_root=root,
@@ -405,7 +430,8 @@ def compile_modular_bundle(
         regions_path=str(regions_path),
     )
     result["ledger_path"] = str(root / "exploration_ledger.json")
+    result["region_routes_path"] = str(region_routes_path)
     return result
 
 
-__all__ = ["compile_modular_bundle"]
+__all__ = ["_region_route_snapshot", "compile_modular_bundle"]

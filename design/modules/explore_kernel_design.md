@@ -47,6 +47,7 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 | 不同页面中的区块是否为同一稳定组件 | `regions.py`、`agent.py` 的批量判断 | [区块身份](explore_kernel/region_identity.md) |
 | 下一项做什么、延期和完成如何保存 | `tasks.py` | [操作任务](explore_kernel/operation_tasks.md) |
 | 一个动作是否执行、产生什么真实连接 | `actions.py`、`runtime.py` | [动作与连接](explore_kernel/action_transition.md) |
+| Region如何出现/消失、Page如何分组、未知State如何按Region起步 | `region_routes.py`、`runtime.py` | [Region可见性关系与路由](explore_kernel/region_routing_design.md) |
 | Agent 每轮看到什么、提示词是否重复 | `status.py`、`prompts.py`、`contracts.py` | [提示词与状态栏](explore_kernel/agent_context.md) |
 | 主循环、证据文件、完成结果和正式编译 | `runtime.py`、`artifacts.py`、`bundle.py` | [运行与产物](explore_kernel/runtime_and_artifacts.md) |
 
@@ -72,8 +73,10 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
   -> 新 State 先完成整页清点
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
   -> 批量复用共享 Region，并把已确认的“来源 Operation 显露当前 Region”写回真实 Transition；合法重构片段先合成同 State Variant
+  -> 从 Transition 编译 Page Region分组和带 source Variant/CanonicalOperation条件的 Region reveal/hide关系
   -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果
   -> 新 State 清点后先按来源 State BFS 闭合祖先 frontier；无祖先候选时再按已验证图距离选择 Task
+  -> Task不在精确 binding来源时，按目标 Region/canonical binding规划Region路线并绑定当前local owner
   -> 主 Agent 从当前卡片选择 owner、定位并执行一个动作
   -> 框架把 owner/action 绑定本地 Operation
   -> 下一轮根据 completed owner action 自动结算 Operation/Task

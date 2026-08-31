@@ -22,7 +22,9 @@ from gui_rewalk.src.core.explore.bundle import (
     _build_graph,
     _entry_snapshot,
     _projected_region_names,
+    _region_route_snapshot,
     _region_snapshot,
+    compile_modular_bundle,
 )
 from gui_rewalk.src.core.explore.contracts import ActionRequest, parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
@@ -2704,6 +2706,7 @@ def test_bundle_projects_revealed_regions_on_the_existing_action_edge(tmp_path):
     runtime, _payload = _region_reveal_runtime()
     ledger = runtime.ledger
     ledger.transitions[0].revealed_region_ids = ["r2"]
+    ledger.transitions[0].hidden_region_ids = ["r1"]
 
     graph = _build_graph(
         ledger,
@@ -2716,6 +2719,60 @@ def test_bundle_projects_revealed_regions_on_the_existing_action_edge(tmp_path):
     edge = graph.action_edges[0]
     assert edge["region"] == "r1"
     assert edge["attempts"][0]["evidence"]["revealed_region_refs"] == ["r2"]
+    assert edge["attempts"][0]["evidence"]["hidden_region_refs"] == ["r1"]
+
+
+def test_region_route_bundle_groups_pages_and_preserves_context_evidence():
+    ledger = _contextual_region_route_ledger()
+    world_transition = next(
+        item for item in ledger.transitions if item.transition_id == "e-world")
+    world_transition.revealed_region_ids = []
+    world_transition.hidden_region_ids = []
+
+    snapshot = _region_route_snapshot(ledger)
+
+    assert snapshot["schema"] == "modular_region_routes.v1"
+    world = next(
+        item for item in snapshot["page_region_groups"]
+        if item["page_ref"] == "p-world")
+    assert world["region_refs"] == [
+        "r-nav", "r-world-body", "r-world-dialog"]
+    relation = next(
+        item for item in snapshot["relations"]
+        if item["evidence_transition_ref"] == "e-world")
+    assert relation["source_region_ref"] == "r-nav"
+    assert relation["source_variant_ref"] == "rv-nav-world"
+    assert relation["canonical_operation_ref"] == "co-world"
+    assert relation["revealed_region_refs"] == ["r-world-dialog"]
+    assert relation["hidden_region_refs"] == ["r-nav", "r-world-body"]
+    assert relation["evidence_attempt_ref"] == "a-world"
+    assert world_transition.revealed_region_ids == []
+    assert world_transition.hidden_region_ids == []
+
+
+def test_compile_modular_bundle_writes_region_route_artifact(
+    tmp_path, monkeypatch,
+):
+    ledger = _contextual_region_route_ledger()
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.scenario.capability_induction."
+        "compile_collection_bundle",
+        lambda *_args, **_kwargs: {
+            "annotated_graph_path": "annotated.json",
+            "capability_graph_path": "capabilities.json",
+        },
+    )
+
+    result = compile_modular_bundle(
+        ledger,
+        output_root=str(tmp_path),
+        app_name="clock",
+        stop_reason="complete",
+    )
+
+    path = tmp_path / "modular_region_routes.json"
+    assert result["region_routes_path"] == str(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["relations"]
 
 
 def test_region_merge_rewrites_revealed_region_reference():

@@ -37,14 +37,16 @@
   -> 按 precondition / effect / object binding 选择必要 Capability
   -> 过滤撤销、冲突、冗余和无共同用户目的的组合
   -> 生成自然用户指令
-  -> 将 Capability 映射到可执行 State，规划已验证最短跨状态路线
+  -> 将 Capability 映射到目标 Region / CanonicalOperation
+  -> 从 Region 可见性关系规划语义路线，并绑定每跳可执行 State occurrence
   -> 在实机重新 grounding、执行并采集新轨迹
   -> 用 success predicate / desired outcome 验证最终结果
   -> 任务成功后独立执行 cleanup；cleanup 不进入用户指令或训练轨迹
 ```
 
-最短路径只用于已知 State 之间的导航，不等于最少总 GUI 动作，也不能替代功能前置条件、
-效果兼容性或对象绑定判断。
+Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系；第一跳可从一个新 State 中
+已确认复用的 Region/local binding 发出，后续每跳仍由可执行 State occurrence 和 fresh screenshot
+验证。最短关系路径不等于最少总 GUI 动作，也不能替代功能前置条件、效果兼容性或对象绑定判断。
 
 ## 3. 当前已验证基础
 
@@ -56,6 +58,8 @@
   多应用探索成本或 Region 准确率证明。
 - [x] ActionAttempt 保存真实动作及 before/after/observed outcome，显式 effect observation
   可离线归纳独立 Capability Graph。
+- [x] Transition 可保存带 source RegionVariant/CanonicalOperation 条件的 Region reveal/hide，
+  并派生 Page Region分组和上下文相关 Region路线；当前只有离线与保存账本验证，尚无新鲜 live acceptance。
 - [x] 当前 task bridge 能从一个已有 Capability 建立不可篡改骨架，并让模型只负责将该
   骨架润色成自然指令。
 - [x] 当前实现会拒绝把任意相邻按钮级 Capability 自动拼成多能力用户任务；这避免把
@@ -90,8 +94,8 @@
 
 ### 4.3 实机轨迹采集与验证
 
-- [ ] 将选定 Capability 绑定到当前可执行 State / RegionVariant / local Operation。
-- [ ] 使用已验证 StateGraph 路线定位各 Capability；缺少路线时保持不可执行，不猜测边。
+- [ ] 将选定 Capability 绑定到目标 Region / CanonicalOperation，再绑定当前可执行 RegionVariant / local Operation。
+- [ ] 使用已验证 Region关系选择语义路线，并用 State occurrence执行每跳；缺少关系或效果冲突时保持不可执行，不猜测边。
 - [ ] 在真实 GUI 环境重新 grounding 和执行，不直接把历史坐标或旧截图路径当作新轨迹。
 - [ ] 保存任务动作、路线动作、实际落地 State、对象绑定和最终业务效果。
 - [ ] 只有最终 success predicate / desired outcome 得到可见证据时才接受轨迹。

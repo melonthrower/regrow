@@ -83,9 +83,9 @@
 - Produces `modular_region_routes.json`.
 - Extends `compile_modular_bundle()` result with `region_routes_path`.
 
-- [ ] Add a RED bundle test for Page Region union, Variant-conditioned relations, reveal/hide refs, and evidence refs.
-- [ ] Write the deterministic artifact without changing annotated graph or capability schemas.
-- [ ] Run bundle, capability induction, and graph load focused tests.
+- [x] Add a RED bundle test for Page Region union, Variant-conditioned relations, reveal/hide refs, and evidence refs.
+- [x] Write the deterministic artifact without changing annotated graph or capability schemas.
+- [x] Run bundle, capability induction, and graph load focused tests.
 
 ### Task 5: Current-State Documentation and Verification
 
@@ -98,8 +98,8 @@
 - Modify: `design/modules/explore_kernel_design.md`
 - Modify: `design/changelog/2026-09.md`
 
-- [ ] Update the current method chain from State-target routing to Region-target/State-occurrence execution.
-- [ ] Record that Page is a Region grouping projection and context-sensitive Add effects remain Variant-conditioned.
-- [ ] Run `tests/test_explore_kernel.py`, directly affected bundle/Region tests, `py_compile`, and `git diff --check`.
-- [ ] Stage exact task-owned paths, inspect the staged diff, and commit locally.
-- [ ] Validate the saved Clock ledger produces distinct World/Alarm/Timer Add relations and a Region route artifact; report this as offline saved-run evidence, not fresh live acceptance.
+- [x] Update the current method chain from State-target routing to Region-target/State-occurrence execution.
+- [x] Record that Page is a Region grouping projection and context-sensitive Add effects remain Variant-conditioned.
+- [x] Run `tests/test_explore_kernel.py`, directly affected bundle/Region tests, `py_compile`, and `git diff --check`.
+- [x] Stage exact task-owned paths, inspect the staged diff, and commit locally.
+- [x] Validate the saved Clock ledger produces distinct World/Alarm/Timer Add relations and a Region route artifact; report this as offline saved-run evidence, not fresh live acceptance.

@@ -158,6 +158,8 @@ Attempt 的完成数组；失败不是新 State/Transition，也不改写为 gro
   capability induction 的 formal parameter binding 规则；none/observed 并存时另写
   `parameter_conflict=true`，completion 同时保留冲突 gap；
   `modular_regions.json` 的每个 Region group 另带自然语言 `memory`，供后续指令生成检索；
+- `modular_region_routes.json`：派生 Page Region分组，以及带 source Variant、CanonicalOperation、
+  reveal/hide和 Transition/Attempt证据的Region关系；不分配新图ID，也不修改annotated/capability schema；
 - 完整 modular run 的 `stop_reason=complete` 在正式图中投影为 completion certificate 使用的
   `frontier_empty`；partial 原因保持原值，不会被伪装为完整。State 的
   `page_identity_version` 固定为当前 `semantic_page_variant_v1`，ledger schema 只保留在

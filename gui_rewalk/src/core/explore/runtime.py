@@ -1792,8 +1792,33 @@ class ExplorationRuntime:
                                 "只共享 canonical Operation 身份"),
                         )
                     if current_operation in mapped:
-                        raise ValueError(
-                            "current Operation is shared more than once")
+                        previous_known = mapped[current_operation]
+                        if previous_known != known_operation:
+                            raise ValueError(
+                                f"current Operation {current_operation} maps "
+                                "to multiple known Operations: "
+                                f"{previous_known}, {known_operation}")
+                        levels = operation_levels.setdefault(known, {})
+                        kept_level = (
+                            "result"
+                            if "result" in {
+                                levels[current_operation], reuse_level}
+                            else "identity"
+                        )
+                        levels[current_operation] = kept_level
+                        if kept_level == "result":
+                            operation_result_texts.setdefault(
+                                known, {})[current_operation] = (
+                                    known_operation_results[known_operation])
+                        self.ledger.event(
+                            "duplicate_shared_operation_pair_collapsed",
+                            current_region_ref=current,
+                            known_region_ref=known,
+                            current_operation_ref=current_operation,
+                            known_operation_ref=known_operation,
+                            kept_reuse_level=kept_level,
+                        )
+                        continue
                     mapped[current_operation] = known_operation
                     operation_levels.setdefault(
                         known, {})[current_operation] = reuse_level

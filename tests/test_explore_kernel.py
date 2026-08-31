@@ -2232,6 +2232,94 @@ def _region_reveal_runtime(*, target_region_id="r2"):
     assert restored.transitions[0].revealed_region_ids == ["r2"]
 
 
+def test_region_review_collapses_duplicate_levels_for_same_operation_pair():
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page("p1", "Clock", "测试页面", ["s1", "s2"])
+    for state_id, region_id, occurrence_id, variant_id in (
+            ("s1", "r1", "ro1", "rv1"),
+            ("s2", "r2", "ro2", "rv2")):
+        ledger.states[state_id] = PageState(
+            state_id, "p1", state_id, "搜索对话框",
+            f"screenshots/{state_id}.png", [occurrence_id], True, 1)
+        ledger.regions[region_id] = Region(
+            region_id, "城市搜索框", "搜索城市",
+            occurrence_ids=[occurrence_id], variant_ids=[variant_id])
+        ledger.region_variants[variant_id] = RegionVariant(
+            variant_id, region_id, [occurrence_id])
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, state_id,
+            "城市搜索框", "搜索城市", variant_id)
+    ledger.operations["o1"] = Operation(
+        "o1", "r1", "input_text", "搜索城市", "verified",
+        source_occurrence_ids=["ro1"], result="显示城市结果",
+        variant_id="rv1", canonical_operation_id="co1")
+    ledger.operations["o2"] = Operation(
+        "o2", "r2", "input_text", "搜索城市", "pending",
+        source_occurrence_ids=["ro2"], variant_id="rv2",
+        canonical_operation_id="co2")
+    ledger.canonical_operations["co1"] = CanonicalOperation(
+        "co1", "r1", "input_text", "搜索城市", ["o1"])
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r2", "input_text", "搜索城市", ["o2"])
+    ledger.regions["r1"].operation_ids = ["o1"]
+    ledger.regions["r1"].canonical_operation_ids = ["co1"]
+    ledger.region_variants["rv1"].operation_ids = ["o1"]
+    ledger.regions["r2"].operation_ids = ["o2"]
+    ledger.regions["r2"].canonical_operation_ids = ["co2"]
+    ledger.region_variants["rv2"].operation_ids = ["o2"]
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    payload = {
+        "current_regions": [{
+            "current_region_ref": "r2",
+            "operations": [{"operation_ref": "o2"}],
+        }],
+        "known_region_candidates": [{
+            "known_region_ref": "r1",
+            "operations": [{
+                "operation_ref": "o1",
+                "verified_result": "显示城市结果",
+            }],
+        }],
+        "source_transition": None,
+    }
+
+    runtime._apply_region_identity_result(
+        result={"decisions": [{
+            "current_region_ref": "r2",
+            "decision": "reuse",
+            "component_relation": "same_complete_component",
+            "causal_relation": "none",
+            "known_region_ref": "r1",
+            "shared_operations": [
+                {
+                    "current_operation_ref": "o2",
+                    "known_operation_ref": "o1",
+                    "reuse_level": "identity",
+                },
+                {
+                    "current_operation_ref": "o2",
+                    "known_operation_ref": "o1",
+                    "reuse_level": "result",
+                },
+            ],
+            "reason": "同一搜索操作，结果可以复用。",
+        }]},
+        payload=payload,
+        allowed_known={"r1"},
+        current_region_ids=["r2"],
+    )
+
+    assert "r2" not in runtime.ledger.regions
+    assert runtime.ledger.operations["o2"].canonical_operation_id == "co1"
+    assert runtime.ledger.operations["o2"].status == "verified"
+    assert runtime.ledger.operations["o2"].result == "显示城市结果"
+    assert any(
+        item["kind"] == "duplicate_shared_operation_pair_collapsed"
+        and item["payload"]["kept_reuse_level"] == "result"
+        for item in runtime.ledger.events)
+
+
 def test_region_identity_rejects_revealed_region_without_exact_transition():
     runtime, payload = _region_reveal_runtime()
     payload["source_transition"]["attempt_ref"] = "missing"
@@ -3996,6 +4084,18 @@ def test_region_review_retries_trigger_overlay_false_merge():
         second.ledger, state_id=second.state_id, report=report)
     assert applied_result.ok, applied_result.issue
     applied = applied_result.ledger
+    applied.attempts["a1"] = ActionAttempt(
+        "a1", "t1", "s1", "execute",
+        {"kind": "click", "operation_ref": "o1"},
+        "before.png", after_ref="after.png", outcome="success",
+        visible_result="打开了包含 Settings 的菜单弹层。",
+        target_state_id=second.state_id,
+    )
+    applied.transitions.append(Transition(
+        "e1", "s1", second.state_id, "a1",
+        {"kind": "click", "operation_ref": "o1"},
+        "打开了包含 Settings 的菜单弹层。",
+    ))
     menu_region_id = next(
         region.region_id for region in applied.regions.values()
         if region.name == "Overflow Menu")
@@ -4036,6 +4136,16 @@ def test_region_review_retries_trigger_overlay_false_merge():
                 "verified_result": "打开了包含 Settings 的菜单弹层。",
             }],
         }],
+        "source_transition": {
+            "attempt_ref": "a1",
+            "source_state_ref": "s1",
+            "target_state_ref": second.state_id,
+            "source_region_ref": "r1",
+            "operation_ref": "o1",
+            "action": "click",
+            "target": "Overflow menu",
+            "visible_result": "打开了包含 Settings 的菜单弹层。",
+        },
     }, [b"current", b"known"], {"r1"})
 
     class _CorrectingAgent:

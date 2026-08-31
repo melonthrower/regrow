@@ -85,6 +85,9 @@ Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalO
 待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。Page 确定后，Region Reviewer 的候选先用文字/Operation
 结构 shortlist 到最多两个代表 State，再传完整截图确认；Reviewer 已确认 Region 相同后，仍只有其在
 `shared_operations` 中明确配对的本地 Operation 才共享 canonical 身份，框架不按 Operation 字符串自动补配。
+同一 Reviewer 回复若把完全相同的 `current_operation_ref -> known_operation_ref` 同时报为
+`identity` 和 `result`，runtime 将它收束为一条并保留更强的 `result`；这只是去除重复表达。
+同一当前 Operation 指向两个不同旧 Operation 时仍拒绝，并把冲突编号交回 Reviewer 纠正。
 已完成 known State 若收到材料上不同的 Region 组合，不会据此直接改判 State。runtime 先拒绝该重复清单并让主 Agent
 做一次 State Identity 重判；重判上下文只在该轮附带候选旧 State 的持久 Region/Element/Operation 记录。若仍确认
 `known`，runtime 忽略新分块、复用旧 State；若确认 `new_state`，才接受完整清单。这样既不把互斥布局累积成并集，

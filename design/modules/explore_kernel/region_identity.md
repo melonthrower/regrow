@@ -69,6 +69,9 @@ Reviewer 是 Operation identity 的唯一语义裁决者。主 Agent 只提交�
 provisional `canonical_operation_ref` 只表示框架尚未合并，不能作为拒绝共享的理由。Reviewer 按动作、作用对象和直接效果
 填写 `shared_operations`：相同对象与效果可以共享；不同业务对象的 Add/Save/Delete 不共享；依赖来源 State 或导航栈的
 Back/Return/Close 也不共享。runtime 只校验 Reviewer 明确给出的配对，不再按 singleton 或精确字符串签名自动补配。
+每个当前本地 Operation 正常只出现一次。若 Reviewer 对完全相同的当前/旧 Operation 配对重复填写
+`identity` 与 `result`，runtime 确定性收束为一条并保留 `result`，因为结果复用已经包含身份复用；
+同一当前 Operation 指向不同旧 Operation 仍是语义冲突，runtime 拒绝并把具体编号交回 Reviewer 重报。
 
 若多个 `reconstructing_fragment` 位于同一 State 并复用同一 Region，runtime 把其 occurrence 与本地 Operation 移入该
 State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 Reviewer 配到同一 `CanonicalOperation`，且待删除项

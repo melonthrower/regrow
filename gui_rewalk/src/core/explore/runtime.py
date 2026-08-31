@@ -60,6 +60,7 @@ from .tasks import (
     logical_task_count,
     task_source_states,
 )
+from .region_routes import refresh_transition_region_effects
 
 
 MAX_OPERATION_ATTEMPTS = 12
@@ -841,14 +842,16 @@ class ExplorationRuntime:
                     "execute", "route", "survey", "recover"
                 }):
             transition_id = self.ledger.mint("transition")
-            self.ledger.transitions.append(Transition(
+            transition = Transition(
                 transition_id=transition_id,
                 source_state_id=attempt.source_state_id,
                 target_state_id=attempt.target_state_id,
                 attempt_id=attempt.attempt_id,
                 action=transition_action,
                 visible_result=report.visible_result,
-            ))
+            )
+            self.ledger.transitions.append(transition)
+            refresh_transition_region_effects(self.ledger, transition)
         if (task is not None
                 and not framework_settled
                 and attempt.purpose == "execute"
@@ -1971,6 +1974,16 @@ class ExplorationRuntime:
             for region_id in revealed_region_ids:
                 if region_id not in incoming_transition.revealed_region_ids:
                     incoming_transition.revealed_region_ids.append(region_id)
+        source_transition = payload.get("source_transition")
+        if isinstance(source_transition, dict):
+            attempt_ref = str(
+                source_transition.get("attempt_ref") or "").strip()
+            transition = next((
+                item for item in self.ledger.transitions
+                if item.attempt_id == attempt_ref
+            ), None)
+            if transition is not None:
+                refresh_transition_region_effects(self.ledger, transition)
 
     def _bind_action(
         self,

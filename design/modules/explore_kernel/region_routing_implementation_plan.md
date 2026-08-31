@@ -33,11 +33,11 @@
 - Produces `Transition.hidden_region_ids`.
 - Produces `refresh_transition_region_effects(ledger, transition)`.
 
-- [ ] Add RED tests proving a settled, fully inventoried source/target pair records target-minus-source as revealed and source-minus-target as hidden.
-- [ ] Add a RED save/load and Region merge test for both Region ref lists.
-- [ ] Implement effect refresh only for accepted States with completed inventories.
-- [ ] Invoke it immediately for known target States and after new target Region identity is finalized.
-- [ ] Run Transition, Region identity, merge, and ledger persistence tests.
+- [x] Add RED tests proving a settled, fully inventoried source/target pair records target-minus-source as revealed and source-minus-target as hidden.
+- [x] Add a RED save/load and Region merge test for both Region ref lists.
+- [x] Implement effect refresh only for accepted States with completed inventories.
+- [x] Invoke it immediately for known target States and after new target Region identity is finalized.
+- [x] Run Transition, Region identity, merge, and ledger persistence tests.
 
 ### Task 2: Compile Context-Sensitive Region Routes
 

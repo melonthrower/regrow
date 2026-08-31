@@ -99,8 +99,9 @@ Transition 的 action 使用 ActionAttempt 中的真实本地 Operation binding�
 新 State 完成前景 Region 清点后，现有 Region Reviewer 会同时判断触发器与结果表面的显露关系。
 `known_operation_reveals_current` 只有在 Reviewer 所见 `source_transition` 与账本中的
 `attempt_ref/source_state/target_state/operation_ref/source Region` 全部一致，且目标 Region 确实属于
-目标 State 时，才追加到该 Transition 的 `revealed_region_ids`。没有显露新 Region 时列表保持为空；
-背景或旧 Region 不能写入。Region 后续确认复用时同步改写这些引用。正式 bundle 把它投影为原
+目标 State 时，才追加到该 Transition 的 `revealed_region_ids`。来源与目标清点完成后，runtime 还用
+规范 Region 集合补齐 `target-source` 的 revealed 和 `source-target` 的 `hidden_region_ids`；未完成清点
+时不猜测。Region 后续确认复用时同步改写两组引用。正式 bundle 把它投影为原
 action attempt 的 `evidence.revealed_region_refs`，来源仍由 Operation owner 反查，所以没有第二套动作边或图真值。
 
 同一 pending Attempt 的主 Agent Page 提案若连续四次仍与 Page Resolver 冲突，runtime 按

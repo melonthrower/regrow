@@ -37,6 +37,9 @@ from gui_rewalk.src.core.explore.models import (
     Transition,
 )
 from gui_rewalk.src.core.explore.prompts import MAIN_SYSTEM_PROMPT, RESPONSE_SCHEMA
+from gui_rewalk.src.core.explore.region_routes import (
+    refresh_transition_region_effects,
+)
 from gui_rewalk.src.core.explore.regions import (
     merge_region_identity,
     neighboring_region_candidates,
@@ -2214,6 +2217,26 @@ def test_region_identity_runtime_rejects_relation_contradictions(
 def test_region_identity_accepts_trigger_result_as_separate_surface(tmp_path):
     runtime, payload = _region_reveal_runtime()
 
+    runtime._apply_region_identity_result(
+        result={"decisions": [{
+            "current_region_ref": "r2", "decision": "separate",
+            "component_relation": "trigger_or_result",
+            "causal_relation": "known_operation_reveals_current",
+            "known_region_ref": "", "shared_operations": [],
+            "reason": "候选操作显露当前独立表面。",
+        }]},
+        payload=payload,
+        allowed_known={"r1"},
+        current_region_ids=["r2"],
+    )
+
+    assert runtime.ledger.transitions[0].revealed_region_ids == ["r2"]
+    assert runtime.ledger.transitions[0].hidden_region_ids == ["r1"]
+    runtime.ledger.save(tmp_path / "ledger.json")
+    restored = ExplorationLedger.load(tmp_path / "ledger.json")
+    assert restored.transitions[0].revealed_region_ids == ["r2"]
+    assert restored.transitions[0].hidden_region_ids == ["r1"]
+
 
 def _region_reveal_runtime(*, target_region_id="r2"):
     runtime = object.__new__(ExplorationRuntime)
@@ -2256,24 +2279,32 @@ def _region_reveal_runtime(*, target_region_id="r2"):
     }
     return runtime, payload
 
-    runtime._apply_region_identity_result(
-        result={"decisions": [{
-            "current_region_ref": "r2", "decision": "separate",
-            "component_relation": "trigger_or_result",
-            "causal_relation": "known_operation_reveals_current",
-            "known_region_ref": "", "shared_operations": [],
-            "reason": "候选操作显露当前独立表面。",
-        }]},
-        payload=payload,
-        allowed_known={"r1"},
-        current_region_ids=["r2"],
-    )
 
-    assert getattr(
-        runtime.ledger.transitions[0], "revealed_region_ids", []) == ["r2"]
+def test_transition_region_effects_record_revealed_and_hidden_regions(tmp_path):
+    runtime, _payload = _region_reveal_runtime()
+    transition = runtime.ledger.transitions[0]
+    transition.revealed_region_ids = ["r2"]
+
+    assert refresh_transition_region_effects(
+        runtime.ledger, transition) is True
+
+    assert transition.revealed_region_ids == ["r2"]
+    assert transition.hidden_region_ids == ["r1"]
     runtime.ledger.save(tmp_path / "ledger.json")
     restored = ExplorationLedger.load(tmp_path / "ledger.json")
     assert restored.transitions[0].revealed_region_ids == ["r2"]
+    assert restored.transitions[0].hidden_region_ids == ["r1"]
+
+
+def test_transition_region_effects_wait_for_complete_target_inventory():
+    runtime, _payload = _region_reveal_runtime()
+    transition = runtime.ledger.transitions[0]
+    runtime.ledger.states["s2"].survey_complete = False
+
+    assert refresh_transition_region_effects(
+        runtime.ledger, transition) is False
+    assert transition.revealed_region_ids == []
+    assert transition.hidden_region_ids == []
 
 
 def test_region_review_collapses_duplicate_levels_for_same_operation_pair():
@@ -2429,7 +2460,8 @@ def test_region_merge_rewrites_revealed_region_reference():
     ledger.states["s1"].region_occurrence_ids.append("ro2")
     ledger.transitions.append(Transition(
         "e1", "s1", "s1", "a1", {"kind": "click"},
-        "结果区块已显示。", revealed_region_ids=["r2"]))
+        "结果区块已显示。", revealed_region_ids=["r2"],
+        hidden_region_ids=["r2"]))
 
     merged = merge_region_identity(
         ledger,
@@ -2440,6 +2472,7 @@ def test_region_merge_rewrites_revealed_region_reference():
     )
 
     assert merged.transitions[0].revealed_region_ids == ["r1"]
+    assert merged.transitions[0].hidden_region_ids == ["r1"]
 
 
 def test_exact_operation_at_source_cannot_be_mislabeled_as_route():

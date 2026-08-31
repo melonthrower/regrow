@@ -142,7 +142,7 @@ Attempt 的完成数组；失败不是新 State/Transition，也不改写为 gro
   不改写历史文件；
   v5 Operation 另保存 `parameter_status/parameter_summary/parameter_evidence_refs`；v3/v4 旧账本保留原
   schema，只读加载时缺字段显示为 unknown，但不追溯生成历史参数 gap；
-  Transition 可选保存 `revealed_region_ids`，表示同一次 Region Reviewer 已确认由该真实动作显露的目标前景 Region；
+  Transition 可选保存 `revealed_region_ids/hidden_region_ids`，表示真实动作后新出现/消失的规范前景 Region；
   旧 v5 记录缺少该字段时按空列表加载；
 - `events.jsonl`：按序保存结构更新、动作和恢复事实；
 - `screenshots/`：每轮完整截图；

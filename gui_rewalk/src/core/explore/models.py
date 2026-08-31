@@ -146,6 +146,7 @@ class Transition:
     action: Dict[str, Any]
     visible_result: str
     revealed_region_ids: List[str] = field(default_factory=list)
+    hidden_region_ids: List[str] = field(default_factory=list)
 
 
 @dataclass

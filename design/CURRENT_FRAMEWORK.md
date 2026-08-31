@@ -204,7 +204,9 @@ Gboard 被解释为输入。named-snapshot overlay 还会校验、安装并选�
 Android 非 ASCII `input_text` 也在 tap/clear 前确定性拒绝，并通过 action delivery error 覆盖模型
 completion 为 `no_effect/retry`；避免只输入 ASCII 前缀却把 Operation 标成 verified。
 任何 `execute/route/survey/recover` 成功动作只要落到不同且已接受的目标 State，都保存关联该
-`attempt_ref` 的 Transition；内部 purpose 不再让 survey/recover 产生断链。
+`attempt_ref` 的 Transition；内部 purpose 不再让 survey/recover 产生断链。来源与目标 State 都完成
+Region 清点后，Transition 同时保存规范 Region 集合的 `revealed_region_ids/hidden_region_ids`；
+Region 后续合并会同步改写两组引用。
 pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，
 不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
 同一 Page 中若两个 ElementOperation 的 Element 名、非通用 target、action/scope/direction 和已确认参数状态完全一致，

@@ -20,20 +20,20 @@
 
 ### Task 1: Typed Settlement Errors
 
-- [ ] Add RED tests for code/path/expected/received on owner, primitive, function Region and parameter errors.
-- [ ] Implement `SettlementContractError` and replace settlement ValueErrors.
-- [ ] Keep `resolve_action_operation()` callers compatible with ValueError.
+- [x] Add RED tests for code/path/expected/received on owner, primitive, function Region and parameter errors.
+- [x] Implement `SettlementContractError` and replace settlement ValueErrors.
+- [x] Keep `resolve_action_operation()` callers compatible with ValueError.
 
 ### Task 2: Pending Correction Card and Budget
 
-- [ ] Add a RED runtime test: first repeated invalid report keeps pending and exposes a correction card.
-- [ ] Add a RED runtime test: second invalid report releases pending, records no-effect/uncertain and fails the actual Operation without another action.
-- [ ] Implement per-attempt count, structured context projection and deterministic forced settlement.
-- [ ] Treat `agent.decide()` two-parser-attempt exhaustion as an already exhausted pending report.
+- [x] Add a RED runtime test: first repeated invalid report keeps pending and exposes a correction card.
+- [x] Add a RED runtime test: second invalid report releases pending, records no-effect/uncertain and fails the actual Operation without another action.
+- [x] Implement per-attempt count, structured context projection and deterministic forced settlement.
+- [x] Treat `agent.decide()` two-parser-attempt exhaustion as an already exhausted pending report.
 
 ### Task 3: Prompt, Documentation and Verification
 
-- [ ] Add a short Prompt rule: correction card means action/page_report must be null and only previous_action may change.
-- [ ] Update current framework, action transition, agent context, runtime artifacts and changelog.
-- [ ] Run owner settlement/runtime tests, full explore-kernel focused regression, py_compile and diff check.
-- [ ] Commit exact task-owned paths and report saved/offline evidence separately from live acceptance.
+- [x] Add a short Prompt rule: correction card means action/page_report must be null and only previous_action may change.
+- [x] Update current framework, action transition, agent context, runtime artifacts and changelog.
+- [x] Run owner settlement/runtime tests, full explore-kernel focused regression, py_compile and diff check.
+- [x] Commit exact task-owned paths and report saved/offline evidence separately from live acceptance.

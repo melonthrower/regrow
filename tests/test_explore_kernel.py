@@ -2044,6 +2044,13 @@ def test_main_prompt_leaves_parameter_info_null_after_no_effect():
     assert "参数状态保持 unknown" in MAIN_SYSTEM_PROMPT
 
 
+def test_main_prompt_makes_contract_correction_report_only():
+    assert "输入含“合同纠正卡”时只修正 previous_action" \
+        in MAIN_SYSTEM_PROMPT
+    assert "action=null、page_report=null" in MAIN_SYSTEM_PROMPT
+    assert "不得重复已经执行的 GUI 动作" in MAIN_SYSTEM_PROMPT
+
+
 def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
     payload = _turn(
         screen=_new_screen(),

@@ -38,6 +38,7 @@ from gui_rewalk.src.core.explore.models import (
 from gui_rewalk.src.core.explore.prompts import RESPONSE_SCHEMA
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
 from gui_rewalk.src.core.explore.settlement import (
+    SettlementContractError,
     resolve_action_operation,
     settle_completed_actions,
 )
@@ -303,6 +304,275 @@ def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_complete
     assert ledger.operations["o2"].status == "pending"
     assert ledger.tasks["t1"].status == "active"
     assert runtime.pending_attempt_id == ""
+
+
+def test_settlement_error_identifies_invalid_owner_field():
+    ledger = _ledger()
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el999", "click", True),),
+        reason="错误 owner。",
+    )
+
+    with pytest.raises(SettlementContractError) as caught:
+        settle_completed_actions(ledger, ledger.attempts["a1"], report)
+
+    error = caught.value
+    assert error.code == "UNKNOWN_OWNER"
+    assert error.field_path == "owner_ref"
+    assert error.expected == "known Element or Region in the current source Variant"
+    assert error.received == "el999"
+
+
+def test_settlement_error_identifies_primitive_mismatch():
+    ledger = _ledger()
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(
+            CompletedElementAction("el1", "input_text", True),),
+        reason="错误 primitive。",
+    )
+
+    with pytest.raises(SettlementContractError) as caught:
+        settle_completed_actions(ledger, ledger.attempts["a1"], report)
+
+    error = caught.value
+    assert error.code == "COMPLETED_PRIMITIVE_MISMATCH"
+    assert error.field_path == "previous_action.element_actions[].action"
+    assert error.expected == "click"
+    assert error.received == "input_text"
+
+
+def test_settlement_error_identifies_parameter_without_completed_owner():
+    ledger = _ledger()
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el1", "click", False),),
+        parameter_info=ParameterInfoUpdate("observed", "显示 5 minutes"),
+        reason="没有完成 owner。",
+    )
+
+    with pytest.raises(SettlementContractError) as caught:
+        settle_completed_actions(ledger, ledger.attempts["a1"], report)
+
+    error = caught.value
+    assert error.code == "PARAMETER_WITHOUT_COMPLETED_OWNER"
+    assert error.field_path == "previous_action.parameter_info"
+    assert error.expected == "exactly one completed owner"
+    assert error.received == "0 completed owners"
+
+
+def _runtime_for_pending_report_budget(monkeypatch):
+    class _Artifacts:
+        @staticmethod
+        def save_attempt_after(attempt_id, _screenshot):
+            return f"action_attempts/{attempt_id}/after.png"
+
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _ledger()
+    runtime.ledger.current_page_id = "p1"
+    runtime.ledger.current_state_id = "s1"
+    runtime.ledger.current_task_id = "t1"
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = _Artifacts()
+    runtime.pending_attempt_id = "a1"
+    runtime.pending_before = b"before"
+    runtime.pending_action_error = ""
+    runtime.pending_report_rejection_counts = {}
+    runtime.pending_report_correction = {}
+    runtime.state_identity_rechecks = set()
+    runtime.page_relation_conflict_counts = {}
+    runtime.restart_recovery_task_id = ""
+    runtime.restarted_recovery_task_ids = set()
+    runtime.actions_used = 1
+    runtime.app_name = "clock"
+    runtime.platform = "desktop"
+    runtime.last_context_task_id = None
+    runtime.rejection_task_id = ""
+    runtime.rejection_issue = ""
+    runtime.rejection_streak = 0
+    runtime.correction = ""
+    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
+        lambda *_args: 0.0,
+    )
+    return runtime
+
+
+def test_first_pending_report_error_returns_precise_correction_card(monkeypatch):
+    runtime = _runtime_for_pending_report_budget(monkeypatch)
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el999", "click", True),),
+        reason="错误 owner。",
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="只修正报告", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+    error = SettlementContractError(
+        code="UNKNOWN_OWNER",
+        field_path="owner_ref",
+        expected="known owner in source Variant",
+        received="el999",
+        message="unknown owner el999 in current source Variant",
+    )
+
+    exhausted = runtime._handle_pending_report_rejection(
+        turn=turn,
+        task=runtime.ledger.tasks["t1"],
+        error=error,
+        screenshot=b"after",
+        frame_ref="screenshots/after.png",
+    )
+
+    assert exhausted is False
+    assert runtime.pending_attempt_id == "a1"
+    assert runtime.actions_used == 1
+    assert len(runtime.ledger.attempts) == 1
+    assert runtime.pending_report_correction == {
+        "pending_attempt_ref": "a1",
+        "error_code": "UNKNOWN_OWNER",
+        "field_path": "owner_ref",
+        "expected": "known owner in source Variant",
+        "received": "el999",
+        "accepted_facts": [
+            "attempt_ref=a1",
+            "GUI action already executed",
+            "before/after screenshots are fixed",
+        ],
+        "required_change": "只修正 owner_ref 后重新提交 previous_action",
+        "forbidden": [
+            "action must be null",
+            "page_report must be null",
+            "do not repeat the GUI action",
+        ],
+        "correction_count": 1,
+        "correction_limit": 2,
+    }
+    context = runtime._context(runtime.ledger.tasks["t1"], "target")
+    assert context["合同纠正卡"] == runtime.pending_report_correction
+
+
+def test_second_pending_report_error_releases_attempt_without_new_action(
+    monkeypatch,
+):
+    runtime = _runtime_for_pending_report_budget(monkeypatch)
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el999", "click", True),),
+        reason="仍然是错误 owner。",
+    )
+    turn = AgentTurn(
+        app_scope="target_app", strategy="只修正报告", screen=None,
+        previous_action=report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=report.reason,
+    )
+    error = SettlementContractError(
+        code="UNKNOWN_OWNER",
+        field_path="owner_ref",
+        expected="known owner in source Variant",
+        received="el999",
+        message="unknown owner el999 in current source Variant",
+    )
+    runtime._handle_pending_report_rejection(
+        turn=turn, task=runtime.ledger.tasks["t1"], error=error,
+        screenshot=b"after", frame_ref="screenshots/after.png")
+
+    exhausted = runtime._handle_pending_report_rejection(
+        turn=turn,
+        task=runtime.ledger.tasks["t1"],
+        error=error,
+        screenshot=b"after",
+        frame_ref="screenshots/after.png",
+    )
+
+    assert exhausted is True
+    assert runtime.pending_attempt_id == ""
+    assert runtime.actions_used == 1
+    assert len(runtime.ledger.attempts) == 1
+    assert runtime.ledger.attempts["a1"].outcome == "no_effect"
+    assert runtime.ledger.operations["o1"].status == "failed"
+    assert runtime.ledger.tasks["t1"].status == "failed"
+    assert runtime.pending_report_correction == {}
+    assert any(
+        item["kind"] == "pending_report_correction_budget_exhausted"
+        for item in runtime.ledger.events
+    )
+
+
+def test_corrected_second_report_settles_without_forced_failure(monkeypatch):
+    runtime = _runtime_for_pending_report_budget(monkeypatch)
+    bad_report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el999", "click", True),),
+        reason="错误 owner。",
+    )
+    bad_turn = AgentTurn(
+        app_scope="target_app", strategy="只修正报告", screen=None,
+        previous_action=bad_report, page_report=None, action=None,
+        current_task_result="", finish=False, reason=bad_report.reason,
+    )
+    error = SettlementContractError(
+        code="UNKNOWN_OWNER", field_path="owner_ref",
+        expected="known owner in source Variant", received="el999",
+        message="unknown owner el999 in current source Variant",
+    )
+    runtime._handle_pending_report_rejection(
+        turn=bad_turn, task=runtime.ledger.tasks["t1"], error=error,
+        screenshot=b"after", frame_ref="screenshots/after.png")
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
+        lambda *_args: 0.01,
+    )
+    corrected = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el1", "click", True),),
+        reason="Alarms 页面已经出现。",
+    )
+    corrected_turn = AgentTurn(
+        app_scope="target_app", strategy="报告已修正", screen=None,
+        previous_action=corrected, page_report=None, action=None,
+        current_task_result="", finish=False, reason=corrected.reason,
+    )
+
+    runtime._settle_pending(
+        corrected_turn,
+        screenshot=b"after",
+        frame_ref="screenshots/after.png",
+    )
+
+    assert runtime.ledger.operations["o1"].status == "verified"
+    assert runtime.ledger.tasks["t1"].status == "done"
+    assert runtime.pending_attempt_id == ""
+    assert runtime.pending_report_correction == {}
+
+
+def test_agent_schema_exhaustion_releases_pending_without_runtime_retry(
+    monkeypatch,
+):
+    runtime = _runtime_for_pending_report_budget(monkeypatch)
+
+    handled = runtime._handle_agent_decide_failure(
+        task=runtime.ledger.tasks["t1"],
+        error=ValueError("previous_action.element_actions is invalid"),
+        screenshot=b"after",
+        frame_ref="screenshots/after.png",
+    )
+
+    assert handled is True
+    assert runtime.pending_attempt_id == ""
+    assert runtime.actions_used == 1
+    assert len(runtime.ledger.attempts) == 1
+    assert runtime.ledger.operations["o1"].status == "failed"
+    exhausted = [
+        item for item in runtime.ledger.events
+        if item["kind"] == "pending_report_correction_budget_exhausted"
+    ]
+    assert exhausted[-1]["payload"]["error_code"] == (
+        "UNMAPPED_REPORT_CONTRACT_ERROR")
 
 
 def test_identical_frame_click_is_no_effect_even_when_model_marks_owner_completed(

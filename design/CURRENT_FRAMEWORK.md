@@ -248,6 +248,10 @@ RegionVariant、CanonicalOperation、revealed/hidden Region和 Transition/Attemp
 不改变 annotated graph、Capability、M13 或 cleanup schema。
 同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
 拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
+真实 GUI动作后的 pending报告使用独立两轮门禁：settlement以 `error_code/field_path/expected/received`
+返回 `合同纠正卡`，纠正轮只能修改 `previous_action`，不能提交 action/page_report。第二份合法报告仍失败，
+或主 Agent内部两次schema解析都失败时，runtime丢弃未绑定声明，将 Attempt保守保存为 no-effect/uncertain，
+把实际 Operation记为 failed gap并释放 pending；同一 GUI动作不会再次投递。
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把
 该任务记为 `failed` gap、继续其他任务。所有其他任务结束后以 `terminal_gaps/partial` 收尾，不调用额外 Reviewer，
 也不根据程序像素猜测界面是否已经恢复。

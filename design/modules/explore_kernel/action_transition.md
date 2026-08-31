@@ -82,6 +82,11 @@ no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 即使模型违反该约束，只要本轮没有任何 completed owner，runtime 也会丢弃无法绑定的
 `parameter_info`，记录 `parameter_info_ignored_without_completed_owner` 后继续保守结算。
 
+owner settlement错误使用结构化 `code/field_path/expected/received`。第一份语义报告失败时，下一轮
+只给同一 pending一张合同纠正卡，Luna只能修改 `previous_action`；runtime确定性清空同轮 action和
+page_report。第二份仍失败时不再调用模型：框架用原 before/action/after保存 no-effect/uncertain，
+将实际 Operation/Task标为 failed gap并释放 pending，因此不会重复已经执行的 GUI动作。
+
 Android 同一任务连续两次 `recover` 均无可见效果时，不直接执行第三次 Back/点击恢复。框架先通过
 既有 data-preserving lifecycle 执行一次 `force-stop + launch`，不调用 `pm clear`，也不生成图边或
 Capability evidence；随后只根据 fresh screenshot 重新定位。重启后仍进入同一无效恢复序列才形成

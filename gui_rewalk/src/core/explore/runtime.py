@@ -24,7 +24,12 @@ from .anchors import (
 )
 from .artifacts import ArtifactStore
 from .bundle import compile_modular_bundle
-from .contracts import ActionRequest, AgentTurn, PageReport
+from .contracts import (
+    ActionRequest,
+    AgentTurn,
+    PageReport,
+    PreviousActionReport,
+)
 from .inventory import apply_page_report
 from .ledger import ExplorationLedger
 from .location import bind_screen
@@ -46,7 +51,11 @@ from .regions import (
 )
 from .resume import apply_resume_location, locate_resume_position
 from .scope import ScopeGuard
-from .settlement import resolve_action_operation, settle_completed_actions
+from .settlement import (
+    SettlementContractError,
+    resolve_action_operation,
+    settle_completed_actions,
+)
 from .status import (
     current_page_record,
     known_graph,
@@ -73,6 +82,7 @@ MAX_EXTERNAL_RECOVERY_ATTEMPTS = 3
 MAX_NO_EFFECT_RECOVERY_ATTEMPTS = 2
 MAX_NO_EFFECT_OPERATION_ATTEMPTS = 2
 MAX_PAGE_RELATION_CONFLICTS = 4
+MAX_PENDING_REPORT_CORRECTIONS = 2
 UNCHANGED_CLICK_RATIO = 0.0001
 DETOUR_POINT_REPEAT_RADIUS_1000 = 25.0
 MATERIAL_REGION_MATCH_THRESHOLD = 0.72
@@ -154,6 +164,8 @@ class ExplorationRuntime:
         self.resume_error = ""
         self.state_identity_rechecks: set[tuple[str, str]] = set()
         self.page_relation_conflict_counts: Dict[str, int] = {}
+        self.pending_report_rejection_counts: Dict[str, int] = {}
+        self.pending_report_correction: Dict[str, Any] = {}
 
     def _checkpoint_run_environment(self, ledger: ExplorationLedger) -> None:
         """Persist only a settled ledger beside its exact run-owned AVD state."""
@@ -432,6 +444,12 @@ class ExplorationRuntime:
             "当前焦点动作回执": recent_actions(
                 self.ledger, task_id=task.task_id if task else ""),
         }
+        correction_card = dict(
+            getattr(self, "pending_report_correction", {}) or {})
+        if (correction_card
+                and correction_card.get("pending_attempt_ref")
+                == self.pending_attempt_id):
+            context["合同纠正卡"] = correction_card
         if self.pending_attempt_id:
             context["待结算动作详情"] = pending_action_record(
                 self.ledger, self.pending_attempt_id)
@@ -439,6 +457,191 @@ class ExplorationRuntime:
             context["候选旧 State 已登记内容"] = current_page_record(
                 self.ledger, state_id=recheck_state_id)
         return context
+
+    @staticmethod
+    def _report_error_fields(error: Exception) -> Dict[str, str]:
+        if isinstance(error, SettlementContractError):
+            return {
+                "error_code": error.code,
+                "field_path": error.field_path,
+                "expected": error.expected,
+                "received": error.received,
+            }
+        return {
+            "error_code": "UNMAPPED_REPORT_CONTRACT_ERROR",
+            "field_path": "previous_action",
+            "expected": "owner-bound report accepted by settlement",
+            "received": str(error)[:300],
+        }
+
+    def _force_release_pending_report(
+        self,
+        *,
+        task: Optional[Task],
+        screenshot: bytes,
+        frame_ref: str,
+        card: Dict[str, Any],
+    ) -> None:
+        attempt_id = self.pending_attempt_id
+        attempt = self.ledger.attempts[attempt_id]
+        actual_operation_ref = str(
+            attempt.action.get("operation_ref") or "")
+        reason = (
+            f"同一 pending 报告连续 {card['correction_count']} 次未通过"
+            f"合同（{card['error_code']} / {card['field_path']}）；"
+            "框架丢弃无法绑定的声明，保留 before/action/after 并停止重复动作。"
+        )
+        safe_report = PreviousActionReport(
+            attempt_ref=attempt_id,
+            reason=reason,
+        )
+        safe_turn = AgentTurn(
+            app_scope="target_app",
+            strategy="合同纠正达到上限，保守释放 pending。",
+            screen=None,
+            previous_action=safe_report,
+            page_report=None,
+            action=None,
+            current_task_result="",
+            finish=False,
+            reason=reason,
+        )
+        self._settle_pending(
+            safe_turn,
+            screenshot=screenshot,
+            frame_ref=frame_ref,
+        )
+        operation = self.ledger.operations.get(actual_operation_ref)
+        operation_task = (
+            self.ledger.operation_task(actual_operation_ref)
+            if operation is not None else None
+        )
+        if operation_task is not None and operation_task.status in {
+                "pending", "active", "deferred"}:
+            self.scheduler.settle(
+                self.ledger, operation_task,
+                result="failed", reason=reason)
+        elif operation is not None and operation.status in {
+                "pending", "active", "deferred"}:
+            operation.status = "failed"
+            operation.reason = reason
+            operation.result = reason
+        elif (operation is None
+              and task is not None
+              and task.status in {"pending", "active", "deferred"}):
+            self.scheduler.settle(
+                self.ledger, task, result="failed", reason=reason)
+        self.ledger.event(
+            "pending_report_correction_budget_exhausted",
+            attempt_id=attempt_id,
+            actual_operation_ref=actual_operation_ref,
+            error_code=card["error_code"],
+            field_path=card["field_path"],
+            correction_count=card["correction_count"],
+            reason=reason,
+        )
+        self.correction = (
+            "上一 pending 报告纠正达到上限，框架已保守保存证据并释放；"
+            "不得重复该 GUI 动作。请根据 fresh screenshot 继续其他任务。"
+        )
+
+    def _handle_pending_report_rejection(
+        self,
+        *,
+        turn: AgentTurn,
+        task: Optional[Task],
+        error: Exception,
+        screenshot: bytes,
+        frame_ref: str,
+    ) -> bool:
+        attempt_id = self.pending_attempt_id
+        counts = getattr(
+            self, "pending_report_rejection_counts", {})
+        count = counts.get(attempt_id, 0) + 1
+        counts[attempt_id] = count
+        self.pending_report_rejection_counts = counts
+        fields = self._report_error_fields(error)
+        card: Dict[str, Any] = {
+            "pending_attempt_ref": attempt_id,
+            **fields,
+            "accepted_facts": [
+                f"attempt_ref={attempt_id}",
+                "GUI action already executed",
+                "before/after screenshots are fixed",
+            ],
+            "required_change": (
+                f"只修正 {fields['field_path']} 后重新提交 previous_action"),
+            "forbidden": [
+                "action must be null",
+                "page_report must be null",
+                "do not repeat the GUI action",
+            ],
+            "correction_count": count,
+            "correction_limit": MAX_PENDING_REPORT_CORRECTIONS,
+        }
+        self.pending_report_correction = card
+        self.ledger.event(
+            "completed_action_report_rejected",
+            attempt_id=attempt_id,
+            error_code=fields["error_code"],
+            field_path=fields["field_path"],
+            expected=fields["expected"],
+            received=fields["received"],
+            correction_count=count,
+            correction_limit=MAX_PENDING_REPORT_CORRECTIONS,
+            reason=str(error)[:500],
+        )
+        if count < MAX_PENDING_REPORT_CORRECTIONS:
+            self.correction = (
+                f"待结算报告字段 {fields['field_path']} 未通过："
+                f"期望 {fields['expected']}，收到 {fields['received']}。"
+                "只修正 previous_action；action/page_report 必须为 null。"
+            )
+            return False
+        self._force_release_pending_report(
+            task=task,
+            screenshot=screenshot,
+            frame_ref=frame_ref,
+            card=card,
+        )
+        return True
+
+    def _handle_agent_decide_failure(
+        self,
+        *,
+        task: Optional[Task],
+        error: Exception,
+        screenshot: bytes,
+        frame_ref: str,
+    ) -> bool:
+        if not self.pending_attempt_id:
+            return False
+        counts = getattr(
+            self, "pending_report_rejection_counts", {})
+        counts[self.pending_attempt_id] = max(
+            counts.get(self.pending_attempt_id, 0),
+            MAX_PENDING_REPORT_CORRECTIONS - 1,
+        )
+        self.pending_report_rejection_counts = counts
+        failed_turn = AgentTurn(
+            app_scope="target_app",
+            strategy="模型回复两次未通过 schema。",
+            screen=None,
+            previous_action=None,
+            page_report=None,
+            action=None,
+            current_task_result="",
+            finish=False,
+            reason=str(error)[:500],
+        )
+        self._handle_pending_report_rejection(
+            turn=failed_turn,
+            task=task,
+            error=error,
+            screenshot=screenshot,
+            frame_ref=frame_ref,
+        )
+        return True
 
     @staticmethod
     def _operation_match_key(value: Any) -> str:
@@ -923,6 +1126,11 @@ class ExplorationRuntime:
         }
         getattr(self, "page_relation_conflict_counts", {}).pop(
             attempt.attempt_id, None)
+        getattr(self, "pending_report_rejection_counts", {}).pop(
+            attempt.attempt_id, None)
+        if (getattr(self, "pending_report_correction", {}).get(
+                "pending_attempt_ref") == attempt.attempt_id):
+            self.pending_report_correction = {}
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.pending_action_error = ""
@@ -2383,6 +2591,7 @@ class ExplorationRuntime:
                 if self.pending_attempt_id else [screenshot]
             )
             context = self._context(task, system_scope)
+            correction_only_turn = "合同纠正卡" in context
             try:
                 turn = self.agent.decide(
                     context=context,
@@ -2391,11 +2600,28 @@ class ExplorationRuntime:
                     pending_attempt_id=self.pending_attempt_id,
                 )
             except (TypeError, ValueError) as exc:
+                if self._handle_agent_decide_failure(
+                        task=task,
+                        error=exc,
+                        screenshot=screenshot,
+                        frame_ref=frame_ref,
+                ):
+                    self.model_turns += 1
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
                 self.correction = str(exc)[:500]
                 self.model_turns += 1
                 self.artifacts.checkpoint(self.ledger)
                 continue
             self.model_turns += 1
+            if correction_only_turn:
+                turn = replace(
+                    turn,
+                    page_report=None,
+                    action=None,
+                    current_task_result="",
+                    finish=False,
+                )
             if task is not None:
                 task.strategy = turn.strategy
 
@@ -2426,10 +2652,19 @@ class ExplorationRuntime:
                     self._settle_pending(
                         turn, screenshot=screenshot, frame_ref=frame_ref)
                 except ValueError as exc:
-                    self.ledger.event(
-                        "completed_action_report_rejected",
-                        attempt_id=self.pending_attempt_id,
-                        reason=str(exc)[:500],
+                    counts = getattr(
+                        self, "pending_report_rejection_counts", {})
+                    counts[self.pending_attempt_id] = max(
+                        counts.get(self.pending_attempt_id, 0),
+                        MAX_PENDING_REPORT_CORRECTIONS - 1,
+                    )
+                    self.pending_report_rejection_counts = counts
+                    self._handle_pending_report_rejection(
+                        turn=turn,
+                        task=task,
+                        error=exc,
+                        screenshot=screenshot,
+                        frame_ref=frame_ref,
                     )
                 self.ledger.event(
                     "model_reported_external_surface",
@@ -2707,13 +2942,12 @@ class ExplorationRuntime:
                 self._settle_pending(
                     turn, screenshot=screenshot, frame_ref=frame_ref)
             except ValueError as exc:
-                self.correction = (
-                    "动作完成登记无法映射到 before Variant：" + str(exc)[:400]
-                )
-                self.ledger.event(
-                    "completed_action_report_rejected",
-                    attempt_id=self.pending_attempt_id,
-                    reason=str(exc)[:500],
+                self._handle_pending_report_rejection(
+                    turn=turn,
+                    task=task,
+                    error=exc,
+                    screenshot=screenshot,
+                    frame_ref=frame_ref,
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue

@@ -31,6 +31,8 @@ API `cached_tokens`，不能从消息形状推断。
 - 当前焦点最近六条动作回执：每条列焦点 Operation、实际 Region/Element/Operation、
   source/target State、outcome、visible result 和是否精确完成焦点；
 - 一个最新合同错误（若有）。
+- pending settlement失败时的一张 `合同纠正卡`：精确 error code、field path、期望/收到值、
+  已接受事实、禁止动作与 `1/2` 计数；
 
 `Semantic Exploration Focus` 是全局图的 scheduler/context projection，不是第二张图，也不
 持久化新的任务类型。它可表达 `Clock -> Alarm -> Alarm Editor -> Repeat selector` 这样的
@@ -134,6 +136,9 @@ Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的
 
 Region identity、Operation identity 和 Operation result 仍分别审核。Region memory 和模型理由
 都不能更改 owner/action 真值，也不能把遮挡背景、外部应用或未登记候选写成已验证功能。
+
+输入含 `合同纠正卡` 时，模型只重报 `previous_action`，`action/page_report` 必须为 null。框架也会
+丢弃同轮夹带的动作和清单。第二次仍不合法时保守释放 pending并形成 failed gap；reason改写不重置计数。
 
 ## 状态栏
 

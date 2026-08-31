@@ -10,6 +10,25 @@ from .ledger import ExplorationLedger
 from .models import ActionAttempt
 
 
+class SettlementContractError(ValueError):
+    """Structured owner-settlement error suitable for model correction."""
+
+    def __init__(
+        self,
+        *,
+        code: str,
+        field_path: str,
+        expected: str,
+        received: str,
+        message: str,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.field_path = field_path
+        self.expected = expected
+        self.received = received
+
+
 @dataclass(frozen=True)
 class SettlementResult:
     operation_refs: tuple[str, ...]
@@ -37,16 +56,29 @@ def _element_operation(
     element = ledger.elements.get(element_ref)
     if element is None or element.variant_id not in _source_variants(
             ledger, state_id):
-        raise ValueError(
-            f"Element {element_ref} is not in the Attempt source Variant")
+        raise SettlementContractError(
+            code="ELEMENT_NOT_IN_SOURCE_VARIANT",
+            field_path="owner_ref",
+            expected="Element in the Attempt source Variant",
+            received=element_ref,
+            message=(
+                f"Element {element_ref} is not in the Attempt source Variant"),
+        )
     matches = [
         operation.operation_id
         for operation in ledger.element_operations(element_ref)
         if operation.action == action and operation.variant_id == element.variant_id
     ]
     if len(matches) != 1:
-        raise ValueError(
-            f"Element {element_ref} action {action} is not unique in source Variant")
+        raise SettlementContractError(
+            code="ELEMENT_OPERATION_NOT_UNIQUE",
+            field_path="owner_ref",
+            expected=f"one {action} Operation in the source Variant",
+            received=f"{element_ref} -> {len(matches)} matches",
+            message=(
+                f"Element {element_ref} action {action} is not unique "
+                "in source Variant"),
+        )
     return matches[0]
 
 
@@ -69,9 +101,17 @@ def _region_operation(
         and operation.direction == direction
     ]
     if len(matches) != 1:
-        raise ValueError(
-            f"Region {region_ref} action {action}/{direction} is not unique "
-            "in source Variant")
+        raise SettlementContractError(
+            code="REGION_OPERATION_NOT_UNIQUE",
+            field_path="owner_ref",
+            expected=(
+                f"one {action}/{direction} RegionOperation in the "
+                "source Variant"),
+            received=f"{region_ref} -> {len(matches)} matches",
+            message=(
+                f"Region {region_ref} action {action}/{direction} is not "
+                "unique in source Variant"),
+        )
     return matches[0]
 
 
@@ -86,7 +126,13 @@ def resolve_action_operation(
     """Resolve one model-facing owner action to a local Operation binding."""
     if owner_ref in ledger.elements:
         if direction:
-            raise ValueError("Element action cannot carry a Region direction")
+            raise SettlementContractError(
+                code="ELEMENT_DIRECTION_NOT_ALLOWED",
+                field_path="direction",
+                expected="empty direction for an Element action",
+                received=direction,
+                message="Element action cannot carry a Region direction",
+            )
         return _element_operation(
             ledger,
             state_id=state_id,
@@ -101,7 +147,13 @@ def resolve_action_operation(
             action=action,
             direction=direction,
         )
-    raise ValueError(f"unknown owner {owner_ref} in current source Variant")
+    raise SettlementContractError(
+        code="UNKNOWN_OWNER",
+        field_path="owner_ref",
+        expected="known Element or Region in the current source Variant",
+        received=owner_ref,
+        message=f"unknown owner {owner_ref} in current source Variant",
+    )
 
 
 def _mark_done(
@@ -148,8 +200,16 @@ def settle_completed_actions(
     for item in report.element_actions:
         if item.completed:
             if item.action != str(attempt.action.get("kind") or ""):
-                raise ValueError(
-                    "completed Element action does not match the dispatched primitive")
+                dispatched = str(attempt.action.get("kind") or "")
+                raise SettlementContractError(
+                    code="COMPLETED_PRIMITIVE_MISMATCH",
+                    field_path="previous_action.element_actions[].action",
+                    expected=dispatched,
+                    received=item.action,
+                    message=(
+                        "completed Element action does not match the "
+                        "dispatched primitive"),
+                )
             operation_refs.append(resolve_action_operation(
                 ledger,
                 state_id=attempt.source_state_id,
@@ -161,8 +221,19 @@ def settle_completed_actions(
             if (item.action != str(attempt.action.get("kind") or "")
                     or item.direction != str(
                         attempt.action.get("direction") or "")):
-                raise ValueError(
-                    "completed Region action does not match the dispatched primitive")
+                dispatched = (
+                    f"{attempt.action.get('kind') or ''}/"
+                    f"{attempt.action.get('direction') or ''}"
+                )
+                raise SettlementContractError(
+                    code="COMPLETED_PRIMITIVE_MISMATCH",
+                    field_path="previous_action.region_actions[]",
+                    expected=dispatched,
+                    received=f"{item.action}/{item.direction}",
+                    message=(
+                        "completed Region action does not match the "
+                        "dispatched primitive"),
+                )
             operation_refs.append(resolve_action_operation(
                 ledger,
                 state_id=attempt.source_state_id,
@@ -178,23 +249,49 @@ def settle_completed_actions(
     for item in report.function_info:
         region = ledger.regions.get(item.region_ref)
         if region is None or item.region_ref not in source_region_refs:
-            raise ValueError(
-                f"function_info Region {item.region_ref} is not in the source State")
+            raise SettlementContractError(
+                code="FUNCTION_REGION_NOT_IN_SOURCE",
+                field_path="previous_action.function_info[].region_ref",
+                expected="Region in the Attempt source State",
+                received=item.region_ref,
+                message=(
+                    f"function_info Region {item.region_ref} is not in "
+                    "the source State"),
+            )
         memory_updates.append((region, item.memory))
     unique_refs = tuple(dict.fromkeys(operation_refs))
     if report.parameter_info is not None and len(unique_refs) != 1:
-        raise ValueError(
-            "parameter confirmation requires exactly one completed owner")
+        raise SettlementContractError(
+            code="PARAMETER_WITHOUT_COMPLETED_OWNER",
+            field_path="previous_action.parameter_info",
+            expected="exactly one completed owner",
+            received=f"{len(unique_refs)} completed owners",
+            message=(
+                "parameter confirmation requires exactly one completed owner"),
+        )
     if len(unique_refs) == 1:
         operation = ledger.operations[unique_refs[0]]
         info = report.parameter_info
         if operation.parameter_status == "unknown" and info is None:
-            raise ValueError(
-                "parameter confirmation is required before settling this Operation")
+            raise SettlementContractError(
+                code="PARAMETER_INFO_REQUIRED",
+                field_path="previous_action.parameter_info",
+                expected="none or observed parameter information",
+                received="null",
+                message=(
+                    "parameter confirmation is required before settling "
+                    "this Operation"),
+            )
         if info is not None:
             if (operation.parameter_status not in {"unknown", info.status}):
-                raise ValueError(
-                    "parameter confirmation conflicts with saved evidence")
+                raise SettlementContractError(
+                    code="PARAMETER_INFO_CONFLICT",
+                    field_path="previous_action.parameter_info.status",
+                    expected=operation.parameter_status,
+                    received=info.status,
+                    message=(
+                        "parameter confirmation conflicts with saved evidence"),
+                )
             operation.parameter_status = info.status
             operation.parameter_summary = info.summary
             if (attempt.after_ref
@@ -207,5 +304,6 @@ def settle_completed_actions(
 
 
 __all__ = [
-    "SettlementResult", "resolve_action_operation", "settle_completed_actions",
+    "SettlementContractError", "SettlementResult",
+    "resolve_action_operation", "settle_completed_actions",
 ]

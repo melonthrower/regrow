@@ -224,6 +224,9 @@ Task 状态由 completed owner、清点、Scope、重复 no-effect、拒绝和 A
 闭合来源 frontier 后再深入新 State；无祖先候选时才使用原有 verified 有向距离。动态输入另含
 精确任务 Page/State/Region/Element/Operation refs 和实际动作回执。同一焦点中一个非目标
 Operation 真实 success 一次后不得再次执行，必须返回精确来源或如实形成 gap。
+Task 的前置 Region 由其来源 State 全部 foreground occurrences 派生；较早同 State和祖先 State
+开放任务组成可重算的探索 DAG。前驱未闭合时，Scheduler和动作验证双重禁止后代 Operation execute；
+离开焦点来源后只允许空 owner Back/recover 或已有 verified return Operation。
 Scheduler 选择前确定性对齐 open Task 与 terminal Operation：verified/recorded -> done、failed -> failed、
 cancelled -> cancelled，并清除相应 current ref，避免 Region/Variant 合并后出现 Operation 已终态但
 Task 仍 active 的 orphan gap。

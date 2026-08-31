@@ -157,6 +157,40 @@ def task_source_states(ledger: ExplorationLedger, task: Task) -> Set[str]:
     return states or ({task.state_id} if task.state_id else set())
 
 
+def task_required_region_ids(
+    ledger: ExplorationLedger,
+    task: Task,
+) -> List[str]:
+    """Return the complete foreground Region precondition of Task.state_id."""
+    return [
+        occurrence.region_id
+        for occurrence in ledger.state_occurrences(task.state_id)
+    ]
+
+
+def exploration_predecessor_tasks(
+    ledger: ExplorationLedger,
+    task: Task,
+) -> List[Task]:
+    """Derive open same-State/ancestor tasks that must precede *task*."""
+    ancestors = ancestor_state_distances(ledger, task.state_id)
+    result = []
+    for candidate in ledger.tasks.values():
+        if (candidate.task_id == task.task_id
+                or candidate.status not in {"pending", "active", "deferred"}
+                or not candidate.state_id):
+            continue
+        same_state_predecessor = (
+            candidate.state_id == task.state_id
+            and candidate.created_seq < task.created_seq)
+        ancestor_predecessor = (
+            candidate.state_id != task.state_id
+            and candidate.state_id in ancestors)
+        if same_state_predecessor or ancestor_predecessor:
+            result.append(candidate)
+    return sorted(result, key=lambda item: (item.created_seq, item.task_id))
+
+
 class TaskScheduler:
     """Choose work only from persisted task state and verified transitions."""
 
@@ -164,6 +198,14 @@ class TaskScheduler:
         _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)
         held = ledger.current_task()
+        if (held is not None and held.status == "active"
+                and exploration_predecessor_tasks(ledger, held)):
+            held.status = "pending"
+            operation = ledger.operations.get(held.operation_id)
+            if operation is not None and operation.status == "active":
+                operation.status = "pending"
+            ledger.current_task_id = ""
+            held = None
         if (held is not None and held.status == "active"
                 and held.kind == "explore_operation"
                 and held.operation_id
@@ -393,5 +435,6 @@ class TaskScheduler:
 
 __all__ = [
     "TaskScheduler", "ancestor_state_distances", "directed_state_distances",
-    "logical_task_count", "task_source_states",
+    "exploration_predecessor_tasks", "logical_task_count",
+    "task_required_region_ids", "task_source_states",
 ]

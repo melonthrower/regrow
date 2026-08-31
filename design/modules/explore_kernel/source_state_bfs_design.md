@@ -2,7 +2,7 @@
 
 最后更新：2026-09-01
 
-状态：2026-09-01 已实现并通过离线聚焦回归；新鲜 live Clock 验收待执行。
+状态：2026-09-01 已实现来源 BFS、前置 Region、派生探索 DAG、精确动作回执和双重执行门，并通过离线聚焦回归；新鲜 live Clock 验收待执行。
 
 ## 目标
 
@@ -38,6 +38,28 @@ s1 frontier 闭合后再深入 s2 的 Operation
 ```
 
 第一次执行未知入口仍被允许；只有新 State 清点后，调度才要求先闭合祖先 frontier。会改变数据的 Add/Save/Delete 不靠名字硬编码，而由来源 frontier 是否闭合、真实落地和可返回路线共同约束。
+
+## Operation 前置 Region 与探索 DAG
+
+每个本地 Operation 的执行前置由现有来源 State 完整派生：
+
+```text
+required_state_ref = Task.state_id
+required_region_refs = required_state_ref 当前全部前景 Region
+```
+
+不复制到 Operation schema；来源 State、occurrence 和 Region 已是持久真值。任务卡每轮展开这些 refs。
+
+探索 DAG 也从现有任务和 Transition 重算：
+
+- 同一来源 State 中，较早 `created_seq` Task 是较晚 Task 的前驱；
+- 祖先 State 中仍开放的 Task 是后代 State Operation 的前驱；
+- 只有前驱全部终态，后代 Operation 才可 `execute`；
+- survey 当前 State 和返回祖先来源的 Back/verified route 不受阻塞。
+
+若当前已经离开焦点来源且祖先 frontier 仍开放，Luna不能执行当前后代表面的未验证功能 owner；只能使用空 owner 的 Back/recover，或使用已有 verified Transition 明确返回焦点来源的 route。这样最终 Add/Save 不会在同层入口闭合前破坏空列表等前置 Region。
+
+这张 DAG 是可重算的 Scheduler/context view，不是第二份持久语义图。事件、Attempt 和 Transition继续保存实际证据。
 
 ## 精确任务卡和动作回执
 
@@ -76,6 +98,8 @@ Luna 仍只提交最新截图中的 `owner_ref`。框架解析后才写实际 Op
 - 离开 s1 到 s2 并完成 s2 survey 后，较早的 s1 Operation 优先于 s2 新 Operation；
 - 不相关且不可达的旧 State 不抢占当前可达任务；
 - `o91` 在焦点 `o68` 中成功一次后，第二次执行 `o91` 被拒绝；
+- 每张精确任务卡列出 `required_region_refs` 和开放前驱 Operation；
+- 祖先 frontier 未闭合时，后代 Operation execute 被拒绝，Back或verified return仍允许；
 - Agent上下文同时显示焦点和实际动作的全部精确 refs；
 - 现有 current canonical binding、survey优先和 verified route测试保持通过；
 - 新鲜桌面 Clock Luna run 不再出现同一焦点下 `o15` 或 `o91/o92` 多次成功执行。

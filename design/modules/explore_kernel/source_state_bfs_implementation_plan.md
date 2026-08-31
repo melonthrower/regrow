@@ -71,7 +71,24 @@ def ancestor_state_distances(ledger, current_state_id):
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py -k "scheduler or directed_state_distance or current_binding"`
 
-### Task 2: Exact Task Card and Action Receipts
+### Task 2: Operation Preconditions and Exploration DAG
+
+**Files:**
+- Modify: `gui_rewalk/src/core/explore/tasks.py`
+- Modify: `gui_rewalk/src/core/explore/runtime.py`
+- Test: `tests/test_explore_kernel.py`
+
+**Interfaces:**
+- Produces: `task_required_region_ids(ledger, task)` and `exploration_predecessor_tasks(ledger, task)`.
+- Enforces: descendant Operation execution is blocked while same-State/ancestor predecessors remain open.
+
+- [ ] **Step 1: Add RED tests for required Region projection and ancestor predecessor refs**
+- [ ] **Step 2: Add a RED runtime test proving a manually active descendant Operation cannot execute while an ancestor Task remains pending**
+- [ ] **Step 3: Implement derived preconditions/DAG and make Scheduler release a held descendant Task when predecessors appear**
+- [ ] **Step 4: Allow only empty-owner Back/recover or a verified return operation while away from a focus source with an open source frontier**
+- [ ] **Step 5: Run Scheduler, route, recovery and context tests**
+
+### Task 3: Exact Task Card and Action Receipts
 
 **Files:**
 - Modify: `gui_rewalk/src/core/explore/status.py`
@@ -106,7 +123,7 @@ assert receipt["completed_focus"] is False
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py -k "task_view or exact_task_card or action_receipt or context"`
 
-### Task 3: Reject Repeated Successful Non-Focus Operations
+### Task 4: Reject Repeated Successful Non-Focus Operations
 
 **Files:**
 - Modify: `gui_rewalk/src/core/explore/runtime.py`
@@ -134,7 +151,7 @@ Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kern
 
 Run: `python -m pytest -q --tb=short -p no:cacheprovider tests/test_explore_kernel.py -k "nonfocus or repeated_detour or no_effect"`
 
-### Task 4: Documentation, Checkpoint and Live Clock
+### Task 5: Documentation, Checkpoint and Live Clock
 
 **Files:**
 - Modify: `design/modules/explore_kernel/operation_tasks.md`

@@ -55,7 +55,14 @@ from .status import (
     render_status_bar,
     semantic_exploration_focus,
 )
-from .tasks import TaskScheduler, logical_task_count, task_source_states
+from .tasks import (
+    TaskScheduler,
+    directed_state_distances,
+    exploration_predecessor_tasks,
+    logical_task_count,
+    task_required_region_ids,
+    task_source_states,
+)
 
 
 MAX_OPERATION_ATTEMPTS = 12
@@ -292,7 +299,17 @@ class ExplorationRuntime:
                     and operation.parameter_status == "unknown"),
             })
             source_states = sorted(task_source_states(self.ledger, task))
+            predecessors = exploration_predecessor_tasks(
+                self.ledger, task)
             result["source_state_refs"] = source_states
+            result["required_region_refs"] = task_required_region_ids(
+                self.ledger, task)
+            result["predecessor_task_refs"] = [
+                item.task_id for item in predecessors]
+            result["predecessor_operation_refs"] = [
+                item.operation_id for item in predecessors
+                if item.kind == "explore_operation" and item.operation_id]
+            result["source_frontier_closed"] = not predecessors
             result["at_source_state"] = (
                 self.ledger.current_state_id in source_states)
             result["required_source_state_ref"] = (
@@ -2019,6 +2036,30 @@ class ExplorationRuntime:
         if task is None:
             return "当前没有可运行任务，不能执行新动作"
         if task.kind == "explore_operation":
+            predecessors = exploration_predecessor_tasks(
+                self.ledger, task)
+            focus_operation = self.ledger.operations.get(task.operation_id)
+            action_matches_focus = bool(
+                focus_operation is not None
+                and action.kind == focus_operation.action
+                and (focus_operation.scope != "region"
+                     or not focus_operation.direction
+                     or action.direction == focus_operation.direction))
+            if (predecessors and action.purpose == "execute"
+                    and action.operation_ref == task.operation_id
+                    and action_matches_focus):
+                predecessor_tasks = ",".join(
+                    item.task_id for item in predecessors)
+                predecessor_operations = ",".join(
+                    item.operation_id for item in predecessors
+                    if item.kind == "explore_operation" and item.operation_id)
+                return (
+                    f"前驱任务 {predecessor_tasks} 仍未闭合"
+                    + (f"（Operation {predecessor_operations}）"
+                       if predecessor_operations else "")
+                    + f"，不能执行后代 Operation {task.operation_id}。"
+                    "请先完成/返回前驱来源 State。"
+                )
             requested = action_dict(action)
             repeated = 0
             for attempt in reversed(list(self.ledger.attempts.values())):
@@ -2096,6 +2137,32 @@ class ExplorationRuntime:
                         and operation.direction != action.direction):
                     return "owner_ref 映射的 RegionOperation 方向不一致"
                 if action.operation_ref != task.operation_id:
+                    source_states = task_source_states(self.ledger, task)
+                    if self.ledger.current_state_id not in source_states:
+                        verified_return = any(
+                            transition.source_state_id
+                            == self.ledger.current_state_id
+                            and str(transition.action.get(
+                                "operation_ref") or "")
+                            == action.operation_ref
+                            and any(
+                                state_id in directed_state_distances(
+                                    self.ledger,
+                                    transition.target_state_id)
+                                for state_id in source_states)
+                            for transition in self.ledger.transitions
+                        )
+                        if not verified_return:
+                            required_source = (
+                                task.state_id if task.state_id in source_states
+                                else sorted(source_states)[0]
+                                if source_states else task.state_id)
+                            return (
+                                f"当前仍需返回焦点来源 State "
+                                f"{required_source}；不能执行未验证的当前功能 "
+                                f"Operation {action.operation_ref}。请使用空 owner "
+                                "的 Back/recover，或已有 verified return route。"
+                            )
                     successful = next((
                         attempt
                         for attempt in reversed(list(

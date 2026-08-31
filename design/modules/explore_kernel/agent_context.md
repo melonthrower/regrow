@@ -23,7 +23,7 @@ API `cached_tokens`，不能从消息形状推断。
   source Region refs；
 - `探索焦点`：当前 Page -> Region -> 目标操作的自然语言路径、目标和同 Page Region memory；
 - `当前任务精确卡`：焦点 Page/State/Region/Element/Operation refs、当前位置、全部来源 State，
-  以及是否已经到达精确来源；
+  是否已经到达精确来源、来源 State 的全部前景 Region，以及仍阻塞该任务的前驱 Task/Operation；
 - 当前页面已登记的 Region、Variant、Element、Operation 和状态；
 - 已知 Page/State；只有确实需要返回来源时才带连接；
 - 当前焦点最近六条动作回执：每条列焦点 Operation、实际 Region/Element/Operation、

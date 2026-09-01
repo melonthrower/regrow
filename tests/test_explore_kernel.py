@@ -4433,6 +4433,72 @@ def test_cross_page_navigation_variants_share_canonical_operations_selectively()
     assert merged.operations["o12"].status == "verified"
 
 
+@pytest.mark.parametrize(("current_page_id", "should_share"), [
+    ("p1", True),
+    ("p2", False),
+])
+def test_generic_operation_identity_requires_same_page_context(
+        current_page_id, should_share):
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page("p1", "World", "世界时钟", ["s1"])
+    if current_page_id == "p2":
+        ledger.pages["p2"] = Page("p2", "Alarms", "闹钟", ["s2"])
+    else:
+        ledger.pages["p1"].state_ids.append("s2")
+    ledger.states["s1"] = PageState(
+        "s1", "p1", "World", "世界时钟", "screenshots/s1.png", ["ro1"],
+        True, 1)
+    ledger.states["s2"] = PageState(
+        "s2", current_page_id, "Current", "当前页面", "screenshots/s2.png",
+        ["ro2"], True, 1)
+    for index in (1, 2):
+        region_id = f"r{index}"
+        variant_id = f"rv{index}"
+        occurrence_id = f"ro{index}"
+        element_id = f"el{index}"
+        operation_id = f"o{index}"
+        canonical_id = f"co{index}"
+        state_id = f"s{index}"
+        ledger.regions[region_id] = Region(
+            region_id, "顶部导航栏", "共享导航",
+            [operation_id], [occurrence_id], [variant_id], [canonical_id],
+            [element_id])
+        ledger.region_variants[variant_id] = RegionVariant(
+            variant_id, region_id, [occurrence_id], [operation_id],
+            [element_id])
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, state_id, "顶部导航栏", "共享导航",
+            variant_id)
+        ledger.elements[element_id] = Element(
+            element_id, region_id, variant_id, "新增按钮", [operation_id],
+            [occurrence_id])
+        ledger.operations[operation_id] = Operation(
+            operation_id, region_id, "click", "顶部新增按钮", "pending",
+            source_occurrence_ids=[occurrence_id], variant_id=variant_id,
+            canonical_operation_id=canonical_id, element_id=element_id)
+        ledger.canonical_operations[canonical_id] = CanonicalOperation(
+            canonical_id, region_id, "click", "顶部新增按钮", [operation_id])
+
+    merged = merge_region_identity(
+        ledger,
+        current_region_ids=["r2"],
+        known_region_id="r1",
+        shared_operations={"o2": "o1"},
+        reason="Reviewer错误地把跨页面泛化新增入口视为同一操作。",
+    )
+
+    same_identity = (
+        merged.operations["o2"].canonical_operation_id
+        == merged.operations["o1"].canonical_operation_id)
+    assert same_identity is should_share
+    if not should_share:
+        assert any(
+            item["kind"] == "cross_page_generic_operation_pair_ignored"
+            and item["payload"]["current_operation_id"] == "o2"
+            and item["payload"]["known_operation_id"] == "o1"
+            for item in merged.events)
+
+
 def test_region_merge_keeps_unreviewed_same_named_operations_local():
     ledger = _seed_ledger()
     ledger.operations["o1"].target = "更多选项"

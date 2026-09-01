@@ -55,9 +55,46 @@ _GENERIC_OPERATION_TARGETS = {
     "删除", "完成", "更多", "更多选项", "确定", "保存",
 }
 
+_GENERIC_COMMAND_MARKERS = (
+    "add", "apply", "create", "delete", "done", "more", "ok", "save",
+    "新增", "添加", "应用", "创建", "删除", "完成", "更多", "确定", "保存",
+)
+
+_GENERIC_TARGET_TOKENS = {
+    "add", "apply", "button", "control", "create", "delete", "done",
+    "entry", "icon", "more", "new", "ok", "options", "top", "save",
+    "上", "入", "创", "删", "加", "口", "图", "增", "多", "完", "定",
+    "应", "建", "成", "按", "新", "更", "标", "添", "用", "确", "保",
+    "存", "钮", "部", "除", "顶",
+}
+
 
 def is_generic_operation_target(value: str) -> bool:
-    return _key(value) in _GENERIC_OPERATION_TARGETS
+    key = _key(value)
+    if key in _GENERIC_OPERATION_TARGETS or key in {"+", "＋"}:
+        return True
+    if not any(marker in key for marker in _GENERIC_COMMAND_MARKERS):
+        return False
+    tokens = _text_tokens(key)
+    return bool(tokens) and not any(
+        token not in _GENERIC_TARGET_TOKENS for token in tokens)
+
+
+def _operation_page_ids(
+    ledger: ExplorationLedger,
+    operation_id: str,
+) -> set[str]:
+    operation = ledger.operations.get(operation_id)
+    if operation is None:
+        return set()
+    result = set()
+    for occurrence_id in operation.source_occurrence_ids:
+        occurrence = ledger.occurrences.get(occurrence_id)
+        state = ledger.states.get(
+            occurrence.state_id if occurrence is not None else "")
+        if state is not None:
+            result.add(state.page_id)
+    return result
 
 
 def _operation_signature(item: Any) -> Tuple[str, str, str, str]:
@@ -75,11 +112,11 @@ def _has_exact_operation_overlap(
 ) -> bool:
     left = {
         _operation_signature(item) for item in left_operations
-        if _operation_signature(item)[3] not in _GENERIC_OPERATION_TARGETS
+        if not is_generic_operation_target(_operation_signature(item)[3])
     }
     right = {
         _operation_signature(item) for item in right_operations
-        if _operation_signature(item)[3] not in _GENERIC_OPERATION_TARGETS
+        if not is_generic_operation_target(_operation_signature(item)[3])
     }
     return bool(left & right)
 
@@ -485,6 +522,32 @@ def merge_region_identity(
         raise ValueError("shared operation references an unknown current Operation")
     if not set(operation_pairs.values()).issubset(known_operation_ids):
         raise ValueError("shared operation references an unknown known Operation")
+    for current_id, known_id in list(operation_pairs.items()):
+        current_operation = staged.operations[current_id]
+        known_operation = staged.operations[known_id]
+        current_pages = _operation_page_ids(staged, current_id)
+        known_pages = _operation_page_ids(staged, known_id)
+        if (not current_pages or not known_pages
+                or not current_pages.isdisjoint(known_pages)
+                or not (
+                    is_generic_operation_target(current_operation.target)
+                    or is_generic_operation_target(known_operation.target))):
+            continue
+        operation_pairs.pop(current_id, None)
+        levels.pop(current_id, None)
+        result_texts.pop(current_id, None)
+        staged.event(
+            "cross_page_generic_operation_pair_ignored",
+            current_operation_id=current_id,
+            known_operation_id=known_id,
+            current_page_ids=sorted(current_pages),
+            known_page_ids=sorted(known_pages),
+            current_target=current_operation.target,
+            known_target=known_operation.target,
+            reason=(
+                "跨 Page 的泛化操作缺少功能对象；保留本地身份，"
+                "不能仅凭共享 Region、位置或通用控件名复用。"),
+        )
     for current_id, known_id in operation_pairs.items():
         current_operation = staged.operations[current_id]
         known_operation = staged.operations[known_id]

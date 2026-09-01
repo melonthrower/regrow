@@ -140,6 +140,10 @@ Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在
 页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
 框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。
+若配对跨越不同 Page，且任一侧 target 仍只是缺少业务对象的泛化 Add/Create/Delete/Save 等命令，runtime
+忽略该 Operation 配对并保留两边 canonical 身份；Region 本身仍可复用。同一 Page 的 Variant binding不受影响，
+带明确对象的 `Add World Clock / Add Alarm / Add Timer` 仍由 Reviewer 正常判断。Page在这里只作为
+“泛化语义证据不足”的保守边界，不成为 Operation owner。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；

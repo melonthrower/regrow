@@ -1969,6 +1969,9 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "无文字或泛化图标" in captured["system_prompt"]
     assert "明确名称和固定目的地的导航标签" in (
         captured["system_prompt"])
+    assert "不要比较 target 的措辞是否完全相同" in (
+        captured["system_prompt"])
+    assert "有怀疑时不要配对" in captured["system_prompt"]
     assert "主 Agent 只列当前 Variant 的本地事实" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "共享局部上下文和变化边界" not in (
@@ -4446,30 +4449,20 @@ def test_cross_page_navigation_variants_share_canonical_operations_selectively()
     assert merged.operations["o12"].status == "verified"
 
 
-@pytest.mark.parametrize((
-    "current_page_id", "known_target", "current_target", "verified_result",
-    "should_share",
-), [
-    ("p1", "顶部新增按钮", "顶部新增按钮", "", True),
-    ("p2", "顶部新增按钮", "顶部新增按钮", "", False),
-    ("p2", "顶部新增按钮", "顶部新增按钮", "打开同一创建面板", True),
-    ("p2", "添加世界时钟", "添加闹钟", "", False),
-    ("p2", "Timer 功能页", "Timer 功能页", "", True),
+@pytest.mark.parametrize(("known_target", "current_target"), [
+    ("Timer 标签", "Timer 功能页"),
+    ("顶部新增按钮", "Add button"),
 ])
-def test_cross_page_operation_identity_requires_complete_function_match(
-        current_page_id, known_target, current_target, verified_result,
-        should_share):
+def test_cross_page_operation_identity_honors_reviewer_not_target_wording(
+        known_target, current_target):
     ledger = ExplorationLedger()
     ledger.pages["p1"] = Page("p1", "World", "世界时钟", ["s1"])
-    if current_page_id == "p2":
-        ledger.pages["p2"] = Page("p2", "Alarms", "闹钟", ["s2"])
-    else:
-        ledger.pages["p1"].state_ids.append("s2")
+    ledger.pages["p2"] = Page("p2", "Alarms", "闹钟", ["s2"])
     ledger.states["s1"] = PageState(
         "s1", "p1", "World", "世界时钟", "screenshots/s1.png", ["ro1"],
         True, 1)
     ledger.states["s2"] = PageState(
-        "s2", current_page_id, "Current", "当前页面", "screenshots/s2.png",
+        "s2", "p2", "Current", "当前页面", "screenshots/s2.png",
         ["ro2"], True, 1)
     for index in (1, 2):
         region_id = f"r{index}"
@@ -4494,11 +4487,9 @@ def test_cross_page_operation_identity_requires_complete_function_match(
             element_id, region_id, variant_id, "新增按钮", [operation_id],
             [occurrence_id])
         ledger.operations[operation_id] = Operation(
-            operation_id, region_id, "click", target,
-            "verified" if verified_result else "pending",
+            operation_id, region_id, "click", target, "pending",
             source_occurrence_ids=[occurrence_id], variant_id=variant_id,
-            canonical_operation_id=canonical_id, element_id=element_id,
-            result=verified_result)
+            canonical_operation_id=canonical_id, element_id=element_id)
         ledger.canonical_operations[canonical_id] = CanonicalOperation(
             canonical_id, region_id, "click", target, [operation_id])
 
@@ -4507,22 +4498,12 @@ def test_cross_page_operation_identity_requires_complete_function_match(
         current_region_ids=["r2"],
         known_region_id="r1",
         shared_operations={"o2": "o1"},
-        reason="Reviewer错误地把跨页面泛化新增入口视为同一操作。",
+        reason="Reviewer从完整截图判断两边是同一功能。",
     )
 
-    same_identity = (
+    assert (
         merged.operations["o2"].canonical_operation_id
         == merged.operations["o1"].canonical_operation_id)
-    assert same_identity is should_share
-    if not should_share:
-        assert any(
-            item["kind"] in {
-                "cross_page_generic_operation_pair_ignored",
-                "cross_page_operation_target_mismatch_ignored",
-            }
-            and item["payload"]["current_operation_id"] == "o2"
-            and item["payload"]["known_operation_id"] == "o1"
-            for item in merged.events)
 
 
 def test_region_merge_keeps_unreviewed_same_named_operations_local():

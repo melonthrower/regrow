@@ -71,3 +71,8 @@ Page Identity 的 `uncertain`、State locator 的 unresolved、shortlist 漏掉�
 上述定位只在 `ScopeGuard.check()==target` 后运行。若初始前景为 external/unknown，runtime 先调用一次现有
 `ScopeGuard.recover()` 并使用恢复后的 fresh observation；再次检查仍非 target 时返回 `resume_scope_unresolved`，不读取
 ledger 候选图、不调用 Page/State shortlist，也不写 checkpoint。
+
+当前 resume 不是 Region-first：它先定位 Page，再定位该 Page 中的 State；定位完成后任务执行才使用 Region关系。
+2026-09-01 Clock 原图续跑通过该流程准确落到 p1/s1 并继续原 `r/rv/co/o`，证明现有恢复可用，但不能证明
+“在未见 Page 中仅凭已知 Region重建当前位置”。后者需要先从当前截图识别 Region/Variant，再绑定到可执行
+State occurrence，Page只作候选范围；尚未实现。

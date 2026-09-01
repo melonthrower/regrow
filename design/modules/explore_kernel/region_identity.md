@@ -113,6 +113,9 @@ Variant 改变。候选没有真实结果时，runtime 确定性降级为 `ident
 为3/3，正式批量六对Operation审核也3/3拒绝错误`+`并保留四个导航与菜单。该结果支持拆分审核，但仍只是
 saved-frame API证据。新接线的定点fresh live中首次Alarms/Stopwatch/Timer各触发一次批量Operation审核，返回
 已知World不重审；Alarms本轮漏报顶部`+`，所以live只验证接线和调用门槛，尚未直接复现并拒绝错误`+`候选。
+同一原图随后resume并运行到terminal gaps：一个Timer State中后来增量补报的`co167`与既有`co25`同为
+`1 m 预设倒计时`，但已知State增量清点没有重新进入Region身份批次，因而也没有触发Operation Reviewer，
+最终bundle以同State同Region入口歧义失败。这说明“已知Region不重审”不能等同于“新Operation不审核”。
 
 主 Agent 每轮只看到当前 occurrence 所属 Variant 的本地 Operation；候选共享区块也只投影被选中代表 Variant 的操作，
 不把该 Region 在其他页面积累的全部操作混入当前清单。bundle 按 `CanonicalOperation` 投影入口，同时保留

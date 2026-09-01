@@ -150,6 +150,9 @@ Page 在这里只提供当前功能对象的上下文，不成为 Operation owne
 Operation批量调用，分别对应首次Alarms/Stopwatch/Timer复用；Timer返回已知World时为0次。错误`+`候选在
 同一错误双帧的正式批量Prompt重放中3/3拒绝，但live本轮Alarms漏报了顶部`+`，因此尚未形成该错误候选的
 fresh-live拒绝正例，也不是Luna-only完整验收。
+当前限制：已知 State 的增量 `page_report` 若新增一个与该 State 既有 Operation语义相同的本地绑定，尚不会
+触发上述批量审核。原图续跑因此留下 `co25/co167` 两个同名 `1 m 预设倒计时`，正式bundle以歧义失败；
+“返回已知页面不重审 Region”仍成立，但新增 Operation 必须进入独立去重审核，当前接线尚未覆盖。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；
@@ -291,6 +294,9 @@ done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pend
 `external/unknown` 时以 `resume_scope_unresolved` 停止，不能把 Settings 等外部截图送入目标 App 的 Page shortlist。
 最近动作已经结算后若当前操作仍有阻挡，模型继续用当前可见 owner 导航或用空 owner 恢复；达到拒绝、
 恢复或 Attempt 上限后，框架自动保留 failed gap，不要求模型提交 Task 终态。
+该恢复定位当前仍是 Page shortlist -> Page identity -> State shortlist -> State identity；State绑定后才使用
+Region路线继续任务，不是直接从可见Region/RegionVariant重建当前位置。原图Clock续跑准确定位到p1/s1并继续，
+但用户要求的Region-first resume仍是待实现项。
 Qwen 偶尔会把完整实际回答包在 `{"type":"object","properties":...}` 的 Schema 外壳中。适配器只取出
 `properties` 后继续执行同一套严格 AgentTurn 校验；缺字段、错误枚举、待结算编号或动作合同仍会拒绝，真正的字段定义
 Schema 不会被当成动作执行。

@@ -81,6 +81,9 @@ Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系�
   得到166个真实 Attempt和各自独立账本；全部为 partial/blocked/contaminated，不能勾选本项或当作人工真值。
   主要复现了浮层背景污染、滚动/wait/input循环、State断链、owner漂移、外部组件包恢复丢失、跨应用状态泄漏和
   0..1坐标尺度误用；后续因Luna API HTTP 402停止，Maps及更多应用未运行。
+  2026-09-01 桌面Clock在同一原图上resume后运行至`terminal_gaps/partial`：63 Attempt、4 Page、23 State、
+  28 Region、92 CanonicalOperation、39 Transition。独立批量Operation Reviewer已获得多Region单调用和
+  已知页面0调用live证据，但已知State增量新Operation未复核导致bundle同名歧义，故本项仍未完成。
 - [ ] 与 occurrence-level 全量探索、Screen-only 去重以及 SEE 式候选排序/Screen 图比较。
 
 ### 4.2 目标先行任务合成

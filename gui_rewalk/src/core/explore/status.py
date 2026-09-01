@@ -92,9 +92,18 @@ def render_status_bar(
             if item.task_id == task.task_id
         ), None)
         if last_attempt is not None and last_attempt.outcome == "no_effect":
+            actual_owner = str(
+                last_attempt.action.get("owner_ref") or "").strip()
+            actual_owner_note = (
+                f"上次实际 owner_ref={actual_owner}；"
+                if actual_owner else "上次动作没有绑定 owner_ref；"
+            )
             lines.append(
-                "- 当前决策约束：上一动作无可见效果，当前操作任务仍未结束；"
-                "不要原样重复。可改变可靠点位，或用空 owner_ref 的恢复动作；"
+                f"- 当前决策约束：{last_attempt.attempt_id} 已结算为 no_effect；"
+                "没有待结算动作，previous_action 必须为 null。"
+                f"{actual_owner_note}当前操作任务仍未结束；不要原样重复。"
+                "若最新截图仍显示该 owner，可显著改变可靠点位重试一次；"
+                "否则用空 owner_ref 的恢复动作；"
                 "达到确定性上限后框架会保留 failed gap。"
             )
     if correction:

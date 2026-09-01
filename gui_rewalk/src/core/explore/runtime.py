@@ -1257,17 +1257,51 @@ class ExplorationRuntime:
         if (task is None or task.status != "active"
                 or task.kind != "explore_operation" or not task.operation_id):
             return False
+        focus_operation = self.ledger.operations.get(task.operation_id)
+        focus_canonical = (
+            focus_operation.canonical_operation_id
+            if focus_operation is not None else "")
+        latest = next((
+            attempt for attempt in reversed(list(self.ledger.attempts.values()))
+            if attempt.task_id == task.task_id
+            and attempt.purpose == "execute"
+        ), None)
+        if latest is None or latest.outcome != "no_effect":
+            return False
+        actual_operation_id = str(
+            latest.action.get("operation_ref") or "")
+        actual_operation = self.ledger.operations.get(actual_operation_id)
+
+        def same_focus_operation(operation_id: str) -> bool:
+            if operation_id == task.operation_id:
+                return True
+            operation = self.ledger.operations.get(operation_id)
+            return bool(
+                focus_canonical
+                and operation is not None
+                and operation.canonical_operation_id == focus_canonical
+            )
+
+        if not same_focus_operation(actual_operation_id):
+            return False
+        source_state_id = latest.source_state_id
         count = 0
         for attempt in reversed(list(self.ledger.attempts.values())):
             if (attempt.task_id == task.task_id
                     and attempt.purpose == "execute"
-                    and attempt.action.get("operation_ref") == task.operation_id
+                    and attempt.source_state_id == source_state_id
+                    and same_focus_operation(str(
+                        attempt.action.get("operation_ref") or ""))
                     and attempt.outcome == "no_effect"):
                 count += 1
         if count < MAX_NO_EFFECT_OPERATION_ATTEMPTS:
             return False
+        canonical_operation_id = (
+            actual_operation.canonical_operation_id
+            if actual_operation is not None else focus_canonical)
         reason = (
-            f"同一 Operation 已在 fresh-frame grounding 后执行 {count} 次，"
+            f"同一规范 Operation 已在 State {source_state_id} 的 fresh-frame "
+            f"grounding 后执行 {count} 次，"
             "仍无可见直接效果；记录为 grounding 或应用校验 gap，"
             "不再把无效点击标记为成功。"
         )
@@ -1277,6 +1311,9 @@ class ExplorationRuntime:
             "operation_no_effect_retry_exhausted",
             task_id=task.task_id,
             operation_id=task.operation_id,
+            actual_operation_id=actual_operation_id,
+            canonical_operation_id=canonical_operation_id,
+            source_state_id=source_state_id,
             attempt_count=count,
             reason=reason,
         )

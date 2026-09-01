@@ -49,8 +49,10 @@ scroll 另有动作效果门禁：before/after 没有可见位移时，即使模
 支持后续换落点或幅度的 bounded retry，不能倒推本次 success。
 click 的完成报告也不能覆盖完全相同的应用内容证据：变化比例不超过保守门限时，runtime 清空本轮
 completed owner，把 Attempt 记为 `no_effect`，Operation 保持 active。下一次必须使用 fresh screenshot
-重新定位并显著改变点位；同一 Operation 第二次真实执行仍无效果时，以 grounding 或应用校验 failed gap
-收束，不继续消耗通用十二动作预算。两次失败 Attempt 的 before/action/after 都保留。
+重新定位并显著改变点位。动态状态栏明确回显已结算的 Attempt、`previous_action=null` 和上次真实
+`owner_ref`，避免模型在来源 Variant 的旧 owner 与当前 binding 之间来回切换。同一任务、同一来源 State
+中，焦点 Operation 或其已确认 CanonicalOperation binding 第二次真实执行仍无效果时，以 grounding 或
+应用校验 failed gap 收束；切换到真实不同 State 后重新计数。两次失败 Attempt 的 before/action/after 都保留。
 平台动作投递错误同样先于 owner settlement。Android `input_text` 若含当前输入通道不支持的非 ASCII，
 controller 在点击/清空/输入前拒绝，environment 把 `action_error` 随 after observation 返回；runtime 清空
 completed owner 并把 Attempt 记为 `no_effect/retry`，Operation 保持 active。下一次可用 fresh frame 和

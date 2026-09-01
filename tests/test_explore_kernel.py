@@ -3370,6 +3370,65 @@ def _focus_with_successful_nonfocus_attempt():
     return ledger, focus
 
 
+def test_no_effect_status_names_settled_attempt_and_actual_owner():
+    ledger, focus = _focus_with_successful_nonfocus_attempt()
+    attempt = ledger.attempts["a-nonfocus"]
+    attempt.outcome = "no_effect"
+    attempt.visible_result = "点击后界面没有变化"
+
+    status = render_status_bar(
+        ledger, focus, system_scope="target",
+        pending_attempt_id="",
+    )
+
+    assert "a-nonfocus 已结算为 no_effect" in status
+    assert "previous_action 必须为 null" in status
+    assert "上次实际 owner_ref=el2" in status
+
+
+def test_no_effect_budget_counts_current_canonical_binding_per_source_state():
+    ledger, focus = _ledger_with_current_canonical_binding()
+    ledger.tasks["t-current"].status = "done"
+    focus.status = "active"
+    ledger.operations[focus.operation_id].status = "active"
+    ledger.current_task_id = focus.task_id
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+
+    def add_no_effect(attempt_id, source_state_id, operation_id, owner_ref):
+        ledger.attempts[attempt_id] = ActionAttempt(
+            attempt_id, focus.task_id, source_state_id, "execute",
+            {
+                "kind": "click", "purpose": "execute",
+                "target": "开始按钮", "point_1000": [500.0, 700.0],
+                "text": "", "direction": "", "amount": 650,
+                "operation_ref": operation_id, "owner_ref": owner_ref,
+            },
+            f"action_attempts/{attempt_id}/before.png",
+            after_ref=f"action_attempts/{attempt_id}/after.png",
+            outcome="no_effect", visible_result="点击后界面没有变化",
+            target_state_id=source_state_id,
+        )
+
+    add_no_effect("a-old", "s1", "o1", "el1")
+    add_no_effect("a-current-1", "s2", "o2", "el2")
+
+    assert runtime._fail_repeated_no_effect_operation(focus) is False
+    assert focus.status == "active"
+
+    add_no_effect("a-current-2", "s2", "o2", "el2")
+
+    assert runtime._fail_repeated_no_effect_operation(focus) is True
+    assert focus.status == "failed"
+    event = ledger.events[-1]
+    assert event["kind"] == "operation_no_effect_retry_exhausted"
+    assert event["payload"]["canonical_operation_id"] == "co1"
+    assert event["payload"]["actual_operation_id"] == "o2"
+    assert event["payload"]["source_state_id"] == "s2"
+    assert event["payload"]["attempt_count"] == 2
+
+
 def test_context_exposes_exact_focus_refs_and_actual_action_receipt():
     ledger, focus = _focus_with_successful_nonfocus_attempt()
     runtime = object.__new__(ExplorationRuntime)

@@ -65,10 +65,12 @@ Transition 与当前前景 Region 集合，再把该 Region 记到 Transition；
 “5:00 PM 闹钟的展开箭头”可与“任一闹钟的展开箭头”共享命令身份；canonical 名称保留已知代表，框架不按文字相似度猜测。
 未配对的页面专属菜单、添加或设置入口继续拥有不同 canonical 身份。
 
-Reviewer 若仍把跨不同 Page 的泛化操作配对，runtime 会保守忽略该配对：`顶部新增按钮`、`Add button` 等
-没有业务对象的 target 不能仅因共享 Region、位置或控件原文相同而复用。该门禁不取消 Region reuse，
-也不影响同一 Page 中的 Variant binding；带明确对象的 `Add World Clock`、`Add Alarm`、`Add Timer`
-仍按正常 Reviewer 证据判断。这样 Page只提供“当前语义对象缺失”的反证，不成为 Operation owner。
+Reviewer 配对跨不同 Page 的操作时，runtime 要求两边 target 完全相同。`Add World Clock` 与
+`Add Alarm` 等不同对象直接保持不同 canonical 身份。若两边都是 `顶部新增按钮`、`Add button` 等
+没有业务对象的泛化 target，还必须各自已有真实 `verified` 证据且直接结果完全一致，才允许共享；否则
+保守忽略该 Operation 配对。该门禁不取消 Region reuse，也不影响同一 Page 中的 Variant binding。
+明确名称和固定目的地的导航标签在 target、动作和目的地一致时可以共享。Page只提供当前功能对象的上下文，
+不成为 Operation owner。
 
 Reviewer 是 Operation identity 的唯一语义裁决者。主 Agent 只提交当前 Variant 的本地 Operation 事实；两边不同的
 provisional `canonical_operation_ref` 只表示框架尚未合并，不能作为拒绝共享的理由。Reviewer 按动作、作用对象和直接效果

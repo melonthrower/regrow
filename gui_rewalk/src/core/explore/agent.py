@@ -85,7 +85,7 @@ component_relation 只报告表面边界：单个当前完整表面与候选满�
 
 reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向；其他 separate 使用 causal_relation=none；证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
 
-Region reuse 不自动合并 Operation。主 Agent 只列当前 Variant 的本地事实，Region Reviewer 根据完整截图和两边事实判断 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断为同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。相同对象和直接效果可以共享；不同业务对象的 Add、Save、Delete 以及其他创建、提交、保存、删除或修改命令不共享。依赖来源 State 或导航栈的 Back、Return、Close 也不共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。分步职责不同不配对，遮挡背景最多共享 identity。
+Region reuse 不自动合并 Operation。主 Agent 只列当前 Variant 的本地事实，Region Reviewer 根据完整截图和两边事实判断 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断为同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。相同对象和直接效果可以共享；不同业务对象的 Add、Save、Delete 以及其他创建、提交、保存、删除或修改命令不共享。跨 Page 共享 Operation 时，功能对象必须一致：明确名称和固定目的地的导航标签在 target、动作和目的地都相同时可以共享；无文字或泛化图标受当前 Page、选中标签或周围对象影响，除非两边已经具有完全相同的已验证直接结果，否则不能共享。依赖来源 State 或导航栈的 Back、Return、Close 也不共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。分步职责不同不配对，遮挡背景最多共享 identity。
 """
 
 

@@ -528,16 +528,33 @@ def merge_region_identity(
         current_pages = _operation_page_ids(staged, current_id)
         known_pages = _operation_page_ids(staged, known_id)
         if (not current_pages or not known_pages
-                or not current_pages.isdisjoint(known_pages)
-                or not (
-                    is_generic_operation_target(current_operation.target)
-                    or is_generic_operation_target(known_operation.target))):
+                or not current_pages.isdisjoint(known_pages)):
+            continue
+        targets_match = (
+            _key(current_operation.target) == _key(known_operation.target))
+        generic_pair = (
+            is_generic_operation_target(current_operation.target)
+            or is_generic_operation_target(known_operation.target))
+        verified_generic_match = bool(
+            generic_pair
+            and targets_match
+            and current_operation.status == "verified"
+            and known_operation.status == "verified"
+            and _key(current_operation.result)
+            and _key(current_operation.result) == _key(known_operation.result)
+        )
+        if targets_match and (not generic_pair or verified_generic_match):
             continue
         operation_pairs.pop(current_id, None)
         levels.pop(current_id, None)
         result_texts.pop(current_id, None)
+        event_kind = (
+            "cross_page_generic_operation_pair_ignored"
+            if targets_match else
+            "cross_page_operation_target_mismatch_ignored"
+        )
         staged.event(
-            "cross_page_generic_operation_pair_ignored",
+            event_kind,
             current_operation_id=current_id,
             known_operation_id=known_id,
             current_page_ids=sorted(current_pages),
@@ -545,8 +562,11 @@ def merge_region_identity(
             current_target=current_operation.target,
             known_target=known_operation.target,
             reason=(
-                "跨 Page 的泛化操作缺少功能对象；保留本地身份，"
-                "不能仅凭共享 Region、位置或通用控件名复用。"),
+                "跨 Page Operation 的功能对象不同；保留本地身份。"
+                if not targets_match else
+                "跨 Page 的泛化操作缺少功能对象和双方完全相同的"
+                "已验证结果；保留本地身份，不能仅凭共享 Region、"
+                "位置或通用控件名复用。"),
         )
     for current_id, known_id in operation_pairs.items():
         current_operation = staged.operations[current_id]

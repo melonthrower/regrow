@@ -51,6 +51,11 @@ CanonicalOperation；框架执行时才把它解析到当前 Variant 的本地 O
 以及仍缺的事实。memory 只帮助后续探索和指令生成理解界面，不授权新动作，也不替代
 Capability 的前置条件、effect、对象 binding 或成功谓词。
 
+无文字图标和 `Add/More` 等泛化按钮必须按当前截图重新判断功能对象，优先使用选中标签、同屏主要
+文字、列表对象或 CTA；不能把其他 Page/Variant 的对象复制过来。没有当前截图证据时保持未知。
+明确名称且固定目的地的导航标签可以使用该目的地作为稳定 target。这样跨页面复用的是四个明确导航标签，
+不是不同页面里外观相同但功能不同的 `+`。
+
 参数值不是独立 Operation。选择器入口只登记一个 Operation；普通同质值只选一个代表，
 `Custom...` 等明显不同分支可另选一个。框架拒绝同一 Variant 中同一
 `owner + action + direction` 的多个 Operation，值域必须进入 Region memory。

@@ -140,10 +140,11 @@ Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在
 页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
 共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
 框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。
-若配对跨越不同 Page，且任一侧 target 仍只是缺少业务对象的泛化 Add/Create/Delete/Save 等命令，runtime
-忽略该 Operation 配对并保留两边 canonical 身份；Region 本身仍可复用。同一 Page 的 Variant binding不受影响，
-带明确对象的 `Add World Clock / Add Alarm / Add Timer` 仍由 Reviewer 正常判断。Page在这里只作为
-“泛化语义证据不足”的保守边界，不成为 Operation owner。
+若配对跨越不同 Page，runtime 要求两边 target 的功能对象完全一致；`Add World Clock / Add Alarm`
+等不同对象直接保持不同 canonical 身份。两边都是缺少业务对象的泛化 Add/Create/Delete/Save 等命令时，
+还必须各自已有真实 `verified` 证据，且直接结果完全一致，才允许共享；否则忽略 Operation 配对，Region 本身仍可复用。
+同一 Page 的 Variant binding 不受影响。明确名称和固定目的地的导航标签在 target、动作和目的地一致时仍可共享。
+Page 在这里只提供当前功能对象的上下文，不成为 Operation owner。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；
@@ -154,6 +155,9 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 未配对的页面专属菜单、添加或设置操作继续是不同 `CanonicalOperation`。同一导航标签在一边已选中、另一边未选中时
 可以共享身份但不能共享结果；分步选择器的开始日期与结束日期职责不同，不能配对。模态层后的变暗背景控件不是当前
 可执行 Operation；没有其他 verified 局部证据时仍须先恢复前景，有证据时只终止重复任务而不执行背景控件。
+主 Agent 清点无文字图标或泛化按钮时，必须优先使用当前截图中的选中标签、同屏主要文字、列表对象或 CTA 来补全
+功能对象；不能从其他 Page/Variant 复制对象。没有当前截图证据时保持未知。明确名称和固定目的地的导航标签可以使用
+其稳定目的地，因此四个 Clock 标签可跨页面复用，而 World 与 Alarm 的同形 `+` 分别登记。
 本地 Operation Task 继续保存每个 State/Variant binding 的可执行与失败证据；用户侧任务计数和
 `modular_completion.json.gaps` 按 `canonical Region + CanonicalOperation` 派生为一个逻辑操作任务。
 任一 binding verified 后，该逻辑任务完成，其他 Stage 的 pending/deferred/failed binding 不再重复显示或阻塞完成，

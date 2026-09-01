@@ -1964,6 +1964,11 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "provisional canonical_operation_ref" in captured["system_prompt"]
     assert "依赖来源 State 或导航栈" in captured["system_prompt"]
     assert "不同业务对象的 Add、Save、Delete" in captured["system_prompt"]
+    assert "跨 Page 共享 Operation 时，功能对象必须一致" in (
+        captured["system_prompt"])
+    assert "无文字或泛化图标" in captured["system_prompt"]
+    assert "明确名称和固定目的地的导航标签" in (
+        captured["system_prompt"])
     assert "主 Agent 只列当前 Variant 的本地事实" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "共享局部上下文和变化边界" not in (
@@ -2011,6 +2016,14 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
     assert "即使内联显示在列表成员内部" in REGION_IDENTITY_PROMPT
     assert "Add、Save、Delete、OK、More" in MAIN_SYSTEM_PROMPT
     assert "控件名称 + 必要功能对象" in MAIN_SYSTEM_PROMPT
+    assert "视觉相同也必须按当前 Page 或选中标签重新判断功能对象" \
+        in MAIN_SYSTEM_PROMPT
+    assert "无文字图标不能从其他 Variant 复制" in MAIN_SYSTEM_PROMPT
+    assert "明确名称和固定目的地的导航标签" in MAIN_SYSTEM_PROMPT
+    assert "无文字图标优先使用同屏当前页面的显式文字或对象" \
+        in MAIN_SYSTEM_PROMPT
+    assert "没有当前截图证据时保持功能对象未知" in MAIN_SYSTEM_PROMPT
+    assert "不能借用其他 Page 的对象" in MAIN_SYSTEM_PROMPT
 
 
 def test_main_prompt_inventory_is_active_surface_only():
@@ -4433,12 +4446,19 @@ def test_cross_page_navigation_variants_share_canonical_operations_selectively()
     assert merged.operations["o12"].status == "verified"
 
 
-@pytest.mark.parametrize(("current_page_id", "should_share"), [
-    ("p1", True),
-    ("p2", False),
+@pytest.mark.parametrize((
+    "current_page_id", "known_target", "current_target", "verified_result",
+    "should_share",
+), [
+    ("p1", "顶部新增按钮", "顶部新增按钮", "", True),
+    ("p2", "顶部新增按钮", "顶部新增按钮", "", False),
+    ("p2", "顶部新增按钮", "顶部新增按钮", "打开同一创建面板", True),
+    ("p2", "添加世界时钟", "添加闹钟", "", False),
+    ("p2", "Timer 功能页", "Timer 功能页", "", True),
 ])
-def test_generic_operation_identity_requires_same_page_context(
-        current_page_id, should_share):
+def test_cross_page_operation_identity_requires_complete_function_match(
+        current_page_id, known_target, current_target, verified_result,
+        should_share):
     ledger = ExplorationLedger()
     ledger.pages["p1"] = Page("p1", "World", "世界时钟", ["s1"])
     if current_page_id == "p2":
@@ -4459,6 +4479,7 @@ def test_generic_operation_identity_requires_same_page_context(
         operation_id = f"o{index}"
         canonical_id = f"co{index}"
         state_id = f"s{index}"
+        target = known_target if index == 1 else current_target
         ledger.regions[region_id] = Region(
             region_id, "顶部导航栏", "共享导航",
             [operation_id], [occurrence_id], [variant_id], [canonical_id],
@@ -4473,11 +4494,13 @@ def test_generic_operation_identity_requires_same_page_context(
             element_id, region_id, variant_id, "新增按钮", [operation_id],
             [occurrence_id])
         ledger.operations[operation_id] = Operation(
-            operation_id, region_id, "click", "顶部新增按钮", "pending",
+            operation_id, region_id, "click", target,
+            "verified" if verified_result else "pending",
             source_occurrence_ids=[occurrence_id], variant_id=variant_id,
-            canonical_operation_id=canonical_id, element_id=element_id)
+            canonical_operation_id=canonical_id, element_id=element_id,
+            result=verified_result)
         ledger.canonical_operations[canonical_id] = CanonicalOperation(
-            canonical_id, region_id, "click", "顶部新增按钮", [operation_id])
+            canonical_id, region_id, "click", target, [operation_id])
 
     merged = merge_region_identity(
         ledger,
@@ -4493,7 +4516,10 @@ def test_generic_operation_identity_requires_same_page_context(
     assert same_identity is should_share
     if not should_share:
         assert any(
-            item["kind"] == "cross_page_generic_operation_pair_ignored"
+            item["kind"] in {
+                "cross_page_generic_operation_pair_ignored",
+                "cross_page_operation_target_mismatch_ignored",
+            }
             and item["payload"]["current_operation_id"] == "o2"
             and item["payload"]["known_operation_id"] == "o1"
             for item in merged.events)

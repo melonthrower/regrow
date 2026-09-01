@@ -54,8 +54,8 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 `--modular-explore` 是 2026-08-21 起在独立分支实现的新探索内核入口。代码位于
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先清点新页面状态，
-再执行框架从 `Page State -> canonical Region -> Region Variant -> Element/Region -> local Operation`
-账本派发的操作。模型传输默认仍为 `--explore-backend qwen_api`；显式选择 `codex_cli` 时复用现有
+再执行框架从 `Page State -> canonical Region -> Region-owned CanonicalOperation -> current Element/Region binding`
+账本派发的操作。Page/State 只组织可见 Region 和当前 binding，不拥有或重新分配稳定操作身份。模型传输默认仍为 `--explore-backend qwen_api`；显式选择 `codex_cli` 时复用现有
 Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` 运行同一 Prompt、Schema 和运行时，
 且不要求 `DASHSCOPE_API_KEY`。显式选择 `openai_api` 时只读取仓库根目录被 Git 忽略的
 `.guiwalk.local.yaml`，以其中的 HTTPS `base_url`、明文 `api_key`、模型、reasoning effort 和 timeout
@@ -78,7 +78,7 @@ survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸
 清点报告标记 `survey_complete=true` 时同轮 `action=null`；未完成时只允许附带有截图证据且 `owner_ref` 为空的调查/恢复动作。
 同一 State 的 `survey_complete` 单调；完成后的增量报告即使误写 `false` 也只补事实，不会重新开启 survey 任务。
 主 Agent 若仍在完整清点报告上附带动作，适配器保留原始回复但在解析前确定性丢弃动作，不为这个互斥分支重调模型，也不执行猜测动作。
-Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 保存跨 Variant 的命令身份；每个 Variant 仍保留自己的本地 Element、Operation、任务、状态和结果。常规额外视觉角色只批量判断跨页区块
+Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 是主 Agent唯一看到的稳定命令身份；每个 Variant 仍在框架内部保留自己的本地 Element、Operation、任务、状态和结果绑定。常规额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
 动作落地且带结构报告时另有一个纯文字 Page Resolver：它只读取来源 Page、已验证邻居、全局紧凑 PageCard 和当前
 主要功能事实，不接收截图。共享应用外壳不能把新的主要功能目的地降为旧 Page 的 State；结论冲突或不确定时，
@@ -155,8 +155,9 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 任一 binding verified 后，该逻辑任务完成，其他 Stage 的 pending/deferred/failed binding 不再重复显示或阻塞完成，
 但原始记录不删除。模态解除后也不新建副本，Scheduler 使用同一逻辑任务中当前 Stage 已有的可执行 binding。
 完成报告以 `tasks/task_bindings` 分别显示逻辑任务数和本地证据数。
-模型动作现在只提交当前卡片中的 `owner_ref + primitive`。runtime 在当前 State 的 RegionVariant 中按
-`owner + action + direction` 唯一解析本地 Operation，并把 `operation_ref` 与内部 purpose 写入
+模型动作现在只提交当前卡片中的 `owner_ref + primitive`。当前页面、任务卡、Region路线和动作回执只投影
+Region-owned `CanonicalOperation`；本地 `o` 不再作为另一项功能暴露给主 Agent。runtime 在当前 State 的 RegionVariant 中按
+`owner + action + direction` 唯一解析本地 Operation，并把本地 `operation_ref` 与内部 purpose 写入
 ActionAttempt；模型不再输出 `purpose/operation_ref`。一次动作若顺手点击另一个已登记 owner，Attempt/History
 仍归当前 Focus Task，真实 owner 由 `action.operation_ref` 记录并可自动完成它自己的 Operation Task，原 Focus
 保持 active，不再召回模型侧候选或接收 `satisfied_operation_refs`。同一前置 owner 在当前 Focus 中执行但
@@ -176,8 +177,8 @@ New Alarm/New Timer 的 Dialog Header、只配对 Cancel、拒绝配对两个 Ad
 来源 State 的已验证有向路线、首跳来自成功点击且锚点的灰度和边缘匹配都唯一时，runtime 可直接重放该首跳，省去这一轮
 主 Agent 的入口定位；动作后的页面身份和可见结果仍由下一轮 VLM 用前后图确认。锚点不决定 Page/Region 身份，重复图标、
 页面自然变化、前景层变化、低分或多处匹配均回退主 Agent。
-新内核的本地 Operation 使用“当前 Variant 的精确 owner + 可执行动作类型 + direction”；跨 Variant 的
-`CanonicalOperation` 仍只由 Region Reviewer 的显式配对建立。`Semantic Exploration Focus` 仅从当前内部
+新内核的本地 Operation 使用“当前 Variant 的精确 owner + 可执行动作类型 + direction”，只作为执行和证据 binding；跨 Variant 的
+`CanonicalOperation` 仍只由 Region Reviewer 的显式配对建立，并作为模型可见 Operation。`Semantic Exploration Focus` 仅从当前内部
 Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新增持久 Task 或子图。来源 State 继续用于调度和
 已验证路线；当前 State 有可执行本地 binding 时必须使用该 binding，远端 Operation 不冒充本地证据。
 
@@ -230,11 +231,11 @@ Operation，也不替代 Capability 的前置条件、effect、对象 binding �
 Task 状态由 completed owner、清点、Scope、重复 no-effect、拒绝和 Attempt 上限确定性派生。
 新 State 清点后，Scheduler 先沿 Transition 反向选择当前/祖先 State 中 `created_seq` 更早的任务，
 闭合来源 frontier 后再深入新 State；无祖先候选时才使用原有 verified 有向距离。动态输入另含
-精确任务 Page/State/Region/Element/Operation refs 和实际动作回执。同一焦点中一个非目标
+Region-owned Operation、当前可执行 Element/Region owner、必要来源 State 和实际动作回执。同一焦点中一个非目标
 Operation 真实 success 一次后不得再次执行，必须返回精确来源或如实形成 gap。
-Task 的执行前置是目标 local Operation所属的精确 Region/Variant/Occurrence及其 source State，
-不是整屏 Region集合。Add/Save可以执行；其后焦点 binding若消失，Luna根据精确任务卡探索恢复到任一
-含该 binding 的 State，恢复动作照常形成 Attempt/Transition。高级目标的前置条件仍由 Capability
+Task 的功能前置是目标 Region-owned Operation；执行前只要求当前 State 有该 Region中唯一、可见的
+Element/Region binding。Page/State 是可见性和路线位置，不是 Operation owner。Add/Save可以执行；其后焦点 binding若消失，Luna根据Region路线恢复到任一
+含该稳定 Operation binding 的 State，恢复动作照常形成 Attempt/Transition。高级目标的前置条件仍由 Capability
 entry surface、recipe和到达最终目标 Region的 Region链表达，不反向变成在线 Operation顺序门。
 runtime 另从 Transition 编译带 source RegionVariant、CanonicalOperation 和 reveal/hide 效果的
 `RegionRoutingView`。任务不在来源时以目标 Region和目标 canonical binding规划；Page只提供 Region

@@ -2538,11 +2538,14 @@ def test_exact_task_card_projects_region_route_to_required_binding():
     card = runtime._task_view(task)
 
     assert card["required_region_ref"] == "r-alarm-editor"
-    assert card["required_variant_ref"] == "rv-alarm-editor"
+    assert "required_variant_ref" not in card
+    assert "required_occurrence_refs" not in card
     assert card["region_route"]["status"] == "ready"
     assert card["region_route"]["target_canonical_operation_ref"] == (
         "co-duration")
-    assert card["region_route"]["steps"][0]["operation_ref"] == "o-alarm"
+    assert card["region_route"]["steps"][0]["operation_ref"] == "co-alarm"
+    assert "canonical_operation_ref" not in card["region_route"]["steps"][0]
+    assert "source_variant_ref" not in card["region_route"]["steps"][0]
     assert "Region 路线第一跳" in card["instruction"]
 
 
@@ -3193,6 +3196,21 @@ def _ledger_with_current_canonical_binding(*, executable=True):
     return ledger, held
 
 
+def _agent_context_for_task(ledger, task):
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.app_name = "clocks"
+    runtime.platform = "desktop"
+    runtime.pending_attempt_id = ""
+    runtime.state_identity_rechecks = set()
+    runtime.correction = ""
+    runtime.rejection_task_id = ""
+    runtime.rejection_issue = ""
+    runtime.rejection_streak = 0
+    runtime.last_context_task_id = task.task_id
+    return runtime._context(task, "target")
+
+
 def test_active_task_uses_current_canonical_binding_without_route():
     ledger, held = _ledger_with_current_canonical_binding()
     scheduler = TaskScheduler()
@@ -3273,6 +3291,66 @@ def test_active_task_uses_current_canonical_binding_without_route():
     assert runtime.ledger.operations["o2"].status == "verified"
     assert runtime.ledger.operations["o1"].status == "recorded"
     assert held.status == "done"
+
+
+def test_agent_context_exposes_region_operation_with_current_element_binding():
+    ledger, focus = _ledger_with_current_canonical_binding()
+    ledger.tasks["t-current"].status = "done"
+    focus.status = "active"
+    ledger.operations[focus.operation_id].status = "active"
+    ledger.current_task_id = focus.task_id
+    ledger.attempts["a-current"] = ActionAttempt(
+        "a-current", focus.task_id, "s2", "execute",
+        {
+            "kind": "click", "purpose": "execute",
+            "target": "开始按钮", "point_1000": [500.0, 700.0],
+            "text": "", "direction": "", "amount": 650,
+            "operation_ref": "o2", "owner_ref": "el2",
+        },
+        "action_attempts/a-current/before.png",
+        after_ref="action_attempts/a-current/after.png",
+        outcome="success", visible_result="当前按钮已生效",
+        target_state_id="s2",
+    )
+    context = _agent_context_for_task(ledger, focus)
+    card = context["当前任务精确卡"]
+    current_operation = context["当前页面已登记内容"]["regions"][0][
+        "elements"][0]["operations"][0]
+    receipt = context["当前焦点动作回执"][-1]
+
+    assert card["region_ref"] == "r1"
+    assert card["operation_ref"] == "co1"
+    assert card["element_ref"] == "el2"
+    assert "当前 State 已有同一稳定 Operation" in card["instruction"]
+    assert "完整参数域尚未确认" in card["instruction"]
+    assert "required_variant_ref" not in card
+    assert "required_occurrence_refs" not in card
+    assert current_operation["operation_ref"] == "co1"
+    assert "canonical_operation_ref" not in current_operation
+    assert receipt["focus_operation_ref"] == "co1"
+    assert receipt["actual_operation_ref"] == "co1"
+    assert receipt["actual_element_ref"] == "el2"
+    assert receipt["completed_focus"] is True
+
+
+def test_agent_context_keeps_context_specific_region_operations_separate():
+    ledger, focus = _ledger_with_current_canonical_binding()
+    ledger.canonical_operations["co1"].operation_ids.remove("o2")
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r1", "click", "打开当前页面专属功能", ["o2"])
+    ledger.operations["o2"].canonical_operation_id = "co2"
+    ledger.tasks["t-current"].status = "done"
+    focus.status = "active"
+    ledger.operations[focus.operation_id].status = "active"
+    ledger.current_task_id = focus.task_id
+    context = _agent_context_for_task(ledger, focus)
+    card = context["当前任务精确卡"]
+    current_operation = context["当前页面已登记内容"]["regions"][0][
+        "elements"][0]["operations"][0]
+
+    assert card["operation_ref"] == "co1"
+    assert card["element_ref"] == "el1"
+    assert current_operation["operation_ref"] == "co2"
 
 
 def test_current_binding_context_drops_any_previous_task_correction():
@@ -3447,18 +3525,18 @@ def test_context_exposes_exact_focus_refs_and_actual_action_receipt():
     card = context["当前任务精确卡"]
     receipt = context["当前焦点动作回执"][-1]
 
-    assert card["operation_ref"] == "o1"
+    assert card["operation_ref"] == "co1"
     assert card["region_ref"] == "r1"
     assert card["element_ref"] == "el1"
     assert card["required_region_ref"] == "r1"
-    assert card["required_variant_ref"] == "rv1"
-    assert card["required_occurrence_refs"] == ["ro1"]
+    assert "required_variant_ref" not in card
+    assert "required_occurrence_refs" not in card
     assert card["current_state_ref"] == "s1"
     assert card["source_state_refs"] == ["s1"]
-    assert card["at_source_state"] is True
+    assert "at_source_state" not in card
     assert receipt == {
         "attempt_ref": "a-nonfocus",
-        "focus_operation_ref": "o1",
+        "focus_operation_ref": "co1",
         "actual_operation_ref": "o2",
         "actual_region_ref": "r2",
         "actual_element_ref": "el2",

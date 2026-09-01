@@ -57,8 +57,10 @@ from .settlement import (
     settle_completed_actions,
 )
 from .status import (
+    current_operation_binding,
     current_page_record,
     known_graph,
+    operation_identity_ref,
     pending_action_record,
     recent_actions,
     render_status_bar,
@@ -285,16 +287,21 @@ class ExplorationRuntime:
                 "survey/recover 动作的 operation_ref 留空。"
             )
         if task.kind == "explore_operation":
-            operation = self.ledger.operations.get(task.operation_id)
+            source_operation = self.ledger.operations.get(task.operation_id)
+            current_binding = current_operation_binding(
+                self.ledger, task.operation_id)
+            operation = current_binding or source_operation
             region = self.ledger.regions.get(
-                operation.region_id) if operation else None
+                source_operation.region_id) if source_operation else None
             element = (
                 self.ledger.elements.get(operation.element_id)
                 if operation else None
             )
             result.update({
-                "operation_ref": task.operation_id,
-                "region_ref": operation.region_id if operation else "",
+                "operation_ref": operation_identity_ref(
+                    self.ledger, task.operation_id),
+                "region_ref": (
+                    source_operation.region_id if source_operation else ""),
                 "element_ref": operation.element_id if operation else "",
                 "region": region.name if region else "",
                 "scope": operation.scope if operation else "",
@@ -314,31 +321,45 @@ class ExplorationRuntime:
             source_states = sorted(task_source_states(self.ledger, task))
             result["source_state_refs"] = source_states
             result["required_region_ref"] = (
-                operation.region_id if operation else "")
-            result["required_variant_ref"] = (
-                operation.variant_id if operation else "")
-            result["required_occurrence_refs"] = (
-                list(operation.source_occurrence_ids) if operation else [])
-            result["region_route"] = plan_region_route(
+                source_operation.region_id if source_operation else "")
+            region_route = plan_region_route(
                 self.ledger,
                 current_state_id=self.ledger.current_state_id,
-                target_region_id=(operation.region_id if operation else ""),
-                target_operation_id=(operation.operation_id if operation else ""),
+                target_region_id=(
+                    source_operation.region_id if source_operation else ""),
+                target_operation_id=(
+                    source_operation.operation_id if source_operation else ""),
             )
-            result["at_source_state"] = (
-                self.ledger.current_state_id in source_states)
-            result["required_source_state_ref"] = (
-                task.state_id if task.state_id in source_states
-                else source_states[0] if source_states else task.state_id)
-            if self.ledger.current_state_id not in source_states:
+            region_route["steps"] = [self._agent_region_route_step(
+                step) for step in region_route.get("steps", [])]
+            result["region_route"] = region_route
+            binding_instruction = ""
+            if current_binding is not None:
+                owner_ref = (
+                    current_binding.element_id
+                    if current_binding.scope == "element"
+                    else current_binding.region_id
+                )
+                binding_instruction = (
+                    f"目标操作归属于 Region {current_binding.region_id}；"
+                    f"当前 State 已有同一稳定 Operation 的可执行 owner_ref="
+                    f"{owner_ref}。只使用这个当前绑定和最新截图定位；"
+                    "Page/State 只提供可见上下文，不创建新的操作身份。"
+                )
+            if (current_binding is None
+                    and self.ledger.current_state_id not in source_states):
+                result["required_source_state_ref"] = (
+                    task.state_id if task.state_id in source_states
+                    else source_states[0] if source_states else task.state_id)
                 region_route = result["region_route"]
                 if (region_route.get("status") == "ready"
                         and region_route.get("steps")):
                     first = region_route["steps"][0]
                     result["instruction"] = (
-                        "当前精确 binding 不在前景；Region 路线第一跳是当前 "
-                        f"{first['source_variant_ref']} 中的 "
-                        f"{first['operation_ref']}（{first['target']}）。"
+                        "当前目标 Region binding 不在前景；Region 路线第一跳是 "
+                        f"{first['source_region_ref']} 中的稳定 Operation "
+                        f"{first['operation_ref']}（{first['target']}），当前可执行 "
+                        f"owner_ref={first['owner_ref']}。"
                         "只在最新截图确认该 owner 可交互时执行；动作后必须"
                         "验证 expected_revealed_region_refs，再重新规划，不能"
                         "沿用旧坐标或用同 Region 的其他上下文按钮替代。"
@@ -371,6 +392,7 @@ class ExplorationRuntime:
                     )
             elif operation is not None and operation.status == "deferred":
                 result["instruction"] = (
+                    binding_instruction +
                     "其他可用任务已完成，现在重新检查这个曾被推后的操作。"
                     "若已可执行就直接执行；若仍缺前置，可先用 purpose=route "
                     "完成必要的局部准备，再执行原操作。若复查后确认没有可行"
@@ -380,6 +402,7 @@ class ExplorationRuntime:
             elif (operation is not None
                     and operation.parameter_status == "unknown"):
                 result["instruction"] = (
+                    binding_instruction +
                     "当前 Operation 的完整参数域尚未确认。本轮只执行这一个已登记"
                     " owner 来打开选择器或参数表面；下一轮根据 before/after 在 "
                     "previous_action.parameter_info 填 none 或 observed 及完整自然语言"
@@ -387,6 +410,7 @@ class ExplorationRuntime:
                 )
             else:
                 result["instruction"] = (
+                    binding_instruction +
                     "该操作已经由框架派发，本轮就是页面清单后的执行轮，"
                     "不要再等待下一轮派发。先在最新截图中确认精确目标可见且能直接"
                     "接收交互。若打开的菜单或模态弹层仍在前景，不执行其后的背景控件，"
@@ -394,6 +418,18 @@ class ExplorationRuntime:
                     "用 purpose=execute，不可见时先准备，不能沿用旧 State 的坐标。"
                 )
         return result
+
+    def _agent_region_route_step(
+        self,
+        step: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """Hide local binding identity from the Region-led Agent view."""
+        projected = dict(step)
+        projected["operation_ref"] = str(
+            projected.pop("canonical_operation_ref", "")
+            or projected.get("operation_ref") or "")
+        projected.pop("source_variant_ref", None)
+        return projected
 
     def _context(self, task: Optional[Task], system_scope: str) -> Dict[str, Any]:
         graph = known_graph(self.ledger)
@@ -412,6 +448,9 @@ class ExplorationRuntime:
         ), "")
         needs_route = bool(
             task is not None
+            and not (task.kind == "explore_operation"
+                     and current_operation_binding(
+                         self.ledger, task.operation_id) is not None)
             and self.ledger.current_state_id not in task_source_states(
                 self.ledger, task)
         )

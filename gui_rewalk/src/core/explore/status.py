@@ -5,8 +5,50 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from .ledger import ExplorationLedger
-from .models import Task
+from .models import Operation, Task
 from .tasks import directed_state_distances, task_source_states
+
+
+def operation_identity_ref(
+    ledger: ExplorationLedger,
+    operation_id: str,
+) -> str:
+    """Return the Region-owned identity exposed to the main Agent."""
+    operation = ledger.operations.get(operation_id)
+    if operation is None:
+        return operation_id
+    return operation.canonical_operation_id or operation.operation_id
+
+
+def current_operation_binding(
+    ledger: ExplorationLedger,
+    operation_id: str,
+    *,
+    state_id: str = "",
+) -> Optional[Operation]:
+    """Resolve one stable Region Operation to its current local owner."""
+    source = ledger.operations.get(operation_id)
+    current_state_id = state_id or ledger.current_state_id
+    if source is None or not current_state_id:
+        return None
+    stable_ref = operation_identity_ref(ledger, source.operation_id)
+    matches: List[Operation] = []
+    seen: set[str] = set()
+    for occurrence in ledger.state_occurrences(current_state_id):
+        if occurrence.region_id != source.region_id:
+            continue
+        for candidate in ledger.occurrence_operations(
+                occurrence.occurrence_id):
+            if (candidate.operation_id in seen
+                    or operation_identity_ref(
+                        ledger, candidate.operation_id) != stable_ref
+                    or candidate.action != source.action
+                    or candidate.scope != source.scope
+                    or candidate.direction != source.direction):
+                continue
+            seen.add(candidate.operation_id)
+            matches.append(candidate)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
@@ -23,9 +65,11 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
                 f"{state.name if state else task.state_id}，再完成页面清点"
             )
         return f"清点页面 {page.name if page else task.state_id} / {state.name if state else ''}"
-    operation = ledger.operations.get(task.operation_id)
-    if operation is None:
+    source_operation = ledger.operations.get(task.operation_id)
+    if source_operation is None:
         return f"探索未知操作 {task.operation_id}"
+    current_binding = current_operation_binding(ledger, task.operation_id)
+    operation = current_binding or source_operation
     region = ledger.regions.get(operation.region_id)
     element = ledger.elements.get(operation.element_id)
     owner = (
@@ -33,7 +77,8 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
         else "Region 整体"
     )
     direction = f" direction={operation.direction}" if operation.direction else ""
-    if ledger.current_state_id not in task_source_states(ledger, task):
+    if (current_binding is None
+            and ledger.current_state_id not in task_source_states(ledger, task)):
         return (
             f"先导航到操作来源，再探索 {region.name if region else operation.region_id} "
             f"的 {owner} 中“{operation.action}{direction} {operation.target}”"
@@ -135,9 +180,8 @@ def current_page_record(
                 "element_ref": element.element_id,
                 "name": element.name,
                 "operations": [{
-                    "operation_ref": operation.operation_id,
-                    "canonical_operation_ref": (
-                        operation.canonical_operation_id),
+                    "operation_ref": operation_identity_ref(
+                        ledger, operation.operation_id),
                     "action": operation.action,
                     "target": operation.target,
                     "status": operation.status,
@@ -158,9 +202,8 @@ def current_page_record(
             "memory": region.memory or occurrence.summary,
             "elements": elements,
             "region_operations": [{
-                "operation_ref": operation.operation_id,
-                "canonical_operation_ref": (
-                    operation.canonical_operation_id),
+                "operation_ref": operation_identity_ref(
+                    ledger, operation.operation_id),
                 "action": operation.action,
                 "target": operation.target,
                 "direction": operation.direction,
@@ -291,41 +334,44 @@ def recent_actions(
 ) -> List[Dict[str, Any]]:
     task = ledger.tasks.get(task_id)
     focus_operation_ref = (
-        task.operation_id
+        operation_identity_ref(ledger, task.operation_id)
         if task is not None and task.kind == "explore_operation" else ""
     )
     relevant = [
         item for item in ledger.attempts.values()
         if item.task_id == task_id
     ]
-    return [{
-        "attempt_ref": item.attempt_id,
-        "focus_operation_ref": focus_operation_ref,
-        "actual_operation_ref": str(
-            item.action.get("operation_ref") or ""),
-        "actual_region_ref": (
-            ledger.operations[str(item.action.get("operation_ref"))].region_id
-            if str(item.action.get("operation_ref") or "")
-            in ledger.operations else ""
-        ),
-        "actual_element_ref": (
-            ledger.operations[str(item.action.get("operation_ref"))].element_id
-            if str(item.action.get("operation_ref") or "")
-            in ledger.operations else ""
-        ),
-        "source_state_ref": item.source_state_id,
-        "target_state_ref": item.target_state_id,
-        "outcome": item.outcome,
-        "visible_result": item.visible_result,
-        "completed_focus": bool(
-            focus_operation_ref
-            and str(item.action.get("operation_ref") or "")
-            == focus_operation_ref
-            and item.outcome == "success"),
-    } for item in relevant[-limit:]]
+    result = []
+    for item in relevant[-limit:]:
+        actual_local_ref = str(item.action.get("operation_ref") or "")
+        actual_operation_ref = operation_identity_ref(
+            ledger, actual_local_ref)
+        result.append({
+            "attempt_ref": item.attempt_id,
+            "focus_operation_ref": focus_operation_ref,
+            "actual_operation_ref": actual_operation_ref,
+            "actual_region_ref": (
+                ledger.operations[actual_local_ref].region_id
+                if actual_local_ref in ledger.operations else ""
+            ),
+            "actual_element_ref": (
+                ledger.operations[actual_local_ref].element_id
+                if actual_local_ref in ledger.operations else ""
+            ),
+            "source_state_ref": item.source_state_id,
+            "target_state_ref": item.target_state_id,
+            "outcome": item.outcome,
+            "visible_result": item.visible_result,
+            "completed_focus": bool(
+                focus_operation_ref
+                and actual_operation_ref == focus_operation_ref
+                and item.outcome == "success"),
+        })
+    return result
 
 
 __all__ = [
-    "current_page_record", "known_graph", "pending_action_record",
-    "recent_actions", "render_status_bar", "semantic_exploration_focus",
+    "current_operation_binding", "current_page_record", "known_graph",
+    "operation_identity_ref", "pending_action_record", "recent_actions",
+    "render_status_bar", "semantic_exploration_focus",
 ]

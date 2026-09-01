@@ -22,10 +22,10 @@ API `cached_tokens`，不能从消息形状推断。
 - 有 pending Attempt 时，回显精确 `attempt_ref/kind/owner_ref/target/direction` 和允许更新 memory 的
   source Region refs；
 - `探索焦点`：当前 Page -> Region -> 目标操作的自然语言路径、目标和同 Page Region memory；
-- `当前任务精确卡`：焦点 Page/State/Region/Element/Operation refs、当前位置、全部来源 State，
-  是否已经到达精确来源，以及目标 local Operation 所属 Region/Variant/Occurrence；
+- `当前任务精确卡`：目标 Region-owned CanonicalOperation、当前位置、当前可执行 Element/Region
+  owner 和必要来源 State；Page/State 只提供可见与路线上下文，不创造新的 Operation；
 - `region_route`：以目标 Region和目标 CanonicalOperation为完成条件的最短已验证路线；每跳列当前
-  local owner、来源 Variant、预期 reveal/hide Region与 Transition/Attempt证据；
+  local owner、稳定 Operation、预期 reveal/hide Region与 Transition/Attempt证据；
 - 当前页面已登记的 Region、Variant、Element、Operation 和状态；
 - 已知 Page/State；只有确实需要返回来源时才带连接；
 - 当前焦点最近六条动作回执：每条列焦点 Operation、实际 Region/Element/Operation、
@@ -40,8 +40,9 @@ API `cached_tokens`，不能从消息形状推断。
 第一版从当前内部 Task 和 Region memory 即时投影；Focus completion 由账本终态和 gap 推导，
 不由模型报告。
 
-Luna 仍只提交当前截图中的 `owner_ref`，框架解析并执行后才回显实际 Operation。若实际 Operation
-不是当前焦点，回执明确显示两者编号差异；该实际 Operation success 一次后不能在同一焦点再次执行。
+Luna 仍只提交当前截图中的 `owner_ref`。当前页面、任务卡和动作回执只显示 Region-owned
+CanonicalOperation；框架执行时才把它解析到当前 Variant 的本地 Operation并保存证据。若当前 owner
+属于另一个 CanonicalOperation，回执才显示为另一功能；同一稳定 Operation 的不同本地 binding不再被误报为偏离焦点。
 
 ## 页面与 Region memory
 

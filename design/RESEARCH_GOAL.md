@@ -1,6 +1,6 @@
 # GUI Agent 轨迹构造全局研究目标
 
-最后更新：2026-08-27
+最后更新：2026-09-01
 
 本文是本项目当前研究方向、贡献边界和验收目标的唯一真值。它回答“我们要验证什么”，
 不替代 `design/CURRENT_FRAMEWORK.md` 和 `design/modules/*.md` 中的当前实现合同。
@@ -30,7 +30,7 @@
 ```text
 真实 GUI 视觉探索
   -> Page / State 身份与真实状态连接
-  -> canonical Region / RegionVariant / local Operation
+  -> canonical Region / Region-owned CanonicalOperation / current RegionVariant-Element binding
   -> before / action / after 与业务效果证据
   -> evidence-backed Capability Graph
   -> 从可实现效果中提出有意义的最终目标
@@ -50,8 +50,8 @@ Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系�
 
 ## 3. 当前已验证基础
 
-- [x] 模块化探索账本具有 `Page State -> canonical Region -> RegionVariant ->
-  Element/Region Operation -> local Operation` 的持久结构。
+- [x] 模块化探索账本以 `canonical Region -> Region-owned CanonicalOperation` 表达稳定功能；
+  Page State 只组织可见 Region，RegionVariant/Element/local Operation 保存当前可执行绑定与证据。
 - [x] Region 身份、Operation 身份和 Operation 结果复用分别判断；Region 相同不自动复用
   其中全部操作或结果。
 - [x] 桌面与移动 Clock 已有连续真实遍历闭合证据，可作为单应用双端 pilot；它不构成
@@ -178,8 +178,9 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   binding 和同质 Operation 代表组；禁止依靠自由文本 target 合并。当前 Clock / Settings
   分别产生 221 / 735 条本地 Operation，Settings 还需两条教师 owner correction 才能闭合，
   因此现有文本身份合同未验收。主框架账本已经提供稳定的 `r/rv/co/o` 编号与本地 binding；
-  2026-08-28 已不再维护第二套 harness 图：主 Agent 从当前卡片引用 `element_ref/region_ref`，
-  runtime 在 before Variant 唯一映射本地 Operation；新对象仍只由 `page_report` 提交无编号
+  2026-09-01 主 Agent 输入已进一步收束为 Region-owned CanonicalOperation：当前页面、任务卡、路线和
+  动作回执只显示稳定 `co`，不同 State 的本地 `o` 只供 runtime 在 before Variant 按当前
+  `element_ref/region_ref` 唯一执行和保存证据；新对象仍只由 `page_report` 提交无编号
   候选并由框架分配 ID。同一 `owner + action + direction` 多 Operation 会被拒绝，参数值域写
   Region memory。该实现有本地测试，仍需固定 Prompt 的 Luna-only live 验收。
 - [ ] 验证 Operation 参数确认合同：新 v5 run 的每个 Operation 必须显式为

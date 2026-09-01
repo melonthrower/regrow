@@ -156,7 +156,11 @@ fresh-live拒绝正例，也不是Luna-only完整验收。
 该故障的直接Element漂移路径现由ref合同覆盖：`page_report`中的Region/Element都携带ref字段；新Page/State
 及真正新候选填空，已知State/Variant中的对象复制当前清单已有ref。已知Variant里的空element_ref先批量审核，
 reuse绑定旧el，new才分配，uncertain不写账；跨Variant引用fail closed。Clock同一`r8/rv45`的“按钮组”
-故障候选在保存帧上3/3复用`el157`，fresh live仍待验证。不同Element间的语义重复Operation仍需前述增量审核。
+故障候选在保存帧上3/3复用`el157`；ref归属门禁已有下述fresh live，候选reuse/new分支仍待live触发。
+不同Element间的语义重复Operation仍需前述增量审核。
+commit `27ea3bfc` 的26步fresh live中，4 Page/12 State/26 Variant累计没有出现同Variant同target但不同canonical
+的重复组；跨State错误ref均被拒绝，新State最终用空ref完成首次分配。但该run没有自然产生“已知Variant空ref
+新Element”候选，因此Element Reviewer的reuse/new实机分支仍未直接触发，不能替代保存帧证据。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；

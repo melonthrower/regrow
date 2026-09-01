@@ -254,9 +254,10 @@ RegionVariant、CanonicalOperation、revealed/hidden Region和 Transition/Attemp
 新鲜 supervised Clock partial 已验证 `Cancel -> Alarms` Region路线与两次单轮 pending纠正；但仍有
 ambiguous Region路线下同一非焦点实际Operation多次no-effect/uncertain，以及旧动作拒绝4轮产生额外调用的
 全局风险。该run由Codex在80个动作时停止，没有completion证书，不能写成完整或Luna-only acceptance。
-跨Page泛化操作门禁的post-fix Clock短跑没有错误合并，但Luna在World、Alarms、Stopwatch、Timer四页都漏报
-截图可见的左上角 `+`，同时仍写 `survey_complete=true`，因此运行没有实际触发该门禁。当前只证明Region-owned
-上下文无本地`o*`泄漏和确定性离线门禁；可见入口完整性与门禁fresh live正例仍未验收。
+跨Page泛化操作门禁的post-fix Clock短跑没有错误合并，但Luna在World与Alarms漏报截图可见的左上角`+`并仍写
+`survey_complete=true`；Stopwatch与Timer截图没有该`+`，本轮不登记是正确的。修复前诊断run反而在后两页
+虚构了不存在的泛化“顶部新增按钮”并合并身份。post-fix运行因此没有实际触发门禁。当前只证明Region-owned
+上下文无本地`o*`泄漏和确定性离线门禁；可见入口完整性、虚构入口防护与门禁fresh live正例仍未验收。
 同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
 拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
 真实 GUI动作后的 pending报告使用独立两轮门禁：settlement以 `error_code/field_path/expected/received`

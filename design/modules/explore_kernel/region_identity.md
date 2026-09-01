@@ -105,6 +105,11 @@ Variant 改变。候选没有真实结果时，runtime 确定性降级为 `ident
 当前可直接接收交互的 Operation；Reviewer 不应把它作为结果可复用项。动作类型不一致时 runtime 只忽略该 Operation 配对，
 不撤销整个 Region 判断。
 
+2026-09-01 的 commit `d3022978` fresh live 证明当前 Reviewer 仍有过度相信主 Agent target 的风险：Alarms
+截图中的 `+` 被主 Agent 错写为“添加世界时钟”，Reviewer 随后把它与 World `+` 以 result 级别共享；同轮
+Stopwatch 清单已不再虚构不存在的 `+`。因此“当前控件是否存在”和“同形控件属于什么功能”是两个独立问题，
+前者的 pending 输入减负不能作为后者已解决的证据。
+
 主 Agent 每轮只看到当前 occurrence 所属 Variant 的本地 Operation；候选共享区块也只投影被选中代表 Variant 的操作，
 不把该 Region 在其他页面积累的全部操作混入当前清单。bundle 按 `CanonicalOperation` 投影入口，同时保留
 `variant_operation_refs` 追溯各 State 的本地证据。

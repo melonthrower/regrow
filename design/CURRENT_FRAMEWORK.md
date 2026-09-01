@@ -145,6 +145,9 @@ Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在
 本地任务分别探索。runtime 只校验引用、owner scope、动作和 direction 等结构事实，不代替 Reviewer 猜语义。
 明确名称和固定目的地的导航标签可以共享；`Add World Clock / Add Alarm` 等不同对象保持分开。
 Page 在这里只提供当前功能对象的上下文，不成为 Operation owner。
+当前已知风险：即使 pending 轮省略来源页详细清单，Luna仍可能把当前 Page 的无文字图标误命名成上一业务对象；
+Reviewer 若继续相信该 target 和旧 verified_result，会发生错误 Operation 共享。commit `d3022978` 的 fresh live
+中 Alarms `+` 被写成“添加世界时钟”并与 World `+` 复用结果，因此该边界尚未完成 live 验收。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；

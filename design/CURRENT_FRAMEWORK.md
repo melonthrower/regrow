@@ -246,6 +246,9 @@ Task 仍 active 的 orphan gap。
 模块化 bundle 另输出派生 `modular_region_routes.json`：Page 到 Region 的逻辑分组，以及带来源
 RegionVariant、CanonicalOperation、revealed/hidden Region和 Transition/Attempt证据的关系。该文件
 不改变 annotated graph、Capability、M13 或 cleanup schema。
+新鲜 supervised Clock partial 已验证 `Cancel -> Alarms` Region路线与两次单轮 pending纠正；但仍有
+ambiguous Region路线下同一非焦点实际Operation多次no-effect/uncertain，以及旧动作拒绝4轮产生额外调用的
+全局风险。该run由Codex在80个动作时停止，没有completion证书，不能写成完整或Luna-only acceptance。
 同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
 拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
 真实 GUI动作后的 pending报告使用独立两轮门禁：settlement以 `error_code/field_path/expected/received`

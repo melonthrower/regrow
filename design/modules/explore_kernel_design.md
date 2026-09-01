@@ -122,6 +122,14 @@ Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续�
 
 ## 真实验收
 
+- Region路由与pending纠正 supervised Clock partial：js1
+  `clock_region_route_contract_retry_20260901_080059` 使用commit `73bd096e`，80个真实Attempt、
+  265次Luna调用、4 Page、31 State、30 Region、54 Transition；离线编译44条Region关系。
+  两个 `FUNCTION_REGION_NOT_IN_SOURCE` 都只用一轮合同纠正并正常结算，0次纠正预算耗尽；
+  World城市弹窗到 Add Alarm 的路线为 `Cancel -> Alarms`。运行同时暴露30次动作拒绝、14次无进展
+  回复和 Timer ambiguous焦点下同一实际播放Operation三次无效/不确定尝试，随后由Codex监督停止，
+  因此只验收对应机制，不是complete或Luna-only acceptance。
+
 - owner-centered Luna Clock（Codex supervised）：
   `runs/luna_clock_task_reconcile_d69a7d99_20260828_214908`，24 动作、48 个主 Agent turn、
   4 Page、13 State、21 Region、127 Element、54 CanonicalOperation/108 local binding、16 Transition，

@@ -2,7 +2,7 @@
 
 最后更新：2026-09-01
 
-状态：2026-09-01 已实现结构化 settlement错误、合同纠正卡、两轮上限和保守释放；离线聚焦验证通过，fresh live acceptance待执行。
+状态：2026-09-01 已实现结构化 settlement错误、合同纠正卡、两轮上限和保守释放。新鲜 supervised Clock partial run 中2个 settlement错误都在第一轮纠正后正常结算，0次预算耗尽、0次重复GUI动作；运行因另一 ambiguous Timer重复问题被Codex停止，不能替代完整或无监督验收。
 
 ## 目标
 

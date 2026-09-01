@@ -46,7 +46,8 @@ def _find_occurrence(
 ) -> Optional[RegionOccurrence]:
     matches = [
         item for item in ledger.state_occurrences(state_id)
-        if _key(item.name) == _key(report.name)
+        if (item.region_id == report.region_ref
+            if report.region_ref else _key(item.name) == _key(report.name))
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -58,7 +59,8 @@ def _find_element(
 ) -> Optional[Element]:
     matches = [
         item for item in ledger.variant_elements(variant_id)
-        if _key(item.name) == _key(report.name)
+        if (item.element_id == report.element_ref
+            if report.element_ref else _key(item.name) == _key(report.name))
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -265,6 +267,10 @@ def apply_page_report(
 
     for region_report in report.regions:
         occurrence = _find_occurrence(staged, state_id, region_report)
+        if region_report.region_ref and occurrence is None:
+            return InventoryResult(False, ledger, issue=(
+                f"region_ref {region_report.region_ref} 不属于当前 State "
+                f"{state_id}。"))
         if occurrence is None:
             region_id = staged.mint("region")
             region = Region(
@@ -301,6 +307,10 @@ def apply_page_report(
 
         for element_report in region_report.elements:
             element = _find_element(staged, variant.variant_id, element_report)
+            if element_report.element_ref and element is None:
+                return InventoryResult(False, ledger, issue=(
+                    f"element_ref {element_report.element_ref} 不属于当前 "
+                    f"RegionVariant {variant.variant_id}。"))
             if element is None:
                 element_id = staged.mint("element")
                 element = Element(

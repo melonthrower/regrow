@@ -1982,6 +1982,123 @@ class ExplorationRuntime:
         )
         return action
 
+    def _review_page_report_element_candidates(
+        self,
+        *,
+        report: PageReport,
+        state_id: str,
+        screenshot: bytes,
+    ) -> PageReport:
+        reviewer = getattr(self.agent, "review_element_identities", None)
+        if not callable(reviewer):
+            return report
+        state = self.ledger.states.get(state_id)
+        if state is None:
+            return report
+        page = self.ledger.pages.get(state.page_id)
+        candidates = []
+        positions: Dict[int, tuple[int, int, str]] = {}
+        variant_contexts: Dict[str, Dict[str, Any]] = {}
+        for region_index, region_report in enumerate(report.regions):
+            if not region_report.region_ref:
+                continue
+            occurrence = next((
+                item for item in self.ledger.state_occurrences(state_id)
+                if item.region_id == region_report.region_ref
+            ), None)
+            if occurrence is None:
+                continue
+            variant = self.ledger.ensure_occurrence_variant(
+                occurrence.occurrence_id)
+            variant_contexts.setdefault(variant.variant_id, {
+                "region_ref": occurrence.region_id,
+                "variant_ref": variant.variant_id,
+                "known_elements": [{
+                    "element_ref": element.element_id,
+                    "name": element.name,
+                    "operations": [{
+                        "action": operation.action,
+                        "target": operation.target,
+                        "direction": operation.direction,
+                    } for operation in self.ledger.element_operations(
+                        element.element_id)],
+                } for element in self.ledger.variant_elements(
+                    variant.variant_id)],
+            })
+            for element_index, element in enumerate(region_report.elements):
+                if element.element_ref:
+                    continue
+                candidate_index = len(candidates)
+                positions[candidate_index] = (
+                    region_index, element_index, variant.variant_id)
+                candidates.append({
+                    "candidate_index": candidate_index,
+                    "region_ref": occurrence.region_id,
+                    "variant_ref": variant.variant_id,
+                    "name_hint": element.name,
+                    "operation_hints": [asdict(item)
+                                        for item in element.operations],
+                })
+        if not candidates:
+            return report
+        reviewed = reviewer(
+            payload={
+                "current_page": page.name if page is not None else "",
+                "current_state": state.name,
+                "variant_contexts": list(variant_contexts.values()),
+                "candidate_elements": candidates,
+            },
+            screenshots=[screenshot],
+        )
+        decisions = reviewed.get("decisions")
+        if not isinstance(decisions, list):
+            raise ValueError("Element identity decisions must be an array")
+        expected = set(positions)
+        seen = set()
+        replacements: Dict[int, str] = {}
+        for item in decisions:
+            if not isinstance(item, Mapping):
+                raise ValueError("each Element identity decision must be an object")
+            candidate_index = item.get("candidate_index")
+            if candidate_index not in expected or candidate_index in seen:
+                raise ValueError(
+                    "Element identity decision has an unknown or duplicate candidate")
+            seen.add(candidate_index)
+            decision = str(item.get("decision") or "").strip()
+            known_ref = str(item.get("known_element_ref") or "").strip()
+            variant_id = positions[candidate_index][2]
+            if decision == "reuse":
+                element = self.ledger.elements.get(known_ref)
+                if element is None or element.variant_id != variant_id:
+                    raise ValueError(
+                        "Element reuse references a ref outside the current Variant")
+                replacements[candidate_index] = known_ref
+            elif decision == "new":
+                if known_ref:
+                    raise ValueError("new Element must not reference a known Element")
+                replacements[candidate_index] = ""
+            elif decision == "uncertain":
+                raise ValueError("Element candidate remains uncertain")
+            else:
+                raise ValueError("invalid Element identity decision")
+        if seen != expected:
+            raise ValueError("Element identity response omitted candidate elements")
+        regions = list(report.regions)
+        for candidate_index, element_ref in replacements.items():
+            region_index, element_index, _variant_id = positions[candidate_index]
+            elements = list(regions[region_index].elements)
+            elements[element_index] = replace(
+                elements[element_index], element_ref=element_ref)
+            regions[region_index] = replace(
+                regions[region_index], elements=tuple(elements))
+        self.ledger.event(
+            "element_identity_batch_reviewed",
+            candidate_count=len(candidates),
+            reused_count=sum(bool(item) for item in replacements.values()),
+            new_count=sum(not item for item in replacements.values()),
+        )
+        return replace(report, regions=tuple(regions))
+
     def _review_operation_identity_candidates(
         self,
         *,
@@ -3268,6 +3385,21 @@ class ExplorationRuntime:
                 continue
 
             if page_report is not None:
+                try:
+                    page_report = self._review_page_report_element_candidates(
+                        report=page_report,
+                        state_id=self.ledger.current_state_id,
+                        screenshot=screenshot,
+                    )
+                except (OSError, TypeError, ValueError) as exc:
+                    self.correction = str(exc)[:500]
+                    self.ledger.event(
+                        "element_identity_batch_unresolved",
+                        state_id=self.ledger.current_state_id,
+                        reason=self.correction,
+                    )
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
                 inventory = apply_page_report(
                     self.ledger,
                     state_id=self.ledger.current_state_id,

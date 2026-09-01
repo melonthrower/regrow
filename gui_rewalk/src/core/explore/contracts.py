@@ -61,6 +61,7 @@ class OperationReport:
 class ElementReport:
     name: str
     operations: Sequence[OperationReport]
+    element_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class RegionReport:
     elements: Sequence[ElementReport]
     region_operations: Sequence[OperationReport]
     memory: str = ""
+    region_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -180,6 +182,8 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
     for region_raw in _array(raw.get("regions"), "page_report.regions"):
         if not isinstance(region_raw, Mapping):
             raise ValueError("each Region must be an object")
+        if "region_ref" not in region_raw:
+            raise ValueError("Region.region_ref is required")
         def parse_operation(
             operation_raw: Any,
             *,
@@ -243,6 +247,8 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 region_raw.get("elements"), "Region.elements"):
             if not isinstance(element_raw, Mapping):
                 raise ValueError("each Element must be an object")
+            if "element_ref" not in element_raw:
+                raise ValueError("Element.element_ref is required")
             element_operations = [
                 parse_operation(item, owner="element")
                 for item in _array(
@@ -252,6 +258,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 name=_text(
                     element_raw.get("name"), required=True, limit=200),
                 operations=element_operations,
+                element_ref=_text(element_raw.get("element_ref"), limit=40),
             ))
         region_operations = [
             parse_operation(item, owner="region")
@@ -266,6 +273,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
             elements=elements,
             region_operations=region_operations,
             memory=_text(region_raw.get("memory")),
+            region_ref=_text(region_raw.get("region_ref"), limit=40),
         ))
     survey_complete = raw.get("survey_complete")
     if not isinstance(survey_complete, bool):

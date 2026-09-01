@@ -124,6 +124,36 @@ OPERATION_IDENTITY_PROMPT = """\
 """
 
 
+ELEMENT_IDENTITY_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "decisions": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "candidate_index": {"type": "integer", "minimum": 0},
+                "decision": {"type": "string", "enum": [
+                    "reuse", "new", "uncertain"]},
+                "known_element_ref": {"type": "string"},
+                "reason": {"type": "string", "minLength": 1},
+            },
+            "required": [
+                "candidate_index", "decision", "known_element_ref", "reason"],
+            "additionalProperties": False,
+        }},
+        "reason": {"type": "string", "minLength": 1},
+    },
+    "required": ["decisions", "reason"],
+    "additionalProperties": False,
+}
+
+
+ELEMENT_IDENTITY_PROMPT = """\
+你只审核当前已知 RegionVariant 中 element_ref 为空的新 Element 候选，不判断 Page、State 或 Region 身份。每个候选必须恰好返回一次。
+
+结合当前完整截图、候选名称与操作，以及该 RegionVariant 已登记的 Element ref 和操作，判断候选是否只是同一控件的改名、分组方式变化或重复报告。若是同一可交互落点，返回 reuse 和精确 known_element_ref；只有截图中确实存在一个与所有已知 Element 不同、可独立接收该操作的新控件时才返回 new；证据不足返回 uncertain。候选把单个按钮改写成“按钮组”不自动构成新 Element，应找到真正发起该 Operation 的现有按钮。不要按列表顺序、名称相似度或 target 字符串直接猜测。
+"""
+
+
 PAGE_RELATION_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -351,6 +381,28 @@ class QwenExplorerAgent:
             return dict(properties)
         return result
 
+    def review_element_identities(
+        self,
+        *,
+        payload: Dict[str, Any],
+        screenshots: Sequence[bytes],
+    ) -> Dict[str, Any]:
+        result = self._call(
+            role="modular_element_identity",
+            system_prompt=(ELEMENT_IDENTITY_PROMPT
+                           + schema_instruction(ELEMENT_IDENTITY_SCHEMA)),
+            user_prompt="输入：\n" + json.dumps(
+                payload, ensure_ascii=False, indent=2),
+            screenshots=screenshots,
+        )
+        properties = result.get("properties")
+        if (not isinstance(result.get("decisions"), list)
+                and result.get("type") == "object"
+                and isinstance(properties, Mapping)
+                and isinstance(properties.get("decisions"), list)):
+            return dict(properties)
+        return result
+
     def resolve_resume_page(self, request: Dict[str, Any]) -> Dict[str, Any]:
         return self._page_identity_agent.resolve_page_identity(request)
 
@@ -430,6 +482,7 @@ class CodexExplorerAgent(QwenExplorerAgent):
             "modular_main_agent": RESPONSE_SCHEMA,
             "modular_region_identity": REGION_IDENTITY_SCHEMA,
             "modular_operation_identity": OPERATION_IDENTITY_SCHEMA,
+            "modular_element_identity": ELEMENT_IDENTITY_SCHEMA,
             "modular_page_relation": PAGE_RELATION_SCHEMA,
             "modular_resume_page_candidates": RESUME_PAGE_CANDIDATES_SCHEMA,
             "modular_resume_state_candidates": RESUME_STATE_CANDIDATES_SCHEMA,
@@ -593,6 +646,7 @@ class OpenAIAPIExplorerAgent(CodexExplorerAgent):
 
 __all__ = [
     "CodexExplorerAgent",
+    "ELEMENT_IDENTITY_SCHEMA",
     "OpenAIAPIExplorerAgent",
     "OPERATION_IDENTITY_SCHEMA",
     "PAGE_RELATION_SCHEMA",

@@ -15,6 +15,7 @@ MAIN_SYSTEM_PROMPT = """\
    - 只登记目标应用。操作系统栏、键盘、桌面、宿主窗口和其他应用不属于 Region。
    - page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、弹出选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation，也不能成为本轮 owner。判断依据是输入层级和当前能否直接交互，不要求背景一定变暗，也不按遮挡面积判断。若没有 surface 接管输入，新页面中仍可直接交互的持久导航栏、工具栏或侧栏继续登记，并由后续 Identity 复用既有身份。
    - page_report 输出前逐项核对当前最新截图（有 pending 时为图2，无 pending 时为图1）：每个 Element 和 Operation 都必须能在该图中指出真实可见的控件；看不到就删除该项，不能按共享 Region 的旧结构补齐。其他 Page/State/Variant 的已登记按钮不能证明图2中存在。有待结算动作时，图1和“待结算动作详情”用于结算 previous_action；框架不发送动作前页面的详细控件清单，新页面或新状态的 page_report 只根据图2清点。
+   - page_report 中每个 Region 和 Element 都必须携带 ref 字段。当前已知 State/Variant 中已经登记的对象必须从“当前页面已登记内容”复制现有 region_ref/element_ref，不能因名称改写而留空；真正新出现或此前遗漏的候选使用空字符串，由框架审核后分配 ID。新 Page/State 首帧没有已有对象，ref 均为空。不要创造或改写编号，也不能引用其他 State/Variant 的 Element。
    - 每个 Element 恰好属于一个 Region。服务同一局部对象、并通常共同出现、消失、替换、滚动、展开或获得焦点的内容保持在一起；拥有独立功能对象、稳定应用槽或独立变化边界的组件才拆开。不得同时输出父组件和没有独立边界的子组件。
    - 菜单、对话框、抽屉、选择器和底部面板在显露后是独立 Region；触发按钮仍是来源 Region 的 Element。toast、tooltip、装饰不是 Region。
    - 重复列表或网格默认形成一个 Region，结构与直接效果相同的成员只登记稳定角色的代表 Element；若某成员形成需要独立追踪的完整交互组件，才单独拆分。展开、选择、滚动位置和普通数据值通常只形成 RegionVariant。但代表项展开后若显露一组共同出现/消失、服务于该对象且可独立完成用户任务的完整任务上下文，即使内联显示在列表成员内部，也必须登记为新的结果 Region；触发展开的 Element 仍属于来源列表 Region。只显示更多被动信息或原有同质操作时才保持为原 RegionVariant。
@@ -128,12 +129,14 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                 "regions": {"type": "array", "items": {
                     "type": "object",
                     "properties": {
+                        "region_ref": {"type": "string"},
                         "name": {"type": "string", "minLength": 1},
                         "summary": {"type": "string", "minLength": 1},
                         "memory": {"type": "string", "minLength": 1},
                         "elements": {"type": "array", "items": {
                             "type": "object",
                             "properties": {
+                                "element_ref": {"type": "string"},
                                 "name": {"type": "string", "minLength": 1},
                                 "operations": {"type": "array", "items": {
                                     "type": "object",
@@ -155,7 +158,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                     "additionalProperties": False,
                                 }},
                             },
-                            "required": ["name", "operations"],
+                            "required": ["element_ref", "name", "operations"],
                             "additionalProperties": False,
                         }},
                         "region_operations": {"type": "array", "items": {
@@ -179,7 +182,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                         }},
                     },
                     "required": [
-                        "name", "summary", "memory", "elements",
+                        "region_ref", "name", "summary", "memory", "elements",
                         "region_operations"],
                     "additionalProperties": False,
                 }},

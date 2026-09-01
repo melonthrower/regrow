@@ -153,6 +153,10 @@ fresh-live拒绝正例，也不是Luna-only完整验收。
 当前限制：已知 State 的增量 `page_report` 若新增一个与该 State 既有 Operation语义相同的本地绑定，尚不会
 触发上述批量审核。原图续跑因此留下 `co25/co167` 两个同名 `1 m 预设倒计时`，正式bundle以歧义失败；
 “返回已知页面不重审 Region”仍成立，但新增 Operation 必须进入独立去重审核，当前接线尚未覆盖。
+该故障的直接Element漂移路径现由ref合同覆盖：`page_report`中的Region/Element都携带ref字段；新Page/State
+及真正新候选填空，已知State/Variant中的对象复制当前清单已有ref。已知Variant里的空element_ref先批量审核，
+reuse绑定旧el，new才分配，uncertain不写账；跨Variant引用fail closed。Clock同一`r8/rv45`的“按钮组”
+故障候选在保存帧上3/3复用`el157`，fresh live仍待验证。不同Element间的语义重复Operation仍需前述增量审核。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；
@@ -171,6 +175,8 @@ Variant 改变时才允许复用结果并关闭当前本地任务。候选没有
 任一 binding verified 后，该逻辑任务完成，其他 Stage 的 pending/deferred/failed binding 不再重复显示或阻塞完成，
 但原始记录不删除。模态解除后也不新建副本，Scheduler 使用同一逻辑任务中当前 Stage 已有的可执行 binding。
 完成报告以 `tasks/task_bindings` 分别显示逻辑任务数和本地证据数。
+Element编号是Variant-local稳定owner，不是屏幕顺序。跨Variant可为同一功能保留不同el并共享CanonicalOperation；
+同一Variant内不能仅因名称改写创建第二个el。模型不创造ID，只能引用当前Variant已有element_ref或提交空ref新候选。
 模型动作现在只提交当前卡片中的 `owner_ref + primitive`。当前页面、任务卡、Region路线和动作回执只投影
 Region-owned `CanonicalOperation`；本地 `o` 不再作为另一项功能暴露给主 Agent。runtime 在当前 State 的 RegionVariant 中按
 `owner + action + direction` 唯一解析本地 Operation，并把本地 `operation_ref` 与内部 purpose 写入

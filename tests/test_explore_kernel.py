@@ -504,8 +504,10 @@ def _turn(
             if "operations" not in region:
                 normalized_regions.append({
                     **region,
+                    "region_ref": region.get("region_ref", ""),
                     "elements": [{
                         **element,
+                        "element_ref": element.get("element_ref", ""),
                         "operations": [
                             parameterized(operation)
                             for operation in element["operations"]
@@ -529,13 +531,16 @@ def _turn(
                 else:
                     element_operations.append(operation)
             elements = ([{
+                "element_ref": "",
                 "name": region["name"] + "交互控件",
                 "operations": element_operations,
             }] if len(element_operations) == 1 else [{
+                "element_ref": "",
                 "name": operation["target"],
                 "operations": [operation],
             } for operation in element_operations])
             normalized_regions.append({
+                "region_ref": region.get("region_ref", ""),
                 "name": region["name"],
                 "summary": region["summary"],
                 "memory": region.get("memory", region["summary"]),
@@ -986,6 +991,27 @@ def test_response_schema_requires_operation_and_pending_parameter_fields():
     assert "parameter_info" in previous["required"]
     assert previous["properties"]["parameter_info"]["anyOf"][0][
         "properties"]["status"]["enum"] == ["none", "observed"]
+
+
+def test_page_report_requires_region_and_element_refs():
+    page_report = RESPONSE_SCHEMA["properties"]["page_report"]["anyOf"][0]
+    region_schema = page_report["properties"]["regions"]["items"]
+    element_schema = region_schema["properties"]["elements"]["items"]
+    raw = _turn(screen=_new_screen(), page_report=_report())
+    region = raw["page_report"]["regions"][0]
+    element = region["elements"][0]
+
+    assert "region_ref" in region_schema["required"]
+    assert "element_ref" in element_schema["required"]
+    region["region_ref"] = "r1"
+    element["element_ref"] = "el1"
+    parsed = parse_turn(raw, has_pending_action=False).page_report
+    assert parsed.regions[0].region_ref == "r1"
+    assert parsed.regions[0].elements[0].element_ref == "el1"
+
+    region.pop("region_ref")
+    with pytest.raises(ValueError, match="region_ref"):
+        parse_turn(raw, has_pending_action=False)
 
 
 def test_unknown_parameter_task_view_requires_one_confirmation_action():
@@ -2019,6 +2045,26 @@ def test_operation_identity_rules_use_one_batch_static_prompt():
     assert "适用于所有图标入口" in captured["system_prompt"]
     assert "完整截图" in captured["system_prompt"]
     assert "hint" in captured["system_prompt"]
+    assert "每个候选必须恰好返回一次" in captured["system_prompt"]
+
+
+def test_element_identity_rules_use_current_variant_refs():
+    agent = object.__new__(QwenExplorerAgent)
+    captured = {}
+
+    def _call(**kwargs):
+        captured.update(kwargs)
+        return {"decisions": [], "reason": "没有新Element候选。"}
+
+    agent._call = _call
+    result = agent.review_element_identities(
+        payload={"candidate_elements": []}, screenshots=[b"current"])
+
+    assert result["decisions"] == []
+    assert captured["role"] == "modular_element_identity"
+    assert "当前已知 RegionVariant" in captured["system_prompt"]
+    assert "known_element_ref" in captured["system_prompt"]
+    assert "可独立接收该操作的新控件" in captured["system_prompt"]
     assert "每个候选必须恰好返回一次" in captured["system_prompt"]
 
 
@@ -4123,6 +4169,156 @@ def test_single_element_region_and_region_operation_stay_distinct():
     assert incremental.ok
     assert len(incremental.ledger.elements) == 2
     assert element_operation.operation_id in incremental.ledger.operations
+
+
+def test_known_variant_refs_prevent_element_name_drift():
+    ledger = _seed_ledger()
+    existing_element = next(iter(ledger.elements.values()))
+    existing_operation = next(iter(ledger.operations.values()))
+    existing_canonical = existing_operation.canonical_operation_id
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "region_ref": "r1",
+            "name": "改写后的秒表控制区名称",
+            "summary": "同一已知区块",
+            "elements": [{
+                "element_ref": existing_element.element_id,
+                "name": "改写后的开始控件名称",
+                "operations": [{
+                    "action": "click", "target": "开始秒表计时",
+                    "handling": "explore", "reason": "同一个已知按钮。",
+                }],
+            }],
+            "region_operations": [],
+        }],
+        "survey_complete": True,
+        "coverage_note": "使用已有ref更新已知对象。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+
+    applied = apply_page_report(ledger, state_id="s1", report=report)
+
+    assert applied.ok
+    assert list(applied.ledger.elements) == [existing_element.element_id]
+    assert list(applied.ledger.operations) == [existing_operation.operation_id]
+    assert applied.ledger.operations[
+        existing_operation.operation_id].canonical_operation_id == (
+            existing_canonical)
+
+
+def test_known_variant_rejects_element_ref_from_another_variant():
+    ledger = _seed_ledger()
+    ledger.region_variants["rv-other"] = RegionVariant("rv-other", "r1")
+    ledger.elements["el-other"] = Element(
+        "el-other", "r1", "rv-other", "其他状态按钮")
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "region_ref": "r1", "name": "秒表显示与控制",
+            "summary": "当前状态", "elements": [{
+                "element_ref": "el-other", "name": "错误按钮",
+                "operations": [{
+                    "action": "click", "target": "错误按钮",
+                    "handling": "record", "reason": "错误跨Variant引用。",
+                }],
+            }], "region_operations": [],
+        }],
+        "survey_complete": True, "coverage_note": "错误引用。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+
+    applied = apply_page_report(ledger, state_id="s1", report=report)
+
+    assert applied.ok is False
+    assert "element_ref" in applied.issue
+    assert "el-other" in applied.issue
+
+
+@pytest.mark.parametrize(("decision", "expected_new_elements"), [
+    ("reuse", 0),
+    ("new", 1),
+])
+def test_known_variant_blank_element_is_reviewed_before_write(
+        decision, expected_new_elements):
+    ledger = _seed_ledger()
+    existing_element = next(iter(ledger.elements.values()))
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "region_ref": "r1", "name": "秒表显示与控制",
+            "summary": "同一已知区块", "elements": [{
+                "element_ref": "", "name": "重新描述的开始控件组",
+                "operations": [{
+                    "action": "click", "target": "开始秒表计时",
+                    "handling": "explore", "reason": "候选按钮。",
+                }],
+            }], "region_operations": [],
+        }],
+        "survey_complete": True, "coverage_note": "增量候选。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+
+    class _ElementAgent:
+        def __init__(self):
+            self.calls = []
+
+        def review_element_identities(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"decisions": [{
+                "candidate_index": 0,
+                "decision": decision,
+                "known_element_ref": (
+                    existing_element.element_id if decision == "reuse" else ""),
+                "reason": "当前Variant内的Element判断。",
+            }], "reason": "批量判断完成。"}
+
+    runtime.agent = _ElementAgent()
+    resolved = runtime._review_page_report_element_candidates(
+        report=report, state_id="s1", screenshot=b"current")
+    applied = apply_page_report(
+        ledger, state_id="s1", report=resolved,
+        screenshot_ref="screenshots/current.png")
+
+    assert len(runtime.agent.calls) == 1
+    assert len(runtime.agent.calls[0]["payload"]["candidate_elements"]) == 1
+    assert applied.ok
+    assert len(applied.ledger.elements) == 1 + expected_new_elements
+    if decision == "reuse":
+        assert resolved.regions[0].elements[0].element_ref == (
+            existing_element.element_id)
+
+
+def test_known_variant_uncertain_element_candidate_fails_closed():
+    ledger = _seed_ledger()
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "region_ref": "r1", "name": "秒表显示与控制",
+            "summary": "同一已知区块", "elements": [{
+                "element_ref": "", "name": "歧义候选",
+                "operations": [{
+                    "action": "click", "target": "开始秒表计时",
+                    "handling": "record", "reason": "尚不确定。",
+                }],
+            }], "region_operations": [],
+        }],
+        "survey_complete": True, "coverage_note": "歧义候选。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+
+    class _UncertainAgent:
+        @staticmethod
+        def review_element_identities(**_kwargs):
+            return {"decisions": [{
+                "candidate_index": 0, "decision": "uncertain",
+                "known_element_ref": "", "reason": "无法确定。",
+            }], "reason": "存在歧义。"}
+
+    runtime.agent = _UncertainAgent()
+    with pytest.raises(ValueError, match="Element candidate remains uncertain"):
+        runtime._review_page_report_element_candidates(
+            report=report, state_id="s1", screenshot=b"current")
 
 
 def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():

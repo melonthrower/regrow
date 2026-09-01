@@ -55,7 +55,12 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 单个页面调查累计十二次真实观察动作仍未完成时，框架如实把该调查记为 `failed` 并继续其他任务；已经保存的区块、
 截图和动作证据保留。该终态不表示页面已经清点完整，也不把无效观察算作覆盖。
 
-主 Agent 不输出结构编号；框架在接受清单后为 Region、RegionVariant、Element 和 Operation 分配稳定 ID。
+主 Agent 不创造结构编号。新Page/State首帧和真正的新Region/Element候选使用空`region_ref/element_ref`；
+已知State/Variant中的对象必须复制当前页面卡已有ref。非空region_ref必须属于当前State occurrence，非空
+element_ref必须属于该Region当前Variant，跨State/Variant引用fail closed。
+已知Variant中的空element_ref不直接创建：框架把本批候选与该Variant已有Element连同当前完整截图交给一次
+Element Reviewer。改名、分组方式变化或重复报告时复用旧el；真正独立的新交互落点才分配新el；证据不足
+保持unresolved。多个Region候选合并为同一批，不按按钮逐次调用。
 `elements[].operations` 保存必须从具体 Element 发起的 `click/input_text/hover/long_press/double_click/right_click`；
 `region_operations` 保存直接作用于 Region 整体、没有唯一离散控件落点的 `scroll`，并强制携带 `up/down/left/right`。
 普通纵向列表的 `up/down` scroll 以 `recorded` 能力写账，清点所需的真实滚动以空
@@ -110,3 +115,5 @@ Operation 的 target 必须保留区分命令身份所需的最小功能对象�
 同一 State 的后续调查帧只做加性合并：本轮未重报的旧 Region、Element 或 Operation 保留；结构真的物质变化仍由位置模块登记新 State。
 若某 owner 在旧、新报告中都只有一条同动作与同方向操作，允许同质代表 target 更新。同一 owner
 不再接受多个同动作 target；语义不同的可点击目标必须登记为不同 Element，参数实例则写入 Region memory。
+同一Variant内已知控件通过element_ref绑定；只改写名称不会创建新Element。空ref候选只有审核为new才进入
+加性合并，因此真实新增/首次漏报按钮仍可登记，但“单个按钮”与“按钮组代表”不会直接形成两个owner。

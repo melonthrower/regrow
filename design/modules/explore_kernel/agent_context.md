@@ -34,10 +34,10 @@ API `cached_tokens`，不能从消息形状推断。
 - pending settlement失败时的一张 `合同纠正卡`：精确 error code、field path、期望/收到值、
   已接受事实、禁止动作与 `1/2` 计数；
 
-有 pending 动作的双图输入中，图1和“当前页面已登记内容”只表示动作前来源 State，用于结算
-`previous_action`；page_report 只根据图2清点。输出前逐项确认每个 Element/Operation 在图2真实可见，
-其他 Page/State/Variant 或共享 Region 的旧按钮不能作为当前可见证据。动态状态栏在每个 pending 轮重复
-这一条，避免页面切换时把来源页清单复制到目标页。
+有 pending 动作的双图输入中，图1和待结算动作详情用于结算 `previous_action`；“当前页面已登记内容”为空，
+不再发送动作前来源 State 的详细控件清单，page_report 只根据图2清点。输出前逐项确认每个
+Element/Operation 在当前最新截图真实可见，其他 Page/State/Variant 或共享 Region 的旧按钮不能作为当前
+可见证据。动态状态栏在每个 pending 轮重复这一条，避免页面切换时把来源页清单复制到目标页。
 
 `Semantic Exploration Focus` 是全局图的 scheduler/context projection，不是第二张图，也不
 持久化新的任务类型。它可表达 `Clock -> Alarm -> Alarm Editor -> Repeat selector` 这样的

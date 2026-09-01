@@ -471,8 +471,8 @@ class ExplorationRuntime:
         )
         if self.pending_attempt_id:
             status_bar += (
-                "\n- 页面清点证据：page_report 只根据图2；图1和"
-                "“当前页面已登记内容”只用于结算，不能复制到图2清单。"
+                "\n- 页面清点证据：page_report 只根据图2；图1只用于"
+                "结算，动作前页面的详细控件清单已省略。"
             )
         context = {
             "图片": (
@@ -484,7 +484,9 @@ class ExplorationRuntime:
             "状态栏": status_bar,
             "探索焦点": semantic_exploration_focus(self.ledger, task),
             "当前任务精确卡": self._task_view(task),
-            "当前页面已登记内容": current_page_record(self.ledger),
+            "当前页面已登记内容": (
+                {} if self.pending_attempt_id else current_page_record(
+                    self.ledger)),
             "已知页面图": graph,
             "当前焦点动作回执": recent_actions(
                 self.ledger, task_id=task.task_id if task else ""),

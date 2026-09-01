@@ -2027,11 +2027,11 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
         in MAIN_SYSTEM_PROMPT
     assert "没有当前截图证据时保持功能对象未知" in MAIN_SYSTEM_PROMPT
     assert "不能借用其他 Page 的对象" in MAIN_SYSTEM_PROMPT
-    assert "每个 Element 和 Operation 都必须能在图2中指出真实可见的控件" \
+    assert "当前最新截图（有 pending 时为图2，无 pending 时为图1）" \
         in MAIN_SYSTEM_PROMPT
     assert "其他 Page/State/Variant 的已登记按钮不能证明图2中存在" \
         in MAIN_SYSTEM_PROMPT
-    assert "图1和“当前页面已登记内容”只用于结算" in MAIN_SYSTEM_PROMPT
+    assert "不发送动作前页面的详细控件清单" in MAIN_SYSTEM_PROMPT
 
 
 def test_pending_context_marks_source_inventory_as_before_only():
@@ -2065,7 +2065,8 @@ def test_pending_context_marks_source_inventory_as_before_only():
     context = runtime._context(task, "target")
 
     assert "page_report 只根据图2" in context["状态栏"]
-    assert "图1和“当前页面已登记内容”只用于结算" in context["状态栏"]
+    assert "动作前页面的详细控件清单已省略" in context["状态栏"]
+    assert context["当前页面已登记内容"] == {}
 
 
 def test_main_prompt_inventory_is_active_surface_only():

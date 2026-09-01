@@ -456,6 +456,24 @@ class ExplorationRuntime:
         )
         if not needs_route:
             graph["connections"] = []
+        status_bar = render_status_bar(
+            self.ledger,
+            task,
+            system_scope=system_scope,
+            pending_attempt_id=self.pending_attempt_id,
+            correction=correction,
+            rejection_count=(
+                self.rejection_streak
+                if task is not None
+                and task.task_id == self.rejection_task_id else 0
+            ),
+            rejection_limit=MAX_CONSECUTIVE_ACTION_REJECTIONS,
+        )
+        if self.pending_attempt_id:
+            status_bar += (
+                "\n- 页面清点证据：page_report 只根据图2；图1和"
+                "“当前页面已登记内容”只用于结算，不能复制到图2清单。"
+            )
         context = {
             "图片": (
                 ["图1：待结算动作前完整截图", "图2：当前最新完整截图"]
@@ -463,19 +481,7 @@ class ExplorationRuntime:
             ),
             "目标应用": self.app_name,
             "平台": self.platform,
-            "状态栏": render_status_bar(
-                self.ledger,
-                task,
-                system_scope=system_scope,
-                pending_attempt_id=self.pending_attempt_id,
-                correction=correction,
-                rejection_count=(
-                    self.rejection_streak
-                    if task is not None
-                    and task.task_id == self.rejection_task_id else 0
-                ),
-                rejection_limit=MAX_CONSECUTIVE_ACTION_REJECTIONS,
-            ),
+            "状态栏": status_bar,
             "探索焦点": semantic_exploration_focus(self.ledger, task),
             "当前任务精确卡": self._task_view(task),
             "当前页面已登记内容": current_page_record(self.ledger),

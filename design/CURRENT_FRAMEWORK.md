@@ -196,6 +196,9 @@ Variant 唯一映射，再自动把本地 Operation 标为 verified、关闭派�
 `outcome/task_result/current_task_result/corrected_target`。候选外 owner、动作或方向冲突、错误落点和歧义 fail closed。
 `completed=true` 还必须由 after 截图证明该 Operation 的直接可见效果；动作已投递、鼠标落在附近或只出现
 tooltip 都不等于完成。没有效果证据时模型填 false，框架保留 Operation 并允许 fresh-frame 重定位。
+有 pending 动作时，图1和动态输入中的“当前页面已登记内容”只表示动作前来源 State，用于结算
+`previous_action`；动作后的新 Page/State 清单只从图2生成。主 Agent 输出 page_report 前必须逐项确认每个
+Element/Operation 在图2真实可见，不能把其他 Page/State/Variant 或共享 Region 的旧按钮复制到当前 Variant。
 参数确认也只绑定 completed owner：参数入口未生效时填 `completed=false, parameter_info=null`，
 Operation 保持 `unknown` 并按 no-effect/retry 结算，不能卡在同一 pending Attempt 上反复改报告。
 若模型仍在全部 `completed=false` 时误填参数，runtime 确定性丢弃该 `parameter_info` 并记录事件，

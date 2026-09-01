@@ -2027,6 +2027,45 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
         in MAIN_SYSTEM_PROMPT
     assert "没有当前截图证据时保持功能对象未知" in MAIN_SYSTEM_PROMPT
     assert "不能借用其他 Page 的对象" in MAIN_SYSTEM_PROMPT
+    assert "每个 Element 和 Operation 都必须能在图2中指出真实可见的控件" \
+        in MAIN_SYSTEM_PROMPT
+    assert "其他 Page/State/Variant 的已登记按钮不能证明图2中存在" \
+        in MAIN_SYSTEM_PROMPT
+    assert "图1和“当前页面已登记内容”只用于结算" in MAIN_SYSTEM_PROMPT
+
+
+def test_pending_context_marks_source_inventory_as_before_only():
+    ledger, held = _ledger_with_current_canonical_binding()
+    held.status = "done"
+    task = ledger.tasks["t-current"]
+    task.status = "active"
+    ledger.current_task_id = task.task_id
+    ledger.attempts["a-new-page"] = ActionAttempt(
+        "a-new-page", task.task_id, "s2", "execute",
+        {
+            "kind": "click", "purpose": "execute",
+            "target": "打开新页面", "point_1000": [500.0, 500.0],
+            "text": "", "direction": "", "amount": 650,
+            "operation_ref": "o2", "owner_ref": "el2",
+        },
+        "action_attempts/a-new-page/before.png",
+    )
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.app_name = "example"
+    runtime.platform = "desktop"
+    runtime.pending_attempt_id = "a-new-page"
+    runtime.state_identity_rechecks = set()
+    runtime.correction = ""
+    runtime.rejection_task_id = ""
+    runtime.rejection_issue = ""
+    runtime.rejection_streak = 0
+    runtime.last_context_task_id = task.task_id
+
+    context = runtime._context(task, "target")
+
+    assert "page_report 只根据图2" in context["状态栏"]
+    assert "图1和“当前页面已登记内容”只用于结算" in context["状态栏"]
 
 
 def test_main_prompt_inventory_is_active_surface_only():

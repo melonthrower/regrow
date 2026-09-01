@@ -55,7 +55,8 @@ Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系�
 - [x] Region 身份、Operation 身份和 Operation 结果复用分别判断；Region 相同不自动复用
   其中全部操作或结果。新 Region 批次中的 `shared_operations` 只作为候选；存在候选时由一次独立批量
   Operation Reviewer使用同组完整截图复核，整批无候选和返回已知 Page/State 都不增加调用。当前只有
-  本地合同与saved-frame API验证，新接线的fresh live仍待完成。
+  本地合同、saved-frame API和一次Clock定点fresh-live接线验证；错误同形`+`的live拒绝正例与Luna-only
+  完整验收仍待完成。
 - [x] 桌面与移动 Clock 已有连续真实遍历闭合证据，可作为单应用双端 pilot；它不构成
   多应用探索成本或 Region 准确率证明。
 - [x] ActionAttempt 保存真实动作及 before/after/observed outcome，显式 effect observation

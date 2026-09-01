@@ -111,7 +111,8 @@ Variant 改变。候选没有真实结果时，runtime 确定性降级为 `ident
 `+` 被错写为“添加世界时钟”，随后与 World `+` 以result级别共享；同轮Stopwatch已不再虚构不存在的 `+`。
 在该错误输入和两张完整截图上，仅加强原Region Prompt为0/3正确，中和错误hint为1/3；独立单对Operation审核
 为3/3，正式批量六对Operation审核也3/3拒绝错误`+`并保留四个导航与菜单。该结果支持拆分审核，但仍只是
-saved-frame API证据，新接线的fresh live待验证。
+saved-frame API证据。新接线的定点fresh live中首次Alarms/Stopwatch/Timer各触发一次批量Operation审核，返回
+已知World不重审；Alarms本轮漏报顶部`+`，所以live只验证接线和调用门槛，尚未直接复现并拒绝错误`+`候选。
 
 主 Agent 每轮只看到当前 occurrence 所属 Variant 的本地 Operation；候选共享区块也只投影被选中代表 Variant 的操作，
 不把该 Region 在其他页面积累的全部操作混入当前清单。bundle 按 `CanonicalOperation` 投影入口，同时保留

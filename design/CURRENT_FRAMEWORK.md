@@ -146,8 +146,10 @@ Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在
 明确名称和固定目的地的导航标签可以共享；`Add World Clock / Add Alarm` 等不同对象保持分开。
 Page 在这里只提供当前功能对象的上下文，不成为 Operation owner。
 已知页面/State 直接使用持久 binding，不重新做 Region 或 Operation 复核；只有首次出现新 Region/Variant 或
-新的共享 Operation 候选才进入上述批次。commit `d3022978` fresh live 的 Alarms `+` 错误共享已在同一错误双帧的
-正式批量 Operation Prompt重放中3/3拒绝，但新接线尚未完成fresh live或Luna-only完整验收。
+新的共享 Operation 候选才进入上述批次。commit `3bdc250a` 的定点 fresh live 中4次Region审核只触发3次
+Operation批量调用，分别对应首次Alarms/Stopwatch/Timer复用；Timer返回已知World时为0次。错误`+`候选在
+同一错误双帧的正式批量Prompt重放中3/3拒绝，但live本轮Alarms漏报了顶部`+`，因此尚未形成该错误候选的
+fresh-live拒绝正例，也不是Luna-only完整验收。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；

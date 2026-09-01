@@ -71,10 +71,12 @@ Reviewer 配对跨不同 Page 的操作时，从两张完整截图、选中标�
 runtime 只校验 Reviewer 给出的引用、owner scope、动作和 direction，不再用名称字符串覆盖语义结论。
 Region reuse 与同一 Page 中的 Variant binding 不受影响；Page只提供当前功能对象的上下文，不成为 Operation owner。
 
-Reviewer 是 Operation identity 的唯一语义裁决者。主 Agent 只提交当前 Variant 的本地 Operation 事实；两边不同的
-provisional `canonical_operation_ref` 只表示框架尚未合并，不能作为拒绝共享的理由。Reviewer 按动作、作用对象和直接效果
-填写 `shared_operations`：相同对象与效果可以共享；不同业务对象的 Add/Save/Delete 不共享；依赖来源 State 或导航栈的
-Back/Return/Close 也不共享。runtime 只校验 Reviewer 明确给出的配对，不再按 singleton 或精确字符串签名自动补配。
+主 Agent 只提交当前 Variant 的本地 Operation 事实；两边不同的 provisional `canonical_operation_ref` 只表示框架
+尚未合并，不能作为拒绝共享的理由。Region Reviewer 按动作、作用对象和直接效果填写 `shared_operations` 候选；
+不同业务对象的 Add/Save/Delete 不应成为候选，依赖来源 State 或导航栈的 Back/Return/Close 也不共享。
+若本批至少有一个候选，独立 Operation Reviewer用同一组完整截图一次批量复核所有复用 Region 的候选；它不判断
+Region身份，逐对输出same/different/uncertain。只有same落账，其他结论保留本地Operation；整批无候选则不调用。
+runtime只校验明确配对和结构引用，不再按singleton或精确字符串签名自动补配。
 每个当前本地 Operation 正常只出现一次。若 Reviewer 对完全相同的当前/旧 Operation 配对重复填写
 `identity` 与 `result`，runtime 确定性收束为一条并保留 `result`，因为结果复用已经包含身份复用；
 同一当前 Operation 指向不同旧 Operation 仍是语义冲突，runtime 拒绝并把具体编号交回 Reviewer 重报。
@@ -105,10 +107,11 @@ Variant 改变。候选没有真实结果时，runtime 确定性降级为 `ident
 当前可直接接收交互的 Operation；Reviewer 不应把它作为结果可复用项。动作类型不一致时 runtime 只忽略该 Operation 配对，
 不撤销整个 Region 判断。
 
-2026-09-01 的 commit `d3022978` fresh live 证明当前 Reviewer 仍有过度相信主 Agent target 的风险：Alarms
-截图中的 `+` 被主 Agent 错写为“添加世界时钟”，Reviewer 随后把它与 World `+` 以 result 级别共享；同轮
-Stopwatch 清单已不再虚构不存在的 `+`。因此“当前控件是否存在”和“同形控件属于什么功能”是两个独立问题，
-前者的 pending 输入减负不能作为后者已解决的证据。
+2026-09-01 的 commit `d3022978` fresh live 证明原合并 Reviewer 会过度相信主 Agent target：Alarms截图中的
+`+` 被错写为“添加世界时钟”，随后与 World `+` 以result级别共享；同轮Stopwatch已不再虚构不存在的 `+`。
+在该错误输入和两张完整截图上，仅加强原Region Prompt为0/3正确，中和错误hint为1/3；独立单对Operation审核
+为3/3，正式批量六对Operation审核也3/3拒绝错误`+`并保留四个导航与菜单。该结果支持拆分审核，但仍只是
+saved-frame API证据，新接线的fresh live待验证。
 
 主 Agent 每轮只看到当前 occurrence 所属 Variant 的本地 Operation；候选共享区块也只投影被选中代表 Variant 的操作，
 不把该 Region 在其他页面积累的全部操作混入当前清单。bundle 按 `CanonicalOperation` 投影入口，同时保留

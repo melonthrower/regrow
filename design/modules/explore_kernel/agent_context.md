@@ -148,6 +148,10 @@ Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的
 
 Region identity、Operation identity 和 Operation result 仍分别审核。Region memory 和模型理由
 都不能更改 owner/action 真值，也不能把遮挡背景、外部应用或未登记候选写成已验证功能。
+Region Reviewer 的 `shared_operations` 只是候选；仅当本批存在候选时，框架用同一组整屏截图增加一次
+批量 Operation Reviewer 调用。多个复用 Region 共用这一批，不按 Region 或按钮分别调用；返回已知
+Page/State 时读取持久 binding，不重复审核。Operation Reviewer把 element/target/result视为待核对 hint，
+结合每张完整截图独立判断same/different/uncertain，只有same才允许共享身份或结果。
 
 输入含 `合同纠正卡` 时，模型只重报 `previous_action`，`action/page_report` 必须为 null。框架也会
 丢弃同轮夹带的动作和清单。第二次仍不合法时保守释放 pending并形成 failed gap；reason改写不重置计数。

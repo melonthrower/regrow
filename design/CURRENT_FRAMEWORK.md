@@ -138,16 +138,16 @@ Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在
 抽屉、选择器或底部面板之后的背景不进入当前 State 的 Region/Operation 目录，也不生成 binding。
 普通页面中仍可直接交互的持久导航、工具栏、侧栏和主要内容继续登记。后续滚动帧只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
 页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
-共享 Region 不会只凭同名自动合并 Operation。同一次区块身份判断会分别列出明确等价的当前/已知本地 Operation 配对，
-框架仍校验配对项的 `action` 一致；`target` 可使用具体样本与代表操作的不同文字，但框架不做模糊匹配。
-配对跨越不同 Page 时，Reviewer 从两张完整截图、选中标签、周围对象、动作和直接效果判断是否同一功能，
-不比较 target 的自由文本是否完全一致。肯定或大概率相同时共享 canonical 身份；有怀疑时不配对，保留两边
-本地任务分别探索。runtime 只校验引用、owner scope、动作和 direction 等结构事实，不代替 Reviewer 猜语义。
+共享 Region 不会只凭同名自动合并 Operation。Region Reviewer 在一次批量 Region 判断中列出可能等价的
+当前/已知本地 Operation 对；这些 `shared_operations` 只作为候选，不直接落账。若整批没有候选，不增加调用；
+若一个或多个复用 Region 有候选，框架把本批全部候选合并到一次独立 Operation Reviewer 调用，并复用同一组
+完整截图。它逐对判断 `same/different/uncertain`，只有 same 才建立 canonical 身份；有怀疑时保留两边本地任务。
+框架仍校验引用、owner scope、动作和 direction；`target/element/result` 只作为待核对 hint，不做字符串匹配。
 明确名称和固定目的地的导航标签可以共享；`Add World Clock / Add Alarm` 等不同对象保持分开。
 Page 在这里只提供当前功能对象的上下文，不成为 Operation owner。
-当前已知风险：即使 pending 轮省略来源页详细清单，Luna仍可能把当前 Page 的无文字图标误命名成上一业务对象；
-Reviewer 若继续相信该 target 和旧 verified_result，会发生错误 Operation 共享。commit `d3022978` 的 fresh live
-中 Alarms `+` 被写成“添加世界时钟”并与 World `+` 复用结果，因此该边界尚未完成 live 验收。
+已知页面/State 直接使用持久 binding，不重新做 Region 或 Operation 复核；只有首次出现新 Region/Variant 或
+新的共享 Operation 候选才进入上述批次。commit `d3022978` fresh live 的 Alarms `+` 错误共享已在同一错误双帧的
+正式批量 Operation Prompt重放中3/3拒绝，但新接线尚未完成fresh live或Luna-only完整验收。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；

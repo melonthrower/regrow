@@ -1982,6 +1982,135 @@ class ExplorationRuntime:
         )
         return action
 
+    def _review_operation_identity_candidates(
+        self,
+        *,
+        result: Mapping[str, Any],
+        payload: Mapping[str, Any],
+        screenshots: Sequence[bytes],
+        state_id: str,
+    ) -> Optional[Dict[tuple[str, str], str]]:
+        reviewer = getattr(self.agent, "review_operation_identities", None)
+        if not callable(reviewer):
+            return None
+        current = {
+            str(operation.get("operation_ref") or ""): operation
+            for region in payload.get("current_regions") or []
+            for operation in region.get("operations") or []
+        }
+        known = {
+            str(operation.get("operation_ref") or ""): (region, operation)
+            for region in payload.get("known_region_candidates") or []
+            for operation in region.get("operations") or []
+        }
+        state = self.ledger.states.get(state_id)
+        page = self.ledger.pages.get(state.page_id if state else "")
+        candidates: Dict[tuple[str, str], Dict[str, Any]] = {}
+        for decision in result.get("decisions") or []:
+            if (not isinstance(decision, Mapping)
+                    or str(decision.get("decision") or "") != "reuse"):
+                continue
+            for pair in decision.get("shared_operations") or []:
+                if not isinstance(pair, Mapping):
+                    continue
+                key = (
+                    str(pair.get("current_operation_ref") or "").strip(),
+                    str(pair.get("known_operation_ref") or "").strip(),
+                )
+                current_operation = current.get(key[0])
+                known_record = known.get(key[1])
+                if current_operation is None or known_record is None:
+                    continue
+                known_region, known_operation = known_record
+                proposed = str(pair.get("reuse_level") or "").strip()
+                if (key in candidates
+                        and candidates[key]["proposed_reuse_level"] == "result"):
+                    proposed = "result"
+                candidates[key] = {
+                    "current_region_ref": str(
+                        decision.get("current_region_ref") or ""),
+                    "known_region_ref": str(
+                        decision.get("known_region_ref") or ""),
+                    "current_page": page.name if page is not None else "",
+                    "current_state": state.name if state is not None else "",
+                    "known_page": str(known_region.get("page") or ""),
+                    "known_state": str(known_region.get("state") or ""),
+                    "known_image": str(known_region.get("image") or ""),
+                    "current_operation_ref": key[0],
+                    "known_operation_ref": key[1],
+                    "action": str(current_operation.get("action") or ""),
+                    "scope": str(current_operation.get("scope") or ""),
+                    "direction": str(current_operation.get("direction") or ""),
+                    "current_element_hint": str(
+                        current_operation.get("element") or ""),
+                    "current_target_hint": str(
+                        current_operation.get("target") or ""),
+                    "known_element_hint": str(
+                        known_operation.get("element") or ""),
+                    "known_target_hint": str(
+                        known_operation.get("target") or ""),
+                    "known_verified_result_hint": str(
+                        known_operation.get("verified_result") or ""),
+                    "proposed_reuse_level": proposed,
+                }
+        if not candidates:
+            return {}
+        try:
+            reviewed = reviewer(
+                payload={"candidate_pairs": list(candidates.values())},
+                screenshots=screenshots,
+            )
+            decisions = reviewed.get("decisions")
+            if not isinstance(decisions, list):
+                raise ValueError("Operation decisions must be an array")
+            expected = set(candidates)
+            seen: set[tuple[str, str]] = set()
+            approved: Dict[tuple[str, str], str] = {}
+            for item in decisions:
+                if not isinstance(item, Mapping):
+                    raise ValueError(
+                        "each Operation identity decision must be an object")
+                key = (
+                    str(item.get("current_operation_ref") or "").strip(),
+                    str(item.get("known_operation_ref") or "").strip(),
+                )
+                if key not in expected or key in seen:
+                    raise ValueError(
+                        "Operation identity decision has an unknown or duplicate pair")
+                seen.add(key)
+                decision = str(item.get("decision") or "").strip()
+                reuse_level = str(item.get("reuse_level") or "").strip()
+                if decision == "same":
+                    if reuse_level not in {"identity", "result"}:
+                        raise ValueError(
+                            "same Operation requires identity or result reuse_level")
+                    approved[key] = (
+                        "result"
+                        if reuse_level == "result"
+                        and candidates[key]["proposed_reuse_level"] == "result"
+                        else "identity")
+                elif decision in {"different", "uncertain"}:
+                    if reuse_level != "none":
+                        raise ValueError(
+                            "different or uncertain Operation requires reuse_level=none")
+                else:
+                    raise ValueError("invalid Operation identity decision")
+            if seen != expected:
+                raise ValueError("Operation identity response omitted candidate pairs")
+            self.ledger.event(
+                "operation_identity_batch_reviewed",
+                candidate_count=len(expected),
+                approved_count=len(approved),
+            )
+            return approved
+        except (OSError, TypeError, ValueError) as exc:
+            self.ledger.event(
+                "operation_identity_batch_unresolved",
+                candidate_count=len(candidates),
+                reason=str(exc)[:500],
+            )
+            return {}
+
     def _review_region_identity(
         self,
         *,
@@ -2008,11 +2137,20 @@ class ExplorationRuntime:
                     screenshots=screenshots,
                     correction=correction,
                 )
+                reviewed_operation_levels = (
+                    self._review_operation_identity_candidates(
+                        result=result,
+                        payload=payload,
+                        screenshots=screenshots,
+                        state_id=state_id,
+                    )
+                )
                 self._apply_region_identity_result(
                     result=result,
                     payload=payload,
                     allowed_known=allowed_known,
                     current_region_ids=current_region_ids,
+                    reviewed_operation_levels=reviewed_operation_levels,
                 )
                 return
             except (OSError, TypeError, ValueError) as exc:
@@ -2042,6 +2180,8 @@ class ExplorationRuntime:
         payload: Dict[str, Any],
         allowed_known: set[str],
         current_region_ids: Sequence[str],
+        reviewed_operation_levels: Optional[
+            Mapping[tuple[str, str], str]] = None,
     ) -> None:
         decisions = result.get("decisions")
         if not isinstance(decisions, list):
@@ -2135,6 +2275,19 @@ class ExplorationRuntime:
                             reason="动作类型不一致",
                         )
                         continue
+                    if reviewed_operation_levels is not None:
+                        reviewed_level = reviewed_operation_levels.get(
+                            (current_operation, known_operation))
+                        if reviewed_level is None:
+                            self.ledger.event(
+                                "operation_identity_pair_not_approved",
+                                current_region_ref=current,
+                                known_region_ref=known,
+                                current_operation_ref=current_operation,
+                                known_operation_ref=known_operation,
+                            )
+                            continue
+                        reuse_level = reviewed_level
                     if reuse_level not in {"identity", "result"}:
                         raise ValueError(
                             "shared operation reuse_level must be identity or result")

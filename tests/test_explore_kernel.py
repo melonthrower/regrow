@@ -1966,12 +1966,13 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "不同业务对象的 Add、Save、Delete" in captured["system_prompt"]
     assert "跨 Page 共享 Operation 时，功能对象必须一致" in (
         captured["system_prompt"])
-    assert "无文字或泛化图标" in captured["system_prompt"]
+    assert "所有图标入口" in captured["system_prompt"]
     assert "明确名称和固定目的地的导航标签" in (
         captured["system_prompt"])
     assert "不要比较 target 的措辞是否完全相同" in (
         captured["system_prompt"])
     assert "有怀疑时不要配对" in captured["system_prompt"]
+    assert "shared_operations 只作为候选" in captured["system_prompt"]
     assert "主 Agent 只列当前 Variant 的本地事实" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "共享局部上下文和变化边界" not in (
@@ -1997,6 +1998,28 @@ def test_region_identity_unwraps_only_a_valid_result_envelope():
     )
 
     assert result == {"decisions": [decision], "reason": "判断完成。"}
+
+
+def test_operation_identity_rules_use_one_batch_static_prompt():
+    agent = object.__new__(QwenExplorerAgent)
+    captured = {}
+
+    def _call(**kwargs):
+        captured.update(kwargs)
+        return {"decisions": [], "reason": "没有候选操作。"}
+
+    agent._call = _call
+    result = agent.review_operation_identities(
+        payload={"candidate_pairs": []}, screenshots=[b"current", b"known"])
+
+    assert result["decisions"] == []
+    assert captured["role"] == "modular_operation_identity"
+    assert captured["screenshots"] == [b"current", b"known"]
+    assert "不判断 Region 身份" in captured["system_prompt"]
+    assert "适用于所有图标入口" in captured["system_prompt"]
+    assert "完整截图" in captured["system_prompt"]
+    assert "hint" in captured["system_prompt"]
+    assert "每个候选必须恰好返回一次" in captured["system_prompt"]
 
 
 def test_main_prompt_requires_semantic_subject_for_generic_buttons():
@@ -4787,6 +4810,115 @@ def test_region_review_keeps_operation_local_without_verified_result():
         for item in runtime.ledger.events)
     assert runtime.ledger.operations["o1"].canonical_operation_id == (
         runtime.ledger.operations["o2"].canonical_operation_id)
+
+
+@pytest.mark.parametrize((
+    "proposes_pair", "operation_decision", "expected_review_calls",
+    "expected_shared",
+), [
+    (False, "", 0, False),
+    (True, "different", 1, False),
+    (True, "same", 1, True),
+])
+def test_region_identity_uses_one_conditional_batch_operation_review(
+        proposes_pair, operation_decision, expected_review_calls,
+        expected_shared):
+    ledger = _seed_ledger()
+    ledger.pages["p2"] = Page("p2", "Other", "另一页面", ["s2"])
+    ledger.states["s2"] = PageState(
+        "s2", "p2", "Other state", "另一状态", "screenshots/s2.png",
+        ["ro2"], True, 1)
+    ledger.regions["r2"] = Region(
+        "r2", "秒表显示与控制", "同一完整组件", ["o2"], ["ro2"],
+        ["rv2"], ["co2"], ["el2"])
+    ledger.region_variants["rv2"] = RegionVariant(
+        "rv2", "r2", ["ro2"], ["o2"], ["el2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r2", "s2", "秒表显示与控制", "同一完整组件",
+        "rv2")
+    ledger.elements["el2"] = Element(
+        "el2", "r2", "rv2", "开始图标", ["o2"], ["ro2"])
+    ledger.operations["o2"] = Operation(
+        "o2", "r2", "click", "当前页面开始图标", "pending",
+        source_occurrence_ids=["ro2"], variant_id="rv2",
+        canonical_operation_id="co2", element_id="el2")
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r2", "click", "当前页面开始图标", ["o2"])
+    ledger.current_page_id = "p2"
+    ledger.current_state_id = "s2"
+
+    payload = {
+        "current_regions": [{
+            "current_region_ref": "r2", "current_variant_ref": "rv2",
+            "name": "秒表显示与控制", "summary": "同一完整组件",
+            "operations": [{
+                "operation_ref": "o2", "action": "click",
+                "target": "当前页面开始图标", "scope": "element",
+                "element": "开始图标", "direction": "",
+                "verified_result": "",
+            }],
+        }],
+        "known_region_candidates": [{
+            "known_region_ref": "r1", "known_variant_ref": "rv1",
+            "image": "图2", "page": "Stopwatch", "state": "初始状态",
+            "name": "秒表显示与控制", "summary": "同一完整组件",
+            "operations": [{
+                "operation_ref": "o1", "action": "click",
+                "target": "候选页面开始图标", "scope": "element",
+                "element": "开始按钮", "direction": "",
+                "verified_result": "",
+            }],
+        }],
+    }
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime._region_identity_payload = lambda **_kwargs: (
+        payload, [b"current", b"known"], {"r1"})
+
+    class _BatchAgent:
+        def __init__(self):
+            self.operation_reviews = []
+
+        @staticmethod
+        def correspond_regions(**_kwargs):
+            shared = ([{
+                "current_operation_ref": "o2",
+                "known_operation_ref": "o1",
+                "reuse_level": "identity",
+            }] if proposes_pair else [])
+            return {"decisions": [{
+                "current_region_ref": "r2", "decision": "reuse",
+                "component_relation": "same_complete_component",
+                "causal_relation": "none", "known_region_ref": "r1",
+                "shared_operations": shared,
+                "reason": "完整组件相同。",
+            }], "reason": "Region 审核完成。"}
+
+        def review_operation_identities(self, **kwargs):
+            self.operation_reviews.append(kwargs)
+            return {"decisions": [{
+                "current_operation_ref": "o2",
+                "known_operation_ref": "o1",
+                "decision": operation_decision,
+                "reuse_level": (
+                    "identity" if operation_decision == "same" else "none"),
+                "reason": "独立 Operation 审核。",
+            }], "reason": "批量审核完成。"}
+
+    runtime.agent = _BatchAgent()
+    runtime._review_region_identity(
+        state_id="s2", current_region_ids=["r2"], screenshot=b"current")
+
+    assert len(runtime.agent.operation_reviews) == expected_review_calls
+    if expected_review_calls:
+        review = runtime.agent.operation_reviews[0]
+        assert review["screenshots"] == [b"current", b"known"]
+        assert len(review["payload"]["candidate_pairs"]) == 1
+    assert "r2" not in runtime.ledger.regions
+    assert (
+        runtime.ledger.operations["o2"].canonical_operation_id
+        == runtime.ledger.operations["o1"].canonical_operation_id
+    ) is expected_shared
 
 
 def test_region_review_retries_trigger_overlay_false_merge():

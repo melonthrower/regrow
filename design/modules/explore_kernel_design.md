@@ -150,8 +150,8 @@ Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续�
 
 ## 当前已知边界
 
-- 新账本可用 `--resume <exploration_ledger.json>` 续跑；当前实机截图与某一已知 State 字节完全一致时直接绑定。
-  其他情况不再调用 Page/State Reviewer：加载旧账本并清空旧位置，由主 Agent 清点最新截图的可见 Region，
+- 新账本可用 `--resume <exploration_ledger.json>` 续跑；加载旧账本后一律清空旧位置，不读取或比较旧 State 截图，
+  也不调用 Page/State Reviewer。主 Agent 清点最新截图的可见 Region，
   现有 Region Reviewer 全局复核后，用该新 State 的 Region/local binding 规划到目标 Region 的路线。Page 只作语义组织。
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
 - 页面身份由查看最新完整截图的主 Agent 报告；runtime 只校验结构、已知引用和 State 归属。

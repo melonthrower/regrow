@@ -310,8 +310,8 @@ ambiguous Region路线下同一非焦点实际Operation多次no-effect/uncertain
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把
 该任务记为 `failed` gap、继续其他任务。所有其他任务结束后以 `terminal_gaps/partial` 收尾，不调用额外 Reviewer，
 也不根据程序像素猜测界面是否已经恢复。
-模块化 resume 加载 v3/v4 账本并使用当前实机最新完整截图：全局唯一字节命中已知 State 时直接绑定，不调用模型；
-其他截图不再调用 Page/State shortlist 或 Identity Reviewer。runtime 保留旧账本但清空旧位置，由主 Agent 清点当前可见 Region；
+模块化 resume 加载 v3/v4 账本后一律清空 checkpoint 中的旧 Page/State 位置，不再比较或读取旧 State 截图，
+也不调用 Page/State shortlist 或 Identity Reviewer。主 Agent 从当前实机 fresh screenshot 清点可见 Region；
 现有 Region Reviewer 不按同 Page 优先选候选，复核后以当前 State 的 Region/local binding 作为 Region 路线起点。Page 只作语义组织。
 账本加载成功后保留
 done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pending 的 ActionAttempt 改记 uncertain。

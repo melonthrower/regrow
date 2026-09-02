@@ -50,7 +50,7 @@ from .regions import (
     region_card_similarity,
     shortlist_region_candidate_occurrences,
 )
-from .resume import apply_resume_location, locate_resume_position
+from .resume import prepare_resume_region_rediscovery
 from .scope import ScopeGuard
 from .settlement import (
     SettlementContractError,
@@ -186,8 +186,8 @@ class ExplorationRuntime:
             delete_environment=self.delete_environment,
         )
 
-    def restore(self, ledger_path: str, live_screenshot: bytes) -> bool:
-        """Load a modular checkpoint and bind it to the current live frame."""
+    def restore(self, ledger_path: str) -> bool:
+        """Load a modular checkpoint for fresh Region discovery."""
         self.resume_error = ""
         path = Path(ledger_path).resolve()
         expected = (self.artifacts.root / "exploration_ledger.json").resolve()
@@ -199,34 +199,22 @@ class ExplorationRuntime:
         except (OSError, TypeError, ValueError) as exc:
             self.resume_error = f"resume ledger unavailable: {type(exc).__name__}"
             return False
-        located = locate_resume_position(
-            ledger=candidate,
-            artifacts=self.artifacts,
-            live_screenshot=live_screenshot,
-        )
-        if not located.ok:
-            self.resume_error = located.reason or "resume location unresolved"
-            return False
-        apply_resume_location(
-            candidate, page_id=located.page_id, state_id=located.state_id,
-            rediscover_regions=located.rediscover_regions)
+        prepare_resume_region_rediscovery(candidate)
         candidate.event(
             "resume_started",
             ledger_path=str(path),
-            page_id=located.page_id,
-            state_id=located.state_id,
-            rediscover_regions=located.rediscover_regions,
-            reason=located.reason,
+            page_id="",
+            state_id="",
+            rediscover_regions=True,
+            reason="rediscover visible Regions from the fresh screenshot",
         )
         self.ledger = candidate
         self.actions_used = len(candidate.attempts)
         self.pending_attempt_id = ""
         self.pending_before = b""
-        self.resume_region_rediscovery_required = located.rediscover_regions
-        self.confirmed_state_id = (
-            "" if located.rediscover_regions else located.state_id)
-        self.confirmed_screenshot = (
-            b"" if located.rediscover_regions else bytes(live_screenshot))
+        self.resume_region_rediscovery_required = True
+        self.confirmed_state_id = ""
+        self.confirmed_screenshot = b""
         self.artifacts.archive_completion()
         self.artifacts.checkpoint(self.ledger)
         return True
@@ -3159,6 +3147,20 @@ class ExplorationRuntime:
                 self.correction = location.issue
                 self.artifacts.checkpoint(self.ledger)
                 continue
+            if (getattr(self, "resume_region_rediscovery_required", False)
+                    and turn.page_report is None):
+                self.correction = (
+                    "重启后必须先完成当前 Region 清点；请根据"
+                    "最新完整截图提交 page_report。Page 只作语义组织，"
+                    "不需要先恢复旧 Page/State；本轮不能执行功能动作"
+                    "或结束遍历。"
+                )
+                self.ledger.event(
+                    "resume_region_rediscovery_report_required",
+                    screenshot_ref=frame_ref,
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
             bound_state = location.ledger.states.get(location.state_id)
             material_known_state_conflict = bool(
                 self.pending_attempt_id
@@ -3684,7 +3686,7 @@ def run(
         screenshot = resume_observation.get("screenshot")
         if (not isinstance(screenshot, (bytes, bytearray))
                 or not screenshot
-                or not runtime.restore(str(resume_path), bytes(screenshot))):
+                or not runtime.restore(str(resume_path))):
             return ExplorationResult(
                 status="partial",
                 stop_reason="resume_location_unresolved",

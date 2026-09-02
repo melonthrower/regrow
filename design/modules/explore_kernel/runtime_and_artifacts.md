@@ -22,7 +22,7 @@ ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 
 `uncertain`。实际 `execute` 且绑定非空 `operation_ref` 的中断产生 failed gap，避免重复业务动作；未绑定 Operation 的
 `route/recover/survey` 中断不代表功能 Operation 已执行，原 task/local Operation 回到 pending。其他没有 pending action 的
 active task/local Operation 同样回到 pending。历史终态和真实边不重开。
-当前截图未唯一字节命中已知 State 时，resume 仍应用上述中断归一化，但不绑定旧 Page/State；主循环下一轮
+resume 一律应用上述中断归一化，不绑定旧 Page/State，也不读取或比较旧 State 截图；主循环下一轮
 以加载后的旧图和空当前位置处理 fresh screenshot，登记当前可见 Region，再由 Region Reviewer 做全局身份复核。
 Resume 的前景归属门位于 ledger load/location 之前；外部 Settings 等画面只能触发现有非图恢复或
 `resume_scope_unresolved`，不能进入候选调用。账本完整性失败前旧 `exploration_ledger.json/events.jsonl/completion` 均保持原样。

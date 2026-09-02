@@ -52,8 +52,8 @@ Page 语义仍由主 Agent 提供，可能出现误分或重复；它只用于�
 ## Resume 定位
 
 `--modular-explore --resume <exploration_ledger.json>` 不相信 checkpoint 中的
-`current_page_id/current_state_id`。当前实机最新完整截图若唯一 byte-identical 命中一个已知 State，
-框架直接绑定，不调模型。其他截图不再先选 Page 或 State：旧 ledger 加载后清空旧位置，
+`current_page_id/current_state_id`。旧 ledger 加载后一律清空旧位置，不比较旧 State 截图，也不要求这些截图存在。
+恢复不再先选 Page 或 State：
 主 Agent 按普通清点合同报告最新截图的当前语义 Page/State 和可见 Region。Page 只作账本组织；
 新 Region 候选不按同 Page 优先，由现有 Region Reviewer 对当前图和全局候选完整截图复核。
 清点完成后，框架以当前 State 中已复用的 Region/local Operation binding 作为 Region 路线起点。
